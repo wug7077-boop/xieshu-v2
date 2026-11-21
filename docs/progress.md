@@ -4,6 +4,10 @@
 
 ## 同一 Run 核对返修发布 · 2026-11-21
 
+产品 PR #12 已按批准的候选 `407fb7c0e9579175b1783fb1be3b6364992b4c61` 合入 `main`。合并提交 `e757403654271aaccba286a9729c91418dab5832` 的文件树与候选一致。最终候选通过 81 项测试及五场景对照。[产品 PR #12](https://github.com/wug7077-boop/xieshu-v2/pull/12) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44920487254/job/136895229134) · [候选试验归档](https://github.com/wug7077-boop/xieshu-v2/blob/7931dc0f1541973033b642d7532c94aa436fdecb/runs/407fb7c0e9579175b1783fb1be3b6364992b4c61/44920487250-1/manifest.json)
+
+合入后的主线轮次 `2026-11-21T15-42-58-728Z-c19652cc` 将 `0d4b0fe` 与 `e757403` 对照，两侧各五个场景通过。返修发布回读首次在第 7 个业务步骤分叉，第六次回读仍保持待核对，第七次确认修复 SHA。其余四个场景的业务轨迹一致。候选和主线归档的 manifest 与 HTML 均已逐字节核对 Actions 产物。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44920632092) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/44773be9f54b7e3ba073fd9439595aac1906448b/runs/e757403654271aaccba286a9729c91418dab5832/44920632092-1/manifest.json)
+
 主线基准 `0d4b0fedbf2427a0d0d4bdd7c037f235753ea4eb` 与功能候选 `9bb5f58b62e45115c0ad0e20a30be19a01cd6d77` 在轮次 `2026-11-21T15-28-41-596Z-7ec40bdc` 各运行五个场景，全部通过。原有四个场景的业务轨迹一致。新增的「返修发布回读」在第 7 个业务步骤首次分叉，基准在五次旧 SHA 后结束，候选保持原 Run，第六次读到旧 SHA 仍返回 `pending`。[在工作台查看返修发布回读](http://127.0.0.1:4330/xieshu/experiments/?run=9562ac56cdd4cf644dfff298f6e44d3b&scenario=publish-repair-readback&layer=all)
 
 | 候选事件 | 本轮观察 |
