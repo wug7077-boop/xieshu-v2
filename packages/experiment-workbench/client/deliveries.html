@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>真实交付 · 协枢</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="deliveries.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./">
+        <span class="brand-mark">枢</span
+        ><span>协枢 <small> / 实验工作台</small></span>
+      </a>
+      <nav class="workbench-nav" aria-label="工作台导航">
+        <a href="./">固定试验</a>
+        <a href="deliveries" aria-current="page">真实交付</a>
+      </nav>
+    </header>
+    <main class="shell delivery-shell">
+      <div class="page-heading">
+        <div>
+          <h1>真实交付</h1>
+          <p>回看已签收任务的会话绑定、候选检查、人工批准和合并回执。</p>
+        </div>
+      </div>
+      <p id="delivery-notice" class="notice" role="status">正在读取签收记录…</p>
+      <section
+        id="delivery-record"
+        class="delivery-panel"
+        aria-labelledby="task-heading"
+        hidden
+      >
+        <div class="delivery-title">
+          <h2 id="task-heading"></h2>
+          <span id="delivery-phase"></span>
+        </div>
+        <div class="delivery-facts">
+          <section>
+            <h3>Orca 会话绑定</h3>
+            <dl id="binding-facts"></dl>
+          </section>
+          <section>
+            <h3>候选与合并</h3>
+            <dl id="candidate-facts"></dl>
+          </section>
+        </div>
+      </section>
+
+      <nav id="pane-switch" aria-label="切换交付视图">
+        <button
+          type="button"
+          data-pane="tasks"
+          aria-controls="delivery-sidebar"
+          aria-pressed="true"
+        >
+          任务
+        </button>
+        <button
+          type="button"
+          data-pane="events"
+          aria-controls="timeline"
+          aria-pressed="false"
+          disabled
+        >
+          事件轨迹
+        </button>
+        <button
+          type="button"
+          data-pane="details"
+          aria-controls="event-detail"
+          aria-pressed="false"
+          disabled
+        >
+          事件详情
+        </button>
+      </nav>
+      <div class="delivery-layout" id="delivery-workspace" data-pane="tasks">
+        <nav
+          class="delivery-pane"
+          id="delivery-sidebar"
+          aria-labelledby="tasks-heading"
+        >
+          <h2 id="tasks-heading">任务</h2>
+          <ul id="delivery-list"></ul>
+        </nav>
+        <section
+          class="delivery-pane"
+          id="timeline"
+          aria-labelledby="events-heading"
+        >
+          <div class="delivery-title">
+            <h2 id="events-heading">事件轨迹</h2>
+            <span id="event-count" aria-live="polite"></span>
+          </div>
+          <p class="delivery-origin" id="archive-source"></p>
+          <div class="timeline-controls" hidden>
+            <span id="timeline-clock"></span>
+            <div id="layer-filters" class="layer-filters" role="group" aria-label="按层筛选">
+              <button type="button" data-layer="all" aria-pressed="true">全部</button>
+              <button type="button" data-layer="pattern" aria-pressed="false">模式层</button>
+              <button type="button" data-layer="domain" aria-pressed="false">领域层</button>
+              <button type="button" data-layer="engine" aria-pressed="false">引擎层</button>
+            </div>
+            <label
+              ><input id="highlight-only" type="checkbox" /> 只看签收重点</label
+            >
+          </div>
+          <p id="timeline-notice" class="notice" role="status"></p>
+          <div id="delivery-events"></div>
+        </section>
+        <section
+          class="delivery-pane"
+          id="event-detail"
+          aria-labelledby="detail-heading"
+          tabindex="-1"
+        >
+          <div class="detail-header">
+            <h2 id="detail-heading">事件详情</h2>
+            <button id="copy-event" type="button" hidden>复制事件链接</button>
+          </div>
+          <span id="copy-status" role="status"></span>
+          <div id="detail-scroll">
+            <div class="event-title" id="event-title" hidden>
+              <h3 id="event-heading"></h3>
+              <span id="detail-state"></span>
+            </div>
+            <p id="event-description" hidden></p>
+            <div id="event-content" aria-live="polite">
+              从轨迹中选择事件，查看对应证据。
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

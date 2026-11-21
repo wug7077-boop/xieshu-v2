@@ -6,6 +6,7 @@ const state = {
   data: null,
   scenario: null,
   selection: null,
+  detailMode: "human",
   request: 0,
   eventRequest: 0,
   compareKey: "",
@@ -58,7 +59,15 @@ const labels = {
   "approval-request": "请求审批",
   "approval-update": "审批更新",
   merge: "合并",
+  merged: "已合并",
+  merging: "合并中",
+  "checking-ci": "检查 CI",
+  "awaiting-approval": "等待批准",
   workflow: "工作流",
+  "workflow-completed": "流程结束",
+  "reconciliation-required": "等待人工核对",
+  "repair-budget-exhausted": "返修次数用尽",
+  stale: "已过期",
   "final-state": "最终状态",
   passed: "通过",
   failed: "失败",
@@ -86,6 +95,20 @@ function versionName(sha, subject) {
 }
 function versionTitle(sha, subject) {
   return [subject, sha].filter(Boolean).join(" · ") || "—";
+}
+const differenceKeys = { stage: "环节", outcome: "结果", iteration: "第几轮" };
+function differenceText(val) {
+  if (val == null) return "无对应记录";
+  return Object.entries(val)
+    .map(([key, value]) => {
+      const label = differenceKeys[key] || key;
+      if (value == null) return `${label}：—`;
+      if (key === "iteration" && Number.isInteger(value))
+        return `${label}：第 ${value} 轮`;
+      if (typeof value === "object") return `${label}：${JSON.stringify(value)}`;
+      return `${label}：${name(value)}`;
+    })
+    .join(" · ");
 }
 const date = (value) => {
   const d = new Date(value);
@@ -431,19 +454,7 @@ function renderComparison() {
       [state.compareKey ? "当前轮候选" : "候选", d.current],
     ]) {
       const v = el("div");
-      v.append(
-        el("span", "", label),
-        code(
-          val == null
-            ? "无对应记录"
-            : Object.entries(val)
-                .map(
-                  ([key, value]) =>
-                    `${key}: ${value == null ? "—" : typeof value === "object" ? JSON.stringify(value) : value}`,
-                )
-                .join(" · "),
-        ),
-      );
+      v.append(el("span", "", label), code(differenceText(val)));
       vals.append(v);
     }
     body.append(vals);
@@ -473,6 +484,7 @@ function renderComparison() {
   replace($("comparison"), box);
 }
 const layerNames = { pattern: "模式层", domain: "领域层", engine: "引擎层" };
+const unknownStatus = { status: "未记录", icon: "·", tone: "neutral" };
 function sideTarget(side) {
   return side === "base" && state.compareKey
     ? { key: state.compareKey, side: "candidate" }
@@ -581,7 +593,11 @@ function renderTimelines() {
           "small",
           "",
           [
-            row.outcome || row.stage || "无结果",
+            row.outcome
+              ? name(row.outcome)
+              : row.stage
+                ? name(row.stage)
+                : "无结果",
             evidenceLabel(row, data.coverage),
           ].join(" · "),
         ),
@@ -594,6 +610,7 @@ function renderTimelines() {
           layerNames[row.layer] || row.layer || "未知层",
         ),
         text,
+        eventStatus(data.display?.[index] ?? unknownStatus),
         el("span", "step-event", row.eventId != null ? "#" + row.eventId : "—"),
         el("span", "step-chevron", "›"),
       );
@@ -616,6 +633,14 @@ function renderTimelines() {
   });
   replace($("timelines"), ...panels);
   renderLayerComparison();
+}
+function eventStatus(display) {
+  const badge = el("span", "event-state experiment-event-state");
+  badge.dataset.tone = display.tone;
+  const icon = el("span", "", display.icon);
+  icon.setAttribute("aria-hidden", "true");
+  badge.append(icon, document.createTextNode(" " + display.status));
+  return badge;
 }
 function renderLayerComparison() {
   const container = $("layer-comparison");
@@ -736,9 +761,58 @@ const detailFields = {
   messageIdMatched: "原消息 ID 与回执匹配",
   historyBodyMatched: "原会话中有匹配的反馈正文",
   workerRestarted: "Worker 已重启",
+  simulated: "模拟",
+  identityMatched: "身份匹配",
+  repositoryMatched: "仓库匹配",
+  worktreeMatched: "工作树匹配",
+  rootMatched: "根目录匹配",
+  branchMatched: "分支匹配",
+  sha: "提交 SHA",
+  shaMatches: "SHA 匹配",
+  count: "数量",
+  matchingCount: "匹配数量",
+  worktreeBoundCount: "绑定工作树数量",
+  sessionMatched: "会话匹配",
+  worktreePlaceCount: "工作树位置数量",
+  matchingWorktreePlaceCount: "匹配工作树位置数量",
+  state: "状态",
+  entryCount: "条目数量",
+  finalCandidateMatched: "最终候选匹配",
+  proposedSha: "提出的候选 SHA",
+  sessionFingerprint: "会话指纹",
+  status: "状态",
+  phase: "阶段",
+  historyMessageMatched: "原消息匹配",
+  approvalPresent: "有人工批准",
+  approvalRepositoryMatched: "批准仓库匹配",
+  approvalPrMatched: "批准 PR 匹配",
+  approvalShaMatched: "批准 SHA 匹配",
+  verdict: "结论",
+  headMatchesCandidate: "head 匹配候选",
+  ciStatus: "CI 状态",
+  ciHeadMatchesCandidate: "CI head 匹配候选",
+  probe: "探针",
+  expected: "预期",
+};
+const valueLabels = {
+  accepted: "已接受",
+  complete: "已完成",
+  done: "完成",
+  eligible: "准入",
+  initial: "首次",
+  "stale-candidate": "过期候选",
+  "missing-approval": "缺少授权",
+  "unverified-candidate": "未验证候选",
 };
 function displayValue(value) {
   if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value === "string")
+    return Object.hasOwn(labels, value)
+      ? labels[value]
+      : Object.hasOwn(valueLabels, value)
+        ? valueLabels[value]
+        : value;
   if (typeof value !== "object") return String(value);
   if (Array.isArray(value))
     return value.length ? value.map(displayValue).join("、") : "无";
@@ -762,21 +836,64 @@ function makeFields(row, includeRelated) {
   }
   return fields;
 }
+function revealStep(row) {
+  if (state.layerFilter !== "all" && state.layerFilter !== row.layer) {
+    state.layerFilter = "all";
+    updateLayerButtons();
+    syncUrl();
+  }
+  if (row.technical && !state.showTechnical) {
+    state.showTechnical = true;
+    $("technical").checked = true;
+  }
+}
+function returnToStep(row) {
+  revealStep(row);
+  renderTimelines();
+  const selected = document.querySelector(".step-button.selected");
+  selected?.focus({ preventScroll: true });
+  selected?.scrollIntoView({ block: "center", behavior: "auto" });
+}
 function renderDetail() {
   const box = $("detail");
-  if (!state.selection) {
-    replace(box, el("div", "detail-placeholder", "事件详情"));
+  const selection = state.selection;
+  const data = selection && state.layers[selection.side]?.data;
+  const row = data?.rows?.[selection.index];
+  if (!row) {
+    replace(box, el("div", "detail-placeholder", "选择一个流程步骤以查看事件详情。"));
     return;
   }
-  const { side, index } = state.selection;
-  const row = state.layers[side]?.data?.rows?.[index];
-  if (!row) return;
-  const title =
-    side === "base"
-      ? state.compareKey
-        ? "对照轮候选"
-        : "基准版本"
-      : "当前轮候选";
+  const { side, index } = selection;
+  const title = side === "candidate" ? "当前轮候选" : state.compareKey ? "对照轮候选" : "基准版本";
+  if (state.detailMode === "human") {
+    const eventIndexes = new Map();
+    data.rows.forEach((entry, i) => {
+      if (entry.eventId == null || entry.eventId === "") return;
+      const id = String(entry.eventId);
+      if (!eventIndexes.has(id)) eventIndexes.set(id, i);
+    });
+    const eventEvidence = data.eventEvidence?.[row.eventId];
+    replace(box, window.renderExperimentHumanDetail({
+      row,
+      eventEvidence,
+      evidenceFile: data.evidenceFile,
+      display: data.display?.[index] ?? unknownStatus,
+      coverage: data.coverage,
+      source: data.source,
+      evidenceLabel: evidenceLabel(row, data.coverage),
+      sideLabel: title,
+      eventLabel: row.eventId == null || row.eventId === "" ? `步骤 ${index + 1}` : `#${row.eventId}`,
+      returnToStep: () => returnToStep(row),
+      canOpenRelated: (id) => eventIndexes.has(String(id)),
+      openRelated: (id) => {
+        const targetIndex = eventIndexes.get(String(id));
+        if (targetIndex === undefined) return;
+        revealStep(data.rows[targetIndex]);
+        selectStep(side, targetIndex);
+      },
+    }));
+    return;
+  }
   const head = el("div", "detail-head");
   const heading = el("div");
   heading.append(
@@ -789,21 +906,7 @@ function renderDetail() {
   );
   const back = el("button", "back-to-step", "返回所选步骤");
   back.type = "button";
-  back.addEventListener("click", () => {
-    if (state.layerFilter !== "all" && state.layerFilter !== row.layer) {
-      state.layerFilter = "all";
-      updateLayerButtons();
-      syncUrl();
-    }
-    if (row.technical && !state.showTechnical) {
-      state.showTechnical = true;
-      $("technical").checked = true;
-    }
-    renderTimelines();
-    const selected = document.querySelector(".step-button.selected");
-    selected?.focus({ preventScroll: true });
-    selected?.scrollIntoView({ block: "center", behavior: "auto" });
-  });
+  back.addEventListener("click", () => returnToStep(row));
   head.append(heading, back);
   heading.append(
     el(
@@ -852,6 +955,15 @@ function renderDetail() {
   });
   replace(box, head, fields, substeps, projection, ...events);
 }
+$("detail-modes").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-detail-mode]");
+  if (!button || button.dataset.detailMode === state.detailMode) return;
+  state.detailMode = button.dataset.detailMode;
+  for (const item of $("detail-modes").querySelectorAll("button"))
+    item.setAttribute("aria-pressed", String(item === button));
+  ++state.eventRequest;
+  renderDetail();
+});
 function selectStep(side, index) {
   ++state.eventRequest;
   state.selection = { side, index };

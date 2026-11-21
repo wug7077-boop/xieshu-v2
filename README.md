@@ -10,7 +10,7 @@
 |---|---|
 | 真实交付 | 哪个任务、工作区和会话产生了这个候选？哪项检查覆盖它？谁批准了哪个 PR 的哪个 SHA？托管端最后确认了什么？ |
 | 产品迭代 | 用同一组场景运行两个已提交的产品版本，模式层、领域层或引擎层的哪一步最先不同？人和 agent 能否从同一记录核对输入、判断、输出与事件号？ |
-| 试验工作台 | 页面只用于启动本版的固定试验、筛选三层步骤、比较版本和回读证据。真实交付从操作员的可信入口执行。 |
+| 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于回看已签收任务的会话、候选、批准与合并证据。真实交付由操作员通过交付 CLI 执行。 |
 
 本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 保留业务规则、反例和既有任务。多切片并发、lead 更换和跨主题工作树排他分别按后续阶段验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/architecture.md)
 
@@ -103,8 +103,16 @@ npm ci --ignore-scripts
 npm run workbench
 ```
 
-打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。步骤详情展示已记录的输入、判断、输出、关联事件及有取证的适配器内部操作。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
+打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的五个固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。每行右侧的状态区分调度、返回、失败和待核对。选中步骤后，默认「阅读视图」用一句话说明这一步发生了什么。本地捕获还会从对应的 Temporal 事件中提取发生时间、仓库、分支、PR、SHA 或活动尝试等已记录字段。可点关联事件回看调度与启动，再核对步骤的输入、判断、输出和适配器操作。切到「Agent 视图」可查看同一步骤的投影 JSON，本地捕获还可展开原始事件。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
 
 工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
+
+从页面顶端进入「真实交付」，上方保留所选任务的会话绑定、候选、CI 和 GitHub 合并信息。下方左栏选择任务，中栏默认显示完整交付时间线，右栏展示所选事件详情。轨迹行首是事件号和层次，事件名称下方是说明，状态图标和文字靠右。Temporal 沿用 Workflow 历史编号；外部记录使用带 Orca 或 GitHub 前缀的工作台编号，GitHub 检查步骤沿用作业内步骤号。行间时间表示相邻记录的时间差，缺少时间的记录单列。「只看签收重点」按会话与候选、检查与批准、合并与终态三个环节列出相应事件。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
+
+在事件轨迹上选择「全部」「模式层」「领域层」或「引擎层」，也可以同时勾选「只看签收重点」。例如筛选领域层重点，可连续核对发布 PR、CI 通过、合并前复核与合并回执。点开其他层的关联事件会切到对应层，浏览器后退可恢复先前的筛选和事件。[试点 PR #4 的领域层签收重点](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&layer=domain&view=highlights)
+
+选择一行后，右栏保留事件的来源、精确时间、类型和全部已公开字段。完整 Temporal 历史还可按输入、判断、输出回看步骤，点击关联事件核对前因后果。展开「查看事件投影 JSON」可核对页面使用的数据，复制事件链接可直达该事件及当前筛选。在窄屏上用「任务」「事件轨迹」「事件详情」切换。[试点 PR #4 的合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
+
+任务列表来自当前版本的 `docs/history/*-signoff.json`。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 
 `npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/architecture.md#dsh-插件装配)

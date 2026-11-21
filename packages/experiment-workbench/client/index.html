@@ -6,6 +6,7 @@
     <title>流程实验 · 协枢</title>
     <link rel="stylesheet" href="styles.css" />
     <script src="layer-comparison.js" defer></script>
+    <script src="experiment-human-detail.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -13,7 +14,11 @@
       <a class="brand" href="./"
         ><span class="brand-mark">枢</span
         ><span>协枢 <small> / 实验工作台</small></span></a
-      ><span class="top-note">流程调试</span>
+      >
+      <nav class="workbench-nav" aria-label="工作台导航">
+        <a href="./" aria-current="page">固定试验</a>
+        <a href="deliveries">真实交付</a>
+      </nav>
     </header>
     <main class="shell">
       <div class="page-heading">
@@ -108,13 +113,41 @@
               aria-live="polite"
             ></div>
             <div id="timelines" class="timelines" aria-live="polite"></div>
-            <section
-              id="detail"
-              class="detail"
-              aria-label="事件详情"
-              aria-live="polite"
-              tabindex="-1"
-            ></section>
+            <section class="detail" aria-labelledby="experiment-detail-title">
+              <div class="section-heading experiment-detail-heading">
+                <h2 id="experiment-detail-title">事件详情</h2>
+                <div
+                  id="detail-modes"
+                  class="layer-filters"
+                  role="group"
+                  aria-label="详情视图"
+                >
+                  <button
+                    type="button"
+                    data-detail-mode="human"
+                    aria-controls="detail"
+                    aria-pressed="true"
+                  >
+                    阅读视图
+                  </button>
+                  <button
+                    type="button"
+                    data-detail-mode="agent"
+                    aria-controls="detail"
+                    aria-pressed="false"
+                  >
+                    Agent 视图
+                  </button>
+                </div>
+              </div>
+              <div
+                id="detail"
+                role="region"
+                aria-label="事件详情正文"
+                aria-live="polite"
+                tabindex="-1"
+              ></div>
+            </section>
           </div>
         </section>
       </div>

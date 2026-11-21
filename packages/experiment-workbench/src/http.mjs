@@ -2,7 +2,10 @@ import { readFile } from 'node:fs/promises';
 export const mount = '/xieshu/experiments';
 const files = new Map([
   ['', ['index.html', 'text/html']],
+  ['deliveries', ['deliveries.html', 'text/html']],
+  ['deliveries.js', ['deliveries.js', 'text/javascript']],
   ['app.js', ['app.js', 'text/javascript']],
+  ['experiment-human-detail.js', ['experiment-human-detail.js', 'text/javascript']],
   ['styles.css', ['styles.css', 'text/css']],
   ['layer-comparison.js', ['layer-comparison.js', 'text/javascript']],
 ]);
@@ -78,6 +81,13 @@ export function createHandler(records, origin) {
         return;
       }
       const parts = route.split('/');
+      if (parts[0] === 'api' && parts[1] === 'deliveries') {
+        if (parts.length === 2) return json(200, await records.deliveries.list());
+        if (parts.length === 3 && parts[2])
+          return json(200, await records.deliveries.read(parts[2]));
+        if (parts.length === 5 && parts[3] === 'events')
+          return json(200, await records.deliveries.event(parts[2], parts[4]));
+      }
       if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'compare') {
         return json(200, await records.compare(parts[2], parts[3], parts[4]));
       }
@@ -99,7 +109,7 @@ export function createHandler(records, origin) {
         ? error.status
         : 500;
       return json(status, {
-        error: status === 500 ? '读取试验记录失败' : error.message,
+        error: status === 500 ? '读取工作台记录失败' : error.message,
       });
     }
   };
