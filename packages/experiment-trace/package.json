@@ -1,0 +1,17 @@
+{
+  "name": "@xieshu-v2/experiment-trace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./layers": "./layers.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "layers.mjs"
+  ],
+  "dependencies": {
+    "@temporalio/proto": "1.26.0"
+  }
+}

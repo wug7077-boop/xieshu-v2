@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../packages/experiment-workbench/client/layer-comparison.js';
+
+const compare = globalThis.compareExperimentLayer;
+const trace = (rows, extra = {}) => ({ coverage: 'history', verdict: 'passed', phase: 'merged', rows, ...extra });
+
+test('compares stable behavior while ignoring run, event, retry, time, URL, and repository noise', () => {
+  const left = trace([{ layer: 'domain', stage: 'ci-check', outcome: 'passed', evidence: 'history',
+    input: { candidateSha: 'a'.repeat(40), pr: 23, attempt: 1, scheduledEventId: '8', repositoryPath: '/tmp/run-a', timerSeconds: 60 },
+    output: { verdict: 'passed', checkUrl: 'https://github.com/acme/runs/1', elapsedMs: 1200, workflowId: 'run-a' },
+  }]);
+  const right = trace([{ layer: 'domain', stage: 'ci-check', outcome: 'passed', evidence: 'history',
+    input: { candidateSha: 'a'.repeat(40), pr: 23, attempt: 7, scheduledEventId: '800', repositoryPath: '/tmp/run-b', timerSeconds: 60 },
+    output: { verdict: 'passed', checkUrl: 'https://github.com/acme/runs/2', elapsedMs: 9800, workflowId: 'run-b' },
+  }]);
+  assert.equal(compare(left, right, 'domain').status, 'same');
+  right.rows[0].input.candidateSha = 'b'.repeat(40);
+  assert.equal(compare(left, right, 'domain').status, 'changed', 'candidate SHA is semantic evidence');
+});
+
+test('reports a child gate difference and returns original rows for navigation', () => {
+  const leftRow = { layer: 'pattern', stage: 'candidate-validation', title: '候选校验', outcome: '检查完成', evidence: 'adapter',
+    children: [{ stage: 'approval-gate', outcome: 'passed', verdict: 'passed', decision: '规则匹配', output: { approved: true } }] };
+  const rightRow = { ...leftRow, children: [{ ...leftRow.children[0], outcome: 'failed', verdict: 'failed', output: { approved: false } }] };
+  const result = compare(trace([leftRow]), trace([rightRow]), 'pattern');
+  assert.equal(result.status, 'changed');
+  assert.equal(result.index, 0);
+  assert.equal(result.detailIndex, 0);
+  assert.equal(result.left, leftRow);
+  assert.equal(result.right, rightRow);
+  assert.equal(result.left.title, '候选校验');
+});
+
+test('makes cross-generation and adapter/simulation evidence incomparable', () => {
+  const row = { layer: 'domain', stage: 'publish', outcome: 'published', input: {}, output: {} };
+  const history = trace([row], { coverage: 'history' });
+  const summary = trace([row], { coverage: 'summary' });
+  assert.deepEqual(compare(history, summary, 'domain'), {
+    status: 'incomparable', index: null, left: null, right: null,
+    coverageChanged: { left: 'history', right: 'summary' },
+  });
+  const adapter = trace([{ ...row, evidence: 'adapter' }]);
+  const simulation = trace([{ ...row, evidence: 'simulation' }]);
+  const result = compare(adapter, simulation, 'domain');
+  assert.equal(result.status, 'incomparable');
+  assert.deepEqual(result.coverageChanged, { left: 'adapter', right: 'simulation', index: 0 });
+  assert.equal(compare(adapter, null).status, 'incomparable');
+});
+
+test('uses filtered row order when technical rows differ and hides them unless requested', () => {
+  const business = { layer: 'pattern', stage: 'candidate-read', outcome: 'found', evidence: 'adapter', output: { candidatePresent: true } };
+  const left = trace([
+    { layer: 'pattern', stage: 'workflow-task-completed', outcome: 'done', evidence: 'history', technical: true, eventId: '4' },
+    business,
+  ]);
+  const right = trace([
+    { layer: 'pattern', stage: 'workflow-task-started', outcome: 'started', evidence: 'unknown', technical: true, eventId: '900' },
+    { layer: 'pattern', stage: 'workflow-task-completed', outcome: 'done', evidence: 'history', technical: true, eventId: '901' },
+    { ...business },
+  ]);
+  assert.equal(compare(left, right, 'pattern').status, 'same');
+  assert.equal(compare(left, right, 'pattern', true).status, 'changed');
+});
+
+test('does not attribute global phase changes to a non-terminal layer', () => {
+  const rows = [{ layer: 'pattern', stage: 'activity-readCandidate-completed', outcome: '读取完成', evidence: 'history' }];
+  const before = trace(rows, { phase: 'awaiting-approval' });
+  const after = trace([{ ...rows[0] }], { phase: 'repair-budget-exhausted' });
+  assert.equal(compare(before, after, 'pattern').status, 'same');
+  assert.equal(compare(trace([{ ...rows[0], layer: 'domain' }], { phase: 'awaiting-approval' }),
+    trace([{ ...rows[0], layer: 'domain' }], { phase: 'repair-budget-exhausted' }), 'domain').status, 'same');
+  assert.equal(compare(before, after, 'all').status, 'changed');
+  const engineBefore = trace([{ layer: 'engine', stage: 'workflow-completed', outcome: '完成', evidence: 'history' }], { phase: 'awaiting-approval' });
+  const engineAfter = trace([{ ...engineBefore.rows[0] }], { phase: 'repair-budget-exhausted' });
+  assert.equal(compare(engineBefore, engineAfter, 'engine').status, 'changed');
+});
+
+test('includes technical rows when requested and compares row verdicts', () => {
+  const technical = { layer: 'engine', stage: 'workflow-task', outcome: 'done', evidence: 'history', technical: true };
+  const empty = trace([{ layer: 'engine', stage: 'workflow-completed', outcome: 'done', verdict: 'passed', evidence: 'history' }]);
+  const withTechnical = trace([technical, ...empty.rows]);
+  assert.equal(compare(empty, withTechnical, 'engine').status, 'same');
+  assert.equal(compare(empty, withTechnical, 'engine', true).status, 'changed');
+  const failed = trace([{ ...empty.rows[0], verdict: 'failed' }]);
+  assert.equal(compare(empty, failed, 'engine').status, 'changed');
+});

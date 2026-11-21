@@ -1,0 +1,81 @@
+import { Service } from '@deepseek-ai/cordis';
+import Schema from '@deepseek-ai/schemastery';
+import { compareScenarios } from '@xieshu-v2/experiment-trace';
+import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
+import { summaryLayerTrace } from './summary.mjs';
+import { createCatalog } from './catalog.mjs';
+import { createLocalExperiment } from './local-experiment.mjs';
+
+export const name = 'xieshu-v2-experiment-records';
+export const Config = Schema.object({
+  repository: Schema.string().required(),
+  roots: Schema.array(Schema.string()).required(),
+});
+
+export default class ExperimentRecords extends Service {
+  static Config = Config;
+  constructor(ctx, config) {
+    super(ctx, 'experimentRecords');
+    this.catalog = createCatalog(config);
+    this.localExperiment = createLocalExperiment(config.repository);
+  }
+  list() {
+    return this.catalog.list();
+  }
+  read(key) {
+    return this.catalog.read(key);
+  }
+  async compare(leftKey, rightKey, scenario) {
+    const [left, right] = await Promise.all([
+      this.read(leftKey),
+      this.read(rightKey),
+    ]);
+    const rows = (run) => run.manifest.sides?.candidate?.scenarios ?? {};
+    const previous = Object.hasOwn(rows(left), scenario)
+      ? rows(left)[scenario]
+      : null;
+    const current = Object.hasOwn(rows(right), scenario)
+      ? rows(right)[scenario]
+      : null;
+    if (!previous && !current)
+      throw Object.assign(new Error('两轮均无此场景'), { status: 404 });
+    return {
+      previous,
+      current,
+      comparison: compareScenarios(previous, current),
+    };
+  }
+  async layers(key, side, scenario) {
+    if (!['base', 'candidate'].includes(side))
+      throw Object.assign(new Error('未知的对照侧'), { status: 404 });
+    const run = await this.read(key);
+    const scenarios = run.manifest.sides?.[side]?.scenarios ?? {};
+    if (!Object.hasOwn(scenarios, scenario))
+      throw Object.assign(new Error('此轮没有该场景'), { status: 404 });
+    const projection = scenarios[scenario];
+    if (run.source === 'local' && projection.captureFile != null) {
+      try {
+        const capture = await this.catalog.capture(key, side, scenario);
+        const trace = projectLayerTrace({
+          ...capture,
+          scenario,
+          environment: run.manifest.environment,
+        });
+        if (trace.coverage === 'history') return { ...trace, source: 'capture' };
+      } catch (error) {
+        // Integrity errors must be visible. Only a missing local capture can use archived evidence.
+        if (error.status !== 404) throw error;
+      }
+    }
+    if (
+      projection.layerTrace?.coverage === 'history' &&
+      Array.isArray(projection.layerTrace.rows)
+    ) {
+      return { ...projection.layerTrace, source: 'recorded-trace' };
+    }
+    return summaryLayerTrace(projection);
+  }
+  event(key, side, scenario, eventId) {
+    return this.catalog.event(key, side, scenario, eventId);
+  }
+}

@@ -1,0 +1,40 @@
+const stages = {
+  'candidate-read': ['pattern', '读取会话候选'],
+  'feedback-delivery': ['pattern', '回传失败反馈'],
+  'candidate-publish': ['domain', '发布候选 PR'],
+  'ci-check': ['domain', '检查当前候选'],
+  merge: ['domain', '按批准的 SHA 合并'],
+  'approval-request': ['engine', '受理批准请求'],
+  'approval-update': ['engine', '返回批准结果'],
+  workflow: ['engine', '结束工作流'],
+};
+
+// Older archive manifests retained business projections only. Preserve the distinction
+// between recorded output and details that would require an original history.
+export function summaryLayerTrace(scenario) {
+  return {
+    coverage: 'summary',
+    source: 'manifest-steps',
+    phase: scenario.phase ?? null,
+    rows: (scenario.steps ?? []).map((step) => {
+      const [layer, title] = stages[step.stage] ?? ['engine', step.stage];
+      const output = Object.fromEntries(
+        ['sha', 'pr', 'outcome', 'iteration', 'mergeSha', 'checkUrl']
+          .filter((key) => step[key] != null)
+          .map((key) => [key, step[key]]),
+      );
+      return {
+        eventId: step.eventId ?? null,
+        layer,
+        stage: step.stage,
+        title,
+        outcome: step.outcome,
+        input: {},
+        decision: '此归档仅保存了业务步骤结果。',
+        output,
+        relatedEventIds: [step.scheduledEventId, step.eventId].filter(Boolean),
+        technical: false,
+      };
+    }),
+  };
+}

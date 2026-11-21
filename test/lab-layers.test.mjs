@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { projectLayerTrace } from '../packages/experiment-trace/layers.mjs';
+
+const sha = letter => letter.repeat(40);
+const payload = value => ({ payloads: [{ metadata: { encoding: Buffer.from('json/plain').toString('base64') }, data: Buffer.from(JSON.stringify(value)).toString('base64') }] });
+const payloadArgs = (...args) => ({ payloads: args.map(value => payload(value).payloads[0]) });
+function add(events, eventId, eventType, attrs = {}) {
+  const attrName = eventType.replace('EVENT_TYPE_', '').toLowerCase().split('_')
+    .map((part, index) => index ? part[0].toUpperCase() + part.slice(1) : part).join('') + 'EventAttributes';
+  events.push({ eventId: String(eventId), eventType, [attrName]: attrs });
+}
+function activity(events, { scheduled, started, completed, name, input = [], result, attempt = 1, failure }) {
+  add(events, scheduled, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', {
+    activityId: String(scheduled), activityType: { name }, input: Array.isArray(input?.payloads) ? input : payload(input),
+    retryPolicy: { maximumAttempts: 3 }, scheduleToStartTimeout: { seconds: '10' }, startToCloseTimeout: { seconds: '30' },
+  });
+  if (started !== undefined) add(events, started, 'EVENT_TYPE_ACTIVITY_TASK_STARTED', { scheduledEventId: String(scheduled), attempt });
+  if (completed !== undefined) add(events, completed, failure
+    ? 'EVENT_TYPE_ACTIVITY_TASK_FAILED'
+    : 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED', {
+      scheduledEventId: String(scheduled), startedEventId: String(started),
+      ...(result === undefined ? {} : { result: payload(result) }),
+      ...(failure ? { failure: payload(failure) } : {}),
+    });
+}
+function historyFixture() {
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', { input: payload({
+    workflowId: 'PRIVATE-WORKFLOW', repository: 'PRIVATE/REPOSITORY', branch: 'PRIVATE/BRANCH',
+    workspaceIdentity: 'PRIVATE-IDENTITY', sessionId: 'PRIVATE-SESSION', baseSha: sha('0'), maxRepairs: 1,
+  }) });
+  add(events, 2, 'EVENT_TYPE_WORKFLOW_TASK_SCHEDULED', { attempt: 1 });
+  add(events, 3, 'EVENT_TYPE_WORKFLOW_TASK_STARTED', { scheduledEventId: '2', attempt: 1 });
+  add(events, 4, 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED', { scheduledEventId: '2', startedEventId: '3' });
+  activity(events, { scheduled: 5, started: 6, completed: 7, name: 'readCandidate', attempt: 2,
+    input: payloadArgs({ workflowId: 'PRIVATE-WORKFLOW', baseSha: sha('0'), sessionId: 'PRIVATE-SESSION' }, sha('0')),
+    result: { sha: sha('a'), reportId: 'PRIVATE-REPORT' } });
+  activity(events, { scheduled: 8, started: 9, completed: 10, name: 'publishCandidate',
+    input: payloadArgs({ repository: 'PRIVATE/REPOSITORY' }, sha('a')), result: { pr: 42, head: sha('a') } });
+  activity(events, { scheduled: 11, started: 12, completed: 13, name: 'inspectCandidate',
+    input: payloadArgs({}, 42, sha('a')), result: { status: 'passed', head: sha('a'), checkUrl: 'https://private/path', summary: 'PRIVATE MESSAGE' } });
+  activity(events, { scheduled: 14, started: 15, completed: 16, name: 'sendFeedback',
+    input: payloadArgs({}, { key: 'PRIVATE-KEY', sha: sha('a'), pr: 42, checkUrl: 'https://private/path', summary: 'PRIVATE MESSAGE' }),
+    result: { messageId: 'PRIVATE-MESSAGE-ID' } });
+  add(events, 17, 'EVENT_TYPE_TIMER_STARTED', { timerId: 'PRIVATE-TIMER', startToFireTimeout: { seconds: '5' } });
+  add(events, 18, 'EVENT_TYPE_TIMER_FIRED', { startedEventId: '17' });
+  add(events, 19, 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED', { acceptedRequest: { input: {
+    name: 'approve', args: payload([{ repository: 'PRIVATE/REPOSITORY', pr: 42, sha: sha('a'), decisionId: 'PRIVATE-DECISION' }]),
+  } } });
+  activity(events, { scheduled: 20, started: 21, completed: 22, name: 'mergeCandidate',
+    input: payloadArgs({ approval: { repository: 'PRIVATE/REPOSITORY', pr: 42, sha: sha('a'), decisionId: 'PRIVATE-DECISION' } }, 42, sha('a')),
+    result: { mergeSha: sha('f') } });
+  add(events, 23, 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED', { acceptedEventId: '19', outcome: { success: payload({ mergeSha: sha('f') }) } });
+  add(events, 24, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', { result: payload({ phase: 'merged' }) });
+  return { events: events.reverse() };
+}
+function adapterObservations() {
+  return {
+    '5': [
+      { title: '读取工作树绑定', input: { workflowId: 'PRIVATE-WORKFLOW' }, decision: '返回模拟身份与项目绑定', output: {
+        simulated: true, identityMatched: true, repositoryMatched: true, worktreeMatched: true,
+        path: '/PRIVATE/PATH', sessionId: 'PRIVATE-SESSION',
+      } },
+      { title: '列举会话数', input: { workflowId: 'PRIVATE-WORKFLOW' }, decision: '返回唯一模拟会话', output: {
+        simulated: true, count: 1, matchingCount: 1, worktreeBoundCount: 1,
+      } },
+      { title: '回读会话位置', input: { workflowId: 'PRIVATE-WORKFLOW' }, decision: '返回模拟工作树位置', output: {
+        simulated: true, sessionMatched: true, worktreePlaceCount: 1, matchingWorktreePlaceCount: 1,
+      } },
+      { title: '读取 Git HEAD', input: { workflowId: 'PRIVATE-WORKFLOW' }, decision: '返回模拟候选 SHA', output: { simulated: true, sha: sha('a'), shaMatches: true } },
+      { title: '适配器候选判定', input: { workflowId: 'PRIVATE-WORKFLOW', previousSha: sha('0'), proposedSha: sha('a') }, decision: '适配器返回候选', output: {
+        simulated: true, status: 'accepted', candidateSha: sha('a'), reportId: 'PRIVATE-REPORT',
+      } },
+    ],
+    '20': [
+      { title: '执行真实候选合并门禁', input: {
+        workflowId: 'PRIVATE-WORKFLOW', repository: 'PRIVATE/REPOSITORY', pr: 42, candidateSha: sha('a'),
+        approvalPresent: true, approvalRepositoryMatched: true, approvalPrMatched: true,
+        approvalShaMatched: true, decisionIdPresent: true, headSource: 'local-fixture', ciSource: 'local-fixture',
+      }, decision: '门禁准入', output: {
+        simulated: true, verdict: 'eligible', headMatchesCandidate: true, ciStatus: 'passed', ciHeadMatchesCandidate: true,
+      } },
+      { title: '反例探针：过期候选 SHA', input: { workflowId: 'PRIVATE-WORKFLOW', repository: 'PRIVATE/REPOSITORY', pr: 42, candidateSha: sha('a') }, decision: '探针观察到预期拒绝', output: { simulated: true, probe: '过期 SHA', expected: 'stale-candidate', verdict: 'stale-candidate' } },
+      { title: '反例探针：缺少人工授权', input: { workflowId: 'PRIVATE-WORKFLOW', repository: 'PRIVATE/REPOSITORY', pr: 42, candidateSha: sha('a') }, decision: '探针观察到预期拒绝', output: { simulated: true, probe: '未授权', expected: 'missing-approval', verdict: 'missing-approval' } },
+      { title: '反例探针：CI 未通过', input: { workflowId: 'PRIVATE-WORKFLOW', repository: 'PRIVATE/REPOSITORY', pr: 42, candidateSha: sha('a') }, decision: '探针观察到预期拒绝', output: { simulated: true, probe: '失败 CI', expected: 'unverified-candidate', verdict: 'unverified-candidate' } },
+    ],
+  };
+}
+
+const environment = { mode: 'local-mock', domain: 'fixture', engine: 'Temporal' };
+
+test('projects every Temporal event in numeric order with linked business facts and technical task rows', () => {
+  const history = historyFixture();
+  const trace = projectLayerTrace({ history, state: { phase: 'merged' }, environment, scenario: 'PRIVATE-SCENARIO' });
+  assert.equal(trace.coverage, 'history');
+  assert.equal(trace.phase, 'merged');
+  assert.deepEqual(trace.rows.map(row => row.eventId), Array.from({ length: 24 }, (_, index) => String(index + 1)));
+  assert.equal(trace.rows.length, history.events.length);
+  assert.ok(trace.rows.filter(row => row.stage.startsWith('workflow-task-')).every(row => row.technical));
+  const read = trace.rows.find(row => row.eventId === '7');
+  assert.equal(read.layer, 'pattern');
+  assert.equal(read.input.previousSha, sha('0'));
+  assert.equal(read.output.candidateSha, sha('a'));
+  assert.deepEqual(read.relatedEventIds, ['5', '6']);
+  assert.equal(read.evidence, 'simulation');
+  const publish = trace.rows.find(row => row.eventId === '10');
+  assert.equal(publish.layer, 'domain');
+  assert.equal(publish.output.pr, 42);
+  assert.match(publish.decision, /请求候选 SHA 一致/);
+  const inspect = trace.rows.find(row => row.eventId === '13');
+  assert.equal(inspect.output.ciStatus, 'passed');
+  assert.equal(inspect.output.headSha, sha('a'));
+  const feedback = trace.rows.find(row => row.eventId === '16');
+  assert.equal(feedback.output.receiptPresent, true);
+  assert.equal(feedback.layer, 'pattern');
+  const timer = trace.rows.find(row => row.eventId === '17');
+  assert.equal(timer.output.intervalSeconds, 5);
+  assert.deepEqual(timer.relatedEventIds, ['18']);
+  const timerFired = trace.rows.find(row => row.eventId === '18');
+  assert.deepEqual(timerFired.relatedEventIds, ['17']);
+  const merge = trace.rows.find(row => row.eventId === '22');
+  assert.equal(merge.layer, 'domain');
+  assert.equal(merge.input.approvalSha, sha('a'));
+  assert.equal(merge.output.mergeSha, sha('f'));
+  assert.match(merge.decision, /adapter 内部授权校验不由此历史证明/);
+  const update = trace.rows.find(row => row.eventId === '23');
+  assert.equal(update.output.mergeSha, sha('f'));
+  const serialized = JSON.stringify(trace);
+  for (const secret of ['PRIVATE-WORKFLOW', 'PRIVATE/REPOSITORY', 'PRIVATE/BRANCH', 'PRIVATE-SESSION', 'PRIVATE-REPORT', 'PRIVATE-KEY', 'PRIVATE-MESSAGE', 'PRIVATE-DECISION', 'private/path']) {
+    assert.equal(serialized.includes(secret), false, `must omit ${secret}`);
+  }
+});
+
+test('attaches measured adapter observations with safe, checkable values including all three gate counterexamples', () => {
+  const trace = projectLayerTrace({ history: historyFixture(), state: { phase: 'merged' }, environment, adapterObservations: adapterObservations() });
+  const candidate = trace.rows.find(row => row.eventId === '7');
+  assert.equal(candidate.evidence, 'adapter');
+  assert.equal(candidate.details.length, 5);
+  assert.equal(candidate.details[0].title, '读取工作树绑定');
+  assert.deepEqual(candidate.details[0].output, { simulated: true, identityMatched: true, repositoryMatched: true, worktreeMatched: true });
+  assert.equal(candidate.details[1].title, '列举会话数');
+  assert.deepEqual(candidate.details[1].output, { simulated: true, count: 1, matchingCount: 1, worktreeBoundCount: 1 });
+  assert.equal(candidate.details[2].title, '回读会话位置');
+  assert.deepEqual(candidate.details[2].output, { simulated: true, sessionMatched: true, worktreePlaceCount: 1, matchingWorktreePlaceCount: 1 });
+  assert.deepEqual(candidate.details[3].output, { simulated: true, sha: sha('a'), shaMatches: true });
+  assert.deepEqual(candidate.details[4].input, { previousSha: sha('0'), proposedSha: sha('a') });
+  const merge = trace.rows.find(row => row.eventId === '22');
+  assert.equal(merge.evidence, 'adapter');
+  assert.deepEqual(merge.details[0].output, {
+    simulated: true, verdict: 'eligible', headMatchesCandidate: true, ciStatus: 'passed', ciHeadMatchesCandidate: true,
+  });
+  assert.equal(merge.details[0].input.decisionIdPresent, true);
+  assert.deepEqual(merge.details.slice(1).map(detail => [detail.output.expected, detail.output.verdict]), [
+    ['stale-candidate', 'stale-candidate'],
+    ['missing-approval', 'missing-approval'],
+    ['unverified-candidate', 'unverified-candidate'],
+  ]);
+  const serialized = JSON.stringify(trace);
+  for (const secret of ['PRIVATE-WORKFLOW', 'PRIVATE-REPOSITORY', 'PRIVATE/PATH', 'PRIVATE-SESSION', 'PRIVATE-REPORT', 'PRIVATE-DECISION']) {
+    assert.equal(serialized.includes(secret), false, `must omit ${secret}`);
+  }
+});
+
+test('keeps failed, timed out, cancelled-pending, missing-result, unknown activity and retry facts distinct', () => {
+  const events = [];
+  activity(events, { scheduled: 1, started: 2, completed: 4, name: 'sendFeedback', attempt: 3,
+    input: payloadArgs({}, { sha: sha('b'), pr: 8, summary: 'secret' }), failure: { message: 'PRIVATE FAILURE' } });
+  add(events, 3, 'EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED', { scheduledEventId: '1' });
+  add(events, 5, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', { activityId: 'new', activityType: { name: 'unmappedActivity' }, retryPolicy: { maximumAttempts: 4 } });
+  add(events, 6, 'EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT', { scheduledEventId: 'missing-schedule', failure: { message: 'PRIVATE TIMEOUT' } });
+  add(events, 7, 'EVENT_TYPE_TIMER_FIRED', { startedEventId: 'missing-timer' });
+  const trace = projectLayerTrace({ history: { events }, environment: { mode: 'mock', domain: 'mock' } });
+  assert.match(trace.rows.find(row => row.eventId === '3').outcome, /已请求取消/);
+  assert.equal(trace.rows.find(row => row.eventId === '3').layer, 'engine');
+  const failedFeedback = trace.rows.find(row => row.eventId === '4');
+  assert.equal(failedFeedback.layer, 'pattern');
+  assert.deepEqual(failedFeedback.output, { receiptObserved: false });
+  assert.match(failedFeedback.decision, /不能证明远端是否收到/);
+  const unknownSchedule = trace.rows.find(row => row.eventId === '5');
+  assert.equal(unknownSchedule.layer, 'engine');
+  assert.equal(unknownSchedule.output.attemptLimit, 4);
+  const missingTerminal = trace.rows.find(row => row.eventId === '6');
+  assert.equal(missingTerminal.evidence, 'unknown');
+  assert.match(missingTerminal.decision, /没有该 Activity 的领域映射/);
+  assert.equal(trace.rows.find(row => row.eventId === '7').input.intervalSeconds, undefined);
+  assert.equal(JSON.stringify(trace).includes('PRIVATE FAILURE'), false);
+  assert.equal(JSON.stringify(trace).includes('PRIVATE TIMEOUT'), false);
+});
+
+test('supports protobuf numeric and camelCase event type representations and preserves unknown events', () => {
+  const history = { events: [
+    { eventId: 5, eventType: 41, workflowExecutionUpdateAcceptedEventAttributes: { acceptedRequest: { input: { name: 'approve', args: payloadArgs({ pr: 42, sha: sha('c') }) } } } },
+    { eventId: 3, eventType: 12, activityTaskCompletedEventAttributes: { scheduledEventId: '1', result: payload({ sha: sha('c') }) } },
+    { eventId: 2, eventType: 'activityTaskStarted', activityTaskStartedEventAttributes: { scheduledEventId: '1', attempt: 1 } },
+    { eventId: 1, eventType: 10, activityTaskScheduledEventAttributes: { activityId: '7', activityType: { name: 'readCandidate' }, input: payloadArgs({}, sha('0')) } },
+    { eventId: 4, eventType: 'EVENT_TYPE_FUTURE_EXPANSION', futureEventAttributes: { privateText: 'HIDE ME' } },
+  ] };
+  const trace = projectLayerTrace({ history, environment: { mode: 'simulation' } });
+  assert.deepEqual(trace.rows.map(row => row.eventId), ['1', '2', '3', '4', '5']);
+  assert.equal(trace.rows[2].output.candidateSha, sha('c'));
+  assert.equal(trace.rows[3].evidence, 'unknown');
+  assert.equal(trace.rows[4].stage, 'workflow-execution-update-accepted');
+  assert.equal(trace.rows[4].input.approvalSha, sha('c'));
+  assert.equal(JSON.stringify(trace).includes('HIDE ME'), false);
+});
+
+test('returns missing coverage without raw history and derives terminal phase when state is unavailable', () => {
+  assert.deepEqual(projectLayerTrace({ state: { phase: 'awaiting-approval' } }), { coverage: 'missing', rows: [], phase: 'awaiting-approval' });
+  assert.deepEqual(projectLayerTrace({ history: { events: [] } }), { coverage: 'missing', rows: [], phase: null });
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', { result: payload({ phase: 'merged' }) });
+  assert.equal(projectLayerTrace({ history: { events } }).phase, 'merged');
+  add(events, 2, 'EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED', {});
+  assert.equal(projectLayerTrace({ history: { events } }).phase, 'terminated');
+});

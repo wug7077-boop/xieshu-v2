@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>流程实验 · 协枢</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="layer-comparison.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./"
+        ><span class="brand-mark">枢</span
+        ><span>协枢 <small> / 实验工作台</small></span></a
+      ><span class="top-note">流程调试</span>
+    </header>
+    <main class="shell">
+      <div class="page-heading">
+        <div>
+          <h1>三层流程试验</h1>
+          <p>按执行顺序查看模式、领域与引擎各层的流程，对照两版行为。</p>
+        </div>
+        <div class="experiment-actions">
+          <div class="action-buttons">
+            <button id="refresh" class="refresh" type="button">
+              <span aria-hidden="true">↻</span> 刷新数据
+            </button>
+            <button
+              id="run-experiment"
+              class="run-experiment"
+              type="button"
+              disabled
+            >
+              运行本版试验
+            </button>
+          </div>
+          <span
+            id="experiment-status"
+            class="experiment-status"
+            role="status"
+            aria-live="polite"
+            >正在检查试验状态…</span
+          >
+        </div>
+      </div>
+      <div id="notice" class="notice" role="status" aria-live="polite"></div>
+      <div class="workspace">
+        <aside class="sidebar">
+          <div class="section-heading">
+            <div><h2>实验轮次</h2></div>
+            <span id="run-count" class="count">0</span>
+          </div>
+          <nav id="runs" aria-label="实验轮次"></nav>
+        </aside>
+        <section class="content" aria-label="实验详情">
+          <div id="main-state" class="state">正在加载实验轮次…</div>
+          <div id="content" hidden>
+            <div id="run-header"></div>
+            <div class="compare-control">
+              <label for="compare-run">对照版本</label
+              ><select id="compare-run"></select
+              ><span>选择历史轮次时，比较双方候选版本</span>
+            </div>
+            <div class="section-heading scenario-heading">
+              <div><h2>场景</h2></div>
+            </div>
+            <div id="scenarios" class="scenarios" aria-label="场景选择"></div>
+            <div id="comparison"></div>
+            <div class="section-heading timeline-heading">
+              <div><h2>三层执行流程</h2></div>
+              <span class="section-hint">按执行顺序</span>
+            </div>
+            <p class="execution-note">
+              Temporal
+              引擎实际执行；模式与领域动作的执行证据以各事件标注为准，外部响应模拟。
+            </p>
+            <div class="layer-controls">
+              <div
+                id="layer-filters"
+                class="layer-filters"
+                role="group"
+                aria-label="按层筛选"
+              >
+                <button type="button" data-layer="all" aria-pressed="true">
+                  全部</button
+                ><button
+                  type="button"
+                  data-layer="pattern"
+                  aria-pressed="false"
+                >
+                  模式层</button
+                ><button type="button" data-layer="domain" aria-pressed="false">
+                  领域层</button
+                ><button type="button" data-layer="engine" aria-pressed="false">
+                  引擎层
+                </button>
+              </div>
+              <label class="technical-toggle"
+                ><input id="technical" type="checkbox" />
+                展开引擎内部调度</label
+              >
+            </div>
+            <div
+              id="layer-comparison"
+              class="layer-comparison"
+              role="status"
+              aria-live="polite"
+            ></div>
+            <div id="timelines" class="timelines" aria-live="polite"></div>
+            <section
+              id="detail"
+              class="detail"
+              aria-label="事件详情"
+              aria-live="polite"
+              tabindex="-1"
+            ></section>
+          </div>
+        </section>
+      </div>
+    </main>
+    <footer>协枢实验工作台</footer>
+  </body>
+</html>

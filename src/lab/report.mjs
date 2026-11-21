@@ -64,7 +64,7 @@ export function renderReport(manifest) {
 *{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#182d2b;font:16px/1.6 "Source Sans 3","Noto Sans CJK SC",sans-serif}main{max-width:1050px;margin:4vh auto;padding:20px}h1{font-size:clamp(26px,5vw,44px);line-height:1.2}h2{margin:28px 0 12px}h3,h4{margin:0}a{color:#05605b}p{margin:8px 0 14px}section{background:white;padding:16px 20px;border:1px solid #d3ddda;margin:10px 0}table{border-collapse:collapse;max-width:100%}td,th{padding:6px 14px 6px 0;text-align:left;border-bottom:1px solid #ccd8d4}summary{cursor:pointer;color:#125c51}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:12px}code,small{overflow-wrap:anywhere}small{color:#475d58}ol{padding-left:1.5em}.meta{color:#435e58}footer{margin-top:20px} @media(max-width:650px){.pair{grid-template-columns:1fr}main{padding:14px}section{padding:12px}td,th{padding-right:5px}th{min-width:3em}}
 </style><main><h1>协枢 V2 迭代试验</h1>
 <p><strong>${display(manifest.status)}</strong> · ${text(manifest.startedAt)} · <a href="manifest.json">机器可读记录</a>${runLink}</p>
-<p>两版分别运行相同场景。Temporal 执行真实工作流，候选回报、GitHub 检查、反馈与批准由本地固定输入模拟。</p>
+<p>两版分别运行相同场景。Temporal 执行真实工作流；外部 Orca、GitHub 及批准输入使用本地试验数据。三层步骤记录在 manifest 中。</p>
 
 ${manifest.baseSelection ? '<p>对照来源 · ' + display(manifest.baseSelection) + '</p>' : ''}<table><thead><tr><th>版本</th><th>产品提交</th><th>试验</th><th>流程文件摘要 / 说明</th></tr></thead><tbody>${revisions}</tbody></table>
 ${manifest.reason ? '<p>' + text(manifest.reason) + '</p>' : ''}<h2>场景轨迹</h2>${scenarios}

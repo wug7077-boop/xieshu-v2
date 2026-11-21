@@ -8,12 +8,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { compareScenarios, projectScenario } from '../src/lab/trace.mjs';
+import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
 import { renderReport } from '../src/lab/report.mjs';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workflow = 'src/engine/auto-workflow.ts';
 const harness = 'test/integration/auto-workflow.integration.cjs';
+const measuredAdapters = 'test/integration/measured-activities.mjs';
 const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous'];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
 if (values.help) {
@@ -38,7 +40,7 @@ const cli = process.env.TEMPORAL_CLI || (installed ? cachedCli : 'temporal');
 const temporal = cli.includes(path.sep) ? path.resolve(cli) : cli;
 const manifest = {
   formatVersion:1, id, startedAt:stamp, status:'running', experimentCommit:controller,
-  workflow:'autoSinglePr', environment:'local-temporal-mock-activities', node:process.version,
+  workflow:'autoSinglePr', environment:'local-temporal-fixture-adapters', node:process.version,
   revisions:{base,candidate}, scenarioSet:cases, sides:{}, comparisons:{}
 };
 if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(process.env.GITHUB_REPOSITORY ?? '') &&
@@ -49,7 +51,7 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
-const sources = ['bin/experiment.mjs', harness, 'src/lab/trace.mjs','src/lab/report.mjs'];
+const sources = ['bin/experiment.mjs', harness, measuredAdapters, 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
 
 async function save() {
   const json = JSON.stringify(manifest,null,2) + '\n';
@@ -85,7 +87,7 @@ async function runSuite(cwd, runner, capture, logFile) {
   }
 }
 
-async function measure(label, revision, runnerSource) {
+async function measure(label, revision, runnerSource,adapterSource) {
   const snapshot = path.join(scratch,label);
   const capture = path.join(out,label);
   const side = {commit:revision, status:'running', scenarios:{}};
@@ -104,6 +106,7 @@ async function measure(label, revision, runnerSource) {
     const runner = path.join(snapshot,'test','integration','.iteration-driver.cjs');
     await mkdir(path.dirname(runner),{recursive:true});
     await writeFile(runner,runnerSource,{flag:'wx'});
+    await writeFile(path.join(snapshot,measuredAdapters),adapterSource);
     await exec('npm',['ci','--ignore-scripts','--prefer-offline','--no-audit','--no-fund'],
       {cwd:snapshot,timeout:150_000,maxBuffer:4*1024*1024});
     const failure = await runSuite(snapshot,runner,capture,path.join(capture,'runner.log'));
@@ -118,6 +121,7 @@ async function measure(label, revision, runnerSource) {
           const record = JSON.parse(raw);
           if (record.scenario !== scenario) throw new Error('场景 ID 不符');
           const row = projectScenario(record);
+          row.layerTrace = projectLayerTrace({...record,environment:manifest.environment});
           row.captureSha256 = hash(raw);
           row.captureFile = label + '/' + scenario + '.json';
           side.scenarios[scenario] = row;
@@ -138,12 +142,13 @@ try {
   console.log('试验报告目录 ' + out);
   try {
     const runnerSource = await readFile(path.join(root,harness));
-    manifest.fixtureSha256 = hash(runnerSource);
+    const adapterSource = await readFile(path.join(root,measuredAdapters));
+    manifest.fixtureSha256 = hash(Buffer.concat([runnerSource,Buffer.from([0]),adapterSource]));
     await save();
     manifest.temporal = (await exec(temporal,['--version'],{timeout:10_000})).stdout.trim();
     for (const [label,revision] of [['base',base],['candidate',candidate]]) {
       console.log(label + ' ' + revision);
-      await measure(label,revision,runnerSource);
+      await measure(label,revision,runnerSource,adapterSource);
       await save();
     }
     for (const scenario of cases) {
