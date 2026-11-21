@@ -2,6 +2,14 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 现行单 PR 入口签收 · Claude 实际交付 · 2026-11-21
+
+控制端从主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 运行 `npm run task`，使用 `profiles/pilot.json`。任务 `v2-claude-sum-iterable-01` 绑定一棵从试点仓库 `main` 创建的 Orca 工作树和一个 Claude 结构化会话。Claude 在原会话回报完整候选 SHA，为可迭代数值序列实现 `sumIterable` 并补充三个用例。[运行索引及原始证据摘要](history/claude-task-signoff.json) · [实际试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
+
+同一个 `autoSinglePr` 执行取得候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d`（#7），发布 PR（#13），回读绿灯（#30）。用户针对该仓库、PR 和 SHA 明确批准后，操作员通过 `npm run delivery -- approve` 提交决定。Workflow 接受 Update（#37），再次确认该 SHA 的检查通过（#40），随后 `mergeCandidate` 返回 GitHub 的合并回执（#46）。Update 完成（#50）及 Workflow 终态 `merged`（#51）均记录相同合并 SHA。[候选检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44874141803) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/b68732cd78fd4b5c5c685d0206f745e7d4dabc2a)
+
+合入试点仓库的文件树与批准的候选一致。导出合并提交后，6 项测试全部通过；从主线代码离线重放全部 51 个 Temporal 历史事件通过。本轮覆盖首绿路径。控制端本地 `.xieshu/signoff/v2-claude-sum-iterable-01/` 保存 Orca 原生回执、原会话候选回报、操作员批准、完整 Temporal 历史及 GitHub 最终回读。
+
 ## 首批产品基线 · 2026-11-21
 
 五个产品 PR 已依次合入 `wug7077-boop/xieshu-v2` 的 `main`，逐次核对过合入文件树与批准的候选。最后一项合入后的产品基线为 `36b967b2ab09c13a4f6bb16c4e64197d5291e1d7`。[基线提交](https://github.com/wug7077-boop/xieshu-v2/commit/36b967b2ab09c13a4f6bb16c4e64197d5291e1d7)

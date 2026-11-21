@@ -1,0 +1,99 @@
+{
+  "workflowId": "v2-claude-sum-iterable-01",
+  "runId": "01a1fcb8-80aa-7427-9b76-e7db19e5d00b",
+  "controllerCommit": "3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc",
+  "entrypoint": "npm run task",
+  "profile": "profiles/pilot.json",
+  "profileDigest": "43d2c902036bd66b3fd3357eb0ba6bfe3b8aebc1871c2624a7b5d9448d80faea",
+  "binding": {
+    "agent": "claude",
+    "sessionKind": "structured",
+    "prompt": "journaled",
+    "workspaceFingerprint": "0119d0c09abe",
+    "sessionFingerprint": "3c97e964e9c8",
+    "branch": "pilot/claude-sum-iterable-01",
+    "initialHead": "726b99276c9c0b290eef1ec05ed8b25a3bed8cda"
+  },
+  "repository": "wug7077-boop/xieshu-v2-pilot",
+  "pr": "https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4",
+  "targetBranch": "main",
+  "candidateSha": "349b0227e705acd7011f00e5f9feccafdc9d2d4d",
+  "ci": "https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44874141803",
+  "requiredJob": "candidate-test",
+  "decisionId": "v2-claude-sum-iterable-01-pr4-349b0227e705",
+  "mergeSha": "b68732cd78fd4b5c5c685d0206f745e7d4dabc2a",
+  "events": [
+    {
+      "eventId": 1,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "workflowType": "autoSinglePr"
+    },
+    {
+      "eventId": 7,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "scheduledEventId": 5,
+      "activity": "readCandidate",
+      "candidateSha": "349b0227e705acd7011f00e5f9feccafdc9d2d4d"
+    },
+    {
+      "eventId": 13,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "scheduledEventId": 11,
+      "activity": "publishCandidate",
+      "pr": 4,
+      "head": "349b0227e705acd7011f00e5f9feccafdc9d2d4d"
+    },
+    {
+      "eventId": 30,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "scheduledEventId": 28,
+      "activity": "inspectCandidate",
+      "status": "passed"
+    },
+    {
+      "eventId": 37,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "update": "approve",
+      "decisionId": "v2-claude-sum-iterable-01-pr4-349b0227e705"
+    },
+    {
+      "eventId": 40,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "scheduledEventId": 38,
+      "activity": "inspectCandidate",
+      "status": "passed",
+      "head": "349b0227e705acd7011f00e5f9feccafdc9d2d4d"
+    },
+    {
+      "eventId": 46,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "scheduledEventId": 44,
+      "activity": "mergeCandidate",
+      "mergeSha": "b68732cd78fd4b5c5c685d0206f745e7d4dabc2a"
+    },
+    {
+      "eventId": 50,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "acceptedEventId": 37,
+      "mergeSha": "b68732cd78fd4b5c5c685d0206f745e7d4dabc2a"
+    },
+    {
+      "eventId": 51,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+      "phase": "merged",
+      "mergeSha": "b68732cd78fd4b5c5c685d0206f745e7d4dabc2a"
+    }
+  ],
+  "eventCount": 51,
+  "offlineReplay": "passed",
+  "rawEvidenceSha256": {
+    "orca-create.json": "36fa328aeb17224131252769091a88446491849ae7010ca3212196660e55377e",
+    "session-candidate.json": "169bdf41edb54dc834ece35f6125a40ca0eff8f99baaaec08cde509f35cefd29",
+    "history-final.json": "624453897d163a0ea220236cca0cb23a0bc04415184a88993f0ad7f9632eb09c",
+    "describe-final.json": "39885ff28c0f4137d0216a3bc7904a4f981fb420278055b7eb77bdc4ea3b4eb9",
+    "state-final.json": "9ac6002eabed8350ab1aa4fee1f41a9c4ce8732aa06ecdfd3def721d1fe24fc6",
+    "update-result.json": "81fa0da5365301cbcd8613098855773ae304e4308ddfc0093238fec9cba388ee",
+    "github-final.json": "94929fb85b8aaa1c5aa2b044d8e39348361c7cc916ce46d613de2c3df6cde469",
+    "candidate-ci.json": "8eed496b879179124dc3094ea6eb6e1bc7272200f466606ddadd6fc277344d8e"
+  }
+}
