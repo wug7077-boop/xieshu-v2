@@ -188,7 +188,7 @@
       case "activity-reconcileInitialPublication-completed": {
         const number = output.readNumber == null ? "" : "第 " + output.readNumber + " 次回读";
         if (output.status === "confirmed" && pr != null && candidateId)
-          return number + "确认唯一的 " + target + " 指向获批候选 " + candidateId + "，可以继续检查 CI。";
+          return number + "确认唯一的 " + target + " 指向原任务的候选 " + candidateId + "，可以继续检查 CI。";
         if (output.status === "conflict") return number + "发现 PR 与原任务绑定冲突，等待人工核对。";
         return number + "尚未取得唯一匹配的 PR，原 Run 继续等待。";
       }

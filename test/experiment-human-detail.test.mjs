@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
-test('阅读视图能展开嵌套字段并点回原合并批准', async () => {
+async function humanDetail() {
   const script = await readFile(new URL('../packages/experiment-workbench/client/experiment-human-detail.js', import.meta.url), 'utf8');
   const labels = [];
   const buttons = [];
@@ -19,6 +19,11 @@ test('阅读视图能展开嵌套字段并点回原合并批准', async () => {
   }
   const window = {};
   runInNewContext(script, { window, el, layerNames: { engine: '引擎层' }, eventStatus: () => el('span') });
+  return { window, labels, buttons };
+}
+
+test('阅读视图能展开嵌套字段并点回原合并批准', async () => {
+  const { window, labels, buttons } = await humanDetail();
   let opened;
   window.renderExperimentHumanDetail({
     row: { layer: 'engine', stage: 'recovery-reconciliation', eventId: '43', relatedEventIds: ['26'],
@@ -28,4 +33,14 @@ test('阅读视图能展开嵌套字段并点回原合并批准', async () => {
   for (const text of ['决定编号', 'original-decision', '#26']) assert.ok(labels.includes(text), text);
   buttons[0].click();
   assert.equal(opened, '26');
+});
+
+test('首次找到原 PR 仅确认候选身份，CI 和批准仍在后续步骤', async () => {
+  const { window, labels } = await humanDetail();
+  window.renderExperimentHumanDetail({
+    row: { layer: 'domain', stage: 'activity-reconcileInitialPublication-completed', eventId: '36',
+      input: { candidateSha: 'a'.repeat(40) }, output: { status: 'confirmed', pr: 51, head: 'a'.repeat(40), readNumber: 2 } },
+    eventLabel: '#36', display: {}, canOpenRelated: () => false,
+  });
+  assert.ok(labels.includes('第 2 次回读确认唯一的 PR #51 指向原任务的候选 aaaaaaaa，可以继续检查 CI。'));
 });
