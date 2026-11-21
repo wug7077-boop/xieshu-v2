@@ -10,6 +10,13 @@ const activityLayers = new Map([
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'],
   ['publishCandidate', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'],
 ]);
+
+export function historyEventLayer(type, activity) {
+  const suffix = type.replace(/^EVENT_TYPE_/, '');
+  if (!suffix.startsWith('ACTIVITY_TASK_') || suffix === 'ACTIVITY_TASK_SCHEDULED'
+      || suffix === 'ACTIVITY_TASK_STARTED' || suffix === 'ACTIVITY_TASK_CANCEL_REQUESTED') return 'engine';
+  return activityLayers.get(activity) ?? 'engine';
+}
 const allowedDetailKeys = new Set([
   'baseSha', 'previousSha', 'proposedSha', 'candidateSha', 'approvedSha', 'approvalSha', 'headSha', 'head', 'sha',
   'pr', 'prNumber', 'ciStatus', 'status', 'phase', 'outcome', 'attempt', 'maximumAttempts', 'maxRepairs',
@@ -140,6 +147,9 @@ function safeInt(value) {
   return undefined;
 }
 function durationSeconds(value) {
+  // Temporal CLI history uses the protobuf JSON duration format.
+  if (typeof value === 'string' && /^\d{1,12}(?:\.\d{1,9})?s$/.test(value))
+    return Number(value.slice(0, -1));
   if (!isObject(value) || (!Object.hasOwn(value, 'seconds') && !Object.hasOwn(value, 'nanos'))) return undefined;
   const seconds = Number(value.seconds ?? 0);
   const nanos = Number(value.nanos ?? 0);
@@ -349,10 +359,7 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     ? safeInt(attrs.attempt)
     : starts.map(start => safeInt(eventAttrs(start).attempt)).filter(value => value !== undefined).at(-1)
       ?? safeInt(eventAttrs(maps.eventById.get(eventRefs(attrs.startedEventId)[0]) ?? {}).attempt);
-  const layer = type === 'ACTIVITY_TASK_SCHEDULED' || type === 'ACTIVITY_TASK_STARTED'
-    || type === 'ACTIVITY_TASK_CANCEL_REQUESTED'
-    ? 'engine'
-    : activityLayers.get(activity) ?? 'engine';
+  const layer = historyEventLayer(type, activity);
   const label = activityLabel(activity);
   const stageSuffix = type.replace('ACTIVITY_TASK_', '').toLowerCase().replaceAll('_', '-');
   if (type === 'ACTIVITY_TASK_SCHEDULED') {
@@ -645,25 +652,44 @@ function feedbackRecoveryRow(observation, maps, events) {
 }
 
 /** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations } = {}) {
+function historyProjection(history, environment, adapterObservations) {
   const ordered = orderEvents(history?.events);
   const events = ordered.map(item => item.event);
   const maps = pairedActivityMaps(events);
   const timerMaps = timerPairMaps(events);
-  const eventById = new Map(events.map(event => [eventId(event), event]).filter(([id]) => id));
   const simulated = simulationMode(environment);
-  const rows = [];
-  for (const event of events) {
+  function rowFor(event) {
     const type = canonicalType(event);
-    let row;
-    if (type.startsWith('WORKFLOW_TASK_')) row = projectWorkflowTask(event, type);
-    else if (type.startsWith('ACTIVITY_TASK_')) row = projectActivityRow(event, type, maps, adapterObservations, simulated);
-    else if (type.startsWith('TIMER_')) row = projectTimerRow(event, type, timerMaps);
-    else if (type.startsWith('WORKFLOW_EXECUTION_UPDATE_')) row = projectUpdateRow(event, type, eventById);
-    else if (type.startsWith('WORKFLOW_EXECUTION_')) row = projectLifecycleRow(event, type, environment, eventById);
-    else row = projectGeneric(event, type);
-    rows.push(row);
+    if (type.startsWith('WORKFLOW_TASK_')) return projectWorkflowTask(event, type);
+    if (type.startsWith('ACTIVITY_TASK_')) return projectActivityRow(event, type, maps, adapterObservations, simulated);
+    if (type.startsWith('TIMER_')) return projectTimerRow(event, type, timerMaps);
+    if (type.startsWith('WORKFLOW_EXECUTION_UPDATE_')) return projectUpdateRow(event, type, maps.eventById);
+    if (type.startsWith('WORKFLOW_EXECUTION_')) return projectLifecycleRow(event, type, environment, maps.eventById);
+    return projectGeneric(event, type);
   }
+  return { events, maps, rowFor };
+}
+
+export function projectHistoryStep(history, id) {
+  const { maps, rowFor } = historyProjection(history);
+  const event = maps.eventById.get(String(id));
+  if (!event) return null;
+  const { layer, input, output, relatedEventIds, decision } = rowFor(event);
+  const step = { layer, input, decision, output, relatedEventIds };
+  // The signed delivery also exposes its verified binding and decision ID.
+  // Use the recorded action here instead of the experiment archive's coverage note.
+  if (canonicalType(event) === 'WORKFLOW_EXECUTION_STARTED')
+    step.decision = 'Temporal 使用任务的启动参数创建这次 Workflow 执行。';
+  if (canonicalType(event) === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' && input.updateName === 'approve')
+    step.decision = input.pr && input.approvalSha
+      ? 'Workflow 已接受合并批准请求。该请求记录了获批的 PR 和完整候选 SHA。'
+      : 'Workflow 已接受合并批准请求。';
+  return step;
+}
+
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations } = {}) {
+  const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
+  const rows = events.map(rowFor);
   for (const observation of Array.isArray(recoveryObservations) ? recoveryObservations : []) {
     const row = feedbackRecoveryRow(observation, maps, events);
     if (row) rows.push(row);

@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
 import {
   projectDeliveryEvent,
   temporalEventDetail,
@@ -363,8 +364,8 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
       const { index, history } = loaded;
       const { readback, sources } = await loadSources(loaded);
       const rows = temporalTimeline(history, index);
-      for (const { key, source, time, title, highlighted } of sources)
-        rows.push({ key, source, time, title, highlighted });
+      for (const { key, displayId, layer, source, time, title, highlighted, presentation } of sources)
+        rows.push({ key, displayId, layer, source, time, title, highlighted, presentation });
       return {
         ...index,
         evidenceSource: history ? 'history' : 'index',
@@ -386,7 +387,10 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
         return { key, source, time, fields, evidenceFile };
       }
       const eventNumber = Number(key);
-      if (history) return temporalEventDetail(history, index, eventNumber);
+      if (history) {
+        const detail = temporalEventDetail(history, index, eventNumber);
+        return { ...detail, step: projectHistoryStep(history, eventNumber) };
+      }
       const row = index.events.find((event) => event.eventId === eventNumber);
       if (!row) throw problem(404, '没有此交付事件');
       const { eventId, eventType, ...fields } = row;

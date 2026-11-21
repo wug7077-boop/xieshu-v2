@@ -29,8 +29,163 @@ function utcTime(value, file) {
   return value;
 }
 
+function presentation(source, key, fields) {
+  if (source === 'orca') {
+    const records = {
+      'orca-worktree-created': {
+        icon: '✓',
+        status: '已创建',
+        tone: 'success',
+        description: 'Orca 为本任务创建了已绑定的工作树。',
+      },
+      'orca-session-bound': {
+        icon: '↩',
+        status: '已回执',
+        tone: 'info',
+        description: 'Orca 返回了已绑定会话的启动回执。',
+      },
+      'orca-candidate-reported': {
+        icon: '✓',
+        status: '已回报',
+        tone: 'success',
+        description: '原会话回报了与本次签收一致的候选 SHA。',
+      },
+    };
+    return records[key] ?? {
+      icon: '•',
+      status: '已记录',
+      tone: 'neutral',
+      description: '已记录与此任务绑定的 Orca 信息。',
+    };
+  }
+
+  if (source !== 'github') {
+    return {
+      icon: '•',
+      status: '已记录',
+      tone: 'neutral',
+      description: '已记录来源信息。',
+    };
+  }
+
+  const conclusion = fields.conclusion;
+  if (key === 'github-merged') {
+    return {
+      icon: '◆',
+      status: '已合并',
+      tone: 'success',
+      description: 'GitHub 回读确认该候选已合入目标分支。',
+    };
+  }
+  if (key === 'github-check-started') {
+    return {
+      icon: '▶',
+      status: '已开始',
+      tone: 'info',
+      description: 'GitHub 已开始本次候选要求的检查。',
+    };
+  }
+  if (key === 'github-check-step-' + fields.stepNumber) {
+    if (!conclusion) {
+      return {
+        icon: '▶',
+        status: '进行中',
+        tone: 'info',
+        description: '该检查步骤已开始，尚无完成结论。',
+      };
+    }
+  }
+  if (key === 'github-check-completed' || conclusion) {
+    const results = {
+      success: {
+        icon: '✓',
+        status: '已通过',
+        tone: 'success',
+        description: 'GitHub 记录该检查成功完成。',
+      },
+      failure: {
+        icon: '×',
+        status: '失败',
+        tone: 'danger',
+        description: 'GitHub 记录该检查执行失败。',
+      },
+      neutral: {
+        icon: '•',
+        status: '已结束',
+        tone: 'neutral',
+        description: 'GitHub 记录该检查结束，结论为 neutral。',
+      },
+      cancelled: {
+        icon: '⊘',
+        status: '已取消',
+        tone: 'waiting',
+        description: 'GitHub 记录该检查被取消。',
+      },
+      skipped: {
+        icon: '↷',
+        status: '已跳过',
+        tone: 'waiting',
+        description: 'GitHub 记录该检查被跳过。',
+      },
+      timed_out: {
+        icon: '⌛',
+        status: '超时',
+        tone: 'danger',
+        description: 'GitHub 记录该检查执行超时。',
+      },
+      action_required: {
+        icon: '!',
+        status: '需处理',
+        tone: 'waiting',
+        description: 'GitHub 记录该检查仍需人工处理。',
+      },
+      stale: {
+        icon: '!',
+        status: '已过期',
+        tone: 'waiting',
+        description: 'GitHub 记录该检查结论已过期。',
+      },
+      startup_failure: {
+        icon: '×',
+        status: '启动失败',
+        tone: 'danger',
+        description: 'GitHub 记录该检查启动失败。',
+      },
+    };
+    if (results[conclusion]) return results[conclusion];
+  }
+  return {
+    icon: '•',
+    status: '已记录',
+    tone: 'neutral',
+    description: '已记录 GitHub 检查信息。',
+  };
+}
+
+// These labels identify external receipts within a delivery, independently of
+// the available artifacts and the order in which the UI filters the timeline.
+const receiptLabels = {
+  'orca-worktree-created': 'Orca #1',
+  'orca-session-bound': 'Orca #2',
+  'orca-candidate-reported': 'Orca #3',
+  'github-check-started': 'GitHub #1',
+  'github-check-completed': 'GitHub #2',
+  'github-merged': 'GitHub #3',
+};
+
 function entry(source, evidenceFile, key, title, time, fields) {
-  return { key, source, title, time, highlighted: false, fields, evidenceFile };
+  return {
+    key,
+    displayId: fields.stepNumber == null ? receiptLabels[key] : 'GitHub #1.' + fields.stepNumber,
+    layer: source === 'orca' ? 'pattern' : 'domain',
+    source,
+    title,
+    time,
+    highlighted: false,
+    fields,
+    evidenceFile,
+    presentation: presentation(source, key, fields),
+  };
 }
 
 function launchEvents(index, receipt) {

@@ -100,6 +100,18 @@ test('external records keep their source times and project only the bound candid
   assert.equal(timeline[2].fields.candidateSha, sha);
   assert.equal(timeline[4].fields.conclusion, 'success');
   assert.equal(timeline[5].fields.mergeSha, index.mergeSha);
+  assert.deepEqual(timeline.map(({ presentation: state }) => [state.icon, state.status, state.tone]), [
+    ['✓', '已创建', 'success'],
+    ['↩', '已回执', 'info'],
+    ['✓', '已回报', 'success'],
+    ['▶', '已开始', 'info'],
+    ['✓', '已通过', 'success'],
+    ['◆', '已合并', 'success'],
+  ]);
+  assert.equal(
+    timeline[4].presentation.description,
+    'GitHub 记录该检查成功完成。',
+  );
   assert.equal(
     timeline.every(
       (row) => row.highlighted === false && row.evidenceFile.endsWith('.json'),
@@ -161,15 +173,24 @@ test('CI projection preserves the recorded conclusion or a still-running job', a
   const files = { 'candidate-ci.json': run };
   const job = run.jobs[1];
   job.conclusion = 'failure';
-  assert.equal((await project(files, null))[1].fields.conclusion, 'failure');
+  const [started, failed] = await project(files, null);
+  assert.equal(failed.fields.conclusion, 'failure');
+  assert.deepEqual(
+    [failed.presentation.icon, failed.presentation.status, failed.presentation.tone],
+    ['×', '失败', 'danger'],
+  );
+  assert.match(failed.presentation.description, /执行失败/);
   job.status = 'in_progress';
   delete job.completedAt;
+  const [running] = await project(files, null);
+  assert.equal(running.key, 'github-check-started');
   assert.deepEqual(
-    (await project(files, null)).map((row) => row.key),
-    ['github-check-started'],
+    [running.presentation.icon, running.presentation.status, running.presentation.tone],
+    ['▶', '已开始', 'info'],
   );
   job.status = 'queued';
   assert.deepEqual(await project(files, null), []);
+  assert.equal(started.presentation.description, 'GitHub 已开始本次候选要求的检查。');
 });
 
 test('GitHub job steps keep their original numbers, timestamp precision and safe display names', async () => {
@@ -208,10 +229,40 @@ test('GitHub job steps keep their original numbers, timestamp precision and safe
   assert.equal(rows[1].time, time);
   assert.equal(rows[1].fields.completedAt, time);
   assert.equal(rows[1].fields.conclusion, 'success');
+  assert.deepEqual(
+    [rows[1].presentation.icon, rows[1].presentation.status, rows[1].presentation.tone],
+    ['✓', '已通过', 'success'],
+  );
   assert.equal(rows[2].title, 'CI 步骤 4');
   assert.doesNotMatch(JSON.stringify(rows), /tmp|private|SECRET|HIDDEN/);
   ciRun.jobs[1].steps.push({ ...fixture, number: 3 });
   await assert.rejects(project({ 'candidate-ci.json': ciRun }, null), {
     status: 422,
   });
+});
+
+test('every recorded CI conclusion has status text that reflects its outcome', async () => {
+  const cases = [
+    ['success', '已通过', 'success'],
+    ['failure', '失败', 'danger'],
+    ['neutral', '已结束', 'neutral'],
+    ['cancelled', '已取消', 'waiting'],
+    ['skipped', '已跳过', 'waiting'],
+    ['timed_out', '超时', 'danger'],
+    ['action_required', '需处理', 'waiting'],
+    ['stale', '已过期', 'waiting'],
+    ['startup_failure', '启动失败', 'danger'],
+  ];
+  for (const [conclusion, status, tone] of cases) {
+    const run = evidence()['candidate-ci.json'];
+    run.jobs[1].conclusion = conclusion;
+    const row = (await project({ 'candidate-ci.json': run }, null)).at(-1);
+    assert.deepEqual(
+      [row.presentation.status, row.presentation.tone],
+      [status, tone],
+      conclusion,
+    );
+    assert.ok(row.presentation.icon);
+    assert.ok(row.presentation.description);
+  }
 });

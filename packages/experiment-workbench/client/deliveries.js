@@ -36,14 +36,38 @@ const fieldNames = {
   stepName: "步骤名称",
   startedAt: "开始时间",
   completedAt: "完成时间",
+  acceptedRequestSequencingEventId: "批准请求排序事件",
+  activityName: "Activity 名称",
+  approvalMatches: "批准与候选匹配",
+  approvalSha: "获批 SHA",
+  attemptLimit: "尝试次数上限",
+  baseSha: "基准 SHA",
+  candidatePresent: "存在候选",
+  checkUrlPresent: "已记录检查链接",
+  ciStatus: "CI 状态",
+  headSha: "托管端 head SHA",
+  heartbeatTimeout: "心跳超时",
+  maximumAttempts: "最大尝试次数",
+  previousFailureObserved: "已观察到前次失败",
+  previousSha: "上一候选 SHA",
+  resultPresent: "已记录结果",
+  retryLimitBounded: "重试次数有上限",
+  returnedSha: "返回的 SHA",
+  scheduleToCloseTimeout: "调度至完成超时",
+  scheduleToStartTimeout: "调度至开始超时",
+  startToCloseTimeout: "执行超时",
+  success: "执行成功",
+  updateName: "Update 名称",
+  workflowTaskTimeout: "Workflow 任务超时",
 };
 const sourceNames = {
   temporal: "Temporal",
   history: "本机 Temporal 历史",
-  index: "签收索引",
+  index: "签收索引摘要",
   orca: "Orca",
   github: "GitHub",
 };
+const layerNames = { engine: "引擎层", domain: "领域层", pattern: "模式层" };
 let record;
 let eventRequest = 0;
 let renderedFilter;
@@ -155,6 +179,10 @@ function renderRecord() {
     "　/　间隔 · 距上一条已计时记录";
   byId("delivery-notice").textContent = "";
   byId("delivery-record").hidden = false;
+  document.querySelector(".timeline-controls").hidden = false;
+  for (const button of byId("pane-switch").querySelectorAll("button"))
+    button.disabled = false;
+  showPane("events");
 }
 
 function clockParts(time) {
@@ -186,53 +214,75 @@ function intervalText(ms) {
   return `${minutes} 分 ${Math.floor((ms % 60000) / 1000)} 秒`;
 }
 
+function statusBadge(presentation) {
+  const badge = element("span");
+  badge.className = "event-state";
+  badge.dataset.tone = presentation.tone;
+  const icon = element("span", presentation.icon);
+  icon.setAttribute("aria-hidden", "true");
+  badge.append(icon, element("span", presentation.status));
+  return badge;
+}
+
+function eventName(row, heading) {
+  heading.classList.add("event-name");
+  const prefix = element(
+    "span",
+    [row.displayId, layerNames[row.layer]].filter(Boolean).join(" "),
+  );
+  prefix.className =
+    "layer-tag " + (Object.hasOwn(layerNames, row.layer) ? row.layer : "");
+  heading.replaceChildren(prefix, element("span", row.title));
+  return heading;
+}
+
 function eventLink(row, highlights) {
   const link = element("a");
   link.className = "timeline-link";
   link.dataset.event = row.key;
   link.href = pageUrl(record.workflowId, row.key, highlights);
+  link.setAttribute("aria-controls", "event-detail");
+
+  const name = eventName(row, element("strong"));
+  const heading = element("span");
+  heading.className = "event-title";
+  heading.append(name, statusBadge(row.presentation));
+  const description = element("span", row.presentation.description);
+  description.className = "event-description";
+  const meta = element("span");
+  meta.className = "timeline-meta";
   const clock = clockParts(row.time);
   const stamp = element(clock ? "time" : "span", clock?.clock || "时间未记录");
   if (clock) {
     stamp.dateTime = row.time;
     stamp.title = row.time;
   }
-  const body = element("span");
-  body.className = "timeline-action";
-  const meta = element(
-    "span",
-    [sourceNames[row.source], row.eventId && "#" + row.eventId]
-      .filter(Boolean)
-      .join(" · "),
-  );
-  meta.className = "timeline-meta";
-  if (row.highlighted) meta.append(element("b", "签收重点"));
-  body.append(meta, element("strong", row.title));
-  const gap = element("span", intervalText(row.elapsedMs));
-  gap.className = "timeline-gap";
+  const gap = element("span", "间隔 " + intervalText(row.elapsedMs));
   gap.title = "距上一条已计时记录";
-  link.append(stamp, body, gap);
+  meta.append(stamp, element("span", sourceNames[row.source]), gap);
+  if (row.highlighted) meta.append(element("b", "签收重点"));
+  link.append(heading, description, meta);
   return link;
 }
 
 function renderTimeline(highlights) {
   const grid = byId("delivery-events");
-  // Return the reusable details panel to the document before rebuilding its row.
-  byId("timeline").append(byId("event-detail"));
   grid.replaceChildren();
   rowLinks.clear();
-  let currentDay;
+  let previousHeading;
   let group;
   for (const row of record.timeline) {
     if (highlights && !row.highlighted) continue;
-    const day = clockParts(row.time)?.day || "时间未记录";
-    if (day !== currentDay) {
-      const heading = element("h3", day);
-      heading.className = "timeline-day";
+    const heading = highlights
+      ? row.presentation.group || "其他签收重点"
+      : clockParts(row.time)?.day || "时间未记录";
+    if (heading !== previousHeading) {
+      const title = element("h3", heading);
+      title.className = "timeline-day";
       group = element("ol");
-      group.setAttribute("aria-label", day);
-      grid.append(heading, group);
-      currentDay = day;
+      group.setAttribute("aria-label", heading);
+      grid.append(title, group);
+      previousHeading = heading;
     }
     const item = element("li");
     const link = eventLink(row, highlights);
@@ -244,9 +294,25 @@ function renderTimeline(highlights) {
   byId("highlight-only").checked = highlights;
 }
 
+function showPane(pane) {
+  byId("delivery-workspace").dataset.pane = pane;
+  for (const button of byId("pane-switch").querySelectorAll("button"))
+    button.setAttribute("aria-pressed", String(button.dataset.pane === pane));
+}
+
+// Keep the selected row visible for deep links, related events and browser history.
+function revealRow(link) {
+  const list = byId("delivery-events");
+  if (!list.clientHeight) return;
+  const area = list.getBoundingClientRect();
+  const row = link.getBoundingClientRect();
+  if (row.top < area.top) list.scrollTop += row.top - area.top;
+  else if (row.bottom > area.bottom) list.scrollTop += row.bottom - area.bottom;
+}
+
 function factValue(key, value, highlights) {
   if (key === "checkUrl" || key === "url" || key === "ci")
-    return githubLink(value);
+    return githubLink(value) || String(value ?? "未记录");
   if (/^(?:[a-zA-Z]+EventId|eventId)$/.test(key)) {
     const target = record.timeline.find(
       (entry) => entry.eventId === Number(value),
@@ -262,42 +328,95 @@ function factValue(key, value, highlights) {
       return link;
     }
   }
-  return typeof value === "object" ? null : value;
+  if (value == null || value === "") return "未记录";
+  if (typeof value === "object")
+    return element("pre", JSON.stringify(value, null, 2));
+  return value;
 }
 
-async function renderSelection(moveFocus = false) {
+function fieldList(fields, highlights) {
+  const list = element("dl");
+  for (const [key, value] of Object.entries(fields || {}))
+    addFact(list, fieldNames[key] || key, factValue(key, value, highlights));
+  return list;
+}
+
+function stepFacts(step, row, highlights) {
+  const section = element("section");
+  section.append(element("h4", "流程步骤"));
+  for (const [label, values] of [
+    ["输入", step.input],
+    ["判断或记录说明", step.decision || row.presentation.description],
+    ["输出", step.output],
+  ]) {
+    section.append(element("h5", label));
+    if (typeof values === "string") section.append(element("p", values));
+    else if (values && Object.keys(values).length)
+      section.append(fieldList(values, highlights));
+    else section.append(element("p", "此事件未单独记录"));
+  }
+  section.append(element("h5", "关联事件"));
+  const refs = element("div");
+  refs.className = "related-events";
+  for (const id of step.relatedEventIds || []) {
+    const value = factValue("eventId", id, highlights);
+    refs.append(value instanceof Node ? value : element("span", "#" + id));
+  }
+  if (!refs.childElementCount) refs.textContent = "此事件未单独记录";
+  section.append(refs);
+  return section;
+}
+
+async function renderSelection(openDetails = false, reveal = true) {
   const request = ++eventRequest;
   const params = new URLSearchParams(location.search);
   const key = params.get("event");
   const row = record.timeline.find((entry) => entry.key === key);
   const highlights =
-    params.get("view") === "highlights" &&
-    (!row || row.highlighted);
+    params.get("view") === "highlights" && (!row || row.highlighted);
   if (renderedFilter !== highlights) renderTimeline(highlights);
   const detail = byId("event-detail");
+  const panel = byId("event-content");
   byId("delivery-events")
     .querySelector("a[aria-current]")
     ?.removeAttribute("aria-current");
   const notice = byId("timeline-notice");
   notice.textContent = "";
+  byId("event-title").hidden = !row;
+  byId("event-description").hidden = !row;
+  byId("copy-event").hidden = !row;
+  byId("copy-event").dataset.url = row
+    ? pageUrl(record.workflowId, key).href
+    : "";
+  byId("copy-status").textContent = "";
   if (!row) {
-    detail.hidden = true;
-    if (key != null) notice.textContent = "此任务没有可回看的对应事件。";
+    const missing = key != null;
+    if (missing) notice.textContent = "此任务没有可回看的对应事件。";
     else if (!rowLinks.size)
-      notice.textContent = highlights ? "此任务没有签收重点。" : "此任务没有可回看的时间线记录。";
+      notice.textContent = highlights
+        ? "此任务没有签收重点。"
+        : "此任务没有可回看的时间线记录。";
+    byId("event-heading").textContent = "";
+    byId("detail-state").replaceChildren();
+    byId("event-description").textContent = "";
+    panel.textContent = missing
+      ? notice.textContent
+      : "从轨迹中选择事件，查看对应证据。";
+    showPane("events");
     return;
   }
   const link = rowLinks.get(row.key);
   link.setAttribute("aria-current", "true");
-  link.after(detail);
-  detail.hidden = false;
-  byId("event-heading").textContent =
-    (row.eventId ? "#" + row.eventId + " · " : "") + row.title;
-  byId("copy-status").textContent = "";
-  byId("copy-event").dataset.url = pageUrl(record.workflowId, row.key).href;
-  const panel = byId("event-content");
+  if (reveal) revealRow(link);
+  eventName(row, byId("event-heading"));
+  byId("detail-state").replaceChildren(statusBadge(row.presentation));
+  byId("event-description").textContent = row.presentation.description;
+  byId("detail-scroll").scrollTop = 0;
   panel.textContent = "正在读取事件…";
-  if (moveFocus) detail.focus();
+  if (openDetails) {
+    showPane("details");
+    if (byId("pane-switch").offsetWidth) detail.focus();
+  }
   try {
     const data = await getJson(
       "/" +
@@ -307,30 +426,41 @@ async function renderSelection(moveFocus = false) {
     );
     if (request !== eventRequest) return;
     const facts = element("dl");
+    addFact(facts, "验收环节", row.presentation.group);
     addFact(facts, "证据来源", sourceNames[data.source] || data.source);
     addFact(facts, "原件", data.evidenceFile);
     addFact(facts, "来源记录的时间", row.time || "时间未记录");
     addFact(facts, "事件类型", data.eventType);
-    for (const [name, value] of Object.entries(data.fields)) {
-      addFact(
-        facts,
-        fieldNames[name] || name,
-        factValue(name, value, highlights),
+    const evidence = element("section");
+    evidence.append(element("h4", "事件证据"), facts);
+    evidence.append(fieldList(data.fields, highlights));
+    const json = element("details");
+    json.append(
+      element("summary", "查看事件投影 JSON"),
+      element("pre", JSON.stringify(data, null, 2)),
+    );
+    if (data.step) {
+      byId("event-description").hidden = true;
+      panel.replaceChildren(
+        stepFacts(data.step, row, highlights),
+        evidence,
+        json,
       );
+    } else {
+      panel.replaceChildren(evidence, json);
     }
-    panel.replaceChildren(facts);
   } catch (error) {
     if (request === eventRequest)
       panel.textContent = "事件读取失败 · " + error.message;
   }
 }
 
-function navigate(url, focusDetail) {
+function navigate(url, openDetails, reveal = true) {
   if (url.href !== location.href) history.pushState(null, "", url.href);
-  renderSelection(focusDetail);
+  renderSelection(openDetails, reveal);
 }
 
-byId("timeline").addEventListener("click", (event) => {
+byId("delivery-workspace").addEventListener("click", (event) => {
   const link = event.target.closest("a[data-event]");
   if (
     !link ||
@@ -342,7 +472,7 @@ byId("timeline").addEventListener("click", (event) => {
   )
     return;
   event.preventDefault();
-  navigate(new URL(link.href), true);
+  navigate(new URL(link.href), true, !link.classList.contains("timeline-link"));
 });
 byId("highlight-only").addEventListener("change", (event) => {
   const highlights = event.target.checked;
@@ -358,7 +488,19 @@ byId("highlight-only").addEventListener("change", (event) => {
   );
 });
 window.addEventListener("popstate", () => {
-  if (record) renderSelection();
+  if (record)
+    renderSelection(new URLSearchParams(location.search).has("event"));
+});
+byId("pane-switch").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-pane]");
+  if (!button || button.disabled) return;
+  showPane(button.dataset.pane);
+  if (button.dataset.pane === "events") {
+    const link = rowLinks.get(
+      new URLSearchParams(location.search).get("event"),
+    );
+    if (link) revealRow(link);
+  }
 });
 byId("copy-event").addEventListener("click", async () => {
   const url = byId("copy-event").dataset.url;

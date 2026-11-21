@@ -203,11 +203,17 @@ test('时间线合并来源，保留同刻事件、纳秒顺序和可回读的�
   await archive('github-final.json', github);
   const { timeline } = await catalog.read(workflowId);
   assert.deepEqual(timeline.map((row) => row.key), ['1', 'github-merged', '2', '3', '4']);
+  assert.deepEqual(timeline.map((row) => [row.displayId, row.layer]), [
+    ['#1', 'engine'], ['GitHub #3', 'domain'], ['#2', 'engine'], ['#3', 'engine'], ['#4', 'engine'],
+  ]);
+  assert.ok(timeline.every((row) => row.presentation.icon && row.presentation.status && row.presentation.description));
   assert.deepEqual(timeline.slice(0, 4).map((row) => row.elapsedMs), [null, 0.000001, 0.0001, 0]);
   assert.deepEqual(timeline.filter((row) => row.highlighted).map((row) => row.key), ['4']);
   const event = await catalog.event(workflowId, '3');
   assert.equal(event.time, time);
   assert.equal(event.fields.scheduledEventId, 2);
+  assert.equal(event.step.layer, 'engine');
+  assert.deepEqual(event.step.relatedEventIds, ['2']);
   const receipt = await catalog.event(workflowId, 'github-merged');
   assert.equal(receipt.evidenceFile, 'github-final.json');
   assert.equal(receipt.time, github.merged_at);

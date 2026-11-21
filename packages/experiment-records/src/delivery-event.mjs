@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { historyEventLayer } from '@xieshu-v2/experiment-trace/layers';
+import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 
 const START = 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED';
 const SCHEDULE = 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED';
@@ -125,9 +127,14 @@ export function projectDeliveryEvent(history, eventId) {
   if (!Number.isSafeInteger(id) || id < 1 || !event) {
     throw Object.assign(new Error('未找到签收事件'), { status: 404 });
   }
+  return projectBusinessEvent(event, (ref) => findEvent(events, ref));
+}
+
+function projectBusinessEvent(event, lookup) {
+  const id = Number(event.eventId);
   function previous(ref, type) {
     const relatedId = integer(Number(ref));
-    const related = findEvent(events, relatedId);
+    const related = lookup(relatedId);
     if (relatedId >= id || related?.eventType !== type) invalid();
     return related;
   }
@@ -276,41 +283,62 @@ function recordedTime(event) {
   return null;
 }
 
-function timelineTitle(type, activity, update) {
+function timelineTitle(type, activity, update, presentation) {
   const suffix = match(type, /^EVENT_TYPE_[A-Z][A-Z0-9_]{0,127}$/).slice(11);
+  if (type === START && presentation.status !== '已绑定') return '启动 Workflow';
   if (type === ACCEPT && update === 'approve') return '接受候选合并批准';
-  if (type === 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED' && activity === 'mergeCandidate')
+  if (activity === 'mergeCandidate' && presentation.status === '已收到回执')
     return '取得合并回执';
   const title = types[suffix] ?? 'Temporal 事件 · ' + suffix;
   return Object.hasOwn(activityNames, activity) ? title + ' · ' + activityNames[activity] : title;
 }
 
 export function temporalTimeline(history, index) {
+  const describe = describeTemporalEvents(index, history == null);
   if (history == null) {
-    return index.events.map((event) => ({
-      key: String(event.eventId),
-      eventId: event.eventId,
-      source: 'index',
-      time: null,
-      title: timelineTitle(event.eventType, event.activity, event.update),
-      highlighted: true,
-    }));
+    return index.events.toSorted((a, b) => a.eventId - b.eventId).map((event) => {
+      const presentation = describe(event, event);
+      return {
+        key: String(event.eventId),
+        eventId: event.eventId,
+        displayId: '#' + event.eventId,
+        layer: historyEventLayer(event.eventType, event.activity),
+        source: 'index',
+        time: null,
+        title: timelineTitle(event.eventType, event.activity, event.update, presentation),
+        highlighted: true,
+        presentation,
+      };
+    });
   }
   if (!Array.isArray(history?.events)) invalid();
   const lookup = new Map(history.events.map((event) => [Number(event.eventId), event]));
+  const byId = (id) => lookup.get(id);
   const highlights = new Set(index.events.map((row) => Number(row.eventId)));
   return history.events.map((event) => {
     const id = integer(Number(event.eventId));
     const attrs = attributes(event);
-    const activity = activityName(event, attrs, (ref) => lookup.get(ref));
-    const title = timelineTitle(event.eventType, activity, attrs.acceptedRequest?.input?.name);
+    const activity = activityName(event, attrs, byId);
+    let fields;
+    if (businessEvents.has(event.eventType)) {
+      try {
+        fields = projectBusinessEvent(event, byId).fields;
+      } catch (error) {
+        // A newer or unrelated payload can still be rendered as an engine event.
+        if (error.status !== 422 || highlights.has(id)) throw error;
+      }
+    }
+    const presentation = describe(event, fields ?? { activity }, fields !== undefined);
     return {
       key: String(id),
       eventId: id,
       source: 'temporal',
+      displayId: '#' + id,
+      layer: historyEventLayer(event.eventType, activity),
       time: recordedTime(event),
-      title,
+      title: timelineTitle(event.eventType, activity, attrs.acceptedRequest?.input?.name, presentation),
       highlighted: highlights.has(id),
+      presentation,
     };
   });
 }

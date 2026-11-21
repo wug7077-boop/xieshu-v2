@@ -222,7 +222,12 @@ test('timeline lists the full history, preserves nanoseconds and highlights only
     [null, history.events[1].eventTime, history.events[2].eventTime],
   );
   assert.match(rows[1].title, /调度.*合并候选 PR/);
-  assert.deepEqual(temporalTimeline(null, index), [{ ...rows[2], source: 'index', time: null }]);
+  const [archived] = temporalTimeline(null, index);
+  assert.equal(archived.source, 'index');
+  assert.equal(archived.time, null);
+  assert.match(archived.title, /Activity 返回结果/);
+  assert.equal(archived.presentation.status, '已返回');
+  assert.equal(rows[2].presentation.status, '已收到回执');
   const detail = temporalEventDetail(history, index, 20);
   assert.deepEqual(detail.fields, {
     activity: 'mergeCandidate',
@@ -298,4 +303,56 @@ test('timer, failure, retry and unknown events retain readable metadata without 
   assert.deepEqual(detail(25), {});
   assert.doesNotMatch(JSON.stringify(history.events.map((row) => detail(row.eventId))), /private/);
   assert.match(temporalTimeline(history, index).at(-1).title, /FUTURE_EVENT/);
+});
+
+test('pre-merge rechecks follow approval for the same PR and candidate', () => {
+  const history = activity('inspectCandidate', [4, candidate], { status: 'passed', head: candidate });
+  const [first, schedule, completion] = history.events;
+  const accept = {
+    eventId: '21', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+    workflowExecutionUpdateAcceptedEventAttributes: {
+      acceptedRequest: { input: { name: 'approve', args: payloads(approval) } },
+    },
+  };
+  const job = (scheduledEventId, eventId, pr, sha, result) => [
+    { ...schedule, eventId: String(scheduledEventId), activityTaskScheduledEventAttributes: {
+      activityType: { name: 'inspectCandidate' }, input: payloads(input, pr, sha),
+    } },
+    { ...completion, eventId: String(eventId), activityTaskCompletedEventAttributes: {
+      scheduledEventId: String(scheduledEventId), result: payloads(result),
+    } },
+  ];
+  const other = 'f'.repeat(40);
+  history.events = [first, schedule, accept, completion,
+    ...job(25, 27, 4, candidate, { status: 'passed', head: candidate }),
+    ...job(28, 30, 5, candidate, { status: 'passed', head: candidate }),
+    ...job(31, 33, 4, other, { status: 'passed', head: other }),
+    ...job(34, 36, 4, candidate, { status: 'passed', head: other }),
+    ...job(37, 39, 4, candidate, { status: 'failed', head: candidate }),
+  ];
+  const rows = new Map(temporalTimeline(history, { events: [] }).map(row => [row.eventId, row.presentation]));
+  assert.equal(rows.get(1).description, '绑定会话');
+  assert.equal(rows.get(21).description, '接受指定 SHA 的批准');
+  assert.equal(rows.get(22).description, 'CI 通过'); // Scheduled before approval
+  assert.equal(rows.get(27).description, '合并前复核');
+  assert.equal(rows.get(30).description, 'CI 通过');
+  assert.equal(rows.get(33).description, 'CI 通过');
+  assert.equal(rows.get(36).status, '需核对');
+  assert.equal(rows.get(39).tone, 'danger');
+});
+
+test('engine completion, absent candidates and workflow business outcomes retain distinct states', () => {
+  const present = (history) => temporalTimeline(history, { events: [] }).at(-1).presentation;
+  assert.equal(present(activity('readCandidate', [candidate], null)).status, '等待中');
+  assert.equal(present(activity('readCandidate', [candidate], { sha: candidate })).description, '取得候选');
+  assert.equal(present(activity('readCandidate', [candidate], { invalid: true })).status, '已返回');
+  for (const [status, label] of [['pending', '待定'], ['failed', '已失败'], ['stale', '已过期']]) {
+    assert.equal(present(activity('inspectCandidate', [4, candidate], { status, head: candidate })).status, label);
+  }
+  const terminal = {
+    eventId: '8', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+    workflowExecutionCompletedEventAttributes: { result: payloads({ phase: 'reconciliation-required', attempt: 1 }) },
+  };
+  assert.equal(present({ events: [started(), terminal] }).status, '需核对');
+  assert.equal(present({ events: [{ eventId: '15', eventType: 'EVENT_TYPE_FUTURE_EVENT' }] }).status, '已记录');
 });
