@@ -23,16 +23,31 @@ const fieldNames = {
   phase: "最终状态",
   status: "检查结果",
   attempt: "尝试次数",
+  requiredJob: "必需检查",
+  conclusion: "检查结论",
+  sessionKind: "会话类型",
+  startedEventId: "启动事件",
+  workflowTaskCompletedEventId: "Workflow 任务完成事件",
+  workflowTaskScheduledEventId: "Workflow 任务调度事件",
+  timerId: "计时器 ID",
+  startToFireTimeout: "计时器时长",
+  activityId: "Activity ID",
+  stepNumber: "步骤编号",
+  stepName: "步骤名称",
+  startedAt: "开始时间",
+  completedAt: "完成时间",
 };
-const activityTitles = {
-  readCandidate: "读取会话回报的候选",
-  publishCandidate: "发布候选 PR",
-  inspectCandidate: "检查候选 CI",
-  mergeCandidate: "取得合并回执",
-  sendFeedback: "发送返修反馈",
+const sourceNames = {
+  temporal: "Temporal",
+  history: "本机 Temporal 历史",
+  index: "签收索引",
+  orca: "Orca",
+  github: "GitHub",
 };
 let record;
 let eventRequest = 0;
+let renderedFilter;
+const rowLinks = new Map();
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -69,29 +84,12 @@ async function getJson(path) {
   return result;
 }
 
-function pageUrl(workflowId, eventId) {
+function pageUrl(workflowId, key, highlights = false) {
   const url = new URL("deliveries", location.href);
   url.searchParams.set("delivery", workflowId);
-  if (eventId != null) url.searchParams.set("event", eventId);
+  if (key != null) url.searchParams.set("event", key);
+  if (highlights) url.searchParams.set("view", "highlights");
   return url;
-}
-
-function eventTitle(event) {
-  if (event.activity) return activityTitles[event.activity] || event.activity;
-  switch (event.eventType) {
-    case "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED":
-      return "启动 Workflow 并绑定会话";
-    case "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED":
-      return event.update === "approve"
-        ? "接受候选合并批准"
-        : "接受 Workflow Update";
-    case "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED":
-      return "完成 Workflow Update";
-    case "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED":
-      return "记录 Workflow 终态";
-    default:
-      return event.eventType;
-  }
 }
 
 function renderRecord() {
@@ -144,84 +142,202 @@ function renderRecord() {
       ? "已合并 · " + githubReadback.mergedAt
       : "本机缺少 GitHub 合并回读",
   );
+  const highlights = record.timeline.filter((row) => row.highlighted).length;
   byId("event-count").textContent =
-    `${events.length} 个签收节点 · ${eventCount} 个历史事件`;
+    `${record.timeline.length} 条记录 · ${highlights} 个签收重点`;
   byId("archive-source").textContent =
     record.evidenceSource === "history"
-      ? "事件详情取自本机 Temporal 历史，文件指纹已与签收索引核对。"
-      : "本机未保留 Temporal 历史，事件详情来自签收索引。";
-  for (const event of events) {
-    const item = element("li");
-    const link = element("a");
-    link.href = pageUrl(workflowId, event.eventId);
-    link.dataset.event = event.eventId;
-    link.append(
-      element("span", "#" + event.eventId),
-      element("strong", eventTitle(event)),
-    );
-    item.append(link);
-    byId("delivery-events").append(item);
-  }
+      ? `已核对全部 ${eventCount} 个 Temporal 历史事件。Orca 和 GitHub 记录单独标明来源。`
+      : `此任务共有 ${eventCount} 个 Temporal 历史事件。本机缺少历史文件，可从索引回看 ${events.length} 个签收摘要。`;
+  byId("timeline-clock").textContent =
+    "时间 · " +
+    Intl.DateTimeFormat().resolvedOptions().timeZone +
+    "　/　间隔 · 距上一条已计时记录";
   byId("delivery-notice").textContent = "";
   byId("delivery-record").hidden = false;
 }
 
-async function renderEvent(moveFocus = false) {
-  const request = ++eventRequest;
-  const requested = new URLSearchParams(location.search).get("event");
-  const event =
-    requested == null
-      ? record.events[0]
-      : record.events.find((entry) => String(entry.eventId) === requested);
-  const panel = byId("event-content");
-  for (const link of byId("delivery-events").querySelectorAll("a")) {
-    if (link.dataset.event === String(event?.eventId))
-      link.setAttribute("aria-current", "true");
-    else link.removeAttribute("aria-current");
+function clockParts(time) {
+  if (!time) return null;
+  const date = new Date(time);
+  if (!Number.isFinite(date.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const day = [
+    date.getFullYear(),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+  ].join("-");
+  const clock = [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map(pad)
+    .join(":");
+  const fraction = time.match(/T\d{2}:\d{2}:\d{2}(\.\d{1,3})/i)?.[1] || "";
+  return { day, clock: clock + fraction };
+}
+
+function intervalText(ms) {
+  if (ms == null) return "—";
+  if (ms > 0 && ms < 1) return "<1 ms";
+  if (ms < 1000) return Math.round(ms) + " ms";
+  if (ms < 60000)
+    return (
+      (ms / 1000).toLocaleString("zh-CN", { maximumFractionDigits: 3 }) + " 秒"
+    );
+  const minutes = Math.floor(ms / 60000);
+  return `${minutes} 分 ${Math.floor((ms % 60000) / 1000)} 秒`;
+}
+
+function eventLink(row, highlights) {
+  const link = element("a");
+  link.className = "timeline-link";
+  link.dataset.event = row.key;
+  link.href = pageUrl(record.workflowId, row.key, highlights);
+  const clock = clockParts(row.time);
+  const stamp = element(clock ? "time" : "span", clock?.clock || "时间未记录");
+  if (clock) {
+    stamp.dateTime = row.time;
+    stamp.title = row.time;
   }
-  byId("event-heading").textContent = event
-    ? "#" + event.eventId + " · " + eventTitle(event)
-    : "事件详情";
-  if (moveFocus) byId("event-detail").focus();
-  if (!event) {
-    panel.textContent =
-      requested == null
-        ? "此签收记录没有事件节点。"
-        : "此事件未列入该任务的签收索引。";
+  const body = element("span");
+  body.className = "timeline-action";
+  const meta = element(
+    "span",
+    [sourceNames[row.source], row.eventId && "#" + row.eventId]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  meta.className = "timeline-meta";
+  if (row.highlighted) meta.append(element("b", "签收重点"));
+  body.append(meta, element("strong", row.title));
+  const gap = element("span", intervalText(row.elapsedMs));
+  gap.className = "timeline-gap";
+  gap.title = "距上一条已计时记录";
+  link.append(stamp, body, gap);
+  return link;
+}
+
+function renderTimeline(highlights) {
+  const grid = byId("delivery-events");
+  // Return the reusable details panel to the document before rebuilding its row.
+  byId("timeline").append(byId("event-detail"));
+  grid.replaceChildren();
+  rowLinks.clear();
+  let currentDay;
+  let group;
+  for (const row of record.timeline) {
+    if (highlights && !row.highlighted) continue;
+    const day = clockParts(row.time)?.day || "时间未记录";
+    if (day !== currentDay) {
+      const heading = element("h3", day);
+      heading.className = "timeline-day";
+      group = element("ol");
+      group.setAttribute("aria-label", day);
+      grid.append(heading, group);
+      currentDay = day;
+    }
+    const item = element("li");
+    const link = eventLink(row, highlights);
+    item.append(link);
+    group.append(item);
+    rowLinks.set(row.key, link);
+  }
+  renderedFilter = highlights;
+  byId("highlight-only").checked = highlights;
+}
+
+function factValue(key, value, highlights) {
+  if (key === "checkUrl" || key === "url" || key === "ci")
+    return githubLink(value);
+  if (/^(?:[a-zA-Z]+EventId|eventId)$/.test(key)) {
+    const target = record.timeline.find(
+      (entry) => entry.eventId === Number(value),
+    );
+    if (target) {
+      const link = element("a", "#" + value);
+      link.dataset.event = target.key;
+      link.href = pageUrl(
+        record.workflowId,
+        target.key,
+        highlights && target.highlighted,
+      );
+      return link;
+    }
+  }
+  return typeof value === "object" ? null : value;
+}
+
+async function renderSelection(moveFocus = false) {
+  const request = ++eventRequest;
+  const params = new URLSearchParams(location.search);
+  const key = params.get("event");
+  const requested = record.timeline.find((row) => row.key === key);
+  const highlights =
+    params.get("view") === "highlights" &&
+    (!requested || requested.highlighted);
+  if (renderedFilter !== highlights) renderTimeline(highlights);
+  const row =
+    key == null
+      ? record.timeline.find((entry) => rowLinks.has(entry.key))
+      : requested;
+  const detail = byId("event-detail");
+  byId("delivery-events")
+    .querySelector("a[aria-current]")
+    ?.removeAttribute("aria-current");
+  const notice = byId("timeline-notice");
+  notice.textContent = "";
+  if (!row) {
+    detail.hidden = true;
+    notice.textContent =
+      key != null
+        ? "此任务没有可回看的对应事件。"
+        : highlights
+          ? "此任务没有签收重点。"
+          : "此任务没有可回看的时间线记录。";
     return;
   }
+  const link = rowLinks.get(row.key);
+  link.setAttribute("aria-current", "true");
+  link.after(detail);
+  detail.hidden = false;
+  byId("event-heading").textContent =
+    (row.eventId ? "#" + row.eventId + " · " : "") + row.title;
+  byId("copy-status").textContent = "";
+  byId("copy-event").dataset.url = pageUrl(record.workflowId, row.key).href;
+  const panel = byId("event-content");
   panel.textContent = "正在读取事件…";
+  if (moveFocus) detail.focus();
   try {
-    const path =
+    const data = await getJson(
       "/" +
-      encodeURIComponent(record.workflowId) +
-      "/events/" +
-      encodeURIComponent(event.eventId);
-    const detail = await getJson(path);
-    if (request !== eventRequest) return;
-    const source = element(
-      "p",
-      detail.source === "history"
-        ? "来源 · 本机 Temporal 历史"
-        : "来源 · 签收索引摘要",
+        encodeURIComponent(record.workflowId) +
+        "/events/" +
+        encodeURIComponent(row.key),
     );
-    source.className = "delivery-origin";
+    if (request !== eventRequest) return;
     const facts = element("dl");
-    addFact(facts, "事件类型", detail.eventType);
-    for (const [key, value] of Object.entries(detail.fields)) {
-      if (key === "checkUrl")
-        addFact(facts, fieldNames[key], githubLink(value));
-      else if (value != null && typeof value !== "object")
-        addFact(facts, fieldNames[key] || key, value);
+    addFact(facts, "证据来源", sourceNames[data.source] || data.source);
+    addFact(facts, "原件", data.evidenceFile);
+    addFact(facts, "来源记录的时间", row.time || "时间未记录");
+    addFact(facts, "事件类型", data.eventType);
+    for (const [name, value] of Object.entries(data.fields)) {
+      addFact(
+        facts,
+        fieldNames[name] || name,
+        factValue(name, value, highlights),
+      );
     }
-    panel.replaceChildren(source, facts);
+    panel.replaceChildren(facts);
   } catch (error) {
     if (request === eventRequest)
       panel.textContent = "事件读取失败 · " + error.message;
   }
 }
 
-byId("delivery-events").addEventListener("click", (event) => {
+function navigate(url, focusDetail) {
+  if (url.href !== location.href) history.pushState(null, "", url.href);
+  renderSelection(focusDetail);
+}
+
+byId("timeline").addEventListener("click", (event) => {
   const link = event.target.closest("a[data-event]");
   if (
     !link ||
@@ -233,52 +349,75 @@ byId("delivery-events").addEventListener("click", (event) => {
   )
     return;
   event.preventDefault();
-  if (link.href !== location.href) history.pushState(null, "", link.href);
-  renderEvent(true);
+  navigate(new URL(link.href), true);
+});
+byId("highlight-only").addEventListener("change", (event) => {
+  const highlights = event.target.checked;
+  const key = new URLSearchParams(location.search).get("event");
+  const current = record.timeline.find((row) => row.key === key);
+  navigate(
+    pageUrl(
+      record.workflowId,
+      !highlights || current?.highlighted ? key : null,
+      highlights,
+    ),
+    false,
+  );
 });
 window.addEventListener("popstate", () => {
-  if (record) renderEvent();
+  if (record) renderSelection();
 });
-byId("delivery-select").addEventListener("change", (event) => {
-  location.assign(pageUrl(event.target.value));
+byId("copy-event").addEventListener("click", async () => {
+  const url = byId("copy-event").dataset.url;
+  const status = byId("copy-status");
+  try {
+    await navigator.clipboard.writeText(url);
+    if (url === byId("copy-event").dataset.url)
+      status.textContent = "已复制链接";
+  } catch {
+    if (url !== byId("copy-event").dataset.url) return;
+    const field = element("input");
+    field.readOnly = true;
+    field.setAttribute("aria-label", "选中后复制事件链接");
+    field.value = url;
+    status.replaceChildren(field);
+    field.select();
+  }
 });
 
 async function loadDelivery() {
   const list = await getJson("");
   const params = new URLSearchParams(location.search);
-  const requested = params.get("delivery");
-  const select = byId("delivery-select");
+  const id = params.get("delivery") ?? list[0]?.workflowId;
   for (const row of list) {
-    const option = element("option", row.workflowId);
-    option.value = row.workflowId;
-    select.append(option);
+    const item = element("li");
+    const link = element("a");
+    link.href = pageUrl(row.workflowId);
+    if (row.workflowId === id) link.setAttribute("aria-current", "page");
+    link.append(
+      element("strong", row.workflowId),
+      element("span", row.repository + " · PR #" + row.pr.split("/").at(-1)),
+    );
+    item.append(link);
+    byId("delivery-list").append(item);
   }
   if (!list.length) {
     byId("delivery-notice").textContent = "暂无已签收的真实交付记录。";
     return;
   }
-  byId("delivery-picker").hidden = false;
-  const selected =
-    requested == null
-      ? list[0]
-      : list.find((row) => row.workflowId === requested);
-  if (!selected) {
-    select.selectedIndex = -1;
+  if (!list.some((row) => row.workflowId === id)) {
     byId("delivery-notice").textContent =
-      "找不到此任务的签收记录。请从已签收任务中选择。";
+      "找不到此任务的签收记录。请从任务列表中选择。";
     return;
   }
-  select.value = selected.workflowId;
-  if (requested == null) {
-    history.replaceState(
-      null,
-      "",
-      pageUrl(selected.workflowId, params.get("event")),
-    );
+  if (!params.has("delivery")) {
+    const url = new URL(location.href);
+    url.searchParams.set("delivery", id);
+    history.replaceState(null, "", url.href);
   }
-  record = await getJson("/" + encodeURIComponent(selected.workflowId));
+  record = await getJson("/" + encodeURIComponent(id));
   renderRecord();
-  await renderEvent(params.has("event"));
+  await renderSelection(params.has("event"));
 }
 
 loadDelivery().catch((error) => {

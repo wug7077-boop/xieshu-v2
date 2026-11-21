@@ -43,6 +43,9 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   assert.equal(delivery.evidenceSource, 'index');
   assert.equal(delivery.githubReadback, null);
   assert.equal(delivery.binding.agent, 'claude');
+  assert.equal(delivery.eventCount, 51);
+  assert.equal(delivery.timeline.length, 9);
+  assert.ok(delivery.timeline.every((row) => row.source === 'index' && row.time === null && row.highlighted));
   for (const eventId of [37, 46, 51]) {
     const eventUrl = pilotUrl + '/events/' + eventId;
     const event = await (await fetch(eventUrl)).json();

@@ -24,47 +24,68 @@
           <h1>真实交付</h1>
           <p>回看已签收任务的会话绑定、候选检查、人工批准和合并回执。</p>
         </div>
-        <div id="delivery-picker" hidden>
-          <label for="delivery-select">已签收任务</label>
-          <select id="delivery-select"></select>
-        </div>
       </div>
-      <p id="delivery-notice" class="notice" role="status">正在读取签收记录…</p>
-      <div id="delivery-record" hidden>
-        <section class="delivery-panel" aria-labelledby="task-heading">
-          <div class="delivery-title">
-            <h2 id="task-heading"></h2>
-            <span id="delivery-phase"></span>
-          </div>
-          <div class="delivery-facts">
-            <section>
-              <h3>Orca 会话绑定</h3>
-              <dl id="binding-facts"></dl>
+      <div class="delivery-layout">
+        <nav id="delivery-sidebar" aria-labelledby="tasks-heading">
+          <h2 id="tasks-heading">已签收任务</h2>
+          <ul id="delivery-list"></ul>
+        </nav>
+        <div class="delivery-main">
+          <p id="delivery-notice" class="notice" role="status">
+            正在读取签收记录…
+          </p>
+          <div id="delivery-record" hidden>
+            <section class="delivery-panel" aria-labelledby="task-heading">
+              <div class="delivery-title">
+                <h2 id="task-heading"></h2>
+                <span id="delivery-phase"></span>
+              </div>
+              <div class="delivery-facts">
+                <section>
+                  <h3>Orca 会话绑定</h3>
+                  <dl id="binding-facts"></dl>
+                </section>
+                <section>
+                  <h3>候选与合并</h3>
+                  <dl id="candidate-facts"></dl>
+                </section>
+              </div>
             </section>
-            <section>
-              <h3>候选与合并</h3>
-              <dl id="candidate-facts"></dl>
-            </section>
-          </div>
-        </section>
-        <section class="delivery-panel" aria-labelledby="events-heading">
-          <div class="delivery-title">
-            <h2 id="events-heading">交付事件</h2>
-            <span id="event-count"></span>
-          </div>
-          <p class="delivery-origin" id="archive-source"></p>
-          <div class="delivery-timeline">
-            <ol id="delivery-events" aria-label="签收节点"></ol>
             <section
-              id="event-detail"
-              aria-labelledby="event-heading"
-              tabindex="-1"
+              class="delivery-panel"
+              id="timeline"
+              aria-labelledby="events-heading"
             >
-              <h3 id="event-heading">事件详情</h3>
-              <div id="event-content" aria-live="polite"></div>
+              <div class="delivery-title">
+                <h2 id="events-heading">交付时间线</h2>
+                <span id="event-count"></span>
+              </div>
+              <p class="delivery-origin" id="archive-source"></p>
+              <div class="timeline-controls">
+                <span id="timeline-clock"></span>
+                <label
+                  ><input id="highlight-only" type="checkbox" />
+                  只看签收重点</label
+                >
+              </div>
+              <p id="timeline-notice" class="notice" role="status"></p>
+              <div id="delivery-events"></div>
+              <section
+                id="event-detail"
+                aria-labelledby="event-heading"
+                tabindex="-1"
+                hidden
+              >
+                <div class="detail-header">
+                  <h3 id="event-heading">事件详情</h3>
+                  <button id="copy-event" type="button">复制事件链接</button>
+                </div>
+                <span id="copy-status" role="status"></span>
+                <div id="event-content" aria-live="polite"></div>
+              </section>
             </section>
           </div>
-        </section>
+        </div>
       </div>
     </main>
   </body>

@@ -152,6 +152,8 @@ test('签收目录在无本机原件时按索引观察完成单，只返回公�
   const read = await catalog.read(workflowId);
   assert.equal(read.evidenceSource, 'index');
   assert.equal(read.githubReadback, null);
+  assert.deepEqual(read.timeline.map((row) => [row.key, row.source, row.highlighted, row.time, row.elapsedMs]),
+    [['2', 'index', true, null, null]]);
   assert.equal(
     read.binding.sessionFingerprint,
     index.binding.sessionFingerprint,
@@ -182,6 +184,37 @@ test('签收目录在无本机原件时按索引观察完成单，只返回公�
   );
 });
 
+test('时间线合并来源，保留同刻事件、纳秒顺序和可回读的普通节点', async (t) => {
+  const { catalog, index, history, github, archive } = await fixture(t);
+  const [start, end] = history.events;
+  start.eventTime = '2026-11-21T06:10:00.999999999Z';
+  end.eventId = '4';
+  end.eventTime = '2026-11-21T06:10:02Z';
+  const time = '2026-11-21T06:10:01.000000100Z';
+  history.events = [start, {
+    eventId: '2', eventTime: time, eventType: 'EVENT_TYPE_WORKFLOW_TASK_SCHEDULED',
+    workflowTaskScheduledEventAttributes: {},
+  }, {
+    eventId: '3', eventTime: time, eventType: 'EVENT_TYPE_WORKFLOW_TASK_STARTED',
+    workflowTaskStartedEventAttributes: { scheduledEventId: '2' },
+  }, end];
+  index.events[0].eventId = index.eventCount = 4;
+  await archive('history-final.json', history);
+  await archive('github-final.json', github);
+  const { timeline } = await catalog.read(workflowId);
+  assert.deepEqual(timeline.map((row) => row.key), ['1', 'github-merged', '2', '3', '4']);
+  assert.deepEqual(timeline.slice(0, 4).map((row) => row.elapsedMs), [null, 0.000001, 0.0001, 0]);
+  assert.deepEqual(timeline.filter((row) => row.highlighted).map((row) => row.key), ['4']);
+  const event = await catalog.event(workflowId, '3');
+  assert.equal(event.time, time);
+  assert.equal(event.fields.scheduledEventId, 2);
+  const receipt = await catalog.event(workflowId, 'github-merged');
+  assert.equal(receipt.evidenceFile, 'github-final.json');
+  assert.equal(receipt.time, github.merged_at);
+  await assert.rejects(catalog.event(workflowId, 'github-check-started'), { status: 404 });
+  await assert.rejects(catalog.event(workflowId, '5'), { status: 404 });
+});
+
 test('独立核对 GitHub 回读和 Temporal 历史原件', async (t) => {
   const { catalog, index, history, github, archive, save, raw } =
     await fixture(t);
@@ -192,6 +225,8 @@ test('独立核对 GitHub 回读和 Temporal 历史原件', async (t) => {
     merged: true,
     mergedAt: github.merged_at,
   });
+  assert.deepEqual(read.timeline.map((row) => row.key), ['github-merged', '2']);
+  assert.equal(read.timeline[1].elapsedMs, null);
   await archive('history-final.json', history);
   const actual = await catalog.event(workflowId, 2);
   assert.equal(actual.source, 'history');

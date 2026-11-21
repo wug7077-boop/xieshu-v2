@@ -121,13 +121,13 @@ export function projectDeliveryEvent(history, eventId) {
   const events = history?.events;
   if (!Array.isArray(events)) invalid();
   const id = Number(eventId);
-  const event = events.find((row) => Number(row?.eventId) === id);
+  const event = findEvent(events, id);
   if (!Number.isSafeInteger(id) || id < 1 || !event) {
     throw Object.assign(new Error('未找到签收事件'), { status: 404 });
   }
   function previous(ref, type) {
     const relatedId = integer(Number(ref));
-    const related = events.find((row) => Number(row?.eventId) === relatedId);
+    const related = findEvent(events, relatedId);
     if (relatedId >= id || related?.eventType !== type) invalid();
     return related;
   }
@@ -192,7 +192,8 @@ export function projectDeliveryEvent(history, eventId) {
         ...ciLink(result.checkUrl, repo),
       };
       if (result.pr != null || result.phase === 'merged') fields.pr = integer(result.pr);
-      if (result.sha != null || result.phase === 'merged') fields.candidateSha = match(result.sha, SHA);
+      if (result.sha != null || result.phase === 'merged')
+        fields.candidateSha = match(result.sha, SHA);
       if (result.mergeSha != null || result.phase === 'merged')
         fields.mergeSha = match(result.mergeSha, SHA);
       break;
@@ -201,4 +202,236 @@ export function projectDeliveryEvent(history, eventId) {
       invalid();
   }
   return { eventId: id, eventType: event.eventType, fields };
+}
+
+// Signed CLI histories are contiguous. Projection tests and imported excerpts
+// can retain the original event IDs while omitting surrounding rows.
+function findEvent(events, id) {
+  const row = events[id - 1];
+  if (Number(row?.eventId) === id) return row;
+  return events.find((event) => Number(event?.eventId) === id);
+}
+
+const activityNames = {
+  readCandidate: '读取原会话候选',
+  publishCandidate: '发布候选 PR',
+  inspectCandidate: '检查候选 CI',
+  mergeCandidate: '合并候选 PR',
+  sendFeedback: '发送返修反馈',
+};
+const types = {
+  WORKFLOW_EXECUTION_STARTED: '启动 Workflow 并绑定会话',
+  WORKFLOW_EXECUTION_COMPLETED: '记录 Workflow 终态',
+  WORKFLOW_EXECUTION_FAILED: 'Workflow 执行失败',
+  WORKFLOW_EXECUTION_CANCELED: 'Workflow 已取消',
+  WORKFLOW_EXECUTION_TERMINATED: 'Workflow 已终止',
+  WORKFLOW_EXECUTION_TIMED_OUT: 'Workflow 执行超时',
+  WORKFLOW_EXECUTION_SIGNALED: 'Workflow 收到信号',
+  WORKFLOW_EXECUTION_UPDATE_ACCEPTED: '接受 Workflow Update',
+  WORKFLOW_EXECUTION_UPDATE_COMPLETED: '完成 Workflow Update',
+  WORKFLOW_TASK_SCHEDULED: '调度 Workflow 任务',
+  WORKFLOW_TASK_STARTED: 'Worker 开始执行 Workflow 任务',
+  WORKFLOW_TASK_COMPLETED: 'Worker 完成 Workflow 任务',
+  WORKFLOW_TASK_TIMED_OUT: 'Workflow 任务超时',
+  WORKFLOW_TASK_FAILED: 'Workflow 任务失败',
+  ACTIVITY_TASK_SCHEDULED: '调度 Activity',
+  ACTIVITY_TASK_STARTED: 'Worker 开始执行 Activity',
+  ACTIVITY_TASK_COMPLETED: 'Activity 返回结果',
+  ACTIVITY_TASK_FAILED: 'Activity 执行失败',
+  ACTIVITY_TASK_TIMED_OUT: 'Activity 执行超时',
+  ACTIVITY_TASK_CANCEL_REQUESTED: '请求取消 Activity',
+  ACTIVITY_TASK_CANCELED: 'Activity 已取消',
+  TIMER_STARTED: '启动等待计时器',
+  TIMER_FIRED: '等待计时器到期',
+  TIMER_CANCELED: '等待计时器已取消',
+};
+
+function attributes(event) {
+  const type = match(event.eventType, /^EVENT_TYPE_[A-Z][A-Z0-9_]{0,127}$/).slice(11);
+  const name = type.toLowerCase().replace(/_([a-z0-9])/g, (_, next) => next.toUpperCase());
+  return event[name + 'EventAttributes'] ?? {};
+}
+
+function activityName(event, attrs, lookup) {
+  let schedule = event;
+  if (event.eventType !== SCHEDULE) {
+    const ref = Number(attrs.scheduledEventId);
+    if (!event.eventType.startsWith('EVENT_TYPE_ACTIVITY_TASK_') || ref >= Number(event.eventId))
+      return;
+    schedule = lookup(ref);
+  }
+  if (schedule?.eventType !== SCHEDULE) return;
+  const name = schedule.activityTaskScheduledEventAttributes?.activityType?.name;
+  if (Object.hasOwn(activityNames, name)) return name;
+}
+
+function recordedTime(event) {
+  const time = event.eventTime;
+  if (
+    typeof time === 'string' &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(time) &&
+    Number.isFinite(Date.parse(time))
+  )
+    return time;
+  return null;
+}
+
+function timelineTitle(type, activity, update) {
+  const suffix = match(type, /^EVENT_TYPE_[A-Z][A-Z0-9_]{0,127}$/).slice(11);
+  if (type === ACCEPT && update === 'approve') return '接受候选合并批准';
+  if (type === 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED' && activity === 'mergeCandidate')
+    return '取得合并回执';
+  const title = types[suffix] ?? 'Temporal 事件 · ' + suffix;
+  return Object.hasOwn(activityNames, activity) ? title + ' · ' + activityNames[activity] : title;
+}
+
+export function temporalTimeline(history, index) {
+  if (history == null) {
+    return index.events.map((event) => ({
+      key: String(event.eventId),
+      eventId: event.eventId,
+      source: 'index',
+      time: null,
+      title: timelineTitle(event.eventType, event.activity, event.update),
+      highlighted: true,
+    }));
+  }
+  if (!Array.isArray(history?.events)) invalid();
+  const lookup = new Map(history.events.map((event) => [Number(event.eventId), event]));
+  const highlights = new Set(index.events.map((row) => Number(row.eventId)));
+  return history.events.map((event) => {
+    const id = integer(Number(event.eventId));
+    const attrs = attributes(event);
+    const activity = activityName(event, attrs, (ref) => lookup.get(ref));
+    const title = timelineTitle(event.eventType, activity, attrs.acceptedRequest?.input?.name);
+    return {
+      key: String(id),
+      eventId: id,
+      source: 'temporal',
+      time: recordedTime(event),
+      title,
+      highlighted: highlights.has(id),
+    };
+  });
+}
+
+const references = [
+  'scheduledEventId',
+  'startedEventId',
+  'acceptedEventId',
+  'workflowTaskCompletedEventId',
+  'acceptedRequestSequencingEventId',
+  'latestCancelRequestedEventId',
+];
+const durations = [
+  'startToCloseTimeout',
+  'scheduleToStartTimeout',
+  'scheduleToCloseTimeout',
+  'startToFireTimeout',
+  'heartbeatTimeout',
+  'workflowTaskTimeout',
+];
+const failureKinds = [
+  'applicationFailureInfo',
+  'timeoutFailureInfo',
+  'canceledFailureInfo',
+  'terminatedFailureInfo',
+  'serverFailureInfo',
+  'activityFailureInfo',
+  'childWorkflowExecutionFailureInfo',
+];
+const businessEvents = new Set([
+  START,
+  ACCEPT,
+  'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED',
+  'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+  'EVENT_TYPE_ACTIVITY_TASK_COMPLETED',
+]);
+
+// Read only the public arguments of the product's own activity signatures.
+function scheduleFields(name, input) {
+  if (!name || !input) return {};
+  const fields = {};
+  const task = payload(input);
+  if (typeof task?.repository === 'string' && REPOSITORY.test(task.repository))
+    fields.repository = repository(task.repository);
+  if (input.payloads.length < 2) return fields;
+  const first = payload(input, 1);
+  if (name === 'readCandidate') {
+    if (typeof first === 'string' && SHA.test(first)) fields.previousSha = first;
+  } else if (name === 'publishCandidate') {
+    fields.candidateSha = match(first, SHA);
+  } else if (name === 'sendFeedback') {
+    fields.pr = integer(first?.pr);
+    fields.candidateSha = match(first.sha, SHA);
+  } else {
+    fields.pr = integer(first);
+    fields.candidateSha = match(payload(input, 2), SHA);
+  }
+  return fields;
+}
+
+function technicalFields(event, attrs, activity) {
+  const fields = {};
+  if (activity) fields.activity = activity;
+  for (const key of references) {
+    const ref = Number(attrs[key]);
+    if (Number.isSafeInteger(ref) && ref > 0 && ref < Number(event.eventId)) fields[key] = ref;
+  }
+  for (const key of ['activityId', 'timerId']) {
+    if (typeof attrs[key] === 'string' && /^\d{1,20}$/.test(attrs[key])) fields[key] = attrs[key];
+  }
+  for (const key of durations) {
+    if (typeof attrs[key] === 'string' && /^\d{1,12}(?:\.\d{1,9})?s$/.test(attrs[key]))
+      fields[key] = attrs[key];
+  }
+  if (Number.isSafeInteger(attrs.attempt) && attrs.attempt > 0) fields.attempt = attrs.attempt;
+  const maximum = attrs.retryPolicy?.maximumAttempts;
+  if (Number.isSafeInteger(maximum) && maximum >= 0) fields.maximumAttempts = maximum;
+  if (typeof attrs.retryState === 'string' && /^RETRY_STATE_[A-Z_]{1,48}$/.test(attrs.retryState))
+    fields.retryState = attrs.retryState;
+  if (attrs.failure) {
+    const kind = failureKinds.find((key) => Object.hasOwn(attrs.failure, key));
+    if (kind) fields.failureKind = kind;
+  }
+  const timeout = attrs.timeoutType ?? attrs.failure?.timeoutFailureInfo?.timeoutType;
+  if (
+    typeof timeout === 'string' &&
+    /^TIMEOUT_TYPE_(START_TO_CLOSE|SCHEDULE_TO_START|SCHEDULE_TO_CLOSE|HEARTBEAT)$/.test(timeout)
+  )
+    fields.timeoutType = timeout;
+  return fields;
+}
+
+export function temporalEventDetail(history, index, eventId) {
+  if (!Array.isArray(history?.events)) invalid();
+  const id = Number(eventId);
+  const event = findEvent(history.events, id);
+  if (!Number.isSafeInteger(id) || id < 1 || !event)
+    throw Object.assign(new Error('未找到 Temporal 事件'), { status: 404 });
+  const attrs = attributes(event);
+  const activity = activityName(event, attrs, (ref) => findEvent(history.events, ref));
+  const fields = technicalFields(event, attrs, activity);
+  if (event.eventType === SCHEDULE || businessEvents.has(event.eventType)) {
+    try {
+      const business =
+        event.eventType === SCHEDULE
+          ? scheduleFields(activity, attrs.input)
+          : projectDeliveryEvent(history, id).fields;
+      Object.assign(fields, business);
+    } catch (error) {
+      // An unindexed activity or update may use a different payload format.
+      // Its engine event still exists. Sign-off evidence is always checked strictly.
+      if (error.status !== 422 || index.events.some((row) => Number(row.eventId) === id))
+        throw error;
+    }
+  }
+  return {
+    eventId: id,
+    eventType: event.eventType,
+    time: recordedTime(event),
+    evidenceFile: 'history-final.json',
+    fields,
+    source: 'history',
+  };
 }

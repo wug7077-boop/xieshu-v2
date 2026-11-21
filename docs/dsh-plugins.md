@@ -8,7 +8,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 |---|---|
 | 浏览器 → `experiment-workbench` | 工作台通过 DSH 的 `webServer` 注册 `/xieshu/experiments/`。页面选择轮次、基准或候选、场景和层，HTTP 处理器将查询交给记录服务。[路由注册](../packages/experiment-workbench/src/index.mjs) · [HTTP 入口](../packages/experiment-workbench/src/http.mjs) |
 | 工作台 → `ctx.experimentRecords` | Cordis 注入记录服务。它从本地捕获或 Git 归档读取证据，提供轮次、事件、分层轨迹和比较。较早的归档只返回当时留存的摘要。[服务实现](../packages/experiment-records/src/index.mjs) |
-| 「真实交付」→ `ctx.experimentRecords.deliveries` | 同一服务从当前工作树的签收索引列出已完成任务。profile 注入主工作树的签收原件目录。事件查询校验历史摘要并返回该事件的业务字段，GitHub 最终回读独立核对。原件缺失时页面标记可用的证据粒度。[签收目录](../packages/experiment-records/src/deliveries.mjs) · [事件投影](../packages/experiment-records/src/delivery-event.mjs) |
+| 「真实交付」→ `ctx.experimentRecords.deliveries` | 同一服务从签收索引列出已完成任务。profile 注入主工作树的签收原件目录。服务验证来源及其与本单的关联，合成包含所有 Temporal 事件的交付时间线，索引中的编号标记签收重点。页面与只读 API 共用排序和事件标识，缺失原件与缺失时间分别呈现。[签收目录](../packages/experiment-records/src/deliveries.mjs) · [Temporal 事件](../packages/experiment-records/src/delivery-event.mjs) · [Orca 与 GitHub 记录](../packages/experiment-records/src/delivery-source-timeline.mjs) |
 | 试验 CLI 和记录服务 → `experiment-trace` | 两个入口复用同一普通 JS 包生成业务轨迹及分层步骤。CLI 将投影随运行保存。页面可按步骤和事件号回读，投影库可独立测试。[分层投影](../packages/experiment-trace/layers.mjs) · [试验 CLI](../bin/experiment.mjs) |
 | 「运行本版试验」→ 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一运行期间重复点击复用该轮状态。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../packages/experiment-records/src/local-experiment.mjs) · [单 PR 入口](../bin/run-task.mjs) |
 

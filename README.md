@@ -91,8 +91,8 @@ npm run workbench
 
 工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
 
-从页面顶端进入「真实交付」，选择已签收任务，点击事件编号即可回看批准的 PR 与完整候选 SHA、合并回执和 Workflow 终态。复制当前地址可以直达选中的事件。[打开 Claude 试点 PR #4 的批准事件](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=37)
+从页面顶端进入「真实交付」，在左侧任务列表选择一单。右侧默认列出完整交付时间线，按来源时间排入 Orca 记录、全部 Temporal 事件及 GitHub 检查和合并记录。每行可以展开查看来源、字段和关联事件，复制事件链接可以回到同一位置。「只看签收重点」适合快速核对候选、批准与合并回执。行间时间表示相邻记录的时间差。来源未提供发生时间的记录单独列出。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
 
-任务列表来自当前版本的 `docs/history/*-signoff.json`。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 `history-final.json` 和 `github-final.json`。工作台校验各自的摘要，按事件投影 Temporal 历史，并核对 GitHub 回读中的 PR、目标分支、候选和合并提交。只保留索引的机器也能查看签收摘要。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 和 `api/deliveries/<workflowId>/events/<eventId>`。[签收索引示例](docs/history/claude-task-signoff.json)
+任务列表来自当前版本的 `docs/history/*-signoff.json`。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 
 `npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/architecture.md#dsh-插件装配)

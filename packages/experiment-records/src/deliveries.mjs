@@ -2,7 +2,12 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { projectDeliveryEvent } from './delivery-event.mjs';
+import {
+  projectDeliveryEvent,
+  temporalEventDetail,
+  temporalTimeline,
+} from './delivery-event.mjs';
+import { deliverySourceTimeline } from './delivery-source-timeline.mjs';
 
 const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -15,6 +20,11 @@ const REPOSITORY = /^[a-zA-Z0-9][\w-]*\/[a-zA-Z0-9][\w.-]*$/;
 const EVENT_TYPE = /^EVENT_TYPE_[A-Z_]+$/;
 const INDEX_LIMIT = 256 * 1024;
 const HISTORY_LIMIT = 8 * 1024 * 1024;
+const SOURCE_FILES = new Set([
+  'orca-create.json',
+  'session-candidate.json',
+  'candidate-ci.json',
+]);
 
 function problem(status, message) {
   return Object.assign(new Error(message), { status });
@@ -198,7 +208,7 @@ function confirmFields(fields, expected) {
   }
 }
 
-function verifiedEvents(history, index) {
+function verifyHistory(history, index) {
   const events = history.events;
   const start = events?.[0]?.workflowExecutionStartedEventAttributes;
   if (
@@ -240,7 +250,6 @@ function verifiedEvents(history, index) {
     candidateSha: index.candidateSha,
     mergeSha: index.mergeSha,
   });
-  return projected;
 }
 
 function githubReadback(receipt, index) {
@@ -261,6 +270,43 @@ function githubReadback(receipt, index) {
   )
     throw problem(422, 'GitHub 回读与签收的合并记录不符');
   return { merged: true, mergedAt };
+}
+
+async function loadSources({ index, dir, hashes }) {
+  const receipt = await verifiedJson(dir, 'github-final.json', INDEX_LIMIT, hashes);
+  const readback = githubReadback(receipt, index);
+  const readVerified = async (name) => {
+    if (!SOURCE_FILES.has(name)) throw problem(422, '未知的签收证据类型');
+    if (!Object.hasOwn(hashes ?? {}, name)) return null;
+    return verifiedJson(dir, name, HISTORY_LIMIT, hashes);
+  };
+  const sources = await deliverySourceTimeline(index, readVerified, readback);
+  return { readback, sources };
+}
+
+// Date.parse handles time zones but truncates Temporal's sub-millisecond fraction.
+function epochNanoseconds(time) {
+  if (time == null) return null;
+  const milliseconds = Date.parse(time);
+  if (!Number.isFinite(milliseconds)) throw problem(422, '时间线事件时间无效');
+  const fraction = time.match(/\.(\d+)/)?.[1] ?? '';
+  return BigInt(milliseconds) * 1_000_000n + BigInt(fraction.padEnd(9, '0').slice(3, 9));
+}
+
+function orderedTimeline(rows) {
+  const stamped = rows.map((row) => ({ row, stamp: epochNanoseconds(row.time) }));
+  stamped.sort((a, b) => {
+    if (a.stamp === b.stamp) return 0;
+    if (a.stamp === null) return 1;
+    if (b.stamp === null) return -1;
+    return a.stamp < b.stamp ? -1 : 1;
+  });
+  let previous = null;
+  return stamped.map(({ row, stamp }) => {
+    const elapsedMs = stamp === null || previous === null ? null : Number(stamp - previous) / 1e6;
+    previous = stamp;
+    return { ...row, elapsedMs };
+  });
 }
 
 export function createDeliveryCatalog({ repository, signoffRoot }) {
@@ -304,8 +350,8 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
       HISTORY_LIMIT,
       record.rawEvidenceSha256,
     );
-    const evidence = history ? verifiedEvents(history, index) : null;
-    return { index, evidence, dir, hashes: record.rawEvidenceSha256 };
+    if (history) verifyHistory(history, index);
+    return { index, history, dir, hashes: record.rawEvidenceSha256 };
   }
 
   return {
@@ -313,30 +359,36 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
       return (await entries()).map(summary);
     },
     async read(id) {
-      const { index, evidence, dir, hashes } = await load(id);
-      const receipt = await verifiedJson(
-        dir,
-        'github-final.json',
-        INDEX_LIMIT,
-        hashes,
-      );
+      const loaded = await load(id);
+      const { index, history } = loaded;
+      const { readback, sources } = await loadSources(loaded);
+      const rows = temporalTimeline(history, index);
+      for (const { key, source, time, title, highlighted } of sources)
+        rows.push({ key, source, time, title, highlighted });
       return {
         ...index,
-        evidenceSource: evidence ? 'history' : 'index',
-        githubReadback: githubReadback(receipt, index),
+        evidenceSource: history ? 'history' : 'index',
+        githubReadback: readback,
+        timeline: orderedTimeline(rows),
       };
     },
     async event(id, requestedEventId) {
-      const eventNumber = Number(requestedEventId);
-      if (
-        !positive(eventNumber) ||
-        String(eventNumber) !== String(requestedEventId)
-      )
-        throw problem(404, '没有此签收事件');
-      const { index, evidence } = await load(id);
+      const key = String(requestedEventId);
+      if (!/^(?:[1-9]\d{0,15}|(?:orca|github)-[a-z0-9-]{1,80})$/.test(key))
+        throw problem(404, '没有此交付事件');
+      const loaded = await load(id);
+      const { index, history } = loaded;
+      if (!/^\d/.test(key)) {
+        const { sources } = await loadSources(loaded);
+        const row = sources.find((entry) => entry.key === key);
+        if (!row) throw problem(404, '没有此交付事件');
+        const { source, time, fields, evidenceFile } = row;
+        return { key, source, time, fields, evidenceFile };
+      }
+      const eventNumber = Number(key);
+      if (history) return temporalEventDetail(history, index, eventNumber);
       const row = index.events.find((event) => event.eventId === eventNumber);
-      if (!row) throw problem(404, '没有此签收事件');
-      if (evidence) return { ...evidence.get(eventNumber), source: 'history' };
+      if (!row) throw problem(404, '没有此交付事件');
       const { eventId, eventType, ...fields } = row;
       return { eventId, eventType, fields, source: 'index' };
     },
