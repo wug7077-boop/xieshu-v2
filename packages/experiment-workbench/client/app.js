@@ -487,6 +487,7 @@ async function loadLayers() {
 }
 function evidenceLabel(row, coverage) {
   if (row.evidence === "adapter") return "实际执行的适配器/规则 · 外部响应模拟";
+  if (row.evidence === "scenario") return "重启后的试验核对";
   if (row.evidence === "simulation") return "模拟";
   if (row.evidence === "history")
     return row.layer === "engine" ? "Temporal 历史" : "历史";
@@ -689,6 +690,18 @@ function renderLayerComparison() {
   }
   replace(container, ...children);
 }
+const feedbackFields = {
+  candidateSha: "候选 SHA",
+  boundSessionFingerprint: "任务绑定会话指纹",
+  targetSessionFingerprint: "实际收件会话指纹",
+  operationFingerprint: "反馈操作指纹",
+  acknowledgement: "传输回执",
+  intentState: "本地回执状态",
+  sendCountBefore: "核对前外部发送次数",
+  sendCount: "外部发送总次数",
+  messageIdMatched: "原消息 ID 与回执匹配",
+  workerRestarted: "Worker 已重启",
+};
 function displayValue(value) {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value !== "object") return String(value);
@@ -696,7 +709,7 @@ function displayValue(value) {
     return value.length ? value.map(displayValue).join("、") : "无";
   const entries = Object.entries(value);
   return entries.length
-    ? entries.map(([key, item]) => `${key}：${displayValue(item)}`).join("；")
+    ? entries.map(([key, item]) => `${Object.hasOwn(feedbackFields, key) ? feedbackFields[key] : key}：${displayValue(item)}`).join("；")
     : "无";
 }
 function makeFields(row, includeRelated) {
@@ -788,20 +801,21 @@ function renderDetail() {
     el("summary", "", "查看投影 JSON"),
     el("pre", "", JSON.stringify(row, null, 2)),
   );
-  const event = el("details", "raw-detail");
-  event.append(
-    el("summary", "", "回读 Temporal 事件"),
-    el("p", "event-note", "事件号、类型及已提取字段"),
-  );
-  const raw = el("pre", "", "展开后回读事件。");
-  event.append(raw);
-  event.addEventListener("toggle", () => {
-    if (event.open && !event.dataset.requested) {
-      event.dataset.requested = "true";
-      loadEvent(side, row, raw);
-    }
+  const eventIds = [...new Set([row.eventId, ...(row.relatedEventIds ?? [])]
+    .filter((id) => id != null).map(String))];
+  const events = eventIds.map((id) => {
+    const event = el("details", "raw-detail");
+    const raw = el("pre", "", "展开后回读事件。");
+    event.append(el("summary", "", `回读 Temporal 事件 #${id}`), raw);
+    event.addEventListener("toggle", () => {
+      if (event.open && !event.dataset.requested) {
+        event.dataset.requested = "true";
+        loadEvent(side, id, raw);
+      }
+    });
+    return event;
   });
-  replace(box, head, fields, substeps, projection, event);
+  replace(box, head, fields, substeps, projection, ...events);
 }
 function selectStep(side, index) {
   ++state.eventRequest;
@@ -812,8 +826,8 @@ function selectStep(side, index) {
   detail.focus({ preventScroll: true });
   detail.scrollIntoView({ block: "start", behavior: "auto" });
 }
-async function loadEvent(side, row, output) {
-  const token = ++state.eventRequest;
+async function loadEvent(side, eventId, output) {
+  const token = state.eventRequest;
   const target = sideTarget(side);
   const source = state.runs.find((run) => run.key === target.key)?.source;
   if (
@@ -826,10 +840,6 @@ async function loadEvent(side, row, output) {
         : "此轮次没有可回读的 Temporal 事件。";
     return;
   }
-  if (row.eventId == null || row.eventId === "") {
-    output.textContent = "此步骤没有关联的 Temporal 事件号。";
-    return;
-  }
   output.textContent = "正在回读 Temporal 事件…";
   try {
     const result = await get(
@@ -839,7 +849,7 @@ async function loadEvent(side, row, output) {
         "events",
         target.side,
         state.scenario,
-        String(row.eventId),
+        String(eventId),
       ]
         .map((part, i) => (i ? encodeURIComponent(part) : part))
         .join("/"),

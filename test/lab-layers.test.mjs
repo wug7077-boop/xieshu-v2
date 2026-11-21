@@ -214,3 +214,50 @@ test('returns missing coverage without raw history and derives terminal phase wh
   add(events, 2, 'EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED', {});
   assert.equal(projectLayerTrace({ history: { events } }).phase, 'terminated');
 });
+
+test('connects an observed feedback write and explicit recovery to the same failed Activity', () => {
+  const events = [];
+  const sessionId = '00000000-0000-4000-8000-000000000011';
+  const operationId = 'da151d05-78a5-59f7-83fd-1afbe3859222';
+  const operationKey = 'PRIVATE-FEEDBACK-KEY';
+  const receipt = { key: operationKey, sha: sha('e'), pr: 42 };
+  activity(events, { scheduled: 1, started: 2, completed: 3, name: 'sendFeedback',
+    input: payloadArgs({ sessionId }, receipt), failure: 'acknowledgement lost' });
+  add(events, 4, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', { result: payload({ phase: 'reconciliation-required' }) });
+  const feedback = { sessionId, candidateSha: receipt.sha, operationKey };
+  const observations = { '1': [
+    { title: 'Orca 外部反馈传输', input: feedback, decision: '已发送，模拟回执丢失',
+      output: { targetSessionId: sessionId, operationId, sendCount: 1, acknowledgement: 'lost' } },
+    { title: '适配器反馈状态', input: feedback, decision: '发送结果待核对',
+      output: { status: 'pending', operationId, sendCount: 1 } },
+  ] };
+  const check = { title: '沿原操作键核对反馈回执', operationKey,
+    output: { workerRestarted: true, activityId: '1', phase: 'reconciliation-required', operationId,
+      sendCountBefore: 1, sendCount: 1, status: 'complete', messageIdMatched: true } };
+  const trace = projectLayerTrace({ history: { events }, adapterObservations: observations,
+    recoveryObservations: [check, { ...check, operationKey: 'wrong' }, { ...check, title: 'PRIVATE-TITLE' }] });
+  assert.equal(trace.rows.length, events.length + 1);
+  const failed = trace.rows.find(row => row.eventId === '3');
+  assert.equal(failed.evidence, 'adapter');
+  assert.equal(failed.input.candidateSha, receipt.sha);
+  assert.match(failed.input.boundSessionFingerprint, /^[a-f0-9]{12}$/);
+  assert.equal(failed.output.targetSessionFingerprint, failed.input.boundSessionFingerprint);
+  assert.equal(failed.output.acknowledgement, 'lost');
+  assert.equal(failed.output.intentState, 'pending');
+  assert.equal(failed.output.sendCount, 1);
+  assert.match(failed.decision, /回执丢失/);
+  const recovery = trace.rows.at(-1);
+  assert.equal(recovery.eventId, null);
+  assert.deepEqual(recovery.relatedEventIds, ['1', '3', '4']);
+  assert.equal(recovery.evidence, 'scenario');
+  assert.equal(recovery.input.candidateSha, receipt.sha);
+  assert.match(recovery.input.operationFingerprint, /^[a-f0-9]{12}$/);
+  assert.equal(recovery.input.operationFingerprint, failed.output.operationFingerprint);
+  assert.equal(recovery.output.sendCountBefore, 1);
+  assert.equal(recovery.output.sendCount, 1);
+  assert.equal(recovery.output.phase, 'reconciliation-required');
+  assert.equal(recovery.output.intentState, 'complete');
+  assert.match(recovery.decision, /历史消息与持久回执/);
+  const json = JSON.stringify(trace);
+  for (const raw of [sessionId, operationId, operationKey, 'PRIVATE-TITLE']) assert.ok(!json.includes(raw));
+});

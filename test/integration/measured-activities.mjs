@@ -1,14 +1,12 @@
 import path from 'node:path';
 import os from 'node:os';
-import { readCandidate } from '../../src/agents/orca.mjs';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { readCandidate, sendFeedback } from '../../src/agents/orca.mjs';
 import { candidateMergeGate } from '../../src/domain/shadow.mjs';
 
 const FIXTURE_WORKTREE = path.join(os.tmpdir(), 'xieshu-v2-measured-candidate-worktree');
-const FIXTURE_SESSION_ID = '00000000-0000-4000-8000-000000000011';
-const FIXTURE_IDENTITY = 'wt2:local:00000000-0000-4000-8000-000000000012';
 const FIXTURE_WORKTREE_ID = 'measured-fixture::candidate-worktree';
-const FIXTURE_BRANCH = 'measured/candidate';
-const FIXTURE_REPOSITORY = 'xieshu-measured/fixture-repository';
 const SHA = /^[a-f0-9]{40}$/;
 
 // readCandidate reads this binding from process.env. Every adapter command is
@@ -31,36 +29,20 @@ function mismatch(title, input, output, observations) {
   throw new Error(`deterministic measurement fixture mismatch: ${title}`);
 }
 
-/**
- * Call the real Orca readCandidate adapter through deterministic local Git/Orca
- * responses. Observations contain only structured, explicitly simulated facts.
- */
-export async function observedCandidate(input, previousSha, proposedSha, observations) {
-  if (!input || typeof input.workflowId !== 'string' || !input.workflowId.trim()) {
-    throw new TypeError('input.workflowId is required');
-  }
-  if (!SHA.test(proposedSha ?? '') || (previousSha != null && !SHA.test(previousSha))) {
-    throw new TypeError('previousSha and proposedSha must be full lowercase SHAs');
-  }
-  if (!Array.isArray(observations)) throw new TypeError('observations must be an array');
-
-  const repository = typeof input.repository === 'string' && input.repository.trim()
-    ? input.repository
-    : FIXTURE_REPOSITORY;
-  const branch = typeof input.branch === 'string' && input.branch.trim()
-    ? input.branch
-    : FIXTURE_BRANCH;
+// Both adapters see the same worktree, completed candidate and bound session.
+function boundOrca(input, proposedSha, observations, transport) {
+  const { repository, branch, workspaceIdentity, sessionId } = input;
   const worktreePath = process.env.PILOT_WORKTREE || FIXTURE_WORKTREE;
   const worktree = {
     id: FIXTURE_WORKTREE_ID,
-    identity: { key: FIXTURE_IDENTITY },
+    identity: { key: workspaceIdentity },
     projectId: `github:${repository}`,
     path: worktreePath,
     branch: `refs/heads/${branch}`,
     head: proposedSha,
   };
   const finalText = `XIESHU_CANDIDATE ${input.workflowId} ${proposedSha}`;
-  const reportId = `${FIXTURE_SESSION_ID}#entry:0:${proposedSha}`;
+  const reportId = `${sessionId}#entry:0:${proposedSha}`;
   const stepInput = workflowInput(input);
 
   const commandRunner = async (executable, args, options = {}) => {
@@ -102,7 +84,7 @@ export async function observedCandidate(input, previousSha, proposedSha, observa
         simulated: true, count: 1, matchingCount: 1, worktreeBoundCount: 1,
       });
       return JSON.stringify({ ok: true, result: { agents: [{
-        orcaSessionId: FIXTURE_SESSION_ID,
+        orcaSessionId: sessionId,
         worktreeId: FIXTURE_WORKTREE_ID,
         state: 'done',
       }] } });
@@ -112,32 +94,39 @@ export async function observedCandidate(input, previousSha, proposedSha, observa
         simulated: true, sessionMatched: true, worktreePlaceCount: 1, matchingWorktreePlaceCount: 1,
       });
       return JSON.stringify({ ok: true, result: {
-        orcaSessionId: FIXTURE_SESSION_ID,
+        orcaSessionId: sessionId,
         places: [{ worktreeId: FIXTURE_WORKTREE_ID, state: 'done' }],
       } });
     }
+    if (args[0] === 'orchestration' && args[1] === 'send' && transport) return transport.send(args);
     if (args[0] === 'agent' && args[1] === 'read') {
-      record(observations, '回读最终候选', stepInput, '返回模拟完成态与候选标记', {
+      assert.equal(args[2], `orca_session_id:${sessionId}`);
+      if (!transport) record(observations, '回读最终候选', stepInput, '返回模拟完成态与候选标记', {
         simulated: true, sessionMatched: true, state: 'done', entryCount: 1,
         finalCandidateMatched: true, candidateSha: proposedSha,
       });
       return JSON.stringify({ ok: true, result: {
-        orcaSessionId: FIXTURE_SESSION_ID,
+        orcaSessionId: sessionId,
         state: 'done',
-        entries: [{ kind: 'message', role: 'assistant', text: finalText, messageId: reportId }],
+        entries: [{ kind: 'message', role: 'assistant', text: finalText, messageId: reportId }, ...(transport?.messages() ?? [])],
       } });
     }
     return mismatch('读取 Orca transport', stepInput, { commandMatched: false }, observations);
   };
 
-  const adapterInput = {
-    ...input,
-    repository,
-    branch,
-    workspaceIdentity: FIXTURE_IDENTITY,
-    sessionId: FIXTURE_SESSION_ID,
-    commandRunner,
-  };
+  return { ...input, commandRunner };
+}
+
+export async function observedCandidate(input, previousSha, proposedSha, observations) {
+  if (!input || typeof input.workflowId !== 'string' || !input.workflowId.trim()) {
+    throw new TypeError('input.workflowId is required');
+  }
+  if (!SHA.test(proposedSha ?? '') || (previousSha != null && !SHA.test(previousSha))) {
+    throw new TypeError('previousSha and proposedSha must be full lowercase SHAs');
+  }
+  if (!Array.isArray(observations)) throw new TypeError('observations must be an array');
+
+  const adapterInput = boundOrca(input, proposedSha, observations);
   let result;
   try {
     result = await readCandidate(adapterInput, previousSha);
@@ -154,6 +143,92 @@ export async function observedCandidate(input, previousSha, proposedSha, observa
     simulated: true,
     status: result ? 'accepted' : 'null',
     ...(result ? { candidateSha: result.sha } : {}),
+  });
+  return result;
+}
+
+// Read the adapter's own persisted intent, without reimplementing its key derivation.
+async function readFeedbackIntent(input, receipt) {
+  const dir = process.env.V2_RECEIPT_DIR;
+  for (const name of await readdir(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const intent = JSON.parse(await readFile(path.join(dir, name), 'utf8'));
+    if (intent.workflowId === input.workflowId && intent.body.split('\n').includes(`key: ${receipt.key}`)) {
+      assert.equal(intent.sessionId, input.sessionId);
+      assert.equal(intent.workspaceIdentity, input.workspaceIdentity);
+      assert.ok(intent.attemptedAt);
+      return intent;
+    }
+  }
+  throw new Error('expected a persisted feedback intent for this operation');
+}
+
+export async function observedFeedback(input, receipt, observations, ledger, {
+  phase = 'initial', loseAcknowledgement = false,
+} = {}) {
+  const ledgerKey = `${input.workflowId}\0${receipt.key}`;
+  const target = `orca_session_id:${input.sessionId}`;
+  const context = { sessionId: input.sessionId, candidateSha: receipt.sha, pr: receipt.pr, operationKey: receipt.key };
+  const lost = new Error('simulated feedback sent but acknowledgement was lost');
+  let historyMessageId;
+  const transport = {
+    messages() {
+      const previous = ledger.get(ledgerKey);
+      if (!previous || previous.sessionId !== input.sessionId) return [];
+      historyMessageId = previous.messageId;
+      return [{ kind: 'message', role: 'user', text: previous.body, messageId: historyMessageId }];
+    },
+    async send(args) {
+      const body = args[args.indexOf('--body') + 1];
+      const recipient = args[args.indexOf('--to') + 1];
+      assert.equal(recipient, target);
+      for (const [field, value] of Object.entries(receipt)) {
+        assert.ok(body.split('\n').includes(`${field}: ${value}`), `feedback body: ${field}`);
+      }
+      const intent = await readFeedbackIntent(input, receipt);
+      assert.equal(intent.state, 'pending');
+      assert.equal(intent.body, body);
+      const sendCount = (ledger.get(ledgerKey)?.sendCount ?? 0) + 1;
+      const messageId = `fixture-feedback-message-${sendCount}`;
+      ledger.set(ledgerKey, { body, messageId, sendCount, sessionId: input.sessionId, candidateSha: receipt.sha,
+        operationId: intent.operationId });
+      record(observations, 'Orca 外部反馈传输', context, loseAcknowledgement ? '已发送，模拟回执丢失' : '已发送并返回回执', {
+        simulated: true, targetSessionId: recipient.slice('orca_session_id:'.length), candidateSha: receipt.sha,
+        operationId: intent.operationId, sendCount, acknowledgement: loseAcknowledgement ? 'lost' : 'received', phase,
+      });
+      if (loseAcknowledgement) throw lost;
+      return JSON.stringify({ ok: true, result: { messageId } });
+    },
+  };
+  if (phase === 'post-restart') {
+    const pending = await readFeedbackIntent(input, receipt);
+    assert.equal(pending.state, 'pending');
+    assert.equal(pending.operationId, ledger.get(ledgerKey)?.operationId);
+  }
+  const adapterInput = boundOrca(input, receipt.sha, observations, transport);
+  let result;
+  try {
+    result = await sendFeedback(adapterInput, receipt);
+  } catch (error) {
+    if (error === lost) {
+      const intent = await readFeedbackIntent(input, receipt);
+      assert.equal(intent.state, 'pending');
+      record(observations, '适配器反馈状态', context, '发送结果待核对', {
+        status: intent.state, operationId: intent.operationId, sendCount: ledger.get(ledgerKey).sendCount, phase,
+      });
+    }
+    throw error;
+  }
+  const intent = await readFeedbackIntent(input, receipt);
+  const delivery = ledger.get(ledgerKey);
+  assert.equal(intent.state, 'complete');
+  assert.equal(intent.operationId, delivery.operationId);
+  assert.equal(intent.messageId, delivery.messageId);
+  assert.equal(result.messageId, delivery.messageId);
+  record(observations, '适配器反馈恢复', context, '适配器确认已有回执', {
+    status: intent.state, operationId: intent.operationId, messageId: result.messageId,
+    sendCount: delivery.sendCount, phase,
+    historyMessageMatched: result.messageId === historyMessageId,
   });
   return result;
 }

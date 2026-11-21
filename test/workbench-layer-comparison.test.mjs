@@ -46,6 +46,9 @@ test('makes cross-generation and adapter/simulation evidence incomparable', () =
   assert.equal(result.status, 'incomparable');
   assert.deepEqual(result.coverageChanged, { left: 'adapter', right: 'simulation', index: 0 });
   assert.equal(compare(adapter, null).status, 'incomparable');
+  const recovery = trace([{ ...row, evidence: 'scenario', output: { sendCount: 1 } }]);
+  assert.equal(compare(recovery, recovery).status, 'same');
+  assert.equal(compare(recovery, trace([{ ...recovery.rows[0], output: { sendCount: 2 } }])).status, 'changed');
 });
 
 test('uses filtered row order when technical rows differ and hides them unless requested', () => {

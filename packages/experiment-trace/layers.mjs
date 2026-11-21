@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
 
 const eventTypeEnum = proto.temporal.api.enums.v1.EventType;
@@ -22,6 +23,7 @@ const allowedDetailKeys = new Set([
   'worktreePlaceCount', 'matchingWorktreePlaceCount', 'state', 'entryCount', 'finalCandidateMatched',
   'shaMatches', 'probe', 'verdict', 'approvalPresent', 'approvalRepositoryMatched', 'approvalPrMatched',
   'approvalShaMatched', 'decisionIdPresent', 'sessionMatched', 'headMatchesCandidate', 'ciHeadMatchesCandidate', 'headSource', 'ciSource',
+  'sendCount', 'acknowledgement',
 ]);
 const safeEnumValues = new Set([
   'passed', 'failed', 'pending', 'stale', 'merged', 'canceled', 'cancelled', 'timed-out', 'timeout',
@@ -31,17 +33,20 @@ const safeEnumValues = new Set([
 ]);
 const safeProbeLabels = new Set(['过期 SHA', '未授权', '失败 CI']);
 const safeRuleLabels = new Set(['candidate-sha', 'current-head', 'ci-passed', 'approval-present', 'approval-matches']);
+const feedbackTitles = new Set(['Orca 外部反馈传输', '适配器反馈状态', '适配器反馈恢复']);
 const measuredTitles = new Set([
   '读取 Git 仓根', '读取工作树根目录', '读取当前分支', '读取 Git HEAD', '读取 origin',
   '读取工作树绑定', '列举会话数', '回读会话位置', '回读最终候选', '适配器候选判定',
   '读取 Git transport', '读取 Orca transport', '执行真实候选合并门禁',
   '反例探针：过期候选 SHA', '反例探针：缺少人工授权', '反例探针：CI 未通过',
+  ...feedbackTitles,
 ]);
 const measuredDecisions = new Set([
   '模拟响应未匹配预期', '返回模拟仓根', '返回模拟分支', '返回模拟候选 SHA', '返回模拟仓库绑定',
   '返回模拟身份与项目绑定', '返回唯一模拟会话', '返回模拟工作树位置', '返回模拟完成态与候选标记',
   '适配器拒绝模拟观测', '适配器返回候选', '适配器返回空值', '探针调用异常',
   '探针观察到预期拒绝', '探针未观察到预期拒绝', '门禁准入', '门禁拒绝',
+  '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执',
 ]);
 const phaseNames = new Set([
   'discovering-candidate', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
@@ -227,14 +232,23 @@ function observationDetails(observations, activityId) {
   if (!Array.isArray(entries) || entries.length === 0) return undefined;
   return entries.filter(isObject).map(entry => ({
     title: measuredTitles.has(entry.title) ? entry.title : '受控适配器观测',
-    input: safeDetailObject(entry.input),
+    input: safeDetailObject(entry.input, feedbackTitles.has(entry.title)),
     decision: measuredDecisions.has(entry.decision) ? entry.decision : '未显示非白名单判定文案。',
-    output: safeDetailObject(entry.output),
+    output: safeDetailObject(entry.output, feedbackTitles.has(entry.title)),
   }));
 }
-function safeDetailObject(value) {
+function fingerprint(uuid) {
+  if (typeof uuid !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uuid)) return undefined;
+  return createHash('sha256').update(uuid.toLowerCase()).digest('hex').slice(0, 12);
+}
+
+function safeDetailObject(value, feedback = false) {
   if (!isObject(value)) return {};
-  const result = {};
+  const result = feedback ? compact({
+    sessionFingerprint: fingerprint(value.sessionId),
+    targetSessionFingerprint: fingerprint(value.targetSessionId),
+    operationFingerprint: fingerprint(value.operationId),
+  }) : {};
   for (const [key, item] of Object.entries(value)) {
     if (!allowedDetailKeys.has(key) || /^(?:workflowId|sessionId|orcaSessionId|identity|identityKey|decisionId|messageId|reportId|checkUrl|url|path|worktreePath|repository|branch|token|secret|credential|summary)$/i.test(key)) continue;
     if (isObject(item)) {
@@ -251,12 +265,16 @@ function safeDetailObject(value) {
   return result;
 }
 function safeDetailValue(key, value) {
+  if (key === 'sendCount') return safeInt(value);
+  if (key === 'acknowledgement') return ['lost', 'received'].includes(value) ? value : undefined;
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : undefined;
   if (typeof value !== 'string') return undefined;
   if (/sha$/i.test(key) || key === 'head') return sha(value);
   if (['actual', 'expected'].includes(key) && sha(value)) return sha(value);
   const text = value.trim();
+  if (key === 'phase' && ['initial', 'post-restart'].includes(text)) return text;
+  if (key === 'status' && text === 'complete') return text;
   if (safeEnumValues.has(text.toLowerCase())) return text;
   if (key === 'probe' && safeProbeLabels.has(text)) return text;
   if ((key === 'headSource' || key === 'ciSource') && text === 'local-fixture') return text;
@@ -406,7 +424,22 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
   } else if (activity === 'sendFeedback') {
     const receipt = typeof result?.messageId === 'string' && result.messageId.length > 0;
     output = receipt ? { receiptPresent: true } : { receiptObserved: false };
-    decision = receipt ? 'Activity 返回了反馈回执；回执标识已隐藏。' : '未观察到反馈回执；历史不能证明远端是否收到反馈。';
+    const transfer = details?.find(entry => entry.title === 'Orca 外部反馈传输');
+    const intent = details?.find(entry => entry.title === '适配器反馈状态' || entry.title === '适配器反馈恢复');
+    if (transfer) {
+      const facts = transfer.output;
+      const [binding] = payloadValues(scheduleAttrs.input);
+      input.boundSessionFingerprint = fingerprint(binding?.sessionId);
+      Object.assign(output, compact({
+        targetSessionFingerprint: facts.targetSessionFingerprint, operationFingerprint: facts.operationFingerprint,
+        sendCount: safeInt(facts.sendCount), acknowledgement: facts.acknowledgement, intentState: intent?.output.status,
+      }));
+    }
+    if (output.acknowledgement === 'lost' && output.intentState === 'pending' && type === 'ACTIVITY_TASK_FAILED') {
+      decision = '模拟传输已收下反馈，回执丢失。适配器保留已尝试的发送记录，反馈 Activity 以失败结束。';
+    } else {
+      decision = receipt ? 'Activity 返回了反馈回执；回执标识已隐藏。' : '未观察到反馈回执；历史不能证明远端是否收到反馈。';
+    }
   } else if (activity === 'mergeCandidate') {
     const approvalSha = input.approvalSha;
     const candidateSha = input.candidateSha;
@@ -558,8 +591,52 @@ function projectGeneric(event, type) {
   });
 }
 
+// A driver readback has no Temporal event of its own. Link only the matching
+// failed write and the recorded Workflow outcome for the same execution.
+function feedbackRecoveryRow(observation, maps, events) {
+  const facts = observation?.output;
+  if (!facts || facts.workerRestarted !== true || facts.phase !== 'reconciliation-required' ||
+      typeof observation.operationKey !== 'string' || !observation.operationKey) return null;
+  const replay = observation.title === '重启 Worker 并回放原执行';
+  if (!replay && observation.title !== '沿原操作键核对反馈回执') return null;
+  const scheduled = [...maps.scheduled.values()].find(event => {
+    const attrs = eventAttrs(event);
+    return activityName(event) === 'sendFeedback' && attrs.activityId === facts.activityId &&
+      payloadValues(attrs.input)[1]?.key === observation.operationKey;
+  });
+  if (!scheduled) return null;
+  const scheduleId = eventId(scheduled);
+  const failure = maps.terminals.get(scheduleId)?.find(event => canonicalType(event) === 'ACTIVITY_TASK_FAILED');
+  const completed = events.find(event => canonicalType(event) === 'WORKFLOW_EXECUTION_COMPLETED' &&
+    resultValue(eventAttrs(event).result)?.phase === facts.phase);
+  if (!failure || !completed) return null;
+  const task = maps.eventById.get(String(eventAttrs(completed).workflowTaskCompletedEventId));
+  const resumedTask = task && canonicalType(task) === 'WORKFLOW_TASK_COMPLETED' &&
+    eventId(task) === facts.resumedTaskEventId && eventAttrs(task).identity &&
+    eventAttrs(failure).identity && eventAttrs(task).identity !== eventAttrs(failure).identity;
+  const [binding, receipt] = payloadValues(eventAttrs(scheduled).input);
+  const before = safeInt(facts.sendCountBefore);
+  const after = safeInt(facts.sendCount);
+  const matched = facts.messageIdMatched === true && facts.status === 'complete';
+  const decision = replay ? (resumedTask ? '原 Worker 报告反馈 Activity 失败，新 Worker 完成后续工作流任务并返回待核对状态。'
+    : '场景驱动在新 Worker 上查询原执行，工作流仍为待核对。')
+    : matched && before !== undefined && after === before
+      ? '场景驱动沿原操作键回读原会话。历史消息与持久回执的消息 ID 匹配，核对前后发送次数相同。'
+      : '场景驱动沿原操作键调用适配器，记录核对结果。';
+  return makeRow({}, '', {
+    layer: replay ? 'engine' : 'pattern', stage: 'recovery-reconciliation', title: observation.title,
+    outcome: '重启后工作流仍为待核对', decision, evidence: 'scenario',
+    input: compact({ boundSessionFingerprint: fingerprint(binding?.sessionId), candidateSha: sha(receipt.sha),
+      pr: safeInt(receipt.pr), operationFingerprint: fingerprint(facts.operationId) }),
+    output: compact({ workerRestarted: true, phase: facts.phase, sendCountBefore: before,
+      sendCount: after, messageIdMatched: typeof facts.messageIdMatched === 'boolean' ? facts.messageIdMatched : undefined,
+      intentState: ['pending', 'complete'].includes(facts.status) ? facts.status : undefined }),
+    relatedEventIds: [scheduleId, eventId(failure), resumedTask ? eventId(task) : null, eventId(completed)],
+  });
+}
+
 /** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations } = {}) {
   const ordered = orderEvents(history?.events);
   const events = ordered.map(item => item.event);
   const maps = pairedActivityMaps(events);
@@ -577,6 +654,10 @@ export function projectLayerTrace({ history, state, environment, scenario, adapt
     else if (type.startsWith('WORKFLOW_EXECUTION_')) row = projectLifecycleRow(event, type, environment, eventById);
     else row = projectGeneric(event, type);
     rows.push(row);
+  }
+  for (const observation of Array.isArray(recoveryObservations) ? recoveryObservations : []) {
+    const row = feedbackRecoveryRow(observation, maps, events);
+    if (row) rows.push(row);
   }
   let phase = safePhase(state?.phase);
   if (phase === null) {
