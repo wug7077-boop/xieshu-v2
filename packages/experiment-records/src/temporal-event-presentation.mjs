@@ -73,6 +73,12 @@ function activityResult(fields, recheck, readResult) {
       }
       break;
     }
+    case 'reconcileMerge':
+      if (fields.status === 'confirmed' && fields.mergeSha && fields.head === fields.candidateSha)
+        return present('已收到回执', '只读核对确认原 PR 已合并', MERGE);
+      if (fields.status === 'conflict') return present('需核对', '合并证据冲突，需人工核对', MERGE);
+      if (fields.status === 'pending') return present('需核对', '合并证据尚未齐备，原 Run 继续等待', MERGE);
+      break;
     case 'mergeCandidate':
       if (fields.mergeSha) return present('已收到回执', '取得 GitHub 合并回执', MERGE);
       break;
@@ -94,6 +100,7 @@ export function describeTemporalEvents(index, indexOnly) {
           return present('已绑定', '绑定会话', SESSION);
         break;
       case 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED':
+        if (fields.update === 'reconcileMerge') return present('已接受', '接受合并回执核对请求', MERGE);
         if (fields.update === 'approve') {
           const indexedDecision = indexOnly && fields.decisionId && fields.decisionId === index.decisionId;
           const sha = fields.candidateSha ?? (indexedDecision ? index.candidateSha : null);
@@ -103,6 +110,9 @@ export function describeTemporalEvents(index, indexOnly) {
           }
           return present('已接受', '工作流接受合并批准请求', CHECK);
         }
+        break;
+      case 'ACTIVITY_TASK_FAILED':
+        if (fields.receiptUncertain) return present('需核对', 'Worker 未取得可靠的合并回执', MERGE);
         break;
       case 'ACTIVITY_TASK_COMPLETED': {
         const sameCandidate = approval && fields.scheduledEventId > approval.id &&

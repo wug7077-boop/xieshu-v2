@@ -1,5 +1,7 @@
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
+import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
 import { publicationStatus } from './publication.mjs';
+export { mergeReceiptStatus, mergeReceiptReason } from './merge-receipt.mjs';
 
 const SCENARIOS = new Set([
   'publish-green',
@@ -7,6 +9,7 @@ const SCENARIOS = new Set([
   'publish-duplicate',
   'publish-ambiguous',
   'publish-repair-readback',
+  'merge-receipt-lost',
 ]);
 const BUILD_ID = /^@temporalio\/worker@\d+\.\d+\.\d+\+[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -15,7 +18,7 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
-  'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'repair-budget-exhausted',
+  'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({
   readCandidate: 'candidate-read',
@@ -25,6 +28,7 @@ const ACTIVITY_STAGES = Object.freeze({
   reconcileFeedback: 'feedback-reconciliation',
   reconcilePublication: 'publication-reconciliation',
   mergeCandidate: 'merge',
+  reconcileMerge: 'merge-reconciliation',
 });
 const RESULT_MAP = new Map([
   ['passed', 'passed'], ['pass', 'passed'], ['success', 'passed'], ['succeeded', 'passed'],
@@ -195,6 +199,13 @@ function activityRows(events) {
       outcome = publicationStatus(result, candidateSha, repair?.pr) ?? 'activity-completed';
       // A stale PR head describes the observation, not the candidate being reconciled.
       values.sha = SHA.test(candidateSha) ? candidateSha : null;
+    } else if (stage === 'merge-reconciliation') {
+      const [binding, approval] = decode(scheduledAttrs.input)?.payloads ?? [];
+      const result = decode(terminalAttrs.result)?.payloads?.[0];
+      const status = mergeReceiptStatus(result, binding, approval);
+      outcome = status ?? 'activity-completed';
+      values.sha = SHA.test(approval?.sha) ? approval.sha : null;
+      values.mergeSha = status === 'confirmed' ? result.mergeSha : null;
     } else if (stage === 'merge') outcome = 'merged';
     else outcome = 'activity-completed';
 
@@ -266,7 +277,7 @@ function assignIterations(rows) {
     return iterationBySha.get(sha);
   };
   for (const row of rows) {
-    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'merge'].includes(row.stage)) {
+    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'merge-reconciliation', 'merge'].includes(row.stage)) {
       const iteration = iterationFor(row.sha);
       if (iteration != null) row.iteration = iteration;
     }
@@ -275,7 +286,7 @@ function assignIterations(rows) {
 }
 
 /** Project one fixed local simulation into a safe, deterministic behavioral trace. */
-export function projectScenario({ scenario, verdict, state, history, error } = {}) {
+export function projectScenario({ scenario, verdict, state, history, observedRun } = {}) {
   const events = historyEvents(history);
   const historyAvailable = Array.isArray(events) && events.length > 0;
   const observedEvents = historyAvailable ? events : [];
@@ -283,10 +294,13 @@ export function projectScenario({ scenario, verdict, state, history, error } = {
   const hasActivityFailure = rawActivities.some(row => row.outcome === 'activity-failed');
   const failedWorkflow = observedEvents.some(event => typeOf(event) === 'EVENT_TYPE_WORKFLOW_EXECUTION_FAILED');
   const phase = phaseOf(state);
+  const running = scenario === 'merge-receipt-lost' && phase === 'unknown'
+    ? runningAfterMergeFailure(observedRun, observedEvents) : null;
   const steps = assignIterations(collapseCandidateReads([
     ...rawActivities,
     ...approvalRows(observedEvents),
     ...workflowRows(observedEvents),
+    ...(running ? [{ stage: 'workflow-task-failed', outcome: 'run-still-running', eventId: running.workflowTaskFailedEventId }] : []),
   ]).sort((left, right) => {
     const leftId = Number(left.eventId ?? left.scheduledEventId ?? left.acceptedEventId ?? 0);
     const rightId = Number(right.eventId ?? right.scheduledEventId ?? right.acceptedEventId ?? 0);
@@ -304,6 +318,7 @@ export function projectScenario({ scenario, verdict, state, history, error } = {
     historyStatus: historyAvailable ? 'available' : 'missing',
     stateStatus: phase === 'unknown' ? 'missing' : 'available',
     steps,
+    ...(running ? { observedRun: running } : {}),
   };
   const kind = errorKind(observedEvents, hasActivityFailure);
   if (kind) result.errorKind = kind;
@@ -330,8 +345,9 @@ export function compareScenarios(previous, current) {
   if (!previous || !current || previous.historyStatus !== 'available' || current.historyStatus !== 'available') {
     return { status: 'incomparable', firstDifference: null, reason: 'history is missing or empty' };
   }
-  if (previous.stateStatus !== 'available' || current.stateStatus !== 'available' ||
-      previous.phase === 'unknown' || current.phase === 'unknown') {
+  const observedState = projection => (projection.stateStatus === 'available' && projection.phase !== 'unknown') ||
+    (projection.scenario === 'merge-receipt-lost' && projection.observedRun?.status === 'RUNNING');
+  if (!observedState(previous) || !observedState(current)) {
     return { status: 'incomparable', firstDifference: null, reason: 'final state is missing or unknown' };
   }
   if (previous.scenario === 'unknown' || current.scenario === 'unknown') {

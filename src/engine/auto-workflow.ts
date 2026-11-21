@@ -30,21 +30,29 @@ type Repair = { pr: number; previousSha: string };
 type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number; head: string | null; remoteHead: string | null; reason?: string };
 type PendingPublication = Repair & { sha: string; lastRead?: PublicationRead };
 type Approval = { repository: string; pr: number; sha: string; decisionId: string };
+type MergeRead = {
+  status: 'pending' | 'confirmed' | 'conflict'; repository: string; baseBranch: string;
+  pr: number; head: string | null; mergeSha: string | null; reason?: string;
+};
+type PendingMerge = Approval & { baseBranch: string; lastRead?: MergeRead };
 type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
   publication?: PendingPublication;
+  merge?: PendingMerge;
 };
 
 const query = defineQuery<State>('state');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
 const reconcilePublication = defineUpdate<PublicationRead, [string]>('reconcilePublication');
+const reconcileMerge = defineUpdate<MergeRead, [string]>('reconcileMerge');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
   reconcilePublication(input: AutoInput, sha: string, repair: Repair): Promise<PublicationRead>;
+  reconcileMerge(input: AutoInput, approval: Approval): Promise<MergeRead>;
 }>({
   // Inherit the workflow's unique queue. Schedule-to-start timeout is
   // non-retryable, so the workflow reissues safe reads after a bounded wait.
@@ -66,7 +74,7 @@ const CANDIDATE_POLL = '5 seconds';
 const CI_POLL = '10 seconds';
 const SHA = /^[0-9a-f]{40}$/i;
 
-async function recoverableRead<T>(read: () => Promise<T>, poll: string): Promise<T> {
+async function recoverableRead<T>(read: () => Promise<T>, poll: Parameters<typeof sleep>[0]): Promise<T> {
   for (;;) {
     try {
       return await read();
@@ -78,10 +86,10 @@ async function recoverableRead<T>(read: () => Promise<T>, poll: string): Promise
   }
 }
 
-function uncertainPublication(error: unknown): boolean {
+function uncertainWrite(error: unknown, failureType: string): boolean {
   if (!(error instanceof ActivityFailure)) return false;
   return error.cause instanceof TimeoutFailure ||
-    (error.cause instanceof ApplicationFailure && error.cause.type === 'RepairPublicationUncertain');
+    (error.cause instanceof ApplicationFailure && error.cause.type === failureType);
 }
 
 function validInput(x: AutoInput): boolean {
@@ -105,6 +113,43 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
   let publicationRead: Promise<PublicationRead> | undefined;
+  let mergeRead: Promise<MergeRead> | undefined;
+
+  function requirePendingMerge(sha: string): PendingMerge {
+    if (state.phase !== 'awaiting-merge-reconciliation' || !state.merge ||
+        typeof sha !== 'string' || !SHA.test(sha) || state.merge.sha.toLowerCase() !== sha.toLowerCase()) {
+      throw ApplicationFailure.nonRetryable('No pending merge for this approved SHA', 'InvalidMergeReconciliation');
+    }
+    return state.merge;
+  }
+
+  async function checkMerge(merge: PendingMerge): Promise<MergeRead> {
+    const { repository, baseBranch, pr, sha, decisionId } = merge;
+    const binding = { repository, baseBranch, pr };
+    let result: MergeRead;
+    try {
+      result = await readActivities.reconcileMerge(input, { repository, pr, sha, decisionId });
+      if ((result?.repository != null && result.repository !== repository) ||
+          (result?.baseBranch != null && result.baseBranch !== baseBranch) ||
+          (result?.pr != null && result.pr !== pr) || (result?.head != null && result.head !== sha)) {
+        result = { ...binding, status: 'conflict', head: result.head, mergeSha: null, reason: 'receipt-binding' };
+      } else if (!result || !result.repository || !result.baseBranch || !result.pr ||
+          !['confirmed', 'pending', 'conflict'].includes(result.status) ||
+          (result.status === 'confirmed' && (result.head !== sha || !SHA.test(result.mergeSha ?? '')))) {
+        result = { ...binding, status: 'pending', head: result?.head ?? null, mergeSha: null, reason: 'receipt-incomplete' };
+      }
+    } catch {
+      result = { ...binding, status: 'pending', head: null, mergeSha: null, reason: 'read-unavailable' };
+    }
+    merge.lastRead = result;
+    if (result.status === 'confirmed') {
+      state.mergeSha = result.mergeSha;
+      state.phase = 'merged';
+    } else if (result.status === 'conflict') {
+      state.phase = 'reconciliation-required';
+    }
+    return result;
+  }
 
   function requirePendingPublication(sha: string): PendingPublication {
     const publication = state.publication;
@@ -156,6 +201,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   }
 
   setHandler(query, () => ({ ...state }));
+  setHandler(reconcileMerge, sha => {
+    const pending = requirePendingMerge(sha);
+    mergeRead ??= checkMerge(pending).finally(() => { mergeRead = undefined; });
+    return mergeRead;
+  }, { validator: requirePendingMerge });
   setHandler(reconcileFeedback, sha => {
     const feedback = requirePendingFeedback(sha);
     // Concurrent checks of the same intent share one Activity and one result.
@@ -180,7 +230,19 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.mergeSha = result.mergeSha;
       state.phase = 'merged';
       return { mergeSha: result.mergeSha };
-    } catch {
+    } catch (error) {
+      if (patched('merge-receipt-reconciliation-v1')) {
+        if (state.phase === 'merging' && uncertainWrite(error, 'MergeReceiptUncertain')) {
+          const { repository, pr, sha, decisionId } = decision;
+          state.merge = { repository, pr, sha, decisionId, baseBranch: input.baseBranch };
+          state.phase = 'awaiting-merge-reconciliation';
+          // Keep the accepted Update open; only a readback of this intent can finish it.
+          await condition(() => state.phase !== 'awaiting-merge-reconciliation');
+          if (state.mergeSha) return { mergeSha: state.mergeSha };
+        }
+        state.phase = 'reconciliation-required';
+        throw ApplicationFailure.nonRetryable('Merge or final check requires operator review', 'MergeRequiresReview');
+      }
       state.phase = 'reconciliation-required';
       throw new Error('Merge outcome or final readback requires reconciliation; no automatic merge retry');
     }
@@ -215,7 +277,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         state.pr = published.pr;
         state.phase = 'checking-ci';
       } catch (error) {
-        if (originalPr === null || !uncertainPublication(error) || !patched('repair-publication-reconciliation-v1')) {
+        if (originalPr === null || !uncertainWrite(error, 'RepairPublicationUncertain') || !patched('repair-publication-reconciliation-v1')) {
           state.phase = 'reconciliation-required';
           break;
         }
@@ -257,7 +319,8 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       previousSha = feedback.sha;
       state.phase = 'awaiting-repair-candidate';
     }
-    if (state.phase === 'awaiting-approval' || state.phase === 'rechecking-for-merge' || state.phase === 'merging') {
+    if (state.phase === 'awaiting-approval' || state.phase === 'rechecking-for-merge' ||
+        state.phase === 'merging' || state.phase === 'awaiting-merge-reconciliation') {
       await condition(() => state.phase === 'merged' || state.phase === 'reconciliation-required');
     }
   }

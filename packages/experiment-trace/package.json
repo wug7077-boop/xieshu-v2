@@ -11,7 +11,8 @@
     "index.mjs",
     "layers.mjs",
     "feedback-receipt.mjs",
-    "publication.mjs"
+    "publication.mjs",
+    "merge-receipt.mjs"
   ],
   "dependencies": {
     "@temporalio/proto": "1.26.0"

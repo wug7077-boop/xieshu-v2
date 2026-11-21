@@ -5,9 +5,11 @@ const stages = {
   'publication-reconciliation': ['domain', '核对原 PR 的发布结果'],
   'candidate-publish': ['domain', '发布候选 PR'],
   'ci-check': ['domain', '检查当前候选'],
+  'merge-reconciliation': ['domain', '只读核对合并回执'],
   merge: ['domain', '按批准的 SHA 合并'],
   'approval-request': ['engine', '受理批准请求'],
   'approval-update': ['engine', '返回批准结果'],
+  'workflow-task-failed': ['engine', '工作流任务失败，Run 仍在运行'],
   workflow: ['engine', '结束工作流'],
 };
 

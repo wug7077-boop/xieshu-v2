@@ -28,6 +28,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 | 执行者回报候选 | 原会话的最终回报带任务 ID 与完整 SHA。适配器与 Git 交叉核对后，领域规则据当前候选和检查作判断。Workflow 保存阶段并决定何时再读。 |
 | 失败反馈进入下一轮 | 把失败候选和检查证据定向送回原会话。发送回执不明时，Temporal 保留原反馈参数并等待失败候选 SHA 匹配的核对请求。只读 Orca Activity 核对原会话和持久化的原操作，确认回执后 Workflow 恢复等待返修。新候选进入下一轮后，检查和批准重新按该 SHA 匹配。 |
 | 返修候选发布回执 | Workflow 保存原 PR、失败 SHA 和修复 SHA。GitHub 发布 Activity 在已绑定返修写入后回读原 PR。回执不明时，Temporal 在同一 Run 等待操作员核对。只读 Activity 核对受信任仓库、原 PR、远端分支及候选范围。两处都确认修复 SHA 才进入 CI，冲突留证后转人工。 |
+| 合并回执不明 | 原 Run 保存已接受的决定 ID、仓库、目标分支、PR 和完整候选 SHA。合并写 Activity 最多执行一次，后续核对通过只读 Activity 获取原 PR。证据不足时保持等待，绑定一致且已合并时以 GitHub 的合并 SHA 完成原批准请求，冲突转人工。 |
 
 这些接缝可沿单 PR 工作流逐步核对。切片派发代际、lead 交接及通用信箱契约的目标设计保存在原提案中。[会话适配器](../src/agents/orca.mjs) · [单 PR 工作流](../src/engine/auto-workflow.ts) · [重设计原提案](history/redesign-proposal.md)
 

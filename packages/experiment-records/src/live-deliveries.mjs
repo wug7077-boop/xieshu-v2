@@ -232,8 +232,15 @@ export function createLiveDeliverySource({
       const candidateRead = projected.findLast(row => forCandidate(row) && row.fields.activity === 'readCandidate');
       const forPull = row => forCandidate(row) && row.fields.pr === prNumber;
       const ciEvent = projected.findLast(row => forPull(row) && row.fields.activity === 'inspectCandidate');
-      const mergeEvent = projected.findLast(row => forPull(row) && row.fields.activity === 'mergeCandidate' &&
-        (!state || row.fields.mergeSha === state.mergeSha));
+      const mergeEvent = projected.findLast(event => {
+        const { fields, eventId } = event;
+        if (!forPull(event) || !fields.mergeSha || (state && fields.mergeSha !== state.mergeSha)) return false;
+        if (fields.activity === 'mergeCandidate') return true;
+        if (fields.activity !== 'reconcileMerge' || fields.status !== 'confirmed' ||
+            fields.repository !== input.repository || fields.targetBranch !== input.baseBranch) return false;
+        return projected.some(row => row.eventId < eventId && forPull(row) && row.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED' &&
+          row.fields.update === 'approve' && row.fields.repository === input.repository && row.fields.decisionId === fields.decisionId);
+      });
       const check = ciEvent?.fields;
       const mergeSha = mergeEvent?.fields.mergeSha ?? null;
       const runHistory = temporalTimeline(history, index);

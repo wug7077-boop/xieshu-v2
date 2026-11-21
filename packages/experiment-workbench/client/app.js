@@ -49,6 +49,7 @@ const labels = {
   "publish-repair": "失败后修复",
   "publish-duplicate": "重复候选",
   "publish-ambiguous": "结果待核对",
+  "merge-receipt-lost": "合并回执丢失",
   "publish-repair-readback": "返修发布回读延迟",
   "candidate-read": "读取候选",
   "candidate-publish": "发布候选",
@@ -57,7 +58,11 @@ const labels = {
   "feedback-reconciliation": "核对反馈回执",
   "publication-reconciliation": "核对原 PR 的发布结果",
   "awaiting-publication-reconciliation": "等待核对返修发布",
-  conflict: "发布证据冲突",
+  "workflow-task-failed": "工作流任务失败",
+  "run-still-running": "取证时 Run 仍在运行",
+  "merge-reconciliation": "只读核对合并回执",
+  "awaiting-merge-reconciliation": "等待核对合并回执",
+  conflict: "证据冲突",
   confirmed: "已核对回执",
   pending: "待定",
   "candidate-observed": "已观察到候选",
@@ -747,7 +752,7 @@ function renderTimelines() {
       titleBox.append(el("p", "coverage", "仅有摘要，未包含完整执行历史"));
     else if (data?.coverage === "history")
       titleBox.append(el("p", "coverage", "完整历史投影"));
-    head.append(titleBox, el("span", "phase", data?.phase || ""));
+    head.append(titleBox, el("span", "phase", data?.observedRun?.status === "RUNNING" ? "Run 仍在运行，业务阶段未取得" : data?.phase || ""));
     panel.append(head);
     if (entry?.loading) {
       panel.append(el("p", "timeline-message", "正在加载三层流程…"));

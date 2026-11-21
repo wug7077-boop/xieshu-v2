@@ -8,7 +8,7 @@ const execFile = promisify(execFileCallback);
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const SIDES = new Set(['base', 'candidate']);
-const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback']);
+const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost']);
 const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -178,6 +178,7 @@ export function createCatalog({ roots = [], repository } = {}) {
     return {
       history: value.history,
       state: value.state,
+      observedRun: value.observedRun,
       adapterObservations: value.adapterObservations,
       recoveryObservations: value.recoveryObservations,
     };
@@ -257,9 +258,12 @@ function safeEvent(source) {
     const type = attrs.activityType?.name ?? attrs.activityType;
     if (boundedString(type)) event.activityType = type;
     if (['fixture-publish-ambiguous-first', 'fixture-publish-ambiguous-resumed',
-      'fixture-publish-repair-readback-first', 'fixture-publish-repair-readback-resumed'].includes(attrs.identity)) {
+      'fixture-publish-repair-readback-first', 'fixture-publish-repair-readback-resumed',
+      'fixture-merge-receipt-lost-first', 'fixture-merge-receipt-lost-resumed'].includes(attrs.identity)) {
       event.worker = attrs.identity;
     }
+    if (source.eventType === 'EVENT_TYPE_ACTIVITY_TASK_FAILED' && attrs.failure?.applicationFailureInfo?.type === 'MergeReceiptUncertain')
+      event.failure = 'merge-receipt-uncertain';
     const attempt = attrs.attempt;
     if (Number.isSafeInteger(Number(attempt)) && Number(attempt) >= 0) event.attempt = Number(attempt);
     if (source.eventType === 'EVENT_TYPE_ACTIVITY_TASK_FAILED' &&

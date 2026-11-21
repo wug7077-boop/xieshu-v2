@@ -356,3 +356,25 @@ test('engine completion, absent candidates and workflow business outcomes retain
   assert.equal(present({ events: [started(), terminal] }).status, '需核对');
   assert.equal(present({ events: [{ eventId: '15', eventType: 'EVENT_TYPE_FUTURE_EVENT' }] }).status, '已记录');
 });
+
+test('only a read-only confirmation of the bound PR and approved head is a merge receipt', () => {
+  const confirmed = { status: 'confirmed', repository: repo, baseBranch: input.baseBranch, pr: approval.pr, head: candidate, mergeSha: merged };
+  const parse = result => projectDeliveryEvent(activity('reconcileMerge', [approval], result), 22).fields;
+  const receipt = parse(confirmed);
+  assert.equal(receipt.mergeSha, merged);
+  assert.equal(receipt.decisionId, approval.decisionId);
+  assert.equal(receipt.targetBranch, input.baseBranch);
+  assert.equal(parse({ ...confirmed, status: 'conflict' }).mergeSha, undefined);
+  const pending = parse({ ...confirmed, status: 'pending', head: null, mergeSha: null, reason: 'github-read-unavailable' });
+  assert.equal(pending.mergeSha, undefined);
+  assert.match(pending.reason, /未能取得 PR/);
+  for (const change of [{ pr: 99 }, { repository: 'other/repo' }, { head: merged }, { baseBranch: 'other' }, { mergeSha: null }]) {
+    assert.throws(() => parse({ ...confirmed, ...change }), { status: 422 });
+  }
+  const timeline = temporalTimeline(activity('reconcileMerge', [approval], confirmed), { events: [] });
+  assert.equal(timeline.at(-1).presentation.status, '已收到回执');
+  const lost = activity('mergeCandidate', [approval.pr, candidate], null);
+  lost.events[2] = { eventId: '22', eventType: 'EVENT_TYPE_ACTIVITY_TASK_FAILED',
+    activityTaskFailedEventAttributes: { scheduledEventId: '20', failure: { applicationFailureInfo: { type: 'MergeReceiptUncertain' } } } };
+  assert.equal(temporalTimeline(lost, { events: [] }).at(-1).presentation.status, '需核对');
+});

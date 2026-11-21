@@ -68,6 +68,14 @@ npm run delivery -- reconcile-publication <任务ID> <修复候选完整SHA>
 
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
+当 `get` 显示 `awaiting-merge-reconciliation`，合并写入的结果尚待核实。已接受的批准请求继续等待。操作员可在另一终端查看 `state.merge` 中的仓库、目标分支、PR、完整候选 SHA 和决定 ID，再从当前 Worker 或重启后的 Worker 核对原 Run。
+
+```sh
+npm run delivery -- reconcile-merge <任务ID> <获批候选完整SHA>
+```
+
+核对命令只读 GitHub。原 PR 仍开放或读回证据暂缺时返回 `pending`，可再次核对；若目标绑定或候选已改变、PR 已关闭且确认未合入，返回 `conflict` 并转人工处置。只有 GitHub 确认绑定的 PR 已将获批候选合入目标分支并返回完整合并 SHA，原批准请求才成功返回该 SHA，原 Run 进入 `merged`。合并门禁拒绝的任务仍需人工处理。
+
 当 `get` 显示 `awaiting-feedback-reconciliation`，反馈已经尝试发送，原 Workflow 正在等待回执核对。保持或重启同一个任务的 Worker，使用查询结果中的失败候选完整 SHA 执行：
 
 ```sh
@@ -76,7 +84,7 @@ npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
 
 此命令只回读已绑定会话和原发送操作。`pending` 表示暂时没有可核实的消息回执，原任务继续等待，可在有新证据时再次核对。`confirmed` 返回原消息 ID，任务恢复等待同会话的返修候选。新候选仍需通过 CI，并取得对该 PR 和新 SHA 的批准。旧版本已经以 `reconciliation-required` 结束的执行仍可用 `get` 回看历史。
 
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际调用 Orca 候选读取与反馈发送适配器、候选合并门禁。外部读写使用本地试验数据，覆盖首次通过、反馈修复、重复候选和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
+在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际执行 Orca 候选读取与反馈发送适配器、GitHub 发布与合并适配器及候选门禁。六个固定场景使用本地数据模拟外部读写，场景与取证范围见下文。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
 
 ## 每次迭代的流程试验
 
@@ -86,7 +94,7 @@ npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
 npm run experiment -- --base <基线提交> --candidate <候选提交>
 ```
 
-每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选、反馈回执不明和返修发布回读滞后。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。返修发布场景使用临时 Git 远端，记录推送和 PR 回读次序。推送前的绑定核对单独计数。回执丢失场景保存原发送与两次核对的 Activity、模拟传输次数、重启后的 Workflow 状态及修复候选的批准结果。与旧版本对照时，基准可保留闭合执行和由夹具回读的旧轨迹。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
+每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选、反馈回执不明、返修发布回读滞后和合并回执丢失。合并回执场景在模拟 GitHub 的传输边界记录 PUT 次数，并保存原批准、Worker 重启及只读核对的事件。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。返修发布场景使用临时 Git 远端，记录推送和 PR 回读次序。推送前的绑定核对单独计数。回执丢失场景保存原发送与两次核对的 Activity、模拟传输次数、重启后的 Workflow 状态及修复候选的批准结果。与旧版本对照时，基准可保留闭合执行和由夹具回读的旧轨迹。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
 
 报告列出产品提交、工作流及依赖锁摘要、试验驱动版本、Worker 构建、业务步骤与对应历史事件。先看各场景的首处分叉，再用事件编号核对原始记录。缺少可比较历史时会显示原因。一侧已有工作流但场景失败，命令返回非零并保留已取得的证据。基线还没有该工作流时可以为候选建立首份记录。
 
@@ -111,7 +119,7 @@ npm run workbench -- --profile observe --port 4329
 
 在 <http://127.0.0.1:4329/xieshu/experiments/> 可以打开相同的轮次、真实任务和事件直链。观察配置仅装配记录和工作台，页面隐藏运行按钮，服务端对 `api/experiment` 的启动和状态请求返回 404。显式选择试验配置可用 `--profile experiment`。
 
-打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的五个固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。每行右侧的状态区分调度、返回、失败和待核对。选中步骤后，默认「阅读视图」用一句话说明这一步发生了什么。本地捕获还会从对应的 Temporal 事件中提取发生时间、仓库、分支、PR、SHA 或活动尝试等已记录字段。可点关联事件回看调度与启动，再核对步骤的输入、判断、输出和适配器操作。切到「Agent 视图」可查看同一步骤的投影 JSON，本地捕获还可展开原始事件。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
+打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的六个固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。每行右侧的状态区分调度、返回、失败和待核对。选中步骤后，默认「阅读视图」用一句话说明这一步发生了什么。本地捕获还会从对应的 Temporal 事件中提取发生时间、仓库、分支、PR、SHA 或活动尝试等已记录字段。可点关联事件回看调度与启动，再核对步骤的输入、判断、输出和适配器操作。切到「Agent 视图」可查看同一步骤的投影 JSON，本地捕获还可展开原始事件。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
 
 工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
 

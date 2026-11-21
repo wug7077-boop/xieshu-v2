@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
+import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
 const exec = promisify(execFile);
@@ -26,6 +27,13 @@ function check(ok, message, conflictReason = 'binding-or-scope') {
 
 // Temporal preserves an Activity error's constructor name as its ApplicationFailure type.
 class RepairPublicationUncertain extends Error {}
+
+class MergeReceiptUncertain extends Error {
+  constructor(cause) {
+    super('GitHub 合并请求结果尚未核实', { cause });
+    this.name = 'MergeReceiptUncertain';
+  }
+}
 
 async function requireAncestor(git, ancestor, sha, reason) {
   try {
@@ -58,6 +66,11 @@ function api(repository, endpoint, ...args) {
   return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}/${endpoint}`, ...args]).then(JSON.parse);
 }
 
+function definitiveMergeRejection(error) {
+  const message = `${error?.stderr ?? ''} ${error?.message ?? ''}`;
+  return /\bHTTP\s+(?:400|401|403|404|405|409|412|422)\b/i.test(message);
+}
+
 function marker(workflowId) {
   // Retain the old marker so existing pilot PR readback remains compatible.
   return `<!-- xieshu-v2-pilot ${workflowId} -->`;
@@ -69,9 +82,7 @@ function validateIssue(issue) {
   return issue;
 }
 
-async function trustedContext(input, sha) {
-  const cwd = process.env.PILOT_WORKTREE;
-  check(typeof cwd === 'string' && cwd.length > 0, '缺少目标工作树路径');
+function boundDelivery(input, sha) {
   if (input?.profileDigest === undefined) {
     check(digest === BUILTIN_PILOT_DIGEST, '外部项目配置要求输入绑定 profileDigest');
     check(typeof input.branch === 'string' && input.branch.startsWith('pilot/'), '缺少 profileDigest 时仅接受 pilot 分支');
@@ -87,8 +98,16 @@ async function trustedContext(input, sha) {
   check(typeof process.env.PILOT_WORKSPACE_ID === 'string' && input.workspaceIdentity === process.env.PILOT_WORKSPACE_ID, '工作区身份与操作员绑定不符');
   check(branch === (process.env.PILOT_BRANCH || (input.profileDigest === undefined && !input.sessionId ? 'pilot/single-pr' : null)), '分支与操作员绑定不符');
   check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
-  const cli = process.env.ORCA_CLI_COMMAND || 'orca-ide';
   check(!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID, '会话绑定不符');
+  return { project, digest, repository, branch, base };
+}
+
+async function trustedContext(input, sha) {
+  const bound = boundDelivery(input, sha);
+  const { project, digest, repository, branch, base } = bound;
+  const cwd = process.env.PILOT_WORKTREE;
+  check(typeof cwd === 'string' && cwd.length > 0, '缺少目标工作树路径');
+  const cli = process.env.ORCA_CLI_COMMAND || 'orca-ide';
   const native = JSON.parse(await run(cli, ['worktree', 'show', '--worktree', 'path:' + cwd, '--json']));
   const tree = native.result?.worktree;
   check(native.ok && tree?.identity?.key === input.workspaceIdentity && tree.projectId === 'github:' + repository && tree.path === cwd &&
@@ -294,24 +313,118 @@ export async function inspectCandidate(input, pr, sha) {
 export async function mergeCandidate(input, pr, sha) {
   const context = await trustedContext(input, sha);
   const approval = input.approval;
-  check(approval?.repository === context.repository && approval.pr === pr && approval.sha === sha &&
-    typeof approval.decisionId === 'string' && approval.decisionId.trim().length > 0, '人工决定与仓库、PR 或 SHA 不匹配');
-  const file = process.env.PILOT_APPROVAL_FILE;
-  check(file, '缺少操作员决定记录位置');
-  const record = JSON.parse(await readFile(file, 'utf8'));
-  check(record.action === 'merge' && record.workflowId === input.workflowId &&
-    record.repository === context.repository && record.pr === pr && record.sha === sha &&
-    record.decisionId === approval.decisionId && typeof record.source === 'string' && record.source.trim(),
-    '原始用户决定未与当前动作绑定');
+  check(validMergeApproval(input, approval) && approval.repository === context.repository &&
+    approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
+  const approvalEvidence = await persistedMergeApproval(input, approval);
+  check(approvalEvidence === 'confirmed', approvalEvidence === 'pending'
+    ? '原始用户决定暂不可用' : '原始用户决定未与当前动作绑定');
   const pull = await readPull(pr, input, context);
   check(pull.head.sha === sha, '批准的候选已过期');
+  let mergeWriteStarted = false;
   if (!pull.merged) {
     const observed = await inspectCandidate(input, pr, sha);
     check(candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed }) === 'eligible', '当前候选、检查与人工决定未对齐');
-    const merged = await api(context.repository, 'pulls/' + pr + '/merge', '--method', 'PUT', '-f', 'sha=' + sha, '-f', 'merge_method=merge');
-    check(merged.merged, '托管端未确认合并');
+    let merged;
+    mergeWriteStarted = true;
+    try {
+      merged = await api(context.repository, 'pulls/' + pr + '/merge', '--method', 'PUT', '-f', 'sha=' + sha, '-f', 'merge_method=merge');
+    } catch (error) {
+      if (definitiveMergeRejection(error)) throw error;
+      throw new MergeReceiptUncertain(error);
+    }
+    if (merged?.merged === false) check(false, '托管端拒绝合并候选');
+    if (merged?.merged !== true) throw new MergeReceiptUncertain(new Error('GitHub 合并响应缺少明确 merged 布尔值'));
   }
-  const receipt = await readPull(pr, input, context);
-  check(receipt.merged && receipt.head.sha === sha && hex(receipt.merge_commit_sha), '无法确认原候选的合并回执');
+  let receipt;
+  try {
+    receipt = await readPull(pr, input, context);
+    check(receipt.merged === true && receipt.head.sha === sha && hex(receipt.merge_commit_sha), '无法确认原候选的合并回执');
+  } catch (error) {
+    if (mergeWriteStarted) throw new MergeReceiptUncertain(error);
+    throw error;
+  }
   return { mergeSha: receipt.merge_commit_sha };
+}
+
+function mergeObservation(status, repository, baseBranch, pr, pull = null, reason = undefined) {
+  return {
+    status,
+    repository,
+    baseBranch,
+    pr,
+    head: typeof pull?.head?.sha === 'string' && hex(pull.head.sha) ? pull.head.sha : null,
+    mergeSha: pull?.merged === true && typeof pull?.merge_commit_sha === 'string' && hex(pull.merge_commit_sha)
+      ? pull.merge_commit_sha
+      : null,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function validMergeApproval(input, approval) {
+  return !!input && approval?.repository === input.repository &&
+    Number.isSafeInteger(approval.pr) && approval.pr > 0 &&
+    typeof approval.sha === 'string' && hex(approval.sha) &&
+    typeof approval.decisionId === 'string' && approval.decisionId.trim().length > 0;
+}
+
+async function persistedMergeApproval(input, approval) {
+  const file = process.env.PILOT_APPROVAL_FILE;
+  if (!file) return 'pending';
+  let record;
+  try {
+    record = JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    return 'pending';
+  }
+  const matches = record && typeof record === 'object' && record.action === 'merge' && record.workflowId === input.workflowId &&
+    record.repository === approval.repository && record.pr === approval.pr &&
+    record.sha === approval.sha && record.decisionId === approval.decisionId &&
+    typeof record.source === 'string' && record.source.trim().length > 0;
+  return matches ? 'confirmed' : 'conflict';
+}
+
+/** Read the result of an already-authorized merge without issuing another write. */
+export async function reconcileMerge(input, approval) {
+  const repository = input?.repository ?? null;
+  const baseBranch = input?.baseBranch ?? null;
+  const pr = approval?.pr ?? null;
+  if (!validMergeApproval(input, approval)) {
+    return mergeObservation('conflict', repository, baseBranch, pr, null, 'approval-binding-mismatch');
+  }
+  const approvalEvidence = await persistedMergeApproval(input, approval);
+  if (approvalEvidence === 'pending') {
+    return mergeObservation('pending', repository, baseBranch, pr, null, 'approval-record-unavailable');
+  }
+  if (approvalEvidence === 'conflict') {
+    return mergeObservation('conflict', repository, baseBranch, pr, null, 'approval-binding-mismatch');
+  }
+
+  let context;
+  try {
+    context = boundDelivery(input, approval.sha);
+  } catch (error) {
+    if (error.conflictReason) {
+      return mergeObservation('conflict', repository, baseBranch, pr, null, 'delivery-binding-mismatch');
+    }
+    return mergeObservation('pending', repository, baseBranch, pr, null, 'delivery-context-unavailable');
+  }
+
+  let pull;
+  try {
+    // Reconciliation must distinguish a conflicting observed value from a field
+    // GitHub has not made available yet. readPull is intentionally stricter for
+    // write preflights, so classify the raw read-only response here.
+    pull = await api(context.repository, 'pulls/' + pr);
+  } catch (error) {
+    return mergeObservation('pending', repository, baseBranch, pr, null, 'github-read-unavailable');
+  }
+  return observeMergeReceipt({
+    repository: context.repository,
+    baseBranch: context.base,
+    branch: context.branch,
+    pr,
+    sha: approval.sha,
+    marker: marker(input.workflowId),
+    pull,
+  });
 }

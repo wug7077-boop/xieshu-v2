@@ -35,7 +35,8 @@
     headMatchesCandidate: "当前 head 与候选匹配", headSha: "当前 head SHA",
     headSource: "head 来源", identityMatched: "身份匹配", intervalSeconds: "等待间隔（秒）", iteration: "迭代次数",
     matchingCount: "匹配数", matchingWorktreePlaceCount: "匹配的工作树位置数",
-    maxRepairs: "返修次数上限", mergeSha: "合并 SHA", mode: "执行模式", outcome: "结果",
+    reason: "核对依据", readNumber: "回读序号", sameRun: "同一 Run", runFingerprint: "Run 指纹",
+    receiptUncertain: "合并回执不确定", runStatus: "取证时的 Run 状态", mergeWriteCount: "夹具累计合并请求数", maxRepairs: "返修次数上限", mergeSha: "合并 SHA", mode: "执行模式", outcome: "结果",
     phase: "工作流阶段", pr: "PR", previousFailureObserved: "已观察到前次失败",
     previousSha: "前次候选 SHA", probe: "反例探针", proposedSha: "提议的 SHA",
     receiptObserved: "已观察到反馈回执", receiptPresent: "已有反馈回执",
@@ -62,9 +63,9 @@
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
     mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
-    phase: { initial: "初始", merged: "已合并", "reconciliation-required": "待核对" },
+    phase: { initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
     state: { done: "已完成" },
-    status: { accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },
+    status: { confirmed: "已确认", conflict: "证据冲突", accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },
   };
 
   function label(dictionary, key) {
@@ -189,6 +190,23 @@
             ? "，回读的 head 与候选一致" : `，回读的 head ${shortSha(head)} 与候选不同，需核对`;
         }
         return `${checked} 的 CI 检查结果为${verdict}${match}。`;
+      }
+      case "workflow-task-failed":
+        if (output.runStatus === "RUNNING") return "Worker 处理合并失败事件时出错。取证时 Run 仍在运行，业务阶段未取得。";
+        break;
+      case "activity-mergeCandidate-failed":
+        if (output.acknowledgement === "lost" && output.mergeWriteCount != null)
+          return `模拟 GitHub 已合并 ${target}，返回给 Worker 的回执丢失。夹具记录到 ${output.mergeWriteCount} 次合并请求。`;
+        break;
+      case "merge-worker-replay":
+        return `Worker 重启后接手同一 Run，沿用原批准核对 ${target}。此时夹具累计收到 ${output.mergeWriteCount} 次合并请求。`;
+      case "activity-reconcileMerge-completed":
+      case "merge-reconciliation": {
+        const count = output.mergeWriteCount != null ? `夹具累计收到 ${output.mergeWriteCount} 次合并请求。` : "";
+        if (output.status === "confirmed" && merge) return `只读核对确认 ${target} 的获批候选已合并，合并提交为 ${merge}。${count}`;
+        if (output.status === "pending") return `${output.reason || `当前回读缺少确认 ${target} 已合并的证据`}。原 Run 继续等待。${count}`;
+        if (output.status === "conflict") return "回读证据与原合并绑定冲突，需人工核对。";
+        break;
       }
       case "activity-mergeCandidate-completed":
       case "merge":
