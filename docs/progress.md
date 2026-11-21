@@ -4,6 +4,10 @@
 
 ## 现行单 PR 入口签收 · Claude 实际交付 · 2026-11-21
 
+**整笔交付时间线。** 从左侧选择试点 PR #4，默认可回看 62 条记录。51 个 Temporal 历史事件全部可展开，原有 9 个签收重点可单独筛选。另有 3 个 Orca 节点和 8 个 GitHub 节点，覆盖工作树创建、候选回报、必需检查及其 5 个实际步骤、PR 合入。60 条有来源时间，Orca 会话启动回执与候选回报只留存了事实，列入「时间未记录」。本机 DSH 已逐条回读全部 62 项详情。[完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01) · [实际 CI 测试步骤](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=github-check-step-3) · [合并调度 #44](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=44) · [GitHub 合并记录](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=github-merged)
+
+时间线候选 `8fc250f80674c6f999974d052e97a00d8ae3a116` 通过 77 项测试。以首版只读工作台 `3e8275fbc272f178f0e08789c495541eb4345298` 为基准，轮次 `2026-11-21T10-01-29-647Z-98dd4e7b` 在两侧各运行四个固定场景。全部通过，四场景的业务轨迹首次差异均为 `null`。[本轮固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=aed43ac65359cdfef06b97a83ee6edc5&scenario=publish-green)
+
 **工作台回看。** 在「真实交付」打开试点 PR #4，可以看到 Claude 会话指纹 `3c97e964e9c8`、工作树指纹 `0119d0c09abe` 和候选的 CI。工作台已从本地 51 个 Temporal 历史事件中逐个核对索引引用的 9 个节点。批准事件给出仓库、PR 和完整候选 SHA，合并回执关联调度 #44，Workflow 终态与单独归档的 GitHub 回读一致。GitHub 记录的合并时间为 `2026-11-21T06:10:01Z`。[会话绑定 #1](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=1) · [合并批准 #37](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=37) · [合并回执 #46](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46) · [终态 #51](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=51)
 
 本地工作台候选 `4a661ca2fd6c1711a436c90aafed69c8a15644ee` 通过 69 项测试，含真实宿主卸载重装、只有索引时的回读及原件不符时的拒绝用例。固定场景以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准，在轮次 `2026-11-21T07-01-42-186Z-4fa53230` 两侧各执行四个场景，全部通过。四项业务轨迹的 `firstDifference` 均为 `null`。[固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=7539ad60ba5e4ab6b317c976a9fa268d&scenario=publish-green)
