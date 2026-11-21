@@ -10,6 +10,12 @@
 
 上线后发现分组列表与试验页 `.steps` 全局限高冲突，导致展开组后无法滚动、折叠态误报无记录。[修复 PR #18](https://github.com/wug7077-boop/xieshu-v2/pull/18) 按批准的候选 `98667173334c05eee666b4d3da38330dd2953407` 合入 `main`，合并提交 `ce781e85e6f259fc5f226e511cc72f91675fc6e7`：滚动交还外层容器，并拉高三连框。候选通过 106 项测试与两项 PR 检查，本机浏览器实测展开组可滚动、折叠态无提示。合并后主线轮次将 `1292d53` 与 `ce781e8` 对照，五个固定场景全部无差异。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44934531032) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/b878f315c33cf57ff4d25fcd4c713eaf8ea35fa0/runs/ce781e85e6f259fc5f226e511cc72f91675fc6e7/44934531032-1/manifest.json)
 
+## 模块解耦约束 · 候选验收 · 2026-11-22
+
+在主线基准 `954e69e` 上运行新检查，定位到 `src/domain/project.mjs:2 → fs/promises`。功能候选 `c007a26` 将可信清单读取移入控制端，48 个模块、93 条依赖全部通过。110 项测试通过，覆盖三条禁止方向及其修复提示、可信清单真实路径校验、历史重放和 DSH 插件卸载。[架构约束](architecture.md#模块依赖约束) · [PR #16](https://github.com/wug7077-boop/xieshu-v2/pull/16) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44932267360)
+
+固定试验轮次 `2026-11-21T17-49-10-423Z-ccf6d41c` 对照 `954e69e` 与 `c007a26`，两侧各五个场景通过，五项首次业务差异均为空。另用候选版 DSH 从已签收的试点 PR #4 历史回读 #46，核对候选和合并 SHA 及关联调度 #44。同一事件的 POST 请求返回 405。[本地对照轮次](http://127.0.0.1:4328/xieshu/experiments/?run=d9ee7fcb1b23aa76fb70eac47a52f081) · [云端对照](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44932267320) · [试点合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
+
 ## 时间线差异标注 · 2026-11-22
 
 固定试验页新增基准与候选的差异标注：分叉前的组两侧逐行核对一致打 ✓（不一致的组标 ⚠、行标黄），首处分叉组 ▲ 高亮并默认展开，分叉后仅一侧有的步骤标 ◆；两栏顶部新增差异概览条，不展开任何组即可看到几步一致、从第几步分叉、另一侧多几步。same 轮次显示两侧逐行一致。引擎内部调度行不参与逐行核对，避免分叉后对侧调度行落入分叉前组造成误报。改动仅限工作台前端两个文件。

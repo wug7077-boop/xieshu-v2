@@ -6,6 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "check:architecture": "node scripts/check-architecture.mjs",
     "test": "node --test test/*.test.mjs",
     "delivery": "node bin/delivery.mjs",
     "replay:v1": "node bin/replay-v1.mjs",
@@ -23,8 +24,10 @@
     "@xieshu-v2/experiment-trace": "0.1.0"
   },
   "devDependencies": {
+    "@temporalio/activity": "1.26.0",
     "@temporalio/proto": "1.26.0",
-    "@temporalio/activity": "1.26.0"
+    "dependency-cruiser": "17.4.3",
+    "typescript": "5.9.3"
   },
   "workspaces": [
     "packages/*"
