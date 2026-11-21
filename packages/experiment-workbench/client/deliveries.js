@@ -269,15 +269,11 @@ async function renderSelection(moveFocus = false) {
   const request = ++eventRequest;
   const params = new URLSearchParams(location.search);
   const key = params.get("event");
-  const requested = record.timeline.find((row) => row.key === key);
+  const row = record.timeline.find((entry) => entry.key === key);
   const highlights =
     params.get("view") === "highlights" &&
-    (!requested || requested.highlighted);
+    (!row || row.highlighted);
   if (renderedFilter !== highlights) renderTimeline(highlights);
-  const row =
-    key == null
-      ? record.timeline.find((entry) => rowLinks.has(entry.key))
-      : requested;
   const detail = byId("event-detail");
   byId("delivery-events")
     .querySelector("a[aria-current]")
@@ -286,12 +282,9 @@ async function renderSelection(moveFocus = false) {
   notice.textContent = "";
   if (!row) {
     detail.hidden = true;
-    notice.textContent =
-      key != null
-        ? "此任务没有可回看的对应事件。"
-        : highlights
-          ? "此任务没有签收重点。"
-          : "此任务没有可回看的时间线记录。";
+    if (key != null) notice.textContent = "此任务没有可回看的对应事件。";
+    else if (!rowLinks.size)
+      notice.textContent = highlights ? "此任务没有签收重点。" : "此任务没有可回看的时间线记录。";
     return;
   }
   const link = rowLinks.get(row.key);
