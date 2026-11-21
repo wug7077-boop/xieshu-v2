@@ -35,7 +35,13 @@ PR #8 的候选 `0c919abda57dbace1d1e523eada66be4d32d6ad9` 通过 60 项检查�
 
 完整记录保存在共享 Git 目录下的 `experiments/2026-11-21T05-13-48-955Z-0bf988dd/`。版本及摘要见 `manifest.json`；两侧的 `base/publish-ambiguous.json` 和 `candidate/publish-ambiguous.json` 保存 Temporal 历史、适配器观察和重启核对结果。默认端口的 DSH 工作台已逐项展开候选步骤并回读四个关联事件。
 
-## 本地候选验收 · 原会话暂时缺少匹配反馈 · 2026-11-21
+## 主线验收 · 原会话暂时缺少匹配反馈 · 2026-11-21
+
+PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试，四个固定场景在基准与候选侧全部通过。已在工作台回读该候选的 CI 产物，两次核对使用同一会话和操作指纹。原消息不可见时本地回执保持 `pending`，找回原消息后回执转为 `complete`，模拟传输次数始终为 1。[PR #9](https://github.com/wug7077-boop/xieshu-v2/pull/9) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44871800201) · [候选试验归档](https://github.com/wug7077-boop/xieshu-v2/tree/351b8b5aae47a10752fb9433efa0ee4ce08ccbad/runs/8a060b024d69cf1e359f14ce66aeba84cf133c15/44871800213-1)
+
+获批候选合入 `main` 后，已核对合并提交 `0c228f189c44025b47a3230757710f53c89d2fb3` 的文件树与候选一致。主线轮次 `2026-11-21T05-40-29-966Z-da85246e` 以推送前的 `dbb860a` 为基准，四个场景均无业务轨迹差异。归档的 manifest 和 HTML 已逐字节与 Actions 产物核对。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44871952034) · [永久记录](https://github.com/wug7077-boop/xieshu-v2/tree/6067fa211eedcb4f368c33eb818305012f0d2f92/runs/0c228f189c44025b47a3230757710f53c89d2fb3/44871952034-1) · [主线工作台](http://127.0.0.1:4328/xieshu/experiments/?run=5780bc26965dc38df2bbd7b4d839881f&scenario=publish-ambiguous&layer=pattern)
+
+### 本地候选验收
 
 基准为已合入的 `dbb860a70ea753c9aebeb64b43eefacb11edb932`，候选为 `d707fee2096deeaec814bd31b41dd860796ea1dd`。`npm test` 通过 61 项。对照轮次 `2026-11-21T05-32-14-416Z-b93f111b` 用同一试验驱动运行两版，各四个场景全部通过，业务轨迹和三层对照均一致。[本地工作台 · 结果待核对](http://127.0.0.1:4328/xieshu/experiments/?run=62cb854d9c4cbee21d873e49b283325c&scenario=publish-ambiguous&layer=pattern)
 
