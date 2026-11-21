@@ -25,6 +25,8 @@
     "@deepseek-ai/schemastery": "3.19.0"
   },
   "dependencies": {
+    "@temporalio/client": "1.26.0",
+    "@temporalio/common": "1.26.0",
     "@xieshu-v2/experiment-trace": "0.1.0"
   }
 }

@@ -20,7 +20,7 @@ const fieldNames = {
   mergeSha: "合并 SHA",
   pr: "PR",
   checkUrl: "CI 检查",
-  phase: "最终状态",
+  phase: "当前状态",
   status: "检查结果",
   attempt: "尝试次数",
   requiredJob: "必需检查",
@@ -66,10 +66,37 @@ const sourceNames = {
   index: "签收索引摘要",
   orca: "Orca",
   github: "GitHub",
+  live: "Temporal 在线记录",
 };
 const layerNames = { engine: "引擎层", domain: "领域层", pattern: "模式层" };
+const phaseNames = {
+  "discovering-candidate": "等待候选",
+  publishing: "发布候选",
+  "checking-ci": "等待 CI",
+  "awaiting-approval": "等待批准",
+  "rechecking-for-merge": "合并前复核",
+  merging: "正在合并",
+  merged: "已合并",
+  "sending-feedback": "发送失败反馈",
+  "awaiting-feedback-reconciliation": "等待反馈回执核对",
+  "awaiting-repair-candidate": "等待返修候选",
+  "awaiting-publication-reconciliation": "等待发布回读核对",
+  "reconciliation-required": "需要人工核对",
+  "repair-budget-exhausted": "返修次数已用完",
+};
+const executionNames = {
+  RUNNING: "运行中",
+  COMPLETED: "已完成",
+  FAILED: "执行失败",
+  CANCELED: "已取消",
+  TERMINATED: "已终止",
+  TIMED_OUT: "已超时",
+  CONTINUED_AS_NEW: "已续办",
+};
 let record;
 let eventRequest = 0;
+let deliveryRequest = 0;
+let selectedSummary;
 let renderedFilter;
 const rowLinks = new Map();
 const expandedGroups = new Set();
@@ -126,20 +153,39 @@ function matchesFilters(row, filters) {
 
 function filtersForEvent(filters, row) {
   return {
+    ...filters,
     layer: filters.layer === "all" ? "all" : row.layer,
     highlights: filters.highlights && row.highlighted,
+    technical: filters.technical || Boolean(row.technical),
   };
 }
 
-function pageUrl(workflowId, key, filters) {
+function pageUrl(workflowId, key, filters, runId = null) {
   const url = new URL("deliveries", location.href);
   url.searchParams.set("delivery", workflowId);
   if (key != null) url.searchParams.set("event", key);
+  if (runId) url.searchParams.set("runId", runId);
   if (filters.highlights) url.searchParams.set("view", "highlights");
   else if (!filters.grouped) url.searchParams.set("view", "dates");
   if (filters.technical) url.searchParams.set("technical", "1");
   if (filters.layer !== "all") url.searchParams.set("layer", filters.layer);
   return url;
+}
+
+function factWithEvent(value, eventId) {
+  if (value == null || value === "" || eventId == null) return value;
+  const row = record.timeline.find((entry) => entry.key === String(eventId));
+  if (!row) return value;
+  const container = element("span");
+  if (value instanceof Node) container.append(value);
+  else container.append(document.createTextNode(String(value)));
+  const filters = filtersForEvent(readFilters(new URLSearchParams(location.search)), row);
+  const link = element("a", "查看事件 #" + eventId);
+  link.className = "fact-event-link";
+  link.dataset.event = row.key;
+  link.href = pageUrl(record.workflowId, row.key, filters, record.runId);
+  container.append(link);
+  return container;
 }
 
 function renderRecord() {
@@ -154,7 +200,7 @@ function renderRecord() {
     requiredJob,
     mergeSha,
     candidateSha,
-    events,
+    events = [],
     eventCount,
     githubReadback,
   } = record;
@@ -162,15 +208,41 @@ function renderRecord() {
   const completion = events.find(
     (e) => e.eventType === "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
   );
-  byId("delivery-phase").textContent =
-    completion?.phase === "merged" ? "已合并" : completion?.phase || "已签收";
+  const phase = record.phase || completion?.phase;
+  byId("delivery-phase").textContent = phaseNames[phase] || phase ||
+    (record.evidenceSource === "live" ? (record.status === "RUNNING" ? "状态暂不可用" : executionNames[record.status]) : "已签收");
+  const selector = byId("delivery-run");
+  selector.replaceChildren();
+  const runs = [];
+  for (const run of [...(selectedSummary?.runs || []), ...(record.runs || []), { runId }])
+    if (run.runId && !runs.some((entry) => entry.runId === run.runId)) runs.push(run);
+  for (const run of runs) {
+    if (!run.runId) continue;
+    const option = element("option", [run.runId, executionNames[run.status] || run.status, run.startedAt].filter(Boolean).join(" · "));
+    option.value = run.runId;
+    option.selected = run.runId === runId;
+    selector.append(option);
+  }
+  byId("run-selector").hidden = selector.options.length < 2;
   const bound = byId("binding-facts");
+  bound.replaceChildren();
   addFact(bound, "执行 Agent", binding?.agent);
   addFact(bound, "会话指纹", binding?.sessionFingerprint);
   addFact(bound, "工作树指纹", binding?.workspaceFingerprint);
   addFact(bound, "工作分支", binding?.branch);
   addFact(bound, "运行 ID", runId);
   const delivery = byId("candidate-facts");
+  delivery.replaceChildren();
+  const archiveEvent = (activity, field, value) => events.findLast((event) =>
+    event.activity === activity && event[field] === value,
+  )?.eventId;
+  const evidence = record.evidenceEvents ?? {
+    candidate: archiveEvent("readCandidate", "candidateSha", candidateSha),
+    ci: events.findLast((event) =>
+      event.activity === "inspectCandidate" && event.head === candidateSha && event.status === "passed",
+    )?.eventId,
+    merge: archiveEvent("mergeCandidate", "mergeSha", mergeSha),
+  };
   addFact(delivery, "目标仓库", repository);
   addFact(delivery, "目标分支", targetBranch);
   addFact(
@@ -178,22 +250,23 @@ function renderRecord() {
     "拉取请求",
     githubLink(pr, "PR #" + String(pr).split("/").at(-1)),
   );
-  addFact(delivery, "候选 SHA", candidateSha);
+  addFact(delivery, "候选 SHA", factWithEvent(candidateSha, evidence.candidate));
   addFact(
     delivery,
     "候选检查",
-    githubLink(ci, requiredJob || "查看 GitHub Actions"),
+    factWithEvent(githubLink(ci, requiredJob || "查看 GitHub Actions"), evidence.ci),
   );
-  addFact(delivery, "合并 SHA", mergeSha);
-  addFact(
-    delivery,
-    "GitHub 回读",
-    githubReadback?.merged
-      ? "已合并 · " + githubReadback.mergedAt
-      : "本机缺少 GitHub 合并回读",
-  );
+  if (record.ciStatus)
+    addFact(delivery, "CI 状态", factWithEvent({ passed: "通过", pending: "等待中", failed: "失败", stale: "候选已变化" }[record.ciStatus] || record.ciStatus, evidence.ci));
+  addFact(delivery, "合并 SHA", factWithEvent(mergeSha, evidence.merge));
+  if (githubReadback?.merged)
+    addFact(delivery, "GitHub 回读", factWithEvent(["已合并", githubReadback.mergedAt].filter(Boolean).join(" · "), evidence.merge));
+  else if (record.evidenceSource !== "live")
+    addFact(delivery, "GitHub 回读", "本机缺少 GitHub 合并回读");
   byId("archive-source").textContent =
-    record.evidenceSource === "history"
+    record.evidenceSource === "live"
+      ? `在线读取的 Temporal 历史，共 ${eventCount ?? record.timeline.length} 个事件。`
+      : record.evidenceSource === "history"
       ? `已核对全部 ${eventCount} 个 Temporal 历史事件。Orca 和 GitHub 记录单独标明来源。`
       : `此任务共有 ${eventCount} 个 Temporal 历史事件。本机缺少历史文件，可从索引回看 ${events.length} 个签收摘要。`;
   byId("timeline-clock").textContent =
@@ -263,7 +336,7 @@ function eventLink(row, filters) {
   const link = element("a");
   link.className = "timeline-link";
   link.dataset.event = row.key;
-  link.href = pageUrl(record.workflowId, row.key, filters);
+  link.href = pageUrl(record.workflowId, row.key, filters, record.runId);
   link.setAttribute("aria-controls", "event-detail");
 
   const name = eventName(row, element("strong"));
@@ -337,7 +410,7 @@ function updateControls(filters, shown) {
   const total = record.timeline.length;
   byId("event-count").textContent =
     filters.layer === "all" && !filters.highlights
-      ? `${total} 条记录 · ${record.events.length} 个签收重点`
+      ? `${total} 条记录 · ${record.events?.length ?? 0} 个签收重点`
       : `显示 ${shown} / ${total} 条记录`;
 }
 
@@ -480,6 +553,7 @@ function factValue(key, value, filters) {
         record.workflowId,
         target.key,
         filtersForEvent(filters, target),
+        record.runId,
       );
       return link;
     }
@@ -530,9 +604,10 @@ async function renderSelection(openDetails = false, reveal = true) {
   const row = record.timeline.find((entry) => entry.key === key);
   const requested = readFilters(params);
   const filters = row ? filtersForEvent(requested, row) : requested;
-  if (requested.layer !== filters.layer || requested.highlights !== filters.highlights)
-    history.replaceState(null, "", pageUrl(record.workflowId, key, filters));
-  if (renderedFilter?.layer !== filters.layer || renderedFilter?.highlights !== filters.highlights)
+  if (requested.layer !== filters.layer || requested.highlights !== filters.highlights || requested.technical !== filters.technical)
+    history.replaceState(null, "", pageUrl(record.workflowId, key, filters, record.runId));
+  if (renderedFilter?.layer !== filters.layer || renderedFilter?.highlights !== filters.highlights ||
+      renderedFilter?.technical !== filters.technical || (row && !rowLinks.has(row.key)))
     renderTimeline(filters);
   const detail = byId("event-detail");
   const panel = byId("event-content");
@@ -545,7 +620,7 @@ async function renderSelection(openDetails = false, reveal = true) {
   byId("event-description").hidden = !row;
   byId("copy-event").hidden = !row;
   byId("copy-event").dataset.url = row
-    ? pageUrl(record.workflowId, key, filters).href
+    ? pageUrl(record.workflowId, key, filters, record.runId).href
     : "";
   byId("copy-status").textContent = "";
   if (!row) {
@@ -566,8 +641,8 @@ async function renderSelection(openDetails = false, reveal = true) {
     return;
   }
   const link = rowLinks.get(row.key);
-  link.setAttribute("aria-current", "true");
-  if (reveal) revealRow(link);
+  link?.setAttribute("aria-current", "true");
+  if (reveal && link) revealRow(link);
   eventName(row, byId("event-heading"));
   byId("detail-state").replaceChildren(statusBadge(row.presentation));
   byId("event-description").textContent = row.presentation.description;
@@ -582,7 +657,8 @@ async function renderSelection(openDetails = false, reveal = true) {
       "/" +
         encodeURIComponent(record.workflowId) +
         "/events/" +
-        encodeURIComponent(row.key),
+        encodeURIComponent(row.key) +
+        "?runId=" + encodeURIComponent(record.runId),
     );
     if (request !== eventRequest) return;
     const facts = element("dl");
@@ -620,7 +696,7 @@ function navigate(url, openDetails, reveal = true) {
   renderSelection(openDetails, reveal);
 }
 
-byId("delivery-workspace").addEventListener("click", (event) => {
+document.querySelector(".delivery-shell").addEventListener("click", (event) => {
   const link = event.target.closest("a[data-event]");
   if (
     !link ||
@@ -638,7 +714,7 @@ function changeFilters(filters) {
   const key = new URLSearchParams(location.search).get("event");
   const current = record.timeline.find((row) => row.key === key);
   const selected = current && matchesFilters(current, filters) ? current.key : null;
-  navigate(pageUrl(record.workflowId, selected, filters), false);
+  navigate(pageUrl(record.workflowId, selected, filters, record.runId), false);
 }
 byId("highlight-only").addEventListener("change", (event) => {
   changeFilters({ ...renderedFilter, highlights: event.target.checked });
@@ -656,8 +732,13 @@ byId("layer-filters").addEventListener("click", (event) => {
     changeFilters({ ...renderedFilter, layer: button.dataset.layer });
 });
 window.addEventListener("popstate", () => {
-  if (record)
-    renderSelection(new URLSearchParams(location.search).has("event"));
+  const params = new URLSearchParams(location.search);
+  if (!record || params.get("delivery") !== record.workflowId ||
+      ((params.get("runId") || selectedSummary?.runId) !== record.runId)) {
+    loadDelivery().catch(showLoadError);
+  } else {
+    renderSelection(params.has("event"));
+  }
 });
 byId("pane-switch").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-pane]");
@@ -688,30 +769,78 @@ byId("copy-event").addEventListener("click", async () => {
   }
 });
 
+byId("delivery-run").addEventListener("change", (event) => {
+  const params = new URLSearchParams(location.search);
+  const url = pageUrl(record.workflowId, null, readFilters(params), event.target.value);
+  history.pushState(null, "", url);
+  loadDelivery().catch(showLoadError);
+});
+
+byId("refresh-deliveries").addEventListener("click", () => {
+  const url = new URL(location.href);
+  url.searchParams.delete("runId");
+  url.searchParams.delete("event");
+  history.replaceState(null, "", url);
+  expandedGroups.clear();
+  loadDelivery().catch(showLoadError);
+});
+
+function showLoadError(error) {
+  byId("refresh-deliveries").disabled = false;
+  byId("delivery-notice").textContent = "交付记录读取失败 · " + error.message;
+}
+
 async function loadDelivery() {
-  const list = await getJson("");
+  const request = ++deliveryRequest;
+  ++eventRequest;
+  record = null;
+  renderedFilter = null;
+  expandedGroups.clear();
+  rowLinks.clear();
+  for (const id of ["delivery-record", "event-title", "event-description", "copy-event"]) byId(id).hidden = true;
+  for (const id of ["archive-source", "timeline-clock", "delivery-events", "event-count", "timeline-notice", "event-content", "detail-state", "copy-status"])
+    byId(id).replaceChildren();
+  document.querySelector(".timeline-controls").hidden = true;
+  for (const button of byId("pane-switch").querySelectorAll("button")) button.disabled = button.dataset.pane !== "tasks";
+  showPane("tasks");
+  byId("delivery-notice").textContent = "正在读取交付记录…";
+  byId("refresh-deliveries").disabled = true;
+  const response = await getJson("?withStatus=1");
+  if (request !== deliveryRequest) return;
+  const { deliveries: list, liveStatus } = response;
   const params = new URLSearchParams(location.search);
   const id = params.get("delivery") ?? list[0]?.workflowId;
+  selectedSummary = list.find((row) => row.workflowId === id);
+  const listNode = byId("delivery-list");
+  listNode.replaceChildren();
   for (const row of list) {
     const item = element("li");
     const link = element("a");
     link.dataset.workflow = row.workflowId;
     link.href = pageUrl(row.workflowId, null, readFilters(params));
     if (row.workflowId === id) link.setAttribute("aria-current", "page");
-    link.append(
-      element("strong", row.workflowId),
-      element("span", row.repository + " · PR #" + row.pr.split("/").at(-1)),
-    );
+    const pr = row.pr ? "PR #" + String(row.pr).split("/").at(-1) : null;
+    link.append(element("strong", row.workflowId));
+    const summary = element("span", [row.repository, pr, phaseNames[row.phase] || row.phase || executionNames[row.status]].filter(Boolean).join(" · "));
+    summary.dataset.summary = "";
+    link.append(summary);
     item.append(link);
-    byId("delivery-list").append(item);
+    listNode.append(item);
   }
+  const sourceNotice = liveStatus?.status === "offline"
+    ? "在线交付暂不可用" + (liveStatus.message ? " · " + liveStatus.message : "")
+    : liveStatus?.status === "disabled" ? "未配置在线交付观察" : "";
   if (!list.length) {
-    byId("delivery-notice").textContent = "暂无已签收的真实交付记录。";
+    byId("delivery-notice").textContent = sourceNotice || "暂无真实交付记录。";
+    byId("delivery-record").hidden = true;
+    byId("refresh-deliveries").disabled = false;
     return;
   }
   if (!list.some((row) => row.workflowId === id)) {
     byId("delivery-notice").textContent =
-      "找不到此任务的签收记录。请从任务列表中选择。";
+      [sourceNotice, "找不到此任务的交付记录。请从任务列表中选择。"].filter(Boolean).join(" · ");
+    byId("delivery-record").hidden = true;
+    byId("refresh-deliveries").disabled = false;
     return;
   }
   if (!params.has("delivery")) {
@@ -719,11 +848,20 @@ async function loadDelivery() {
     url.searchParams.set("delivery", id);
     history.replaceState(null, "", url.href);
   }
-  record = await getJson("/" + encodeURIComponent(id));
+  const runId = params.get("runId");
+  const result = await getJson("/" + encodeURIComponent(id) +
+    (runId ? "?runId=" + encodeURIComponent(runId) : ""));
+  if (request !== deliveryRequest) return;
+  record = result;
   renderRecord();
+  if (record.runId === selectedSummary.runId) {
+    const summary = listNode.querySelector('a[aria-current] [data-summary]');
+    const pr = record.pr ? "PR #" + String(record.pr).split("/").at(-1) : null;
+    if (summary) summary.textContent = [record.repository, pr, phaseNames[record.phase] || record.phase || executionNames[selectedSummary.status]].filter(Boolean).join(" · ");
+  }
+  byId("delivery-notice").textContent = sourceNotice;
+  byId("refresh-deliveries").disabled = false;
   await renderSelection(params.has("event"));
 }
 
-loadDelivery().catch((error) => {
-  byId("delivery-notice").textContent = "签收记录读取失败 · " + error.message;
-});
+loadDelivery().catch(showLoadError);
