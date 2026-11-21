@@ -281,8 +281,18 @@ function activityName(event, attrs, lookup) {
   if (Object.hasOwn(activityNames, name)) return name;
 }
 
-function recordedTime(event) {
-  const time = event.eventTime;
+// Business grouping reads the role of an activity event: a fresh schedule
+// starts a new round; started/result rows follow the current activity group
+// even when GitHub evidence rows interleave.
+function activityRole(type) {
+  const name = String(type);
+  if (name.endsWith('ACTIVITY_TASK_SCHEDULED')) return 'scheduled';
+  if (name.endsWith('ACTIVITY_TASK_STARTED')) return 'started';
+  if (name.startsWith('EVENT_TYPE_ACTIVITY_TASK_')) return 'result';
+  return null;
+}
+
+function recordedTime(event) {  const time = event.eventTime;
   if (
     typeof time === 'string' &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(time) &&
@@ -379,6 +389,11 @@ export function temporalTimeline(history, index) {
         eventId: event.eventId,
         displayId: '#' + event.eventId,
         layer: historyEventLayer(event.eventType, event.activity),
+        activityLabel: Object.hasOwn(activityNames, event.activity)
+          ? activityNames[event.activity]
+          : null,
+        activityRole: activityRole(event.eventType),
+        technical: String(event.eventType).startsWith('EVENT_TYPE_WORKFLOW_TASK_'),
         source: 'index',
         time: null,
         title: timelineTitle(event.eventType, event.activity, event.update, presentation),
@@ -411,6 +426,9 @@ export function temporalTimeline(history, index) {
       source: 'temporal',
       displayId: '#' + id,
       layer: historyEventLayer(event.eventType, activity),
+      activityLabel: activity ? activityNames[activity] : null,
+      activityRole: activity ? activityRole(event.eventType) : null,
+      technical: String(event.eventType).startsWith('EVENT_TYPE_WORKFLOW_TASK_'),
       time: recordedTime(event),
       title: timelineTitle(event.eventType, activity, attrs.acceptedRequest?.input?.name, presentation),
       highlighted: highlights.has(id),

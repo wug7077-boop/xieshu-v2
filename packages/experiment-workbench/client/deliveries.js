@@ -72,6 +72,7 @@ let record;
 let eventRequest = 0;
 let renderedFilter;
 const rowLinks = new Map();
+const expandedGroups = new Set();
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -109,10 +110,12 @@ async function getJson(path) {
 }
 
 function readFilters(params) {
-  const layer = params.get("layer");
+  const view = params.get("view");
   return {
-    layer: Object.hasOwn(layerNames, layer) ? layer : "all",
-    highlights: params.get("view") === "highlights",
+    layer: Object.hasOwn(layerNames, params.get("layer")) ? params.get("layer") : "all",
+    grouped: view !== "dates",
+    highlights: view === "highlights",
+    technical: params.get("technical") === "1",
   };
 }
 
@@ -133,6 +136,8 @@ function pageUrl(workflowId, key, filters) {
   url.searchParams.set("delivery", workflowId);
   if (key != null) url.searchParams.set("event", key);
   if (filters.highlights) url.searchParams.set("view", "highlights");
+  else if (!filters.grouped) url.searchParams.set("view", "dates");
+  if (filters.technical) url.searchParams.set("technical", "1");
   if (filters.layer !== "all") url.searchParams.set("layer", filters.layer);
   return url;
 }
@@ -283,7 +288,141 @@ function eventLink(row, filters) {
   return link;
 }
 
+// 按业务步骤归组：活动的调度行开新一轮；开始与结果行跟随当前同活动
+// 组（中间隔着 GitHub 证据或引擎事务也算同一轮）；活动之间的行归上
+// 一个活动；首个活动之前归「启动工作流」。
+function groupTimelineByStep(rows) {
+  const groups = [];
+  let current = null;
+  for (const row of rows) {
+    const label = row.activityLabel || null;
+    const role = row.activityRole || null;
+    if (
+      label &&
+      (role === "scheduled" || !current || current.label !== label)
+    ) {
+      current = { label, rows: [] };
+      groups.push(current);
+    } else if (!label && !current) {
+      current = { label: "启动工作流", rows: [] };
+      groups.push(current);
+    }
+    current.rows.push(row);
+  }
+  const seen = new Map();
+  for (const group of groups) {
+    group.occurrence = (seen.get(group.label) ?? 0) + 1;
+    seen.set(group.label, group.occurrence);
+    const reversed = [...group.rows].reverse();
+    const statusRow =
+      reversed.find((r) => r.activityLabel === group.label) ??
+      reversed.find((r) => !r.technical);
+    group.status = statusRow?.presentation?.status || "";
+  }
+  return groups;
+}
+
+function updateControls(filters, shown) {
+  renderedFilter = filters;
+  byId("highlight-only").checked = filters.highlights;
+  byId("step-grouping").checked = filters.grouped;
+  byId("technical-rows").checked = filters.technical;
+  for (const button of byId("layer-filters").querySelectorAll("button"))
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.layer === filters.layer),
+    );
+  for (const link of byId("delivery-list").querySelectorAll("a[data-workflow]"))
+    link.href = pageUrl(link.dataset.workflow, null, filters);
+  const total = record.timeline.length;
+  byId("event-count").textContent =
+    filters.layer === "all" && !filters.highlights
+      ? `${total} 条记录 · ${record.events.length} 个签收重点`
+      : `显示 ${shown} / ${total} 条记录`;
+}
+
+function renderGroupedTimeline(filters) {
+  const grid = byId("delivery-events");
+  grid.replaceChildren();
+  rowLinks.clear();
+  const deepLink = new URLSearchParams(location.search).get("event");
+  const list = element("ol");
+  list.className = "steps grouped";
+  const groups = groupTimelineByStep(record.timeline);
+  groups.forEach((group, index) => {
+    const matching = group.rows.filter((row) => matchesFilters(row, filters));
+    const hiddenTech = matching.filter((row) => row.technical).length;
+    if (
+      deepLink &&
+      !expandedGroups.has(index) &&
+      matching.some((row) => row.key === deepLink)
+    )
+      expandedGroups.add(index);
+    const expanded = expandedGroups.has(index);
+    const item = element("li");
+    item.className = "step-group" + (expanded ? " open" : "");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "group-button";
+    button.setAttribute("aria-expanded", String(expanded));
+    const caret = element("span", expanded ? "▾" : "▸");
+    caret.className = "group-caret";
+    const number = element("span", String(index + 1).padStart(2, "0"));
+    number.className = "step-number";
+    const groupName = element("span", group.label);
+    groupName.className = "group-name";
+    const meta = element(
+      "span",
+      [
+        group.status,
+        group.occurrence > 1 ? `第 ${group.occurrence} 次` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "—",
+    );
+    meta.className = "group-meta";
+    const count = element(
+      "span",
+      matching.length - (filters.technical ? 0 : hiddenTech) + " 条",
+    );
+    count.className = "group-count";
+    button.append(caret, number, groupName, meta, count);
+    button.addEventListener("click", () => {
+      if (expandedGroups.has(index)) expandedGroups.delete(index);
+      else expandedGroups.add(index);
+      renderTimeline(renderedFilter);
+    });
+    item.append(button);
+    list.append(item);
+    if (expanded) {
+      for (const row of matching) {
+        if (row.technical && !filters.technical) continue;
+        const rowItem = element("li");
+        rowItem.className = "step";
+        const link = eventLink(row, filters);
+        rowItem.append(link);
+        list.append(rowItem);
+        rowLinks.set(row.key, link);
+      }
+      if (!filters.technical && hiddenTech) {
+        const note = element(
+          "li",
+          `另有 ${hiddenTech} 条引擎内部调度，可用开关展开。`,
+        );
+        note.className = "empty-inline";
+        list.append(note);
+      }
+    }
+  });
+  grid.append(list);
+  updateControls(filters, rowLinks.size);
+}
+
 function renderTimeline(filters) {
+  if (filters.grouped && !filters.highlights) {
+    renderGroupedTimeline(filters);
+    return;
+  }
   const grid = byId("delivery-events");
   grid.replaceChildren();
   rowLinks.clear();
@@ -308,16 +447,7 @@ function renderTimeline(filters) {
     group.append(item);
     rowLinks.set(row.key, link);
   }
-  renderedFilter = filters;
-  byId("highlight-only").checked = filters.highlights;
-  for (const button of byId("layer-filters").querySelectorAll("button"))
-    button.setAttribute("aria-pressed", String(button.dataset.layer === filters.layer));
-  for (const link of byId("delivery-list").querySelectorAll("a[data-workflow]"))
-    link.href = pageUrl(link.dataset.workflow, null, filters);
-  const total = record.timeline.length;
-  byId("event-count").textContent = filters.layer === "all" && !filters.highlights
-    ? `${total} 条记录 · ${record.events.length} 个签收重点`
-    : `显示 ${rowLinks.size} / ${total} 条记录`;
+  updateControls(filters, rowLinks.size);
 }
 
 function showPane(pane) {
@@ -511,6 +641,13 @@ function changeFilters(filters) {
 }
 byId("highlight-only").addEventListener("change", (event) => {
   changeFilters({ ...renderedFilter, highlights: event.target.checked });
+});
+byId("step-grouping").addEventListener("change", (event) => {
+  expandedGroups.clear();
+  changeFilters({ ...renderedFilter, grouped: event.target.checked });
+});
+byId("technical-rows").addEventListener("change", (event) => {
+  changeFilters({ ...renderedFilter, technical: event.target.checked });
 });
 byId("layer-filters").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-layer]");
