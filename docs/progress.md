@@ -35,6 +35,19 @@ PR #8 的候选 `0c919abda57dbace1d1e523eada66be4d32d6ad9` 通过 60 项检查�
 
 完整记录保存在共享 Git 目录下的 `experiments/2026-11-21T05-13-48-955Z-0bf988dd/`。版本及摘要见 `manifest.json`；两侧的 `base/publish-ambiguous.json` 和 `candidate/publish-ambiguous.json` 保存 Temporal 历史、适配器观察和重启核对结果。默认端口的 DSH 工作台已逐项展开候选步骤并回读四个关联事件。
 
+## 本地候选验收 · 原会话暂时缺少匹配反馈 · 2026-11-21
+
+基准为已合入的 `dbb860a70ea753c9aebeb64b43eefacb11edb932`，候选为 `d707fee2096deeaec814bd31b41dd860796ea1dd`。`npm test` 通过 61 项。对照轮次 `2026-11-21T05-32-14-416Z-b93f111b` 用同一试验驱动运行两版，各四个场景全部通过，业务轨迹和三层对照均一致。[本地工作台 · 结果待核对](http://127.0.0.1:4328/xieshu/experiments/?run=62cb854d9c4cbee21d873e49b283325c&scenario=publish-ambiguous&layer=pattern)
+
+与主线归档轮次 `44871151399-1` 比较，首次差异是「结果待核对」场景模式层第 3 个可见步骤「原会话缺少匹配的反馈消息」。工作流处于 #29 的待核对终态。夹具沿同一操作键显式回读两次，只改变该消息在模拟会话历史中的可见性。
+
+| 回读原会话 | 适配器结果 | 模拟传输总数（核对前 → 后） |
+|---|---|---|
+| 可见历史中只有候选回报，缺少匹配反馈正文 | 返回结果未决，原操作的磁盘回执保持 `pending` | 1 → 1 |
+| 原反馈正文与消息 ID 可见 | 找回先前投递的消息，同一操作回执转为 `complete` | 1 → 1 |
+
+两次核对共用会话指纹 `dd7df1164681` 和操作指纹 `e3d06d17610f`。工作台已回读原调度 #23、失败 #25、新 Worker 的任务 #28 和终态 #29。共享 Git 目录下的 `experiments/2026-11-21T05-32-14-416Z-b93f111b/candidate/publish-ambiguous.json` 保存原始历史和两次独立的核对观察。
+
 ## 试验能说明什么
 
 当前四场景实际运行 Temporal，并覆盖受测版本的 Orca 候选读取与反馈发送适配器及合并门禁。Git、Orca、GitHub 的外部响应及人工批准输入使用本地夹具。真实返修试点另有独立的 GitHub 证据。旧的精简归档只展示当时保存的业务摘要。调试模块最初提出的流程定义静态对比仍是设计资料；已交付的工作台聚焦实际执行轨迹。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
