@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
+import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 
 const eventTypeEnum = proto.temporal.api.enums.v1.EventType;
 const knownEventNames = new Set(Object.keys(eventTypeEnum).filter(name => name.startsWith('EVENT_TYPE_')));
@@ -7,7 +8,7 @@ const terminalActivityTypes = new Set([
   'ACTIVITY_TASK_COMPLETED', 'ACTIVITY_TASK_FAILED', 'ACTIVITY_TASK_TIMED_OUT', 'ACTIVITY_TASK_CANCELED',
 ]);
 const activityLayers = new Map([
-  ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'],
+  ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
   ['publishCandidate', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'],
 ]);
 const allowedDetailKeys = new Set([
@@ -23,7 +24,7 @@ const allowedDetailKeys = new Set([
   'worktreePlaceCount', 'matchingWorktreePlaceCount', 'state', 'entryCount', 'finalCandidateMatched',
   'shaMatches', 'probe', 'verdict', 'approvalPresent', 'approvalRepositoryMatched', 'approvalPrMatched',
   'approvalShaMatched', 'decisionIdPresent', 'sessionMatched', 'headMatchesCandidate', 'ciHeadMatchesCandidate', 'headSource', 'ciSource',
-  'sendCount', 'acknowledgement',
+  'sendCount', 'acknowledgement', 'historyBodyMatched', 'historyMessageMatched',
 ]);
 const safeEnumValues = new Set([
   'passed', 'failed', 'pending', 'stale', 'merged', 'canceled', 'cancelled', 'timed-out', 'timeout',
@@ -33,7 +34,7 @@ const safeEnumValues = new Set([
 ]);
 const safeProbeLabels = new Set(['过期 SHA', '未授权', '失败 CI']);
 const safeRuleLabels = new Set(['candidate-sha', 'current-head', 'ci-passed', 'approval-present', 'approval-matches']);
-const feedbackTitles = new Set(['Orca 外部反馈传输', '适配器反馈状态', '适配器反馈恢复']);
+const feedbackTitles = new Set(['Orca 外部反馈传输', '适配器反馈状态', '适配器反馈恢复', '核对原操作回执']);
 const measuredTitles = new Set([
   '读取 Git 仓根', '读取工作树根目录', '读取当前分支', '读取 Git HEAD', '读取 origin',
   '读取工作树绑定', '列举会话数', '回读会话位置', '回读最终候选', '适配器候选判定',
@@ -46,10 +47,10 @@ const measuredDecisions = new Set([
   '返回模拟身份与项目绑定', '返回唯一模拟会话', '返回模拟工作树位置', '返回模拟完成态与候选标记',
   '适配器拒绝模拟观测', '适配器返回候选', '适配器返回空值', '探针调用异常',
   '探针观察到预期拒绝', '探针未观察到预期拒绝', '门禁准入', '门禁拒绝',
-  '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执',
+  '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执', '原会话未提供匹配的反馈消息',
 ]);
 const phaseNames = new Set([
-  'discovering-candidate', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
+  'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
   'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
   'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',
 ]);
@@ -158,7 +159,7 @@ function activityInput(name, attrs) {
   if (name === 'readCandidate') return compact({ baseSha: sha(first.baseSha), previousSha: sha(args[1]) });
   if (name === 'publishCandidate') return compact({ candidateSha: sha(args[1]) ?? sha(first.sha) });
   if (name === 'inspectCandidate') return compact({ pr: safeInt(args[1]), candidateSha: sha(args[2]) });
-  if (name === 'sendFeedback') {
+  if (name === 'sendFeedback' || name === 'reconcileFeedback') {
     const feedback = isObject(args[1]) ? args[1] : {};
     return compact({
       candidateSha: sha(feedback.sha), pr: safeInt(feedback.pr),
@@ -216,7 +217,7 @@ function makeRow(event, type, fields = {}) {
 function activityLabel(name) {
   return ({
     readCandidate: '读取候选', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
-    sendFeedback: '发送反馈', mergeCandidate: '合并候选', unknown: '未知活动',
+    sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', mergeCandidate: '合并候选', unknown: '未知活动',
   })[name] ?? '未知活动';
 }
 function ciStatus(value) {
@@ -281,7 +282,16 @@ function safeDetailValue(key, value) {
   if (key === 'rule' && safeRuleLabels.has(text)) return text;
   return undefined;
 }
+// Match the original write and its readback by their recorded binding and feedback arguments.
+function feedbackOperation(scheduleAttrs) {
+  const [binding, feedback] = payloadValues(scheduleAttrs?.input);
+  if (!binding?.workflowId || !binding.sessionId || !feedback?.key || !sha(feedback.sha)) return null;
+  return JSON.stringify([binding.workflowId, binding.sessionId, binding.workspaceIdentity,
+    feedback.key, feedback.sha, feedback.pr, feedback.checkUrl, feedback.summary]);
+}
+
 function pairedActivityMaps(events) {
+  const feedbackWrites = new Map();
   const scheduled = new Map();
   const starts = new Map();
   const terminals = new Map();
@@ -291,7 +301,13 @@ function pairedActivityMaps(events) {
     if (id) eventById.set(id, event);
     const type = canonicalType(event);
     const attrs = eventAttrs(event);
-    if (type === 'ACTIVITY_TASK_SCHEDULED' && id) scheduled.set(id, event);
+    if (type === 'ACTIVITY_TASK_SCHEDULED' && id) {
+      scheduled.set(id, event);
+      if (activityName(event) === 'sendFeedback') {
+        const operation = feedbackOperation(attrs);
+        if (operation) feedbackWrites.set(operation, feedbackWrites.has(operation) ? null : id);
+      }
+    }
     if (type === 'ACTIVITY_TASK_STARTED') {
       const scheduleId = eventRefs(attrs.scheduledEventId)[0];
       if (scheduleId) starts.set(scheduleId, [...(starts.get(scheduleId) ?? []), event]);
@@ -301,7 +317,7 @@ function pairedActivityMaps(events) {
       if (scheduleId) terminals.set(scheduleId, [...(terminals.get(scheduleId) ?? []), event]);
     }
   }
-  return { scheduled, starts, terminals, eventById };
+  return { scheduled, starts, terminals, eventById, feedbackWrites };
 }
 function timerPairMaps(events) {
   const started = new Map();
@@ -440,6 +456,24 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     } else {
       decision = receipt ? 'Activity 返回了反馈回执；回执标识已隐藏。' : '未观察到反馈回执；历史不能证明远端是否收到反馈。';
     }
+  } else if (activity === 'reconcileFeedback') {
+    const status = feedbackReceiptStatus(result);
+    const [binding] = payloadValues(scheduleAttrs.input);
+    const observed = details?.find(step => ['核对原操作回执', '适配器反馈恢复'].includes(step.title))?.output;
+    Object.assign(input, compact({ boundSessionFingerprint: fingerprint(binding?.sessionId) }));
+    output = compact({
+      status, receiptPresent: status === undefined ? undefined : status === 'confirmed',
+      operationFingerprint: observed?.operationFingerprint, sendCount: observed?.sendCount,
+      historyBodyMatched: observed?.historyBodyMatched, messageIdMatched: observed?.historyMessageMatched,
+    });
+    const originalId = maps.feedbackWrites.get(feedbackOperation(scheduleAttrs));
+    if (originalId && Number(originalId) < Number(scheduleId)) {
+      related.push(originalId, ...(maps.terminals.get(originalId) ?? [])
+        .filter(item => Number(eventId(item)) < Number(scheduleId)).map(eventId));
+    }
+    decision = status === 'confirmed' ? '已按原操作取得反馈回执，可以继续等原会话的返修候选。'
+      : status === 'pending' ? '本次回读仍缺匹配回执，原任务继续等待核对。'
+        : '本次核对没有返回可确认的反馈回执。';
   } else if (activity === 'mergeCandidate') {
     const approvalSha = input.approvalSha;
     const candidateSha = input.candidateSha;
@@ -502,9 +536,9 @@ function projectUpdateRow(event, type, eventById) {
       : undefined;
     return makeRow(event, type, {
       layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title: '工作流更新',
-      outcome: type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' ? '审批更新已接受'
+      outcome: type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' ? (updateName === 'reconcileFeedback' ? '反馈核对请求已接受' : '审批更新已接受')
         : type === 'WORKFLOW_EXECUTION_UPDATE_REJECTED' ? '更新已拒绝' : '更新已进入处理',
-      input: compact({ updateName, approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
+      input: compact({ updateName, candidateSha: updateName === 'reconcileFeedback' ? sha(args[0]) : undefined, approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
       output: compact({ updateName }), relatedEventIds: linked ? [eventId(linked[1])] : [],
       decision: updateName === 'approve'
         ? 'Temporal 历史记录 approve 更新的接受/处理状态及可解码的候选 SHA；不暴露 decisionId，也不推断未记录的校验细节。'
@@ -523,10 +557,12 @@ function projectUpdateRow(event, type, eventById) {
   return makeRow(event, type, {
     layer: 'engine', stage: 'workflow-execution-update-completed', title: '工作流更新处理完成',
     outcome: updateFailure ? '更新处理失败' : '更新处理成功',
-    input: compact({ updateName: validName(request.name), approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
-    output: compact({ mergeSha: sha(updateResult?.mergeSha), success: !updateFailure }),
+    input: compact({ updateName: validName(request.name), candidateSha: request.name === 'reconcileFeedback' ? sha(args[0]) : undefined, approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
+    output: compact({ mergeSha: sha(updateResult?.mergeSha), success: !updateFailure,
+      status: request.name === 'reconcileFeedback' ? feedbackReceiptStatus(updateResult) : undefined }),
     relatedEventIds: acceptedId ? [acceptedId] : [],
-    decision: updateFailure ? '更新失败；失败详情已省略。' : updateResult?.mergeSha
+    decision: updateFailure ? '更新失败；失败详情已省略。' : request.name === 'reconcileFeedback'
+      ? 'Workflow 返回本次反馈核对结果。' : updateResult?.mergeSha
       ? `更新返回合并 SHA ${sha(updateResult.mergeSha)}。`
       : '更新已完成，但历史未包含可验证的合并 SHA。',
   });
@@ -591,11 +627,12 @@ function projectGeneric(event, type) {
   });
 }
 
-// A driver readback has no Temporal event of its own. Link only the matching
-// failed write and the recorded Workflow outcome for the same execution.
+// Driver observations record transport counts. Bind them to this execution's failed write
+// and, when the Workflow owns the readback, its recorded Activity result.
 function feedbackRecoveryRow(observation, maps, events) {
   const facts = observation?.output;
-  if (!facts || facts.workerRestarted !== true || facts.phase !== 'reconciliation-required' ||
+  if (!facts || facts.workerRestarted !== true ||
+      !['reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-repair-candidate'].includes(facts.phase) ||
       typeof observation.operationKey !== 'string' || !observation.operationKey) return null;
   const replay = observation.title === '重启 Worker 并回放原执行';
   if (!replay && observation.title !== '沿原操作键核对反馈回执') return null;
@@ -607,13 +644,30 @@ function feedbackRecoveryRow(observation, maps, events) {
   if (!scheduled) return null;
   const scheduleId = eventId(scheduled);
   const failure = maps.terminals.get(scheduleId)?.find(event => canonicalType(event) === 'ACTIVITY_TASK_FAILED');
-  const completed = events.find(event => canonicalType(event) === 'WORKFLOW_EXECUTION_COMPLETED' &&
-    resultValue(eventAttrs(event).result)?.phase === facts.phase);
-  if (!failure || !completed) return null;
-  const task = maps.eventById.get(String(eventAttrs(completed).workflowTaskCompletedEventId));
+  if (!failure) return null;
+  const legacy = facts.phase === 'reconciliation-required';
+  let witness;
+  if (legacy) {
+    witness = events.find(event => canonicalType(event) === 'WORKFLOW_EXECUTION_COMPLETED' &&
+      resultValue(eventAttrs(event).result)?.phase === facts.phase);
+    if (!witness) return null;
+  } else if (!replay) {
+    const operation = feedbackOperation(eventAttrs(scheduled));
+    const readback = [...maps.scheduled.values()].find(event =>
+      activityName(event) === 'reconcileFeedback' && eventAttrs(event).activityId === facts.readbackActivityId &&
+      operation && feedbackOperation(eventAttrs(event)) === operation);
+    if (!readback) return null;
+    const expected = facts.phase === 'awaiting-repair-candidate' ? 'confirmed' : 'pending';
+    witness = maps.terminals.get(eventId(readback))?.find(event =>
+      canonicalType(event) === 'ACTIVITY_TASK_COMPLETED' && feedbackReceiptStatus(resultValue(eventAttrs(event).result)) === expected);
+    if (!witness || (expected === 'confirmed' ? facts.status !== 'complete' || facts.messageIdMatched !== true : facts.status !== 'pending'))
+      return null;
+  }
+  const task = maps.eventById.get(String(legacy ? eventAttrs(witness).workflowTaskCompletedEventId : facts.resumedTaskEventId));
   const resumedTask = task && canonicalType(task) === 'WORKFLOW_TASK_COMPLETED' &&
-    eventId(task) === facts.resumedTaskEventId && eventAttrs(task).identity &&
-    eventAttrs(failure).identity && eventAttrs(task).identity !== eventAttrs(failure).identity;
+    eventId(task) === facts.resumedTaskEventId && Number(eventId(task)) > Number(eventId(failure)) &&
+    eventAttrs(task).identity && eventAttrs(failure).identity && eventAttrs(task).identity !== eventAttrs(failure).identity;
+  if (!legacy && !resumedTask) return null;
   const [binding, receipt] = payloadValues(eventAttrs(scheduled).input);
   const before = safeInt(facts.sendCountBefore);
   const after = safeInt(facts.sendCount);
@@ -622,7 +676,7 @@ function feedbackRecoveryRow(observation, maps, events) {
   let outcome = '重启后工作流仍为待核对';
   let decision = '场景驱动沿原操作键调用适配器，记录核对结果。';
   if (replay) {
-    decision = resumedTask ? '原 Worker 报告反馈 Activity 失败，新 Worker 完成后续工作流任务并返回待核对状态。'
+    decision = resumedTask ? '原 Worker 报告反馈 Activity 失败，新 Worker 完成后续工作流任务。场景查询记录了此时的待核对状态。'
       : '场景驱动在新 Worker 上查询原执行，工作流仍为待核对。';
   } else if (facts.historyBodyMatched === false && facts.messageIdMatched === false && facts.status === 'pending') {
     title = '原会话缺少匹配的反馈消息';
@@ -630,6 +684,10 @@ function feedbackRecoveryRow(observation, maps, events) {
     decision = '原会话的可见历史中缺少与反馈正文匹配的消息，适配器保留原操作的待核对记录。';
   } else if (matched && before !== undefined && after === before) {
     decision = '场景驱动沿原操作键回读原会话。历史消息与持久回执的消息 ID 匹配，核对前后发送次数相同。';
+  }
+  if (!legacy && matched) {
+    outcome = '已核对回执，原工作流等待返修候选';
+    decision = 'Workflow 的核对 Activity 找到原消息回执，查询显示原执行恢复等待返修候选。';
   }
   return makeRow({}, '', {
     layer: replay ? 'engine' : 'pattern', stage: 'recovery-reconciliation', title,
@@ -640,7 +698,7 @@ function feedbackRecoveryRow(observation, maps, events) {
       sendCount: after, historyBodyMatched: typeof facts.historyBodyMatched === 'boolean' ? facts.historyBodyMatched : undefined,
       messageIdMatched: typeof facts.messageIdMatched === 'boolean' ? facts.messageIdMatched : undefined,
       intentState: ['pending', 'complete'].includes(facts.status) ? facts.status : undefined }),
-    relatedEventIds: [scheduleId, eventId(failure), resumedTask ? eventId(task) : null, eventId(completed)],
+    relatedEventIds: [scheduleId, eventId(failure), resumedTask ? eventId(task) : null, witness ? eventId(witness) : null],
   });
 }
 

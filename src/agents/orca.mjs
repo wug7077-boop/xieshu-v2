@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -71,28 +71,26 @@ function messageBody(input, receipt) {
   ].join('\n');
 }
 
-async function atomicJson(file, value) {
-  const temp = `${file}.${process.pid}.tmp`;
-  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await rename(temp, file);
-}
-
-async function createExclusiveJson(file, value) {
-  const handle = await open(file, 'wx', 0o600);
+// Link a fully written intent into place so only the winner can cross the transport boundary.
+async function writeReceipt(file, record, exclusive = false) {
+  const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
-    await handle.sync();
+    await writeFile(temp, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600, flush: true });
+    if (exclusive) {
+      try { await link(temp, file); }
+      catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+    } else {
+      await rename(temp, file);
+    }
+    return true;
   } finally {
-    await handle.close();
+    await rm(temp, { force: true });
   }
 }
 
-function requestState(result) {
-  return result.state ?? result.status ?? result.request?.state ?? result.request?.status ?? result.receipt?.state;
-}
-
 function messageId(result) {
-  const value = result.message?.id ?? result.messageId ?? result.id ?? result.outcome?.message?.id;
+  const value = result.message?.id ?? result.messageId ?? result.outcome?.message?.id ??
+    (typeof result.id === 'string' && result.id.startsWith('msg_') ? result.id : null);
   return typeof value === 'string' && value ? value : null;
 }
 
@@ -201,103 +199,119 @@ export async function readCandidate(input, previousSha) {
   return candidate;
 }
 
-function findReportedMessage(history, body) {
-  const entries = history.entries ?? [];
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry?.kind === 'message' && typeof entry.text === 'string' && entry.text.includes(body)) {
-      const id = entry.messageId ?? entry.id;
-      if (typeof id === 'string' && id) return id;
-    }
-  }
-  return null;
-}
-
-async function reconcileIntent(input, target, file, record, body, cli) {
-  if (record.nativeRequestId) {
-    const status = parseJson(await run(input, cli,
-      ['orchestration', 'request-show', '--request', record.nativeRequestId, '--json', '--full']),
-    'orca orchestration request-show');
-    if (requestState(status) === 'completed') {
-      const id = messageId(status);
-      if (id) {
-        await atomicJson(file, { ...record, state: 'complete', messageId: id, updatedAt: new Date().toISOString() });
-        return { messageId: id };
-      }
-    }
-  }
-  const id = findReportedMessage(target.history, body);
-  if (id) {
-    await atomicJson(file, { ...record, state: 'complete', messageId: id, updatedAt: new Date().toISOString() });
-    return { messageId: id };
-  }
-  throw new Error('feedback outcome is unresolved; original session/operation was reread and no resend was attempted');
-}
-
-/** Send feedback once behind an exclusive local intent; an uncertain send is only read back, never resent. */
-export async function sendFeedback(input, receipt) {
-  const target = await verifyTarget(input);
-  const { workflowId, sessionId } = input;
-  if (!receipt?.key || !SHA.test(receipt.sha ?? '')) {
+function feedbackOperation(input, receipt) {
+  if (typeof receipt?.key !== 'string' || !receipt.key || !SHA.test(receipt.sha ?? '')) {
     throw new TypeError('receipt.key and full receipt.sha are required');
   }
   const dir = process.env.V2_RECEIPT_DIR;
   if (!dir) throw new Error('V2_RECEIPT_DIR must explicitly name the local feedback receipt directory');
-  const opId = operationId(workflowId, receipt.key);
-  const file = path.join(dir, `${opId}.json`);
-  const body = messageBody(input, receipt);
-  const subject = `候选反馈 ${receipt.key}`;
-  const cli = cliPath();
+  const id = operationId(input.workflowId, receipt.key);
+  return { id, file: path.join(dir, id + '.json'), body: messageBody(input, receipt), subject: '候选反馈 ' + receipt.key };
+}
 
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  let record;
-  try {
-    record = JSON.parse(await readFile(file, 'utf8'));
-    if (record.workflowId !== workflowId || record.sessionId !== sessionId ||
-        record.workspaceIdentity !== input.workspaceIdentity || record.body !== body) {
-      throw new Error('receipt key already has a different feedback payload or target');
+async function readIntent(input, operation) {
+  let text;
+  try { text = await readFile(operation.file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const record = JSON.parse(text);
+  if (record.operationId !== operation.id || record.workflowId !== input.workflowId ||
+      record.sessionId !== input.sessionId || record.workspaceIdentity !== input.workspaceIdentity ||
+      record.body !== operation.body || !['pending', 'complete'].includes(record.state)) {
+    throw new Error('receipt key already has a different feedback payload or target');
+  }
+  return record;
+}
+
+function findReportedMessage(history, operation) {
+  // Orca chat history can contain only the rendered inbox envelope, without a structured messageId.
+  const content = `\nSubject: ${operation.subject}\n${operation.body}\n`;
+  const ids = new Set();
+  for (const entry of history.entries ?? []) {
+    if (entry?.kind !== 'message' || entry.role !== 'user' || typeof entry.text !== 'string') continue;
+    if (entry.text === operation.body) {
+      const id = entry.messageId ?? entry.id;
+      if (typeof id === 'string' && id) ids.add(id);
+      continue;
     }
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    const start = entry.text.indexOf('\n');
+    if (start < 0 || !/^──── From: [^\r\n]+ \(status\) ────$/.test(entry.text.slice(0, start)) ||
+        !entry.text.startsWith(content, start)) continue;
+    const footer = entry.text.slice(start + content.length);
+    const reply = /^\[Reply: orca orchestration reply --id (msg_[A-Za-z0-9_-]+) --from orca_session_id:([\da-f-]{36}) --body "\.\.\."\]\n─+\n?$/i.exec(footer);
+    if (reply && reply[2].toLowerCase() === history.orcaSessionId.toLowerCase()) ids.add(reply[1]);
+  }
+  return ids.size === 1 ? ids.values().next().value : null;
+}
+
+async function readFeedbackResult(input, target, operation, record) {
+  if (!record?.attemptedAt) return { status: 'pending' };
+  if (record.state === 'complete' && typeof record.messageId === 'string' && record.messageId) {
+    return { status: 'confirmed', messageId: record.messageId };
+  }
+  let id = findReportedMessage(target.history, operation);
+  if (!id && record.nativeRequestId) {
+    const result = parseJson(await run(input, cliPath(),
+      ['orchestration', 'request-show', '--request', record.nativeRequestId, '--json', '--full']),
+    'orca orchestration request-show');
+    const message = result.receipt?.message;
+    if (result.state === 'completed' && result.requestId === record.nativeRequestId &&
+        result.method === 'orchestration.send' && message?.to_handle === target.session &&
+        message.subject === operation.subject && message.body === operation.body &&
+        typeof message.id === 'string' && message.id) id = message.id;
+  }
+  if (!id) return { status: 'pending' };
+  await writeReceipt(operation.file, { ...record, state: 'complete', messageId: id, updatedAt: new Date().toISOString() });
+  return { status: 'confirmed', messageId: id };
+}
+
+/** Check an existing delivery without creating an intent or calling the Orca transport. */
+export async function reconcileFeedback(input, receipt) {
+  const target = await verifyTarget(input);
+  const operation = feedbackOperation(input, receipt);
+  return readFeedbackResult(input, target, operation, await readIntent(input, operation));
+}
+
+/** Send exactly once from the process that reserved the attempt; later callers may only read it back. */
+export async function sendFeedback(input, receipt) {
+  const target = await verifyTarget(input);
+  const operation = feedbackOperation(input, receipt);
+  let record = await readIntent(input, operation);
+  let reserved = false;
+  if (!record) {
+    const now = new Date().toISOString();
     record = {
-      operationId: opId, workflowId, workspaceIdentity: input.workspaceIdentity,
-      sessionId, body, state: 'pending', createdAt: new Date().toISOString(),
+      operationId: operation.id, workflowId: input.workflowId, workspaceIdentity: input.workspaceIdentity,
+      sessionId: input.sessionId, body: operation.body, state: 'pending', createdAt: now, attemptedAt: now,
     };
-    try {
-      await createExclusiveJson(file, record);
-    } catch (createError) {
-      if (createError.code !== 'EEXIST') throw createError;
-      record = JSON.parse(await readFile(file, 'utf8'));
-      if (record.workflowId !== workflowId || record.sessionId !== sessionId ||
-          record.workspaceIdentity !== input.workspaceIdentity || record.body !== body) {
-        throw new Error('receipt key already has a different feedback payload or target');
-      }
+    await mkdir(path.dirname(operation.file), { recursive: true, mode: 0o700 });
+    reserved = await writeReceipt(operation.file, record, true);
+    if (!reserved) record = await readIntent(input, operation);
+  } else if (record.state === 'pending' && !record.attemptedAt) {
+    // Older versions created unattempted intents. Serialize their first send across workers too.
+    const attemptedAt = new Date().toISOString();
+    reserved = await writeReceipt(operation.file + '.attempt', { attemptedAt }, true);
+    if (reserved) {
+      record = { ...record, attemptedAt };
+      await writeReceipt(operation.file, record);
+    } else {
+      record = await readIntent(input, operation);
     }
   }
-
-  if (record.state === 'complete' && record.messageId) return { messageId: record.messageId };
-  if (record.state === 'pending' && record.attemptedAt) {
-    return reconcileIntent(input, target, file, record, body, cli);
+  if (!reserved) {
+    const result = await readFeedbackResult(input, target, operation, record);
+    if (result.status === 'confirmed') return { messageId: result.messageId };
+    throw new Error('feedback outcome is unresolved; original session/operation was reread and no resend was attempted');
   }
-  if (record.attemptedAt) return reconcileIntent(input, target, file, record, body, cli);
 
-  record = { ...record, attemptedAt: new Date().toISOString() };
-  await atomicJson(file, record);
-  const sendArgs = ['orchestration', 'send', '--to', `orca_session_id:${sessionId}`,
-    '--type', 'status', '--subject', subject, '--body', body, '--json', '--full'];
-  try {
-    const result = parseJson(await run(input, cli, sendArgs), 'orca orchestration send');
-    const id = messageId(result);
-    if (!id) throw new Error('Orca send returned no recoverable message id; intent remains unresolved');
-    const nativeRequestId = result.mutation?.requestId ?? result.requestId ?? null;
-    await atomicJson(file, {
-      ...record, state: 'complete', messageId: id,
-      ...(nativeRequestId ? { nativeRequestId } : {}), updatedAt: new Date().toISOString(),
-    });
-    return { messageId: id };
-  } catch (sendError) {
-    // The exclusive attempted intent fences retries. Reconcile by read only on a later call.
-    await atomicJson(file, { ...record, state: 'pending', lastError: sendError.message, updatedAt: new Date().toISOString() });
-    throw sendError;
-  }
+  // The initial intent remains pending if the send fails. A late error cannot roll back a matched receipt.
+  const result = parseJson(await run(input, cliPath(), ['orchestration', 'send', '--to', target.session,
+    '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full']), 'orca orchestration send');
+  const id = messageId(result);
+  if (!id) throw new Error('Orca send returned no recoverable message id; intent remains unresolved');
+  const nativeRequestId = result.mutation?.requestId ?? result.requestId ?? null;
+  await writeReceipt(operation.file, {
+    ...record, state: 'complete', messageId: id,
+    ...(nativeRequestId ? { nativeRequestId } : {}), updatedAt: new Date().toISOString(),
+  });
+  return { messageId: id };
 }

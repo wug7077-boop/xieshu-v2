@@ -19,3 +19,12 @@ test('replays the sanitized completed single-PR history offline', async () => {
   const typedHistory = proto.temporal.api.history.v1.History.fromObject(history);
   await Worker.runReplayHistory({ workflowsPath: workflowPath }, typedHistory, replayWorkflowId);
 });
+
+test('replays the ambiguous feedback execution that closed before Workflow readback was available', async () => {
+  const file = path.join(here, 'fixtures/feedback-closed-before-reconciliation.json');
+  const { events } = JSON.parse(await readFile(file, 'utf8'));
+  const end = events.at(-1).workflowExecutionCompletedEventAttributes.result.payloads[0];
+  assert.equal(JSON.parse(Buffer.from(end.data, 'base64')).phase, 'reconciliation-required');
+  const history = proto.temporal.api.history.v1.History.fromObject({ events });
+  await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'publish-ambiguous');
+});

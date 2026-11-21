@@ -58,7 +58,17 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 
 每个任务使用独立队列。重启时沿用同一任务 ID、Orca 创建回执、工单号（如有）和状态目录。启动器会核对项目清单摘要，只有与首次启动时相同才能恢复。工作区实际 HEAD、分支、会话和完成回报一致时才发布。首轮检查通过即等待人工批准，失败则将检查链接投递回原会话，默认允许一次修复。若外部写入结果不明，查看原生回执并核对原动作。
 
+返修沿用首次发布的 PR。Workflow 把原 PR 编号、失败 SHA 和修复 SHA 交给发布 Activity。Activity 核对绑定的工作树、远端分支和 PR。分支已是修复 SHA 时跳过推送。GitHub 暂时仍显示失败 SHA 时，Activity 最多读原 PR 五次。若出现第三个 SHA、PR 已关闭或最终仍未确认修复 SHA，流程进入 `reconciliation-required`，保留现场供操作员核对。
+
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
+
+当 `get` 显示 `awaiting-feedback-reconciliation`，反馈已经尝试发送，原 Workflow 正在等待回执核对。保持或重启同一个任务的 Worker，使用查询结果中的失败候选完整 SHA 执行：
+
+```sh
+npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
+```
+
+此命令只回读已绑定会话和原发送操作。`pending` 表示暂时没有可核实的消息回执，原任务继续等待，可在有新证据时再次核对。`confirmed` 返回原消息 ID，任务恢复等待同会话的返修候选。新候选仍需通过 CI，并取得对该 PR 和新 SHA 的批准。旧版本已经以 `reconciliation-required` 结束的执行仍可用 `get` 回看历史。
 
 在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际调用 Orca 候选读取与反馈发送适配器、候选合并门禁。外部读写使用本地试验数据，覆盖首次通过、反馈修复、重复候选和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
 
@@ -70,7 +80,7 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 npm run experiment -- --base <基线提交> --candidate <候选提交>
 ```
 
-每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。结果待核对场景保存反馈 Activity 的观察、模拟传输次数和 Worker 重启后的核对记录。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
+每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。回执丢失场景保存原发送与两次核对的 Activity、模拟传输次数、重启后的 Workflow 状态及修复候选的批准结果。与旧版本对照时，基准可保留闭合执行和由夹具回读的旧轨迹。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
 
 报告列出产品提交、工作流及依赖锁摘要、试验驱动版本、Worker 构建、业务步骤与对应历史事件。先看各场景的首处分叉，再用事件编号核对原始记录。缺少可比较历史时会显示原因。一侧已有工作流但场景失败，命令返回非零并保留已取得的证据。基线还没有该工作流时可以为候选建立首份记录。
 

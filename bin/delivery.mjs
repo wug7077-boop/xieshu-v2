@@ -9,7 +9,7 @@ const queue = 'xieshu-v2-pilot';
 const address = process.env.TEMPORAL_ADDRESS;
 
 function usage() {
-  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON>');
+  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | reconcile-feedback <workflowId> <failed-candidate-sha>');
 }
 
 function parseJson(text, label) {
@@ -85,6 +85,17 @@ async function main(argv) {
       const handle = client.workflow.getHandle(workflowId);
       await handle.signal(kind, payload);
       return { workflowId, acceptedByTemporal: true, signal: kind };
+    });
+  }
+  if (command === 'reconcile-feedback' && args.length === 2) {
+    const [workflowId, sha] = args;
+    if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error('反馈核对需要失败候选的完整 SHA');
+    return withClient(async (client) => {
+      const current = client.workflow.getHandle(workflowId);
+      const run = await current.describe();
+      if (run.status.name !== 'RUNNING') throw new Error('此 Workflow 已关闭，无法提交反馈核对');
+      const handle = client.workflow.getHandle(workflowId, run.runId);
+      return { workflowId, result: await handle.executeUpdate('reconcileFeedback', { args: [sha] }) };
     });
   }
   if (command === 'approve' && args.length === 2) {

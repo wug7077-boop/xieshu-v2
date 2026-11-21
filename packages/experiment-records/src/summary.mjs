@@ -1,5 +1,6 @@
 const stages = {
   'candidate-read': ['pattern', '读取会话候选'],
+  'feedback-reconciliation': ['pattern', '按原操作核对反馈回执'],
   'feedback-delivery': ['pattern', '回传失败反馈'],
   'candidate-publish': ['domain', '发布候选 PR'],
   'ci-check': ['domain', '检查当前候选'],
