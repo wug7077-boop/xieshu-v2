@@ -289,7 +289,11 @@ export async function exerciseInitialPublication(capture, s, {
   assert.ok(mergeCompleted);
   assert.equal(snapshot.mergeCalls.filter(call => call.kind === 'ci').length, 6,
     'both workflow inspections and the adapter preflight read the same simulated CI endpoints');
-  assert.equal(snapshot.mergeCalls.filter(call => call.kind === 'merge-receipt').length, 1);
+  const receipts = snapshot.requests.filter(call => call.kind === 'merge-receipt');
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].method, 'GET');
+  assert.equal(receipts[0].afterMerge, true);
+  assert.equal(snapshot.mergeWrites[0].mergeSha, result.mergeSha);
   const workerOf = event => events.find(item => item.activityTaskStartedEventAttributes?.scheduledEventId === event.eventId)
     .activityTaskStartedEventAttributes.identity;
   assert.equal(workerOf(publishes[0]), firstIdentity);
