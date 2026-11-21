@@ -4,6 +4,10 @@
 
 ## 现行单 PR 入口签收 · Claude 实际交付 · 2026-11-21
 
+**三栏工作台。** 上方保留本单的会话绑定、候选、CI 和合并信息。下方的任务、事件轨迹、事件详情分别占一栏。试点 62 条记录均已核对行首编号、所属层和靠右的状态。9 个签收重点按三个验收环节呈现，与首版 `4a661ca` 逐项比对的 58 个事件字段值全部一致。完整历史的右栏还显示输入、判断、输出和关联事件，可展开事件投影 JSON。已在浏览器从领域层 #46 的合并回执跳回引擎层 #44 的合并调度。[三个验收环节](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&view=highlights) · [合并回执详情](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
+
+三栏候选 `24f216e62cb5ef5adcd13c3d8aac7052294f7069` 通过 80 项测试。以完整时间线版 `9149a0b60ab461360ed5cd688f976020934008e3` 为基准，轮次 `2026-11-21T11-06-26-981Z-dbdfd44b` 在两侧各完成四个固定场景，业务轨迹的首次差异均为 `null`。[本轮固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=c00f8788850fe208bf9bd7f2a38dbeed&scenario=publish-green)
+
 **整笔交付时间线。** 从左侧选择试点 PR #4，默认可回看 62 条记录。51 个 Temporal 历史事件全部可展开，原有 9 个签收重点可单独筛选。另有 3 个 Orca 节点和 8 个 GitHub 节点，覆盖工作树创建、候选回报、必需检查及其 5 个实际步骤、PR 合入。60 条有来源时间，Orca 会话启动回执与候选回报只留存了事实，列入「时间未记录」。本机 DSH 已逐条回读全部 62 项详情。[完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01) · [实际 CI 测试步骤](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=github-check-step-3) · [合并调度 #44](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=44) · [GitHub 合并记录](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=github-merged)
 
 时间线候选 `8fc250f80674c6f999974d052e97a00d8ae3a116` 通过 77 项测试。以首版只读工作台 `3e8275fbc272f178f0e08789c495541eb4345298` 为基准，轮次 `2026-11-21T10-01-29-647Z-98dd4e7b` 在两侧各运行四个固定场景。全部通过，四场景的业务轨迹首次差异均为 `null`。[本轮固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=aed43ac65359cdfef06b97a83ee6edc5&scenario=publish-green)
