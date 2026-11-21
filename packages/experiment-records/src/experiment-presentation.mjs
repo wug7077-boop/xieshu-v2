@@ -11,10 +11,11 @@ const summaryStatuses = new Map(Object.entries({
 
 function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
   if (typeof stage !== 'string') return '已记录';
-  if (stage === 'initial-publication-worker-replay') return '等待核对';
+  if (stage === 'initial-publication-worker-replay') return '需核对';
   if (stage === 'activity-publishCandidate-failed' && output.acknowledgement === 'lost' && output.creationApplied === true) return '需核对';
-  if (stage.startsWith('activity-reconcileInitialPublication-')) {
-    return output.status === 'confirmed' ? '已确认' : output.status === 'conflict' ? '证据冲突' : '需核对';
+  if (stage === 'activity-reconcileInitialPublication-completed') {
+    if (output.status === 'confirmed') return '已收到回执';
+    if (['pending', 'conflict'].includes(output.status)) return '需核对';
   }
   if (stage === 'merge-worker-replay' || (stage === 'activity-mergeCandidate-failed' && (output.acknowledgement === 'lost' || output.receiptUncertain))) return '需核对';
   if (stage === 'recovery-reconciliation') {
@@ -47,6 +48,11 @@ export function withExperimentStatus(trace) {
     if (trace.coverage !== 'summary') return eventStatus(historyStatus(describe, row));
     if (row.stage === 'workflow' && row.outcome === 'workflow-completed') {
       return eventStatus(historyStatus(describe, { stage: 'workflow-completed', output: { phase: trace.phase } }));
+    }
+    if (row.stage === 'initial-publication-worker-replay') return eventStatus('需核对');
+    if (row.stage === 'initial-publication-reconciliation') {
+      if (row.outcome === 'confirmed' && row.output?.pr && row.output?.head) return eventStatus('已收到回执');
+      if (['pending', 'conflict'].includes(row.outcome)) return eventStatus('需核对');
     }
     if (row.stage === 'merge-reconciliation') {
       if (row.outcome === 'confirmed' && row.output?.mergeSha) return eventStatus('已收到回执');

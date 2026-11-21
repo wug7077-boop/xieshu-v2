@@ -5,8 +5,6 @@ const stages = {
   'publication-reconciliation': ['domain', '核对原 PR 的发布结果'],
   'initial-publication-reconciliation': ['domain', '核对首次 PR 创建回执'],
   'initial-publication-worker-replay': ['engine', '重启 Worker 等待找回首个 PR'],
-  'initial-publication-reconciliation': ['domain', '核对首次 PR 创建回执'],
-  'initial-publication-worker-replay': ['engine', '重启 Worker 找回首个 PR'],
   'candidate-publish': ['domain', '发布候选 PR'],
   'ci-check': ['domain', '检查当前候选'],
   'merge-reconciliation': ['domain', '只读核对合并回执'],

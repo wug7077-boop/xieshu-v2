@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectLayerTrace } from '../packages/experiment-trace/layers.mjs';
+import ExperimentRecords from '../packages/experiment-records/src/index.mjs';
 import { projectScenario } from '../packages/experiment-trace/index.mjs';
 
 const sha = char => char.repeat(40);
@@ -114,4 +115,23 @@ test('does not project a confirmed PR when its repository response differs from 
   assert.equal(confirmed.output.pr, undefined);
   assert.equal(confirmed.output.head, undefined);
   assert.match(confirmed.decision, /继续等待/);
+});
+
+test('工作台在本地与归档轨迹均能依次展开待核对、已确认和对应的调度事件', async () => {
+  const capture = capturedRun();
+  const projection = { captureFile: 'initial.json', layerTrace: projectLayerTrace(capture) };
+  for (const source of ['local', 'archive']) {
+    const service = {
+      read: async () => ({ source, manifest: { sides: { candidate: { scenarios: { initial: projection } } } } }),
+      catalog: { capture: async () => capture },
+    };
+    const trace = await ExperimentRecords.prototype.layers.call(service, 'round', 'candidate', 'initial');
+    const status = id => trace.display[trace.rows.findIndex(row => row.eventId === String(id))].status;
+    assert.equal(status(6), '需核对');
+    assert.equal(status(9), '需核对');
+    assert.equal(status(12), '已收到回执');
+    assert.equal(status(15), '已通过');
+    const scheduled = trace.rows.findIndex(row => row.stage === 'activity-reconcileInitialPublication-scheduled');
+    assert.equal(trace.display[scheduled].status, '已调度');
+  }
 });
