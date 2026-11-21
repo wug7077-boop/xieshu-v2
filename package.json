@@ -10,7 +10,9 @@
     "delivery": "node bin/delivery.mjs",
     "replay:v1": "node bin/replay-v1.mjs",
     "task": "node bin/run-task.mjs",
-    "test:integration": "node test/integration/auto-workflow.integration.cjs"
+    "test:integration": "node test/integration/auto-workflow.integration.cjs",
+    "experiment": "node bin/experiment.mjs",
+    "experiment:setup": "bash bin/setup-experiment.sh"
   },
   "dependencies": {
     "@temporalio/client": "1.26.0",

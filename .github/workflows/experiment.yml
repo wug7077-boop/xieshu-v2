@@ -1,0 +1,138 @@
+name: Experiment
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Optional control commit (defaults to HEAD^)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    name: Run iteration experiment
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+      PR_ACTION: ${{ github.event.action || '' }}
+      PUSH_BEFORE: ${{ github.event.before || '' }}
+      DISPATCH_BASE: ${{ github.event.inputs.base || '' }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch missing target commit for a PR
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            git -c 'credential.helper=!gh auth git-credential' fetch --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "$PR_BASE_SHA"
+          fi
+
+      - name: Set up temporary Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Install pinned Temporal CLI
+        run: npm run experiment:setup
+
+      - name: Run experiment
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/iteration"
+          test ! -e "$out" || { echo "refusing to reuse output directory: $out" >&2; exit 1; }
+
+          actual_candidate="$(git rev-parse HEAD)"
+          [[ "$actual_candidate" == "$CANDIDATE_SHA" ]] || {
+            echo "checkout is not the requested candidate SHA" >&2
+            exit 1
+          }
+
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              base="$PR_BASE_SHA"
+              selection=pr-base
+              if [[ "$PR_ACTION" == synchronize && "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]]; then
+                if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                  base="$PUSH_BEFORE"
+                  selection=previous-pr-head
+                else
+                  selection=pr-base-previous-unavailable
+                fi
+              fi
+              ;;
+            push) base="$PUSH_BEFORE"; selection=before-push ;;
+            workflow_dispatch)
+              selection=manual
+              if [[ -n "$DISPATCH_BASE" ]]; then
+                base="$(git rev-parse --verify --end-of-options "${DISPATCH_BASE}^{commit}")"
+              else
+                base="$(git rev-parse --verify 'HEAD^')"
+              fi
+              ;;
+            *) echo "unsupported trigger: $GITHUB_EVENT_NAME" >&2; exit 1 ;;
+          esac
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "base control is not a full commit SHA" >&2; exit 1; }
+          git cat-file -e "${base}^{commit}"
+
+          XIESHU_BASE_SELECTION="$selection" npm run experiment -- --base "$base" --out "$out"
+
+      - name: Preserve a minimal failure explanation
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/iteration"
+          mkdir -p "$out"
+          if [[ ! -e "$out/manifest.json" && ! -L "$out/manifest.json" ]]; then
+            CANDIDATE_SHA="$CANDIDATE_SHA" python3 - <<'PY' > "$out/manifest.json"
+          import json, os, re
+          candidate = os.environ.get('CANDIDATE_SHA', '')
+          candidate = candidate if re.fullmatch(r'[0-9a-f]{40}', candidate) else None
+          print(json.dumps({
+              'status': 'incomparable',
+              'reason': 'CI setup or experiment did not produce a manifest; inspect the Actions log.',
+              'revisions': {'candidate': candidate},
+              'comparison': None,
+          }, separators=(',', ':')))
+          PY
+          fi
+          if [[ ! -e "$out/report.html" && ! -L "$out/report.html" ]]; then
+            cat > "$out/report.html" <<'HTML'
+          <!doctype html><meta charset="utf-8"><title>Experiment incomplete</title>
+          <h1>Experiment incomplete</h1>
+          <p>No comparable result was produced. Use the Actions log to identify the setup or execution failure.</p>
+          HTML
+          fi
+
+      - name: Upload complete experiment output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iteration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/iteration
+          if-no-files-found: error
+          retention-days: 90
