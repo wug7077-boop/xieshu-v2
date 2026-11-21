@@ -4,6 +4,10 @@
 
 ## 现行单 PR 入口签收 · Claude 实际交付 · 2026-11-21
 
+**工作台回看。** 在「真实交付」打开试点 PR #4，可以看到 Claude 会话指纹 `3c97e964e9c8`、工作树指纹 `0119d0c09abe` 和候选的 CI。工作台已从本地 51 个 Temporal 历史事件中逐个核对索引引用的 9 个节点。批准事件给出仓库、PR 和完整候选 SHA，合并回执关联调度 #44，Workflow 终态与单独归档的 GitHub 回读一致。GitHub 记录的合并时间为 `2026-11-21T06:10:01Z`。[会话绑定 #1](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=1) · [合并批准 #37](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=37) · [合并回执 #46](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46) · [终态 #51](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=51)
+
+本地工作台候选 `4a661ca2fd6c1711a436c90aafed69c8a15644ee` 通过 69 项测试，含真实宿主卸载重装、只有索引时的回读及原件不符时的拒绝用例。固定场景以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准，在轮次 `2026-11-21T07-01-42-186Z-4fa53230` 两侧各执行四个场景，全部通过。四项业务轨迹的 `firstDifference` 均为 `null`。[固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=7539ad60ba5e4ab6b317c976a9fa268d&scenario=publish-green)
+
 控制端从主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 运行 `npm run task`，使用 `profiles/pilot.json`。任务 `v2-claude-sum-iterable-01` 绑定一棵从试点仓库 `main` 创建的 Orca 工作树和一个 Claude 结构化会话。Claude 在原会话回报完整候选 SHA，为可迭代数值序列实现 `sumIterable` 并补充三个用例。[运行索引及原始证据摘要](history/claude-task-signoff.json) · [实际试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
 
 同一个 `autoSinglePr` 执行取得候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d`（#7），发布 PR（#13），回读绿灯（#30）。用户针对该仓库、PR 和 SHA 明确批准后，操作员通过 `npm run delivery -- approve` 提交决定。Workflow 接受 Update（#37），再次确认该 SHA 的检查通过（#40），随后 `mergeCandidate` 返回 GitHub 的合并回执（#46）。Update 完成（#50）及 Workflow 终态 `merged`（#51）均记录相同合并 SHA。[候选检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44874141803) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/b68732cd78fd4b5c5c685d0206f745e7d4dabc2a)
