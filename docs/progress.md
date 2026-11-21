@@ -8,7 +8,7 @@
 
 [工作台 PR #17](https://github.com/wug7077-boop/xieshu-v2/pull/17) 按批准的候选 `e6cfdb466cbf4474b387cee7bb596a66274a9aa8` 合入 `main`，合并提交 `5c14f796ce969ded62fa7498d2608ae17fa452a3`。候选通过 106 项本地测试与两项 PR 检查；本地对照轮次 `2026-11-21T17-53-34-146Z-f713a680` 五场景业务一致。合并后主线轮次将 `954e69e` 与 `5c14f79` 对照，五个固定场景全部无差异。[本地对照轮次](http://127.0.0.1:4328/xieshu/experiments/?run=2026-11-21T17-53-34-146Z-f713a680) · [主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44933374391) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/a53fac6ec8c048225f20862857909782183b6799/runs/5c14f796ce969ded62fa7498d2608ae17fa452a3/44933374391-1/manifest.json)
 
-上线后发现分组列表与试验页 `.steps` 全局限高冲突导致展开组后无法滚动，修复由 [PR #18](https://github.com/wug7077-boop/xieshu-v2/pull/18) 跟进。
+上线后发现分组列表与试验页 `.steps` 全局限高冲突，导致展开组后无法滚动、折叠态误报无记录。[修复 PR #18](https://github.com/wug7077-boop/xieshu-v2/pull/18) 按批准的候选 `98667173334c05eee666b4d3da38330dd2953407` 合入 `main`，合并提交 `ce781e85e6f259fc5f226e511cc72f91675fc6e7`：滚动交还外层容器，并拉高三连框。候选通过 106 项测试与两项 PR 检查，本机浏览器实测展开组可滚动、折叠态无提示。合并后主线轮次将 `1292d53` 与 `ce781e8` 对照，五个固定场景全部无差异。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44934531032) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/b878f315c33cf57ff4d25fcd4c713eaf8ea35fa0/runs/ce781e85e6f259fc5f226e511cc72f91675fc6e7/44934531032-1/manifest.json)
 
 ## 时间线差异标注 · 2026-11-22
 
