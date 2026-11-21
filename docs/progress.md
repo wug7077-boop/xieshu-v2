@@ -2,7 +2,9 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 观察与试验两种 DSH 配置 · 候选验收 · 2026-11-22
+## 观察与试验两种 DSH 配置 · PR #19 合入 · 2026-11-22
+
+GitHub 将批准的候选 `5d9c02b94c1d7eb07d5ef493ddc7bce8fed5ae1b` 合入 `main`，合并提交为 `51e04bb1875dbe908f0aaaf6eda127d5bd754956`，文件树与候选一致。主线轮次 `2026-11-21T18-37-53-672Z-ac06c4ca` 对照合并前的 `00e04e7` 与合并后的 `51e04bb`，两侧各五个固定场景全部通过，五项均无首次业务差异。[候选检查](https://github.com/wug7077-boop/xieshu-v2/pull/19/checks) · [主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44936559172) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/9234d07809a95774f01309cc4605409c1dda9690/runs/51e04bb1875dbe908f0aaaf6eda127d5bd754956/44936559172-1/manifest.json)
 
 以 `00e04e7` 为基准，功能候选 `d36c329` 通过 113 项测试与架构检查。`observe` 在浏览器隐藏运行按钮，运行接口的 GET、HEAD、POST 均返回 404。相同的固定试验和真实事件直链仍可回读。在同一 Cordis 宿主卸载启动器后，试点 PR #4 的 #46 仍引用调度 #44，候选和合并 SHA 与原件一致。交付 CLI 另在独立 Temporal 与合成只读 Orca 上验证了启动绑定和等待候选。[观察配置](../profiles/dsh/observe.json) · [试验配置](../profiles/dsh/experiment.json) · [PR #19](https://github.com/wug7077-boop/xieshu-v2/pull/19)
 
