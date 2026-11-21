@@ -1,7 +1,9 @@
 import { Service } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
+import { basename } from 'node:path';
 import { compareScenarios } from '@xieshu-v2/experiment-trace';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
+import { projectTemporalEventEvidence } from './delivery-event.mjs';
 import { summaryLayerTrace } from './summary.mjs';
 import { withExperimentStatus } from './experiment-presentation.mjs';
 import { createCatalog } from './catalog.mjs';
@@ -65,7 +67,14 @@ export default class ExperimentRecords extends Service {
           scenario,
           environment: run.manifest.environment,
         });
-        if (trace.coverage === 'history') return withExperimentStatus({ ...trace, source: 'capture' });
+        if (trace.coverage === 'history') {
+          return withExperimentStatus({
+            ...trace,
+            source: 'capture',
+            evidenceFile: `${side}/${basename(projection.captureFile)}`,
+            eventEvidence: projectTemporalEventEvidence(capture.history),
+          });
+        }
       } catch (error) {
         // Integrity errors must be visible. Only a missing local capture can use archived evidence.
         if (error.status !== 404) throw error;

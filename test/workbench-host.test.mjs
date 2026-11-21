@@ -120,7 +120,8 @@ test('layers API preserves capture, archived projection and older summary granul
   const event = {
     eventId: '1',
     eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
-    workflowExecutionStartedEventAttributes: {},
+    eventTime: {seconds: '10', nanos: 123456789},
+    workflowExecutionStartedEventAttributes: { attempt: 1 },
   };
   const file = path.join(sideDir, 'publish-green.json');
   const raw = JSON.stringify({
@@ -175,12 +176,22 @@ test('layers API preserves capture, archived projection and older summary granul
   const live = await (await layers('publish-green')).json();
   assert.equal(live.source, 'capture');
   assert.equal(live.rows[0].eventId, '1');
+  assert.equal(live.evidenceFile, 'candidate/publish-green.json');
+  assert.deepEqual(live.eventEvidence['1'], {
+    eventType: event.eventType,
+    time: '1970-01-01T00:00:10.123456789Z',
+    fields: { attempt: 1 },
+  });
   const stored = await (await layers('publish-repair')).json();
   assert.equal(stored.source, 'recorded-trace');
   assert.equal(stored.rows[0].eventId, '7');
   const historical = await (await layers('publish-ambiguous')).json();
   assert.equal(historical.coverage, 'summary');
   assert.equal(historical.rows[0].layer, 'pattern');
+  for (const archive of [stored, historical]) {
+    assert.equal(archive.eventEvidence, undefined);
+    assert.equal(archive.evidenceFile, undefined);
+  }
   for (const trace of [live, stored, historical]) {
     assert.equal(trace.display.length, trace.rows.length);
     assert.ok(trace.display.every(({ status, icon, tone }) => status && icon && tone));

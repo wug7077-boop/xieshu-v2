@@ -775,8 +775,11 @@ function renderDetail() {
       const id = String(entry.eventId);
       if (!eventIndexes.has(id)) eventIndexes.set(id, i);
     });
+    const eventEvidence = data.eventEvidence?.[row.eventId];
     replace(box, window.renderExperimentHumanDetail({
       row,
+      eventEvidence,
+      evidenceFile: data.evidenceFile,
       display: data.display?.[index] ?? unknownStatus,
       coverage: data.coverage,
       source: data.source,

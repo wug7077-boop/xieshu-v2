@@ -56,6 +56,15 @@ function payload(container, index = 0) {
   }
 }
 
+function eventLookup(events) {
+  const lookup = new Map();
+  for (const event of events) {
+    const id = Number(event?.eventId);
+    if (Number.isSafeInteger(id) && id > 0 && !lookup.has(id)) lookup.set(id, event);
+  }
+  return lookup;
+}
+
 function approvalFields(attrs) {
   const request = attrs?.acceptedRequest?.input;
   if (request?.name !== 'approve') invalid();
@@ -280,7 +289,74 @@ function recordedTime(event) {
     Number.isFinite(Date.parse(time))
   )
     return time;
-  return null;
+  if (!time || typeof time !== 'object') return null;
+  const secondsText = String(time.seconds ?? 0);
+  const seconds = Number(secondsText);
+  const nanos = time.nanos ?? 0;
+  if (
+    !/^-?\d+$/.test(secondsText) ||
+    seconds < -62135596800 || seconds > 253402300799 ||
+    !Number.isInteger(nanos) ||
+    nanos < 0 ||
+    nanos >= 1_000_000_000
+  )
+    return null;
+  const base = new Date(seconds * 1000);
+  const fraction = nanos === 0 ? '' : '.' + String(nanos).padStart(9, '0').replace(/0+$/, '');
+  return base.toISOString().slice(0, 19) + fraction + 'Z';
+}
+
+function duration(value) {
+  if (typeof value === 'string')
+    return /^\d{1,12}(?:\.\d{1,9})?s$/.test(value) ? value : undefined;
+  if (!value || typeof value !== 'object') return undefined;
+  const secondsText = String(value.seconds ?? 0);
+  const seconds = Number(secondsText);
+  if (!/^\d{1,12}$/.test(secondsText) || !Number.isSafeInteger(seconds)) return undefined;
+  const nanos = value.nanos ?? 0;
+  if (!Number.isInteger(nanos) || nanos < 0 || nanos >= 1_000_000_000) return undefined;
+  const fraction = nanos === 0 ? '' : '.' + String(nanos).padStart(9, '0').replace(/0+$/, '');
+  return `${seconds}${fraction}s`;
+}
+
+function publicCheckUrlFact(event, lookup, fields) {
+  if (event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED') {
+    const attrs = event.activityTaskCompletedEventAttributes;
+    const scheduled = lookup.get(Number(attrs?.scheduledEventId));
+    const schedule = scheduled?.activityTaskScheduledEventAttributes;
+    if (schedule?.activityType?.name !== 'inspectCandidate') return;
+    const result = payload(attrs.result);
+    if (typeof result?.checkUrl === 'string' && result.checkUrl.length > 0)
+      fields.checkUrlPresent = true;
+  } else if (event.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED') {
+    const result = payload(event.workflowExecutionCompletedEventAttributes?.result);
+    if (typeof result?.checkUrl === 'string' && result.checkUrl.length > 0)
+      fields.checkUrlPresent = true;
+  }
+}
+
+/** Project the safe public and technical fields for each event in a local history. */
+export function projectTemporalEventEvidence(history) {
+  const events = history?.events;
+  if (!Array.isArray(events)) invalid();
+  const lookup = eventLookup(events);
+  const byId = (id) => lookup.get(Number(id));
+  const evidence = {};
+  for (const [id, event] of lookup) {
+    if (typeof event.eventType !== 'string' || !/^EVENT_TYPE_[A-Z][A-Z0-9_]{0,127}$/.test(event.eventType)) continue;
+    const fields = temporalEventFields(event, byId, false);
+    try {
+      publicCheckUrlFact(event, lookup, fields);
+    } catch (error) {
+      if (error.status !== 422) throw error;
+    }
+    evidence[String(id)] = {
+      eventType: event.eventType,
+      time: recordedTime(event),
+      fields,
+    };
+  }
+  return evidence;
 }
 
 function timelineTitle(type, activity, update, presentation) {
@@ -410,8 +486,8 @@ function technicalFields(event, attrs, activity) {
     if (typeof attrs[key] === 'string' && /^\d{1,20}$/.test(attrs[key])) fields[key] = attrs[key];
   }
   for (const key of durations) {
-    if (typeof attrs[key] === 'string' && /^\d{1,12}(?:\.\d{1,9})?s$/.test(attrs[key]))
-      fields[key] = attrs[key];
+    const value = duration(attrs[key]);
+    if (value !== undefined) fields[key] = value;
   }
   if (Number.isSafeInteger(attrs.attempt) && attrs.attempt > 0) fields.attempt = attrs.attempt;
   const maximum = attrs.retryPolicy?.maximumAttempts;
@@ -437,29 +513,32 @@ export function temporalEventDetail(history, index, eventId) {
   const event = findEvent(history.events, id);
   if (!Number.isSafeInteger(id) || id < 1 || !event)
     throw Object.assign(new Error('未找到 Temporal 事件'), { status: 404 });
+  return {
+    eventId: id,
+    eventType: event.eventType,
+    time: recordedTime(event),
+    evidenceFile: 'history-final.json',
+    fields: temporalEventFields(event, (ref) => findEvent(history.events, ref), index.events.some((row) => Number(row.eventId) === id)),
+    source: 'history',
+  };
+}
+
+function temporalEventFields(event, lookup, strictBusinessFields) {
   const attrs = attributes(event);
-  const activity = activityName(event, attrs, (ref) => findEvent(history.events, ref));
+  const activity = activityName(event, attrs, lookup);
   const fields = technicalFields(event, attrs, activity);
   if (event.eventType === SCHEDULE || businessEvents.has(event.eventType)) {
     try {
       const business =
         event.eventType === SCHEDULE
           ? scheduleFields(activity, attrs.input)
-          : projectDeliveryEvent(history, id).fields;
+          : projectBusinessEvent(event, lookup).fields;
       Object.assign(fields, business);
     } catch (error) {
       // An unindexed activity or update may use a different payload format.
       // Its engine event still exists. Sign-off evidence is always checked strictly.
-      if (error.status !== 422 || index.events.some((row) => Number(row.eventId) === id))
-        throw error;
+      if (error.status !== 422 || strictBusinessFields) throw error;
     }
   }
-  return {
-    eventId: id,
-    eventType: event.eventType,
-    time: recordedTime(event),
-    evidenceFile: 'history-final.json',
-    fields,
-    source: 'history',
-  };
+  return fields;
 }

@@ -7,6 +7,21 @@
     "manifest-steps": "归档业务摘要",
   };
   const fields = {
+    activity: "Activity", activityId: "Activity ID", workflowType: "Workflow 类型",
+    repository: "仓库", branch: "工作分支", targetBranch: "目标分支",
+    initialHead: "起始 SHA", workspaceFingerprint: "工作树指纹",
+    candidateSha: "候选 SHA", head: "托管端 head SHA", update: "Update",
+    decisionId: "决定编号", messageFingerprint: "消息指纹",
+    acceptedEventId: "批准受理事件", workflowTaskCompletedEventId: "工作流任务完成事件",
+    acceptedRequestSequencingEventId: "批准请求排序事件", timerId: "计时器 ID",
+    startToFireTimeout: "计时器时长", startToCloseTimeout: "执行超时",
+    scheduleToStartTimeout: "调度至开始超时", scheduleToCloseTimeout: "调度至完成超时",
+    heartbeatTimeout: "心跳超时", workflowTaskTimeout: "工作流任务超时",
+    maximumAttempts: "最大尝试次数", retryState: "重试状态", failureKind: "失败类型",
+    timeoutType: "超时类型", sendCount: "模拟发送次数", sendCountBefore: "核对前模拟发送次数",
+    boundSessionFingerprint: "绑定会话指纹", targetSessionFingerprint: "目标会话指纹",
+    operationFingerprint: "操作指纹", workerRestarted: "Worker 已重启",
+    historyBodyMatched: "反馈正文匹配", messageIdMatched: "消息 ID 匹配",
     activityName: "活动", approvalMatches: "批准与候选匹配",
     approvalPrMatched: "批准的 PR 匹配", approvalPresent: "已有批准",
     approvalRepositoryMatched: "批准的仓库匹配", approvalSha: "批准的 SHA",
@@ -26,10 +41,10 @@
     receiptObserved: "已观察到反馈回执", receiptPresent: "已有反馈回执",
     repositoryMatched: "仓库匹配", resultPresent: "已记录返回值",
     retryLimitBounded: "已限制重试次数", returnedSha: "返回的 SHA", rootMatched: "根目录匹配",
-    scheduleToStartSeconds: "排队时限（秒）", scheduledEventId: "调度事件号",
+    scheduleToStartSeconds: "排队时限（秒）", scheduledEventId: "调度事件",
     sessionFingerprint: "会话指纹", sessionMatched: "会话匹配", sha: "SHA", signalPayloadPresent: "信号含有数据",
     shaMatches: "SHA 匹配", simulated: "模拟外部响应", startToCloseSeconds: "执行时限（秒）",
-    startedEventId: "启动事件号", state: "状态", status: "状态", success: "成功",
+    startedEventId: "启动事件", state: "状态", status: "状态", success: "成功",
     summaryPresent: "已记录摘要", updateName: "更新名称", verdict: "判定结果",
     worktreeBoundCount: "已绑定工作树数", worktreeMatched: "工作树匹配",
     worktreePlaceCount: "工作树位置数",
@@ -41,13 +56,15 @@
   const values = {
     acknowledgement: { lost: "丢失", received: "已收到" },
     ciSource: { "local-fixture": "本地试验夹具" },
-    ciStatus: { passed: "通过", failed: "失败", pending: "等待中" },
+    ciStatus: { passed: "通过", failed: "失败", pending: "等待中", stale: "候选已变化" },
+    retryState: { RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED: "已达到最大尝试次数", RETRY_STATE_NON_RETRYABLE_FAILURE: "该失败不可重试" },
+    failureKind: { applicationFailureInfo: "应用执行失败", timeoutFailureInfo: "超时", canceledFailureInfo: "已取消" },
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
     mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
     phase: { initial: "初始", merged: "已合并", "reconciliation-required": "待核对" },
     state: { done: "已完成" },
-    status: { accepted: "已接受", pending: "等待中" },
+    status: { accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },
   };
 
   function label(dictionary, key) {
@@ -123,6 +140,142 @@
     return field("关联事件", links);
   }
 
+  function shortSha(value) {
+    return typeof value === "string" && /^[0-9a-f]{40}$/i.test(value) ? value.slice(0, 8) : "";
+  }
+
+  function summary(row, eventEvidence) {
+    const input = row.input ?? {};
+    const output = row.output ?? {};
+    const event = eventEvidence?.fields ?? {};
+    const pr = event.pr ?? input.pr ?? output.pr;
+    const target = pr == null ? "候选 PR" : `PR #${pr}`;
+    const sha = output.candidateSha ?? input.candidateSha ?? event.candidateSha ?? output.sha;
+    const candidateId = shortSha(sha);
+    const candidate = candidateId ? `候选 ${candidateId}` : "候选";
+    const merge = shortSha(output.mergeSha ?? event.mergeSha);
+
+    switch (row.stage) {
+      case "workflow-started": {
+        if (!event.repository) break;
+        const branch = event.branch ? ` 的 ${event.branch} 分支` : "";
+        const targetBranch = event.targetBranch ? `，目标分支为 ${event.targetBranch}` : "";
+        const session = event.sessionFingerprint ? `，绑定会话 ${event.sessionFingerprint}` : "";
+        return `试验仓库 ${event.repository}${branch}已启动工作流${targetBranch}${session}。`;
+      }
+      case "candidate-read":
+      case "activity-readCandidate-completed":
+        if (output.candidatePresent === false) return "此次读取尚未取得新候选。";
+        if (output.candidatePresent || sha || row.outcome === "candidate-observed")
+          return `已从会话读取${candidate}。`;
+        break;
+      case "candidate-publish":
+      case "activity-publishCandidate-completed":
+        if (candidateId && shortSha(output.returnedSha) && output.returnedSha.toLowerCase() !== sha.toLowerCase())
+          return `${target} 返回的 head ${shortSha(output.returnedSha)} 与${candidate}不同，需核对。`;
+        if (row.outcome === "published" || (pr != null && output.returnedSha))
+          return `试验中已将${candidate}发布到 ${target}。`;
+        break;
+      case "ci-check":
+      case "activity-inspectCandidate-completed": {
+        const result = output.ciStatus ?? event.status ?? row.outcome?.replace(/^ci-/, "");
+        const verdict = label(values.ciStatus, result);
+        if (!verdict) break;
+        const head = output.headSha ?? event.head;
+        const checked = pr == null ? candidate : `${target} 的${candidate}`;
+        let match = "";
+        if (shortSha(head) && shortSha(sha)) {
+          match = head.toLowerCase() === sha.toLowerCase()
+            ? "，回读的 head 与候选一致" : `，回读的 head ${shortSha(head)} 与候选不同，需核对`;
+        }
+        return `${checked} 的 CI 检查结果为${verdict}${match}。`;
+      }
+      case "activity-mergeCandidate-completed":
+      case "merge":
+        if (merge) return `已取得 ${target} 的模拟合并回执，${candidate} 对应的合并提交为 ${merge}。`;
+        if (row.outcome === "merged") return `归档记录了 ${target} 的模拟合并结果。`;
+        break;
+      case "activity-sendFeedback-failed":
+        if (output.acknowledgement === "lost") {
+          const session = output.targetSessionFingerprint ? `会话 ${output.targetSessionFingerprint}` : "原会话";
+          const count = output.sendCount == null ? "" : `，模拟传输共发送 ${output.sendCount} 次`;
+          return `${candidate}的失败反馈已发往${session}${count}。回执丢失，原操作待核对。`;
+        }
+        break;
+      case "feedback-delivery":
+        if (row.outcome === "delivered") return `归档记录显示${candidate}的失败反馈已回传。`;
+        if (row.outcome === "activity-failed") return `归档记录显示${candidate}的反馈发送 Activity 失败。`;
+        break;
+      case "recovery-reconciliation": {
+        const before = output.sendCountBefore;
+        const after = output.sendCount;
+        const count = before != null && after != null ? `模拟发送次数 ${before} → ${after}。`
+          : after != null ? `模拟发送次数为 ${after}。` : "";
+        if (output.messageIdMatched === true && output.intentState === "complete")
+          return `已用原会话的消息核对回执，原操作核对完成。${count}`;
+        if (output.messageIdMatched === false && output.intentState === "pending")
+          return `原会话缺少匹配的反馈消息，原操作仍待核对。${count}`;
+        if (output.workerRestarted && output.phase === "reconciliation-required")
+          return `Worker 重启后，工作流仍待核对。${count}`;
+        break;
+      }
+      case "workflow-execution-update-accepted":
+        if (input.updateName === "approve" && shortSha(input.approvalSha) && pr != null)
+          return `工作流已接受 ${target} 的批准请求，获批候选为 ${shortSha(input.approvalSha)}。`;
+        break;
+      case "approval-request":
+        if (row.outcome === "accepted") return "归档记录显示工作流已接受批准请求。";
+        break;
+      case "approval-update":
+        if (row.outcome === "approved") return "归档记录显示批准请求已完成。";
+        break;
+      case "workflow-completed":
+        if (output.phase === "reconciliation-required") return "工作流已返回待核对状态，原操作需要核对。";
+        if (output.phase === "merged") return "工作流已返回合并完成。";
+        break;
+      case "workflow":
+        if (row.outcome === "workflow-completed") return "归档记录显示工作流已结束。";
+    }
+    return row.decision || row.outcome || "此步骤的已记录信息见下方。";
+  }
+
+  function eventReference(key, value, options) {
+    if (!/EventId$/.test(key) || !options.canOpenRelated?.(value)) return valueNode(value, key);
+    const button = el("button", "back-to-step", "#" + value);
+    button.type = "button";
+    button.setAttribute("aria-label", "查看" + (label(fields, key) || "关联事件") + " #" + value);
+    button.addEventListener("click", () => options.openRelated(value));
+    return button;
+  }
+
+  function evidence(options) {
+    const { row, source, eventEvidence, evidenceFile } = options;
+    const section = el("section", "substeps");
+    section.append(el("h3", "", "事件证据"));
+    const list = el("dl", "human-fields experiment-evidence-fields");
+    const add = (title, content) => {
+      const dd = el("dd");
+      dd.append(content);
+      list.append(el("dt", "", title), dd);
+    };
+    add("证据来源", el("span", "", label(sources, source) || source || "未记录"));
+    if (row.evidence === "scenario") {
+      if (evidenceFile) add("原件", el("span", "", evidenceFile));
+      add("来源记录", el("span", "", "试验观察，关联的 Temporal 事件见上方"));
+    } else if (!eventEvidence) {
+      add("原始事件", el("span", "", "此记录未保存可回读的原始历史"));
+    } else {
+      add("原件", el("span", "", evidenceFile || "本地试验捕获"));
+      add("来源记录的时间", el("span", "", eventEvidence.time || "时间未记录"));
+      add("事件类型", el("span", "", eventEvidence.eventType || "未记录"));
+      for (const [key, value] of Object.entries(eventEvidence.fields ?? {})) {
+        add(label(fields, key) || key, eventReference(key, value, options));
+      }
+    }
+    section.append(list);
+    return section;
+  }
+
   window.renderExperimentHumanDetail = function (options) {
     const { row, display, source, coverage, evidenceLabel, sideLabel, eventLabel, returnToStep } = options;
     const root = el("div", "experiment-human-detail");
@@ -141,11 +294,12 @@
     heading.append(el("p", "evidence-note", origin.filter(Boolean).join(" · ")));
     head.append(heading, eventStatus(display ?? unknownStatus));
     root.append(head);
-    if (row.outcome && row.outcome !== row.decision) root.append(el("p", "", row.outcome));
+    root.append(el("p", "", summary(row, options.eventEvidence)));
     const body = facts(row);
     const related = references(options);
     if (related) body.append(related);
     root.append(body);
+    root.append(evidence(options));
 
     if (Array.isArray(row.details) && row.details.length) {
       const section = el("div", "substeps");

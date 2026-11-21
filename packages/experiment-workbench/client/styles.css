@@ -901,6 +901,19 @@ footer span {
 .human-fields dd {
   overflow-wrap: anywhere;
 }
+.experiment-evidence-fields {
+  display: grid;
+  grid-template-columns: minmax(100px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 16px;
+  row-gap: 6px;
+}
+.experiment-evidence-fields dt {
+  margin: 0;
+}
+.experiment-evidence-fields dd {
+  margin: 0;
+}
 .raw-detail {
   border-top: 1px solid #edf2ee;
   padding: 11px 0;
