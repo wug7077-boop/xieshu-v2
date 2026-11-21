@@ -2,7 +2,7 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 首次建 PR 成功但回执丢失 · 两个候选的对照 · 2026-11-22
+## 首次建 PR 成功但回执丢失 · 产品 PR #22 待合并 · 2026-11-22
 
 整合提交保留两版功能提交的 Git 历史。两棵独立工作树都从主线 `0a79be429a0fbd6227b1cde51121f61dfe6e5545` 开始。两版各自对照主线，基准与候选各七个固定场景通过，原六项业务轨迹一致。新场景 `create-pr-receipt-lost` 的首次差异都在第 3 个业务步骤，基准在 #17 结束并要求人工核对。
 
@@ -12,6 +12,19 @@
 | [Claude 候选 56fb693](https://github.com/wug7077-boop/xieshu-v2/commit/56fb6935bfa9306ea94c4068a3e1c501950f2e4b) | `2026-11-21T20-43-40-759Z-40b5a2b5` | #36 找回 PR #42，#43 的 CI 通过，#50 接受批准，#57 调度模拟合并，#64 工作流返回 `merged`。采纳独立读取远端 Git ref 和正确批准后的完整收尾。 |
 
 整合后的恢复只读 GitHub 列表、PR 详情和绑定仓库的远端 ref。PR 详情仍显示旧 SHA 而分支已移动或删除时转人工。暂时无法读取 Git 时，原 Workflow 记住已见编号，等待下次核对。固定试验用临时 Git 远端、真实 Temporal 和受测发布、核对及合并适配器；GitHub、CI 与批准来自夹具。两版原始历史和传输账本保存在共享 Git 目录 `experiments/<轮次>/{base,candidate}/create-pr-receipt-lost.json`。[主候选的工作台](http://127.0.0.1:4373/xieshu/experiments/?run=fac47d1a7ee8524198dcb30ee0b09bd4&scenario=create-pr-receipt-lost&view=flat) · [Claude 候选的工作台](http://127.0.0.1:4374/xieshu/experiments/?run=44737cc28b51ac27d4953b6809998504&scenario=create-pr-receipt-lost&view=flat)
+
+整合功能候选 `77985b7debd09c00277456e46ce2307f54199972` 对照同一主线，本地轮次 `2026-11-21T21-04-10-178Z-82482f0a` 两侧各七场景通过。原六项业务轨迹一致，第七项仍在第 3 个业务步骤首次分叉。候选同一 Run `01a1ffee-0ea7-7640-87d5-4b344f827358` 的 66 个事件可在工作台逐步展开。[整合轮次工作台](http://127.0.0.1:4373/xieshu/experiments/?run=f53d48f4c338ca1db6a74e5d95935021&scenario=create-pr-receipt-lost&view=flat) · [产品 PR #22](https://github.com/wug7077-boop/xieshu-v2/pull/22)
+
+| 候选事件 | 人可以核对的事实 |
+|---|---|
+| #13、#21、#25 | 建 PR 已生效，调用方未收到编号。新 Worker 接手原 Run，第一次查询为空，保持等待。 |
+| #36、#45 | 找到唯一开放的 PR #51；按编号读到的 PR head 和远端 Git 分支都指向 `13fa29160a9e1c0594cfd36d6d8b910c3bf05f71`。随后 CI 通过。#36 可点回 #13；Agent 详情保留完整 SHA。 |
+| #52、#55、#61 | 夹具先提交了错误 PR 和错误 SHA 的批准，两次都被拒。#52 仅接受匹配 PR/SHA 的批准，#55 合并前复核通过。#61 按编号读回模拟合并提交 `9999999999999999999999999999999999999999`。 |
+| #65、#66 | 原批准更新完成，Workflow 返回 `merged`。恢复结束时共 1 次 push、1 次 POST、0 次 PUT。获准后全程共 1 次 PUT。 |
+
+本地 159 项测试、七项 Temporal 集成、严格 TypeScript 和架构检查通过。基准 17 个事件、整合候选 66 个事件，以及试点 PR #4、#5、#6 的 51、223、139 个真实历史事件均通过离线重放。浏览器实测了默认阅读视图、从 #36 回到 #13 的关联事件，以及 Agent 视图的远端完整 SHA。
+
+GitHub 轮次 `2026-11-21T21-06-55-049Z-b6384e7c` 对照同一主线与整合功能候选，两侧各七项通过，归档中的第七场景保留 #13 到 #66 的证据。产品检查已通过。[云端试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44949802464) · [产品检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44949802546) · [不可变试验归档](https://github.com/wug7077-boop/xieshu-v2/blob/3dfffdc7149e30d9b689a36c2503866757a2124a/runs/77985b7debd09c00277456e46ce2307f54199972/44949802464-1/manifest.json)
 
 ## 合并已生效但回执丢失 · 产品 PR #21 · 2026-11-22
 
