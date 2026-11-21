@@ -136,7 +136,11 @@ const date = (value) => {
 const code = (value) => el("code", "", value == null ? "—" : String(value));
 async function get(path) {
   const res = await fetch(path, { cache: "no-store" });
-  if (!res.ok) throw new Error(`请求失败（${res.status}）`);
+  if (!res.ok) {
+    const error = new Error(`请求失败（${res.status}）`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
 }
 function message(text, kind = "") {
@@ -1311,6 +1315,14 @@ function showExperimentStatus(text, error = false) {
   status.textContent = text;
   status.classList.toggle("error", error);
 }
+function hideExperimentControls() {
+  clearTimeout(experiment.timer);
+  experiment.status = null;
+  experiment.busy = false;
+  experiment.awaitingCompletion = false;
+  $("run-experiment").hidden = true;
+  $("experiment-status").hidden = true;
+}
 function updateExperimentButton() {
   const running = experiment.status === "running";
   $("run-experiment").disabled =
@@ -1333,14 +1345,8 @@ async function checkExperiment(preservedError = "") {
     if (token !== experiment.request) return;
     if (!["idle", "running", "passed", "failed"].includes(result.state))
       throw new Error("状态无法识别");
-    if (result.state === "idle" && experiment.awaitingCompletion) {
-      experiment.status = "running";
-      experiment.busy = false;
-      updateExperimentButton();
-      showExperimentStatus("已提交，等待试验状态更新…");
-      scheduleExperimentPoll();
-      return;
-    }
+    $("run-experiment").hidden = false;
+    $("experiment-status").hidden = false;
     experiment.status = result.state;
     experiment.busy = false;
     updateExperimentButton();
@@ -1360,16 +1366,19 @@ async function checkExperiment(preservedError = "") {
     if (result.state === "running") {
       experiment.awaitingCompletion = true;
       scheduleExperimentPoll();
-    } else if (
-      experiment.awaitingCompletion &&
-      (result.state === "passed" || result.state === "failed")
-    ) {
+    } else if (experiment.awaitingCompletion) {
+      // A reinstalled runner can already be idle. Recover completed rounds from the catalog.
       experiment.awaitingCompletion = false;
       await loadRuns(result.runId || null);
     }
   } catch (error) {
     if (token !== experiment.request) return;
+    if (error.status === 404) {
+      hideExperimentControls();
+      return;
+    }
     experiment.busy = false;
+    $("experiment-status").hidden = false;
     const wasRunning = experiment.status === "running";
     if (!wasRunning) experiment.status = null;
     updateExperimentButton();
@@ -1391,7 +1400,7 @@ async function startExperiment() {
   )
     return;
   clearTimeout(experiment.timer);
-  ++experiment.request;
+  const token = ++experiment.request;
   experiment.busy = true;
   updateExperimentButton();
   showExperimentStatus("正在启动本版试验…");
@@ -1401,6 +1410,11 @@ async function startExperiment() {
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
+    if (token !== experiment.request) return;
+    if (response.status === 404) {
+      hideExperimentControls();
+      return;
+    }
     if (!response.ok) {
       let detail = "";
       try {
@@ -1415,6 +1429,7 @@ async function startExperiment() {
     experiment.status = "running";
     await checkExperiment();
   } catch (error) {
+    if (token !== experiment.request) return;
     experiment.busy = false;
     await checkExperiment("启动失败：" + error.message);
   }

@@ -2,6 +2,12 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 观察与试验两种 DSH 配置 · 候选验收 · 2026-11-22
+
+以 `00e04e7` 为基准，功能候选 `d36c329` 通过 113 项测试与架构检查。`observe` 在浏览器隐藏运行按钮，运行接口的 GET、HEAD、POST 均返回 404。相同的固定试验和真实事件直链仍可回读。在同一 Cordis 宿主卸载启动器后，试点 PR #4 的 #46 仍引用调度 #44，候选和合并 SHA 与原件一致。交付 CLI 另在独立 Temporal 与合成只读 Orca 上验证了启动绑定和等待候选。[观察配置](../profiles/dsh/observe.json) · [试验配置](../profiles/dsh/experiment.json) · [PR #19](https://github.com/wug7077-boop/xieshu-v2/pull/19)
+
+从试验配置的页面运行轮次 `2026-11-21T18-26-27-625Z-a66773ff`，基准和候选各五个场景通过，各场景首次差异均为空。GitHub 独立运行试验 CLI 的轮次 `2026-11-21T18-25-19-071Z-a4b4d36a` 也全部通过。其中「重复候选」在第 5 个业务步骤首次分叉，候选捕获时已调度读取 #40，尚无完成事件；两侧均处于 `awaiting-repair-candidate`。其余四项一致。[工作台本地轮次](http://127.0.0.1:4328/xieshu/experiments/?run=ff8ff1d5225f514f4613a29fa2df2e6c) · [云端永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/18b968affd530384152af523c0cfbf7b13bc0fb1/runs/d36c329ed465e484474548156faad06fa0bcae41/44935417616-1/manifest.json)
+
 ## 真实交付时间线按业务步骤分组 · 2026-11-22
 
 真实交付页时间线默认按业务步骤分组折叠：活动的调度行开新一轮，开始与结果行跟随同活动组（GitHub 证据行穿插不拆组），GitHub 检查证据与引擎事务归入所属步骤，引擎内部调度默认隐藏；开关可切回按日期平铺与展开内部调度。行数据补活动名、活动角色与技术行标记。试点 PR #4 的 62 条轨迹归为 7 组骨架。
@@ -10,7 +16,9 @@
 
 上线后发现分组列表与试验页 `.steps` 全局限高冲突，导致展开组后无法滚动、折叠态误报无记录。[修复 PR #18](https://github.com/wug7077-boop/xieshu-v2/pull/18) 按批准的候选 `98667173334c05eee666b4d3da38330dd2953407` 合入 `main`，合并提交 `ce781e85e6f259fc5f226e511cc72f91675fc6e7`：滚动交还外层容器，并拉高三连框。候选通过 106 项测试与两项 PR 检查，本机浏览器实测展开组可滚动、折叠态无提示。合并后主线轮次将 `1292d53` 与 `ce781e8` 对照，五个固定场景全部无差异。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44934531032) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/b878f315c33cf57ff4d25fcd4c713eaf8ea35fa0/runs/ce781e85e6f259fc5f226e511cc72f91675fc6e7/44934531032-1/manifest.json)
 
-## 模块解耦约束 · 候选验收 · 2026-11-22
+## 模块解耦约束 · PR #16 合入 · 2026-11-22
+
+GitHub 确认候选 `817e1ff33ae93c1fd0418a267e1a6c42d3de8fe6` 合入 `main`，合并提交为 `00e04e79d90d56e96e798ea0bf0564100909cfbe`。合并时保留两侧新增的进度条目。合入后的主线五场景双侧通过，首次业务差异均为空。[PR #16](https://github.com/wug7077-boop/xieshu-v2/pull/16) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/a6cd5167d6da94e185d2757cd5f2ac450722c80d/runs/00e04e79d90d56e96e798ea0bf0564100909cfbe/44934809975-1/manifest.json)
 
 在主线基准 `954e69e` 上运行新检查，定位到 `src/domain/project.mjs:2 → fs/promises`。功能候选 `c007a26` 将可信清单读取移入控制端，48 个模块、93 条依赖全部通过。110 项测试通过，覆盖三条禁止方向及其修复提示、可信清单真实路径校验、历史重放和 DSH 插件卸载。[架构约束](architecture.md#模块依赖约束) · [PR #16](https://github.com/wug7077-boop/xieshu-v2/pull/16) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44932267360)
 

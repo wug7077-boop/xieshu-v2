@@ -72,12 +72,23 @@ test('rejects a workbench dynamically importing the delivery write entrypoint', 
   assert.match(result.output, /experimentRecords/);
 });
 
+test('rejects coupling the read-only records bundle to the experiment runner', async (t) => {
+  const root = await createProject(t, {
+    'packages/experiment-records/src/index.mjs': "export { start } from '../../experiment-runner/src/index.mjs';\n",
+    'packages/experiment-runner/src/index.mjs': 'export function start() {}\n',
+  });
+
+  const result = check(root);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /records-read-only/);
+});
+
 test('allows domain calculation and the workbench fixed-experiment entrypoint', async (t) => {
   const root = await createProject(t, {
     'src/domain/decision.mjs': 'export const decide = (candidate) => candidate.valid;\n',
     'bin/experiment.mjs': 'export const runExperiment = async () => undefined;\n',
-    'packages/experiment-workbench/src/view.mjs': 'export const run = ctx => ctx.experimentRecords.localExperiment.start();\n',
-    'packages/experiment-records/src/launcher.mjs': "export { runExperiment } from '../../../bin/experiment.mjs';\n",
+    'packages/experiment-workbench/src/view.mjs': 'export const run = ctx => ctx.experimentRunner.start();\n',
+    'packages/experiment-runner/src/launcher.mjs': "export { runExperiment } from '../../../bin/experiment.mjs';\n",
   });
 
   const result = check(root);

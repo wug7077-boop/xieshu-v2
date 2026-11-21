@@ -10,7 +10,11 @@ const files = new Map([
   ['layer-comparison.js', ['layer-comparison.js', 'text/javascript']],
 ]);
 
-export function createHandler(records, origin) {
+export function createHandler(
+  records,
+  origin,
+  getExperimentRunner = () => undefined,
+) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -37,8 +41,11 @@ export function createHandler(records, origin) {
         return json(404, { error: '路径不存在' });
       const route = pathname.slice(mount.length + 1);
       if (route === 'api/experiment') {
+        const experimentRunner = getExperimentRunner();
+        if (!experimentRunner)
+          return json(404, { error: '当前配置未启用固定试验运行能力' });
         if (req.method === 'GET' || req.method === 'HEAD') {
-          return json(200, await records.localExperiment.status());
+          return json(200, await experimentRunner.status());
         }
         if (req.method === 'POST') {
           if (req.headers.origin !== origin)
@@ -58,7 +65,7 @@ export function createHandler(records, origin) {
           }
           if (!/^\s*\{\s*\}\s*$/.test(body))
             return json(400, { error: '启动试验无需额外参数' });
-          return json(202, await records.localExperiment.start());
+          return json(202, await experimentRunner.start());
         }
         res.setHeader('Allow', 'GET, HEAD, POST');
         return json(405, { error: '不支持该操作' });

@@ -35,39 +35,57 @@ async function readRunManifest(outputDir) {
   }
 }
 
+// A reloaded service can appear while the previous fiber is draining its CLI.
+const runningByRepository = new Map();
+
 /** Launch the local experiment CLI from the trusted repository configured by DSH. */
 export function createLocalExperiment(repository) {
   if (typeof repository !== 'string' || !path.isAbsolute(repository)) {
     throw new TypeError('repository must be an absolute path from trusted configuration');
   }
   const repoPath = path.resolve(repository);
-  let current = { state: 'idle' };
-  let active = false;
+  const lifetime = new AbortController();
+  let current = runningByRepository.get(repoPath) ?? { result: { state: 'idle' } };
 
-  const status = () => snapshot(current);
+  function requireEnabled() {
+    if (lifetime.signal.aborted)
+      throw Object.assign(new Error('试验启动插件已停用'), { status: 404 });
+  }
+
+  function status() {
+    requireEnabled();
+    current = runningByRepository.get(repoPath) ?? current;
+    return snapshot(current.result);
+  }
 
   async function start() {
-    if (active) return status();
-    active = true;
-    current = { state: 'running' };
+    requireEnabled();
+    if (runningByRepository.has(repoPath)) return status();
+    const completion = Promise.withResolvers();
+    const run = { result: { state: 'running' }, done: completion.promise };
+    runningByRepository.set(repoPath, run);
+    current = run;
     let outputDir;
-    let settled = false;
+    let child;
 
-    const finish = async (code, signal, spawnFailed = false) => {
-      if (settled) return;
-      settled = true;
+    function release() {
+      runningByRepository.delete(repoPath);
+      completion.resolve();
+    }
+
+    const finish = async (code, signal, spawnFailed) => {
       let manifest = null;
       try { manifest = await readRunManifest(outputDir); } catch {}
       if (spawnFailed) {
-        current = { state: 'failed', ...(manifest?.id ? { runId: manifest.id } : {}), message: '本地试验无法启动。请确认当前 V2 仓包含试验入口，并已配置可用的 Temporal CLI。' };
+        run.result = { state: 'failed', ...(manifest?.id ? { runId: manifest.id } : {}), message: '本地试验无法启动。请确认当前 V2 仓包含试验入口，并已配置可用的 Temporal CLI。' };
       } else if (code === 0 && !signal && manifest?.status === 'passed') {
-        current = { state: 'passed', runId: manifest.id };
+        run.result = { state: 'passed', runId: manifest.id };
       } else if (!manifest) {
-        current = { state: 'failed', message: '试验没有生成有效报告。请在仓库目录运行 npm run experiment 查看详情。' };
+        run.result = { state: 'failed', message: '试验没有生成有效报告。请在仓库目录运行 npm run experiment 查看详情。' };
       } else {
-        current = { state: 'failed', runId: manifest.id, message: '试验未通过。请在仓库目录运行 npm run experiment 查看完整错误；修复后可再次启动。' };
+        run.result = { state: 'failed', runId: manifest.id, message: '试验未通过。请在仓库目录运行 npm run experiment 查看完整错误；修复后可再次启动。' };
       }
-      active = false;
+      release();
     };
 
     try {
@@ -75,19 +93,17 @@ export function createLocalExperiment(repository) {
       let cliInfo;
       try { cliInfo = await lstat(cli); } catch (error) {
         if (error.code === 'ENOENT') {
-          active = false;
-          current = { state: 'failed', message: '当前仓库暂时不能启动本地试验；切换到包含试验入口的 V2 仓后即可运行。' };
+          run.result = { state: 'failed', message: '当前仓库暂时不能启动本地试验；切换到包含试验入口的 V2 仓后即可运行。' };
           return status();
         }
         throw error;
       }
       if (!cliInfo.isFile() || cliInfo.isSymbolicLink()) {
-        active = false;
-        current = { state: 'failed', message: '当前仓库没有可用的本地试验入口；切换到包含试验工具的 V2 仓后即可运行。' };
+        run.result = { state: 'failed', message: '当前仓库没有可用的本地试验入口；切换到包含试验工具的 V2 仓后即可运行。' };
         return status();
       }
 
-      const { stdout } = await execFile('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: repoPath, timeout: 5000 });
+      const { stdout } = await execFile('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: repoPath, timeout: 5000, signal: lifetime.signal });
       const commonDir = stdout.trim();
       if (!path.isAbsolute(commonDir)) throw new Error('git common directory is invalid');
       const experimentsDir = path.join(await realpath(commonDir), 'experiments');
@@ -98,20 +114,34 @@ export function createLocalExperiment(repository) {
         if (error.code !== 'ENOENT') throw error;
       }
       outputDir = path.join(experimentsDir, randomUUID());
-      const child = spawn(process.execPath, [cli, '--out', outputDir], {
+      requireEnabled();
+      child = spawn(process.execPath, [cli, '--out', outputDir], {
         cwd: repoPath,
         shell: false,
         stdio: 'ignore',
         env: { ...process.env }, // Preserve an operator-configured TEMPORAL_CLI.
       });
-      child.once('error', () => { void finish(null, null, true); });
-      child.once('exit', (code, signal) => { void finish(code, signal); });
+      let spawnFailed = false;
+      child.once('error', () => { spawnFailed = true; });
+      child.once('close', (code, signal) => { void finish(code, signal, spawnFailed); });
     } catch {
-      active = false;
-      current = { state: 'failed', message: '无法准备本地试验。请在 V2 仓库目录运行 npm run experiment 查看 Git 或环境错误。' };
+      if (lifetime.signal.aborted) {
+        run.result = { state: 'failed', message: '试验开始前启动插件已停用。' };
+        requireEnabled();
+      }
+      run.result = { state: 'failed', message: '无法准备本地试验。请在 V2 仓库目录运行 npm run experiment 查看 Git 或环境错误。' };
+    } finally {
+      if (!child) release();
     }
     return status();
   }
 
-  return { start, status };
+  function dispose() {
+    lifetime.abort();
+    // The CLI owns its nested worker/server processes and final evidence writes.
+    // Awaiting completion lets its own cleanup run before the fiber finishes unloading.
+    return current.done;
+  }
+
+  return { start, status, dispose };
 }

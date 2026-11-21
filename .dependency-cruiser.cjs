@@ -13,7 +13,7 @@ module.exports = {
       from: { path: '^src/domain/' },
       to: { reachable: true, path: [
         ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/experiment-(records|workbench)/',
+        '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
         '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
       ] },
     },
@@ -25,13 +25,20 @@ module.exports = {
       to: { reachable: true, path: [deliveryAdapters, deliveryCommands, ioModules, externalClients] },
     },
     {
+      name: 'records-read-only',
+      severity: 'error',
+      comment: '记录服务只读证据；将固定试验的启动操作放在 experimentRunner。',
+      from: { path: '^packages/experiment-records/' },
+      to: { reachable: true, path: ['^packages/experiment-runner/', '^bin/experiment\\.mjs$', deliveryCommands, deliveryAdapters] },
+    },
+    {
       name: 'workbench-observes-delivery',
       severity: 'error',
-      comment: '通过注入的 experimentRecords 服务回读真实交付或启动固定试验。',
+      comment: '通过 experimentRecords 回读证据，通过可选的 experimentRunner 启动固定试验。',
       from: { path: '^packages/experiment-workbench/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
-        '^packages/experiment-records/', '^bin/experiment\\.mjs$',
+        '^packages/experiment-(records|runner)/', '^bin/experiment\\.mjs$',
       ] },
     },
   ],

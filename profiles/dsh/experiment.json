@@ -4,11 +4,12 @@
   "type": "module",
   "dependencies": {
     "@xieshu-v2/experiment-records": "0.1.0",
+    "@xieshu-v2/experiment-runner": "0.1.0",
     "@xieshu-v2/experiment-workbench": "0.1.0"
   },
   "dsh": {
     "profile": {
-      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-workbench"]
+      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-runner", "@xieshu-v2/experiment-workbench"]
     }
   }
 }

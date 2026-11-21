@@ -10,7 +10,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 工作台 → `ctx.experimentRecords` | Cordis 注入记录服务。它从本地捕获或 Git 归档读取证据，提供轮次、事件、分层轨迹和比较。较早的归档只返回当时留存的摘要。[服务实现](../packages/experiment-records/src/index.mjs) |
 | 「真实交付」→ `ctx.experimentRecords.deliveries` | 同一服务从签收索引列出已完成任务。profile 注入主工作树的签收原件目录。服务验证来源及其与本单的关联，合成包含所有 Temporal 事件的交付时间线，索引中的编号标记签收重点。页面与只读 API 共用排序和事件标识，缺失原件与缺失时间分别呈现。[签收目录](../packages/experiment-records/src/deliveries.mjs) · [Temporal 事件](../packages/experiment-records/src/delivery-event.mjs) · [Orca 与 GitHub 记录](../packages/experiment-records/src/delivery-source-timeline.mjs) |
 | 试验 CLI 和记录服务 → `experiment-trace` | 两个入口复用同一普通 JS 包生成业务轨迹及分层步骤。CLI 将投影随运行保存。页面可按步骤和事件号回读，投影库可独立测试。[分层投影](../packages/experiment-trace/layers.mjs) · [试验 CLI](../bin/experiment.mjs) |
-| 「运行本版试验」→ 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一运行期间重复点击复用该轮状态。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../packages/experiment-records/src/local-experiment.mjs) · [单 PR 入口](../bin/run-task.mjs) |
+| 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../packages/experiment-runner/package.json) · [单 PR 入口](../bin/run-task.mjs) |
 
 工作台只监听本机回环地址。其职责是呈现三层的步骤、差异和取证范围。页面上的“试验通过”描述这一轮试验。判断真实交付是否合入仍须核对托管端的对应 PR 与 SHA。
 
@@ -24,14 +24,14 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 能力需要由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口。是否拆包取决于是否存在这个独立的装配需求。 |
 | 要向 Orca 或 GitHub 写入，或等待批准、超时和恢复 | 改对应的 Activity、适配器或 Temporal Workflow。一个交付实例只有一个流程决定下一步。插件卸载只结束它在宿主中持有的资源。 |
 
-工作台页面和 HTTP 路由通过注入的 `ctx.experimentRecords` 观察交付。比如，事件详情调用 `deliveries.event`，运行固定试验调用 `localExperiment.start`。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查会报告工作台导入这些交付实现的路径，插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../packages/experiment-workbench/src/http.mjs)
+工作台页面和 HTTP 路由通过注入的 `ctx.experimentRecords` 观察交付。事件详情调用 `deliveries.event`。固定试验的运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查会报告工作台导入这些交付实现的路径，插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../packages/experiment-workbench/src/http.mjs)
 
 返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../test/integration/measured-activities.mjs) · [四场景驱动](../test/integration/auto-workflow.integration.cjs) · [实施进度](progress.md)
 
 ## 如何装配
 
 1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../packages/experiment-workbench/package.json) · [普通库清单](../packages/experiment-trace/package.json)
-2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。试验 profile 在 `dsh.profile.bundles` 列出记录和工作台两个包。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[试验 profile](../profiles/dsh/experiment.json) · [工作台 patch](../packages/experiment-workbench/cordis.patch.yml) · [启动器](../bin/workbench.mjs)
+2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../profiles/dsh/observe.json) · [试验 profile](../profiles/dsh/experiment.json) · [工作台 patch](../packages/experiment-workbench/cordis.patch.yml) · [启动器](../bin/workbench.mjs)
 3. **显式提供与消费服务。** 记录插件通过 Cordis `Service` 提供 `experimentRecords`。工作台以 `inject = ['experimentRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
 
 ## 如何验收
@@ -40,8 +40,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ```sh
 npm ci --ignore-scripts
-npm run workbench -- --dump-config
+npm run workbench -- --profile observe --dump-config
+npm run workbench -- --profile experiment --dump-config
 node --test test/workbench-host.test.mjs
 ```
 
-配置输出应能找到 `xieshu-v2-experiment-records`、`xieshu-v2-webserver` 和 `xieshu-v2-experiment-workbench`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而记录服务仍可用，重新装配后路由恢复。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../test/workbench-host.test.mjs) · [归档目录测试](../test/workbench-catalog.test.mjs)
+仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver` 和 `xieshu-v2-experiment-workbench`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而记录服务仍可用，重新装配后路由恢复。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../test/workbench-host.test.mjs) · [归档目录测试](../test/workbench-catalog.test.mjs)

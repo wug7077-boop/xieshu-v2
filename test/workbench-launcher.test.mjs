@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createLocalExperiment } from '../packages/experiment-records/src/local-experiment.mjs';
+import { Context } from '@deepseek-ai/cordis';
+import ExperimentRunner from '../packages/experiment-runner/src/index.mjs';
+import { createLocalExperiment } from '../packages/experiment-runner/src/local-experiment.mjs';
 
 const execFile = promisify(execFileCallback);
 
@@ -27,6 +29,7 @@ async function createFixtureRepository(t) {
   const countFile = path.join(repository, 'launch-count');
   await writeFile(path.join(repository, 'bin', 'experiment.mjs'), `
     import { mkdir, readFile, writeFile } from 'node:fs/promises';
+    import { existsSync } from 'node:fs';
     import { randomUUID } from 'node:crypto';
     import path from 'node:path';
     const args = process.argv.slice(2);
@@ -36,6 +39,7 @@ async function createFixtureRepository(t) {
     try { count = Number(await readFile(${JSON.stringify(countFile)}, 'utf8')); } catch {}
     count++;
     await writeFile(${JSON.stringify(countFile)}, String(count));
+    while (existsSync('hold-run')) await new Promise(resolve => setTimeout(resolve, 10));
     await mkdir(path.dirname(out), { recursive: true });
     await mkdir(out, { recursive: false });
     const status = count === 2 ? 'failed' : 'passed';
@@ -87,4 +91,55 @@ test('allows browsing a trusted temporary repository that has no experiment CLI'
 
 test('requires an absolute trusted repository path', () => {
   assert.throws(() => createLocalExperiment('relative/repository'), /absolute path/);
+});
+
+
+test('unloading during preparation prevents a stale launcher from spawning the CLI', async t => {
+  const { repository, countFile } = await createFixtureRepository(t);
+  const ctx = new Context();
+  try {
+    const fiber = await ctx.plugin(ExperimentRunner, { repository });
+    const service = ctx.get('experimentRunner');
+    const starting = service.start();
+    const refused = assert.rejects(starting, { status: 404 });
+    await fiber.dispose();
+    await refused;
+    assert.equal(ctx.get('experimentRunner'), undefined);
+    await assert.rejects(service.start(), { status: 404 });
+    await assert.rejects(readFile(countFile), { code: 'ENOENT' });
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
+test('disposal drains an accepted CLI and a reloaded service shares it until its manifest is ready', async t => {
+  const { repository, countFile } = await createFixtureRepository(t);
+  const gate = path.join(repository, 'hold-run');
+  await writeFile(gate, '');
+  const ctx = new Context();
+  try {
+    const fiber = await ctx.plugin(ExperimentRunner, { repository });
+    const original = ctx.get('experimentRunner');
+    assert.equal((await original.start()).state, 'running');
+    let disposed = false;
+    const completion = fiber.dispose().then(() => { disposed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(disposed, false);
+    assert.equal(ctx.get('experimentRunner'), undefined);
+    await assert.rejects(original.start(), { status: 404 });
+
+    await ctx.plugin(ExperimentRunner, { repository });
+    const replacement = ctx.get('experimentRunner');
+    assert.equal((await replacement.start()).state, 'running');
+    await rm(gate);
+    await completion;
+    assert.match(replacement.status().runId, /^fixture-1-/);
+    assert.equal(replacement.status().state, 'passed');
+    assert.equal(await readFile(countFile, 'utf8'), '1');
+    assert.equal((await replacement.start()).state, 'running');
+    assert.match((await waitForStatus(replacement, 'failed')).runId, /^fixture-2-/);
+  } finally {
+    await rm(gate, { force: true });
+    await ctx.fiber.dispose();
+  }
 });

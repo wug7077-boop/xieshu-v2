@@ -35,7 +35,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。插件落点、服务注入、资源释放和配置验证见 [DSH 开发架构](dsh-plugins.md)。
 
-交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台复用试验 CLI 启动试验，通过记录服务回读结果。[交付入口](../bin/run-task.mjs) · [试验入口](../bin/experiment.mjs) · [工作台启动试验](../packages/experiment-records/src/local-experiment.mjs)
+交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过必需的记录服务回读结果。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../bin/run-task.mjs) · [试验入口](../bin/experiment.mjs) · [工作台启动试验](../packages/experiment-runner/package.json)
 
 真实交付结束后，工作台通过同一个记录服务读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。此只读入口可在交付 Worker、Temporal 和 Orca 会话结束后使用。批准与合并仍由绑定任务的 Workflow 处理。[真实交付观察入口](../README.md#试验可视化工作台)
 
@@ -46,12 +46,12 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 | 领域规则 | 控制端读取可信项目清单，领域函数接收项目值、候选、CI 和批准，计算准入结果 | 在 `allowsChangedPaths` 中读配置文件，或为确认 SHA 启动 `gh` | 直接传入旧 SHA 的批准，核对 `candidateMergeGate` 的拒绝结果 |
 | 流程推进 | 每个任务由绑定的 Temporal Workflow 持有等待和恢复状态。Workflow 经 Activity 请求外部操作，写入回执不明时沿原操作键核对 | Workflow 导入 GitHub 发布实现，或在 Worker 重启后只凭超时重发反馈 | 重放旧历史，在「反馈回执不明」场景核对原会话、操作键和外部发送次数 |
 | 跨模块复用 | workspace 包通过包名及 `exports` 公开接口协作。工作台和 agent API 通过记录服务回读同一事件 | 跨包相对引用另一包的私有实现，引入包间循环依赖，或由页面自行推断批准状态 | 评审公开接口及依赖方向，核对同一事件的编号、来源和 SHA |
-| 交付、试验与观察 | 两个 CLI 可脱离 DSH 运行。工作台可经记录服务运行固定试验。真实交付的写操作由绑定任务的 Workflow 执行 | 在真实交付事件路由接受批准、重发或合并 | 直接运行 CLI，离线回读已签收事件，验证事件路由对 POST 返回 405 |
+| 交付、试验与观察 | 两个 CLI 可脱离 DSH 运行。观察配置只装配读取与展示能力，试验配置可经启动服务运行固定试验。真实交付的写操作由绑定任务的 Workflow 执行 | 在真实交付事件路由接受批准、重发或合并 | 直接运行 CLI，离线回读已签收事件，验证事件路由对 POST 返回 405 |
 | DSH 插件 | 需用 profile 独立选择、替换或启停的能力由插件提供。共享的轨迹投影留在普通包，页面折叠留在前端 | 为一个只供页面使用的显示函数注册常驻服务，或在插件卸载时改变真实任务状态 | 在宿主中装配、释放并重新装配，核对路由与资源生命周期 |
 
 可信清单读取器解析配置和目标工作树的真实路径，并验证二者隔离，再把文件内容交给 `parseProject`。领域规则单独加载时只需要显式数据和确定性计算，如 `projectDigest` 的 SHA-256。[控制端读取器](../src/control/read-project.mjs) · [领域规则](../src/domain/project.mjs)
 
-每个 PR 运行 `npm run check:architecture`。首轮检查覆盖三种依赖方向：领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../.dependency-cruiser.cjs) · [越界反例](../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
+每个 PR 运行 `npm run check:architecture`。检查覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现，以及只读记录服务到试验启动或交付写入。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../.dependency-cruiser.cjs) · [越界反例](../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
 
 ## 旧仓仍可复用的业务规则
 
