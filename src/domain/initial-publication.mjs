@@ -1,0 +1,80 @@
+const SHA = /^[a-f0-9]{40}$/;
+
+function observation(status, binding, pr, head, reason) {
+  return {
+    status,
+    repository: binding.repository,
+    baseBranch: binding.baseBranch,
+    branch: binding.branch,
+    pr: Number.isSafeInteger(pr) && pr > 0 ? pr : null,
+    head: typeof head === 'string' && SHA.test(head) ? head : null,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+/** Classify one PR response without treating absent GitHub fields as a mismatch. */
+function inspectInitialPull(pull, binding, expectedPr) {
+  if (!pull || typeof pull !== 'object') {
+    return observation('pending', binding, expectedPr, null, 'pull-evidence-incomplete');
+  }
+
+  const number = Number.isSafeInteger(pull.number) && pull.number > 0 ? pull.number : null;
+  const head = typeof pull.head?.sha === 'string' && SHA.test(pull.head.sha) ? pull.head.sha : null;
+  if (number !== null && expectedPr !== undefined && number !== expectedPr) {
+    return observation('conflict', binding, expectedPr, head, 'pull-number-mismatch');
+  }
+  if (pull.state === 'closed') {
+    return observation('conflict', binding, number ?? expectedPr, head, 'pull-not-open');
+  }
+  if (typeof pull.head?.repo?.full_name === 'string' && pull.head.repo.full_name !== binding.repository) {
+    return observation('conflict', binding, number ?? expectedPr, head, 'head-repository-mismatch');
+  }
+  if (typeof pull.base?.repo?.full_name === 'string' && pull.base.repo.full_name !== binding.repository) {
+    return observation('conflict', binding, number ?? expectedPr, head, 'base-repository-mismatch');
+  }
+  if (typeof pull.head?.ref === 'string' && pull.head.ref !== binding.branch) {
+    return observation('conflict', binding, number ?? expectedPr, head, 'head-branch-mismatch');
+  }
+  if (typeof pull.base?.ref === 'string' && pull.base.ref !== binding.baseBranch) {
+    return observation('conflict', binding, number ?? expectedPr, head, 'base-branch-mismatch');
+  }
+  if (typeof pull.body === 'string' && !pull.body.includes(binding.marker)) {
+    return observation('conflict', binding, number ?? expectedPr, head, 'workflow-marker-mismatch');
+  }
+  if (head !== null && head !== binding.sha) {
+    return observation('conflict', binding, number ?? expectedPr, head, 'candidate-sha-mismatch');
+  }
+
+  const complete = number !== null &&
+    (expectedPr === undefined || number === expectedPr) &&
+    pull.state === 'open' &&
+    pull.head?.repo?.full_name === binding.repository &&
+    pull.base?.repo?.full_name === binding.repository &&
+    pull.head?.ref === binding.branch &&
+    pull.base?.ref === binding.baseBranch &&
+    typeof pull.body === 'string' && pull.body.includes(binding.marker) &&
+    head === binding.sha;
+  return complete
+    ? observation('candidate', binding, number, head)
+    : observation('pending', binding, number ?? expectedPr, head, 'pull-evidence-incomplete');
+}
+
+/** Turn the list and exact-PR reads into a single recovery verdict. */
+export function classifyInitialPublicationList(pulls, binding) {
+  if (!Array.isArray(pulls)) {
+    return observation('pending', binding, null, null, 'pull-list-incomplete');
+  }
+  if (pulls.length === 0) {
+    return observation('pending', binding, null, null, 'pull-not-visible');
+  }
+  if (pulls.length !== 1) {
+    return observation('conflict', binding, null, null, 'multiple-matching-pulls');
+  }
+  return inspectInitialPull(pulls[0], binding);
+}
+
+export function classifyInitialPublicationDetail(pull, binding, pr) {
+  const result = inspectInitialPull(pull, binding, pr);
+  if (result.status !== 'candidate') return result;
+  return { ...result, status: 'confirmed' };
+}

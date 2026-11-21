@@ -82,6 +82,7 @@ const phaseNames = {
   "awaiting-repair-candidate": "等待返修候选",
   "awaiting-merge-reconciliation": "等待核对合并回执",
   "awaiting-publication-reconciliation": "等待发布回读核对",
+  "awaiting-initial-publication-reconciliation": "等待找回首个 PR",
   "reconciliation-required": "需要人工核对",
   "repair-budget-exhausted": "返修次数已用完",
 };

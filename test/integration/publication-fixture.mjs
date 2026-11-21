@@ -27,7 +27,7 @@ case "$1" in
   fetch|push)
     if [ "$2" = "$FIXTURE_URL" ]; then
       cmd=$1; shift 2
-      if [ "$cmd" = "push" ]; then printf 'push\\n' >> "$GIT_CALLS"; fi
+      if [ "$cmd" = "push" ]; then printf 'push %s\\n' "$@" >> "$GIT_CALLS"; fi
       exec "$REAL_GIT" "$cmd" origin "$@"
     fi ;;
   ls-remote)
@@ -54,8 +54,45 @@ function pull(r) {
     base, body: r.body ?? marker };
 }
 if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls?')) {
-  // Older snapshots discover the existing PR by listing the branch.
-  process.stdout.write(JSON.stringify([pull({ sha: env.PREVIOUS_SHA })]));
+  if (fixture.initialCreate) {
+    const create = fixture.initialCreate;
+    let matches = [];
+    if (create.created) {
+      const readback = create.readbacks[Math.min(create.readNumber, create.readbacks.length - 1)];
+      create.readNumber += 1;
+      create.requests.push({ method: 'GET', endpoint, readNumber: create.readNumber,
+        createPostCount: create.requests.filter(request => request.method === 'POST').length,
+        available: readback !== 'empty' });
+      if (readback === 'found') matches = [pull({ sha: create.sha })];
+      fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
+    } else {
+      create.requests.push({ method: 'GET', endpoint, readNumber: 0,
+        createPostCount: create.requests.filter(request => request.method === 'POST').length, available: true });
+      fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
+    }
+    process.stdout.write(JSON.stringify(args.includes('--slurp') ? [matches] : matches));
+  } else {
+    // Older snapshots discover the existing PR by listing the branch.
+    process.stdout.write(JSON.stringify([pull({ sha: env.PREVIOUS_SHA })]));
+  }
+} else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls' && args.includes('--method') && args.includes('POST') && fixture.initialCreate) {
+  const create = fixture.initialCreate;
+  create.created = true;
+  create.requests.push({ method: 'POST', endpoint, pr: fixture.pr,
+    repository: env.TEST_REPO, branch: env.PILOT_BRANCH, baseBranch: base.ref,
+    head: create.sha, bodyContainsWorkflowMarker: true, applied: true, acknowledgement: 'lost' });
+  fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
+  process.stderr.write('fixture lost the created pull request response'); process.exit(28);
+} else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + fixture.pr && !args.includes('--method') && fixture.initialCreate?.created) {
+  const create = fixture.initialCreate;
+  create.requests.push({ method: 'GET', endpoint, readNumber: create.readNumber,
+    createPostCount: create.requests.filter(request => request.method === 'POST').length,
+    available: create.readNumber > 0 && create.readbacks[Math.min(create.readNumber - 1, create.readbacks.length - 1)] === 'found' });
+  fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
+  if (!create.requests.at(-1).available) {
+    process.stderr.write('fixture pull request is not visible yet'); process.exit(1);
+  }
+  process.stdout.write(JSON.stringify(pull({ sha: create.sha })));
 } else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + fixture.pr && !args.includes('--method')) {
   const response = fixture.responses[Math.min(fixture.reads.length, fixture.responses.length - 1)];
   const pr = pull(response);
@@ -79,7 +116,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
 `;
 
 export async function createPublicationFixture({
-  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses = [], candidatePath = 'sum.mjs', configureTransport,
+  workflowId = 'publish-recovery-test', pr = 5, remoteAtPrevious = true, remoteAtCandidate = false, responses = [], candidatePath = 'sum.mjs', configureTransport,
 }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
   const repo = path.join(root, 'repo');
@@ -101,7 +138,7 @@ export async function createPublicationFixture({
   await git(repo, 'push', 'origin', 'main');
   await git(repo, 'checkout', '-b', branch);
   const previousSha = await commit(1, 'failed candidate');
-  await git(repo, 'push', 'origin', branch);
+  if (remoteAtPrevious) await git(repo, 'push', 'origin', branch);
   const candidateSha = await commit(2, 'repaired candidate', candidatePath);
   if (remoteAtCandidate) await git(repo, 'push', 'origin', branch);
 

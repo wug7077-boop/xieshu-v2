@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
+import { classifyInitialPublicationDetail, classifyInitialPublicationList } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
@@ -27,6 +28,8 @@ function check(ok, message, conflictReason = 'binding-or-scope') {
 
 // Temporal preserves an Activity error's constructor name as its ApplicationFailure type.
 class RepairPublicationUncertain extends Error {}
+
+class InitialPublicationUncertain extends Error {}
 
 class MergeReceiptUncertain extends Error {
   constructor(cause) {
@@ -66,9 +69,49 @@ function api(repository, endpoint, ...args) {
   return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}/${endpoint}`, ...args]).then(JSON.parse);
 }
 
-function definitiveMergeRejection(error) {
+async function listPulls(repository, query) {
+  const output = await run('gh', [
+    'api', '--paginate', '--slurp', '--hostname', 'github.com', `repos/${repository}/pulls?${query}`,
+  ]);
+  const pages = JSON.parse(output);
+  if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page))) return null;
+  return pages.flat();
+}
+
+function definitiveWriteRejection(error) {
   const message = `${error?.stderr ?? ''} ${error?.message ?? ''}`;
   return /\bHTTP\s+(?:400|401|403|404|405|409|412|422)\b/i.test(message);
+}
+
+function initialPublicationBinding(input, sha, context) {
+  return {
+    repository: context.repository,
+    baseBranch: context.base,
+    branch: context.branch,
+    marker: marker(input.workflowId),
+    sha,
+  };
+}
+
+function initialPublicationQuery(context) {
+  return new URLSearchParams({
+    state: 'all',
+    head: context.repository.split('/')[0] + ':' + context.branch,
+    per_page: '100',
+  });
+}
+
+async function confirmInitialPull(context, input, sha, pr) {
+  const binding = initialPublicationBinding(input, sha, context);
+  try {
+    const pull = await api(context.repository, 'pulls/' + pr);
+    return classifyInitialPublicationDetail(pull, binding, pr);
+  } catch {
+    return {
+      status: 'pending', repository: binding.repository, baseBranch: binding.baseBranch,
+      branch: binding.branch, pr, head: null, reason: 'pull-read-unavailable',
+    };
+  }
 }
 
 function marker(workflowId) {
@@ -185,9 +228,10 @@ export async function publishCandidate(input, sha, repair) {
     check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
     await requireAncestor(git, repair.previousSha, sha);
   } else {
-    const query = new URLSearchParams({ state: 'all', head: repository.split('/')[0] + ':' + branch, base });
-    const list = await api(repository, 'pulls?' + query);
-    check(Array.isArray(list) && list.length <= 1 && (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')), '原 PR 已关闭或分支已被占用');
+    const list = await api(repository, 'pulls?' + initialPublicationQuery(context));
+    check(Array.isArray(list) && list.length <= 1 &&
+      (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')),
+    '原 PR 已关闭或分支已被占用');
     pr = list[0];
   }
   const ref = 'refs/heads/' + branch;
@@ -204,9 +248,26 @@ export async function publishCandidate(input, sha, repair) {
     }
   }
   if (!pr) {
-    pr = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
-      '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
-    if (process.env.PILOT_LOSE_CREATE_REPLY === '1') throw new Error('试点故障注入：托管端建 PR 后丢失响应');
+    let created;
+    try {
+      created = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
+        '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
+    } catch (error) {
+      if (definitiveWriteRejection(error)) throw error;
+      throw new InitialPublicationUncertain('GitHub 初次创建 PR 的回执尚未核实', { cause: error });
+    }
+    if (process.env.PILOT_LOSE_CREATE_REPLY === '1') {
+      throw new InitialPublicationUncertain('试点故障注入：GitHub 建 PR 后丢失响应');
+    }
+    if (!Number.isSafeInteger(created?.number) || created.number < 1) {
+      throw new InitialPublicationUncertain('GitHub 已接受建 PR 请求，但响应没有可核对的 PR 编号');
+    }
+    const receipt = await confirmInitialPull(context, input, sha, created.number);
+    if (receipt.status === 'confirmed') return { pr: created.number, head: sha };
+    if (receipt.status === 'conflict') {
+      check(false, 'GitHub 返回的 PR 与原仓库、分支、标记或候选不符');
+    }
+    throw new Error(`已收到 PR #${created.number} 的编号，但尚无法确认其完整绑定；请人工核对该 PR`);
   }
   // Git can already serve the new ref while the bound PR still reports its previous head.
   // Only that known predecessor is safe to wait for. Each retry below is a read.
@@ -225,6 +286,36 @@ export async function publishCandidate(input, sha, repair) {
     if (repair && attempt === 5) throw new RepairPublicationUncertain(message);
     check(attempt < 5, message);
     await new Promise(resolve => setTimeout(resolve, attempt * 250));
+  }
+}
+
+/** Recover a first PR creation with a complete, paginated listing and an exact PR read. */
+export async function reconcileInitialPublication(input, sha) {
+  const fields = {
+    repository: project.repository,
+    baseBranch: project.baseBranch,
+    branch: typeof input?.branch === 'string' ? input.branch : null,
+  };
+  try {
+    const context = boundDelivery(input, sha);
+    const binding = initialPublicationBinding(input, sha, context);
+    let pulls;
+    try {
+      pulls = await listPulls(context.repository, initialPublicationQuery(context));
+    } catch {
+      return { status: 'pending', ...fields, pr: null, head: null, reason: 'pull-list-unavailable' };
+    }
+    const listed = classifyInitialPublicationList(pulls, binding);
+    if (listed.status === 'conflict') return listed;
+    if (listed.status === 'pending' && listed.pr === null) return listed;
+
+    return confirmInitialPull(context, input, sha, listed.pr);
+  } catch (error) {
+    const status = error.conflictReason ? 'conflict' : 'pending';
+    return {
+      status, ...fields, pr: null, head: null,
+      reason: error.conflictReason ?? 'delivery-context-unavailable',
+    };
   }
 }
 
@@ -329,7 +420,7 @@ export async function mergeCandidate(input, pr, sha) {
     try {
       merged = await api(context.repository, 'pulls/' + pr + '/merge', '--method', 'PUT', '-f', 'sha=' + sha, '-f', 'merge_method=merge');
     } catch (error) {
-      if (definitiveMergeRejection(error)) throw error;
+      if (definitiveWriteRejection(error)) throw error;
       throw new MergeReceiptUncertain(error);
     }
     if (merged?.merged === false) check(false, '托管端拒绝合并候选');

@@ -21,6 +21,9 @@
     timeoutType: "超时类型", sendCount: "模拟发送次数", sendCountBefore: "核对前模拟发送次数",
     boundSessionFingerprint: "绑定会话指纹", targetSessionFingerprint: "目标会话指纹",
     operationFingerprint: "操作指纹", workerRestarted: "Worker 已重启",
+    createPostCount: "创建 PR 请求次数", createPushCount: "候选推送次数",
+    creationApplied: "PR 已创建", repositoryMatched: "仓库匹配",
+    baseBranchMatched: "目标分支匹配", workflowMarkerMatched: "流程标记匹配",
     historyBodyMatched: "反馈正文匹配", messageIdMatched: "消息 ID 匹配",
     activityName: "活动", approvalMatches: "批准与候选匹配",
     approvalPrMatched: "批准的 PR 匹配", approvalPresent: "已有批准",
@@ -172,11 +175,23 @@
         break;
       case "candidate-publish":
       case "activity-publishCandidate-completed":
+        if (output.creationApplied === true && output.acknowledgement === "lost") {
+          const count = output.createPostCount == null ? "" : "模拟创建请求共 " + output.createPostCount + " 次。";
+          return "GitHub 已创建 " + target + "，但创建回执丢失。" + count;
+        }
         if (candidateId && shortSha(output.returnedSha) && output.returnedSha.toLowerCase() !== sha.toLowerCase())
           return `${target} 返回的 head ${shortSha(output.returnedSha)} 与${candidate}不同，需核对。`;
         if (row.outcome === "published" || (pr != null && output.returnedSha))
           return `试验中已将${candidate}发布到 ${target}。`;
         break;
+      case "initial-publication-reconciliation":
+      case "activity-reconcileInitialPublication-completed": {
+        const number = output.readNumber == null ? "" : "第 " + output.readNumber + " 次回读";
+        if (output.status === "confirmed" && pr != null && candidateId)
+          return number + "确认唯一的 " + target + " 指向获批候选 " + candidateId + "，可以继续检查 CI。";
+        if (output.status === "conflict") return number + "发现 PR 与原任务绑定冲突，等待人工核对。";
+        return number + "尚未取得唯一匹配的 PR，原 Run 继续等待。";
+      }
       case "ci-check":
       case "activity-inspectCandidate-completed": {
         const result = output.ciStatus ?? event.status ?? row.outcome?.replace(/^ci-/, "");
@@ -200,6 +215,12 @@
         break;
       case "merge-worker-replay":
         return `Worker 重启后接手同一 Run，沿用原批准核对 ${target}。此时夹具累计收到 ${output.mergeWriteCount} 次合并请求。`;
+      case "initial-publication-worker-replay": {
+        const count = output.createPostCount == null ? "" : "创建请求仍为 " + output.createPostCount + " 次。";
+        if (output.phase === "awaiting-initial-publication-reconciliation")
+          return "Worker 重启后接手同一 Run，候选 SHA " + (output.candidateSha || "未记录") + "，仍等待核对首次创建的 PR。" + count;
+        return "Worker 重启后接手同一 Run。" + count;
+      }
       case "activity-reconcileMerge-completed":
       case "merge-reconciliation": {
         const count = output.mergeWriteCount != null ? `夹具累计收到 ${output.mergeWriteCount} 次合并请求。` : "";
