@@ -92,11 +92,17 @@
         >
           <div class="delivery-title">
             <h2 id="events-heading">事件轨迹</h2>
-            <span id="event-count"></span>
+            <span id="event-count" aria-live="polite"></span>
           </div>
           <p class="delivery-origin" id="archive-source"></p>
           <div class="timeline-controls" hidden>
             <span id="timeline-clock"></span>
+            <div id="layer-filters" class="layer-filters" role="group" aria-label="按层筛选">
+              <button type="button" data-layer="all" aria-pressed="true">全部</button>
+              <button type="button" data-layer="pattern" aria-pressed="false">模式层</button>
+              <button type="button" data-layer="domain" aria-pressed="false">领域层</button>
+              <button type="button" data-layer="engine" aria-pressed="false">引擎层</button>
+            </div>
             <label
               ><input id="highlight-only" type="checkbox" /> 只看签收重点</label
             >

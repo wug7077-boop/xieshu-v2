@@ -93,7 +93,9 @@ npm run workbench
 
 从页面顶端进入「真实交付」，上方保留所选任务的会话绑定、候选、CI 和 GitHub 合并信息。下方左栏选择任务，中栏默认显示完整交付时间线，右栏展示所选事件详情。轨迹行首是事件号和层次，事件名称下方是说明，状态图标和文字靠右。Temporal 沿用 Workflow 历史编号；外部记录使用带 Orca 或 GitHub 前缀的工作台编号，GitHub 检查步骤沿用作业内步骤号。行间时间表示相邻记录的时间差，缺少时间的记录单列。「只看签收重点」按会话与候选、检查与批准、合并与终态三个环节列出相应事件。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
 
-选择一行后，右栏保留事件的来源、精确时间、类型和全部已公开字段。完整 Temporal 历史还可按输入、判断、输出回看步骤，点击关联事件核对前因后果。展开「查看事件投影 JSON」可核对页面使用的数据，复制事件链接可直达该处。在窄屏上用「任务」「事件轨迹」「事件详情」切换。[试点 PR #4 的合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
+在事件轨迹上选择「全部」「模式层」「领域层」或「引擎层」，也可以同时勾选「只看签收重点」。例如筛选领域层重点，可连续核对发布 PR、CI 通过、合并前复核与合并回执。点开其他层的关联事件会切到对应层，浏览器后退可恢复先前的筛选和事件。[试点 PR #4 的领域层签收重点](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&layer=domain&view=highlights)
+
+选择一行后，右栏保留事件的来源、精确时间、类型和全部已公开字段。完整 Temporal 历史还可按输入、判断、输出回看步骤，点击关联事件核对前因后果。展开「查看事件投影 JSON」可核对页面使用的数据，复制事件链接可直达该事件及当前筛选。在窄屏上用「任务」「事件轨迹」「事件详情」切换。[试点 PR #4 的合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
 
 任务列表来自当前版本的 `docs/history/*-signoff.json`。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 

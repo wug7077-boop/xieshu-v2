@@ -108,11 +108,32 @@ async function getJson(path) {
   return result;
 }
 
-function pageUrl(workflowId, key, highlights = false) {
+function readFilters(params) {
+  const layer = params.get("layer");
+  return {
+    layer: Object.hasOwn(layerNames, layer) ? layer : "all",
+    highlights: params.get("view") === "highlights",
+  };
+}
+
+function matchesFilters(row, filters) {
+  return (filters.layer === "all" || row.layer === filters.layer) &&
+    (!filters.highlights || row.highlighted);
+}
+
+function filtersForEvent(filters, row) {
+  return {
+    layer: filters.layer === "all" ? "all" : row.layer,
+    highlights: filters.highlights && row.highlighted,
+  };
+}
+
+function pageUrl(workflowId, key, filters) {
   const url = new URL("deliveries", location.href);
   url.searchParams.set("delivery", workflowId);
   if (key != null) url.searchParams.set("event", key);
-  if (highlights) url.searchParams.set("view", "highlights");
+  if (filters.highlights) url.searchParams.set("view", "highlights");
+  if (filters.layer !== "all") url.searchParams.set("layer", filters.layer);
   return url;
 }
 
@@ -166,9 +187,6 @@ function renderRecord() {
       ? "已合并 · " + githubReadback.mergedAt
       : "本机缺少 GitHub 合并回读",
   );
-  const highlights = record.timeline.filter((row) => row.highlighted).length;
-  byId("event-count").textContent =
-    `${record.timeline.length} 条记录 · ${highlights} 个签收重点`;
   byId("archive-source").textContent =
     record.evidenceSource === "history"
       ? `已核对全部 ${eventCount} 个 Temporal 历史事件。Orca 和 GitHub 记录单独标明来源。`
@@ -236,11 +254,11 @@ function eventName(row, heading) {
   return heading;
 }
 
-function eventLink(row, highlights) {
+function eventLink(row, filters) {
   const link = element("a");
   link.className = "timeline-link";
   link.dataset.event = row.key;
-  link.href = pageUrl(record.workflowId, row.key, highlights);
+  link.href = pageUrl(record.workflowId, row.key, filters);
   link.setAttribute("aria-controls", "event-detail");
 
   const name = eventName(row, element("strong"));
@@ -265,15 +283,15 @@ function eventLink(row, highlights) {
   return link;
 }
 
-function renderTimeline(highlights) {
+function renderTimeline(filters) {
   const grid = byId("delivery-events");
   grid.replaceChildren();
   rowLinks.clear();
   let previousHeading;
   let group;
   for (const row of record.timeline) {
-    if (highlights && !row.highlighted) continue;
-    const heading = highlights
+    if (!matchesFilters(row, filters)) continue;
+    const heading = filters.highlights
       ? row.presentation.group || "其他签收重点"
       : clockParts(row.time)?.day || "时间未记录";
     if (heading !== previousHeading) {
@@ -285,13 +303,21 @@ function renderTimeline(highlights) {
       previousHeading = heading;
     }
     const item = element("li");
-    const link = eventLink(row, highlights);
+    const link = eventLink(row, filters);
     item.append(link);
     group.append(item);
     rowLinks.set(row.key, link);
   }
-  renderedFilter = highlights;
-  byId("highlight-only").checked = highlights;
+  renderedFilter = filters;
+  byId("highlight-only").checked = filters.highlights;
+  for (const button of byId("layer-filters").querySelectorAll("button"))
+    button.setAttribute("aria-pressed", String(button.dataset.layer === filters.layer));
+  for (const link of byId("delivery-list").querySelectorAll("a[data-workflow]"))
+    link.href = pageUrl(link.dataset.workflow, null, filters);
+  const total = record.timeline.length;
+  byId("event-count").textContent = filters.layer === "all" && !filters.highlights
+    ? `${total} 条记录 · ${record.events.length} 个签收重点`
+    : `显示 ${rowLinks.size} / ${total} 条记录`;
 }
 
 function showPane(pane) {
@@ -310,7 +336,7 @@ function revealRow(link) {
   else if (row.bottom > area.bottom) list.scrollTop += row.bottom - area.bottom;
 }
 
-function factValue(key, value, highlights) {
+function factValue(key, value, filters) {
   if (key === "checkUrl" || key === "url" || key === "ci")
     return githubLink(value) || String(value ?? "未记录");
   if (/^(?:[a-zA-Z]+EventId|eventId)$/.test(key)) {
@@ -323,7 +349,7 @@ function factValue(key, value, highlights) {
       link.href = pageUrl(
         record.workflowId,
         target.key,
-        highlights && target.highlighted,
+        filtersForEvent(filters, target),
       );
       return link;
     }
@@ -334,14 +360,14 @@ function factValue(key, value, highlights) {
   return value;
 }
 
-function fieldList(fields, highlights) {
+function fieldList(fields, filters) {
   const list = element("dl");
   for (const [key, value] of Object.entries(fields || {}))
-    addFact(list, fieldNames[key] || key, factValue(key, value, highlights));
+    addFact(list, fieldNames[key] || key, factValue(key, value, filters));
   return list;
 }
 
-function stepFacts(step, row, highlights) {
+function stepFacts(step, row, filters) {
   const section = element("section");
   section.append(element("h4", "流程步骤"));
   for (const [label, values] of [
@@ -352,14 +378,14 @@ function stepFacts(step, row, highlights) {
     section.append(element("h5", label));
     if (typeof values === "string") section.append(element("p", values));
     else if (values && Object.keys(values).length)
-      section.append(fieldList(values, highlights));
+      section.append(fieldList(values, filters));
     else section.append(element("p", "此事件未单独记录"));
   }
   section.append(element("h5", "关联事件"));
   const refs = element("div");
   refs.className = "related-events";
   for (const id of step.relatedEventIds || []) {
-    const value = factValue("eventId", id, highlights);
+    const value = factValue("eventId", id, filters);
     refs.append(value instanceof Node ? value : element("span", "#" + id));
   }
   if (!refs.childElementCount) refs.textContent = "此事件未单独记录";
@@ -372,9 +398,12 @@ async function renderSelection(openDetails = false, reveal = true) {
   const params = new URLSearchParams(location.search);
   const key = params.get("event");
   const row = record.timeline.find((entry) => entry.key === key);
-  const highlights =
-    params.get("view") === "highlights" && (!row || row.highlighted);
-  if (renderedFilter !== highlights) renderTimeline(highlights);
+  const requested = readFilters(params);
+  const filters = row ? filtersForEvent(requested, row) : requested;
+  if (requested.layer !== filters.layer || requested.highlights !== filters.highlights)
+    history.replaceState(null, "", pageUrl(record.workflowId, key, filters));
+  if (renderedFilter?.layer !== filters.layer || renderedFilter?.highlights !== filters.highlights)
+    renderTimeline(filters);
   const detail = byId("event-detail");
   const panel = byId("event-content");
   byId("delivery-events")
@@ -386,16 +415,16 @@ async function renderSelection(openDetails = false, reveal = true) {
   byId("event-description").hidden = !row;
   byId("copy-event").hidden = !row;
   byId("copy-event").dataset.url = row
-    ? pageUrl(record.workflowId, key).href
+    ? pageUrl(record.workflowId, key, filters).href
     : "";
   byId("copy-status").textContent = "";
   if (!row) {
     const missing = key != null;
     if (missing) notice.textContent = "此任务没有可回看的对应事件。";
     else if (!rowLinks.size)
-      notice.textContent = highlights
-        ? "此任务没有签收重点。"
-        : "此任务没有可回看的时间线记录。";
+      notice.textContent = filters.layer === "all" && !filters.highlights
+        ? "此任务没有可回看的时间线记录。"
+        : "当前筛选条件下没有事件。";
     byId("event-heading").textContent = "";
     byId("detail-state").replaceChildren();
     byId("event-description").textContent = "";
@@ -433,7 +462,7 @@ async function renderSelection(openDetails = false, reveal = true) {
     addFact(facts, "事件类型", data.eventType);
     const evidence = element("section");
     evidence.append(element("h4", "事件证据"), facts);
-    evidence.append(fieldList(data.fields, highlights));
+    evidence.append(fieldList(data.fields, filters));
     const json = element("details");
     json.append(
       element("summary", "查看事件投影 JSON"),
@@ -442,7 +471,7 @@ async function renderSelection(openDetails = false, reveal = true) {
     if (data.step) {
       byId("event-description").hidden = true;
       panel.replaceChildren(
-        stepFacts(data.step, row, highlights),
+        stepFacts(data.step, row, filters),
         evidence,
         json,
       );
@@ -474,18 +503,19 @@ byId("delivery-workspace").addEventListener("click", (event) => {
   event.preventDefault();
   navigate(new URL(link.href), true, !link.classList.contains("timeline-link"));
 });
-byId("highlight-only").addEventListener("change", (event) => {
-  const highlights = event.target.checked;
+function changeFilters(filters) {
   const key = new URLSearchParams(location.search).get("event");
   const current = record.timeline.find((row) => row.key === key);
-  navigate(
-    pageUrl(
-      record.workflowId,
-      !highlights || current?.highlighted ? key : null,
-      highlights,
-    ),
-    false,
-  );
+  const selected = current && matchesFilters(current, filters) ? current.key : null;
+  navigate(pageUrl(record.workflowId, selected, filters), false);
+}
+byId("highlight-only").addEventListener("change", (event) => {
+  changeFilters({ ...renderedFilter, highlights: event.target.checked });
+});
+byId("layer-filters").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-layer]");
+  if (button && button.dataset.layer !== renderedFilter.layer)
+    changeFilters({ ...renderedFilter, layer: button.dataset.layer });
 });
 window.addEventListener("popstate", () => {
   if (record)
@@ -527,7 +557,8 @@ async function loadDelivery() {
   for (const row of list) {
     const item = element("li");
     const link = element("a");
-    link.href = pageUrl(row.workflowId);
+    link.dataset.workflow = row.workflowId;
+    link.href = pageUrl(row.workflowId, null, readFilters(params));
     if (row.workflowId === id) link.setAttribute("aria-current", "page");
     link.append(
       element("strong", row.workflowId),

@@ -4,6 +4,8 @@
 
 ## 现行单 PR 入口签收 · Claude 实际交付 · 2026-11-21
 
+**层次筛选。** 试点 PR #4 的 62 条轨迹中，模式层 4 条、领域层 13 条、引擎层 45 条。勾选「只看签收重点」后分别为 1、4、4 条。已在浏览器验证从领域层重点 #46 跳到引擎层调度 #44，再后退恢复原来的 4 条领域层重点和 #46 详情。复制的事件链接保留层次与重点筛选。[领域层合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&layer=domain&view=highlights&event=46)
+
 **三栏工作台。** 上方保留本单的会话绑定、候选、CI 和合并信息。下方的任务、事件轨迹、事件详情分别占一栏。试点 62 条记录均已核对行首编号、所属层和靠右的状态。9 个签收重点按三个验收环节呈现，与首版 `4a661ca` 逐项比对的 58 个事件字段值全部一致。完整历史的右栏还显示输入、判断、输出和关联事件，可展开事件投影 JSON。已在浏览器从领域层 #46 的合并回执跳回引擎层 #44 的合并调度。[三个验收环节](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&view=highlights) · [合并回执详情](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
 
 三栏候选 `24f216e62cb5ef5adcd13c3d8aac7052294f7069` 通过 80 项测试。以完整时间线版 `9149a0b60ab461360ed5cd688f976020934008e3` 为基准，轮次 `2026-11-21T11-06-26-981Z-dbdfd44b` 在两侧各完成四个固定场景，业务轨迹的首次差异均为 `null`。[本轮固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=c00f8788850fe208bf9bd7f2a38dbeed&scenario=publish-green)

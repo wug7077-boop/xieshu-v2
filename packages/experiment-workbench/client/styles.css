@@ -1315,6 +1315,9 @@ footer span {
   gap: 3px;
   cursor: pointer;
 }
+#timeline-clock {
+  flex-basis: 100%;
+}
 .timeline-controls input {
   accent-color: var(--green);
 }
