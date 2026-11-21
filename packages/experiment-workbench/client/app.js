@@ -52,7 +52,15 @@ const labels = {
   "approval-request": "请求审批",
   "approval-update": "审批更新",
   merge: "合并",
+  merged: "已合并",
+  merging: "合并中",
+  "checking-ci": "检查 CI",
+  "awaiting-approval": "等待批准",
   workflow: "工作流",
+  "workflow-completed": "流程结束",
+  "reconciliation-required": "等待人工核对",
+  "repair-budget-exhausted": "返修次数用尽",
+  stale: "已过期",
   "final-state": "最终状态",
   passed: "通过",
   failed: "失败",
@@ -80,6 +88,20 @@ function versionName(sha, subject) {
 }
 function versionTitle(sha, subject) {
   return [subject, sha].filter(Boolean).join(" · ") || "—";
+}
+const differenceKeys = { stage: "环节", outcome: "结果", iteration: "第几轮" };
+function differenceText(val) {
+  if (val == null) return "无对应记录";
+  return Object.entries(val)
+    .map(([key, value]) => {
+      const label = differenceKeys[key] || key;
+      if (value == null) return `${label}：—`;
+      if (key === "iteration" && Number.isInteger(value))
+        return `${label}：第 ${value} 轮`;
+      if (typeof value === "object") return `${label}：${JSON.stringify(value)}`;
+      return `${label}：${name(value)}`;
+    })
+    .join(" · ");
 }
 const date = (value) => {
   const d = new Date(value);
@@ -425,19 +447,7 @@ function renderComparison() {
       [state.compareKey ? "当前轮候选" : "候选", d.current],
     ]) {
       const v = el("div");
-      v.append(
-        el("span", "", label),
-        code(
-          val == null
-            ? "无对应记录"
-            : Object.entries(val)
-                .map(
-                  ([key, value]) =>
-                    `${key}: ${value == null ? "—" : typeof value === "object" ? JSON.stringify(value) : value}`,
-                )
-                .join(" · "),
-        ),
-      );
+      v.append(el("span", "", label), code(differenceText(val)));
       vals.append(v);
     }
     body.append(vals);
