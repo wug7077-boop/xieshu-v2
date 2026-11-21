@@ -5,6 +5,7 @@ const files = new Map([
   ['deliveries', ['deliveries.html', 'text/html']],
   ['deliveries.js', ['deliveries.js', 'text/javascript']],
   ['app.js', ['app.js', 'text/javascript']],
+  ['experiment-human-detail.js', ['experiment-human-detail.js', 'text/javascript']],
   ['styles.css', ['styles.css', 'text/css']],
   ['layer-comparison.js', ['layer-comparison.js', 'text/javascript']],
 ]);

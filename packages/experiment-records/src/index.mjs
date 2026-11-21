@@ -3,6 +3,7 @@ import Schema from '@deepseek-ai/schemastery';
 import { compareScenarios } from '@xieshu-v2/experiment-trace';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
 import { summaryLayerTrace } from './summary.mjs';
+import { withExperimentStatus } from './experiment-presentation.mjs';
 import { createCatalog } from './catalog.mjs';
 import { createDeliveryCatalog } from './deliveries.mjs';
 import { createLocalExperiment } from './local-experiment.mjs';
@@ -64,7 +65,7 @@ export default class ExperimentRecords extends Service {
           scenario,
           environment: run.manifest.environment,
         });
-        if (trace.coverage === 'history') return { ...trace, source: 'capture' };
+        if (trace.coverage === 'history') return withExperimentStatus({ ...trace, source: 'capture' });
       } catch (error) {
         // Integrity errors must be visible. Only a missing local capture can use archived evidence.
         if (error.status !== 404) throw error;
@@ -74,9 +75,9 @@ export default class ExperimentRecords extends Service {
       projection.layerTrace?.coverage === 'history' &&
       Array.isArray(projection.layerTrace.rows)
     ) {
-      return { ...projection.layerTrace, source: 'recorded-trace' };
+      return withExperimentStatus({ ...projection.layerTrace, source: 'recorded-trace' });
     }
-    return summaryLayerTrace(projection);
+    return withExperimentStatus(summaryLayerTrace(projection));
   }
   event(key, side, scenario, eventId) {
     return this.catalog.event(key, side, scenario, eventId);

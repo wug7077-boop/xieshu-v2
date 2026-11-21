@@ -169,6 +169,9 @@ test('layers API preserves capture, archived projection and older summary granul
   } = await (await fetch(api)).json();
   const layers = (scenario) =>
     fetch(api + '/' + run.key + '/layers/candidate/' + scenario);
+  const asset = await fetch(new URL('../experiment-human-detail.js', api));
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('content-type'), /javascript/);
   const live = await (await layers('publish-green')).json();
   assert.equal(live.source, 'capture');
   assert.equal(live.rows[0].eventId, '1');
@@ -178,6 +181,11 @@ test('layers API preserves capture, archived projection and older summary granul
   const historical = await (await layers('publish-ambiguous')).json();
   assert.equal(historical.coverage, 'summary');
   assert.equal(historical.rows[0].layer, 'pattern');
+  for (const trace of [live, stored, historical]) {
+    assert.equal(trace.display.length, trace.rows.length);
+    assert.ok(trace.display.every(({ status, icon, tone }) => status && icon && tone));
+    assert.ok(trace.rows.every(row => !Object.hasOwn(row, 'display')));
+  }
   await writeFile(file, raw + ' ');
   assert.equal((await layers('publish-green')).status, 409);
 });

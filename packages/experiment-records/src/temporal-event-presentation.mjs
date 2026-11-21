@@ -13,9 +13,13 @@ const appearances = {
   '取消中': ['◷', 'waiting'], '已终止': ['■', 'danger'], '已耗尽': ['■', 'danger'],
 };
 
-function present(status, description, group) {
+export function eventStatus(status) {
   const [icon, tone] = appearances[status];
-  return group ? { status, icon, tone, description, group } : { status, icon, tone, description };
+  return { status, icon, tone };
+}
+
+function present(status, description, group) {
+  return { ...eventStatus(status), description, ...(group ? { group } : {}) };
 }
 
 const engineEvents = {

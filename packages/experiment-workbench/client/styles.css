@@ -546,6 +546,22 @@ h1 span {
   font-size: 10px;
   color: #a2b1a8;
 }
+.step-button .experiment-event-state {
+  flex: none;
+  gap: 3px;
+  font-size: 10px;
+}
+@media (min-width: 681px) and (max-width: 860px) {
+  .step-button {
+    flex-wrap: wrap;
+    gap: 3px 5px;
+  }
+  .step-button .experiment-event-state {
+    order: 1;
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
 .step-chevron {
   color: #a4b9aa;
   font-size: 18px;
@@ -555,6 +571,14 @@ h1 span {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 18px;
+}
+.experiment-detail-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.experiment-detail-heading h2 {
+  margin: 0;
 }
 .detail-placeholder,
 .empty-inline,
@@ -865,6 +889,18 @@ footer span {
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+.human-fields {
+  margin: 0;
+}
+.human-fields dt {
+  margin: 8px 0 1px;
+}
+.human-fields dt:first-child {
+  margin-top: 0;
+}
+.human-fields dd {
+  overflow-wrap: anywhere;
+}
 .raw-detail {
   border-top: 1px solid #edf2ee;
   padding: 11px 0;
@@ -1026,10 +1062,10 @@ footer span {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.detail {
-  scroll-margin-top: 16px;
+.detail #detail {
+  scroll-margin-top: 64px;
 }
-.detail:focus {
+.detail #detail:focus {
   outline: none;
 }
 .back-to-step {

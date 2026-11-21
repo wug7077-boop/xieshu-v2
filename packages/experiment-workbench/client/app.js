@@ -6,6 +6,7 @@ const state = {
   data: null,
   scenario: null,
   selection: null,
+  detailMode: "human",
   request: 0,
   eventRequest: 0,
   compareKey: "",
@@ -448,6 +449,7 @@ function renderComparison() {
   replace($("comparison"), box);
 }
 const layerNames = { pattern: "模式层", domain: "领域层", engine: "引擎层" };
+const unknownStatus = { status: "未记录", icon: "·", tone: "neutral" };
 function sideTarget(side) {
   return side === "base" && state.compareKey
     ? { key: state.compareKey, side: "candidate" }
@@ -569,6 +571,7 @@ function renderTimelines() {
           layerNames[row.layer] || row.layer || "未知层",
         ),
         text,
+        eventStatus(data.display?.[index] ?? unknownStatus),
         el("span", "step-event", row.eventId != null ? "#" + row.eventId : "—"),
         el("span", "step-chevron", "›"),
       );
@@ -591,6 +594,14 @@ function renderTimelines() {
   });
   replace($("timelines"), ...panels);
   renderLayerComparison();
+}
+function eventStatus(display) {
+  const badge = el("span", "event-state experiment-event-state");
+  badge.dataset.tone = display.tone;
+  const icon = el("span", "", display.icon);
+  icon.setAttribute("aria-hidden", "true");
+  badge.append(icon, document.createTextNode(" " + display.status));
+  return badge;
 }
 function renderLayerComparison() {
   const container = $("layer-comparison");
@@ -728,21 +739,61 @@ function makeFields(row, includeRelated) {
   }
   return fields;
 }
+function revealStep(row) {
+  if (state.layerFilter !== "all" && state.layerFilter !== row.layer) {
+    state.layerFilter = "all";
+    updateLayerButtons();
+    syncUrl();
+  }
+  if (row.technical && !state.showTechnical) {
+    state.showTechnical = true;
+    $("technical").checked = true;
+  }
+}
+function returnToStep(row) {
+  revealStep(row);
+  renderTimelines();
+  const selected = document.querySelector(".step-button.selected");
+  selected?.focus({ preventScroll: true });
+  selected?.scrollIntoView({ block: "center", behavior: "auto" });
+}
 function renderDetail() {
   const box = $("detail");
-  if (!state.selection) {
-    replace(box, el("div", "detail-placeholder", "事件详情"));
+  const selection = state.selection;
+  const data = selection && state.layers[selection.side]?.data;
+  const row = data?.rows?.[selection.index];
+  if (!row) {
+    replace(box, el("div", "detail-placeholder", "选择一个流程步骤以查看事件详情。"));
     return;
   }
-  const { side, index } = state.selection;
-  const row = state.layers[side]?.data?.rows?.[index];
-  if (!row) return;
-  const title =
-    side === "base"
-      ? state.compareKey
-        ? "对照轮候选"
-        : "基准版本"
-      : "当前轮候选";
+  const { side, index } = selection;
+  const title = side === "candidate" ? "当前轮候选" : state.compareKey ? "对照轮候选" : "基准版本";
+  if (state.detailMode === "human") {
+    const eventIndexes = new Map();
+    data.rows.forEach((entry, i) => {
+      if (entry.eventId == null || entry.eventId === "") return;
+      const id = String(entry.eventId);
+      if (!eventIndexes.has(id)) eventIndexes.set(id, i);
+    });
+    replace(box, window.renderExperimentHumanDetail({
+      row,
+      display: data.display?.[index] ?? unknownStatus,
+      coverage: data.coverage,
+      source: data.source,
+      evidenceLabel: evidenceLabel(row, data.coverage),
+      sideLabel: title,
+      eventLabel: row.eventId == null || row.eventId === "" ? `步骤 ${index + 1}` : `#${row.eventId}`,
+      returnToStep: () => returnToStep(row),
+      canOpenRelated: (id) => eventIndexes.has(String(id)),
+      openRelated: (id) => {
+        const targetIndex = eventIndexes.get(String(id));
+        if (targetIndex === undefined) return;
+        revealStep(data.rows[targetIndex]);
+        selectStep(side, targetIndex);
+      },
+    }));
+    return;
+  }
   const head = el("div", "detail-head");
   const heading = el("div");
   heading.append(
@@ -755,21 +806,7 @@ function renderDetail() {
   );
   const back = el("button", "back-to-step", "返回所选步骤");
   back.type = "button";
-  back.addEventListener("click", () => {
-    if (state.layerFilter !== "all" && state.layerFilter !== row.layer) {
-      state.layerFilter = "all";
-      updateLayerButtons();
-      syncUrl();
-    }
-    if (row.technical && !state.showTechnical) {
-      state.showTechnical = true;
-      $("technical").checked = true;
-    }
-    renderTimelines();
-    const selected = document.querySelector(".step-button.selected");
-    selected?.focus({ preventScroll: true });
-    selected?.scrollIntoView({ block: "center", behavior: "auto" });
-  });
+  back.addEventListener("click", () => returnToStep(row));
   head.append(heading, back);
   heading.append(
     el(
@@ -818,6 +855,15 @@ function renderDetail() {
   });
   replace(box, head, fields, substeps, projection, ...events);
 }
+$("detail-modes").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-detail-mode]");
+  if (!button || button.dataset.detailMode === state.detailMode) return;
+  state.detailMode = button.dataset.detailMode;
+  for (const item of $("detail-modes").querySelectorAll("button"))
+    item.setAttribute("aria-pressed", String(item === button));
+  ++state.eventRequest;
+  renderDetail();
+});
 function selectStep(side, index) {
   ++state.eventRequest;
   state.selection = { side, index };
