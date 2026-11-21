@@ -63,7 +63,11 @@ try {
     JSON.stringify([
       {
         id: 'xieshu-v2-experiment-records',
-        config: { roots, repository: root },
+        config: {
+          roots,
+          repository: root,
+          signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
+        },
       },
       { id: 'xieshu-v2-webserver', config: { host: '127.0.0.1', port } },
     ]),

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
@@ -27,6 +27,33 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   assert.equal((await fetch(url)).status, 404);
   const ui = await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
+  assert.equal((await fetch(url + 'deliveries')).status, 200);
+  const deliveries = url + 'api/deliveries';
+  assert.deepEqual(await (await fetch(deliveries)).json(), []);
+  const historyDir = path.join(dir, 'docs', 'history');
+  await mkdir(historyDir, { recursive: true });
+  await copyFile(
+    new URL('../docs/history/claude-task-signoff.json', import.meta.url),
+    path.join(historyDir, 'claude-task-signoff.json'),
+  );
+  const [pilot] = await (await fetch(deliveries)).json();
+  assert.equal(pilot.workflowId, 'v2-claude-sum-iterable-01');
+  const pilotUrl = deliveries + '/' + pilot.workflowId;
+  const delivery = await (await fetch(pilotUrl)).json();
+  assert.equal(delivery.evidenceSource, 'index');
+  assert.equal(delivery.githubReadback, null);
+  assert.equal(delivery.binding.agent, 'claude');
+  assert.equal(delivery.eventCount, 51);
+  assert.equal(delivery.timeline.length, 9);
+  assert.ok(delivery.timeline.every((row) => row.source === 'index' && row.time === null && row.highlighted));
+  for (const eventId of [37, 46, 51]) {
+    const eventUrl = pilotUrl + '/events/' + eventId;
+    const event = await (await fetch(eventUrl)).json();
+    assert.equal(event.eventId, eventId);
+    assert.equal(event.source, 'index');
+    assert.equal((await fetch(eventUrl, { method: 'POST' })).status, 405);
+  }
+  assert.equal((await fetch(pilotUrl + '/events/52')).status, 404);
   const result = await fetch(url + 'api/runs');
   assert.equal(result.status, 200);
   assert.deepEqual((await result.json()).runs, []);
@@ -71,9 +98,11 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   );
   await ui.dispose();
   assert.equal((await fetch(url)).status, 404);
+  assert.equal((await fetch(deliveries)).status, 404);
   assert.deepEqual((await ctx.experimentRecords.list()).runs, []);
   await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
+  assert.equal((await fetch(pilotUrl)).status, 200);
   await records.dispose();
   assert.equal((await fetch(url)).status, 404);
 });
@@ -91,7 +120,8 @@ test('layers API preserves capture, archived projection and older summary granul
   const event = {
     eventId: '1',
     eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
-    workflowExecutionStartedEventAttributes: {},
+    eventTime: {seconds: '10', nanos: 123456789},
+    workflowExecutionStartedEventAttributes: { attempt: 1 },
   };
   const file = path.join(sideDir, 'publish-green.json');
   const raw = JSON.stringify({
@@ -140,15 +170,33 @@ test('layers API preserves capture, archived projection and older summary granul
   } = await (await fetch(api)).json();
   const layers = (scenario) =>
     fetch(api + '/' + run.key + '/layers/candidate/' + scenario);
+  const asset = await fetch(new URL('../experiment-human-detail.js', api));
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('content-type'), /javascript/);
   const live = await (await layers('publish-green')).json();
   assert.equal(live.source, 'capture');
   assert.equal(live.rows[0].eventId, '1');
+  assert.equal(live.evidenceFile, 'candidate/publish-green.json');
+  assert.deepEqual(live.eventEvidence['1'], {
+    eventType: event.eventType,
+    time: '1970-01-01T00:00:10.123456789Z',
+    fields: { attempt: 1 },
+  });
   const stored = await (await layers('publish-repair')).json();
   assert.equal(stored.source, 'recorded-trace');
   assert.equal(stored.rows[0].eventId, '7');
   const historical = await (await layers('publish-ambiguous')).json();
   assert.equal(historical.coverage, 'summary');
   assert.equal(historical.rows[0].layer, 'pattern');
+  for (const archive of [stored, historical]) {
+    assert.equal(archive.eventEvidence, undefined);
+    assert.equal(archive.evidenceFile, undefined);
+  }
+  for (const trace of [live, stored, historical]) {
+    assert.equal(trace.display.length, trace.rows.length);
+    assert.ok(trace.display.every(({ status, icon, tone }) => status && icon && tone));
+    assert.ok(trace.rows.every(row => !Object.hasOwn(row, 'display')));
+  }
   await writeFile(file, raw + ' ');
   assert.equal((await layers('publish-green')).status, 409);
 });

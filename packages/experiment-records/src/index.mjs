@@ -1,15 +1,20 @@
 import { Service } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
+import { basename } from 'node:path';
 import { compareScenarios } from '@xieshu-v2/experiment-trace';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
+import { projectTemporalEventEvidence } from './delivery-event.mjs';
 import { summaryLayerTrace } from './summary.mjs';
+import { withExperimentStatus } from './experiment-presentation.mjs';
 import { createCatalog } from './catalog.mjs';
+import { createDeliveryCatalog } from './deliveries.mjs';
 import { createLocalExperiment } from './local-experiment.mjs';
 
 export const name = 'xieshu-v2-experiment-records';
 export const Config = Schema.object({
   repository: Schema.string().required(),
   roots: Schema.array(Schema.string()).required(),
+  signoffRoot: Schema.string(),
 });
 
 export default class ExperimentRecords extends Service {
@@ -17,6 +22,7 @@ export default class ExperimentRecords extends Service {
   constructor(ctx, config) {
     super(ctx, 'experimentRecords');
     this.catalog = createCatalog(config);
+    this.deliveries = createDeliveryCatalog(config);
     this.localExperiment = createLocalExperiment(config.repository);
   }
   list() {
@@ -61,7 +67,14 @@ export default class ExperimentRecords extends Service {
           scenario,
           environment: run.manifest.environment,
         });
-        if (trace.coverage === 'history') return { ...trace, source: 'capture' };
+        if (trace.coverage === 'history') {
+          return withExperimentStatus({
+            ...trace,
+            source: 'capture',
+            evidenceFile: `${side}/${basename(projection.captureFile)}`,
+            eventEvidence: projectTemporalEventEvidence(capture.history),
+          });
+        }
       } catch (error) {
         // Integrity errors must be visible. Only a missing local capture can use archived evidence.
         if (error.status !== 404) throw error;
@@ -71,9 +84,9 @@ export default class ExperimentRecords extends Service {
       projection.layerTrace?.coverage === 'history' &&
       Array.isArray(projection.layerTrace.rows)
     ) {
-      return { ...projection.layerTrace, source: 'recorded-trace' };
+      return withExperimentStatus({ ...projection.layerTrace, source: 'recorded-trace' });
     }
-    return summaryLayerTrace(projection);
+    return withExperimentStatus(summaryLayerTrace(projection));
   }
   event(key, side, scenario, eventId) {
     return this.catalog.event(key, side, scenario, eventId);
