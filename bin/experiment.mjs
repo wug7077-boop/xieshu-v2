@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { access, mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, promisify } from 'node:util';
+import { compareScenarios, projectScenario } from '../src/lab/trace.mjs';
+import { renderReport } from '../src/lab/report.mjs';
+
+const exec = promisify(execFile);
+const root = fileURLToPath(new URL('../', import.meta.url));
+const workflow = 'src/engine/auto-workflow.ts';
+const harness = 'test/integration/auto-workflow.integration.cjs';
+const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous'];
+const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
+if (values.help) {
+  console.log('npm run experiment -- [--base <git-ref>] [--candidate <git-ref>] [--out <new-directory>]\n候选默认为 HEAD，对照版默认为候选的第一父提交。两端运行同一组场景，报告写入独立目录。');
+  process.exit(0);
+}
+const git = async (...args) => (await exec('git', args, {cwd:root,maxBuffer:16 * 1024 * 1024})).stdout.trim();
+const commit = ref => git('rev-parse','--verify','--end-of-options',ref + '^{commit}');
+const hash = value => createHash('sha256').update(value).digest('hex');
+const message = error => error.message.split('\n')[0];
+const controller = await commit('HEAD');
+const candidate = await commit(values.candidate ?? 'HEAD');
+const base = await commit(values.base ?? candidate+'^');
+const stamp = new Date().toISOString();
+const id = stamp.replace(/[:.]/g,'-') + '-' + randomUUID().slice(0,8);
+const common = await git('rev-parse','--path-format=absolute','--git-common-dir');
+const out = path.resolve(values.out ?? path.join(common,'experiments',id));
+const scratch = await mkdtemp(path.join(os.tmpdir(),'xieshu-experiment-'));
+const cachedCli = path.join(common,'experiment-tools','temporal');
+const installed = await access(cachedCli).then(() => true, () => false);
+const cli = process.env.TEMPORAL_CLI || (installed ? cachedCli : 'temporal');
+const temporal = cli.includes(path.sep) ? path.resolve(cli) : cli;
+const manifest = {
+  formatVersion:1, id, startedAt:stamp, status:'running', experimentCommit:controller,
+  workflow:'autoSinglePr', environment:'local-temporal-mock-activities', node:process.version,
+  revisions:{base,candidate}, scenarioSet:cases, sides:{}, comparisons:{}
+};
+if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(process.env.GITHUB_REPOSITORY ?? '') &&
+    /^\d+$/.test(process.env.GITHUB_RUN_ID ?? '') && /^\d+$/.test(process.env.GITHUB_RUN_ATTEMPT ?? '')) {
+  manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
+  manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
+}
+const sources = ['bin/experiment.mjs', harness, 'src/lab/trace.mjs','src/lab/report.mjs'];
+
+async function save() {
+  const json = JSON.stringify(manifest,null,2) + '\n';
+  for (const [name,body] of [['manifest.json',json],['report.html',renderReport(manifest)]]) {
+    await writeFile(path.join(out,name + '.tmp'),body);
+    await rename(path.join(out,name + '.tmp'),path.join(out,name));
+  }
+}
+
+// The mock runner lives in its own process group, including its disposable Temporal server.
+async function runSuite(cwd, runner, capture, logFile) {
+  const home = path.join(cwd,'.lab-home');
+  await mkdir(home);
+  const log = createWriteStream(logFile,{flags:'wx',mode:0o600});
+  await new Promise((resolve,reject) => { log.once('open',resolve); log.once('error',reject); });
+  const detached = process.platform !== 'win32';
+  let child, timer;
+  try {
+    child = spawn(process.execPath,[runner],{cwd,detached, stdio:['ignore',log.fd,log.fd],
+      env:{PATH:process.env.PATH, HOME:home, LANG:'C.UTF-8', TEMPORAL_CLI:temporal, XIESHU_LAB_CAPTURE_DIR:capture}});
+    timer = setTimeout(() => {
+      try { process.kill(detached ? -child.pid : child.pid, 'SIGKILL'); } catch {}
+    }, 240_000);
+    return await new Promise((resolve,reject) => {
+      child.once('error',reject);
+      child.once('exit',(code,signal) => resolve(code === 0 ? null : '场景执行器退出 ' + (signal || code)));
+    });
+  } finally {
+    clearTimeout(timer);
+    // A failed runner may leave its dev server behind.
+    if (detached && child?.pid) { try { process.kill(-child.pid,'SIGTERM'); } catch {} }
+    await new Promise(resolve => log.end(resolve));
+  }
+}
+
+async function measure(label, revision, runnerSource) {
+  const snapshot = path.join(scratch,label);
+  const capture = path.join(out,label);
+  const side = {commit:revision, status:'running', scenarios:{}};
+  manifest.sides[label] = side;
+  await mkdir(capture);
+  try {
+    const tracked = await git('ls-tree',revision,'--',workflow);
+    if (!tracked) { side.status = 'unavailable'; side.reason = '该提交尚无 autoSinglePr 工作流'; return; }
+    await mkdir(snapshot);
+    const archive = path.join(scratch,label+'.tar');
+    await git('archive','--format=tar','--output='+archive,revision);
+    await exec('tar',['-xf',archive,'-C',snapshot]);
+    side.workflowSha256 = hash(await readFile(path.join(snapshot,workflow)));
+    side.lockSha256 = hash(await readFile(path.join(snapshot,'package-lock.json')));
+    // Both product snapshots use the controller's identical test driver and their own locked SDK.
+    const runner = path.join(snapshot,'test','integration','.iteration-driver.cjs');
+    await mkdir(path.dirname(runner),{recursive:true});
+    await writeFile(runner,runnerSource,{flag:'wx'});
+    await exec('npm',['ci','--ignore-scripts','--prefer-offline','--no-audit','--no-fund'],
+      {cwd:snapshot,timeout:150_000,maxBuffer:4*1024*1024});
+    const failure = await runSuite(snapshot,runner,capture,path.join(capture,'runner.log'));
+    if (failure) side.reason = failure;
+  } catch (error) {
+    side.reason = message(error);
+  } finally {
+    if (side.status !== 'unavailable') {
+      for (const scenario of cases) {
+        try {
+          const raw = await readFile(path.join(capture,scenario+'.json'));
+          const record = JSON.parse(raw);
+          if (record.scenario !== scenario) throw new Error('场景 ID 不符');
+          const row = projectScenario(record);
+          row.captureSha256 = hash(raw);
+          row.captureFile = label + '/' + scenario + '.json';
+          side.scenarios[scenario] = row;
+        } catch (error) {
+          side.scenarios[scenario] = {scenario,verdict:'failed',phase:null,steps:[],reason:message(error)};
+        }
+      }
+      side.status = !side.reason && cases.every(key => side.scenarios[key]?.verdict === 'passed' && side.scenarios[key]?.historyStatus === 'available' && side.scenarios[key]?.stateStatus === 'available' && side.scenarios[key]?.steps?.length) ? 'passed':'failed';
+    }
+  }
+}
+
+try {
+  // Never attribute uncommitted instrumentation to the controller SHA. The tested product itself is exported from Git.
+  if (await git('status','--porcelain','--',...sources)) throw new Error('请先提交试验驱动与轨迹投影的更改，再记录版本化证据');
+  await mkdir(path.dirname(out),{recursive:true});
+  await mkdir(out,{mode:0o700}); // A rerun gets a separate directory. Existing evidence is never overwritten.
+  console.log('试验报告目录 ' + out);
+  try {
+    const runnerSource = await readFile(path.join(root,harness));
+    manifest.fixtureSha256 = hash(runnerSource);
+    await save();
+    manifest.temporal = (await exec(temporal,['--version'],{timeout:10_000})).stdout.trim();
+    for (const [label,revision] of [['base',base],['candidate',candidate]]) {
+      console.log(label + ' ' + revision);
+      await measure(label,revision,runnerSource);
+      await save();
+    }
+    for (const scenario of cases) {
+      const before = manifest.sides.base.scenarios[scenario];
+      const after = manifest.sides.candidate.scenarios[scenario];
+      manifest.comparisons[scenario] = before && after ? compareScenarios(before,after) :
+        {status:'incomparable',firstDifference:null,reason:'该场景缺少一侧的轨迹'};
+    }
+    manifest.status = manifest.sides.candidate.status === 'passed' && ['passed','unavailable'].includes(manifest.sides.base.status) ? 'passed' : 'failed';
+  } catch (error) { manifest.status='failed'; manifest.reason=message(error); }
+  manifest.finishedAt = new Date().toISOString();
+  await save();
+  console.log(manifest.status + ' · ' + path.join(out,'report.html'));
+  if (manifest.status !== 'passed') process.exitCode=1;
+} finally {
+  await rm(scratch,{recursive:true,force:true});
+}

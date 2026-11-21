@@ -11,11 +11,14 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { Client, Connection } = require('@temporalio/client');
 const { NativeConnection, Worker } = require('@temporalio/worker');
+const proto = require('@temporalio/proto');
 
 const workflowPath = path.resolve(__dirname, '../../src/engine/auto-workflow.ts');
 const baseSha = '0'.repeat(40);
 const sha = { green: 'a'.repeat(40), fail: 'b'.repeat(40), repaired: 'c'.repeat(40), duplicate: 'd'.repeat(40), ambiguous: 'e'.repeat(40) };
 const scenarios = new Map();
+const captureDir = process.env.XIESHU_LAB_CAPTURE_DIR;
+const failures = [];
 let server;
 let serverError;
 let connection;
@@ -36,7 +39,7 @@ function pickPort() {
 async function waitForServer(port) {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
-    if (server.exitCode !== null) throw new Error(`Temporal CLI exited (${server.exitCode})${serverError ? `: ${serverError.message}` : ''}`);
+    if (server.exitCode !== null) throw new Error(`Temporal CLI exited (${server.exitCode})${serverError ? `: ${serverError.message}` : ''}; port=${port}`);
     try {
       await new Promise((resolve, reject) => {
         const socket = net.connect(port, '127.0.0.1', () => { socket.end(); resolve(); });
@@ -45,7 +48,7 @@ async function waitForServer(port) {
       return;
     } catch { await new Promise(resolve => setTimeout(resolve, 100)); }
   }
-  throw new Error('Timed out waiting for local Temporal CLI');
+  throw new Error(`Timed out waiting for local Temporal CLI; port=${port}; cli=${process.env.TEMPORAL_CLI || 'temporal'}`);
 }
 function scenario(id) {
   if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0 });
@@ -99,29 +102,141 @@ function input(id) {
 async function startWorkflow(id) {
   return client.workflow.start('autoSinglePr', { workflowId: id, taskQueue: `xieshu-v2-${id}`, args: [input(id)] });
 }
-async function waitFor(handle, predicate, timeoutMs = 30000) {
-  const deadline = Date.now() + timeoutMs;
+async function waitFor(handle, predicate, capture) {
+  const deadline = Date.now() + 30000;
+  let lastQueryError;
   while (Date.now() < deadline) {
-    const state = await handle.query('state');
-    if (predicate(state)) return state;
+    try {
+      const state = await handle.query('state');
+      capture.state = state;
+      lastQueryError = undefined;
+      if (predicate(state)) return state;
+    } catch (error) {
+      lastQueryError = briefError(error);
+    }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  throw new Error(`Workflow state timeout: ${JSON.stringify(await handle.query('state'))}`);
+  throw new Error(`workflow state timeout; lastState=${JSON.stringify(capture.state)}${lastQueryError ? `; lastQueryError=${lastQueryError}` : ''}`);
 }
-async function approve(handle, id, candidateSha) {
-  const [updateResult, result] = await Promise.all([
-    handle.executeUpdate('approve', { args: [{ repository: 'local/mock', pr: 42, sha: candidateSha, decisionId: `${id}-approval` }] }),
-    handle.result(),
-  ]);
+async function approve(handle, id, candidateSha, capture) {
+  const updatePromise = handle.executeUpdate('approve', { args: [{ repository: 'local/mock', pr: 42, sha: candidateSha, decisionId: `${id}-approval` }] });
+  const resultPromise = handle.result().then(result => { capture.result = result; return result; });
+  const [updateResult, result] = await Promise.all([updatePromise, resultPromise]);
   assert.equal(updateResult.mergeSha, '9'.repeat(40));
+  capture.state = result;
   assert.equal(result.phase, 'merged');
 }
-async function run(name, fn) {
-  await fn();
-  console.log(`ok - ${name}`);
+function briefError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/\s+/g, ' ').slice(0, 500);
+}
+function historyJson(history) {
+  const json = proto.temporal.api.history.v1.History.toObject(history, {
+    enums: String,
+    bytes: String,
+    longs: String,
+  });
+  if (!json || !Array.isArray(json.events)) throw new Error('Temporal history did not convert to { events: [...] }');
+  for (const event of json.events) {
+    if (typeof event.eventType !== 'string') throw new Error(`History event ${event.eventId} has a non-string eventType`);
+  }
+  return { events: json.events };
+}
+async function fetchState(capture) {
+  if (capture.handle) {
+    try {
+      capture.state = await capture.handle.query('state');
+      return capture.state;
+    } catch { /* completed or intentionally closed executions may no longer answer queries */ }
+  }
+  return capture.result ?? capture.state ?? null;
+}
+async function readCaptureSnapshot(capture) {
+  let history = null;
+  if (capture.handle) {
+    try {
+      history = historyJson(await capture.handle.fetchHistory());
+    } catch (error) {
+      capture.historyError = `history capture failed: ${briefError(error)}`;
+    }
+  }
+  const state = await fetchState(capture);
+  return { state: state ?? null, history };
+}
+async function saveCapture(id, verdict, snapshot, errorText) {
+  if (!captureDir) return;
+  await fs.mkdir(captureDir, { recursive: true });
+  const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history };
+  if (errorText) artifact.error = errorText.slice(0, 1000);
+  await fs.writeFile(path.join(captureDir, `${id}.json`), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
+}
+async function run(id, label, fn, options = {}) {
+  const capture = { state: null, result: null, handle: null, worker: null };
+  let errorText;
+  try {
+    await fn(capture);
+  } catch (error) {
+    errorText = briefError(error);
+    failures.push({ scenario: id, error: errorText });
+  }
+
+  // Collect state and full history while the execution is still open. This is
+  // essential for duplicate's explicit local drill cleanup below.
+  let snapshot = { state: capture.result ?? capture.state ?? null, history: null };
+  if (captureDir) {
+    try { snapshot = await readCaptureSnapshot(capture); }
+    catch (error) {
+      const captureError = `snapshot failed: ${briefError(error)}`;
+      errorText = [errorText, captureError].filter(Boolean).join('; ');
+      failures.push({ scenario: id, error: captureError });
+    }
+    if (capture.historyError) {
+      errorText = [errorText, capture.historyError].filter(Boolean).join('; ');
+      failures.push({ scenario: id, error: capture.historyError });
+    }
+  }
+
+  if (options.drillCleanup && capture.handle) {
+    try {
+      // This handle belongs only to this script's random-port, disposable local service.
+      await capture.handle.terminate('bounded duplicate-feedback drill cleanup');
+      options.drillCleanupCompleted = true;
+    } catch (error) {
+      errorText = [errorText, `drill cleanup failed: ${briefError(error)}`].filter(Boolean).join('; ');
+      failures.push({ scenario: id, error: errorText });
+    }
+  }
+
+  if (captureDir) {
+    const cleanupNote = options.drillCleanupCompleted
+      ? 'drill cleanup: local disposable workflow intentionally terminated after capturing the pre-termination business state and history'
+      : undefined;
+    try {
+      await saveCapture(id, errorText ? 'failed' : 'passed', snapshot, [errorText, cleanupNote].filter(Boolean).join('; ') || undefined);
+    } catch (error) {
+      const captureError = `capture failed: ${briefError(error)}`;
+      errorText = [errorText, captureError].filter(Boolean).join('; ');
+      failures.push({ scenario: id, error: captureError });
+      console.error(`not ok - ${id}: ${captureError}`);
+    }
+  }
+
+  // Artifacts are durable before worker teardown so an assertion failure still
+  // leaves the latest state and available history for offline replay/diagnosis.
+  if (capture.worker) {
+    try { await capture.worker.stop(); }
+    catch (error) {
+      const stopError = `worker teardown failed: ${briefError(error)}`;
+      failures.push({ scenario: id, error: stopError });
+      console.error(`not ok - ${id}: ${stopError}`);
+    }
+  }
+
+  if (errorText) console.error(`not ok - ${id}: ${errorText}`);
+  else console.log(`ok - ${label}`);
 }
 
-(async () => {
+async function main() {
   if (!require('node:fs').existsSync(workflowPath)) throw new Error(`Workflow source not found: ${workflowPath}`);
   const temporalCli = process.env.TEMPORAL_CLI || 'temporal';
   const port = await pickPort();
@@ -133,53 +248,53 @@ async function run(name, fn) {
   connection = await Connection.connect({ address: temporalAddress });
   client = new Client({ connection });
 
-  await run('initial green candidate and approval merge', async () => {
-    const worker = await startWorker('publish-green');
-    try {
-      const handle = await startWorkflow('publish-green');
-      const state = await waitFor(handle, s => s.phase === 'awaiting-approval');
-      assert.equal(state.sha, sha.green);
-      await approve(handle, 'publish-green', sha.green);
-    } finally { await worker.stop(); }
+  await run('publish-green', 'initial green candidate and approval merge', async capture => {
+    capture.worker = await startWorker('publish-green');
+    capture.handle = await startWorkflow('publish-green');
+    const state = await waitFor(capture.handle, s => s.phase === 'awaiting-approval', capture);
+    assert.equal(state.sha, sha.green);
+    await approve(capture.handle, 'publish-green', sha.green, capture);
   });
 
-  await run('failed candidate receives one feedback and repaired candidate passes', async () => {
-    const worker = await startWorker('publish-repair');
-    try {
-      const handle = await startWorkflow('publish-repair');
-      const state = await waitFor(handle, s => s.phase === 'awaiting-approval');
-      assert.equal(state.sha, sha.repaired);
-      assert.equal(state.attempt, 2);
-      assert.equal(scenario('publish-repair').feedback.length, 1);
-      assert.equal(scenario('publish-repair').feedback[0].key, `publish-repair:${sha.fail}:https://ci.example.invalid/publish-repair/${sha.fail}`);
-      await approve(handle, 'publish-repair', sha.repaired);
-    } finally { await worker.stop(); }
+  await run('publish-repair', 'failed candidate receives one feedback and repaired candidate passes', async capture => {
+    capture.worker = await startWorker('publish-repair');
+    capture.handle = await startWorkflow('publish-repair');
+    const state = await waitFor(capture.handle, s => s.phase === 'awaiting-approval', capture);
+    assert.equal(state.sha, sha.repaired);
+    assert.equal(state.attempt, 2);
+    assert.equal(scenario('publish-repair').feedback.length, 1);
+    assert.equal(scenario('publish-repair').feedback[0].key, `publish-repair:${sha.fail}:https://ci.example.invalid/publish-repair/${sha.fail}`);
+    await approve(capture.handle, 'publish-repair', sha.repaired, capture);
   });
 
-  await run('same failed SHA does not send duplicate feedback', async () => {
-    const worker = await startWorker('publish-duplicate');
-    try {
-      const handle = await startWorkflow('publish-duplicate');
-      await waitFor(handle, s => s.phase === 'awaiting-repair-candidate');
-      await new Promise(resolve => setTimeout(resolve, 5200));
-      assert.equal((await handle.query('state')).phase, 'awaiting-repair-candidate');
-      assert.equal(scenario('publish-duplicate').feedback.length, 1);
-      await handle.terminate('bounded integration cleanup');
-    } finally { await worker.stop(); }
+  await run('publish-duplicate', 'same failed SHA does not send duplicate feedback', async capture => {
+    capture.worker = await startWorker('publish-duplicate');
+    capture.handle = await startWorkflow('publish-duplicate');
+    await waitFor(capture.handle, s => s.phase === 'awaiting-repair-candidate', capture);
+    await new Promise(resolve => setTimeout(resolve, 5200));
+    capture.state = await capture.handle.query('state');
+    assert.equal(capture.state.phase, 'awaiting-repair-candidate');
+    assert.equal(scenario('publish-duplicate').feedback.length, 1);
+  }, { drillCleanup: true });
+
+  await run('publish-ambiguous', 'ambiguous feedback write is not repeated and requires reconciliation', async capture => {
+    capture.worker = await startWorker('publish-ambiguous');
+    capture.handle = await startWorkflow('publish-ambiguous');
+    const state = await waitFor(capture.handle, s => s.phase === 'reconciliation-required', capture);
+    assert.equal(scenario('publish-ambiguous').feedback.length, 1);
+    assert.equal(state.phase, 'reconciliation-required');
   });
 
-  await run('ambiguous feedback write is not repeated and requires reconciliation', async () => {
-    const worker = await startWorker('publish-ambiguous');
-    try {
-      const handle = await startWorkflow('publish-ambiguous');
-      const state = await waitFor(handle, s => s.phase === 'reconciliation-required');
-      assert.equal(scenario('publish-ambiguous').feedback.length, 1);
-      assert.equal(state.phase, 'reconciliation-required');
-    } finally { await worker.stop(); }
-  });
-  console.log('PASS local Temporal integration (mock activities only)');
-})().catch(error => {
-  console.error(error);
+  if (failures.length) {
+    console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
+    process.exitCode = 1;
+  } else {
+    console.log('PASS local Temporal integration (mock activities only)');
+  }
+}
+
+main().catch(error => {
+  console.error(`Temporal integration setup failed: ${briefError(error)}`);
   process.exitCode = 1;
 }).finally(async () => {
   try { await connection?.close(); } catch {}
