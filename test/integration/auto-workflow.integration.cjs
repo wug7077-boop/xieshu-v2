@@ -349,20 +349,35 @@ async function main() {
       output: { ...common, status: pending.status, sendCount: sent.sendCount },
     });
 
-    // This explicit readback exercises the original adapter outside the closed Workflow.
-    const details = [];
-    const recovered = await (await adapters).observedFeedback(input(id), feedback, details, s.transportLedger, { phase: 'post-restart' });
-    const after = details.at(-1).output;
-    assert.equal(recovered.messageId, sent.messageId);
-    assert.equal(after.historyMessageMatched, true);
-    assert.equal(after.operationId, sent.operationId);
-    assert.equal(after.sendCount, 1);
-    assert.equal(after.status, 'complete');
-    s.recoveryObservations.push({
-      title: '沿原操作键核对反馈回执', operationKey: feedback.key, details,
-      output: { ...common, sendCountBefore: sent.sendCount, sendCount: after.sendCount, status: after.status,
-        messageIdMatched: after.historyMessageMatched },
-    });
+    // Query the same fenced intent twice outside the closed Workflow. Only the
+    // visibility of the committed message in the original session changes.
+    const { observedFeedback } = await adapters;
+    for (const visible of [false, true]) {
+      const before = s.transportLedger.get(ledgerKey).sendCount;
+      const details = [];
+      const readback = observedFeedback(input(id), feedback, details, s.transportLedger, {
+        phase: 'post-restart', feedbackVisibleInHistory: visible,
+      });
+      if (visible) {
+        assert.equal((await readback).messageId, sent.messageId);
+      } else {
+        await assert.rejects(readback, {
+          message: 'feedback outcome is unresolved; original session/operation was reread and no resend was attempted',
+        });
+      }
+      const after = details.at(-1).output;
+      assert.equal(after.operationId, sent.operationId);
+      assert.equal(before, 1);
+      assert.equal(after.sendCount, before);
+      assert.equal(after.historyBodyMatched, visible);
+      assert.equal(after.historyMessageMatched, visible);
+      assert.equal(after.status, visible ? 'complete' : 'pending');
+      s.recoveryObservations.push({
+        title: '沿原操作键核对反馈回执', operationKey: feedback.key, details,
+        output: { ...common, sendCountBefore: before, sendCount: after.sendCount, status: after.status,
+          historyBodyMatched: after.historyBodyMatched, messageIdMatched: after.historyMessageMatched },
+      });
+    }
   });
 
   if (failures.length) {

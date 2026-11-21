@@ -700,6 +700,7 @@ const feedbackFields = {
   sendCountBefore: "核对前外部发送次数",
   sendCount: "外部发送总次数",
   messageIdMatched: "原消息 ID 与回执匹配",
+  historyBodyMatched: "原会话中有匹配的反馈正文",
   workerRestarted: "Worker 已重启",
 };
 function displayValue(value) {

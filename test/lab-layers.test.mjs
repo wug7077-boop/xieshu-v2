@@ -261,3 +261,52 @@ test('connects an observed feedback write and explicit recovery to the same fail
   const json = JSON.stringify(trace);
   for (const raw of [sessionId, operationId, operationKey, 'PRIVATE-TITLE']) assert.ok(!json.includes(raw));
 });
+
+test('distinguishes a pending readback with missing feedback from a later match for the same operation', () => {
+  const events = [];
+  const sessionId = '00000000-0000-4000-8000-000000000011';
+  const operationKey = 'PRIVATE-RECONCILIATION-KEY';
+  add(events, 23, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', {
+    activityType: { name: 'sendFeedback' }, activityId: '4', input: payloadArgs({ sessionId }, { key: operationKey, sha: sha('e'), pr: 42 }),
+  });
+  add(events, 25, 'EVENT_TYPE_ACTIVITY_TASK_FAILED', { scheduledEventId: '23', identity: 'initial' });
+  add(events, 28, 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED', { identity: 'resumed' });
+  add(events, 29, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', {
+    workflowTaskCompletedEventId: '28', result: payload({ phase: 'reconciliation-required' }),
+  });
+
+  const check = {
+    title: '沿原操作键核对反馈回执', operationKey, output: {
+      workerRestarted: true, activityId: '4', phase: 'reconciliation-required', resumedTaskEventId: '28',
+      operationId: 'da151d05-78a5-59f7-83fd-1afbe3859222', sendCountBefore: 1, sendCount: 1,
+    },
+  };
+  const readback = (status, matched) => ({
+    ...check, output: { ...check.output, status, historyBodyMatched: matched, messageIdMatched: matched },
+  });
+  const trace = projectLayerTrace({ history: { events }, recoveryObservations: [readback('pending', false), readback('complete', true)] });
+  const [missing, matched] = trace.rows.filter(row => row.evidence === 'scenario');
+  assert.equal(missing.title, '原会话缺少匹配的反馈消息');
+  assert.equal(missing.outcome, '本地回执仍为待核对');
+  assert.match(missing.decision, /可见历史中缺少与反馈正文匹配的消息/);
+  assert.equal(matched.title, check.title);
+  assert.deepEqual(missing.input, matched.input);
+  assert.equal(missing.output.intentState, 'pending');
+  assert.equal(matched.output.intentState, 'complete');
+  assert.equal(missing.output.historyBodyMatched, false);
+  assert.equal(matched.output.historyBodyMatched, true);
+  const unmeasured = projectLayerTrace({ history: { events }, recoveryObservations: [{
+    ...check, output: { ...check.output, status: 'pending', messageIdMatched: false },
+  }] }).rows.at(-1);
+  assert.equal(unmeasured.title, check.title);
+  assert.equal(Object.hasOwn(unmeasured.output, 'historyBodyMatched'), false);
+
+  for (const row of [missing, matched]) {
+    assert.equal(row.layer, 'pattern');
+    assert.equal(row.eventId, null);
+    assert.deepEqual(row.relatedEventIds, ['23', '25', '28', '29']);
+    assert.equal(row.output.phase, 'reconciliation-required');
+    assert.equal(row.output.sendCountBefore, 1);
+    assert.equal(row.output.sendCount, 1);
+  }
+});

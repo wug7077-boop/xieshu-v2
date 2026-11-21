@@ -618,18 +618,27 @@ function feedbackRecoveryRow(observation, maps, events) {
   const before = safeInt(facts.sendCountBefore);
   const after = safeInt(facts.sendCount);
   const matched = facts.messageIdMatched === true && facts.status === 'complete';
-  const decision = replay ? (resumedTask ? '原 Worker 报告反馈 Activity 失败，新 Worker 完成后续工作流任务并返回待核对状态。'
-    : '场景驱动在新 Worker 上查询原执行，工作流仍为待核对。')
-    : matched && before !== undefined && after === before
-      ? '场景驱动沿原操作键回读原会话。历史消息与持久回执的消息 ID 匹配，核对前后发送次数相同。'
-      : '场景驱动沿原操作键调用适配器，记录核对结果。';
+  let title = observation.title;
+  let outcome = '重启后工作流仍为待核对';
+  let decision = '场景驱动沿原操作键调用适配器，记录核对结果。';
+  if (replay) {
+    decision = resumedTask ? '原 Worker 报告反馈 Activity 失败，新 Worker 完成后续工作流任务并返回待核对状态。'
+      : '场景驱动在新 Worker 上查询原执行，工作流仍为待核对。';
+  } else if (facts.historyBodyMatched === false && facts.messageIdMatched === false && facts.status === 'pending') {
+    title = '原会话缺少匹配的反馈消息';
+    outcome = '本地回执仍为待核对';
+    decision = '原会话的可见历史中缺少与反馈正文匹配的消息，适配器保留原操作的待核对记录。';
+  } else if (matched && before !== undefined && after === before) {
+    decision = '场景驱动沿原操作键回读原会话。历史消息与持久回执的消息 ID 匹配，核对前后发送次数相同。';
+  }
   return makeRow({}, '', {
-    layer: replay ? 'engine' : 'pattern', stage: 'recovery-reconciliation', title: observation.title,
-    outcome: '重启后工作流仍为待核对', decision, evidence: 'scenario',
+    layer: replay ? 'engine' : 'pattern', stage: 'recovery-reconciliation', title,
+    outcome, decision, evidence: 'scenario',
     input: compact({ boundSessionFingerprint: fingerprint(binding?.sessionId), candidateSha: sha(receipt.sha),
       pr: safeInt(receipt.pr), operationFingerprint: fingerprint(facts.operationId) }),
     output: compact({ workerRestarted: true, phase: facts.phase, sendCountBefore: before,
-      sendCount: after, messageIdMatched: typeof facts.messageIdMatched === 'boolean' ? facts.messageIdMatched : undefined,
+      sendCount: after, historyBodyMatched: typeof facts.historyBodyMatched === 'boolean' ? facts.historyBodyMatched : undefined,
+      messageIdMatched: typeof facts.messageIdMatched === 'boolean' ? facts.messageIdMatched : undefined,
       intentState: ['pending', 'complete'].includes(facts.status) ? facts.status : undefined }),
     relatedEventIds: [scheduleId, eventId(failure), resumedTask ? eventId(task) : null, eventId(completed)],
   });

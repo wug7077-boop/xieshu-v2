@@ -105,11 +105,9 @@ function boundOrca(input, proposedSha, observations, transport) {
         simulated: true, sessionMatched: true, state: 'done', entryCount: 1,
         finalCandidateMatched: true, candidateSha: proposedSha,
       });
-      return JSON.stringify({ ok: true, result: {
-        orcaSessionId: sessionId,
-        state: 'done',
-        entries: [{ kind: 'message', role: 'assistant', text: finalText, messageId: reportId }, ...(transport?.messages() ?? [])],
-      } });
+      const candidate = { kind: 'message', role: 'assistant', text: finalText, messageId: reportId };
+      const entries = transport ? transport.historyEntries(candidate) : [candidate];
+      return JSON.stringify({ ok: true, result: { orcaSessionId: sessionId, state: 'done', entries } });
     }
     return mismatch('读取 Orca transport', stepInput, { commandMatched: false }, observations);
   };
@@ -164,19 +162,24 @@ async function readFeedbackIntent(input, receipt) {
 }
 
 export async function observedFeedback(input, receipt, observations, ledger, {
-  phase = 'initial', loseAcknowledgement = false,
+  phase = 'initial', loseAcknowledgement = false, feedbackVisibleInHistory = true,
 } = {}) {
   const ledgerKey = `${input.workflowId}\0${receipt.key}`;
   const target = `orca_session_id:${input.sessionId}`;
   const context = { sessionId: input.sessionId, candidateSha: receipt.sha, pr: receipt.pr, operationKey: receipt.key };
   const lost = new Error('simulated feedback sent but acknowledgement was lost');
-  let historyMessageId;
+  let historyBodyMatched, historyMessageId;
   const transport = {
-    messages() {
+    historyEntries(candidate) {
       const previous = ledger.get(ledgerKey);
-      if (!previous || previous.sessionId !== input.sessionId) return [];
-      historyMessageId = previous.messageId;
-      return [{ kind: 'message', role: 'user', text: previous.body, messageId: historyMessageId }];
+      const entries = [candidate];
+      if (previous?.sessionId === input.sessionId && feedbackVisibleInHistory) {
+        entries.push({ kind: 'message', role: 'user', text: previous.body, messageId: previous.messageId });
+      }
+      const matching = previous && entries.find(entry => entry.text.includes(previous.body));
+      historyBodyMatched = Boolean(matching);
+      historyMessageId = matching?.messageId;
+      return entries;
     },
     async send(args) {
       const body = args[args.indexOf('--body') + 1];
@@ -210,11 +213,12 @@ export async function observedFeedback(input, receipt, observations, ledger, {
   try {
     result = await sendFeedback(adapterInput, receipt);
   } catch (error) {
-    if (error === lost) {
+    if (error === lost || (phase === 'post-restart' && historyBodyMatched === false)) {
       const intent = await readFeedbackIntent(input, receipt);
       assert.equal(intent.state, 'pending');
       record(observations, '适配器反馈状态', context, '发送结果待核对', {
         status: intent.state, operationId: intent.operationId, sendCount: ledger.get(ledgerKey).sendCount, phase,
+        ...(phase === 'post-restart' ? { historyBodyMatched, historyMessageMatched: Boolean(historyMessageId) } : {}),
       });
     }
     throw error;
@@ -228,7 +232,7 @@ export async function observedFeedback(input, receipt, observations, ledger, {
   record(observations, '适配器反馈恢复', context, '适配器确认已有回执', {
     status: intent.state, operationId: intent.operationId, messageId: result.messageId,
     sendCount: delivery.sendCount, phase,
-    historyMessageMatched: result.messageId === historyMessageId,
+    historyBodyMatched, historyMessageMatched: result.messageId === historyMessageId,
   });
   return result;
 }
