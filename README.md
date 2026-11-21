@@ -2,6 +2,12 @@
 
 面向仓库交付的单一产品。Orca 负责执行会话及工作树，领域规则核对任务、候选与决定，Temporal 负责等待和恢复。真实 PR 演练使用私有仓库 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。
 
+## 方案与进度
+
+- [当前实施进度](docs/progress.md)列出已验收的产品基线、真实试点、自动归档和下一项建议。
+- [三层架构与旧仓业务规则](docs/architecture.md)说明事实由谁持有，以及哪些 V1 规则已进入 V2、哪些仍可复用。
+- [三层重设计原提案](docs/history/redesign-proposal.md)保留选型依据、上游代码和四阶段验收条件。[首个单 PR 试点](docs/history/single-pr-pilot.md)和[流程调试模块评估](docs/history/flow-debug-assessment.md)记录了最初的实测与设计取舍。
+
 ## 开发与验证
 
 Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位于 `src/domain`，Temporal workflow 位于 `src/engine`，GitHub 副作用由 `src/github` 实现。工作流历史使用原类型和 Activity 名称，以便重放既有实例。
