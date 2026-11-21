@@ -16,6 +16,7 @@ import { parseArgs, promisify } from 'node:util';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { values } = parseArgs({
   options: {
+    profile: { type: 'string', default: 'experiment' },
     port: { type: 'string', default: '4328' },
     reports: { type: 'string', multiple: true, default: [] },
     'dump-config': { type: 'boolean' },
@@ -24,10 +25,13 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--port 4328] [--reports <试验父目录>] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment] [--port 4328] [--reports <试验父目录>] [--dump-config]',
   );
   process.exit(0);
 }
+const profileName = values.profile;
+if (!['observe', 'experiment'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe 或 experiment');
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -46,10 +50,10 @@ const roots = [
 ];
 const home = await mkdtemp(path.join(os.tmpdir(), 'xieshu-v2-dsh-'));
 try {
-  const profile = path.join(home, 'profiles', 'experiment');
+  const profile = path.join(home, 'profiles', profileName);
   await mkdir(profile, { recursive: true });
   await copyFile(
-    path.join(root, 'profiles', 'dsh', 'experiment.json'),
+    path.join(root, 'profiles', 'dsh', profileName + '.json'),
     path.join(profile, 'package.json'),
   );
   await symlink(
@@ -57,22 +61,25 @@ try {
     path.join(profile, 'node_modules'),
     'dir',
   );
-  // JSON is valid YAML. The profile layer supplies machine-local settings to both bundles.
+  // Apply machine-local settings only to plugins supplied by this profile.
+  const patch = [
+    {
+      id: 'xieshu-v2-experiment-records',
+      config: {
+        roots,
+        repository: root,
+        signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
+      },
+    },
+    { id: 'xieshu-v2-webserver', config: { host: '127.0.0.1', port } },
+  ];
+  if (profileName === 'experiment')
+    patch.push({ id: 'xieshu-v2-experiment-runner', config: { repository: root } });
   await writeFile(
     path.join(profile, 'cordis.patch.yml'),
-    JSON.stringify([
-      {
-        id: 'xieshu-v2-experiment-records',
-        config: {
-          roots,
-          repository: root,
-          signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
-        },
-      },
-      { id: 'xieshu-v2-webserver', config: { host: '127.0.0.1', port } },
-    ]),
+    JSON.stringify(patch),
   );
-  const args = ['--profile', 'experiment'];
+  const args = ['--profile', profileName];
   if (values['dump-config']) args.push('--dump-config');
   const host = spawn('dsh', args, {
     cwd: root,

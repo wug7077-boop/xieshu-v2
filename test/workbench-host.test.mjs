@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
+import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 
 test('Cordis owns the records service and releases the HTTP routes on unload', async (t) => {
@@ -67,9 +68,23 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
     403,
   );
   const experiment = url + 'api/experiment';
-  assert.equal((await (await fetch(experiment)).json()).state, 'idle');
   const post = (headers, body = '{}') =>
     fetch(experiment, { method: 'POST', headers, body });
+  assert.equal((await fetch(experiment)).status, 404);
+  assert.equal((await fetch(experiment, { method: 'HEAD' })).status, 404);
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'application/json' })).status,
+    404,
+  );
+
+  let eventUrl = pilotUrl + '/events/46';
+  let event = await (await fetch(eventUrl)).json();
+  assert.equal(event.eventId, 46);
+  assert.equal(event.source, 'index');
+
+  const runner = await ctx.plugin(ExperimentRunner, { repository: dir });
+  assert.equal((await (await fetch(experiment)).json()).state, 'idle');
+  assert.equal((await fetch(experiment, { method: 'HEAD' })).status, 200);
   assert.equal(
     (await post({ 'Content-Type': 'application/json' })).status,
     403,
@@ -96,6 +111,26 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
     ).status,
     400,
   );
+
+  await runner.dispose();
+  assert.equal((await fetch(experiment)).status, 404);
+  assert.equal((await fetch(experiment, { method: 'HEAD' })).status, 404);
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'application/json' })).status,
+    404,
+  );
+  event = await (await fetch(eventUrl)).json();
+  assert.equal(event.eventId, 46);
+  assert.equal(event.source, 'index');
+  assert.equal((await fetch(eventUrl, { method: 'POST' })).status, 405);
+  assert.equal((await fetch(deliveries)).status, 200);
+
+  const runnerAgain = await ctx.plugin(ExperimentRunner, { repository: dir });
+  assert.equal((await (await fetch(experiment)).json()).state, 'idle');
+  event = await (await fetch(eventUrl)).json();
+  assert.equal(event.eventId, 46);
+  assert.equal(event.source, 'index');
+  await runnerAgain.dispose();
   await ui.dispose();
   assert.equal((await fetch(url)).status, 404);
   assert.equal((await fetch(deliveries)).status, 404);

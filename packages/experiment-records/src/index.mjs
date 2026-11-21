@@ -8,7 +8,6 @@ import { summaryLayerTrace } from './summary.mjs';
 import { withExperimentStatus } from './experiment-presentation.mjs';
 import { createCatalog } from './catalog.mjs';
 import { createDeliveryCatalog } from './deliveries.mjs';
-import { createLocalExperiment } from './local-experiment.mjs';
 
 export const name = 'xieshu-v2-experiment-records';
 export const Config = Schema.object({
@@ -23,7 +22,6 @@ export default class ExperimentRecords extends Service {
     super(ctx, 'experimentRecords');
     this.catalog = createCatalog(config);
     this.deliveries = createDeliveryCatalog(config);
-    this.localExperiment = createLocalExperiment(config.repository);
   }
   list() {
     return this.catalog.list();
