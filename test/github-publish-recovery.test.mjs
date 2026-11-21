@@ -109,10 +109,11 @@ process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
   const ghFixture = path.join(root, 'gh-fixture.json');
   const ghCalls = path.join(root, 'gh-calls.log');
   const gitCalls = path.join(root, 'git-calls.log');
-  const resolveHead = value => value === 'previous' ? previousSha : value === 'candidate' ? candidateSha : value === 'third' ? 'c'.repeat(40) : value;
-  const resolvedResponses = responses.map(response => typeof response === 'string'
-    ? { sha: resolveHead(response) }
-    : { ...response, ...(response.sha === undefined ? {} : { sha: resolveHead(response.sha) }) });
+  const heads = { previous: previousSha, candidate: candidateSha, third: 'c'.repeat(40) };
+  const resolvedResponses = responses.map(item => {
+    const response = typeof item === 'string' ? { sha: item } : item;
+    return { ...response, sha: heads[response.sha] };
+  });
   await writeFile(ghFixture, JSON.stringify({ calls: 0, responses: resolvedResponses }));
   await writeFile(ghCalls, '');
   await writeFile(gitCalls, '');
@@ -149,7 +150,7 @@ try {
     PREVIOUS_SHA: previousSha,
   };
   return {
-    root, repo, previousSha, candidateSha, env, childProgram,
+    repo, candidateSha,
     run() {
       return spawnSync(process.execPath, ['--input-type=module', '-e', childProgram], {
         cwd: repo, env, encoding: 'utf8', timeout: 15_000,
@@ -161,13 +162,6 @@ try {
         git: (await readFile(gitCalls, 'utf8')).trim().split('\n').filter(Boolean),
       };
     },
-    async setResponses(nextResponses) {
-      const resolveHead = value => value === 'previous' ? previousSha : value === 'candidate' ? candidateSha : value === 'third' ? 'c'.repeat(40) : value;
-      const resolvedResponses = nextResponses.map(response => typeof response === 'string'
-        ? { sha: resolveHead(response) }
-        : { ...response, ...(response.sha === undefined ? {} : { sha: resolveHead(response.sha) }) });
-      await writeFile(ghFixture, JSON.stringify({ calls: 0, responses: resolvedResponses }));
-    },
     async cleanup() { await rm(root, { recursive: true, force: true }); },
   };
 }
@@ -178,7 +172,6 @@ test('reads an already-published candidate from its bound PR without pushing or 
     responses: ['candidate'],
   });
   t.after(fixture.cleanup);
-  fixture.env.PREVIOUS_SHA = fixture.previousSha;
   const result = fixture.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, new RegExp(fixture.candidateSha));
@@ -194,7 +187,6 @@ test('reads an already-published candidate and waits for PR #5 to catch up', asy
     responses: ['previous', 'previous', 'candidate'],
   });
   t.after(fixture.cleanup);
-  fixture.env.PREVIOUS_SHA = fixture.previousSha;
   const result = fixture.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, new RegExp(fixture.candidateSha));
@@ -209,7 +201,6 @@ test('pushes H2 once after verifying PR #5 still points at H1, then waits for re
     responses: ['previous', 'previous', 'candidate'],
   });
   t.after(fixture.cleanup);
-  fixture.env.PREVIOUS_SHA = fixture.previousSha;
 
   const result = fixture.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -230,7 +221,6 @@ test('rejects a misbound PR, an unrecognized head, and a closed PR before pushin
   ]) {
     const fixture = await makeFixture({ responses: [invalid] });
     t.after(fixture.cleanup);
-    fixture.env.PREVIOUS_SHA = fixture.previousSha;
     const result = fixture.run();
     assert.equal(result.status, 1, JSON.stringify(invalid));
     assert.equal((await fixture.calls()).git.length, 0, JSON.stringify(invalid));
@@ -240,7 +230,6 @@ test('rejects a misbound PR, an unrecognized head, and a closed PR before pushin
 test('rejects when the remote branch disappeared instead of recreating it', async t => {
   const fixture = await makeFixture({ responses: ['previous'] });
   t.after(fixture.cleanup);
-  fixture.env.PREVIOUS_SHA = fixture.previousSha;
   await git(fixture.repo, 'push', 'origin', '--delete', branch);
 
   const result = fixture.run();
@@ -252,7 +241,6 @@ test('rejects when the remote branch disappeared instead of recreating it', asyn
 test('fails after five stale readbacks and does not repeat the push', async t => {
   const fixture = await makeFixture({ responses: Array.from({ length: 6 }, () => 'previous') });
   t.after(fixture.cleanup);
-  fixture.env.PREVIOUS_SHA = fixture.previousSha;
 
   const result = fixture.run();
   assert.equal(result.status, 1);

@@ -2,6 +2,19 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 真实返修试点 · 原 PR 发布回读 · 2026-11-21
+
+试点任务 `v2-claude-sum-type-repair-01` 用 `npm run task` 绑定一个 Orca Claude 会话。在同一个 PR 上，首个候选用失败断言复现了 `sumIterable([1, "2"])` 静默拼接字符串的问题。原会话收到 CI 反馈后提交了类型检查。两个提交分别从干净归档执行测试，H1 的新增断言失败，H2 的七项测试全过。[试点 PR #5](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/5) · [H1 的红灯](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44906076991) · [H2 的绿灯](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44906149644)
+
+| 同一 Workflow 的两次 Run | 可回读的事实 |
+|---|---|
+| 首次 `01a1fe29-b90c-7444-a796-c5b0c47bf85f`，产品版本 `ef22364` | #101 确认 PR #5 指向 H1 `1d60f5b258498029f20f5caa874f56ef60314b9f`。#122、#124 向绑定会话发送失败反馈并取得消息回执。#185 读到 H2 `232a33d180eb06587b7871e2aefed5bb64126401`。#191 发布后即时回读失败，#195 以 `reconciliation-required` 结束。当时的错误未记录 GitHub 返回的具体 SHA。随后从 Git 远端和 GitHub PR 均读到 H2。 |
+| 续办 `054aa173-80d7-46d0-af41-a335b9e49466`，产品版本 `cb556f9` | 保留首个 Run 的完整历史，从 #188 的 Workflow Task 续办。新 Run 的 #194 携带原 PR、H1 和 H2，#196 确认原 PR 已是 H2，#202 读到对应 CI 通过，随后等待人工批准。到这一等待点，操作记录包含四次 GitHub GET、零次 Git 推送、零次 GitHub 写入和零次 Orca 反馈发送。 |
+
+操作员工作树的 `.xieshu/signoff/v2-claude-sum-type-repair-01/` 保存 `history-interim.json`、`history-recovered.json`、`recovery-commands.jsonl` 和 `recovered-evidence.json`。实际续办前，用独立数据库副本验证了同一检查点只会重新调度 H2 的发布。首个 Run 的 195 个事件已用更新后的 Workflow 离线重放。
+
+产品变更 `cb556f918ba57c5858dc1714d6f31d8aa621bf41` 通过 74 项测试。与主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 的对照轮次为 `2026-11-21T13-06-13-356Z-19d62506`，两侧各四个固定场景通过。首绿、返修、重复候选的业务步骤一致。回执丢失场景的首处差异是第 5 步，基准结束，候选进入反馈回执核对。GitHub 回读滞后另用临时 Git 远端与模拟 PR 回应覆盖，真实试点只记录实际观察到的发布失败与续办结果。[工作台对照](http://127.0.0.1:4329/xieshu/experiments/?run=895494cf70e39c9a59914d774df3d256&scenario=publish-ambiguous) · [产品 PR #11](https://github.com/wug7077-boop/xieshu-v2/pull/11)
+
 ## 单 PR 产品候选 · 原 Workflow 核对反馈回执 · 2026-11-21
 
 本地开发分支 `feat/workflow-feedback-reconciliation` 以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准。候选 `416af4ed04c5f5317547e3fde322ddc4c3d68648` 通过 68 项测试，已离线重放旧版待核对终态的 29 个事件和实际试点 PR #4 的 51 个事件。发布、合并或候选变化引起的其他待核对状态仍按原处置办理。[核对命令](../README.md#单-pr-自动交付) · [试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
