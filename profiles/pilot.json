@@ -1,0 +1,12 @@
+{
+  "repository": "wug7077-boop/xieshu-v2-pilot",
+  "baseBranch": "main",
+  "workflow": "pilot.yml",
+  "job": "candidate-test",
+  "allowedPaths": [
+    "sum.mjs",
+    "test/sum.test.mjs",
+    "test/sum-all.test.mjs",
+    "test/sumAll.test.mjs"
+  ]
+}
