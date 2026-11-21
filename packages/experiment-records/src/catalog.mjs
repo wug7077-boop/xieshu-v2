@@ -8,7 +8,7 @@ const execFile = promisify(execFileCallback);
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const SIDES = new Set(['base', 'candidate']);
-const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous']);
+const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback']);
 const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -229,7 +229,8 @@ function safeEvent(source) {
     if (scheduled !== undefined && /^\d+$/.test(String(scheduled))) event.scheduledEventId = String(scheduled);
     const type = attrs.activityType?.name ?? attrs.activityType;
     if (boundedString(type)) event.activityType = type;
-    if (['fixture-publish-ambiguous-first', 'fixture-publish-ambiguous-resumed'].includes(attrs.identity)) {
+    if (['fixture-publish-ambiguous-first', 'fixture-publish-ambiguous-resumed',
+      'fixture-publish-repair-readback-first', 'fixture-publish-repair-readback-resumed'].includes(attrs.identity)) {
       event.worker = attrs.identity;
     }
     const attempt = attrs.attempt;
@@ -245,6 +246,9 @@ function safeEvent(source) {
         if (source.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED' && typeof decoded?.phase === 'string') {
           event.phase = safeStatus(decoded.phase);
         }
+        if (['pending', 'confirmed', 'conflict'].includes(decoded?.status)) event.status = decoded.status;
+        if (typeof decoded?.head === 'string' && SHA.test(decoded.head)) event.head = decoded.head.toLowerCase();
+        if (typeof decoded?.remoteHead === 'string' && SHA.test(decoded.remoteHead)) event.remoteHead = decoded.remoteHead.toLowerCase();
         if (typeof decoded?.verdict === 'string') event.verdict = safeStatus(decoded.verdict);
         if (typeof decoded?.state === 'string') event.state = safeStatus(decoded.state);
         if (Number.isSafeInteger(decoded?.pr) && decoded.pr > 0) event.pr = decoded.pr;

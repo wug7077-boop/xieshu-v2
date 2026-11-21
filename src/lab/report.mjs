@@ -3,12 +3,14 @@ const names = {
   'publish-repair':'失败后修复',
   'publish-duplicate':'重复回报同一候选',
   'publish-ambiguous':'反馈写入结果不确定',
+  'publish-repair-readback':'返修发布回读延迟',
 };
 const labels = {
   passed:'通过', failed:'失败', running:'进行中', unavailable:'该版缺少工作流',
   same:'轨迹一致', changed:'轨迹有变化', incomparable:'证据不足',
   base:'对照版', candidate:'候选版', 'candidate-read':'读取候选','candidate-publish':'发布候选',
   'ci-check':'检查 CI','feedback-delivery':'投递反馈','feedback-reconciliation':'核对反馈回执',
+  'publication-reconciliation':'核对原 PR 的发布结果', 'awaiting-publication-reconciliation':'等待核对返修发布',conflict:'发布证据冲突',
   confirmed:'已核对回执',pending:'待核对',approval:'批准',merge:'合并',workflow:'工作流',
   'candidate-observed':'已取得候选',published:'已发布','ci-failed':'检查失败','ci-passed':'检查通过',
   delivered:'已投递','activity-failed':'活动执行失败','approval-accepted':'接受批准请求',

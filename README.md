@@ -58,7 +58,13 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 
 每个任务使用独立队列。重启时沿用同一任务 ID、Orca 创建回执、工单号（如有）和状态目录。启动器会核对项目清单摘要，只有与首次启动时相同才能恢复。工作区实际 HEAD、分支、会话和完成回报一致时才发布。首轮检查通过即等待人工批准，失败则将检查链接投递回原会话，默认允许一次修复。若外部写入结果不明，查看原生回执并核对原动作。
 
-返修沿用首次发布的 PR。Workflow 把原 PR 编号、失败 SHA 和修复 SHA 交给发布 Activity。Activity 核对绑定的工作树、远端分支和 PR。分支已是修复 SHA 时跳过推送。GitHub 暂时仍显示失败 SHA 时，Activity 最多读原 PR 五次。若出现第三个 SHA、PR 已关闭或最终仍未确认修复 SHA，流程进入 `reconciliation-required`，保留现场供操作员核对。
+返修沿用首次发布的 PR。发布 Activity 核对原 PR、失败 SHA、修复 SHA 和远端分支，分支已是修复 SHA 时跳过推送。推送后最多回读原 PR 五次。五次都读到失败 SHA，或这次返修写入的回执不明时，原 Run 进入 `awaiting-publication-reconciliation`。操作员可从任务状态的 `publication` 字段看到本次绑定的 PR 与两个 SHA，并在同一 Worker 或重启后的 Worker 上执行只读核对。
+
+```sh
+npm run delivery -- reconcile-publication <任务ID> <修复候选完整SHA>
+```
+
+`pending` 表示证据仍不完整，原 Run 继续等待，可以再次核对。只有原 PR 和远端分支都能确认修复 SHA，且候选仍符合项目约束时，才返回 `confirmed`，继续检查 CI 并等待对这个新 SHA 的批准。若核对发现 PR 已关闭、分支消失、第三个 SHA 或绑定冲突，流程以 `reconciliation-required` 转人工处置。若目标分支已经前进，确认前会重新核对当前基线和允许的变更范围。本地缺少基线对象时可按完整 SHA 读取对象，工作树及分支引用保持原位。可从核对结果和对应的 Activity 事件查看观测值。
 
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
@@ -80,7 +86,7 @@ npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
 npm run experiment -- --base <基线提交> --candidate <候选提交>
 ```
 
-每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。回执丢失场景保存原发送与两次核对的 Activity、模拟传输次数、重启后的 Workflow 状态及修复候选的批准结果。与旧版本对照时，基准可保留闭合执行和由夹具回读的旧轨迹。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
+每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选、反馈回执不明和返修发布回读滞后。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。返修发布场景使用临时 Git 远端，记录推送和 PR 回读次序。推送前的绑定核对单独计数。回执丢失场景保存原发送与两次核对的 Activity、模拟传输次数、重启后的 Workflow 状态及修复候选的批准结果。与旧版本对照时，基准可保留闭合执行和由夹具回读的旧轨迹。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
 
 报告列出产品提交、工作流及依赖锁摘要、试验驱动版本、Worker 构建、业务步骤与对应历史事件。先看各场景的首处分叉，再用事件编号核对原始记录。缺少可比较历史时会显示原因。一侧已有工作流但场景失败，命令返回非零并保留已取得的证据。基线还没有该工作流时可以为候选建立首份记录。
 
@@ -97,7 +103,7 @@ npm ci --ignore-scripts
 npm run workbench
 ```
 
-打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的四个固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。步骤详情展示已记录的输入、判断、输出、关联事件及有取证的适配器内部操作。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
+打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。步骤详情展示已记录的输入、判断、输出、关联事件及有取证的适配器内部操作。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
 
 工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
 

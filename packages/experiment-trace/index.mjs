@@ -1,10 +1,12 @@
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
+import { publicationStatus } from './publication.mjs';
 
 const SCENARIOS = new Set([
   'publish-green',
   'publish-repair',
   'publish-duplicate',
   'publish-ambiguous',
+  'publish-repair-readback',
 ]);
 const BUILD_ID = /^@temporalio\/worker@\d+\.\d+\.\d+\+[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -13,7 +15,7 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
-  'reconciliation-required', 'awaiting-feedback-reconciliation', 'repair-budget-exhausted',
+  'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({
   readCandidate: 'candidate-read',
@@ -21,6 +23,7 @@ const ACTIVITY_STAGES = Object.freeze({
   inspectCandidate: 'ci-check',
   sendFeedback: 'feedback-delivery',
   reconcileFeedback: 'feedback-reconciliation',
+  reconcilePublication: 'publication-reconciliation',
   mergeCandidate: 'merge',
 });
 const RESULT_MAP = new Map([
@@ -186,6 +189,12 @@ function activityRows(events) {
     else if (stage === 'feedback-reconciliation') {
       const result = decode(terminalAttrs.result)?.payloads?.[0];
       outcome = feedbackReceiptStatus(result) ?? 'activity-completed';
+    } else if (stage === 'publication-reconciliation') {
+      const [, candidateSha, repair] = decode(scheduledAttrs.input)?.payloads ?? [];
+      const result = decode(terminalAttrs.result)?.payloads?.[0];
+      outcome = publicationStatus(result, candidateSha, repair?.pr) ?? 'activity-completed';
+      // A stale PR head describes the observation, not the candidate being reconciled.
+      values.sha = SHA.test(candidateSha) ? candidateSha : null;
     } else if (stage === 'merge') outcome = 'merged';
     else outcome = 'activity-completed';
 
@@ -257,7 +266,7 @@ function assignIterations(rows) {
     return iterationBySha.get(sha);
   };
   for (const row of rows) {
-    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'merge'].includes(row.stage)) {
+    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'merge'].includes(row.stage)) {
       const iteration = iterationFor(row.sha);
       if (iteration != null) row.iteration = iteration;
     }

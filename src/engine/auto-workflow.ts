@@ -1,5 +1,7 @@
 import {
+  ActivityFailure,
   ApplicationFailure,
+  TimeoutFailure,
   allHandlersFinished,
   condition,
   defineQuery,
@@ -24,19 +26,25 @@ type Candidate = { sha: string; reportId: string };
 type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
 type Feedback = { key: string; sha: string; pr: number; checkUrl: string | null; summary: string };
 type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
+type Repair = { pr: number; previousSha: string };
+type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number; head: string | null; remoteHead: string | null; reason?: string };
+type PendingPublication = Repair & { sha: string; lastRead?: PublicationRead };
 type Approval = { repository: string; pr: number; sha: string; decisionId: string };
 type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
+  publication?: PendingPublication;
 };
 
 const query = defineQuery<State>('state');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
+const reconcilePublication = defineUpdate<PublicationRead, [string]>('reconcilePublication');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
+  reconcilePublication(input: AutoInput, sha: string, repair: Repair): Promise<PublicationRead>;
 }>({
   // Inherit the workflow's unique queue. Schedule-to-start timeout is
   // non-retryable, so the workflow reissues safe reads after a bounded wait.
@@ -44,7 +52,7 @@ const readActivities = proxyActivities<{
   retry: { maximumAttempts: 1 },
 });
 const writeActivities = proxyActivities<{
-  publishCandidate(input: AutoInput, sha: string, repair?: { pr: number; previousSha: string }): Promise<{ pr: number; head: string }>;
+  publishCandidate(input: AutoInput, sha: string, repair?: Repair): Promise<{ pr: number; head: string }>;
   sendFeedback(input: AutoInput, feedback: Feedback): Promise<{ messageId: string }>;
   mergeCandidate(input: AutoInput & { approval: Approval }, pr: number, sha: string): Promise<{ mergeSha: string }>;
 }>({
@@ -70,6 +78,12 @@ async function recoverableRead<T>(read: () => Promise<T>, poll: string): Promise
   }
 }
 
+function uncertainPublication(error: unknown): boolean {
+  if (!(error instanceof ActivityFailure)) return false;
+  return error.cause instanceof TimeoutFailure ||
+    (error.cause instanceof ApplicationFailure && error.cause.type === 'RepairPublicationUncertain');
+}
+
 function validInput(x: AutoInput): boolean {
   return !!x && [x.workflowId, x.repository, x.branch, x.baseBranch, x.workspaceIdentity, x.sessionId].every(v => typeof v === 'string' && !!v.trim()) &&
     typeof x.baseSha === 'string' && SHA.test(x.baseSha) &&
@@ -90,6 +104,34 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let approvalUsed = false;
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
+  let publicationRead: Promise<PublicationRead> | undefined;
+
+  function requirePendingPublication(sha: string): PendingPublication {
+    const publication = state.publication;
+    if (state.phase !== 'awaiting-publication-reconciliation' || !publication ||
+        typeof sha !== 'string' || !SHA.test(sha) || publication.sha.toLowerCase() !== sha.toLowerCase()) {
+      throw ApplicationFailure.nonRetryable('No pending repair publication for this candidate', 'InvalidPublicationReconciliation');
+    }
+    return publication;
+  }
+
+  async function checkPublication(publication: PendingPublication): Promise<PublicationRead> {
+    const { pr, previousSha, sha } = publication;
+    let result: PublicationRead;
+    try {
+      result = await readActivities.reconcilePublication(input, sha, { pr, previousSha });
+      if (result?.pr !== pr || !['pending', 'confirmed', 'conflict'].includes(result.status) ||
+          (result.status === 'confirmed' && (result.head !== sha || result.remoteHead !== sha))) {
+        result = { status: 'conflict', pr, head: null, remoteHead: null, reason: 'Invalid publication readback' };
+      }
+    } catch {
+      result = { status: 'pending', pr, head: null, remoteHead: null, reason: 'Publication readback unavailable' };
+    }
+    publication.lastRead = result;
+    if (result.status === 'confirmed') state.phase = 'checking-ci';
+    if (result.status === 'conflict') state.phase = 'reconciliation-required';
+    return result;
+  }
 
   function requirePendingFeedback(sha: string): Feedback {
     if (state.phase !== 'awaiting-feedback-reconciliation' || state.feedback !== null ||
@@ -120,6 +162,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     readback ??= checkReceipt(feedback).finally(() => { readback = undefined; });
     return readback;
   }, { validator: requirePendingFeedback });
+  setHandler(reconcilePublication, sha => {
+    const publication = requirePendingPublication(sha);
+    publicationRead ??= checkPublication(publication).finally(() => { publicationRead = undefined; });
+    return publicationRead;
+  }, { validator: requirePendingPublication });
   setHandler(approve, async decision => {
     approvalUsed = true;
     state.phase = 'rechecking-for-merge';
@@ -158,8 +205,8 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.feedback = null;
       state.checkUrl = null;
       state.phase = 'publishing';
+      const originalPr = state.pr !== null && patched('publish-repair-bound-pr-v1') ? state.pr : null;
       try {
-        const originalPr = state.pr !== null && patched('publish-repair-bound-pr-v1') ? state.pr : null;
         const published = originalPr !== null
           ? await writeActivities.publishCandidate(input, candidate.sha, { pr: originalPr, previousSha })
           : await writeActivities.publishCandidate(input, candidate.sha);
@@ -167,10 +214,16 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         if (!Number.isSafeInteger(published.pr) || published.pr < 1 || published.head !== candidate.sha) throw new Error('Published PR/head did not match candidate');
         state.pr = published.pr;
         state.phase = 'checking-ci';
-      } catch {
-        // A timed-out write can have committed remotely; reconcile explicitly.
-        state.phase = 'reconciliation-required';
-        break;
+      } catch (error) {
+        if (originalPr === null || !uncertainPublication(error) || !patched('repair-publication-reconciliation-v1')) {
+          state.phase = 'reconciliation-required';
+          break;
+        }
+        state.publication = { pr: originalPr, previousSha, sha: candidate.sha };
+        state.phase = 'awaiting-publication-reconciliation';
+        await condition(() => state.phase !== 'awaiting-publication-reconciliation');
+        if (state.publication.lastRead?.status !== 'confirmed') break;
+        delete state.publication;
       }
     }
     if (state.phase === 'checking-ci') {

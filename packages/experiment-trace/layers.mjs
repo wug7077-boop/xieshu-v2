@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
+import { publicationStatus } from './publication.mjs';
 
 const eventTypeEnum = proto.temporal.api.enums.v1.EventType;
 const knownEventNames = new Set(Object.keys(eventTypeEnum).filter(name => name.startsWith('EVENT_TYPE_')));
@@ -9,7 +10,7 @@ const terminalActivityTypes = new Set([
 ]);
 const activityLayers = new Map([
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
-  ['publishCandidate', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'],
+  ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'],
 ]);
 const allowedDetailKeys = new Set([
   'baseSha', 'previousSha', 'proposedSha', 'candidateSha', 'approvedSha', 'approvalSha', 'headSha', 'head', 'sha',
@@ -24,7 +25,7 @@ const allowedDetailKeys = new Set([
   'worktreePlaceCount', 'matchingWorktreePlaceCount', 'state', 'entryCount', 'finalCandidateMatched',
   'shaMatches', 'probe', 'verdict', 'approvalPresent', 'approvalRepositoryMatched', 'approvalPrMatched',
   'approvalShaMatched', 'decisionIdPresent', 'sessionMatched', 'headMatchesCandidate', 'ciHeadMatchesCandidate', 'headSource', 'ciSource',
-  'sendCount', 'acknowledgement', 'historyBodyMatched', 'historyMessageMatched',
+  'readNumber', 'pushCount', 'beforePush', 'remoteHead', 'sendCount', 'acknowledgement', 'historyBodyMatched', 'historyMessageMatched',
 ]);
 const safeEnumValues = new Set([
   'passed', 'failed', 'pending', 'stale', 'merged', 'canceled', 'cancelled', 'timed-out', 'timeout',
@@ -40,17 +41,18 @@ const measuredTitles = new Set([
   '读取工作树绑定', '列举会话数', '回读会话位置', '回读最终候选', '适配器候选判定',
   '读取 Git transport', '读取 Orca transport', '执行真实候选合并门禁',
   '反例探针：过期候选 SHA', '反例探针：缺少人工授权', '反例探针：CI 未通过',
-  ...feedbackTitles,
+  '推送前核对原 PR', '核对原 PR 的发布结果', ...feedbackTitles,
 ]);
 const measuredDecisions = new Set([
   '模拟响应未匹配预期', '返回模拟仓根', '返回模拟分支', '返回模拟候选 SHA', '返回模拟仓库绑定',
   '返回模拟身份与项目绑定', '返回唯一模拟会话', '返回模拟工作树位置', '返回模拟完成态与候选标记',
   '适配器拒绝模拟观测', '适配器返回候选', '适配器返回空值', '探针调用异常',
   '探针观察到预期拒绝', '探针未观察到预期拒绝', '门禁准入', '门禁拒绝',
+  '原 PR 仍显示失败候选', '原 PR 已显示修复候选',
   '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执', '原会话未提供匹配的反馈消息',
 ]);
 const phaseNames = new Set([
-  'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
+  'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
   'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
   'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',
 ]);
@@ -157,7 +159,9 @@ function activityInput(name, attrs) {
   const args = payloadValues(attrs?.input);
   const first = isObject(args[0]) ? args[0] : {};
   if (name === 'readCandidate') return compact({ baseSha: sha(first.baseSha), previousSha: sha(args[1]) });
-  if (name === 'publishCandidate') return compact({ candidateSha: sha(args[1]) ?? sha(first.sha) });
+  if (name === 'publishCandidate' || name === 'reconcilePublication') {
+    return compact({ candidateSha: sha(args[1]) ?? sha(first.sha), previousSha: sha(args[2]?.previousSha), pr: safeInt(args[2]?.pr) });
+  }
   if (name === 'inspectCandidate') return compact({ pr: safeInt(args[1]), candidateSha: sha(args[2]) });
   if (name === 'sendFeedback' || name === 'reconcileFeedback') {
     const feedback = isObject(args[1]) ? args[1] : {};
@@ -217,7 +221,7 @@ function makeRow(event, type, fields = {}) {
 function activityLabel(name) {
   return ({
     readCandidate: '读取候选', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
-    sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', mergeCandidate: '合并候选', unknown: '未知活动',
+    sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', reconcilePublication: '核对返修发布', mergeCandidate: '合并候选', unknown: '未知活动',
   })[name] ?? '未知活动';
 }
 function ciStatus(value) {
@@ -266,12 +270,12 @@ function safeDetailObject(value, feedback = false) {
   return result;
 }
 function safeDetailValue(key, value) {
-  if (key === 'sendCount') return safeInt(value);
+  if (['sendCount', 'readNumber', 'pushCount'].includes(key)) return safeInt(value);
   if (key === 'acknowledgement') return ['lost', 'received'].includes(value) ? value : undefined;
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : undefined;
   if (typeof value !== 'string') return undefined;
-  if (/sha$/i.test(key) || key === 'head') return sha(value);
+  if (/sha$/i.test(key) || key === 'head' || key === 'remoteHead') return sha(value);
   if (['actual', 'expected'].includes(key) && sha(value)) return sha(value);
   const text = value.trim();
   if (key === 'phase' && ['initial', 'post-restart'].includes(text)) return text;
@@ -288,6 +292,21 @@ function feedbackOperation(scheduleAttrs) {
   if (!binding?.workflowId || !binding.sessionId || !feedback?.key || !sha(feedback.sha)) return null;
   return JSON.stringify([binding.workflowId, binding.sessionId, binding.workspaceIdentity,
     feedback.key, feedback.sha, feedback.pr, feedback.checkUrl, feedback.summary]);
+}
+
+function publicationOperation(schedule) {
+  const [binding, candidate, repair] = payloadValues(eventAttrs(schedule).input);
+  if (!binding?.workflowId || !binding.sessionId || !sha(candidate) || !sha(repair?.previousSha) || !safeInt(repair.pr)) return undefined;
+  return JSON.stringify([binding.workflowId, binding.sessionId, binding.workspaceIdentity, binding.repository, binding.branch,
+    binding.baseBranch, repair.pr, repair.previousSha, candidate]);
+}
+
+function originalPublication(schedule, maps) {
+  if (!schedule) return undefined;
+  const operation = publicationOperation(schedule);
+  if (!operation) return undefined;
+  return [...maps.scheduled.values()].find(event => Number(eventId(event)) < Number(eventId(schedule)) &&
+    activityName(event) === 'publishCandidate' && publicationOperation(event) === operation);
 }
 
 function pairedActivityMaps(events) {
@@ -429,6 +448,19 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     decision = matches === undefined
       ? '发布返回缺少候选 SHA 或请求输入；无法判断返回 head 是否匹配。'
       : `发布返回 PR ${pr ?? '未知'} 与 SHA；返回 head${matches ? '与' : '不与'}请求候选 SHA 一致。历史未证明 adapter 内部校验规则。`;
+    const last = details?.filter(step => step.title === '核对原 PR 的发布结果').at(-1)?.output;
+    if (failureObserved && last?.head === input.previousSha && last?.readNumber) {
+      Object.assign(output, last);
+      decision = `修复候选推送后，第 ${last.readNumber} 次回读的 PR 仍显示失败 SHA，尚缺修复 SHA 的发布回执。`;
+    }
+  } else if (activity === 'reconcilePublication') {
+    const status = publicationStatus(result, input.candidateSha, input.pr);
+    const last = details?.filter(step => step.title === '核对原 PR 的发布结果').at(-1)?.output;
+    output = compact({ status, pr: safeInt(result?.pr), head: sha(result?.head), remoteHead: sha(result?.remoteHead),
+      readNumber: last?.readNumber, pushCount: last?.pushCount, sendCount: last?.sendCount });
+    decision = publicationDecision(status, result?.reason);
+    const original = originalPublication(scheduleEvent, maps);
+    if (original) related.push(eventId(original), ...(maps.terminals.get(eventId(original)) ?? []).map(eventId));
   } else if (activity === 'inspectCandidate') {
     const status = ciStatus(result?.status);
     const headSha = sha(result?.head);
@@ -493,9 +525,14 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
   else if (isKnown) decision += isSimulated
     ? ' 当前 mode/domain 标记为模拟；没有 adapter 内部规则观测。'
     : ' 没有 adapter 观测，内部规则结果未知。';
-  const terminalOutcome = type === 'ACTIVITY_TASK_COMPLETED' ? `${label}返回完成`
+  let terminalOutcome = type === 'ACTIVITY_TASK_COMPLETED' ? `${label}返回完成`
     : type === 'ACTIVITY_TASK_FAILED' ? `${label}执行失败`
       : type === 'ACTIVITY_TASK_TIMED_OUT' ? `${label}执行超时` : `${label}已取消`;
+  if (activity === 'reconcilePublication' && output.status) {
+    const read = output.readNumber ? `第 ${output.readNumber} 次回读` : '回读';
+    const outcomes = { confirmed: '已确认修复 SHA', conflict: '发现发布证据冲突', pending: '仍待核对' };
+    terminalOutcome = `${read}${outcomes[output.status]}`;
+  }
   return makeRow(event, type, {
     layer, stage: `activity-${activity}-${stageSuffix}`, title: `${label}${stageSuffix === 'completed' ? '结果' : '终态'}`,
     outcome: terminalOutcome, input, output, relatedEventIds: related, decision, evidence, details,
@@ -524,6 +561,20 @@ function projectTimerRow(event, type, timerMaps) {
     decision: startId ? `该事件关联已启动的定时器${interval === undefined ? '' : `（${interval} 秒）`}。` : '历史没有对应的定时器启动事件。',
   });
 }
+function publicationDecision(status, reason) {
+  if (status === 'confirmed') return '原 PR 与远端分支都指向修复 SHA，工作流可以继续检查 CI。';
+  if (status === 'pending') return reason === 'previous-head-visible'
+    ? '回读仍看到失败 SHA，继续等待原 PR 和分支同时确认修复 SHA。'
+    : '本次回读尚未取得足够的发布证据，继续等待核对。';
+  if (status === 'conflict') {
+    const reasons = { 'pr-closed': '原 PR 已关闭', 'pr-binding': 'PR 绑定不匹配', 'branch-missing': '远端分支缺失',
+      'unexpected-head': 'PR 或分支出现意外 SHA', 'binding-or-scope': '候选绑定或变更范围不匹配',
+      'base-diverged': '修复候选未包含目标分支的当前基线' };
+    return `${Object.hasOwn(reasons, reason) ? reasons[reason] : '发布证据冲突'}，需要人工核对。`;
+  }
+  return '本次核对没有返回可验证的发布结果。';
+}
+
 function projectUpdateRow(event, type, eventById) {
   const attrs = eventAttrs(event);
   if (type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' || type === 'WORKFLOW_EXECUTION_UPDATE_ADMITTED' || type === 'WORKFLOW_EXECUTION_UPDATE_REJECTED') {
@@ -531,14 +582,15 @@ function projectUpdateRow(event, type, eventById) {
     const args = payloadValues(request.args);
     const approval = isObject(args[0]) ? args[0] : {};
     const updateName = validName(request.name);
+    const acceptedOutcomes = { reconcileFeedback: '反馈核对请求已接受', reconcilePublication: '发布核对请求已接受', approve: '审批更新已接受' };
     const linked = type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED'
       ? [...eventById.entries()].find(([, candidate]) => canonicalType(candidate) === 'WORKFLOW_EXECUTION_UPDATE_COMPLETED' && String(eventAttrs(candidate).acceptedEventId) === eventId(event))
       : undefined;
     return makeRow(event, type, {
       layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title: '工作流更新',
-      outcome: type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' ? (updateName === 'reconcileFeedback' ? '反馈核对请求已接受' : '审批更新已接受')
+      outcome: type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' ? (Object.hasOwn(acceptedOutcomes, updateName) ? acceptedOutcomes[updateName] : '更新已接受')
         : type === 'WORKFLOW_EXECUTION_UPDATE_REJECTED' ? '更新已拒绝' : '更新已进入处理',
-      input: compact({ updateName, candidateSha: updateName === 'reconcileFeedback' ? sha(args[0]) : undefined, approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
+      input: compact({ updateName, candidateSha: sha(args[0]), approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
       output: compact({ updateName }), relatedEventIds: linked ? [eventId(linked[1])] : [],
       decision: updateName === 'approve'
         ? 'Temporal 历史记录 approve 更新的接受/处理状态及可解码的候选 SHA；不暴露 decisionId，也不推断未记录的校验细节。'
@@ -554,14 +606,17 @@ function projectUpdateRow(event, type, eventById) {
   const outcome = attrs.outcome?.success;
   const updateResult = resultValue(outcome);
   const updateFailure = attrs.outcome?.failure;
+  const publication = request.name === 'reconcilePublication';
+  const status = publication ? publicationStatus(updateResult, args[0], updateResult?.pr)
+    : request.name === 'reconcileFeedback' ? feedbackReceiptStatus(updateResult) : undefined;
   return makeRow(event, type, {
     layer: 'engine', stage: 'workflow-execution-update-completed', title: '工作流更新处理完成',
     outcome: updateFailure ? '更新处理失败' : '更新处理成功',
-    input: compact({ updateName: validName(request.name), candidateSha: request.name === 'reconcileFeedback' ? sha(args[0]) : undefined, approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
+    input: compact({ updateName: validName(request.name), candidateSha: sha(args[0]), approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
     output: compact({ mergeSha: sha(updateResult?.mergeSha), success: !updateFailure,
-      status: request.name === 'reconcileFeedback' ? feedbackReceiptStatus(updateResult) : undefined }),
+      status, head: publication ? sha(updateResult?.head) : undefined, remoteHead: publication ? sha(updateResult?.remoteHead) : undefined }),
     relatedEventIds: acceptedId ? [acceptedId] : [],
-    decision: updateFailure ? '更新失败；失败详情已省略。' : request.name === 'reconcileFeedback'
+    decision: updateFailure ? '更新失败；失败详情已省略。' : publication ? publicationDecision(status, updateResult?.reason) : request.name === 'reconcileFeedback'
       ? 'Workflow 返回本次反馈核对结果。' : updateResult?.mergeSha
       ? `更新返回合并 SHA ${sha(updateResult.mergeSha)}。`
       : '更新已完成，但历史未包含可验证的合并 SHA。',
@@ -702,6 +757,35 @@ function feedbackRecoveryRow(observation, maps, events) {
   });
 }
 
+// Enrich the first workflow task completed by the replacement Worker, keeping its event ID and position.
+function publicationReplayRow(facts, maps, events) {
+  const startEvent = events.find(event => canonicalType(event) === 'WORKFLOW_EXECUTION_STARTED');
+  if (!startEvent || !facts.previousWorkerIdentity || !facts.workerIdentity || facts.previousWorkerIdentity === facts.workerIdentity ||
+      facts.phase !== 'awaiting-publication-reconciliation' || !fingerprint(facts.runId)) return null;
+  const start = eventAttrs(startEvent);
+  const [binding] = payloadValues(start.input);
+  if (!binding?.workflowId || binding.workflowId !== facts.workflowId || start.originalExecutionRunId !== facts.runId) return null;
+  const readback = [...maps.scheduled.values()].find(event => activityName(event) === 'reconcilePublication' &&
+    eventAttrs(event).activityId === facts.readbackActivityId);
+  const original = originalPublication(readback, maps);
+  if (!original) return null;
+  const failure = (maps.terminals.get(eventId(original)) ?? []).find(event =>
+    canonicalType(event) === 'ACTIVITY_TASK_FAILED' && eventAttrs(event).identity === facts.previousWorkerIdentity);
+  if (!failure || !readback) return null;
+  const resumed = events.find(event => canonicalType(event) === 'WORKFLOW_TASK_COMPLETED' &&
+    Number(eventId(event)) > Number(eventId(failure)) && Number(eventId(event)) < Number(eventId(readback)) &&
+    eventAttrs(event).identity === facts.workerIdentity);
+  if (!resumed) return null;
+  return makeRow(resumed, canonicalType(resumed), {
+    layer: 'engine', stage: 'publication-worker-replay', title: '重启 Worker 并核对原 PR', outcome: '原 Run 继续等待发布回执',
+    input: activityInput('reconcilePublication', eventAttrs(readback)),
+    decision: '新 Worker 接手同一 Run。场景查询仍为待核对，下一次核对只读取原 PR 与远端分支。',
+    output: compact({ workerRestarted: true, sameRun: true, runFingerprint: fingerprint(facts.runId), phase: facts.phase,
+      pushCount: safeInt(facts.pushCount), sendCount: safeInt(facts.sendCount) }),
+    relatedEventIds: [eventId(startEvent), eventId(original), eventId(failure), eventId(readback)], evidence: 'scenario',
+  });
+}
+
 /** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
 export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations } = {}) {
   const ordered = orderEvents(history?.events);
@@ -723,8 +807,16 @@ export function projectLayerTrace({ history, state, environment, scenario, adapt
     rows.push(row);
   }
   for (const observation of Array.isArray(recoveryObservations) ? recoveryObservations : []) {
-    const row = feedbackRecoveryRow(observation, maps, events);
-    if (row) rows.push(row);
+    if (observation?.kind === 'publication-worker-replay') {
+      const replay = publicationReplayRow(observation, maps, events);
+      if (replay) {
+        const index = rows.findIndex(row => row.eventId === replay.eventId && row.stage === 'workflow-task-completed');
+        if (index >= 0) rows[index] = replay;
+      }
+    } else {
+      const row = feedbackRecoveryRow(observation, maps, events);
+      if (row) rows.push(row);
+    }
   }
   let phase = safePhase(state?.phase);
   if (phase === null) {

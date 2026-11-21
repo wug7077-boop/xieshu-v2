@@ -2,6 +2,21 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 同一 Run 核对返修发布 · 2026-11-21
+
+主线基准 `0d4b0fedbf2427a0d0d4bdd7c037f235753ea4eb` 与功能候选 `9bb5f58b62e45115c0ad0e20a30be19a01cd6d77` 在轮次 `2026-11-21T15-28-41-596Z-7ec40bdc` 各运行五个场景，全部通过。原有四个场景的业务轨迹一致。新增的「返修发布回读」在第 7 个业务步骤首次分叉，基准在五次旧 SHA 后结束，候选保持原 Run，第六次读到旧 SHA 仍返回 `pending`。[在工作台查看返修发布回读](http://127.0.0.1:4330/xieshu/experiments/?run=9562ac56cdd4cf644dfff298f6e44d3b&scenario=publish-repair-readback&layer=all)
+
+| 候选事件 | 本轮观察 |
+|---|---|
+| #39 | 推送前的 PR 绑定核对单列。向临时 Git 远端推送修复候选后，第 1 至第 5 次 PR 回读都得到失败 SHA，Run 进入待核对。 |
+| #47、#55 | 新 Worker 接手原 Run。CLI 第 6 次核对仍读到旧 PR 头，Git 分支已是修复 SHA。反馈和修复推送累计各 1 次，修复候选尚未开始 CI。 |
+| #67、#74 | 第 7 次 PR 回读看到修复 SHA，原 PR 和 Git 分支同时确认，随后才检查修复候选的 CI。 |
+| #84、#90、#95 | 对修复 SHA 的批准通过合并前复核，取得模拟合并回执并返回 `merged`。 |
+
+本轮实际运行 Temporal、交付核对命令、发布与回读适配器，以及临时 Git 远端。GitHub 回应、Orca 消息传输和合并由夹具提供。原始记录在共享 Git 目录的 `experiments/2026-11-21T15-28-41-596Z-7ec40bdc/`，两侧 `publish-repair-readback.json` 含完整历史及读取次序，本地 `verification.json` 汇总七次回读、各次写入计数和历史重放结果。
+
+`npm test` 通过 81 项。用独立 clone 推进目标分支的回归覆盖了 PR 关闭、目标基线分叉和临时读取失败。旧版四个固定场景、试点 #4 的 51 个事件和试点 #5 两个 Run 的 195、223 个事件均已离线重放。[发布适配器回归](../test/github-publish-recovery.test.mjs) · [交付 CLI](../README.md#单-pr-自动交付)
+
 ## 真实返修试点 · 原 PR 发布回读 · 2026-11-21
 
 试点任务 `v2-claude-sum-type-repair-01` 用 `npm run task` 绑定一个 Orca Claude 会话。在同一个 PR 上，首个候选用失败断言复现了 `sumIterable([1, "2"])` 静默拼接字符串的问题。原会话收到 CI 反馈后提交了类型检查。两个提交分别从干净归档执行测试，H1 的新增断言失败，H2 的七项测试全过。[试点 PR #5](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/5) · [H1 的红灯](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44906076991) · [H2 的绿灯](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44906149644)
@@ -10,6 +25,10 @@
 |---|---|
 | 首次 `01a1fe29-b90c-7444-a796-c5b0c47bf85f`，产品版本 `ef22364` | #101 确认 PR #5 指向 H1 `1d60f5b258498029f20f5caa874f56ef60314b9f`。#122、#124 向绑定会话发送失败反馈并取得消息回执。#185 读到 H2 `232a33d180eb06587b7871e2aefed5bb64126401`。#191 发布后即时回读失败，#195 以 `reconciliation-required` 结束。当时的错误未记录 GitHub 返回的具体 SHA。随后从 Git 远端和 GitHub PR 均读到 H2。 |
 | 续办 `054aa173-80d7-46d0-af41-a335b9e49466`，产品版本 `cb556f9` | 保留首个 Run 的完整历史，从 #188 的 Workflow Task 续办。新 Run 的 #194 携带原 PR、H1 和 H2，#196 确认原 PR 已是 H2，#202 读到对应 CI 通过，随后等待人工批准。到这一等待点，操作记录包含四次 GitHub GET、零次 Git 推送、零次 GitHub 写入和零次 Orca 反馈发送。 |
+
+人工批准后，续办 Run 的 #209 接受 PR #5 与完整 H2 的决定，#212 复核该 SHA 的 CI，#218 取得 GitHub 合并回执，#222 完成批准请求，#223 返回 `merged`。这次续办对 GitHub 执行了一次合并写入。试点合并提交为 `8817e8126b7e81b438d75b443e05c9d0b5dd703f`。协枢产品 PR #11 已把原会话反馈核对与原 PR 发布回读修复合入 `main`，合并提交为 `0d4b0fedbf2427a0d0d4bdd7c037f235753ea4eb`。[试点合并](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/8817e8126b7e81b438d75b443e05c9d0b5dd703f) · [产品合并](https://github.com/wug7077-boop/xieshu-v2/commit/0d4b0fedbf2427a0d0d4bdd7c037f235753ea4eb) · [产品候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44907370294)
+
+合入后的主线轮次 `2026-11-21T13-30-00-490Z-a19158d9` 对照 `3b7c3dd` 与 `0d4b0fe`。四个固定场景通过，回执丢失场景在第 5 步由结束变为等待核对，其余三个场景的业务步骤一致。归档的 manifest 和报告与 Actions 产物逐字节一致。试点合并树与获批候选的文件树相同，七项测试通过，续办 Run 的 223 个事件已离线重放。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44909126476) · [永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/f935a5fc55c2e4698ed5ff3c42e550e8e75196c0/runs/0d4b0fedbf2427a0d0d4bdd7c037f235753ea4eb/44909126476-1/manifest.json)
 
 操作员工作树的 `.xieshu/signoff/v2-claude-sum-type-repair-01/` 保存 `history-interim.json`、`history-recovered.json`、`recovery-commands.jsonl` 和 `recovered-evidence.json`。实际续办前，用独立数据库副本验证了同一检查点只会重新调度 H2 的发布。首个 Run 的 195 个事件已用更新后的 Workflow 离线重放。
 
@@ -83,8 +102,8 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 试验能说明什么
 
-当前四场景实际运行 Temporal，并覆盖受测版本的 Orca 候选读取与反馈发送适配器及合并门禁。Git、Orca、GitHub 的外部响应及人工批准输入使用本地夹具。真实返修试点另有独立的 GitHub 证据。旧的精简归档只展示当时保存的业务摘要。调试模块最初提出的流程定义静态对比仍是设计资料；已交付的工作台聚焦实际执行轨迹。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+当前五个场景实际运行 Temporal，覆盖受测版本的 Orca 候选读取、反馈发送和合并门禁。返修发布回读场景另运行受测 GitHub 适配器，用临时 Git 远端执行修复提交的推送。Orca 与 GitHub 外部响应、批准和合并使用试验夹具。真实返修试点另有独立的 GitHub 证据。旧的精简归档只展示当时保存的业务摘要。调试模块最初提出的流程定义静态对比仍是设计资料；已交付的工作台聚焦实际执行轨迹。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
 
 ## 下一步建议
 
-本候选通过主线审查后，阶段②的下一项是用现行入口签收一笔真实返修单，把失败候选、回原会话修复、批准新 SHA 与 GitHub 合并回读留在同一份运行证据中。多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，按后续阶段单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
+真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，按后续阶段单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
