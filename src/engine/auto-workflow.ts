@@ -1,0 +1,169 @@
+import {
+  ApplicationFailure,
+  allHandlersFinished,
+  condition,
+  defineQuery,
+  defineUpdate,
+  proxyActivities,
+  setHandler,
+  sleep,
+} from '@temporalio/workflow';
+
+type AutoInput = {
+  workflowId: string;
+  repository: string;
+  branch: string;
+  baseBranch: string;
+  workspaceIdentity: string;
+  sessionId: string;
+  baseSha: string;
+  maxRepairs?: number;
+};
+type Candidate = { sha: string; reportId: string };
+type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
+type Feedback = { key: string; sha: string; pr: number; checkUrl: string | null; summary: string };
+type Approval = { repository: string; pr: number; sha: string; decisionId: string };
+type State = {
+  phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
+  attempt: number; feedback: string | null; mergeSha: string | null;
+};
+
+const query = defineQuery<State>('state');
+const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
+const readActivities = proxyActivities<{
+  readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
+  inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
+}>({
+  // Inherit the workflow's unique queue. Schedule-to-start timeout is
+  // non-retryable, so the workflow reissues safe reads after a bounded wait.
+  scheduleToStartTimeout: '10 seconds', startToCloseTimeout: '30 seconds',
+  retry: { maximumAttempts: 1 },
+});
+const writeActivities = proxyActivities<{
+  publishCandidate(input: AutoInput, sha: string): Promise<{ pr: number; head: string }>;
+  sendFeedback(input: AutoInput, feedback: Feedback): Promise<{ messageId: string }>;
+  mergeCandidate(input: AutoInput & { approval: Approval }, pr: number, sha: string): Promise<{ mergeSha: string }>;
+}>({
+  // Inherit the workflow's unique queue. Without a schedule-to-start timeout,
+  // writes stay queued while a worker is temporarily offline.
+  startToCloseTimeout: '2 minutes',
+  // A timed-out write has an unknown outcome. Never let Temporal replay it automatically.
+  retry: { maximumAttempts: 1 },
+});
+const CANDIDATE_POLL = '5 seconds';
+const CI_POLL = '10 seconds';
+const SHA = /^[0-9a-f]{40}$/i;
+
+async function recoverableRead<T>(read: () => Promise<T>, poll: string): Promise<T> {
+  for (;;) {
+    try {
+      return await read();
+    } catch {
+      // A read error, including a non-retryable schedule-to-start timeout,
+      // does not make this candidate terminal. Reissue it after a bounded wait.
+      await sleep(poll);
+    }
+  }
+}
+
+function validInput(x: AutoInput): boolean {
+  return !!x && [x.workflowId, x.repository, x.branch, x.baseBranch, x.workspaceIdentity, x.sessionId].every(v => typeof v === 'string' && !!v.trim()) &&
+    typeof x.baseSha === 'string' && SHA.test(x.baseSha) &&
+    (x.maxRepairs === undefined || (Number.isInteger(x.maxRepairs) && x.maxRepairs >= 0 && x.maxRepairs <= 5));
+}
+function safeUrl(value?: string | null): string | null {
+  if (!value) return null;
+  try { const u = new URL(value); u.username = ''; u.password = ''; return u.toString(); } catch { return null; }
+}
+
+/** Automatic candidate discovery and bounded repair loop. Existing singlePrWorkflow remains unchanged. */
+export async function autoSinglePr(input: AutoInput): Promise<State> {
+  if (!validInput(input)) throw new Error('Invalid autoSinglePr input');
+  const maxRepairs = input.maxRepairs ?? 1;
+  const state: State = { phase: 'discovering-candidate', sha: null, pr: null, checkUrl: null, attempt: 0, feedback: null, mergeSha: null };
+  let previousSha = input.baseSha;
+  let currentReport: string | null = null;
+  let approvalUsed = false;
+  setHandler(query, () => ({ ...state }));
+  setHandler(approve, async decision => {
+    approvalUsed = true;
+    state.phase = 'rechecking-for-merge';
+    try {
+      // Re-read the final CI verdict immediately before the sole merge write.
+      const check = await recoverableRead(() => readActivities.inspectCandidate(input, state.pr!, state.sha!), CI_POLL);
+      state.checkUrl = safeUrl(check.checkUrl);
+      if (check.status !== 'passed' || check.head !== state.sha) throw new Error('Final CI readback no longer passes for the approved SHA');
+      state.phase = 'merging';
+      const result = await writeActivities.mergeCandidate({ ...input, approval: decision }, state.pr!, state.sha!);
+      state.mergeSha = result.mergeSha;
+      state.phase = 'merged';
+      return { mergeSha: result.mergeSha };
+    } catch {
+      state.phase = 'reconciliation-required';
+      throw new Error('Merge outcome or final readback requires reconciliation; no automatic merge retry');
+    }
+  }, { validator: decision => {
+    if (state.phase !== 'awaiting-approval' || approvalUsed || !state.sha || !state.pr || !decision ||
+      decision.repository !== input.repository || decision.pr !== state.pr || decision.sha !== state.sha ||
+      typeof decision.decisionId !== 'string' || !decision.decisionId.trim()) {
+      throw ApplicationFailure.nonRetryable('Approval does not exactly match the current candidate', 'InvalidApproval');
+    }
+  }});
+
+  while (state.phase !== 'merged' && state.phase !== 'reconciliation-required' && state.phase !== 'repair-budget-exhausted') {
+    if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate') {
+      const candidate = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
+      if (!candidate || !SHA.test(candidate.sha) || candidate.sha.toLowerCase() === previousSha.toLowerCase() || !candidate.reportId || candidate.reportId === currentReport) {
+        await sleep(CANDIDATE_POLL);
+        continue;
+      }
+      currentReport = candidate.reportId;
+      state.sha = candidate.sha;
+      state.attempt += 1;
+      state.feedback = null;
+      state.checkUrl = null;
+      state.phase = 'publishing';
+      try {
+        const published = await writeActivities.publishCandidate(input, candidate.sha);
+        if (!Number.isSafeInteger(published.pr) || published.pr < 1 || published.head !== candidate.sha) throw new Error('Published PR/head did not match candidate');
+        state.pr = published.pr;
+        state.phase = 'checking-ci';
+      } catch {
+        // A timed-out write can have committed remotely; reconcile explicitly.
+        state.phase = 'reconciliation-required';
+        break;
+      }
+    }
+    if (state.phase === 'checking-ci') {
+      const check = await recoverableRead(() => readActivities.inspectCandidate(input, state.pr!, state.sha!), CI_POLL);
+      state.checkUrl = safeUrl(check.checkUrl);
+      if (check.head !== state.sha || check.status === 'stale') { state.phase = 'reconciliation-required'; break; }
+      if (!['pending', 'failed', 'passed'].includes(check.status)) { state.phase = 'reconciliation-required'; break; }
+      if (check.status === 'pending') { await sleep(CI_POLL); continue; }
+      if (check.status === 'passed') { state.phase = 'awaiting-approval'; continue; }
+      if (state.attempt > maxRepairs) { state.phase = 'repair-budget-exhausted'; break; }
+      const key = `${input.workflowId}:${state.sha}:${state.checkUrl ?? 'no-check-url'}`;
+      state.phase = 'sending-feedback';
+      try {
+        const sent = await writeActivities.sendFeedback(input, {
+          key, sha: state.sha!, pr: state.pr!, checkUrl: state.checkUrl,
+          summary: check.summary || `CI failed for ${state.sha}`,
+        });
+        state.feedback = sent.messageId;
+        previousSha = state.sha!;
+        state.phase = 'awaiting-repair-candidate';
+      } catch {
+        // Never repeat a write whose network result is ambiguous.
+        state.phase = 'reconciliation-required';
+        break;
+      }
+    }
+    if (state.phase === 'awaiting-approval' || state.phase === 'rechecking-for-merge' || state.phase === 'merging') {
+      await condition(() => state.phase === 'merged' || state.phase === 'reconciliation-required');
+    }
+  }
+  // An approval Update owns the merge work. Do not return while it is still in
+  // flight, even if it already changed the visible phase to a terminal state.
+  await condition(allHandlersFinished);
+  return { ...state };
+}

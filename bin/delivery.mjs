@@ -72,7 +72,9 @@ async function main(argv) {
     const [workflowId] = args;
     return withClient(async (client) => {
       const handle = client.workflow.getHandle(workflowId);
-      return { workflowId, state: await handle.query('state') };
+      const description = await handle.describe();
+      const state = description.status.name === 'COMPLETED' ? await handle.result() : await handle.query('state');
+      return { workflowId, state };
     });
   }
   if (command === 'event' && args.length === 3) {
