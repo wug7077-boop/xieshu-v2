@@ -10,7 +10,7 @@
 |---|---|
 | 真实交付 | 哪个任务、工作区和会话产生了这个候选？哪项检查覆盖它？谁批准了哪个 PR 的哪个 SHA？托管端最后确认了什么？ |
 | 产品迭代 | 用同一组场景运行两个已提交的产品版本，模式层、领域层或引擎层的哪一步最先不同？人和 agent 能否从同一记录核对输入、判断、输出与事件号？ |
-| 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于回看已签收任务的会话、候选、批准与合并证据。真实交付由操作员通过交付 CLI 执行。 |
+| 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于观察在途任务的等待状态，回看会话、候选、批准与合并证据。真实交付由操作员通过交付 CLI 执行。 |
 
 本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 保留业务规则、反例和既有任务。多切片并发、lead 更换和跨主题工作树排他分别按后续阶段验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/architecture.md)
 
@@ -121,6 +121,14 @@ npm run workbench -- --profile observe --port 4329
 
 选择一行后，右栏保留事件的来源、精确时间、类型和全部已公开字段。完整 Temporal 历史还可按输入、判断、输出回看步骤，点击关联事件核对前因后果。展开「查看事件投影 JSON」可核对页面使用的数据，复制事件链接可直达该事件及当前筛选。在窄屏上用「任务」「事件轨迹」「事件详情」切换。[试点 PR #4 的合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
 
-任务列表来自当前版本的 `docs/history/*-signoff.json`。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
+观察正在交付的任务时，让工作台连接交付 CLI 使用的 Temporal 服务。例如，在运行 `npm run task` 的机器上启动只读工作台：
+
+```sh
+npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:7233
+```
+
+启动器也接受 `TEMPORAL_ADDRESS`。打开「真实交付」，刷新后即可看到该服务中的协枢任务。任务详情随运行显示 PR、候选完整 SHA、CI 及当前等待状态。事件直链的 `runId` 和事件号共同标识一次执行中的事件。任务入口可查看最新执行。连接中断时仍可打开本地签收记录。
+
+已签收的任务来自当前版本的 `docs/history/*-signoff.json`。同一 Workflow 在列表中占一行，同一 Run 已有归档时优先使用签收证据。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 
 `npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/architecture.md#dsh-插件装配)

@@ -1,0 +1,115 @@
+{
+  "workflowId": "v2-claude-iterator-close-01",
+  "runId": "01a1ff6f-891b-77c5-bce8-215f0c993350",
+  "controllerCommit": "89c689aff9abdd3aa5e728047dd8a811701c78c1",
+  "entrypoint": "npm run task",
+  "profile": "profiles/pilot.json",
+  "profileDigest": "43d2c902036bd66b3fd3357eb0ba6bfe3b8aebc1871c2624a7b5d9448d80faea",
+  "binding": {
+    "agent": "claude",
+    "sessionKind": "structured",
+    "prompt": "journaled",
+    "branch": "feat/pilot-iterator-close",
+    "initialHead": "8817e8126b7e81b438d75b443e05c9d0b5dd703f",
+    "sessionFingerprint": "3f83b9778c3a",
+    "workspaceFingerprint": "175e148d743b"
+  },
+  "repository": "wug7077-boop/xieshu-v2-pilot",
+  "pr": "https://github.com/wug7077-boop/xieshu-v2-pilot/pull/6",
+  "targetBranch": "main",
+  "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+  "ci": "https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44937548344",
+  "requiredJob": "candidate-test",
+  "decisionId": "pilot-6-72487e4-user-approval",
+  "mergeSha": "c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a",
+  "eventCount": 139,
+  "events": [
+    {
+      "eventId": 1,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "workflowType": "autoSinglePr"
+    },
+    {
+      "eventId": 95,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activity": "readCandidate",
+      "scheduledEventId": 93,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0"
+    },
+    {
+      "eventId": 101,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activity": "publishCandidate",
+      "scheduledEventId": 99,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "pr": 6,
+      "head": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0"
+    },
+    {
+      "eventId": 118,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activity": "inspectCandidate",
+      "scheduledEventId": 116,
+      "pr": 6,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "head": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "status": "passed"
+    },
+    {
+      "eventId": 125,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "update": "approve",
+      "pr": 6,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "decisionId": "pilot-6-72487e4-user-approval"
+    },
+    {
+      "eventId": 128,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activity": "inspectCandidate",
+      "scheduledEventId": 126,
+      "pr": 6,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "head": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "status": "passed"
+    },
+    {
+      "eventId": 134,
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activity": "mergeCandidate",
+      "scheduledEventId": 132,
+      "pr": 6,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "mergeSha": "c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a"
+    },
+    {
+      "eventId": 138,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "update": "approve",
+      "pr": 6,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "decisionId": "pilot-6-72487e4-user-approval",
+      "acceptedEventId": 125,
+      "mergeSha": "c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a"
+    },
+    {
+      "eventId": 139,
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+      "phase": "merged",
+      "pr": 6,
+      "candidateSha": "72487e4f7289b71b98812d70ff8b63f6a82dcbd0",
+      "mergeSha": "c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a"
+    }
+  ],
+  "offlineReplay": "passed",
+  "rawEvidenceSha256": {
+    "orca-create.json": "835d5d04a1751465d13f65404402a2aed31c7562f6effcecc3aa1356a516b351",
+    "session-candidate.json": "df74573b10de48fca802885d12cd91fc889a59abe9c0c18ab1daa2131e16532f",
+    "candidate-ci.json": "c6db01a3cf5b1ad749ca54d9ec6f72c10be141c367112125b3726032c7eff59a",
+    "history-final.json": "67b56897ad384eea495d582821126293c7ac09c2a324516530682e16328a77a7",
+    "state-final.json": "8b85ba29cb437f80e8dc7c2ae24a650ba14af26f06b66b81548578c45fcc8540",
+    "describe-final.json": "73e8c37b47965e0503e763d088b411db939834a13d1d14a1690aa3c126a38067",
+    "github-final.json": "44e9919278607f9f7fd428aca13e646646d35c57df09a05013108e6a5f0a5ed3",
+    "workflow-approval.json": "902d651a332e90d5c72d6b1f4c6fa03dfba00626315a9ca20403f0836575e019"
+  }
+}

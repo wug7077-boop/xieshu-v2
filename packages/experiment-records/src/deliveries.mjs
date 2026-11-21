@@ -294,7 +294,7 @@ function epochNanoseconds(time) {
   return BigInt(milliseconds) * 1_000_000n + BigInt(fraction.padEnd(9, '0').slice(3, 9));
 }
 
-function orderedTimeline(rows) {
+export function orderedTimeline(rows) {
   const stamped = rows.map((row) => ({ row, stamp: epochNanoseconds(row.time) }));
   stamped.sort((a, b) => {
     if (a.stamp === b.stamp) return 0;

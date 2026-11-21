@@ -31,7 +31,7 @@ export function createHandler(
       ) {
         return json(403, { error: '请从本机工作台地址访问' });
       }
-      const { pathname } = new URL(req.url, origin);
+      const { pathname, searchParams } = new URL(req.url, origin);
       if (pathname === mount) {
         res.writeHead(308, { location: mount + '/' });
         res.end();
@@ -89,11 +89,13 @@ export function createHandler(
       }
       const parts = route.split('/');
       if (parts[0] === 'api' && parts[1] === 'deliveries') {
-        if (parts.length === 2) return json(200, await records.deliveries.list());
+        if (parts.length === 2) return json(200, searchParams.get('withStatus') === '1'
+          ? await records.deliveries.listWithStatus() : await records.deliveries.list());
+        const runId = searchParams.get('runId') ?? undefined;
         if (parts.length === 3 && parts[2])
-          return json(200, await records.deliveries.read(parts[2]));
+          return json(200, await records.deliveries.read(parts[2], runId));
         if (parts.length === 5 && parts[3] === 'events')
-          return json(200, await records.deliveries.event(parts[2], parts[4]));
+          return json(200, await records.deliveries.event(parts[2], parts[4], runId));
       }
       if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'compare') {
         return json(200, await records.compare(parts[2], parts[3], parts[4]));
@@ -112,7 +114,7 @@ export function createHandler(
       }
       return json(404, { error: '路径不存在' });
     } catch (error) {
-      const status = [400, 404, 409, 413, 422].includes(error.status)
+      const status = [400, 404, 409, 413, 422, 503].includes(error.status)
         ? error.status
         : 500;
       return json(status, {

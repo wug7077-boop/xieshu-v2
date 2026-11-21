@@ -2,6 +2,14 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 在途真实交付观察 · 试点 PR #6 从等待批准到合并回读 · 2026-11-22
+
+产品候选 `f394f08` 在观察配置下接入交付 CLI 使用的 Temporal。基准工作台依靠已签收任务索引；候选工作台在试点 PR #6 等待批准时，已从原 Run 展示了这笔真实任务。独立 Claude 会话给 `sumIterable` 补上了遇到非数字时关闭生成器的回归测试。任务 `v2-claude-iterator-close-01` 的 Run 为 `01a1ff6f-891b-77c5-bce8-215f0c993350`。#95 取得候选，#101 确认 PR #6 指向 `72487e4f7289b71b98812d70ff8b63f6a82dcbd0`，#118 读到该 SHA 的 CI 通过。浏览器从任务详情能点回同一 Run 的候选和 CI 事件。此处记录批准前的实测。[产品 PR #20](https://github.com/wug7077-boop/xieshu-v2/pull/20) · [试点 PR #6](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/6) · [候选检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44937548344) · [工作台事件 #118](http://127.0.0.1:4370/xieshu/experiments/deliveries?delivery=v2-claude-iterator-close-01&runId=01a1ff6f-891b-77c5-bce8-215f0c993350&event=118)
+
+本机 123 项测试和架构检查通过。真实 Cordis 宿主卸载、重新装配记录服务后仍能读取 #118；连接不可用时仍能打开本地签收记录。另以历史试点 PR #4 的完整原件校验已完成运行的投影，合并回执为 #46。本地固定试验轮次 `2026-11-21T18-59-10-545Z-80ab60d8` 对照 `89c689a` 与 `f394f08`，两侧各五个场景通过，首次业务差异均为空。[固定试验对照](http://127.0.0.1:4370/xieshu/experiments/?run=ebafa83d1bd80d18344e3f8008328b30) · [云端试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44938514626)
+
+用户批准 PR #6 的上述完整候选后，原 Run 的 #125 接受该决定，#128 复核同一 SHA 的 CI，#134 取得 GitHub 合并回执，#138 完成批准请求，#139 返回 `merged`。GitHub 确认已合入试点仓 `main`，合并提交 `c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a` 的文件树与获批候选一致。合并树的 8 项测试通过，139 个 Temporal 事件完整离线重放通过。写入签收索引前后，工作台均列出同一笔任务；归档后仍能用原 Run 回看 #118 和 #134，并能展开 GitHub 原件的合并记录。[签收索引](history/claude-iterator-close-signoff.json) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a) · [工作台回执 #134](http://127.0.0.1:4370/xieshu/experiments/deliveries?delivery=v2-claude-iterator-close-01&runId=01a1ff6f-891b-77c5-bce8-215f0c993350&event=134)
+
 ## 观察与试验两种 DSH 配置 · PR #19 合入 · 2026-11-22
 
 GitHub 将批准的候选 `5d9c02b94c1d7eb07d5ef493ddc7bce8fed5ae1b` 合入 `main`，合并提交为 `51e04bb1875dbe908f0aaaf6eda127d5bd754956`，文件树与候选一致。主线轮次 `2026-11-21T18-37-53-672Z-ac06c4ca` 对照合并前的 `00e04e7` 与合并后的 `51e04bb`，两侧各五个固定场景全部通过，五项均无首次业务差异。[候选检查](https://github.com/wug7077-boop/xieshu-v2/pull/19/checks) · [主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44936559172) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/9234d07809a95774f01309cc4605409c1dda9690/runs/51e04bb1875dbe908f0aaaf6eda127d5bd754956/44936559172-1/manifest.json)

@@ -22,10 +22,11 @@
       <div class="page-heading">
         <div>
           <h1>真实交付</h1>
-          <p>回看已签收任务的会话绑定、候选检查、人工批准和合并回执。</p>
+          <p>查看任务的会话绑定、候选检查、人工批准和合并回执。</p>
         </div>
+        <button id="refresh-deliveries" class="refresh" type="button">刷新最新状态</button>
       </div>
-      <p id="delivery-notice" class="notice" role="status">正在读取签收记录…</p>
+      <p id="delivery-notice" class="notice" role="status">正在读取交付记录…</p>
       <section
         id="delivery-record"
         class="delivery-panel"
@@ -35,6 +36,9 @@
         <div class="delivery-title">
           <h2 id="task-heading"></h2>
           <span id="delivery-phase"></span>
+          <label id="run-selector" hidden>运行
+            <select id="delivery-run" aria-label="选择运行"></select>
+          </label>
         </div>
         <div class="delivery-facts">
           <section>

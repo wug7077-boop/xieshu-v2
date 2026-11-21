@@ -1,0 +1,292 @@
+import { Client, Connection } from '@temporalio/client';
+import { historyToJSON } from '@temporalio/common/proto-utils';
+import { createHash } from 'node:crypto';
+import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
+import {
+  projectDeliveryEvent,
+  temporalEventDetail,
+  temporalTimeline,
+} from './delivery-event.mjs';
+import { orderedTimeline } from './deliveries.mjs';
+
+const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
+const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const SHA = /^[a-f\d]{40}$/i;
+const HASH = /^[a-f\d]{64}$/i;
+const REPOSITORY = /^[a-zA-Z0-9][\w-]*\/[a-zA-Z0-9][\w.-]*$/;
+const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
+const RPC_DEADLINE_MS = 4_000;
+
+function problem(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function workflowId(value) {
+  if (typeof value !== 'string' || !WORKFLOW_ID.test(value))
+    throw problem(404, '没有此交付');
+  return value;
+}
+
+function timestamp(value) {
+  return value instanceof Date && Number.isFinite(value.getTime())
+    ? value.toISOString()
+    : null;
+}
+
+function decode(value) {
+  try {
+    const item = value?.payloads?.[0];
+    if (item?.metadata?.encoding !== 'anNvbi9wbGFpbg==' || typeof item.data !== 'string') return null;
+    return JSON.parse(Buffer.from(item.data, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function inputFor(info, history, expectedId) {
+  const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
+  const input = decode(start?.input);
+  const valid = info.workflowId === expectedId &&
+    info.type === 'autoSinglePr' &&
+    info.taskQueue === 'xieshu-v2-' + expectedId &&
+    start?.workflowType?.name === 'autoSinglePr' &&
+    start.taskQueue?.name === info.taskQueue &&
+    input?.workflowId === expectedId &&
+    typeof input.repository === 'string' && REPOSITORY.test(input.repository) &&
+    typeof input.branch === 'string' && BRANCH.test(input.branch) &&
+    typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
+    typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
+    RUN_ID.test(input.sessionId) &&
+    typeof input.baseSha === 'string' && SHA.test(input.baseSha) &&
+    (HASH.test(input.profileDigest) || (input.profileDigest === undefined &&
+      input.repository === 'wug7077-boop/xieshu-v2-pilot' && input.baseBranch === 'main' &&
+      input.workspaceIdentity.startsWith('wt2:') && input.maxRepairs === undefined));
+  return valid ? input : null;
+}
+
+function safeRows(history) {
+  const events = [];
+  for (const event of history.events ?? []) {
+    try {
+      events.push(projectDeliveryEvent(history, event.eventId));
+    } catch (error) {
+      if (error.status !== 422) throw error;
+    }
+  }
+  return events;
+}
+
+function runSummary(info) {
+  return { runId: info.runId, status: info.status.name, startedAt: timestamp(info.startTime) };
+}
+
+function stateFromHistory(history) {
+  const completed = [...(history.events ?? [])].reverse().find(
+    (event) => event.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+  );
+  return decode(completed?.workflowExecutionCompletedEventAttributes?.result);
+}
+
+export function createLiveDeliverySource({
+  address,
+  connectionFactory = (options) => Connection.lazy(options),
+  clientFactory = (options) => new Client(options),
+}) {
+  if (typeof address !== 'string' || !address.trim())
+    throw new Error('Temporal address is required');
+  const connection = connectionFactory({ address, connectTimeout: RPC_DEADLINE_MS });
+  const client = clientFactory({ connection });
+  let closed = false;
+
+  async function rpc(run) {
+    if (closed) throw problem(503, 'Temporal 在途任务服务已关闭');
+    try {
+      return await client.workflow.withDeadline(Date.now() + RPC_DEADLINE_MS, run);
+    } catch {
+      throw problem(503, 'Temporal 在途任务读取超时或暂不可用');
+    }
+  }
+
+  async function executions(id) {
+    return rpc(async () => {
+      const candidates = [];
+      const query = id
+        ? `WorkflowId = '${id}' AND WorkflowType = 'autoSinglePr'`
+        : "WorkflowType = 'autoSinglePr'";
+      for await (const info of client.workflow.list({ query, pageSize: 100 })) {
+        if (
+          info.type === 'autoSinglePr' &&
+          info.taskQueue === 'xieshu-v2-' + info.workflowId &&
+          WORKFLOW_ID.test(info.workflowId) &&
+          (!id || info.workflowId === id)
+        ) candidates.push(info);
+      }
+      const rows = [];
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
+        for (;;) {
+          const index = next++;
+          if (index >= candidates.length) return;
+          const info = candidates[index];
+          try {
+            const response = await client.workflow.workflowService.getWorkflowExecutionHistory({
+              namespace: client.workflow.options.namespace,
+              execution: { workflowId: info.workflowId, runId: info.runId },
+              maximumPageSize: 1,
+            });
+            const history = JSON.parse(historyToJSON(response.history));
+            const input = inputFor(info, history, info.workflowId);
+            if (input) rows.push({ ...info, repository: input.repository });
+          } catch (error) {
+            if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
+          }
+        }
+      }));
+      return rows;
+    });
+  }
+
+  function latestFirst(rows) {
+    return rows.toSorted((left, right) =>
+      (right.startTime?.getTime() ?? 0) - (left.startTime?.getTime() ?? 0),
+    );
+  }
+
+  async function chosenRun(id, requestedRunId) {
+    if (requestedRunId !== undefined && !RUN_ID.test(requestedRunId))
+      throw problem(404, '没有此 Workflow Run');
+    const rows = latestFirst(await executions(id));
+    const selected = requestedRunId
+      ? rows.find((row) => row.runId === requestedRunId)
+      : rows[0];
+    if (!selected) throw problem(404, requestedRunId ? '没有此 Workflow Run' : '没有此交付');
+    return { selected, rows };
+  }
+
+  async function load(id, requestedRunId, { queryState = true } = {}) {
+    const { selected, rows } = await chosenRun(id, requestedRunId);
+    const handle = client.workflow.getHandle(id, selected.runId);
+    const [description, rawHistory] = await rpc(() => Promise.all([
+      handle.describe(),
+      handle.fetchHistory(),
+    ]));
+    const history = JSON.parse(historyToJSON(rawHistory));
+    const input = inputFor(description, history, id);
+    if (!input) throw problem(404, '没有此交付');
+    let state = null;
+    let queryStatus = 'unavailable';
+    if (description.status.name === 'RUNNING' && queryState) {
+      try {
+        state = await rpc(() => handle.query('state'));
+        queryStatus = 'confirmed';
+      } catch (error) {
+        if (error.status !== 503) throw error;
+      }
+    } else if (description.status.name !== 'RUNNING') {
+      state = stateFromHistory(history);
+      queryStatus = 'terminal';
+    }
+    return { selected, rows, description, history, input, state, queryStatus };
+  }
+
+  return {
+    async list() {
+      const grouped = new Map();
+      for (const row of latestFirst(await executions())) {
+        const rows = grouped.get(row.workflowId) ?? [];
+        rows.push(row);
+        grouped.set(row.workflowId, rows);
+      }
+      return [...grouped.entries()].map(([id, rows]) => ({
+        workflowId: id,
+        runId: rows[0].runId,
+        evidenceSource: 'live',
+        status: rows[0].status.name,
+        startedAt: timestamp(rows[0].startTime),
+        repository: rows[0].repository,
+        runs: rows.map(runSummary),
+      }));
+    },
+
+    async read(workflowIdValue, runId) {
+      const id = workflowId(workflowIdValue);
+      const { selected, rows, description, history, input, state, queryStatus } = await load(id, runId);
+      const projected = safeRows(history);
+      const index = {
+        repository: input.repository,
+        targetBranch: input.baseBranch,
+        binding: {
+          branch: input.branch,
+          initialHead: input.baseSha,
+          sessionFingerprint: createHash('sha256').update(input.sessionId).digest('hex').slice(0, 12),
+          workspaceFingerprint: createHash('sha256').update(input.workspaceIdentity).digest('hex').slice(0, 12),
+        },
+        events: projected.map(({ eventId, eventType, fields }) => ({ eventId, eventType, ...fields })),
+      };
+      const phase = state?.phase ?? null;
+      // With no answering Worker, keep the last observed business facts and leave phase unknown.
+      const candidate = state ? state.sha : projected.findLast(({fields}) => fields.activity === 'readCandidate' && fields.candidateSha)?.fields.candidateSha;
+      const forCandidate = ({ fields }) => fields.candidateSha === candidate && Boolean(candidate);
+      const published = projected.findLast(row => forCandidate(row) && row.fields.activity === 'publishCandidate' && row.fields.head === candidate);
+      const prNumber = state ? state.pr : published?.fields.pr;
+      const candidateRead = projected.findLast(row => forCandidate(row) && row.fields.activity === 'readCandidate');
+      const forPull = row => forCandidate(row) && row.fields.pr === prNumber;
+      const ciEvent = projected.findLast(row => forPull(row) && row.fields.activity === 'inspectCandidate');
+      const mergeEvent = projected.findLast(row => forPull(row) && row.fields.activity === 'mergeCandidate' &&
+        (!state || row.fields.mergeSha === state.mergeSha));
+      const check = ciEvent?.fields;
+      const mergeSha = mergeEvent?.fields.mergeSha ?? null;
+      const runHistory = temporalTimeline(history, index);
+      return {
+        workflowId: id,
+        runId: selected.runId,
+        runs: rows.map(runSummary),
+        repository: input.repository,
+        targetBranch: input.baseBranch,
+        binding: index.binding,
+        status: description.status.name,
+        startedAt: timestamp(selected.startTime),
+        events: index.events,
+        phase,
+        queryStatus,
+        evidenceSource: 'live',
+        evidenceEvents: {
+          candidate: candidateRead?.eventId ?? published?.eventId ?? null,
+          ci: ciEvent?.eventId ?? null,
+          merge: mergeEvent?.eventId ?? null,
+        },
+        pr: Number.isSafeInteger(prNumber) && prNumber > 0
+          ? `https://github.com/${input.repository}/pull/${prNumber}`
+          : null,
+        candidateSha: SHA.test(candidate) ? candidate : null,
+        ci: check?.checkUrl ?? null,
+        ciStatus: check ? (check.head === candidate ? check.status : 'stale') : null,
+        mergeSha,
+        githubReadback: mergeSha ? { merged: true, mergeSha } : null,
+        timeline: orderedTimeline(runHistory),
+      };
+    },
+
+    async event(workflowIdValue, key, runId) {
+      const id = workflowId(workflowIdValue);
+      const eventId = Number(key);
+      if (!/^[1-9]\d{0,15}$/.test(String(key)) || !Number.isSafeInteger(eventId))
+        throw problem(404, '没有此交付事件');
+      const loaded = await load(id, runId, { queryState: false });
+      const projected = safeRows(loaded.history);
+      const detail = temporalEventDetail(loaded.history, { events: projected }, eventId);
+      return {
+        ...detail,
+        evidenceFile: undefined,
+        source: 'live',
+        repository: loaded.input.repository,
+        step: projectHistoryStep(loaded.history, eventId),
+      };
+    },
+
+    async close() {
+      closed = true;
+      await connection.close();
+    },
+  };
+}

@@ -19,17 +19,19 @@ const { values } = parseArgs({
     profile: { type: 'string', default: 'experiment' },
     port: { type: 'string', default: '4328' },
     reports: { type: 'string', multiple: true, default: [] },
+    'temporal-address': { type: 'string' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
   },
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment] [--port 4328] [--reports <试验父目录>] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
+const temporalAddress = values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
 if (!['observe', 'experiment'].includes(profileName))
   throw new Error('工作台 profile 应为 observe 或 experiment');
 const port = Number(values.port);
@@ -68,6 +70,7 @@ try {
       config: {
         roots,
         repository: root,
+        ...(temporalAddress ? { temporalAddress } : {}),
         signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
       },
     },
