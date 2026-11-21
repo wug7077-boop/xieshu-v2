@@ -2,7 +2,7 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 已验收基线 · 2026-11-21
+## 首批产品基线 · 2026-11-21
 
 五个产品 PR 已依次合入 `wug7077-boop/xieshu-v2` 的 `main`，逐次核对过合入文件树与批准的候选。最后一项合入后的产品基线为 `36b967b2ab09c13a4f6bb16c4e64197d5291e1d7`。[基线提交](https://github.com/wug7077-boop/xieshu-v2/commit/36b967b2ab09c13a4f6bb16c4e64197d5291e1d7)
 
@@ -15,7 +15,13 @@
 
 基线通过 59 项自动化测试。推入 `main` 后，GitHub 用推送前后的提交对照，四个场景的业务步骤及结果一致。GitHub 自动将报告追加到 `experiment-history`；归档的 manifest 和 HTML 已逐字节与 Actions 产物核对。工作台从归档回读到返修场景的 64 个事件和 22 个内部步骤。[基线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44864990159) · [自动归档运行](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44865077325) · [永久记录](https://github.com/wug7077-boop/xieshu-v2/tree/9eb45007ea021e0d50c0787c86ae83a04f92ce23/runs/36b967b2ab09c13a4f6bb16c4e64197d5291e1d7/44864990159-1)
 
-## 本地候选验收 · 反馈回执丢失 · 2026-11-21
+## 主线验收 · 反馈回执丢失 · 2026-11-21
+
+PR #8 的候选 `0c919abda57dbace1d1e523eada66be4d32d6ad9` 通过 60 项检查及四场景对照，经批准合入 `main`。合并提交 `dbb860a70ea753c9aebeb64b43eefacb11edb932` 的文件树与获批候选完全一致。[PR #8](https://github.com/wug7077-boop/xieshu-v2/pull/8) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44870959174) · [候选试验归档](https://github.com/wug7077-boop/xieshu-v2/tree/22c8808edd1a73e7e3a04e52a217b2129abf1bd1/runs/0c919abda57dbace1d1e523eada66be4d32d6ad9/44870959181-1)
+
+主线轮次 `2026-11-21T05-30-17-006Z-52733085` 比较推送前的 `82c5658` 与合入后的 `dbb860a`。两版各四个场景通过，业务轨迹均一致。已逐字节核对归档的 manifest 和 HTML 与本次 Actions 产物。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44871151399) · [主线永久记录](https://github.com/wug7077-boop/xieshu-v2/tree/f55ed2b3a38ea20aa8f6fc790b1e65f2178f9673/runs/dbb860a70ea753c9aebeb64b43eefacb11edb932/44871151399-1)
+
+### 本地候选验收
 
 本轮以 PR #7 合入后的 `82c5658e13f5cc1e5147109ced82eca98ca82e7b` 为基准，候选与试验驱动均为 `16f40e42aa5fa9ba4e80877f5aa94d1b70239153`。本地 `npm test` 通过 60 项。对照轮次 `2026-11-21T05-13-48-955Z-0bf988dd` 在两个版本各执行四个场景，全部通过。[基准归档](https://github.com/wug7077-boop/xieshu-v2/blob/f0f5a8a1c592b6d10aac5fbcf9b4e2ed24d5aa09/runs/82c5658e13f5cc1e5147109ced82eca98ca82e7b/44866675465-1/manifest.json) · [本地工作台 · 结果待核对 · 模式层](http://127.0.0.1:4328/xieshu/experiments/?run=bcfe4fe7a2281cceee79b71d7d7e4a85&scenario=publish-ambiguous&layer=pattern)
 
