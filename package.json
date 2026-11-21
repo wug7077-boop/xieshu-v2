@@ -14,5 +14,8 @@
     "@temporalio/client": "1.26.0",
     "@temporalio/worker": "1.26.0",
     "@temporalio/workflow": "1.26.0"
+  },
+  "devDependencies": {
+    "@temporalio/proto": "1.26.0"
   }
 }
