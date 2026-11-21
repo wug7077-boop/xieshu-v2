@@ -14,21 +14,19 @@
 
 每次合并均以仓库、PR 和候选对应的人工决定为准。运行 `npm test` 会重放脱敏的 78 事件历史，验证既有工作流的兼容性。[回归测试](../test/replay-history.test.mjs) · [首轮验收记录](history/single-pr-pilot.md)
 
+## 三层怎样协作
+
+| 接缝 | 单 PR 路径上的约定 |
+|---|---|
+| 任务上下文进入会话 | 简报提供任务 ID 和候选回报格式。控制端从项目清单和 Orca 回执固定仓库、工作树与会话；适配器回读原生身份、分支和 HEAD。 |
+| 执行者回报候选 | 原会话的最终回报带任务 ID 与完整 SHA。适配器与 Git 交叉核对后，领域规则据当前候选和检查作判断。Workflow 保存阶段并决定何时再读。 |
+| 失败反馈进入下一轮 | 把失败候选和检查证据定向送回原会话。写入结果不明时保留操作键和回执以便核对。新候选进入下一轮后，检查和批准重新按该 SHA 匹配。 |
+
+这三处接缝可沿单 PR 工作流逐步核对。切片派发代际、lead 交接及通用信箱契约的目标设计保存在原提案中。[会话适配器](../src/agents/orca.mjs) · [单 PR 工作流](../src/engine/auto-workflow.ts) · [重设计原提案](history/redesign-proposal.md)
+
 ## DSH 插件装配
 
-V2 以 DSH profile 作为产品插件的装配入口。首个 profile 位于 `profiles/dsh/experiment.json`。每个可装配包在自己的 `package.json` 声明 `dsh.bundle.patch`、宿主版本和依赖；开发仓用 npm workspaces 连接这些包。宿主通过 Cordis 注入服务并管理路由的生命周期。
-
-| 归属 | 试验工作台中的实际职责 |
-| --- | --- |
-| `@xieshu-v2/experiment-records` | 提供 `ctx.experimentRecords`。读取试验 manifest、已有 Git 归档和本地捕获，按轮次和历史事件编号提供证据。复用本地试验 CLI 启动当前版本的对照，向页面提供运行状态。 |
-| `@xieshu-v2/experiment-workbench` | 注入记录服务和 DSH 的 `webServer`，装配中文试验页面、轨迹查询和同源的本地试验启动入口。停用页面后，其他插件仍可调用记录服务。 |
-| `@xieshu-v2/experiment-trace` | 普通 JS 库。CLI 和记录服务复用同一份轨迹投影、跨版本比较及首处分叉判定。 |
-
-三层职责沿用现有边界。Orca 持有模式层会话；领域层核对候选、证据和批准；Temporal 持有可重放的工作流历史。需要在宿主中发现、独立启停或替换的能力通过 DSH 服务公开。纯规则通过普通库共享。Temporal Workflow 只依赖可重放逻辑，外部交互通过 Activity。现有单 PR 交付和试验 CLI 都可独立运行。
-
-新增插件时先确定事实所有者，再决定复用已有服务、共享库或增加 bundle。插件声明必需服务，profile 负责组合与配置。用真实 Cordis 宿主验证挂载、卸载、重新装配及对使用方的影响。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
-
-试验工作台面向三层交付流程。模式层定位候选回报与返修反馈，领域层定位发布、验收与合并，引擎层定位调度、计时、批准 Update 和终态。每个可回读的步骤关联同次运行的事件号。新试验额外把候选适配器和合并门禁的受测结果绑定到 Temporal Activity；历史缺证据的位置保留其可见粒度。
+DSH 负责装配宿主能力。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。交付 CLI 和试验 CLI 均可独立运行。插件怎样选择落点、注入服务、释放资源和验证配置，见 [DSH 开发架构](dsh-plugins.md)。
 
 ## 旧仓仍可复用的业务规则
 
