@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
@@ -27,6 +27,30 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   assert.equal((await fetch(url)).status, 404);
   const ui = await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
+  assert.equal((await fetch(url + 'deliveries')).status, 200);
+  const deliveries = url + 'api/deliveries';
+  assert.deepEqual(await (await fetch(deliveries)).json(), []);
+  const historyDir = path.join(dir, 'docs', 'history');
+  await mkdir(historyDir, { recursive: true });
+  await copyFile(
+    new URL('../docs/history/claude-task-signoff.json', import.meta.url),
+    path.join(historyDir, 'claude-task-signoff.json'),
+  );
+  const [pilot] = await (await fetch(deliveries)).json();
+  assert.equal(pilot.workflowId, 'v2-claude-sum-iterable-01');
+  const pilotUrl = deliveries + '/' + pilot.workflowId;
+  const delivery = await (await fetch(pilotUrl)).json();
+  assert.equal(delivery.evidenceSource, 'index');
+  assert.equal(delivery.githubReadback, null);
+  assert.equal(delivery.binding.agent, 'claude');
+  for (const eventId of [37, 46, 51]) {
+    const eventUrl = pilotUrl + '/events/' + eventId;
+    const event = await (await fetch(eventUrl)).json();
+    assert.equal(event.eventId, eventId);
+    assert.equal(event.source, 'index');
+    assert.equal((await fetch(eventUrl, { method: 'POST' })).status, 405);
+  }
+  assert.equal((await fetch(pilotUrl + '/events/52')).status, 404);
   const result = await fetch(url + 'api/runs');
   assert.equal(result.status, 200);
   assert.deepEqual((await result.json()).runs, []);
@@ -71,9 +95,11 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   );
   await ui.dispose();
   assert.equal((await fetch(url)).status, 404);
+  assert.equal((await fetch(deliveries)).status, 404);
   assert.deepEqual((await ctx.experimentRecords.list()).runs, []);
   await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
+  assert.equal((await fetch(pilotUrl)).status, 200);
   await records.dispose();
   assert.equal((await fetch(url)).status, 404);
 });

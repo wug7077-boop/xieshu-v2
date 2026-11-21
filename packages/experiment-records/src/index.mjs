@@ -4,12 +4,14 @@ import { compareScenarios } from '@xieshu-v2/experiment-trace';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
 import { summaryLayerTrace } from './summary.mjs';
 import { createCatalog } from './catalog.mjs';
+import { createDeliveryCatalog } from './deliveries.mjs';
 import { createLocalExperiment } from './local-experiment.mjs';
 
 export const name = 'xieshu-v2-experiment-records';
 export const Config = Schema.object({
   repository: Schema.string().required(),
   roots: Schema.array(Schema.string()).required(),
+  signoffRoot: Schema.string(),
 });
 
 export default class ExperimentRecords extends Service {
@@ -17,6 +19,7 @@ export default class ExperimentRecords extends Service {
   constructor(ctx, config) {
     super(ctx, 'experimentRecords');
     this.catalog = createCatalog(config);
+    this.deliveries = createDeliveryCatalog(config);
     this.localExperiment = createLocalExperiment(config.repository);
   }
   list() {

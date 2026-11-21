@@ -36,6 +36,8 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台复用试验 CLI 启动试验，通过记录服务回读结果。[交付入口](../bin/run-task.mjs) · [试验入口](../bin/experiment.mjs) · [工作台启动试验](../packages/experiment-records/src/local-experiment.mjs)
 
+真实交付结束后，工作台通过同一个记录服务读取签收索引、本地 Temporal 历史和 GitHub 回读文件。此只读入口可在交付 Worker、Temporal 和 Orca 会话结束后使用。批准与合并仍由绑定任务的 Workflow 处理。[真实交付观察入口](../README.md#试验可视化工作台)
+
 ## 旧仓仍可复用的业务规则
 
 V1 保存了已经在交付中使用的规则和对应测试。表中旧仓链接固定到单 PR 试点提交 `31836ad6`，便于从 V2 独立回查。新增能力时先核对原规则的输入、拒绝条件和证据，再决定直接迁入纯函数、沿用适配器，或只复用验收用例。
