@@ -3,7 +3,8 @@ import test from 'node:test';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parseProject, projectDigest, allowsChangedPaths, readProject } from '../src/domain/project.mjs';
+import { parseProject, projectDigest, allowsChangedPaths } from '../src/domain/project.mjs';
+import { readProject } from '../src/control/read-project.mjs';
 
 const valid = () => ({
   repository: 'wug7077-boop/xieshu-v2',

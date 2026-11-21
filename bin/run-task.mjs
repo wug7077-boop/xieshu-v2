@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowIdConflictPolicy, WorkflowIdReusePolicy } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 
-import { readProject, projectDigest } from '../src/domain/project.mjs';
+import { projectDigest } from '../src/domain/project.mjs';
+import { readProject } from '../src/control/read-project.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [id,receiptPath,profilePath,issueText] = process.argv.slice(2);

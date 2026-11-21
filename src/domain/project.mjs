@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
-import path from 'node:path';
 
 const REQUIRED_KEYS = ['repository', 'baseBranch', 'workflow', 'job', 'allowedPaths'];
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
@@ -94,31 +92,4 @@ export function allowsChangedPaths(project, paths) {
   if (!Array.isArray(paths) || paths.length === 0) return false;
   const allowed = new Set(normalized.allowedPaths);
   return paths.every((item) => isValidPath(item) && allowed.has(item));
-}
-
-function isWithin(parent, candidate) {
-  const relative = path.relative(parent, candidate);
-  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
-}
-
-/**
- * Read a JSON profile from outside the target worktree. Resolving both paths
- * before reading prevents a symlink inside the worktree from becoming a trust
- * source for the operation.
- */
-export async function readProject(filename, { worktreePath } = {}) {
-  if (typeof filename !== 'string' || filename.length === 0) fail('filename is required');
-  if (typeof worktreePath !== 'string' || worktreePath.length === 0) fail('worktreePath is required');
-
-  const [realFile, realWorktree] = await Promise.all([realpath(filename), realpath(worktreePath)]);
-  if (isWithin(realWorktree, realFile)) fail('config file must be outside the target worktree');
-
-  const source = await readFile(realFile, 'utf8');
-  let parsed;
-  try {
-    parsed = JSON.parse(source);
-  } catch (error) {
-    throw new TypeError(`Invalid project: config is not valid JSON (${error.message})`);
-  }
-  return parseProject(parsed);
 }
