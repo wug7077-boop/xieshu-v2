@@ -1,0 +1,245 @@
+import { createHash } from 'node:crypto';
+import { execFile as execFileCallback } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import { realpath, readdir, readFile, stat } from 'node:fs/promises';
+
+const execFile = promisify(execFileCallback);
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
+const SIDES = new Set(['base', 'candidate']);
+const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous']);
+const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
+const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
+const SHA = /^[0-9a-f]{40}$/i;
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function boundedString(value, max = 200) {
+  return typeof value === 'string' && value.length <= max && SAFE_TOKEN.test(value) ? value : undefined;
+}
+
+function safeStatus(value) {
+  return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,39}$/i.test(value) ? value : 'unknown';
+}
+
+function listSummary(manifest, fallbackId) {
+  const revisions = manifest?.revisions || {};
+  return {
+    id: boundedString(manifest?.id, 240) || fallbackId,
+    startedAt: typeof manifest?.startedAt === 'string' && manifest.startedAt.length <= 64 ? manifest.startedAt : null,
+    status: safeStatus(manifest?.status),
+    base: typeof revisions.base === 'string' && SHA.test(revisions.base) ? revisions.base.toLowerCase() : null,
+    candidate: typeof revisions.candidate === 'string' && SHA.test(revisions.candidate) ? revisions.candidate.toLowerCase() : null,
+  };
+}
+
+function keyFor(manifest, archiveIdentity = '') {
+  const stable = [manifest?.id, manifest?.startedAt, manifest?.revisions?.base, manifest?.revisions?.candidate, archiveIdentity];
+  return createHash('sha256').update(JSON.stringify(stable)).digest('hex').slice(0, 32);
+}
+
+function parseJson(bytes, label, maxBytes) {
+  if (bytes.length > maxBytes) throw httpError(409, `${label} exceeds size limit`);
+  try { return JSON.parse(bytes.toString('utf8')); }
+  catch { throw httpError(409, `${label} is invalid JSON`); }
+}
+
+function errorMessage(error) {
+  return error?.code === 'ENOENT' ? 'missing-file' : 'unreadable-source';
+}
+
+export function createCatalog({ roots = [], repository } = {}) {
+  if (!Array.isArray(roots) || roots.some(root => typeof root !== 'string' || !path.isAbsolute(root))) {
+    throw new TypeError('roots must contain absolute paths');
+  }
+  if (typeof repository !== 'string' || !path.isAbsolute(repository)) throw new TypeError('repository must be an absolute path');
+  let indexByKey;
+  let refreshPromise;
+
+  async function snapshot() {
+    const warnings = [];
+    const entries = [];
+    for (const rootInput of roots) {
+      let root;
+      try { root = await realpath(rootInput); }
+      catch (error) {
+        if (error.code !== 'ENOENT') warnings.push('local-root-unreadable');
+        continue;
+      }
+      let dirs;
+      try { dirs = await readdir(root, { withFileTypes: true }); }
+      catch { warnings.push('local-root-unreadable'); continue; }
+      for (const dir of dirs) {
+        if (!dir.isDirectory() || dir.name.startsWith('.')) continue;
+        const runDir = path.join(root, dir.name);
+        try {
+          const manifestPath = path.join(runDir, 'manifest.json');
+          const realRunDir = await realpath(runDir);
+          const realManifestPath = await realpath(manifestPath);
+          if (realManifestPath === realRunDir || !realManifestPath.startsWith(realRunDir + path.sep)) { warnings.push('local-manifest-invalid'); continue; }
+          const info = await stat(realManifestPath);
+          if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) { warnings.push('local-manifest-invalid'); continue; }
+          const manifest = parseJson(await readFile(realManifestPath), 'manifest', MAX_MANIFEST_BYTES);
+          if (!manifest || typeof manifest !== 'object' || typeof manifest.id !== 'string') { warnings.push('local-manifest-invalid'); continue; }
+          const summary = listSummary(manifest, 'unknown');
+          entries.push({ key: keyFor(manifest), ...summary, source: 'local', manifest, runDir: realRunDir, full: countCaptures(manifest) > 0 });
+        } catch (error) {
+          if (error.code !== 'ENOENT') warnings.push('local-manifest-invalid');
+        }
+      }
+    }
+
+    try {
+      let ref;
+      for (const candidateRef of ['refs/remotes/origin/experiment-history', 'refs/heads/experiment-history']) {
+        try {
+          const { stdout } = await execFile('git', ['-C', repository, 'rev-parse', '--verify', candidateRef], { maxBuffer: 16 * 1024 });
+          if (/^[0-9a-f]{40,64}\n?$/.test(stdout)) { ref = candidateRef; break; }
+        } catch {}
+      }
+      if (ref) {
+        const { stdout } = await execFile('git', ['-C', repository, 'ls-tree', '-r', '--name-only', ref], { maxBuffer: 4 * 1024 * 1024 });
+        for (const gitPath of stdout.split('\n').filter(p => ARCHIVE_MANIFEST.test(p))) {
+          try {
+            const { stdout: raw } = await execFile('git', ['-C', repository, 'show', `${ref}:${gitPath}`], { maxBuffer: MAX_MANIFEST_BYTES + 1024 });
+            const manifest = parseJson(Buffer.from(raw), 'archive manifest', MAX_MANIFEST_BYTES);
+            if (!manifest || typeof manifest !== 'object' || typeof manifest.status !== 'string') continue;
+            const [, archiveCommit, archiveRun] = gitPath.match(ARCHIVE_MANIFEST);
+            const archiveIdentity = `${archiveCommit}/${archiveRun}`;
+            const archiveManifest = typeof manifest.id === 'string' ? manifest : { ...manifest, id: archiveRun };
+            const summary = listSummary(archiveManifest, archiveRun);
+            entries.push({ key: keyFor(archiveManifest, manifest.id ? '' : archiveIdentity), ...summary, source: 'archive', manifest: archiveManifest, gitPath, ref, full: false });
+          } catch { warnings.push('archive-manifest-invalid'); }
+        }
+      }
+    } catch { warnings.push('archive-unavailable'); }
+
+    const byKey = new Map();
+    for (const entry of entries) {
+      const prior = byKey.get(entry.key);
+      if (!prior || (entry.source === 'local' && entry.full && !(prior.source === 'local' && prior.full)) || (entry.source === 'local' && !prior.full && prior.source === 'archive')) byKey.set(entry.key, entry);
+    }
+    const runs = [...byKey.values()].sort((a, b) => (Date.parse(b.startedAt || '') || 0) - (Date.parse(a.startedAt || '') || 0));
+    return { entries: runs, warnings: [...new Set(warnings)] };
+  }
+
+  async function refreshIndex() {
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = snapshot().then(({ entries, warnings }) => {
+      indexByKey = new Map(entries.map(entry => [entry.key, entry]));
+      return { entries, warnings };
+    }).finally(() => { refreshPromise = undefined; });
+    return refreshPromise;
+  }
+
+  async function list() {
+    const { entries, warnings } = await refreshIndex();
+    return { runs: entries.map(({ key, id, startedAt, status, base, candidate, source }) => ({ key, id, startedAt, status, base, candidate, source })), warnings };
+  }
+
+  async function read(key) {
+    const entry = await findEntry(key);
+    return { manifest: entry.manifest, source: entry.source, rawAvailable: entry.source === 'local' && entry.full };
+  }
+
+  async function capture(key, side, scenario) {
+    const { capture: value } = await loadCapture(key, side, scenario);
+    if (!value) throw httpError(409, 'capture history is unavailable');
+    return { history: value.history, state: value.state, adapterObservations: value.adapterObservations };
+  }
+
+  async function event(key, side, scenario, eventId) {
+    if (!SIDES.has(side) || !SCENARIOS.has(scenario) || !/^[0-9]{1,12}$/.test(String(eventId))) throw httpError(404, 'event not found');
+    const { capture } = await loadCapture(key, side, scenario);
+    const history = capture?.history;
+    if (!Array.isArray(history?.events)) throw httpError(409, 'capture history is unavailable');
+    const source = history.events.find(item => String(item?.eventId) === String(eventId));
+    if (!source || !/^EVENT_TYPE_[A-Z0-9_]+$/.test(source.eventType || '')) throw httpError(404, 'event not found');
+    return { event: safeEvent(source) };
+  }
+
+  async function loadCapture(key, side, scenario) {
+    const entry = await findEntry(key);
+    if (entry.source === 'archive') throw httpError(404, 'archived capture is unavailable');
+    if (!SIDES.has(side) || !SCENARIOS.has(scenario)) throw httpError(404, 'capture not found');
+    const descriptor = entry.manifest.sides?.[side]?.scenarios?.[scenario];
+    if (!descriptor || typeof descriptor.captureFile !== 'string' || !/^[A-Za-z0-9_-]+\.json$/.test(path.basename(descriptor.captureFile)) || path.isAbsolute(descriptor.captureFile)) {
+      throw httpError(409, 'capture descriptor is invalid');
+    }
+    const realRunDir = await realpath(entry.runDir).catch(() => { throw httpError(404, 'capture is unavailable'); });
+    const sideRoot = await realpath(path.join(realRunDir, side)).catch(() => { throw httpError(404, 'capture is unavailable'); });
+    if (sideRoot === realRunDir || !sideRoot.startsWith(realRunDir + path.sep)) throw httpError(409, 'side directory escapes run directory');
+    const capturePath = path.resolve(realRunDir, descriptor.captureFile);
+    let resolved;
+    try { resolved = await realpath(capturePath); } catch { throw httpError(404, 'capture is unavailable'); }
+    if (resolved === sideRoot || !resolved.startsWith(sideRoot + path.sep)) throw httpError(409, 'capture path escapes side directory');
+    let bytes;
+    try {
+      const info = await stat(resolved);
+      if (!info.isFile() || info.size > MAX_CAPTURE_BYTES) throw httpError(409, 'capture size or type is invalid');
+      bytes = await readFile(resolved);
+    } catch (error) { if (error.status) throw error; throw httpError(404, 'capture is unavailable'); }
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    if (typeof descriptor.captureSha256 !== 'string' || digest !== descriptor.captureSha256.toLowerCase()) throw httpError(409, 'capture digest mismatch');
+    const capture = parseJson(bytes, 'capture', MAX_CAPTURE_BYTES);
+    return { capture };
+  }
+
+  async function findEntry(key) {
+    if (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key)) throw httpError(404, 'run not found');
+    const hadIndex = indexByKey !== undefined;
+    if (!hadIndex) await refreshIndex();
+    let entry = indexByKey?.get(key);
+    if (!entry && hadIndex) {
+      await refreshIndex();
+      entry = indexByKey?.get(key);
+    }
+    if (!entry) throw httpError(404, 'run not found');
+    return entry;
+  }
+
+  return { list, read, event, capture };
+}
+
+function countCaptures(manifest) {
+  let count = 0;
+  for (const side of SIDES) for (const scenario of SCENARIOS) {
+    if (typeof manifest?.sides?.[side]?.scenarios?.[scenario]?.captureFile === 'string' && /^[a-f0-9]{64}$/i.test(manifest.sides[side].scenarios[scenario].captureSha256 || '')) count++;
+  }
+  return count;
+}
+
+function safeEvent(source) {
+  const event = { eventId: String(source.eventId), eventType: source.eventType };
+  const time = source.eventTime;
+  if (time && typeof time === 'object' && /^\d+$/.test(String(time.seconds)) && Number.isInteger(Number(time.nanos))) {
+    event.eventTime = new Date(Number(time.seconds) * 1000 + Number(time.nanos) / 1e6).toISOString();
+  }
+  const attrs = Object.entries(source).find(([key, value]) => key.endsWith('Attributes') && value && typeof value === 'object')?.[1];
+  if (attrs) {
+    const scheduled = attrs.scheduledEventId ?? attrs.activityTaskScheduledEventAttributes?.scheduledEventId;
+    if (scheduled !== undefined && /^\d+$/.test(String(scheduled))) event.scheduledEventId = String(scheduled);
+    const type = attrs.activityType?.name ?? attrs.activityType;
+    if (boundedString(type)) event.activityType = type;
+    const attempt = attrs.attempt;
+    if (Number.isSafeInteger(Number(attempt)) && Number(attempt) >= 0) event.attempt = Number(attempt);
+    const outcome = attrs.result?.payloads?.[0]?.data;
+    if (typeof outcome === 'string') {
+      try {
+        const decoded = JSON.parse(Buffer.from(outcome, 'base64').toString('utf8'));
+        if (typeof decoded?.verdict === 'string') event.verdict = safeStatus(decoded.verdict);
+        if (typeof decoded?.state === 'string') event.state = safeStatus(decoded.state);
+        if (Number.isSafeInteger(decoded?.pr) && decoded.pr > 0) event.pr = decoded.pr;
+        if (typeof decoded?.sha === 'string' && SHA.test(decoded.sha)) event.sha = decoded.sha.toLowerCase();
+        if (typeof decoded?.checkUrl === 'string') {
+          const url = new URL(decoded.checkUrl);
+          if (url.protocol === 'https:' && (url.hostname === 'github.com' || url.hostname.endsWith('.github.com'))) event.checkUrl = url.href;
+        }
+      } catch {}
+    }
+  }
+  return event;
+}

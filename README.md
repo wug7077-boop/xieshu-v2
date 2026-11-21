@@ -41,7 +41,7 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归使用临时数据库和模拟 Activity，覆盖首次通过、反馈修复、重复反馈和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
+在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际调用候选读取适配器和候选合并门禁。外部读写使用本地试验数据，覆盖首次通过、反馈修复、重复候选和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
 
 ## 每次迭代的流程试验
 
@@ -51,10 +51,25 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 npm run experiment -- --base <基线提交> --candidate <候选提交>
 ```
 
-每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。GitHub、Orca、批准与合并均由试验 Activity 模拟。实际交付仍由产品入口执行。
+每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。新的试验会调用受测版本的候选读取适配器和合并门禁，记录实际读取及规则返回。实际交付仍由产品入口执行。
 
 报告列出产品提交、工作流及依赖锁摘要、试验驱动版本、Worker 构建、业务步骤与对应历史事件。先看各场景的首处分叉，再用事件编号核对原始记录。缺少可比较历史时会显示原因。一侧已有工作流但场景失败，命令返回非零并保留已取得的证据。基线还没有该工作流时可以为候选建立首份记录。
 
 本地记录默认位于 `$(git rev-parse --path-format=absolute --git-common-dir)/experiments/`，同仓库的工作树共享，重跑产生独立目录。需要指定位置时传 `--out <新目录>`。其他平台可用 `TEMPORAL_CLI` 指向现有的兼容 CLI。运行未提交的流程改动前，请先提交一个本地候选，报告会精确绑定该提交。
 
 GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
+
+## 试验可视化工作台
+
+在安装了 DSH CLI `0.2.2-rc.1` 的主机上执行以下命令。需要安装宿主时可运行 `npm install -g @deepseek-ai/dsh@0.2.2-rc.1`。
+
+```bash
+npm ci --ignore-scripts
+npm run workbench
+```
+
+打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前本地提交与父提交的四个固定场景，记录进入同一轮次列表。选择一次运行和一个场景，按模式层、领域层或引擎层查看两版流程的执行顺序、首次分叉和步骤详情。步骤详情展示已记录的输入、判断、输出、关联事件及有取证的适配器内部操作。也可以选择另一轮历史候选作对照。层内对比会定位第一处步骤或子步骤差异。两侧证据粒度不同时，页面会提示原因。点击本地步骤可回读对应的 Temporal 历史事件；本版本产生的长期归档包含三层步骤投影；较早的精简归档仅展示当时保存的业务步骤。
+
+工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
+
+`npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/architecture.md#dsh-插件装配)

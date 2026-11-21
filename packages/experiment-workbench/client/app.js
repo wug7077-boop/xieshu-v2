@@ -1,0 +1,995 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = {
+  runs: [],
+  key: null,
+  data: null,
+  scenario: null,
+  selection: null,
+  request: 0,
+  eventRequest: 0,
+  compareKey: "",
+  compareData: null,
+  compareRequest: 0,
+  layerRequest: 0,
+  layers: {},
+  layerFilter: "all",
+  showTechnical: false,
+};
+const initialParams = new URLSearchParams(location.search);
+const initialSelection = {
+  run: initialParams.get("run"),
+  scenario: initialParams.get("scenario"),
+  layer: initialParams.get("layer"),
+  pending: true,
+};
+function syncUrl() {
+  const url = new URL(location.href);
+  if (state.key != null) url.searchParams.set("run", state.key);
+  else url.searchParams.delete("run");
+  if (state.scenario) url.searchParams.set("scenario", state.scenario);
+  else url.searchParams.delete("scenario");
+  url.searchParams.set("layer", state.layerFilter);
+  history.replaceState(history.state, "", url);
+}
+function updateLayerButtons() {
+  for (const button of $("layer-filters").querySelectorAll("button"))
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.layer === state.layerFilter),
+    );
+}
+const labels = {
+  "publish-green": "正常发布",
+  "publish-repair": "失败后修复",
+  "publish-duplicate": "重复候选",
+  "publish-ambiguous": "结果待核对",
+  "candidate-read": "读取候选",
+  "candidate-publish": "发布候选",
+  "ci-check": "CI 检查",
+  "feedback-delivery": "反馈交付",
+  "approval-request": "请求审批",
+  "approval-update": "审批更新",
+  merge: "合并",
+  workflow: "工作流",
+  "final-state": "最终状态",
+  passed: "通过",
+  failed: "失败",
+  same: "业务一致",
+  changed: "业务有变化",
+  local: "本地",
+  archive: "归档",
+};
+const name = (value) => labels[value] || String(value ?? "—");
+const el = (tag, cls, value) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (value !== undefined) n.textContent = value;
+  return n;
+};
+const replace = (node, ...children) => node.replaceChildren(...children);
+const short = (value) => (value ? String(value).slice(0, 8) : "—");
+const date = (value) => {
+  const d = new Date(value);
+  return value && !isNaN(d)
+    ? d.toLocaleString("zh-CN", {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : "时间未知";
+};
+const code = (value) => el("code", "", value == null ? "—" : String(value));
+async function get(path) {
+  const res = await fetch(path, { cache: "no-store" });
+  if (!res.ok) throw new Error(`请求失败（${res.status}）`);
+  return res.json();
+}
+function message(text, kind = "") {
+  $("notice").className = "notice " + kind;
+  $("notice").textContent = text;
+}
+function setMain(text) {
+  $("main-state").hidden = false;
+  $("main-state").textContent = text;
+  $("content").hidden = true;
+}
+function renderRuns() {
+  $("run-count").textContent = state.runs.length;
+  const nodes = state.runs.map((run, i) => {
+    const b = el("button", "run" + (run.key === state.key ? " active" : ""));
+    b.type = "button";
+    if (run.key === state.key) b.setAttribute("aria-current", "true");
+    const top = el("div", "run-top");
+    top.append(
+      el("span", "run-index", `轮次 ${state.runs.length - i}`),
+      el("span", "run-source", name(run.source)),
+    );
+    const title = el(
+      "strong",
+      "run-id",
+      `${date(run.startedAt)} · ${short(run.candidate)}`,
+    );
+    title.title = run.id || run.key;
+    const meta = el("div", "run-meta");
+    meta.append(el("span", "status-dot"), el("span", "", name(run.status)));
+    const revisions = el(
+      "div",
+      "run-revisions",
+      `${short(run.base)}  →  ${short(run.candidate)}`,
+    );
+    b.append(top, title, meta, revisions);
+    b.addEventListener("click", () => selectRun(run.key));
+    return b;
+  });
+  replace(
+    $("runs"),
+    ...(nodes.length ? nodes : [el("p", "empty-sidebar", "暂无实验轮次")]),
+  );
+}
+async function loadRuns(preferredRunId = null) {
+  const token = ++state.request;
+  $("refresh").disabled = true;
+  message("");
+  try {
+    const data = await get("api/runs");
+    if (token !== state.request) return;
+    state.runs = Array.isArray(data.runs) ? data.runs : [];
+    if (Array.isArray(data.warnings) && data.warnings.length)
+      message(
+        "部分数据未能读取：" +
+          data.warnings
+            .map((w) => (typeof w === "string" ? w : JSON.stringify(w)))
+            .join("；"),
+        "warning",
+      );
+    if (!state.runs.length) {
+      state.key = null;
+      renderRuns();
+      setMain("暂无实验轮次。运行一次实验后，点击刷新查看。");
+      return;
+    }
+    const preferred =
+      preferredRunId && state.runs.find((r) => r.id === preferredRunId);
+    const initial = initialSelection.pending;
+    const fromUrl =
+      initial && state.runs.find((r) => r.key === initialSelection.run);
+    const key =
+      preferred?.key ||
+      fromUrl?.key ||
+      (state.runs.some((r) => r.key === state.key)
+        ? state.key
+        : state.runs[0].key);
+    const scenario = initial
+      ? initialSelection.scenario
+      : key === state.key
+        ? state.scenario
+        : null;
+    if (initial) {
+      state.layerFilter = ["all", "pattern", "domain", "engine"].includes(
+        initialSelection.layer,
+      )
+        ? initialSelection.layer
+        : "all";
+      updateLayerButtons();
+      initialSelection.pending = false;
+    }
+    await selectRun(key, scenario);
+  } catch (error) {
+    if (token === state.request) {
+      state.runs = [];
+      state.key = null;
+      renderRuns();
+      setMain("无法加载实验轮次：" + error.message + "。请检查服务后重试。");
+    }
+  } finally {
+    $("refresh").disabled = false;
+  }
+}
+async function selectRun(key, requestedScenario = null) {
+  state.key = key;
+  ++state.compareRequest;
+  ++state.layerRequest;
+  state.layers = {};
+  state.data = null;
+  state.selection = null;
+  const token = ++state.request;
+  ++state.eventRequest;
+  renderRuns();
+  setMain("正在加载轮次详情…");
+  try {
+    const data = await get("api/runs/" + encodeURIComponent(key));
+    if (token !== state.request) return;
+    state.data = data;
+    state.compareKey = "";
+    state.compareData = null;
+    const m = data.manifest || {};
+    const scenarios = scenarioNames(m);
+    state.scenario =
+      (scenarios.includes(requestedScenario) && requestedScenario) ||
+      scenarios.find((s) => m.comparisons?.[s]?.status === "changed") ||
+      scenarios[0] ||
+      null;
+    syncUrl();
+    $("main-state").hidden = true;
+    $("content").hidden = false;
+    render();
+    loadLayers();
+  } catch (error) {
+    if (token === state.request)
+      setMain(
+        "无法加载轮次详情：" + error.message + "。请重试或选择其他轮次。",
+      );
+  }
+}
+function scenarioNames(m) {
+  return [
+    ...new Set([
+      ...(Array.isArray(m.scenarioSet) ? m.scenarioSet : []),
+      ...Object.keys(m.comparisons || {}),
+      ...Object.keys(m.sides?.base?.scenarios || {}),
+      ...Object.keys(m.sides?.candidate?.scenarios || {}),
+    ]),
+  ];
+}
+function render() {
+  renderHeader();
+  renderCompareControl();
+  renderScenarios();
+  renderComparison();
+  renderTimelines();
+  renderDetail();
+}
+function renderCompareControl() {
+  const select = $("compare-run");
+  const options = [new Option("本次基线", "")];
+  state.runs
+    .filter((r) => r.key !== state.key)
+    .forEach((r) => {
+      const option = new Option(
+        `${date(r.startedAt)} · ${short(r.candidate)} · ${name(r.source)}`,
+        r.key,
+      );
+      option.title = r.id || r.key;
+      options.push(option);
+    });
+  replace(select, ...options);
+  select.value = state.compareKey;
+}
+async function loadComparison() {
+  const token = ++state.compareRequest;
+  state.compareData = null;
+  state.selection = null;
+  ++state.eventRequest;
+  if (!state.compareKey || !state.scenario) {
+    render();
+    return;
+  }
+  replace($("comparison"), el("div", "state", "正在加载跨轮对比…"));
+  replace($("timelines"));
+  renderDetail();
+  try {
+    const data = await get(
+      ["api/compare", state.compareKey, state.key, state.scenario]
+        .map((p, i) => (i ? encodeURIComponent(p) : p))
+        .join("/"),
+    );
+    if (token !== state.compareRequest) return;
+    state.compareData = data;
+    renderComparison();
+    renderTimelines();
+  } catch (error) {
+    if (token !== state.compareRequest) return;
+    replace(
+      $("comparison"),
+      el(
+        "div",
+        "notice warning",
+        "无法加载跨轮对比：" + error.message + "。请切换对照版本或重试。",
+      ),
+    );
+  }
+}
+$("compare-run").addEventListener("change", (e) => {
+  state.compareKey = e.target.value;
+  ++state.layerRequest;
+  state.layers = {};
+  loadComparison();
+  loadLayers();
+});
+function renderHeader() {
+  const m = state.data.manifest || {};
+  const head = el("div", "run-header");
+  const left = el("div");
+  left.append(
+    el(
+      "h2",
+      "",
+      `${date(m.startedAt)} · ${short(m.revisions?.candidate || m.sides?.candidate?.commit)}`,
+    ),
+    el(
+      "p",
+      "header-meta",
+      `${name(state.data.source)}记录  ·  ${name(m.status)}`,
+    ),
+  );
+  left.querySelector("h2").title = m.id || state.key;
+  const pair = el("div", "revision-pair");
+  for (const [key, title] of [
+    ["base", "基准版本"],
+    ["candidate", "候选版本"],
+  ]) {
+    const item = el("div", "revision");
+    item.append(
+      el("span", "", title),
+      code(short(m.revisions?.[key] || m.sides?.[key]?.commit)),
+    );
+    pair.append(item);
+    if (key === "base") pair.append(el("span", "arrow", "→"));
+  }
+  head.append(left, pair);
+  replace($("run-header"), head);
+}
+function renderScenarios() {
+  const m = state.data.manifest || {};
+  const nodes = scenarioNames(m).map((s) => {
+    const c = m.comparisons?.[s];
+    const b = el(
+      "button",
+      "scenario" + (s === state.scenario ? " active" : ""),
+    );
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(s === state.scenario));
+    const top = el("div", "scenario-top");
+    top.append(
+      el("span", "scenario-icon", "◇"),
+      el(
+        "span",
+        "badge " + (c?.status === "changed" ? "changed" : ""),
+        c ? (state.compareKey ? "本次" : "") + name(c.status) : "待比较",
+      ),
+    );
+    b.append(top, el("strong", "", name(s)));
+    if (!labels[s]) b.append(el("small", "", s));
+    b.addEventListener("click", () => {
+      state.scenario = s;
+      syncUrl();
+      ++state.layerRequest;
+      state.layers = {};
+      state.selection = null;
+      ++state.eventRequest;
+      render();
+      if (state.compareKey) loadComparison();
+      loadLayers();
+    });
+    return b;
+  });
+  replace(
+    $("scenarios"),
+    ...(nodes.length
+      ? nodes
+      : [el("p", "empty-inline", "此轮次没有场景记录。")]),
+  );
+}
+function renderComparison() {
+  const c = state.compareKey
+    ? state.compareData?.comparison
+    : state.data.manifest?.comparisons?.[state.scenario];
+  const d = c?.firstDifference;
+  const box = el(
+    "div",
+    "difference " + (c?.status === "changed" ? "is-changed" : ""),
+  );
+  const intro = el("div", "difference-intro");
+  intro.append(
+    el("span", "difference-icon", d ? "↗" : "✓"),
+    el("div", "difference-label", d ? "首处分叉" : "对比结果"),
+  );
+  box.append(intro);
+  const body = el("div", "difference-body");
+  if (d) {
+    body.append(
+      el(
+        "strong",
+        "",
+        d.previous?.stage === "final-state" ||
+          d.current?.stage === "final-state"
+          ? "最终状态出现差异"
+          : `第 ${Number.isInteger(d.index) ? d.index + 1 : "—"} 步出现差异`,
+      ),
+    );
+    const vals = el("div", "difference-values");
+    for (const [label, val] of [
+      [state.compareKey ? "对照轮候选" : "基准", d.previous],
+      [state.compareKey ? "当前轮候选" : "候选", d.current],
+    ]) {
+      const v = el("div");
+      v.append(
+        el("span", "", label),
+        code(
+          val == null
+            ? "无对应记录"
+            : Object.entries(val)
+                .map(
+                  ([key, value]) =>
+                    `${key}: ${value == null ? "—" : typeof value === "object" ? JSON.stringify(value) : value}`,
+                )
+                .join(" · "),
+        ),
+      );
+      vals.append(v);
+    }
+    body.append(vals);
+  } else {
+    body.append(
+      el(
+        "strong",
+        "",
+        c?.status === "same"
+          ? "业务步骤及终态一致"
+          : c?.status === "changed"
+            ? "检测到变化，未提供首处分叉"
+            : "暂无对比结果",
+      ),
+    );
+    body.append(
+      el(
+        "small",
+        "",
+        c?.status === "same"
+          ? "本次比较未发现业务步骤或终态差异；Temporal 调度和子步骤详情可在下方并排查看。"
+          : "选择其他场景或查看下方步骤。",
+      ),
+    );
+  }
+  box.append(body);
+  replace($("comparison"), box);
+}
+const layerNames = { pattern: "模式层", domain: "领域层", engine: "引擎层" };
+function sideTarget(side) {
+  return side === "base" && state.compareKey
+    ? { key: state.compareKey, side: "candidate" }
+    : { key: state.key, side: state.compareKey ? "candidate" : side };
+}
+async function loadLayers() {
+  const token = ++state.layerRequest;
+  ++state.eventRequest;
+  state.selection = null;
+  state.layers = { base: { loading: true }, candidate: { loading: true } };
+  renderTimelines();
+  renderDetail();
+  if (!state.scenario) {
+    state.layers = {};
+    renderTimelines();
+    return;
+  }
+  const scenario = state.scenario;
+  await Promise.all(
+    ["base", "candidate"].map(async (side) => {
+      const target = sideTarget(side);
+      try {
+        const result = await get(
+          ["api/runs", target.key, "layers", target.side, scenario]
+            .map((part, i) => (i ? encodeURIComponent(part) : part))
+            .join("/"),
+        );
+        if (token !== state.layerRequest) return;
+        state.layers[side] = { data: result };
+      } catch (error) {
+        if (token !== state.layerRequest) return;
+        state.layers[side] = { error: error.message };
+      }
+      renderTimelines();
+    }),
+  );
+}
+function evidenceLabel(row, coverage) {
+  if (row.evidence === "adapter") return "实际执行的适配器/规则 · 外部响应模拟";
+  if (row.evidence === "simulation") return "模拟";
+  if (row.evidence === "history")
+    return row.layer === "engine" ? "Temporal 历史" : "历史";
+  if (row.layer === "engine" && coverage === "history") return "Temporal 历史";
+  return "未取证";
+}
+function renderTimelines() {
+  const panels = ["base", "candidate"].map((side) => {
+    const entry = state.layers[side];
+    const data = entry?.data;
+    const panel = el("section", "timeline");
+    const head = el("div", "timeline-head");
+    const title =
+      side === "base"
+        ? state.compareKey
+          ? "对照轮候选"
+          : "基准版本"
+        : "当前轮候选";
+    const titleBox = el("div");
+    titleBox.append(el("h3", "", title));
+    if (data?.coverage === "summary")
+      titleBox.append(el("p", "coverage", "仅有摘要，未包含完整执行历史"));
+    else if (data?.coverage === "history")
+      titleBox.append(el("p", "coverage", "完整历史投影"));
+    head.append(titleBox, el("span", "phase", data?.phase || ""));
+    panel.append(head);
+    if (entry?.loading) {
+      panel.append(el("p", "timeline-message", "正在加载三层流程…"));
+      return panel;
+    }
+    if (entry?.error) {
+      panel.append(
+        el(
+          "p",
+          "timeline-message error",
+          "三层流程加载失败：" + entry.error + "。请刷新重试。",
+        ),
+      );
+      return panel;
+    }
+    if (!data) {
+      panel.append(el("p", "timeline-message", "暂无三层流程。"));
+      return panel;
+    }
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const list = el("ol", "steps");
+    let shown = 0;
+    rows.forEach((row, index) => {
+      if (state.layerFilter !== "all" && row.layer !== state.layerFilter)
+        return;
+      if (row.technical && !state.showTechnical) return;
+      shown++;
+      const li = el("li", "step");
+      const selected =
+        state.selection?.side === side && state.selection?.index === index;
+      const button = el(
+        "button",
+        "step-button" + (selected ? " selected" : ""),
+      );
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(selected));
+      const text = el("span", "step-text");
+      text.append(
+        el("strong", "", row.title || name(row.stage)),
+        el(
+          "small",
+          "",
+          [
+            row.outcome || row.stage || "无结果",
+            evidenceLabel(row, data.coverage),
+          ].join(" · "),
+        ),
+      );
+      button.append(
+        el("span", "step-number", String(index + 1).padStart(2, "0")),
+        el(
+          "span",
+          "layer-tag " + (layerNames[row.layer] ? row.layer : ""),
+          layerNames[row.layer] || row.layer || "未知层",
+        ),
+        text,
+        el("span", "step-event", row.eventId != null ? "#" + row.eventId : "—"),
+        el("span", "step-chevron", "›"),
+      );
+      button.addEventListener("click", () => selectStep(side, index));
+      li.append(button);
+      list.append(li);
+    });
+    if (!shown)
+      list.append(
+        el(
+          "li",
+          "empty-inline",
+          rows.length
+            ? "当前筛选下没有事件。可切换层级或展开内部调度。"
+            : "此场景暂无三层事件。",
+        ),
+      );
+    panel.append(list);
+    return panel;
+  });
+  replace($("timelines"), ...panels);
+  renderLayerComparison();
+}
+function renderLayerComparison() {
+  const container = $("layer-comparison");
+  const left = state.layers.base;
+  const right = state.layers.candidate;
+  if (left?.error || right?.error) {
+    replace(container, el("span", "", "三层比较不可用：一侧流程加载失败。"));
+    return;
+  }
+  if (!left?.data || !right?.data) {
+    replace(
+      container,
+      el(
+        "span",
+        "",
+        state.scenario ? "正在等待两侧流程，暂不比较。" : "暂无三层比较。",
+      ),
+    );
+    return;
+  }
+  if (typeof globalThis.compareExperimentLayer !== "function") {
+    replace(container, el("span", "", "三层比较不可用：比较模块未加载。"));
+    return;
+  }
+  let result;
+  try {
+    result = globalThis.compareExperimentLayer(
+      left.data,
+      right.data,
+      state.layerFilter,
+      state.showTechnical,
+    );
+  } catch (error) {
+    replace(container, el("span", "", "三层比较失败：" + error.message));
+    return;
+  }
+  if (!result || !["same", "changed", "incomparable"].includes(result.status)) {
+    replace(container, el("span", "", "三层比较不可用：结果无法识别。"));
+    return;
+  }
+  const scope =
+    state.layerFilter === "all" ? "当前全部层" : layerNames[state.layerFilter];
+  const summary = el("span", "layer-comparison-text");
+  if (result.status === "incomparable") {
+    summary.textContent = `${scope}：证据不足，无法可靠比较。`;
+  } else if (result.status === "same") {
+    summary.textContent = `${scope}：当前筛选范围内未发现差异。`;
+  } else {
+    const row = result.right || result.left;
+    const detail =
+      Number.isInteger(result.detailIndex) && result.detailIndex >= 0
+        ? row?.details?.[result.detailIndex]
+        : null;
+    const step =
+      Number.isInteger(result.index) && result.index >= 0
+        ? `第 ${result.index + 1} 项`
+        : "事件";
+    const substep =
+      Number.isInteger(result.detailIndex) && result.detailIndex >= 0
+        ? ` · 子步 ${result.detailIndex + 1}${detail?.title ? `：${detail.title}` : ""}`
+        : "";
+    summary.textContent = `${scope}首个差异：${step}${row?.title || row?.stage ? ` · ${row.title || name(row.stage)}` : ""}${substep}。`;
+  }
+  const children = [summary];
+  if (result.coverageChanged)
+    children.push(
+      el(
+        "span",
+        "coverage-warning",
+        "两侧覆盖范围不同，请结合各侧覆盖提示查看。",
+      ),
+    );
+  if (
+    result.status === "changed" &&
+    Number.isInteger(result.index) &&
+    result.index >= 0
+  ) {
+    for (const [side, trace, row, label] of [
+      ["base", left.data, result.left, "查看左侧事件"],
+      ["candidate", right.data, result.right, "查看右侧事件"],
+    ]) {
+      if (!row) continue;
+      const visibleIndexes = (Array.isArray(trace.rows) ? trace.rows : [])
+        .map((item, index) => ({ item, index }))
+        .filter(
+          ({ item }) =>
+            (state.layerFilter === "all" || item.layer === state.layerFilter) &&
+            (state.showTechnical || !item.technical),
+        );
+      const index = visibleIndexes[result.index]?.index;
+      if (index === undefined) continue;
+      const button = el("button", "comparison-jump", label);
+      button.type = "button";
+      button.addEventListener("click", () => selectStep(side, index));
+      children.push(button);
+    }
+  }
+  replace(container, ...children);
+}
+function displayValue(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value !== "object") return String(value);
+  if (Array.isArray(value))
+    return value.length ? value.map(displayValue).join("、") : "无";
+  const entries = Object.entries(value);
+  return entries.length
+    ? entries.map(([key, item]) => `${key}：${displayValue(item)}`).join("；")
+    : "无";
+}
+function makeFields(row, includeRelated) {
+  const fields = el("dl", "detail-fields");
+  const values = [
+    ["输入", row.input],
+    ["判断", row.decision],
+    ["输出", row.output],
+  ];
+  if (includeRelated) values.push(["关联事件号", row.relatedEventIds]);
+  for (const [label, value] of values) {
+    const field = el("div", "detail-field");
+    field.append(el("dt", "", label), el("dd", "", displayValue(value)));
+    fields.append(field);
+  }
+  return fields;
+}
+function renderDetail() {
+  const box = $("detail");
+  if (!state.selection) {
+    replace(box, el("div", "detail-placeholder", "事件详情"));
+    return;
+  }
+  const { side, index } = state.selection;
+  const row = state.layers[side]?.data?.rows?.[index];
+  if (!row) return;
+  const title =
+    side === "base"
+      ? state.compareKey
+        ? "对照轮候选"
+        : "基准版本"
+      : "当前轮候选";
+  const head = el("div", "detail-head");
+  const heading = el("div");
+  heading.append(
+    el(
+      "span",
+      "layer-tag " + (layerNames[row.layer] ? row.layer : ""),
+      layerNames[row.layer] || row.layer || "未知层",
+    ),
+    el("h2", "", `${title} · ${row.title || name(row.stage)}`),
+  );
+  const back = el("button", "back-to-step", "返回所选步骤");
+  back.type = "button";
+  back.addEventListener("click", () => {
+    if (state.layerFilter !== "all" && state.layerFilter !== row.layer) {
+      state.layerFilter = "all";
+      updateLayerButtons();
+      syncUrl();
+    }
+    if (row.technical && !state.showTechnical) {
+      state.showTechnical = true;
+      $("technical").checked = true;
+    }
+    renderTimelines();
+    const selected = document.querySelector(".step-button.selected");
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView({ block: "center", behavior: "auto" });
+  });
+  head.append(heading, back);
+  heading.append(
+    el(
+      "p",
+      "evidence-note",
+      evidenceLabel(row, state.layers[side]?.data?.coverage),
+    ),
+  );
+  const fields = makeFields(row, true);
+  const substeps = el("div", "substeps");
+  if (Array.isArray(row.details) && row.details.length) {
+    substeps.append(
+      el(
+        "h3",
+        "",
+        row.evidence === "adapter" ? "适配器 / 规则执行细节" : "步骤细节",
+      ),
+    );
+    row.details.forEach((item, index) => {
+      const block = el("section", "substep");
+      block.append(
+        el("h4", "", `${index + 1}. ${item.title || "执行细节"}`),
+        makeFields(item, false),
+      );
+      substeps.append(block);
+    });
+  }
+  const projection = el("details", "raw-detail");
+  projection.append(
+    el("summary", "", "查看投影 JSON"),
+    el("pre", "", JSON.stringify(row, null, 2)),
+  );
+  const event = el("details", "raw-detail");
+  event.append(
+    el("summary", "", "回读 Temporal 事件"),
+    el("p", "event-note", "事件号、类型及已提取字段"),
+  );
+  const raw = el("pre", "", "展开后回读事件。");
+  event.append(raw);
+  event.addEventListener("toggle", () => {
+    if (event.open && !event.dataset.requested) {
+      event.dataset.requested = "true";
+      loadEvent(side, row, raw);
+    }
+  });
+  replace(box, head, fields, substeps, projection, event);
+}
+function selectStep(side, index) {
+  ++state.eventRequest;
+  state.selection = { side, index };
+  renderTimelines();
+  renderDetail();
+  const detail = $("detail");
+  detail.focus({ preventScroll: true });
+  detail.scrollIntoView({ block: "start", behavior: "auto" });
+}
+async function loadEvent(side, row, output) {
+  const token = ++state.eventRequest;
+  const target = sideTarget(side);
+  const source = state.runs.find((run) => run.key === target.key)?.source;
+  if (
+    source === "archive" ||
+    (target.key === state.key && !state.data.rawAvailable)
+  ) {
+    output.textContent =
+      source === "archive"
+        ? "归档记录无法回读 Temporal 事件，可查看上方摘要与投影。"
+        : "此轮次没有可回读的 Temporal 事件。";
+    return;
+  }
+  if (row.eventId == null || row.eventId === "") {
+    output.textContent = "此步骤没有关联的 Temporal 事件号。";
+    return;
+  }
+  output.textContent = "正在回读 Temporal 事件…";
+  try {
+    const result = await get(
+      [
+        "api/runs",
+        target.key,
+        "events",
+        target.side,
+        state.scenario,
+        String(row.eventId),
+      ]
+        .map((part, i) => (i ? encodeURIComponent(part) : part))
+        .join("/"),
+    );
+    if (token !== state.eventRequest) return;
+    output.textContent = result.event
+      ? JSON.stringify(result.event, null, 2)
+      : "没有找到可回读的 Temporal 事件。";
+  } catch (error) {
+    if (token !== state.eventRequest) return;
+    output.textContent =
+      "Temporal 事件回读不可用：" + error.message + "。可能没有捕获原始记录。";
+  }
+}
+$("layer-filters").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-layer]");
+  if (!button) return;
+  state.layerFilter = button.dataset.layer;
+  updateLayerButtons();
+  syncUrl();
+  renderTimelines();
+});
+$("technical").addEventListener("change", (event) => {
+  state.showTechnical = event.target.checked;
+  renderTimelines();
+});
+const experiment = {
+  status: null,
+  busy: false,
+  timer: null,
+  request: 0,
+  awaitingCompletion: false,
+};
+function showExperimentStatus(text, error = false) {
+  const status = $("experiment-status");
+  status.textContent = text;
+  status.classList.toggle("error", error);
+}
+function updateExperimentButton() {
+  const running = experiment.status === "running";
+  $("run-experiment").disabled =
+    experiment.busy || running || experiment.status === null;
+  $("run-experiment").textContent = running
+    ? "试验进行中…"
+    : experiment.busy
+      ? "正在启动…"
+      : "运行本版试验";
+}
+function scheduleExperimentPoll() {
+  clearTimeout(experiment.timer);
+  experiment.timer = setTimeout(() => checkExperiment(), 2000);
+}
+async function checkExperiment(preservedError = "") {
+  clearTimeout(experiment.timer);
+  const token = ++experiment.request;
+  try {
+    const result = await get("api/experiment");
+    if (token !== experiment.request) return;
+    if (!["idle", "running", "passed", "failed"].includes(result.state))
+      throw new Error("状态无法识别");
+    if (result.state === "idle" && experiment.awaitingCompletion) {
+      experiment.status = "running";
+      experiment.busy = false;
+      updateExperimentButton();
+      showExperimentStatus("已提交，等待试验状态更新…");
+      scheduleExperimentPoll();
+      return;
+    }
+    experiment.status = result.state;
+    experiment.busy = false;
+    updateExperimentButton();
+    const descriptions = {
+      idle: "就绪",
+      running: "试验进行中",
+      passed: "试验已通过",
+      failed: "试验失败",
+    };
+    showExperimentStatus(
+      preservedError ||
+        [descriptions[result.state], result.message]
+          .filter(Boolean)
+          .join(" · "),
+      Boolean(preservedError) || result.state === "failed",
+    );
+    if (result.state === "running") {
+      experiment.awaitingCompletion = true;
+      scheduleExperimentPoll();
+    } else if (
+      experiment.awaitingCompletion &&
+      (result.state === "passed" || result.state === "failed")
+    ) {
+      experiment.awaitingCompletion = false;
+      await loadRuns(result.runId || null);
+    }
+  } catch (error) {
+    if (token !== experiment.request) return;
+    experiment.busy = false;
+    const wasRunning = experiment.status === "running";
+    if (!wasRunning) experiment.status = null;
+    updateExperimentButton();
+    showExperimentStatus(
+      (preservedError ? preservedError + "；" : "") +
+        "状态读取失败：" +
+        error.message +
+        (wasRunning ? "，正在重试。" : "，请刷新重试。"),
+      true,
+    );
+    if (wasRunning) scheduleExperimentPoll();
+  }
+}
+async function startExperiment() {
+  if (
+    experiment.busy ||
+    experiment.status === "running" ||
+    experiment.status === null
+  )
+    return;
+  clearTimeout(experiment.timer);
+  ++experiment.request;
+  experiment.busy = true;
+  updateExperimentButton();
+  showExperimentStatus("正在启动本版试验…");
+  try {
+    const response = await fetch("api/experiment", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = await response.json();
+        detail = body.message || "";
+      } catch (_) {
+        /* 响应不含 JSON 详情 */
+      }
+      throw new Error(detail || `请求失败（${response.status}）`);
+    }
+    experiment.awaitingCompletion = true;
+    experiment.status = "running";
+    await checkExperiment();
+  } catch (error) {
+    experiment.busy = false;
+    await checkExperiment("启动失败：" + error.message);
+  }
+}
+$("refresh").addEventListener("click", () => {
+  loadRuns();
+  if (!experiment.busy) checkExperiment();
+});
+$("run-experiment").addEventListener("click", startExperiment);
+loadRuns();
+checkExperiment();

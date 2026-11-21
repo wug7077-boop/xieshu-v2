@@ -12,6 +12,8 @@ const { once } = require('node:events');
 const { Client, Connection } = require('@temporalio/client');
 const { NativeConnection, Worker } = require('@temporalio/worker');
 const proto = require('@temporalio/proto');
+const { activityInfo } = require('@temporalio/activity');
+const adapters = import('./measured-activities.mjs');
 
 const workflowPath = path.resolve(__dirname, '../../src/engine/auto-workflow.ts');
 const baseSha = '0'.repeat(40);
@@ -51,17 +53,21 @@ async function waitForServer(port) {
   throw new Error(`Timed out waiting for local Temporal CLI; port=${port}; cli=${process.env.TEMPORAL_CLI || 'temporal'}`);
 }
 function scenario(id) {
-  if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0 });
+  if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0, observations: {} });
   return scenarios.get(id);
 }
 const activities = {
   async readCandidate(input, previousSha) {
     const s = scenario(input.workflowId);
     s.candidates++;
-    if (input.workflowId === 'publish-repair' && previousSha === sha.fail) return { sha: sha.repaired, reportId: 'repair-report' };
-    if (input.workflowId === 'publish-duplicate') return { sha: sha.duplicate, reportId: `same-failed-head-${s.candidates}` };
-    const candidateSha = input.workflowId === 'publish-green' ? sha.green : input.workflowId === 'publish-repair' ? sha.fail : sha.ambiguous;
-    return { sha: candidateSha, reportId: `${input.workflowId}-report-${s.candidates}` };
+    const proposed = {
+      'publish-green': sha.green,
+      'publish-repair': previousSha === sha.fail ? sha.repaired : sha.fail,
+      'publish-duplicate': sha.duplicate,
+      'publish-ambiguous': sha.ambiguous,
+    }[input.workflowId];
+    const observations = s.observations[activityInfo().activityId] = [];
+    return (await adapters).observedCandidate(input,previousSha,proposed,observations);
   },
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
@@ -79,6 +85,8 @@ const activities = {
     return { messageId: `mock-${scenario(input.workflowId).feedback.length}` };
   },
   async mergeCandidate(args, pr, candidateSha) {
+    const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];
+    await (await adapters).observedMergeGate(args,pr,candidateSha,observations);
     return { mergeSha: '9'.repeat(40) };
   },
 };
@@ -166,7 +174,7 @@ async function readCaptureSnapshot(capture) {
 async function saveCapture(id, verdict, snapshot, errorText) {
   if (!captureDir) return;
   await fs.mkdir(captureDir, { recursive: true });
-  const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history };
+  const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations };
   if (errorText) artifact.error = errorText.slice(0, 1000);
   await fs.writeFile(path.join(captureDir, `${id}.json`), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
 }
@@ -289,7 +297,7 @@ async function main() {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
     process.exitCode = 1;
   } else {
-    console.log('PASS local Temporal integration (mock activities only)');
+    console.log('PASS local Temporal integration (measured candidate adapter and merge gate, simulated external IO)');
   }
 }
 

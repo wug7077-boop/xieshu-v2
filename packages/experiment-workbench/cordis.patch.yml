@@ -1,0 +1,8 @@
+- insert:
+    - id: xieshu-v2-webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        host: 127.0.0.1
+        port: 4328
+    - id: xieshu-v2-experiment-workbench
+      name: '@xieshu-v2/experiment-workbench'

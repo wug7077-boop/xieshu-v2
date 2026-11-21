@@ -1,0 +1,601 @@
+import proto from '@temporalio/proto';
+
+const eventTypeEnum = proto.temporal.api.enums.v1.EventType;
+const knownEventNames = new Set(Object.keys(eventTypeEnum).filter(name => name.startsWith('EVENT_TYPE_')));
+const terminalActivityTypes = new Set([
+  'ACTIVITY_TASK_COMPLETED', 'ACTIVITY_TASK_FAILED', 'ACTIVITY_TASK_TIMED_OUT', 'ACTIVITY_TASK_CANCELED',
+]);
+const activityLayers = new Map([
+  ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'],
+  ['publishCandidate', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'],
+]);
+const allowedDetailKeys = new Set([
+  'baseSha', 'previousSha', 'proposedSha', 'candidateSha', 'approvedSha', 'approvalSha', 'headSha', 'head', 'sha',
+  'pr', 'prNumber', 'ciStatus', 'status', 'phase', 'outcome', 'attempt', 'maximumAttempts', 'maxRepairs',
+  'scheduleToStartSeconds', 'startToCloseSeconds', 'timerSeconds', 'intervalSeconds', 'seconds',
+  'matched', 'sameSha', 'headMatches', 'candidateHeadMatches', 'approvalMatches', 'passed', 'valid',
+  'accepted', 'authorized', 'receiptPresent', 'feedbackSent', 'messageReceived', 'resultPresent',
+  'candidatePresent', 'checkUrlPresent', 'reportPresent', 'inputPresent', 'outputPresent', 'success',
+  'retryable', 'timedOut', 'failed', 'found', 'withinBudget', 'checksPassed', 'rule', 'checks',
+  'input', 'output', 'expected', 'actual', 'adapterResult', 'simulated', 'rootMatched', 'branchMatched',
+  'repositoryMatched', 'identityMatched', 'worktreeMatched', 'count', 'matchingCount', 'worktreeBoundCount',
+  'worktreePlaceCount', 'matchingWorktreePlaceCount', 'state', 'entryCount', 'finalCandidateMatched',
+  'shaMatches', 'probe', 'verdict', 'approvalPresent', 'approvalRepositoryMatched', 'approvalPrMatched',
+  'approvalShaMatched', 'decisionIdPresent', 'sessionMatched', 'headMatchesCandidate', 'ciHeadMatchesCandidate', 'headSource', 'ciSource',
+]);
+const safeEnumValues = new Set([
+  'passed', 'failed', 'pending', 'stale', 'merged', 'canceled', 'cancelled', 'timed-out', 'timeout',
+  'success', 'failure', 'accepted', 'rejected', 'eligible', 'stale-candidate', 'missing-approval',
+  'unverified-candidate', 'null', 'error', 'done', 'true', 'false', 'unknown', 'available', 'unavailable',
+  'within-budget', 'over-budget', 'same', 'different', 'matched', 'mismatched', 'present', 'absent',
+]);
+const safeProbeLabels = new Set(['过期 SHA', '未授权', '失败 CI']);
+const safeRuleLabels = new Set(['candidate-sha', 'current-head', 'ci-passed', 'approval-present', 'approval-matches']);
+const measuredTitles = new Set([
+  '读取 Git 仓根', '读取工作树根目录', '读取当前分支', '读取 Git HEAD', '读取 origin',
+  '读取工作树绑定', '列举会话数', '回读会话位置', '回读最终候选', '适配器候选判定',
+  '读取 Git transport', '读取 Orca transport', '执行真实候选合并门禁',
+  '反例探针：过期候选 SHA', '反例探针：缺少人工授权', '反例探针：CI 未通过',
+]);
+const measuredDecisions = new Set([
+  '模拟响应未匹配预期', '返回模拟仓根', '返回模拟分支', '返回模拟候选 SHA', '返回模拟仓库绑定',
+  '返回模拟身份与项目绑定', '返回唯一模拟会话', '返回模拟工作树位置', '返回模拟完成态与候选标记',
+  '适配器拒绝模拟观测', '适配器返回候选', '适配器返回空值', '探针调用异常',
+  '探针观察到预期拒绝', '探针未观察到预期拒绝', '门禁准入', '门禁拒绝',
+]);
+const phaseNames = new Set([
+  'discovering-candidate', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
+  'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
+  'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',
+]);
+
+function canonicalType(event) {
+  const raw = event?.eventType ?? event?.type;
+  if (typeof raw === 'number') {
+    const name = eventTypeEnum[raw];
+    return typeof name === 'string' && knownEventNames.has(name) ? name.slice('EVENT_TYPE_'.length) : `UNKNOWN_${raw}`;
+  }
+  if (typeof raw === 'string') {
+    const upper = raw
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .replace(/[^A-Za-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .toUpperCase()
+      .replace(/^EVENT_TYPE_/, '');
+    if (knownEventNames.has(`EVENT_TYPE_${upper}`)) return upper;
+    return `UNKNOWN_${upper.slice(0, 80) || 'EVENT'}`;
+  }
+  const attrName = Object.keys(event ?? {}).find(key => key.endsWith('EventAttributes'));
+  if (attrName) {
+    const base = attrName.slice(0, -'EventAttributes'.length)
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+    if (knownEventNames.has(`EVENT_TYPE_${base}`)) return base;
+  }
+  return 'UNKNOWN_EVENT';
+}
+function eventAttrs(event) {
+  const key = Object.keys(event ?? {}).find(name => name.endsWith('EventAttributes'));
+  if (key && isObject(event[key])) return event[key];
+  return isObject(event?.attributes) ? event.attributes : {};
+}
+function eventId(event) {
+  const value = event?.eventId ?? event?.eventID;
+  if (typeof value === 'string' && /^\d+$/.test(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
+  return null;
+}
+function orderEvents(events) {
+  return (Array.isArray(events) ? events : []).map((event, index) => ({ event, index, id: eventId(event) }))
+    .sort((a, b) => {
+      if (a.id !== null && b.id !== null) {
+        const left = BigInt(a.id); const right = BigInt(b.id);
+        if (left !== right) return left < right ? -1 : 1;
+      } else if (a.id !== null) return -1;
+      else if (b.id !== null) return 1;
+      return a.index - b.index;
+    });
+}
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function decodePayload(payload) {
+  if (!isObject(payload)) return undefined;
+  if (Object.hasOwn(payload, 'value')) return payload.value;
+  const data = payload.data;
+  if (typeof data !== 'string') return undefined;
+  try {
+    const decoded = Buffer.from(data, 'base64').toString('utf8');
+    return JSON.parse(decoded);
+  } catch {
+    return undefined;
+  }
+}
+function payloadValues(input) {
+  if (Array.isArray(input?.payloads)) return input.payloads.map(decodePayload);
+  if (Array.isArray(input)) return input.map(value => isObject(value) && Object.hasOwn(value, 'data') ? decodePayload(value) : value);
+  if (isObject(input) && Object.hasOwn(input, 'data')) return [decodePayload(input)];
+  if (input === undefined || input === null) return [];
+  return [input];
+}
+function resultValue(result) {
+  if (Array.isArray(result?.payloads)) return decodePayload(result.payloads[0]);
+  if (isObject(result) && Object.hasOwn(result, 'data')) return decodePayload(result);
+  if (Object.hasOwn(result ?? {}, 'value')) return result.value;
+  return undefined;
+}
+function sha(value) {
+  return typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value) ? value : undefined;
+}
+function safeInt(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const number = Number(value);
+    if (Number.isSafeInteger(number)) return number;
+  }
+  return undefined;
+}
+function durationSeconds(value) {
+  if (!isObject(value) || (!Object.hasOwn(value, 'seconds') && !Object.hasOwn(value, 'nanos'))) return undefined;
+  const seconds = Number(value.seconds ?? 0);
+  const nanos = Number(value.nanos ?? 0);
+  if (!Number.isFinite(seconds) || !Number.isFinite(nanos) || seconds < 0 || nanos < 0) return undefined;
+  return seconds + nanos / 1_000_000_000;
+}
+function validName(value) {
+  return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(value) ? value : undefined;
+}
+function activityName(event) {
+  return validName(eventAttrs(event).activityType?.name) ?? 'unknown';
+}
+function activityInput(name, attrs) {
+  const args = payloadValues(attrs?.input);
+  const first = isObject(args[0]) ? args[0] : {};
+  if (name === 'readCandidate') return compact({ baseSha: sha(first.baseSha), previousSha: sha(args[1]) });
+  if (name === 'publishCandidate') return compact({ candidateSha: sha(args[1]) ?? sha(first.sha) });
+  if (name === 'inspectCandidate') return compact({ pr: safeInt(args[1]), candidateSha: sha(args[2]) });
+  if (name === 'sendFeedback') {
+    const feedback = isObject(args[1]) ? args[1] : {};
+    return compact({
+      candidateSha: sha(feedback.sha), pr: safeInt(feedback.pr),
+      checkUrlPresent: typeof feedback.checkUrl === 'string' && feedback.checkUrl.length > 0,
+      summaryPresent: typeof feedback.summary === 'string' && feedback.summary.length > 0,
+    });
+  }
+  if (name === 'mergeCandidate') {
+    const approval = isObject(first.approval) ? first.approval : {};
+    return compact({ candidateSha: sha(args[2]), pr: safeInt(args[1]), approvalSha: sha(approval.sha) });
+  }
+  return {};
+}
+function compact(record) {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
+}
+function simulationMode(environment) {
+  let text = '';
+  try { text = JSON.stringify(environment ?? '').toLowerCase(); } catch { /* do not expose arbitrary environment objects */ }
+  return /mock|simulat|fixture|fake|模拟|演练/.test(text);
+}
+function safePhase(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9-]{0,50}$/.test(value)) return null;
+  return phaseNames.has(value) ? value : `unrecognized:${value}`;
+}
+function safeEnvironment(environment) {
+  const record = typeof environment === 'string' ? { mode: environment } : isObject(environment) ? environment : {};
+  const allowed = value => typeof value === 'string' && /^[A-Za-z㐀-鿿_-]{1,40}$/.test(value) ? value : undefined;
+  return compact({ mode: allowed(record.mode), domain: allowed(record.domain), engine: allowed(record.engine) });
+}
+function isWorkflowTask(type) {
+  return type.startsWith('WORKFLOW_TASK_');
+}
+function eventRefs(value) {
+  if (value === undefined || value === null) return [];
+  const parsed = safeInt(value);
+  return parsed === undefined ? [] : [String(parsed)];
+}
+function makeRow(event, type, fields = {}) {
+  return {
+    eventId: eventId(event),
+    layer: fields.layer ?? 'engine',
+    stage: fields.stage ?? type.toLowerCase().replaceAll('_', '-'),
+    title: fields.title ?? '时序事件',
+    outcome: fields.outcome ?? '已记录事件',
+    input: fields.input ?? {},
+    decision: fields.decision ?? '仅呈现历史中可观察到的事实。',
+    output: fields.output ?? {},
+    relatedEventIds: [...new Set((fields.relatedEventIds ?? []).filter(value => value !== null && value !== undefined).map(String))],
+    technical: Boolean(fields.technical),
+    evidence: fields.evidence ?? 'history',
+    ...(fields.details ? { details: fields.details } : {}),
+  };
+}
+function activityLabel(name) {
+  return ({
+    readCandidate: '读取候选', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
+    sendFeedback: '发送反馈', mergeCandidate: '合并候选', unknown: '未知活动',
+  })[name] ?? '未知活动';
+}
+function ciStatus(value) {
+  return ['passed', 'failed', 'pending', 'stale'].includes(value) ? value : undefined;
+}
+function environmentEvidence(layer, isSimulated) {
+  if (layer === 'engine') return 'history';
+  return isSimulated ? 'simulation' : 'unknown';
+}
+function observationDetails(observations, activityId) {
+  if (!activityId || !isObject(observations)) return undefined;
+  const entries = observations[activityId];
+  if (!Array.isArray(entries) || entries.length === 0) return undefined;
+  return entries.filter(isObject).map(entry => ({
+    title: measuredTitles.has(entry.title) ? entry.title : '受控适配器观测',
+    input: safeDetailObject(entry.input),
+    decision: measuredDecisions.has(entry.decision) ? entry.decision : '未显示非白名单判定文案。',
+    output: safeDetailObject(entry.output),
+  }));
+}
+function safeDetailObject(value) {
+  if (!isObject(value)) return {};
+  const result = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!allowedDetailKeys.has(key) || /^(?:workflowId|sessionId|orcaSessionId|identity|identityKey|decisionId|messageId|reportId|checkUrl|url|path|worktreePath|repository|branch|token|secret|credential|summary)$/i.test(key)) continue;
+    if (isObject(item)) {
+      if (key === 'input' || key === 'output' || key === 'expected' || key === 'actual' || key === 'adapterResult') result[key] = safeDetailObject(item);
+      continue;
+    }
+    if (Array.isArray(item)) {
+      if (key === 'checks') result[key] = item.map(entry => safeDetailValue('rule', entry)).filter(entry => entry !== undefined);
+      continue;
+    }
+    const clean = safeDetailValue(key, item);
+    if (clean !== undefined) result[key] = clean;
+  }
+  return result;
+}
+function safeDetailValue(key, value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : undefined;
+  if (typeof value !== 'string') return undefined;
+  if (/sha$/i.test(key) || key === 'head') return sha(value);
+  if (['actual', 'expected'].includes(key) && sha(value)) return sha(value);
+  const text = value.trim();
+  if (safeEnumValues.has(text.toLowerCase())) return text;
+  if (key === 'probe' && safeProbeLabels.has(text)) return text;
+  if ((key === 'headSource' || key === 'ciSource') && text === 'local-fixture') return text;
+  if (key === 'rule' && safeRuleLabels.has(text)) return text;
+  return undefined;
+}
+function pairedActivityMaps(events) {
+  const scheduled = new Map();
+  const starts = new Map();
+  const terminals = new Map();
+  const eventById = new Map();
+  for (const event of events) {
+    const id = eventId(event);
+    if (id) eventById.set(id, event);
+    const type = canonicalType(event);
+    const attrs = eventAttrs(event);
+    if (type === 'ACTIVITY_TASK_SCHEDULED' && id) scheduled.set(id, event);
+    if (type === 'ACTIVITY_TASK_STARTED') {
+      const scheduleId = eventRefs(attrs.scheduledEventId)[0];
+      if (scheduleId) starts.set(scheduleId, [...(starts.get(scheduleId) ?? []), event]);
+    }
+    if (terminalActivityTypes.has(type)) {
+      const scheduleId = eventRefs(attrs.scheduledEventId)[0];
+      if (scheduleId) terminals.set(scheduleId, [...(terminals.get(scheduleId) ?? []), event]);
+    }
+  }
+  return { scheduled, starts, terminals, eventById };
+}
+function timerPairMaps(events) {
+  const started = new Map();
+  const fired = new Map();
+  for (const event of events) {
+    const type = canonicalType(event);
+    const attrs = eventAttrs(event);
+    const id = eventId(event);
+    if (type === 'TIMER_STARTED' && id) started.set(id, event);
+    if (type === 'TIMER_FIRED') {
+      const startId = eventRefs(attrs.startedEventId)[0];
+      if (startId) fired.set(startId, event);
+    }
+  }
+  return { started, fired };
+}
+function eventOutcome(type) {
+  if (type.endsWith('_SCHEDULED')) return '已调度';
+  if (type.endsWith('_STARTED')) return '已启动';
+  if (type.endsWith('_COMPLETED') || type.endsWith('_FIRED') || type.endsWith('_ACCEPTED')) return '已完成';
+  if (type.endsWith('_FAILED')) return '失败';
+  if (type.endsWith('_TIMED_OUT')) return '超时';
+  if (type.endsWith('_CANCELED') || type.endsWith('_CANCELLED')) return '已取消';
+  if (type.endsWith('_CANCEL_REQUESTED')) return '已请求取消';
+  if (type.endsWith('_TERMINATED')) return '已终止';
+  if (type.endsWith('_REJECTED')) return '已拒绝';
+  if (type.endsWith('_SIGNALED')) return '已接收信号';
+  return '已记录事件';
+}
+function projectActivityRow(event, type, maps, observations, isSimulated) {
+  const attrs = eventAttrs(event);
+  const name = type === 'ACTIVITY_TASK_SCHEDULED' ? activityName(event) : undefined;
+  const scheduleId = type === 'ACTIVITY_TASK_SCHEDULED' ? eventId(event) : eventRefs(attrs.scheduledEventId)[0];
+  const scheduleEvent = maps.scheduled.get(scheduleId);
+  const scheduleAttrs = scheduleEvent ? eventAttrs(scheduleEvent) : {};
+  const activity = scheduleEvent ? activityName(scheduleEvent) : name ?? 'unknown';
+  const input = scheduleEvent ? activityInput(activity, scheduleAttrs) : {};
+  const starts = maps.starts.get(scheduleId) ?? [];
+  const terminalEvents = maps.terminals.get(scheduleId) ?? [];
+  const related = type === 'ACTIVITY_TASK_SCHEDULED'
+    ? [...starts, ...terminalEvents].map(eventId)
+    : [scheduleId, ...eventRefs(attrs.startedEventId), ...starts.filter(start => eventId(start) !== eventId(event)).map(eventId),
+      ...terminalEvents.filter(terminal => eventId(terminal) !== eventId(event)).map(eventId)];
+  const attempt = type === 'ACTIVITY_TASK_STARTED'
+    ? safeInt(attrs.attempt)
+    : starts.map(start => safeInt(eventAttrs(start).attempt)).filter(value => value !== undefined).at(-1)
+      ?? safeInt(eventAttrs(maps.eventById.get(eventRefs(attrs.startedEventId)[0]) ?? {}).attempt);
+  const layer = type === 'ACTIVITY_TASK_SCHEDULED' || type === 'ACTIVITY_TASK_STARTED'
+    || type === 'ACTIVITY_TASK_CANCEL_REQUESTED'
+    ? 'engine'
+    : activityLayers.get(activity) ?? 'engine';
+  const label = activityLabel(activity);
+  const stageSuffix = type.replace('ACTIVITY_TASK_', '').toLowerCase().replaceAll('_', '-');
+  if (type === 'ACTIVITY_TASK_SCHEDULED') {
+    const retry = scheduleAttrs.retryPolicy ?? {};
+    const maximumAttempts = safeInt(retry.maximumAttempts);
+    const output = compact({
+      activityName: activity === 'unknown' ? undefined : activity,
+      attemptLimit: maximumAttempts,
+      retryLimitBounded: maximumAttempts === undefined ? undefined : maximumAttempts > 0,
+      scheduleToStartSeconds: durationSeconds(scheduleAttrs.scheduleToStartTimeout),
+      startToCloseSeconds: durationSeconds(scheduleAttrs.startToCloseTimeout),
+      scheduleToCloseSeconds: durationSeconds(scheduleAttrs.scheduleToCloseTimeout),
+    });
+    return makeRow(event, type, {
+      layer, stage: `activity-${activity}-scheduled`, title: `${label}已调度`, outcome: '已调度，等待执行器领取。',
+      input, output, relatedEventIds: related, technical: false,
+      decision: maximumAttempts !== undefined
+        ? maximumAttempts > 0
+          ? `Temporal 历史记录该活动的最大尝试次数为 ${maximumAttempts}；不表示活动内部规则已验证。`
+          : 'Temporal 历史记录最大尝试次数为 0，未设置正数重试上限；不表示活动内部规则已验证。'
+        : 'Temporal 历史记录该活动已调度；未提供重试上限。',
+      evidence: 'history',
+    });
+  }
+  if (type === 'ACTIVITY_TASK_STARTED') {
+    const attemptText = attempt === undefined ? '未记录次数' : `第 ${attempt} 次尝试`;
+    return makeRow(event, type, {
+      layer: 'engine', stage: `activity-${activity}-started`, title: `${label}已启动`, outcome: `活动执行器已启动（${attemptText}）。`,
+      input, output: compact({ attempt, previousFailureObserved: isObject(attrs.lastFailure) }), relatedEventIds: related,
+      decision: attempt === undefined ? '启动事件存在，但没有可读取的尝试次数。' : `Temporal 历史记录本次活动尝试次数为 ${attempt}。`,
+      evidence: 'history',
+    });
+  }
+  if (type === 'ACTIVITY_TASK_CANCEL_REQUESTED') {
+    return makeRow(event, type, {
+      layer: 'engine', stage: `activity-${activity}-cancel-requested`, title: `${label}收到取消请求`,
+      outcome: '已请求取消；活动尚未出现终态。', input,
+      output: compact({ attempt }), relatedEventIds: related,
+      decision: '取消请求不是 Activity 终态；不能推断为已取消或未产生副作用。', evidence: 'history',
+    });
+  }
+  const result = type === 'ACTIVITY_TASK_COMPLETED' ? resultValue(attrs.result) : undefined;
+  const failureObserved = type === 'ACTIVITY_TASK_FAILED' && isObject(attrs.failure);
+  const details = observationDetails(observations, scheduleAttrs.activityId);
+  let output = {};
+  let decision = '';
+  if (activity === 'readCandidate') {
+    const candidateSha = sha(result?.sha);
+    output = compact({ candidateSha, candidatePresent: Boolean(candidateSha) });
+    decision = candidateSha
+      ? `Temporal 历史记录 readCandidate 返回候选 SHA ${candidateSha}；未从历史证明 adapter 内部校验。`
+      : '读结果中没有可验证的候选 SHA；不推断候选有效或通过。';
+  } else if (activity === 'publishCandidate') {
+    const returnedSha = sha(result?.head);
+    const pr = safeInt(result?.pr);
+    output = compact({ pr, returnedSha, resultPresent: isObject(result) });
+    const matches = input.candidateSha && returnedSha ? input.candidateSha.toLowerCase() === returnedSha.toLowerCase() : undefined;
+    decision = matches === undefined
+      ? '发布返回缺少候选 SHA 或请求输入；无法判断返回 head 是否匹配。'
+      : `发布返回 PR ${pr ?? '未知'} 与 SHA；返回 head${matches ? '与' : '不与'}请求候选 SHA 一致。历史未证明 adapter 内部校验规则。`;
+  } else if (activity === 'inspectCandidate') {
+    const status = ciStatus(result?.status);
+    const headSha = sha(result?.head);
+    output = compact({ ciStatus: status, headSha, checkUrlPresent: typeof result?.checkUrl === 'string' && result.checkUrl.length > 0 });
+    const matches = input.candidateSha && headSha ? input.candidateSha.toLowerCase() === headSha.toLowerCase() : undefined;
+    decision = status === undefined
+      ? '检查返回缺少可识别 CI 状态；不能判定 CI 通过。'
+      : `CI 返回 ${status}${matches === undefined ? '；未获得可比较的请求与返回 SHA' : `；返回 head${matches ? '与' : '不与'}请求 SHA 一致`}。仅呈现返回事实。`;
+  } else if (activity === 'sendFeedback') {
+    const receipt = typeof result?.messageId === 'string' && result.messageId.length > 0;
+    output = receipt ? { receiptPresent: true } : { receiptObserved: false };
+    decision = receipt ? 'Activity 返回了反馈回执；回执标识已隐藏。' : '未观察到反馈回执；历史不能证明远端是否收到反馈。';
+  } else if (activity === 'mergeCandidate') {
+    const approvalSha = input.approvalSha;
+    const candidateSha = input.candidateSha;
+    const mergeSha = sha(result?.mergeSha);
+    const approvalMatches = approvalSha && candidateSha ? approvalSha.toLowerCase() === candidateSha.toLowerCase() : undefined;
+    output = compact({ approvalSha, candidateSha, mergeSha, approvalMatches });
+    decision = mergeSha
+      ? `mergeCandidate 返回合并 SHA ${mergeSha}${approvalMatches === undefined ? '' : `；历史输入中的批准候选${approvalMatches ? '与' : '不与'}合并候选一致`}。adapter 内部授权校验不由此历史证明。`
+      : '未观察到合并 SHA；不能判定合并完成或授权校验通过。';
+  } else {
+    output = { activityName: activity === 'unknown' ? 'unknown' : activity, resultPresent: isObject(result), failureObserved };
+    decision = `记录到${label}终态；没有该 Activity 的领域映射或受控 adapter 观测。`;
+  }
+  const isKnown = activityLayers.has(activity);
+  const evidence = details?.length ? 'adapter' : isKnown ? environmentEvidence(layer, isSimulated) : 'unknown';
+  if (details?.length) decision += ' 详细规则来自受控 adapter 观测。';
+  else if (isKnown) decision += isSimulated
+    ? ' 当前 mode/domain 标记为模拟；没有 adapter 内部规则观测。'
+    : ' 没有 adapter 观测，内部规则结果未知。';
+  const terminalOutcome = type === 'ACTIVITY_TASK_COMPLETED' ? `${label}返回完成`
+    : type === 'ACTIVITY_TASK_FAILED' ? `${label}执行失败`
+      : type === 'ACTIVITY_TASK_TIMED_OUT' ? `${label}执行超时` : `${label}已取消`;
+  return makeRow(event, type, {
+    layer, stage: `activity-${activity}-${stageSuffix}`, title: `${label}${stageSuffix === 'completed' ? '结果' : '终态'}`,
+    outcome: terminalOutcome, input, output, relatedEventIds: related, decision, evidence, details,
+  });
+}
+function projectTimerRow(event, type, timerMaps) {
+  const attrs = eventAttrs(event);
+  const id = eventId(event);
+  if (type === 'TIMER_STARTED') {
+    const paired = timerMaps.fired.get(id);
+    return makeRow(event, type, {
+      layer: 'engine', stage: 'timer-started', title: '定时器已启动', outcome: '时序引擎等待计时开始。',
+      input: {}, output: compact({ intervalSeconds: durationSeconds(attrs.startToFireTimeout) }),
+      relatedEventIds: paired ? [eventId(paired)] : [],
+      decision: durationSeconds(attrs.startToFireTimeout) === undefined ? '定时器已启动，但历史没有可读取的间隔。' : `Temporal 历史记录定时等待 ${durationSeconds(attrs.startToFireTimeout)} 秒。`,
+    });
+  }
+  const startId = eventRefs(attrs.startedEventId)[0];
+  const started = timerMaps.started.get(startId);
+  const interval = started ? durationSeconds(eventAttrs(started).startToFireTimeout) : undefined;
+  return makeRow(event, type, {
+    layer: 'engine', stage: type === 'TIMER_FIRED' ? 'timer-fired' : 'timer-canceled',
+    title: type === 'TIMER_FIRED' ? '定时器触发' : '定时器已取消',
+    outcome: type === 'TIMER_FIRED' ? '等待时间结束' : '等待被取消', input: compact({ intervalSeconds: interval }),
+    output: {}, relatedEventIds: startId ? [startId] : [],
+    decision: startId ? `该事件关联已启动的定时器${interval === undefined ? '' : `（${interval} 秒）`}。` : '历史没有对应的定时器启动事件。',
+  });
+}
+function projectUpdateRow(event, type, eventById) {
+  const attrs = eventAttrs(event);
+  if (type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' || type === 'WORKFLOW_EXECUTION_UPDATE_ADMITTED' || type === 'WORKFLOW_EXECUTION_UPDATE_REJECTED') {
+    const request = attrs.acceptedRequest?.input ?? attrs.admittedRequest?.input ?? attrs.request?.input ?? {};
+    const args = payloadValues(request.args);
+    const approval = isObject(args[0]) ? args[0] : {};
+    const updateName = validName(request.name);
+    const linked = type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED'
+      ? [...eventById.entries()].find(([, candidate]) => canonicalType(candidate) === 'WORKFLOW_EXECUTION_UPDATE_COMPLETED' && String(eventAttrs(candidate).acceptedEventId) === eventId(event))
+      : undefined;
+    return makeRow(event, type, {
+      layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title: '工作流更新',
+      outcome: type === 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED' ? '审批更新已接受'
+        : type === 'WORKFLOW_EXECUTION_UPDATE_REJECTED' ? '更新已拒绝' : '更新已进入处理',
+      input: compact({ updateName, approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
+      output: compact({ updateName }), relatedEventIds: linked ? [eventId(linked[1])] : [],
+      decision: updateName === 'approve'
+        ? 'Temporal 历史记录 approve 更新的接受/处理状态及可解码的候选 SHA；不暴露 decisionId，也不推断未记录的校验细节。'
+        : '仅呈现 Temporal 历史记录的更新生命周期。',
+    });
+  }
+  const acceptedId = eventRefs(attrs.acceptedEventId)[0];
+  const acceptedEvent = acceptedId ? eventById.get(acceptedId) : undefined;
+  const acceptedAttrs = acceptedEvent ? eventAttrs(acceptedEvent) : {};
+  const request = acceptedAttrs.acceptedRequest?.input ?? {};
+  const args = payloadValues(request.args);
+  const approval = isObject(args[0]) ? args[0] : {};
+  const outcome = attrs.outcome?.success;
+  const updateResult = resultValue(outcome);
+  const updateFailure = attrs.outcome?.failure;
+  return makeRow(event, type, {
+    layer: 'engine', stage: 'workflow-execution-update-completed', title: '工作流更新处理完成',
+    outcome: updateFailure ? '更新处理失败' : '更新处理成功',
+    input: compact({ updateName: validName(request.name), approvalSha: sha(approval.sha), pr: safeInt(approval.pr) }),
+    output: compact({ mergeSha: sha(updateResult?.mergeSha), success: !updateFailure }),
+    relatedEventIds: acceptedId ? [acceptedId] : [],
+    decision: updateFailure ? '更新失败；失败详情已省略。' : updateResult?.mergeSha
+      ? `更新返回合并 SHA ${sha(updateResult.mergeSha)}。`
+      : '更新已完成，但历史未包含可验证的合并 SHA。',
+  });
+}
+function projectLifecycleRow(event, type, environment, eventById) {
+  const attrs = eventAttrs(event);
+  if (type === 'WORKFLOW_EXECUTION_STARTED') {
+    const inputValues = payloadValues(attrs.input);
+    const workflowInput = isObject(inputValues[0]) ? inputValues[0] : {};
+    return makeRow(event, type, {
+      layer: 'engine', stage: 'workflow-started', title: '工作流启动', outcome: 'Temporal 工作流已启动。',
+      input: compact({ baseSha: sha(workflowInput.baseSha), maxRepairs: safeInt(workflowInput.maxRepairs) }),
+      output: safeEnvironment(environment), decision: '启动参数仅投影安全字段；workflow 身份、仓库位置与会话标识均已省略。',
+    });
+  }
+  if (type === 'WORKFLOW_EXECUTION_COMPLETED') {
+    const output = resultValue(attrs.result);
+    return makeRow(event, type, {
+      layer: 'engine', stage: 'workflow-completed', title: '工作流完成', outcome: 'Temporal 工作流正常完成。',
+      output: compact({ phase: safePhase(output?.phase) }), decision: '完成状态来自 Temporal workflow 结果。',
+    });
+  }
+  const outcomes = {
+    WORKFLOW_EXECUTION_FAILED: ['工作流失败', 'Temporal 工作流失败；错误正文已省略。'],
+    WORKFLOW_EXECUTION_TIMED_OUT: ['工作流超时', 'Temporal 工作流执行超时。'],
+    WORKFLOW_EXECUTION_CANCELED: ['工作流取消', 'Temporal 工作流已取消。'],
+    WORKFLOW_EXECUTION_TERMINATED: ['工作流终止', 'Temporal 工作流被终止。'],
+    WORKFLOW_EXECUTION_CONTINUED_AS_NEW: ['工作流继续执行', 'Temporal 创建了新的 workflow run。'],
+    WORKFLOW_EXECUTION_CANCEL_REQUESTED: ['工作流收到取消请求', 'Temporal 记录了取消请求。'],
+    WORKFLOW_EXECUTION_SIGNALED: ['工作流收到 Signal', 'Temporal 记录了 Signal；原始内容已省略。'],
+  };
+  const [title, decision] = outcomes[type] ?? ['Temporal 工作流事件', '仅呈现 Temporal 历史中可观察到的生命周期事实。'];
+  const related = type === 'WORKFLOW_EXECUTION_CONTINUED_AS_NEW' && attrs.newExecutionRunId ? [] : [];
+  return makeRow(event, type, {
+    layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title, outcome: eventOutcome(type),
+    output: type === 'WORKFLOW_EXECUTION_SIGNALED' ? { signalPayloadPresent: payloadValues(attrs.input).length > 0 } : {},
+    relatedEventIds: related, decision,
+  });
+}
+function projectWorkflowTask(event, type) {
+  const attrs = eventAttrs(event);
+  const output = compact({
+    attempt: safeInt(attrs.attempt),
+    scheduledEventId: safeInt(attrs.scheduledEventId),
+    startedEventId: safeInt(attrs.startedEventId),
+  });
+  const verb = type.endsWith('_SCHEDULED') ? '已调度' : type.endsWith('_STARTED') ? '已启动' : type.endsWith('_COMPLETED') ? '已完成' : type.endsWith('_TIMED_OUT') ? '超时' : '失败';
+  return makeRow(event, type, {
+    layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title: `工作流任务${verb}`,
+    outcome: `工作流任务${verb}。`, output, technical: true,
+    relatedEventIds: [...eventRefs(attrs.scheduledEventId), ...eventRefs(attrs.startedEventId)],
+    decision: 'Temporal 执行引擎事件，保留供展开查看；不代表业务 Activity 的 adapter 校验。', evidence: 'history',
+  });
+}
+function projectGeneric(event, type) {
+  const attrs = eventAttrs(event);
+  return makeRow(event, type, {
+    layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title: type.startsWith('UNKNOWN_') ? '未知时序事件' : '时序引擎事件',
+    outcome: type.startsWith('UNKNOWN_') ? '历史包含未识别事件，仍保留该行。' : eventOutcome(type),
+    output: type.startsWith('UNKNOWN_') ? compact({ eventType: typeof event.eventType === 'string' ? event.eventType.slice(0, 80) : undefined }) : {},
+    decision: '未对该事件推断业务规则；仅显示其存在。', evidence: type.startsWith('UNKNOWN_') ? 'unknown' : 'history',
+  });
+}
+
+/** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations } = {}) {
+  const ordered = orderEvents(history?.events);
+  const events = ordered.map(item => item.event);
+  const maps = pairedActivityMaps(events);
+  const timerMaps = timerPairMaps(events);
+  const eventById = new Map(events.map(event => [eventId(event), event]).filter(([id]) => id));
+  const simulated = simulationMode(environment);
+  const rows = [];
+  for (const event of events) {
+    const type = canonicalType(event);
+    let row;
+    if (type.startsWith('WORKFLOW_TASK_')) row = projectWorkflowTask(event, type);
+    else if (type.startsWith('ACTIVITY_TASK_')) row = projectActivityRow(event, type, maps, adapterObservations, simulated);
+    else if (type.startsWith('TIMER_')) row = projectTimerRow(event, type, timerMaps);
+    else if (type.startsWith('WORKFLOW_EXECUTION_UPDATE_')) row = projectUpdateRow(event, type, eventById);
+    else if (type.startsWith('WORKFLOW_EXECUTION_')) row = projectLifecycleRow(event, type, environment, eventById);
+    else row = projectGeneric(event, type);
+    rows.push(row);
+  }
+  let phase = safePhase(state?.phase);
+  if (phase === null) {
+    const terminal = [...events].reverse().find(event => [
+      'WORKFLOW_EXECUTION_COMPLETED', 'WORKFLOW_EXECUTION_FAILED', 'WORKFLOW_EXECUTION_TIMED_OUT',
+      'WORKFLOW_EXECUTION_TERMINATED', 'WORKFLOW_EXECUTION_CANCELED',
+    ].includes(canonicalType(event)));
+    if (terminal) {
+      const terminalType = canonicalType(terminal);
+      phase = terminalType === 'WORKFLOW_EXECUTION_COMPLETED'
+        ? safePhase(resultValue(eventAttrs(terminal).result)?.phase) ?? 'merged'
+        : ({
+          WORKFLOW_EXECUTION_FAILED: 'failed', WORKFLOW_EXECUTION_TIMED_OUT: 'timed-out',
+          WORKFLOW_EXECUTION_TERMINATED: 'terminated', WORKFLOW_EXECUTION_CANCELED: 'canceled',
+        })[terminalType];
+    }
+  }
+  // Scenario is accepted as context but deliberately not echoed: IDs can encode private task/session identity.
+  void scenario;
+  const hasValidHistoryRows = rows.some(row => typeof row.eventId === 'string' && row.eventId.length > 0);
+  return { coverage: hasValidHistoryRows ? 'history' : 'missing', rows, phase };
+}

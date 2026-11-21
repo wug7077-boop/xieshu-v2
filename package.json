@@ -12,14 +12,21 @@
     "task": "node bin/run-task.mjs",
     "test:integration": "node test/integration/auto-workflow.integration.cjs",
     "experiment": "node bin/experiment.mjs",
-    "experiment:setup": "bash bin/setup-experiment.sh"
+    "experiment:setup": "bash bin/setup-experiment.sh",
+    "workbench": "node bin/workbench.mjs",
+    "workbench:sync": "git fetch --no-tags origin refs/heads/experiment-history:refs/remotes/origin/experiment-history"
   },
   "dependencies": {
     "@temporalio/client": "1.26.0",
     "@temporalio/worker": "1.26.0",
-    "@temporalio/workflow": "1.26.0"
+    "@temporalio/workflow": "1.26.0",
+    "@xieshu-v2/experiment-trace": "0.1.0"
   },
   "devDependencies": {
-    "@temporalio/proto": "1.26.0"
-  }
+    "@temporalio/proto": "1.26.0",
+    "@temporalio/activity": "1.26.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ]
 }

@@ -1,0 +1,14 @@
+{
+  "name": "xieshu-v2-experiment-profile",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@xieshu-v2/experiment-records": "0.1.0",
+    "@xieshu-v2/experiment-workbench": "0.1.0"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-workbench"]
+    }
+  }
+}
