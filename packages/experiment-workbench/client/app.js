@@ -44,11 +44,15 @@ const labels = {
   "publish-repair": "失败后修复",
   "publish-duplicate": "重复候选",
   "publish-ambiguous": "结果待核对",
+  "publish-repair-readback": "返修发布回读延迟",
   "candidate-read": "读取候选",
   "candidate-publish": "发布候选",
   "ci-check": "CI 检查",
   "feedback-delivery": "反馈交付",
   "feedback-reconciliation": "核对反馈回执",
+  "publication-reconciliation": "核对原 PR 的发布结果",
+  "awaiting-publication-reconciliation": "等待核对返修发布",
+  conflict: "发布证据冲突",
   confirmed: "已核对回执",
   pending: "待定",
   "approval-request": "请求审批",
@@ -693,7 +697,16 @@ function renderLayerComparison() {
   }
   replace(container, ...children);
 }
-const feedbackFields = {
+const detailFields = {
+  previousSha: "失败候选 SHA",
+  remoteHead: "远端分支 SHA",
+  head: "PR 当前 SHA",
+  pr: "PR 编号",
+  readNumber: "推送后第几次回读",
+  beforePush: "推送前核对",
+  pushCount: "修复候选推送次数",
+  sameRun: "使用原 Run",
+  runFingerprint: "Run 指纹",
   candidateSha: "候选 SHA",
   boundSessionFingerprint: "任务绑定会话指纹",
   targetSessionFingerprint: "实际收件会话指纹",
@@ -713,7 +726,7 @@ function displayValue(value) {
     return value.length ? value.map(displayValue).join("、") : "无";
   const entries = Object.entries(value);
   return entries.length
-    ? entries.map(([key, item]) => `${Object.hasOwn(feedbackFields, key) ? feedbackFields[key] : key}：${displayValue(item)}`).join("；")
+    ? entries.map(([key, item]) => `${Object.hasOwn(detailFields, key) ? detailFields[key] : key}：${displayValue(item)}`).join("；")
     : "无";
 }
 function makeFields(row, includeRelated) {

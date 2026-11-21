@@ -67,7 +67,7 @@
   function ignoredKey(key) {
     const normalized = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase();
     if (/(?:^|_)(?:id|ids|identity|identities|uuid)$/.test(normalized)) return true;
-    if (PATH_KEY.test(key) || RUN_NOISE_KEY.test(normalized)) return true;
+    if (normalized === 'run_fingerprint' || PATH_KEY.test(key) || RUN_NOISE_KEY.test(normalized)) return true;
     if (TIMING_NOISE_KEY.test(normalized) && !CONFIG_TIMING_KEY.test(key)) return true;
     if (/^(?:related_event_ids?|event_ids?|scheduled_event_ids?|started_event_ids?)$/.test(normalized)) return true;
     return false;

@@ -16,7 +16,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const workflow = 'src/engine/auto-workflow.ts';
 const harness = 'test/integration/auto-workflow.integration.cjs';
 const measuredAdapters = 'test/integration/measured-activities.mjs';
-const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous'];
+const publicationFixture = 'test/integration/publication-fixture.mjs';
+const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback'];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
 if (values.help) {
   console.log('npm run experiment -- [--base <git-ref>] [--candidate <git-ref>] [--out <new-directory>]\n候选默认为 HEAD，对照版默认为候选的第一父提交。两端运行同一组场景，报告写入独立目录。');
@@ -51,7 +52,7 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
-const sources = ['bin/experiment.mjs', harness, measuredAdapters, 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
+const sources = ['bin/experiment.mjs', harness, measuredAdapters, publicationFixture, 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
 
 async function save() {
   const json = JSON.stringify(manifest,null,2) + '\n';
@@ -87,7 +88,7 @@ async function runSuite(cwd, runner, capture, logFile) {
   }
 }
 
-async function measure(label, revision, runnerSource,adapterSource) {
+async function measure(label, revision, driverFiles) {
   const snapshot = path.join(scratch,label);
   const capture = path.join(out,label);
   const side = {commit:revision, status:'running', scenarios:{}};
@@ -105,8 +106,10 @@ async function measure(label, revision, runnerSource,adapterSource) {
     // Both product snapshots use the controller's identical test driver and their own locked SDK.
     const runner = path.join(snapshot,'test','integration','.iteration-driver.cjs');
     await mkdir(path.dirname(runner),{recursive:true});
-    await writeFile(runner,runnerSource,{flag:'wx'});
-    await writeFile(path.join(snapshot,measuredAdapters),adapterSource);
+    await writeFile(runner, driverFiles.get(harness), {flag:'wx'});
+    for (const source of [measuredAdapters, publicationFixture]) {
+      await writeFile(path.join(snapshot,source), driverFiles.get(source));
+    }
     await exec('npm',['ci','--ignore-scripts','--prefer-offline','--no-audit','--no-fund'],
       {cwd:snapshot,timeout:150_000,maxBuffer:4*1024*1024});
     const failure = await runSuite(snapshot,runner,capture,path.join(capture,'runner.log'));
@@ -120,6 +123,11 @@ async function measure(label, revision, runnerSource,adapterSource) {
           const raw = await readFile(path.join(capture,scenario+'.json'));
           const record = JSON.parse(raw);
           if (record.scenario !== scenario) throw new Error('场景 ID 不符');
+          if (record.verdict === 'unavailable' && scenario === 'publish-repair-readback') {
+            side.scenarios[scenario] = {scenario,verdict:'unavailable',phase:null,steps:[],reason:record.error,
+              captureSha256:hash(raw),captureFile:label + '/' + scenario + '.json'};
+            continue;
+          }
           const row = projectScenario(record);
           row.layerTrace = projectLayerTrace({...record,environment:manifest.environment});
           row.captureSha256 = hash(raw);
@@ -129,7 +137,10 @@ async function measure(label, revision, runnerSource,adapterSource) {
           side.scenarios[scenario] = {scenario,verdict:'failed',phase:null,steps:[],reason:message(error)};
         }
       }
-      side.status = !side.reason && cases.every(key => side.scenarios[key]?.verdict === 'passed' && side.scenarios[key]?.historyStatus === 'available' && side.scenarios[key]?.stateStatus === 'available' && side.scenarios[key]?.steps?.length) ? 'passed':'failed';
+      const comparable = Object.values(side.scenarios).filter(row => row.verdict !== 'unavailable');
+      const checksPassed = comparable.every(row => row.verdict === 'passed' && row.historyStatus === 'available' &&
+        row.stateStatus === 'available' && row.steps?.length);
+      side.status = side.reason || !checksPassed ? 'failed' : (comparable.length === cases.length ? 'passed' : 'unavailable');
     }
   }
 }
@@ -141,14 +152,14 @@ try {
   await mkdir(out,{mode:0o700}); // A rerun gets a separate directory. Existing evidence is never overwritten.
   console.log('试验报告目录 ' + out);
   try {
-    const runnerSource = await readFile(path.join(root,harness));
-    const adapterSource = await readFile(path.join(root,measuredAdapters));
-    manifest.fixtureSha256 = hash(Buffer.concat([runnerSource,Buffer.from([0]),adapterSource]));
+    const driverFiles = new Map(await Promise.all([harness, measuredAdapters, publicationFixture]
+      .map(async file => [file, await readFile(path.join(root,file))])));
+    manifest.fixtureSha256 = hash(Buffer.concat(Array.from(driverFiles.values()).flatMap(source => [source,Buffer.from([0])])));
     await save();
     manifest.temporal = (await exec(temporal,['--version'],{timeout:10_000})).stdout.trim();
     for (const [label,revision] of [['base',base],['candidate',candidate]]) {
       console.log(label + ' ' + revision);
-      await measure(label,revision,runnerSource,adapterSource);
+      await measure(label,revision,driverFiles);
       await save();
     }
     for (const scenario of cases) {

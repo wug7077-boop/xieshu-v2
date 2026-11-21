@@ -17,6 +17,7 @@ const proto = require('@temporalio/proto');
 const { activityInfo } = require('@temporalio/activity');
 const adapters = import('./measured-activities.mjs');
 
+const publicationScenario = 'publish-repair-readback';
 const workflowPath = path.resolve(__dirname, '../../src/engine/auto-workflow.ts');
 const baseSha = '0'.repeat(40);
 const sha = { green: 'a'.repeat(40), fail: 'b'.repeat(40), repaired: 'c'.repeat(40), duplicate: 'd'.repeat(40), ambiguous: 'e'.repeat(40) };
@@ -63,6 +64,7 @@ const activities = {
     const s = scenario(input.workflowId);
     s.candidates++;
     const proposed = {
+      [publicationScenario]: s.fixture && (previousSha === s.fixture.previousSha ? s.fixture.candidateSha : s.fixture.previousSha),
       'publish-green': sha.green,
       'publish-repair': previousSha === sha.fail ? sha.repaired : sha.fail,
       'publish-duplicate': sha.duplicate,
@@ -74,15 +76,23 @@ const activities = {
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
     s.inspections++;
-    const failed = (input.workflowId === 'publish-repair' && candidateSha === sha.fail) ||
+    const failed = (s.fixture && candidateSha === s.fixture.previousSha) || (input.workflowId === 'publish-repair' && candidateSha === sha.fail) ||
       (input.workflowId === 'publish-ambiguous' && candidateSha === sha.ambiguous) || input.workflowId === 'publish-duplicate';
     const status = failed ? 'failed' : 'passed';
     return { status, head: candidateSha, checkUrl: `https://ci.example.invalid/${input.workflowId}/${candidateSha}`, summary: 'local mock verdict' };
   },
   async publishCandidate(input, candidateSha, repair) {
-    const { published } = scenario(input.workflowId);
-    if (repair !== undefined) assert.deepEqual(repair, { pr: 42, previousSha: published.at(-1) });
-    published.push(candidateSha);
+    const s = scenario(input.workflowId);
+    if (repair !== undefined) assert.deepEqual(repair, { pr: 42, previousSha: s.published.at(-1) });
+    s.published.push(candidateSha);
+    if (s.fixture && candidateSha === s.fixture.candidateSha) {
+      if (!repair) {
+        s.unavailable = '该版本未向发布 Activity 绑定原 PR 与失败 SHA';
+        throw new Error(s.unavailable);
+      }
+      return measurePublication('publishCandidate', input, candidateSha, repair);
+    }
+    // The initial PR and H1 are seeded in the publication fixture.
     return { pr: 42, head: candidateSha };
   },
   async sendFeedback(input, feedback) {
@@ -100,6 +110,15 @@ const activities = {
       }
       throw error;
     }
+  },
+  async reconcilePublication(input, candidateSha, repair) {
+    const s = scenario(input.workflowId);
+    s.readbackActivityIds.push(activityInfo().activityId);
+    if (s.readbackGate) {
+      s.readbackEntered.resolve();
+      await s.readbackGate.promise;
+    }
+    return measurePublication('reconcilePublication', input, candidateSha, repair);
   },
   async reconcileFeedback(input, feedback) {
     const s = scenario(input.workflowId);
@@ -134,6 +153,8 @@ async function startWorker(id, identity = `fixture-${id}-first`) {
   };
 }
 function input(id) {
+  const fixture = scenario(id).fixture;
+  if (fixture) return { ...fixture.input, maxRepairs: 1 };
   return { workflowId: id, repository: 'local/mock', branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
 }
 async function startWorkflow(id) {
@@ -156,7 +177,7 @@ async function waitFor(handle, predicate, capture) {
   throw new Error(`workflow state timeout; lastState=${JSON.stringify(capture.state)}${lastQueryError ? `; lastQueryError=${lastQueryError}` : ''}`);
 }
 async function approve(handle, id, candidateSha, capture) {
-  const updatePromise = handle.executeUpdate('approve', { args: [{ repository: 'local/mock', pr: 42, sha: candidateSha, decisionId: `${id}-approval` }] });
+  const updatePromise = handle.executeUpdate('approve', { args: [{ repository: input(id).repository, pr: 42, sha: candidateSha, decisionId: `${id}-approval` }] });
   const resultPromise = handle.result().then(result => { capture.result = result; return result; });
   const [updateResult, result] = await Promise.all([updatePromise, resultPromise]);
   assert.equal(updateResult.mergeSha, '9'.repeat(40));
@@ -207,6 +228,10 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   if (scenario(id).runId) {
     artifact.workflowId = id;
     artifact.runId = scenario(id).runId;
+  }
+  if (scenario(id).unavailable && !errorText) {
+    artifact.verdict = 'unavailable';
+    artifact.error = scenario(id).unavailable;
   }
   if (errorText) artifact.error = errorText.slice(0, 1000);
   await fs.writeFile(path.join(captureDir, `${id}.json`), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
@@ -274,6 +299,7 @@ async function run(id, label, fn, options = {}) {
   }
 
   if (errorText) console.error(`not ok - ${id}: ${errorText}`);
+  else if (scenario(id).unavailable) console.log(`unavailable - ${label}: ${scenario(id).unavailable}`);
   else console.log(`ok - ${label}`);
 }
 
@@ -354,6 +380,164 @@ async function verifyWorkflowReadback(capture, scenarioState, feedback, sent, co
   for (const [name, count] of [['sendFeedback', 1], ['reconcileFeedback', 2], ['mergeCandidate', 1]]) {
     assert.equal(schedules.filter(attrs => attrs.activityType.name === name).length, count, name);
   }
+}
+
+// The fixture records PR GETs at the transport boundary. The pre-push ownership
+// check is deliberately outside the numbered sequence, which starts after H2 is pushed.
+async function measurePublication(activity, input, candidateSha, repair) {
+  const s = scenario(input.workflowId);
+  const f = s.fixture;
+  assert.deepEqual(input, { ...f.input, maxRepairs: 1 });
+  assert.deepEqual(repair, { pr: f.pr, previousSha: f.previousSha });
+  assert.equal(candidateSha, f.candidateSha);
+  const observed = s.observations[activityInfo().activityId] = [];
+  const before = await f.calls();
+  let result;
+  try {
+    result = await f.invoke(activity, input, candidateSha, repair);
+    return result;
+  } finally {
+    const after = await f.calls();
+    let readNumber = before.reads.filter(read => read.afterPush).length;
+    for (const read of after.reads.slice(before.reads.length)) {
+      const title = read.afterPush ? '核对原 PR 的发布结果' : '推送前核对原 PR';
+      const output = {
+        pr: read.pr, head: read.head, pushCount: read.afterPush ? after.git.length : before.git.length,
+        sendCount: s.transportLedger.get(input.workflowId + '\0' + s.feedback[0].key).sendCount,
+      };
+      if (read.afterPush) output.readNumber = ++readNumber;
+      else output.beforePush = true;
+      if (result?.remoteHead) output.remoteHead = result.remoteHead;
+      const decision = read.head === f.previousSha ? '原 PR 仍显示失败候选'
+        : read.head === candidateSha ? '原 PR 已显示修复候选' : '原 PR 回读与这两个候选不符';
+      observed.push({ title, input: { ...repair, candidateSha }, decision, output });
+    }
+  }
+}
+
+async function publicationReadbackScenario(capture) {
+  const id = publicationScenario;
+  const s = scenario(id);
+  const { createPublicationFixture } = await import('./publication-fixture.mjs');
+  const f = s.fixture = await createPublicationFixture({
+    workflowId: id, pr: 42,
+    responses: ['previous', ...Array(6).fill('previous'), 'candidate'],
+  });
+  const gh = await import('../../src/github/activities.mjs');
+  const supports = typeof gh.reconcilePublication === 'function';
+  const { previousSha, candidateSha, pr } = f;
+  s.readbackActivityIds = [];
+  capture.worker = await startWorker(id);
+  const firstIdentity = capture.worker.identity;
+  capture.handle = await startWorkflow(id);
+  const handle = capture.handle;
+  s.runId = handle.firstExecutionRunId;
+  const waiting = 'awaiting-publication-reconciliation';
+  const afterPublish = await waitFor(handle, state => state.phase === waiting || state.phase === 'reconciliation-required', capture);
+  if (s.unavailable) {
+    assert.equal(supports, false, 'a current product must bind the repair to its original PR');
+    capture.result = await handle.result();
+    return;
+  }
+
+  const sendCount = () => s.transportLedger.get(id + '\0' + s.feedback[0].key).sendCount;
+  const observed = await f.calls();
+  assert.deepEqual(observed.reads.filter(r => !r.afterPush).map(r => r.head), [previousSha]);
+  assert.deepEqual(observed.reads.filter(r => r.afterPush).map(r => r.head), Array(5).fill(previousSha));
+  assert.equal(observed.git.length, 1);
+  assert.equal(sendCount(), 1);
+  assert.equal(s.inspections, 1, 'H2 CI requires a confirmed publication');
+  assert.equal(afterPublish.sha, candidateSha);
+  assert.equal(afterPublish.pr, pr);
+  if (!supports) {
+    assert.equal(afterPublish.phase, 'reconciliation-required');
+    capture.result = await handle.result();
+    return;
+  }
+  assert.equal(afterPublish.phase, waiting);
+  assert.equal(afterPublish.publication.sha, candidateSha);
+  assert.equal(afterPublish.publication.previousSha, previousSha);
+  assert.equal(afterPublish.publication.pr, pr);
+  await capture.worker.stop();
+  capture.worker = null;
+  const resumedIdentity = `fixture-${id}-resumed`;
+  capture.worker = await startWorker(id, resumedIdentity);
+  const restarted = await waitFor(handle, state => state.phase === waiting, capture);
+  assert.deepEqual(restarted.publication, afterPublish.publication);
+  assert.equal((await handle.describe()).runId, s.runId);
+  const update = sha => handle.executeUpdate('reconcilePublication', { args: [sha] });
+  await assert.rejects(update(previousSha), { name: 'WorkflowUpdateFailedError' });
+  const staleDecision = { repository: f.input.repository, pr, sha: previousSha, decisionId: 'stale-approval' };
+  await assert.rejects(handle.executeUpdate('approve', { args: [{ ...staleDecision, sha: candidateSha }] }), { name: 'WorkflowUpdateFailedError' });
+  assert.equal(s.readbackActivityIds.length, 0);
+
+  // Hold the first CLI request inside the read Activity, so the second Update
+  // must share the sixth GET rather than consuming the fixture's seventh reply.
+  const cli = async () => {
+    const { stdout } = await runCommand('npm', ['run', '--silent', 'delivery', '--', 'reconcile-publication', id, candidateSha], {
+      cwd: path.resolve(__dirname, '../..'), env: { ...process.env, TEMPORAL_ADDRESS: temporalAddress }, timeout: 30_000,
+    });
+    const reply = JSON.parse(stdout);
+    assert.equal(reply.workflowId, id);
+    return reply.result;
+  };
+  s.readbackGate = Promise.withResolvers();
+  s.readbackEntered = Promise.withResolvers();
+  const firstRequest = cli();
+  let secondRequest;
+  try {
+    await Promise.race([s.readbackEntered.promise, firstRequest.then(() => { throw new Error('read Activity did not start'); })]);
+    secondRequest = await handle.startUpdate('reconcilePublication', { args: [candidateSha], waitForStage: 'ACCEPTED' });
+  } finally {
+    s.readbackGate.resolve();
+    s.readbackGate = null;
+  }
+  const pending = await firstRequest;
+  assert.deepEqual(await secondRequest.result(), pending);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.head, previousSha);
+  assert.equal(pending.remoteHead, candidateSha);
+  const sixth = await f.calls();
+  assert.deepEqual(sixth.reads.filter(r => r.afterPush).map(r => r.head), Array(6).fill(previousSha));
+  assert.equal(sixth.git.length, 1);
+  assert.equal(s.readbackActivityIds.length, 1);
+  assert.equal((await handle.query('state')).phase, waiting);
+  assert.equal(s.inspections, 1);
+  assert.equal(sendCount(), 1);
+  s.recoveryObservations.push({
+    kind: 'publication-worker-replay', workflowId: id, runId: s.runId,
+    previousWorkerIdentity: firstIdentity, workerIdentity: resumedIdentity, readbackActivityId: s.readbackActivityIds[0],
+    phase: restarted.phase, pushCount: sixth.git.length, sendCount: sendCount(),
+  });
+
+  const confirmed = await cli();
+  assert.equal(confirmed.status, 'confirmed');
+  assert.equal(confirmed.pr, pr);
+  assert.equal(confirmed.head, candidateSha);
+  assert.equal(confirmed.remoteHead, candidateSha);
+  const ready = await waitFor(handle, state => state.phase === 'awaiting-approval', capture);
+  assert.equal(ready.sha, candidateSha);
+  assert.equal(ready.attempt, 2);
+  await assert.rejects(handle.executeUpdate('approve', { args: [staleDecision] }), { name: 'WorkflowUpdateFailedError' });
+  await approve(handle, id, candidateSha, capture);
+  const finalCalls = await f.calls();
+  assert.deepEqual(finalCalls.reads.filter(r => r.afterPush).map(r => r.head), [...Array(6).fill(previousSha), candidateSha]);
+  assert.equal(finalCalls.git.length, 1);
+  assert.equal(s.feedback.length, 1);
+  assert.equal(sendCount(), 1);
+  assert.deepEqual(s.published, [previousSha, candidateSha]);
+  assert.equal((await handle.describe()).runId, s.runId);
+  const { events } = historyJson(await handle.fetchHistory());
+  const schedules = events.filter(e => e.activityTaskScheduledEventAttributes);
+  const scheduled = name => schedules.filter(e => e.activityTaskScheduledEventAttributes.activityType.name === name);
+  assert.equal(scheduled('publishCandidate').length, 2);
+  assert.equal(scheduled('sendFeedback').length, 1);
+  assert.equal(scheduled('reconcilePublication').length, 2);
+  assert.equal(scheduled('mergeCandidate').length, 1);
+  const starter = scheduledEvent => events.find(e =>
+    e.activityTaskStartedEventAttributes?.scheduledEventId === scheduledEvent.eventId).activityTaskStartedEventAttributes.identity;
+  assert.equal(starter(scheduled('publishCandidate')[1]), firstIdentity);
+  assert.equal(starter(scheduled('reconcilePublication')[0]), resumedIdentity);
 }
 
 async function main() {
@@ -493,6 +677,7 @@ async function main() {
     }
   });
 
+  await run(publicationScenario, 'repair publication readback matches the observed product behavior', publicationReadbackScenario);
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
     process.exitCode = 1;
@@ -510,5 +695,6 @@ main().catch(error => {
     server.kill('SIGTERM');
     await Promise.race([once(server, 'exit'), new Promise(resolve => setTimeout(resolve, 3000))]);
   }
+  await scenarios.get(publicationScenario)?.fixture?.cleanup();
   if (scratch) await fs.rm(scratch, { recursive: true, force: true });
 });

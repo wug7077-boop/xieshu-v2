@@ -1,0 +1,153 @@
+import { execFile as execFileCallback } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ApplicationFailure } from '@temporalio/activity';
+
+const execFile = promisify(execFileCallback);
+const activityModule = new URL('../../src/github/activities.mjs', import.meta.url).href;
+const repository = 'wug7077-boop/xieshu-v2-pilot';
+const branch = 'pilot/publish-recovery-test';
+const gitEnv = {
+  ...process.env, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+};
+
+// Fixed inputs keep commit IDs comparable across control and candidate runs.
+export async function git(cwd, ...args) {
+  return (await execFile('git', args, { cwd, env: gitEnv })).stdout.trim();
+}
+
+// Redirect every transport to the temporary local remote, preserving production's expected URL.
+const gitShim = `#!/bin/sh
+case "$1" in
+  remote)
+    if [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then printf '%s\\n' "$FIXTURE_URL"; exit 0; fi ;;
+  fetch|push)
+    if [ "$2" = "$FIXTURE_URL" ]; then
+      cmd=$1; shift 2
+      if [ "$cmd" = "push" ]; then printf 'push\\n' >> "$GIT_CALLS"; fi
+      exec "$REAL_GIT" "$cmd" origin "$@"
+    fi ;;
+  ls-remote)
+    if [ "$2" = "--refs" ] && [ "$3" = "$FIXTURE_URL" ]; then
+      shift 3
+      exec "$REAL_GIT" ls-remote --refs origin "$@"
+    fi ;;
+esac
+exec "$REAL_GIT" "$@"
+`;
+
+const ghShim = `#!/usr/bin/env node
+const fs = require('node:fs');
+const env = process.env;
+const args = process.argv.slice(2);
+const endpoint = args.find(value => value.startsWith('repos/'));
+fs.appendFileSync(env.GH_CALLS, args.join(' ') + '\\n');
+const fixture = JSON.parse(fs.readFileSync(env.GH_FIXTURE, 'utf8'));
+const base = { ref: 'main', repo: { full_name: env.TEST_REPO } };
+const marker = '<!-- xieshu-v2-pilot ' + env.PILOT_WORKFLOW_ID + ' -->';
+function pull(r) {
+  return { number: r.number ?? fixture.pr, state: r.state ?? 'open',
+    head: { sha: r.sha, ref: r.branch ?? env.PILOT_BRANCH, repo: { full_name: r.headRepository ?? env.TEST_REPO } },
+    base, body: r.body ?? marker };
+}
+if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls?')) {
+  // Older snapshots discover the existing PR by listing the branch.
+  process.stdout.write(JSON.stringify([pull({ sha: env.PREVIOUS_SHA })]));
+} else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + fixture.pr && !args.includes('--method')) {
+  const response = fixture.responses[Math.min(fixture.reads.length, fixture.responses.length - 1)];
+  const pr = pull(response);
+  fixture.reads.push({ pr: pr.number, head: pr.head.sha, state: pr.state, method: 'GET',
+    afterPush: fs.readFileSync(env.GIT_CALLS, 'utf8').includes('push'), available: !response.unavailable });
+  fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
+  if (response.unavailable) { process.stderr.write('fixture transport unavailable'); process.exit(1); }
+  process.stdout.write(JSON.stringify(pr));
+} else {
+  process.stderr.write('unexpected GitHub API endpoint: ' + endpoint); process.exit(3);
+}
+`;
+
+const orcaShim = `#!/usr/bin/env node
+const e = process.env;
+if (process.argv[2] !== 'worktree' || process.argv[3] !== 'show') process.exit(3);
+process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
+  identity: { key: e.PILOT_WORKSPACE_ID }, projectId: 'github:' + e.TEST_REPO,
+  path: e.PILOT_WORKTREE, branch: 'refs/heads/' + e.PILOT_BRANCH
+} } }));
+`;
+
+export async function createPublicationFixture({
+  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses,
+}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
+  const repo = path.join(root, 'repo');
+  const remote = path.join(root, 'remote.git');
+  const bin = path.join(root, 'bin');
+  await mkdir(bin);
+  await git(root, 'init', '--bare', remote);
+  await git(root, 'init', '-b', 'main', repo);
+  await git(repo, 'config', 'user.name', 'Xieshu Test');
+  await git(repo, 'config', 'user.email', 'xieshu-test@example.invalid');
+  async function commit(value, message) {
+    await writeFile(path.join(repo, 'sum.mjs'), 'export const sum = () => ' + value + ';\n');
+    await git(repo, 'add', 'sum.mjs');
+    await git(repo, 'commit', '-m', message);
+    return git(repo, 'rev-parse', 'HEAD');
+  }
+  const baseSha = await commit(0, 'base');
+  await git(repo, 'remote', 'add', 'origin', remote);
+  await git(repo, 'push', 'origin', 'main');
+  await git(repo, 'checkout', '-b', branch);
+  const previousSha = await commit(1, 'failed candidate');
+  await git(repo, 'push', 'origin', branch);
+  const candidateSha = await commit(2, 'repaired candidate');
+  if (remoteAtCandidate) await git(repo, 'push', 'origin', branch);
+
+  const ghFixture = path.join(root, 'responses.json');
+  const ghCalls = path.join(root, 'gh.log');
+  const gitCalls = path.join(root, 'git.log');
+  const heads = { previous: previousSha, candidate: candidateSha, third: 'c'.repeat(40) };
+  const expanded = responses.map(item => {
+    const response = typeof item === 'string' ? { sha: item } : item;
+    return { ...response, sha: heads[response.sha] };
+  });
+  await Promise.all([
+    writeFile(path.join(bin, 'git'), gitShim, { mode: 0o755 }),
+    writeFile(path.join(bin, 'gh'), ghShim, { mode: 0o755 }),
+    writeFile(path.join(bin, 'orca'), orcaShim, { mode: 0o755 }),
+    writeFile(ghFixture, JSON.stringify({ pr, reads: [], responses: expanded })),
+    writeFile(ghCalls, ''), writeFile(gitCalls, ''),
+  ]);
+  const input = { repository, baseBranch: 'main', branch, workflowId,
+    workspaceIdentity: 'wt2:test:publish-recovery', sessionId: '00000000-0000-4000-8000-000000000011', baseSha };
+  const env = { ...gitEnv, PATH: bin + path.delimiter + process.env.PATH,
+    REAL_GIT: (await execFile('which', ['git'])).stdout.trim(), ORCA_CLI_COMMAND: 'orca',
+    FIXTURE_URL: 'https://github.com/' + repository + '.git', TEST_REPO: repository,
+    GH_FIXTURE: ghFixture, GH_CALLS: ghCalls, GIT_CALLS: gitCalls, PREVIOUS_SHA: previousSha,
+    PILOT_WORKTREE: repo, PILOT_WORKFLOW_ID: workflowId, PILOT_WORKSPACE_ID: input.workspaceIdentity,
+    PILOT_SESSION_ID: input.sessionId, PILOT_BRANCH: branch };
+  delete env.XIESHU_PROJECT_SNAPSHOT;
+  const script = `import * as activities from ${JSON.stringify(activityModule)};
+    const [method, ...args] = JSON.parse(process.argv[1]);
+    try { console.log(JSON.stringify({ result: await activities[method](...args) })); }
+    catch (error) { console.log(JSON.stringify({ error: error.message, type: error.type ?? error.constructor.name })); }`;
+  async function lines(file) { return (await readFile(file, 'utf8')).split('\n').filter(Boolean); }
+  return {
+    repo, input, previousSha, candidateSha, pr,
+    async invoke(activity, ...args) {
+      if (!args.length) args = [input, candidateSha, { pr, previousSha }];
+      const { stdout } = await execFile(process.execPath,
+        ['--input-type=module', '-e', script, JSON.stringify([activity, ...args])], { cwd: repo, env, timeout: 20_000 });
+      const reply = JSON.parse(stdout);
+      if (Object.hasOwn(reply, 'error')) throw ApplicationFailure.create({ message: reply.error, type: reply.type });
+      return reply.result;
+    },
+    async calls() {
+      const { reads } = JSON.parse(await readFile(ghFixture, 'utf8'));
+      return { github: await lines(ghCalls), git: await lines(gitCalls), reads };
+    },
+    async cleanup() { await rm(root, { recursive: true, force: true }); },
+  };
+}

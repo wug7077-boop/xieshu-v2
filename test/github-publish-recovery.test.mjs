@@ -1,251 +1,135 @@
 import assert from 'node:assert/strict';
-import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { promisify } from 'node:util';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createPublicationFixture, git } from './integration/publication-fixture.mjs';
 
-const execFile = promisify(execFileCallback);
-const modulePath = fileURLToPath(new URL('../src/github/activities.mjs', import.meta.url));
-const repository = 'wug7077-boop/xieshu-v2-pilot';
-const workflowId = 'publish-recovery-test';
-const branch = 'pilot/publish-recovery-test';
-const marker = `<!-- xieshu-v2-pilot ${workflowId} -->`;
-
-async function git(cwd, ...args) {
-  return (await execFile('git', args, { cwd })).stdout.trim();
-}
-
-async function makeFixture({ remoteAtCandidate = false, responses }) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
-  const repo = path.join(root, 'repo');
-  const remote = path.join(root, 'remote.git');
-  const bin = path.join(root, 'bin');
-  await mkdir(repo);
-  await mkdir(bin);
-  await execFile('git', ['init', '--bare', remote]);
-  await execFile('git', ['init', '-b', 'main', repo]);
-  await git(repo, 'config', 'user.name', 'Xieshu Test');
-  await git(repo, 'config', 'user.email', 'xieshu-test@example.invalid');
-  await writeFile(path.join(repo, 'sum.mjs'), 'export const sum = () => 0;\n');
-  await git(repo, 'add', 'sum.mjs');
-  await git(repo, 'commit', '-m', 'base');
-  const baseSha = await git(repo, 'rev-parse', 'HEAD');
-  await git(repo, 'remote', 'add', 'origin', remote);
-  await git(repo, 'push', 'origin', 'main');
-  await git(repo, 'checkout', '-b', branch);
-  await writeFile(path.join(repo, 'sum.mjs'), 'export const sum = () => 1;\n');
-  await git(repo, 'commit', '-am', 'failed candidate');
-  const previousSha = await git(repo, 'rev-parse', 'HEAD');
-  await git(repo, 'push', 'origin', `${previousSha}:refs/heads/${branch}`);
-  await writeFile(path.join(repo, 'sum.mjs'), 'export const sum = () => 2;\n');
-  await git(repo, 'commit', '-am', 'repaired candidate');
-  const candidateSha = await git(repo, 'rev-parse', 'HEAD');
-  if (remoteAtCandidate) await git(repo, 'push', 'origin', `${candidateSha}:refs/heads/${branch}`);
-
-  const realGit = (await execFile('which', ['git'])).stdout.trim();
-  const gitShim = `#!/bin/sh
-if [ "$1" = "remote" ] && [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then
-  printf '%s\\n' 'https://github.com/${repository}.git'
-  exit 0
-fi
-if [ "$1" = "fetch" ] && [ "$2" = 'https://github.com/${repository}.git' ]; then
-  shift 2
-  exec "$REAL_GIT" fetch origin "$@"
-fi
-if [ "$1" = "ls-remote" ] && [ "$2" = "--refs" ] && [ "$3" = 'https://github.com/${repository}.git' ]; then
-  shift 3
-  exec "$REAL_GIT" ls-remote --refs origin "$@"
-fi
-if [ "$1" = "push" ] && [ "$2" = 'https://github.com/${repository}.git' ]; then
-  printf 'push\\n' >> "$GIT_CALLS"
-  shift 2
-  exec "$REAL_GIT" push origin "$@"
-fi
-exec "$REAL_GIT" "$@"
-`;
-  await writeFile(path.join(bin, 'git'), gitShim, { mode: 0o755 });
-
-  const ghShim = `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.appendFileSync(process.env.GH_CALLS, args.join(' ') + '\\n');
-const endpoint = args.find(value => value.startsWith('repos/'));
-if (endpoint === 'repos/${repository}/pulls?state=all&head=wug7077-boop%3Apilot%2Fpublish-recovery-test&base=main') {
-  process.stdout.write(JSON.stringify([{
-    number: 5, state: 'open', head: { sha: process.env.PREVIOUS_SHA, ref: '${branch}', repo: { full_name: '${repository}' } },
-    base: { ref: 'main', repo: { full_name: '${repository}' } }, body: '${marker}'
-  }]));
-  process.exit(0);
-}
-if (endpoint !== 'repos/${repository}/pulls/5') {
-  process.stderr.write('unexpected GitHub API endpoint: ' + endpoint);
-  process.exit(3);
-}
-const fixture = JSON.parse(fs.readFileSync(process.env.GH_FIXTURE, 'utf8'));
-const index = fixture.calls++;
-fs.writeFileSync(process.env.GH_FIXTURE, JSON.stringify(fixture));
-const response = fixture.responses[Math.min(index, fixture.responses.length - 1)];
-const pull = {
-  number: response.number ?? 5,
-  state: response.state ?? 'open',
-  head: { sha: response.sha, ref: response.branch ?? '${branch}', repo: { full_name: response.headRepository ?? '${repository}' } },
-  base: { ref: 'main', repo: { full_name: '${repository}' } },
-  body: response.body ?? '${marker}',
-};
-process.stdout.write(JSON.stringify(pull));
-`;
-  await writeFile(path.join(bin, 'gh'), ghShim, { mode: 0o755 });
-  const orcaShim = `#!/usr/bin/env node
-process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
-  identity: { key: process.env.PILOT_WORKSPACE_ID }, projectId: 'github:${repository}',
-  path: process.env.PILOT_WORKTREE, branch: 'refs/heads/${branch}'
-} } }));
-`;
-  await writeFile(path.join(bin, 'orca'), orcaShim, { mode: 0o755 });
-
-  const ghFixture = path.join(root, 'gh-fixture.json');
-  const ghCalls = path.join(root, 'gh-calls.log');
-  const gitCalls = path.join(root, 'git-calls.log');
-  const heads = { previous: previousSha, candidate: candidateSha, third: 'c'.repeat(40) };
-  const resolvedResponses = responses.map(item => {
-    const response = typeof item === 'string' ? { sha: item } : item;
-    return { ...response, sha: heads[response.sha] };
-  });
-  await writeFile(ghFixture, JSON.stringify({ calls: 0, responses: resolvedResponses }));
-  await writeFile(ghCalls, '');
-  await writeFile(gitCalls, '');
-  const input = {
-    repository, baseBranch: 'main', branch, workflowId,
-    workspaceIdentity: 'wt2:test:publish-recovery', baseSha,
-  };
-  const childProgram = `import { publishCandidate } from ${JSON.stringify(modulePath)};
-try {
-  const result = await publishCandidate(JSON.parse(process.env.PUBLISH_INPUT), process.env.PUBLISH_SHA,
-    { pr: 5, previousSha: process.env.PREVIOUS_SHA });
-  process.stdout.write(JSON.stringify({ result }));
-} catch (error) {
-  process.stdout.write(JSON.stringify({ error: error.message }));
-  process.exitCode = 1;
-}`;
-  const env = {
-    ...process.env,
-    PATH: bin + path.delimiter + process.env.PATH,
-    REAL_GIT: realGit,
-    GIT_CALLS: gitCalls,
-    GIT_CONFIG_GLOBAL: path.join(root, 'empty-gitconfig'),
-    GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GH_FIXTURE: ghFixture,
-    GH_CALLS: ghCalls,
-    ORCA_CLI_COMMAND: 'orca',
-    PILOT_WORKTREE: repo,
-    PILOT_WORKFLOW_ID: workflowId,
-    PILOT_WORKSPACE_ID: input.workspaceIdentity,
-    PILOT_BRANCH: branch,
-    PUBLISH_INPUT: JSON.stringify(input),
-    PUBLISH_SHA: candidateSha,
-    PREVIOUS_SHA: previousSha,
-  };
-  return {
-    repo, candidateSha,
-    run() {
-      return spawnSync(process.execPath, ['--input-type=module', '-e', childProgram], {
-        cwd: repo, env, encoding: 'utf8', timeout: 15_000,
-      });
-    },
-    async calls() {
-      return {
-        github: (await readFile(ghCalls, 'utf8')).trim().split('\n').filter(Boolean),
-        git: (await readFile(gitCalls, 'utf8')).trim().split('\n').filter(Boolean),
-      };
-    },
-    async cleanup() { await rm(root, { recursive: true, force: true }); },
-  };
-}
-
-test('reads an already-published candidate from its bound PR without pushing or creating', async t => {
-  const fixture = await makeFixture({
-    remoteAtCandidate: true,
-    responses: ['candidate'],
-  });
+async function setup(t, options) {
+  const fixture = await createPublicationFixture(options);
   t.after(fixture.cleanup);
-  const result = fixture.run();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, new RegExp(fixture.candidateSha));
-  const calls = await fixture.calls();
+  return fixture;
+}
+
+test('reuses H2 already visible on both the branch and the bound PR', async t => {
+  const f = await setup(t, { remoteAtCandidate: true, responses: ['candidate'] });
+  assert.deepEqual(await f.invoke('publishCandidate'), { pr: f.pr, head: f.candidateSha });
+  const calls = await f.calls();
   assert.equal(calls.git.length, 0);
-  assert.equal(calls.github.length, 1);
-  assert.match(calls.github[0], /pulls\/5$/);
+  assert.deepEqual(calls.github.map(args => args.split(' ').at(-1)), ['repos/' + f.input.repository + '/pulls/5']);
 });
 
-test('reads an already-published candidate and waits for PR #5 to catch up', async t => {
-  const fixture = await makeFixture({
-    remoteAtCandidate: true,
-    responses: ['previous', 'previous', 'candidate'],
-  });
-  t.after(fixture.cleanup);
-  const result = fixture.run();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, new RegExp(fixture.candidateSha));
-  const calls = await fixture.calls();
+test('waits for the bound PR to catch up with an already-published H2', async t => {
+  const f = await setup(t, { remoteAtCandidate: true, responses: ['previous', 'previous', 'candidate'] });
+  assert.deepEqual(await f.invoke('publishCandidate'), { pr: f.pr, head: f.candidateSha });
+  const calls = await f.calls();
   assert.equal(calls.git.length, 0);
-  assert.equal(calls.github.length, 3);
-  assert.ok(calls.github.every(call => /pulls\/5$/.test(call)));
+  assert.equal(calls.reads.length, 3);
 });
 
-test('pushes H2 once after verifying PR #5 still points at H1, then waits for readback', async t => {
-  const fixture = await makeFixture({
-    responses: ['previous', 'previous', 'candidate'],
-  });
-  t.after(fixture.cleanup);
-
-  const result = fixture.run();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, new RegExp(fixture.candidateSha));
-  const calls = await fixture.calls();
+test('pushes H2 once, then reads only the original PR until its head catches up', async t => {
+  const f = await setup(t, { responses: ['previous', 'previous', 'candidate'] });
+  assert.deepEqual(await f.invoke('publishCandidate'), { pr: f.pr, head: f.candidateSha });
+  const calls = await f.calls();
   assert.equal(calls.git.length, 1);
-  assert.equal(calls.github.length, 3);
-  assert.ok(calls.github.every(call => /pulls\/5$/.test(call)));
-  assert.equal(await git(fixture.repo, 'ls-remote', 'origin', `refs/heads/${branch}`).then(line => line.split('\t')[0]), fixture.candidateSha);
+  assert.deepEqual(calls.reads.map(row => row.afterPush), [false, true, true]);
+  assert.equal((await git(f.repo, 'ls-remote', 'origin', 'refs/heads/' + f.input.branch)).split('\t')[0], f.candidateSha);
 });
 
-test('rejects a misbound PR, an unrecognized head, and a closed PR before pushing', async t => {
+test('a misbound PR, an unknown head, or a closed PR never authorizes a push', async t => {
   for (const invalid of [
-    { number: 6, sha: 'previous' },
-    { sha: 'third' },
-    { state: 'closed', sha: 'previous' },
+    { number: 6, sha: 'previous' }, { sha: 'third' }, { state: 'closed', sha: 'previous' },
     { branch: 'pilot/someone-elses-branch', sha: 'previous' },
   ]) {
-    const fixture = await makeFixture({ responses: [invalid] });
-    t.after(fixture.cleanup);
-    const result = fixture.run();
-    assert.equal(result.status, 1, JSON.stringify(invalid));
-    assert.equal((await fixture.calls()).git.length, 0, JSON.stringify(invalid));
+    const f = await setup(t, { responses: [invalid] });
+    await assert.rejects(f.invoke('publishCandidate'), err => err.type !== 'RepairPublicationUncertain');
+    assert.equal((await f.calls()).git.length, 0);
   }
 });
 
-test('rejects when the remote branch disappeared instead of recreating it', async t => {
-  const fixture = await makeFixture({ responses: ['previous'] });
-  t.after(fixture.cleanup);
-  await git(fixture.repo, 'push', 'origin', '--delete', branch);
-
-  const result = fixture.run();
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /远端分支与原 PR 候选不符/);
-  assert.equal((await fixture.calls()).git.length, 0);
+test('a disappeared branch stops publication instead of recreating the branch', async t => {
+  const f = await setup(t, { responses: ['previous'] });
+  await git(f.repo, 'push', 'origin', '--delete', f.input.branch);
+  await assert.rejects(f.invoke('publishCandidate'), /远端分支与原 PR 候选不符/);
+  assert.equal((await f.calls()).git.length, 0);
 });
 
-test('fails after five stale readbacks and does not repeat the push', async t => {
-  const fixture = await makeFixture({ responses: Array.from({ length: 6 }, () => 'previous') });
-  t.after(fixture.cleanup);
-
-  const result = fixture.run();
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /未能回读原 PR 和候选/);
-  const calls = await fixture.calls();
+test('six old post-push heads keep H2 pending until the seventh read confirms it', async t => {
+  const f = await setup(t, { responses: ['previous', ...Array(6).fill('previous'), 'candidate'] });
+  await assert.rejects(f.invoke('publishCandidate'), { type: 'RepairPublicationUncertain' });
+  const afterPublish = await f.calls();
+  assert.equal(afterPublish.reads.filter(row => row.afterPush).length, 5);
+  assert.deepEqual(await f.invoke('reconcilePublication'), {
+    status: 'pending', pr: f.pr, head: f.previousSha, remoteHead: f.candidateSha, reason: 'previous-head-visible',
+  });
+  assert.deepEqual(await f.invoke('reconcilePublication'), {
+    status: 'confirmed', pr: f.pr, head: f.candidateSha, remoteHead: f.candidateSha,
+  });
+  const calls = await f.calls();
+  assert.deepEqual(calls.reads.filter(row => row.afterPush).map(row => row.head),
+    [...Array(6).fill(f.previousSha), f.candidateSha]);
   assert.equal(calls.git.length, 1);
-  assert.equal(calls.github.length, 6);
+  assert.ok(calls.github.every(args => args.endsWith('/pulls/5') && !args.includes('--method')));
+});
+
+test('a dropped post-push GET permits a read-only check, a known third head or closed PR does not', async t => {
+  for (const [response, uncertain] of [[{ unavailable: true }, true], [{ sha: 'third' }, false],
+    [{ sha: 'previous', state: 'closed' }, false], [{ number: 17, sha: 'previous' }, false]]) {
+    const f = await setup(t, { responses: ['previous', response] });
+    await assert.rejects(f.invoke('publishCandidate'), err => (err.type === 'RepairPublicationUncertain') === uncertain);
+    assert.equal((await f.calls()).git.length, 1);
+  }
+});
+
+test('read-only reconciliation reports conflicts on the bound PR and distinguishes unavailable evidence', async t => {
+  const f = await setup(t, { remoteAtCandidate: true, responses: [
+    { state: 'closed', sha: 'previous' }, { sha: 'third' }, { number: 6, sha: 'candidate' },
+    { unavailable: true }, 'candidate',
+  ] });
+  for (const [reason,status] of [['pr-closed','conflict'],['unexpected-head','conflict'],['pr-binding','conflict'],
+    ['read-unavailable','pending']]) {
+    const result = await f.invoke('reconcilePublication');
+    assert.equal(result.status, status);
+    assert.equal(result.reason, reason);
+  }
+  await git(f.repo, 'push', 'origin', '--delete', f.input.branch);
+  assert.equal((await f.invoke('reconcilePublication')).reason, 'branch-missing');
+  assert.equal((await f.calls()).git.length, 0);
+});
+
+test('a SHA already on GitHub cannot bypass local identity, diff or base checks during readback', async t => {
+  const f = await setup(t, { remoteAtCandidate: true, responses: ['candidate'] });
+  const args = [f.candidateSha, { pr: f.pr, previousSha: f.previousSha }];
+  for (const input of [
+    { ...f.input, workspaceIdentity: 'other' }, { ...f.input, baseSha: f.candidateSha.slice(1) },
+  ]) {
+    const result = await f.invoke('reconcilePublication', input, ...args);
+    assert.equal(result.status, 'conflict');
+    assert.equal(result.reason, 'binding-or-scope');
+  }
+  await git(f.repo, 'checkout', '--detach', f.previousSha);
+  assert.equal((await f.invoke('reconcilePublication')).status, 'conflict');
+  assert.equal((await f.calls()).git.length, 0);
+});
+
+test('readback checks the actual changed paths, even after a write timeout', async t => {
+  const f = await setup(t, { responses: ['candidate'] });
+  await writeFile(path.join(f.repo, 'unapproved.txt'), 'outside profile');
+  await git(f.repo, 'add', 'unapproved.txt');
+  await git(f.repo, 'commit', '-m', 'outside allowed paths');
+  const outside = await git(f.repo, 'rev-parse', 'HEAD');
+  await git(f.repo, 'push', 'origin', f.input.branch);
+  const result = await f.invoke('reconcilePublication', f.input, outside, { pr: f.pr, previousSha: f.previousSha });
+  assert.equal(result.status, 'conflict');
+  assert.equal(result.reason, 'binding-or-scope');
+  assert.deepEqual((await f.calls()).github, []);
+  assert.deepEqual((await f.calls()).git, []);
+});
+
+test('both H1 heads remain pending; a PR claiming H2 with an H1 branch conflicts', async t => {
+  const f = await setup(t, { responses: ['previous', 'candidate'] });
+  const pending = await f.invoke('reconcilePublication');
+  assert.deepEqual(pending, { status: 'pending', pr: f.pr, head: f.previousSha, remoteHead: f.previousSha, reason: 'previous-head-visible' });
+  const conflict = await f.invoke('reconcilePublication');
+  assert.deepEqual(conflict, { status: 'conflict', pr: f.pr, head: f.candidateSha, remoteHead: f.previousSha, reason: 'unexpected-head' });
+  assert.deepEqual((await f.calls()).git, []);
 });

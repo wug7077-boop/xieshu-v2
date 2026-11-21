@@ -332,3 +332,45 @@ test('projects read-only feedback checks with the failed candidate and the origi
   assert.ok(!results[2].relatedEventIds.includes('2'));
   assert.doesNotMatch(JSON.stringify(trace), /private-key|private-feedback|private-id/);
 });
+
+test('publication readback shows the old PR head separately from the pushed SHA, with same-run Worker evidence', () => {
+  const old = sha('a'), repaired = sha('b');
+  const runId = '00000000-0000-4000-8000-000000000012';
+  const binding = { workflowId: 'test-repair', sessionId: 'private-session' };
+  const args = payloadArgs(binding, repaired, { pr: 42, previousSha: old });
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', { input: payload(binding), originalExecutionRunId: runId });
+  activity(events, { scheduled: 2, started: 3, completed: 4, name: 'publishCandidate', input: args, failure: 'private-error' });
+  events.at(-1).activityTaskFailedEventAttributes.identity = 'worker-A';
+  add(events, 5, 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED', { identity: 'worker-B' });
+  activity(events, { scheduled: 6, started: 7, completed: 8, name: 'reconcilePublication', input: args,
+    result: { status: 'pending', reason: 'previous-head-visible', pr: 42, head: old, remoteHead: repaired } });
+  activity(events, { scheduled: 9, started: 10, completed: 11, name: 'reconcilePublication', input: args,
+    result: { status: 'confirmed', pr: 42, head: repaired, remoteHead: repaired } });
+  const read = (readNumber, head) => ({ title: '核对原 PR 的发布结果', input: { pr: 42, previousSha: old, candidateSha: repaired },
+    decision: head === old ? '原 PR 仍显示失败候选' : '原 PR 已显示修复候选',
+    output: { readNumber, head, pushCount: 1, sendCount: 1 } });
+  const facts = { kind: 'publication-worker-replay', workflowId: binding.workflowId, runId,
+    previousWorkerIdentity: 'worker-A', workerIdentity: 'worker-B', readbackActivityId: '6',
+    phase: 'awaiting-publication-reconciliation', pushCount: 1, sendCount: 1 };
+  const capture = { history: { events }, state: { phase: facts.phase }, recoveryObservations: [facts],
+    adapterObservations: { 2: [1, 2, 3, 4, 5].map(n => read(n, old)), 6: [read(6, old)], 9: [read(7, repaired)] } };
+  const rows = projectLayerTrace(capture).rows;
+  const row = id => rows.find(item => item.eventId === String(id));
+  assert.deepEqual(row(4).details.map(step => step.output.readNumber), [1, 2, 3, 4, 5]);
+  assert.match(row(4).decision, /第 5 次回读/);
+  assert.equal(row(5).stage, 'publication-worker-replay');
+  assert.equal(row(5).output.sameRun, true);
+  assert.deepEqual(row(5).relatedEventIds, ['1', '2', '4', '6']);
+  assert.equal(row(8).input.candidateSha, repaired);
+  assert.equal(row(8).output.head, old);
+  assert.equal(row(8).output.remoteHead, repaired);
+  assert.equal(row(8).output.status, 'pending');
+  assert.equal(row(8).output.readNumber, 6);
+  assert.ok(row(8).relatedEventIds.includes('4'));
+  assert.equal(row(11).output.status, 'confirmed');
+  assert.equal(row(11).output.readNumber, 7);
+  assert.doesNotMatch(JSON.stringify(rows), /private-session|private-error|00000000-0000/);
+  const unbound = projectLayerTrace({ ...capture, recoveryObservations: [{ ...facts, runId: '00000000-0000-4000-8000-000000000013' }] });
+  assert.ok(!unbound.rows.some(item => item.stage === 'publication-worker-replay'));
+});

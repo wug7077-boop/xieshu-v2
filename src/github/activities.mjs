@@ -20,8 +20,20 @@ const project = process.env.XIESHU_PROJECT_SNAPSHOT
 const digest = projectDigest(project);
 
 
-function check(ok, message) {
-  if (!ok) throw new Error(message);
+function check(ok, message, conflictReason = 'binding-or-scope') {
+  if (!ok) throw Object.assign(new Error(message), { conflictReason });
+}
+
+// Temporal preserves an Activity error's constructor name as its ApplicationFailure type.
+class RepairPublicationUncertain extends Error {}
+
+async function requireAncestor(git, ancestor, sha) {
+  try {
+    await git('merge-base', '--is-ancestor', ancestor, sha);
+  } catch (error) {
+    if (error.code !== 1) throw error;
+    check(false, '候选不属于已绑定的基线或失败候选');
+  }
 }
 
 async function run(program, args, cwd) {
@@ -84,7 +96,7 @@ async function trustedContext(input, sha) {
   const git = (...args) => run('git', args, cwd);
   const gitRaw = (...args) => runRaw('git', args, cwd);
   const url = `https://github.com/${repository}.git`;
-  check(await git('remote', 'get-url', 'origin') === url && await git('symbolic-ref', '--short', 'HEAD') === branch, 'Git 写入目标不符');
+  check(await git('remote', 'get-url', 'origin') === url && await git('rev-parse', '--abbrev-ref', 'HEAD') === branch, 'Git 写入目标不符');
   return { project, digest, repository, branch, base, cwd, url, git, gitRaw };
 }
 
@@ -96,7 +108,7 @@ function boundPull(pr, input, context) {
 async function readPull(pr, input, context) {
   check(Number.isSafeInteger(pr) && pr > 0, 'PR 编号无效');
   const pull = await api(context.repository, 'pulls/' + pr);
-  check(pull?.number === pr && boundPull(pull, input, context), 'PR 与受信任仓库、分支或原流程不符');
+  check(pull?.number === pr && boundPull(pull, input, context), 'PR 与受信任仓库、分支或原流程不符', 'pr-binding');
   return pull;
 }
 
@@ -115,34 +127,44 @@ async function remoteBranchHead(git, url, ref) {
   return head;
 }
 
+async function verifyCandidateScope(context, input, sha, baseHead) {
+  const { git, gitRaw, project } = context;
+  check(hex(baseHead), '无法核实目标分支的基线');
+  await requireAncestor(git, baseHead, sha);
+  if (input.baseSha) {
+    check(hex(input.baseSha), '初始基线不是完整 SHA');
+    await requireAncestor(git, input.baseSha, sha);
+  }
+  const paths = splitNulPaths(await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha));
+  check(allowsChangedPaths(project, paths), '变更路径为空、非法或超出受信任 allowlist');
+}
+
+function checkRepair(repair, sha) {
+  check(Number.isSafeInteger(repair?.pr) && repair.pr > 0 && hex(repair.previousSha) && repair.previousSha !== sha,
+    '返修缺少原 PR 或失败候选');
+}
+
+async function openIssueTitle(repository, issue) {
+  const observed = await api(repository, 'issues/' + issue);
+  check(observed?.number === issue && observed.state === 'open' && !observed.pull_request && observed.title, '关联目标不是 open issue');
+  return observed.title;
+}
+
 export async function publishCandidate(input, sha, repair) {
   const context = await trustedContext(input, sha);
-  const { project, repository, branch, base, url, git, gitRaw } = context;
+  const { repository, branch, base, url, git } = context;
   const issue = validateIssue(input.issue);
   check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
   await git('fetch', url, `refs/heads/${base}`);
-  const baseHead = await git('rev-parse', 'FETCH_HEAD');
-  await git('merge-base', '--is-ancestor', baseHead, sha);
-  if (input.baseSha) {
-    check(hex(input.baseSha), '初始基线不是完整 SHA');
-    await git('merge-base', '--is-ancestor', input.baseSha, sha);
-  }
-  const rawPaths = await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha);
-  const paths = splitNulPaths(rawPaths);
-  check(allowsChangedPaths(project, paths), '变更路径为空、非法或超出受信任 allowlist');
-  let title = '协枢单 PR 交付 · ' + input.workflowId;
-  if (issue !== null) {
-    const observedIssue = await api(repository, 'issues/' + issue);
-    check(observedIssue?.number === issue && observedIssue.state === 'open' && !observedIssue.pull_request && observedIssue.title, '关联目标不是 open issue');
-    title = observedIssue.title;
-  }
+  await verifyCandidateScope(context, input, sha, await git('rev-parse', 'FETCH_HEAD'));
+  const title = issue === null ? '协枢单 PR 交付 · ' + input.workflowId : await openIssueTitle(repository, issue);
 
   let pr;
   if (repair !== undefined) {
-    check(Number.isSafeInteger(repair?.pr) && repair.pr > 0 && hex(repair.previousSha) && repair.previousSha !== sha, '返修缺少原 PR 或失败候选');
+    checkRepair(repair, sha);
     pr = await readPull(repair.pr, input, context);
     check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
-    await git('merge-base', '--is-ancestor', repair.previousSha, sha);
+    await requireAncestor(git, repair.previousSha, sha);
   } else {
     const query = new URLSearchParams({ state: 'all', head: repository.split('/')[0] + ':' + branch, base });
     const list = await api(repository, 'pulls?' + query);
@@ -155,7 +177,12 @@ export async function publishCandidate(input, sha, repair) {
   if (repair && remote === sha && pr.head.sha === sha) return { pr: pr.number, head: sha };
   if (remote !== sha) {
     check(pr ? remote === previousHead && pr.head.sha === remote : remote === null, '远端分支与原 PR 候选不符');
-    await git('push', url, sha + ':' + ref);
+    try {
+      await git('push', url, sha + ':' + ref);
+    } catch (error) {
+      if (!repair) throw error;
+      throw new RepairPublicationUncertain('原 PR 的候选推送未取得回执');
+    }
   }
   if (!pr) {
     pr = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
@@ -165,12 +192,56 @@ export async function publishCandidate(input, sha, repair) {
   // Git can already serve the new ref while the bound PR still reports its previous head.
   // Only that known predecessor is safe to wait for. Each retry below is a read.
   for (let attempt = 1; ; attempt += 1) {
-    const confirmed = await readPull(pr.number, input, context);
+    let confirmed;
+    try {
+      confirmed = await readPull(pr.number, input, context);
+    } catch (error) {
+      if (!repair || error.conflictReason) throw error;
+      throw new RepairPublicationUncertain('暂不能回读已推送的修复候选');
+    }
     check(confirmed.state === 'open', '原 PR 已关闭');
     if (confirmed.head.sha === sha) return { pr: pr.number, head: sha };
-    check(confirmed.head.sha === previousHead && attempt < 5,
-      `未能回读原 PR 和候选，PR #${pr.number} 当前为 ${confirmed.head.sha}，预期 ${sha}`);
+    const message = `未能回读原 PR 和候选，PR #${pr.number} 当前为 ${confirmed.head.sha}，预期 ${sha}`;
+    check(confirmed.head.sha === previousHead, message);
+    if (repair && attempt === 5) throw new RepairPublicationUncertain(message);
+    check(attempt < 5, message);
     await new Promise(resolve => setTimeout(resolve, attempt * 250));
+  }
+}
+
+/** Reconcile a bound repair publication using only the original Git and PR read targets. */
+export async function reconcilePublication(input, sha, repair) {
+  const pr = repair?.pr;
+  let head = null;
+  let remoteHead = null;
+  try {
+    const context = await trustedContext(input, sha);
+    const { repository, base, git, url, branch } = context;
+    checkRepair(repair, sha);
+    check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
+    // An Activity timeout is ambiguous even if it happened before the original preflight.
+    // Revalidate scope against the live base, without fetching or changing local/remote refs.
+    const baseHead = await remoteBranchHead(git, url, 'refs/heads/' + base);
+    await verifyCandidateScope(context, input, sha, baseHead);
+    await requireAncestor(git, repair.previousSha, sha);
+    const issue = validateIssue(input.issue);
+    if (issue !== null) await openIssueTitle(repository, issue);
+
+    remoteHead = await remoteBranchHead(git, url, 'refs/heads/' + branch);
+    check(remoteHead !== null, '原分支已消失', 'branch-missing');
+    const knownHeads = [repair.previousSha, sha];
+    check(knownHeads.includes(remoteHead), '分支出现其他候选', 'unexpected-head');
+    const pull = await readPull(pr, input, context);
+    head = hex(pull.head.sha) ? pull.head.sha : null;
+    check(pull.state === 'open', '原 PR 已关闭', 'pr-closed');
+    check(knownHeads.includes(head) && !(head === sha && remoteHead !== sha),
+      '原 PR 和远端分支出现不匹配的候选', 'unexpected-head');
+    if (head === sha && remoteHead === sha) return { status: 'confirmed', pr, head, remoteHead };
+    return { status: 'pending', pr, head, remoteHead, reason: 'previous-head-visible' };
+  } catch (error) {
+    return error.conflictReason
+      ? { status: 'conflict', pr, head, remoteHead, reason: error.conflictReason }
+      : { status: 'pending', pr, head, remoteHead, reason: 'read-unavailable' };
   }
 }
 
