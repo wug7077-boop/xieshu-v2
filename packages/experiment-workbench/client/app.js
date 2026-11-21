@@ -591,7 +591,11 @@ function renderTimelines() {
           "small",
           "",
           [
-            row.outcome || row.stage || "无结果",
+            row.outcome
+              ? name(row.outcome)
+              : row.stage
+                ? name(row.stage)
+                : "无结果",
             evidenceLabel(row, data.coverage),
           ].join(" · "),
         ),
@@ -746,9 +750,58 @@ const detailFields = {
   messageIdMatched: "原消息 ID 与回执匹配",
   historyBodyMatched: "原会话中有匹配的反馈正文",
   workerRestarted: "Worker 已重启",
+  simulated: "模拟",
+  identityMatched: "身份匹配",
+  repositoryMatched: "仓库匹配",
+  worktreeMatched: "工作树匹配",
+  rootMatched: "根目录匹配",
+  branchMatched: "分支匹配",
+  sha: "提交 SHA",
+  shaMatches: "SHA 匹配",
+  count: "数量",
+  matchingCount: "匹配数量",
+  worktreeBoundCount: "绑定工作树数量",
+  sessionMatched: "会话匹配",
+  worktreePlaceCount: "工作树位置数量",
+  matchingWorktreePlaceCount: "匹配工作树位置数量",
+  state: "状态",
+  entryCount: "条目数量",
+  finalCandidateMatched: "最终候选匹配",
+  proposedSha: "提出的候选 SHA",
+  sessionFingerprint: "会话指纹",
+  status: "状态",
+  phase: "阶段",
+  historyMessageMatched: "原消息匹配",
+  approvalPresent: "有人工批准",
+  approvalRepositoryMatched: "批准仓库匹配",
+  approvalPrMatched: "批准 PR 匹配",
+  approvalShaMatched: "批准 SHA 匹配",
+  verdict: "结论",
+  headMatchesCandidate: "head 匹配候选",
+  ciStatus: "CI 状态",
+  ciHeadMatchesCandidate: "CI head 匹配候选",
+  probe: "探针",
+  expected: "预期",
+};
+const valueLabels = {
+  accepted: "已接受",
+  complete: "已完成",
+  done: "完成",
+  eligible: "准入",
+  initial: "首次",
+  "stale-candidate": "过期候选",
+  "missing-approval": "缺少授权",
+  "unverified-candidate": "未验证候选",
 };
 function displayValue(value) {
   if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value === "string")
+    return Object.hasOwn(labels, value)
+      ? labels[value]
+      : Object.hasOwn(valueLabels, value)
+        ? valueLabels[value]
+        : value;
   if (typeof value !== "object") return String(value);
   if (Array.isArray(value))
     return value.length ? value.map(displayValue).join("、") : "无";
