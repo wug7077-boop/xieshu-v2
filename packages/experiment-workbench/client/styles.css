@@ -1734,3 +1734,20 @@ ol.steps.grouped .step .step-button {
 ol.steps.grouped li.step.diff > .step-button {
   background: #fefce8;
 }
+
+/* 真实交付 · 按业务步骤分组 */
+#delivery-events ol.steps.grouped {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+#delivery-events ol.steps.grouped li.step > .timeline-link {
+  padding-left: 28px;
+}
+#delivery-events ol.steps.grouped li.empty-inline {
+  padding: 5px 10px 6px 28px;
+  color: #9db3a4;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--line);
+}
