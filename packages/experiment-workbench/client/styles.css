@@ -1306,7 +1306,7 @@ footer span {
 .delivery-pane {
   display: flex;
   flex-direction: column;
-  height: clamp(400px, 68vh, 820px);
+  height: clamp(480px, 82vh, 1100px);
   min-width: 0;
   padding: 16px;
 }
@@ -1553,7 +1553,7 @@ footer span {
     grid-template-columns: minmax(0, 1fr);
   }
   .delivery-pane {
-    height: clamp(375px, 70vh, 820px);
+    height: clamp(440px, 82vh, 1100px);
   }
   .delivery-pane + .delivery-pane {
     border: 0;
@@ -1735,12 +1735,13 @@ ol.steps.grouped li.step.diff > .step-button {
   background: #fefce8;
 }
 
-/* 真实交付 · 按业务步骤分组 */
+/* 真实交付 · 按业务步骤分组。滚动交给 #delivery-events：
+   覆盖试验页 .steps 限高与自身滚动，避免双层滚动/裁剪。 */
 #delivery-events ol.steps.grouped {
   border: 1px solid var(--line);
-  border-radius: 8px;
   background: #fff;
-  overflow: hidden;
+  max-height: none;
+  overflow: visible;
 }
 #delivery-events ol.steps.grouped li.step > .timeline-link {
   padding-left: 28px;

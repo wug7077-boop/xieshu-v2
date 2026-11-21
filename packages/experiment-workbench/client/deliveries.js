@@ -551,10 +551,11 @@ async function renderSelection(openDetails = false, reveal = true) {
   if (!row) {
     const missing = key != null;
     if (missing) notice.textContent = "此任务没有可回看的对应事件。";
-    else if (!rowLinks.size)
-      notice.textContent = filters.layer === "all" && !filters.highlights
-        ? "此任务没有可回看的时间线记录。"
-        : "当前筛选条件下没有事件。";
+    // 分组折叠时没有可见行链接属正常，按数据与筛选判断是否有可回看事件。
+    else if (!record.timeline.some((row) => matchesFilters(row, filters)))
+      notice.textContent = record.timeline.length
+        ? "当前筛选条件下没有事件。"
+        : "此任务没有可回看的时间线记录。";
     byId("event-heading").textContent = "";
     byId("detail-state").replaceChildren();
     byId("event-description").textContent = "";
