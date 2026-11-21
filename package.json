@@ -8,7 +8,9 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "delivery": "node bin/delivery.mjs",
-    "replay:v1": "node bin/replay-v1.mjs"
+    "replay:v1": "node bin/replay-v1.mjs",
+    "task": "node bin/run-task.mjs",
+    "test:integration": "node test/integration/auto-workflow.integration.cjs"
   },
   "dependencies": {
     "@temporalio/client": "1.26.0",

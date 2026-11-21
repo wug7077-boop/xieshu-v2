@@ -5,7 +5,7 @@ import { candidateMergeGate } from '../domain/shadow.mjs';
 
 const exec = promisify(execFile);
 const repository = 'wug7077-boop/xieshu-v2-pilot';
-const branch = 'pilot/single-pr';
+const branch = process.env.PILOT_BRANCH || 'pilot/single-pr';
 const base = 'main';
 const hex = value => /^[a-f0-9]{40}$/.test(value ?? '');
 const url = 'https://github.com/' + repository + '.git';
@@ -30,6 +30,7 @@ async function context(input, sha) {
     input.workflowId === process.env.PILOT_WORKFLOW_ID && /^[\w.-]{1,128}$/.test(input.workflowId) &&
     input.workspaceIdentity === process.env.PILOT_WORKSPACE_ID && !!input.workspaceIdentity && hex(sha), '试点仓库、工作树或候选绑定不符');
   const cli = process.env.ORCA_CLI_COMMAND || 'orca-ide';
+  check(!input.sessionId || (input.sessionId === process.env.PILOT_SESSION_ID && /^pilot\/[a-zA-Z0-9._-]+$/.test(branch)), '自动切片会话或工作分支不符');
   const native = JSON.parse(await run(cli, ['worktree','show','--worktree','path:' + cwd,'--json']));
   const tree = native.result?.worktree;
   check(native.ok && tree?.identity?.key === input.workspaceIdentity && tree.path === cwd &&
@@ -57,15 +58,20 @@ export async function publishCandidate(input, sha) {
   await git('fetch',url,'refs/heads/main');
   const baseHead = await git('rev-parse','FETCH_HEAD');
   await git('merge-base','--is-ancestor',baseHead,sha);
-  const paths = (await git('diff','--name-only',baseHead,sha)).split('\n');
+  if (input.baseSha) {
+    check(hex(input.baseSha), '初始基线不是完整 SHA');
+    await git('merge-base','--is-ancestor',input.baseSha,sha);
+  }
+  const paths = (await git('diff','--no-renames','--name-only',baseHead,sha)).split('\n');
   check(paths.length && paths.every(path => ['sum.mjs','test/sum.test.mjs','test/sum-all.test.mjs','test/sumAll.test.mjs'].includes(path)), '变更超出试点任务或修改了受信任 CI');
-  const list = await api('pulls?state=all&head=wug7077-boop%3Apilot%2Fsingle-pr&base=main');
+  const params = new URLSearchParams({state:'all',head:repository.split('/')[0] + ':' + branch,base});
+  const list = await api('pulls?' + params);
   check(list.length <= 1 && (!list.length || (boundPull(list[0],input) && list[0].state === 'open')), '原 PR 已关闭或分支已被占用');
   await git('push',url,sha + ':refs/heads/' + branch);
   let pr = list[0];
   if (!pr) {
     pr = await api('pulls','--method','POST','-f','head=' + branch,'-f','base=' + base,
-      '-f','title=单 PR 试点：sumAll 的红绿候选验证','-f','body=' + marker(input.workflowId) + '\n验证失败候选反馈、修复与人工批准后按 SHA 合并。');
+      '-f','title=协枢单 PR 交付 · ' + input.workflowId,'-f','body=' + marker(input.workflowId) + '\n验证失败候选反馈、修复与人工批准后按 SHA 合并。');
     if (process.env.PILOT_LOSE_CREATE_REPLY === '1') throw new Error('试点故障注入：托管端建 PR 后丢失响应');
   }
   const confirmed = await readPull(pr.number,input);
@@ -87,7 +93,11 @@ export async function inspectCandidate(input, pr, sha) {
   if (!latest) return {...result,status:'pending'};
   result.checkUrl = latest.html_url;
   if (latest.status !== 'completed') return {...result,status:'pending'};
-  if (latest.conclusion !== 'success') return {...result,status:'failed'};
+  if (!['success','failure','timed_out'].includes(latest.conclusion)) return {...result,status:'stale'};
+  if (latest.conclusion !== 'success') return {
+    ...result, status:'failed', summary:'GitHub Actions ' + latest.name + ' · attempt ' + latest.run_attempt + ' · ' + latest.conclusion +
+      '。查看所附 run 的失败步骤，修复后在同一分支提交并回报新候选。'
+  };
   const jobs = await api('actions/runs/' + latest.id + '/attempts/' + latest.run_attempt + '/jobs');
   const job = jobs.jobs.find(j => j.name === 'candidate-test');
   return {...result,status:job?.conclusion === 'success' && job.head_sha === sha ? 'passed' : 'failed'};
