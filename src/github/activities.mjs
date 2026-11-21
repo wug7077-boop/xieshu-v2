@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
+import { observeCreateReceipt } from '../domain/create-receipt.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
 const exec = promisify(execFile);
@@ -32,6 +33,13 @@ class MergeReceiptUncertain extends Error {
   constructor(cause) {
     super('GitHub 合并请求结果尚未核实', { cause });
     this.name = 'MergeReceiptUncertain';
+  }
+}
+
+class CreatePublicationUncertain extends Error {
+  constructor(cause) {
+    super('GitHub 创建 PR 的结果尚未核实', { cause });
+    this.name = 'CreatePublicationUncertain';
   }
 }
 
@@ -204,9 +212,18 @@ export async function publishCandidate(input, sha, repair) {
     }
   }
   if (!pr) {
-    pr = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
-      '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
-    if (process.env.PILOT_LOSE_CREATE_REPLY === '1') throw new Error('试点故障注入：托管端建 PR 后丢失响应');
+    let created;
+    try {
+      created = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
+        '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
+    } catch (error) {
+      // A definitive rejection proves GitHub never created the PR. Anything
+      // else leaves the only creation POST applied-but-unconfirmed.
+      if (definitiveMergeRejection(error)) throw error;
+      throw new CreatePublicationUncertain(error);
+    }
+    if (process.env.PILOT_LOSE_CREATE_REPLY === '1') throw new CreatePublicationUncertain(new Error('试点故障注入：托管端建 PR 后丢失响应'));
+    pr = created;
   }
   // Git can already serve the new ref while the bound PR still reports its previous head.
   // Only that known predecessor is safe to wait for. Each retry below is a read.
@@ -284,6 +301,30 @@ export async function reconcilePublication(input, sha, repair) {
       ? { status: 'conflict', pr, head, remoteHead, reason: error.conflictReason }
       : { status: 'pending', pr, head, remoteHead, reason: 'read-unavailable' };
   }
+}
+
+/** Reconcile a first PR creation whose reply was lost, reading only the original branch and PR listing. */
+export async function reconcileCreatePublication(input, sha) {
+  let observation = { status: 'pending', pr: null, head: null, remoteHead: null, reason: 'read-unavailable' };
+  try {
+    const context = await trustedContext(input, sha);
+    const { repository, branch, base, url, git } = context;
+    check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化', 'binding-or-scope');
+    // The push completed before the uncertain POST, so the branch must still
+    // carry this candidate for the created PR to be rediscoverable.
+    const remoteHead = await remoteBranchHead(git, url, 'refs/heads/' + branch);
+    const query = new URLSearchParams({ state: 'all', head: repository.split('/')[0] + ':' + branch, base });
+    const list = await api(repository, 'pulls?' + query);
+    observation = observeCreateReceipt({
+      repository, baseBranch: base, branch, sha,
+      marker: marker(input.workflowId), remoteHead, pullRequests: list,
+    });
+  } catch (error) {
+    if (error.conflictReason) {
+      observation = { status: 'conflict', pr: null, head: null, remoteHead: null, reason: error.conflictReason };
+    }
+  }
+  return observation;
 }
 
 export async function inspectCandidate(input, pr, sha) {

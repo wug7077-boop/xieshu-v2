@@ -36,6 +36,7 @@
     headSource: "head 来源", identityMatched: "身份匹配", intervalSeconds: "等待间隔（秒）", iteration: "迭代次数",
     matchingCount: "匹配数", matchingWorktreePlaceCount: "匹配的工作树位置数",
     reason: "核对依据", readNumber: "回读序号", sameRun: "同一 Run", runFingerprint: "Run 指纹",
+    createPostCount: "夹具累计建 PR 请求数", listReadNumber: "列表回读序号", pushCount: "夹具累计推送次数",
     receiptUncertain: "合并回执不确定", runStatus: "取证时的 Run 状态", mergeWriteCount: "夹具累计合并请求数", maxRepairs: "返修次数上限", mergeSha: "合并 SHA", mode: "执行模式", outcome: "结果",
     phase: "工作流阶段", pr: "PR", previousFailureObserved: "已观察到前次失败",
     previousSha: "前次候选 SHA", probe: "反例探针", proposedSha: "提议的 SHA",
@@ -63,7 +64,7 @@
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
     mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
-    phase: { initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
+    phase: { initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执", "awaiting-create-reconciliation": "等待找回建 PR 回执" },
     state: { done: "已完成" },
     status: { confirmed: "已确认", conflict: "证据冲突", accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },
   };
@@ -177,6 +178,22 @@
         if (row.outcome === "published" || (pr != null && output.returnedSha))
           return `试验中已将${candidate}发布到 ${target}。`;
         break;
+      case "activity-publishCandidate-failed":
+        if (output.acknowledgement === "lost" && output.createPostCount != null)
+          return `模拟 GitHub 已创建 ${candidate} 的 PR 并丢弃响应，Worker 不知道 PR 编号。夹具记录到 ${output.createPostCount} 次建 PR 请求、${output.pushCount} 次推送。`;
+        break;
+      case "create-worker-replay":
+        return `Worker 重启后接手同一 Run，等待只读找回${candidate}创建的原 PR。此时夹具累计收到 ${output.createPostCount} 次建 PR 请求、${output.pushCount} 次推送。`;
+      case "activity-reconcileCreatePublication-completed":
+      case "create-reconciliation": {
+        const count = output.createPostCount != null ? `夹具累计收到 ${output.createPostCount} 次建 PR 请求。` : "";
+        if (output.status === "confirmed" && pr != null)
+          return `只读核对从列表中找回唯一原 PR #${pr}，仓库、分支、工作流标记与${candidate}全部匹配。${count}`;
+        if (output.status === "pending")
+          return `${output.reason === "pull-request-not-visible" ? "列表中尚未出现原 PR" : "当前回读缺少确认原 PR 的证据"}。原 Run 继续等待。${count}`;
+        if (output.status === "conflict") return "回读证据与原交付绑定冲突，需人工核对。";
+        break;
+      }
       case "ci-check":
       case "activity-inspectCandidate-completed": {
         const result = output.ciStatus ?? event.status ?? row.outcome?.replace(/^ci-/, "");

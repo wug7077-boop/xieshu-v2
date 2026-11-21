@@ -1,6 +1,7 @@
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
 import { publicationStatus } from './publication.mjs';
+import { createReceiptStatus } from './create-receipt.mjs';
 export { mergeReceiptStatus, mergeReceiptReason } from './merge-receipt.mjs';
 
 const SCENARIOS = new Set([
@@ -10,6 +11,7 @@ const SCENARIOS = new Set([
   'publish-ambiguous',
   'publish-repair-readback',
   'merge-receipt-lost',
+  'create-pr-receipt-lost',
 ]);
 const BUILD_ID = /^@temporalio\/worker@\d+\.\d+\.\d+\+[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -18,7 +20,7 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
-  'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',
+  'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-create-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({
   readCandidate: 'candidate-read',
@@ -27,6 +29,7 @@ const ACTIVITY_STAGES = Object.freeze({
   sendFeedback: 'feedback-delivery',
   reconcileFeedback: 'feedback-reconciliation',
   reconcilePublication: 'publication-reconciliation',
+  reconcileCreatePublication: 'create-reconciliation',
   mergeCandidate: 'merge',
   reconcileMerge: 'merge-reconciliation',
 });
@@ -199,6 +202,12 @@ function activityRows(events) {
       outcome = publicationStatus(result, candidateSha, repair?.pr) ?? 'activity-completed';
       // A stale PR head describes the observation, not the candidate being reconciled.
       values.sha = SHA.test(candidateSha) ? candidateSha : null;
+    } else if (stage === 'create-reconciliation') {
+      const [, candidateSha] = decode(scheduledAttrs.input)?.payloads ?? [];
+      const result = decode(terminalAttrs.result)?.payloads?.[0];
+      outcome = createReceiptStatus(result, candidateSha) ?? 'activity-completed';
+      values.sha = SHA.test(candidateSha) ? candidateSha : null;
+      if (result?.status === 'confirmed' && Number.isSafeInteger(result.pr)) values.pr = result.pr;
     } else if (stage === 'merge-reconciliation') {
       const [binding, approval] = decode(scheduledAttrs.input)?.payloads ?? [];
       const result = decode(terminalAttrs.result)?.payloads?.[0];
@@ -277,7 +286,7 @@ function assignIterations(rows) {
     return iterationBySha.get(sha);
   };
   for (const row of rows) {
-    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'merge-reconciliation', 'merge'].includes(row.stage)) {
+    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'create-reconciliation', 'merge-reconciliation', 'merge'].includes(row.stage)) {
       const iteration = iterationFor(row.sha);
       if (iteration != null) row.iteration = iteration;
     }

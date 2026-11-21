@@ -10,11 +10,12 @@ const address = process.env.TEMPORAL_ADDRESS;
 const reconciliationUpdates = new Map([
   ['reconcile-feedback', 'reconcileFeedback'],
   ['reconcile-publication', 'reconcilePublication'],
+  ['reconcile-create', 'reconcileCreatePublication'],
   ['reconcile-merge', 'reconcileMerge'],
 ]);
 
 function usage() {
-  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | reconcile-feedback|reconcile-publication|reconcile-merge <workflowId> <full-candidate-sha>');
+  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | reconcile-feedback|reconcile-publication|reconcile-create|reconcile-merge <workflowId> <full-candidate-sha>');
 }
 
 function parseJson(text, label) {

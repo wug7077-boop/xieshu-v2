@@ -176,3 +176,46 @@ test('a verified running observation makes the failed merge task comparable with
   const closed = projectScenario({ ...record, history: { events: [...events, { eventId: '9', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_FAILED' }] } });
   assert.equal(closed.observedRun, undefined);
 });
+
+test('a lost creation receipt diverges at the rediscovery step between base and candidate', () => {
+  const candidateSha = sha('a');
+  const events = () => {
+    const list = [];
+    activity(list, { scheduled: 3, start: 4, terminal: 5, name: 'readCandidate', result: { sha: candidateSha, reportId: 'PRIVATE-REPORT' } });
+    activity(list, { scheduled: 6, start: 7, terminal: 8, name: 'publishCandidate', input: { sha: candidateSha },
+      terminalType: 'EVENT_TYPE_ACTIVITY_TASK_FAILED', failure: 'lost reply' });
+    return list;
+  };
+  const base = projectScenario({ scenario: 'create-pr-receipt-lost', verdict: 'passed', state: { phase: 'reconciliation-required' }, history: { events: [...events(), completedEvent(9, 'reconciliation-required')] } });
+  const recovered = [...events()];
+  const twoArgs = { payloads: [payload({ workflowId: 'PRIVATE-WORKFLOW' }).payloads[0], payload(candidateSha).payloads[0]] };
+  addRaw(recovered, 9, 10, 11, 'reconcileCreatePublication', twoArgs, { status: 'pending', pr: null, head: null, remoteHead: candidateSha });
+  addRaw(recovered, 12, 13, 14, 'reconcileCreatePublication', twoArgs, { status: 'confirmed', pr: 42, head: candidateSha, remoteHead: candidateSha });
+  activity(recovered, { scheduled: 15, start: 16, terminal: 17, name: 'inspectCandidate', input: { pr: 42, sha: candidateSha }, result: { status: 'passed', head: candidateSha } });
+  approveAndMerge(recovered, 2);
+  const current = projectScenario({ scenario: 'create-pr-receipt-lost', verdict: 'passed', state: { phase: 'merged' }, history: { events: recovered } });
+  assert.equal(base.scenario, 'create-pr-receipt-lost');
+  assert.equal(base.phase, 'reconciliation-required');
+  assert.deepEqual(base.steps.map(step => step.stage + ':' + step.outcome), [
+    'candidate-read:candidate-observed', 'candidate-publish:activity-failed', 'workflow:workflow-completed',
+  ]);
+  assert.deepEqual(current.steps.map(step => step.stage + ':' + step.outcome).slice(0, 5), [
+    'candidate-read:candidate-observed', 'candidate-publish:activity-failed',
+    'create-reconciliation:pending', 'create-reconciliation:confirmed', 'ci-check:ci-passed',
+  ]);
+  const comparison = compareScenarios(base, current);
+  assert.equal(comparison.status, 'changed');
+  assert.equal(comparison.firstDifference.index, 2);
+  assert.deepEqual(comparison.firstDifference.current, { stage: 'create-reconciliation', outcome: 'pending', iteration: 1 });
+  assert.deepEqual(comparison.firstDifference.previous, { stage: 'workflow', outcome: 'workflow-completed' });
+});
+
+function addRaw(events, scheduled, start, terminal, name, input, result) {
+  add(events, scheduled, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', { activityType: { name }, input });
+  add(events, start, 'EVENT_TYPE_ACTIVITY_TASK_STARTED', { scheduledEventId: String(scheduled), attempt: 1 });
+  add(events, terminal, 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED', { scheduledEventId: String(scheduled), result: payload(result) });
+}
+
+function completedEvent(eventId, phase) {
+  return { eventId: String(eventId), eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', workflowExecutionCompletedEventAttributes: { result: payload({ phase }) } };
+}

@@ -421,3 +421,53 @@ test('merge receipt evidence links the approved write, replacement Worker and re
   assert.equal(unchecked.find(row => row.eventId === '5').output.receiptUncertain, true);
   assert.equal(unchecked.find(row => row.eventId === '12').output.mergeWriteCount, undefined);
 });
+
+test('create receipt evidence links the lost POST, replacement Worker and read-only rediscovery', () => {
+  const runId = '00000000-0000-4000-8000-000000000014';
+  const binding = { workflowId: 'create-test', repository: 'demo/repo', baseBranch: 'main', branch: 'pilot/create', sessionId: 'private-session' };
+  const candidate = sha('a');
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', { originalExecutionRunId: runId, input: payload(binding) });
+  activity(events, { scheduled: 2, started: 3, completed: 4, name: 'publishCandidate', failure: 'private-message',
+    input: payloadArgs(binding, candidate) });
+  Object.assign(events.at(-1).activityTaskFailedEventAttributes, {
+    identity: 'first', failure: { applicationFailureInfo: { type: 'CreatePublicationUncertain' } },
+  });
+  add(events, 5, 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED', { identity: 'resumed' });
+  const input = payloadArgs(binding, candidate);
+  activity(events, { scheduled: 6, started: 7, completed: 8, name: 'reconcileCreatePublication', input,
+    result: { status: 'pending', pr: null, head: null, remoteHead: candidate, reason: 'pull-request-not-visible' } });
+  activity(events, { scheduled: 9, started: 10, completed: 11, name: 'reconcileCreatePublication', input,
+    result: { status: 'confirmed', pr: 42, head: candidate, remoteHead: candidate } });
+  const facts = { kind: 'create-worker-replay', workflowId: binding.workflowId, runId,
+    previousWorkerIdentity: 'first', workerIdentity: 'resumed', phase: 'awaiting-create-reconciliation',
+    readbackActivityId: '6', createPostCount: 1, pushCount: 1 };
+  const observe = (title, decision, output) => [{ title, decision, input: { candidateSha: candidate }, output }];
+  const capture = { scenario: 'create-pr-receipt-lost', history: { events }, state: { phase: 'merged' },
+    recoveryObservations: [facts], adapterObservations: {
+      2: observe('GitHub 建 PR 请求', '模拟 GitHub 已创建 PR，响应丢失', { createPostCount: 1, pushCount: 1, acknowledgement: 'lost' }),
+      6: observe('只读核对首次建 PR', '列表中尚未出现原 PR', { createPostCount: 1, listReadNumber: 1, pushCount: 1, remoteHead: candidate }),
+      9: observe('只读核对首次建 PR', '列表中出现唯一原 PR', { createPostCount: 1, listReadNumber: 2, pushCount: 1, remoteHead: candidate }),
+    } };
+  const rows = projectLayerTrace(capture).rows;
+  const at = id => rows.find(row => row.eventId === String(id));
+  assert.equal(at(4).output.acknowledgement, 'lost');
+  assert.equal(at(4).output.createPostCount, 1);
+  assert.equal(at(4).evidence, 'adapter');
+  assert.equal(at(5).stage, 'create-worker-replay');
+  assert.equal(at(5).evidence, 'scenario');
+  assert.equal(at(5).output.sameRun, true);
+  assert.deepEqual(at(5).relatedEventIds, ['1', '2', '4', '6']);
+  assert.equal(at(8).output.status, 'pending');
+  assert.equal(at(8).output.listReadNumber, 1);
+  assert.equal(at(8).input.candidateSha, candidate);
+  assert.deepEqual(at(11).output, { status: 'confirmed', pr: 42, head: candidate, remoteHead: candidate,
+    createPostCount: 1, listReadNumber: 2, pushCount: 1 });
+  assert.ok(at(8).relatedEventIds.includes('4'));
+  assert.ok(at(11).relatedEventIds.includes('4'));
+  assert.doesNotMatch(JSON.stringify(rows), /private-session|private-message|00000000-0000/);
+  const unchecked = projectLayerTrace({ history: { events }, recoveryObservations: [{ ...facts, runId: runId.replace('14', '15') }] }).rows;
+  assert.ok(!unchecked.some(row => row.stage === 'create-worker-replay'));
+  assert.equal(unchecked.find(row => row.eventId === '4').output.receiptUncertain, true);
+  assert.equal(unchecked.find(row => row.eventId === '11').output.listReadNumber, undefined);
+});

@@ -29,6 +29,8 @@ type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId:
 type Repair = { pr: number; previousSha: string };
 type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number; head: string | null; remoteHead: string | null; reason?: string };
 type PendingPublication = Repair & { sha: string; lastRead?: PublicationRead };
+type CreateRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number | null; head: string | null; remoteHead: string | null; reason?: string };
+type PendingCreate = { sha: string; lastRead?: CreateRead };
 type Approval = { repository: string; pr: number; sha: string; decisionId: string };
 type MergeRead = {
   status: 'pending' | 'confirmed' | 'conflict'; repository: string; baseBranch: string;
@@ -39,6 +41,7 @@ type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
   publication?: PendingPublication;
+  create?: PendingCreate;
   merge?: PendingMerge;
 };
 
@@ -46,12 +49,14 @@ const query = defineQuery<State>('state');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
 const reconcilePublication = defineUpdate<PublicationRead, [string]>('reconcilePublication');
+const reconcileCreatePublication = defineUpdate<CreateRead, [string]>('reconcileCreatePublication');
 const reconcileMerge = defineUpdate<MergeRead, [string]>('reconcileMerge');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
   reconcilePublication(input: AutoInput, sha: string, repair: Repair): Promise<PublicationRead>;
+  reconcileCreatePublication(input: AutoInput, sha: string): Promise<CreateRead>;
   reconcileMerge(input: AutoInput, approval: Approval): Promise<MergeRead>;
 }>({
   // Inherit the workflow's unique queue. Schedule-to-start timeout is
@@ -113,6 +118,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
   let publicationRead: Promise<PublicationRead> | undefined;
+  let createRead: Promise<CreateRead> | undefined;
   let mergeRead: Promise<MergeRead> | undefined;
 
   function requirePendingMerge(sha: string): PendingMerge {
@@ -178,6 +184,40 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     return result;
   }
 
+  function requirePendingCreate(sha: string): PendingCreate {
+    if (state.phase !== 'awaiting-create-reconciliation' || !state.create ||
+        typeof sha !== 'string' || !SHA.test(sha) || state.create.sha.toLowerCase() !== sha.toLowerCase()) {
+      throw ApplicationFailure.nonRetryable('No pending first publication for this candidate', 'InvalidCreateReconciliation');
+    }
+    return state.create;
+  }
+
+  async function checkCreate(create: PendingCreate): Promise<CreateRead> {
+    const unavailable: CreateRead = { status: 'pending', pr: null, head: null, remoteHead: null, reason: 'read-unavailable' };
+    let result: CreateRead;
+    try {
+      const read = await readActivities.reconcileCreatePublication(input, create.sha);
+      if (!read || !['pending', 'confirmed', 'conflict'].includes(read.status)) {
+        result = unavailable;
+      } else if (read.status === 'confirmed' &&
+          (read.pr === null || !Number.isSafeInteger(read.pr) || read.pr < 1 || read.head !== create.sha)) {
+        result = { status: 'pending', pr: null, head: null, remoteHead: null, reason: 'receipt-incomplete' };
+      } else {
+        result = read;
+      }
+    } catch {
+      result = unavailable;
+    }
+    create.lastRead = result;
+    if (result.status === 'confirmed') {
+      state.pr = result.pr;
+      state.phase = 'checking-ci';
+    } else if (result.status === 'conflict') {
+      state.phase = 'reconciliation-required';
+    }
+    return result;
+  }
+
   function requirePendingFeedback(sha: string): Feedback {
     if (state.phase !== 'awaiting-feedback-reconciliation' || state.feedback !== null ||
         !pendingFeedback || typeof sha !== 'string' ||
@@ -217,6 +257,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     publicationRead ??= checkPublication(publication).finally(() => { publicationRead = undefined; });
     return publicationRead;
   }, { validator: requirePendingPublication });
+  setHandler(reconcileCreatePublication, sha => {
+    const create = requirePendingCreate(sha);
+    createRead ??= checkCreate(create).finally(() => { createRead = undefined; });
+    return createRead;
+  }, { validator: requirePendingCreate });
   setHandler(approve, async decision => {
     approvalUsed = true;
     state.phase = 'rechecking-for-merge';
@@ -277,15 +322,25 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         state.pr = published.pr;
         state.phase = 'checking-ci';
       } catch (error) {
-        if (originalPr === null || !uncertainWrite(error, 'RepairPublicationUncertain') || !patched('repair-publication-reconciliation-v1')) {
-          state.phase = 'reconciliation-required';
-          break;
+        if (originalPr === null && uncertainWrite(error, 'CreatePublicationUncertain') && patched('create-publication-reconciliation-v1')) {
+          // GitHub may have created the PR while its reply was lost; only a
+          // read-only rediscovery of that PR may finish this publication.
+          state.create = { sha: candidate.sha };
+          state.phase = 'awaiting-create-reconciliation';
+          await condition(() => state.phase !== 'awaiting-create-reconciliation');
+          if (state.create.lastRead?.status !== 'confirmed') break;
+          delete state.create;
+        } else {
+          if (originalPr === null || !uncertainWrite(error, 'RepairPublicationUncertain') || !patched('repair-publication-reconciliation-v1')) {
+            state.phase = 'reconciliation-required';
+            break;
+          }
+          state.publication = { pr: originalPr, previousSha, sha: candidate.sha };
+          state.phase = 'awaiting-publication-reconciliation';
+          await condition(() => state.phase !== 'awaiting-publication-reconciliation');
+          if (state.publication.lastRead?.status !== 'confirmed') break;
+          delete state.publication;
         }
-        state.publication = { pr: originalPr, previousSha, sha: candidate.sha };
-        state.phase = 'awaiting-publication-reconciliation';
-        await condition(() => state.phase !== 'awaiting-publication-reconciliation');
-        if (state.publication.lastRead?.status !== 'confirmed') break;
-        delete state.publication;
       }
     }
     if (state.phase === 'checking-ci') {

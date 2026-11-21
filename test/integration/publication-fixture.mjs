@@ -79,7 +79,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
 `;
 
 export async function createPublicationFixture({
-  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses = [], candidatePath = 'sum.mjs', configureTransport,
+  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, remoteAtStart = true, responses = [], candidatePath = 'sum.mjs', configureTransport,
 }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
   const repo = path.join(root, 'repo');
@@ -101,7 +101,9 @@ export async function createPublicationFixture({
   await git(repo, 'push', 'origin', 'main');
   await git(repo, 'checkout', '-b', branch);
   const previousSha = await commit(1, 'failed candidate');
-  await git(repo, 'push', 'origin', branch);
+  // A first publication starts from an unpublished branch; the tested adapter
+  // performs its only push itself.
+  if (remoteAtStart) await git(repo, 'push', 'origin', branch);
   const candidateSha = await commit(2, 'repaired candidate', candidatePath);
   if (remoteAtCandidate) await git(repo, 'push', 'origin', branch);
 
