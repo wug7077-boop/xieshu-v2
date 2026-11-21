@@ -2,6 +2,12 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 真实交付工作台 · 主线整合验收 · 2026-11-22
+
+在 DSH 宿主中打开试点 PR #4，整笔交付有 62 条轨迹，其中 9 条为签收重点。点开领域层 #46，从 Temporal 历史读到调度 #44、试点 PR #4、候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d` 和合并提交 `b68732cd78fd4b5c5c685d0206f745e7d4dabc2a`。GitHub 对该 PR 的独立回读确认两项 SHA 均一致。[工作台合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46) · [试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
+
+主仓整合提交 `29af43a` 通过 106 项本地测试。本地轮次 `2026-11-21T16-45-45-968Z-957e7e47` 对照主线基准 `903b4f0` 与该提交，两侧各五个固定场景全部通过，五个场景均无首次业务差异。固定试验使用夹具提供外部响应，真实 PR 的签收证据见上面的工作台事件。[本地对照轮次](http://127.0.0.1:4328/xieshu/experiments/?run=b29f322e5b1864ee7bd297eff4a20d1b) · [GitHub 整合试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44926579820) · [工作台 PR #13](https://github.com/wug7077-boop/xieshu-v2/pull/13)
+
 ## 同一 Run 核对返修发布 · 2026-11-21
 
 主线基准 `0d4b0fedbf2427a0d0d4bdd7c037f235753ea4eb` 与功能候选 `9bb5f58b62e45115c0ad0e20a30be19a01cd6d77` 在轮次 `2026-11-21T15-28-41-596Z-7ec40bdc` 各运行五个场景，全部通过。原有四个场景的业务轨迹一致。新增的「返修发布回读」在第 7 个业务步骤首次分叉，基准在五次旧 SHA 后结束，候选保持原 Run，第六次读到旧 SHA 仍返回 `pending`。[在工作台查看返修发布回读](http://127.0.0.1:4330/xieshu/experiments/?run=9562ac56cdd4cf644dfff298f6e44d3b&scenario=publish-repair-readback&layer=all)
