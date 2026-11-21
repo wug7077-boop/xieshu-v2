@@ -5,12 +5,13 @@ const summaryStatuses = new Map(Object.entries({
   'candidate-observed': '已取得', published: '已发布', delivered: '已完成',
   'ci-passed': '已通过', 'ci-failed': '已失败', 'ci-pending': '待定',
   accepted: '已接受', approved: '已完成', 'approval-failed': '已失败', pending: '等待中',
-  'activity-completed': '已返回', 'activity-failed': '已失败', 'activity-timed-out': '已超时',
+  'run-still-running': '已失败', 'activity-completed': '已返回', 'activity-failed': '已失败', 'activity-timed-out': '已超时',
   'activity-canceled': '已取消', 'workflow-failed': '已失败', 'workflow-terminated': '已终止',
 }));
 
 function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
   if (typeof stage !== 'string') return '已记录';
+  if (stage === 'merge-worker-replay' || (stage === 'activity-mergeCandidate-failed' && (output.acknowledgement === 'lost' || output.receiptUncertain))) return '需核对';
   if (stage === 'recovery-reconciliation') {
     if (output.intentState === 'complete' && output.messageIdMatched === true) return '已完成';
     return output.phase === 'reconciliation-required' || output.intentState === 'pending' ? '需核对' : '已记录';
@@ -25,10 +26,10 @@ function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
     lifecycle = stage.replace('workflow-', 'workflow-execution-');
   }
   const eventType = 'EVENT_TYPE_' + lifecycle.replaceAll('-', '_').toUpperCase();
-  const head = output.returnedSha ?? output.headSha;
+  const head = output.returnedSha ?? output.headSha ?? output.head;
   const candidate = output.candidateSha ?? input.candidateSha ?? input.approvalSha;
   const fields = {
-    activity: activity?.[1], status: output.ciStatus, head: typeof head === 'string' ? head.toLowerCase() : undefined,
+    activity: activity?.[1], status: output.ciStatus ?? output.status, head: typeof head === 'string' ? head.toLowerCase() : undefined,
     candidateSha: typeof candidate === 'string' ? candidate.toLowerCase() : undefined,
     pr: output.pr ?? input.pr, update: input.updateName, mergeSha: output.mergeSha, phase: output.phase,
   };
@@ -41,6 +42,10 @@ export function withExperimentStatus(trace) {
     if (trace.coverage !== 'summary') return eventStatus(historyStatus(describe, row));
     if (row.stage === 'workflow' && row.outcome === 'workflow-completed') {
       return eventStatus(historyStatus(describe, { stage: 'workflow-completed', output: { phase: trace.phase } }));
+    }
+    if (row.stage === 'merge-reconciliation') {
+      if (row.outcome === 'confirmed' && row.output?.mergeSha) return eventStatus('已收到回执');
+      if (['pending', 'conflict'].includes(row.outcome)) return eventStatus('需核对');
     }
     if (row.stage === 'merge' && row.outcome === 'merged') {
       return eventStatus(row.output.mergeSha ? '已收到回执' : '已返回');

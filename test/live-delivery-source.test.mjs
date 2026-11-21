@@ -21,7 +21,7 @@ async function makeHistory(withProfileDigest) {
   return proto.temporal.api.history.v1.History.fromObject(history);
 }
 
-function createClient(history, fixtureHistory) {
+function createClient(history, fixtureHistory, queryResult = { phase: 'awaiting-approval', sha: 'a'.repeat(40), pr: 12, checkUrl: 'https://github.com/local/mock/actions/runs/40', mergeSha: null }) {
   const executions = [
     { workflowId, runId: activeRunId, type: 'autoSinglePr', taskQueue: `xieshu-v2-${workflowId}`, status: { name: 'RUNNING' }, startTime: new Date('2026-11-20T10:00:00Z') },
     { workflowId, runId: fixtureRunId, type: 'autoSinglePr', taskQueue: `xieshu-v2-${workflowId}`, status: { name: 'RUNNING' }, startTime: new Date('2026-11-20T09:00:00Z') },
@@ -41,7 +41,7 @@ function createClient(history, fixtureHistory) {
       return {
         async describe() { return executions.find((item) => item.workflowId === id && item.runId === runId); },
         async fetchHistory() { return histories.get(runId); },
-        async query(name) { queries.push(name); return { phase: 'awaiting-approval', sha: 'a'.repeat(40), pr: 12, checkUrl: 'https://github.com/local/mock/actions/runs/40', mergeSha: null }; },
+        async query(name) { queries.push(name); return queryResult; },
       };
     },
   };
@@ -114,5 +114,33 @@ test('rejects a same-queue autoSinglePr fixture without a product profile digest
     await assert.rejects(source.read(workflowId, fixtureRunId), { status: 404 });
   } finally {
     await source.close();
+  }
+});
+
+test('live merge evidence must match the approved decision in the bound Run', async () => {
+  const original = await makeHistory(true);
+  const fixture = await makeHistory(false);
+  const start = original.events[0].toJSON();
+  const input = JSON.parse(Buffer.from(start.workflowExecutionStartedEventAttributes.input.payloads[0].data, 'base64'));
+  const sha = 'a'.repeat(40), mergeSha = 'b'.repeat(40);
+  const decision = { repository: input.repository, sha, pr: 12, decisionId: 'approved' };
+  const payloads = (...values) => ({ payloads: values.map(v => ({ metadata: { encoding: 'anNvbi9wbGFpbg==' }, data: Buffer.from(JSON.stringify(v)).toString('base64') })) });
+  const accepted = { eventId: '2', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+    workflowExecutionUpdateAcceptedEventAttributes: { acceptedRequest: { input: { name: 'approve', args: payloads(decision) } } } };
+  const receipt = { repository: input.repository, pr: decision.pr, baseBranch: input.baseBranch, head: sha, mergeSha, status: 'confirmed' };
+  for (const decisionId of ['approved', 'unrelated']) {
+    const history = proto.temporal.api.history.v1.History.fromObject({ events: [start, accepted,
+      { eventId: '3', eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', activityTaskScheduledEventAttributes: {
+        activityType: { name: 'reconcileMerge' }, input: payloads(input, { ...decision, decisionId }),
+      } },
+      { eventId: '4', eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED', activityTaskCompletedEventAttributes: { scheduledEventId: '3', result: payloads(receipt) } },
+    ] });
+    const temporal = createClient(history, fixture, { phase: 'merged', sha, pr: 12, mergeSha });
+    const source = createLiveDeliverySource({ address: 'unused', connectionFactory: fakeConnection, clientFactory: () => temporal });
+    try {
+      const record = await source.read(workflowId, activeRunId);
+      assert.equal(record.evidenceEvents.merge, decisionId === 'approved' ? 4 : null);
+      assert.equal(record.mergeSha, decisionId === 'approved' ? mergeSha : null);
+    } finally { await source.close(); }
   }
 });

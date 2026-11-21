@@ -156,3 +156,23 @@ test('uses a terminal workflow failure over a passed cleanup verdict without pub
   assert.equal(trace.steps.at(-1).outcome, 'workflow-failed');
   assert.equal(JSON.stringify(trace).includes('PRIVATE WORKFLOW ERROR'), false);
 });
+
+test('a verified running observation makes the failed merge task comparable without inventing a final phase', () => {
+  const events = [
+    { eventId: '3', eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', activityTaskScheduledEventAttributes: { activityType: { name: 'mergeCandidate' } } },
+    { eventId: '5', eventType: 'EVENT_TYPE_ACTIVITY_TASK_FAILED', activityTaskFailedEventAttributes: { scheduledEventId: '3' } },
+    { eventId: '8', eventType: 'EVENT_TYPE_WORKFLOW_TASK_FAILED', workflowTaskFailedEventAttributes: {} },
+  ];
+  const record = { scenario: 'merge-receipt-lost', history: { events }, observedRun: { status: 'RUNNING', workflowTaskFailedEventId: '8', mergeActivityFailedEventId: '5' } };
+  const trace = projectScenario(record);
+  assert.equal(trace.stateStatus, 'missing');
+  assert.equal(trace.phase, 'unknown');
+  assert.equal(trace.observedRun.status, 'RUNNING');
+  assert.deepEqual(trace.steps.at(-1), { stage: 'workflow-task-failed', outcome: 'run-still-running', eventId: '8' });
+  const candidate = projectScenario({ scenario: record.scenario, history: { events: events.slice(0, 2) }, state: { phase: 'merged' } });
+  assert.equal(compareScenarios(trace, candidate).status, 'changed');
+  const unsupported = projectScenario({ ...record, observedRun: { ...record.observedRun, workflowTaskFailedEventId: '5' } });
+  assert.equal(compareScenarios(unsupported, candidate).status, 'incomparable');
+  const closed = projectScenario({ ...record, history: { events: [...events, { eventId: '9', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_FAILED' }] } });
+  assert.equal(closed.observedRun, undefined);
+});

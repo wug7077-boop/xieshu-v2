@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
 import { historyEventLayer } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 
@@ -67,6 +68,7 @@ function eventLookup(events) {
 
 function approvalFields(attrs) {
   const request = attrs?.acceptedRequest?.input;
+  if (request?.name === 'reconcileMerge') return { update: 'reconcileMerge', candidateSha: match(payload(request.args), SHA) };
   if (request?.name !== 'approve') invalid();
   const decision = payload(request.args);
   return {
@@ -104,6 +106,18 @@ function activityFields(attrs, schedule, scheduledEventId) {
         status: result.status,
         ...ciLink(result.checkUrl, repo),
       };
+    case 'reconcileMerge': {
+      const approval = payload(schedule.input, 1);
+      const status = mergeReceiptStatus(result, input, approval);
+      if (!status) invalid();
+      const reason = mergeReceiptReason(result);
+      return {
+        ...fields, status, ...(reason ? { reason } : {}), targetBranch: match(input.baseBranch, BRANCH),
+        pr: integer(approval.pr), candidateSha: match(approval.sha, SHA), decisionId: match(approval.decisionId, ID),
+        ...(result.head && SHA.test(result.head) ? {head: result.head} : {}),
+        ...(status === 'confirmed' ? {mergeSha: result.mergeSha} : {}),
+      };
+    }
     case 'mergeCandidate':
       return {
         ...fields,
@@ -183,11 +197,17 @@ function projectBusinessEvent(event, lookup) {
       const accepted = previous(attrs?.acceptedEventId, ACCEPT);
       const decision = approvalFields(accepted.workflowExecutionUpdateAcceptedEventAttributes);
       const result = payload(attrs.outcome?.success);
-      fields = {
-        ...decision,
-        acceptedEventId: Number(accepted.eventId),
-        mergeSha: match(result?.mergeSha, SHA),
-      };
+      fields = { ...decision, acceptedEventId: Number(accepted.eventId) };
+      if (decision.update === 'reconcileMerge') {
+        if (!['pending', 'conflict', 'confirmed'].includes(result?.status)) invalid();
+        fields.status = result.status;
+        if (result.status === 'confirmed') {
+          if (result.head !== decision.candidateSha) invalid();
+          fields.mergeSha = match(result.mergeSha, SHA);
+        }
+      } else {
+        fields.mergeSha = match(result?.mergeSha, SHA);
+      }
       break;
     }
     case 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED': {
@@ -233,6 +253,7 @@ const activityNames = {
   publishCandidate: '发布候选 PR',
   inspectCandidate: '检查候选 CI',
   mergeCandidate: '合并候选 PR',
+  reconcileMerge: '只读核对合并回执',
   sendFeedback: '发送返修反馈',
 };
 const types = {
@@ -373,7 +394,7 @@ function timelineTitle(type, activity, update, presentation) {
   const suffix = match(type, /^EVENT_TYPE_[A-Z][A-Z0-9_]{0,127}$/).slice(11);
   if (type === START && presentation.status !== '已绑定') return '启动 Workflow';
   if (type === ACCEPT && update === 'approve') return '接受候选合并批准';
-  if (activity === 'mergeCandidate' && presentation.status === '已收到回执')
+  if (['mergeCandidate', 'reconcileMerge'].includes(activity) && presentation.status === '已收到回执')
     return '取得合并回执';
   const title = types[suffix] ?? 'Temporal 事件 · ' + suffix;
   return Object.hasOwn(activityNames, activity) ? title + ' · ' + activityNames[activity] : title;
@@ -419,7 +440,8 @@ export function temporalTimeline(history, index) {
         if (error.status !== 422 || highlights.has(id)) throw error;
       }
     }
-    const presentation = describe(event, fields ?? { activity }, fields !== undefined);
+    const observed = event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_FAILED' ? technicalFields(event, attrs, activity) : { activity };
+    const presentation = describe(event, fields ?? observed, fields !== undefined);
     return {
       key: String(id),
       eventId: id,
@@ -483,6 +505,10 @@ function scheduleFields(name, input) {
     if (typeof first === 'string' && SHA.test(first)) fields.previousSha = first;
   } else if (name === 'publishCandidate') {
     fields.candidateSha = match(first, SHA);
+  } else if (name === 'reconcileMerge') {
+    fields.pr = integer(first?.pr);
+    fields.candidateSha = match(first?.sha, SHA);
+    fields.decisionId = match(first?.decisionId, ID);
   } else if (name === 'sendFeedback') {
     fields.pr = integer(first?.pr);
     fields.candidateSha = match(first.sha, SHA);
@@ -515,6 +541,8 @@ function technicalFields(event, attrs, activity) {
   if (attrs.failure) {
     const kind = failureKinds.find((key) => Object.hasOwn(attrs.failure, key));
     if (kind) fields.failureKind = kind;
+    if (activity === 'mergeCandidate' && attrs.failure.applicationFailureInfo?.type === 'MergeReceiptUncertain')
+      fields.receiptUncertain = true;
   }
   const timeout = attrs.timeoutType ?? attrs.failure?.timeoutFailureInfo?.timeoutType;
   if (

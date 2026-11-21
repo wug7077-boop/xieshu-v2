@@ -18,6 +18,8 @@ const { activityInfo } = require('@temporalio/activity');
 const adapters = import('./measured-activities.mjs');
 
 const publicationScenario = 'publish-repair-readback';
+const mergeScenario = 'merge-receipt-lost';
+const mergeTrial = import('./merge-scenario.mjs');
 const workflowPath = path.resolve(__dirname, '../../src/engine/auto-workflow.ts');
 const baseSha = '0'.repeat(40);
 const sha = { green: 'a'.repeat(40), fail: 'b'.repeat(40), repaired: 'c'.repeat(40), duplicate: 'd'.repeat(40), ambiguous: 'e'.repeat(40) };
@@ -64,6 +66,7 @@ const activities = {
     const s = scenario(input.workflowId);
     s.candidates++;
     const proposed = {
+      [mergeScenario]: s.mergeFixture?.candidateSha,
       [publicationScenario]: s.fixture && (previousSha === s.fixture.previousSha ? s.fixture.candidateSha : s.fixture.previousSha),
       'publish-green': sha.green,
       'publish-repair': previousSha === sha.fail ? sha.repaired : sha.fail,
@@ -131,7 +134,12 @@ const activities = {
       phase: 'post-restart', readOnly: true, feedbackVisibleInHistory: s.feedbackVisible,
     });
   },
+  async reconcileMerge(input, approval) {
+    return (await mergeTrial).measureMerge(scenario(input.workflowId), activityInfo().activityId, 'reconcileMerge', input, approval);
+  },
   async mergeCandidate(args, pr, candidateSha) {
+    if (args.workflowId === mergeScenario)
+      return (await mergeTrial).measureMerge(scenario(args.workflowId), activityInfo().activityId, 'mergeCandidate', args, pr, candidateSha);
     const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];
     await (await adapters).observedMergeGate(args,pr,candidateSha,observations);
     return { mergeSha: '9'.repeat(40) };
@@ -153,7 +161,7 @@ async function startWorker(id, identity = `fixture-${id}-first`) {
   };
 }
 function input(id) {
-  const fixture = scenario(id).fixture;
+  const fixture = scenario(id).fixture ?? scenario(id).mergeFixture;
   if (fixture) return { ...fixture.input, maxRepairs: 1 };
   return { workflowId: id, repository: 'local/mock', branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
 }
@@ -201,6 +209,7 @@ function historyJson(history) {
   return { events: json.events };
 }
 async function fetchState(capture) {
+  if (capture.skipStateQuery) return null;
   if (capture.handle) {
     try {
       capture.state = await capture.handle.query('state');
@@ -225,6 +234,8 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   if (!captureDir) return;
   await fs.mkdir(captureDir, { recursive: true });
   const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations, recoveryObservations: scenario(id).recoveryObservations };
+  if (scenario(id).observedRun) artifact.observedRun = scenario(id).observedRun;
+  if (scenario(id).mergeTransport) artifact.mergeTransport = scenario(id).mergeTransport;
   if (scenario(id).runId) {
     artifact.workflowId = id;
     artifact.runId = scenario(id).runId;
@@ -678,6 +689,9 @@ async function main() {
   });
 
   await run(publicationScenario, 'repair publication readback matches the observed product behavior', publicationReadbackScenario);
+  await run(mergeScenario, 'GitHub applies one merge PUT and loses the receipt', async capture => {
+    await (await mergeTrial).exerciseMergeReceipt(capture, scenario(mergeScenario), { startWorker, startWorkflow, waitFor, historyJson, address: temporalAddress });
+  });
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
     process.exitCode = 1;
@@ -696,5 +710,6 @@ main().catch(error => {
     await Promise.race([once(server, 'exit'), new Promise(resolve => setTimeout(resolve, 3000))]);
   }
   await scenarios.get(publicationScenario)?.fixture?.cleanup();
+  await scenarios.get(mergeScenario)?.mergeFixture?.cleanup();
   if (scratch) await fs.rm(scratch, { recursive: true, force: true });
 });

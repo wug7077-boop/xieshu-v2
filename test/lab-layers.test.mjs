@@ -374,3 +374,50 @@ test('publication readback shows the old PR head separately from the pushed SHA,
   const unbound = projectLayerTrace({ ...capture, recoveryObservations: [{ ...facts, runId: '00000000-0000-4000-8000-000000000013' }] });
   assert.ok(!unbound.rows.some(item => item.stage === 'publication-worker-replay'));
 });
+
+test('merge receipt evidence links the approved write, replacement Worker and read-only confirmation', () => {
+  const runId = '00000000-0000-4000-8000-000000000012';
+  const binding = { workflowId: 'receipt-test', repository: 'demo/repo', baseBranch: 'main' };
+  const approval = { repository: binding.repository, pr: 42, sha: sha('a'), decisionId: 'original-decision' };
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', { originalExecutionRunId: runId, input: payload(binding) });
+  add(events, 2, 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED', { acceptedRequest: { input: { name: 'approve', args: payload(approval) } } });
+  activity(events, { scheduled: 3, started: 4, completed: 5, name: 'mergeCandidate', failure: 'private-message',
+    input: payloadArgs({ ...binding, approval }, approval.pr, approval.sha) });
+  Object.assign(events.at(-1).activityTaskFailedEventAttributes, {
+    identity: 'first', failure: { applicationFailureInfo: { type: 'MergeReceiptUncertain' } },
+  });
+  add(events, 6, 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED', { identity: 'resumed' });
+  const receipt = { repository: binding.repository, baseBranch: binding.baseBranch, pr: approval.pr };
+  const input = payloadArgs(binding, approval);
+  activity(events, { scheduled: 7, started: 8, completed: 9, name: 'reconcileMerge', input,
+    result: { ...receipt, status: 'pending', head: null, mergeSha: null } });
+  activity(events, { scheduled: 10, started: 11, completed: 12, name: 'reconcileMerge', input,
+    result: { ...receipt, status: 'confirmed', head: approval.sha, mergeSha: sha('b') } });
+  const facts = { kind: 'merge-worker-replay', workflowId: binding.workflowId, runId,
+    previousWorkerIdentity: 'first', workerIdentity: 'resumed', phase: 'awaiting-merge-reconciliation',
+    readbackActivityId: '7', mergeWriteCount: 1 };
+  const observe = (title, decision, output) => [{ title, decision, input: { pr: approval.pr, candidateSha: approval.sha }, output }];
+  const read = readNumber => observe('只读核对 GitHub 合并回执', '回读原 PR 的合并结果', { readNumber, mergeWriteCount: 1 });
+  const capture = { scenario: 'merge-receipt-lost', history: { events }, recoveryObservations: [facts], adapterObservations: {
+    3: observe('GitHub 合并请求', '模拟 GitHub 已合并，回执丢失', { mergeWriteCount: 1, acknowledgement: 'lost' }), 7: read(1), 10: read(2),
+  } };
+  const rows = projectLayerTrace(capture).rows;
+  const at = id => rows.find(r => r.eventId === String(id));
+  assert.equal(at(5).output.acknowledgement, 'lost');
+  assert.equal(at(5).output.mergeWriteCount, 1);
+  assert.equal(at(5).evidence, 'adapter');
+  assert.equal(at(6).stage, 'merge-worker-replay');
+  assert.equal(at(6).evidence, 'scenario');
+  assert.equal(at(6).output.sameRun, true);
+  assert.deepEqual(at(6).relatedEventIds, ['1', '2', '3', '5', '7']);
+  assert.equal(at(9).output.status, 'pending');
+  assert.equal(at(9).output.mergeSha, undefined);
+  assert.deepEqual(at(12).output, { status: 'confirmed', head: approval.sha, mergeSha: sha('b'), mergeWriteCount: 1, readNumber: 2 });
+  assert.equal(at(12).input.candidateSha, approval.sha);
+  assert.deepEqual(at(12).relatedEventIds, ['10', '11', '2', '3', '5']);
+  const unchecked = projectLayerTrace({ history: { events }, recoveryObservations: [{ ...facts, runId: runId.replace('12', '13') }] }).rows;
+  assert.ok(!unchecked.some(row => row.stage === 'merge-worker-replay'));
+  assert.equal(unchecked.find(row => row.eventId === '5').output.receiptUncertain, true);
+  assert.equal(unchecked.find(row => row.eventId === '12').output.mergeWriteCount, undefined);
+});

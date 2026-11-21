@@ -2,6 +2,22 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 合并已生效但回执丢失 · 产品 PR #21 · 2026-11-22
+
+第六个固定场景 `merge-receipt-lost` 让受测版本的合并适配器执行已获批准的合并。模拟 GitHub 先把 PR #42 标为已合并、写入传输记录，再丢弃响应。Temporal、适配器、领域判断、Worker 重启和两次交付 CLI 核对均实际执行。试验使用本地批准记录与模拟 GitHub 响应。[产品 PR #21](https://github.com/wug7077-boop/xieshu-v2/pull/21) · [只读核对命令](../README.md#单-pr-自动交付)
+
+以主线 `b4032b0ede7f3aa1a155a8e67b30958bf0ca244b` 对照功能候选 `290b0e04081fb2b7ce085d2d45c58e4e91585c85`。本地轮次 `2026-11-21T19-30-43-040Z-8885e71c` 和云端轮次 `2026-11-21T19-31-36-431Z-fb2ab7a3` 两侧各六个场景通过。原五项的业务轨迹一致。新场景两侧均在 #35 记录合并 Activity 失败，夹具均只收到一次 PUT。第 7 个业务步骤首次分叉，基准 #38 记录 Workflow Task 失败，取证时 Run 仍为 `RUNNING`，业务阶段未能取得；候选 #47 的只读核对返回 `pending`。[本地工作台](http://127.0.0.1:4372/xieshu/experiments/?run=0ca35557dce39e14918fd30ad560bc91&scenario=merge-receipt-lost&view=flat) · [云端永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/ca9f3cd3f6513594298f6b47db7a8eadd5405537/runs/290b0e04081fb2b7ce085d2d45c58e4e91585c85/44941369026-1/manifest.json)
+
+| 候选证据 | 工作台可核对的事实 |
+|---|---|
+| #26、#33、#35 | 原批准绑定 PR #42、候选 `13fa29160a9e1c0594cfd36d6d8b910c3bf05f71` 和决定 `merge-receipt-lost-approval`。唯一一次 PUT 已生效，回执丢失。 |
+| #43、#47、#58 | 新 Worker 接手原 Run `01a1ff98-6455-7823-b8b8-97504eb7e24f`。首次 GET 无法取得 PR，原批准继续等待。第二次 GET 确认目标分支、原 PR、获批候选和合并 SHA。两次回读时累计 PUT 均为 1。 |
+| #63、#64 | 同一批准请求返回夹具合并 SHA `9999999999999999999999999999999999999999`，Workflow 返回 `merged`。重复批准和错误候选 SHA 均在调度核对 Activity 前被拒。 |
+
+轮次目录 `.git/experiments/2026-11-21T19-30-43-040Z-8885e71c/` 的 `base/merge-receipt-lost.json` 和 `candidate/merge-receipt-lost.json` 保存两侧历史与传输记录。基准 40 个事件和候选 64 个事件均通过离线重放。试点 PR #4、#5、#6 的真实历史也通过重放，分别覆盖 51、223 和 139 个事件。
+
+浏览器验收时修复了阅读视图渲染嵌套字段会留白的问题，并区分基准取证与候选重启两种来源。已在默认阅读视图从 #43 点回 #26，打开 #35、#47、#58 和两个完成事件，并切换 Agent 视图核对相同记录。阅读视图修复候选为 `0b89dab15f0d8ea07c5fc58940339f8784f2a5c7`，139 项本地测试和架构检查通过。再与同一主线对照的本地轮次 `2026-11-21T19-35-44-596Z-b42b2174` 两侧六场景通过，原五项一致，新场景仍在第 7 步分叉。[阅读视图验收轮次](http://127.0.0.1:4372/xieshu/experiments/?run=3034f1d877b8a133ae98ce5808309b08&scenario=merge-receipt-lost&view=flat)
+
 ## 在途真实交付观察 · 试点 PR #6 从等待批准到合并回读 · 2026-11-22
 
 产品 PR #20 已按获批候选 `335ff8213e39640636c511a9921a684b63b92cb5` 合入 `main`。合并提交 `e3d7a1c452c7bb863cba96f548471239bcf1fa73` 的文件树与候选一致。主线轮次 `2026-11-21T19-10-13-605Z-dc2527c1` 对照合并前的 `89c689a` 和合并后的 `e3d7a1c`，两侧各五个固定场景通过，五项均无首次业务差异。[候选检查](https://github.com/wug7077-boop/xieshu-v2/pull/20/checks) · [主线试验归档](https://github.com/wug7077-boop/xieshu-v2/blob/4df501e2748a40272c386883eeb852666b242774/runs/e3d7a1c452c7bb863cba96f548471239bcf1fa73/44939451878-1/manifest.json)

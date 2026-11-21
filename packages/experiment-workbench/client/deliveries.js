@@ -80,6 +80,7 @@ const phaseNames = {
   "sending-feedback": "发送失败反馈",
   "awaiting-feedback-reconciliation": "等待反馈回执核对",
   "awaiting-repair-candidate": "等待返修候选",
+  "awaiting-merge-reconciliation": "等待核对合并回执",
   "awaiting-publication-reconciliation": "等待发布回读核对",
   "reconciliation-required": "需要人工核对",
   "repair-budget-exhausted": "返修次数已用完",
@@ -241,7 +242,8 @@ function renderRecord() {
     ci: events.findLast((event) =>
       event.activity === "inspectCandidate" && event.head === candidateSha && event.status === "passed",
     )?.eventId,
-    merge: archiveEvent("mergeCandidate", "mergeSha", mergeSha),
+    merge: archiveEvent("mergeCandidate", "mergeSha", mergeSha) ??
+      events.findLast(e => e.activity === "reconcileMerge" && e.status === "confirmed" && e.mergeSha === mergeSha)?.eventId,
   };
   addFact(delivery, "目标仓库", repository);
   addFact(delivery, "目标分支", targetBranch);

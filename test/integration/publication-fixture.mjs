@@ -79,7 +79,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
 `;
 
 export async function createPublicationFixture({
-  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses, candidatePath = 'sum.mjs',
+  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses = [], candidatePath = 'sum.mjs', configureTransport,
 }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
   const repo = path.join(root, 'repo');
@@ -129,6 +129,7 @@ export async function createPublicationFixture({
     PILOT_WORKTREE: repo, PILOT_WORKFLOW_ID: workflowId, PILOT_WORKSPACE_ID: input.workspaceIdentity,
     PILOT_SESSION_ID: input.sessionId, PILOT_BRANCH: branch };
   delete env.XIESHU_PROJECT_SNAPSHOT;
+  if (configureTransport) await configureTransport({ root, bin, env, input, candidateSha, pr });
   const script = `import * as activities from ${JSON.stringify(activityModule)};
     const [method, ...args] = JSON.parse(process.argv[1]);
     try { console.log(JSON.stringify({ result: await activities[method](...args) })); }
