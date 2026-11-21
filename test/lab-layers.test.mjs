@@ -310,3 +310,25 @@ test('distinguishes a pending readback with missing feedback from a later match 
     assert.equal(row.output.sendCount, 1);
   }
 });
+
+test('projects read-only feedback checks with the failed candidate and the original send event', () => {
+  const events = [];
+  const session = { workflowId: 'test', sessionId: '00000000-0000-4000-8000-000000000011' };
+  const feedback = { key: 'private-key', pr: 42, sha: sha('e'), summary: 'private-feedback' };
+  const input = payloadArgs(session, feedback);
+  add(events, 1, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', { activityType: { name: 'sendFeedback' }, input });
+  add(events, 2, 'EVENT_TYPE_ACTIVITY_TASK_FAILED', { scheduledEventId: '1' });
+  for (const [id, result] of [[3, { status: 'pending' }], [6, { status: 'confirmed', messageId: 'private-id' }]]) {
+    activity(events, { scheduled: id, started: id + 1, completed: id + 2, name: 'reconcileFeedback', input, result });
+  }
+  activity(events, { scheduled: 9, completed: 10, name: 'reconcileFeedback',
+    input: payloadArgs(session, { ...feedback, key: 'different' }), result: { status: 'confirmed' } });
+  const trace = projectLayerTrace({ history: { events }, state: { phase: 'awaiting-feedback-reconciliation' } });
+  const results = trace.rows.filter(row => row.stage === 'activity-reconcileFeedback-completed');
+  assert.equal(trace.phase, 'awaiting-feedback-reconciliation');
+  assert.deepEqual(results.map(row => row.output.status), ['pending', 'confirmed', undefined]);
+  assert.ok(results.every(row => row.layer === 'pattern' && row.input.candidateSha === feedback.sha));
+  assert.ok(results.slice(0, 2).every(row => row.relatedEventIds.includes('2')));
+  assert.ok(!results[2].relatedEventIds.includes('2'));
+  assert.doesNotMatch(JSON.stringify(trace), /private-key|private-feedback|private-id/);
+});

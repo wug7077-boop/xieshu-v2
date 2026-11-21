@@ -4,6 +4,7 @@ import {
   condition,
   defineQuery,
   defineUpdate,
+  patched,
   proxyActivities,
   setHandler,
   sleep,
@@ -22,6 +23,7 @@ type AutoInput = {
 type Candidate = { sha: string; reportId: string };
 type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
 type Feedback = { key: string; sha: string; pr: number; checkUrl: string | null; summary: string };
+type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
 type Approval = { repository: string; pr: number; sha: string; decisionId: string };
 type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
@@ -30,9 +32,11 @@ type State = {
 
 const query = defineQuery<State>('state');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
+const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
+  reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
 }>({
   // Inherit the workflow's unique queue. Schedule-to-start timeout is
   // non-retryable, so the workflow reissues safe reads after a bounded wait.
@@ -84,7 +88,38 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let previousSha = input.baseSha;
   let currentReport: string | null = null;
   let approvalUsed = false;
+  let pendingFeedback: Feedback | undefined;
+  let readback: Promise<FeedbackReceipt> | undefined;
+
+  function requirePendingFeedback(sha: string): Feedback {
+    if (state.phase !== 'awaiting-feedback-reconciliation' || state.feedback !== null ||
+        !pendingFeedback || typeof sha !== 'string' ||
+        !SHA.test(sha) || sha.toLowerCase() !== pendingFeedback.sha.toLowerCase()) {
+      throw ApplicationFailure.nonRetryable('No pending feedback for this candidate', 'InvalidFeedbackReconciliation');
+    }
+    return pendingFeedback;
+  }
+
+  async function checkReceipt(feedback: Feedback): Promise<FeedbackReceipt> {
+    try {
+      const result = await readActivities.reconcileFeedback(input, feedback);
+      if (result?.status === 'confirmed' && typeof result.messageId === 'string' && result.messageId.trim()) {
+        state.feedback = result.messageId;
+        return { status: 'confirmed', messageId: result.messageId };
+      }
+    } catch {
+      // Unavailable evidence leaves the original send pending for another explicit check.
+    }
+    return { status: 'pending' };
+  }
+
   setHandler(query, () => ({ ...state }));
+  setHandler(reconcileFeedback, sha => {
+    const feedback = requirePendingFeedback(sha);
+    // Concurrent checks of the same intent share one Activity and one result.
+    readback ??= checkReceipt(feedback).finally(() => { readback = undefined; });
+    return readback;
+  }, { validator: requirePendingFeedback });
   setHandler(approve, async decision => {
     approvalUsed = true;
     state.phase = 'rechecking-for-merge';
@@ -142,21 +177,28 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       if (check.status === 'pending') { await sleep(CI_POLL); continue; }
       if (check.status === 'passed') { state.phase = 'awaiting-approval'; continue; }
       if (state.attempt > maxRepairs) { state.phase = 'repair-budget-exhausted'; break; }
-      const key = `${input.workflowId}:${state.sha}:${state.checkUrl ?? 'no-check-url'}`;
+      const feedback: Feedback = {
+        key: `${input.workflowId}:${state.sha}:${state.checkUrl ?? 'no-check-url'}`,
+        sha: state.sha!, pr: state.pr!, checkUrl: state.checkUrl,
+        summary: check.summary || `CI failed for ${state.sha}`,
+      };
       state.phase = 'sending-feedback';
       try {
-        const sent = await writeActivities.sendFeedback(input, {
-          key, sha: state.sha!, pr: state.pr!, checkUrl: state.checkUrl,
-          summary: check.summary || `CI failed for ${state.sha}`,
-        });
+        const sent = await writeActivities.sendFeedback(input, feedback);
         state.feedback = sent.messageId;
-        previousSha = state.sha!;
-        state.phase = 'awaiting-repair-candidate';
       } catch {
-        // Never repeat a write whose network result is ambiguous.
-        state.phase = 'reconciliation-required';
-        break;
+        if (!patched('feedback-reconciliation-v1')) {
+          // Histories recorded before this wait completed with the unresolved outcome.
+          state.phase = 'reconciliation-required';
+          break;
+        }
+        pendingFeedback = feedback;
+        state.phase = 'awaiting-feedback-reconciliation';
+        await condition(() => state.feedback !== null);
+        pendingFeedback = undefined;
       }
+      previousSha = feedback.sha;
+      state.phase = 'awaiting-repair-candidate';
     }
     if (state.phase === 'awaiting-approval' || state.phase === 'rechecking-for-merge' || state.phase === 'merging') {
       await condition(() => state.phase === 'merged' || state.phase === 'reconciliation-required');

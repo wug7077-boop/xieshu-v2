@@ -2,8 +2,11 @@ import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { readCandidate, sendFeedback } from '../../src/agents/orca.mjs';
+import * as orca from '../../src/agents/orca.mjs';
 import { candidateMergeGate } from '../../src/domain/shadow.mjs';
+
+// The comparison driver also runs against historical product checkouts.
+export const supportsFeedbackReconciliation = typeof orca.reconcileFeedback === 'function';
 
 const FIXTURE_WORKTREE = path.join(os.tmpdir(), 'xieshu-v2-measured-candidate-worktree');
 const FIXTURE_WORKTREE_ID = 'measured-fixture::candidate-worktree';
@@ -127,7 +130,7 @@ export async function observedCandidate(input, previousSha, proposedSha, observa
   const adapterInput = boundOrca(input, proposedSha, observations);
   let result;
   try {
-    result = await readCandidate(adapterInput, previousSha);
+    result = await orca.readCandidate(adapterInput, previousSha);
   } catch (error) {
     record(observations, '适配器候选判定', workflowInput(input, {
       previousSha: previousSha ?? null, proposedSha,
@@ -162,7 +165,7 @@ async function readFeedbackIntent(input, receipt) {
 }
 
 export async function observedFeedback(input, receipt, observations, ledger, {
-  phase = 'initial', loseAcknowledgement = false, feedbackVisibleInHistory = true,
+  phase = 'initial', loseAcknowledgement = false, feedbackVisibleInHistory = true, readOnly = false,
 } = {}) {
   const ledgerKey = `${input.workflowId}\0${receipt.key}`;
   const target = `orca_session_id:${input.sessionId}`;
@@ -182,6 +185,11 @@ export async function observedFeedback(input, receipt, observations, ledger, {
       return entries;
     },
     async send(args) {
+      // Record a forbidden transport call even if the Workflow turns its error into pending.
+      if (readOnly) {
+        record(observations, 'Orca 外部反馈传输', context, '核对期间发生额外的发送调用', { simulated: true, phase });
+        throw new Error('a reconciliation Activity called the transport send');
+      }
       const body = args[args.indexOf('--body') + 1];
       const recipient = args[args.indexOf('--to') + 1];
       assert.equal(recipient, target);
@@ -211,7 +219,7 @@ export async function observedFeedback(input, receipt, observations, ledger, {
   const adapterInput = boundOrca(input, receipt.sha, observations, transport);
   let result;
   try {
-    result = await sendFeedback(adapterInput, receipt);
+    result = readOnly ? await orca.reconcileFeedback(adapterInput, receipt) : await orca.sendFeedback(adapterInput, receipt);
   } catch (error) {
     if (error === lost || (phase === 'post-restart' && historyBodyMatched === false)) {
       const intent = await readFeedbackIntent(input, receipt);
@@ -225,8 +233,16 @@ export async function observedFeedback(input, receipt, observations, ledger, {
   }
   const intent = await readFeedbackIntent(input, receipt);
   const delivery = ledger.get(ledgerKey);
-  assert.equal(intent.state, 'complete');
   assert.equal(intent.operationId, delivery.operationId);
+  if (readOnly && result.status === 'pending') {
+    assert.equal(intent.state, 'pending');
+    record(observations, '核对原操作回执', context, '原会话未提供匹配的反馈消息', {
+      status: intent.state, operationId: intent.operationId, sendCount: delivery.sendCount,
+      phase, historyBodyMatched, historyMessageMatched: Boolean(historyMessageId),
+    });
+    return result;
+  }
+  assert.equal(intent.state, 'complete');
   assert.equal(intent.messageId, delivery.messageId);
   assert.equal(result.messageId, delivery.messageId);
   record(observations, '适配器反馈恢复', context, '适配器确认已有回执', {

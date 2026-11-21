@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { readCandidate, sendFeedback } from '../src/agents/orca.mjs';
+import { readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
 
 const workflowId = 'pilot-workflow';
 const sessionId = '00000000-0000-4000-8000-000000000011';
@@ -177,4 +177,182 @@ test('recovers a matching original session message without another send', async 
 test('requires an explicit local feedback receipt directory before sending', async () => {
   delete process.env.V2_RECEIPT_DIR;
   await assert.rejects(sendFeedback(input(cliFixture()), { key: 'k', sha: head }), /V2_RECEIPT_DIR/);
+});
+
+test('an explicit feedback check only reads the matching attempted operation', async () => {
+  const dir = path.join(root, 'receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  let sends = 0;
+  const fixture = cliFixture();
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sends++;
+      throw new Error('response lost');
+    }
+    return fixture(exe, args, options);
+  });
+  const feedback = { key: 'original', sha: head, pr: 42, summary: 'CI failed' };
+  const pending = { status: 'pending' };
+  assert.deepEqual(await reconcileFeedback(target, feedback), pending);
+  await assert.rejects(readdir(dir), { code: 'ENOENT' });
+  await assert.rejects(sendFeedback(target, feedback), /response lost/);
+  const [name] = await readdir(dir);
+  const file = path.join(dir, name);
+  const original = await readFile(file, 'utf8');
+  await assert.rejects(reconcileFeedback(target, { ...feedback, sha: '1'.repeat(40) }), /different feedback/);
+  await assert.rejects(reconcileFeedback(target, { ...feedback, pr: 43 }), /different feedback/);
+  assert.deepEqual(await reconcileFeedback(target, { ...feedback, key: 'different' }), pending);
+  assert.deepEqual(await reconcileFeedback(target, feedback), pending);
+  assert.equal(await readFile(file, 'utf8'), original);
+  const legacy = JSON.parse(original);
+  delete legacy.attemptedAt;
+  const legacyBytes = JSON.stringify(legacy);
+  await writeFile(file, legacyBytes);
+  assert.deepEqual(await reconcileFeedback(target, feedback), pending);
+  assert.equal(await readFile(file, 'utf8'), legacyBytes);
+  assert.deepEqual(await readdir(dir), [name]);
+  assert.equal(sends, 1);
+});
+
+test('recovers the original Orca inbox message, rejecting quotes, other subjects and recipients', async () => {
+  process.env.V2_RECEIPT_DIR = path.join(root, 'receipts');
+  const fixture = cliFixture();
+  let body, subject;
+  const entries = [];
+  let sends = 0;
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sends++;
+      body = args[args.indexOf('--body') + 1];
+      subject = args[args.indexOf('--subject') + 1];
+      throw new Error('response lost');
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ result: { orcaSessionId: sessionId, state: 'done', entries } });
+    }
+    return fixture(exe, args, options);
+  });
+  const feedback = { key: 'original', sha: head, pr: 42, summary: 'CI failed' };
+  await assert.rejects(sendFeedback(target, feedback), /response lost/);
+  const envelope = [
+    '──── From: ORCA_SESSION_ID:SENDER (orca_session_id:sender) (status) ────',
+    'Subject: ' + subject, body,
+    `[Reply: orca orchestration reply --id msg_6f3565aec662 --from orca_session_id:${sessionId} --body "..."]`,
+    '────────────────────────────────────────────────────────────',
+  ].join('\n');
+  entries.push(
+    { kind: 'message', role: 'assistant', text: body, messageId: 'quotedByAssistant' },
+    { kind: 'message', role: 'assistant', text: envelope },
+    { kind: 'message', role: 'user', text: 'Forwarded:\n' + body, messageId: 'quotedByUser' },
+    { kind: 'message', role: 'user', text: envelope.replace('Subject: ' + subject, 'Subject: other') },
+    { kind: 'message', role: 'user', text: envelope.replace(sessionId, '00000000-0000-4000-8000-000000000099') },
+    { kind: 'message', role: 'user', text: body }, // no message ID
+  );
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'pending' });
+  entries.push({ kind: 'message', role: 'user', text: envelope });
+  entries.push({ kind: 'message', role: 'user', text: body, messageId: 'msg_conflicting' });
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'pending' });
+  entries.pop();
+  const confirmed = { status: 'confirmed', messageId: 'msg_6f3565aec662' };
+  assert.deepEqual(await reconcileFeedback(target, feedback), confirmed);
+  entries.length = 0;
+  assert.deepEqual(await reconcileFeedback(target, feedback), confirmed);
+  assert.equal(sends, 1);
+});
+
+test('competing senders reserve one attempt and a late send error preserves a recovered receipt', async () => {
+  const dir = path.join(root, 'receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  const enteredTransport = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let sends = 0;
+  let body;
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sends++;
+      body = args[args.indexOf('--body') + 1];
+      enteredTransport.resolve();
+      await finish.promise;
+      throw new Error('late transport timeout');
+    }
+    if (body && args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ result: { orcaSessionId: sessionId, entries: [
+        { kind: 'message', role: 'user', text: body, messageId: 'msg_receipt' },
+      ] } });
+    }
+    return fixture(exe, args, options);
+  });
+  const feedback = { key: 'one-operation', sha: head };
+  const attempts = Promise.allSettled(Array.from({ length: 5 }, () => sendFeedback(target, feedback)));
+  try {
+    await enteredTransport.promise;
+    assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'confirmed', messageId: 'msg_receipt' });
+  } finally {
+    finish.resolve();
+  }
+  const results = await attempts;
+  assert.equal(sends, 1);
+  assert.equal(results.filter(r => r.reason?.message === 'late transport timeout').length, 1);
+  const [name] = await readdir(dir);
+  const record = JSON.parse(await readFile(path.join(dir, name), 'utf8'));
+  assert.equal(record.state, 'complete');
+  assert.equal(record.messageId, 'msg_receipt');
+});
+
+test('a native request confirms only its original send, target and full feedback body', async () => {
+  const dir = path.join(root, 'receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  let request;
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') throw new Error('response lost');
+    if (args[0] === 'orchestration' && args[1] === 'request-show') {
+      assert.equal(args[args.indexOf('--request') + 1], 'recoverable-request');
+      return JSON.stringify({ result: request });
+    }
+    return fixture(exe, args, options);
+  });
+  const feedback = { key: 'native', sha: head };
+  await assert.rejects(sendFeedback(target, feedback), /response lost/);
+  const [name] = await readdir(dir);
+  const file = path.join(dir, name);
+  const record = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...record, nativeRequestId: 'recoverable-request' }));
+  const message = { id: 'msg_native', to_handle: 'orca_session_id:' + sessionId,
+    subject: '候选反馈 ' + feedback.key, body: record.body };
+  request = { state: 'completed', method: 'orchestration.send', requestId: 'recoverable-request' };
+  for (const change of [{ to_handle: 'different' }, { subject: 'different' }, { body: 'different' }]) {
+    request.receipt = { message: { ...message, ...change } };
+    assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'pending' });
+  }
+  request.receipt = { message };
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'confirmed', messageId: 'msg_native' });
+});
+
+test('legacy unattempted intents can still reserve their first transport exactly once', async () => {
+  const dir = path.join(root, 'receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  let sends = 0;
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sends++;
+      throw new Error('simulated transport timeout');
+    }
+    return fixture(exe, args, options);
+  });
+  const feedback = { key: 'old-format', sha: head };
+  await assert.rejects(sendFeedback(target, feedback), /timeout/);
+  const [name] = await readdir(dir);
+  const file = path.join(dir, name);
+  const record = JSON.parse(await readFile(file, 'utf8'));
+  delete record.attemptedAt;
+  await writeFile(file, JSON.stringify(record));
+  sends = 0;
+  const outcomes = await Promise.allSettled(Array.from({ length: 4 }, () => sendFeedback(target, feedback)));
+  assert.equal(outcomes.filter(result => result.reason?.message === 'simulated transport timeout').length, 1);
+  assert.equal(outcomes.filter(result => result.reason?.message.includes('unresolved')).length, 3);
+  assert.equal(sends, 1);
+  assert.ok(JSON.parse(await readFile(file, 'utf8')).attemptedAt);
 });

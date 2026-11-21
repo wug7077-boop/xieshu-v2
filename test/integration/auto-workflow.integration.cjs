@@ -3,7 +3,9 @@
 // Copy this file to the product's test/integration/ directory. It deliberately
 // points Worker directly at ../../src/engine/auto-workflow.ts.
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const runCommand = promisify(execFile);
 const fs = require('node:fs/promises');
 const net = require('node:net');
 const os = require('node:os');
@@ -64,7 +66,7 @@ const activities = {
       'publish-green': sha.green,
       'publish-repair': previousSha === sha.fail ? sha.repaired : sha.fail,
       'publish-duplicate': sha.duplicate,
-      'publish-ambiguous': sha.ambiguous,
+      'publish-ambiguous': s.repairReady && previousSha === sha.ambiguous ? sha.repaired : sha.ambiguous,
     }[input.workflowId];
     const observations = s.observations[activityInfo().activityId] = [];
     return (await adapters).observedCandidate(input,previousSha,proposed,observations);
@@ -72,7 +74,9 @@ const activities = {
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
     s.inspections++;
-    const status = input.workflowId === 'publish-repair' && candidateSha === sha.fail || input.workflowId === 'publish-duplicate' || input.workflowId === 'publish-ambiguous' ? 'failed' : 'passed';
+    const failed = (input.workflowId === 'publish-repair' && candidateSha === sha.fail) ||
+      (input.workflowId === 'publish-ambiguous' && candidateSha === sha.ambiguous) || input.workflowId === 'publish-duplicate';
+    const status = failed ? 'failed' : 'passed';
     return { status, head: candidateSha, checkUrl: `https://ci.example.invalid/${input.workflowId}/${candidateSha}`, summary: 'local mock verdict' };
   },
   async publishCandidate(input, candidateSha) {
@@ -94,6 +98,17 @@ const activities = {
       }
       throw error;
     }
+  },
+  async reconcileFeedback(input, feedback) {
+    const s = scenario(input.workflowId);
+    assert.deepEqual(feedback, s.feedback[0], 'readback must use the exact original operation');
+    const id = activityInfo().activityId;
+    const observations = s.observations[id] = [];
+    s.readbackActivityIds.push(id);
+    if (s.readbackGate) await s.readbackGate.promise;
+    return (await adapters).observedFeedback(input, feedback, observations, s.transportLedger, {
+      phase: 'post-restart', readOnly: true, feedbackVisibleInHistory: s.feedbackVisible,
+    });
   },
   async mergeCandidate(args, pr, candidateSha) {
     const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];
@@ -187,6 +202,10 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   if (!captureDir) return;
   await fs.mkdir(captureDir, { recursive: true });
   const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations, recoveryObservations: scenario(id).recoveryObservations };
+  if (scenario(id).runId) {
+    artifact.workflowId = id;
+    artifact.runId = scenario(id).runId;
+  }
   if (errorText) artifact.error = errorText.slice(0, 1000);
   await fs.writeFile(path.join(captureDir, `${id}.json`), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
 }
@@ -256,6 +275,85 @@ async function run(id, label, fn, options = {}) {
   else console.log(`ok - ${label}`);
 }
 
+async function verifyWorkflowReadback(capture, scenarioState, feedback, sent, common) {
+  const { handle } = capture;
+  const { workflowId } = handle;
+  const update = (candidateSha) => handle.executeUpdate('reconcileFeedback', { args: [candidateSha] });
+  const readbackIds = scenarioState.readbackActivityIds;
+  await assert.rejects(update(sha.green), { name: 'WorkflowUpdateFailedError' });
+  assert.equal(readbackIds.length, 0, 'a stale SHA must be rejected before Activity dispatch');
+
+  for (const visible of [false, true]) {
+    scenarioState.feedbackVisible = visible;
+    const before = scenarioState.transportLedger.get(`${workflowId}\0${feedback.key}`).sendCount;
+    if (!visible) {
+      // Two distinct requests are accepted while the same read Activity is in flight.
+      scenarioState.readbackGate = Promise.withResolvers();
+      let updates;
+      try {
+        updates = await Promise.all([1, 2].map(() => handle.startUpdate('reconcileFeedback', {
+          args: [feedback.sha], waitForStage: 'ACCEPTED',
+        })));
+      } finally {
+        scenarioState.readbackGate.resolve();
+        scenarioState.readbackGate = null;
+      }
+      for (const result of await Promise.all(updates.map(entry => entry.result()))) {
+        assert.deepEqual(result, { status: 'pending' });
+      }
+    } else {
+      const { stdout } = await runCommand(process.execPath, [
+        path.resolve(__dirname, '../../bin/delivery.mjs'), 'reconcile-feedback', workflowId, feedback.sha,
+      ], { env: { ...process.env, TEMPORAL_ADDRESS: temporalAddress }, timeout: 30_000 });
+      const reply = JSON.parse(stdout);
+      assert.equal(reply.workflowId, workflowId);
+      assert.deepEqual(reply.result, { status: 'confirmed', messageId: sent.messageId });
+    }
+    assert.equal(readbackIds.length, visible ? 2 : 1);
+    const readbackActivityId = readbackIds.at(-1);
+    const details = scenarioState.observations[readbackActivityId];
+    assert.ok(!details.some(step => step.title === 'Orca 外部反馈传输'), 'readback attempted a new external send');
+    const after = details.at(-1).output;
+    assert.equal(after.operationId, sent.operationId);
+    assert.equal(before, 1);
+    assert.equal(after.sendCount, before);
+    assert.equal(after.historyBodyMatched, visible);
+    assert.equal(after.historyMessageMatched, visible);
+    assert.equal(after.status, visible ? 'complete' : 'pending');
+    const state = await waitFor(handle, state => state.phase === (visible ? 'awaiting-repair-candidate' : 'awaiting-feedback-reconciliation'), capture);
+    assert.equal(state.sha, feedback.sha);
+    assert.equal(state.feedback, visible ? sent.messageId : null);
+    scenarioState.recoveryObservations.push({
+      title: '沿原操作键核对反馈回执', operationKey: feedback.key,
+      output: { ...common, phase: state.phase, readbackActivityId, status: after.status, sendCountBefore: before,
+        sendCount: after.sendCount, historyBodyMatched: after.historyBodyMatched, messageIdMatched: after.historyMessageMatched },
+    });
+  }
+  scenarioState.repairReady = true;
+  const ready = await waitFor(handle, state => state.phase === 'awaiting-approval', capture);
+  assert.equal(ready.sha, sha.repaired);
+  assert.equal(ready.attempt, 2);
+  assert.equal(ready.pr, 42);
+  await assert.rejects(update(feedback.sha), { name: 'WorkflowUpdateFailedError' });
+  await assert.rejects(handle.executeUpdate('approve', { args: [{
+    repository: 'local/mock', pr: 42, sha: feedback.sha, decisionId: 'old-candidate',
+  }] }), { name: 'WorkflowUpdateFailedError' });
+  assert.equal(readbackIds.length, 2);
+  await approve(handle, workflowId, sha.repaired, capture);
+  const completed = await handle.describe();
+  assert.equal(completed.runId, scenarioState.runId);
+  assert.equal(completed.status.name, 'COMPLETED');
+  assert.deepEqual(scenarioState.published, [feedback.sha, sha.repaired]);
+  assert.equal(scenarioState.feedback.length, 1);
+  assert.equal(scenarioState.transportLedger.size, 1);
+  assert.equal(scenarioState.transportLedger.get(`${workflowId}\0${feedback.key}`).sendCount, 1);
+  const { events } = historyJson(await handle.fetchHistory());
+  const schedules = events.map(event => event.activityTaskScheduledEventAttributes).filter(Boolean);
+  for (const [name, count] of [['sendFeedback', 1], ['reconcileFeedback', 2], ['mergeCandidate', 1]]) {
+    assert.equal(schedules.filter(attrs => attrs.activityType.name === name).length, count, name);
+  }
+}
+
 async function main() {
   if (!require('node:fs').existsSync(workflowPath)) throw new Error(`Workflow source not found: ${workflowPath}`);
   const temporalCli = process.env.TEMPORAL_CLI || 'temporal';
@@ -301,6 +399,7 @@ async function main() {
   await run('publish-ambiguous', 'ambiguous feedback write is not repeated and requires reconciliation', async capture => {
     const id = 'publish-ambiguous';
     const s = scenario(id);
+    s.readbackActivityIds = [];
     s.restartGate = { committed: Promise.withResolvers(), release: Promise.withResolvers() };
     capture.worker = await startWorker(id);
     const firstIdentity = capture.worker.identity;
@@ -308,6 +407,8 @@ async function main() {
     let timer, activityId;
     try {
       capture.handle = await startWorkflow(id);
+      s.runId = capture.handle.firstExecutionRunId;
+      assert.ok(s.runId);
       // Hold the failed Activity response until the first Worker stops polling.
       const committed = await Promise.race([s.restartGate.committed.promise, new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('timed out waiting for committed feedback')), 30000);
@@ -323,8 +424,15 @@ async function main() {
       s.restartGate.release.resolve();
     }
     capture.worker = await startWorker(id, resumedIdentity);
-    const state = await waitFor(capture.handle, value => value.phase === 'reconciliation-required', capture);
-    capture.result = await capture.handle.result();
+    // An older product closed at the uncertainty boundary. New executions must stay
+    // open on their original Run so the operator's readback goes through the Workflow.
+    const { observedFeedback, supportsFeedbackReconciliation } = await adapters;
+    const expectedPhase = supportsFeedbackReconciliation ? 'awaiting-feedback-reconciliation' : 'reconciliation-required';
+    const state = await waitFor(capture.handle, value => value.phase === expectedPhase, capture);
+    if (!supportsFeedbackReconciliation) capture.result = await capture.handle.result();
+    const resumed = await capture.handle.describe();
+    assert.equal(resumed.runId, s.runId);
+    assert.equal(resumed.status.name, supportsFeedbackReconciliation ? 'RUNNING' : 'COMPLETED');
     const { events } = historyJson(await capture.handle.fetchHistory());
     const tasks = events.filter(e => e.workflowTaskCompletedEventAttributes);
     const failure = events.find(e => e.activityTaskFailedEventAttributes);
@@ -349,9 +457,12 @@ async function main() {
       output: { ...common, status: pending.status, sendCount: sent.sendCount },
     });
 
-    // Query the same fenced intent twice outside the closed Workflow. Only the
-    // visibility of the committed message in the original session changes.
-    const { observedFeedback } = await adapters;
+    if (supportsFeedbackReconciliation) {
+      await verifyWorkflowReadback(capture, s, feedback, sent, common);
+      return;
+    }
+
+    // Historical versions only exposed adapter readback after the Workflow closed.
     for (const visible of [false, true]) {
       const before = s.transportLedger.get(ledgerKey).sendCount;
       const details = [];

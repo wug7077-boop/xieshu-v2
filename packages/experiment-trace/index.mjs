@@ -1,3 +1,5 @@
+import { feedbackReceiptStatus } from './feedback-receipt.mjs';
+
 const SCENARIOS = new Set([
   'publish-green',
   'publish-repair',
@@ -11,13 +13,14 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
-  'reconciliation-required', 'repair-budget-exhausted',
+  'reconciliation-required', 'awaiting-feedback-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({
   readCandidate: 'candidate-read',
   publishCandidate: 'candidate-publish',
   inspectCandidate: 'ci-check',
   sendFeedback: 'feedback-delivery',
+  reconcileFeedback: 'feedback-reconciliation',
   mergeCandidate: 'merge',
 });
 const RESULT_MAP = new Map([
@@ -180,7 +183,10 @@ function activityRows(events) {
         values.status === 'pending' ? 'ci-pending' : values.status === 'unknown' ? 'ci-unknown' : 'ci-unclassified';
       if (outcome === 'ci-pending') continue;
     } else if (stage === 'feedback-delivery') outcome = 'delivered';
-    else if (stage === 'merge') outcome = 'merged';
+    else if (stage === 'feedback-reconciliation') {
+      const result = decode(terminalAttrs.result)?.payloads?.[0];
+      outcome = feedbackReceiptStatus(result) ?? 'activity-completed';
+    } else if (stage === 'merge') outcome = 'merged';
     else outcome = 'activity-completed';
 
     const eventId = terminal ? safeId(terminal.eventId ?? terminal.event_id) : null;
@@ -251,7 +257,7 @@ function assignIterations(rows) {
     return iterationBySha.get(sha);
   };
   for (const row of rows) {
-    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'merge'].includes(row.stage)) {
+    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'merge'].includes(row.stage)) {
       const iteration = iterationFor(row.sha);
       if (iteration != null) row.iteration = iteration;
     }
