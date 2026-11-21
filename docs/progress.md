@@ -2,6 +2,12 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 真实交付工作台 · 主线整合验收 · 2026-11-22
+
+在 DSH 宿主中打开试点 PR #4，整笔交付有 62 条轨迹，其中 9 条为签收重点。点开领域层 #46，从 Temporal 历史读到调度 #44、试点 PR #4、候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d` 和合并提交 `b68732cd78fd4b5c5c685d0206f745e7d4dabc2a`。GitHub 对该 PR 的独立回读确认两项 SHA 均一致。[工作台合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46) · [试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
+
+主仓整合提交 `29af43a` 通过 106 项本地测试。本地轮次 `2026-11-21T16-45-45-968Z-957e7e47` 对照主线基准 `903b4f0` 与该提交，两侧各五个固定场景全部通过，五个场景均无首次业务差异。固定试验使用夹具提供外部响应，真实 PR 的签收证据见上面的工作台事件。[本地对照轮次](http://127.0.0.1:4328/xieshu/experiments/?run=b29f322e5b1864ee7bd297eff4a20d1b) · [GitHub 整合试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44926579820) · [工作台 PR #13](https://github.com/wug7077-boop/xieshu-v2/pull/13)
+
 ## 同一 Run 核对返修发布 · 2026-11-21
 
 产品 PR #12 已按批准的候选 `407fb7c0e9579175b1783fb1be3b6364992b4c61` 合入 `main`。合并提交 `e757403654271aaccba286a9729c91418dab5832` 的文件树与候选一致。最终候选通过 81 项测试及五场景对照。[产品 PR #12](https://github.com/wug7077-boop/xieshu-v2/pull/12) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44920487254/job/136895229134) · [候选试验归档](https://github.com/wug7077-boop/xieshu-v2/blob/7931dc0f1541973033b642d7532c94aa436fdecb/runs/407fb7c0e9579175b1783fb1be3b6364992b4c61/44920487250-1/manifest.json)
@@ -51,6 +57,38 @@
 | #68、#80、#87、#96、#101 | 同一执行接收修复候选，CI 通过。旧 SHA 的批准被拒，新的批准只覆盖修复 SHA。流程取得模拟合并回执，返回 `merged`。 |
 
 本轮真实运行 Temporal、交付 CLI 和受测的 Orca 适配器。CI、外部消息投递与合并使用夹具。另用历史返修试点 PR #3 的一份临时待核对回执回读原 Orca 会话，找回的消息 ID 与既有回执一致，期间外部发送为零。[真实返修试点](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)
+
+## 固定试验工作台 · 事件状态与阅读视图 · 2026-11-21
+
+阅读视图现从本地捕获的 Temporal 原始事件提取公开字段。首绿场景 #1 显示仓库、工作分支、目标分支与会话指纹，#19 显示 PR #42 的候选通过 CI 且 head 一致，#35 显示模拟合并提交及其调度 #33 和启动 #34。回执丢失场景的 #25 可读到反馈收件会话、失败候选、模拟发送 1 次及回执丢失。历史事件有原件和来源时间，重启观察按自身记录展示发送次数。仅有归档时展示当时保存的步骤或业务摘要。[首绿场景](http://127.0.0.1:4328/xieshu/experiments/?run=8a194c297bfb567e1ca844d4c6b3901c&scenario=publish-green) · [反馈回执丢失场景](http://127.0.0.1:4328/xieshu/experiments/?run=8a194c297bfb567e1ca844d4c6b3901c&scenario=publish-ambiguous)
+
+候选 `7edc957f5570b4466c88bcd03367a315e0661c3e` 通过 85 项测试。与基准 `ed92b41bbc444334f13694b263a61bad37c8fc3e` 在轮次 `2026-11-21T11-43-13-652Z-5da12f81` 两侧各跑完四个固定场景，四项业务轨迹的首次差异均为 `null`。
+
+本地候选 `59d7ec0f36452a09d1f58b0e53b199066aeacdc5` 通过 82 项测试。以 `8f3582477ebd3790aa831af4890df8bb3e7c18d4` 为基准，轮次 `2026-11-21T11-29-20-219Z-2bee1a39` 两侧各跑完四个固定场景，四项业务轨迹的首次差异均为 `null`。在 DSH 工作台选中首绿场景候选 #35，原事件行右侧显示「已收到回执」。阅读视图展示模拟合并的输入、判断和输出，可跳回同侧调度 #33。切到 Agent 视图可回读 #35 的完整投影和原始 Temporal 事件。[本轮首绿场景](http://127.0.0.1:4328/xieshu/experiments/?run=772a5b8ef372df44cd3269fe98676f2b&scenario=publish-green)
+
+回执丢失场景的 #25 记录发送 Activity 失败。列表末尾的试验观察分别显示重启后「需核对」、原会话缺少匹配消息时「需核对」、找回原回执后「已完成」。两次核对的模拟传输次数均为 1 → 1。[本轮回执丢失场景](http://127.0.0.1:4328/xieshu/experiments/?run=772a5b8ef372df44cd3269fe98676f2b&scenario=publish-ambiguous)
+
+## 现行单 PR 入口签收 · Claude 实际交付 · 2026-11-21
+
+**层次筛选。** 试点 PR #4 的 62 条轨迹中，模式层 4 条、领域层 13 条、引擎层 45 条。勾选「只看签收重点」后分别为 1、4、4 条。已在浏览器验证从领域层重点 #46 跳到引擎层调度 #44，再后退恢复原来的 4 条领域层重点和 #46 详情。复制的事件链接保留层次与重点筛选。[领域层合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&layer=domain&view=highlights&event=46)
+
+**三栏工作台。** 上方保留本单的会话绑定、候选、CI 和合并信息。下方的任务、事件轨迹、事件详情分别占一栏。试点 62 条记录均已核对行首编号、所属层和靠右的状态。9 个签收重点按三个验收环节呈现，与首版 `4a661ca` 逐项比对的 58 个事件字段值全部一致。完整历史的右栏还显示输入、判断、输出和关联事件，可展开事件投影 JSON。已在浏览器从领域层 #46 的合并回执跳回引擎层 #44 的合并调度。[三个验收环节](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&view=highlights) · [合并回执详情](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
+
+三栏候选 `24f216e62cb5ef5adcd13c3d8aac7052294f7069` 通过 80 项测试。以完整时间线版 `9149a0b60ab461360ed5cd688f976020934008e3` 为基准，轮次 `2026-11-21T11-06-26-981Z-dbdfd44b` 在两侧各完成四个固定场景，业务轨迹的首次差异均为 `null`。[本轮固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=c00f8788850fe208bf9bd7f2a38dbeed&scenario=publish-green)
+
+**整笔交付时间线。** 从左侧选择试点 PR #4，默认可回看 62 条记录。51 个 Temporal 历史事件全部可展开，原有 9 个签收重点可单独筛选。另有 3 个 Orca 节点和 8 个 GitHub 节点，覆盖工作树创建、候选回报、必需检查及其 5 个实际步骤、PR 合入。60 条有来源时间，Orca 会话启动回执与候选回报只留存了事实，列入「时间未记录」。本机 DSH 已逐条回读全部 62 项详情。[完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01) · [实际 CI 测试步骤](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=github-check-step-3) · [合并调度 #44](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=44) · [GitHub 合并记录](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=github-merged)
+
+时间线候选 `8fc250f80674c6f999974d052e97a00d8ae3a116` 通过 77 项测试。以首版只读工作台 `3e8275fbc272f178f0e08789c495541eb4345298` 为基准，轮次 `2026-11-21T10-01-29-647Z-98dd4e7b` 在两侧各运行四个固定场景。全部通过，四场景的业务轨迹首次差异均为 `null`。[本轮固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=aed43ac65359cdfef06b97a83ee6edc5&scenario=publish-green)
+
+**工作台回看。** 在「真实交付」打开试点 PR #4，可以看到 Claude 会话指纹 `3c97e964e9c8`、工作树指纹 `0119d0c09abe` 和候选的 CI。工作台已从本地 51 个 Temporal 历史事件中逐个核对索引引用的 9 个节点。批准事件给出仓库、PR 和完整候选 SHA，合并回执关联调度 #44，Workflow 终态与单独归档的 GitHub 回读一致。GitHub 记录的合并时间为 `2026-11-21T06:10:01Z`。[会话绑定 #1](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=1) · [合并批准 #37](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=37) · [合并回执 #46](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46) · [终态 #51](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=51)
+
+本地工作台候选 `4a661ca2fd6c1711a436c90aafed69c8a15644ee` 通过 69 项测试，含真实宿主卸载重装、只有索引时的回读及原件不符时的拒绝用例。固定场景以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准，在轮次 `2026-11-21T07-01-42-186Z-4fa53230` 两侧各执行四个场景，全部通过。四项业务轨迹的 `firstDifference` 均为 `null`。[固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=7539ad60ba5e4ab6b317c976a9fa268d&scenario=publish-green)
+
+控制端从主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 运行 `npm run task`，使用 `profiles/pilot.json`。任务 `v2-claude-sum-iterable-01` 绑定一棵从试点仓库 `main` 创建的 Orca 工作树和一个 Claude 结构化会话。Claude 在原会话回报完整候选 SHA，为可迭代数值序列实现 `sumIterable` 并补充三个用例。[运行索引及原始证据摘要](history/claude-task-signoff.json) · [实际试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
+
+同一个 `autoSinglePr` 执行取得候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d`（#7），发布 PR（#13），回读绿灯（#30）。用户针对该仓库、PR 和 SHA 明确批准后，操作员通过 `npm run delivery -- approve` 提交决定。Workflow 接受 Update（#37），再次确认该 SHA 的检查通过（#40），随后 `mergeCandidate` 返回 GitHub 的合并回执（#46）。Update 完成（#50）及 Workflow 终态 `merged`（#51）均记录相同合并 SHA。[候选检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44874141803) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/b68732cd78fd4b5c5c685d0206f745e7d4dabc2a)
+
+合入试点仓库的文件树与批准的候选一致。导出合并提交后，6 项测试全部通过；从主线代码离线重放全部 51 个 Temporal 历史事件通过。本轮覆盖首绿路径。控制端本地 `.xieshu/signoff/v2-claude-sum-iterable-01/` 保存 Orca 原生回执、原会话候选回报、操作员批准、完整 Temporal 历史及 GitHub 最终回读。
 
 ## 首批产品基线 · 2026-11-21
 
