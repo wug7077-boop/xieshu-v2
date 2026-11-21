@@ -79,7 +79,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
 `;
 
 export async function createPublicationFixture({
-  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses,
+  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses, candidatePath = 'sum.mjs',
 }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
   const repo = path.join(root, 'repo');
@@ -90,9 +90,9 @@ export async function createPublicationFixture({
   await git(root, 'init', '-b', 'main', repo);
   await git(repo, 'config', 'user.name', 'Xieshu Test');
   await git(repo, 'config', 'user.email', 'xieshu-test@example.invalid');
-  async function commit(value, message) {
-    await writeFile(path.join(repo, 'sum.mjs'), 'export const sum = () => ' + value + ';\n');
-    await git(repo, 'add', 'sum.mjs');
+  async function commit(value, message, file = 'sum.mjs') {
+    await writeFile(path.join(repo, file), 'export const sum = () => ' + value + ';\n');
+    await git(repo, 'add', file);
     await git(repo, 'commit', '-m', message);
     return git(repo, 'rev-parse', 'HEAD');
   }
@@ -102,7 +102,7 @@ export async function createPublicationFixture({
   await git(repo, 'checkout', '-b', branch);
   const previousSha = await commit(1, 'failed candidate');
   await git(repo, 'push', 'origin', branch);
-  const candidateSha = await commit(2, 'repaired candidate');
+  const candidateSha = await commit(2, 'repaired candidate', candidatePath);
   if (remoteAtCandidate) await git(repo, 'push', 'origin', branch);
 
   const ghFixture = path.join(root, 'responses.json');

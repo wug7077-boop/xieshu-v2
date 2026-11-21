@@ -568,7 +568,8 @@ function publicationDecision(status, reason) {
     : '本次回读尚未取得足够的发布证据，继续等待核对。';
   if (status === 'conflict') {
     const reasons = { 'pr-closed': '原 PR 已关闭', 'pr-binding': 'PR 绑定不匹配', 'branch-missing': '远端分支缺失',
-      'unexpected-head': 'PR 或分支出现意外 SHA', 'binding-or-scope': '候选绑定或变更范围不匹配' };
+      'unexpected-head': 'PR 或分支出现意外 SHA', 'binding-or-scope': '候选绑定或变更范围不匹配',
+      'base-diverged': '修复候选未包含目标分支的当前基线' };
     return `${Object.hasOwn(reasons, reason) ? reasons[reason] : '发布证据冲突'}，需要人工核对。`;
   }
   return '本次核对没有返回可验证的发布结果。';

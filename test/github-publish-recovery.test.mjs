@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPublicationFixture, git } from './integration/publication-fixture.mjs';
 
@@ -112,16 +112,12 @@ test('a SHA already on GitHub cannot bypass local identity, diff or base checks 
 });
 
 test('readback checks the actual changed paths, even after a write timeout', async t => {
-  const f = await setup(t, { responses: ['candidate'] });
-  await writeFile(path.join(f.repo, 'unapproved.txt'), 'outside profile');
-  await git(f.repo, 'add', 'unapproved.txt');
-  await git(f.repo, 'commit', '-m', 'outside allowed paths');
-  const outside = await git(f.repo, 'rev-parse', 'HEAD');
-  await git(f.repo, 'push', 'origin', f.input.branch);
-  const result = await f.invoke('reconcilePublication', f.input, outside, { pr: f.pr, previousSha: f.previousSha });
+  const f = await setup(t, { remoteAtCandidate: true, responses: ['candidate'], candidatePath: 'unapproved.txt' });
+  const result = await f.invoke('reconcilePublication');
   assert.equal(result.status, 'conflict');
   assert.equal(result.reason, 'binding-or-scope');
-  assert.deepEqual((await f.calls()).github, []);
+  assert.equal(result.head, f.candidateSha);
+  assert.equal(result.remoteHead, f.candidateSha);
   assert.deepEqual((await f.calls()).git, []);
 });
 
@@ -132,4 +128,33 @@ test('both H1 heads remain pending; a PR claiming H2 with an H1 branch conflicts
   const conflict = await f.invoke('reconcilePublication');
   assert.deepEqual(conflict, { status: 'conflict', pr: f.pr, head: f.candidateSha, remoteHead: f.previousSha, reason: 'unexpected-head' });
   assert.deepEqual((await f.calls()).git, []);
+});
+
+test('a remote base advanced by another clone cannot hide a closed PR or confirm a diverged H2', async t => {
+  const f = await setup(t, { remoteAtCandidate: true, responses: [
+    { sha: 'candidate', state: 'closed' }, 'third', 'candidate', { unavailable: true },
+  ] });
+  const writer = path.join(path.dirname(f.repo), 'other-clone');
+  await git(f.repo, 'clone', '--branch', 'main', await git(f.repo, 'remote', 'get-url', 'origin'), writer);
+  await git(writer, 'config', 'user.name', 'Other checkout');
+  await git(writer, 'config', 'user.email', 'other@example.invalid');
+  await writeFile(path.join(writer, 'sum.mjs'), 'export const unrelated = true;\n');
+  await git(writer, 'commit', '-am', 'independent main advance');
+  await git(writer, 'push', 'origin', 'main');
+  const newBase = await git(writer, 'rev-parse', 'HEAD');
+  await assert.rejects(git(f.repo, 'cat-file', '-e', newBase + '^{commit}'));
+  const originalRefs = await git(f.repo, 'show-ref');
+  const fetchHead = path.join(f.repo, '.git', 'FETCH_HEAD');
+  await writeFile(fetchHead, 'operator-owned FETCH_HEAD\n');
+  const result = () => f.invoke('reconcilePublication');
+
+  assert.equal((await result()).reason, 'pr-closed');
+  assert.equal((await result()).reason, 'unexpected-head');
+  await assert.rejects(git(f.repo, 'cat-file', '-e', newBase + '^{commit}'));
+  assert.deepEqual(await result(), { status: 'conflict', pr: f.pr, head: f.candidateSha, remoteHead: f.candidateSha,
+    reason: 'base-diverged' });
+  assert.equal((await result()).reason, 'read-unavailable');
+  assert.equal(await git(f.repo, 'show-ref'), originalRefs);
+  assert.equal(await readFile(fetchHead, 'utf8'), 'operator-owned FETCH_HEAD\n');
+  assert.equal((await f.calls()).git.length, 0);
 });

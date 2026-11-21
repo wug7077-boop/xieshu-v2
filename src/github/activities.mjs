@@ -27,12 +27,12 @@ function check(ok, message, conflictReason = 'binding-or-scope') {
 // Temporal preserves an Activity error's constructor name as its ApplicationFailure type.
 class RepairPublicationUncertain extends Error {}
 
-async function requireAncestor(git, ancestor, sha) {
+async function requireAncestor(git, ancestor, sha, reason) {
   try {
     await git('merge-base', '--is-ancestor', ancestor, sha);
   } catch (error) {
     if (error.code !== 1) throw error;
-    check(false, '候选不属于已绑定的基线或失败候选');
+    check(false, '候选不属于已绑定的基线或失败候选', reason);
   }
 }
 
@@ -130,7 +130,7 @@ async function remoteBranchHead(git, url, ref) {
 async function verifyCandidateScope(context, input, sha, baseHead) {
   const { git, gitRaw, project } = context;
   check(hex(baseHead), '无法核实目标分支的基线');
-  await requireAncestor(git, baseHead, sha);
+  await requireAncestor(git, baseHead, sha, 'base-diverged');
   if (input.baseSha) {
     check(hex(input.baseSha), '初始基线不是完整 SHA');
     await requireAncestor(git, input.baseSha, sha);
@@ -218,26 +218,48 @@ export async function reconcilePublication(input, sha, repair) {
     const context = await trustedContext(input, sha);
     const { repository, base, git, url, branch } = context;
     checkRepair(repair, sha);
+    // A definitive conflict on one side still matters when the other read is unavailable.
+    const [prRead, branchRead] = await Promise.allSettled([
+      readPull(pr, input, context), remoteBranchHead(git, url, 'refs/heads/' + branch),
+    ]);
+    const knownHeads = [repair.previousSha, sha];
+    if (branchRead.status === 'fulfilled') remoteHead = branchRead.value;
+    if (prRead.status === 'fulfilled') {
+      const pull = prRead.value;
+      head = hex(pull.head.sha) ? pull.head.sha : null;
+      check(pull.state === 'open', '原 PR 已关闭', 'pr-closed');
+      check(knownHeads.includes(head), '原 PR 出现其他候选', 'unexpected-head');
+    } else if (prRead.reason.conflictReason) {
+      throw prRead.reason;
+    }
+    if (branchRead.status === 'fulfilled') {
+      check(remoteHead !== null, '原分支已消失', 'branch-missing');
+      check(knownHeads.includes(remoteHead), '分支出现其他候选', 'unexpected-head');
+    }
+    if (branchRead.status === 'rejected') throw branchRead.reason;
+    if (prRead.status === 'rejected') throw prRead.reason;
+    check(head !== sha || remoteHead === sha, '原 PR 和远端分支不一致', 'unexpected-head');
     check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
-    // An Activity timeout is ambiguous even if it happened before the original preflight.
-    // Revalidate scope against the live base, without fetching or changing local/remote refs.
+    if (head !== sha || remoteHead !== sha) {
+      return { status: 'pending', pr, head, remoteHead, reason: 'previous-head-visible' };
+    }
+
+    // A timeout can precede the original preflight. Recheck the allowed diff against the
+    // observed target tip, including a main commit created in another clone.
     const baseHead = await remoteBranchHead(git, url, 'refs/heads/' + base);
+    check(hex(baseHead), '无法核实目标分支的基线');
+    try {
+      await git('cat-file', '-e', baseHead + '^{commit}');
+    } catch {
+      // Read objects for this exact SHA without writing local refs or the operator's FETCH_HEAD.
+      await git('fetch', url, '--no-write-fetch-head', '--refmap=', '--no-tags',
+        '--no-recurse-submodules', '--no-auto-maintenance', baseHead);
+    }
     await verifyCandidateScope(context, input, sha, baseHead);
     await requireAncestor(git, repair.previousSha, sha);
     const issue = validateIssue(input.issue);
     if (issue !== null) await openIssueTitle(repository, issue);
-
-    remoteHead = await remoteBranchHead(git, url, 'refs/heads/' + branch);
-    check(remoteHead !== null, '原分支已消失', 'branch-missing');
-    const knownHeads = [repair.previousSha, sha];
-    check(knownHeads.includes(remoteHead), '分支出现其他候选', 'unexpected-head');
-    const pull = await readPull(pr, input, context);
-    head = hex(pull.head.sha) ? pull.head.sha : null;
-    check(pull.state === 'open', '原 PR 已关闭', 'pr-closed');
-    check(knownHeads.includes(head) && !(head === sha && remoteHead !== sha),
-      '原 PR 和远端分支出现不匹配的候选', 'unexpected-head');
-    if (head === sha && remoteHead === sha) return { status: 'confirmed', pr, head, remoteHead };
-    return { status: 'pending', pr, head, remoteHead, reason: 'previous-head-visible' };
+    return { status: 'confirmed', pr, head, remoteHead };
   } catch (error) {
     return error.conflictReason
       ? { status: 'conflict', pr, head, remoteHead, reason: error.conflictReason }
