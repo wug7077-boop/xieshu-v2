@@ -2,7 +2,7 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 已验收基线 · 2026-11-21
+## 首批产品基线 · 2026-11-21
 
 五个产品 PR 已依次合入 `wug7077-boop/xieshu-v2` 的 `main`，逐次核对过合入文件树与批准的候选。最后一项合入后的产品基线为 `36b967b2ab09c13a4f6bb16c4e64197d5291e1d7`。[基线提交](https://github.com/wug7077-boop/xieshu-v2/commit/36b967b2ab09c13a4f6bb16c4e64197d5291e1d7)
 
@@ -15,7 +15,13 @@
 
 基线通过 59 项自动化测试。推入 `main` 后，GitHub 用推送前后的提交对照，四个场景的业务步骤及结果一致。GitHub 自动将报告追加到 `experiment-history`；归档的 manifest 和 HTML 已逐字节与 Actions 产物核对。工作台从归档回读到返修场景的 64 个事件和 22 个内部步骤。[基线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44864990159) · [自动归档运行](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44865077325) · [永久记录](https://github.com/wug7077-boop/xieshu-v2/tree/9eb45007ea021e0d50c0787c86ae83a04f92ce23/runs/36b967b2ab09c13a4f6bb16c4e64197d5291e1d7/44864990159-1)
 
-## 本地候选验收 · 反馈回执丢失 · 2026-11-21
+## 主线验收 · 反馈回执丢失 · 2026-11-21
+
+PR #8 的候选 `0c919abda57dbace1d1e523eada66be4d32d6ad9` 通过 60 项检查及四场景对照，经批准合入 `main`。合并提交 `dbb860a70ea753c9aebeb64b43eefacb11edb932` 的文件树与获批候选完全一致。[PR #8](https://github.com/wug7077-boop/xieshu-v2/pull/8) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44870959174) · [候选试验归档](https://github.com/wug7077-boop/xieshu-v2/tree/22c8808edd1a73e7e3a04e52a217b2129abf1bd1/runs/0c919abda57dbace1d1e523eada66be4d32d6ad9/44870959181-1)
+
+主线轮次 `2026-11-21T05-30-17-006Z-52733085` 比较推送前的 `82c5658` 与合入后的 `dbb860a`。两版各四个场景通过，业务轨迹均一致。已逐字节核对归档的 manifest 和 HTML 与本次 Actions 产物。[主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44871151399) · [主线永久记录](https://github.com/wug7077-boop/xieshu-v2/tree/f55ed2b3a38ea20aa8f6fc790b1e65f2178f9673/runs/dbb860a70ea753c9aebeb64b43eefacb11edb932/44871151399-1)
+
+### 本地候选验收
 
 本轮以 PR #7 合入后的 `82c5658e13f5cc1e5147109ced82eca98ca82e7b` 为基准，候选与试验驱动均为 `16f40e42aa5fa9ba4e80877f5aa94d1b70239153`。本地 `npm test` 通过 60 项。对照轮次 `2026-11-21T05-13-48-955Z-0bf988dd` 在两个版本各执行四个场景，全部通过。[基准归档](https://github.com/wug7077-boop/xieshu-v2/blob/f0f5a8a1c592b6d10aac5fbcf9b4e2ed24d5aa09/runs/82c5658e13f5cc1e5147109ced82eca98ca82e7b/44866675465-1/manifest.json) · [本地工作台 · 结果待核对 · 模式层](http://127.0.0.1:4328/xieshu/experiments/?run=bcfe4fe7a2281cceee79b71d7d7e4a85&scenario=publish-ambiguous&layer=pattern)
 
@@ -28,6 +34,19 @@
 **首次差异。** 两版运行同一驱动，四场景的业务步骤、终态及三层对照均一致，业务 `firstDifference` 均为 `null`。与旧归档 `44866675465-1` 的候选侧比较，首绿的模式层一致；返修、重复候选和结果待核对的模式层都在第 1 次候选的反馈终态 #25 首次出现取证粒度差异。旧归档使用模拟 Activity，新轮次运行真实反馈适配器并计数。实际传输和原会话历史均由本地 Orca 夹具提供。[本轮记录接口](http://127.0.0.1:4328/xieshu/experiments/api/runs/bcfe4fe7a2281cceee79b71d7d7e4a85)
 
 完整记录保存在共享 Git 目录下的 `experiments/2026-11-21T05-13-48-955Z-0bf988dd/`。版本及摘要见 `manifest.json`；两侧的 `base/publish-ambiguous.json` 和 `candidate/publish-ambiguous.json` 保存 Temporal 历史、适配器观察和重启核对结果。默认端口的 DSH 工作台已逐项展开候选步骤并回读四个关联事件。
+
+## 本地候选验收 · 原会话暂时缺少匹配反馈 · 2026-11-21
+
+基准为已合入的 `dbb860a70ea753c9aebeb64b43eefacb11edb932`，候选为 `d707fee2096deeaec814bd31b41dd860796ea1dd`。`npm test` 通过 61 项。对照轮次 `2026-11-21T05-32-14-416Z-b93f111b` 用同一试验驱动运行两版，各四个场景全部通过，业务轨迹和三层对照均一致。[本地工作台 · 结果待核对](http://127.0.0.1:4328/xieshu/experiments/?run=62cb854d9c4cbee21d873e49b283325c&scenario=publish-ambiguous&layer=pattern)
+
+与主线归档轮次 `44871151399-1` 比较，首次差异是「结果待核对」场景模式层第 3 个可见步骤「原会话缺少匹配的反馈消息」。工作流处于 #29 的待核对终态。夹具沿同一操作键显式回读两次，只改变该消息在模拟会话历史中的可见性。
+
+| 回读原会话 | 适配器结果 | 模拟传输总数（核对前 → 后） |
+|---|---|---|
+| 可见历史中只有候选回报，缺少匹配反馈正文 | 返回结果未决，原操作的磁盘回执保持 `pending` | 1 → 1 |
+| 原反馈正文与消息 ID 可见 | 找回先前投递的消息，同一操作回执转为 `complete` | 1 → 1 |
+
+两次核对共用会话指纹 `dd7df1164681` 和操作指纹 `e3d06d17610f`。工作台已回读原调度 #23、失败 #25、新 Worker 的任务 #28 和终态 #29。共享 Git 目录下的 `experiments/2026-11-21T05-32-14-416Z-b93f111b/candidate/publish-ambiguous.json` 保存原始历史和两次独立的核对观察。
 
 ## 试验能说明什么
 
