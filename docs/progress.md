@@ -4,6 +4,8 @@
 
 ## 在途真实交付观察 · 试点 PR #6 从等待批准到合并回读 · 2026-11-22
 
+产品 PR #20 已按获批候选 `335ff8213e39640636c511a9921a684b63b92cb5` 合入 `main`。合并提交 `e3d7a1c452c7bb863cba96f548471239bcf1fa73` 的文件树与候选一致。主线轮次 `2026-11-21T19-10-13-605Z-dc2527c1` 对照合并前的 `89c689a` 和合并后的 `e3d7a1c`，两侧各五个固定场景通过，五项均无首次业务差异。[候选检查](https://github.com/wug7077-boop/xieshu-v2/pull/20/checks) · [主线试验归档](https://github.com/wug7077-boop/xieshu-v2/blob/4df501e2748a40272c386883eeb852666b242774/runs/e3d7a1c452c7bb863cba96f548471239bcf1fa73/44939451878-1/manifest.json)
+
 产品候选 `f394f08` 在观察配置下接入交付 CLI 使用的 Temporal。基准工作台依靠已签收任务索引；候选工作台在试点 PR #6 等待批准时，已从原 Run 展示了这笔真实任务。独立 Claude 会话给 `sumIterable` 补上了遇到非数字时关闭生成器的回归测试。任务 `v2-claude-iterator-close-01` 的 Run 为 `01a1ff6f-891b-77c5-bce8-215f0c993350`。#95 取得候选，#101 确认 PR #6 指向 `72487e4f7289b71b98812d70ff8b63f6a82dcbd0`，#118 读到该 SHA 的 CI 通过。浏览器从任务详情能点回同一 Run 的候选和 CI 事件。此处记录批准前的实测。[产品 PR #20](https://github.com/wug7077-boop/xieshu-v2/pull/20) · [试点 PR #6](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/6) · [候选检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44937548344) · [工作台事件 #118](http://127.0.0.1:4370/xieshu/experiments/deliveries?delivery=v2-claude-iterator-close-01&runId=01a1ff6f-891b-77c5-bce8-215f0c993350&event=118)
 
 本机 123 项测试和架构检查通过。真实 Cordis 宿主卸载、重新装配记录服务后仍能读取 #118；连接不可用时仍能打开本地签收记录。另以历史试点 PR #4 的完整原件校验已完成运行的投影，合并回执为 #46。本地固定试验轮次 `2026-11-21T18-59-10-545Z-80ab60d8` 对照 `89c689a` 与 `f394f08`，两侧各五个场景通过，首次业务差异均为空。[固定试验对照](http://127.0.0.1:4370/xieshu/experiments/?run=ebafa83d1bd80d18344e3f8008328b30) · [云端试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44938514626)
