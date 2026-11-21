@@ -2,6 +2,12 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 时间线按业务步骤分组折叠 · 2026-11-22
+
+固定试验页的时间线默认按业务步骤分组折叠：组头显示步骤、结果、轮次与组内事件数，展开后是原有三层事件明细，点击行仍可看详情并回读 Temporal 事件。首处分叉所在的组两侧高亮并默认展开，分组状态写入网址 `view` 参数；没有业务步骤数据的旧归档自动退回平铺。改动仅限工作台前端三个文件，不触及流程行为与服务端接口。
+
+[工作台 PR #14](https://github.com/wug7077-boop/xieshu-v2/pull/14) 按批准的候选 `ce3a3fdbd9954ae971a04c83eac072a5dc2e7fae` 合入 `main`，合并提交 `07260c25391a886d002a07ba260f62f0aa6058e0`。候选通过 106 项本地测试与两项 PR 检查（对照实验、交付检查）；本地对照轮次 `2026-11-21T17-04-12-162Z-12d07789` 五场景业务一致。合并后主线轮次将 `04c501b` 与 `07260c2` 对照，五个固定场景全部无差异。[本地对照轮次](http://127.0.0.1:4328/xieshu/experiments/?run=2026-11-21T17-04-12-162Z-12d07789) · [主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44928629315) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/ec88b57dc87ce9bf201593b018922e8aec94b300/runs/07260c25391a886d002a07ba260f62f0aa6058e0/44928629315-1/manifest.json)
+
 ## 真实交付工作台 · 主线整合验收 · 2026-11-22
 
 在 DSH 宿主中打开试点 PR #4，整笔交付有 62 条轨迹，其中 9 条为签收重点。点开领域层 #46，从 Temporal 历史读到调度 #44、试点 PR #4、候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d` 和合并提交 `b68732cd78fd4b5c5c685d0206f745e7d4dabc2a`。GitHub 对该 PR 的独立回读确认两项 SHA 均一致。[工作台合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46) · [试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
