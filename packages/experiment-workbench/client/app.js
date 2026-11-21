@@ -551,7 +551,8 @@ async function loadLayers() {
 }
 function evidenceLabel(row, coverage) {
   if (row.evidence === "adapter") return "实际执行的适配器/规则 · 外部响应模拟";
-  if (row.evidence === "scenario") return "重启后的试验核对";
+  if (row.evidence === "scenario")
+    return row.stage === "workflow-task-failed" ? "试验采集时的 Run 状态" : "重启后的试验核对";
   if (row.evidence === "simulation") return "模拟";
   if (row.evidence === "history")
     return row.layer === "engine" ? "Temporal 历史" : "历史";

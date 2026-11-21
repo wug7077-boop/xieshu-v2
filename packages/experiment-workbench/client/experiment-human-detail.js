@@ -88,7 +88,7 @@
       if (!entries.length) return el("span", "", "未记录字段");
       const facts = el("dl", "human-fields");
       for (const [field, item] of entries) {
-        const title = label(feedbackFields, field) || label(fields, field) || field;
+        const title = label(fields, field) || field;
         const content = el("dd");
         content.append(valueNode(item, field));
         facts.append(el("dt", "", title), content);
