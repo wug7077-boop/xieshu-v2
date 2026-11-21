@@ -33,7 +33,7 @@ case "$1" in
   ls-remote)
     if [ "$2" = "--refs" ] && [ "$3" = "$FIXTURE_URL" ]; then
       shift 3
-      exec "$REAL_GIT" ls-remote --refs origin "$@"
+      exec "$REAL_GIT" ls-remote --refs "$FIXTURE_BARE_REPO" "$@"
     fi ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -54,45 +54,8 @@ function pull(r) {
     base, body: r.body ?? marker };
 }
 if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls?')) {
-  if (fixture.initialCreate) {
-    const create = fixture.initialCreate;
-    let matches = [];
-    if (create.created) {
-      const readback = create.readbacks[Math.min(create.readNumber, create.readbacks.length - 1)];
-      create.readNumber += 1;
-      create.requests.push({ method: 'GET', endpoint, readNumber: create.readNumber,
-        createPostCount: create.requests.filter(request => request.method === 'POST').length,
-        available: readback !== 'empty' });
-      if (readback === 'found') matches = [pull({ sha: create.sha })];
-      fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
-    } else {
-      create.requests.push({ method: 'GET', endpoint, readNumber: 0,
-        createPostCount: create.requests.filter(request => request.method === 'POST').length, available: true });
-      fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
-    }
-    process.stdout.write(JSON.stringify(args.includes('--slurp') ? [matches] : matches));
-  } else {
-    // Older snapshots discover the existing PR by listing the branch.
-    process.stdout.write(JSON.stringify([pull({ sha: env.PREVIOUS_SHA })]));
-  }
-} else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls' && args.includes('--method') && args.includes('POST') && fixture.initialCreate) {
-  const create = fixture.initialCreate;
-  create.created = true;
-  create.requests.push({ method: 'POST', endpoint, pr: fixture.pr,
-    repository: env.TEST_REPO, branch: env.PILOT_BRANCH, baseBranch: base.ref,
-    head: create.sha, bodyContainsWorkflowMarker: true, applied: true, acknowledgement: 'lost' });
-  fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
-  process.stderr.write('fixture lost the created pull request response'); process.exit(28);
-} else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + fixture.pr && !args.includes('--method') && fixture.initialCreate?.created) {
-  const create = fixture.initialCreate;
-  create.requests.push({ method: 'GET', endpoint, readNumber: create.readNumber,
-    createPostCount: create.requests.filter(request => request.method === 'POST').length,
-    available: create.readNumber > 0 && create.readbacks[Math.min(create.readNumber - 1, create.readbacks.length - 1)] === 'found' });
-  fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(fixture));
-  if (!create.requests.at(-1).available) {
-    process.stderr.write('fixture pull request is not visible yet'); process.exit(1);
-  }
-  process.stdout.write(JSON.stringify(pull({ sha: create.sha })));
+  // Ordinary publication fixtures start with an existing PR at the prior candidate.
+  process.stdout.write(JSON.stringify([pull({ sha: env.PREVIOUS_SHA })]));
 } else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + fixture.pr && !args.includes('--method')) {
   const response = fixture.responses[Math.min(fixture.reads.length, fixture.responses.length - 1)];
   const pr = pull(response);
@@ -162,6 +125,7 @@ export async function createPublicationFixture({
   const env = { ...gitEnv, PATH: bin + path.delimiter + process.env.PATH,
     REAL_GIT: (await execFile('which', ['git'])).stdout.trim(), ORCA_CLI_COMMAND: 'orca',
     FIXTURE_URL: 'https://github.com/' + repository + '.git', TEST_REPO: repository,
+    FIXTURE_BARE_REPO: remote,
     GH_FIXTURE: ghFixture, GH_CALLS: ghCalls, GIT_CALLS: gitCalls, PREVIOUS_SHA: previousSha,
     PILOT_WORKTREE: repo, PILOT_WORKFLOW_ID: workflowId, PILOT_WORKSPACE_ID: input.workspaceIdentity,
     PILOT_SESSION_ID: input.sessionId, PILOT_BRANCH: branch };
@@ -177,7 +141,8 @@ export async function createPublicationFixture({
     async invoke(activity, ...args) {
       if (!args.length) args = [input, candidateSha, { pr, previousSha }];
       const { stdout } = await execFile(process.execPath,
-        ['--input-type=module', '-e', script, JSON.stringify([activity, ...args])], { cwd: repo, env, timeout: 20_000 });
+        ['--input-type=module', '-e', script, JSON.stringify([activity, ...args])],
+        { cwd: env.TEST_ACTIVITY_CWD || repo, env, timeout: 20_000 });
       const reply = JSON.parse(stdout);
       if (Object.hasOwn(reply, 'error')) throw ApplicationFailure.create({ message: reply.error, type: reply.type });
       return reply.result;

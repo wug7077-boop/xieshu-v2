@@ -17,6 +17,7 @@ const fieldNames = {
   initialHead: "起始 SHA",
   candidateSha: "候选 SHA",
   head: "托管端 head SHA",
+  remoteHead: "远端分支 SHA",
   mergeSha: "合并 SHA",
   pr: "PR",
   checkUrl: "CI 检查",

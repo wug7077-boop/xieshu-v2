@@ -83,11 +83,14 @@ const activities = {
     const s = scenario(input.workflowId);
     s.inspections++;
     if (input.workflowId === initialPublicationScenario) {
+      s.inspectedPr = pr;
+      s.inspectedSha = candidateSha;
       const observations = s.observations[activityInfo().activityId] = [];
-      observations.push({ title: 'CI 检查候选 SHA', decision: '试验 Activity 对绑定 PR 与候选 SHA 返回通过',
+      const result = await s.initialFixture.invoke('inspectCandidate', input, pr, candidateSha);
+      observations.push({ title: '检查绑定 PR 的 CI', decision: '受测 GitHub 检查适配器读回通过结果',
         input: { repository: input.repository, pr, head: candidateSha },
-        output: { status: 'passed', head: candidateSha, simulated: true } });
-      return { status: 'passed', head: candidateSha, checkUrl: `https://ci.example.invalid/${input.workflowId}/${candidateSha}`, summary: 'local mock verdict' };
+        output: { status: result.status, head: candidateSha, checkUrl: result.checkUrl } });
+      return result;
     }
     const failed = (s.fixture && candidateSha === s.fixture.previousSha) || (input.workflowId === 'publish-repair' && candidateSha === sha.fail) ||
       (input.workflowId === 'publish-ambiguous' && candidateSha === sha.ambiguous) || input.workflowId === 'publish-duplicate';
@@ -159,6 +162,11 @@ const activities = {
     return (await mergeTrial).measureMerge(scenario(input.workflowId), activityInfo().activityId, 'reconcileMerge', input, approval);
   },
   async mergeCandidate(args, pr, candidateSha) {
+    if (args.workflowId === initialPublicationScenario) {
+      const s = scenario(args.workflowId);
+      s.currentActivityId = activityInfo().activityId;
+      return (await initialPublicationTrial).mergeInitialCandidate(s, args, pr, candidateSha);
+    }
     if (args.workflowId === mergeScenario)
       return (await mergeTrial).measureMerge(scenario(args.workflowId), activityInfo().activityId, 'mergeCandidate', args, pr, candidateSha);
     const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];

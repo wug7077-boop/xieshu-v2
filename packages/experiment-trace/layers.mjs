@@ -539,11 +539,13 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     const bindingMatches = result?.repository === expectedBinding?.repository && result?.branch === expectedBinding?.branch &&
       result?.baseBranch === expectedBinding?.baseBranch;
     const confirmed = status === 'confirmed' && bindingMatches && pr !== undefined &&
-      candidateSha && candidateSha.toLowerCase() === candidate?.toLowerCase();
+      candidateSha && candidateSha.toLowerCase() === candidate?.toLowerCase() &&
+      (result.remoteHead === undefined || sha(result.remoteHead) === candidateSha);
     output = compact({
       status: confirmed ? 'confirmed' : status === 'conflict' ? 'conflict' : 'pending',
       pr: confirmed ? pr : undefined,
       head: confirmed ? candidateSha : undefined,
+      remoteHead: sha(result?.remoteHead),
       readNumber: safeInt(observed?.readNumber),
       createPostCount: safeInt(observed?.createPostCount),
       createPushCount: safeInt(observed?.createPushCount),

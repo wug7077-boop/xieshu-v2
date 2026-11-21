@@ -173,6 +173,44 @@ test('real event projection distinguishes unknown evidence from malformed or unr
   assert.throws(() => projectDeliveryEvent(history, 22), { status: 422 });
 });
 
+test('first PR readback projects only the original task binding and complete confirmed evidence', () => {
+  const read = (status, extra = {}) => activity('reconcileInitialPublication', [candidate], {
+    status, repository: repo, branch: input.branch, baseBranch: input.baseBranch,
+    ...extra,
+  });
+  const evidence = history => projectDeliveryEvent(history, 22).fields;
+  const pending = evidence(read('pending', { pr: 4 }));
+  assert.deepEqual(pending, {
+    activity: 'reconcileInitialPublication', scheduledEventId: 20, repository: repo,
+    status: 'pending', targetBranch: 'main', candidateSha: candidate, pr: 4,
+  });
+  const confirmed = evidence(read('confirmed', { pr: 4, head: candidate, remoteHead: candidate }));
+  assert.deepEqual(confirmed, {
+    activity: 'reconcileInitialPublication', scheduledEventId: 20, repository: repo,
+    status: 'confirmed', targetBranch: 'main', candidateSha: candidate, pr: 4,
+    head: candidate, remoteHead: candidate,
+  });
+  const legacy = evidence(read('confirmed', { pr: 4, head: candidate }));
+  assert.equal(legacy.remoteHead, undefined);
+  const conflict = evidence(read('conflict', { pr: 4, head: 'b'.repeat(40), remoteHead: 'c'.repeat(40) }));
+  assert.equal(conflict.status, 'conflict');
+  assert.equal(conflict.remoteHead, 'c'.repeat(40));
+  const presentation = history => temporalTimeline(history, { events: [] }).at(-1).presentation;
+  assert.equal(presentation(read('pending', { pr: 4 })).status, '需核对');
+  assert.match(presentation(read('pending', { pr: 4 })).description, /继续等待/);
+  assert.equal(presentation(read('conflict', { pr: 4, head: 'b'.repeat(40) })).status, '需核对');
+  assert.match(presentation(read('conflict', { pr: 4, head: 'b'.repeat(40) })).description, /冲突/);
+  assert.equal(presentation(read('confirmed', { pr: 4, head: candidate })).status, '已收到回执');
+  for (const result of [
+    { status: 'confirmed', pr: 4, head: 'b'.repeat(40) },
+    { status: 'confirmed', pr: 4 },
+    { status: 'confirmed', head: candidate },
+    { status: 'confirmed', pr: 4, head: candidate, remoteHead: 'b'.repeat(40) },
+  ]) assert.throws(() => evidence(read(result.status, result)), { status: 422 });
+  const moved = read('confirmed', { pr: 4, head: candidate, branch: 'other' });
+  assert.throws(() => evidence(moved), { status: 422 });
+});
+
 test('a completed workflow that needs reconciliation retains its actual terminal phase', () => {
   const history = {
     events: [

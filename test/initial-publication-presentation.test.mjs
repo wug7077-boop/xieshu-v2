@@ -135,3 +135,14 @@ test('工作台在本地与归档轨迹均能依次展开待核对、已确认�
     assert.equal(trace.display[scheduled].status, '已调度');
   }
 });
+
+test('Worker 已重启而尚无回读时，历史能显示当时的等待状态', () => {
+  const capture = capturedRun();
+  capture.history.events = capture.history.events.filter(e => Number(e.eventId) <= 6);
+  const trace = projectLayerTrace(capture);
+  const restart = trace.rows.find(row => row.eventId === '6');
+  assert.equal(restart.stage, 'initial-publication-worker-replay');
+  assert.equal(restart.output.phase, 'awaiting-initial-publication-reconciliation');
+  assert.deepEqual(restart.relatedEventIds, ['1', '3', '5']);
+  assert.equal(restart.output.pr, undefined);
+});

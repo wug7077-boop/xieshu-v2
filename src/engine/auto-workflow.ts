@@ -31,7 +31,7 @@ type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: numbe
 type PendingPublication = Repair & { sha: string; lastRead?: PublicationRead };
 type PublicationTarget = Pick<AutoInput, 'repository' | 'baseBranch' | 'branch'>;
 type InitialPublicationRead = PublicationTarget & {
-  status: 'pending' | 'confirmed' | 'conflict'; pr: number | null; head: string | null; reason?: string;
+  status: 'pending' | 'confirmed' | 'conflict'; pr: number | null; head: string | null; remoteHead?: string | null; reason?: string;
 };
 type PendingInitialPublication = PublicationTarget & { sha: string; observedPr?: number; lastRead?: InitialPublicationRead };
 type Approval = { repository: string; pr: number; sha: string; decisionId: string };
@@ -177,12 +177,14 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
           (result?.repository != null && result.repository !== repository) ||
           (result?.baseBranch != null && result.baseBranch !== baseBranch) ||
           (result?.branch != null && result.branch !== branch) ||
-          (result?.head != null && SHA.test(result.head) && result.head !== sha)) {
+          (result?.head != null && SHA.test(result.head) && result.head !== sha) ||
+          (result?.remoteHead != null && SHA.test(result.remoteHead) && result.remoteHead !== sha)) {
         const reason = result.status === 'conflict' && result.reason ? result.reason : 'receipt-binding';
-        result = { ...binding, status: 'conflict', pr: result.pr, head: result.head, reason };
+        result = { ...binding, status: 'conflict', pr: result.pr, head: result.head, remoteHead: result.remoteHead, reason };
       } else if (!result || !result.repository || !result.branch || !result.baseBranch ||
           !['confirmed', 'pending', 'conflict'].includes(result.status) ||
-          (result.status === 'confirmed' && (!Number.isSafeInteger(result.pr) || (result.pr ?? 0) < 1 || result.head !== sha))) {
+          (result.status === 'confirmed' && (!Number.isSafeInteger(result.pr) || (result.pr ?? 0) < 1 || result.head !== sha ||
+            (patched('initial-publication-remote-head-v1') && result.remoteHead !== sha)))) {
         result = { ...binding, status: 'pending', pr: null, head: null, reason: 'receipt-incomplete' };
       }
     } catch {

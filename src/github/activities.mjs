@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
-import { classifyInitialPublicationDetail, classifyInitialPublicationList } from '../domain/initial-publication.mjs';
+import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchInitialPublicationRemote } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
@@ -309,7 +309,16 @@ export async function reconcileInitialPublication(input, sha) {
     if (listed.status === 'conflict') return listed;
     if (listed.status === 'pending' && listed.pr === null) return listed;
 
-    return confirmInitialPull(context, input, sha, listed.pr);
+    const receipt = await confirmInitialPull(context, input, sha, listed.pr);
+    if (receipt.status !== 'confirmed') return receipt;
+    let remoteHead;
+    try {
+      const url = `https://github.com/${context.repository}.git`;
+      remoteHead = await remoteBranchHead((...args) => run('git', args), url, 'refs/heads/' + context.branch);
+    } catch {
+      // Keep the observed PR number while its remote ref cannot be read.
+    }
+    return matchInitialPublicationRemote(receipt, remoteHead);
   } catch (error) {
     const status = error.conflictReason ? 'conflict' : 'pending';
     return {

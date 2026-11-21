@@ -23,8 +23,7 @@ const same = (left, right) => typeof left === 'string' && typeof right === 'stri
 
 /**
  * Correlate the initial-PR recovery observation to the actual Temporal history and
- * adapter evidence. Returns null unless the same-Run restart, original write, exact
- * binding, readbacks and CI transition can all be tied to concrete events.
+ * adapter evidence. Later readbacks and CI are optional links on the restart row.
  */
 export function initialPublicationReplayEvidence(facts, events, adapterObservations = {}) {
   if (facts?.kind !== 'initial-publication-worker-replay' || facts.sameRun !== true ||
@@ -60,30 +59,32 @@ export function initialPublicationReplayEvidence(facts, events, adapterObservati
     String(attrsOf(event).scheduledEventId) === idOf(original) &&
     attrsOf(event).identity === facts.previousWorkerIdentity);
   if (!failed || Number(idOf(failed)) >= Number(idOf(task))) return null;
-  const reads = scheduled.filter(event => attrsOf(event).activityType?.name === 'reconcileInitialPublication' &&
-    Number(idOf(event)) > Number(idOf(task)));
-  if (reads.length !== 2) return null;
-  if (reads.some(read => {
-    const [readBinding, readSha] = values(attrsOf(read).input);
-    return !same(readBinding?.repository, binding.repository) || !same(readBinding?.branch, binding.branch) ||
-      !same(readBinding?.baseBranch, binding.baseBranch) || readSha !== candidateSha;
-  })) return null;
-  const readResults = reads.map(read => ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
-    String(attrsOf(event).scheduledEventId) === idOf(read)));
-  if (readResults.some(result => !result)) return null;
-  const [pending, confirmed] = readResults.map(result => resultOf(attrsOf(result)));
-  if (pending?.status !== 'pending' || confirmed?.status !== 'confirmed' ||
-      !same(confirmed.repository, binding.repository) || !same(confirmed.branch, binding.branch) ||
-      !same(confirmed.baseBranch, binding.baseBranch) || confirmed.pr !== created.pr ||
-      !same(confirmed.head, candidateSha)) return null;
-  const ci = scheduled.find(event => attrsOf(event).activityType?.name === 'inspectCandidate' &&
-    Number(idOf(event)) > Number(idOf(readResults[1])) &&
-    values(attrsOf(event).input).some(value => value === created.pr) &&
-    values(attrsOf(event).input).some(value => value === candidateSha));
+  // The restart is already observable before the first read. Link any
+  // subsequent evidence for this binding that is actually present in the capture.
+  const reads = scheduled.filter(event => {
+    const a = attrsOf(event);
+    if (a.activityType?.name !== 'reconcileInitialPublication' || Number(idOf(event)) <= Number(idOf(task))) return false;
+    const [input, sha] = values(a.input);
+    return input?.workflowId === facts.workflowId && same(input.repository, binding.repository) &&
+      same(input.branch, binding.branch) && same(input.baseBranch, binding.baseBranch) && sha === candidateSha;
+  });
+  const readIds = new Set(reads.map(idOf));
+  const readResults = ordered.filter(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
+    readIds.has(String(attrsOf(event).scheduledEventId)));
+  const confirmed = readResults.find(event => {
+    const result = resultOf(attrsOf(event));
+    return result?.status === 'confirmed' && same(result.repository, binding.repository) &&
+      same(result.branch, binding.branch) && same(result.baseBranch, binding.baseBranch) &&
+      result.pr === created.pr && same(result.head, candidateSha) &&
+      (result.remoteHead === undefined || same(result.remoteHead, candidateSha));
+  });
+  const ci = confirmed && scheduled.find(event => {
+    const a = attrsOf(event);
+    const [input, pr, sha] = values(a.input);
+    return a.activityType?.name === 'inspectCandidate' && Number(idOf(event)) > Number(idOf(confirmed)) &&
+      input?.workflowId === facts.workflowId && pr === created.pr && sha === candidateSha;
+  });
   const ciResult = ci && ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
-    String(attrsOf(event).scheduledEventId) === idOf(ci) && resultOf(attrsOf(event))?.status === 'passed' &&
-    same(resultOf(attrsOf(event))?.head, candidateSha));
-  if (!ci || !ciResult) return null;
-  return { task, started, original, failed, reads, readResults, ci, ciResult,
-    binding, candidateSha, pr: created.pr, publishObservation };
+    String(attrsOf(event).scheduledEventId) === idOf(ci));
+  return { task, started, original, failed, reads, readResults, ci, ciResult, binding, candidateSha };
 }

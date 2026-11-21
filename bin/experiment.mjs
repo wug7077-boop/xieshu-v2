@@ -18,6 +18,7 @@ const harness = 'test/integration/auto-workflow.integration.cjs';
 const measuredAdapters = 'test/integration/measured-activities.mjs';
 const publicationFixture = 'test/integration/publication-fixture.mjs';
 const fixtures = [measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs',
+  'test/integration/initial-publication-gh.cjs',
   'test/integration/initial-publication-scenario.mjs', 'test/integration/initial-publication-fixture.mjs'];
 const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost'];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });

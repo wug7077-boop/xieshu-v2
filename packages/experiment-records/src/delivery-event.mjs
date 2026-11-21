@@ -106,6 +106,25 @@ function activityFields(attrs, schedule, scheduledEventId) {
         status: result.status,
         ...ciLink(result.checkUrl, repo),
       };
+    case 'reconcileInitialPublication': {
+      const candidateSha = match(payload(schedule.input, 1), SHA);
+      const status = result?.status;
+      if (!['pending', 'confirmed', 'conflict'].includes(status) ||
+          result.repository !== repo || result.branch !== input.branch ||
+          result.baseBranch !== input.baseBranch) invalid();
+      const pr = result.pr == null ? null : integer(result.pr);
+      const head = result.head == null ? null : match(result.head, SHA);
+      const remoteHead = result.remoteHead == null ? null : match(result.remoteHead, SHA);
+      if (status === 'confirmed' && (pr === null || head !== candidateSha ||
+          (remoteHead !== null && remoteHead !== candidateSha))) invalid();
+      if (status === 'pending' && remoteHead !== null && remoteHead !== candidateSha) invalid();
+      return {
+        ...fields, status, targetBranch: match(input.baseBranch, BRANCH),
+        candidateSha, ...(pr === null ? {} : { pr }),
+        ...(head === null ? {} : { head }),
+        ...(remoteHead === null ? {} : { remoteHead }),
+      };
+    }
     case 'reconcileMerge': {
       const approval = payload(schedule.input, 1);
       const status = mergeReceiptStatus(result, input, approval);
@@ -254,6 +273,7 @@ const activityNames = {
   inspectCandidate: '检查候选 CI',
   mergeCandidate: '合并候选 PR',
   reconcileMerge: '只读核对合并回执',
+  reconcileInitialPublication: '只读找回首次 PR',
   sendFeedback: '发送返修反馈',
 };
 const types = {

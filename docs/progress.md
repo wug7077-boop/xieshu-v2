@@ -2,11 +2,16 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 首次建 PR 成功但回执丢失 · 开发验证 · 2026-11-22
+## 首次建 PR 成功但回执丢失 · 两个候选的对照 · 2026-11-22
 
-两个候选从主线 `0a79be429a0fbd6227b1cde51121f61dfe6e5545` 独立实现。主候选 `3a628ca1d8670e9d3d77ca00b752d05df47cd976` 的对照轮次为 `2026-11-21T20-29-53-425Z-9c19e692`。两侧各七个场景通过，原六项业务轨迹一致。新场景的首次差异出现在第 3 个业务步骤，基准在 #17 结束并要求人工核对，主候选在 #21 恢复同一 Run，等待找回首个 PR。
+整合提交保留两版功能提交的 Git 历史。两棵独立工作树都从主线 `0a79be429a0fbd6227b1cde51121f61dfe6e5545` 开始。两版各自对照主线，基准与候选各七个固定场景通过，原六项业务轨迹一致。新场景 `create-pr-receipt-lost` 的首次差异都在第 3 个业务步骤，基准在 #17 结束并要求人工核对。
 
-在该轮次的 `candidate/create-pr-receipt-lost.json` 中，#13 对应模拟 GitHub 已创建 PR 但调用方没有收到回执，#25 是第一次查询为空，#36 确认原任务的 PR #51 和完整候选 SHA，#43 是这对 PR 和 SHA 的 CI 结果。传输记录包含一次推送、一次建 PR POST，重启后只有读取。该场景停在等待人工批准。工作台可从 #36 点回 #13，并切换到 Agent 详情查看原字段。原始捕获位于共享 Git 目录的 `experiments/<轮次>/` 下。[工作台阅读视图](http://127.0.0.1:4373/xieshu/experiments/?run=fac47d1a7ee8524198dcb30ee0b09bd4&scenario=create-pr-receipt-lost&view=flat)
+| 独立候选 | 本地对照轮次 | 实测结果与取舍 |
+|---|---|---|
+| [主候选 3a628ca](https://github.com/wug7077-boop/xieshu-v2/commit/3a628ca1d8670e9d3d77ca00b752d05df47cd976) | `2026-11-21T20-29-53-425Z-9c19e692` | #21 确认原 Run 已恢复，#25 查询为空，#36 按编号确认 PR #51，#43 的 CI 通过后停在等待批准。保留跨页查重、不限目标分支的查询、按编号读详情、已见 PR 编号固定和错误批准拒绝。 |
+| [Claude 候选 56fb693](https://github.com/wug7077-boop/xieshu-v2/commit/56fb6935bfa9306ea94c4068a3e1c501950f2e4b) | `2026-11-21T20-43-40-759Z-40b5a2b5` | #36 找回 PR #42，#43 的 CI 通过，#50 接受批准，#57 调度模拟合并，#64 工作流返回 `merged`。采纳独立读取远端 Git ref 和正确批准后的完整收尾。 |
+
+整合后的恢复只读 GitHub 列表、PR 详情和绑定仓库的远端 ref。PR 详情仍显示旧 SHA 而分支已移动或删除时转人工。暂时无法读取 Git 时，原 Workflow 记住已见编号，等待下次核对。固定试验用临时 Git 远端、真实 Temporal 和受测发布、核对及合并适配器；GitHub、CI 与批准来自夹具。两版原始历史和传输账本保存在共享 Git 目录 `experiments/<轮次>/{base,candidate}/create-pr-receipt-lost.json`。[主候选的工作台](http://127.0.0.1:4373/xieshu/experiments/?run=fac47d1a7ee8524198dcb30ee0b09bd4&scenario=create-pr-receipt-lost&view=flat) · [Claude 候选的工作台](http://127.0.0.1:4374/xieshu/experiments/?run=44737cc28b51ac27d4953b6809998504&scenario=create-pr-receipt-lost&view=flat)
 
 ## 合并已生效但回执丢失 · 产品 PR #21 · 2026-11-22
 

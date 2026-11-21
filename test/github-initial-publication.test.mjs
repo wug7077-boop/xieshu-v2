@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createPublicationFixture } from './integration/publication-fixture.mjs';
+import { createPublicationFixture, git } from './integration/publication-fixture.mjs';
 
 const ghShim = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -60,7 +60,8 @@ async function setup(t, {
   const fixture = await createPublicationFixture({
     workflowId: 'initial-publish-recovery-test',
     remoteAtCandidate: true,
-    async configureTransport({ bin, env, input, candidateSha, pr }) {
+    async configureTransport({ root, bin, env, input, candidateSha, pr }) {
+      env.TEST_ACTIVITY_CWD = root;
       const pull = boundPull(input, candidateSha, pr);
       const details = detailResponses ?? [pull];
       await Promise.all([
@@ -110,7 +111,7 @@ test('PR 创建响应丢失后等待列表出现，再用精确 GET 确认同一
   const confirmed = await fixture.invoke('reconcileInitialPublication', fixture.input, fixture.candidateSha);
   assert.deepEqual(confirmed, {
     status: 'confirmed', repository: fixture.input.repository, baseBranch: fixture.input.baseBranch,
-    branch: fixture.input.branch, pr: fixture.pr, head: fixture.candidateSha,
+    branch: fixture.input.branch, pr: fixture.pr, head: fixture.candidateSha, remoteHead: fixture.candidateSha,
   });
   assert.equal((await state(fixture)).posts, 1);
   const calls = await fixture.calls();
@@ -237,4 +238,40 @@ test('POST 已给出 PR 编号但精确 GET 不可用时保留该编号并转人
     error.type !== 'InitialPublicationUncertain' && error.message.includes('#5'),
   );
   assert.equal((await state(fixture)).posts, 1);
+});
+
+test('PR 详情仍显示原 SHA 时，独立回读远端 ref 能识别分支已移动或删除', async t => {
+  const f = await setup(t);
+  await assert.rejects(publish(f), error => error.type === 'InitialPublicationUncertain');
+  const remote = path.join(f.repo, '..', 'remote.git');
+  const ref = 'refs/heads/' + f.input.branch;
+  await git(remote, 'update-ref', ref, f.input.baseSha);
+  const moved = await f.invoke('reconcileInitialPublication', f.input, f.candidateSha);
+  assert.equal(moved.status, 'conflict');
+  assert.equal(moved.pr, f.pr);
+  assert.equal(moved.head, f.candidateSha);
+  assert.equal(moved.remoteHead, f.input.baseSha);
+  assert.equal(moved.reason, 'remote-head-mismatch');
+  await git(remote, 'update-ref', '-d', ref);
+  const missing = await f.invoke('reconcileInitialPublication', f.input, f.candidateSha);
+  assert.equal(missing.reason, 'branch-missing');
+  assert.equal(missing.status, 'conflict');
+  assert.equal((await state(f)).posts, 1);
+});
+
+test('Git 读取不可用则保留已见 PR，原工作树移走后仍可只读确认', async t => {
+  const f = await setup(t);
+  await assert.rejects(publish(f), error => error.type === 'InitialPublicationUncertain');
+  const remote = path.join(f.repo, '..', 'remote.git');
+  await rename(remote, remote + '.offline');
+  await rename(f.repo, f.repo + '.offline');
+  const waiting = await f.invoke('reconcileInitialPublication', f.input, f.candidateSha);
+  assert.equal(waiting.status, 'pending');
+  assert.equal(waiting.reason, 'remote-read-unavailable');
+  assert.equal(waiting.pr, f.pr);
+  await rename(remote + '.offline', remote);
+  const confirmed = await f.invoke('reconcileInitialPublication', f.input, f.candidateSha);
+  assert.equal(confirmed.status, 'confirmed');
+  assert.equal(confirmed.remoteHead, f.candidateSha);
+  assert.equal(confirmed.pr, f.pr);
 });

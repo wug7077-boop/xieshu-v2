@@ -44,7 +44,7 @@
     previousSha: "前次候选 SHA", probe: "反例探针", proposedSha: "提议的 SHA",
     receiptObserved: "已观察到反馈回执", receiptPresent: "已有反馈回执",
     repositoryMatched: "仓库匹配", resultPresent: "已记录返回值",
-    retryLimitBounded: "已限制重试次数", returnedSha: "返回的 SHA", rootMatched: "根目录匹配",
+    retryLimitBounded: "已限制重试次数", remoteHead: "远端分支 SHA", returnedSha: "返回的 SHA", rootMatched: "根目录匹配",
     scheduleToStartSeconds: "排队时限（秒）", scheduledEventId: "调度事件",
     sessionFingerprint: "会话指纹", sessionMatched: "会话匹配", sha: "SHA", signalPayloadPresent: "信号含有数据",
     shaMatches: "SHA 匹配", simulated: "模拟外部响应", startToCloseSeconds: "执行时限（秒）",
@@ -187,8 +187,10 @@
       case "initial-publication-reconciliation":
       case "activity-reconcileInitialPublication-completed": {
         const number = output.readNumber == null ? "" : "第 " + output.readNumber + " 次回读";
-        if (output.status === "confirmed" && pr != null && candidateId)
-          return number + "确认唯一的 " + target + " 指向原任务的候选 " + candidateId + "，可以继续检查 CI。";
+        if (output.status === "confirmed" && pr != null && candidateId) {
+          const ref = output.remoteHead && output.remoteHead === output.head ? "，远端分支也指向同一 SHA" : "";
+          return number + "确认唯一的 " + target + " 指向原任务的候选 " + candidateId + ref + "，可以继续检查 CI。";
+        }
         if (output.status === "conflict") return number + "发现 PR 与原任务绑定冲突，等待人工核对。";
         return number + "尚未取得唯一匹配的 PR，原 Run 继续等待。";
       }

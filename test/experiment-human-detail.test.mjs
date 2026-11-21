@@ -37,10 +37,13 @@ test('阅读视图能展开嵌套字段并点回原合并批准', async () => {
 
 test('首次找到原 PR 仅确认候选身份，CI 和批准仍在后续步骤', async () => {
   const { window, labels } = await humanDetail();
-  window.renderExperimentHumanDetail({
-    row: { layer: 'domain', stage: 'activity-reconcileInitialPublication-completed', eventId: '36',
-      input: { candidateSha: 'a'.repeat(40) }, output: { status: 'confirmed', pr: 51, head: 'a'.repeat(40), readNumber: 2 } },
-    eventLabel: '#36', display: {}, canOpenRelated: () => false,
-  });
-  assert.ok(labels.includes('第 2 次回读确认唯一的 PR #51 指向原任务的候选 aaaaaaaa，可以继续检查 CI。'));
+  for (const remoteHead of [undefined, 'a'.repeat(40)]) {
+    window.renderExperimentHumanDetail({
+      row: { layer: 'domain', stage: 'activity-reconcileInitialPublication-completed', eventId: '36',
+        input: { candidateSha: 'a'.repeat(40) }, output: { status: 'confirmed', pr: 51, head: 'a'.repeat(40), remoteHead, readNumber: 2 } },
+      eventLabel: '#36', display: {}, canOpenRelated: () => false,
+    });
+    const ref = remoteHead ? '，远端分支也指向同一 SHA' : '';
+    assert.ok(labels.includes('第 2 次回读确认唯一的 PR #51 指向原任务的候选 aaaaaaaa' + ref + '，可以继续检查 CI。'));
+  }
 });

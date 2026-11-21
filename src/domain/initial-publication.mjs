@@ -78,3 +78,15 @@ export function classifyInitialPublicationDetail(pull, binding, pr) {
   if (result.status !== 'candidate') return result;
   return { ...result, status: 'confirmed' };
 }
+
+// The push succeeded before the lost create response. A PR can still show
+// its old head after the remote ref has moved or been deleted.
+export function matchInitialPublicationRemote(receipt, remoteHead) {
+  if (remoteHead === undefined) {
+    return { ...receipt, status: 'pending', reason: 'remote-read-unavailable' };
+  }
+  if (remoteHead === null || remoteHead !== receipt.head) {
+    return { ...receipt, remoteHead, status: 'conflict', reason: remoteHead === null ? 'branch-missing' : 'remote-head-mismatch' };
+  }
+  return { ...receipt, remoteHead };
+}
