@@ -589,7 +589,143 @@ function differenceIndex() {
   const index = comparison?.firstDifference?.index;
   return Number.isInteger(index) ? index : null;
 }
+function timelineDiff() {
+  const groupsBySide = {};
+  for (const side of ["base", "candidate"]) {
+    const rows = Array.isArray(state.layers[side]?.data?.rows)
+      ? state.layers[side].data.rows
+      : [];
+    const steps = sideSteps(side);
+    groupsBySide[side] =
+      state.groupMode && steps ? groupRowsBySteps(rows, steps) : null;
+  }
+  if (!groupsBySide.base || !groupsBySide.candidate) return null;
+  const fork = differenceIndex();
+  const limit =
+    fork == null
+      ? Math.min(groupsBySide.base.length, groupsBySide.candidate.length)
+      : fork;
+  const rowKey = (row) =>
+    [row.eventId ?? "", row.layer ?? "", row.title ?? row.stage ?? ""].join(
+      "|",
+    );
+  const marks = { base: [], candidate: [] };
+  const mismatchRows = new Set();
+  let alignedGroups = 0;
+  let comparedGroups = 0;
+  let eventTotal = 0;
+  let eventSame = 0;
+  const compareGroup = (a, b, sideA, sideB) => {
+    // 引擎内部调度行不参与核对：分叉后对侧多出的调度行会按区间
+    // 落进分叉前的组，业务上并非差异。
+    a = a.filter(({ row }) => !row.technical);
+    b = b.filter(({ row }) => !row.technical);
+    eventTotal += Math.max(a.length, b.length);
+    let groupSame = a.length === b.length;
+    const common = Math.min(a.length, b.length);
+    for (let j = 0; j < common; j++) {
+      if (rowKey(a[j].row) === rowKey(b[j].row)) {
+        eventSame++;
+        continue;
+      }
+      groupSame = false;
+      mismatchRows.add(sideA + ":" + a[j].index);
+      mismatchRows.add(sideB + ":" + b[j].index);
+    }
+    const extra = a.length > b.length ? [a, sideA] : [b, sideB];
+    for (let j = common; j < extra[0].length; j++)
+      mismatchRows.add(extra[1] + ":" + extra[0][j].index);
+    return groupSame;
+  };
+  for (let i = 0; i < limit; i++) {
+    comparedGroups++;
+    const groupSame = compareGroup(
+      groupsBySide.base[i].rows,
+      groupsBySide.candidate[i].rows,
+      "base",
+      "candidate",
+    );
+    marks.base[i] = groupSame ? "same" : "warn";
+    marks.candidate[i] = groupSame ? "same" : "warn";
+    if (groupSame) alignedGroups++;
+  }
+  for (const side of ["base", "candidate"])
+    for (let i = limit; i < groupsBySide[side].length; i++)
+      marks[side][i] = i === fork ? "fork" : "after";
+  const extraOnly = (side) =>
+    fork == null
+      ? 0
+      : Math.max(0, groupsBySide[side].length - fork - 1);
+  return {
+    fork,
+    marks,
+    mismatchRows,
+    alignedGroups,
+    comparedGroups,
+    eventTotal,
+    eventSame,
+    baseOnly: extraOnly("base"),
+    candidateOnly: extraOnly("candidate"),
+  };
+}
+function diffChip(type, icon, text, bold) {
+  const chip = el("span", "diff-chip " + type);
+  chip.append(el("span", "dot", icon));
+  const label = el("span");
+  if (bold) label.append(el("b", "", bold));
+  if (text) label.append(document.createTextNode(text));
+  chip.append(label);
+  return chip;
+}
+function renderDiffSummary(diff) {
+  const box = el("div", "diff-summary");
+  const allSame = diff.alignedGroups === diff.comparedGroups;
+  if (diff.fork == null) {
+    box.append(
+      diffChip(
+        "same",
+        "✓",
+        allSame
+          ? `（${diff.comparedGroups} 步 · ${diff.eventSame}/${diff.eventTotal} 事件）`
+          : `（${diff.alignedGroups}/${diff.comparedGroups} 组 · ${diff.eventSame}/${diff.eventTotal} 事件）`,
+        allSame ? "两侧逐行一致" : "部分组与对侧不一致",
+      ),
+    );
+    return box;
+  }
+  box.append(
+    diffChip(
+      "same",
+      "✓",
+      allSame
+        ? `（${diff.eventSame}/${diff.eventTotal} 事件）`
+        : `（${diff.alignedGroups}/${diff.comparedGroups} 组 · ${diff.eventSame}/${diff.eventTotal} 事件）`,
+      allSame
+        ? `前 ${diff.fork} 步逐行一致`
+        : `前 ${diff.fork} 步中 ${diff.alignedGroups} 组逐行一致`,
+    ),
+    el("span", "diff-sep", "·"),
+    diffChip("fork", "▲", `（第 ${diff.fork + 1} 步）`, "两侧从这里开始不同"),
+  );
+  if (diff.candidateOnly)
+    box.append(
+      el("span", "diff-sep", "·"),
+      diffChip(
+        "after",
+        "◆",
+        `（分叉后独有）`,
+        `候选多 ${diff.candidateOnly} 步`,
+      ),
+    );
+  if (diff.baseOnly)
+    box.append(
+      el("span", "diff-sep", "·"),
+      diffChip("after", "◆", `（分叉后独有）`, `基准多 ${diff.baseOnly} 步`),
+    );
+  return box;
+}
 function renderTimelines() {
+  const diff = timelineDiff();
   const panels = ["base", "candidate"].map((side) => {
     const entry = state.layers[side];
     const data = entry?.data;
@@ -637,8 +773,8 @@ function renderTimelines() {
     const rowVisible = (row) =>
       (state.layerFilter === "all" || row.layer === state.layerFilter) &&
       (state.showTechnical || !row.technical);
-    const renderRow = (row, index) => {
-      const li = el("li", "step");
+    const renderRow = (row, index, mismatch) => {
+      const li = el("li", "step" + (mismatch ? " diff" : ""));
       const selected =
         state.selection?.side === side && state.selection?.index === index;
       const button = el(
@@ -682,15 +818,21 @@ function renderTimelines() {
     let shown = 0;
     if (groups) {
       const fork = differenceIndex();
+      const markText = { same: "✓", warn: "⚠", fork: "▲", after: "◆" };
       for (const group of groups) {
         const key = side + ":" + group.index;
         const visible = group.rows.filter(({ row }) => rowVisible(row));
         shown += visible.length;
-        const isFork = group.index === fork;
+        const mark =
+          diff?.marks?.[side]?.[group.index] ??
+          (group.index === fork ? "fork" : null);
+        const isFork = mark === "fork";
         const expanded = state.expanded[key] ?? isFork;
         const headItem = el(
           "li",
-          "step-group" + (isFork ? " fork" : "") + (expanded ? " open" : ""),
+          "step-group" +
+            (mark ? " " + mark : "") +
+            (expanded ? " open" : ""),
         );
         const button = el("button", "group-button");
         button.type = "button";
@@ -703,6 +845,7 @@ function renderTimelines() {
           .join(" · ");
         button.append(
           el("span", "group-caret", expanded ? "▾" : "▸"),
+          el("span", "group-mark " + (mark || "none"), markText[mark] || ""),
           el("span", "step-number", String(group.index + 1).padStart(2, "0")),
           el("span", "group-name", name(group.step.stage)),
           el("span", "group-meta", meta || "—"),
@@ -717,7 +860,9 @@ function renderTimelines() {
         list.append(headItem);
         if (expanded) {
           for (const { row, index } of visible)
-            list.append(renderRow(row, index));
+            list.append(
+              renderRow(row, index, diff?.mismatchRows?.has(side + ":" + index)),
+            );
           if (!visible.length)
             list.append(
               el("li", "empty-inline", "当前筛选下此步骤没有事件。"),
@@ -744,7 +889,8 @@ function renderTimelines() {
     panel.append(list);
     return panel;
   });
-  replace($("timelines"), ...panels);
+  const summary = diff ? renderDiffSummary(diff) : null;
+  replace($("timelines"), ...(summary ? [summary, ...panels] : panels));
   renderLayerComparison();
 }
 function eventStatus(display) {

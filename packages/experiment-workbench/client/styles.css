@@ -1644,3 +1644,93 @@ ol.steps.grouped .step-group {
 ol.steps.grouped .step .step-button {
   padding-left: 24px;
 }
+
+/* 基准与候选差异标注 */
+.diff-summary {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.diff-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.diff-chip .dot {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+}
+.diff-chip.same .dot {
+  background: #e5f2e8;
+  color: #2f6b4f;
+}
+.diff-chip.fork .dot {
+  background: #ffedd5;
+  color: #b45309;
+}
+.diff-chip.after .dot {
+  background: #e8eef6;
+  color: #4a6584;
+}
+.diff-sep {
+  color: #cfdcd3;
+}
+.group-mark {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #9db3a4;
+}
+.step-group.same .group-mark {
+  color: #2f6b4f;
+}
+.step-group.warn > .group-button {
+  background: #fefce8;
+  box-shadow: inset 3px 0 0 #ca8a04;
+}
+.step-group.warn > .group-button:hover {
+  background: #fdf7d0;
+}
+.step-group.warn .group-mark {
+  color: #ca8a04;
+}
+.step-group.fork .group-mark {
+  color: #b45309;
+}
+.step-group.after > .group-button {
+  background: #f6f9fc;
+  box-shadow: inset 3px 0 0 #a8bdd4;
+}
+.step-group.after > .group-button:hover {
+  background: #eef3f9;
+}
+.step-group.after > .group-button .group-name {
+  color: #33475e;
+}
+.step-group.after > .group-button .group-meta {
+  color: #7b8fa5;
+}
+.step-group.after .group-mark {
+  color: #4a6584;
+}
+ol.steps.grouped li.step.diff > .step-button {
+  background: #fefce8;
+}
