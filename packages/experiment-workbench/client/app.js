@@ -16,12 +16,15 @@ const state = {
   layers: {},
   layerFilter: "all",
   showTechnical: false,
+  groupMode: true,
+  expanded: {},
 };
 const initialParams = new URLSearchParams(location.search);
 const initialSelection = {
   run: initialParams.get("run"),
   scenario: initialParams.get("scenario"),
   layer: initialParams.get("layer"),
+  view: initialParams.get("view"),
   pending: true,
 };
 function syncUrl() {
@@ -31,6 +34,7 @@ function syncUrl() {
   if (state.scenario) url.searchParams.set("scenario", state.scenario);
   else url.searchParams.delete("scenario");
   url.searchParams.set("layer", state.layerFilter);
+  url.searchParams.set("view", state.groupMode ? "grouped" : "flat");
   history.replaceState(history.state, "", url);
 }
 function updateLayerButtons() {
@@ -56,6 +60,13 @@ const labels = {
   conflict: "发布证据冲突",
   confirmed: "已核对回执",
   pending: "待定",
+  "candidate-observed": "已观察到候选",
+  published: "已发布",
+  "ci-failed": "CI 失败",
+  "activity-failed": "活动失败",
+  "ci-passed": "CI 通过",
+  approved: "已批准",
+  accepted: "已接受",
   "approval-request": "请求审批",
   "approval-update": "审批更新",
   merge: "合并",
@@ -215,6 +226,9 @@ async function loadRuns(preferredRunId = null) {
       )
         ? initialSelection.layer
         : "all";
+      state.groupMode = initialSelection.view !== "flat";
+      const grouping = $("grouping");
+      if (grouping) grouping.checked = state.groupMode;
       updateLayerButtons();
       initialSelection.pending = false;
     }
@@ -235,6 +249,7 @@ async function selectRun(key, requestedScenario = null) {
   ++state.compareRequest;
   ++state.layerRequest;
   state.layers = {};
+  state.expanded = {};
   state.data = null;
   state.selection = null;
   const token = ++state.request;
@@ -338,6 +353,7 @@ $("compare-run").addEventListener("change", (e) => {
   state.compareKey = e.target.value;
   ++state.layerRequest;
   state.layers = {};
+  state.expanded = {};
   loadComparison();
   loadLayers();
 });
@@ -406,6 +422,7 @@ function renderScenarios() {
       syncUrl();
       ++state.layerRequest;
       state.layers = {};
+  state.expanded = {};
       state.selection = null;
       ++state.eventRequest;
       render();
@@ -499,6 +516,7 @@ async function loadLayers() {
   renderDetail();
   if (!state.scenario) {
     state.layers = {};
+  state.expanded = {};
     renderTimelines();
     return;
   }
@@ -530,6 +548,46 @@ function evidenceLabel(row, coverage) {
     return row.layer === "engine" ? "Temporal 历史" : "历史";
   if (row.layer === "engine" && coverage === "history") return "Temporal 历史";
   return "未取证";
+}
+function sideSteps(side) {
+  const projection = state.compareKey
+    ? side === "base"
+      ? state.compareData?.previous
+      : state.compareData?.current
+    : state.data?.manifest?.sides?.[side]?.scenarios?.[state.scenario];
+  return Array.isArray(projection?.steps) && projection.steps.length
+    ? projection.steps
+    : null;
+}
+function groupRowsBySteps(rows, steps) {
+  // Each step carries its result event; rows before the next step's start
+  // (scheduling, starting, workflow tasks) belong to that step.
+  const bounds = steps.map((step) => {
+    const value = Number.parseInt(step.scheduledEventId ?? step.eventId, 10);
+    return Number.isInteger(value) ? value : null;
+  });
+  if (!bounds.some((value) => value != null)) return null;
+  const groups = steps.map((step, index) => ({ step, index, rows: [] }));
+  rows.forEach((row, index) => {
+    const eventId = Number.parseInt(row.eventId, 10);
+    let target = 0;
+    if (Number.isInteger(eventId)) {
+      for (let i = 0; i < bounds.length; i++) {
+        if (bounds[i] == null) continue;
+        if (eventId >= bounds[i]) target = i;
+        else break;
+      }
+    }
+    groups[target].rows.push({ row, index });
+  });
+  return groups;
+}
+function differenceIndex() {
+  const comparison = state.compareKey
+    ? state.compareData?.comparison
+    : state.data?.manifest?.comparisons?.[state.scenario];
+  const index = comparison?.firstDifference?.index;
+  return Number.isInteger(index) ? index : null;
 }
 function renderTimelines() {
   const panels = ["base", "candidate"].map((side) => {
@@ -570,13 +628,16 @@ function renderTimelines() {
       return panel;
     }
     const rows = Array.isArray(data.rows) ? data.rows : [];
-    const list = el("ol", "steps");
-    let shown = 0;
-    rows.forEach((row, index) => {
-      if (state.layerFilter !== "all" && row.layer !== state.layerFilter)
-        return;
-      if (row.technical && !state.showTechnical) return;
-      shown++;
+    const steps = sideSteps(side);
+    const groups =
+      state.groupMode && steps ? groupRowsBySteps(rows, steps) : null;
+    if (state.groupMode && !groups && rows.length)
+      titleBox.append(el("p", "coverage", "此轮没有业务步骤记录，按事件平铺"));
+    const list = el("ol", "steps" + (groups ? " grouped" : ""));
+    const rowVisible = (row) =>
+      (state.layerFilter === "all" || row.layer === state.layerFilter) &&
+      (state.showTechnical || !row.technical);
+    const renderRow = (row, index) => {
       const li = el("li", "step");
       const selected =
         state.selection?.side === side && state.selection?.index === index;
@@ -616,8 +677,60 @@ function renderTimelines() {
       );
       button.addEventListener("click", () => selectStep(side, index));
       li.append(button);
-      list.append(li);
-    });
+      return li;
+    };
+    let shown = 0;
+    if (groups) {
+      const fork = differenceIndex();
+      for (const group of groups) {
+        const key = side + ":" + group.index;
+        const visible = group.rows.filter(({ row }) => rowVisible(row));
+        shown += visible.length;
+        const isFork = group.index === fork;
+        const expanded = state.expanded[key] ?? isFork;
+        const headItem = el(
+          "li",
+          "step-group" + (isFork ? " fork" : "") + (expanded ? " open" : ""),
+        );
+        const button = el("button", "group-button");
+        button.type = "button";
+        button.setAttribute("aria-expanded", String(expanded));
+        const meta = [
+          name(group.step.outcome),
+          group.step.iteration ? `第 ${group.step.iteration} 轮` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        button.append(
+          el("span", "group-caret", expanded ? "▾" : "▸"),
+          el("span", "step-number", String(group.index + 1).padStart(2, "0")),
+          el("span", "group-name", name(group.step.stage)),
+          el("span", "group-meta", meta || "—"),
+        );
+        if (isFork) button.append(el("span", "fork-tag", "分叉"));
+        button.append(el("span", "group-count", visible.length + " 条"));
+        button.addEventListener("click", () => {
+          state.expanded[key] = !(state.expanded[key] ?? isFork);
+          renderTimelines();
+        });
+        headItem.append(button);
+        list.append(headItem);
+        if (expanded) {
+          for (const { row, index } of visible)
+            list.append(renderRow(row, index));
+          if (!visible.length)
+            list.append(
+              el("li", "empty-inline", "当前筛选下此步骤没有事件。"),
+            );
+        }
+      }
+    } else {
+      rows.forEach((row, index) => {
+        if (!rowVisible(row)) return;
+        shown++;
+        list.append(renderRow(row, index));
+      });
+    }
     if (!shown)
       list.append(
         el(
@@ -964,9 +1077,20 @@ $("detail-modes").addEventListener("click", (event) => {
   ++state.eventRequest;
   renderDetail();
 });
+function expandGroupOf(side, index) {
+  const rows = state.layers[side]?.data?.rows;
+  const steps = sideSteps(side);
+  if (!Array.isArray(rows) || !state.groupMode || !steps) return;
+  const groups = groupRowsBySteps(rows, steps);
+  const hit = groups?.find((group) =>
+    group.rows.some((entry) => entry.index === index),
+  );
+  if (hit) state.expanded[side + ":" + hit.index] = true;
+}
 function selectStep(side, index) {
   ++state.eventRequest;
   state.selection = { side, index };
+  expandGroupOf(side, index);
   renderTimelines();
   renderDetail();
   const detail = $("detail");
@@ -1021,6 +1145,12 @@ $("layer-filters").addEventListener("click", (event) => {
 });
 $("technical").addEventListener("change", (event) => {
   state.showTechnical = event.target.checked;
+  renderTimelines();
+});
+$("grouping").addEventListener("change", (event) => {
+  state.groupMode = event.target.checked;
+  state.expanded = {};
+  syncUrl();
   renderTimelines();
 });
 const experiment = {
