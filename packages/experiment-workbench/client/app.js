@@ -76,6 +76,17 @@ const el = (tag, cls, value) => {
 };
 const replace = (node, ...children) => node.replaceChildren(...children);
 const short = (value) => (value ? String(value).slice(0, 8) : "—");
+const mergeSubject = /^Merge pull request #(\d+)\b/;
+function versionName(sha, subject) {
+  if (typeof subject === "string" && subject) {
+    const merge = subject.match(mergeSubject);
+    return merge ? `PR #${merge[1]} 合并` : subject;
+  }
+  return short(sha);
+}
+function versionTitle(sha, subject) {
+  return [subject, sha].filter(Boolean).join(" · ") || "—";
+}
 const date = (value) => {
   const d = new Date(value);
   return value && !isNaN(d)
@@ -117,16 +128,17 @@ function renderRuns() {
     const title = el(
       "strong",
       "run-id",
-      `${date(run.startedAt)} · ${short(run.candidate)}`,
+      `${date(run.startedAt)} · ${versionName(run.candidate, run.candidateSubject)}`,
     );
-    title.title = run.id || run.key;
+    title.title = [run.id || run.key, versionTitle(run.candidate, run.candidateSubject)].join(" · ");
     const meta = el("div", "run-meta");
     meta.append(el("span", "status-dot"), el("span", "", name(run.status)));
     const revisions = el(
       "div",
       "run-revisions",
-      `${short(run.base)}  →  ${short(run.candidate)}`,
+      `${versionName(run.base, run.baseSubject)} → ${versionName(run.candidate, run.candidateSubject)}`,
     );
+    revisions.title = `${versionTitle(run.base, run.baseSubject)} → ${versionTitle(run.candidate, run.candidateSubject)}`;
     b.append(top, title, meta, revisions);
     b.addEventListener("click", () => selectRun(run.key));
     return b;
@@ -256,10 +268,10 @@ function renderCompareControl() {
     .filter((r) => r.key !== state.key)
     .forEach((r) => {
       const option = new Option(
-        `${date(r.startedAt)} · ${short(r.candidate)} · ${name(r.source)}`,
+        `${date(r.startedAt)} · ${versionName(r.candidate, r.candidateSubject)} · ${name(r.source)}`,
         r.key,
       );
-      option.title = r.id || r.key;
+      option.title = [r.id || r.key, versionTitle(r.candidate, r.candidateSubject)].join(" · ");
       options.push(option);
     });
   replace(select, ...options);
@@ -308,13 +320,15 @@ $("compare-run").addEventListener("change", (e) => {
 });
 function renderHeader() {
   const m = state.data.manifest || {};
+  const row = state.runs.find((r) => r.key === state.key) || {};
+  const candidateSha = m.revisions?.candidate || m.sides?.candidate?.commit;
   const head = el("div", "run-header");
   const left = el("div");
   left.append(
     el(
       "h2",
       "",
-      `${date(m.startedAt)} · ${short(m.revisions?.candidate || m.sides?.candidate?.commit)}`,
+      `${date(m.startedAt)} · ${versionName(candidateSha, row.candidateSubject)}`,
     ),
     el(
       "p",
@@ -322,17 +336,21 @@ function renderHeader() {
       `${name(state.data.source)}记录  ·  ${name(m.status)}`,
     ),
   );
-  left.querySelector("h2").title = m.id || state.key;
+  left.querySelector("h2").title = [m.id || state.key, versionTitle(candidateSha, row.candidateSubject)].join(" · ");
   const pair = el("div", "revision-pair");
   for (const [key, title] of [
     ["base", "基准版本"],
     ["candidate", "候选版本"],
   ]) {
+    const sha = m.revisions?.[key] || m.sides?.[key]?.commit;
+    const subject = key === "base" ? row.baseSubject : row.candidateSubject;
     const item = el("div", "revision");
     item.append(
       el("span", "", title),
-      code(short(m.revisions?.[key] || m.sides?.[key]?.commit)),
+      el("strong", "revision-name", versionName(sha, subject)),
+      code(short(sha)),
     );
+    item.title = versionTitle(sha, subject);
     pair.append(item);
     if (key === "base") pair.append(el("span", "arrow", "→"));
   }

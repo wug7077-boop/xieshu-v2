@@ -71,6 +71,8 @@ test('lists safe rows and reads local captured events after digest verification'
   assert.equal(result.runs.length, 1);
   assert.deepEqual(result.warnings, []);
   assert.equal(result.runs[0].source, 'local');
+  assert.equal(result.runs[0].baseSubject, null);
+  assert.equal(result.runs[0].candidateSubject, null);
   assert.match(result.runs[0].key, /^[a-f0-9]{32}$/);
   assert.equal(JSON.stringify(result).includes('secret@example.test'), false);
   const read = await ctx.catalog.read(result.runs[0].key);
@@ -175,6 +177,27 @@ test('ignores manifest symlinks that escape the run directory', async t => {
   const result = await ctx.catalog.list();
   assert.deepEqual(result.runs, []);
   assert.ok(result.warnings.includes('local-manifest-invalid'));
+});
+
+test('labels list rows with commit subjects and falls back to null when unavailable', async t => {
+  const ctx = await setup();
+  t.after(() => rm(ctx.temp, { recursive: true, force: true }));
+  const commit = async (message, content) => {
+    await writeFile(path.join(ctx.repository, 'note.txt'), content);
+    await git(ctx.repository, 'add', '.');
+    await git(ctx.repository, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', message);
+    return (await git(ctx.repository, 'rev-parse', 'HEAD')).stdout.trim();
+  };
+  const base = await commit('基线：初始版本', '1');
+  const candidate = await commit('候选：返修发布等待核对', '2');
+  await writeFile(
+    path.join(ctx.roots[0], id, 'manifest.json'),
+    JSON.stringify(fixtureManifest(ctx.capture, { revisions: { base, candidate } })),
+  );
+  const [row] = (await ctx.catalog.list()).runs;
+  assert.equal(row.baseSubject, '基线：初始版本');
+  assert.equal(row.candidateSubject, '候选：返修发布等待核对');
+  assert.equal(JSON.stringify(row).includes('secret@example.test'), false);
 });
 
 test('ignores missing roots and reports an empty archive cleanly', async t => {

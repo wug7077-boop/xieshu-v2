@@ -12,6 +12,7 @@ const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate
 const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
 const SHA = /^[0-9a-f]{40}$/i;
+const MAX_SUBJECT = 160;
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -23,6 +24,13 @@ function boundedString(value, max = 200) {
 
 function safeStatus(value) {
   return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,39}$/i.test(value) ? value : 'unknown';
+}
+
+// Commit subjects are display text from the repository, not trusted tokens.
+function safeSubject(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return text ? text.slice(0, MAX_SUBJECT) : null;
 }
 
 function listSummary(manifest, fallbackId) {
@@ -58,6 +66,20 @@ export function createCatalog({ roots = [], repository } = {}) {
   if (typeof repository !== 'string' || !path.isAbsolute(repository)) throw new TypeError('repository must be an absolute path');
   let indexByKey;
   let refreshPromise;
+  const subjectBySha = new Map();
+
+  // Display names are best-effort: a commit missing from this clone keeps its SHA.
+  async function commitSubject(sha) {
+    if (typeof sha !== 'string' || !SHA.test(sha)) return null;
+    if (subjectBySha.has(sha)) return subjectBySha.get(sha);
+    let subject = null;
+    try {
+      const { stdout } = await execFile('git', ['-C', repository, 'show', '-s', '--format=%s', sha], { maxBuffer: 64 * 1024 });
+      subject = safeSubject(stdout);
+    } catch {}
+    subjectBySha.set(sha, subject);
+    return subject;
+  }
 
   async function snapshot() {
     const warnings = [];
@@ -137,7 +159,12 @@ export function createCatalog({ roots = [], repository } = {}) {
 
   async function list() {
     const { entries, warnings } = await refreshIndex();
-    return { runs: entries.map(({ key, id, startedAt, status, base, candidate, source }) => ({ key, id, startedAt, status, base, candidate, source })), warnings };
+    const runs = await Promise.all(entries.map(async ({ key, id, startedAt, status, base, candidate, source }) => ({
+      key, id, startedAt, status, base, candidate, source,
+      baseSubject: await commitSubject(base),
+      candidateSubject: await commitSubject(candidate),
+    })));
+    return { runs, warnings };
   }
 
   async function read(key) {

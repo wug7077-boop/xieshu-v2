@@ -236,7 +236,9 @@ h1 span {
   display: block;
   font-size: 12px;
   margin: 10px 0 8px;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .run-meta,
 .run-revisions {
@@ -250,8 +252,10 @@ h1 span {
   background: #82b897;
 }
 .run-revisions {
-  font-family: monospace;
   margin-top: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .content {
   padding: 27px;
@@ -297,6 +301,13 @@ h1 span {
 .revision span {
   font-size: 10px;
   color: #94a29b;
+}
+.revision-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
 }
 .revision code {
   font-size: 12px;
