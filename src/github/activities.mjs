@@ -96,7 +96,7 @@ function boundPull(pr, input, context) {
 async function readPull(pr, input, context) {
   check(Number.isSafeInteger(pr) && pr > 0, 'PR 编号无效');
   const pull = await api(context.repository, 'pulls/' + pr);
-  check(boundPull(pull, input, context), 'PR 与受信任仓库、分支或原流程不符');
+  check(pull?.number === pr && boundPull(pull, input, context), 'PR 与受信任仓库、分支或原流程不符');
   return pull;
 }
 
@@ -107,7 +107,15 @@ function pullBody(input, sha, context, issue) {
     `## Merge Danger\n合并会把候选提交 ${sha} 写入 ${context.base}；仅在该 workflow/job 对此 SHA 成功且取得匹配的人工批准后合并。${issueLine}`;
 }
 
-export async function publishCandidate(input, sha) {
+async function remoteBranchHead(git, url, ref) {
+  const result = await git('ls-remote', '--refs', url, ref);
+  if (!result) return null;
+  const head = result.slice(0, 40);
+  check(hex(head) && result === head + '\t' + ref, '无法核实远端分支');
+  return head;
+}
+
+export async function publishCandidate(input, sha, repair) {
   const context = await trustedContext(input, sha);
   const { project, repository, branch, base, url, git, gitRaw } = context;
   const issue = validateIssue(input.issue);
@@ -129,19 +137,41 @@ export async function publishCandidate(input, sha) {
     title = observedIssue.title;
   }
 
-  const query = new URLSearchParams({ state: 'all', head: repository.split('/')[0] + ':' + branch, base });
-  const list = await api(repository, 'pulls?' + query);
-  check(Array.isArray(list) && list.length <= 1 && (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')), '原 PR 已关闭或分支已被占用');
-  await git('push', url, sha + ':refs/heads/' + branch);
-  let pr = list[0];
+  let pr;
+  if (repair !== undefined) {
+    check(Number.isSafeInteger(repair?.pr) && repair.pr > 0 && hex(repair.previousSha) && repair.previousSha !== sha, '返修缺少原 PR 或失败候选');
+    pr = await readPull(repair.pr, input, context);
+    check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
+    await git('merge-base', '--is-ancestor', repair.previousSha, sha);
+  } else {
+    const query = new URLSearchParams({ state: 'all', head: repository.split('/')[0] + ':' + branch, base });
+    const list = await api(repository, 'pulls?' + query);
+    check(Array.isArray(list) && list.length <= 1 && (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')), '原 PR 已关闭或分支已被占用');
+    pr = list[0];
+  }
+  const ref = 'refs/heads/' + branch;
+  const remote = await remoteBranchHead(git, url, ref);
+  const previousHead = repair?.previousSha ?? pr?.head.sha;
+  if (repair && remote === sha && pr.head.sha === sha) return { pr: pr.number, head: sha };
+  if (remote !== sha) {
+    check(pr ? remote === previousHead && pr.head.sha === remote : remote === null, '远端分支与原 PR 候选不符');
+    await git('push', url, sha + ':' + ref);
+  }
   if (!pr) {
     pr = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
       '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
     if (process.env.PILOT_LOSE_CREATE_REPLY === '1') throw new Error('试点故障注入：托管端建 PR 后丢失响应');
   }
-  const confirmed = await readPull(pr.number, input, context);
-  check(confirmed.state === 'open' && confirmed.head.sha === sha, '未能回读原 PR 和候选');
-  return { pr: confirmed.number, head: sha };
+  // Git can already serve the new ref while the bound PR still reports its previous head.
+  // Only that known predecessor is safe to wait for. Each retry below is a read.
+  for (let attempt = 1; ; attempt += 1) {
+    const confirmed = await readPull(pr.number, input, context);
+    check(confirmed.state === 'open', '原 PR 已关闭');
+    if (confirmed.head.sha === sha) return { pr: pr.number, head: sha };
+    check(confirmed.head.sha === previousHead && attempt < 5,
+      `未能回读原 PR 和候选，PR #${pr.number} 当前为 ${confirmed.head.sha}，预期 ${sha}`);
+    await new Promise(resolve => setTimeout(resolve, attempt * 250));
+  }
 }
 
 export async function inspectCandidate(input, pr, sha) {

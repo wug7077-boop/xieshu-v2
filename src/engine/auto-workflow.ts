@@ -44,7 +44,7 @@ const readActivities = proxyActivities<{
   retry: { maximumAttempts: 1 },
 });
 const writeActivities = proxyActivities<{
-  publishCandidate(input: AutoInput, sha: string): Promise<{ pr: number; head: string }>;
+  publishCandidate(input: AutoInput, sha: string, repair?: { pr: number; previousSha: string }): Promise<{ pr: number; head: string }>;
   sendFeedback(input: AutoInput, feedback: Feedback): Promise<{ messageId: string }>;
   mergeCandidate(input: AutoInput & { approval: Approval }, pr: number, sha: string): Promise<{ mergeSha: string }>;
 }>({
@@ -159,7 +159,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.checkUrl = null;
       state.phase = 'publishing';
       try {
-        const published = await writeActivities.publishCandidate(input, candidate.sha);
+        const originalPr = state.pr !== null && patched('publish-repair-bound-pr-v1') ? state.pr : null;
+        const published = originalPr !== null
+          ? await writeActivities.publishCandidate(input, candidate.sha, { pr: originalPr, previousSha })
+          : await writeActivities.publishCandidate(input, candidate.sha);
+        if (originalPr !== null && published.pr !== originalPr) throw new Error('Repair was published to a different PR');
         if (!Number.isSafeInteger(published.pr) || published.pr < 1 || published.head !== candidate.sha) throw new Error('Published PR/head did not match candidate');
         state.pr = published.pr;
         state.phase = 'checking-ci';

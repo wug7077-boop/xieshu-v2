@@ -79,8 +79,10 @@ const activities = {
     const status = failed ? 'failed' : 'passed';
     return { status, head: candidateSha, checkUrl: `https://ci.example.invalid/${input.workflowId}/${candidateSha}`, summary: 'local mock verdict' };
   },
-  async publishCandidate(input, candidateSha) {
-    scenario(input.workflowId).published.push(candidateSha);
+  async publishCandidate(input, candidateSha, repair) {
+    const { published } = scenario(input.workflowId);
+    if (repair !== undefined) assert.deepEqual(repair, { pr: 42, previousSha: published.at(-1) });
+    published.push(candidateSha);
     return { pr: 42, head: candidateSha };
   },
   async sendFeedback(input, feedback) {

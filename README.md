@@ -58,6 +58,8 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 
 每个任务使用独立队列。重启时沿用同一任务 ID、Orca 创建回执、工单号（如有）和状态目录。启动器会核对项目清单摘要，只有与首次启动时相同才能恢复。工作区实际 HEAD、分支、会话和完成回报一致时才发布。首轮检查通过即等待人工批准，失败则将检查链接投递回原会话，默认允许一次修复。若外部写入结果不明，查看原生回执并核对原动作。
 
+返修沿用首次发布的 PR。Workflow 把原 PR 编号、失败 SHA 和修复 SHA 交给发布 Activity。Activity 核对绑定的工作树、远端分支和 PR。分支已是修复 SHA 时跳过推送。GitHub 暂时仍显示失败 SHA 时，Activity 最多读原 PR 五次。若出现第三个 SHA、PR 已关闭或最终仍未确认修复 SHA，流程进入 `reconciliation-required`，保留现场供操作员核对。
+
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
 当 `get` 显示 `awaiting-feedback-reconciliation`，反馈已经尝试发送，原 Workflow 正在等待回执核对。保持或重启同一个任务的 Worker，使用查询结果中的失败候选完整 SHA 执行：
