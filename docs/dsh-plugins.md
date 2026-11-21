@@ -1,6 +1,6 @@
 # DSH 插件开发架构
 
-V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cordis 服务连接插件。CLI、纯领域规则和 Temporal Workflow 保持各自的执行入口。三层交付的业务责任见[三层架构](architecture.md)。首个可运行实例是本地试验工作台。新增能力优先沿用下面已经验证的接口。
+V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cordis 服务连接插件。CLI、纯领域规则和 Temporal Workflow 保持各自的执行入口。宿主与交付流程的职责归属见[技术栈与架构约束](architecture.md#技术栈与架构约束)。首个可运行实例是本地试验工作台。新增能力优先沿用下面已经验证的接口。
 
 ## 一个请求怎样走过工作台
 
@@ -23,7 +23,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 能力需要由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口。是否拆包取决于是否存在这个独立的装配需求。 |
 | 要向 Orca 或 GitHub 写入，或等待批准、超时和恢复 | 改对应的 Activity、适配器或 Temporal Workflow。一个交付实例只有一个流程决定下一步。插件卸载只结束它在宿主中持有的资源。 |
 
-例如，要在返修场景展示“反馈已发送、回执丢失”，产品的发送权仍归原适配器。让试验夹具采集原操作的观察结果，由分层投影将它关联到反馈 Activity 的事件号，现有记录服务和工作台即可提供回读。这一项是后续建议。[试验夹具](../test/integration/measured-activities.mjs) · [四场景驱动](../test/integration/auto-workflow.integration.cjs) · [实施进度](progress.md#下一步建议)
+返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../test/integration/measured-activities.mjs) · [四场景驱动](../test/integration/auto-workflow.integration.cjs) · [实施进度](progress.md)
 
 ## 如何装配
 

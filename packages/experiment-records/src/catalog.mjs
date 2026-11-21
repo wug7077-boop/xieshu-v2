@@ -148,7 +148,12 @@ export function createCatalog({ roots = [], repository } = {}) {
   async function capture(key, side, scenario) {
     const { capture: value } = await loadCapture(key, side, scenario);
     if (!value) throw httpError(409, 'capture history is unavailable');
-    return { history: value.history, state: value.state, adapterObservations: value.adapterObservations };
+    return {
+      history: value.history,
+      state: value.state,
+      adapterObservations: value.adapterObservations,
+      recoveryObservations: value.recoveryObservations,
+    };
   }
 
   async function event(key, side, scenario, eventId) {
@@ -224,12 +229,22 @@ function safeEvent(source) {
     if (scheduled !== undefined && /^\d+$/.test(String(scheduled))) event.scheduledEventId = String(scheduled);
     const type = attrs.activityType?.name ?? attrs.activityType;
     if (boundedString(type)) event.activityType = type;
+    if (['fixture-publish-ambiguous-first', 'fixture-publish-ambiguous-resumed'].includes(attrs.identity)) {
+      event.worker = attrs.identity;
+    }
     const attempt = attrs.attempt;
     if (Number.isSafeInteger(Number(attempt)) && Number(attempt) >= 0) event.attempt = Number(attempt);
+    if (source.eventType === 'EVENT_TYPE_ACTIVITY_TASK_FAILED' &&
+        attrs.failure?.message === 'simulated feedback sent but acknowledgement was lost') {
+      event.failure = 'simulated-feedback-acknowledgement-lost';
+    }
     const outcome = attrs.result?.payloads?.[0]?.data;
     if (typeof outcome === 'string') {
       try {
         const decoded = JSON.parse(Buffer.from(outcome, 'base64').toString('utf8'));
+        if (source.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED' && typeof decoded?.phase === 'string') {
+          event.phase = safeStatus(decoded.phase);
+        }
         if (typeof decoded?.verdict === 'string') event.verdict = safeStatus(decoded.verdict);
         if (typeof decoded?.state === 'string') event.state = safeStatus(decoded.state);
         if (Number.isSafeInteger(decoded?.pr) && decoded.pr > 0) event.pr = decoded.pr;

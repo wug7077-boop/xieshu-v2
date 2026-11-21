@@ -18,7 +18,7 @@
 
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/dsh-plugins.md)。
 - [当前实施进度](docs/progress.md)列出已验收的产品基线、真实试点、自动归档和下一项建议。
-- [三层架构与旧仓业务规则](docs/architecture.md)说明事实由谁持有，以及哪些 V1 规则已进入 V2、哪些仍可复用。
+- [技术栈与架构约束](docs/architecture.md#技术栈与架构约束)规定运行环境、三层职责和 DSH 装配边界，并索引可复用的 V1 业务规则。
 - [三层重设计原提案](docs/history/redesign-proposal.md)保留选型依据、上游代码和四阶段验收条件。[首个单 PR 试点](docs/history/single-pr-pilot.md)和[流程调试模块评估](docs/history/flow-debug-assessment.md)记录了最初的实测与设计取舍。
 
 ## 开发与验证
@@ -60,7 +60,7 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际调用候选读取适配器和候选合并门禁。外部读写使用本地试验数据，覆盖首次通过、反馈修复、重复候选和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
+在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际调用 Orca 候选读取与反馈发送适配器、候选合并门禁。外部读写使用本地试验数据，覆盖首次通过、反馈修复、重复候选和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
 
 ## 每次迭代的流程试验
 
@@ -70,7 +70,7 @@ npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/produc
 npm run experiment -- --base <基线提交> --candidate <候选提交>
 ```
 
-每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。新的试验会调用受测版本的候选读取适配器和合并门禁，记录实际读取及规则返回。实际交付仍由产品入口执行。
+每次试验从 Git 导出两版源码，为每一版安装其锁定的依赖，使用同一份试验驱动启动独立的本地 Temporal 服务。固定场景覆盖首绿、返修、重复候选和反馈结果不确定。两侧完整历史、查询结果和执行日志按场景保存。外部 Orca 和 GitHub 响应、人工批准输入及合并写入使用本地试验数据。结果待核对场景保存反馈 Activity 的观察、模拟传输次数和 Worker 重启后的核对记录。工作台可从这些步骤回读对应的 Temporal 事件。实际交付仍由产品入口执行。
 
 报告列出产品提交、工作流及依赖锁摘要、试验驱动版本、Worker 构建、业务步骤与对应历史事件。先看各场景的首处分叉，再用事件编号核对原始记录。缺少可比较历史时会显示原因。一侧已有工作流但场景失败，命令返回非零并保留已取得的证据。基线还没有该工作流时可以为候选建立首份记录。
 

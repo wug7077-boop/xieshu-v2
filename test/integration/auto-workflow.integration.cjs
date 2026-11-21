@@ -53,7 +53,7 @@ async function waitForServer(port) {
   throw new Error(`Timed out waiting for local Temporal CLI; port=${port}; cli=${process.env.TEMPORAL_CLI || 'temporal'}`);
 }
 function scenario(id) {
-  if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0, observations: {} });
+  if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0, observations: {}, recoveryObservations: [], transportLedger: new Map() });
   return scenarios.get(id);
 }
 const activities = {
@@ -80,9 +80,20 @@ const activities = {
     return { pr: 42, head: candidateSha };
   },
   async sendFeedback(input, feedback) {
-    scenario(input.workflowId).feedback.push({ ...feedback });
-    if (input.workflowId === 'publish-ambiguous') throw new Error('mock write committed but acknowledgement was lost');
-    return { messageId: `mock-${scenario(input.workflowId).feedback.length}` };
+    const s = scenario(input.workflowId);
+    s.feedback.push({ ...feedback });
+    const observations = s.observations[activityInfo().activityId] = [];
+    try {
+      return await (await adapters).observedFeedback(input, feedback, observations, s.transportLedger, {
+        phase: 'initial', loseAcknowledgement: input.workflowId === 'publish-ambiguous',
+      });
+    } catch (error) {
+      if (s.restartGate) {
+        s.restartGate.committed.resolve({ activityId: activityInfo().activityId, error });
+        await s.restartGate.release.promise;
+      }
+      throw error;
+    }
   },
   async mergeCandidate(args, pr, candidateSha) {
     const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];
@@ -91,12 +102,13 @@ const activities = {
   },
 };
 
-async function startWorker(id) {
+async function startWorker(id, identity = `fixture-${id}-first`) {
   const taskQueue = `xieshu-v2-${id}`;
   const native = await NativeConnection.connect({ address: temporalAddress });
-  const worker = await Worker.create({ connection: native, taskQueue, workflowsPath: workflowPath, activities });
+  const worker = await Worker.create({ connection: native, taskQueue, workflowsPath: workflowPath, activities, identity });
   const runPromise = worker.run();
   return {
+    identity,
     async stop() {
       worker.shutdown();
       await runPromise;
@@ -105,7 +117,7 @@ async function startWorker(id) {
   };
 }
 function input(id) {
-  return { workflowId: id, repository: 'local/mock', branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-test', sessionId: id, baseSha, maxRepairs: 1 };
+  return { workflowId: id, repository: 'local/mock', branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
 }
 async function startWorkflow(id) {
   return client.workflow.start('autoSinglePr', { workflowId: id, taskQueue: `xieshu-v2-${id}`, args: [input(id)] });
@@ -174,7 +186,7 @@ async function readCaptureSnapshot(capture) {
 async function saveCapture(id, verdict, snapshot, errorText) {
   if (!captureDir) return;
   await fs.mkdir(captureDir, { recursive: true });
-  const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations };
+  const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations, recoveryObservations: scenario(id).recoveryObservations };
   if (errorText) artifact.error = errorText.slice(0, 1000);
   await fs.writeFile(path.join(captureDir, `${id}.json`), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
 }
@@ -250,6 +262,7 @@ async function main() {
   const port = await pickPort();
   temporalAddress = `127.0.0.1:${port}`;
   scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'auto-single-pr-temporal-'));
+  process.env.V2_RECEIPT_DIR = path.join(scratch, 'receipts');
   server = spawn(temporalCli, ['server', 'start-dev', '--headless', '--port', String(port), '--db-filename', path.join(scratch, 'temporal.sqlite')], { stdio: 'ignore' });
   server.once('error', error => { serverError = error; });
   await waitForServer(port);
@@ -286,18 +299,77 @@ async function main() {
   }, { drillCleanup: true });
 
   await run('publish-ambiguous', 'ambiguous feedback write is not repeated and requires reconciliation', async capture => {
-    capture.worker = await startWorker('publish-ambiguous');
-    capture.handle = await startWorkflow('publish-ambiguous');
-    const state = await waitFor(capture.handle, s => s.phase === 'reconciliation-required', capture);
-    assert.equal(scenario('publish-ambiguous').feedback.length, 1);
-    assert.equal(state.phase, 'reconciliation-required');
+    const id = 'publish-ambiguous';
+    const s = scenario(id);
+    s.restartGate = { committed: Promise.withResolvers(), release: Promise.withResolvers() };
+    capture.worker = await startWorker(id);
+    const firstIdentity = capture.worker.identity;
+    const resumedIdentity = `fixture-${id}-resumed`;
+    let timer, activityId;
+    try {
+      capture.handle = await startWorkflow(id);
+      // Hold the failed Activity response until the first Worker stops polling.
+      const committed = await Promise.race([s.restartGate.committed.promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out waiting for committed feedback')), 30000);
+      })]);
+      assert.match(committed.error.message, /simulated feedback sent but acknowledgement was lost/);
+      activityId = committed.activityId;
+      const stopping = capture.worker.stop();
+      s.restartGate.release.resolve();
+      await stopping;
+      capture.worker = null;
+    } finally {
+      clearTimeout(timer);
+      s.restartGate.release.resolve();
+    }
+    capture.worker = await startWorker(id, resumedIdentity);
+    const state = await waitFor(capture.handle, value => value.phase === 'reconciliation-required', capture);
+    capture.result = await capture.handle.result();
+    const { events } = historyJson(await capture.handle.fetchHistory());
+    const tasks = events.filter(e => e.workflowTaskCompletedEventAttributes);
+    const failure = events.find(e => e.activityTaskFailedEventAttributes);
+    assert.equal(failure.activityTaskFailedEventAttributes.identity, firstIdentity);
+    assert.equal(tasks.at(-1).workflowTaskCompletedEventAttributes.identity, resumedIdentity);
+    assert.equal(events.filter(e => e.activityTaskScheduledEventAttributes?.activityType?.name === 'sendFeedback').length, 1);
+    assert.equal(s.feedback.length, 1);
+    const [feedback] = s.feedback;
+    assert.equal(feedback.sha, sha.ambiguous);
+    assert.equal(feedback.key, `${id}:${sha.ambiguous}:https://ci.example.invalid/${id}/${sha.ambiguous}`);
+    const ledgerKey = `${id}\0${feedback.key}`;
+    const sent = s.transportLedger.get(ledgerKey);
+    assert.equal(sent.sessionId, input(id).sessionId);
+    assert.equal(sent.sendCount, 1);
+    const pending = s.observations[activityId].at(-1).output;
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.operationId, sent.operationId);
+    const common = { workerRestarted: true, phase: state.phase, activityId, operationId: sent.operationId,
+      resumedTaskEventId: tasks.at(-1).eventId };
+    s.recoveryObservations.push({
+      title: '重启 Worker 并回放原执行', operationKey: feedback.key,
+      output: { ...common, status: pending.status, sendCount: sent.sendCount },
+    });
+
+    // This explicit readback exercises the original adapter outside the closed Workflow.
+    const details = [];
+    const recovered = await (await adapters).observedFeedback(input(id), feedback, details, s.transportLedger, { phase: 'post-restart' });
+    const after = details.at(-1).output;
+    assert.equal(recovered.messageId, sent.messageId);
+    assert.equal(after.historyMessageMatched, true);
+    assert.equal(after.operationId, sent.operationId);
+    assert.equal(after.sendCount, 1);
+    assert.equal(after.status, 'complete');
+    s.recoveryObservations.push({
+      title: '沿原操作键核对反馈回执', operationKey: feedback.key, details,
+      output: { ...common, sendCountBefore: sent.sendCount, sendCount: after.sendCount, status: after.status,
+        messageIdMatched: after.historyMessageMatched },
+    });
   });
 
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
     process.exitCode = 1;
   } else {
-    console.log('PASS local Temporal integration (measured candidate adapter and merge gate, simulated external IO)');
+    console.log('PASS local Temporal integration (measured Orca candidate/feedback adapters and merge gate, simulated external IO)');
   }
 }
 

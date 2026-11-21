@@ -15,12 +15,24 @@
 
 基线通过 59 项自动化测试。推入 `main` 后，GitHub 用推送前后的提交对照，四个场景的业务步骤及结果一致。GitHub 自动将报告追加到 `experiment-history`；归档的 manifest 和 HTML 已逐字节与 Actions 产物核对。工作台从归档回读到返修场景的 64 个事件和 22 个内部步骤。[基线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44864990159) · [自动归档运行](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44865077325) · [永久记录](https://github.com/wug7077-boop/xieshu-v2/tree/9eb45007ea021e0d50c0787c86ae83a04f92ce23/runs/36b967b2ab09c13a4f6bb16c4e64197d5291e1d7/44864990159-1)
 
+## 本地候选验收 · 反馈回执丢失 · 2026-11-21
+
+本轮以 PR #7 合入后的 `82c5658e13f5cc1e5147109ced82eca98ca82e7b` 为基准，候选与试验驱动均为 `16f40e42aa5fa9ba4e80877f5aa94d1b70239153`。本地 `npm test` 通过 60 项。对照轮次 `2026-11-21T05-13-48-955Z-0bf988dd` 在两个版本各执行四个场景，全部通过。[基准归档](https://github.com/wug7077-boop/xieshu-v2/blob/f0f5a8a1c592b6d10aac5fbcf9b4e2ed24d5aa09/runs/82c5658e13f5cc1e5147109ced82eca98ca82e7b/44866675465-1/manifest.json) · [本地工作台 · 结果待核对 · 模式层](http://127.0.0.1:4328/xieshu/experiments/?run=bcfe4fe7a2281cceee79b71d7d7e4a85&scenario=publish-ambiguous&layer=pattern)
+
+| 在工作台展开 | 本轮候选侧的观察 |
+|---|---|
+| 模式层「发送反馈终态」 | 第 1 次候选检查失败。#23 调度 `sendFeedback`，PR 为 42，失败 SHA 为 `eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee`。实际收件会话与任务绑定会话的指纹均为 `dd7df1164681`。模拟传输接受消息后丢失回执，计数为 1，操作指纹为 `e3d06d17610f`。适配器保存已尝试的 `pending` 记录，原 Worker 通过 #25 报告 Activity 失败。 |
+| 引擎层「重启 Worker 并回放原执行」 | 原 Worker 在反馈 Activity 上报结果前开始停机。替换 Worker 在同一队列接手同一执行，#28 带有新 Worker 的身份，#29 返回业务状态 `reconciliation-required`。原历史只有一次反馈调度。 |
+| 模式层「沿原操作键核对反馈回执」 | 夹具显式使用原输入和原键调用适配器。适配器从磁盘读到原发送意图，从绑定会话读到相同正文及消息 ID，并将本地回执写成 `complete`。模拟传输次数在核对前后均为 1。原工作流保留 #29 的终态。此核对是独立的试验观察，可从步骤内回读 #23、#25、#28 和 #29。 |
+
+**首次差异。** 两版运行同一驱动，四场景的业务步骤、终态及三层对照均一致，业务 `firstDifference` 均为 `null`。与旧归档 `44866675465-1` 的候选侧比较，首绿的模式层一致；返修、重复候选和结果待核对的模式层都在第 1 次候选的反馈终态 #25 首次出现取证粒度差异。旧归档使用模拟 Activity，新轮次运行真实反馈适配器并计数。实际传输和原会话历史均由本地 Orca 夹具提供。[本轮记录接口](http://127.0.0.1:4328/xieshu/experiments/api/runs/bcfe4fe7a2281cceee79b71d7d7e4a85)
+
+完整记录保存在共享 Git 目录下的 `experiments/2026-11-21T05-13-48-955Z-0bf988dd/`。版本及摘要见 `manifest.json`；两侧的 `base/publish-ambiguous.json` 和 `candidate/publish-ambiguous.json` 保存 Temporal 历史、适配器观察和重启核对结果。默认端口的 DSH 工作台已逐项展开候选步骤并回读四个关联事件。
+
 ## 试验能说明什么
 
-当前四场景实际运行 Temporal、受测版本的候选读取适配器和合并门禁。Git、Orca、GitHub 的外部响应及人工批准输入使用本地夹具。真实返修试点另有独立的 GitHub 证据。旧的精简归档只展示当时保存的业务摘要。调试模块最初提出的流程定义静态对比仍是设计资料；已交付的工作台聚焦实际执行轨迹。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+当前四场景实际运行 Temporal，并覆盖受测版本的 Orca 候选读取与反馈发送适配器及合并门禁。Git、Orca、GitHub 的外部响应及人工批准输入使用本地夹具。真实返修试点另有独立的 GitHub 证据。旧的精简归档只展示当时保存的业务摘要。调试模块最初提出的流程定义静态对比仍是设计资料；已交付的工作台聚焦实际执行轨迹。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
 
 ## 下一步建议
-
-优先补足返修反馈的试验证据。产品已有 Orca `sendFeedback` 适配器，固定场景的反馈发送仍由模拟 Activity 返回结果。建议在夹具中调用真实适配器，记录候选及原会话核对、发送意图和外部回执。验收时模拟“已发送、回执丢失”，重启 Worker 后核对同一操作的实际发送次数为一，并在工作台展开待核对的原因。[反馈适配器](../src/agents/orca.mjs) · [当前四场景](../test/integration/auto-workflow.integration.cjs)
 
 多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，仍按原提案的阶段出口单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
