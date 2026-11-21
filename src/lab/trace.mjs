@@ -111,13 +111,13 @@ function phaseOf(state) {
 }
 
 function verdictOf(verdict, phase, failedWorkflow, hasActivityFailure) {
+  if (failedWorkflow) return 'failed';
   const candidate = typeof verdict === 'string' ? RESULT_MAP.get(verdict.toLowerCase()) : null;
   if (candidate && candidate !== 'unknown') return candidate;
   if (phase === 'merged') return 'merged';
   if (phase === 'awaiting-approval') return 'passed';
   if (phase === 'repair-budget-exhausted') return 'repair-budget-exhausted';
   if (phase === 'reconciliation-required') return 'reconciliation-required';
-  if (failedWorkflow) return 'failed';
   if (hasActivityFailure) return 'failed';
   return 'unknown';
 }

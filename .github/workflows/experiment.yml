@@ -24,6 +24,7 @@ jobs:
     env:
       CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+      PR_ACTION: ${{ github.event.action || '' }}
       PUSH_BEFORE: ${{ github.event.before || '' }}
       DISPATCH_BASE: ${{ github.event.inputs.base || '' }}
     steps:
@@ -34,6 +35,17 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Fetch missing target commit for a PR
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            git -c 'credential.helper=!gh auth git-credential' fetch --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "$PR_BASE_SHA"
+          fi
 
       - name: Set up temporary Node 24
         uses: actions/setup-node@v4
@@ -60,11 +72,23 @@ jobs:
           }
 
           case "$GITHUB_EVENT_NAME" in
-            pull_request) base="$PR_BASE_SHA" ;;
-            push) base="$PUSH_BEFORE" ;;
+            pull_request)
+              base="$PR_BASE_SHA"
+              selection=pr-base
+              if [[ "$PR_ACTION" == synchronize && "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]]; then
+                if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                  base="$PUSH_BEFORE"
+                  selection=previous-pr-head
+                else
+                  selection=pr-base-previous-unavailable
+                fi
+              fi
+              ;;
+            push) base="$PUSH_BEFORE"; selection=before-push ;;
             workflow_dispatch)
+              selection=manual
               if [[ -n "$DISPATCH_BASE" ]]; then
-                base="$(git rev-parse --verify "${DISPATCH_BASE}^{commit}")"
+                base="$(git rev-parse --verify --end-of-options "${DISPATCH_BASE}^{commit}")"
               else
                 base="$(git rev-parse --verify 'HEAD^')"
               fi
@@ -74,7 +98,7 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "base control is not a full commit SHA" >&2; exit 1; }
           git cat-file -e "${base}^{commit}"
 
-          npm run experiment -- --base "$base" --out "$out"
+          XIESHU_BASE_SELECTION="$selection" npm run experiment -- --base "$base" --out "$out"
 
       - name: Preserve a minimal failure explanation
         if: always()

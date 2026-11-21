@@ -57,4 +57,4 @@ npm run experiment -- --base <基线提交> --candidate <候选提交>
 
 本地记录默认位于 `$(git rev-parse --path-format=absolute --git-common-dir)/experiments/`，同仓库的工作树共享，重跑产生独立目录。需要指定位置时传 `--out <新目录>`。其他平台可用 `TEMPORAL_CLI` 指向现有的兼容 CLI。运行未提交的流程改动前，请先提交一个本地候选，报告会精确绑定该提交。
 
-GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。PR 使用该次事件的 base/head，main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
+GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。

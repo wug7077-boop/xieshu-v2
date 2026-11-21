@@ -143,3 +143,16 @@ test('represents missing history or state as incomparable without exposing suppl
   assert.equal(projectScenario({ scenario: 'publish-green', state: { phase: 'future-safe-phase' }, history: { events: baseHistory() } }).phase, 'unrecognized:future-safe-phase');
   assert.equal(JSON.stringify(missingHistory).includes('bounded cleanup'), false);
 });
+
+test('uses a terminal workflow failure over a passed cleanup verdict without publishing its payload', () => {
+  const events = baseHistory();
+  add(events, 3, 'EVENT_TYPE_WORKFLOW_EXECUTION_FAILED', { failure: payload({ message: 'PRIVATE WORKFLOW ERROR' }) });
+  const trace = projectScenario({
+    scenario: 'publish-duplicate', verdict: 'passed', state: { phase: 'reconciliation-required' },
+    history: { events }, error: 'cleanup note',
+  });
+  assert.equal(trace.verdict, 'failed');
+  assert.equal(trace.errorKind, 'workflow-failure');
+  assert.equal(trace.steps.at(-1).outcome, 'workflow-failed');
+  assert.equal(JSON.stringify(trace).includes('PRIVATE WORKFLOW ERROR'), false);
+});

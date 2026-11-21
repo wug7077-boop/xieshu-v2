@@ -43,6 +43,9 @@ const manifest = {
 };
 if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(process.env.GITHUB_REPOSITORY ?? '') &&
     /^\d+$/.test(process.env.GITHUB_RUN_ID ?? '') && /^\d+$/.test(process.env.GITHUB_RUN_ATTEMPT ?? '')) {
+  if (['pr-base','previous-pr-head','pr-base-previous-unavailable','before-push','manual'].includes(process.env.XIESHU_BASE_SELECTION)) {
+    manifest.baseSelection = process.env.XIESHU_BASE_SELECTION;
+  }
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }

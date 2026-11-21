@@ -12,6 +12,9 @@ const labels = {
   'candidate-observed':'已取得候选',published:'已发布','ci-failed':'检查失败','ci-passed':'检查通过',
   delivered:'已投递','activity-failed':'活动执行失败','approval-accepted':'接受批准请求',
   approved:'批准操作完成', merged:'已合并','workflow-completed':'运行结束','final-state':'最终状态',
+  'approval-request':'批准请求','approval-update':'批准操作',accepted:'已受理',
+  'previous-pr-head':'该 PR 上一次提交','pr-base':'PR 目标分支',
+  'pr-base-previous-unavailable':'上一次提交不可用，采用 PR 目标分支','before-push':'推送前的提交',manual:'手工指定的对照',
   'reconciliation-required':'等待核对','awaiting-repair-candidate':'等待返修候选',
 };
 const text = value => String(value ?? '—').replace(/[&<>"']/g, char => ({
@@ -62,7 +65,8 @@ export function renderReport(manifest) {
 </style><main><h1>协枢 V2 迭代试验</h1>
 <p><strong>${display(manifest.status)}</strong> · ${text(manifest.startedAt)} · <a href="manifest.json">机器可读记录</a>${runLink}</p>
 <p>两版分别运行相同场景。Temporal 执行真实工作流，候选回报、GitHub 检查、反馈与批准由本地固定输入模拟。</p>
-<table><thead><tr><th>版本</th><th>产品提交</th><th>试验</th><th>流程文件摘要 / 说明</th></tr></thead><tbody>${revisions}</tbody></table>
+
+${manifest.baseSelection ? '<p>对照来源 · ' + display(manifest.baseSelection) + '</p>' : ''}<table><thead><tr><th>版本</th><th>产品提交</th><th>试验</th><th>流程文件摘要 / 说明</th></tr></thead><tbody>${revisions}</tbody></table>
 ${manifest.reason ? '<p>' + text(manifest.reason) + '</p>' : ''}<h2>场景轨迹</h2>${scenarios}
 <footer class="meta">事件编号仅在对应版本、对应场景的历史内有效。试验驱动提交 <code>${text(manifest.experimentCommit)}</code>。<br>${text(manifest.temporal ?? '')} · Node ${text(manifest.node)}</footer></main></html>`;
 }
