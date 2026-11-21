@@ -2,6 +2,12 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 首次建 PR 成功但回执丢失 · 开发验证 · 2026-11-22
+
+两个候选从主线 `0a79be429a0fbd6227b1cde51121f61dfe6e5545` 独立实现。主候选 `3a628ca1d8670e9d3d77ca00b752d05df47cd976` 的对照轮次为 `2026-11-21T20-29-53-425Z-9c19e692`。两侧各七个场景通过，原六项业务轨迹一致。新场景的首次差异出现在第 3 个业务步骤，基准在 #17 结束并要求人工核对，主候选在 #21 恢复同一 Run，等待找回首个 PR。
+
+在该轮次的 `candidate/create-pr-receipt-lost.json` 中，#13 对应模拟 GitHub 已创建 PR 但调用方没有收到回执，#25 是第一次查询为空，#36 确认原任务的 PR #51 和完整候选 SHA，#43 是这对 PR 和 SHA 的 CI 结果。传输记录包含一次推送、一次建 PR POST，重启后只有读取。该场景停在等待人工批准。工作台可从 #36 点回 #13，并切换到 Agent 详情查看原字段。原始捕获位于共享 Git 目录的 `experiments/<轮次>/` 下。[工作台阅读视图](http://127.0.0.1:4373/xieshu/experiments/?run=fac47d1a7ee8524198dcb30ee0b09bd4&scenario=create-pr-receipt-lost&view=flat)
+
 ## 合并已生效但回执丢失 · 产品 PR #21 · 2026-11-22
 
 第六个固定场景 `merge-receipt-lost` 让受测版本的合并适配器执行已获批准的合并。模拟 GitHub 先把 PR #42 标为已合并、写入传输记录，再丢弃响应。Temporal、适配器、领域判断、Worker 重启和两次交付 CLI 核对均实际执行。试验使用本地批准记录与模拟 GitHub 响应。[产品 PR #21](https://github.com/wug7077-boop/xieshu-v2/pull/21) · [只读核对命令](../README.md#单-pr-自动交付)
@@ -206,7 +212,7 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 试验能说明什么
 
-当前五个场景实际运行 Temporal，覆盖受测版本的 Orca 候选读取、反馈发送和合并门禁。返修发布回读场景另运行受测 GitHub 适配器，用临时 Git 远端执行修复提交的推送。Orca 与 GitHub 外部响应、批准和合并使用试验夹具。真实返修试点另有独立的 GitHub 证据。旧的精简归档只展示当时保存的业务摘要。调试模块最初提出的流程定义静态对比仍是设计资料；已交付的工作台聚焦实际执行轨迹。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+七个固定场景都运行 Temporal。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
 
 ## 下一步建议
 
