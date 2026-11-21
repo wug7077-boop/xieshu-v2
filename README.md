@@ -18,7 +18,7 @@
 
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/dsh-plugins.md)。
 - [当前实施进度](docs/progress.md)列出已验收的产品基线、真实试点、自动归档和下一项建议。
-- [三层架构与旧仓业务规则](docs/architecture.md)说明事实由谁持有，以及哪些 V1 规则已进入 V2、哪些仍可复用。
+- [技术栈与架构约束](docs/architecture.md#技术栈与架构约束)规定运行环境、三层职责和 DSH 装配边界，并索引可复用的 V1 业务规则。
 - [三层重设计原提案](docs/history/redesign-proposal.md)保留选型依据、上游代码和四阶段验收条件。[首个单 PR 试点](docs/history/single-pr-pilot.md)和[流程调试模块评估](docs/history/flow-debug-assessment.md)记录了最初的实测与设计取舍。
 
 ## 开发与验证

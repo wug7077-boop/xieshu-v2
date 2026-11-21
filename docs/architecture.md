@@ -2,15 +2,21 @@
 
 本页维护 V2 架构约定与可复用的 V1 规则。职责或实现边界改变时，随代码更新对应条目。验收结果和待办由[实施进度](progress.md)维护，早期选型依据见[重设计原提案](history/redesign-proposal.md)。
 
+## 技术栈与架构约束
+
+V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Workflow 与 Activity**。**DSH 与 Cordis** 为需要宿主的能力装配插件。新增能力按下表确定归属，同一任务由一个 Workflow 推进。
+
+运行环境采用 Node.js 和 npm workspaces。CLI、适配器及领域模块使用 JavaScript ES 模块，Workflow 使用 TypeScript 和 Temporal TypeScript SDK。根包要求 Node.js 24 及以上，工作台插件要求 24.9 及以上。依赖版本以包清单和锁文件为准，DSH 宿主兼容版本以插件包的 `engines.dsh` 和 peer 依赖为准。[根包清单](../package.json) · [依赖锁](../package-lock.json) · [工作台插件清单](../packages/experiment-workbench/package.json)
+
 | 层 | 谁持有事实 | 协枢的职责 |
 |---|---|---|
-| 模式 | Orca 持有工作树、结构化会话及消息投递回执 | 绑定已派发的工作区和会话，将提交回报及失败反馈关联到原任务 |
-| 领域 | Git、GitHub Actions、人工决定和可信检查分别持有外部事实 | 核对仓库、PR、候选 SHA、验收范围及授权。检查过 H1 不授予 H2 的合并权 |
-| 引擎 | Temporal 持有 Workflow 历史、运行阶段、等待与恢复 | 在 Workflow 中决定下一步，通过 Activity 执行外部读写，保留原操作的稳定标识 |
+| 模式 | Orca 持有工作树、结构化会话及消息投递回执 | 任务绑定一个工作树和一个会话。从原会话读取候选，将失败候选及检查证据送回同一会话 |
+| 领域 | Git、GitHub Actions、人工决定和可信检查分别持有外部事实 | 领域模块根据显式输入判断业务动作。合并授权必须匹配仓库、PR 和完整候选 SHA，候选变化时重新核对检查与批准 |
+| 引擎 | Temporal 持有 Workflow 历史、运行阶段、等待与恢复 | Workflow 根据领域判断推进任务。Activity 及其适配器执行外部读写。写入回执不明时，沿原操作键核对 |
 
 选型优先复用满足验收条件的已有组件。许可证随上游来源记录，候选范围包括 Apache-2.0 及其他许可证的实现。
 
-当前复用 Orca，直到第一个实际任务需要在没有 Orca 的主机上运行时再接入 ACP。产品仓库维护一套构建和 CI。v1 继续服务已有任务，本仓库独立发布；每个任务只有一个控制写入的工作流。
+当前复用 Orca，首个实际任务确需脱离 Orca 运行时再评估 ACP。产品仓库维护一套构建和 CI。v1 继续服务已有任务，本仓库独立发布；每个任务只有一个控制写入的工作流。
 
 每次合并均以仓库、PR 和候选对应的人工决定为准。运行 `npm test` 会重放脱敏的 78 事件历史，验证既有工作流的兼容性。[回归测试](../test/replay-history.test.mjs) · [首轮验收记录](history/single-pr-pilot.md)
 
@@ -26,7 +32,9 @@
 
 ## DSH 插件装配
 
-DSH 负责装配宿主能力。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。交付 CLI 和试验 CLI 均可独立运行。插件怎样选择落点、注入服务、释放资源和验证配置，见 [DSH 开发架构](dsh-plugins.md)。
+DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。插件落点、服务注入、资源释放和配置验证见 [DSH 开发架构](dsh-plugins.md)。
+
+交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台复用试验 CLI 启动试验，通过记录服务回读结果。[交付入口](../bin/run-task.mjs) · [试验入口](../bin/experiment.mjs) · [工作台启动试验](../packages/experiment-records/src/local-experiment.mjs)
 
 ## 旧仓仍可复用的业务规则
 
