@@ -1,0 +1,16 @@
+{
+  "repository": "wug7077-boop/xieshu-v2",
+  "baseBranch": "feat/orca-feedback",
+  "workflow": "check.yml",
+  "job": "delivery-checks",
+  "allowedPaths": [
+    "README.md",
+    "bin/run-task.mjs",
+    "profiles/pilot.json",
+    "profiles/product.json",
+    "src/domain/project.mjs",
+    "src/github/activities.mjs",
+    "test/product-profile.test.mjs",
+    "test/project.test.mjs"
+  ]
+}

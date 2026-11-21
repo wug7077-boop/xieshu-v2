@@ -2,128 +2,193 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
+import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
 const exec = promisify(execFile);
-const repository = 'wug7077-boop/xieshu-v2-pilot';
-const branch = process.env.PILOT_BRANCH || 'pilot/single-pr';
-const base = 'main';
+const BUILTIN_PILOT = parseProject({
+  repository: 'wug7077-boop/xieshu-v2-pilot',
+  baseBranch: 'main',
+  workflow: 'pilot.yml',
+  job: 'candidate-test',
+  allowedPaths: ['sum.mjs', 'test/sum.test.mjs', 'test/sum-all.test.mjs', 'test/sumAll.test.mjs'],
+});
+const BUILTIN_PILOT_DIGEST = projectDigest(BUILTIN_PILOT);
 const hex = value => /^[a-f0-9]{40}$/.test(value ?? '');
-const url = 'https://github.com/' + repository + '.git';
-const marker = id => '<!-- xieshu-v2-pilot ' + id + ' -->';
+const project = process.env.XIESHU_PROJECT_SNAPSHOT
+  ? parseProject(JSON.parse(process.env.XIESHU_PROJECT_SNAPSHOT))
+  : BUILTIN_PILOT;
+const digest = projectDigest(project);
+
 
 function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 
 async function run(program, args, cwd) {
-  const {stdout} = await exec(program, args, {cwd, timeout:45_000, maxBuffer:2_000_000});
+  const { stdout } = await exec(program, args, { cwd, timeout: 45_000, maxBuffer: 2_000_000 });
   return stdout.trim();
 }
 
-function api(endpoint, ...args) {
-  return run('gh', ['api', '--hostname', 'github.com', 'repos/' + repository + '/' + endpoint, ...args]).then(JSON.parse);
+// Preserve every byte emitted by git: filenames may start/end with whitespace.
+async function runRaw(program, args, cwd) {
+  const { stdout } = await exec(program, args, { cwd, timeout: 45_000, maxBuffer: 2_000_000, encoding: 'utf8' });
+  return stdout;
 }
 
-async function context(input, sha) {
+function splitNulPaths(output) {
+  if (output.length === 0) return [];
+  const paths = output.split('\0');
+  if (paths.at(-1) === '') paths.pop(); // git -z terminates the list with one NUL
+  return paths;
+}
+
+function api(repository, endpoint, ...args) {
+  return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}/${endpoint}`, ...args]).then(JSON.parse);
+}
+
+function marker(workflowId) {
+  // Retain the old marker so existing pilot PR readback remains compatible.
+  return `<!-- xieshu-v2-pilot ${workflowId} -->`;
+}
+
+function validateIssue(issue) {
+  if (issue === undefined || issue === null) return null;
+  check(Number.isSafeInteger(issue) && issue > 0, 'Issue 编号无效');
+  return issue;
+}
+
+async function trustedContext(input, sha) {
   const cwd = process.env.PILOT_WORKTREE;
-  check(cwd && input.repository === repository && input.baseBranch === base && input.branch === branch &&
-    input.workflowId === process.env.PILOT_WORKFLOW_ID && /^[\w.-]{1,128}$/.test(input.workflowId) &&
-    input.workspaceIdentity === process.env.PILOT_WORKSPACE_ID && !!input.workspaceIdentity && hex(sha), '试点仓库、工作树或候选绑定不符');
+  check(typeof cwd === 'string' && cwd.length > 0, '缺少目标工作树路径');
+  if (input?.profileDigest === undefined) {
+    check(digest === BUILTIN_PILOT_DIGEST, '外部项目配置要求输入绑定 profileDigest');
+    check(typeof input.branch === 'string' && input.branch.startsWith('pilot/'), '缺少 profileDigest 时仅接受 pilot 分支');
+  } else {
+    check(typeof input.profileDigest === 'string' && input.profileDigest === digest, '输入 profileDigest 与受信任项目快照不匹配');
+  }
+  const repository = project.repository;
+  const branch = input?.branch;
+  const base = project.baseBranch;
+  check(input && input.repository === repository && input.baseBranch === base && isValidBranch(branch) && branch !== base &&
+    /^[\w.-]{1,128}$/.test(input.workflowId ?? '') && hex(sha), '仓库、分支、流程或候选绑定不符');
+  check(typeof process.env.PILOT_WORKFLOW_ID === 'string' && input.workflowId === process.env.PILOT_WORKFLOW_ID, '流程 ID 与操作员绑定不符');
+  check(typeof process.env.PILOT_WORKSPACE_ID === 'string' && input.workspaceIdentity === process.env.PILOT_WORKSPACE_ID, '工作区身份与操作员绑定不符');
+  check(branch === (process.env.PILOT_BRANCH || (input.profileDigest === undefined && !input.sessionId ? 'pilot/single-pr' : null)), '分支与操作员绑定不符');
+  check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
   const cli = process.env.ORCA_CLI_COMMAND || 'orca-ide';
-  check(!input.sessionId || (input.sessionId === process.env.PILOT_SESSION_ID && /^pilot\/[a-zA-Z0-9._-]+$/.test(branch)), '自动切片会话或工作分支不符');
-  const native = JSON.parse(await run(cli, ['worktree','show','--worktree','path:' + cwd,'--json']));
+  check(!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID, '会话绑定不符');
+  const native = JSON.parse(await run(cli, ['worktree', 'show', '--worktree', 'path:' + cwd, '--json']));
   const tree = native.result?.worktree;
-  check(native.ok && tree?.identity?.key === input.workspaceIdentity && tree.path === cwd &&
-    tree.branch === 'refs/heads/' + branch, 'Orca 工作区身份、分支或路径不符');
+  check(native.ok && tree?.identity?.key === input.workspaceIdentity && tree.projectId === 'github:' + repository && tree.path === cwd &&
+    tree.branch === 'refs/heads/' + branch, 'Orca 工作区身份、项目、分支或路径不符');
   const git = (...args) => run('git', args, cwd);
-  check(await git('remote','get-url','origin') === url && await git('symbolic-ref','--short','HEAD') === branch, 'Git 写入目标不符');
-  return git;
+  const gitRaw = (...args) => runRaw('git', args, cwd);
+  const url = `https://github.com/${repository}.git`;
+  check(await git('remote', 'get-url', 'origin') === url && await git('symbolic-ref', '--short', 'HEAD') === branch, 'Git 写入目标不符');
+  return { project, digest, repository, branch, base, cwd, url, git, gitRaw };
 }
 
-function boundPull(pr, input) {
-  return pr?.head?.repo?.full_name === repository && pr.base?.repo?.full_name === repository &&
-    pr.head.ref === branch && pr.base.ref === base && pr.body?.includes(marker(input.workflowId));
+function boundPull(pr, input, context) {
+  return pr?.head?.repo?.full_name === context.repository && pr.base?.repo?.full_name === context.repository &&
+    pr.head.ref === context.branch && pr.base.ref === context.base && pr.body?.includes(marker(input.workflowId));
 }
 
-async function readPull(pr, input) {
+async function readPull(pr, input, context) {
   check(Number.isSafeInteger(pr) && pr > 0, 'PR 编号无效');
-  const pull = await api('pulls/' + pr);
-  check(boundPull(pull,input), 'PR 与试点仓库、分支或原流程不符');
+  const pull = await api(context.repository, 'pulls/' + pr);
+  check(boundPull(pull, input, context), 'PR 与受信任仓库、分支或原流程不符');
   return pull;
 }
 
+function pullBody(input, sha, context, issue) {
+  const issueLine = issue === null ? '' : `\n\nCloses #${issue}`;
+  return `${marker(input.workflowId)}\n\n## Summary\n候选提交 ${sha}，目标仓库 ${context.repository}。\n\n` +
+    `## Evidence\nGitHub Actions 运行 ${context.project.workflow} 的 ${context.project.job} 检查，目标分支为 ${context.base}。\n\n` +
+    `## Merge Danger\n合并会把候选提交 ${sha} 写入 ${context.base}；仅在该 workflow/job 对此 SHA 成功且取得匹配的人工批准后合并。${issueLine}`;
+}
+
 export async function publishCandidate(input, sha) {
-  const git = await context(input, sha);
-  check(await git('rev-parse','HEAD') === sha, '本地工作树候选已经变化');
-  await git('fetch',url,'refs/heads/main');
-  const baseHead = await git('rev-parse','FETCH_HEAD');
-  await git('merge-base','--is-ancestor',baseHead,sha);
+  const context = await trustedContext(input, sha);
+  const { project, repository, branch, base, url, git, gitRaw } = context;
+  const issue = validateIssue(input.issue);
+  check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
+  await git('fetch', url, `refs/heads/${base}`);
+  const baseHead = await git('rev-parse', 'FETCH_HEAD');
+  await git('merge-base', '--is-ancestor', baseHead, sha);
   if (input.baseSha) {
     check(hex(input.baseSha), '初始基线不是完整 SHA');
-    await git('merge-base','--is-ancestor',input.baseSha,sha);
+    await git('merge-base', '--is-ancestor', input.baseSha, sha);
   }
-  const paths = (await git('diff','--no-renames','--name-only',baseHead,sha)).split('\n');
-  check(paths.length && paths.every(path => ['sum.mjs','test/sum.test.mjs','test/sum-all.test.mjs','test/sumAll.test.mjs'].includes(path)), '变更超出试点任务或修改了受信任 CI');
-  const params = new URLSearchParams({state:'all',head:repository.split('/')[0] + ':' + branch,base});
-  const list = await api('pulls?' + params);
-  check(list.length <= 1 && (!list.length || (boundPull(list[0],input) && list[0].state === 'open')), '原 PR 已关闭或分支已被占用');
-  await git('push',url,sha + ':refs/heads/' + branch);
+  const rawPaths = await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha);
+  const paths = splitNulPaths(rawPaths);
+  check(allowsChangedPaths(project, paths), '变更路径为空、非法或超出受信任 allowlist');
+  let title = '协枢单 PR 交付 · ' + input.workflowId;
+  if (issue !== null) {
+    const observedIssue = await api(repository, 'issues/' + issue);
+    check(observedIssue?.number === issue && observedIssue.state === 'open' && !observedIssue.pull_request && observedIssue.title, '关联目标不是 open issue');
+    title = observedIssue.title;
+  }
+
+  const query = new URLSearchParams({ state: 'all', head: repository.split('/')[0] + ':' + branch, base });
+  const list = await api(repository, 'pulls?' + query);
+  check(Array.isArray(list) && list.length <= 1 && (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')), '原 PR 已关闭或分支已被占用');
+  await git('push', url, sha + ':refs/heads/' + branch);
   let pr = list[0];
   if (!pr) {
-    pr = await api('pulls','--method','POST','-f','head=' + branch,'-f','base=' + base,
-      '-f','title=协枢单 PR 交付 · ' + input.workflowId,'-f','body=' + marker(input.workflowId) + '\n验证失败候选反馈、修复与人工批准后按 SHA 合并。');
+    pr = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
+      '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
     if (process.env.PILOT_LOSE_CREATE_REPLY === '1') throw new Error('试点故障注入：托管端建 PR 后丢失响应');
   }
-  const confirmed = await readPull(pr.number,input);
+  const confirmed = await readPull(pr.number, input, context);
   check(confirmed.state === 'open' && confirmed.head.sha === sha, '未能回读原 PR 和候选');
-  return {pr:confirmed.number,head:sha};
+  return { pr: confirmed.number, head: sha };
 }
 
 export async function inspectCandidate(input, pr, sha) {
-  await context(input,sha);
-  const pull = await readPull(pr,input);
-  const result = {head:pull.head.sha, checkUrl:null};
-  if (pull.head.sha !== sha || pull.state !== 'open') return {...result,status:'stale'};
-  // Select the trusted workflow and the latest PR run for this branch and commit.
-  const query = new URLSearchParams({event:'pull_request',head_sha:sha,branch,per_page:'100'});
-  const {workflow_runs:runs} = await api('actions/workflows/pilot.yml/runs?' + query);
-  const eligible = runs.filter(r => r.head_sha === sha && r.head_repository?.full_name === repository &&
-    r.head_branch === branch && r.event === 'pull_request' && r.pull_requests?.some(p => p.number === pr && p.base.ref === base));
-  const latest = eligible.sort((a,b) => b.id-a.id || b.run_attempt-a.run_attempt)[0];
-  if (!latest) return {...result,status:'pending'};
+  const context = await trustedContext(input, sha);
+  const pull = await readPull(pr, input, context);
+  const result = { head: pull.head.sha, checkUrl: null };
+  if (pull.head.sha !== sha || pull.state !== 'open') return { ...result, status: 'stale' };
+  const query = new URLSearchParams({ event: 'pull_request', head_sha: sha, branch: context.branch, per_page: '100' });
+  const { workflow_runs: runs } = await api(context.repository, `actions/workflows/${context.project.workflow}/runs?${query}`);
+  const eligible = runs.filter(run => run.head_sha === sha && run.head_repository?.full_name === context.repository &&
+    run.head_branch === context.branch && run.event === 'pull_request' &&
+    run.pull_requests?.some(item => item.number === pr && item.base.ref === context.base));
+  const latest = eligible.sort((a, b) => b.id - a.id || b.run_attempt - a.run_attempt)[0];
+  if (!latest) return { ...result, status: 'pending' };
   result.checkUrl = latest.html_url;
-  if (latest.status !== 'completed') return {...result,status:'pending'};
-  if (!['success','failure','timed_out'].includes(latest.conclusion)) return {...result,status:'stale'};
+  if (latest.status !== 'completed') return { ...result, status: 'pending' };
+  if (!['success', 'failure', 'timed_out'].includes(latest.conclusion)) return { ...result, status: 'stale' };
   if (latest.conclusion !== 'success') return {
-    ...result, status:'failed', summary:'GitHub Actions ' + latest.name + ' · attempt ' + latest.run_attempt + ' · ' + latest.conclusion +
-      '。查看所附 run 的失败步骤，修复后在同一分支提交并回报新候选。'
+    ...result, status: 'failed', summary: `GitHub Actions ${latest.name} · attempt ${latest.run_attempt} · ${latest.conclusion}。查看所附 run 的失败步骤，修复后在同一分支提交并回报新候选。`,
   };
-  const jobs = await api('actions/runs/' + latest.id + '/attempts/' + latest.run_attempt + '/jobs');
-  const job = jobs.jobs.find(j => j.name === 'candidate-test');
-  return {...result,status:job?.conclusion === 'success' && job.head_sha === sha ? 'passed' : 'failed'};
+  const jobs = await api(context.repository, `actions/runs/${latest.id}/attempts/${latest.run_attempt}/jobs`);
+  const matches = Array.isArray(jobs.jobs) ? jobs.jobs.filter(item => item.name === context.project.job) : [];
+  const job = matches.length === 1 ? matches[0] : null;
+  return { ...result, status: job?.conclusion === 'success' && job.head_sha === sha ? 'passed' : 'failed' };
 }
 
 export async function mergeCandidate(input, pr, sha) {
+  const context = await trustedContext(input, sha);
   const approval = input.approval;
-  check(approval?.repository === repository && approval.pr === pr && approval.sha === sha &&
+  check(approval?.repository === context.repository && approval.pr === pr && approval.sha === sha &&
     typeof approval.decisionId === 'string' && approval.decisionId.trim().length > 0, '人工决定与仓库、PR 或 SHA 不匹配');
   const file = process.env.PILOT_APPROVAL_FILE;
   check(file, '缺少操作员决定记录位置');
-  const record = JSON.parse(await readFile(file,'utf8'));
+  const record = JSON.parse(await readFile(file, 'utf8'));
   check(record.action === 'merge' && record.workflowId === input.workflowId &&
-    record.repository === repository && record.pr === pr && record.sha === sha &&
+    record.repository === context.repository && record.pr === pr && record.sha === sha &&
     record.decisionId === approval.decisionId && typeof record.source === 'string' && record.source.trim(),
     '原始用户决定未与当前动作绑定');
-  await context(input,sha);
-  const pull = await readPull(pr,input);
+  const pull = await readPull(pr, input, context);
   check(pull.head.sha === sha, '批准的候选已过期');
   if (!pull.merged) {
-    const observed = await inspectCandidate(input,pr,sha);
-    check(candidateMergeGate({repository,pr,sha,currentHead:pull.head.sha,approval,check:observed}) === 'eligible', '当前候选、检查与人工决定未对齐');
-    const merged = await api('pulls/' + pr + '/merge','--method','PUT','-f','sha=' + sha,'-f','merge_method=merge');
+    const observed = await inspectCandidate(input, pr, sha);
+    check(candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed }) === 'eligible', '当前候选、检查与人工决定未对齐');
+    const merged = await api(context.repository, 'pulls/' + pr + '/merge', '--method', 'PUT', '-f', 'sha=' + sha, '-f', 'merge_method=merge');
     check(merged.merged, '托管端未确认合并');
   }
-  const receipt = await readPull(pr,input);
+  const receipt = await readPull(pr, input, context);
   check(receipt.merged && receipt.head.sha === sha && hex(receipt.merge_commit_sha), '无法确认原候选的合并回执');
-  return {mergeSha:receipt.merge_commit_sha};
+  return { mergeSha: receipt.merge_commit_sha };
 }

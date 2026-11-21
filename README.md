@@ -14,8 +14,31 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 
 在 Orca 创建独立工作树并启动结构化会话，保存原生启动回执。派发简报中提供唯一任务 ID，约定执行者每轮完成本地提交后，在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。推送和创建 PR 由平台办理。
 
-在持有该工作树的主机启动 `TEMPORAL_ADDRESS=127.0.0.1:7233 npm run task -- <任务 ID> <启动回执.json>`。它为该任务使用独立队列；执行主机重启后以同一 ID、同一回执重新启动。工作区实际 HEAD、分支、会话和完成回报一致时才发布。首轮检查通过即等待人工批准，失败则将检查链接投递回原会话，默认允许一次修复。若外部写入结果不明，查看原生回执并核对原动作。
+在持有 Orca 工作树的主机上，进入操作员维护的可信控制树根目录，从这里运行启动器并读取 `profiles/` 下的清单。参数顺序为 `npm run task -- <任务 ID> <Orca 创建回执> [项目清单路径] [工单号]`。省略清单路径时默认使用试点清单。状态和人工决定目录默认为当前目录下的 `.xieshu/tasks`，必须位于候选工作树之外。下面的命令共用这组环境变量，运行时将回执路径替换为对应任务的实际路径。
 
-`npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。两个命令使用同一 TEMPORAL_ADDRESS。状态目录默认是当前目录下的 `.xieshu/tasks`，恢复时沿用原目录。
+```sh
+export TEMPORAL_ADDRESS=127.0.0.1:7233
+export XIESHU_STATE_DIR="$HOME/.local/state/xieshu/tasks"
+
+# 试点仓库
+npm run task -- pilot-demo /path/to/pilot-receipt.json profiles/pilot.json
+
+# 本产品工单 #2，Orca 工作树从 feat/orca-feedback 创建
+npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/product.json 2
+```
+
+| 清单 | 仓库与基线 | GitHub Actions workflow 文件 | 必需 job 的显示名称 |
+| --- | --- | --- | --- |
+| `pilot.json` | `wug7077-boop/xieshu-v2-pilot` · `main` | `pilot.yml` | `candidate-test` |
+| `product.json` | `wug7077-boop/xieshu-v2` · `feat/orca-feedback` | `check.yml` | `delivery-checks` |
+
+允许路径按仓库根目录下的完整相对路径逐项匹配。GitHub 的受信任 workflow 文件受保护。
+
+- 试点允许 `sum.mjs`、`test/sum.test.mjs`、`test/sum-all.test.mjs`、`test/sumAll.test.mjs`。
+- 本产品工单允许 `README.md`、`bin/run-task.mjs`、`profiles/pilot.json`、`profiles/product.json`、`src/domain/project.mjs`、`src/github/activities.mjs`、`test/product-profile.test.mjs`、`test/project.test.mjs`。
+
+每个任务使用独立队列。重启时沿用同一任务 ID、Orca 创建回执、工单号（如有）和状态目录。启动器会核对项目清单摘要，只有与首次启动时相同才能恢复。工作区实际 HEAD、分支、会话和完成回报一致时才发布。首轮检查通过即等待人工批准，失败则将检查链接投递回原会话，默认允许一次修复。若外部写入结果不明，查看原生回执并核对原动作。
+
+`npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
 在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归使用临时数据库和模拟 Activity，覆盖首次通过、反馈修复、重复反馈和发送结果不确定。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
