@@ -1,0 +1,729 @@
+{
+  "formatVersion": 1,
+  "id": "2026-11-21T03-09-50-694Z-c27620c2",
+  "startedAt": "2026-11-21T03:09:50.694Z",
+  "status": "passed",
+  "experimentCommit": "3190677213fb1c415ad6af456995c2e837d4ff09",
+  "workflow": "autoSinglePr",
+  "environment": "local-temporal-mock-activities",
+  "node": "v24.22.3",
+  "revisions": {
+    "base": "d5792709cfb49c5a4ff232809e7625b2c79ac3d5",
+    "candidate": "3190677213fb1c415ad6af456995c2e837d4ff09"
+  },
+  "scenarioSet": [
+    "publish-green",
+    "publish-repair",
+    "publish-duplicate",
+    "publish-ambiguous"
+  ],
+  "sides": {
+    "base": {
+      "commit": "d5792709cfb49c5a4ff232809e7625b2c79ac3d5",
+      "status": "passed",
+      "scenarios": {
+        "publish-green": {
+          "scenario": "publish-green",
+          "verdict": "passed",
+          "phase": "merged",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+d85016b6d86220ce93be639c4b24b59246adee320adcd06fe8ee526f4bd25549"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "iteration": 1
+            },
+            {
+              "stage": "approval-request",
+              "outcome": "accepted",
+              "scheduledEventId": null,
+              "eventId": "26",
+              "acceptedEventId": "26"
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "27",
+              "eventId": "29",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "iteration": 1
+            },
+            {
+              "stage": "merge",
+              "outcome": "merged",
+              "scheduledEventId": "33",
+              "eventId": "35",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "mergeSha": "9999999999999999999999999999999999999999",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "approval-update",
+              "outcome": "approved",
+              "scheduledEventId": null,
+              "eventId": "39",
+              "acceptedEventId": "26"
+            },
+            {
+              "stage": "workflow",
+              "outcome": "workflow-completed",
+              "scheduledEventId": null,
+              "eventId": "40",
+              "attempt": null
+            }
+          ],
+          "captureSha256": "22e35e5c1fde0e73dd51298408b20205ca18d98fb01b52ea22b61c1071fa73d6",
+          "captureFile": "base/publish-green.json"
+        },
+        "publish-repair": {
+          "scenario": "publish-repair",
+          "verdict": "passed",
+          "phase": "merged",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+d85016b6d86220ce93be639c4b24b59246adee320adcd06fe8ee526f4bd25549"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-failed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "iteration": 1
+            },
+            {
+              "stage": "feedback-delivery",
+              "outcome": "delivered",
+              "scheduledEventId": "23",
+              "eventId": "25",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "29",
+              "eventId": "31",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "iteration": 2
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "35",
+              "eventId": "37",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "pr": 42,
+              "iteration": 2
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "41",
+              "eventId": "43",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "iteration": 2
+            },
+            {
+              "stage": "approval-request",
+              "outcome": "accepted",
+              "scheduledEventId": null,
+              "eventId": "50",
+              "acceptedEventId": "50"
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "51",
+              "eventId": "53",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "iteration": 2
+            },
+            {
+              "stage": "merge",
+              "outcome": "merged",
+              "scheduledEventId": "57",
+              "eventId": "59",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "mergeSha": "9999999999999999999999999999999999999999",
+              "pr": 42,
+              "iteration": 2
+            },
+            {
+              "stage": "approval-update",
+              "outcome": "approved",
+              "scheduledEventId": null,
+              "eventId": "63",
+              "acceptedEventId": "50"
+            },
+            {
+              "stage": "workflow",
+              "outcome": "workflow-completed",
+              "scheduledEventId": null,
+              "eventId": "64",
+              "attempt": null
+            }
+          ],
+          "captureSha256": "3228aaac34a64246b18249b8e5387d333763b05fe42d6cc7fe5b6d5ecab46056",
+          "captureFile": "base/publish-repair.json"
+        },
+        "publish-duplicate": {
+          "scenario": "publish-duplicate",
+          "verdict": "passed",
+          "phase": "awaiting-repair-candidate",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+d85016b6d86220ce93be639c4b24b59246adee320adcd06fe8ee526f4bd25549"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-failed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "iteration": 1
+            },
+            {
+              "stage": "feedback-delivery",
+              "outcome": "delivered",
+              "scheduledEventId": "23",
+              "eventId": "25",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "29",
+              "eventId": "31",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "repeatCount": 2,
+              "scheduledEventIds": [
+                "29",
+                "40"
+              ],
+              "eventIds": [
+                "31",
+                "42"
+              ],
+              "iteration": 1
+            }
+          ],
+          "captureSha256": "49f417f6e54a134d9b4b567472bbb75ddd2b153e5ca80a033155403f602df85f",
+          "captureFile": "base/publish-duplicate.json"
+        },
+        "publish-ambiguous": {
+          "scenario": "publish-ambiguous",
+          "verdict": "passed",
+          "phase": "reconciliation-required",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+d85016b6d86220ce93be639c4b24b59246adee320adcd06fe8ee526f4bd25549"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-failed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "iteration": 1
+            },
+            {
+              "stage": "feedback-delivery",
+              "outcome": "activity-failed",
+              "scheduledEventId": "23",
+              "eventId": "25",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "workflow",
+              "outcome": "workflow-completed",
+              "scheduledEventId": null,
+              "eventId": "29",
+              "attempt": null
+            }
+          ],
+          "errorKind": "activity-failure",
+          "captureSha256": "025f80aaa1d59d0be5e92d870b6c5bc71dbae568349cd9e663464985a3e1fdaf",
+          "captureFile": "base/publish-ambiguous.json"
+        }
+      },
+      "workflowSha256": "14bf0a056fdfe9a4e482c9cc8147b762f605605352ffccf090afc0cb9d3ac3eb",
+      "lockSha256": "0ab48841d470642d24c94e11be4d2113ee44623c71e5b5b6ee7a049224a8a9b3"
+    },
+    "candidate": {
+      "commit": "3190677213fb1c415ad6af456995c2e837d4ff09",
+      "status": "passed",
+      "scenarios": {
+        "publish-green": {
+          "scenario": "publish-green",
+          "verdict": "passed",
+          "phase": "merged",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+c2cc9f1f984566f7c34df2e0eaec90422babe73d6b2179080e681993ae9689db"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "iteration": 1
+            },
+            {
+              "stage": "approval-request",
+              "outcome": "accepted",
+              "scheduledEventId": null,
+              "eventId": "26",
+              "acceptedEventId": "26"
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "27",
+              "eventId": "29",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "iteration": 1
+            },
+            {
+              "stage": "merge",
+              "outcome": "merged",
+              "scheduledEventId": "33",
+              "eventId": "35",
+              "attempt": 1,
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "mergeSha": "9999999999999999999999999999999999999999",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "approval-update",
+              "outcome": "approved",
+              "scheduledEventId": null,
+              "eventId": "39",
+              "acceptedEventId": "26"
+            },
+            {
+              "stage": "workflow",
+              "outcome": "workflow-completed",
+              "scheduledEventId": null,
+              "eventId": "40",
+              "attempt": null
+            }
+          ],
+          "captureSha256": "02e0058b9e206dd406192567370609786546c81e1cdcb70366ddd2fbf812064b",
+          "captureFile": "candidate/publish-green.json"
+        },
+        "publish-repair": {
+          "scenario": "publish-repair",
+          "verdict": "passed",
+          "phase": "merged",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+c2cc9f1f984566f7c34df2e0eaec90422babe73d6b2179080e681993ae9689db"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-failed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "iteration": 1
+            },
+            {
+              "stage": "feedback-delivery",
+              "outcome": "delivered",
+              "scheduledEventId": "23",
+              "eventId": "25",
+              "attempt": 1,
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "29",
+              "eventId": "31",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "iteration": 2
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "35",
+              "eventId": "37",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "pr": 42,
+              "iteration": 2
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "41",
+              "eventId": "43",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "iteration": 2
+            },
+            {
+              "stage": "approval-request",
+              "outcome": "accepted",
+              "scheduledEventId": null,
+              "eventId": "50",
+              "acceptedEventId": "50"
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-passed",
+              "scheduledEventId": "51",
+              "eventId": "53",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "iteration": 2
+            },
+            {
+              "stage": "merge",
+              "outcome": "merged",
+              "scheduledEventId": "57",
+              "eventId": "59",
+              "attempt": 1,
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "mergeSha": "9999999999999999999999999999999999999999",
+              "pr": 42,
+              "iteration": 2
+            },
+            {
+              "stage": "approval-update",
+              "outcome": "approved",
+              "scheduledEventId": null,
+              "eventId": "63",
+              "acceptedEventId": "50"
+            },
+            {
+              "stage": "workflow",
+              "outcome": "workflow-completed",
+              "scheduledEventId": null,
+              "eventId": "64",
+              "attempt": null
+            }
+          ],
+          "captureSha256": "f04bff6bafbf74a5c877820f748f7e83c9a958a8b5d2a75acda752d43094223b",
+          "captureFile": "candidate/publish-repair.json"
+        },
+        "publish-duplicate": {
+          "scenario": "publish-duplicate",
+          "verdict": "passed",
+          "phase": "awaiting-repair-candidate",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+c2cc9f1f984566f7c34df2e0eaec90422babe73d6b2179080e681993ae9689db"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-failed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "iteration": 1
+            },
+            {
+              "stage": "feedback-delivery",
+              "outcome": "delivered",
+              "scheduledEventId": "23",
+              "eventId": "25",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "29",
+              "eventId": "31",
+              "attempt": 1,
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "repeatCount": 2,
+              "scheduledEventIds": [
+                "29",
+                "40"
+              ],
+              "eventIds": [
+                "31",
+                "42"
+              ],
+              "iteration": 1
+            }
+          ],
+          "captureSha256": "e46e7b9c264198091f78f74b9890b3a9e88383e398ffbb4b369c028fc7408f10",
+          "captureFile": "candidate/publish-duplicate.json"
+        },
+        "publish-ambiguous": {
+          "scenario": "publish-ambiguous",
+          "verdict": "passed",
+          "phase": "reconciliation-required",
+          "buildIds": [
+            "@temporalio/worker@1.26.0+c2cc9f1f984566f7c34df2e0eaec90422babe73d6b2179080e681993ae9689db"
+          ],
+          "historyStatus": "available",
+          "stateStatus": "available",
+          "steps": [
+            {
+              "stage": "candidate-read",
+              "outcome": "candidate-observed",
+              "scheduledEventId": "5",
+              "eventId": "7",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "iteration": 1
+            },
+            {
+              "stage": "candidate-publish",
+              "outcome": "published",
+              "scheduledEventId": "11",
+              "eventId": "13",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "ci-check",
+              "outcome": "ci-failed",
+              "scheduledEventId": "17",
+              "eventId": "19",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "iteration": 1
+            },
+            {
+              "stage": "feedback-delivery",
+              "outcome": "activity-failed",
+              "scheduledEventId": "23",
+              "eventId": "25",
+              "attempt": 1,
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pr": 42,
+              "iteration": 1
+            },
+            {
+              "stage": "workflow",
+              "outcome": "workflow-completed",
+              "scheduledEventId": null,
+              "eventId": "29",
+              "attempt": null
+            }
+          ],
+          "errorKind": "activity-failure",
+          "captureSha256": "9a5cd2bb2fea08bacfccbbb9637894e3dac6ac72014c1e890ff0741eae02b49c",
+          "captureFile": "candidate/publish-ambiguous.json"
+        }
+      },
+      "workflowSha256": "14bf0a056fdfe9a4e482c9cc8147b762f605605352ffccf090afc0cb9d3ac3eb",
+      "lockSha256": "0ab48841d470642d24c94e11be4d2113ee44623c71e5b5b6ee7a049224a8a9b3"
+    }
+  },
+  "comparisons": {
+    "publish-green": {
+      "status": "same",
+      "firstDifference": null
+    },
+    "publish-repair": {
+      "status": "same",
+      "firstDifference": null
+    },
+    "publish-duplicate": {
+      "status": "same",
+      "firstDifference": null
+    },
+    "publish-ambiguous": {
+      "status": "same",
+      "firstDifference": null
+    }
+  },
+  "repositoryUrl": "https://github.com/wug7077-boop/xieshu-v2",
+  "actionsUrl": "https://github.com/wug7077-boop/xieshu-v2/actions/runs/44859653023/attempts/1",
+  "fixtureSha256": "ccb1bf63fdecf2a2352c9ca2f4c6e1ee2f96128e6474d4500b5d736be3c27e41",
+  "temporal": "temporal version 1.10.1 (Server 1.32.2, UI 2.56.4)",
+  "finishedAt": "2026-11-21T03:10:26.896Z"
+}
