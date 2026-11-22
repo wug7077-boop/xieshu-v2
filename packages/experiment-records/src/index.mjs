@@ -19,6 +19,16 @@ export const Config = Schema.object({
   temporalAddress: Schema.string(),
 });
 
+// Timeline evidence is fetched for the selected scenario through the layers endpoint.
+function navigationProjection(projection) {
+  if (!projection) return null;
+  return {
+    verdict: projection.verdict,
+    steps: (projection.steps ?? []).map(({ stage, outcome, eventId, scheduledEventId, iteration }) =>
+      ({ stage, outcome, eventId, scheduledEventId, iteration })),
+  };
+}
+
 export default class ExperimentRecords extends Service {
   static Config = Config;
   constructor(ctx, config) {
@@ -52,6 +62,26 @@ export default class ExperimentRecords extends Service {
       previous,
       current,
       comparison: compareScenarios(previous, current),
+    };
+  }
+  async compareAll(leftKey, rightKey) {
+    const [left, right] = await Promise.all([
+      this.read(leftKey),
+      this.read(rightKey),
+    ]);
+    const previous = left.manifest.sides?.candidate?.scenarios ?? {};
+    const current = right.manifest.sides?.candidate?.scenarios ?? {};
+    const keys = new Set([...Object.keys(previous), ...Object.keys(current)]);
+    return {
+      scenarios: Object.fromEntries([...keys].map((key) => {
+        const a = Object.hasOwn(previous, key) ? previous[key] : null;
+        const b = Object.hasOwn(current, key) ? current[key] : null;
+        return [key, {
+          previous: navigationProjection(a),
+          current: navigationProjection(b),
+          comparison: compareScenarios(a, b),
+        }];
+      })),
     };
   }
   async layers(key, side, scenario) {

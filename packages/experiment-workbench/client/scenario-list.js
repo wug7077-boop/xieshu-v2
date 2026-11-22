@@ -1,0 +1,106 @@
+(() => {
+  const scenarios = {
+    'publish-green': {
+      id: 'S01', name: '正常发布',
+      description: '首个候选通过 CI，批准指定 SHA 后完成合并。',
+    },
+    'publish-repair': {
+      id: 'S02', name: '失败后修复',
+      description: 'CI 失败后反馈到原会话，修复候选沿用原 PR 并重新检查和批准。',
+    },
+    'publish-duplicate': {
+      id: 'S03', name: '重复候选',
+      description: '重复报回同一失败 SHA 时只发一次反馈，继续等待新候选。',
+    },
+    'publish-ambiguous': {
+      id: 'S04', name: '反馈回执丢失',
+      description: '反馈已发送但回执丢失，重启后从原会话找回消息。',
+    },
+    'publish-repair-readback': {
+      id: 'S05', name: '返修发布回读延迟',
+      description: '修复推送后 PR 仍显示旧 SHA，等待分支与 PR 一致后检查 CI。',
+    },
+    'merge-receipt-lost': {
+      id: 'S06', name: '合并回执丢失',
+      description: '合并已生效但回执丢失，沿原批准和 PR 核对合并结果。',
+    },
+    'create-pr-receipt-lost': {
+      id: 'S07', name: '首个 PR 创建回执丢失',
+      description: '创建请求可能已生效但编号未知，找回唯一匹配的 PR。',
+    },
+    'initial-push-receipt-lost': {
+      id: 'S08', name: '首次推送回执丢失',
+      description: '远端收到候选但推送回执丢失，确认分支 SHA 后创建 PR。',
+    },
+    'known-pr-readback-unavailable': {
+      id: 'S09', name: '已知 PR 详情暂不可读',
+      description: '创建返回 PR 编号后详情暂不可读，重启后核对同一个 PR。',
+    },
+  };
+
+  function node(tag, className, value) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (value !== undefined) element.textContent = value;
+    return element;
+  }
+
+  window.scenarioInfo = key => Object.hasOwn(scenarios, key) ? scenarios[key] : null;
+
+  window.scenarioDifference = comparison => {
+    const diff = comparison?.firstDifference;
+    const finalState = diff?.previous?.stage === 'final-state' || diff?.current?.stage === 'final-state';
+    const index = !finalState && Number.isInteger(diff?.index) && diff.index >= 0 ? diff.index : null;
+    const labels = {same: '业务一致', changed: '业务有变化'};
+    let differenceLabel = labels[comparison?.status] ?? '不可比较';
+    if (finalState) differenceLabel = '最终状态不同';
+    else if (index !== null) differenceLabel = '第 ' + (index + 1) + ' 步分叉';
+    return {finalState, index, differenceLabel, differenceKind: comparison?.status, canJump: finalState || index !== null};
+  };
+
+  window.scenarioEventIndex = (step, rows) => {
+    if (step?.eventId == null || !Array.isArray(rows)) return -1;
+    return rows.findIndex(row => row.eventId != null && String(row.eventId) === String(step.eventId));
+  };
+
+  window.renderScenarioList = (container, rows, callbacks) => {
+    const list = node('div', 'scenario-list');
+    for (const row of rows) {
+      const info = window.scenarioInfo(row.key);
+      const label = info ? `${info.id} ${info.name}` : row.key;
+      const item = node('div', 'scenario-row' + (row.selected ? ' active' : ''));
+      const select = node('button', 'scenario-select');
+      select.type = 'button';
+      select.setAttribute('aria-pressed', String(row.selected));
+      select.setAttribute('aria-label', `选择场景 ${label}`);
+      select.addEventListener('click', () => callbacks.onSelect(row.key));
+
+      const identity = node('span', 'scenario-identity');
+      if (info) identity.append(node('span', 'scenario-number', info.id));
+      identity.append(node('strong', 'scenario-name', info?.name ?? row.key));
+      select.append(identity, node('span', 'scenario-description', info?.description ?? '暂无场景说明'));
+      item.append(select);
+
+      const status = node('div', 'scenario-result');
+      status.append(node('span', 'scenario-field-label', '试验结果'),
+        node('span', 'scenario-result-value ' + (row.resultKind || ''), row.resultLabel));
+      item.append(status);
+
+      const difference = node('div', 'scenario-difference');
+      difference.append(node('span', 'scenario-field-label', '版本差异'));
+      if (row.canJump) {
+        const jump = node('button', 'scenario-difference-link ' + (row.differenceKind || ''), row.differenceLabel);
+        jump.type = 'button';
+        jump.setAttribute('aria-label', `查看 ${label} 的${row.differenceLabel}`);
+        jump.addEventListener('click', () => callbacks.onJump(row.key));
+        difference.append(jump);
+      } else {
+        difference.append(node('span', 'scenario-difference-value ' + (row.differenceKind || ''), row.differenceLabel));
+      }
+      item.append(difference);
+      list.append(item);
+    }
+    if (!rows.length) list.append(node('p', 'empty-inline', '此轮次没有场景记录。'));
+    container.replaceChildren(list);
+  };
+})();

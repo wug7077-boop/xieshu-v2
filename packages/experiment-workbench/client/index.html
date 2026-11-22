@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="styles.css" />
     <script src="layer-comparison.js" defer></script>
     <script src="experiment-human-detail.js" defer></script>
+    <script src="scenario-list.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -71,11 +72,12 @@
             </div>
             <div class="section-heading scenario-heading">
               <div><h2>场景</h2></div>
+              <span id="scenario-count" class="count">0</span>
             </div>
             <div id="scenarios" class="scenarios" aria-label="场景选择"></div>
             <div id="comparison"></div>
             <div class="section-heading timeline-heading">
-              <div><h2>三层执行流程</h2></div>
+              <div><h2>三层执行流程</h2><span id="timeline-scenario" class="timeline-scenario"></span></div>
               <span class="section-hint">按执行顺序</span>
             </div>
             <p class="execution-note">
