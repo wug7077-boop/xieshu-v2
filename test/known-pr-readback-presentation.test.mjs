@@ -61,7 +61,8 @@ const recoveryObservations = [{
 
 const adapterObservations = {
   create: [{ title: 'GitHub 创建首个 PR', input: { repository: binding.repository, branch: binding.branch,
-    baseBranch: binding.baseBranch, head: sha }, output: { pr: 51, createPostCount: 1, createPushCount: 1 } }],
+    baseBranch: binding.baseBranch, head: sha }, output: { pr: 51, createPostCount: 1, createPushCount: 1,
+    acknowledgement: 'received', creationApplied: true } }],
   'first-read': [{ title: '按编号只读核对新 PR', output: { prReadNumber: 51, createPostCount: 1 } }],
   'resume-read': [{ title: '按编号只读核对新 PR', output: { prReadNumber: 51, createPostCount: 1 } }],
 };
