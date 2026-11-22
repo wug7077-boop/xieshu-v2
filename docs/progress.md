@@ -2,6 +2,24 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 建 PR 已返回编号、详情暂不可读 · 产品 PR #24 待批准 · 2026-11-22
+
+GitHub 的创建回执先进入 Temporal 历史。原 Workflow 保存 PR 编号，首次核对和重启后的核对都直接读取该编号。仓库、分支、工作流标记、开放状态、候选和远端 ref 全部通过才调度 CI。等待期间沿用交付 CLI 的 `reconcile-publication`。[产品 PR #24](https://github.com/wug7077-boop/xieshu-v2/pull/24) · [工作台 · 已知 PR 详情暂不可读](http://127.0.0.1:4378/xieshu/experiments/?run=4811f8e824e9220a4d02ca6fe7a4e259&scenario=known-pr-readback-unavailable&view=flat)
+
+主线 `cdf2d6289078d71d0e5e8c4787e2b39fff551da8` 与功能候选 `e4c85fe27bc0be1c7a510df1aca36071bd5924c5` 的本地轮次为 `2026-11-22T04-41-07-959Z-dea10317`，两侧各九项通过。前七项业务轨迹一致。第八项「首次推送回执丢失」在第 6 个业务步骤（index 5）首次分别显示基准的一次发布和候选的「已取得编号、待核验」，两侧最终均等待批准。第九项在第 3 个业务步骤（index 2）首次分叉，基准在 #25 转人工，候选在同一 Run `01a20191-4c60-760e-b6fa-3bf7f983906a` 确认 PR #51 并等待批准。
+
+| 候选事件 | 可回读的事实 |
+|---|---|
+| #23、#29 | GitHub 返回 PR #51 后，Temporal 记录该编号。首次按号 GET 暂时不可用，原 Run 保存 #51，尚未开始 CI。 |
+| #35、#43 | 新 Worker 接手同一 Run。错误 SHA 的核对被拒，两个并发核对共用第二次详情读取。仍读不到时继续等，累计创建请求为 1。 |
+| #55、#62 | 第三次按号读取确认 #51 及候选 `13fa29160a9e1c0594cfd36d6d8b910c3bf05f71`。随后 CI 活动另读一次该 PR 并报告通过。恢复期间始终只读原编号，累计推送 1 次、创建请求 1 次。 |
+
+固定试验使用真实 Temporal、临时裸 Git 仓库与受测适配器，GitHub 和 CI 响应来自夹具。两侧原始历史和传输账本位于共享 Git 目录 `experiments/2026-11-22T04-41-07-959Z-dea10317/{base,candidate}/known-pr-readback-unavailable.json`。工作台已验证三次回读的顺序、从 #35 点回 #23、#29 的关联事件，以及 Agent 详情的完整远端 SHA。
+
+本地 185 项测试、九项 Temporal 集成、严格 TypeScript 和架构检查通过。新版已重放试点 PR #4 至 #7 的真实历史（51、223、139、110 个事件）及旧版首次发布、推送超时历史。补充进程试验在按号 GET 中途终止 Worker：新 Worker 读到原编号，请求超时或证据不全时继续等待，确认后才检查 CI。另三例分别返回其他 PR 编号、目标分支或远端 SHA，均转人工且无 CI 调度。历史和模拟调用记录在同轮次本地目录 `worker-crash/`。
+
+GitHub 以相同主线和功能候选独立执行轮次 `2026-11-22T04-41-39-881Z-09024415`，两侧各九项通过，两处首次差异与本地一致。PR 更新轮次 `2026-11-22T04-41-41-161Z-01d25c63` 的两侧各九项通过，归档保存每个场景的三层投影。[主线与功能候选的云端对照](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44986155484) · [产品检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44986157343) · [PR 轮次不可变归档](https://github.com/wug7077-boop/xieshu-v2/blob/90ab362edf730d2adff01e1660224c2199625cdf/runs/e4c85fe27bc0be1c7a510df1aca36071bd5924c5/44986157337-1/manifest.json)
+
 ## 首次 Git 推送回执丢失 · 产品 PR #23 已合并 · 2026-11-22
 
 候选 `ae44c5e6c3dc15660d38c2534842ca7a3075b6b9` 已合入主线 `cdf2d6289078d71d0e5e8c4787e2b39fff551da8`，两者的 Git 文件树一致。主线轮次 `2026-11-22T04-12-48-176Z-0ac42c85` 的基准与候选各八项通过。[主线不可变归档](https://github.com/wug7077-boop/xieshu-v2/blob/9818933a347202d3d6562dcfb09f39154d2dbdd5/runs/cdf2d6289078d71d0e5e8c4787e2b39fff551da8/44984021649-1/manifest.json)
