@@ -8,7 +8,7 @@ import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFo
 import { heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { parseProject, projectDigest } from '../domain/project.mjs';
-import { openIssueTitle } from '../github/activities.mjs';
+import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
 import { readProject } from './read-project.mjs';
 import { taskBinding } from './task-binding.mjs';

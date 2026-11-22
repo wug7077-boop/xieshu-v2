@@ -1,3 +1,4 @@
+import { api, run, openIssueTitle } from './api.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
@@ -51,11 +52,6 @@ async function requireAncestor(git, ancestor, sha, reason) {
   }
 }
 
-async function run(program, args, cwd) {
-  const { stdout } = await exec(program, args, { cwd, timeout: 45_000, maxBuffer: 2_000_000 });
-  return stdout.trim();
-}
-
 // Preserve every byte emitted by git: filenames may start/end with whitespace.
 async function runRaw(program, args, cwd) {
   const { stdout } = await exec(program, args, { cwd, timeout: 45_000, maxBuffer: 2_000_000, encoding: 'utf8' });
@@ -67,10 +63,6 @@ function splitNulPaths(output) {
   const paths = output.split('\0');
   if (paths.at(-1) === '') paths.pop(); // git -z terminates the list with one NUL
   return paths;
-}
-
-function api(repository, endpoint, ...args) {
-  return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}/${endpoint}`, ...args]).then(JSON.parse);
 }
 
 async function listPulls(repository, query) {
@@ -208,16 +200,6 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
 function checkRepair(repair, sha) {
   check(Number.isSafeInteger(repair?.pr) && repair.pr > 0 && hex(repair.previousSha) && repair.previousSha !== sha,
     '返修缺少原 PR 或失败候选');
-}
-
-export async function openIssueTitle(repository, issue, { verifyRepository = false } = {}) {
-  const observed = await api(repository, 'issues/' + issue);
-  check(observed?.number === issue && observed.state === 'open' && !observed.pull_request && observed.title, '关联目标不是 open issue');
-  if (verifyRepository) {
-    check(observed.html_url?.toLowerCase() === `https://github.com/${repository}/issues/${issue}`.toLowerCase(),
-      '工单所属仓库与项目清单不符');
-  }
-  return observed.title;
 }
 
 async function publicationContext(input, sha) {
