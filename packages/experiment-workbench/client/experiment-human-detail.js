@@ -70,7 +70,7 @@
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
     mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
-    phase: { "pushing-initial-candidate": "正在准备首个候选分支", "awaiting-initial-push-reconciliation": "等待核对首次推送", "creating-initial-pr": "发布首个 PR",
+    phase: { "pushing-initial-candidate": "正在准备首个候选分支", "awaiting-initial-push-reconciliation": "等待核对首次推送", "creating-initial-pr": "发布首个 PR", "confirming-created-pr": "核对已创建的 PR",
       "awaiting-initial-publication-reconciliation": "等待找回首个 PR", initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
     state: { done: "已完成" },
     status: { confirmed: "已确认", conflict: "证据冲突", accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },
@@ -204,6 +204,10 @@
         break;
       case "candidate-publish":
       case "activity-publishCandidate-completed":
+        if (output.status === "created" && pr != null) {
+          const count = output.createPostCount == null ? "" : "创建 PR 请求累计 " + output.createPostCount + " 次。";
+          return "GitHub 已返回原 PR 编号 " + target + "，详情和候选 SHA 尚未核对。" + count;
+        }
         if (output.creationApplied === true && output.acknowledgement === "lost") {
           const count = output.createPostCount == null ? "" : "模拟创建请求共 " + output.createPostCount + " 次。";
           return "GitHub 已创建 " + target + "，但创建回执丢失。" + count;
@@ -215,6 +219,19 @@
         if (row.outcome === "published" || (pr != null && output.returnedSha))
           return `试验中已将${candidate}发布到 ${target}。`;
         break;
+      case "known-pr-readback-worker-replay": {
+        const count = output.createPostCount == null ? "" : "创建 PR 请求累计 " + output.createPostCount + " 次。";
+        return "新 Worker 接手同一 Run，保留已创建的 " + target + "，继续按该编号只读核对。" + count;
+      }
+      case "created-publication-confirmation":
+      case "activity-confirmCreatedPublication-completed": {
+        const number = output.prReadNumber == null ? "" : "第 " + output.prReadNumber + " 次按编号回读";
+        const count = output.createPostCount == null ? "" : "创建 PR 请求累计 " + output.createPostCount + " 次。";
+        if (output.status === "confirmed" && output.head === sha && output.remoteHead === sha)
+          return number + "确认 " + target + " 与原候选 " + candidateId + " 匹配，可以继续检查 CI。" + count;
+        if (output.status === "conflict") return number + "发现 " + target + " 与原任务绑定冲突，转人工核对。" + count;
+        return number + "尚未读到完整的 " + target + " 绑定证据，原 Run 继续等待。" + count;
+      }
       case "initial-publication-reconciliation":
       case "activity-reconcileInitialPublication-completed": {
         const number = output.readNumber == null ? "" : "第 " + output.readNumber + " 次回读";

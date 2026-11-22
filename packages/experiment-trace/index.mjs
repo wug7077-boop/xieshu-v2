@@ -1,7 +1,7 @@
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
 import { publicationStatus } from './publication.mjs';
-import { initialPublicationReplayEvidence, initialPushReplayEvidence, initialPushStatus } from './initial-publication-replay.mjs';
+import { initialPublicationReplayEvidence, initialPushReplayEvidence, initialPushStatus, knownPrReadbackEvidence } from './initial-publication-replay.mjs';
 export { initialPushStatus } from './initial-publication-replay.mjs';
 export { mergeReceiptStatus, mergeReceiptReason } from './merge-receipt.mjs';
 
@@ -14,6 +14,7 @@ const SCENARIOS = new Set([
   'merge-receipt-lost',
   'create-pr-receipt-lost',
   'initial-push-receipt-lost',
+  'known-pr-readback-unavailable',
 ]);
 const BUILD_ID = /^@temporalio\/worker@\d+\.\d+\.\d+\+[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -22,7 +23,7 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
-  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr',
+  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr',
   'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-initial-publication-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({
@@ -35,6 +36,7 @@ const ACTIVITY_STAGES = Object.freeze({
   reconcileFeedback: 'feedback-reconciliation',
   reconcilePublication: 'publication-reconciliation',
   reconcileInitialPublication: 'initial-publication-reconciliation',
+  confirmCreatedPublication: 'created-publication-confirmation',
   mergeCandidate: 'merge',
   reconcileMerge: 'merge-reconciliation',
 });
@@ -129,6 +131,12 @@ function phaseOf(state) {
 }
 
 function restartStep(scenario, observations, events, adapterObservations) {
+  if (scenario === 'known-pr-readback-unavailable' && Array.isArray(observations)) {
+    const facts = observations.find(item => item?.kind === 'known-pr-readback-worker-replay');
+    const proof = knownPrReadbackEvidence(facts, events, adapterObservations);
+    return proof ? { stage: 'known-pr-readback-worker-replay', outcome: 'resumed-same-run',
+      eventId: String(proof.task.eventId), sha: proof.candidateSha, pr: proof.pr } : null;
+  }
   const cases = {
     'create-pr-receipt-lost': ['initial-publication-worker-replay', initialPublicationReplayEvidence],
     'initial-push-receipt-lost': ['initial-push-worker-replay', initialPushReplayEvidence],
@@ -214,7 +222,12 @@ function activityRows(events) {
     else if (stage === 'initial-push-reconciliation') {
       const [binding, candidate] = decode(scheduledAttrs.input)?.payloads ?? [];
       outcome = initialPushStatus(decode(terminalAttrs.result)?.payloads?.[0], binding, candidate) ?? 'activity-completed';
-    } else if (stage === 'candidate-publish') outcome = 'published';
+    } else if (stage === 'candidate-publish') {
+      const [created] = decode(terminalAttrs.result)?.payloads ?? [];
+      outcome = created?.status === 'created' && Number.isSafeInteger(created.pr) && created.pr > 0
+        ? 'created-pending-readback' : 'published';
+      values.pr = Number.isSafeInteger(created?.pr) && created.pr > 0 ? created.pr : values.pr;
+    }
     else if (stage === 'ci-check') {
       outcome = values.status === 'passed' ? 'ci-passed' : values.status === 'failed' ? 'ci-failed' :
         values.status === 'pending' ? 'ci-pending' : values.status === 'unknown' ? 'ci-unknown' : 'ci-unclassified';
@@ -244,6 +257,20 @@ function activityRows(events) {
       outcome = mismatch || result?.status === 'conflict' ? 'conflict' : confirmed ? 'confirmed' : 'pending';
       values.sha = SHA.test(candidateSha) ? candidateSha : null;
       values.pr = Number.isSafeInteger(result?.pr) && result.pr > 0 ? result.pr : null;
+    } else if (stage === 'created-publication-confirmation') {
+      const [binding, candidateSha, requestedPr] = decode(scheduledAttrs.input)?.payloads ?? [];
+      const result = decode(terminalAttrs.result)?.payloads?.[0];
+      const prMatches = Number.isSafeInteger(requestedPr) && requestedPr > 0 && result?.pr === requestedPr;
+      const bindingMatches = result?.repository === binding?.repository && result?.branch === binding?.branch &&
+        result?.baseBranch === binding?.baseBranch;
+      const confirmed = result?.status === 'confirmed' && prMatches && bindingMatches &&
+        result.head === candidateSha && result.remoteHead === candidateSha && SHA.test(candidateSha ?? '');
+      const conflict = result?.status === 'conflict' || (result?.pr != null && !prMatches) ||
+        (result?.repository != null && !bindingMatches) || (result?.head != null && result.head !== candidateSha) ||
+        (result?.remoteHead != null && result.remoteHead !== candidateSha);
+      outcome = confirmed ? 'confirmed' : conflict ? 'conflict' : 'pending';
+      values.sha = SHA.test(candidateSha ?? '') ? candidateSha : null;
+      values.pr = prMatches ? requestedPr : Number.isSafeInteger(result?.pr) ? result.pr : requestedPr;
     } else if (stage === 'merge-reconciliation') {
       const [binding, approval] = decode(scheduledAttrs.input)?.payloads ?? [];
       const result = decode(terminalAttrs.result)?.payloads?.[0];

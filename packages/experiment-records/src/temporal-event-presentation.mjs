@@ -6,7 +6,7 @@ const appearances = {
   '已记录': ['•', 'neutral'], '已启动': ['▶', 'info'], '已绑定': ['↔', 'success'],
   '已调度': ['◷', 'waiting'], '执行中': ['▶', 'info'], '等待中': ['◷', 'waiting'],
   '已完成': ['✓', 'success'], '已返回': ['↩', 'info'], '已取得': ['✓', 'success'],
-  '已发布': ['↗', 'success'], '已通过': ['✓', 'success'], '待定': ['◷', 'waiting'],
+  '已发布': ['↗', 'success'], '已创建待核验': ['↗', 'waiting'], '已通过': ['✓', 'success'], '待定': ['◷', 'waiting'],
   '需核对': ['◇', 'waiting'], '已失败': ['×', 'danger'], '已过期': ['!', 'danger'],
   '已接受': ['✓', 'success'], '已收到回执': ['↩', 'success'], '已合并': ['◆', 'success'],
   '已触发': ['◴', 'info'], '已超时': ['!', 'danger'], '已取消': ['⊘', 'neutral'],
@@ -67,9 +67,18 @@ function activityResult(fields, recheck, readResult) {
       if (fields.status === 'pending') return present('需核对', '尚未取得原远端分支的候选 SHA', SESSION);
       break;
     case 'publishCandidate':
+      if (fields.status === 'created' && fields.pr)
+        return present('已创建待核验', 'GitHub 已返回 PR 编号，详情与候选尚待核对', SESSION);
       if (fields.candidateSha && fields.head !== fields.candidateSha)
         return present('需核对', 'PR 的实际 head 与发布候选不符', SESSION);
       if (fields.pr && fields.head) return present('已发布', '发布 PR', SESSION);
+      break;
+    case 'confirmCreatedPublication':
+      if (fields.status === 'confirmed' && fields.pr && fields.head === fields.candidateSha &&
+          fields.remoteHead === fields.candidateSha)
+        return present('已收到回执', '按原 PR 编号确认仓库、分支与完整候选 SHA', SESSION);
+      if (fields.status === 'conflict') return present('需核对', '原 PR 编号对应的详情与任务绑定冲突', SESSION);
+      if (fields.status === 'pending') return present('需核对', '原 PR 编号已保存，详情尚未完整读回', SESSION);
       break;
     case 'inspectCandidate': {
       const stage = recheck ? '合并前复核' : 'CI';

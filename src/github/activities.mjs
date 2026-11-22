@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
-import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
+import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
@@ -277,7 +277,7 @@ export async function reconcileInitialPush(input, sha) {
   return observeInitialPush(fields, sha, remoteHead);
 }
 
-async function createInitialPull(context, input, sha) {
+async function createInitialPull(context, input, sha, recordCreatedPr = false) {
   const { repository, branch, base, title, issue } = context;
   let created;
   try {
@@ -293,6 +293,7 @@ async function createInitialPull(context, input, sha) {
   if (!Number.isSafeInteger(created?.number) || created.number < 1) {
     throw new InitialPublicationUncertain('GitHub 已接受建 PR 请求，但响应没有可核对的 PR 编号');
   }
+  if (recordCreatedPr) return { status: 'created', pr: created.number };
   const receipt = await confirmInitialPull(context, input, sha, created.number);
   if (receipt.status === 'confirmed') return { pr: created.number, head: sha };
   if (receipt.status === 'conflict') {
@@ -309,7 +310,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
       (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
     const pr = await existingInitialPull(context, input, sha, prepared.observedPr);
     check(await remoteBranchHead(git, url, 'refs/heads/' + branch) === sha, '首次推送后远端分支与候选不符');
-    return pr === null ? createInitialPull(context, input, sha) : { pr, head: sha };
+    return pr === null ? createInitialPull(context, input, sha, prepared.recordCreatedPr === true) : { pr, head: sha };
   }
   let pr;
   if (repair !== undefined) {
@@ -355,6 +356,37 @@ export async function publishCandidate(input, sha, repair, prepared) {
     if (repair && attempt === 5) throw new RepairPublicationUncertain(message);
     check(attempt < 5, message);
     await new Promise(resolve => setTimeout(resolve, attempt * 250));
+  }
+}
+
+/**
+ * Confirm a PR number already returned by the create request. This path never
+ * lists PRs, because the durable create receipt fixes the number to read.
+ */
+export async function confirmCreatedPublication(input, sha, pr) {
+  const fields = {
+    repository: project.repository,
+    baseBranch: project.baseBranch,
+    branch: typeof input?.branch === 'string' ? input.branch : null,
+  };
+  const bound = Number.isSafeInteger(pr) && pr > 0;
+  try {
+    const context = boundDelivery(input, sha);
+    if (!bound) check(false, 'PR 编号无效');
+    const receipt = await confirmInitialPull(context, input, sha, pr);
+    let remoteHead;
+    try {
+      remoteHead = await remoteBranchHead((...args) => run('git', args),
+        `https://github.com/${context.repository}.git`, 'refs/heads/' + context.branch);
+    } catch {
+      // A failed read is not proof that the ref is absent or different.
+    }
+    return matchCreatedPublication({ ...receipt, ...fields }, sha, remoteHead);
+  } catch (error) {
+    return {
+      status: 'conflict', ...fields, pr: bound ? pr : null, head: null, remoteHead: null,
+      reason: error.conflictReason ?? 'binding-or-scope',
+    };
   }
 }
 

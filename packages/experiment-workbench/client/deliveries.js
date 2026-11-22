@@ -87,6 +87,7 @@ const phaseNames = {
   "pushing-initial-candidate": "正在准备首个候选分支",
   "creating-initial-pr": "发布首个 PR",
   "awaiting-initial-publication-reconciliation": "等待找回首个 PR",
+  "confirming-created-pr": "核对已创建的 PR",
   "reconciliation-required": "需要人工核对",
   "repair-budget-exhausted": "返修次数已用完",
 };

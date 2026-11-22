@@ -79,6 +79,31 @@ export function classifyInitialPublicationDetail(pull, binding, pr) {
   return { ...result, status: 'confirmed' };
 }
 
+/** Match the known PR read with an independent read of its original remote ref. */
+export function matchCreatedPublication(receipt, candidateSha, remoteHead) {
+  const result = { ...receipt, remoteHead: remoteHead ?? null };
+  if (remoteHead !== undefined && remoteHead !== candidateSha) {
+    return {
+      ...result,
+      status: 'conflict',
+      reason: remoteHead === null ? 'branch-missing' : 'remote-head-mismatch',
+    };
+  }
+  if (receipt.status === 'conflict') {
+    return { ...result, status: 'conflict', reason: receipt.reason ?? 'receipt-binding' };
+  }
+  if (receipt.status !== 'confirmed') {
+    return { ...result, status: 'pending', reason: receipt.reason ?? 'pull-evidence-incomplete' };
+  }
+  if (remoteHead === undefined) {
+    return { ...result, status: 'pending', reason: 'remote-read-unavailable' };
+  }
+  if (receipt.head !== candidateSha) {
+    return { ...result, status: 'conflict', reason: 'candidate-sha-mismatch' };
+  }
+  return { ...result, status: 'confirmed' };
+}
+
 /** A missing ref can still be a delayed observation of the original push. */
 export function observeInitialPush(binding, candidate, remoteHead) {
   const result = { ...binding, remoteHead: remoteHead ?? null };

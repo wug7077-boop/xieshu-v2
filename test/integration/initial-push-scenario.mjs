@@ -59,11 +59,31 @@ export async function measureCreate(s, activityId, input, sha, prepared) {
   assert.equal(posts.length, 1);
   const [post] = posts;
   assert.equal(post.acknowledgement, 'received');
-  assert.deepEqual(result, { pr: post.pr, head: sha });
+  assert.deepEqual(result, { status: 'created', pr: post.pr });
   const binding = target(input, sha);
   s.observations[activityId] = [{
-    title: 'GitHub 创建首个 PR', decision: 'GitHub 返回创建回执并确认原候选',
-    input: binding, output: { ...binding, ...snapshot, pr: result.pr, creationApplied: post.applied, acknowledgement: post.acknowledgement },
+    title: 'GitHub 创建首个 PR', decision: 'GitHub 返回并持久化 PR 编号，详情核对由只读活动完成',
+    input: binding, output: { ...binding, createPushCount: snapshot.pushCount,
+      createPostCount: snapshot.createPostCount, pr: result.pr,
+      creationApplied: post.applied, acknowledgement: post.acknowledgement },
+  }];
+  return result;
+}
+
+export async function measureCreatedPrRead(s, activityId, input, sha, pr) {
+  const f = s.initialFixture;
+  const before = await f.requests();
+  const result = await f.invoke('confirmCreatedPublication', input, sha, pr);
+  const after = await f.requests();
+  const reads = after.slice(before.length);
+  assert.ok(reads.every(request => request.endpoint === `repos/${input.repository}/pulls/${pr}`));
+  assert.equal(result.pr, pr);
+  const totals = await counts(f);
+  s.observations[activityId] = [{
+    title: '按编号只读核对新 PR',
+    decision: result.status === 'confirmed' ? 'PR 编号与仓库、分支、候选和远端 ref 均匹配' : 'PR 详情暂不可用，原 Run 保留该编号继续等待',
+    input: target(input, sha), output: { ...totals, pr, head: result.head, remoteHead: result.remoteHead,
+      status: result.status, prReadNumber: reads.at(-1)?.readNumber },
   }];
   return result;
 }
@@ -149,10 +169,10 @@ export async function exerciseInitialPush(capture, s, { startWorker, startWorkfl
   assert.equal(s.inspections, 1);
   assert.deepEqual([s.inspectedPr, s.inspectedSha], [f.pr, candidateSha]);
   assert.equal((await handle.describe()).runId, s.runId);
-  assert.equal(s.readbackActivityIds.length, 2);
+  assert.equal(s.readbackActivityIds.length, 3);
   const events = historyJson(await handle.fetchHistory()).events;
   const scheduled = events.flatMap(event => event.activityTaskScheduledEventAttributes ? [event.activityTaskScheduledEventAttributes.activityType.name] : []);
-  assert.deepEqual(scheduled, ['readCandidate', 'pushInitialCandidate', 'reconcileInitialPush', 'reconcileInitialPush', 'publishCandidate', 'inspectCandidate']);
+  assert.deepEqual(scheduled, ['readCandidate', 'pushInitialCandidate', 'reconcileInitialPush', 'reconcileInitialPush', 'publishCandidate', 'confirmCreatedPublication', 'inspectCandidate']);
   const final = await counts(f);
   assert.deepEqual(final, { pushCount: 1, createPostCount: 1, remoteHead: candidateSha });
   assert.equal((await f.mergeCalls()).some(call => call.method === 'PUT'), false);

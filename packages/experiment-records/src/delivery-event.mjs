@@ -99,12 +99,33 @@ function activityFields(attrs, schedule, scheduledEventId) {
         ...(result.remoteHead == null ? {} : { remoteHead: match(result.remoteHead, SHA) }) };
     }
     case 'publishCandidate':
+      if (result?.status === 'created') {
+        return {
+          ...fields, candidateSha: match(payload(schedule.input, 1), SHA),
+          pr: integer(result.pr), status: 'created',
+        };
+      }
       return {
         ...fields,
         candidateSha: match(payload(schedule.input, 1), SHA),
         pr: integer(result?.pr),
         head: match(result?.head, SHA),
       };
+    case 'confirmCreatedPublication': {
+      const candidateSha = match(payload(schedule.input, 1), SHA);
+      const requestedPr = integer(payload(schedule.input, 2));
+      if (!candidateSha || !requestedPr || !['pending', 'confirmed', 'conflict'].includes(result?.status)) invalid();
+      const bindingMatches = result.repository === input.repository && result.branch === input.branch &&
+        result.baseBranch === input.baseBranch && result.pr === requestedPr;
+      if (result.status === 'confirmed' && (!bindingMatches || result.head !== candidateSha ||
+          result.remoteHead !== candidateSha)) invalid();
+      return {
+        ...fields, candidateSha, pr: requestedPr, status: result.status,
+        ...(result?.head == null ? {} : { head: match(result.head, SHA) }),
+        ...(result?.remoteHead == null ? {} : { remoteHead: match(result.remoteHead, SHA) }),
+        branch: match(input.branch, BRANCH),
+      };
+    }
     case 'inspectCandidate':
       if (!['pending', 'passed', 'failed', 'stale'].includes(result?.status)) invalid();
       return {
