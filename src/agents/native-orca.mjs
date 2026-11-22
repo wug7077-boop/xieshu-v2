@@ -1,0 +1,84 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+export const sessionIdFormat = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const cli = () => process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca');
+
+export function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+export async function command(program, args, cwd) {
+  const env = {...process.env};
+  if (program === 'git') {
+    delete env.GIT_DIR;
+    delete env.GIT_COMMON_DIR;
+    delete env.GIT_WORK_TREE;
+  }
+  return (await exec(program, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 90_000 })).stdout;
+}
+
+function nativeFailure(envelope) {
+  const detail = envelope?.error;
+  const error = new Error(detail?.message || 'Orca 未返回有效回执');
+  const operationId = detail?.data?.operationId;
+  if (typeof operationId === 'string' && operationId) error.operationId = operationId;
+  return error;
+}
+
+export async function orca(run, args, cwd) {
+  let text;
+  try {
+    text = await run(cli(), [...args, '--json', '--environment', 'local'], cwd);
+  } catch (error) {
+    // The CLI returns recovery details even when the command exits nonzero.
+    for (const output of [error.stdout, error.stderr]) {
+      let reply;
+      try { reply = JSON.parse(output); } catch { continue; }
+      if (reply.ok === false) throw nativeFailure(reply);
+    }
+    throw error;
+  }
+  const result = JSON.parse(text);
+  if (result.ok !== true || !result.result) throw nativeFailure(result);
+  return result;
+}
+
+export async function sourceRepo(repository, run, expectedId) {
+  const { result } = await orca(run, ['repo', 'list']);
+  const key = 'github.com/' + repository.toLowerCase();
+  const matches = result.repos.filter(repo => (!expectedId || repo.id === expectedId) && repo.kind === 'git' &&
+    repo.gitRemoteIdentity?.remoteName === 'origin' &&
+    repo.gitRemoteIdentity?.canonicalKey?.toLowerCase() === key);
+  check(!result.truncated && matches.length === 1 && matches[0].id && path.isAbsolute(matches[0].path),
+    '需要唯一对应此 GitHub 仓库的本地 Orca 源仓库');
+  const repo = matches[0];
+  const origin = (await run('git', ['remote', 'get-url', 'origin'], repo.path)).trim();
+  const match = /^(?:https?:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/(?:[^/@]+@)?github\.com\/|(?:git@)?github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i.exec(origin);
+  check(match?.[1].toLowerCase() === repository.toLowerCase(), 'Orca 登记与源仓库的 Git origin 不一致');
+  return repo;
+}
+
+export async function journaledSession(tree, repoPath, prompt, run = command) {
+  const identity = 'identity:' + tree.identity.key;
+  const { result: { agents, truncated } } = await orca(run, ['agent', 'list', '--worktree', identity], repoPath);
+  const [agent] = agents;
+  check(!truncated && agents.length === 1 && agent.kind === 'chat' && agent.agent === 'claude' &&
+    sessionIdFormat.test(agent.orcaSessionId) && agent.worktreeId === tree.id,
+    '原工作树的 Claude 会话尚不能唯一确认');
+  const session = 'orca_session_id:' + agent.orcaSessionId;
+  const [location, journal] = await Promise.all([
+    orca(run, ['agent', 'show', session], repoPath),
+    orca(run, ['agent', 'read', session, '--limit', '100'], repoPath),
+  ]);
+  const places = location.result.places;
+  const history = journal.result;
+  const first = history.entries?.find(entry => entry.kind === 'message' && entry.role === 'user');
+  check(location.result.orcaSessionId === agent.orcaSessionId && places?.length === 1 &&
+    places[0].worktreeId === tree.id && history.orcaSessionId === agent.orcaSessionId &&
+    history.kind === 'chat' && history.agent === 'claude' && first?.text === prompt,
+    '未能从原会话回读本次工单的派发简报');
+  return agent.orcaSessionId;
+}

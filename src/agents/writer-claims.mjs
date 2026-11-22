@@ -1,0 +1,228 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { mkdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+const active = "('reserved','attempted','confirmed')";
+const columns = `operation_id AS operationId, repository, workspace_identity AS workspaceIdentity, git_dir_key AS gitDirKey,
+  workflow_id AS workflowId, slice_id AS sliceId, scope_digest AS scopeDigest, phase AS launchState,
+  native_operation_id AS nativeOperationId, session_id AS sessionId`;
+
+function identifier(value, field) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new TypeError('无效的写入权字段 ' + field);
+  }
+  return value;
+}
+
+function resourceOf(claim, common) {
+  const repository = identifier(claim?.repository, 'repository');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new TypeError('无效的 GitHub 仓库');
+  if (typeof claim.gitDir !== 'string' || !path.isAbsolute(claim.gitDir)) throw new TypeError('需要实际工作树的 Git 管理目录');
+  const gitDir = realpathSync.native(claim.gitDir);
+  if (gitDir !== common && path.dirname(gitDir) !== path.join(common, 'worktrees')) {
+    throw new TypeError('工作树 Git 管理目录与共享仓库不符');
+  }
+  return { repository: repository.toLowerCase(), workspaceIdentity: identifier(claim.workspaceIdentity, 'workspaceIdentity'),
+    gitDirKey: createHash('sha256').update(gitDir).digest('hex') };
+}
+
+function ownerOf(claim) {
+  return {
+    workflowId: identifier(claim.workflowId, 'workflowId'),
+    sliceId: identifier(claim.sliceId, 'sliceId'),
+    operationId: identifier(claim.operationId, 'operationId'),
+  };
+}
+
+function receipt(holder) {
+  if (!holder) return null;
+  return { ...holder };
+}
+
+async function gitDirectories(repoPath) {
+  // A caller may run under a Git hook with checkout-specific environment overrides.
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_COMMON_DIR;
+  delete env.GIT_WORK_TREE;
+  const { stdout } = await exec('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--absolute-git-dir'], { cwd: repoPath, env });
+  const [commonDir, gitDir] = stdout.trimEnd().split('\n');
+  const common = await realpath(commonDir);
+  return { common, gitDir, file: path.join(common, 'xieshu-v2', 'writer-claims.sqlite') };
+}
+
+/** Look up the most recent ownership state without creating a database for an unmanaged checkout. */
+export async function readWorktreeWriter(worktreePath, binding) {
+  const { common, gitDir, file } = await gitDirectories(worktreePath);
+  const resource = resourceOf({ ...binding, gitDir }, common);
+  try {
+    await stat(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { resource, operation: null };
+    throw error;
+  }
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout=10000');
+    // A released row fences old sessions even if their receipt predates writer metadata.
+    const operation = db.prepare(`SELECT ${columns} FROM writer_operations
+      WHERE (workspace_identity=? OR git_dir_key=?) AND phase!='waiting'
+      ORDER BY phase='released', rowid DESC LIMIT 1`).get(resource.workspaceIdentity, resource.gitDirKey);
+    return { resource, operation: receipt(operation) };
+  } finally {
+    db.close();
+  }
+}
+
+/** All checkouts of one trusted Git repository resolve to the same resource-side database. */
+export async function openWriterClaims(repoPath) {
+  const { common, file } = await gitDirectories(repoPath);
+  const directory = path.dirname(file);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`PRAGMA busy_timeout=10000;
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS writer_operations (
+        operation_id TEXT PRIMARY KEY,
+        repository TEXT NOT NULL, workspace_identity TEXT NOT NULL, git_dir_key TEXT NOT NULL,
+        workflow_id TEXT NOT NULL, slice_id TEXT NOT NULL, scope_digest TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK (phase IN ('waiting','reserved','attempted','confirmed','released')),
+        native_operation_id TEXT, session_id TEXT
+      ) STRICT;
+      CREATE UNIQUE INDEX IF NOT EXISTS active_worktree_writer ON writer_operations(workspace_identity)
+        WHERE phase IN ${active};
+      CREATE UNIQUE INDEX IF NOT EXISTS active_git_worktree_writer ON writer_operations(git_dir_key)
+        WHERE phase IN ${active};
+      CREATE TABLE IF NOT EXISTS writer_events (
+        event_id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL,
+        repository TEXT NOT NULL, workspace_identity TEXT NOT NULL, git_dir_key TEXT NOT NULL, action TEXT NOT NULL,
+        status TEXT NOT NULL, reason TEXT, requester TEXT NOT NULL, holder TEXT
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS worktree_writer_history ON writer_events(repository, workspace_identity, event_id);
+      CREATE INDEX IF NOT EXISTS git_writer_history ON writer_events(repository, git_dir_key, event_id);
+      COMMIT;`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  const byId = db.prepare(`SELECT ${columns} FROM writer_operations WHERE operation_id = ?`);
+  const activeByIdentity = db.prepare(`SELECT ${columns} FROM writer_operations WHERE workspace_identity = ? AND phase IN ${active}`);
+  const activeByGitDir = db.prepare(`SELECT ${columns} FROM writer_operations WHERE git_dir_key = ? AND phase IN ${active}`);
+  const current = ({gitDirKey, workspaceIdentity}) => activeByGitDir.get(gitDirKey) ?? activeByIdentity.get(workspaceIdentity);
+  const insert = db.prepare(`INSERT INTO writer_operations(operation_id,repository,workspace_identity,git_dir_key,workflow_id,slice_id,scope_digest,phase)
+    VALUES (?,?,?,?,?,?,?,'waiting')`);
+  const setPhase = db.prepare('UPDATE writer_operations SET phase=? WHERE operation_id=?');
+  const setNative = db.prepare('UPDATE writer_operations SET native_operation_id=? WHERE operation_id=?');
+  const setSession = db.prepare("UPDATE writer_operations SET session_id=?, phase='confirmed' WHERE operation_id=?");
+  const log = db.prepare(`INSERT INTO writer_events(recorded_at,repository,workspace_identity,git_dir_key,action,status,reason,requester,holder)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+
+  function decide(action, resource, owner, value) {
+    const { repository, workspaceIdentity, gitDirKey } = resource;
+    const { operationId, workflowId, sliceId } = owner;
+    const operation = byId.get(operationId);
+    if (operation && (operation.repository !== repository || operation.workspaceIdentity !== workspaceIdentity || operation.gitDirKey !== gitDirKey ||
+        operation.workflowId !== workflowId || operation.sliceId !== sliceId)) {
+      return ['conflict', 'operation-binding-mismatch'];
+    }
+    if (action === 'acquire' && operation && operation.scopeDigest !== value) return ['conflict', 'scope-mismatch'];
+    if (operation?.launchState === 'released') {
+      return action === 'release' ? ['already-released', 'operation-released'] : ['stale', 'operation-released'];
+    }
+    const holder = current(resource);
+    if (action === 'acquire' && !operation) insert.run(operationId, repository, workspaceIdentity, gitDirKey, workflowId, sliceId, value);
+    if (holder && holder.operationId !== operationId) {
+      return ['busy', holder.workspaceIdentity === workspaceIdentity ? 'worktree-held' : 'physical-worktree-held'];
+    }
+    if (action === 'acquire') {
+      if (holder) return ['resumed'];
+      setPhase.run('reserved', operationId);
+      return ['acquired'];
+    }
+    if (!holder) return ['stale', 'no-held-claim'];
+
+    switch (action) {
+      case 'begin-launch':
+        if (holder.launchState === 'confirmed') return ['confirmed'];
+        if (holder.launchState === 'attempted') return ['reconcile', 'launch-already-attempted'];
+        setPhase.run('attempted', operationId);
+        return ['launch'];
+      case 'remember-native-operation':
+        if (holder.launchState === 'reserved') return ['conflict', 'launch-not-attempted'];
+        if (holder.nativeOperationId && holder.nativeOperationId !== value) return ['conflict', 'native-operation-mismatch'];
+        setNative.run(value, operationId);
+        return ['remembered'];
+      case 'confirm-launch':
+        if (holder.launchState === 'reserved') return ['conflict', 'launch-not-attempted'];
+        if (holder.sessionId && holder.sessionId !== value) return ['conflict', 'session-mismatch'];
+        setSession.run(value, operationId);
+        return ['confirmed'];
+      case 'release':
+        if (value !== undefined && (holder.launchState !== value?.launchState || holder.sessionId !== value?.sessionId)) {
+          return ['pending', 'owner-state-changed'];
+        }
+        if (holder.launchState === 'attempted') return ['reconcile', 'launch-receipt-unconfirmed'];
+        setPhase.run('released', operationId);
+        return ['released'];
+    }
+  }
+
+  function write(action, claim, value, observed) {
+    const resource = resourceOf(claim, common);
+    const requester = ownerOf(claim);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const [status, reason = null] = observed ?? decide(action, resource, requester, value);
+      const holder = receipt(current(resource));
+      const recordedAt = new Date().toISOString();
+      const {lastInsertRowid} = log.run(recordedAt, resource.repository, resource.workspaceIdentity, resource.gitDirKey, action,
+        status, reason, JSON.stringify(requester), holder && JSON.stringify(holder));
+      db.exec('COMMIT');
+      return { eventId: Number(lastInsertRowid), recordedAt, ...resource, action, status, reason, requester, holder };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  const history = db.prepare(`SELECT event_id AS eventId, recorded_at AS recordedAt, repository,
+    workspace_identity AS workspaceIdentity, git_dir_key AS gitDirKey, action, status, reason, requester, holder FROM writer_events
+    WHERE repository=? AND (workspace_identity=? OR git_dir_key=?) ORDER BY event_id`);
+  return {
+    acquire(claim) {
+      if (typeof claim?.scopeDigest !== 'string' || !/^[a-f0-9]{64}$/.test(claim.scopeDigest)) {
+        throw new TypeError('写入权需要首发简报的完整 SHA-256');
+      }
+      return write('acquire', claim, claim.scopeDigest);
+    },
+    beginLaunch: claim => write('begin-launch', claim),
+    rememberNativeOperation: (claim, nativeOperationId) =>
+      write('remember-native-operation', claim, identifier(nativeOperationId, 'nativeOperationId')),
+    confirmLaunch: (claim, sessionId) => write('confirm-launch', claim, identifier(sessionId, 'sessionId')),
+    release: (claim, expected) => write('release', claim, expected),
+    // Record a refusal observed by the Orca adapter without changing the resource owner.
+    note(claim, action, status, reason) {
+      if (status !== 'busy' && status !== 'pending') throw new TypeError('外部核对只能记录阻断或待确认的结果');
+      return write(identifier(action, 'action'), claim, undefined, [status, identifier(reason, 'reason')]);
+    },
+    inspect(claim) {
+      const resource = resourceOf(claim, common);
+      const holder = receipt(current(resource));
+      return { ...resource, status: holder ? 'held' : 'free', holder };
+    },
+    events(claim) {
+      const { repository, workspaceIdentity, gitDirKey } = resourceOf(claim, common);
+      return history.all(repository, workspaceIdentity, gitDirKey).map(row => ({
+        ...row, requester: JSON.parse(row.requester), holder: row.holder && JSON.parse(row.holder),
+      }));
+    },
+    close: () => db.close(),
+  };
+}

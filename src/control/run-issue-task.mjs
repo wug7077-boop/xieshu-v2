@@ -77,7 +77,7 @@ function activitiesFor(request, project, profilePath, runId) {
       const input = taskBinding(receipt, checked, request.workflowId, request.issue);
       return {status: 'bound', binding: {input, receipt}};
     } catch (error) {
-      return {status: 'pending', nativeOperationId: error.operationId, reason: error.message};
+      return {status: 'pending', nativeOperationId: error.operationId, reason: error.message, ...(error.writer && {writer: error.writer})};
     }
   }
   return {

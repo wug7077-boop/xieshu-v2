@@ -1,3 +1,4 @@
+import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { createHash } from 'node:crypto';
@@ -1193,7 +1194,11 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention } = {}) {
+  if (scenario === WRITER_CONTENTION) {
+    const {coverage, phase, rows} = writerTrace(writerContention);
+    return {coverage, phase, rows};
+  }
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
   if (scenario === ISSUE_INTAKE) {

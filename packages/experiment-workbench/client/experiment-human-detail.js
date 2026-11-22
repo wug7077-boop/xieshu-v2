@@ -7,6 +7,7 @@
     "manifest-steps": "归档业务摘要",
   };
   const fields = {
+    holderWorkspaceIdentity: "持有者登记的工作树身份", requesterHoldsResource: "请求方持有此树", workflowId: "请求任务", holderWorkflowId: "当前持有任务", sessionId: "会话编号", requestingSliceId: "请求切片", holderSliceId: "当前持有切片", holderOperationId: "持有操作键", launchCount: "会话启动次数", workspaceIdentity: "工作树身份", operationId: "派发操作键",
     activity: "Activity", activityId: "Activity ID", workflowType: "Workflow 类型",
     initialPhase: "子 Workflow 首次取证阶段", childCandidateReadEventId: "子 Workflow 的首次读取事件",
     issue: "工单号", registrationCount: "登记数", createCount: "创建工作树次数", sessionCount: "执行会话数",
@@ -65,7 +66,12 @@
     "stale-candidate": "候选已过期", "unverified-candidate": "候选未通过验证",
   };
   const values = {
-    reason: { "branch-missing": "尚未看见远端分支", "remote-read-unavailable": "远端暂时无法读取",
+    reason: { "physical-worktree-held": "同一物理工作树已由另一身份持有", "confirmed-session-not-attached": "原会话当前未唯一挂在树上", "session-location-unavailable": "暂时无法核对会话挂接位置",
+      "existing-session-attached": "工作树已有挂接的会话", "owner-state-changed": "持有者状态已变化",
+      "operation-binding-mismatch": "原操作与请求身份不一致", "scope-mismatch": "原派发与请求范围不一致",
+      "no-held-claim": "此操作当前没有写入权", "launch-already-attempted": "已有启动尝试，沿原操作核对",
+      "launch-not-attempted": "尚未登记启动", "native-operation-mismatch": "Orca 操作键不一致", "session-mismatch": "会话身份不一致",
+      "session-still-attached": "会话仍挂接", "worktree-held": "工作树已有持有者", "launch-receipt-unconfirmed": "启动回执尚未确认", "operation-released": "原操作已释放", "session-list-unavailable": "暂时无法读取会话列表", "branch-missing": "尚未看见远端分支", "remote-read-unavailable": "远端暂时无法读取",
       "remote-head-mismatch": "远端分支 SHA 与候选不同", "binding-or-scope": "任务绑定或范围不符" },
     acknowledgement: { lost: "丢失", received: "已收到" },
     ciSource: { "local-fixture": "本地试验夹具" },
@@ -141,14 +147,15 @@
     const links = el("div");
     for (const id of others) {
       if (links.childElementCount) links.append(" ");
+      const ref = options.evidenceId?.(id) ?? "#" + id;
       if (canOpenRelated(id) && openRelated) {
-        const button = el("button", "back-to-step", "#" + id);
+        const button = el("button", "back-to-step", ref);
         button.type = "button";
-        button.setAttribute("aria-label", "查看关联事件 #" + id);
+        button.setAttribute("aria-label", "查看关联事件 " + ref);
         button.addEventListener("click", () => openRelated(id));
         links.append(button);
       } else {
-        links.append(el("span", "", "#" + id));
+        links.append(el("span", "", ref));
       }
     }
     return field("关联事件", links);
@@ -365,7 +372,16 @@
       list.append(el("dt", "", title), dd);
     };
     add("证据来源", el("span", "", label(sources, source) || source || "未记录"));
-    if (row.evidence === "scenario") {
+    if (row.evidence === "writer-ledger" || row.evidence === "writer-cli") {
+      add("来源编号", el("span", "", options.evidenceId(row.eventId)));
+      if (evidenceFile) add("原件", el("span", "", evidenceFile));
+      if (options.rawResource) {
+        for (const id of new Set([row.eventId, ...(row.sourceRefs ?? [])]))
+          add("回读记录", options.rawResource(id));
+      } else {
+        add("留存范围", el("span", "", "此归档保存了步骤投影。CLI、传输与资源账本原件可从同轮本地捕获回读。"));
+      }
+    } else if (row.evidence === "scenario") {
       if (evidenceFile) add("原件", el("span", "", evidenceFile));
       add("来源记录", el("span", "", "试验观察，关联的 Temporal 事件见上方"));
     } else if (!eventEvidence) {

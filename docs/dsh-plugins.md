@@ -30,6 +30,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../test/integration/measured-activities.mjs) · [四场景驱动](../test/integration/auto-workflow.integration.cjs) · [实施进度](progress.md)
 
+S12 的固定试验把本机资源账本、CLI 回执和 Orca 传输记录交给记录服务。工作台按来源展示事件号，可从持有者或拒绝步骤回读原始记录。工单登记中的写入权回执也带资源事件号。写入权的申请、核对与释放由交付端办理。
+
 ## 如何装配
 
 1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../packages/experiment-workbench/package.json) · [普通库清单](../packages/experiment-trace/package.json)

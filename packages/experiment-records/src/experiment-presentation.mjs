@@ -56,6 +56,14 @@ function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
 export function withExperimentStatus(trace) {
   const describe = describeTemporalEvents({}, false);
   const display = trace.rows.map((row) => {
+    if (trace.coverage === 'writer') {
+      const statuses = { 'writer-unsupported': '未支持', 'writer-busy': '已拒绝', 'writer-denied': '已拒绝',
+        'writer-protected': '已保留', 'writer-transferred': '已接管', 'writer-released': '已释放',
+        'writer-pending': '需核对', 'writer-resumed': '已恢复', 'both-held': '已取得', 'writer-held': '已取得',
+        busy: '已拒绝', stale: '已过期', conflict: '已拒绝', acquired: '已取得',
+        resumed: '已恢复', confirmed: '已绑定', launch: '已登记', released: '已释放' };
+      return eventStatus(statuses[row.outcome] ?? '已记录');
+    }
     if (row.stage === 'issue-intake') return eventStatus(row.outcome === 'unsupported' ? '未支持' : '已登记');
     if (row.stage === 'issue-workspace-plan') return eventStatus('已完成');
     if (row.stage === 'issue-workspace-launch') return eventStatus('需核对');

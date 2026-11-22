@@ -6,7 +6,7 @@ type Bound = {
   input: { workflowId: string; workspaceIdentity: string; branch: string };
   receipt: object;
 };
-type Observation = { status: 'bound'; binding: Bound } | { status: 'pending'; reason: string; nativeOperationId?: string };
+type Observation = { status: 'bound'; binding: Bound } | { status: 'pending'; reason: string; writer?: object; nativeOperationId?: string };
 type Activities = {
   planIssueWorkspace(request: Intake): Promise<Plan>;
   launchIssueWorkspace(plan: Plan): Promise<Observation>;
@@ -14,7 +14,7 @@ type Activities = {
 };
 type Status = {
   phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'delivering';
-  workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object;
+  workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object; writer?: object;
 };
 const reads = proxyActivities<Activities>({ startToCloseTimeout: '5 minutes', retry: {maximumAttempts: 3} });
 const writes = proxyActivities<Activities>({ startToCloseTimeout: '3 minutes', heartbeatTimeout: '25 seconds', retry: {maximumAttempts: 1} });
@@ -48,7 +48,7 @@ export async function issueTaskIntake(request: Intake) {
   let nativeOperationId: string | undefined;
   while (observation.status === 'pending') {
     nativeOperationId = observation.nativeOperationId ?? nativeOperationId;
-    state = { ...state, phase: 'awaiting-worktree-reconciliation', reason: observation.reason };
+    state = { ...state, phase: 'awaiting-worktree-reconciliation', reason: observation.reason, writer: observation.writer };
     const checked = rechecks;
     try {
       observation = await reads.recoverIssueWorkspace(plan, nativeOperationId);
@@ -56,7 +56,7 @@ export async function issueTaskIntake(request: Intake) {
       observation = { status: 'pending', reason: '暂时无法核对原 Orca 操作' };
     }
     if (observation.status === 'pending') {
-      state = { ...state, reason: observation.reason };
+      state = { ...state, reason: observation.reason, writer: observation.writer };
       await condition(() => rechecks > checked);
     }
   }

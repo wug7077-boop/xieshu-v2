@@ -100,7 +100,7 @@ export default class ExperimentRecords extends Service {
           scenario,
           environment: run.manifest.environment,
         });
-        if (['history', 'cli'].includes(trace.coverage)) {
+        if (['history', 'cli', 'writer'].includes(trace.coverage)) {
           return withExperimentStatus({
             ...trace,
             source: 'capture',
@@ -114,7 +114,7 @@ export default class ExperimentRecords extends Service {
       }
     }
     if (
-      ['history','cli'].includes(projection.layerTrace?.coverage) &&
+      ['history','cli','writer'].includes(projection.layerTrace?.coverage) &&
       Array.isArray(projection.layerTrace.rows)
     ) {
       return withExperimentStatus({ ...projection.layerTrace, source: 'recorded-trace' });

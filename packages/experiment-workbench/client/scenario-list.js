@@ -36,6 +36,10 @@
       id: 'S09', name: '已知 PR 详情暂不可读',
       description: '创建返回 PR 编号后详情暂不可读，重启后核对同一个 PR。',
     },
+    'writer-contention': {
+      id: 'S12', name: '工作树写入排他',
+      description: '两个切片争用同一工作树，检查原进程重启、拒绝释放与持有者移交的资源端账本。',
+    },
     'issue-worktree-intake': {
       id: 'S11', name: '工单绑定工作树',
       description: '同一工单并发启动，建树回执丢失后接回原树、会话和单 PR 任务。',

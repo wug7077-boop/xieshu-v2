@@ -88,3 +88,15 @@ test('includes technical rows when requested and compares row verdicts', () => {
   const failed = trace([{ ...empty.rows[0], verdict: 'failed' }]);
   assert.equal(compare(empty, failed, 'engine').status, 'changed');
 });
+
+test('compares the observed writer outcome even when concurrent slices swap identities', () => {
+  const row = {layer:'domain', stage:'writer-race-denied', outcome:'writer-busy', evidence:'writer-ledger',
+    output:{requesterHoldsResource:false, holderWorkflowId:'left', holderSliceId:'A', reason:'worktree-held'}};
+  const left = trace([row], {coverage:'writer'});
+  const right = trace([{...row, output:{...row.output, holderWorkflowId:'right', holderSliceId:'B'}}], {coverage:'writer'});
+  assert.equal(compare(left, right).status, 'same');
+  right.rows[0].output.requesterHoldsResource = true;
+  assert.equal(compare(left, right).status, 'changed');
+  const refused = trace([{...row, stage:'writer-independent', outcome:'writer-unsupported', evidence:'writer-cli'}], {coverage:'writer'});
+  assert.equal(compare(refused, trace([{...row, stage:'writer-independent', outcome:'both-held'}], {coverage:'writer'})).index, 0);
+});

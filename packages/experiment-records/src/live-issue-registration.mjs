@@ -10,6 +10,21 @@ export const intakePhases = new Set([
   'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'delivering',
 ]);
 
+// Resource event numbers are scoped to the repository's SQLite ledger.
+function writerFields(result) {
+  const writer = result?.writer ?? result?.binding?.receipt?.writer;
+  if (!Number.isSafeInteger(writer?.eventId) || writer.eventId < 1) return {};
+  const fields = {writerRecordNumber: writer.eventId};
+  const safeId = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value);
+  for (const [key, value] of Object.entries({writerStatus: writer.status, writerReason: writer.reason,
+    writerHolderTask: writer.holder?.workflowId, writerHolderSlice: writer.holder?.sliceId})) {
+    if (safeId(value)) fields[key] = value;
+  }
+  const identity = writer.holder?.workspaceIdentity;
+  if (typeof identity === 'string' && /^wt2:[a-zA-Z0-9._:-]{1,160}$/.test(identity)) fields.writerHolderWorkspace = identity;
+  return fields;
+}
+
 // A registration is its own Temporal Run. Expose its business evidence without the
 // operator's state directory, journaled prompt, complete Orca receipt or local paths.
 export function registrationEvents(history, input, decode) {
@@ -43,10 +58,20 @@ export function registrationEvents(history, input, decode) {
     const name = schedules.get(Number(end?.scheduledEventId));
     if (name) {
       const result = decode(completed?.result);
-      const fields = { activity: name, scheduledEventId: Number(end.scheduledEventId) };
+      const fields = { activity: name, scheduledEventId: Number(end.scheduledEventId),
+        ...(name !== 'planIssueWorkspace' && writerFields(result)) };
       if (!completed || result?.status === 'pending') {
         fields.phase = name === 'planIssueWorkspace' ? 'awaiting-worktree-plan' : 'awaiting-worktree-reconciliation';
-        add(event, activities.get(name), '需核对', '本次操作未确认，原登记保留，等待核对。', fields, 'completed');
+        const reasons = {
+          'worktree-held': '该工作树已有写入者，原登记等待核对。',
+          'physical-worktree-held': '同一物理工作树已由另一身份持有，原登记等待核对。',
+          'confirmed-session-not-attached': '已确认的原会话当前未唯一挂在工作树上，保留写入权。',
+          'session-location-unavailable': '暂时无法核对会话挂接位置，原登记等待核对。',
+          'existing-session-attached': '工作树已有挂接的会话，原登记等待核对。',
+        };
+        const why = Object.hasOwn(reasons, fields.writerReason)
+          ? reasons[fields.writerReason] : '本次操作未确认，原登记保留，等待核对。';
+        add(event, activities.get(name), '需核对', why, fields, 'completed');
       } else {
         add(event, activities.get(name), '已返回', '登记步骤已返回，当前记录可从原 Run 回读。', fields, 'completed');
       }

@@ -5,7 +5,7 @@
   const CONFIG_TIMING_KEY = /(?:timer|interval|scheduleToStart|startToClose|timeout|maximumAttempts|maxRepairs).*seconds|^(?:timerSeconds|intervalSeconds|scheduleToStartSeconds|startToCloseSeconds|timeoutSeconds|maximumAttempts|maxRepairs)$/i;
   const PATH_KEY = /^(?:path|.*Path|repository|repo|worktree|workspace|checkout|cwd|root)$/i;
   const RUN_NOISE_KEY = /^(?:attempt|attempt_number|retry|retry_count|retry_attempt|sequence|activity_sequence|activity_index|activity_number|build_id|worker_version|check_url|url)$/i;
-  const TRUSTED_COVERAGE = new Set(['history', 'summary', 'adapter', 'simulation', 'scenario']);
+  const TRUSTED_COVERAGE = new Set(['history', 'summary', 'adapter', 'simulation', 'scenario', 'writer']);
 
   const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -20,6 +20,7 @@
   function normalizeCoverage(value) {
     if (typeof value === 'string') {
       const text = value.toLowerCase();
+      if (['writer', 'writer-cli', 'writer-ledger'].includes(text)) return 'writer';
       return /^(history|summary|adapter|simulation|scenario|unknown)$/.test(text) ? text : 'other';
     }
     if (Array.isArray(value)) return [...new Set(value.map(normalizeCoverage).filter(Boolean))].sort().join('+') || null;
