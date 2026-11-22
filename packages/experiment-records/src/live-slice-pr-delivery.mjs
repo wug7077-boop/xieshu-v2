@@ -1,0 +1,155 @@
+import { createHash } from 'node:crypto';
+import { temporalTimeline } from './delivery-event.mjs';
+import { eventStatus } from './temporal-event-presentation.mjs';
+
+export const slicePrType = 'slicePrDelivery';
+export const slicePrQueue = id => 'xieshu-v2-slice-pr/' + id;
+const identifier = /^[a-zA-Z0-9][\w.-]{0,99}$/;
+const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const sha = /^[a-f0-9]{40}$/;
+const hash = /^[a-f0-9]{64}$/;
+const branch = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
+const parentId = /^slice-pr-[a-f\d]{32}$/;
+const childId = /^(slice-pr-[a-f\d]{32})-(1|2|combined)$/;
+const phases = new Set(['preparing-integration', 'integration-blocked', 'delivering', 'merged', 'needs-attention']);
+
+function matches(regex, value) {
+  return typeof value === 'string' && regex.test(value);
+}
+
+function releaseId(sourceWorkflowId, sourceRunId) {
+  return 'slice-pr-' + createHash('sha256').update(JSON.stringify([sourceWorkflowId, sourceRunId])).digest('hex').slice(0, 32);
+}
+
+function modeAndSource(link, id) {
+  return matches(identifier, link?.sourceWorkflowId) && matches(runId, link.sourceRunId) &&
+    ['split', 'combined'].includes(link.mode) && releaseId(link.sourceWorkflowId, link.sourceRunId) === id;
+}
+
+function sourceSlices(link) {
+  const count = link?.mode === 'split' ? 1 : 2;
+  return Array.isArray(link?.slices) && link.slices.length === count &&
+    new Set(link.slices.map(slice => slice?.id)).size === count &&
+    link.slices.every(slice => matches(identifier, slice?.id) && matches(sha, slice.sha));
+}
+
+export function slicePrParent(info, start, input) {
+  const id = info.workflowId;
+  if (!matches(parentId, id) || start?.workflowType?.name !== slicePrType ||
+      info.taskQueue !== slicePrQueue(id) || start.taskQueue?.name !== info.taskQueue ||
+      start.originalExecutionRunId !== info.runId || input?.workflowId !== id || !modeAndSource(input, id) ||
+      !matches(hash, input.resourceDigest) || !Array.isArray(input.deliveries) ||
+      input.deliveries.length !== (input.mode === 'split' ? 2 : 1)) return null;
+  const deliveries = input.deliveries.map((item, index) => {
+    const expected = id + '-' + (input.mode === 'split' ? index + 1 : 'combined');
+    const child = item?.input;
+    if (!matches(identifier, item?.id) || child?.workflowId !== expected || child.repository !== input.repository ||
+        !matches(branch, child.branch) || !matches(branch, child.baseBranch) || !matches(sha, child.baseSha) ||
+        !modeAndSource(child.sliceDelivery, id) || child.sliceDelivery.mode !== input.mode ||
+        !sourceSlices(child.sliceDelivery) || (input.mode === 'split' ?
+          item.id !== child.sliceDelivery.slices[0].id || item.sha !== child.sliceDelivery.slices[0].sha : item.id !== 'combined')) return null;
+    return {id: item.id, workflowId: expected, branch: child.branch, ...(item.sha && {sha: item.sha}),
+      sourceSlices: child.sliceDelivery.slices.map(slice => ({id: slice.id, sha: slice.sha}))};
+  });
+  if (deliveries.includes(null) || new Set(deliveries.map(item => item.id)).size !== deliveries.length) return null;
+  return {workflowId: id, repository: input.repository, mode: input.mode, sourceWorkflowId: input.sourceWorkflowId,
+    sourceRunId: input.sourceRunId, deliveries};
+}
+
+export function slicePrChildQueue(id) {
+  const parent = childId.exec(id)?.[1];
+  return parent ? slicePrQueue(parent) : null;
+}
+
+export function slicePrChild(info, start, input) {
+  const [, parent, suffix] = childId.exec(info.workflowId) ?? [];
+  if (!parent || info.taskQueue !== slicePrQueue(parent) || start?.taskQueue?.name !== info.taskQueue ||
+      start.originalExecutionRunId !== info.runId || start.parentWorkflowExecution?.workflowId !== parent ||
+      !matches(runId, start.parentWorkflowExecution.runId) || input?.workflowId !== info.workflowId ||
+      !modeAndSource(input.sliceDelivery, parent) || !sourceSlices(input.sliceDelivery) ||
+      !matches(sha, input.candidateSha) || !matches(hash, input.profileDigest)) return null;
+  return suffix === 'combined' ? (input.sliceDelivery.mode === 'combined' && input.sessionId === undefined ? input : null)
+    : (input.sliceDelivery.mode === 'split' && matches(runId, input.sessionId) &&
+      input.candidateSha === input.sliceDelivery.slices[0].sha ? input : null);
+}
+
+export function slicePrProjection(history, input, decode, state) {
+  const deliveries = new Map(input.deliveries.map(delivery => [delivery.workflowId, {...delivery}]));
+  const highlights = new Map();
+  const matchingState = state?.workflowId === input.workflowId && state.sourceRunId === input.sourceRunId &&
+    state.mode === input.mode;
+  let phase = matchingState && phases.has(state.phase) ? state.phase : null;
+  let integrationSha;
+
+  function add(event, title, status, description, fields = {}, relatedEventIds = []) {
+    const eventId = Number(event.eventId);
+    const presentation = {...eventStatus(status), description, group: '切片 PR 发布'};
+    highlights.set(eventId, { title, presentation, fields, technical: false, highlighted: true,
+      layer: fields.activity ? 'domain' : 'engine', selectedEvidence: fields,
+      step: {input: {mode: input.mode}, decision: description, output: fields, relatedEventIds} });
+  }
+
+  const events = new Map(history.events.map(event => [String(event.eventId), event]));
+  for (const event of history.events) {
+    const eventId = Number(event.eventId);
+    if (eventId === 1) {
+      add(event, '登记切片 PR 发布方式', '已登记', input.mode === 'split' ? '已选分开发布，每个切片交给各自的发布子 Run。' :
+        '已选合成发布，两个已验收的切片生成一个整合候选。',
+      {mode: input.mode, sourceWorkflowId: input.sourceWorkflowId, sourceRunId: input.sourceRunId, deliveryCount: deliveries.size});
+    }
+    const activity = event.activityTaskCompletedEventAttributes;
+    if (activity) {
+      const scheduled = events.get(String(activity.scheduledEventId))?.activityTaskScheduledEventAttributes;
+      if (scheduled?.activityType?.name === 'prepareSliceIntegration') {
+        const result = decode(activity.result);
+        if (result?.status === 'prepared' && matches(sha, result.sha)) {
+          integrationSha = result.sha;
+          add(event, '生成整合候选', '已完成', '整合工作树生成了新的候选提交。',
+            {activity: 'prepareSliceIntegration', candidateSha: result.sha}, [1, Number(activity.scheduledEventId)]);
+        } else if (result?.status === 'blocked') {
+          add(event, '整合候选需要核对', '需核对', '整合暂无法完成，请核对工作树状态和冲突。',
+            {activity: 'prepareSliceIntegration', ...(matches(identifier, result.reason) && {reason: result.reason})},
+            [1, Number(activity.scheduledEventId)]);
+        }
+      }
+    }
+    const started = event.childWorkflowExecutionStartedEventAttributes;
+    if (started) {
+      const delivery = deliveries.get(started.workflowExecution?.workflowId);
+      const scheduled = events.get(String(started.initiatedEventId))?.startChildWorkflowExecutionInitiatedEventAttributes;
+      const args = decode(scheduled?.input);
+      const candidate = delivery?.sha ?? integrationSha;
+      if (delivery && matches(runId, started.workflowExecution.runId) && matches(sha, candidate) &&
+          started.workflowType?.name === 'autoSinglePr' && scheduled?.workflowId === delivery.workflowId &&
+          args?.workflowId === delivery.workflowId && args.candidateSha === candidate && args.branch === delivery.branch) {
+        Object.assign(delivery, {runId: started.workflowExecution.runId, sha: candidate, eventId});
+        add(event, '启动交付子 Run', '已登记', '可打开该发布子 Run，回读 PR、CI、批准和合并。',
+          {workflowId: delivery.workflowId, runId: delivery.runId, candidateSha: candidate, branch: delivery.branch}, [1]);
+      }
+    }
+    const completed = event.childWorkflowExecutionCompletedEventAttributes;
+    if (completed) {
+      const delivery = deliveries.get(completed.workflowExecution?.workflowId);
+      const result = decode(completed.result);
+      if (delivery?.runId && completed.workflowExecution.runId === delivery.runId && result?.sha === delivery.sha &&
+          result.phase === 'merged' && Number.isSafeInteger(result.pr) && result.pr > 0 && matches(sha, result.mergeSha)) {
+        Object.assign(delivery, {pr: result.pr, mergeSha: result.mergeSha, completionEventId: eventId});
+        add(event, '取得交付子 Run 的合并回执', '已合并', '子 Run 返回指定 PR 与候选的合并回执。',
+          {workflowId: delivery.workflowId, pr: result.pr, candidateSha: result.sha, mergeSha: result.mergeSha}, [delivery.eventId]);
+      }
+    }
+    if (event.workflowExecutionCompletedEventAttributes) {
+      const result = decode(event.workflowExecutionCompletedEventAttributes.result);
+      const valid = result?.workflowId === input.workflowId && result.sourceRunId === input.sourceRunId && result.mode === input.mode;
+      phase = valid && phases.has(result.phase) ? result.phase : null;
+      if (phase === 'merged' && [...deliveries.values()].some(delivery => !delivery.mergeSha)) phase = 'needs-attention';
+      if (phase) add(event, '发布父 Run 结束', phase === 'merged' ? '已合并' : '需核对',
+        phase === 'merged' ? '发布父 Run 已取得全部交付子的合并回执。' : '发布父 Run 返回待处理状态。',
+        {phase, deliveryCount: deliveries.size}, [...deliveries.values()].flatMap(delivery => delivery.completionEventId ?? []));
+    }
+  }
+  return {phase, deliveries: [...deliveries.values()], timeline: temporalTimeline(history, {events: []}).map(row => {
+    const patch = highlights.get(row.eventId);
+    return {...row, ...patch, eventType: events.get(String(row.eventId))?.eventType};
+  })};
+}

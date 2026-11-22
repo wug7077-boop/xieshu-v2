@@ -10,6 +10,7 @@ import {
 import { orderedTimeline } from './deliveries.mjs';
 import { intakePhases, registrationEvents } from './live-issue-registration.mjs';
 import { sliceCollectionInput, sliceCollectionProjection, sliceCollectionQueue, sliceCollectionType } from './live-slice-collection.mjs';
+import { slicePrChild, slicePrChildQueue, slicePrParent, slicePrProjection, slicePrQueue, slicePrType } from './live-slice-pr-delivery.mjs';
 
 const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -64,9 +65,15 @@ function inputFor(info, history, expectedId) {
       info.taskQueue === sliceCollectionQueue(expectedId) && start?.workflowType?.name === info.type &&
       start.taskQueue?.name === info.taskQueue ? sliceCollectionInput(input) : null;
   }
+  if (info.type === slicePrType) {
+    return info.workflowId === expectedId && typeof input?.repository === 'string' &&
+      REPOSITORY.test(input.repository) ? slicePrParent(info, start, input) : null;
+  }
+  const releaseChild = info.type === 'autoSinglePr' && info.taskQueue === slicePrChildQueue(expectedId) &&
+    slicePrChild(info, start, input);
   const valid = info.workflowId === expectedId &&
     info.type === 'autoSinglePr' &&
-    info.taskQueue === 'xieshu-v2-' + expectedId &&
+    (info.taskQueue === 'xieshu-v2-' + expectedId || releaseChild) &&
     start?.workflowType?.name === 'autoSinglePr' &&
     start.taskQueue?.name === info.taskQueue &&
     input?.workflowId === expectedId &&
@@ -75,7 +82,7 @@ function inputFor(info, history, expectedId) {
     typeof input.branch === 'string' && BRANCH.test(input.branch) &&
     typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
     typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
-    RUN_ID.test(input.sessionId) &&
+    (releaseChild || RUN_ID.test(input.sessionId)) &&
     typeof input.baseSha === 'string' && SHA.test(input.baseSha) &&
     (HASH.test(input.profileDigest) || (input.profileDigest === undefined &&
       input.repository === 'wug7077-boop/xieshu-v2-pilot' && input.baseBranch === 'main' &&
@@ -98,7 +105,9 @@ function safeRows(history) {
 function runSummary(info) {
   return { runId: info.runId, status: info.status.name, startedAt: timestamp(info.startTime),
     ...(info.type === 'issueTaskIntake' && { registration: true }),
-    ...(info.type === sliceCollectionType && { sliceCollection: true }) };
+    ...(info.type === sliceCollectionType && { sliceCollection: true }),
+    ...(info.type === slicePrType && { slicePrDelivery: true, mode: info.mode }),
+    ...(info.type === 'autoSinglePr' && info.taskQueue === slicePrChildQueue(info.workflowId) && { slicePrChild: true, mode: info.mode }) };
 }
 
 function stateFromHistory(history) {
@@ -131,13 +140,15 @@ export function createLiveDeliverySource({
   async function executions(id) {
     return rpc(async () => {
       const candidates = [];
-      const types = `WorkflowType IN ('autoSinglePr', 'issueTaskIntake', '${sliceCollectionType}')`;
+      const types = `WorkflowType IN ('autoSinglePr', 'issueTaskIntake', '${sliceCollectionType}', '${slicePrType}')`;
       const query = id ? `WorkflowId IN ('${id}', '${id}-intake') AND ${types}` : types;
       for await (const info of client.workflow.list({ query, pageSize: 100 })) {
-        const taskQueue = info.type === sliceCollectionType ? sliceCollectionQueue(info.workflowId) : 'xieshu-v2-' + info.workflowId;
+        const taskQueue = info.type === sliceCollectionType ? sliceCollectionQueue(info.workflowId)
+          : info.type === slicePrType ? slicePrQueue(info.workflowId) : 'xieshu-v2-' + info.workflowId;
+        const additionalQueue = info.type === 'autoSinglePr' && slicePrChildQueue(info.workflowId);
         if (
-          (info.type === 'autoSinglePr' || info.type === 'issueTaskIntake' || info.type === sliceCollectionType) &&
-          info.taskQueue === taskQueue &&
+          ['autoSinglePr', 'issueTaskIntake', sliceCollectionType, slicePrType].includes(info.type) &&
+          (info.taskQueue === taskQueue || (additionalQueue && info.taskQueue === additionalQueue)) &&
           WORKFLOW_ID.test(info.workflowId) &&
           (!id || info.workflowId === id || (info.type === 'issueTaskIntake' && info.workflowId === id + '-intake'))
         ) candidates.push(info);
@@ -158,7 +169,8 @@ export function createLiveDeliverySource({
             const history = JSON.parse(historyToJSON(response.history));
             const id = info.type === 'issueTaskIntake' ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
             const input = inputFor(info, history, id);
-            if (input) rows.push({ ...info, deliveryId: id, repository: input.repository, issue: input.issue });
+            if (input) rows.push({ ...info, deliveryId: id, repository: input.repository, issue: input.issue,
+              mode: input.mode ?? input.sliceDelivery?.mode });
           } catch (error) {
             if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
           }
@@ -204,7 +216,8 @@ export function createLiveDeliverySource({
     if (description.status.name === 'RUNNING' && queryState) {
       try {
         const queryName = selected.type === 'issueTaskIntake' ? 'issueStatus'
-          : selected.type === sliceCollectionType ? 'sliceCollectionStatus' : 'state';
+          : selected.type === sliceCollectionType ? 'sliceCollectionStatus'
+          : selected.type === slicePrType ? 'slicePrStatus' : 'state';
         state = await rpc(() => handle.query(queryName));
         queryStatus = 'confirmed';
       } catch (error) {
@@ -257,6 +270,15 @@ export function createLiveDeliverySource({
           events: timeline.filter(row => row.highlighted).map(row => ({ eventId: row.eventId, eventType: row.eventType, ...row.fields })),
           eventCount: history.events.length, timeline: orderedTimeline(timeline), binding: null, pr: null };
       }
+      if (selected.type === slicePrType) {
+        const release = slicePrProjection(history, input, decode, state);
+        return {workflowId: id, ...runSummary(selected), temporalWorkflowId: selected.workflowId,
+          runs: rows.map(runSummary), repository: input.repository, status: description.status.name, queryStatus,
+          evidenceSource: 'live', sourceWorkflowId: input.sourceWorkflowId, sourceRunId: input.sourceRunId,
+          phase: release.phase, deliveries: release.deliveries, eventCount: history.events.length,
+          timeline: orderedTimeline(release.timeline), binding: null, pr: null,
+          events: release.timeline.filter(row => row.highlighted).map(row => ({eventId: row.eventId, eventType: row.eventType, ...row.fields}))};
+      }
       const projected = safeRows(history);
       const index = {
         repository: input.repository,
@@ -264,7 +286,7 @@ export function createLiveDeliverySource({
         binding: {
           branch: input.branch,
           initialHead: input.baseSha,
-          sessionFingerprint: createHash('sha256').update(input.sessionId).digest('hex').slice(0, 12),
+          sessionFingerprint: input.sessionId ? createHash('sha256').update(input.sessionId).digest('hex').slice(0, 12) : null,
           workspaceFingerprint: createHash('sha256').update(input.workspaceIdentity).digest('hex').slice(0, 12),
         },
         events: projected.map(({ eventId, eventType, fields }) => ({ eventId, eventType, ...fields })),
@@ -299,6 +321,12 @@ export function createLiveDeliverySource({
         repository: input.repository,
         targetBranch: input.baseBranch,
         binding: index.binding,
+        ...(selected.taskQueue === slicePrChildQueue(id) && {slicePrChild: true, mode: input.sliceDelivery.mode,
+          sourceWorkflowId: input.sliceDelivery.sourceWorkflowId, sourceRunId: input.sliceDelivery.sourceRunId,
+          releaseWorkflowId: 'slice-pr-' + createHash('sha256')
+            .update(JSON.stringify([input.sliceDelivery.sourceWorkflowId, input.sliceDelivery.sourceRunId])).digest('hex').slice(0, 32),
+          releaseRunId: history.events[0].workflowExecutionStartedEventAttributes.parentWorkflowExecution.runId,
+          sourceSlices: input.sliceDelivery.slices.map(slice => ({id: slice.id, sha: slice.sha}))}),
         ...(input.issue !== undefined && { issue: input.issue }),
         status: description.status.name,
         startedAt: timestamp(selected.startTime),
@@ -341,6 +369,13 @@ export function createLiveDeliverySource({
         if (!row) throw problem(404, '没有此切片事件');
         return { key: row.key, eventId, eventType: row.eventType, fields: row.fields, time: row.time, source: 'live',
           temporalWorkflowId: loaded.selected.workflowId, runId: loaded.selected.runId, step: row.step };
+      }
+      if (loaded.selected.type === slicePrType) {
+        const {timeline} = slicePrProjection(loaded.history, loaded.input, decode, loaded.state);
+        const row = timeline.find(item => item.eventId === eventId);
+        if (!row) throw problem(404, '没有此发布事件');
+        return {key: row.key, eventId, eventType: row.eventType, fields: row.fields, time: row.time, source: 'live',
+          temporalWorkflowId: loaded.selected.workflowId, runId: loaded.selected.runId, step: row.step};
       }
       const projected = safeRows(loaded.history);
       const detail = temporalEventDetail(loaded.history, { events: projected }, eventId);

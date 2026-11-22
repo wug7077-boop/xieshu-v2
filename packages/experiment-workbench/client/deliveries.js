@@ -6,6 +6,8 @@ const fieldNames = {
   writerHolderWorkspace: "持有者登记的工作树身份", writerRecordNumber: "资源账本编号", writerStatus: "写入权结果", writerReason: "写入权原因",
   writerHolderTask: "当前持有任务", writerHolderSlice: "当前持有切片",
   activity: "Activity",
+  workflowId: "Workflow", runId: "Run ID", mode: "发布方式", sourceWorkflowId: "归集 Workflow",
+  sourceRunId: "归集 Run ID", deliveryCount: "交付子 Run 数",
   operationId: "原派发操作", sliceId: "切片", sliceCount: "切片数",
   sliceReason: "核对原因", reportFingerprint: "回报指纹",
   scheduledEventId: "调度事件",
@@ -84,6 +86,9 @@ const phaseNames = {
   delivering: "已启动交付工作流",
   "collecting-candidates": "收集切片候选",
   "ready-for-integration": "待整合",
+  "preparing-integration": "正在生成整合候选",
+  "integration-blocked": "整合待核对",
+  "needs-attention": "发布待处理",
   "discovering-candidate": "等待候选",
   publishing: "发布候选",
   "checking-ci": "等待 CI",
@@ -209,6 +214,15 @@ function factWithEvent(value, eventId) {
   return container;
 }
 
+function workflowLink(workflowId, runId, label = workflowId) {
+  if (!workflowId || !runId) return null;
+  const link = element("a", label);
+  link.href = pageUrl(workflowId, null, readFilters(new URLSearchParams()), runId);
+  return link;
+}
+
+const publicationMode = {split: "分开发布", combined: "合成发布"};
+
 function renderRecord() {
   const {
     workflowId,
@@ -248,13 +262,20 @@ function renderRecord() {
   byId("run-selector").hidden = selector.options.length < 2;
   const bound = byId("binding-facts");
   bound.replaceChildren();
-  bound.previousElementSibling.textContent = record.sliceCollection ? "切片工作树与会话" : "Orca 会话绑定";
+  bound.previousElementSibling.textContent = record.slicePrDelivery ? "发布来源"
+    : record.sliceCollection ? "切片工作树与会话"
+    : record.slicePrChild ? "交付工作树" : "Orca 会话绑定";
   if (record.issue) {
     const issue = githubLink(`https://github.com/${repository}/issues/${record.issue}`, `Issue #${record.issue}`);
     const hasStart = record.evidenceSource !== "index" || events.some(e => e.eventId === 1 && e.issue === record.issue);
     addFact(bound, "关联工单", factWithEvent(issue, hasStart ? 1 : null));
   }
   if (record.registration) addFact(bound, "登记 Workflow", record.temporalWorkflowId);
+  if (record.slicePrDelivery || record.slicePrChild) {
+    addFact(bound, "发布方式", publicationMode[record.mode]);
+    addFact(bound, "原切片归集", workflowLink(record.sourceWorkflowId, record.sourceRunId));
+    if (record.slicePrChild) addFact(bound, "发布父 Run", workflowLink(record.releaseWorkflowId, record.releaseRunId));
+  }
   addFact(bound, "执行 Agent", binding?.agent);
   addFact(bound, "会话指纹", binding?.sessionFingerprint);
   addFact(bound, "工作树指纹", binding?.workspaceFingerprint);
@@ -262,7 +283,8 @@ function renderRecord() {
   addFact(bound, "运行 ID", runId);
   const delivery = byId("candidate-facts");
   delivery.replaceChildren();
-  delivery.previousElementSibling.textContent = record.sliceCollection ? "切片候选" : "候选与合并";
+  delivery.previousElementSibling.textContent = record.slicePrDelivery ? "交付子 Run"
+    : record.sliceCollection ? "切片候选" : "候选与合并";
   if (record.sliceCollection) {
     addFact(delivery, "目标仓库", repository);
     for (const slice of record.slices) {
@@ -275,6 +297,17 @@ function renderRecord() {
     }
     if (record.evidenceEvents?.readyForIntegration)
       addFact(delivery, "父任务阶段", factWithEvent(phaseNames[record.phase], record.evidenceEvents.readyForIntegration));
+  }
+  if (record.slicePrDelivery) {
+    for (const item of record.deliveries) {
+      const label = record.mode === "combined" ? "整合交付" : "切片 " + item.id;
+      addFact(delivery, label, factWithEvent(workflowLink(item.workflowId, item.runId) || "等待子 Run", item.eventId));
+      addFact(delivery, label + " · 候选 SHA", factWithEvent(item.sha, item.eventId));
+      for (const slice of item.sourceSlices) addFact(delivery, "来源切片 " + slice.id + " · SHA", slice.sha);
+      if (item.pr) addFact(delivery, label + " · PR",
+        factWithEvent(githubLink(`https://github.com/${repository}/pull/${item.pr}`, "PR #" + item.pr), item.completionEventId));
+      addFact(delivery, label + " · 合并 SHA", factWithEvent(item.mergeSha, item.completionEventId));
+    }
   }
   const archiveEvent = (activity, field, value) => events.findLast((event) =>
     event.activity === activity && event[field] === value,
@@ -841,6 +874,8 @@ function taskSummary(row, status) {
     row.repository,
     row.issue && `Issue #${row.issue}`,
     row.sliceCollection && "双切片父任务",
+    row.slicePrDelivery && publicationMode[row.mode],
+    row.slicePrChild && "发布子任务",
     row.pr && "PR #" + row.pr.split("/").at(-1),
     phaseNames[row.phase] || row.phase || (row.registration && status === "RUNNING" ? "工单登记中" : executionNames[status]),
   ].filter(Boolean).join(" · ");
