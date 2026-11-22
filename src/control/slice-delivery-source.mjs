@@ -1,0 +1,50 @@
+import { isValidBranch, projectDigest } from '../domain/project.mjs';
+import { sessionIdFormat } from '../agents/native-orca.mjs';
+
+const sha = /^[a-f0-9]{40}$/;
+const fingerprint = /^[a-f0-9]{64}$/;
+const identifier = /^[a-zA-Z0-9][\w.-]{0,99}$/;
+
+export function decodePayload(field) {
+  const bytes = field?.payloads?.[0]?.data;
+  return bytes?.length ? JSON.parse(Buffer.from(bytes).toString('utf8')) : null;
+}
+
+export async function loadSliceDeliverySource(client, workflowId, runId, project) {
+  if (!identifier.test(workflowId ?? '') || !sessionIdFormat.test(runId ?? '')) {
+    throw new Error('需要父任务 ID 和已完成的切片收集 Run ID');
+  }
+  const handle = client.workflow.getHandle(workflowId, runId);
+  const [info, history] = await Promise.all([handle.describe(), handle.fetchHistory()]);
+  const start = history.events[0]?.workflowExecutionStartedEventAttributes;
+  const request = decodePayload(start?.input);
+  const result = decodePayload(history.events.at(-1)?.workflowExecutionCompletedEventAttributes?.result);
+  if (info.runId !== runId || info.type !== 'parallelSliceCollection' || info.status.name !== 'COMPLETED' ||
+      start?.workflowType?.name !== info.type || start.taskQueue?.name !== 'xieshu-v2-slice-collection/' + workflowId ||
+      request?.workflowId !== workflowId || request.repository !== project.repository || request.profileDigest !== projectDigest(project) ||
+      result?.workflowId !== workflowId || result.repository !== project.repository || result.phase !== 'ready-for-integration' ||
+      !Array.isArray(request.slices) || request.slices.length !== 2 ||
+      !Array.isArray(result.slices) || result.slices.length !== 2) {
+    throw new Error('切片收集原 Run 未完成或项目绑定不符');
+  }
+  const slices = request.slices.map(planned => {
+    const {id, workspaceIdentity, baseSha, operationId} = planned ?? {};
+    const ready = result.slices.find(row => row?.id === id);
+    const {binding, candidate} = ready ?? {};
+    if (typeof id !== 'string' || !identifier.test(id) || typeof workspaceIdentity !== 'string' ||
+        !workspaceIdentity.startsWith('wt2:') || !sha.test(baseSha) || !/^slice-[a-f0-9]{64}$/.test(operationId) ||
+        ready?.phase !== 'accepted' || ready.workspaceIdentity !== workspaceIdentity ||
+        ready.baseSha !== baseSha || ready.operationId !== operationId ||
+        binding?.workspaceIdentity !== workspaceIdentity || !isValidBranch(binding?.branch) ||
+        binding.branch === project.baseBranch || !sessionIdFormat.test(binding.sessionId) || !fingerprint.test(binding.gitDirKey) ||
+        !sha.test(candidate?.sha ?? '') || candidate.sha === baseSha || typeof candidate.reportId !== 'string' || !candidate.reportId) {
+      throw new Error('原 Run 中的切片、会话或候选绑定不完整');
+    }
+    return {id, workspaceIdentity, baseSha, operationId, branch: binding.branch, sessionId: binding.sessionId,
+      gitDirKey: binding.gitDirKey, sha: candidate.sha};
+  });
+  if (slices[0].id === slices[1].id || slices[0].gitDirKey === slices[1].gitDirKey || slices[0].branch === slices[1].branch) {
+    throw new Error('已收集的候选需要各自独立的工作树和分支');
+  }
+  return slices;
+}

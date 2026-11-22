@@ -16,6 +16,8 @@ export async function command(program, args, cwd) {
     delete env.GIT_DIR;
     delete env.GIT_COMMON_DIR;
     delete env.GIT_WORK_TREE;
+    delete env.GIT_INDEX_FILE;
+    delete env.GIT_NAMESPACE;
   }
   return (await exec(program, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 90_000 })).stdout;
 }

@@ -17,10 +17,10 @@ const BUILTIN_PILOT = parseProject({
 });
 const BUILTIN_PILOT_DIGEST = projectDigest(BUILTIN_PILOT);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const project = process.env.XIESHU_PROJECT_SNAPSHOT
+const pilotProject = process.env.XIESHU_PROJECT_SNAPSHOT
   ? parseProject(JSON.parse(process.env.XIESHU_PROJECT_SNAPSHOT))
   : BUILTIN_PILOT;
-const digest = projectDigest(project);
+const localDelivery = Symbol('local-delivery');
 
 
 function check(ok, message, conflictReason = 'binding-or-scope') {
@@ -121,7 +121,15 @@ function validateIssue(issue) {
   return issue;
 }
 
+function publicationTarget(input) {
+  const {repository, baseBranch} = input?.[localDelivery]?.project ?? pilotProject;
+  return {repository, baseBranch, branch: typeof input?.branch === 'string' ? input.branch : null};
+}
+
 function boundDelivery(input, sha) {
+  const local = input?.[localDelivery];
+  const project = local?.project ?? pilotProject;
+  const digest = projectDigest(project);
   if (input?.profileDigest === undefined) {
     check(digest === BUILTIN_PILOT_DIGEST, '外部项目配置要求输入绑定 profileDigest');
     check(typeof input.branch === 'string' && input.branch.startsWith('pilot/'), '缺少 profileDigest 时仅接受 pilot 分支');
@@ -133,18 +141,22 @@ function boundDelivery(input, sha) {
   const base = project.baseBranch;
   check(input && input.repository === repository && input.baseBranch === base && isValidBranch(branch) && branch !== base &&
     /^[\w.-]{1,128}$/.test(input.workflowId ?? '') && hex(sha), '仓库、分支、流程或候选绑定不符');
-  check(typeof process.env.PILOT_WORKFLOW_ID === 'string' && input.workflowId === process.env.PILOT_WORKFLOW_ID, '流程 ID 与操作员绑定不符');
-  check(typeof process.env.PILOT_WORKSPACE_ID === 'string' && input.workspaceIdentity === process.env.PILOT_WORKSPACE_ID, '工作区身份与操作员绑定不符');
-  check(branch === (process.env.PILOT_BRANCH || (input.profileDigest === undefined && !input.sessionId ? 'pilot/single-pr' : null)), '分支与操作员绑定不符');
+  const workflowId = local?.workflowId ?? process.env.PILOT_WORKFLOW_ID;
+  const workspaceIdentity = local?.workspaceIdentity ?? process.env.PILOT_WORKSPACE_ID;
+  const expectedBranch = local?.branch ?? process.env.PILOT_BRANCH;
+  check(typeof workflowId === 'string' && input.workflowId === workflowId, '流程 ID 与操作员绑定不符');
+  check(typeof workspaceIdentity === 'string' && input.workspaceIdentity === workspaceIdentity, '工作区身份与操作员绑定不符');
+  check(branch === (expectedBranch || (input.profileDigest === undefined && !input.sessionId ? 'pilot/single-pr' : null)), '分支与操作员绑定不符');
   check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
-  check(!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID, '会话绑定不符');
+  check(local ? input.sessionId === local.sessionId : (!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID), '会话绑定不符');
+  if (local) check(sha === local.candidateSha, '交付候选必须匹配原切片或整合 SHA');
   return { project, digest, repository, branch, base };
 }
 
 async function trustedContext(input, sha) {
   const bound = boundDelivery(input, sha);
   const { project, digest, repository, branch, base } = bound;
-  const cwd = process.env.PILOT_WORKTREE;
+  const cwd = input[localDelivery]?.worktreePath ?? process.env.PILOT_WORKTREE;
   check(typeof cwd === 'string' && cwd.length > 0, '缺少目标工作树路径');
   const cli = process.env.ORCA_CLI_COMMAND || 'orca-ide';
   const native = JSON.parse(await run(cli, ['worktree', 'show', '--worktree', 'path:' + cwd, '--json']));
@@ -172,7 +184,10 @@ async function readPull(pr, input, context) {
 
 function pullBody(input, sha, context, issue) {
   const issueLine = issue === null ? '' : `\n\nCloses #${issue}`;
-  return `${marker(input.workflowId)}\n\n## Summary\n候选提交 ${sha}，目标仓库 ${context.repository}。\n\n` +
+  const source = input[localDelivery]?.source;
+  const provenance = source ? `\n父任务 ${source.workflowId}，源 Run ${source.runId}。\n` +
+    source.slices.map(slice => `- 切片 ${slice.id} · ${slice.sha}`).join('\n') + '\n' : '';
+  return `${marker(input.workflowId)}\n\n## Summary\n候选提交 ${sha}，目标仓库 ${context.repository}。\n${provenance}\n` +
     `## Evidence\nGitHub Actions 运行 ${context.project.workflow} 的 ${context.project.job} 检查，目标分支为 ${context.base}。\n\n` +
     `## Merge Danger\n合并会把候选提交 ${sha} 写入 ${context.base}；仅在该 workflow/job 对此 SHA 成功且取得匹配的人工批准后合并。${issueLine}`;
 }
@@ -248,8 +263,7 @@ export async function pushInitialCandidate(input, sha) {
 }
 
 export async function reconcileInitialPush(input, sha) {
-  const fields = { repository: project.repository, baseBranch: project.baseBranch,
-    branch: typeof input?.branch === 'string' ? input.branch : null };
+  const fields = publicationTarget(input);
   try {
     boundDelivery(input, sha);
   } catch (error) {
@@ -352,11 +366,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
  * lists PRs, because the durable create receipt fixes the number to read.
  */
 export async function confirmCreatedPublication(input, sha, pr) {
-  const fields = {
-    repository: project.repository,
-    baseBranch: project.baseBranch,
-    branch: typeof input?.branch === 'string' ? input.branch : null,
-  };
+  const fields = publicationTarget(input);
   const bound = Number.isSafeInteger(pr) && pr > 0;
   try {
     const context = boundDelivery(input, sha);
@@ -380,11 +390,7 @@ export async function confirmCreatedPublication(input, sha, pr) {
 
 /** Recover a first PR creation with a complete, paginated listing and an exact PR read. */
 export async function reconcileInitialPublication(input, sha) {
-  const fields = {
-    repository: project.repository,
-    baseBranch: project.baseBranch,
-    branch: typeof input?.branch === 'string' ? input.branch : null,
-  };
+  const fields = publicationTarget(input);
   try {
     const context = boundDelivery(input, sha);
     const binding = initialPublicationBinding(input, sha, context);
@@ -559,7 +565,7 @@ function validMergeApproval(input, approval) {
 }
 
 async function persistedMergeApproval(input, approval) {
-  const file = process.env.PILOT_APPROVAL_FILE;
+  const file = input[localDelivery]?.approvalFile ?? process.env.PILOT_APPROVAL_FILE;
   if (!file) return 'pending';
   let record;
   try {
@@ -618,4 +624,13 @@ export async function reconcileMerge(input, approval) {
     marker: marker(input.workflowId),
     pull,
   });
+}
+
+/** Install a local capability on Activity input. Temporal payloads cannot supply this symbol. */
+export function githubActivitiesFor(resolve) {
+  const activities = {pushInitialCandidate, reconcileInitialPush, publishCandidate, confirmCreatedPublication,
+    reconcileInitialPublication, reconcilePublication, inspectCandidate, mergeCandidate, reconcileMerge};
+  return Object.fromEntries(Object.entries(activities).map(([name, activity]) => [
+    name, async (input, ...args) => activity({...input, [localDelivery]: await resolve(input)}, ...args),
+  ]));
 }
