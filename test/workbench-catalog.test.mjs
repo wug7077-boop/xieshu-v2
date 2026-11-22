@@ -63,6 +63,22 @@ async function setup({ archive = false } = {}) {
   return { temp, repository, roots, capture, manifest, catalog: createCatalog({ roots, repository }) };
 }
 
+test('passes the recorded duplicate read to the local timeline projector', async t => {
+  const ctx = await setup();
+  t.after(() => rm(ctx.temp, { recursive: true, force: true }));
+  const key = 'publish-duplicate';
+  const observation = { activityId: '6', completedEventId: '41', returnedSha: null };
+  const capture = captureBytes({ scenario: key, duplicateReadObservation: observation });
+  const manifest = fixtureManifest(capture);
+  manifest.scenarioSet = [key];
+  manifest.sides.base.scenarios = { [key]: { ...manifest.sides.base.scenarios['publish-green'], scenario: key } };
+  const run = path.join(ctx.roots[0], id);
+  await writeFile(path.join(run, 'manifest.json'), JSON.stringify(manifest));
+  await writeFile(path.join(run, 'base', 'run.json'), capture);
+  const [row] = (await ctx.catalog.list()).runs;
+  assert.deepEqual((await ctx.catalog.capture(row.key, 'base', key)).duplicateReadObservation, observation);
+});
+
 test('lists safe rows and reads local captured events after digest verification', async t => {
   const ctx = await setup();
   t.after(() => rm(ctx.temp, { recursive: true, force: true }));
