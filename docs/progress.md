@@ -2,7 +2,20 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 并行切片候选收集 · S13 固定试验 · 2026-11-22
+## 已收齐切片的分开与合成发布 · S14a、S14b 固定试验 · 2026-11-23
+
+轮次 `2026-11-22T16-36-01-976Z-a2450537` 对照主线 `306aabdd2e426af2ee86f1452ce1f693925bde4f` 和功能候选 `2049406966ffd051ceeeb4cc1cccc55044e6dca0`。原 13 个场景业务步骤一致，候选 15/15 通过。S14a、S14b 都在第 1 步分叉，基准实际拒绝发布命令，Git push、建 PR 和合并均为零。
+
+| 交付模式 | 实测证据 |
+| --- | --- |
+| S14a 分开 | 发布父 Run 在 #7, #9 启动两条单 PR 子交付。临时远端收到 2 次 Git push，模拟 GitHub 分别创建及合并 #41, #42。两条子轨迹各保存原切片 SHA、对应 PR、CI 与独立批准。串错的 PR 或 SHA 均被拒绝。 |
+| S14b 合成 | 发布父 Run #7 确认整合提交，#12 启动一个子交付。该提交保留两个候选作为 Git 祖先，A、B 工作树的 HEAD 各自保持。临时远端收到 1 次 push，模拟 GitHub 创建并合并 PR #43。两份原切片 SHA 的批准均被拒绝，整合 SHA 的批准通过。 |
+
+两种方式都先在「等待批准」强制终止发布 Worker，使用原命令接回同一发布 Run，保留各自的 PR 和候选。改写原 Run 的发布方式被拒绝。子 Workflow 在自己的历史中记录 CI、批准与 GitHub 回执。固定试验使用真实 CLI、Temporal、Git 与 SQLite，Orca 和 GitHub 的外部响应由夹具提供。226 项单测、架构与严格 TypeScript 检查通过。已重放 S13 父历史及 S11 登记、交付历史。[S14a 分开时间线](http://127.0.0.1:4387/xieshu/experiments/?run=5eb2f2e8bc12617943a4657a005c915c&scenario=slice-pr-split&view=flat) · [S14b 合成时间线](http://127.0.0.1:4387/xieshu/experiments/?run=5eb2f2e8bc12617943a4657a005c915c&scenario=slice-pr-combined&view=flat)
+
+## 并行切片候选收集 · S13 已合入主线 · 2026-11-23
+
+产品 PR #30 的完整候选 `5e1de6a0bb9a98a0abcfbf22c9a745b81555e08f` 已合入 `main`，合并提交为 `306aabdd2e426af2ee86f1452ce1f693925bde4f`。主线运行 `45043530986-1` 的候选 13/13 通过。[PR #30](https://github.com/wug7077-boop/xieshu-v2/pull/30) · [主线归档](https://github.com/wug7077-boop/xieshu-v2/blob/327364083797992dc87801198609226c40251456/runs/306aabdd2e426af2ee86f1452ce1f693925bde4f/45043530986-1/manifest.json)
 
 轮次 `2026-11-22T14-10-11-713Z-a85c6932` 对照主线 `a782e78ad849a6721b337e021828d97157872826` 和功能候选 `0ead2f2595ee44d489d01b52c19cbfbb0aa4ba18`。原 12 个场景的业务步骤一致，候选共 13/13 通过。S13 首次分叉在第 1 步。基准执行同一命令后拒绝，登记与外部启动均为 0。候选接受同一计划，在一个父 Workflow 内并行派发两棵独立工作树。[S13 对照与时间线](http://127.0.0.1:4385/xieshu/experiments/?run=332f124be5911b5a6a399a978687fbcf&scenario=parallel-slice-collection&view=flat)
 
@@ -358,10 +371,10 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 试验能说明什么
 
-S01–S11 与 S13 使用 Temporal，S12 验证在本机资源端执行的写入权约束。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+S01–S11 与 S13、S14a 与 S14b 使用 Temporal，S12 验证在本机资源端执行的写入权约束。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
 
 ## 下一步建议
 
 批准后的最终 CI 复核已随 #26 在主线签收。S10 保留原批准、Worker 重启和合并回执的事件。
 
-真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。工作树写入权已在 S12 签收。S13 接续验收到父任务收齐两个候选并进入待整合。lead 更换、V1 在途任务排空与退役分别验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
+真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。工作树写入权已在 S12 签收。S13 验收到收齐候选。S14a、S14b 在固定试验分别接通两个 PR 和一个整合 PR。lead 更换、V1 在途任务排空与退役分别验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
