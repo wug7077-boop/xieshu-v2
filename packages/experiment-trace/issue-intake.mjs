@@ -15,7 +15,7 @@ function step(event, layer, stage, title, outcome, decision, input, output, rela
   return {
     eventId: event ? String(event.eventId) : null, layer, stage, title, outcome, decision, input, output,
     relatedEventIds: related.filter(Boolean).map(e => String(e.eventId)), technical: false,
-    evidence: event ? 'scenario' : 'cli',
+    evidence: event ? 'intake' : 'cli',
   };
 }
 
@@ -67,6 +67,13 @@ export function issueIntakeRows(history, observation) {
     report.duplicateBinding?.workspace === input.workspaceIdentity, '唯一一次创建和重复启动绑定');
   requireProof(report.concurrentRegistrations?.length === 2 &&
     report.concurrentRegistrations.every(row => row.registration === report.registration.id), '两次并发请求指向同一登记');
+  const checkpoint = report.initialReadCheckpointEvent;
+  if (checkpoint !== undefined) {
+    const read = deliveryHistory.events.find(e => String(e.eventId) === checkpoint)?.activityTaskCompletedEventAttributes;
+    const schedule = deliveryHistory.events.find(e => String(e.eventId) === read?.scheduledEventId);
+    requireProof(/^[1-9]\d{0,11}$/.test(checkpoint) && schedule?.activityTaskScheduledEventAttributes?.activityType?.name === 'readCandidate',
+      '子交付初次读取候选的事件编号');
+  }
   const publication = {};
   const hasPublication = report.pr !== undefined || report.phaseAfterPublication !== undefined;
   requireProof(report.phase === 'discovering-candidate', '子交付在原会话等候候选的检查点');
@@ -82,7 +89,7 @@ export function issueIntakeRows(history, observation) {
       return result?.status === 'confirmed' && result.pr === report.pr && result.head === report.candidateSha;
     });
     requireProof(report.phase === 'discovering-candidate' && report.phaseAfterPublication === 'checking-ci' &&
-      report.pr === 37 && confirmed && pullWrites.length === 1 && pullWrites[0].pr === report.pr &&
+      report.pr === 37 && /^[a-f0-9]{40}$/.test(report.candidateSha) && confirmed && pullWrites.length === 1 && pullWrites[0].pr === report.pr &&
       pullWrites[0].sha === report.candidateSha && pullWrites[0].closes?.includes('Closes #' + issue),
       '子交付的 PR 详情回读和工单关联');
     Object.assign(publication, { pr: report.pr, childPrEventId: String(confirmed.eventId), candidateSha: report.candidateSha });

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectScenario, compareScenarios } from '@xieshu-v2/experiment-trace';
+import { withExperimentStatus } from '../packages/experiment-records/src/experiment-presentation.mjs';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
 
 const scenario = 'issue-worktree-intake';
@@ -10,7 +11,7 @@ test('旧 CLI 没有启动 Workflow，实际拒绝证据仍能定位两个版本
   const record = { scenario, history: null, issueIntake: { report, transport: [] } };
   const projected = projectScenario(record);
   assert.equal(projected.historyStatus, 'not-started');
-  const { coverage, rows } = projectLayerTrace(record);
+  const { coverage, rows } = withExperimentStatus(projectLayerTrace(record));
   assert.equal(coverage, 'cli');
   assert.equal(rows[0].eventId, null);
   assert.equal(rows[0].output.createCount, 0);

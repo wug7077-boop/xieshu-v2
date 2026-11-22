@@ -625,6 +625,7 @@ async function readLayers() {
   );
 }
 function evidenceLabel(row, coverage) {
+  if (row.evidence === "intake") return "Temporal 历史与试验传输账本";
   if (row.evidence === "cli") return "实际 CLI 调用与传输账本";
   if (row.evidence === "adapter") return "实际执行的适配器/规则 · 外部响应模拟";
   if (row.evidence === "scenario")
@@ -829,7 +830,7 @@ function renderTimelines() {
       titleBox.append(el("p", "coverage", "仅有摘要，未包含完整执行历史"));
     else if (data?.coverage === "history")
       titleBox.append(el("p", "coverage", "完整历史投影"));
-    head.append(titleBox, el("span", "phase", data?.observedRun?.status === "RUNNING" ? "Run 仍在运行，业务阶段未取得" : data?.phase || ""));
+    head.append(titleBox, el("span", "phase", data?.observedRun?.status === "RUNNING" ? "Run 仍在运行，业务阶段未取得" : data?.phase === "unsupported" ? "入口未支持" : data?.phase || ""));
     panel.append(head);
     if (missingSide(side)) {
       panel.append(el("p", "timeline-message", "此轮没有该场景记录。"));

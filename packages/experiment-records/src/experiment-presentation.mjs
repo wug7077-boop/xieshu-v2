@@ -56,7 +56,7 @@ function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
 export function withExperimentStatus(trace) {
   const describe = describeTemporalEvents({}, false);
   const display = trace.rows.map((row) => {
-    if (row.stage === 'issue-intake') return eventStatus(row.outcome === 'unsupported' ? '已拒绝' : '已登记');
+    if (row.stage === 'issue-intake') return eventStatus(row.outcome === 'unsupported' ? '未支持' : '已登记');
     if (row.stage === 'issue-workspace-plan') return eventStatus('已完成');
     if (row.stage === 'issue-workspace-launch') return eventStatus('需核对');
     if (row.stage === 'issue-workspace-recovery') return eventStatus('已绑定');
