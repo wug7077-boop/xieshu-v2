@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowIdConflictPolicy, WorkflowIdReusePolicy } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 
+import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { readProject } from './read-project.mjs';
 import { taskBinding } from './task-binding.mjs';
@@ -15,6 +16,7 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
   const tree = receipt?.result?.worktree;
   const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
   const input = taskBinding(receipt, project, id, issue);
+  const writerBinding = await bindDeliveryWriter(tree.path, input, receipt);
   const dir = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks',id);
   await mkdir(dir, {recursive:true,mode:0o700});
   const relative = path.relative(await realpath(tree.path), await realpath(dir));
@@ -22,6 +24,7 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     throw new Error('状态和人工决定目录必须位于候选工作区之外');
   }
   Object.assign(process.env,{
+    XIESHU_WRITER_BINDING:JSON.stringify(writerBinding),
     XIESHU_PROJECT_SNAPSHOT:JSON.stringify(project),
     PILOT_WORKFLOW_ID:id,PILOT_BRANCH:input.branch,PILOT_WORKTREE:tree.path,PILOT_WORKSPACE_ID:input.workspaceIdentity,
     PILOT_SESSION_ID:input.sessionId,PILOT_APPROVAL_FILE:path.join(dir,'approval.json'),V2_RECEIPT_DIR:path.join(dir,'feedback'),

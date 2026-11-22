@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
@@ -8,13 +10,16 @@ import { candidateMergeGate } from '../../src/domain/shadow.mjs';
 // The comparison driver also runs against historical product checkouts.
 export const supportsFeedbackReconciliation = typeof orca.reconcileFeedback === 'function';
 
-const FIXTURE_WORKTREE = path.join(os.tmpdir(), 'xieshu-v2-measured-candidate-worktree');
 const FIXTURE_WORKTREE_ID = 'measured-fixture::candidate-worktree';
 const SHA = /^[a-f0-9]{40}$/;
 
-// readCandidate reads this binding from process.env. Every adapter command is
-// intercepted locally, so this synthetic path is never opened by Git or Orca.
-process.env.PILOT_WORKTREE ||= FIXTURE_WORKTREE;
+// Native session and candidate responses are simulated. Writer checks inspect the real Git checkout.
+if (!process.env.PILOT_WORKTREE) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'xieshu-v2-measured-candidate-'));
+  process.once('exit', () => rmSync(directory, {recursive: true, force: true}));
+  execFileSync('git', ['init', '--quiet', directory]);
+  process.env.PILOT_WORKTREE = directory;
+}
 
 function record(observations, title, input, decision, output) {
   observations.push({ title, input, decision, output });
@@ -35,7 +40,7 @@ function mismatch(title, input, output, observations) {
 // Both adapters see the same worktree, completed candidate and bound session.
 function boundOrca(input, proposedSha, observations, transport) {
   const { repository, branch, workspaceIdentity, sessionId } = input;
-  const worktreePath = process.env.PILOT_WORKTREE || FIXTURE_WORKTREE;
+  const worktreePath = process.env.PILOT_WORKTREE;
   const worktree = {
     id: FIXTURE_WORKTREE_ID,
     identity: { key: workspaceIdentity },
