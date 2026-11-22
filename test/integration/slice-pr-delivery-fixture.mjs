@@ -1,0 +1,375 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { git } from './publication-fixture.mjs';
+
+const run = promisify(execFile);
+const shaPattern = /^[a-f0-9]{40}$/;
+const parseLines = text => text.split('\n').filter(Boolean).map(line => JSON.parse(line));
+const value = field => {
+  const data = field?.payloads?.[0]?.data;
+  return data?.length ? JSON.parse(Buffer.from(data, 'base64').toString('utf8')) : undefined;
+};
+const eventId = event => String(event.eventId);
+const firstLine = text => {
+  const line = text.split('\n').find(row => row.startsWith('{"workflowId":'));
+  return line && JSON.parse(line);
+};
+const countWrites = records => ({
+  push: records.filter(row => row.action === 'push').length,
+  post: records.filter(row => row.method === 'POST').length,
+  put: records.filter(row => row.method === 'PUT').length,
+});
+
+const gitShim = `#!/bin/sh
+case "$1:$2" in
+  "fetch:$SLICE_PR_URL")
+    shift 2
+    exec "$SLICE_PR_REAL_GIT" fetch "$SLICE_PR_REMOTE" "$@" ;;
+  "push:$SLICE_PR_URL")
+    shift 2
+    for arg in "$@"; do last="$arg"; done
+    "$SLICE_PR_REAL_GIT" push "$SLICE_PR_REMOTE" "$@"
+    code=$?
+    node -e 'const [sha,ref]=process.argv[1].split(":");require("node:fs").appendFileSync(process.env.SLICE_PR_LEDGER,JSON.stringify({action:"push",sha,branch:ref?.replace(/^refs\\/heads\\//,""),ok:process.argv[2]==="0"})+"\\n")' "$last" "$code"
+    exit "$code" ;;
+  'ls-remote:--refs')
+    if [ "$3" = "$SLICE_PR_URL" ]; then
+      shift 3
+      exec "$SLICE_PR_REAL_GIT" ls-remote --refs "$SLICE_PR_REMOTE" "$@"
+    fi ;;
+esac
+exec "$SLICE_PR_REAL_GIT" "$@"
+`;
+
+async function setupTransport({root, env, sourcePlan, sourceReport, trees}) {
+  const nativeFile = path.join(root, 'native.json');
+  const native = JSON.parse(await readFile(nativeFile, 'utf8'));
+  const source = native.repo.path;
+  const [{baseSha}] = sourcePlan;
+  const integration = {
+    id: native.repo.id + '::' + path.join(root, 'integration'),
+    repoId: native.repo.id, projectId: native.repo.projectId, path: path.join(root, 'integration'),
+    branch: 'refs/heads/trial/integration', baseRef: 'refs/remotes/origin/main',
+    identity: {key: 'wt2:local:afce73c4-6786-4d8e-995d-000000000003', executionHostId: 'local'},
+  };
+  const remote = path.join(root, 'remote.git');
+  const bin = path.join(root, 'bin');
+  const ledger = path.join(root, 'publication.jsonl');
+  const pullsPath = path.join(root, 'pulls');
+  const config = path.join(root, 'publication.json');
+  const numbers = Object.fromEntries([...trees, integration].map((tree,index) =>
+    [tree.branch.slice('refs/heads/'.length), 41 + index]));
+  await git(source, 'worktree', 'add', '-b', 'trial/integration', integration.path, baseSha);
+  await git(root, 'init', '--bare', '-b', 'main', remote);
+  await git(source, 'push', remote, baseSha + ':refs/heads/main');
+  await Promise.all([mkdir(bin), mkdir(pullsPath)]);
+  await Promise.all([
+    writeFile(nativeFile, JSON.stringify({...native, trees: [...native.trees, integration]})),
+    writeFile(config, JSON.stringify({repository: sourceReport.repository, remote, ledger, pullsPath, numbers})),
+    copyFile(new URL('./slice-pr-delivery-gh.cjs', import.meta.url), path.join(bin, 'gh')),
+    writeFile(path.join(bin, 'git'), gitShim),
+    writeFile(ledger, ''),
+  ]);
+  await Promise.all(['git', 'gh'].map(file => chmod(path.join(bin, file), 0o755)));
+  const realGit = (await run('which',['git'])).stdout.trim();
+  return {integration, baseSha, remote, ledger, numbers, env: {...env, PATH: bin + path.delimiter + env.PATH,
+    SLICE_PR_CONFIG: config, SLICE_PR_REMOTE: remote, SLICE_PR_URL:'https://github.com/' + sourceReport.repository + '.git',
+    SLICE_PR_REAL_GIT:realGit, SLICE_PR_LEDGER:ledger,
+    GIT_AUTHOR_DATE:'2026-01-01T00:00:00Z', GIT_COMMITTER_DATE:'2026-01-01T00:00:00Z',
+  }};
+}
+
+async function tryQuery(handle) {
+  try { return await handle.query('state'); }
+  catch (error) {
+    if (['QueryNotRegisteredError','QueryRejectedError','WorkflowNotFoundError'].includes(error.name)) return null;
+    throw error;
+  }
+}
+
+function childPoints(history, {workflowId, pr, sha, mergeSha, approval}) {
+  const activities = new Map();
+  const completions = [];
+  for (const event of history.events) {
+    const schedule = event.activityTaskScheduledEventAttributes;
+    const done = event.activityTaskCompletedEventAttributes;
+    if (schedule) activities.set(eventId(event), schedule.activityType.name);
+    if (done) completions.push({eventId:eventId(event), activity:activities.get(String(done.scheduledEventId)), result:value(done.result)});
+  }
+  const find = (activity, matches) => completions.find(row => row.activity === activity && matches(row.result))?.eventId;
+  const published = find('confirmCreatedPublication', result => result?.pr === pr && result.head === sha && result.status === 'confirmed') ??
+    find('publishCandidate', result => result?.pr === pr && result.head === sha);
+  const ci = find('inspectCandidate', result => result?.head === sha && result.status === 'passed');
+  const approved = history.events.find(event => {
+    const accepted = event.workflowExecutionUpdateAcceptedEventAttributes;
+    if (accepted?.acceptedRequest?.input?.name !== 'approve') return false;
+    return value(accepted.acceptedRequest.input.args)?.decisionId === approval.decisionId;
+  });
+  const merge = find('mergeCandidate', result => result?.mergeSha === mergeSha);
+  const completed = history.events.at(-1);
+  assert.ok(published && ci && approved && merge && completed.workflowExecutionCompletedEventAttributes, workflowId + ' history checkpoints');
+  const points = {published, ci, approval:eventId(approved), merge, completed:eventId(completed)};
+  const order = Object.values(points).map(Number);
+  assert.deepEqual(order, order.toSorted((a,b) => a-b));
+  return points;
+}
+
+export async function measureSlicePrDelivery({output, mode, root, profile, trees, env, client, sourcePlan, sourceReport, sourceHistory,
+  start, terminate, waitFor, executions, ledger: orcaLedger}) {
+  assert.ok(['split', 'combined'].includes(mode));
+  const transport = await setupTransport({root, env, sourcePlan, sourceReport, trees});
+  const {integration, baseSha, numbers, remote} = transport;
+  const evidence = (name, data) => writeFile(path.join(output, name + '.json'), JSON.stringify(data, null, 2) + '\n');
+  const calls = async () => parseLines(await readFile(transport.ledger, 'utf8'));
+  const cli = [];
+  const {repository, controllerCommit, workflowId:sourceWorkflowId, runId:sourceRunId = null} = sourceReport;
+  const source = sourceReport.status === 'passed' ? {
+    status:'passed', completedEventId:sourceReport.points.completed,
+    slices:sourceReport.result.slices.map(({id, workspaceIdentity, baseSha, binding, candidate}) =>
+      ({id, workspaceIdentity, branch:binding.branch, baseSha, sha:candidate.sha})),
+  } : {status:'unsupported', completedEventId:null, slices:[]};
+  const common = {mode, repository, controllerCommit, sourceWorkflowId, sourceRunId, source};
+  const persist = async (report, history = null, children = []) => {
+    await Promise.all([
+      evidence('report', report), evidence('history', history), evidence('children', children),
+      evidence('cli', cli), evidence('collection-history', sourceHistory),
+      calls().then(rows => evidence('transport', rows)),
+    ]);
+    console.log(JSON.stringify({scenario:'slice-pr-' + mode, status:report.status, workflowId:report.workflowId,
+      runId:report.runId, writeCounts:report.writeCounts, points:report.points}));
+  };
+
+  async function invoke(step, action, args) {
+    const row = {step, worker:step};
+    cli.push(row);
+    const process = await start('npm', ['run', '--silent', action, '--', ...args], transport.env, 'delivery-' + step);
+    const receipt = async () => firstLine(await readFile(process.log, 'utf8'));
+    const complete = async () => {
+      Object.assign(row, await process.child.done);
+      const valid = await receipt();
+      if (valid) Object.assign(row, {workflowId:valid.workflowId, runId:valid.runId});
+      return row;
+    };
+    return {...process, receipt, complete, row};
+  }
+  // The earliest baseline has no S13 Run either. Call its existing CLI with a well-formed probe and retain the actual rejection.
+  const requestedSource = sourceRunId ?? '00000000-0000-4000-8000-000000000001';
+  const argsFor = selected => ['--publish-slices', sourceWorkflowId, requestedSource, selected, profile,
+    ...(selected === 'combined' ? [integration.identity.key, baseSha] : [])];
+  const publish = await invoke('publish', 'task', argsFor(mode));
+  const receipt = await waitFor('a S14 release receipt or a baseline refusal', async () =>
+    await publish.receipt() || (publish.child.exitCode !== null && 'exited'));
+  if (receipt === 'exited') {
+    const result = await publish.complete();
+    assert.notEqual(result.exitCode, 0);
+    const log = await readFile(publish.log, 'utf8');
+    const refusal = log.match(/Error: 用法：npm run task -- <任务 ID> <Orca 回执> \[项目清单\] \[工单号\]/);
+    assert.ok(refusal, 'Valid delivery request failed for a reason other than a baseline that lacks the entry point. See ' + publish.log);
+    result.observedError = refusal[0];
+    const writeCounts = countWrites(await calls());
+    assert.deepEqual(writeCounts, {push:0,post:0,put:0});
+    assert.deepEqual(await executions(client), sourceReport.executions);
+    await persist({...common, status:'unsupported', exitCode:result.exitCode, writeCounts});
+    return;
+  }
+
+  assert.equal(source.status, 'passed');
+  assert.equal(receipt.mode, mode);
+  assert.equal(receipt.sourceWorkflowId, sourceWorkflowId);
+  assert.equal(receipt.sourceRunId, sourceRunId);
+  assert.notEqual(receipt.workflowId, sourceWorkflowId);
+  const {workflowId, runId} = receipt;
+  const handle = client.workflow.getHandle(workflowId, runId);
+  assert.equal((await handle.describe()).type, 'slicePrDelivery');
+  const expectedCount = mode === 'split' ? 2 : 1;
+  assert.equal(receipt.deliveries?.length, expectedCount);
+  const desired = mode === 'split' ? source.slices.map(slice => ({...slice, sourceSlices:[slice.id]})) :
+    [{id:receipt.deliveries[0].id, workspaceIdentity:integration.identity.key,
+      branch:integration.branch.slice('refs/heads/'.length), sourceSlices:source.slices.map(slice => slice.id)}];
+  const children = [];
+  for (const item of desired) {
+    const child = receipt.deliveries.find(delivery => delivery.id === item.id);
+    assert.equal(typeof child?.workflowId, 'string');
+    const target = client.workflow.getHandle(child.workflowId);
+    const state = await waitFor('the child attaching CI before approval: ' + child.workflowId, async () => {
+      const found = await tryQuery(target);
+      assert.ok(!found || !['merged','reconciliation-required','repair-budget-exhausted'].includes(found.phase),
+        child.workflowId + ' reached unexpected state ' + JSON.stringify(found));
+      return found?.phase === 'awaiting-approval' && found;
+    }, publish);
+    const info = await target.describe();
+    assert.equal(info.type, 'autoSinglePr');
+    assert.equal(state.pr, numbers[item.branch]);
+    assert.match(state.sha, shaPattern);
+    if (item.sha) assert.equal(state.sha, item.sha);
+    children.push({...item, workflowId:child.workflowId, runId:info.runId, pr:state.pr, sha:state.sha});
+  }
+  assert.equal(new Set(children.map(child => child.pr)).size, expectedCount);
+  assert.deepEqual(countWrites(await calls()), {push:expectedCount,post:expectedCount,put:0});
+
+  const integrationEvidence = mode === 'combined' ? await (async () => {
+    const [{sha}] = children;
+    assert.ok(source.slices.every(slice => slice.sha !== sha));
+    assert.equal(await git(integration.path,'rev-parse','HEAD'), sha);
+    const containsSourceShas = [];
+    const files = [];
+    for (const slice of source.slices) {
+      await git(integration.path,'merge-base','--is-ancestor',slice.sha,sha);
+      containsSourceShas.push(slice.sha);
+      const file = slice.id + '.mjs';
+      assert.equal(await git(integration.path,'show',sha + ':' + file), await git(integration.path,'show',slice.sha + ':' + file));
+      files.push(file);
+    }
+    assert.deepEqual((await git(integration.path,'diff','--name-only',baseSha,sha)).split('\n').sort(), files);
+    for (const [index,tree] of trees.entries()) {
+      assert.equal(await git(tree.path,'rev-parse','HEAD'), source.slices[index].sha);
+      assert.equal(await git(tree.path,'status','--porcelain'), '');
+    }
+    return {sha, baseSha, containsSourceShas, files, workspaceIdentity:integration.identity.key};
+  })() : undefined;
+
+  const changedMode = await invoke('changed-mode', 'task', argsFor(mode === 'split' ? 'combined' : 'split'));
+  await waitFor('a refusal to publish the already registered source through the other mode',
+    () => changedMode.child.exitCode !== null);
+  assert.notEqual((await changedMode.complete()).exitCode, 0);
+  const modeRefusal = '原发布任务的模式、候选、配置或工作树绑定不同';
+  assert.ok((await readFile(changedMode.log, 'utf8')).includes(modeRefusal));
+  changedMode.row.observedError = modeRefusal;
+  assert.deepEqual(countWrites(await calls()), {push:expectedCount,post:expectedCount,put:0});
+
+  const stopped = await terminate(publish.child);
+  assert.equal(stopped.signal, 'SIGKILL');
+  await publish.complete();
+  const restarted = await invoke('restarted', 'task', argsFor(mode));
+  const restored = await waitFor('the restarted controller binding the original release', () => restarted.receipt(), restarted);
+  assert.deepEqual(restored, receipt);
+  for (const child of children) {
+    const resumed = client.workflow.getHandle(child.workflowId, child.runId);
+    const state = await waitFor('the restarted child preserving the original PR and candidate', async () => {
+      const result = await tryQuery(resumed);
+      return result?.phase === 'awaiting-approval' && result;
+    }, restarted);
+    assert.equal(state.pr, child.pr);
+    assert.equal(state.sha, child.sha);
+  }
+  assert.deepEqual(countWrites(await calls()), {push:expectedCount,post:expectedCount,put:0});
+
+  async function approve(step, workflowId, approval, expected) {
+    const before = countWrites(await calls()).put;
+    const request = await invoke(step, 'delivery', ['approve', workflowId, JSON.stringify(approval)]);
+    await waitFor('the ' + step + ' approval command to exit', () => request.child.exitCode !== null);
+    const completed = await request.complete();
+    assert.equal(completed.exitCode === 0, expected);
+    if (!expected) {
+      const log = await readFile(request.log, 'utf8');
+      const rejection = log.match(/^(Approval does not exactly match the current candidate|Workflow Update failed)$/m);
+      assert.ok(rejection, 'Expected the bound child to reject the requested approval');
+      request.row.observedError = rejection[0];
+      const target = children.find(row => row.workflowId === workflowId);
+      const child = client.workflow.getHandle(workflowId, target.runId);
+      assert.equal((await child.describe()).status.name, 'RUNNING');
+      const state = await tryQuery(child);
+      assert.equal(state.phase, 'awaiting-approval');
+      assert.equal(state.pr, target.pr);
+      assert.equal(state.sha, target.sha);
+    }
+    const after = countWrites(await calls()).put;
+    const {pr, sha, decisionId} = approval;
+    return {workflowId, pr, sha, decisionId, accepted:expected, exitCode:completed.exitCode,
+      writeCountBefore:before, writeCountAfter:after};
+  }
+  const [first, second] = children;
+  const badRequests = mode === 'split' ? [{pr:second.pr, sha:first.sha}, {pr:first.pr, sha:second.sha}] :
+    source.slices.map(slice => ({pr:first.pr, sha:slice.sha}));
+  const wrongApprovals = [];
+  for (const [index,bad] of badRequests.entries()) {
+    const wrong = await approve('bad-approval-' + (index + 1), first.workflowId,
+      {repository, ...bad, decisionId:'trial-bad-' + index}, false);
+    assert.equal(wrong.writeCountBefore, 0);
+    assert.equal(wrong.writeCountAfter, 0);
+    wrongApprovals.push(wrong);
+  }
+
+  const childHistories = [];
+  const deliveries = [];
+  for (const [index, child] of children.entries()) {
+    const {id, workflowId:childId, runId:childRun, pr, sha} = child;
+    const approval = {repository, pr, sha, decisionId:'trial-' + mode + '-' + id};
+    const approvalDir = path.join(transport.env.XIESHU_STATE_DIR, childId);
+    await mkdir(approvalDir, {recursive:true});
+    await writeFile(path.join(approvalDir,'approval.json'), JSON.stringify({
+      action:'merge', workflowId:childId, ...approval, source:'local fixture decision',
+    }), {mode:0o600});
+    const allowed = await approve('approve-' + id, childId, approval, true);
+    assert.equal(allowed.writeCountBefore,index);
+    assert.equal(allowed.writeCountAfter,index + 1);
+    const childHandle = client.workflow.getHandle(childId, childRun);
+    const result = await childHandle.result({followRuns:false});
+    assert.equal(result.phase, 'merged');
+    assert.equal(result.pr, pr);
+    assert.equal(result.sha, sha);
+    assert.match(result.mergeSha, shaPattern);
+    const history = await childHandle.fetchHistory();
+    childHistories.push({id, workflowId:childId, runId:childRun, history, result});
+    deliveries.push({...child, mergeSha:result.mergeSha, approval,
+      points:childPoints(history, {...child, mergeSha:result.mergeSha, approval})});
+  }
+
+  await waitFor('the original release Workflow to complete', async () =>
+    (await handle.describe()).status.name === 'COMPLETED');
+  const result = await handle.result({followRuns:false});
+  assert.ok(result && typeof result === 'object');
+  const history = await handle.fetchHistory();
+  const started = history.events[0];
+  const ended = history.events.at(-1);
+  assert.ok(started.workflowExecutionStartedEventAttributes && ended.workflowExecutionCompletedEventAttributes);
+  const childStarts = history.events.flatMap(event => {
+    const execution = event.childWorkflowExecutionStartedEventAttributes?.workflowExecution;
+    return execution ? [{workflowId:execution.workflowId, runId:execution.runId, eventId:eventId(event)}] : [];
+  });
+  assert.deepEqual(childStarts.map(({workflowId,runId}) => [workflowId, runId]).sort(),
+    deliveries.map(({workflowId,runId}) => [workflowId,runId]).sort());
+  const done = await restarted.complete();
+  assert.equal(done.exitCode,0);
+  assert.equal(done.runId,runId);
+  let prepared;
+  if (mode === 'combined') {
+    const scheduled = history.events.find(event =>
+      event.activityTaskScheduledEventAttributes?.activityType?.name === 'prepareSliceIntegration');
+    assert.ok(scheduled);
+    const completed = history.events.find(event =>
+      String(event.activityTaskCompletedEventAttributes?.scheduledEventId) === eventId(scheduled));
+    assert.equal(value(completed?.activityTaskCompletedEventAttributes?.result)?.sha, integrationEvidence.sha);
+    prepared = eventId(completed);
+  }
+  const requests = await calls();
+  assert.ok(requests.every(row => row.ok), 'Unsuccessful fixture transport. See ' + transport.ledger);
+  const writeCounts = countWrites(requests);
+  assert.deepEqual(writeCounts, {push:expectedCount, post:expectedCount, put:expectedCount});
+  for (const child of deliveries) {
+    for (const action of ['push','create-pr','merge-pr']) {
+      const request = requests.filter(row => row.action === action && row.branch === child.branch);
+      assert.equal(request.length, 1);
+      assert.equal(request[0].sha, child.sha);
+      if (action !== 'push') assert.equal(request[0].pr, child.pr);
+      if (action === 'merge-pr') assert.equal(request[0].requestedSha, child.sha);
+    }
+  }
+  const remoteMain = await git(root, '--git-dir', remote, 'rev-parse','refs/heads/main');
+  for (const slice of source.slices) {
+    await git(root,'--git-dir',remote,'merge-base','--is-ancestor',slice.sha,remoteMain);
+  }
+  assert.equal(remoteMain, deliveries.at(-1).mergeSha);
+  const sourceLaunches = (await orcaLedger()).filter(row => row.action === 'launch');
+  assert.equal(sourceLaunches.length,2);
+  const all = await executions(client);
+  assert.equal(all.length, expectedCount + 2);
+  await persist({...common, status:'passed', workflowId, runId, deliveries, wrongApproval:wrongApprovals[0], wrongApprovals,
+    writeCounts, integration:integrationEvidence, result, remoteMain,
+    points:{started:eventId(started), ended:eventId(ended), sourceCompleted:source.completedEventId,
+      childStarts, ...(prepared && {prepared})},
+  }, history, childHistories);
+}

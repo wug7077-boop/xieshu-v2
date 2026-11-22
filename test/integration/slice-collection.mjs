@@ -203,6 +203,13 @@ async function run() {
     return running || (await ledger()).some(row => row.action === 'launch') && 'launch';
   });
   const common = {controllerCommit, repository, workflowId};
+  async function measureOptionalPublication(report, history) {
+    const [publicationOutput, mode] = process.argv.slice(3);
+    if (!publicationOutput) return;
+    const { measureSlicePrDelivery } = await import('./slice-pr-delivery-fixture.mjs');
+    await measureSlicePrDelivery({output: publicationOutput, mode, root, profile, trees, env, client,
+      sourcePlan: slices, sourceReport: report, sourceHistory: history, start, terminate, waitFor, executions, ledger});
+  }
   if (active === 'exited') {
     const row = await first.complete();
     assert.notEqual(row.exitCode, 0);
@@ -213,8 +220,10 @@ async function run() {
     assert.deepEqual(await ledger(), []);
     assert.deepEqual(await executions(client), []);
     const zero = {A: 0, B: 0};
-    return {...common, status: 'unsupported', reason: '原 task 命令要求已有 Orca 回执', exitCode: row.exitCode,
+    const report = {...common, status: 'unsupported', reason: '原 task 命令要求已有 Orca 回执', exitCode: row.exitCode,
       executions: [], launchCounts: {beforeRestart: zero, afterRestart: zero}};
+    await measureOptionalPublication(report, null);
+    return report;
   }
 
   const description = await client.workflow.getHandle(workflowId).describe();
@@ -383,7 +392,9 @@ async function run() {
   const order = Object.values(points).map(Number);
   assert.deepEqual(order, order.toSorted((a, b) => a - b));
   await evidence('history.json', history);
-  return {...common, status: 'passed', runId, beforeRestart, afterRestart, result, points, launchCounts, executions: workflows};
+  const report = {...common, status: 'passed', runId, beforeRestart, afterRestart, result, points, launchCounts, executions: workflows};
+  await measureOptionalPublication(report, history);
+  return report;
 }
 
 try {

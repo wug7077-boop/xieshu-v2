@@ -12,7 +12,7 @@ const sessionsDir = path.join(root, 'sessions');
 const [verb, subcommand, ...args] = process.argv.slice(2);
 const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
 const select = option('--worktree');
-const tree = trees.find(row => select === 'identity:' + row.identity.key);
+const tree = trees.find(row => select === 'identity:' + row.identity.key || select === 'path:' + row.path);
 const send = result => process.stdout.write(JSON.stringify({ok: true, result}));
 const record = row => appendFileSync(path.join(root, 'transport.jsonl'), JSON.stringify({...row, worker}) + '\n');
 const sessions = () => readdirSync(sessionsDir)
