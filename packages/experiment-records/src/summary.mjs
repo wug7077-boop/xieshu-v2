@@ -1,6 +1,7 @@
 const stages = {
   'initial-push': ['domain', '首次推送候选分支'],
   'initial-push-reconciliation': ['domain', '只读核对首次推送'],
+  'approved-ci-worker-replay': ['engine', '重启 Worker 继续合并前 CI 复核'],
   'initial-push-worker-replay': ['engine', '重启 Worker 核对首次推送'],
   'candidate-read': ['pattern', '读取会话候选'],
   'feedback-reconciliation': ['pattern', '按原操作核对反馈回执'],

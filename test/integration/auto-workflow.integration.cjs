@@ -20,6 +20,8 @@ const adapters = import('./measured-activities.mjs');
 const publicationScenario = 'publish-repair-readback';
 const mergeScenario = 'merge-receipt-lost';
 const mergeTrial = import('./merge-scenario.mjs');
+const approvedCiScenario = 'approved-ci-pending';
+const approvedCiTrial = import('./approved-ci-scenario.mjs');
 const initialPublicationTrial = import('./initial-publication-scenario.mjs');
 const initialPublicationScenario = 'create-pr-receipt-lost';
 const initialPushScenario = 'initial-push-receipt-lost';
@@ -71,8 +73,7 @@ const activities = {
   async readCandidate(input, previousSha) {
     const s = scenario(input.workflowId);
     s.candidates++;
-    const proposed = {
-      [mergeScenario]: s.mergeFixture?.candidateSha,
+    const proposed = s.mergeFixture?.candidateSha ?? {
       [initialPublicationScenario]: s.initialFixture?.candidateSha,
       [initialPushScenario]: s.initialFixture?.candidateSha,
       [knownPrScenario]: s.initialFixture?.candidateSha,
@@ -88,6 +89,8 @@ const activities = {
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
     s.inspections++;
+    if (s.mergeFixture && input.workflowId !== mergeScenario)
+      return (await approvedCiTrial).inspectApproved(s, activityInfo().activityId, input, pr, candidateSha);
     if (s.initialFixture) {
       s.inspectedPr = pr;
       s.inspectedSha = candidateSha;
@@ -211,6 +214,8 @@ const activities = {
       s.currentActivityId = activityInfo().activityId;
       return (await initialPublicationTrial).mergeInitialCandidate(s, args, pr, candidateSha);
     }
+    if (scenario(args.workflowId).mergeFixture && args.workflowId !== mergeScenario)
+      return (await approvedCiTrial).mergeApproved(scenario(args.workflowId), activityInfo().activityId, args, pr, candidateSha);
     if (args.workflowId === mergeScenario)
       return (await mergeTrial).measureMerge(scenario(args.workflowId), activityInfo().activityId, 'mergeCandidate', args, pr, candidateSha);
     const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];
@@ -794,6 +799,12 @@ async function main() {
   await run(knownPrScenario, 'PR creation returns its number before detail readback becomes temporarily unavailable', async capture => {
     await (await knownPrTrial).exerciseKnownPrReadback(capture, scenario(knownPrScenario), initialDependencies);
   });
+  // Negative controls use their own Runs, so their histories cannot be mistaken for S10 evidence.
+  for (const [id, terminal] of [[approvedCiScenario, 'passed'], [approvedCiScenario + '-failed', 'failed'], [approvedCiScenario + '-stale', 'stale']]) {
+    await run(id, 'the original approval waits for the bound SHA and final CI verdict: ' + terminal, async capture => {
+      await (await approvedCiTrial).exerciseApprovedCi(id, terminal, capture, scenario(id), { startWorker, startWorkflow, waitFor, historyJson });
+    });
+  }
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
     process.exitCode = 1;

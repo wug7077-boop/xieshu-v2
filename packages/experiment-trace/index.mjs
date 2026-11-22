@@ -1,3 +1,4 @@
+import { approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
 import { publicationStatus } from './publication.mjs';
@@ -15,6 +16,7 @@ const SCENARIOS = new Set([
   'create-pr-receipt-lost',
   'initial-push-receipt-lost',
   'known-pr-readback-unavailable',
+  'approved-ci-pending',
 ]);
 const BUILD_ID = /^@temporalio\/worker@\d+\.\d+\.\d+\+[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -131,6 +133,12 @@ function phaseOf(state) {
 }
 
 function restartStep(scenario, observations, events, adapterObservations) {
+  if (scenario === 'approved-ci-pending' && Array.isArray(observations)) {
+    const facts = observations.find(item => item?.kind === 'approved-ci-worker-replay');
+    const proof = approvedCiReplayEvidence(facts, events, adapterObservations);
+    return proof ? { stage: facts.kind, outcome: 'resumed-same-run', eventId: String(proof.task.eventId),
+      sha: facts.candidateSha, pr: facts.pr } : null;
+  }
   if (scenario === 'known-pr-readback-unavailable' && Array.isArray(observations)) {
     const facts = observations.find(item => item?.kind === 'known-pr-readback-worker-replay');
     const proof = knownPrReadbackEvidence(facts, events, adapterObservations);
@@ -177,7 +185,7 @@ function terminalOutcome(event) {
   return null;
 }
 
-function activityRows(events) {
+function activityRows(events, includePendingChecks) {
   const rows = [];
   const schedules = events.filter(event => typeOf(event) === 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED');
   for (const scheduled of schedules) {
@@ -212,10 +220,11 @@ function activityRows(events) {
     }
     if (stage === 'candidate-read' && terminal && terminalOutcome(terminal) === 'completed' && !terminalValues.sha) continue;
     if (stage === 'ci-check' && (!terminal ||
-        (terminalOutcome(terminal) === 'completed' && terminalValues.status === 'pending'))) continue;
+        (!includePendingChecks && terminalOutcome(terminal) === 'completed' && terminalValues.status === 'pending'))) continue;
 
     let outcome;
     if (!terminal) outcome = 'pending';
+    else if (stage === 'merge' && terminalAttrs.failure?.applicationFailureInfo?.type === 'MergeCheckPendingBeforeWrite') outcome = 'ci-pending-before-merge';
     else if (terminalOutcome(terminal) !== 'completed') outcome = terminalOutcome(terminal);
     else if (stage === 'candidate-read') outcome = 'candidate-observed';
     else if (stage === 'initial-push') outcome = values.sha && terminalValues.sha === values.sha ? 'branch-ready' : 'activity-completed';
@@ -231,7 +240,6 @@ function activityRows(events) {
     else if (stage === 'ci-check') {
       outcome = values.status === 'passed' ? 'ci-passed' : values.status === 'failed' ? 'ci-failed' :
         values.status === 'pending' ? 'ci-pending' : values.status === 'unknown' ? 'ci-unknown' : 'ci-unclassified';
-      if (outcome === 'ci-pending') continue;
     } else if (stage === 'feedback-delivery') outcome = 'delivered';
     else if (stage === 'feedback-reconciliation') {
       const result = decode(terminalAttrs.result)?.payloads?.[0];
@@ -362,7 +370,7 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
   const events = historyEvents(history);
   const historyAvailable = Array.isArray(events) && events.length > 0;
   const observedEvents = historyAvailable ? events : [];
-  const rawActivities = activityRows(observedEvents);
+  const rawActivities = activityRows(observedEvents, scenario === 'approved-ci-pending');
   const hasActivityFailure = rawActivities.some(row => row.outcome === 'activity-failed');
   const failedWorkflow = observedEvents.some(event => typeOf(event) === 'EVENT_TYPE_WORKFLOW_EXECUTION_FAILED');
   const phase = phaseOf(state);

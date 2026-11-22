@@ -46,6 +46,9 @@ type MergeRead = {
   pr: number; head: string | null; mergeSha: string | null; reason?: string;
 };
 type PendingMerge = Approval & { baseBranch: string; lastRead?: MergeRead };
+type ApprovedCheck = Approval & {
+  status: 'pending' | 'failed' | 'stale'; observedHead: string | null; checkUrl: string | null;
+};
 type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
@@ -53,6 +56,7 @@ type State = {
   initialPush?: InitialPush;
   initialPublication?: PendingInitialPublication;
   merge?: PendingMerge;
+  approvedCheck?: ApprovedCheck;
 };
 
 const query = defineQuery<State>('state');
@@ -131,6 +135,40 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let readback: Promise<FeedbackReceipt> | undefined;
   let publicationRead: Promise<PublicationRead | InitialPublicationRead | InitialPushRead> | undefined;
   let mergeRead: Promise<MergeRead> | undefined;
+
+  async function waitForApprovedCi(decision: Approval, check: Inspection): Promise<void> {
+    if (!patched('approved-ci-wait-v1')) throw new Error('Final CI readback no longer passes for the approved SHA');
+    const { repository, pr, sha, decisionId } = decision;
+    const status = check.head === sha && (check.status === 'pending' || check.status === 'failed')
+      ? check.status : 'stale';
+    state.checkUrl = safeUrl(check.checkUrl);
+    state.approvedCheck = { repository, pr, sha, decisionId, status, observedHead: check.head, checkUrl: state.checkUrl };
+    if (status !== 'pending') throw new Error('Final CI or PR head no longer matches the approved candidate');
+    state.phase = 'rechecking-for-merge';
+    await sleep(CI_POLL);
+  }
+
+  async function mergeApproved(decision: Approval): Promise<{ mergeSha: string }> {
+    const { pr, sha } = decision;
+    for (;;) {
+      const check = await recoverableRead(() => readActivities.inspectCandidate(input, pr, sha), CI_POLL);
+      state.checkUrl = safeUrl(check.checkUrl);
+      if (check.status !== 'passed' || check.head !== sha) {
+        await waitForApprovedCi(decision, check);
+        continue;
+      }
+      delete state.approvedCheck;
+      state.phase = 'merging';
+      try {
+        return await writeActivities.mergeCandidate({ ...input, approval: decision }, pr, sha);
+      } catch (error) {
+        // Only the adapter can attest that its last CI read stopped it before the PUT.
+        if (!(error instanceof ActivityFailure && error.cause instanceof ApplicationFailure &&
+              error.cause.type === 'MergeCheckPendingBeforeWrite')) throw error;
+        await waitForApprovedCi(decision, { status: 'pending', head: sha });
+      }
+    }
+  }
 
   function requirePendingMerge(sha: string): PendingMerge {
     if (state.phase !== 'awaiting-merge-reconciliation' || !state.merge ||
@@ -342,12 +380,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     approvalUsed = true;
     state.phase = 'rechecking-for-merge';
     try {
-      // Re-read the final CI verdict immediately before the sole merge write.
-      const check = await recoverableRead(() => readActivities.inspectCandidate(input, state.pr!, state.sha!), CI_POLL);
-      state.checkUrl = safeUrl(check.checkUrl);
-      if (check.status !== 'passed' || check.head !== state.sha) throw new Error('Final CI readback no longer passes for the approved SHA');
-      state.phase = 'merging';
-      const result = await writeActivities.mergeCandidate({ ...input, approval: decision }, state.pr!, state.sha!);
+      const result = await mergeApproved(decision);
       state.mergeSha = result.mergeSha;
       state.phase = 'merged';
       return { mergeSha: result.mergeSha };

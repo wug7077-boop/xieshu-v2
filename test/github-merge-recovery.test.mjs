@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ApplicationFailure } from '@temporalio/activity';
 import { createMergeFixture } from './integration/merge-fixture.mjs';
 
 async function fixtureFor(t, options) {
@@ -22,6 +23,39 @@ async function loseMergeReply(fixture) {
 function mergeWrites(calls) {
   return calls.filter(call => call.method === 'PUT' && call.endpoint.endsWith('/merge'));
 }
+
+test('合并前的两次读取之间同 SHA 的 CI 回到 pending：返回等待原因，未发送 PUT', async (t) => {
+  const fixture = await fixtureFor(t, { mergeResponse: { merged: true }, readbacks: ['merged'] });
+  const { input, approval, pr, candidateSha } = fixture;
+  const merge = () => fixture.invoke('mergeCandidate', { ...input, approval }, pr, candidateSha);
+  const check = await fixture.invoke('inspectCandidate', input, pr, candidateSha);
+  assert.equal(check.status, 'passed');
+  await fixture.setCheck('pending');
+
+  await assert.rejects(merge, error => error instanceof ApplicationFailure && error.type === 'MergeCheckPendingBeforeWrite');
+  assert.equal(mergeWrites(await fixture.calls()).length, 0);
+
+  await fixture.setCheck('passed');
+  assert.deepEqual(await merge(), { mergeSha: fixture.mergeSha });
+  const writes = mergeWrites(await fixture.calls());
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].sha, approval.sha);
+});
+
+test('写入前 CI 失败、候选变化或批准不符时拒绝，均不进入 pending 重试', async (t) => {
+  const fixture = await fixtureFor(t);
+  const { input, approval, pr, candidateSha } = fixture;
+  const merge = decision => fixture.invoke('mergeCandidate', { ...input, approval: decision }, pr, candidateSha);
+  const reject = error => error instanceof ApplicationFailure && error.type === 'Error';
+
+  await fixture.setCheck('failed');
+  await assert.rejects(() => merge(approval), reject);
+  await fixture.setCheck('pending', '1'.repeat(40));
+  await assert.rejects(() => merge(approval), reject);
+  await fixture.setCheck('pending');
+  await assert.rejects(() => merge({ ...approval, decisionId: 'unbound' }), reject);
+  assert.equal(mergeWrites(await fixture.calls()).length, 0);
+});
 
 test('合并写入后回执丢失：原批准可读后只读核对，最终确认同一候选', async (t) => {
   const fixture = await fixtureFor(t);

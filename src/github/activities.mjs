@@ -33,6 +33,8 @@ class InitialPublicationUncertain extends Error {}
 
 class InitialPushUncertain extends Error {}
 
+class MergeCheckPendingBeforeWrite extends Error {}
+
 class MergeReceiptUncertain extends Error {
   constructor(cause) {
     super('GitHub 合并请求结果尚未核实', { cause });
@@ -524,7 +526,9 @@ export async function mergeCandidate(input, pr, sha) {
   let mergeWriteStarted = false;
   if (!pull.merged) {
     const observed = await inspectCandidate(input, pr, sha);
-    check(candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed }) === 'eligible', '当前候选、检查与人工决定未对齐');
+    const gate = candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed });
+    if (gate === 'pending-check') throw new MergeCheckPendingBeforeWrite('已批准候选的 CI 尚未完成，合并请求尚未发送');
+    check(gate === 'eligible', '当前候选、检查与人工决定未对齐');
     let merged;
     mergeWriteStarted = true;
     try {

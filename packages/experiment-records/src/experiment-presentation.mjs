@@ -11,6 +11,7 @@ const summaryStatuses = new Map(Object.entries({
 
 function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
   if (typeof stage !== 'string') return '已记录';
+  if (stage === 'approved-ci-worker-replay' || (stage === 'activity-mergeCandidate-failed' && output.ciStatus === 'pending')) return '等待中';
   if (stage === 'initial-publication-worker-replay' || stage === 'initial-push-worker-replay') return '需核对';
   if (stage === 'activity-pushInitialCandidate-failed' && output.pushUncertain) return '需核对';
   if (stage === 'activity-reconcileInitialPush-completed') {
@@ -60,6 +61,7 @@ export function withExperimentStatus(trace) {
       return eventStatus(historyStatus(describe, { stage: 'workflow-completed', output: { phase: trace.phase } }));
     }
     if (['initial-publication-worker-replay', 'initial-push-worker-replay'].includes(row.stage)) return eventStatus('需核对');
+    if (row.stage === 'approved-ci-worker-replay' || row.outcome === 'ci-pending-before-merge') return eventStatus('等待中');
     if (row.stage === 'known-pr-readback-worker-replay') return eventStatus('需核对');
     if (row.stage === 'candidate-publish' && row.outcome === 'created-pending-readback') return eventStatus('已创建待核验');
     if (row.stage === 'created-publication-confirmation') {

@@ -52,6 +52,7 @@ export function candidateMergeGate({repository, pr, sha, currentHead, approval, 
       !/^[a-f0-9]{40}$/.test(sha ?? '') || currentHead !== sha) return 'stale-candidate';
   if (approval?.repository !== repository || approval.pr !== pr || approval.sha !== sha ||
       typeof approval.decisionId !== 'string' || !approval.decisionId.trim()) return 'missing-approval';
+  if (check?.status === 'pending' && check.head === sha) return 'pending-check';
   if (check?.status !== 'passed' || check.head !== sha) return 'unverified-candidate';
   return 'eligible';
 }
