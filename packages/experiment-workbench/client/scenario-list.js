@@ -40,6 +40,14 @@
       id: 'S13', name: '双切片候选归集',
       description: '两个切片各用独立工作树。A 先交候选，Worker 重启后接回原 Run，拒绝串单和重复回报，收齐后待整合。',
     },
+    'slice-pr-split': {
+      id: 'S14a', name: '切片分开发布 PR',
+      description: '两个已验收切片各用原候选发布和检查。分别批准对应的 PR 与完整 SHA，发布进程重启后接回原 Run。',
+    },
+    'slice-pr-combined': {
+      id: 'S14b', name: '切片合成发布 PR',
+      description: '在独立工作树合成一个候选，只发布一个 PR，检查和批准覆盖新的完整 SHA。',
+    },
     'writer-contention': {
       id: 'S12', name: '工作树写入排他',
       description: '两个切片争用同一工作树，检查原进程重启、拒绝释放与持有者移交的资源端账本。',

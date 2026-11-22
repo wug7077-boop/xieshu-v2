@@ -2,6 +2,8 @@ const names = {
   'issue-worktree-intake':'工单绑定工作树',
   'writer-contention':'工作树写入排他',
   'parallel-slice-collection':'双切片候选归集',
+  'slice-pr-split':'切片分开发布 PR',
+  'slice-pr-combined':'切片合成发布 PR',
   'publish-green':'候选首次通过',
   'publish-repair':'失败后修复',
   'publish-duplicate':'重复回报同一候选',
@@ -23,6 +25,10 @@ const labels = {
   'rejected':'已拒绝', 'slice-candidate-accepted':'候选通过核对', 'slice-candidate-rejected':'拒绝错归属回报',
   'slice-candidate-scope-rejected':'拒绝越界候选', 'slice-candidate-duplicate':'拒绝重复回报', 'slice-worker-resumed':'Worker 接回原父 Run', 'duplicate-report':'已识别重复回报',
   'slice-collection-completed':'两个切片收齐', 'ready-for-integration':'待整合',
+  'slice-pr-start':'发起切片 PR 交付', 'slice-pr-integrated':'生成整合候选', 'slice-pr-child-start':'启动交付子任务',
+  'slice-pr-published':'发布 PR', 'slice-pr-checked':'确认同一候选的 CI', 'slice-pr-invalid-approval':'拒绝错绑批准',
+  'slice-pr-approved':'接受指定 SHA 的批准', 'slice-pr-merged':'回读合并结果', 'slice-pr-completed':'收齐合并回执',
+  prepared:'已准备',
   unsupported:'该版本尚无所需入口', 'issue-intake':'从工单发起任务', 'issue-workspace-plan':'登记创建操作',
   'issue-workspace-launch':'创建工作树', 'issue-workspace-recovery':'回读原工作树', 'issue-delivery-start':'接回原交付任务',
   registered:'已登记', planned:'已记录计划', bound:'已绑定', 'receipt-lost':'回执丢失',
@@ -64,7 +70,8 @@ function timeline(row) {
   if (!row) return '<p>尚无场景记录。</p>';
   const steps = (row.steps ?? []).map(step =>
     '<li><span>' + display(step.stage) + ' · ' + display(step.outcome) + '</span> <small>' +
-    (step.eventId ? text(String(step.eventId).replace(/^ledger-/, '账本 #').replace(/^cli-/, 'CLI #').replace(/^(?=\d)/, '事件 ')) : '') + '</small></li>').join('');
+    (step.eventId ? text(String(step.eventId).replace(/^ledger-/, '账本 #').replace(/^cli-/, 'CLI #')
+      .replace(/^child-(\d+)-/, '交付 $1 · #').replace(/^approval-/, '批准调用 #').replace(/^(?=\d)/, '事件 ')) : '') + '</small></li>').join('');
   return '<p>' + display(row.verdict) + ' · <code>' + text(row.observedRun?.status === 'RUNNING' ? 'Run 仍在运行，业务阶段未取得' : row.phase) + '</code></p>' +
     (row.reason ? '<p>' + text(row.reason) + '</p>' : '') + '<ol>' + steps + '</ol>';
 }

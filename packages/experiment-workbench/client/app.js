@@ -51,6 +51,10 @@ const labels = {
   "rejected": "已拒绝", "slice-candidate-accepted": "候选通过核对", "slice-candidate-rejected": "拒绝错归属回报",
   "slice-candidate-scope-rejected": "拒绝越界候选", "slice-candidate-duplicate": "拒绝重复回报", "slice-worker-resumed": "接回原父 Run", "duplicate-report": "已识别重复回报",
   "slice-collection-completed": "两个切片收齐", "ready-for-integration": "待整合",
+  "slice-pr-start": "发起切片 PR 交付", "slice-pr-integrated": "生成整合候选", "slice-pr-child-start": "启动交付子任务",
+  "slice-pr-published": "发布 PR", "slice-pr-checked": "确认同一候选的 CI", "slice-pr-invalid-approval": "拒绝错绑批准",
+  "slice-pr-approved": "接受指定 SHA 的批准", "slice-pr-merged": "回读合并结果", "slice-pr-completed": "收齐合并回执",
+  "prepared": "已准备",
   "initial-push": "首次推送候选分支",
   "initial-push-reconciliation": "只读核对首次推送",
   "initial-push-worker-replay": "重启 Worker 核对首次推送",
@@ -639,11 +643,19 @@ function evidenceId(id) {
   if (String(id).startsWith("ledger-")) return "账本 #" + id.slice(7);
   if (String(id).startsWith("transport-")) return "传输 #" + id.slice(10);
   if (String(id).startsWith("cli-")) return "CLI #" + id.slice(4);
+  if (String(id).startsWith("approval-")) return "批准调用 #" + id.slice(9);
+  if (String(id).startsWith("collection-")) return "候选归集 #" + id.slice(11);
+  const child = /^child-(\d+)-(\d+)$/.exec(id);
+  if (child) return "交付 " + child[1] + " · #" + child[2];
   return "#" + id;
 }
 
 function evidenceLabel(row, coverage) {
   if (row.evidence === "slice-collection") return coverage === "cli" ? "实际 CLI 调用" : "同一父 Workflow 的 Temporal 历史";
+  if (row.evidence === "slice-pr-delivery") {
+    if (/^(cli|approval)-/.test(String(row.eventId))) return "实际 CLI 调用";
+    return String(row.eventId).startsWith("child-") ? "交付子 Run 的 Temporal 历史" : "发布父 Run 的 Temporal 历史";
+  }
   if (row.evidence === "writer-ledger") return "Git 仓库共享 SQLite 写入账本";
   if (row.evidence === "writer-cli") return "实际 CLI 调用";
   if (row.evidence === "intake") return "Temporal 历史与试验传输账本";
@@ -670,7 +682,7 @@ function sideSteps(side) {
     : null;
 }
 function groupRowsBySteps(rows, steps) {
-  if (rows.some(row => row.evidence === "writer-ledger" || row.evidence === "writer-cli" || row.evidence === "slice-collection")) {
+  if (rows.some(row => ["writer-ledger", "writer-cli", "slice-collection", "slice-pr-delivery"].includes(row.evidence))) {
     // Group by completed checkpoints when concurrent branches can finish in a different order.
     const groups = steps.map((step, index) => ({step, index, rows: []}));
     const atCheckpoint = new Map(groups.map(group => [group.step.eventId, group]));
@@ -890,6 +902,21 @@ function renderTimelines() {
       return panel;
     }
     const rows = Array.isArray(data.rows) ? data.rows : [];
+    if (rows.some(row => row.evidence === "slice-pr-delivery") && data.coverage === "history") {
+      const links = el("div", "related-events slice-collection-links");
+      links.setAttribute("aria-label", "交付 PR");
+      for (const [index, row] of rows.entries()) {
+        if (row.stage !== "slice-pr-published") continue;
+        const button = el("button", "scenario-difference-link", "查看 PR #" + row.input.pr);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          revealStep(row);
+          selectStep(side, index);
+        });
+        links.append(button);
+      }
+      if (links.childElementCount) panel.append(links);
+    }
     if (state.scenario === "parallel-slice-collection" && data.coverage === "history") {
       const links = el("div", "related-events slice-collection-links");
       links.setAttribute("aria-label", "切片候选");
@@ -1287,7 +1314,7 @@ function renderDetail() {
       source: data.source,
       evidenceLabel: evidenceLabel(row, data.coverage),
       evidenceId,
-      rawResource: (data.coverage === "writer" || row.evidence === "slice-collection") && data.source === "capture"
+      rawResource: (data.coverage === "writer" || row.evidence === "slice-collection" || row.evidence === "slice-pr-delivery") && data.source === "capture"
         ? (id) => rawEvent(side, id) : null,
       sideLabel: title,
       eventLabel: row.eventId == null || row.eventId === "" ? `步骤 ${index + 1}` : evidenceId(row.eventId),
@@ -1390,7 +1417,7 @@ function selectStep(side, index, focusTimeline = false) {
 function rawEvent(side, id) {
   const element = el("details", "raw-detail");
   const output = el("pre", "", "展开后回读记录。");
-  const label = /^(ledger|cli|transport)-/.test(String(id)) ? evidenceId(id) : "Temporal 事件 #" + id;
+  const label = /^(ledger|cli|transport|collection|child|approval)-/.test(String(id)) ? evidenceId(id) : "Temporal 事件 #" + id;
   element.append(el("summary", "", "回读 " + label), output);
   element.addEventListener("toggle", () => {
     if (element.open && !element.dataset.requested) {

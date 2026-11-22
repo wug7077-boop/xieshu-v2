@@ -18,7 +18,9 @@ type AutoInput = {
   branch: string;
   baseBranch: string;
   workspaceIdentity: string;
-  sessionId: string;
+  sessionId?: string;
+  candidateSha?: string;
+  sliceDelivery?: { mode: 'split' | 'combined' };
   baseSha: string;
   maxRepairs?: number;
 };
@@ -114,7 +116,10 @@ function uncertainWrite(error: unknown, failureType: string): boolean {
 }
 
 function validInput(x: AutoInput): boolean {
-  return !!x && [x.workflowId, x.repository, x.branch, x.baseBranch, x.workspaceIdentity, x.sessionId].every(v => typeof v === 'string' && !!v.trim()) &&
+  return !!x && [x.workflowId, x.repository, x.branch, x.baseBranch, x.workspaceIdentity].every(v => typeof v === 'string' && !!v.trim()) &&
+    ((typeof x.sessionId === 'string' && !!x.sessionId.trim()) ||
+      (x.sessionId === undefined && x.sliceDelivery?.mode === 'combined' && x.maxRepairs === 0 &&
+        typeof x.candidateSha === 'string' && SHA.test(x.candidateSha))) &&
     typeof x.baseSha === 'string' && SHA.test(x.baseSha) &&
     (x.maxRepairs === undefined || (Number.isInteger(x.maxRepairs) && x.maxRepairs >= 0 && x.maxRepairs <= 5));
 }

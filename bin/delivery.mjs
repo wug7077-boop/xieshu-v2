@@ -78,7 +78,8 @@ async function main(argv) {
     return withClient(async (client) => {
       const handle = client.workflow.getHandle(workflowId);
       const description = await handle.describe();
-      const state = description.status.name === 'COMPLETED' ? await handle.result() : await handle.query('state');
+      const query = description.type === 'slicePrDelivery' ? 'slicePrStatus' : 'state';
+      const state = description.status.name === 'COMPLETED' ? await handle.result() : await handle.query(query);
       return { workflowId, state };
     });
   }
@@ -119,7 +120,8 @@ async function main(argv) {
 main(process.argv.slice(2)).then((result) => {
   if (result !== undefined) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }).catch((error) => {
-  const message = error instanceof Error ? error.message : 'Command failed';
+  const message = error?.cause?.type === 'InvalidApproval' ? 'Approval does not exactly match the current candidate'
+    : error instanceof Error ? error.message : 'Command failed';
   process.stderr.write(`${message}\n`);
   process.exitCode = 1;
 });

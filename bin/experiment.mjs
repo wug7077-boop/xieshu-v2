@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { compareScenarios, projectScenario } from '../src/lab/trace.mjs';
+import { slicePrScenarios } from '@xieshu-v2/experiment-trace';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
 import { renderReport } from '../src/lab/report.mjs';
 
@@ -23,10 +24,12 @@ const writerRunner = 'test/integration/writer-contention.mjs';
 const writerScenario = 'writer-contention';
 const slicesRunner = 'test/integration/slice-collection.mjs';
 const slicesScenario = 'parallel-slice-collection';
-const fixtures = [slicesRunner, 'test/integration/slice-collection-transport.mjs', writerRunner, 'test/integration/writer-contention-transport.mjs', issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs',
+const slicePrRunner = 'test/integration/slice-pr-delivery.mjs';
+const fixtures = [slicePrRunner, 'test/integration/slice-pr-delivery-fixture.mjs', 'test/integration/slice-pr-delivery-gh.cjs',
+  slicesRunner, 'test/integration/slice-collection-transport.mjs', writerRunner, 'test/integration/writer-contention-transport.mjs', issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs',
   'test/integration/initial-publication-gh.cjs', 'test/integration/initial-push-scenario.mjs',
   'test/integration/initial-publication-scenario.mjs', 'test/integration/initial-publication-fixture.mjs', 'test/integration/known-pr-scenario.mjs'];
-const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', issueScenario, writerScenario, slicesScenario];
+const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', issueScenario, writerScenario, slicesScenario, ...Object.keys(slicePrScenarios)];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
 if (values.help) {
   console.log('npm run experiment -- [--base <git-ref>] [--candidate <git-ref>] [--out <new-directory>]\n候选默认为 HEAD，对照版默认为候选的第一父提交。两端运行同一组场景，报告写入独立目录。');
@@ -61,7 +64,7 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
-const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/issue-intake.mjs', 'packages/experiment-trace/writer-contention.mjs', 'packages/experiment-trace/slice-collection.mjs', 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/replay-history.mjs', 'packages/experiment-trace/approved-ci-replay.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
+const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/issue-intake.mjs', 'packages/experiment-trace/writer-contention.mjs', 'packages/experiment-trace/slice-collection.mjs', 'packages/experiment-trace/slice-pr-delivery.mjs', 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/replay-history.mjs', 'packages/experiment-trace/approved-ci-replay.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
 
 async function save() {
   const json = JSON.stringify(manifest) + '\n';
@@ -143,6 +146,26 @@ async function measureSliceCollection(snapshot, capture, revision) {
   return null;
 }
 
+async function measureSlicePRs(snapshot, capture, revision) {
+  const failures = [];
+  for (const [scenario, mode] of Object.entries(slicePrScenarios)) {
+    const dir = path.join(snapshot, '.' + scenario + '-measurement');
+    const failure = await runSuite(snapshot, slicePrRunner, capture, path.join(capture, scenario + '.log'), [dir, mode], revision);
+    if (failure) {
+      failures.push(scenario + ' ' + failure);
+      continue;
+    }
+    const json = async filename => JSON.parse(await readFile(path.join(dir, filename + '.json'), 'utf8'));
+    const [report, cli, transport, collectionHistory, children] = await Promise.all(
+      ['report', 'cli', 'transport', 'collection-history', 'children'].map(json));
+    if (report.controllerCommit !== revision || report.mode !== mode) throw new Error('S14 切片 PR 测量的产品提交或模式不符');
+    const history = report.status === 'passed' ? await json('history') : null;
+    const record = {scenario, history, slicePrDelivery: {report, cli, transport, collectionHistory, children}};
+    await writeFile(path.join(capture, scenario + '.json'), JSON.stringify(record) + '\n');
+  }
+  return failures.length ? failures.join(' · ') : null;
+}
+
 async function measure(label, revision, driverFiles) {
   const snapshot = path.join(scratch,label);
   const capture = path.join(out,label);
@@ -172,6 +195,7 @@ async function measure(label, revision, driverFiles) {
       measureIssueIntake(snapshot, capture, revision),
       measureWriterContention(snapshot, capture, revision),
       measureSliceCollection(snapshot, capture, revision),
+      measureSlicePRs(snapshot, capture, revision),
     ]);
     const failures = suites.map(result => result.status === 'fulfilled' ? result.value : message(result.reason)).filter(Boolean);
     if (failures.length) side.reason = failures.join(' · ');
@@ -203,7 +227,7 @@ async function measure(label, revision, driverFiles) {
         if (row.scenario === writerScenario)
           return row.evidenceSource === 'writer-ledger' ? row.verdict === 'passed' :
             label === 'base' && row.evidenceSource === 'writer-cli' && row.verdict === 'writer-unsupported';
-        if ([issueScenario, slicesScenario].includes(row.scenario) && row.verdict === 'unsupported')
+        if (([issueScenario, slicesScenario].includes(row.scenario) || Object.hasOwn(slicePrScenarios, row.scenario)) && row.verdict === 'unsupported')
           return label === 'base' && row.historyStatus === 'not-started';
         return row.verdict === 'passed' && row.historyStatus === 'available' &&
           (row.stateStatus === 'available' || row.observedRun?.status === 'RUNNING') && row.steps?.length;
