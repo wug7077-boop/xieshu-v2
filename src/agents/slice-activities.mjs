@@ -1,0 +1,102 @@
+import { activityInfo } from '@temporalio/activity';
+import { allowsChangedPaths } from '../domain/project.mjs';
+import { command } from './native-orca.mjs';
+import { observeSliceReport } from './orca.mjs';
+import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
+import { readWorktreeWriter } from './writer-claims.mjs';
+
+export function sliceActivities({request, project, runId, plans, targets}) {
+  async function resolve(slice) {
+    const execution = activityInfo().workflowExecution;
+    const source = request.slices.find(candidate => candidate.id === slice.id);
+    if (execution.workflowId !== request.workflowId || execution.runId !== runId || !source ||
+        Object.keys(source).some(key => source[key] !== slice[key])) {
+      throw new Error('Activity 与原父任务或切片绑定不同');
+    }
+    const expected = targets.get(source.id);
+    const target = await writerWorkspace(project, source.workspaceIdentity);
+    if (target.tree.id !== expected.tree.id || target.tree.path !== expected.tree.path ||
+        target.resource.gitDir !== expected.resource.gitDir || target.tree.branch !== expected.tree.branch) {
+      throw new Error('切片的本机工作树与父任务绑定不同');
+    }
+    return target;
+  }
+
+  function matchesOwner(operation, slice) {
+    return operation?.workflowId === request.workflowId && operation.operationId === slice.operationId &&
+      operation.sliceId === slice.id && operation.workspaceIdentity === slice.workspaceIdentity;
+  }
+
+  return {
+    async dispatchSlice(slice) {
+      const target = await resolve(slice);
+      const {operation} = await readWorktreeWriter(target.tree.path, target.resource);
+      const alreadyStarted = matchesOwner(operation, slice) && ['attempted', 'confirmed'].includes(operation.launchState);
+      if (!alreadyStarted) {
+        const head = (await command('git', ['rev-parse', 'HEAD'], target.tree.path)).trim();
+        const dirty = await command('git', ['status', '--porcelain=v1', '-z'], target.tree.path);
+        if (head !== slice.baseSha || target.tree.head !== head || dirty) {
+          return {status: 'pending', reason: 'worktree-not-at-approved-base'};
+        }
+      }
+
+      const plan = plans.get(slice.id);
+      const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId};
+      const prompt = [plan.brief, '允许变更路径：' + plan.allowedPaths.join('、'),
+        '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
+        '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
+          owner.workflowId + '/' + owner.sliceId + ' <完整SHA>。'].join('\n');
+      const writer = await startWorkspaceWriter(target, owner, prompt);
+      if (writer.status !== 'confirmed') {
+        return {status: 'pending', reason: writer.reason ?? writer.status, writerEventId: writer.eventId};
+      }
+      return {status: 'confirmed', binding: {workspaceIdentity: slice.workspaceIdentity,
+        branch: target.tree.branch.slice('refs/heads/'.length), sessionId: writer.holder.sessionId,
+        writerEventId: writer.eventId, gitDirKey: writer.holder.gitDirKey}};
+    },
+
+    async readSliceCandidate(slice, binding, previousRejectedReportIds) {
+      const target = await resolve(slice);
+      const worktreePath = target.tree.path;
+      const branch = target.tree.branch.slice('refs/heads/'.length);
+      const hasBoundWriter = async () => {
+        const {operation} = await readWorktreeWriter(worktreePath, target.resource);
+        return matchesOwner(operation, slice) && operation.launchState === 'confirmed' &&
+          operation.sessionId === binding.sessionId && operation.gitDirKey === binding.gitDirKey;
+      };
+      if (binding.workspaceIdentity !== slice.workspaceIdentity || binding.branch !== branch || !await hasBoundWriter()) {
+        return {status: 'pending', reason: 'writer-binding-unavailable'};
+      }
+      const report = await observeSliceReport({
+        workflowId: request.workflowId, repository: request.repository, branch,
+        workspaceIdentity: slice.workspaceIdentity, sessionId: binding.sessionId,
+        commandRunner: (program, args, options) => command(program,
+          program === 'git' ? args : [...args, '--environment', 'local'], options.cwd ?? target.repo.path),
+      }, worktreePath);
+      if (!report) return {status: 'pending', reason: 'awaiting-completed-report'};
+      const reject = reason => ({status: 'rejected', reason, reportId: report.reportId});
+      if (previousRejectedReportIds.includes(report.reportId)) return reject('duplicate-report');
+      if (report.reportFor !== request.workflowId + '/' + slice.id) return reject('report-for-other-slice');
+      if (report.sha !== report.head || report.sha === slice.baseSha) return reject('sha-not-current');
+      try {
+        await command('git', ['merge-base', '--is-ancestor', slice.baseSha, report.sha], worktreePath);
+      } catch (error) {
+        if (error.code === 1) return reject('candidate-not-descendant');
+        throw error;
+      }
+      const changes = await command('git', ['diff', '--no-renames', '--name-only', '-z', slice.baseSha, report.sha], worktreePath);
+      const paths = changes ? changes.slice(0, -1).split('\0') : [];
+      if (!allowsChangedPaths({...project, allowedPaths: plans.get(slice.id).allowedPaths}, paths)) {
+        return reject('candidate-outside-allowed-paths');
+      }
+      const [head, dirty] = await Promise.all([
+        command('git', ['rev-parse', 'HEAD'], worktreePath),
+        command('git', ['status', '--porcelain=v1', '-z'], worktreePath),
+      ]);
+      if (head.trim() !== report.sha || dirty || !await hasBoundWriter()) {
+        return {status: 'pending', reason: 'worktree-changed-during-read'};
+      }
+      return {status: 'accepted', candidate: {sha: report.sha, reportId: report.reportId}};
+    },
+  };
+}

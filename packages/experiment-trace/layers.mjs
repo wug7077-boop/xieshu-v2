@@ -1,3 +1,4 @@
+import { SLICE_COLLECTION, sliceCollectionTrace } from './slice-collection.mjs';
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
@@ -14,6 +15,7 @@ const terminalActivityTypes = new Set([
   'ACTIVITY_TASK_COMPLETED', 'ACTIVITY_TASK_FAILED', 'ACTIVITY_TASK_TIMED_OUT', 'ACTIVITY_TASK_CANCELED',
 ]);
 const activityLayers = new Map([
+  ['dispatchSlice', 'pattern'], ['readSliceCandidate', 'domain'],
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
   ['pushInitialCandidate', 'domain'], ['reconcileInitialPush', 'domain'],
   ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
@@ -1194,13 +1196,19 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention, sliceCollection } = {}) {
   if (scenario === WRITER_CONTENTION) {
     const {coverage, phase, rows} = writerTrace(writerContention);
     return {coverage, phase, rows};
   }
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
+  if (scenario === SLICE_COLLECTION) {
+    const {coverage, phase, steps} = sliceCollectionTrace(history, sliceCollection);
+    if (coverage === 'cli') return {coverage, phase, rows: steps};
+    const byId = new Map(steps.map(row => [row.eventId, row]));
+    return {coverage, phase, rows: rows.map(row => byId.get(row.eventId) ?? row)};
+  }
   if (scenario === ISSUE_INTAKE) {
     const business = issueIntakeRows(history, issueIntake);
     if (!events.length) return { coverage: 'cli', rows: business, phase: 'unsupported' };

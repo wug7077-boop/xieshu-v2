@@ -32,6 +32,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 S12 的固定试验把本机资源账本、CLI 回执和 Orca 传输记录交给记录服务。工作台按来源展示事件号，可从持有者或拒绝步骤回读原始记录。工单登记中的写入权回执也带资源事件号。写入权的申请、核对与释放由交付端办理。
 
+S13 运行记录在同一父任务下展示两个切片。固定试验可打开派发、接受候选、重启和拒绝回报的事件。真实交付使用配置的 Temporal 地址回读父任务与各切片的证据。父任务的启动、恢复和候选判断由交付端办理。
+
 ## 如何装配
 
 1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../packages/experiment-workbench/package.json) · [普通库清单](../packages/experiment-trace/package.json)

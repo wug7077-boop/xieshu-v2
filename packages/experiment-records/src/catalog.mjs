@@ -1,4 +1,4 @@
-import { writerEvidence } from '@xieshu-v2/experiment-trace';
+import { sliceCollectionEvidence, writerEvidence } from '@xieshu-v2/experiment-trace';
 import { createHash } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ const execFile = promisify(execFileCallback);
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const SIDES = new Set(['base', 'candidate']);
-const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake', 'writer-contention']);
+const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake', 'writer-contention', 'parallel-slice-collection']);
 const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -185,24 +185,33 @@ export function createCatalog({ roots = [], repository } = {}) {
       duplicateReadObservation: value.duplicateReadObservation,
       issueIntake: value.issueIntake,
       writerContention: value.writerContention,
+      sliceCollection: value.sliceCollection,
     };
   }
 
   async function event(key, side, scenario, eventId) {
     const writer = scenario === 'writer-contention';
-    const validId = writer ? /^(?:ledger-[1-9]\d{0,12}|(?:cli|transport)-[1-9]\d{0,8})$/ : /^[0-9]{1,12}$/;
-    if (!SIDES.has(side) || !SCENARIOS.has(scenario) || !validId.test(String(eventId))) throw httpError(404, 'event not found');
+    const slices = scenario === 'parallel-slice-collection';
+    const external = /^(?:cli|transport)-[1-9]\d{0,8}$/.test(String(eventId));
+    const temporal = /^[0-9]{1,12}$/.test(String(eventId));
+    const validId = writer ? external || /^ledger-[1-9]\d{0,12}$/.test(String(eventId)) : temporal || (slices && external);
+    if (!SIDES.has(side) || !SCENARIOS.has(scenario) || !validId) throw httpError(404, 'event not found');
     const { capture } = await loadCapture(key, side, scenario);
     if (writer) {
       const event = writerEvidence(capture?.writerContention ?? {}, eventId);
       if (!event) throw httpError(404, '写入权来源记录不存在');
       return {event};
     }
+    if (slices && external) {
+      const event = sliceCollectionEvidence(capture?.sliceCollection, eventId);
+      if (!event) throw httpError(404, '双切片来源记录不存在');
+      return {event};
+    }
     const history = capture?.history;
     if (!Array.isArray(history?.events)) throw httpError(409, 'capture history is unavailable');
     const source = history.events.find(item => String(item?.eventId) === String(eventId));
     if (!source || !/^EVENT_TYPE_[A-Z0-9_]+$/.test(source.eventType || '')) throw httpError(404, 'event not found');
-    return { event: safeEvent(source) };
+    return { event: safeEvent(source, slices) };
   }
 
   async function loadCapture(key, side, scenario) {
@@ -256,7 +265,7 @@ function countCaptures(manifest) {
   return count;
 }
 
-function safeEvent(source) {
+function safeEvent(source, slices) {
   const event = { eventId: String(source.eventId), eventType: source.eventType };
   const time = source.eventTime;
   if (time && typeof time === 'object' && /^\d+$/.test(String(time.seconds)) && Number.isInteger(Number(time.nanos))) {
@@ -294,6 +303,17 @@ function safeEvent(source) {
           event.phase = safeStatus(decoded.phase);
         }
         if (['pending', 'confirmed', 'conflict', 'created'].includes(decoded?.status)) event.status = decoded.status;
+        if (slices) {
+          if (['accepted', 'rejected'].includes(decoded?.status)) event.status = decoded.status;
+          if (boundedString(decoded?.reason)) event.reason = decoded.reason;
+          for (const field of ['workspaceIdentity', 'sessionId']) {
+            if (boundedString(decoded?.binding?.[field])) event[field] = decoded.binding[field];
+          }
+          if (Number.isSafeInteger(decoded?.binding?.writerEventId)) event.writerLedgerEventId = decoded.binding.writerEventId;
+          if (SHA.test(decoded?.candidate?.sha)) event.sha = decoded.candidate.sha;
+          if (boundedString(decoded?.candidate?.reportId ?? decoded?.reportId))
+            event.reportId = decoded?.candidate?.reportId ?? decoded.reportId;
+        }
         if (typeof decoded?.head === 'string' && SHA.test(decoded.head)) event.head = decoded.head.toLowerCase();
         if (typeof decoded?.remoteHead === 'string' && SHA.test(decoded.remoteHead)) event.remoteHead = decoded.remoteHead.toLowerCase();
         if (typeof decoded?.verdict === 'string') event.verdict = safeStatus(decoded.verdict);

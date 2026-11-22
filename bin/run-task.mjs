@@ -18,6 +18,9 @@ if (args[0] === 'writer' && ['start','status','release'].includes(args[1])) {
   if (!['confirmed', 'released', 'already-released', 'held', 'free'].includes(result.status)) process.exitCode = 1;
 } else if (!process.env.TEMPORAL_ADDRESS) {
   throw new Error('需要指定 TEMPORAL_ADDRESS');
+} else if (args[0] === '--slices') {
+  const {runSlices} = await import('../src/control/run-slices.mjs');
+  await runSlices(args.slice(1));
 } else if (args[0] === '--issue') {
   if (args.length > 3) throw new Error('用法：npm run task -- --issue <编号> [项目清单]');
   await runIssueTask(issueNumber(args[1]), args[2] ?? pilotFile);

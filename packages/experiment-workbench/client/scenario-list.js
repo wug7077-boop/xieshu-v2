@@ -36,6 +36,10 @@
       id: 'S09', name: '已知 PR 详情暂不可读',
       description: '创建返回 PR 编号后详情暂不可读，重启后核对同一个 PR。',
     },
+    'parallel-slice-collection': {
+      id: 'S13', name: '双切片候选归集',
+      description: '两个切片各用独立工作树。A 先交候选，Worker 重启后接回原 Run，拒绝串单和重复回报，收齐后待整合。',
+    },
     'writer-contention': {
       id: 'S12', name: '工作树写入排他',
       description: '两个切片争用同一工作树，检查原进程重启、拒绝释放与持有者移交的资源端账本。',
