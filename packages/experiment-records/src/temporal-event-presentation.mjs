@@ -13,7 +13,7 @@ const appearances = {
   '需核对': ['◇', 'waiting'], '已失败': ['×', 'danger'], '已过期': ['!', 'danger'],
   '已接受': ['✓', 'success'], '已收到回执': ['↩', 'success'], '已合并': ['◆', 'success'],
   '已触发': ['◴', 'info'], '已超时': ['!', 'danger'], '已取消': ['⊘', 'neutral'],
-  '取消中': ['◷', 'waiting'], '已终止': ['■', 'danger'], '已耗尽': ['■', 'danger'],
+  '待整合': ['◷', 'waiting'], '取消中': ['◷', 'waiting'], '已终止': ['■', 'danger'], '已耗尽': ['■', 'danger'],
 };
 
 export function eventStatus(status) {

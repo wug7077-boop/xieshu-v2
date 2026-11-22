@@ -11,6 +11,7 @@
     "index.mjs",
     "layers.mjs",
     "writer-contention.mjs",
+    "slice-collection.mjs",
     "initial-publication-replay.mjs",
     "feedback-receipt.mjs",
     "publication.mjs",

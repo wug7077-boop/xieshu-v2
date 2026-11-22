@@ -64,6 +64,12 @@ export function withExperimentStatus(trace) {
         resumed: '已恢复', confirmed: '已绑定', launch: '已登记', released: '已释放' };
       return eventStatus(statuses[row.outcome] ?? '已记录');
     }
+    if (row.evidence === 'slice-collection') {
+      return eventStatus({
+        unsupported: '未支持', registered: '已登记', confirmed: '已绑定', accepted: '已接受', rejected: '已拒绝',
+        'duplicate-report': '已恢复', 'ready-for-integration': '待整合',
+      }[row.outcome] ?? '已记录');
+    }
     if (row.stage === 'issue-intake') return eventStatus(row.outcome === 'unsupported' ? '未支持' : '已登记');
     if (row.stage === 'issue-workspace-plan') return eventStatus('已完成');
     if (row.stage === 'issue-workspace-launch') return eventStatus('需核对');
