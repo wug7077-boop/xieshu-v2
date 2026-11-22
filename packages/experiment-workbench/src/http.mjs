@@ -5,6 +5,7 @@ const files = new Map([
   ['deliveries', ['deliveries.html', 'text/html']],
   ['deliveries.js', ['deliveries.js', 'text/javascript']],
   ['app.js', ['app.js', 'text/javascript']],
+  ['scenario-list.js', ['scenario-list.js', 'text/javascript']],
   ['experiment-human-detail.js', ['experiment-human-detail.js', 'text/javascript']],
   ['styles.css', ['styles.css', 'text/css']],
   ['layer-comparison.js', ['layer-comparison.js', 'text/javascript']],
@@ -88,6 +89,9 @@ export function createHandler(
         return;
       }
       const parts = route.split('/');
+      if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'compare') {
+        return json(200, await records.compareAll(parts[2], parts[3]));
+      }
       if (parts[0] === 'api' && parts[1] === 'deliveries') {
         if (parts.length === 2) return json(200, searchParams.get('withStatus') === '1'
           ? await records.deliveries.listWithStatus() : await records.deliveries.list());

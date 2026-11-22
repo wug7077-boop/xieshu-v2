@@ -11,6 +11,8 @@ const state = {
   eventRequest: 0,
   compareKey: "",
   compareData: null,
+  compareError: null,
+  layersReady: null,
   compareRequest: 0,
   layerRequest: 0,
   layers: {},
@@ -45,13 +47,6 @@ function updateLayerButtons() {
     );
 }
 const labels = {
-  "publish-green": "正常发布",
-  "publish-repair": "失败后修复",
-  "publish-duplicate": "重复候选",
-  "publish-ambiguous": "结果待核对",
-  "merge-receipt-lost": "合并回执丢失",
-  "initial-push-receipt-lost": "首次推送回执丢失",
-  "known-pr-readback-unavailable": "已知 PR 详情暂不可读",
   "initial-push": "首次推送候选分支",
   "initial-push-reconciliation": "只读核对首次推送",
   "initial-push-worker-replay": "重启 Worker 核对首次推送",
@@ -64,8 +59,6 @@ const labels = {
   "creating-initial-pr": "发布首个 PR",
   "branch-ready": "候选分支已就绪",
   "resumed-same-run": "同一 Run 已恢复",
-  "create-pr-receipt-lost": "首个 PR 创建回执丢失",
-  "publish-repair-readback": "返修发布回读延迟",
   "candidate-read": "读取候选",
   "candidate-publish": "发布候选",
   "ci-check": "CI 检查",
@@ -111,7 +104,7 @@ const labels = {
   local: "本地",
   archive: "归档",
 };
-const name = (value) => labels[value] || String(value ?? "—");
+const name = (value) => Object.hasOwn(labels, value) ? labels[value] : window.scenarioInfo(value)?.name ?? String(value ?? "—");
 const el = (tag, cls, value) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -131,7 +124,7 @@ function versionName(sha, subject) {
 function versionTitle(sha, subject) {
   return [subject, sha].filter(Boolean).join(" · ") || "—";
 }
-const differenceKeys = { stage: "环节", outcome: "结果", iteration: "第几轮" };
+const differenceKeys = { stage: "环节", outcome: "结果", iteration: "第几轮", phase: "阶段", verdict: "试验结果", errorKind: "失败类型" };
 function differenceText(val) {
   if (val == null) return "无对应记录";
   return Object.entries(val)
@@ -290,6 +283,7 @@ async function selectRun(key, requestedScenario = null) {
     state.data = data;
     state.compareKey = "";
     state.compareData = null;
+    state.compareError = null;
     const m = data.manifest || {};
     const scenarios = scenarioNames(m);
     state.scenario =
@@ -310,14 +304,14 @@ async function selectRun(key, requestedScenario = null) {
   }
 }
 function scenarioNames(m) {
-  return [
-    ...new Set([
-      ...(Array.isArray(m.scenarioSet) ? m.scenarioSet : []),
-      ...Object.keys(m.comparisons || {}),
-      ...Object.keys(m.sides?.base?.scenarios || {}),
-      ...Object.keys(m.sides?.candidate?.scenarios || {}),
-    ]),
-  ];
+  const keys = [...new Set([
+    ...Object.keys(m.sides?.base?.scenarios || {}),
+    ...Object.keys(m.sides?.candidate?.scenarios || {}),
+    ...Object.keys(m.comparisons || {}),
+  ])];
+  return keys.sort((a, b) =>
+    (window.scenarioInfo(a)?.id ?? "~" + a).localeCompare(window.scenarioInfo(b)?.id ?? "~" + b),
+  );
 }
 function render() {
   renderHeader();
@@ -346,36 +340,22 @@ function renderCompareControl() {
 async function loadComparison() {
   const token = ++state.compareRequest;
   state.compareData = null;
-  state.selection = null;
-  ++state.eventRequest;
-  if (!state.compareKey || !state.scenario) {
-    render();
-    return;
-  }
-  replace($("comparison"), el("div", "state", "正在加载跨轮对比…"));
-  replace($("timelines"));
-  renderDetail();
+  state.compareError = null;
+  renderScenarios();
+  renderComparison();
+  if (!state.compareKey) return;
   try {
-    const data = await get(
-      ["api/compare", state.compareKey, state.key, state.scenario]
-        .map((p, i) => (i ? encodeURIComponent(p) : p))
-        .join("/"),
-    );
+    const data = await get(["api/compare", state.compareKey, state.key]
+      .map((part, i) => i ? encodeURIComponent(part) : part).join("/"));
     if (token !== state.compareRequest) return;
-    state.compareData = data;
-    renderComparison();
-    renderTimelines();
+    state.compareData = data.scenarios;
   } catch (error) {
     if (token !== state.compareRequest) return;
-    replace(
-      $("comparison"),
-      el(
-        "div",
-        "notice warning",
-        "无法加载跨轮对比：" + error.message + "。请切换对照版本或重试。",
-      ),
-    );
+    state.compareError = error.message;
   }
+  renderScenarios();
+  renderComparison();
+  renderTimelines();
 }
 $("compare-run").addEventListener("change", (e) => {
   state.compareKey = e.target.value;
@@ -424,60 +404,97 @@ function renderHeader() {
   head.append(left, pair);
   replace($("run-header"), head);
 }
-function renderScenarios() {
-  const m = state.data.manifest || {};
-  const nodes = scenarioNames(m).map((s) => {
-    const c = m.comparisons?.[s];
-    const b = el(
-      "button",
-      "scenario" + (s === state.scenario ? " active" : ""),
-    );
-    b.type = "button";
-    b.setAttribute("aria-pressed", String(s === state.scenario));
-    const top = el("div", "scenario-top");
-    top.append(
-      el("span", "scenario-icon", "◇"),
-      el(
-        "span",
-        "badge " + (c?.status === "changed" ? "changed" : ""),
-        c ? (state.compareKey ? "本次" : "") + name(c.status) : "待比较",
-      ),
-    );
-    b.append(top, el("strong", "", name(s)));
-    if (!labels[s]) b.append(el("small", "", s));
-    b.addEventListener("click", () => {
-      state.scenario = s;
-      syncUrl();
-      ++state.layerRequest;
-      state.layers = {};
+function scenarioPair(key) {
+  const record = (map) => map && Object.hasOwn(map, key) ? map[key] : null;
+  if (state.compareKey) return record(state.compareData) || {};
+  const m = state.data.manifest;
+  return {
+    previous: record(m.sides?.base?.scenarios),
+    current: record(m.sides?.candidate?.scenarios),
+    comparison: record(m.comparisons),
+  };
+}
+function selectScenario(key) {
+  if (key === state.scenario) return;
+  state.scenario = key;
   state.expanded = {};
-      state.selection = null;
-      ++state.eventRequest;
-      render();
-      if (state.compareKey) loadComparison();
-      loadLayers();
-    });
-    return b;
+  syncUrl();
+  renderScenarios();
+  loadLayers();
+}
+function renderScenarios() {
+  const keys = scenarioNames(state.data.manifest);
+  const pending = state.compareKey && !state.compareData;
+  const rows = keys.map((key) => {
+    const row = {key, selected: key === state.scenario};
+    if (pending) {
+      const label = state.compareError ? "读取失败" : "加载中";
+      return {...row, resultLabel: label, differenceLabel: label};
+    }
+    const {previous, current, comparison} = scenarioPair(key);
+    const verdict = (p) => p ? name(p.verdict ?? "未记录") : "无记录";
+    const both = previous?.verdict && previous.verdict === current?.verdict;
+    const resultLabel = both ? "两侧" + verdict(current)
+      : (state.compareKey ? "对照" : "基准") + verdict(previous) + " · 候选" + verdict(current);
+    let resultKind = "";
+    if (previous?.verdict === "failed" || current?.verdict === "failed") resultKind = "failed";
+    else if (both && current.verdict === "passed") resultKind = "passed";
+    return {...row, resultLabel, resultKind, ...window.scenarioDifference(comparison)};
   });
-  replace(
-    $("scenarios"),
-    ...(nodes.length
-      ? nodes
-      : [el("p", "empty-inline", "此轮次没有场景记录。")]),
-  );
+  $("scenario-count").textContent = keys.length;
+  const info = window.scenarioInfo(state.scenario);
+  $("timeline-scenario").textContent = info ? info.id + " " + info.name : state.scenario || "";
+  const list = $("scenarios");
+  const activeLabel = list.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+  window.renderScenarioList(list, rows, {onSelect: selectScenario, onJump: jumpToDifference});
+  if (activeLabel) {
+    const replacement = [...list.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === activeLabel);
+    replacement?.focus({preventScroll: true});
+  }
+}
+function differenceRow(side) {
+  const step = sideSteps(side)?.[differenceIndex()];
+  return window.scenarioEventIndex(step, state.layers[side]?.data?.rows);
+}
+async function jumpToDifference(key) {
+  selectScenario(key);
+  const token = state.layerRequest;
+  const eventRequest = state.eventRequest;
+  await state.layersReady;
+  if (token !== state.layerRequest || eventRequest !== state.eventRequest || key !== state.scenario) return;
+  let target;
+  for (const side of ["base", "candidate"]) {
+    const index = differenceRow(side);
+    if (index < 0) continue;
+    expandGroupOf(side, index);
+    revealStep(state.layers[side].data.rows[index]);
+    target = {side, index};
+  }
+  if (target) {
+    selectStep(target.side, target.index, true);
+  } else {
+    const comparison = $("comparison");
+    comparison.tabIndex = -1;
+    comparison.focus({preventScroll: true});
+    comparison.scrollIntoView({block: "center"});
+  }
 }
 function renderComparison() {
-  const c = state.compareKey
-    ? state.compareData?.comparison
-    : state.data.manifest?.comparisons?.[state.scenario];
+  if (state.compareKey && !state.compareData) {
+    replace($("comparison"), el("div", state.compareError ? "notice warning" : "state",
+      state.compareError ? "无法加载跨轮对比：" + state.compareError : "正在加载跨轮对比…"));
+    return;
+  }
+  const {previous, current, comparison: c} = scenarioPair(state.scenario);
   const d = c?.firstDifference;
+  const {finalState} = window.scenarioDifference(c);
   const box = el(
     "div",
     "difference " + (c?.status === "changed" ? "is-changed" : ""),
   );
   const intro = el("div", "difference-intro");
   intro.append(
-    el("span", "difference-icon", d ? "↗" : "✓"),
+    el("span", "difference-icon", d ? "↗" : c?.status === "same" ? "✓" : "·"),
     el("div", "difference-label", d ? "首处分叉" : "对比结果"),
   );
   box.append(intro);
@@ -487,19 +504,33 @@ function renderComparison() {
       el(
         "strong",
         "",
-        d.previous?.stage === "final-state" ||
-          d.current?.stage === "final-state"
+        finalState
           ? "最终状态出现差异"
           : `第 ${Number.isInteger(d.index) ? d.index + 1 : "—"} 步出现差异`,
       ),
     );
     const vals = el("div", "difference-values");
-    for (const [label, val] of [
-      [state.compareKey ? "对照轮候选" : "基准", d.previous],
-      [state.compareKey ? "当前轮候选" : "候选", d.current],
+    for (const [side, label, val] of [
+      ["base", state.compareKey ? "对照轮候选" : "基准", d.previous],
+      ["candidate", state.compareKey ? "当前轮候选" : "候选", d.current],
     ]) {
       const v = el("div");
       v.append(el("span", "", label), code(differenceText(val)));
+      if (val && !finalState) {
+        const index = differenceRow(side);
+        const row = state.layers[side]?.data?.rows?.[index];
+        if (row) {
+          const link = el("button", "scenario-difference-link", "查看事件 #" + row.eventId);
+          link.type = "button";
+          link.addEventListener("click", () => {
+            revealStep(row);
+            selectStep(side, index);
+          });
+          v.append(link);
+        } else if (!state.layers[side]?.loading) {
+          v.append(el("small", "", "未找到对应事件"));
+        }
+      }
       vals.append(v);
     }
     body.append(vals);
@@ -512,7 +543,7 @@ function renderComparison() {
           ? "业务步骤及终态一致"
           : c?.status === "changed"
             ? "检测到变化，未提供首处分叉"
-            : "暂无对比结果",
+            : c?.status === "incomparable" ? "不可比较" : "暂无对比结果",
       ),
     );
     body.append(
@@ -521,6 +552,7 @@ function renderComparison() {
         "",
         c?.status === "same"
           ? "本次比较未发现业务步骤或终态差异；Temporal 调度和子步骤详情可在下方并排查看。"
+          : !previous || !current ? "至少一侧缺少此场景记录。"
           : "选择其他场景或查看下方步骤。",
       ),
     );
@@ -535,22 +567,32 @@ function sideTarget(side) {
     ? { key: state.compareKey, side: "candidate" }
     : { key: state.key, side: state.compareKey ? "candidate" : side };
 }
-async function loadLayers() {
+function loadLayers() {
+  state.layersReady = readLayers();
+}
+async function readLayers() {
   const token = ++state.layerRequest;
   ++state.eventRequest;
   state.selection = null;
   state.layers = { base: { loading: true }, candidate: { loading: true } };
+  renderComparison();
   renderTimelines();
   renderDetail();
   if (!state.scenario) {
     state.layers = {};
-  state.expanded = {};
+    state.expanded = {};
     renderTimelines();
     return;
   }
   const scenario = state.scenario;
   await Promise.all(
     ["base", "candidate"].map(async (side) => {
+      if (missingSide(side)) {
+        state.layers[side] = {};
+        renderTimelines();
+        renderComparison();
+        return;
+      }
       const target = sideTarget(side);
       try {
         const result = await get(
@@ -564,6 +606,7 @@ async function loadLayers() {
         if (token !== state.layerRequest) return;
         state.layers[side] = { error: error.message };
       }
+      renderComparison();
       renderTimelines();
     }),
   );
@@ -578,12 +621,14 @@ function evidenceLabel(row, coverage) {
   if (row.layer === "engine" && coverage === "history") return "Temporal 历史";
   return "未取证";
 }
+function missingSide(side) {
+  if (!state.scenario || (state.compareKey && !state.compareData)) return false;
+  const pair = scenarioPair(state.scenario);
+  return !(side === "base" ? pair.previous : pair.current);
+}
 function sideSteps(side) {
-  const projection = state.compareKey
-    ? side === "base"
-      ? state.compareData?.previous
-      : state.compareData?.current
-    : state.data?.manifest?.sides?.[side]?.scenarios?.[state.scenario];
+  const pair = scenarioPair(state.scenario);
+  const projection = side === "base" ? pair.previous : pair.current;
   return Array.isArray(projection?.steps) && projection.steps.length
     ? projection.steps
     : null;
@@ -612,11 +657,7 @@ function groupRowsBySteps(rows, steps) {
   return groups;
 }
 function differenceIndex() {
-  const comparison = state.compareKey
-    ? state.compareData?.comparison
-    : state.data?.manifest?.comparisons?.[state.scenario];
-  const index = comparison?.firstDifference?.index;
-  return Number.isInteger(index) ? index : null;
+  return window.scenarioDifference(scenarioPair(state.scenario).comparison).index;
 }
 function timelineDiff() {
   const groupsBySide = {};
@@ -633,7 +674,7 @@ function timelineDiff() {
   const limit =
     fork == null
       ? Math.min(groupsBySide.base.length, groupsBySide.candidate.length)
-      : fork;
+      : Math.min(fork, groupsBySide.base.length, groupsBySide.candidate.length);
   const rowKey = (row) =>
     [row.eventId ?? "", row.layer ?? "", row.title ?? row.stage ?? ""].join(
       "|",
@@ -774,6 +815,10 @@ function renderTimelines() {
       titleBox.append(el("p", "coverage", "完整历史投影"));
     head.append(titleBox, el("span", "phase", data?.observedRun?.status === "RUNNING" ? "Run 仍在运行，业务阶段未取得" : data?.phase || ""));
     panel.append(head);
+    if (missingSide(side)) {
+      panel.append(el("p", "timeline-message", "此轮没有该场景记录。"));
+      return panel;
+    }
     if (entry?.loading) {
       panel.append(el("p", "timeline-message", "正在加载三层流程…"));
       return panel;
@@ -802,8 +847,9 @@ function renderTimelines() {
     const rowVisible = (row) =>
       (state.layerFilter === "all" || row.layer === state.layerFilter) &&
       (state.showTechnical || !row.technical);
+    const forkRow = differenceRow(side);
     const renderRow = (row, index, mismatch) => {
-      const li = el("li", "step" + (mismatch ? " diff" : ""));
+      const li = el("li", "step" + (mismatch || index === forkRow ? " diff" : ""));
       const selected =
         state.selection?.side === side && state.selection?.index === index;
       const button = el(
@@ -934,6 +980,10 @@ function renderLayerComparison() {
   const container = $("layer-comparison");
   const left = state.layers.base;
   const right = state.layers.candidate;
+  if (missingSide("base") || missingSide("candidate")) {
+    replace(container, el("span", "", "缺少一侧场景记录，无法比较三层流程。"));
+    return;
+  }
   if (left?.error || right?.error) {
     replace(container, el("span", "", "三层比较不可用：一侧流程加载失败。"));
     return;
@@ -1262,12 +1312,18 @@ function expandGroupOf(side, index) {
   );
   if (hit) state.expanded[side + ":" + hit.index] = true;
 }
-function selectStep(side, index) {
+function selectStep(side, index, focusTimeline = false) {
   ++state.eventRequest;
   state.selection = { side, index };
   expandGroupOf(side, index);
   renderTimelines();
   renderDetail();
+  if (focusTimeline) {
+    const event = document.querySelector(".step-button.selected");
+    event?.focus({preventScroll: true});
+    event?.scrollIntoView({block: "center"});
+    return;
+  }
   const detail = $("detail");
   detail.focus({ preventScroll: true });
   detail.scrollIntoView({ block: "start", behavior: "auto" });
