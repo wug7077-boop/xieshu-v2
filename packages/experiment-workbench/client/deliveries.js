@@ -12,6 +12,7 @@ const fieldNames = {
   workspaceFingerprint: "工作树指纹",
   sessionFingerprint: "会话指纹",
   repository: "仓库",
+  issue: "GitHub 工单号",
   targetBranch: "目标分支",
   branch: "工作分支",
   initialHead: "起始 SHA",
@@ -233,6 +234,11 @@ function renderRecord() {
   byId("run-selector").hidden = selector.options.length < 2;
   const bound = byId("binding-facts");
   bound.replaceChildren();
+  if (record.issue) {
+    const issue = githubLink(`https://github.com/${repository}/issues/${record.issue}`, `Issue #${record.issue}`);
+    const hasStart = record.evidenceSource !== "index" || events.some(e => e.eventId === 1 && e.issue === record.issue);
+    addFact(bound, "关联工单", factWithEvent(issue, hasStart ? 1 : null));
+  }
   addFact(bound, "执行 Agent", binding?.agent);
   addFact(bound, "会话指纹", binding?.sessionFingerprint);
   addFact(bound, "工作树指纹", binding?.workspaceFingerprint);
@@ -798,6 +804,15 @@ function showLoadError(error) {
   byId("delivery-notice").textContent = "交付记录读取失败 · " + error.message;
 }
 
+function taskSummary(row, status) {
+  return [
+    row.repository,
+    row.issue && `Issue #${row.issue}`,
+    row.pr && "PR #" + row.pr.split("/").at(-1),
+    phaseNames[row.phase] || row.phase || executionNames[status],
+  ].filter(Boolean).join(" · ");
+}
+
 async function loadDelivery() {
   const request = ++deliveryRequest;
   ++eventRequest;
@@ -827,9 +842,8 @@ async function loadDelivery() {
     link.dataset.workflow = row.workflowId;
     link.href = pageUrl(row.workflowId, null, readFilters(params));
     if (row.workflowId === id) link.setAttribute("aria-current", "page");
-    const pr = row.pr ? "PR #" + String(row.pr).split("/").at(-1) : null;
     link.append(element("strong", row.workflowId));
-    const summary = element("span", [row.repository, pr, phaseNames[row.phase] || row.phase || executionNames[row.status]].filter(Boolean).join(" · "));
+    const summary = element("span", taskSummary(row, row.status));
     summary.dataset.summary = "";
     link.append(summary);
     item.append(link);
@@ -864,8 +878,7 @@ async function loadDelivery() {
   renderRecord();
   if (record.runId === selectedSummary.runId) {
     const summary = listNode.querySelector('a[aria-current] [data-summary]');
-    const pr = record.pr ? "PR #" + String(record.pr).split("/").at(-1) : null;
-    if (summary) summary.textContent = [record.repository, pr, phaseNames[record.phase] || record.phase || executionNames[selectedSummary.status]].filter(Boolean).join(" · ");
+    if (summary) summary.textContent = taskSummary(record, selectedSummary.status);
   }
   byId("delivery-notice").textContent = sourceNotice;
   byId("refresh-deliveries").disabled = false;

@@ -220,6 +220,7 @@ function projectBusinessEvent(event, lookup) {
       fields = {
         workflowType: 'autoSinglePr',
         repository: repository(input?.repository),
+        ...(input.issue !== undefined && { issue: integer(input.issue) }),
         branch: match(input.branch, BRANCH),
         targetBranch: match(input.baseBranch, BRANCH),
         initialHead: match(input.baseSha, SHA),

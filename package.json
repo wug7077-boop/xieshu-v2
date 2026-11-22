@@ -18,13 +18,13 @@
     "workbench:sync": "git fetch --no-tags origin refs/heads/experiment-history:refs/remotes/origin/experiment-history"
   },
   "dependencies": {
+    "@temporalio/activity": "1.26.0",
     "@temporalio/client": "1.26.0",
     "@temporalio/worker": "1.26.0",
     "@temporalio/workflow": "1.26.0",
     "@xieshu-v2/experiment-trace": "0.1.0"
   },
   "devDependencies": {
-    "@temporalio/activity": "1.26.0",
     "@temporalio/proto": "1.26.0",
     "dependency-cruiser": "17.4.3",
     "typescript": "5.9.3"

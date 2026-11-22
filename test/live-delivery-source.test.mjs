@@ -8,7 +8,7 @@ const workflowId = 'publish-ambiguous';
 const activeRunId = '9aa109e4-7f5e-4af3-9d69-a797bc7e9321';
 const fixtureRunId = 'f0d511ae-5fb9-43ad-972f-e379d0410991';
 
-async function makeHistory(withProfileDigest) {
+async function makeHistory(withProfileDigest, issue) {
   const history = JSON.parse(
     await readFile(new URL('./fixtures/feedback-closed-before-reconciliation.json', import.meta.url), 'utf8'),
   );
@@ -16,6 +16,7 @@ async function makeHistory(withProfileDigest) {
     const attrs = history.events[0].workflowExecutionStartedEventAttributes;
     const input = JSON.parse(Buffer.from(attrs.input.payloads[0].data, 'base64').toString());
     input.profileDigest = 'a'.repeat(64);
+    if (issue !== undefined) input.issue = issue;
     attrs.input.payloads[0].data = Buffer.from(JSON.stringify(input)).toString('base64');
   }
   return proto.temporal.api.history.v1.History.fromObject(history);
@@ -57,7 +58,7 @@ function fakeConnection() {
 }
 
 test('lists only run-task workflows with the exact task queue and bound run input', async () => {
-  const history = await makeHistory(true);
+  const history = await makeHistory(true, 78);
   const fixtureHistory = await makeHistory(false);
   const temporal = createClient(history, fixtureHistory);
   const source = createLiveDeliverySource({
@@ -71,13 +72,14 @@ test('lists only run-task workflows with the exact task queue and bound run inpu
     assert.equal(rows[0].runId, activeRunId);
     assert.deepEqual(rows[0].runs.map((run) => run.runId), [activeRunId]);
     assert.equal(rows[0].evidenceSource, 'live');
+    assert.equal(rows[0].issue, 78);
   } finally {
     await source.close();
   }
 });
 
 test('reads a selected Run from its bound history without exposing session identifiers', async () => {
-  const history = await makeHistory(true);
+  const history = await makeHistory(true, 78);
   const fixtureHistory = await makeHistory(false);
   const temporal = createClient(history, fixtureHistory);
   const source = createLiveDeliverySource({
@@ -88,6 +90,7 @@ test('reads a selected Run from its bound history without exposing session ident
   try {
     const record = await source.read(workflowId, activeRunId);
     assert.equal(record.runId, activeRunId);
+    assert.equal(record.issue, 78);
     assert.equal(record.phase, 'awaiting-approval');
     assert.equal(record.pr, 'https://github.com/local/mock/pull/12');
     assert.equal(record.candidateSha, 'a'.repeat(40));
@@ -98,6 +101,7 @@ test('reads a selected Run from its bound history without exposing session ident
 
     const detail = await source.event(workflowId, 1, activeRunId);
     assert.equal(detail.source, 'live');
+    assert.equal(detail.fields.issue, 78);
     assert.ok(detail.step);
     assert.equal(temporal.queries.length, 1);
   } finally {

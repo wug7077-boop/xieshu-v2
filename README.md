@@ -31,6 +31,20 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 
 ## 单 PR 自动交付
 
+### 从已有 GitHub Issue 开工
+
+在可信控制树设定 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR` 后，用项目清单指定仓库，用编号选择现有工单。
+
+```sh
+npm run task -- --issue 17 profiles/pilot.json
+```
+
+将示例中的 17 替换为该仓库的开放 Issue。控制端核对 GitHub 返回的仓库、工单类型和状态；Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。原生基准取自该仓库本机的 `refs/remotes/origin/<目标分支>`，开工前可用 `git fetch origin` 同步。CLI 输出登记 ID 和交付任务 ID。保持命令运行以服务本单的 Worker。
+
+在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据；重入会用原操作键核对。证据齐全后，工作台「真实交付」在任务列表显示 Issue，在详情中显示原工作树分支、指纹以及已发布的 PR；工单关联可以点回启动事件 #1。交付 ID 可用于下文的批准和核对命令。
+
+### 从已有 Orca 回执开工
+
 在 Orca 创建独立工作树并启动结构化会话，保存原生启动回执。派发简报中提供唯一任务 ID，约定执行者每轮完成本地提交后，在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。推送和创建 PR 由平台办理。
 
 在持有 Orca 工作树的主机上，进入操作员维护的可信控制树根目录，从这里运行启动器并读取 `profiles/` 下的清单。参数顺序为 `npm run task -- <任务 ID> <Orca 创建回执> [项目清单路径] [工单号]`。省略清单路径时默认使用试点清单。状态和人工决定目录默认为当前目录下的 `.xieshu/tasks`，必须位于候选工作树之外。下面的命令共用这组环境变量，运行时将回执路径替换为对应任务的实际路径。

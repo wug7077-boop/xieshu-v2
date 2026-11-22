@@ -99,7 +99,7 @@ function eventSummary(row) {
     eventId: row.eventId,
     eventType: checked(row.eventType, EVENT_TYPE, 'eventType'),
   };
-  for (const key of ['scheduledEventId', 'acceptedEventId', 'pr']) {
+  for (const key of ['scheduledEventId', 'acceptedEventId', 'pr', 'issue']) {
     if (row[key] !== undefined) {
       if (!positive(row[key])) throw problem(422, '签收事件字段无效：' + key);
       fields[key] = row[key];
@@ -125,10 +125,15 @@ function summary(record) {
   const workflowId = checked(record?.workflowId, WORKFLOW_ID, 'workflowId');
   const runId = checked(record.runId, RUN_ID, 'runId');
   const repository = checked(record.repository, REPOSITORY, 'repository');
+  const start = Array.isArray(record.events) && record.events.find(event => event?.eventId === 1 && event.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED');
+  const issue = record.issue === undefined ? start?.issue : record.issue;
+  if ((issue !== undefined && !positive(issue)) || (start?.issue !== undefined && start.issue !== issue))
+    throw problem(422, '签收工单与启动事件不符');
   return {
     workflowId,
     runId,
     repository,
+    ...(issue !== undefined && { issue }),
     pr: githubUrl(record.pr, repository, 'pull'),
     candidateSha: checked(record.candidateSha, SHA, 'candidateSha'),
     mergeSha: checked(record.mergeSha, SHA, 'mergeSha'),
@@ -238,6 +243,7 @@ function verifyHistory(history, index) {
     initialHead: binding.initialHead,
     workspaceFingerprint: binding.workspaceFingerprint,
     sessionFingerprint: binding.sessionFingerprint,
+    ...(index.issue !== undefined && { issue: index.issue }),
   });
   const last =
     projected.get(index.eventCount) ??
@@ -251,6 +257,7 @@ function verifyHistory(history, index) {
     candidateSha: index.candidateSha,
     mergeSha: index.mergeSha,
   });
+  return first.fields;
 }
 
 function githubReadback(receipt, index) {
@@ -351,7 +358,10 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
       HISTORY_LIMIT,
       record.rawEvidenceSha256,
     );
-    if (history) verifyHistory(history, index);
+    if (history) {
+      const startFields = verifyHistory(history, index);
+      if (startFields.issue !== undefined) index.issue = startFields.issue;
+    }
     return { index, history, dir, hashes: record.rawEvidenceSha256 };
   }
 

@@ -53,6 +53,7 @@ function inputFor(info, history, expectedId) {
     start.taskQueue?.name === info.taskQueue &&
     input?.workflowId === expectedId &&
     typeof input.repository === 'string' && REPOSITORY.test(input.repository) &&
+    (input.issue === undefined || (Number.isSafeInteger(input.issue) && input.issue > 0)) &&
     typeof input.branch === 'string' && BRANCH.test(input.branch) &&
     typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
     typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
@@ -136,7 +137,7 @@ export function createLiveDeliverySource({
             });
             const history = JSON.parse(historyToJSON(response.history));
             const input = inputFor(info, history, info.workflowId);
-            if (input) rows.push({ ...info, repository: input.repository });
+            if (input) rows.push({ ...info, repository: input.repository, issue: input.issue });
           } catch (error) {
             if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
           }
@@ -204,6 +205,7 @@ export function createLiveDeliverySource({
         status: rows[0].status.name,
         startedAt: timestamp(rows[0].startTime),
         repository: rows[0].repository,
+        ...(rows[0].issue !== undefined && { issue: rows[0].issue }),
         runs: rows.map(runSummary),
       }));
     },
@@ -253,6 +255,7 @@ export function createLiveDeliverySource({
         repository: input.repository,
         targetBranch: input.baseBranch,
         binding: index.binding,
+        ...(input.issue !== undefined && { issue: input.issue }),
         status: description.status.name,
         startedAt: timestamp(selected.startTime),
         events: index.events,

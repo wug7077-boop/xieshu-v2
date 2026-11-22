@@ -1,0 +1,74 @@
+import { condition, defineQuery, defineSignal, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
+
+type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string };
+type Plan = { operationId: string };
+type Bound = {
+  input: { workflowId: string; workspaceIdentity: string; branch: string };
+  receipt: object;
+};
+type Observation = { status: 'bound'; binding: Bound } | { status: 'pending'; reason: string; nativeOperationId?: string };
+type Activities = {
+  planIssueWorkspace(request: Intake): Promise<Plan>;
+  launchIssueWorkspace(plan: Plan): Promise<Observation>;
+  recoverIssueWorkspace(plan: Plan, nativeOperationId?: string): Promise<Observation>;
+};
+type Status = {
+  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'delivering';
+  workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object;
+};
+const reads = proxyActivities<Activities>({ startToCloseTimeout: '5 minutes', retry: {maximumAttempts: 3} });
+const writes = proxyActivities<Activities>({ startToCloseTimeout: '3 minutes', heartbeatTimeout: '25 seconds', retry: {maximumAttempts: 1} });
+const issueStatus = defineQuery<Status>('issueStatus');
+
+const recheckIssue = defineSignal('recheckIssueWorktree');
+
+export async function issueTaskIntake(request: Intake) {
+  let state: Status = { phase: 'registered', workflowId: request.workflowId, issue: request.issue };
+  let rechecks = 0;
+  setHandler(recheckIssue, () => { rechecks++; });
+  setHandler(issueStatus, () => state);
+  let plan: Plan | undefined;
+  while (!plan) {
+    const checked = rechecks;
+    try {
+      plan = await reads.planIssueWorkspace(request);
+    } catch {
+      state = { ...state, phase: 'awaiting-worktree-plan', reason: '未能核对开放工单、Orca 仓库与工作树基准' };
+      await condition(() => rechecks > checked);
+    }
+  }
+  state = { phase: 'launching', workflowId: request.workflowId, issue: request.issue, operationId: plan.operationId };
+  let observation: Observation;
+  try {
+    observation = await writes.launchIssueWorkspace(plan);
+  } catch {
+    // A Worker may have disappeared after Orca accepted the launch.
+    observation = { status: 'pending', reason: 'Orca 创建活动未取得回执' };
+  }
+  let nativeOperationId: string | undefined;
+  while (observation.status === 'pending') {
+    nativeOperationId = observation.nativeOperationId ?? nativeOperationId;
+    state = { ...state, phase: 'awaiting-worktree-reconciliation', reason: observation.reason };
+    const checked = rechecks;
+    try {
+      observation = await reads.recoverIssueWorkspace(plan, nativeOperationId);
+    } catch {
+      observation = { status: 'pending', reason: '暂时无法核对原 Orca 操作' };
+    }
+    if (observation.status === 'pending') {
+      state = { ...state, reason: observation.reason };
+      await condition(() => rechecks > checked);
+    }
+  }
+
+  const { input, receipt } = observation.binding;
+  const child = await startChild('autoSinglePr', {
+    workflowId: request.workflowId,
+    workflowIdReusePolicy: 'REJECT_DUPLICATE',
+    taskQueue: 'xieshu-v2-' + request.workflowId,
+    args: [input],
+  });
+  state = { phase: 'delivering', workflowId: request.workflowId, issue: request.issue,
+    operationId: plan.operationId, childRunId: child.firstExecutionRunId, receipt };
+  return await child.result();
+}

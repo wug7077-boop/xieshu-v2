@@ -210,9 +210,13 @@ function checkRepair(repair, sha) {
     '返修缺少原 PR 或失败候选');
 }
 
-async function openIssueTitle(repository, issue) {
+export async function openIssueTitle(repository, issue, { verifyRepository = false } = {}) {
   const observed = await api(repository, 'issues/' + issue);
   check(observed?.number === issue && observed.state === 'open' && !observed.pull_request && observed.title, '关联目标不是 open issue');
+  if (verifyRepository) {
+    check(observed.html_url?.toLowerCase() === `https://github.com/${repository}/issues/${issue}`.toLowerCase(),
+      '工单所属仓库与项目清单不符');
+  }
   return observed.title;
 }
 

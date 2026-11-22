@@ -1,0 +1,138 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { hostname } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
+import { heartbeat } from '@temporalio/activity';
+import { NativeConnection, Worker } from '@temporalio/worker';
+import { parseProject, projectDigest } from '../domain/project.mjs';
+import { openIssueTitle } from '../github/activities.mjs';
+import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
+import { readProject } from './read-project.mjs';
+import { taskBinding } from './task-binding.mjs';
+import { runBoundTask } from './run-bound-task.mjs';
+
+async function findRegistration(client, id) {
+  const handle = client.workflow.getHandle(id);
+  try {
+    const info = await handle.describe();
+    return client.workflow.getHandle(id, info.runId);
+  } catch (error) {
+    if (error instanceof WorkflowNotFoundError) return null;
+    throw error;
+  }
+}
+
+async function register(client, binding) {
+  const id = binding.workflowId + '-intake';
+  const taskQueue = 'xieshu-v2-' + id;
+  let handle = await findRegistration(client, id);
+  let resumed = true;
+  if (!handle) {
+    const issueTitle = await openIssueTitle(binding.repository, binding.issue, {verifyRepository: true});
+    try {
+      const started = await client.workflow.start('issueTaskIntake', {
+        workflowId: id, taskQueue, args: [{...binding, issueTitle}], workflowIdReusePolicy: 'REJECT_DUPLICATE',
+      });
+      handle = client.workflow.getHandle(id, started.firstExecutionRunId);
+      resumed = false;
+    } catch (error) {
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+      handle = await findRegistration(client, id);
+      if (!handle) throw error;
+    }
+  }
+  // Verify the original owner before any Worker polls its queue.
+  const history = await handle.fetchHistory();
+  const start = history.events[0]?.workflowExecutionStartedEventAttributes;
+  const payload = start?.input?.payloads?.[0]?.data;
+  const request = payload && JSON.parse(Buffer.from(payload).toString());
+  if (start?.workflowType?.name !== 'issueTaskIntake' || start.taskQueue?.name !== taskQueue ||
+      !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
+    throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
+  }
+  return {handle, request, taskQueue, resumed};
+}
+
+function activitiesFor(request, project, profilePath) {
+  async function observe(plan, options) {
+    // Once launched, every error (including a malformed receipt) is reconciled against the same intent.
+    try {
+      const receipt = await prepareIssueWorktree(plan, options);
+      const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
+      if (projectDigest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
+      const input = taskBinding(receipt, checked, request.workflowId, request.issue);
+      return {status: 'bound', binding: {input, receipt}};
+    } catch (error) {
+      return {status: 'pending', nativeOperationId: error.operationId, reason: error.message};
+    }
+  }
+  return {
+    async planIssueWorkspace() {
+      const issueTitle = await openIssueTitle(request.repository, request.issue, {verifyRepository: true});
+      return planIssueWorktree({...request, issueTitle, allowedPaths: project.allowedPaths});
+    },
+    async launchIssueWorkspace(plan) {
+      heartbeat(plan.operationId);
+      const timer = setInterval(() => heartbeat(plan.operationId), 4000);
+      try { return await observe(plan, {recover: false}); }
+      finally { clearInterval(timer); }
+    },
+    recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
+  };
+}
+
+/** The registration runs on the operator's Temporal service before Orca receives a create request. */
+export async function runIssueTask(issue, filename) {
+  const profilePath = await realpath(filename);
+  const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
+  const repositoryKey = createHash('sha256').update(project.repository.toLowerCase()).digest('hex').slice(0, 24);
+  const workflowId = 'issue-' + issue + '-' + repositoryKey;
+  const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
+  await mkdir(stateRoot, {recursive: true, mode: 0o700});
+  const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,
+    profileDigest: projectDigest(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot)};
+  const address = process.env.TEMPORAL_ADDRESS;
+  const connection = await Connection.connect({address});
+  let native;
+  try {
+    const client = new Client({connection});
+    const {handle, request, taskQueue, resumed} = await register(client, binding);
+    console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
+    if ((await handle.describe()).status.name !== 'RUNNING') {
+      console.log(JSON.stringify(await handle.result()));
+      return;
+    }
+    native = await NativeConnection.connect({address});
+    const worker = await Worker.create({
+      connection: native, taskQueue,
+      workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
+      activities: activitiesFor(request, project, profilePath),
+    });
+    await worker.runUntil(async () => {
+      let recheck = resumed;
+      let last;
+      while ((await handle.describe()).status.name === 'RUNNING') {
+        const {phase, reason, childRunId, receipt} = await handle.query('issueStatus');
+        const summary = JSON.stringify({workflowId, issue, phase, reason, childRunId});
+        if (last !== summary) console.log(summary);
+        last = summary;
+        if (recheck && (phase === 'awaiting-worktree-reconciliation' || phase === 'awaiting-worktree-plan')) {
+          await handle.signal('recheckIssueWorktree');
+          recheck = false;
+        }
+        if (childRunId) {
+          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId});
+          break;
+        }
+        await delay(1000);
+      }
+      return handle.result();
+    }, {promiseCompletionTimeout: '5s'});
+  } finally {
+    if (native) await native.close();
+    await connection.close();
+  }
+}
