@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { projectLayerTrace } from '../packages/experiment-trace/layers.mjs';
 
 const sha = letter => letter.repeat(40);
@@ -160,6 +161,88 @@ test('attaches measured adapter observations with safe, checkable values includi
   for (const secret of ['PRIVATE-WORKFLOW', 'PRIVATE-REPOSITORY', 'PRIVATE/PATH', 'PRIVATE-SESSION', 'PRIVATE-REPORT', 'PRIVATE-DECISION']) {
     assert.equal(serialized.includes(secret), false, `must omit ${secret}`);
   }
+});
+
+test('links an explicitly completed same-SHA null reread to its one acknowledged feedback', () => {
+  const sessionId = '12345678-1234-1234-1234-123456789abc';
+  const sessionFingerprint = createHash('sha256').update(sessionId).digest('hex').slice(0, 12);
+  const candidateSha = sha('d');
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', { input: payload({
+    workflowId: 'publish-duplicate', repository: 'example/pilot', branch: 'topic', baseBranch: 'main',
+    workspaceIdentity: 'workspace-1', sessionId, baseSha: sha('0'),
+  }) });
+  activity(events, { scheduled: 2, started: 3, completed: 4, name: 'readCandidate',
+    input: payloadArgs({ workflowId: 'publish-duplicate', sessionId, repository: 'example/pilot', branch: 'topic', workspaceIdentity: 'workspace-1' }, sha('0')),
+    result: { sha: candidateSha, reportId: 'entry-1' } });
+  activity(events, { scheduled: 5, started: 6, completed: 7, name: 'sendFeedback',
+    input: payloadArgs({ workflowId: 'publish-duplicate', sessionId }, {
+      key: 'failed-candidate', sha: candidateSha, pr: 42, checkUrl: 'https://example.invalid/ci', summary: 'failed',
+    }), result: { messageId: 'message-1' } });
+  activity(events, { scheduled: 8, started: 9, completed: 10, name: 'readCandidate',
+    input: payloadArgs({ workflowId: 'publish-duplicate', sessionId, repository: 'example/pilot', branch: 'topic', workspaceIdentity: 'workspace-1' }, candidateSha),
+    result: null });
+
+  const adapterObservations = {
+    '5': [{ title: 'Orca 外部反馈传输', decision: '已发送并返回回执', input: {}, output: {
+      targetSessionId: sessionId, operationId: 'operation-1',
+      simulated: true, candidateSha, sendCount: 1, acknowledgement: 'received', phase: 'initial',
+    } }],
+    '8': [
+      { title: '回读最终候选', decision: '返回模拟完成态与候选标记', input: {}, output: {
+        simulated: true, sessionMatched: true, state: 'done', entryCount: 1, finalCandidateMatched: true, candidateSha,
+      } },
+      { title: '适配器候选判定', decision: '适配器返回空值', input: {
+        previousSha: candidateSha, proposedSha: candidateSha,
+      }, output: { simulated: true, status: 'null' } },
+    ],
+  };
+  const duplicateReadObservation = {
+    activityId: '8', workflowId: 'publish-duplicate', sessionId, workspaceIdentity: 'workspace-1',
+    previousSha: candidateSha, proposedSha: candidateSha, returnedSha: null, completedEventId: '10',
+  };
+  const trace = projectLayerTrace({ history: { events }, state: { phase: 'awaiting-repair-candidate' },
+    environment: { mode: 'local-mock' }, scenario: 'publish-duplicate', adapterObservations, duplicateReadObservation });
+  const read = trace.rows.find(row => row.eventId === '10');
+  assert.equal(read.output.repeatedCandidateSha, candidateSha);
+  assert.equal(read.output.priorFeedbackSendCount, 1);
+  assert.equal(read.output.priorFeedbackEventId, '7');
+  assert.ok(read.relatedEventIds.includes('7'));
+  assert.ok(read.relatedEventIds.includes('5'));
+  assert.match(read.decision, /此前对应的失败反馈已发送一次并取得回执/);
+
+  const unsupported = projectLayerTrace({ history: { events }, scenario: 'publish-duplicate', adapterObservations,
+    duplicateReadObservation: { ...duplicateReadObservation, completedEventId: '9' } });
+  assert.equal(unsupported.rows.find(row => row.eventId === '10').output.repeatedCandidateSha, undefined);
+
+  const mismatchedSession = projectLayerTrace({ history: { events }, scenario: 'publish-duplicate', adapterObservations,
+    duplicateReadObservation: { ...duplicateReadObservation, sessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' } });
+  assert.equal(mismatchedSession.rows.find(row => row.eventId === '10').output.repeatedCandidateSha, undefined);
+
+  const twoFeedbackEvents = events.map(event => JSON.parse(JSON.stringify(event)));
+  for (const event of twoFeedbackEvents) {
+    if (Number(event.eventId) >= 8) event.eventId = String(Number(event.eventId) + 3);
+    for (const key of ['activityTaskStartedEventAttributes', 'activityTaskCompletedEventAttributes']) {
+      const attrs = event[key];
+      if (!attrs) continue;
+      if (Number(attrs.scheduledEventId) >= 8) attrs.scheduledEventId = String(Number(attrs.scheduledEventId) + 3);
+      if (Number(attrs.startedEventId) >= 8) attrs.startedEventId = String(Number(attrs.startedEventId) + 3);
+    }
+  }
+  activity(twoFeedbackEvents, { scheduled: 8, started: 9, completed: 10, name: 'sendFeedback',
+    input: payloadArgs({ workflowId: 'publish-duplicate', sessionId }, {
+      key: 'failed-candidate-retry', sha: candidateSha, pr: 42, checkUrl: 'https://example.invalid/ci', summary: 'failed',
+    }), result: { messageId: 'message-2' } });
+  const twoFeedbackObservations = { ...adapterObservations,
+    '8': [{ title: 'Orca 外部反馈传输', decision: '已发送并返回回执', input: {}, output: {
+      targetSessionId: sessionId, operationId: 'operation-2',
+      simulated: true, candidateSha, sendCount: 1, acknowledgement: 'received', phase: 'initial',
+    } }],
+  };
+  const repeatedObservation = { ...duplicateReadObservation, activityId: '11', completedEventId: '13' };
+  const ambiguousFeedback = projectLayerTrace({ history: { events: twoFeedbackEvents }, scenario: 'publish-duplicate',
+    adapterObservations: { ...twoFeedbackObservations, '11': adapterObservations['8'] }, duplicateReadObservation: repeatedObservation });
+  assert.equal(ambiguousFeedback.rows.find(row => row.eventId === '13').output.repeatedCandidateSha, undefined);
 });
 
 test('keeps failed, timed out, cancelled-pending, missing-result, unknown activity and retry facts distinct', () => {

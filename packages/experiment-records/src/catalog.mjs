@@ -181,6 +181,7 @@ export function createCatalog({ roots = [], repository } = {}) {
       observedRun: value.observedRun,
       adapterObservations: value.adapterObservations,
       recoveryObservations: value.recoveryObservations,
+      duplicateReadObservation: value.duplicateReadObservation,
     };
   }
 

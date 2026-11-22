@@ -84,7 +84,22 @@ const activities = {
       'publish-ambiguous': s.repairReady && previousSha === sha.ambiguous ? sha.repaired : sha.ambiguous,
     }[input.workflowId];
     const observations = s.observations[activityInfo().activityId] = [];
-    return (await adapters).observedCandidate(input,previousSha,proposed,observations);
+    const candidate = await (await adapters).observedCandidate(input,previousSha,proposed,observations);
+    if (input.workflowId === 'publish-duplicate' && s.duplicateReadGate && previousSha === proposed && candidate === null) {
+      const read = {
+        activityId: activityInfo().activityId,
+        workflowId: input.workflowId,
+        sessionId: input.sessionId,
+        workspaceIdentity: input.workspaceIdentity,
+        previousSha: previousSha ?? null,
+        proposedSha: proposed,
+        returnedSha: null,
+      };
+      s.duplicateReadObservation = read;
+      s.duplicateReadGate.observed.resolve(read);
+      await s.duplicateReadGate.release.promise;
+    }
+    return candidate;
   },
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
@@ -286,6 +301,41 @@ function historyJson(history) {
   }
   return { events: json.events };
 }
+async function captureDuplicateRead(handle, activityId) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const history = historyJson(await handle.fetchHistory());
+    const scheduled = history.events.find(event =>
+      event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED' &&
+      event.activityTaskScheduledEventAttributes?.activityId === activityId);
+    if (scheduled) {
+      const completed = history.events.find(event =>
+        event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED' &&
+        String(event.activityTaskCompletedEventAttributes?.scheduledEventId) === String(scheduled.eventId));
+      if (completed) {
+        const laterRead = history.events.find(event =>
+          event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED' &&
+          event.activityTaskScheduledEventAttributes?.activityType?.name === 'readCandidate' &&
+          Number(event.eventId) > Number(completed.eventId));
+        if (laterRead) throw new Error(`duplicate candidate evidence captured after another readCandidate was scheduled (${laterRead.eventId})`);
+        return { history, scheduled, completed };
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`timed out waiting for readCandidate activity ${activityId} to complete`);
+}
+async function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function fetchState(capture) {
   if (capture.skipStateQuery) return null;
   if (capture.handle) {
@@ -297,6 +347,7 @@ async function fetchState(capture) {
   return capture.result ?? capture.state ?? null;
 }
 async function readCaptureSnapshot(capture) {
+  if (capture.snapshot) return capture.snapshot;
   let history = null;
   if (capture.handle) {
     try {
@@ -312,6 +363,8 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   if (!captureDir) return;
   await fs.mkdir(captureDir, { recursive: true });
   const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations, recoveryObservations: scenario(id).recoveryObservations };
+  if (id === 'publish-duplicate' && scenario(id).duplicateReadObservation)
+    artifact.duplicateReadObservation = scenario(id).duplicateReadObservation;
   if (scenario(id).observedRun) artifact.observedRun = scenario(id).observedRun;
   if (scenario(id).initialPublicationTransport) artifact.initialPublicationTransport = scenario(id).initialPublicationTransport;
   if (scenario(id).initialPushTransport) artifact.initialPushTransport = scenario(id).initialPushTransport;
@@ -672,13 +725,46 @@ async function main() {
   });
 
   await run('publish-duplicate', 'same failed SHA does not send duplicate feedback', async capture => {
+    const duplicate = scenario('publish-duplicate');
+    duplicate.duplicateReadGate = { observed: Promise.withResolvers(), release: Promise.withResolvers() };
     capture.worker = await startWorker('publish-duplicate');
     capture.handle = await startWorkflow('publish-duplicate');
-    await waitFor(capture.handle, s => s.phase === 'awaiting-repair-candidate', capture);
-    await new Promise(resolve => setTimeout(resolve, 5200));
-    capture.state = await capture.handle.query('state');
-    assert.equal(capture.state.phase, 'awaiting-repair-candidate');
-    assert.equal(scenario('publish-duplicate').feedback.length, 1);
+    try {
+      await waitFor(capture.handle, s => s.phase === 'awaiting-repair-candidate', capture);
+      const repeated = await withTimeout(duplicate.duplicateReadGate.observed.promise, 30000,
+        'timed out waiting for Orca to report the same failed SHA again');
+      const repeatedSha = sha.duplicate;
+      assert.equal(repeated.workflowId, 'publish-duplicate');
+      assert.equal(repeated.sessionId, input('publish-duplicate').sessionId);
+      assert.equal(repeated.workspaceIdentity, input('publish-duplicate').workspaceIdentity);
+      assert.equal(repeated.previousSha, repeatedSha);
+      assert.equal(repeated.proposedSha, repeatedSha);
+      assert.equal(repeated.returnedSha, null, 'the repeated failed SHA is observed and rejected as a duplicate');
+      duplicate.duplicateReadGate.release.resolve();
+
+      const { history, scheduled, completed } = await captureDuplicateRead(capture.handle, repeated.activityId);
+      capture.state = await capture.handle.query('state');
+      assert.equal(capture.state.phase, 'awaiting-repair-candidate');
+      assert.equal(duplicate.feedback.length, 1, 'the duplicate failed SHA must not send a second feedback');
+      assert.equal(duplicate.feedback[0]?.sha, repeatedSha, 'the single prior feedback is bound to the repeated SHA');
+      const feedback = duplicate.feedback[0];
+      const ledger = duplicate.transportLedger.get(`publish-duplicate\0${feedback.key}`);
+      assert.equal(ledger?.sendCount, 1, 'the external feedback transport must be called exactly once');
+      assert.equal(ledger?.sessionId, repeated.sessionId, 'the feedback and repeated report use the same session');
+      const feedbackSchedules = history.events.filter(event =>
+        event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED' &&
+        event.activityTaskScheduledEventAttributes?.activityType?.name === 'sendFeedback');
+      assert.equal(feedbackSchedules.length, 1, 'the captured history contains one feedback activity');
+      const feedbackCompleted = history.events.find(event =>
+        event.activityTaskCompletedEventAttributes?.scheduledEventId === feedbackSchedules[0].eventId);
+      assert.ok(feedbackCompleted && Number(feedbackCompleted.eventId) < Number(scheduled.eventId),
+        'the repeated read follows the completed feedback delivery');
+      repeated.completedEventId = completed.eventId;
+      capture.snapshot = { state: capture.state, history };
+    } finally {
+      duplicate.duplicateReadGate.release.resolve();
+      duplicate.duplicateReadGate = null;
+    }
   }, { drillCleanup: true });
 
   await run('publish-ambiguous', 'ambiguous feedback write is not repeated and requires reconciliation', async capture => {

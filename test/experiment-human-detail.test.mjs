@@ -11,7 +11,7 @@ async function humanDetail() {
     if (value !== undefined) labels.push(value);
     const element = {
       append() {},
-      setAttribute() {},
+      setAttribute(name, value) { this[name] = value; },
       addEventListener(name, listener) { this[name] = listener; },
     };
     if (tag === 'button') buttons.push(element);
@@ -76,4 +76,22 @@ test('已知 PR 详情用读回轮次和请求目标分别展示次数与编号'
     eventLabel: '#55', display: {}, canOpenRelated: () => false,
   });
   assert.ok(labels.some(text => typeof text === 'string' && text.includes('第 3 次按编号回读确认 PR #51')));
+});
+
+test('S03 重复候选详情明确说明回到原反馈并可点回对应事件', async () => {
+  const { window, labels, buttons } = await humanDetail();
+  let opened;
+  window.renderExperimentHumanDetail({
+    row: { layer: 'pattern', stage: 'activity-readCandidate-completed', eventId: '41',
+      relatedEventIds: ['39', '40', '35', '33', '34'],
+      input: { previousSha: 'd'.repeat(40) },
+      output: { candidatePresent: false, repeatedCandidateSha: 'd'.repeat(40), priorFeedbackSendCount: 1, priorFeedbackEventId: '35' } },
+    eventLabel: '#41', display: {}, canOpenRelated: id => id === '35', openRelated: id => { opened = id; },
+  });
+  assert.ok(labels.some(text => typeof text === 'string' && text.includes('同一 SHA') && text.includes('发送一次并取得回执')));
+  assert.ok(labels.includes('原失败反馈事件'));
+  const eventButton = buttons.find(button => button['aria-label'] === '查看关联事件 #35');
+  assert.ok(eventButton, JSON.stringify({ buttons: buttons.map(button => button['aria-label']), labels }));
+  eventButton.click();
+  assert.equal(opened, '35');
 });

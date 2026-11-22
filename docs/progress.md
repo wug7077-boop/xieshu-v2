@@ -2,7 +2,23 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 三项交付恢复问题 · 批准后 CI 待定的候选已验证 · 2026-11-22
+## S03 重复候选按完成事件取证
+
+主线 `b5fd8fb6f47b2d2e8b3c418e5a80e18f61222a36` 与夹具候选 `da4bb771caeb7d942b89d47ef51b47687179924f` 在同一版试验驱动下分别通过十项固定场景。S03 两侧业务一致。[版本对照](http://127.0.0.1:4381/xieshu/experiments/?run=eb5d9cd9f502df089801a678896d296e&scenario=publish-duplicate&view=flat)
+
+夹具等原绑定会话再次报告失败 SHA，确认适配器返回空候选，并取回这次读取已经完成的 Temporal 历史。反馈传输账本只有一次发送，原 Run 保持 `awaiting-repair-candidate`。工作台可从重复读取点回同一 SHA 的原反馈回执。历史证据缺少会话绑定或传输回执时，页面保留普通的空读取说明。
+
+同一候选提交连续进行了三轮自对照。表内事件号依次为反馈回执与重复读取完成事件，每轮两侧的 S03 均显示「业务一致」。
+
+| 轮次 | 工作台 | 基准 | 候选 |
+|---|---|---|---|
+| 1 | [2026-11-22T07-49-29-680Z-7be50f76](http://127.0.0.1:4381/xieshu/experiments/?run=66b6631473ea3705eec6658ed5b4f484&scenario=publish-duplicate&view=flat) | #35 → #41 | #35 → #41 |
+| 2 | [2026-11-22T07-54-13-853Z-347f0bf8](http://127.0.0.1:4381/xieshu/experiments/?run=6224ef32bdb05feae587f726c87edb89&scenario=publish-duplicate&view=flat) | #35 → #41 | #35 → #41 |
+| 3 | [2026-11-22T07-58-46-539Z-75a531d2](http://127.0.0.1:4381/xieshu/experiments/?run=a71d319af88dd2cd24aa395eba0ccf2a&scenario=publish-duplicate&view=flat) | #35 → #41 | #35 → #41 |
+
+PR #26 已合入主线。历史 S10 仍在第 7 步分叉，对应基准 #45 和候选 #49。[S10 主线归档](https://github.com/wug7077-boop/xieshu-v2/blob/3127d68d2af658a572e89ab9fce5b64a287204eb/runs/b5fd8fb6f47b2d2e8b3c418e5a80e18f61222a36/44995467458-1/manifest.json)
+
+## 三项交付恢复问题 · 批准后 CI 待定已随 #26 合入 · 2026-11-22
 
 | 优先级 | 原问题 | 修复与证据 |
 | --- | --- | --- |
@@ -304,6 +320,6 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 下一步建议
 
-批准后的最终 CI 复核已有 S10 候选和两条阻断回归。下次主线签收时，核对同一批准在 Worker 重启后的候选 SHA、合并写入次数及主线归档。
+批准后的最终 CI 复核已随 #26 在主线签收。S10 保留原批准、Worker 重启和合并回执的事件。
 
 真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，按后续阶段单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)

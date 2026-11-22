@@ -41,7 +41,8 @@
     headMatchesCandidate: "当前 head 与候选匹配", headSha: "当前 head SHA",
     headSource: "head 来源", identityMatched: "身份匹配", intervalSeconds: "等待间隔（秒）", iteration: "迭代次数",
     matchingCount: "匹配数", matchingWorktreePlaceCount: "匹配的工作树位置数",
-    reason: "核对依据", readNumber: "回读序号", sameRun: "同一 Run", runFingerprint: "Run 指纹",
+    priorFeedbackEventId: "原失败反馈事件", priorFeedbackSendCount: "原反馈发送次数",
+    repeatedCandidateSha: "重复报告的候选 SHA", reason: "核对依据", readNumber: "回读序号", sameRun: "同一 Run", runFingerprint: "Run 指纹",
     receiptUncertain: "合并回执不确定", runStatus: "取证时的 Run 状态", mergeWriteCount: "夹具累计合并请求数", maxRepairs: "返修次数上限", mergeSha: "合并 SHA", mode: "执行模式", outcome: "结果",
     phase: "工作流阶段", pr: "PR", previousFailureObserved: "已观察到前次失败",
     previousSha: "前次候选 SHA", probe: "反例探针", proposedSha: "提议的 SHA",
@@ -178,6 +179,8 @@
       }
       case "candidate-read":
       case "activity-readCandidate-completed":
+        if (output.repeatedCandidateSha && output.priorFeedbackSendCount === 1 && output.priorFeedbackEventId)
+          return `原绑定会话再次报告了同一 SHA ${output.repeatedCandidateSha}，适配器未返回新候选。此前对应的失败反馈已发送一次并取得回执，可从关联事件核对。`;
         if (output.candidatePresent === false) return "此次读取尚未取得新候选。";
         if (output.candidatePresent || sha || row.outcome === "candidate-observed")
           return `已从会话读取${candidate}。`;
