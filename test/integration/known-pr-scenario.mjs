@@ -77,7 +77,7 @@ export async function confirmKnownPr(s, input, candidateSha, pr) {
     input: { repository: input.repository, branch: input.branch, baseBranch: input.baseBranch, pr, candidateSha },
     output: { pr, head: result.head, remoteHead: result.remoteHead, status: result.status,
       reason: result.reason, createPushCount: state.createPushCount, createPostCount: state.createPostCount,
-      prReadNumber: readNumbers.at(-1), prReadNumbers: state.prReadNumbers, readsThisCall: reads.length },
+      prReadNumber: readNumbers[0], prReadNumbers: state.prReadNumbers, readNumber: state.prReadNumbers.length, readsThisCall: reads.length },
   }];
   return result;
 }

@@ -65,3 +65,15 @@ test('首次推送的阅读视图把恢复当时的零次建 PR 与后续创建�
   }, ['46']);
   assert.ok(labels.some(value => typeof value === 'string' && value.includes('创建 PR #51') && value.includes('推送 1 次，创建 PR 请求 1 次')));
 });
+
+test('已知 PR 详情用读回轮次和请求目标分别展示次数与编号', async () => {
+  const { window, labels } = await humanDetail();
+  const candidateSha = 'a'.repeat(40);
+  window.renderExperimentHumanDetail({
+    row: { stage: 'activity-confirmCreatedPublication-completed', eventId: '55', input: { candidateSha, pr: 51 },
+      output: { status: 'confirmed', pr: 51, head: candidateSha, remoteHead: candidateSha,
+        prReadNumber: 51, readNumber: 3, createPostCount: 1 } },
+    eventLabel: '#55', display: {}, canOpenRelated: () => false,
+  });
+  assert.ok(labels.some(text => typeof text === 'string' && text.includes('第 3 次按编号回读确认 PR #51')));
+});

@@ -599,7 +599,7 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
       result?.baseBranch === binding?.baseBranch;
     const head = sha(result?.head);
     const remoteHead = sha(result?.remoteHead);
-      const confirmed = status === 'confirmed' && prMatches && bindingMatches &&
+    const confirmed = status === 'confirmed' && prMatches && bindingMatches &&
         head === candidateSha && remoteHead === candidateSha && Boolean(sha(candidateSha));
     const conflict = status === 'conflict' || (result?.pr != null && !prMatches) ||
       (result?.repository != null && !bindingMatches) || (head && head !== candidateSha) ||
@@ -607,6 +607,7 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     const observed = details?.find(step => step.title === '按编号只读核对新 PR')?.output;
     output = compact({ status: confirmed ? 'confirmed' : conflict ? 'conflict' : 'pending',
       pr: prMatches ? requestedPr : safeInt(result?.pr) ?? safeInt(requestedPr), prReadNumber: safeInt(observed?.prReadNumber),
+      readNumber: safeInt(observed?.readNumber),
       head: confirmed ? head : undefined, remoteHead, createPostCount: safeInt(observed?.createPostCount),
       createPushCount: safeInt(observed?.createPushCount), reason: safeDetailValue('reason', result?.reason) });
     decision = confirmed
@@ -1100,7 +1101,7 @@ function initialPushReplayRow(facts, events, observations) {
 function knownPrReplayRow(facts, events, adapterObservations) {
   const proof = knownPrReadbackEvidence(facts, events, adapterObservations);
   if (!proof) return null;
-  const { started, task, create, createdEvent, afterResults, confirmed, ci } = proof;
+  const { started, task, create, createdEvent, beforeRestartObservation, readResults, ci } = proof;
   return makeRow(task, canonicalType(task), {
     layer: 'engine', stage: 'known-pr-readback-worker-replay', title: '重启 Worker 核对已创建的 PR',
     outcome: '同一 Run 恢复，继续只读核对原 PR 编号',
@@ -1108,10 +1109,10 @@ function knownPrReplayRow(facts, events, adapterObservations) {
     decision: '新 Worker 接手同一 Run，沿用已记录的 PR 编号执行只读核对。此时没有再次创建 PR。',
     output: { workerRestarted: true, sameRun: true, runFingerprint: fingerprint(facts.runId),
       pr: facts.pr, createPostCount: facts.createPostCount, createPushCount: facts.createPushCount,
-      prReadNumbers: facts.prReadNumbers.filter(number => number === facts.pr).length,
+      prReadNumber: beforeRestartObservation.prReadNumber,
       readbackStatus: facts.readbackStatus, phase: 'awaiting-initial-publication-reconciliation' },
     relatedEventIds: [eventId(started), eventId(create), eventId(createdEvent),
-      ...afterResults.map(eventId), ...(confirmed ? [eventId(confirmed)] : []), ...(ci ? [eventId(ci)] : [])],
+      ...readResults.map(eventId), ...(ci ? [eventId(ci)] : [])],
     evidence: 'scenario',
   });
 }

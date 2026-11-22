@@ -24,6 +24,7 @@
     pushCount: "累计推送次数", preparedHead: "已确认的分支 SHA", observedPr: "推送前已见 PR",
     baseBranch: "目标分支", pushUncertain: "首次推送缺少回执", acknowledgement: "写入回执",
     createPostCount: "创建 PR 请求次数", createPushCount: "候选推送次数",
+    prReadNumber: "本次读取的 PR 编号", prReadNumbers: "历次读取的 PR 编号",
     creationApplied: "PR 已创建", repositoryMatched: "仓库匹配",
     baseBranchMatched: "目标分支匹配", workflowMarkerMatched: "流程标记匹配",
     historyBodyMatched: "反馈正文匹配", messageIdMatched: "消息 ID 匹配",
@@ -206,7 +207,7 @@
       case "activity-publishCandidate-completed":
         if (output.status === "created" && pr != null) {
           const count = output.createPostCount == null ? "" : "创建 PR 请求累计 " + output.createPostCount + " 次。";
-          return "GitHub 已返回原 PR 编号 " + target + "，详情和候选 SHA 尚未核对。" + count;
+          return "GitHub 已返回 " + target + " 的创建回执，详情和候选 SHA 尚未核对。" + count;
         }
         if (output.creationApplied === true && output.acknowledgement === "lost") {
           const count = output.createPostCount == null ? "" : "模拟创建请求共 " + output.createPostCount + " 次。";
@@ -225,7 +226,7 @@
       }
       case "created-publication-confirmation":
       case "activity-confirmCreatedPublication-completed": {
-        const number = output.prReadNumber == null ? "" : "第 " + output.prReadNumber + " 次按编号回读";
+        const number = output.readNumber == null ? "按编号回读" : "第 " + output.readNumber + " 次按编号回读";
         const count = output.createPostCount == null ? "" : "创建 PR 请求累计 " + output.createPostCount + " 次。";
         if (output.status === "confirmed" && output.head === sha && output.remoteHead === sha)
           return number + "确认 " + target + " 与原候选 " + candidateId + " 匹配，可以继续检查 CI。" + count;
