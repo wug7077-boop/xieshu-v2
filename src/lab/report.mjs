@@ -1,4 +1,5 @@
 const names = {
+  'issue-worktree-intake':'工单绑定工作树',
   'publish-green':'候选首次通过',
   'publish-repair':'失败后修复',
   'publish-duplicate':'重复回报同一候选',
@@ -10,6 +11,9 @@ const names = {
   'publish-repair-readback':'返修发布回读延迟',
 };
 const labels = {
+  unsupported:'该版本尚无工单入口', 'issue-intake':'从工单发起任务', 'issue-workspace-plan':'登记创建操作',
+  'issue-workspace-launch':'创建工作树', 'issue-workspace-recovery':'回读原工作树', 'issue-delivery-start':'接回原交付任务',
+  registered:'已登记', planned:'已记录计划', bound:'已绑定', 'receipt-lost':'回执丢失',
   passed:'通过', failed:'失败', running:'进行中', unavailable:'该版缺少工作流',
   same:'轨迹一致', changed:'轨迹有变化', incomparable:'证据不足',
   base:'对照版', candidate:'候选版', 'candidate-read':'读取候选','candidate-publish':'发布候选',

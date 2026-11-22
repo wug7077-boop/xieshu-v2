@@ -1,3 +1,4 @@
+import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
@@ -1192,9 +1193,16 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake } = {}) {
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
+  if (scenario === ISSUE_INTAKE) {
+    const business = issueIntakeRows(history, issueIntake);
+    if (!events.length) return { coverage: 'cli', rows: business, phase: 'unsupported' };
+    const byId = new Map(business.map(row => [row.eventId, row]));
+    return { coverage: 'history', phase: issueIntake.report.phaseAfterPublication ?? issueIntake.report.phase,
+      rows: rows.map(row => byId.get(row.eventId) ?? row) };
+  }
   if (scenario === 'publish-duplicate') {
     const feedback = rows.filter(row => row.stage === 'activity-sendFeedback-completed' &&
       row.output?.receiptPresent === true && row.output.sendCount === 1 &&

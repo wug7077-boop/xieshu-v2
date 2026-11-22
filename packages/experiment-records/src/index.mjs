@@ -100,12 +100,12 @@ export default class ExperimentRecords extends Service {
           scenario,
           environment: run.manifest.environment,
         });
-        if (trace.coverage === 'history') {
+        if (['history', 'cli'].includes(trace.coverage)) {
           return withExperimentStatus({
             ...trace,
             source: 'capture',
             evidenceFile: `${side}/${basename(projection.captureFile)}`,
-            eventEvidence: projectTemporalEventEvidence(capture.history),
+            eventEvidence: trace.coverage === 'history' ? projectTemporalEventEvidence(capture.history) : {},
           });
         }
       } catch (error) {
@@ -114,7 +114,7 @@ export default class ExperimentRecords extends Service {
       }
     }
     if (
-      projection.layerTrace?.coverage === 'history' &&
+      ['history','cli'].includes(projection.layerTrace?.coverage) &&
       Array.isArray(projection.layerTrace.rows)
     ) {
       return withExperimentStatus({ ...projection.layerTrace, source: 'recorded-trace' });

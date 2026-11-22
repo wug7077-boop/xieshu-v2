@@ -100,6 +100,16 @@ const labels = {
   "repair-budget-exhausted": "返修次数用尽",
   stale: "已过期",
   "final-state": "最终状态",
+  unsupported: "该版本尚无工单入口",
+  "issue-intake": "从工单发起任务",
+  "issue-workspace-plan": "登记创建操作",
+  "issue-workspace-launch": "创建工作树",
+  "issue-workspace-recovery": "回读原工作树",
+  "issue-delivery-start": "接回原交付任务",
+  registered: "已登记",
+  planned: "已记录计划",
+  "receipt-lost": "回执丢失",
+  bound: "已绑定",
   passed: "通过",
   failed: "失败",
   same: "业务一致",
@@ -615,6 +625,7 @@ async function readLayers() {
   );
 }
 function evidenceLabel(row, coverage) {
+  if (row.evidence === "cli") return "实际 CLI 调用与传输账本";
   if (row.evidence === "adapter") return "实际执行的适配器/规则 · 外部响应模拟";
   if (row.evidence === "scenario")
     return row.stage === "workflow-task-failed" ? "试验采集时的 Run 状态" : "重启后的试验核对";
@@ -812,7 +823,9 @@ function renderTimelines() {
         : "当前轮候选";
     const titleBox = el("div");
     titleBox.append(el("h3", "", title));
-    if (data?.coverage === "summary")
+    if (data?.coverage === "cli")
+      titleBox.append(el("p", "coverage", "已实测 CLI 拒绝入口，未启动 Workflow"));
+    else if (data?.coverage === "summary")
       titleBox.append(el("p", "coverage", "仅有摘要，未包含完整执行历史"));
     else if (data?.coverage === "history")
       titleBox.append(el("p", "coverage", "完整历史投影"));
