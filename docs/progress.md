@@ -2,6 +2,19 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 从已有 Issue 登记任务与工作树 · S11 固定试验 · 2026-11-22
+
+工单入口已在候选 `b16fb10c41b8aecbea4abc8ba45950d1a0d0079b` 完成固定试验。对照轮次 `2026-11-22T11-55-50-364Z-4e92fbc6` 使用主线 `2847250729b21f4c8f1c1315621640ca714dc2cf` 作为基准。S11 的第一处差异在第 1 步，基准 CLI 拒绝相同请求，外部创建 0 次，候选在登记 Run 事件 #1 接受工单。原十个场景两侧均通过，业务轨迹一致，候选共 11/11 通过。[S11 基准与候选工作台](http://127.0.0.1:4383/xieshu/experiments/?run=d01a6a918d20c90382d81ba78d99dbd6&scenario=issue-worktree-intake&view=flat)
+
+| 证据位置 | 这一轮实际发生的事 |
+| --- | --- |
+| 登记 Run #7、#13 | 两个 CLI 指向同一登记。模拟 Orca 创建树和会话后，试验中止两个启动进程。Temporal 记录原创建 Activity 超时。 |
+| 登记 Run #19、#24 | 重启的进程找回原树、原 Claude 会话及建树时的 SHA，登记 Run 启动唯一的单 PR 子执行。外部建树与会话各一次。 |
+| 交付子 Run #7、#18、#26 | 子执行先等候候选，随后通过原会话读到完整 SHA。Git 向临时远端推送一次。 |
+| 交付子 Run #34、#40 | 模拟 GitHub 收到一次建 PR 请求，PR #37 正文关联 `Closes #17`。核对该 PR 与候选后进入 `checking-ci`。 |
+
+试验使用真实 npm CLI、Temporal、Git 和临时工作树，Orca 与 GitHub 的外部响应由夹具提供。缺失工单、已关闭工单、PR 编号、异仓工单链接及无效编号均在创建前被拒绝。本机完整历史与传输账本位于该轮目录下的 `candidate/issue-worktree-intake.json`。工作台按登记和交付 Run 区分事件号，可在工单一行内从等待建树查到绑定的分支与 PR。[进程试验](../test/integration/issue-intake.mjs)
+
 ## S03 重复候选按完成事件取证
 
 主线 `b5fd8fb6f47b2d2e8b3c418e5a80e18f61222a36` 与夹具候选 `da4bb771caeb7d942b89d47ef51b47687179924f` 在同一版试验驱动下分别通过十项固定场景。S03 两侧业务一致。[版本对照](http://127.0.0.1:4381/xieshu/experiments/?run=eb5d9cd9f502df089801a678896d296e&scenario=publish-duplicate&view=flat)

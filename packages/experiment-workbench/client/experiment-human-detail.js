@@ -8,6 +8,9 @@
   };
   const fields = {
     activity: "Activity", activityId: "Activity ID", workflowType: "Workflow 类型",
+    initialPhase: "子 Workflow 首次取证阶段", childCandidateReadEventId: "子 Workflow 的首次读取事件",
+    issue: "工单号", registrationCount: "登记数", createCount: "创建工作树次数", sessionCount: "执行会话数",
+    deliveryCount: "交付 Workflow 数", exitCode: "CLI 退出码", childPrEventId: "子 Workflow 的 PR 确认事件",
     repository: "仓库", branch: "工作分支", targetBranch: "目标分支",
     initialHead: "起始 SHA", workspaceFingerprint: "工作树指纹",
     candidateSha: "候选 SHA", head: "托管端 head SHA", update: "Update",

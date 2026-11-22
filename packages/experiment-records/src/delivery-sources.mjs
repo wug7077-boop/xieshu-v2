@@ -24,7 +24,11 @@ export function combineDeliverySources(archive, live) {
       if (!current) {
         tasks.set(row.workflowId, row);
       } else if (row.runId === current.runId) {
-        tasks.set(row.workflowId, current.runs?.length > 1 ? { ...row, runs: current.runs } : row);
+        const issue = current.repository === row.repository ? current.issue : undefined;
+        tasks.set(row.workflowId, {
+          ...(issue !== undefined && { issue }), ...row,
+          ...(current.runs?.length > 1 && { runs: current.runs }),
+        });
       } else if (current.runs && !current.runs.some(run => run.runId === row.runId)) {
         tasks.set(row.workflowId, { ...current, runs: [...current.runs, { runId: row.runId, status: 'COMPLETED' }] });
       }
@@ -60,13 +64,15 @@ export function combineDeliverySources(archive, live) {
     }
     if (online.runId !== record.runId || online.repository !== record.repository ||
         online.mergeSha !== record.mergeSha || online.candidateSha !== record.candidateSha ||
-        online.pr !== record.pr || online.timeline.length !== record.eventCount) {
+        online.pr !== record.pr || (record.issue !== undefined && online.issue !== record.issue) ||
+        online.timeline.length !== record.eventCount) {
       throw Object.assign(new Error('在线运行与签收索引不一致'), { status: 422 });
     }
     const highlighted = new Set(record.events.map(event => String(event.eventId)));
     const temporal = online.timeline.map(row => ({ ...row, highlighted: highlighted.has(row.key) }));
     const external = record.timeline.filter(row => row.source !== 'index');
-    return { ...record, evidenceSource: 'live', phase: online.phase, ciStatus: online.ciStatus,
+    return { ...record, ...(online.issue !== undefined && { issue: online.issue }),
+      evidenceSource: 'live', phase: online.phase, ciStatus: online.ciStatus,
       evidenceEvents: online.evidenceEvents, githubReadback: record.githubReadback ?? online.githubReadback,
       timeline: orderedTimeline([...temporal, ...external]) };
   }

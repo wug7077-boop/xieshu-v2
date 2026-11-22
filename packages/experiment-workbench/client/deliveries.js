@@ -12,6 +12,7 @@ const fieldNames = {
   workspaceFingerprint: "工作树指纹",
   sessionFingerprint: "会话指纹",
   repository: "仓库",
+  issue: "GitHub 工单号",
   targetBranch: "目标分支",
   branch: "工作分支",
   initialHead: "起始 SHA",
@@ -28,6 +29,7 @@ const fieldNames = {
   conclusion: "检查结论",
   sessionKind: "会话类型",
   startedEventId: "启动事件",
+  initiatedEventId: "发起事件",
   workflowTaskCompletedEventId: "Workflow 任务完成事件",
   workflowTaskScheduledEventId: "Workflow 任务调度事件",
   timerId: "计时器 ID",
@@ -71,6 +73,11 @@ const sourceNames = {
 };
 const layerNames = { engine: "引擎层", domain: "领域层", pattern: "模式层" };
 const phaseNames = {
+  registered: "工单已登记",
+  "awaiting-worktree-plan": "等待核对建树计划",
+  launching: "正在创建工单工作树",
+  "awaiting-worktree-reconciliation": "等待核对原建树回执",
+  delivering: "已启动交付工作流",
   "discovering-candidate": "等待候选",
   publishing: "发布候选",
   "checking-ci": "等待 CI",
@@ -225,7 +232,8 @@ function renderRecord() {
     if (run.runId && !runs.some((entry) => entry.runId === run.runId)) runs.push(run);
   for (const run of runs) {
     if (!run.runId) continue;
-    const option = element("option", [run.runId, executionNames[run.status] || run.status, run.startedAt].filter(Boolean).join(" · "));
+    const kind = runs.some(item => item.registration) ? (run.registration ? "工单登记" : "交付") : null;
+    const option = element("option", [kind, run.runId, executionNames[run.status] || run.status, run.startedAt].filter(Boolean).join(" · "));
     option.value = run.runId;
     option.selected = run.runId === runId;
     selector.append(option);
@@ -233,6 +241,12 @@ function renderRecord() {
   byId("run-selector").hidden = selector.options.length < 2;
   const bound = byId("binding-facts");
   bound.replaceChildren();
+  if (record.issue) {
+    const issue = githubLink(`https://github.com/${repository}/issues/${record.issue}`, `Issue #${record.issue}`);
+    const hasStart = record.evidenceSource !== "index" || events.some(e => e.eventId === 1 && e.issue === record.issue);
+    addFact(bound, "关联工单", factWithEvent(issue, hasStart ? 1 : null));
+  }
+  if (record.registration) addFact(bound, "登记 Workflow", record.temporalWorkflowId);
   addFact(bound, "执行 Agent", binding?.agent);
   addFact(bound, "会话指纹", binding?.sessionFingerprint);
   addFact(bound, "工作树指纹", binding?.workspaceFingerprint);
@@ -272,7 +286,9 @@ function renderRecord() {
   else if (record.evidenceSource !== "live")
     addFact(delivery, "GitHub 回读", "本机缺少 GitHub 合并回读");
   byId("archive-source").textContent =
-    record.evidenceSource === "live"
+    record.registration
+      ? `登记 Run 共 ${eventCount} 个 Temporal 事件，其中 ${events.length} 条为工单与工作树重点事件。`
+      : record.evidenceSource === "live"
       ? `在线读取的 Temporal 历史，共 ${eventCount ?? record.timeline.length} 个事件。`
       : record.evidenceSource === "history"
       ? `已核对全部 ${eventCount} 个 Temporal 历史事件。Orca 和 GitHub 记录单独标明来源。`
@@ -798,6 +814,15 @@ function showLoadError(error) {
   byId("delivery-notice").textContent = "交付记录读取失败 · " + error.message;
 }
 
+function taskSummary(row, status) {
+  return [
+    row.repository,
+    row.issue && `Issue #${row.issue}`,
+    row.pr && "PR #" + row.pr.split("/").at(-1),
+    phaseNames[row.phase] || row.phase || (row.registration && status === "RUNNING" ? "工单登记中" : executionNames[status]),
+  ].filter(Boolean).join(" · ");
+}
+
 async function loadDelivery() {
   const request = ++deliveryRequest;
   ++eventRequest;
@@ -827,9 +852,8 @@ async function loadDelivery() {
     link.dataset.workflow = row.workflowId;
     link.href = pageUrl(row.workflowId, null, readFilters(params));
     if (row.workflowId === id) link.setAttribute("aria-current", "page");
-    const pr = row.pr ? "PR #" + String(row.pr).split("/").at(-1) : null;
     link.append(element("strong", row.workflowId));
-    const summary = element("span", [row.repository, pr, phaseNames[row.phase] || row.phase || executionNames[row.status]].filter(Boolean).join(" · "));
+    const summary = element("span", taskSummary(row, row.status));
     summary.dataset.summary = "";
     link.append(summary);
     item.append(link);
@@ -864,8 +888,7 @@ async function loadDelivery() {
   renderRecord();
   if (record.runId === selectedSummary.runId) {
     const summary = listNode.querySelector('a[aria-current] [data-summary]');
-    const pr = record.pr ? "PR #" + String(record.pr).split("/").at(-1) : null;
-    if (summary) summary.textContent = [record.repository, pr, phaseNames[record.phase] || record.phase || executionNames[selectedSummary.status]].filter(Boolean).join(" · ");
+    if (summary) summary.textContent = taskSummary(record, selectedSummary.status);
   }
   byId("delivery-notice").textContent = sourceNotice;
   byId("refresh-deliveries").disabled = false;

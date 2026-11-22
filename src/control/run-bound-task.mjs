@@ -1,0 +1,70 @@
+import { mkdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client, Connection, WorkflowIdConflictPolicy, WorkflowIdReusePolicy } from '@temporalio/client';
+import { NativeConnection, Worker } from '@temporalio/worker';
+
+import { projectDigest } from '../domain/project.mjs';
+import { readProject } from './read-project.mjs';
+import { taskBinding } from './task-binding.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
+
+export async function runBoundTask({ id, receipt, profilePath, issue, childRunId }) {
+  const tree = receipt?.result?.worktree;
+  const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
+  const input = taskBinding(receipt, project, id, issue);
+  const dir = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks',id);
+  await mkdir(dir, {recursive:true,mode:0o700});
+  const relative = path.relative(await realpath(tree.path), await realpath(dir));
+  if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+    throw new Error('状态和人工决定目录必须位于候选工作区之外');
+  }
+  Object.assign(process.env,{
+    XIESHU_PROJECT_SNAPSHOT:JSON.stringify(project),
+    PILOT_WORKFLOW_ID:id,PILOT_BRANCH:input.branch,PILOT_WORKTREE:tree.path,PILOT_WORKSPACE_ID:input.workspaceIdentity,
+    PILOT_SESSION_ID:input.sessionId,PILOT_APPROVAL_FILE:path.join(dir,'approval.json'),V2_RECEIPT_DIR:path.join(dir,'feedback'),
+  });
+  const address = process.env.TEMPORAL_ADDRESS;
+  const queue = 'xieshu-v2-' + id;
+  const native = await NativeConnection.connect({address});
+  const connection = await Connection.connect({address});
+  try {
+    const client = new Client({connection});
+    const worker = await Worker.create({connection:native,taskQueue:queue,
+      workflowsPath:path.resolve(here,'../engine/auto-workflow.ts'),activities:{
+        ...await import('../github/activities.mjs'), ...await import('../agents/orca.mjs'),
+      }});
+    const handle = childRunId ? client.workflow.getHandle(id, childRunId) : await client.workflow.start('autoSinglePr',{workflowId:id,taskQueue:queue,args:[input],
+      workflowIdConflictPolicy:WorkflowIdConflictPolicy.USE_EXISTING,workflowIdReusePolicy:WorkflowIdReusePolicy.REJECT_DUPLICATE});
+    // USE_EXISTING supports host restart. Verify the persisted input before polling
+    // this task-specific queue with the current process's external credentials.
+    const history = await handle.fetchHistory();
+    const start = history.events[0]?.workflowExecutionStartedEventAttributes;
+    const payload = start?.input?.payloads?.[0]?.data;
+    const original = payload && JSON.parse(Buffer.from(payload).toString());
+    // Pre-profile pilot runs can only resume with the original trusted pilot configuration.
+    const expected = {...input};
+    if (original && !Object.hasOwn(original, 'profileDigest') &&
+        projectDigest(await readProject(pilotFile, {worktreePath:tree.path})) === input.profileDigest) {
+      delete expected.profileDigest;
+    }
+    if (start?.workflowType?.name !== 'autoSinglePr' || !original ||
+        Object.keys(original).length !== Object.keys(expected).length ||
+        !Object.keys(expected).every(key => original[key] === expected[key])) throw new Error('原 Workflow 的启动绑定不同');
+    console.log(JSON.stringify({workflowId:id,queue,initialHead:input.baseSha,workspace:input.workspaceIdentity}));
+    const stop = () => worker.shutdown();
+    process.once('SIGTERM',stop); process.once('SIGINT',stop);
+    try {
+      const result = await worker.runUntil(handle.result(), {promiseCompletionTimeout: '5s'});
+      console.log(JSON.stringify(result));
+      return result;
+    } finally {
+      process.off('SIGTERM', stop);
+      process.off('SIGINT', stop);
+    }
+  } finally {
+    await connection.close(); await native.close();
+  }
+}

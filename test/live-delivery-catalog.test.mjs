@@ -101,13 +101,16 @@ test('签收机只有索引时仍可从同一 Run 回看完整轨迹及未列为
     event: async () => { throw Object.assign(new Error('不在签收摘要中'), {status: 404}); },
   };
   const live = {
-    read: async () => ({ ...index, evidenceSource: 'live', phase: 'merged',
+    list: async () => [{ workflowId: 'task-1', runId: olderRun, repository: index.repository, issue: 78 }],
+    read: async () => ({ ...index, issue: 78, evidenceSource: 'live', phase: 'merged',
       timeline: ['1', '2'].map(key => ({ key, source: 'live', time: null })),
     }),
     event: async (id, key, runId) => ({ id, key, runId }),
   };
   const catalog = combineDeliverySources(archive, live);
+  assert.equal((await catalog.list())[0].issue, 78);
   const detail = await catalog.read('task-1', olderRun);
+  assert.equal(detail.issue, 78);
   assert.deepEqual(detail.timeline.map(row => [row.key, row.highlighted]), [['1', true], ['2', false]]);
   assert.deepEqual(await catalog.event('task-1', '2', olderRun), {id: 'task-1', key: '2', runId: olderRun});
 });

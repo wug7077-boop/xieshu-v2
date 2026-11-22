@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
 import { createLiveDeliverySource } from '../packages/experiment-records/src/live-deliveries.mjs';
 
@@ -8,7 +9,7 @@ const workflowId = 'publish-ambiguous';
 const activeRunId = '9aa109e4-7f5e-4af3-9d69-a797bc7e9321';
 const fixtureRunId = 'f0d511ae-5fb9-43ad-972f-e379d0410991';
 
-async function makeHistory(withProfileDigest) {
+async function makeHistory(withProfileDigest, issue) {
   const history = JSON.parse(
     await readFile(new URL('./fixtures/feedback-closed-before-reconciliation.json', import.meta.url), 'utf8'),
   );
@@ -16,6 +17,7 @@ async function makeHistory(withProfileDigest) {
     const attrs = history.events[0].workflowExecutionStartedEventAttributes;
     const input = JSON.parse(Buffer.from(attrs.input.payloads[0].data, 'base64').toString());
     input.profileDigest = 'a'.repeat(64);
+    if (issue !== undefined) input.issue = issue;
     attrs.input.payloads[0].data = Buffer.from(JSON.stringify(input)).toString('base64');
   }
   return proto.temporal.api.history.v1.History.fromObject(history);
@@ -49,7 +51,7 @@ function createClient(history, fixtureHistory, queryResult = { phase: 'awaiting-
       };
     },
   };
-  return { workflow, queries };
+  return { workflow, queries, executions, histories };
 }
 
 function fakeConnection() {
@@ -57,7 +59,7 @@ function fakeConnection() {
 }
 
 test('lists only run-task workflows with the exact task queue and bound run input', async () => {
-  const history = await makeHistory(true);
+  const history = await makeHistory(true, 78);
   const fixtureHistory = await makeHistory(false);
   const temporal = createClient(history, fixtureHistory);
   const source = createLiveDeliverySource({
@@ -71,13 +73,14 @@ test('lists only run-task workflows with the exact task queue and bound run inpu
     assert.equal(rows[0].runId, activeRunId);
     assert.deepEqual(rows[0].runs.map((run) => run.runId), [activeRunId]);
     assert.equal(rows[0].evidenceSource, 'live');
+    assert.equal(rows[0].issue, 78);
   } finally {
     await source.close();
   }
 });
 
 test('reads a selected Run from its bound history without exposing session identifiers', async () => {
-  const history = await makeHistory(true);
+  const history = await makeHistory(true, 78);
   const fixtureHistory = await makeHistory(false);
   const temporal = createClient(history, fixtureHistory);
   const source = createLiveDeliverySource({
@@ -88,6 +91,7 @@ test('reads a selected Run from its bound history without exposing session ident
   try {
     const record = await source.read(workflowId, activeRunId);
     assert.equal(record.runId, activeRunId);
+    assert.equal(record.issue, 78);
     assert.equal(record.phase, 'awaiting-approval');
     assert.equal(record.pr, 'https://github.com/local/mock/pull/12');
     assert.equal(record.candidateSha, 'a'.repeat(40));
@@ -98,6 +102,7 @@ test('reads a selected Run from its bound history without exposing session ident
 
     const detail = await source.event(workflowId, 1, activeRunId);
     assert.equal(detail.source, 'live');
+    assert.equal(detail.fields.issue, 78);
     assert.ok(detail.step);
     assert.equal(temporal.queries.length, 1);
   } finally {
@@ -187,5 +192,74 @@ test('without a responding Worker, only an exact confirmed read binds the newly 
         await source.close();
       }
     });
+  }
+});
+
+test('登记中的工单可查回父 Run；绑定后默认打开唯一的交付记录，已复制的父事件仍指向父 Run', async () => {
+  const repository = 'local/mock';
+  const issue = 17;
+  const id = 'issue-17-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
+  const parentId = id + '-intake';
+  const parentRun = activeRunId;
+  const childRun = fixtureRunId;
+  const payload = data => ({ payloads: [{ metadata: { encoding: 'anNvbi9wbGFpbg==' }, data: Buffer.from(JSON.stringify(data)).toString('base64') }] });
+  const info = (workflowId, type, runId) => ({ workflowId, runId, type,
+    taskQueue: 'xieshu-v2-' + workflowId, status: { name: 'RUNNING' }, startTime: new Date() });
+  const history = (workflowId, type, data, events = []) => proto.temporal.api.history.v1.History.fromObject({ events: [
+    { eventId: '1', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', workflowExecutionStartedEventAttributes: {
+      workflowType: { name: type }, taskQueue: { name: 'xieshu-v2-' + workflowId }, input: payload(data) } },
+    ...events,
+  ] });
+  const data = {workflowId: id, repository, issue, baseBranch: 'main', profileDigest: 'a'.repeat(64)};
+  const parent = history(parentId, 'issueTaskIntake', { ...data, stateRoot: '/private/operator/state' }, [
+    { eventId: '2', eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', activityTaskScheduledEventAttributes:
+      { activityType: { name: 'recoverIssueWorkspace' } } },
+    { eventId: '3', eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED', activityTaskCompletedEventAttributes:
+      { scheduledEventId: '2', result: payload({ status: 'pending', reason: '/private/operator/state' }) } },
+    { eventId: '4', eventType: 'EVENT_TYPE_WORKFLOW_TASK_SCHEDULED', workflowTaskScheduledEventAttributes: {} },
+    { eventId: '5', eventType: 'EVENT_TYPE_WORKFLOW_TASK_STARTED', workflowTaskStartedEventAttributes: {
+      scheduledEventId: '4', identity: '/private/worker/path' } },
+  ]);
+  const temporal = createClient(parent, parent, new Error('Worker offline'));
+  temporal.executions.splice(0, 2, info(parentId, 'issueTaskIntake', parentRun));
+  const source = createLiveDeliverySource({
+    address: 'unused-by-test', connectionFactory: fakeConnection, clientFactory: () => temporal,
+  });
+  try {
+    const rows = await source.list();
+    assert.deepEqual(rows.map(row => [row.workflowId, row.issue, row.runId, row.registration]), [[id, issue, parentRun, true]]);
+    const before = await source.read(id);
+    assert.equal(before.phase, 'awaiting-worktree-reconciliation');
+    assert.equal(before.binding, null);
+    assert.equal(before.pr, null);
+    assert.equal(before.temporalWorkflowId, parentId);
+    assert.deepEqual(temporal.queries, ['issueStatus']);
+    assert.equal(before.queryStatus, 'unavailable');
+    assert.deepEqual(before.timeline.map(row => row.eventId), [1, 2, 3, 4, 5]);
+    assert.equal(before.timeline[4].highlighted, false);
+    const engineEvent = await source.event(id, 5, parentRun);
+    assert.equal(engineEvent.eventType, 'EVENT_TYPE_WORKFLOW_TASK_STARTED');
+    assert.deepEqual(engineEvent.fields, { scheduledEventId: 4 });
+    assert.ok(!JSON.stringify(before).includes('/private/'));
+    const evidence = await source.event(id, 3, parentRun);
+    assert.equal(evidence.fields.scheduledEventId, 2);
+    assert.equal(evidence.temporalWorkflowId, parentId);
+    assert.equal(evidence.runId, parentRun);
+    assert.ok(!JSON.stringify(evidence).includes('/private/'));
+
+    const child = history(id, 'autoSinglePr', { ...data, branch: 'xieshu/' + id, baseSha: 'f'.repeat(40),
+      workspaceIdentity: 'wt2:tree', sessionId: fixtureRunId });
+    temporal.executions.push(info(id, 'autoSinglePr', childRun));
+    temporal.histories.set(childRun, child);
+    const after = await source.list();
+    assert.equal(after.length, 1);
+    assert.equal(after[0].runId, childRun);
+    assert.deepEqual(new Set(after[0].runs.map(({ runId }) => runId)), new Set([parentRun, childRun]));
+    assert.equal((await source.read(id)).runId, childRun);
+    assert.equal((await source.event(id, 1, childRun)).fields.workflowType, 'autoSinglePr');
+    assert.equal((await source.event(id, 1, parentRun)).fields.workflowType, 'issueTaskIntake');
+    await assert.rejects(source.event(id, 3, childRun), { status: 404 });
+  } finally {
+    await source.close();
   }
 });

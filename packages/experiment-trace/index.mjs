@@ -1,3 +1,4 @@
+import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
@@ -366,7 +367,15 @@ function assignIterations(rows) {
 }
 
 /** Project one fixed local simulation into a safe, deterministic behavioral trace. */
-export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations } = {}) {
+export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, issueIntake } = {}) {
+  if (scenario === ISSUE_INTAKE) {
+    const rows = issueIntakeRows(history, issueIntake);
+    const supported = issueIntake.report.status === 'passed';
+    return { scenario, workflow: 'issueTaskIntake', verdict: supported ? 'passed' : 'unsupported',
+      phase: supported ? (issueIntake.report.phaseAfterPublication ?? issueIntake.report.phase) : 'unsupported', buildIds: [],
+      historyStatus: supported ? 'available' : 'not-started', stateStatus: supported ? 'available' : 'not-started',
+      steps: rows.map(({ stage, outcome, eventId }) => ({ stage, outcome, eventId })) };
+  }
   const events = historyEvents(history);
   const historyAvailable = Array.isArray(events) && events.length > 0;
   const observedEvents = historyAvailable ? events : [];
@@ -424,10 +433,14 @@ function finalSemantic(projection) {
 
 /** Compare business semantics while ignoring temporal IDs, candidate hashes, timestamps, and Worker builds. */
 export function compareScenarios(previous, current) {
-  if (!previous || !current || previous.historyStatus !== 'available' || current.historyStatus !== 'available') {
+  const refusedIssueEntry = row => row?.scenario === ISSUE_INTAKE && row.verdict === 'unsupported' &&
+    row.historyStatus === 'not-started' && row.phase === 'unsupported' && row.steps?.length === 1 &&
+    row.steps[0].stage === 'issue-intake' && row.steps[0].outcome === 'unsupported';
+  const observedHistory = row => row?.historyStatus === 'available' || refusedIssueEntry(row);
+  if (!observedHistory(previous) || !observedHistory(current)) {
     return { status: 'incomparable', firstDifference: null, reason: 'history is missing or empty' };
   }
-  const observedState = projection => (projection.stateStatus === 'available' && projection.phase !== 'unknown') ||
+  const observedState = projection => refusedIssueEntry(projection) || (projection.stateStatus === 'available' && projection.phase !== 'unknown') ||
     (projection.scenario === 'merge-receipt-lost' && projection.observedRun?.status === 'RUNNING');
   if (!observedState(previous) || !observedState(current)) {
     return { status: 'incomparable', firstDifference: null, reason: 'final state is missing or unknown' };

@@ -137,6 +137,25 @@ async function fixture(t) {
   };
 }
 
+test('工单按仓库与启动事件绑定，可回读旧签收索引未列出的工单', async (t) => {
+  const { catalog, index, history, save, archive } = await fixture(t);
+  const attrs = history.events[0].workflowExecutionStartedEventAttributes;
+  const input = JSON.parse(Buffer.from(attrs.input.payloads[0].data, 'base64'));
+  attrs.input = payload({ ...input, issue: 78 });
+  await archive('history-final.json', history);
+  assert.equal((await catalog.read(workflowId)).issue, 78);
+  assert.equal((await catalog.event(workflowId, '1')).fields.issue, 78);
+  index.issue = 78;
+  await save();
+  assert.equal((await catalog.list())[0].issue, 78);
+  index.issue = 77;
+  await save();
+  await assert.rejects(catalog.read(workflowId), { status: 422 });
+  index.issue = '78';
+  await save();
+  await assert.rejects(catalog.list(), { status: 422 });
+});
+
 test('签收目录在无本机原件时按索引观察完成单，只返回公开字段', async (t) => {
   const { catalog, index, repository } = await fixture(t);
   assert.deepEqual(await catalog.list(), [

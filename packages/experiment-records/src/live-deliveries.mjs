@@ -8,6 +8,7 @@ import {
   temporalTimeline,
 } from './delivery-event.mjs';
 import { orderedTimeline } from './deliveries.mjs';
+import { intakePhases, registrationEvents } from './live-issue-registration.mjs';
 
 const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -46,6 +47,16 @@ function decode(value) {
 function inputFor(info, history, expectedId) {
   const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
   const input = decode(start?.input);
+  if (info.type === 'issueTaskIntake') {
+    if (!input || typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
+        typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
+        !Number.isSafeInteger(input.issue) || input.issue <= 0 || !HASH.test(input.profileDigest)) return null;
+    const key = createHash('sha256').update(input.repository.toLowerCase()).digest('hex').slice(0, 24);
+    const deliveryId = 'issue-' + input.issue + '-' + key;
+    return input.workflowId === deliveryId && deliveryId === expectedId && info.workflowId === deliveryId + '-intake' &&
+      info.taskQueue === 'xieshu-v2-' + info.workflowId && start?.workflowType?.name === info.type &&
+      start.taskQueue?.name === info.taskQueue ? input : null;
+  }
   const valid = info.workflowId === expectedId &&
     info.type === 'autoSinglePr' &&
     info.taskQueue === 'xieshu-v2-' + expectedId &&
@@ -53,6 +64,7 @@ function inputFor(info, history, expectedId) {
     start.taskQueue?.name === info.taskQueue &&
     input?.workflowId === expectedId &&
     typeof input.repository === 'string' && REPOSITORY.test(input.repository) &&
+    (input.issue === undefined || (Number.isSafeInteger(input.issue) && input.issue > 0)) &&
     typeof input.branch === 'string' && BRANCH.test(input.branch) &&
     typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
     typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
@@ -77,7 +89,8 @@ function safeRows(history) {
 }
 
 function runSummary(info) {
-  return { runId: info.runId, status: info.status.name, startedAt: timestamp(info.startTime) };
+  return { runId: info.runId, status: info.status.name, startedAt: timestamp(info.startTime),
+    ...(info.type === 'issueTaskIntake' && { registration: true }) };
 }
 
 function stateFromHistory(history) {
@@ -110,15 +123,14 @@ export function createLiveDeliverySource({
   async function executions(id) {
     return rpc(async () => {
       const candidates = [];
-      const query = id
-        ? `WorkflowId = '${id}' AND WorkflowType = 'autoSinglePr'`
-        : "WorkflowType = 'autoSinglePr'";
+      const types = "WorkflowType IN ('autoSinglePr', 'issueTaskIntake')";
+      const query = id ? `WorkflowId IN ('${id}', '${id}-intake') AND ${types}` : types;
       for await (const info of client.workflow.list({ query, pageSize: 100 })) {
         if (
-          info.type === 'autoSinglePr' &&
+          (info.type === 'autoSinglePr' || info.type === 'issueTaskIntake') &&
           info.taskQueue === 'xieshu-v2-' + info.workflowId &&
           WORKFLOW_ID.test(info.workflowId) &&
-          (!id || info.workflowId === id)
+          (!id || info.workflowId === id || (info.type === 'issueTaskIntake' && info.workflowId === id + '-intake'))
         ) candidates.push(info);
       }
       const rows = [];
@@ -135,8 +147,9 @@ export function createLiveDeliverySource({
               maximumPageSize: 1,
             });
             const history = JSON.parse(historyToJSON(response.history));
-            const input = inputFor(info, history, info.workflowId);
-            if (input) rows.push({ ...info, repository: input.repository });
+            const id = info.type === 'issueTaskIntake' ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
+            const input = inputFor(info, history, id);
+            if (input) rows.push({ ...info, deliveryId: id, repository: input.repository, issue: input.issue });
           } catch (error) {
             if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
           }
@@ -144,6 +157,10 @@ export function createLiveDeliverySource({
       }));
       return rows;
     });
+  }
+
+  function preferredRun(rows) {
+    return rows.find(row => row.type === 'autoSinglePr') ?? rows[0];
   }
 
   function latestFirst(rows) {
@@ -158,14 +175,14 @@ export function createLiveDeliverySource({
     const rows = latestFirst(await executions(id));
     const selected = requestedRunId
       ? rows.find((row) => row.runId === requestedRunId)
-      : rows[0];
+      : preferredRun(rows);
     if (!selected) throw problem(404, requestedRunId ? '没有此 Workflow Run' : '没有此交付');
     return { selected, rows };
   }
 
   async function load(id, requestedRunId, { queryState = true } = {}) {
     const { selected, rows } = await chosenRun(id, requestedRunId);
-    const handle = client.workflow.getHandle(id, selected.runId);
+    const handle = client.workflow.getHandle(selected.workflowId, selected.runId);
     const [description, rawHistory] = await rpc(() => Promise.all([
       handle.describe(),
       handle.fetchHistory(),
@@ -177,7 +194,7 @@ export function createLiveDeliverySource({
     let queryStatus = 'unavailable';
     if (description.status.name === 'RUNNING' && queryState) {
       try {
-        state = await rpc(() => handle.query('state'));
+        state = await rpc(() => handle.query(selected.type === 'issueTaskIntake' ? 'issueStatus' : 'state'));
         queryStatus = 'confirmed';
       } catch (error) {
         if (error.status !== 503) throw error;
@@ -193,24 +210,32 @@ export function createLiveDeliverySource({
     async list() {
       const grouped = new Map();
       for (const row of latestFirst(await executions())) {
-        const rows = grouped.get(row.workflowId) ?? [];
+        const rows = grouped.get(row.deliveryId) ?? [];
         rows.push(row);
-        grouped.set(row.workflowId, rows);
+        grouped.set(row.deliveryId, rows);
       }
-      return [...grouped.entries()].map(([id, rows]) => ({
-        workflowId: id,
-        runId: rows[0].runId,
-        evidenceSource: 'live',
-        status: rows[0].status.name,
-        startedAt: timestamp(rows[0].startTime),
-        repository: rows[0].repository,
-        runs: rows.map(runSummary),
-      }));
+      return [...grouped.entries()].map(([id, rows]) => {
+        const row = preferredRun(rows);
+        return { workflowId: id, ...runSummary(row), evidenceSource: 'live', repository: row.repository,
+          ...(row.issue !== undefined && { issue: row.issue }), runs: rows.map(runSummary) };
+      });
     },
 
     async read(workflowIdValue, runId) {
       const id = workflowId(workflowIdValue);
       const { selected, rows, description, history, input, state, queryStatus } = await load(id, runId);
+      if (selected.type === 'issueTaskIntake') {
+        const timeline = registrationEvents(history, input, decode);
+        const last = timeline.findLast(row => row.fields.phase);
+        const phase = description.status.name === 'RUNNING'
+          ? (intakePhases.has(state?.phase) ? state.phase : last?.fields.phase)
+          : null;
+        return { workflowId: id, temporalWorkflowId: selected.workflowId, runId: selected.runId, registration: true,
+          runs: rows.map(runSummary), repository: input.repository, targetBranch: input.baseBranch, issue: input.issue,
+          status: description.status.name, startedAt: timestamp(selected.startTime), phase, queryStatus,
+          evidenceSource: 'live', events: timeline.filter(row => row.highlighted).map(row => ({eventId: row.eventId, eventType: row.eventType, ...row.fields})),
+          eventCount: history.events.length, timeline: orderedTimeline(timeline), binding: null, pr: null };
+      }
       const projected = safeRows(history);
       const index = {
         repository: input.repository,
@@ -253,6 +278,7 @@ export function createLiveDeliverySource({
         repository: input.repository,
         targetBranch: input.baseBranch,
         binding: index.binding,
+        ...(input.issue !== undefined && { issue: input.issue }),
         status: description.status.name,
         startedAt: timestamp(selected.startTime),
         events: index.events,
@@ -282,6 +308,12 @@ export function createLiveDeliverySource({
       if (!/^[1-9]\d{0,15}$/.test(String(key)) || !Number.isSafeInteger(eventId))
         throw problem(404, '没有此交付事件');
       const loaded = await load(id, runId, { queryState: false });
+      if (loaded.selected.type === 'issueTaskIntake') {
+        const row = registrationEvents(loaded.history, loaded.input, decode).find(item => item.eventId === eventId);
+        if (!row) throw problem(404, '没有此登记事件');
+        return { key: row.key, eventId, eventType: row.eventType, fields: row.fields, time: row.time, source: 'live',
+          temporalWorkflowId: loaded.selected.workflowId, runId: loaded.selected.runId };
+      }
       const projected = safeRows(loaded.history);
       const detail = temporalEventDetail(loaded.history, { events: projected }, eventId);
       return {
