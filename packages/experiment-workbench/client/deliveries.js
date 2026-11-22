@@ -3,6 +3,8 @@
 const byId = (id) => document.getElementById(id);
 const fieldNames = {
   workflowType: "Workflow 类型",
+  writerHolderWorkspace: "持有者登记的工作树身份", writerRecordNumber: "资源账本编号", writerStatus: "写入权结果", writerReason: "写入权原因",
+  writerHolderTask: "当前持有任务", writerHolderSlice: "当前持有切片",
   activity: "Activity",
   scheduledEventId: "调度事件",
   acceptedEventId: "批准受理事件",

@@ -4,6 +4,8 @@ import { mkdtemp, readFile, rm, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
+import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
 
 const workflowId = 'pilot-workflow';
@@ -53,6 +55,8 @@ function input(commandRunner, overrides = {}) {
 }
 
 beforeEach(async () => {
+  originalEnv.XIESHU_WRITER_BINDING = process.env.XIESHU_WRITER_BINDING;
+  delete process.env.XIESHU_WRITER_BINDING;
   originalEnv.PILOT_WORKTREE = process.env.PILOT_WORKTREE;
   originalEnv.V2_RECEIPT_DIR = process.env.V2_RECEIPT_DIR;
   root = await mkdtemp(path.join(os.tmpdir(), 'xs-orca-adapter-'));
@@ -68,6 +72,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  if (originalEnv.XIESHU_WRITER_BINDING === undefined) delete process.env.XIESHU_WRITER_BINDING;
+  else process.env.XIESHU_WRITER_BINDING = originalEnv.XIESHU_WRITER_BINDING;
   if (originalEnv.PILOT_WORKTREE === undefined) delete process.env.PILOT_WORKTREE;
   else process.env.PILOT_WORKTREE = originalEnv.PILOT_WORKTREE;
   if (originalEnv.V2_RECEIPT_DIR === undefined) delete process.env.V2_RECEIPT_DIR;
@@ -355,4 +361,72 @@ test('legacy unattempted intents can still reserve their first transport exactly
   assert.equal(outcomes.filter(result => result.reason?.message.includes('unresolved')).length, 3);
   assert.equal(sends, 1);
   assert.ok(JSON.parse(await readFile(file, 'utf8')).attemptedAt);
+});
+
+test('delivery startup checks the current owner and fences released receipts without creating a legacy store', async t => {
+  const target = input();
+  const legacy = await bindDeliveryWriter(tree, target, {});
+  assert.equal(legacy.operationId, null);
+  await assert.rejects(readdir(path.join(tree, '.git', 'xieshu-v2')), {code: 'ENOENT'});
+
+  const store = await openWriterClaims(tree);
+  t.after(() => store.close());
+  const owner = {...target, gitDir: git(['rev-parse', '--absolute-git-dir']), sliceId: 'delivery',
+    operationId: 'issue-launch-1', scopeDigest: 'a'.repeat(64)};
+  store.acquire(owner);
+  await assert.rejects(bindDeliveryWriter(tree, target, {}), /写入权/);
+  store.beginLaunch(owner);
+  await assert.rejects(bindDeliveryWriter(tree, target, {}), /写入权/);
+  const writer = store.confirmLaunch(owner, sessionId);
+  const captured = await bindDeliveryWriter(tree, target, {writer});
+  assert.equal(captured.operationId, owner.operationId);
+  assert.deepEqual(await bindDeliveryWriter(tree, target, {}), captured);
+  for (const bad of [{sessionId: 'other'}, {workflowId: 'other'}, {workspaceIdentity: 'wt2:alias'}, {repository: 'other/repo'}]) {
+    await assert.rejects(bindDeliveryWriter(tree, {...target, ...bad}, {}), /写入权/);
+  }
+  for (const bad of [{operationId: 'other'}, {sliceId: 'other'}]) {
+    await assert.rejects(bindDeliveryWriter(tree, target, {writer: {...writer, holder: {...writer.holder, ...bad}}}), /写入权/);
+  }
+  store.release(owner);
+  await assert.rejects(bindDeliveryWriter(tree, target, {}), /写入权/);
+  await assert.rejects(bindDeliveryWriter(tree, target, {writer}), /写入权/);
+});
+
+test('feedback checks the active writer at send time after a legacy startup, release, and reassignment', async t => {
+  let sends = 0;
+  const fixture = cliFixture();
+  const target = input(async (exe, args, options) => {
+    if (args[0] !== 'orchestration') return fixture(exe, args, options);
+    sends++;
+    return JSON.stringify({result: {message: {id: 'msg_managed'}}});
+  });
+  const feedback = {key: 'failed', sha: head};
+  process.env.V2_RECEIPT_DIR = path.join(root, 'receipts');
+  process.env.XIESHU_WRITER_BINDING = JSON.stringify(await bindDeliveryWriter(tree, target, {}));
+  const store = await openWriterClaims(tree);
+  t.after(() => store.close());
+  const claim = {...target, gitDir: git(['rev-parse', '--absolute-git-dir']), sliceId: 'delivery',
+    operationId: 'issue-launch-1', scopeDigest: 'a'.repeat(64)};
+  store.acquire(claim);
+  await assert.rejects(sendFeedback(target, feedback), /写入权/);
+  store.beginLaunch(claim);
+  const writer = store.confirmLaunch(claim, sessionId);
+  await assert.rejects(sendFeedback(target, feedback), /写入权/);
+  assert.equal(sends, 0);
+  await assert.rejects(readdir(process.env.V2_RECEIPT_DIR), {code: 'ENOENT'});
+
+  process.env.XIESHU_WRITER_BINDING = JSON.stringify(await bindDeliveryWriter(tree, target, {writer}));
+  assert.deepEqual(await sendFeedback(target, feedback), {messageId: 'msg_managed'});
+  store.release(claim);
+  const next = {...claim, operationId: 'issue-launch-2', sliceId: 'next'};
+  store.acquire(next);
+  store.beginLaunch(next);
+  const currentWriter = store.confirmLaunch(next, sessionId);
+  await assert.rejects(bindDeliveryWriter(tree, target, {}), /释放记录/);
+  await assert.rejects(bindDeliveryWriter(tree, target, {writer}), /写入权/);
+  assert.equal((await bindDeliveryWriter(tree, target, {writer: currentWriter})).operationId, next.operationId);
+  await assert.rejects(sendFeedback(target, {...feedback, key: 'later'}), /写入权/);
+  // Existing transport evidence is still readable without issuing another send.
+  assert.deepEqual(await sendFeedback(target, feedback), {messageId: 'msg_managed'});
+  assert.equal(sends, 1);
 });

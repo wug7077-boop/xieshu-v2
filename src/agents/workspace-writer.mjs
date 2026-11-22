@@ -1,0 +1,125 @@
+import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { isValidBranch } from '../domain/project.mjs';
+import { command, check, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
+import { openWriterClaims } from './writer-claims.mjs';
+
+/** Resolve both sides from the local resource host. Paths and task-state directories are not lock keys. */
+export async function writerWorkspace(project, identity, run = command) {
+  check(typeof identity === 'string' && identity.startsWith('wt2:'), '需要 Orca 工作树的原生 identity');
+  const repo = await sourceRepo(project.repository, run);
+  const selector = 'identity:' + identity;
+  const { result: { worktree: tree } } = await orca(run, ['worktree', 'show', '--worktree', selector], repo.path);
+  check(tree?.identity?.key === identity && tree.id && tree.repoId === repo.id &&
+    tree.projectId === 'github:' + project.repository && path.isAbsolute(tree.path), '工作树不属于已绑定的 Orca 仓库');
+  const [sourceCommon, treeCommon, root, branch, gitDir] = await Promise.all([
+    run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], repo.path),
+    run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], tree.path),
+    run('git', ['rev-parse', '--show-toplevel'], tree.path),
+    run('git', ['branch', '--show-current'], tree.path),
+    run('git', ['rev-parse', '--absolute-git-dir'], tree.path),
+  ]);
+  const [sourceDir, treeDir, gitRoot, nativeRoot] = await Promise.all(
+    [sourceCommon.trimEnd(), treeCommon.trimEnd(), root.trimEnd(), tree.path].map(value => realpath(value)));
+  check(sourceDir === treeDir && gitRoot === nativeRoot && tree.branch === 'refs/heads/' + branch.trimEnd() &&
+    isValidBranch(branch.trimEnd()) && branch.trimEnd() !== project.baseBranch, 'Git 工作树、仓库或可写分支与 Orca 不符');
+  return {repo, tree, resource: {repository: project.repository, workspaceIdentity: identity, gitDir: gitDir.trimEnd()}};
+}
+
+async function attachedSessions(target, run) {
+  const { result } = await orca(run, ['agent', 'list', '--worktree', 'identity:' + target.resource.workspaceIdentity], target.repo.path);
+  check(Array.isArray(result.agents) && !result.truncated, '未能完整回读工作树的执行会话');
+  return result.agents;
+}
+
+export async function startWorkspaceWriter(target, owner, prompt, run = command) {
+  const claim = {...target.resource, ...owner, scopeDigest: createHash('sha256').update(prompt).digest('hex')};
+  const store = await openWriterClaims(target.repo.path);
+  try {
+    const held = store.acquire(claim);
+    if (!['acquired', 'resumed'].includes(held.status)) return held;
+    if (held.holder.launchState === 'reserved') {
+      let agents;
+      try { agents = await attachedSessions(target, run); }
+      catch { return store.note(claim, 'start', 'pending', 'session-list-unavailable'); }
+      if (agents.length) {
+        const { holder } = store.inspect(claim);
+        // A concurrent retry of this same operation may have crossed the launch boundary.
+        if (holder?.operationId !== claim.operationId || holder.launchState === 'reserved') {
+          return store.note(claim, 'start', 'busy', 'existing-session-attached');
+        }
+      }
+    }
+
+    const permit = store.beginLaunch(claim);
+    if (permit.status === 'reconcile') {
+      try {
+        const sessionId = await journaledSession(target.tree, target.repo.path, prompt, run);
+        return {...store.confirmLaunch(claim, sessionId), confirmationSource: 'orca-workspace-session-readback'};
+      } catch {
+        return store.note(claim, 'start', 'pending', 'launch-receipt-unconfirmed');
+      }
+    }
+    if (permit.status === 'confirmed') {
+      let agents;
+      try { agents = await attachedSessions(target, run); }
+      catch { return store.note(claim, 'start', 'pending', 'session-list-unavailable'); }
+      if (agents.length !== 1 || agents[0].orcaSessionId !== permit.holder.sessionId || agents[0].worktreeId !== target.tree.id) {
+        return store.note(claim, 'start', 'pending', 'confirmed-session-not-attached');
+      }
+      return {...permit, confirmationSource: 'confirmed-writer-claim'};
+    }
+    if (permit.status !== 'launch') return permit;
+    try {
+      const { result: launch } = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + claim.workspaceIdentity,
+        '--agent', 'claude', '--surface', 'chat', '--prompt', prompt], target.repo.path);
+      check(launch.worktreeId === target.tree.id && launch.outcome?.kind === 'structured' &&
+        sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '未确认可写会话的原生回执');
+      return {...store.confirmLaunch(claim, launch.outcome.sessionId), confirmationSource: 'orca-launch-receipt'};
+    } catch (error) {
+      if (error.operationId) store.rememberNativeOperation(claim, error.operationId);
+      return store.note(claim, 'start', 'pending', 'launch-receipt-unconfirmed');
+    }
+  } finally {
+    store.close();
+  }
+}
+
+export async function releaseWorkspaceWriter(target, owner, run = command) {
+  const claim = {...target.resource, ...owner};
+  const store = await openWriterClaims(target.repo.path);
+  try {
+    const {holder} = store.inspect(claim);
+    if (holder && holder.operationId === owner.operationId && holder.sliceId === owner.sliceId &&
+        holder.workflowId === owner.workflowId && holder.launchState === 'confirmed') {
+      let agents;
+      try { agents = await attachedSessions(target, run); }
+      catch { return store.note(claim, 'release', 'pending', 'session-list-unavailable'); }
+      if (agents.some(agent => agent.orcaSessionId === holder.sessionId)) {
+        return store.note(claim, 'release', 'busy', 'session-still-attached');
+      }
+      if (agents.length) return store.note(claim, 'release', 'busy', 'existing-session-attached');
+      // A temporarily empty inventory alone cannot prove the original writer is detached.
+      try {
+        const { result } = await orca(run, ['agent', 'show', 'orca_session_id:' + holder.sessionId], target.repo.path);
+        check(result.orcaSessionId === holder.sessionId && Array.isArray(result.places), '缺少原会话位置');
+        if (result.places.length) return store.note(claim, 'release', 'busy', 'session-still-attached');
+      } catch {
+        return store.note(claim, 'release', 'pending', 'session-location-unavailable');
+      }
+    }
+    return store.release(claim, holder);
+  } finally {
+    store.close();
+  }
+}
+
+export async function writerStatus(target) {
+  const store = await openWriterClaims(target.repo.path);
+  try {
+    return {...store.inspect(target.resource), events: store.events(target.resource)};
+  } finally {
+    store.close();
+  }
+}

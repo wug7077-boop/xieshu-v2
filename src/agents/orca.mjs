@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
 
 const execFileAsync = promisify(execFile);
 const SHA = /^[a-f0-9]{40}$/;
@@ -277,6 +278,9 @@ export async function sendFeedback(input, receipt) {
   const operation = feedbackOperation(input, receipt);
   let record = await readIntent(input, operation);
   let reserved = false;
+  if (!record || (record.state === 'pending' && !record.attemptedAt)) {
+    await checkFeedbackWriter(target.worktree.path, input);
+  }
   if (!record) {
     const now = new Date().toISOString();
     record = {
@@ -304,6 +308,7 @@ export async function sendFeedback(input, receipt) {
   }
 
   // The initial intent remains pending if the send fails. A late error cannot roll back a matched receipt.
+  await checkFeedbackWriter(target.worktree.path, input);
   const result = parseJson(await run(input, cliPath(), ['orchestration', 'send', '--to', target.session,
     '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full']), 'orca orchestration send');
   const id = messageId(result);

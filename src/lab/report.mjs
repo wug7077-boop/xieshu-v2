@@ -1,5 +1,6 @@
 const names = {
   'issue-worktree-intake':'工单绑定工作树',
+  'writer-contention':'工作树写入排他',
   'publish-green':'候选首次通过',
   'publish-repair':'失败后修复',
   'publish-duplicate':'重复回报同一候选',
@@ -11,6 +12,12 @@ const names = {
   'publish-repair-readback':'返修发布回读延迟',
 };
 const labels = {
+  "writer-unsupported": "该版本尚无写入权入口", "writer-independent": "分别申请独立工作树", "both-held": "两棵树各有持有者",
+  "writer-race-granted": "胜方取得写入权", "writer-race-denied": "拒绝竞争者", "writer-held": "已取得写入权",
+  "writer-pending": "原会话待核对", "writer-resume": "重启接回原会话", "writer-resumed": "已恢复持有", "writer-resume-denied": "重启后复核写入权",
+  "writer-busy": "已被占用", "writer-invalid-release": "核对释放身份", "writer-denied": "拒绝释放",
+  "writer-release": "原持有者释放", "writer-released": "已释放", "writer-successor": "新持有者接管",
+  "writer-transferred": "写入权已移交", "writer-stale-release": "回读旧释放请求", "writer-protected": "保留新持有者",
   unsupported:'该版本尚无工单入口', 'issue-intake':'从工单发起任务', 'issue-workspace-plan':'登记创建操作',
   'issue-workspace-launch':'创建工作树', 'issue-workspace-recovery':'回读原工作树', 'issue-delivery-start':'接回原交付任务',
   registered:'已登记', planned:'已记录计划', bound:'已绑定', 'receipt-lost':'回执丢失',
@@ -52,7 +59,7 @@ function timeline(row) {
   if (!row) return '<p>尚无场景记录。</p>';
   const steps = (row.steps ?? []).map(step =>
     '<li><span>' + display(step.stage) + ' · ' + display(step.outcome) + '</span> <small>' +
-    (step.eventId ? '事件 ' + text(step.eventId) : '') + '</small></li>').join('');
+    (step.eventId ? text(String(step.eventId).replace(/^ledger-/, '账本 #').replace(/^cli-/, 'CLI #').replace(/^(?=\d)/, '事件 ')) : '') + '</small></li>').join('');
   return '<p>' + display(row.verdict) + ' · <code>' + text(row.observedRun?.status === 'RUNNING' ? 'Run 仍在运行，业务阶段未取得' : row.phase) + '</code></p>' +
     (row.reason ? '<p>' + text(row.reason) + '</p>' : '') + '<ol>' + steps + '</ol>';
 }
@@ -94,5 +101,5 @@ export function renderReport(manifest) {
 
 ${manifest.baseSelection ? '<p>对照来源 · ' + display(manifest.baseSelection) + '</p>' : ''}<table><thead><tr><th>版本</th><th>产品提交</th><th>试验</th><th>流程文件摘要 / 说明</th></tr></thead><tbody>${revisions}</tbody></table>
 ${manifest.reason ? '<p>' + text(manifest.reason) + '</p>' : ''}<h2>场景轨迹</h2>${scenarios}
-<footer class="meta">事件编号仅在对应版本、对应场景的历史内有效。试验驱动提交 <code>${text(manifest.experimentCommit)}</code>。<br>${text(manifest.temporal ?? '')} · Node ${text(manifest.node)}</footer></main></html>`;
+<footer class="meta">编号仅在对应版本、场景及其证据来源内有效。试验驱动提交 <code>${text(manifest.experimentCommit)}</code>。<br>${text(manifest.temporal ?? '')} · Node ${text(manifest.node)}</footer></main></html>`;
 }

@@ -1,3 +1,5 @@
+export { writerEvidence } from './writer-contention.mjs';
+import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
@@ -367,7 +369,14 @@ function assignIterations(rows) {
 }
 
 /** Project one fixed local simulation into a safe, deterministic behavioral trace. */
-export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, issueIntake } = {}) {
+export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, issueIntake, writerContention } = {}) {
+  if (scenario === WRITER_CONTENTION) {
+    const {phase, steps} = writerTrace(writerContention);
+    const supported = phase !== 'writer-unsupported';
+    return { scenario, verdict: supported ? 'passed' : 'writer-unsupported', phase, buildIds: [],
+      historyStatus: 'not-applicable', evidenceSource: supported ? 'writer-ledger' : 'writer-cli',
+      stateStatus: 'available', steps: steps.map(({stage, outcome, eventId}) => ({stage, outcome, eventId})) };
+  }
   if (scenario === ISSUE_INTAKE) {
     const rows = issueIntakeRows(history, issueIntake);
     const supported = issueIntake.report.status === 'passed';
@@ -436,7 +445,8 @@ export function compareScenarios(previous, current) {
   const refusedIssueEntry = row => row?.scenario === ISSUE_INTAKE && row.verdict === 'unsupported' &&
     row.historyStatus === 'not-started' && row.phase === 'unsupported' && row.steps?.length === 1 &&
     row.steps[0].stage === 'issue-intake' && row.steps[0].outcome === 'unsupported';
-  const observedHistory = row => row?.historyStatus === 'available' || refusedIssueEntry(row);
+  const observedHistory = row => row?.historyStatus === 'available' || refusedIssueEntry(row) ||
+    (row?.scenario === WRITER_CONTENTION && ['writer-cli', 'writer-ledger'].includes(row.evidenceSource));
   if (!observedHistory(previous) || !observedHistory(current)) {
     return { status: 'incomparable', firstDifference: null, reason: 'history is missing or empty' };
   }

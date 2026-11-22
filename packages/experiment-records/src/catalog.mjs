@@ -1,3 +1,4 @@
+import { writerEvidence } from '@xieshu-v2/experiment-trace';
 import { createHash } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -8,7 +9,7 @@ const execFile = promisify(execFileCallback);
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const SIDES = new Set(['base', 'candidate']);
-const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake']);
+const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake', 'writer-contention']);
 const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -183,12 +184,20 @@ export function createCatalog({ roots = [], repository } = {}) {
       recoveryObservations: value.recoveryObservations,
       duplicateReadObservation: value.duplicateReadObservation,
       issueIntake: value.issueIntake,
+      writerContention: value.writerContention,
     };
   }
 
   async function event(key, side, scenario, eventId) {
-    if (!SIDES.has(side) || !SCENARIOS.has(scenario) || !/^[0-9]{1,12}$/.test(String(eventId))) throw httpError(404, 'event not found');
+    const writer = scenario === 'writer-contention';
+    const validId = writer ? /^(?:ledger-[1-9]\d{0,12}|(?:cli|transport)-[1-9]\d{0,8})$/ : /^[0-9]{1,12}$/;
+    if (!SIDES.has(side) || !SCENARIOS.has(scenario) || !validId.test(String(eventId))) throw httpError(404, 'event not found');
     const { capture } = await loadCapture(key, side, scenario);
+    if (writer) {
+      const event = writerEvidence(capture?.writerContention ?? {}, eventId);
+      if (!event) throw httpError(404, '写入权来源记录不存在');
+      return {event};
+    }
     const history = capture?.history;
     if (!Array.isArray(history?.events)) throw httpError(409, 'capture history is unavailable');
     const source = history.events.find(item => String(item?.eventId) === String(eventId));

@@ -100,6 +100,12 @@ const labels = {
   "repair-budget-exhausted": "返修次数用尽",
   stale: "已过期",
   "final-state": "最终状态",
+  "writer-unsupported": "该版本尚无写入权入口", "writer-independent": "分别申请独立工作树", "both-held": "两棵树各有持有者",
+  "writer-race-granted": "胜方取得写入权", "writer-race-denied": "拒绝竞争者", "writer-held": "已取得写入权",
+  "writer-pending": "原会话待核对", "writer-resume": "重启接回原会话", "writer-resumed": "已恢复持有", "writer-resume-denied": "重启后复核写入权",
+  "writer-busy": "已被占用", "writer-invalid-release": "核对释放身份", "writer-denied": "拒绝释放",
+  "writer-release": "原持有者释放", "writer-released": "已释放", "writer-successor": "新持有者接管",
+  "writer-transferred": "写入权已移交", "writer-stale-release": "回读旧释放请求", "writer-protected": "保留新持有者",
   unsupported: "该版本尚无工单入口",
   "issue-intake": "从工单发起任务",
   "issue-workspace-plan": "登记创建操作",
@@ -533,7 +539,7 @@ function renderComparison() {
         const index = differenceRow(side);
         const row = state.layers[side]?.data?.rows?.[index];
         if (row) {
-          const link = el("button", "scenario-difference-link", "查看事件 #" + row.eventId);
+          const link = el("button", "scenario-difference-link", "查看事件 " + evidenceId(row.eventId));
           link.type = "button";
           link.addEventListener("click", () => {
             revealStep(row);
@@ -564,7 +570,7 @@ function renderComparison() {
         "small",
         "",
         c?.status === "same"
-          ? "本次比较未发现业务步骤或终态差异；Temporal 调度和子步骤详情可在下方并排查看。"
+          ? "本次比较未发现业务步骤或终态差异，执行细节可在下方并排查看。"
           : !previous || !current ? "至少一侧缺少此场景记录。"
           : "选择其他场景或查看下方步骤。",
       ),
@@ -624,7 +630,17 @@ async function readLayers() {
     }),
   );
 }
+function evidenceId(id) {
+  if (id == null) return "—";
+  if (String(id).startsWith("ledger-")) return "账本 #" + id.slice(7);
+  if (String(id).startsWith("transport-")) return "传输 #" + id.slice(10);
+  if (String(id).startsWith("cli-")) return "CLI #" + id.slice(4);
+  return "#" + id;
+}
+
 function evidenceLabel(row, coverage) {
+  if (row.evidence === "writer-ledger") return "Git 仓库共享 SQLite 写入账本";
+  if (row.evidence === "writer-cli") return "实际 CLI 调用";
   if (row.evidence === "intake") return "Temporal 历史与试验传输账本";
   if (row.evidence === "cli") return "实际 CLI 调用与传输账本";
   if (row.evidence === "adapter") return "实际执行的适配器/规则 · 外部响应模拟";
@@ -649,6 +665,17 @@ function sideSteps(side) {
     : null;
 }
 function groupRowsBySteps(rows, steps) {
+  if (rows.some(row => row.evidence === "writer-ledger" || row.evidence === "writer-cli")) {
+    // The acceptance checkpoints are stable; the ledger also retains concurrent actions between them.
+    const groups = steps.map((step, index) => ({step, index, rows: []}));
+    const atCheckpoint = new Map(groups.map(group => [group.step.eventId, group]));
+    let group = groups.at(-1);
+    for (let index = rows.length - 1; index >= 0; index--) {
+      group = atCheckpoint.get(rows[index].eventId) ?? group;
+      group.rows.unshift({row: rows[index], index});
+    }
+    return groups;
+  }
   // Each step carries its result event; rows before the next step's start
   // (scheduling, starting, workflow tasks) belong to that step.
   const bounds = steps.map((step) => {
@@ -810,6 +837,7 @@ function renderDiffSummary(diff) {
   return box;
 }
 function renderTimelines() {
+  $("technical-label").textContent = state.scenario === "writer-contention" ? "展开全部资源账本事件" : "展开引擎内部调度";
   const diff = timelineDiff();
   const panels = ["base", "candidate"].map((side) => {
     const entry = state.layers[side];
@@ -826,11 +854,13 @@ function renderTimelines() {
     titleBox.append(el("h3", "", title));
     if (data?.coverage === "cli")
       titleBox.append(el("p", "coverage", "已实测 CLI 拒绝入口，未启动 Workflow"));
+    else if (data?.coverage === "writer")
+      titleBox.append(el("p", "coverage", data.phase === "writer-unsupported" ? "实际 CLI 拒绝启动，传输侧记录为零" : "共享 SQLite 写入账本、CLI 与模拟 Orca 传输记录"));
     else if (data?.coverage === "summary")
       titleBox.append(el("p", "coverage", "仅有摘要，未包含完整执行历史"));
     else if (data?.coverage === "history")
       titleBox.append(el("p", "coverage", "完整历史投影"));
-    head.append(titleBox, el("span", "phase", data?.observedRun?.status === "RUNNING" ? "Run 仍在运行，业务阶段未取得" : data?.phase === "unsupported" ? "入口未支持" : data?.phase || ""));
+    head.append(titleBox, el("span", "phase", data?.observedRun?.status === "RUNNING" ? "Run 仍在运行，业务阶段未取得" : data?.phase === "unsupported" ? "入口未支持" : (data?.coverage === "writer" ? name(data.phase) : data?.phase) || ""));
     panel.append(head);
     if (missingSide(side)) {
       panel.append(el("p", "timeline-message", "此轮没有该场景记录。"));
@@ -900,7 +930,7 @@ function renderTimelines() {
         ),
         text,
         eventStatus(data.display?.[index] ?? unknownStatus),
-        el("span", "step-event", row.eventId != null ? "#" + row.eventId : "—"),
+        el("span", "step-event", evidenceId(row.eventId)),
         el("span", "step-chevron", "›"),
       );
       button.addEventListener("click", () => selectStep(side, index));
@@ -1236,8 +1266,11 @@ function renderDetail() {
       coverage: data.coverage,
       source: data.source,
       evidenceLabel: evidenceLabel(row, data.coverage),
+      evidenceId,
+      rawResource: data.coverage === "writer" && data.source === "capture"
+        ? (id) => rawEvent(side, id) : null,
       sideLabel: title,
-      eventLabel: row.eventId == null || row.eventId === "" ? `步骤 ${index + 1}` : `#${row.eventId}`,
+      eventLabel: row.eventId == null || row.eventId === "" ? `步骤 ${index + 1}` : evidenceId(row.eventId),
       returnToStep: () => returnToStep(row),
       canOpenRelated: (id) => eventIndexes.has(String(id)),
       openRelated: (id) => {
@@ -1294,20 +1327,9 @@ function renderDetail() {
     el("summary", "", "查看投影 JSON"),
     el("pre", "", JSON.stringify(row, null, 2)),
   );
-  const eventIds = [...new Set([row.eventId, ...(row.relatedEventIds ?? [])]
+  const eventIds = [...new Set([row.eventId, ...(row.relatedEventIds ?? []), ...(row.sourceRefs ?? [])]
     .filter((id) => id != null).map(String))];
-  const events = eventIds.map((id) => {
-    const event = el("details", "raw-detail");
-    const raw = el("pre", "", "展开后回读事件。");
-    event.append(el("summary", "", `回读 Temporal 事件 #${id}`), raw);
-    event.addEventListener("toggle", () => {
-      if (event.open && !event.dataset.requested) {
-        event.dataset.requested = "true";
-        loadEvent(side, id, raw);
-      }
-    });
-    return event;
-  });
+  const events = eventIds.map(id => rawEvent(side, id));
   replace(box, head, fields, substeps, projection, ...events);
 }
 $("detail-modes").addEventListener("click", (event) => {
@@ -1345,8 +1367,22 @@ function selectStep(side, index, focusTimeline = false) {
   detail.focus({ preventScroll: true });
   detail.scrollIntoView({ block: "start", behavior: "auto" });
 }
+function rawEvent(side, id) {
+  const element = el("details", "raw-detail");
+  const output = el("pre", "", "展开后回读记录。");
+  const label = state.scenario === "writer-contention" ? evidenceId(id) : "Temporal 事件 #" + id;
+  element.append(el("summary", "", "回读 " + label), output);
+  element.addEventListener("toggle", () => {
+    if (element.open && !element.dataset.requested) {
+      element.dataset.requested = "true";
+      loadEvent(side, id, output);
+    }
+  });
+  return element;
+}
 async function loadEvent(side, eventId, output) {
   const token = state.eventRequest;
+  const sourceName = state.scenario === "writer-contention" ? "写入权来源记录" : "Temporal 事件";
   const target = sideTarget(side);
   const source = state.runs.find((run) => run.key === target.key)?.source;
   if (
@@ -1355,11 +1391,11 @@ async function loadEvent(side, eventId, output) {
   ) {
     output.textContent =
       source === "archive"
-        ? "归档记录无法回读 Temporal 事件，可查看上方摘要与投影。"
-        : "此轮次没有可回读的 Temporal 事件。";
+        ? `归档记录无法回读${sourceName}，可查看上方摘要与投影。`
+        : `此轮次没有可回读的${sourceName}。`;
     return;
   }
-  output.textContent = "正在回读 Temporal 事件…";
+  output.textContent = "正在回读" + sourceName + "…";
   try {
     const result = await get(
       [
@@ -1376,11 +1412,11 @@ async function loadEvent(side, eventId, output) {
     if (token !== state.eventRequest) return;
     output.textContent = result.event
       ? JSON.stringify(result.event, null, 2)
-      : "没有找到可回读的 Temporal 事件。";
+      : "没有找到可回读的" + sourceName + "。";
   } catch (error) {
     if (token !== state.eventRequest) return;
     output.textContent =
-      "Temporal 事件回读不可用：" + error.message + "。可能没有捕获原始记录。";
+      sourceName + "回读不可用：" + error.message + "。可能没有捕获原始记录。";
   }
 }
 $("layer-filters").addEventListener("click", (event) => {

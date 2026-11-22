@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm, symlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+
+const exec = promisify(execFile);
+const firstTemplate = {
+  repository: 'example/issue', workspaceIdentity: 'wt2:local:1',
+  workflowId: 'issue-3', sliceId: 'A', operationId: 'first-start', scopeDigest: 'a'.repeat(64),
+};
+const secondTemplate = { ...firstTemplate, workflowId: 'issue-4', sliceId: 'B', operationId: 'second-start', scopeDigest: 'b'.repeat(64) };
+
+async function repository(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'writer-claims-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'repo');
+  await exec('git', ['init', '--quiet', '-b', 'main', source]);
+  await exec('git', ['-C', source, '-c', 'user.name=test', '-c', 'user.email=example@test.invalid',
+    'commit', '--quiet', '--allow-empty', '-m', 'initial']);
+  const checkout = path.join(root, 'second-checkout');
+  await exec('git', ['-C', source, 'worktree', 'add', '--quiet', '--detach', checkout]);
+  const gitDir = async cwd => (await exec('git', ['rev-parse', '--absolute-git-dir'], {cwd})).stdout.trimEnd();
+  const [sourceGitDir, checkoutGitDir] = await Promise.all([gitDir(source), gitDir(checkout)]);
+  return {root, source, checkout, sourceGitDir, checkoutGitDir};
+}
+
+// The IPC barrier releases both contenders before either process opens the store.
+const contenderProgram = `
+  import {openWriterClaims} from ${JSON.stringify(new URL('../src/agents/writer-claims.mjs', import.meta.url).href)};
+  const [repo, raw] = process.argv.slice(1);
+  const claim = JSON.parse(raw);
+  process.once('message', async () => {
+    const store = await openWriterClaims(repo);
+    const acquired = store.acquire(claim);
+    const launch = acquired.status === 'acquired' ? store.beginLaunch(claim).status : null;
+    process.send({acquired, launch});
+    // Keep the writer alive. The test hard-stops both processes without a release.
+    setInterval(() => {}, 10000);
+  });
+  process.send('ready');
+`;
+
+async function contender(t, repo, claim) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', contenderProgram, repo, JSON.stringify(claim)], {
+    env: { ...process.env, XIESHU_STATE_DIR: path.join(repo, 'arbitrary-task-state') },
+    stdio: ['ignore','ignore','pipe','ipc'],
+  });
+  let err = '';
+  child.stderr.on('data', data => { err += data; });
+  const ended = once(child, 'exit');
+  t.after(async () => { child.kill('SIGKILL'); await ended; });
+  function receive() {
+    return Promise.race([once(child, 'message').then(([value]) => value),
+      ended.then(() => { throw Error('contender exited early: ' + err); })]);
+  }
+  assert.equal(await receive(), 'ready');
+  return { async start() { const response = receive(); child.send('go'); return response; },
+    async kill() { child.kill('SIGKILL'); await ended; } };
+}
+
+test('independent processes share a Git-side claim across checkouts, crash and explicit release', {timeout: 30_000}, async t => {
+  const {source, checkout, sourceGitDir} = await repository(t);
+  const first = { ...firstTemplate, gitDir: sourceGitDir };
+  const second = { ...secondTemplate, gitDir: sourceGitDir };
+  const workers = await Promise.all([contender(t,source,first), contender(t,checkout,second)]);
+  const results = await Promise.all(workers.map(worker => worker.start()));
+  assert.deepEqual(results.map(r => r.acquired.status).sort(), ['acquired','busy']);
+  const winnerIndex = results.findIndex(r => r.launch === 'launch');
+  assert.ok(winnerIndex >= 0);
+  const [winner,loser] = winnerIndex === 0 ? [first,second] : [second,first];
+  assert.equal(results[1-winnerIndex].acquired.holder.operationId, winner.operationId);
+  await Promise.all(workers.map(worker => worker.kill()));
+  const restarted = await openWriterClaims(checkout);
+  try {
+    assert.equal(restarted.acquire(loser).status, 'busy');
+    assert.equal(restarted.acquire(winner).status, 'resumed');
+    assert.equal(restarted.beginLaunch(winner).status, 'reconcile');
+    assert.equal(restarted.release(winner).reason, 'launch-receipt-unconfirmed');
+    assert.equal(restarted.rememberNativeOperation(winner, 'native-start').status, 'remembered');
+    assert.equal(restarted.confirmLaunch(winner, 'the-original-session').status, 'confirmed');
+    assert.equal(restarted.beginLaunch(winner).status, 'confirmed');
+    assert.equal(restarted.release(winner).status, 'released');
+    assert.equal(restarted.acquire(loser).status, 'acquired');
+    assert.equal(restarted.release(winner).status, 'already-released');
+    assert.equal(restarted.acquire(winner).status, 'stale');
+    assert.equal(restarted.confirmLaunch(winner, 'late').status, 'stale');
+    assert.equal(restarted.inspect(first).holder.operationId, loser.operationId);
+    const ledger = restarted.events(first);
+    const refusal = ledger.find(event => event.status === 'busy');
+    assert.equal(refusal.reason, 'worktree-held');
+    assert.equal(refusal.requester.workflowId, loser.workflowId);
+    assert.equal(refusal.holder.workflowId, winner.workflowId);
+    assert.equal(ledger.filter(event => event.status === 'launch').length, 1);
+    assert.equal(ledger.at(-1).holder.operationId, loser.operationId);
+    assert.deepEqual(ledger.map(row => row.eventId), ledger.map(row => row.eventId).toSorted((a,b) => a-b));
+  } finally { restarted.close(); }
+});
+
+test('an operation fixes its worktree, owner, scope and session; independent trees can proceed', async t => {
+  const {source, sourceGitDir, checkoutGitDir} = await repository(t);
+  const first = { ...firstTemplate, gitDir: sourceGitDir };
+  const second = { ...secondTemplate, gitDir: sourceGitDir };
+  const store = await openWriterClaims(source);
+  try {
+    const otherTree = { ...second, workspaceIdentity: 'wt2:local:2', gitDir: checkoutGitDir };
+    const reserved = store.acquire(first);
+    assert.equal(reserved.status, 'acquired');
+    assert.equal(store.acquire(otherTree).status, 'acquired');
+    assert.equal(store.acquire({ ...first, repository: 'EXAMPLE/ISSUE' }).status, 'resumed');
+    assert.equal(store.acquire({ ...first, scopeDigest: second.scopeDigest }).reason, 'scope-mismatch');
+    assert.equal(store.acquire({ ...first, workspaceIdentity: otherTree.workspaceIdentity }).reason, 'operation-binding-mismatch');
+    assert.equal(store.release({ ...first, sliceId: 'B' }).status, 'conflict');
+    assert.equal(store.confirmLaunch(first, 'session-A').reason, 'launch-not-attempted');
+    assert.equal(store.beginLaunch(first).status, 'launch');
+    assert.equal(store.beginLaunch(otherTree).status, 'launch');
+    assert.equal(store.rememberNativeOperation(first, 'native-key').status, 'remembered');
+    assert.equal(store.rememberNativeOperation(first, 'other-key').status, 'conflict');
+    assert.equal(store.confirmLaunch(first, 'session-A').status, 'confirmed');
+    assert.equal(store.confirmLaunch(first, 'changed-session').status, 'conflict');
+    assert.equal(store.inspect(first).holder.sessionId, 'session-A');
+    const staleObservation = store.release(first, reserved.holder);
+    assert.equal(staleObservation.status, 'pending');
+    assert.equal(staleObservation.reason, 'owner-state-changed');
+    assert.equal(staleObservation.holder.sessionId, 'session-A');
+    const note = store.note(first, 'release', 'busy', 'session-still-attached');
+    assert.equal(note.holder.sessionId, 'session-A');
+    assert.equal(store.events(first).at(-1).reason, 'session-still-attached');
+    assert.throws(() => store.note(first, 'release', 'released', 'session-attached'));
+    assert.equal(store.inspect(first).status, 'held');
+    assert.equal(store.confirmLaunch(otherTree, 'session-B').status, 'confirmed');
+    assert.equal(store.release(first, note.holder).status, 'released');
+    assert.equal(store.inspect(first).status, 'free');
+    assert.equal(store.inspect(otherTree).holder.sessionId, 'session-B');
+  } finally { store.close(); }
+});
+
+test('two native identities for one physical worktree contend even through a symlink', {timeout: 30_000}, async t => {
+  const {root, source, checkout, sourceGitDir, checkoutGitDir} = await repository(t);
+  const alias = path.join(root, 'alias-to-worktree-git-dir');
+  await symlink(checkoutGitDir, alias, 'dir');
+  const claims = [
+    {...firstTemplate, gitDir: checkoutGitDir},
+    {...secondTemplate, workspaceIdentity: 'wt2:local:alias', gitDir: alias},
+  ];
+  const contenders = await Promise.all([contender(t,source,claims[0]), contender(t,checkout,claims[1])]);
+  const results = await Promise.all(contenders.map(worker => worker.start()));
+  assert.deepEqual(results.map(r => r.acquired.status).sort(), ['acquired','busy']);
+  const winnerIndex = results.findIndex(r => r.launch === 'launch');
+  const winner = claims[winnerIndex];
+  const loser = claims[1-winnerIndex];
+  const refusal = results[1-winnerIndex].acquired;
+  assert.equal(refusal.reason, 'physical-worktree-held');
+  assert.equal(refusal.workspaceIdentity, loser.workspaceIdentity);
+  assert.equal(refusal.holder.workspaceIdentity, winner.workspaceIdentity);
+  assert.equal(refusal.gitDirKey, refusal.holder.gitDirKey);
+  await Promise.all(contenders.map(worker => worker.kill()));
+
+  const store = await openWriterClaims(source);
+  try {
+    assert.equal(store.inspect(loser).holder.operationId, winner.operationId);
+    assert.deepEqual(store.events(loser), store.events(winner));
+    assert.equal(store.acquire({...winner, gitDir: sourceGitDir}).reason, 'operation-binding-mismatch');
+    store.confirmLaunch(winner, 'original');
+    assert.equal(store.release(winner, store.inspect(winner).holder).status, 'released');
+    assert.equal(store.acquire(loser).status, 'acquired');
+    assert.equal(store.release(winner).status, 'already-released');
+    assert.equal(store.inspect(winner).holder.workspaceIdentity, loser.workspaceIdentity);
+    assert.throws(() => store.acquire({...firstTemplate, gitDir: root}), /共享仓库不符/);
+  } finally { store.close(); }
+});

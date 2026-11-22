@@ -61,10 +61,18 @@ export function issueIntakeRows(history, observation) {
     input.repository === repository && typeof input.branch === 'string' && /^[a-z0-9][a-z0-9._/-]{0,199}$/i.test(input.branch) &&
     /^[a-f0-9]{40}$/.test(input.baseSha),
     '同一登记操作的回读和子 Workflow');
-  requireProof(requests.length === 1 && requests[0].issue === issue && requests[0].agent === 'claude' &&
+  requireProof(requests.length === 1 && requests[0].issue === issue && requests[0].branch === input.branch &&
     creates.length === 1 && creates[0].sessionId === input.sessionId && creates[0].identity === input.workspaceIdentity &&
-    creates[0].head === input.baseSha && report.advancedHead !== input.baseSha &&
+    transport.indexOf(requests[0]) < transport.indexOf(creates[0]) && creates[0].head === input.baseSha && report.advancedHead !== input.baseSha &&
     report.duplicateBinding?.workspace === input.workspaceIdentity, '唯一一次创建和重复启动绑定');
+  const launches = transport.filter(row => row.action === 'agent-launch-request');
+  const protocol = planned.result.writerProtocol;
+  const combined = protocol === undefined && requests[0].agent === 'claude' && launches.length === 0;
+  const separate = protocol === 1 && requests[0].agent === null && launches.length === 1 &&
+    launches[0].agent === 'claude' && launches[0].surface === 'chat' &&
+    launches[0].worktreeSelector === 'identity:' + input.workspaceIdentity &&
+    transport.indexOf(requests[0]) < transport.indexOf(launches[0]) && transport.indexOf(launches[0]) < transport.indexOf(creates[0]);
+  requireProof(combined || separate, '原工作树上唯一一次 Claude 会话启动请求');
   requireProof(report.concurrentRegistrations?.length === 2 &&
     report.concurrentRegistrations.every(row => row.registration === report.registration.id), '两次并发请求指向同一登记');
   const checkpoint = report.initialReadCheckpointEvent;
@@ -101,8 +109,10 @@ export function issueIntakeRows(history, observation) {
     step(planned.event, 'domain', 'issue-workspace-plan', '记录工作树创建操作', 'planned',
       '先记录工作树、分支和起始提交的创建计划，再发出 Orca 请求。', issueRef, { initialHead: input.baseSha }, [start, planned.schedule]),
     step(launch.event, 'pattern', 'issue-workspace-launch', '创建已生效，进程丢失回执', 'receipt-lost',
-      '模拟 Orca 收到一次创建请求，创建工作树和会话。两个 CLI 进程在回执返回前终止，Temporal 记录创建活动超时。',
-      issueRef, { createCount: 1, sessionCount: 1 }, [launch.schedule]),
+      (combined ? '模拟 Orca 收到一次建树请求，随请求启动一个 Claude 会话。' :
+        '模拟 Orca 收到一次单独建树请求，再收到一次面向该树的 Claude 会话启动请求。') +
+        '两个 CLI 进程在会话回执返回前终止，Temporal 记录创建活动超时。',
+      issueRef, { createCount: requests.length, sessionCount: creates.length, agent: 'claude', separateLaunchRequests: launches.length }, [launch.schedule]),
     step(recovered.event, 'pattern', 'issue-workspace-recovery', '只读找回工作树和会话', 'bound',
       '新进程核对原操作、工单和原会话。即使工作树已产生新提交，仍以原始建树提交作为交付起点。',
       { issue, initialHead: input.baseSha }, { createCount: 1, branch: input.branch }, [launch.event, recovered.schedule]),

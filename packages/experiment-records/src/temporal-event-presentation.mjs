@@ -3,6 +3,8 @@ const CHECK = '检查与批准';
 const MERGE = '合并与终态';
 
 const appearances = {
+  '已拒绝': ['⊘', 'danger'], '已恢复': ['↩', 'success'], '已释放': ['↗', 'info'],
+  '已接管': ['✓', 'success'], '已保留': ['✓', 'success'],
   '未支持': ['—', 'neutral'], '已登记': ['✓', 'success'],
   '已记录': ['•', 'neutral'], '已启动': ['▶', 'info'], '已绑定': ['↔', 'success'],
   '已调度': ['◷', 'waiting'], '执行中': ['▶', 'info'], '等待中': ['◷', 'waiting'],

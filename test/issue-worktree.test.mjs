@@ -46,6 +46,13 @@ function fakeHost() {
   return { state, run };
 }
 
+// These saved plans used the original atomic Orca create/launch RPC. S11 exercises new plans through the CLI.
+async function historicPlan(host) {
+  const {writerProtocol, ...plan} = await planIssueWorktree(input, host);
+  assert.equal(writerProtocol, 1);
+  return plan;
+}
+
 function observed(plan, state) {
   const tree = { repoId: repo.id, projectId: 'github:' + plan.repository, linkedIssue: input.issue,
     id: 'repo-1::/trees/issue-14', identity: { key: 'wt2:local:tree14' }, path: '/trees/issue-14',
@@ -60,7 +67,7 @@ test('issue dispatch checks the native source repo and its live Git origin befor
   state.repos.push({ ...repo, id: 'another-source' });
   await assert.rejects(planIssueWorktree(input, { run }), /唯一对应/);
   state.repos.pop();
-  const plan = await planIssueWorktree(input, { run });
+  const plan = await historicPlan({run});
   state.origin = 'https://github.com/acme/another.git';
   await assert.rejects(prepareIssueWorktree(plan, { run }), /origin 不一致/);
   assert.equal(state.launches.length, 0);
@@ -68,7 +75,7 @@ test('issue dispatch checks the native source repo and its live Git origin befor
 
 test('issue launch preserves the initial SHA after a fast candidate and requests the native issue link', async () => {
   const host = fakeHost();
-  const plan = await planIssueWorktree(input, host);
+  const plan = await historicPlan(host);
   observed(plan, host.state);
   const receipt = await prepareIssueWorktree(plan, host);
   assert.equal(receipt.result.worktree.head, base);
@@ -81,7 +88,7 @@ test('issue launch preserves the initial SHA after a fast candidate and requests
 
 test('native launch error retains the host key and replays precisely that request', async () => {
   const { state, run } = fakeHost();
-  const plan = await planIssueWorktree(input, { run });
+  const plan = await historicPlan({run});
   const key = '1795341000000-7d25dc4e7cd649d9afe44de241f186c8';
   state.failure = Object.assign(new Error('lost'), { stdout: JSON.stringify({ ok: false, error: {
     code: 'agent_session_operation_unknown', message: 'ambiguous', data: { retrySafe: true, operationId: key },
@@ -99,7 +106,7 @@ test('native launch error retains the host key and replays precisely that reques
 
 test('missing receipt uses read-only evidence and never recasts a later HEAD as the baseline', async () => {
   const { run, state } = fakeHost();
-  const plan = await planIssueWorktree(input, { run });
+  const plan = await historicPlan({run});
   await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /不能唯一确认/);
   observed(plan, state);
   const receipt = await prepareIssueWorktree(plan, { run, recover: true });
@@ -112,7 +119,7 @@ test('missing receipt uses read-only evidence and never recasts a later HEAD as 
 
 test('recovery refuses a foreign issue, a different journaled prompt, and a second agent', async () => {
   const { run, state } = fakeHost();
-  const plan = await planIssueWorktree(input, { run });
+  const plan = await historicPlan({run});
   observed(plan, state);
   state.trees[0].linkedIssue++;
   await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /工单、工作树或原操作绑定不一致/);
@@ -126,7 +133,7 @@ test('recovery refuses a foreign issue, a different journaled prompt, and a seco
 
 test('native remote refresh binds the fast-forward creation SHA in both launch and read-only recovery', async () => {
   const { run, state } = fakeHost();
-  const plan = await planIssueWorktree(input, { run });
+  const plan = await historicPlan({run});
   observed(plan, state);
   state.creationHead = '3'.repeat(40);
   state.creation = [next + ' commit: candidate', state.creationHead + ' branch: Created from ' + plan.baseRef].join('\n');

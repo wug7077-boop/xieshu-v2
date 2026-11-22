@@ -1,61 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { check, command, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
+import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 
-const exec = promisify(execFile);
 const sha = /^[a-f0-9]{40}$/;
-const sessionIdFormat = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-const cli = () => process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca');
-
-function check(condition, message) {
-  if (!condition) throw new Error(message);
-}
-
-async function command(program, args, cwd) {
-  return (await exec(program, args, { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 90_000 })).stdout;
-}
-
-function nativeFailure(envelope) {
-  const detail = envelope?.error;
-  const error = new Error(detail?.message || 'Orca 未返回有效回执');
-  const operationId = detail?.data?.operationId;
-  if (typeof operationId === 'string' && operationId) error.operationId = operationId;
-  return error;
-}
-
-async function orca(run, args, cwd) {
-  let text;
-  try {
-    text = await run(cli(), [...args, '--json', '--environment', 'local'], cwd);
-  } catch (error) {
-    // The CLI returns recovery details even when the command exits nonzero.
-    for (const output of [error.stdout, error.stderr]) {
-      let reply;
-      try { reply = JSON.parse(output); } catch { continue; }
-      if (reply.ok === false) throw nativeFailure(reply);
-    }
-    throw error;
-  }
-  const result = JSON.parse(text);
-  if (result.ok !== true || !result.result) throw nativeFailure(result);
-  return result;
-}
-
-async function sourceRepo(repository, run, expectedId) {
-  const { result } = await orca(run, ['repo', 'list']);
-  const key = 'github.com/' + repository.toLowerCase();
-  const matches = result.repos.filter(repo => (!expectedId || repo.id === expectedId) && repo.kind === 'git' &&
-    repo.gitRemoteIdentity?.remoteName === 'origin' &&
-    repo.gitRemoteIdentity?.canonicalKey?.toLowerCase() === key);
-  check(matches.length === 1 && matches[0].id && path.isAbsolute(matches[0].path),
-    '需要唯一对应此 GitHub 仓库的本地 Orca 源仓库');
-  const repo = matches[0];
-  const origin = (await run('git', ['remote', 'get-url', 'origin'], repo.path)).trim();
-  const match = /^(?:https?:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/(?:[^/@]+@)?github\.com\/|(?:git@)?github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i.exec(origin);
-  check(match?.[1].toLowerCase() === repository.toLowerCase(), 'Orca 登记与源仓库的 Git origin 不一致');
-  return repo;
-}
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle }, { run = command } = {}) {
@@ -71,7 +19,7 @@ export async function planIssueWorktree({ repository, issue, baseBranch, workflo
     '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
     `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
   ].join('\n');
-  return { repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
+  return { writerProtocol: 1, repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
     branch: 'xieshu/' + workflowId, baseRef, baseSha, prompt };
 }
 
@@ -103,7 +51,7 @@ async function initialTree(plan, tree, run) {
   return { ...tree, head: initialHead };
 }
 
-async function recoverFromWorkspace(plan, run) {
+async function findIssueTree(plan, run) {
   const listing = await orca(run, ['worktree', 'list', '--repo', 'id:' + plan.repoId], plan.repoPath);
   const matches = listing.result.worktrees.filter(tree => tree.branch === 'refs/heads/' + plan.branch);
   check(matches.length === 1 && !listing.result.truncated && matches[0].identity?.key, '原操作的工作树尚不能唯一确认');
@@ -111,28 +59,46 @@ async function recoverFromWorkspace(plan, run) {
   const shown = await orca(run, ['worktree', 'show', '--worktree', identity], plan.repoPath);
   const tree = await initialTree(plan, shown.result.worktree, run);
   check(tree.identity.key === matches[0].identity.key && tree.id === matches[0].id, '原工作树身份已变化');
-  const { result: { agents } } = await orca(run, ['agent', 'list', '--worktree', identity], plan.repoPath);
-  const [agent] = agents;
-  check(agents.length === 1 && agent.kind === 'chat' && agent.agent === 'claude' &&
-    sessionIdFormat.test(agent.orcaSessionId) && agent.worktreeId === tree.id,
-    '原工作树的 Claude 会话尚不能唯一确认');
-  const session = 'orca_session_id:' + agent.orcaSessionId;
-  const [location, journal] = await Promise.all([
-    orca(run, ['agent', 'show', session], plan.repoPath),
-    orca(run, ['agent', 'read', session, '--limit', '100'], plan.repoPath),
-  ]);
-  const places = location.result.places;
-  const history = journal.result;
-  const first = history.entries?.find(entry => entry.kind === 'message' && entry.role === 'user');
-  check(location.result.orcaSessionId === agent.orcaSessionId && places?.length === 1 &&
-    places[0].worktreeId === tree.id && history.orcaSessionId === agent.orcaSessionId &&
-    history.kind === 'chat' && history.agent === 'claude' && first?.text === plan.prompt,
-    '未能从原会话回读本次工单的派发简报');
+  return {tree, observedHead: shown.result.worktree.head};
+}
+
+async function recoverFromWorkspace(plan, run) {
+  const {tree, observedHead} = await findIssueTree(plan, run);
+  const sessionId = await journaledSession(tree, plan.repoPath, plan.prompt, run);
   return { ok: true, result: { worktree: tree,
-    launch: { worktreeId: tree.id, outcome: { kind: 'structured', sessionId: agent.orcaSessionId },
+    launch: { worktreeId: tree.id, outcome: { kind: 'structured', sessionId },
       prompt: { outcome: 'journaled' } } },
     recovery: { source: 'orca-workspace-session-readback', operationId: plan.operationId,
-      observedHead: shown.result.worktree.head, initialHeadSource: 'git-branch-creation-reflog' } };
+      observedHead, initialHeadSource: 'git-branch-creation-reflog' } };
+}
+
+async function prepareClaimedIssueTree(plan, recover, run) {
+  let tree, observedHead;
+  if (recover) {
+    ({tree, observedHead} = await findIssueTree(plan, run));
+  } else {
+    const branches = await run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath);
+    check(!branches.trim(), '指定工单分支已存在，保留原操作待核对');
+    const { result } = await orca(run, ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
+      '--branch', plan.branch, '--base-branch', plan.baseRef, '--issue', String(plan.issue),
+      '--comment', marker(plan), '--no-parent', '--setup', 'skip'], plan.repoPath);
+    observedHead = result.worktree?.head;
+    tree = await initialTree(plan, result.worktree, run);
+  }
+  const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
+  const target = await writerWorkspace(project, tree.identity.key, run);
+  checkTree(plan, target.tree);
+  const owner = {workflowId: plan.workflowId, sliceId: 'delivery', operationId: plan.operationId};
+  const writer = await startWorkspaceWriter(target, owner, plan.prompt, run);
+  if (writer.status !== 'confirmed') {
+    throw Object.assign(new Error('工作树写入权待核对：' + (writer.reason ?? writer.status)), {writer});
+  }
+  const launch = {worktreeId: tree.id, outcome: {kind: 'structured', sessionId: writer.holder.sessionId},
+    prompt: {outcome: 'journaled'}};
+  return {ok: true, result: {worktree: tree, launch}, writer,
+    ...((recover || tree.head !== observedHead || tree.head !== plan.baseSha) && {recovery: {
+      source: writer.confirmationSource, operationId: plan.operationId, observedHead, plannedHead: plan.baseSha,
+      initialHeadSource: 'git-branch-creation-reflog'}})};
 }
 
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
@@ -141,6 +107,9 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
   try {
     const repo = await sourceRepo(plan.repository, run, plan.repoId);
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run);
+    // Persisted plans from before writer claims used one native create-and-launch operation.
+    check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run);
     if (!recover) {
       const branches = await run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath);
@@ -172,6 +141,7 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
   } catch (cause) {
     const error = new Error(`工单启动待核对：${cause.message}`, { cause });
     error.code = 'ISSUE_WORKTREE_PENDING';
+    if (cause.writer) error.writer = cause.writer;
     if (observedOperationId || cause.operationId) error.operationId = observedOperationId || cause.operationId;
     throw error;
   }

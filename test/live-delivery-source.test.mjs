@@ -215,7 +215,9 @@ test('登记中的工单可查回父 Run；绑定后默认打开唯一的交付�
     { eventId: '2', eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', activityTaskScheduledEventAttributes:
       { activityType: { name: 'recoverIssueWorkspace' } } },
     { eventId: '3', eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED', activityTaskCompletedEventAttributes:
-      { scheduledEventId: '2', result: payload({ status: 'pending', reason: '/private/operator/state' }) } },
+      { scheduledEventId: '2', result: payload({ status: 'pending', reason: '/private/operator/state',
+        writer: {eventId: 2, status: 'busy', reason: 'worktree-held',
+          holder: {workflowId: 'intake-other', sliceId: 'A', workspaceIdentity: 'wt2:local:alternate', nativeOperationId: '/private/intent'}} }) } },
     { eventId: '4', eventType: 'EVENT_TYPE_WORKFLOW_TASK_SCHEDULED', workflowTaskScheduledEventAttributes: {} },
     { eventId: '5', eventType: 'EVENT_TYPE_WORKFLOW_TASK_STARTED', workflowTaskStartedEventAttributes: {
       scheduledEventId: '4', identity: '/private/worker/path' } },
@@ -243,6 +245,11 @@ test('登记中的工单可查回父 Run；绑定后默认打开唯一的交付�
     assert.ok(!JSON.stringify(before).includes('/private/'));
     const evidence = await source.event(id, 3, parentRun);
     assert.equal(evidence.fields.scheduledEventId, 2);
+    assert.equal(evidence.fields.writerRecordNumber, 2);
+    assert.equal(evidence.fields.writerReason, 'worktree-held');
+    assert.equal(evidence.fields.writerHolderTask, 'intake-other');
+    assert.equal(evidence.fields.writerHolderSlice, 'A');
+    assert.equal(evidence.fields.writerHolderWorkspace, 'wt2:local:alternate');
     assert.equal(evidence.temporalWorkflowId, parentId);
     assert.equal(evidence.runId, parentRun);
     assert.ok(!JSON.stringify(evidence).includes('/private/'));

@@ -16,7 +16,7 @@ const checkout = path.join(root, 'issue-tree');
 const ledger = path.join(root, 'transport.jsonl');
 const snapshot = path.join(root, 'external-receipt.json');
 const [verb, ...args] = process.argv.slice(2);
-const option = name => args[args.indexOf(name) + 1];
+const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
 const record = data => appendFileSync(ledger, JSON.stringify(data) + '\n');
 const send = data => process.stdout.write(JSON.stringify(data));
 const orca = data => send({ ok: true, result: data });
@@ -24,6 +24,23 @@ const git = (cwd, ...args) => execFileSync(process.env.ISSUE_TRIAL_GIT, args, { 
 const load = () => JSON.parse(readFileSync(snapshot, 'utf8'));
 const repo = { id: repoId, kind: 'git', path: parent, projectId: 'github:' + repository, gitRemoteIdentity: { canonicalKey: 'github.com/' + repository, remoteName: 'origin' } };
 const location = { orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: reported ? 'done' : 'working', worktreeId: repoId + '::' + checkout };
+
+async function launchSession(worktree) {
+  const prompt = option('--prompt');
+  if (option('--agent') !== 'claude' || option('--surface') !== 'chat' || !prompt?.trim()) {
+    throw Error('Expected Claude chat with an initial prompt');
+  }
+  const launch = { worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { delivery: 'submit', outcome: 'journaled', messageId: 'original-issue-brief' } };
+  writeFileSync(snapshot, JSON.stringify({worktree, launch, prompt}));
+  record({ action: 'tree-and-session-created', identity: worktree.identity.key, sessionId, head: worktree.head });
+  // The checkout can advance while the controller is offline.
+  writeFileSync(path.join(checkout, 'example.mjs'), 'export const example = 1;\n');
+  git(checkout, 'add', 'example.mjs');
+  git(checkout, 'commit', '-m', 'Local progress after initial checkout');
+  // Keep the write response behind a barrier until the harness kills this process.
+  if (existsSync(path.join(root, 'hold-response'))) await new Promise(() => setInterval(() => {}, 1000));
+  return launch;
+}
 
 if (path.basename(process.argv[1]) === 'git') {
   // Preserve the production origin URL for identity checks and send Git transport only to the local bare repo.
@@ -63,23 +80,25 @@ if (path.basename(process.argv[1]) === 'git') {
   const branch = option('--branch');
   const head = git(parent, 'rev-parse', 'HEAD');
   const nativeIssue = Number(option('--issue'));
-  const agent = option('--agent');
+  const agent = option('--agent') ?? null;
   record({ action: 'create-request', issue: nativeIssue, agent, branch });
-  if (nativeIssue !== issue || agent !== 'claude') throw Error('Incorrect native issue or agent');
+  if (nativeIssue !== issue || (agent === null && (args.includes('--prompt') || args.includes('--surface')))) {
+    throw Error('Incorrect native issue or unexpected session options for a tree-only request');
+  }
   git(parent, 'worktree', 'add', '-b', branch, checkout, 'refs/remotes/origin/main');
   const worktree = { id: location.worktreeId, repoId, displayName: option('--name'), path: checkout, projectId: repo.projectId, head, branch: 'refs/heads/' + branch,
     identity: { key: 'wt2:local:56e7a341-5cc8-40d9-9934-447307b532a0', executionHostId: 'local' }, linkedIssue: issue, comment: option('--comment'), baseRef: option('--base-branch') };
-  const prompt = option('--prompt');
-  const launch = { worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { delivery: 'submit', outcome: 'journaled', messageId: 'original-issue-brief' } };
-  writeFileSync(snapshot, JSON.stringify({ worktree, launch, prompt }), { flag: 'wx' });
-  record({ action: 'tree-and-session-created', identity: worktree.identity.key, sessionId, head });
-  // The checkout can advance while the controller is offline.
-  writeFileSync(path.join(checkout, 'example.mjs'), 'export const example = 1;\n');
-  git(checkout, 'add', 'example.mjs');
-  git(checkout, 'commit', '-m', 'Local progress after initial checkout');
-  // Keep the write response behind a barrier until the harness kills this process.
-  if (existsSync(path.join(root, 'hold-response'))) await new Promise(() => setInterval(() => {}, 1000));
+  writeFileSync(snapshot, JSON.stringify({ worktree }), { flag: 'wx' });
+  const launch = agent ? await launchSession(worktree) : undefined;
   orca({ worktree, launch });
+} else if (verb === 'agent' && args[0] === 'launch') {
+  const worktreeSelector = option('--worktree');
+  record({ action: 'agent-launch-request', worktreeSelector, agent: option('--agent'), surface: option('--surface') });
+  const { worktree, launch } = load();
+  if (worktreeSelector !== 'identity:' + worktree.identity.key || launch) {
+    throw Error('Unexpected writer launch');
+  }
+  orca(await launchSession(worktree));
 } else if (verb === 'worktree' && args[0] === 'list') {
   record({ action: 'list-trees' });
   orca({ worktrees: existsSync(snapshot) ? [load().worktree] : [] });
@@ -87,7 +106,7 @@ if (path.basename(process.argv[1]) === 'git') {
   const { worktree } = load();
   orca({ worktree: { ...worktree, head: git(checkout, 'rev-parse', 'HEAD') } });
 } else if (verb === 'agent' && args[0] === 'list') {
-  orca({ agents: [location] });
+  orca({ agents: load().launch ? [location] : [] });
 } else if (verb === 'agent' && args[0] === 'show') {
   orca({ orcaSessionId: sessionId, kind: 'chat', places: [location] });
 } else if (verb === 'agent' && args[0] === 'read') {

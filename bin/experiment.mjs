@@ -19,10 +19,12 @@ const measuredAdapters = 'test/integration/measured-activities.mjs';
 const publicationFixture = 'test/integration/publication-fixture.mjs';
 const issueRunner = 'test/integration/issue-intake.mjs';
 const issueScenario = 'issue-worktree-intake';
-const fixtures = [issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs',
+const writerRunner = 'test/integration/writer-contention.mjs';
+const writerScenario = 'writer-contention';
+const fixtures = [writerRunner, 'test/integration/writer-contention-transport.mjs', issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs',
   'test/integration/initial-publication-gh.cjs', 'test/integration/initial-push-scenario.mjs',
   'test/integration/initial-publication-scenario.mjs', 'test/integration/initial-publication-fixture.mjs', 'test/integration/known-pr-scenario.mjs'];
-const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', issueScenario];
+const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', issueScenario, writerScenario];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
 if (values.help) {
   console.log('npm run experiment -- [--base <git-ref>] [--candidate <git-ref>] [--out <new-directory>]\n候选默认为 HEAD，对照版默认为候选的第一父提交。两端运行同一组场景，报告写入独立目录。');
@@ -57,7 +59,7 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
-const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/issue-intake.mjs', 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/replay-history.mjs', 'packages/experiment-trace/approved-ci-replay.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
+const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/issue-intake.mjs', 'packages/experiment-trace/writer-contention.mjs', 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/replay-history.mjs', 'packages/experiment-trace/approved-ci-replay.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
 
 async function save() {
   const json = JSON.stringify(manifest) + '\n';
@@ -114,6 +116,18 @@ async function measureIssueIntake(snapshot, capture, revision) {
   return null;
 }
 
+async function measureWriterContention(snapshot, capture, revision) {
+  const dir = path.join(snapshot, '.writer-contention-measurement');
+  const failure = await runSuite(snapshot, writerRunner, capture, path.join(capture, 'writer-runner.log'), [dir], revision);
+  if (failure) return failure;
+  const [report, ledger, cli, transport] = await Promise.all(['report', 'ledger', 'cli', 'transport'].map(
+    async name => JSON.parse(await readFile(path.join(dir, name + '.json'), 'utf8'))));
+  if (report.controllerCommit !== revision) throw new Error('S12 写入权测量的产品提交不符');
+  const record = {scenario: writerScenario, writerContention: {report, ledger, cli, transport}};
+  await writeFile(path.join(capture, writerScenario + '.json'), JSON.stringify(record) + '\n');
+  return null;
+}
+
 async function measure(label, revision, driverFiles) {
   const snapshot = path.join(scratch,label);
   const capture = path.join(out,label);
@@ -141,6 +155,7 @@ async function measure(label, revision, driverFiles) {
     const suites = await Promise.allSettled([
       runSuite(snapshot,runner,capture,path.join(capture,'runner.log')),
       measureIssueIntake(snapshot, capture, revision),
+      measureWriterContention(snapshot, capture, revision),
     ]);
     const failures = suites.map(result => result.status === 'fulfilled' ? result.value : message(result.reason)).filter(Boolean);
     if (failures.length) side.reason = failures.join(' · ');
@@ -169,6 +184,9 @@ async function measure(label, revision, driverFiles) {
       }
       const comparable = Object.values(side.scenarios).filter(row => row.verdict !== 'unavailable');
       const checksPassed = comparable.every(row => {
+        if (row.scenario === writerScenario)
+          return row.evidenceSource === 'writer-ledger' ? row.verdict === 'passed' :
+            label === 'base' && row.evidenceSource === 'writer-cli' && row.verdict === 'writer-unsupported';
         if (row.scenario === issueScenario && row.verdict === 'unsupported')
           return label === 'base' && row.historyStatus === 'not-started';
         return row.verdict === 'passed' && row.historyStatus === 'available' &&

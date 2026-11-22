@@ -10,6 +10,7 @@
   "files": [
     "index.mjs",
     "layers.mjs",
+    "writer-contention.mjs",
     "initial-publication-replay.mjs",
     "feedback-receipt.mjs",
     "publication.mjs",
