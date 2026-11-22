@@ -1192,9 +1192,52 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation } = {}) {
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
+  if (scenario === 'publish-duplicate') {
+    const feedback = rows.filter(row => row.stage === 'activity-sendFeedback-completed' &&
+      row.output?.receiptPresent === true && row.output.sendCount === 1 &&
+      row.output.acknowledgement === 'received' && row.input?.candidateSha &&
+      row.input.boundSessionFingerprint && row.input.boundSessionFingerprint === row.output.targetSessionFingerprint);
+    for (const row of rows) {
+      if (row.stage !== 'activity-readCandidate-completed' || row.output?.candidatePresent !== false) continue;
+      if (duplicateReadObservation?.completedEventId !== row.eventId ||
+          duplicateReadObservation.returnedSha !== null ||
+          duplicateReadObservation.workflowId !== 'publish-duplicate' ||
+          !duplicateReadObservation.sessionId || !duplicateReadObservation.workspaceIdentity) continue;
+      const previousSha = row.input?.previousSha;
+      if (!previousSha || duplicateReadObservation.previousSha !== previousSha ||
+          duplicateReadObservation.proposedSha !== previousSha) continue;
+      const scheduledEvent = (row.relatedEventIds ?? []).map(id => maps.eventById.get(String(id)))
+        .find(event => canonicalType(event) === 'ACTIVITY_TASK_SCHEDULED' && activityName(event) === 'readCandidate');
+      const scheduledAttrs = scheduledEvent && eventAttrs(scheduledEvent);
+      const activityInput = scheduledAttrs && payloadValues(scheduledAttrs.input)[0];
+      if (String(scheduledAttrs?.activityId) !== String(duplicateReadObservation.activityId) ||
+          activityInput?.workflowId !== duplicateReadObservation.workflowId ||
+          activityInput?.sessionId !== duplicateReadObservation.sessionId ||
+          activityInput?.workspaceIdentity !== duplicateReadObservation.workspaceIdentity) continue;
+      const sessionRead = row.details?.some(detail => detail.title === '回读最终候选' &&
+        detail.output?.sessionMatched === true && detail.output.finalCandidateMatched === true &&
+        detail.output.candidateSha === previousSha);
+      const returnedNull = row.details?.some(detail => detail.title === '适配器候选判定' &&
+        detail.output?.status === 'null' && detail.input?.previousSha === previousSha &&
+        detail.input?.proposedSha === previousSha);
+      if (!sessionRead || !returnedNull) continue;
+      const priorFeedback = feedback.filter(entry => entry.input.candidateSha === previousSha &&
+        entry.input.boundSessionFingerprint === fingerprint(duplicateReadObservation.sessionId) &&
+        Number(entry.eventId) < Number(row.eventId));
+      if (priorFeedback.length !== 1) continue;
+      const [feedbackEvent] = priorFeedback;
+      row.output.repeatedCandidateSha = previousSha;
+      row.output.priorFeedbackSendCount = feedbackEvent.output.sendCount;
+      row.output.priorFeedbackEventId = feedbackEvent.eventId;
+      row.decision = '原绑定会话仍报告同一 SHA；适配器未将其作为新候选返回。此前对应的失败反馈已发送一次并取得回执。';
+      row.relatedEventIds = [...new Set([
+        ...(row.relatedEventIds ?? []), feedbackEvent.eventId, ...(feedbackEvent.relatedEventIds ?? []),
+      ].map(String))];
+    }
+  }
   for (const observation of Array.isArray(recoveryObservations) ? recoveryObservations : []) {
     if (['publication-worker-replay', 'merge-worker-replay', 'initial-publication-worker-replay', 'initial-push-worker-replay', 'known-pr-readback-worker-replay', 'approved-ci-worker-replay'].includes(observation?.kind)) {
       let replay;
