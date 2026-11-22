@@ -2,7 +2,21 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 从已有 Issue 登记任务与工作树 · S11 固定试验 · 2026-11-22
+## 工作树写入权与 Claude 会话交接 · S12 固定试验 · 2026-11-22
+
+从主线 `bbe6446121f98778178ada4bacb909ddfe1e4f0f` 到功能候选 `7b3056d70de115f5cc72b09bc36b62d07892c32d`，轮次 `2026-11-22T12-58-54-785Z-e3a75cc0` 的原 11 个场景两侧通过，业务步骤一致。S12 首次分叉在第 1 步。基准 CLI 拒绝启动、外部启动 0 次；候选在两棵独立树分别启动了一个会话。候选合计 12/12 通过。[工作台 S12 时间线](http://127.0.0.1:4384/xieshu/experiments/?run=98221f2a7dc16baf8c418a6f8745b2d3&scenario=writer-contention&view=flat)
+
+| 资源账本事件 | 本轮从原始记录核对到的结果 |
+| --- | --- |
+| #7、#9 | 两个进程争用同一树。`writer-first` 持有写入权，`writer-second` 收到拒绝，事件列出实际持有者及操作 ID。 |
+| #12、#15、#16 | 首个模拟 Orca 启动已生效，持有者进程在接收回执前被终止。会话暂不可见时保留待核对，随后凭原简报和原会话恢复。重启前后该树的外部启动次数均为 1。 |
+| #17、#23、#26、#27 | 非持有者释放被拒；会话仍挂在树上也不能释放。关闭原会话并由原操作明确释放后，另一切片启动第 2 个会话。重放旧操作保留新持有者。 |
+
+本轮使用真实 CLI 进程、Git 工作树、SQLite 及 DSH 观察宿主，S12 的 Claude 启动、会话位置与回报由 Orca 传输夹具提供。账本原件、CLI 退出结果及传输明细在 `candidate/writer-contention.json`。S11 另用真实 Temporal 验证新版工单入口先建树、后派发，两代入口均只创建一棵树、启动一个 Claude 会话。单测 217 项通过，架构检查和 TypeScript 严格检查通过；旧版工单登记 31 个历史事件及交付 44 个历史事件重放通过。[进程试验](../test/integration/writer-contention.mjs) · [工作树适配器](../src/agents/workspace-writer.mjs)
+
+## 从已有 Issue 登记任务与工作树 · S11 已合入主线 · 2026-11-22
+
+产品 PR #28 已按完整候选 `b63437ed23aa7cf1c5ffc14756a18485fedd2475` 合入 `main`，合并提交为 `bbe6446121f98778178ada4bacb909ddfe1e4f0f`。主线运行 `45023235034-1` 的候选 11/11 通过。[PR #28](https://github.com/wug7077-boop/xieshu-v2/pull/28) · [主线归档](https://github.com/wug7077-boop/xieshu-v2/blob/001e4d6f4a388e9be04fd3b10e6b87ab1ed95d56/runs/bbe6446121f98778178ada4bacb909ddfe1e4f0f/45023235034-1/manifest.json)
 
 工单入口已在候选 `b16fb10c41b8aecbea4abc8ba45950d1a0d0079b` 完成固定试验。对照轮次 `2026-11-22T11-55-50-364Z-4e92fbc6` 使用主线 `2847250729b21f4c8f1c1315621640ca714dc2cf` 作为基准。S11 的第一处差异在第 1 步，基准 CLI 拒绝相同请求，外部创建 0 次，候选在登记 Run 事件 #1 接受工单。原十个场景两侧均通过，业务轨迹一致，候选共 11/11 通过。[S11 基准与候选工作台](http://127.0.0.1:4383/xieshu/experiments/?run=d01a6a918d20c90382d81ba78d99dbd6&scenario=issue-worktree-intake&view=flat)
 
@@ -329,10 +343,10 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 试验能说明什么
 
-九个固定场景都运行 Temporal。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+S01–S11 使用 Temporal，S12 单独验证在本机资源端执行的写入权约束。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
 
 ## 下一步建议
 
 批准后的最终 CI 复核已随 #26 在主线签收。S10 保留原批准、Worker 重启和合并回执的事件。
 
-真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，按后续阶段单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
+真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。工作树写入权由 S12 单独验收。下一阶段可让一个父任务派发两个各有独立工作树的切片，核对每个候选回到原切片，重启后继续原任务。lead 更换、V1 在途任务排空与退役分别验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
