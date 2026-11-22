@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+// External responses for the process-level Issue intake trial. Git is real.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const root = process.env.ISSUE_TRIAL_DIR;
+const repository = 'example/intake-trial';
+const repoId = '09f494a1-80e8-4fd0-a623-b06e1c5aa836';
+const sessionId = 'fd8653ec-8e39-49bd-94b6-06e13d3b742f';
+const issue = 17;
+const pullFile = path.join(root, 'pull.json');
+const reported = existsSync(path.join(root, 'report-candidate'));
+const parent = path.join(root, 'base');
+const checkout = path.join(root, 'issue-tree');
+const ledger = path.join(root, 'transport.jsonl');
+const snapshot = path.join(root, 'external-receipt.json');
+const [verb, ...args] = process.argv.slice(2);
+const option = name => args[args.indexOf(name) + 1];
+const record = data => appendFileSync(ledger, JSON.stringify(data) + '\n');
+const send = data => process.stdout.write(JSON.stringify(data));
+const orca = data => send({ ok: true, result: data });
+const git = (cwd, ...args) => execFileSync(process.env.ISSUE_TRIAL_GIT, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const load = () => JSON.parse(readFileSync(snapshot, 'utf8'));
+const repo = { id: repoId, kind: 'git', path: parent, projectId: 'github:' + repository, gitRemoteIdentity: { canonicalKey: 'github.com/' + repository, remoteName: 'origin' } };
+const location = { orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: reported ? 'done' : 'working', worktreeId: repoId + '::' + checkout };
+
+if (path.basename(process.argv[1]) === 'git') {
+  // Preserve the production origin URL for identity checks and send Git transport only to the local bare repo.
+  const transports = ['fetch', 'push', 'ls-remote'];
+  const url = 'https://github.com/' + repository + '.git';
+  const target = transports.includes(verb) ? args.map(arg => arg === url ? path.join(root, 'remote.git') : arg) : args;
+  if (verb === 'push') record({ action: 'git-push', refspec: args.at(-1) });
+  execFileSync(process.env.ISSUE_TRIAL_GIT, [verb, ...target], { stdio: 'inherit' });
+} else if (verb === 'api') {
+  const endpoint = args.find(value => value.startsWith('repos/'));
+  const prefix = 'repos/' + repository + '/issues/';
+  const pulls = 'repos/' + repository + '/pulls';
+  if (endpoint === pulls && option('--method') === 'POST') {
+    const field = name => args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
+    const head = { sha: git(checkout, 'rev-parse', 'HEAD'), ref: field('head'), repo: { full_name: repository } };
+    const pull = { number: 37, state: 'open', merged: false, head, base: { ref: field('base'), repo: { full_name: repository } }, body: field('body') };
+    record({ action: 'create-pr', pr: pull.number, sha: head.sha, closes: pull.body.split('\n').filter(line => line.startsWith('Closes #')) });
+    writeFileSync(pullFile, JSON.stringify(pull), { flag: 'wx' });
+    send(pull);
+  } else if (endpoint?.startsWith(pulls + '?') && args.includes('--slurp')) {
+    send([existsSync(pullFile) ? [JSON.parse(readFileSync(pullFile))] : []]);
+  } else if (endpoint === pulls + '/37') {
+    send(JSON.parse(readFileSync(pullFile)));
+  } else if (endpoint?.startsWith('repos/' + repository + '/actions/workflows/pilot.yml/runs?')) {
+    send({ workflow_runs: [] });
+  } else if (endpoint?.startsWith(prefix)) {
+    const number = Number(endpoint.slice(prefix.length));
+    record({ action: 'read-issue', number });
+    if (number === 404) { process.stderr.write('HTTP 404: Not Found\n'); process.exit(1); }
+    if (![17, 18, 19, 20].includes(number)) throw Error('Unknown fixture issue');
+    send({ number, state: number === 18 ? 'closed' : 'open', title: 'Verify existing issue binding', html_url: 'https://github.com/' + (number === 20 ? 'different/repo' : repository) + '/issues/' + number,
+      ...(number === 19 ? { pull_request: {} } : {}) });
+  } else throw Error('Unexpected gh request: ' + endpoint);
+} else if (verb === 'repo' && args[0] === 'list') {
+  orca({ repos: [repo] });
+} else if (verb === 'worktree' && args[0] === 'create') {
+  const branch = option('--branch');
+  const head = git(parent, 'rev-parse', 'HEAD');
+  const nativeIssue = Number(option('--issue'));
+  const agent = option('--agent');
+  record({ action: 'create-request', issue: nativeIssue, agent, branch });
+  if (nativeIssue !== issue || agent !== 'claude') throw Error('Incorrect native issue or agent');
+  git(parent, 'worktree', 'add', '-b', branch, checkout, 'refs/remotes/origin/main');
+  const worktree = { id: location.worktreeId, repoId, displayName: option('--name'), path: checkout, projectId: repo.projectId, head, branch: 'refs/heads/' + branch,
+    identity: { key: 'wt2:local:56e7a341-5cc8-40d9-9934-447307b532a0', executionHostId: 'local' }, linkedIssue: issue, comment: option('--comment'), baseRef: option('--base-branch') };
+  const prompt = option('--prompt');
+  const launch = { worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { delivery: 'submit', outcome: 'journaled', messageId: 'original-issue-brief' } };
+  writeFileSync(snapshot, JSON.stringify({ worktree, launch, prompt }), { flag: 'wx' });
+  record({ action: 'tree-and-session-created', identity: worktree.identity.key, sessionId, head });
+  // The checkout can advance while the controller is offline.
+  writeFileSync(path.join(checkout, 'example.mjs'), 'export const example = 1;\n');
+  git(checkout, 'add', 'example.mjs');
+  git(checkout, 'commit', '-m', 'Local progress after initial checkout');
+  // Keep the write response behind a barrier until the harness kills this process.
+  if (existsSync(path.join(root, 'hold-response'))) await new Promise(() => setInterval(() => {}, 1000));
+  orca({ worktree, launch });
+} else if (verb === 'worktree' && args[0] === 'list') {
+  record({ action: 'list-trees' });
+  orca({ worktrees: existsSync(snapshot) ? [load().worktree] : [] });
+} else if (verb === 'worktree' && args[0] === 'show') {
+  const { worktree } = load();
+  orca({ worktree: { ...worktree, head: git(checkout, 'rev-parse', 'HEAD') } });
+} else if (verb === 'agent' && args[0] === 'list') {
+  orca({ agents: [location] });
+} else if (verb === 'agent' && args[0] === 'show') {
+  orca({ orcaSessionId: sessionId, kind: 'chat', places: [location] });
+} else if (verb === 'agent' && args[0] === 'read') {
+  const { prompt } = load();
+  record({ action: 'read-session', sessionId });
+  const entries = [{ kind: 'message', role: 'user', messageId: 'original-issue-brief', text: prompt }];
+  if (reported) entries.push({ kind: 'message', role: 'assistant', messageId: 'candidate', text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + git(checkout, 'rev-parse', 'HEAD') });
+  orca({ orcaSessionId: sessionId, kind: 'chat', source: 'chat', agent: 'claude', state: location.state, entries });
+} else {
+  throw Error('Unexpected transport command ' + verb + ' ' + args[0]);
+}
