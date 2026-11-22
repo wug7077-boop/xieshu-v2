@@ -2,6 +2,26 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 三项交付恢复问题 · 批准后 CI 待定的候选已验证 · 2026-11-22
+
+| 优先级 | 原问题 | 修复与证据 |
+| --- | --- | --- |
+| 1 | 首次 push 已生效但客户端报错 | S08 已随 #23 合入。原 Run 先核对远端分支和完整 SHA；确认后建 PR 一次。 [主线归档](https://github.com/wug7077-boop/xieshu-v2/blob/9818933a347202d3d6562dcfb09f39154d2dbdd5/runs/cdf2d6289078d71d0e5e8c4787e2b39fff551da8/44984021649-1/manifest.json) |
+| 2 | GitHub 已给出 PR 编号，详情暂不可读 | S09 已随 #24 合入，主线提交 `27b7bf7147f0e649776f3ae15303df9928fcaeb9`。原 Run 保存编号，重启后只读核对同一个 PR。场景列表随 #25 合入 `d65d165dc7187333472c571645e64219f297bb1f`。 [#24 主线归档](https://github.com/wug7077-boop/xieshu-v2/blob/598b18f0f360f7314fb42aa5ac9ce1134a6eb901/runs/27b7bf7147f0e649776f3ae15303df9928fcaeb9/44991430911-1/manifest.json) · [#25 主线归档](https://github.com/wug7077-boop/xieshu-v2/blob/60a7f5ed05a1fbea5afd867583a18968c4826e0b/runs/d65d165dc7187333472c571645e64219f297bb1f/44991735624-1/manifest.json) |
+| 3 | 已批准的 SHA 在合并前 CI 复核时暂回待定 | S10 的功能提交为 `6452537ff701a062f2a29e1201aa82f1d6556788`。原批准在同一 Run 等待，只对原 PR 和完整 SHA 生效。[工作台 · 获批候选等待 CI](http://127.0.0.1:4380/xieshu/experiments/?run=348b9ffb80857d28e507fb84b816ef8a&scenario=approved-ci-pending&view=flat) |
+
+本地轮次 `2026-11-22T06-27-09-637Z-f1565ac0` 对照主线 `d65d165` 与功能提交 `6452537`，两侧各十项通过。原九个场景的业务轨迹及终态一致。S10 在第 7 个业务步骤首次分叉。基准的 #45 拒绝批准请求并转人工；候选的 #49 记录新 Worker 接手原 Run。
+
+| S10 候选事件 | 回读结果 |
+| --- | --- |
+| #36、#39、#52 | 原批准绑定试验 PR #42 和候选 `13fa29160a9e1c0594cfd36d6d8b910c3bf05f71`。Worker 重启前后都读到这个 SHA 的 CI 待定，传输账本均为 0 次合并 PUT。 |
+| #63、#69 | Workflow 读到通过，合并适配器在写入前又读到待定。此时合并 PUT 仍为 0 次。 |
+| #80、#86、#90、#91 | CI 再次通过，模拟 GitHub 收到 1 次合并 PUT。原批准完成，原 Run 返回 `merged`。 |
+
+另两条独立 Temporal 回归分别在待定后返回明确失败、返回新 head。两者都保留原 PR、获批 SHA 和决定 ID，转入 `reconciliation-required`，合并 PUT 各为 0 次。该轮试验目录下 `candidate/approved-ci-pending-failed.json` 与 `candidate/approved-ci-pending-stale.json` 保存查询状态、完整历史和传输账本。这两条是 S10 的阻断用例。
+
+本地 `npm test` 195 项、Temporal 集成 12 项、架构检查和严格 TypeScript 检查通过。候选 Workflow 离线重放了修复前提前结束的 S10、修复后的三种结果及历史首绿和合并回执丢失 Run。试验实际运行 Temporal 和 GitHub 适配器，GitHub 传输及 CI 响应由本地夹具控制。
+
 ## 固定试验的场景列表与分叉事件 · 2026-11-22
 
 场景编号 S01–S09 跨轮固定，列表按轮次记录生成。每行说明该场景验证什么，分别展示两侧试验结果和版本差异。切换对照轮会比较两轮各自的候选。点击首个业务分叉会按两侧各自的结果事件号定位时间线。终态差异直接定位两侧终态，缺少对应事件时保留步骤摘要。[工作台 · 九场景与 S09 分叉](http://127.0.0.1:4379/xieshu/experiments/?run=4811f8e824e9220a4d02ca6fe7a4e259&scenario=known-pr-readback-unavailable&view=flat)
@@ -14,7 +34,7 @@
 
 此改动以 [PR #24](https://github.com/wug7077-boop/xieshu-v2/pull/24) 的 `73f10fa237921daf049ad32b55b1e331c99ee3a3` 为基准。功能候选 `3bc53758330e3f1cd4f3a8c5c46f27d2dbdc3055` 的固定试验轮次为 `2026-11-22T05-25-25-126Z-a9c43d07`，两侧各九项通过，九项业务轨迹及终态均一致。页面的分叉导航用上表中确有差异的历史轮次验收。`npm test` 191 项通过，架构检查通过。[本轮工作台](http://127.0.0.1:4379/xieshu/experiments/?run=64876d142a38c5e241d41a15b1df922d&scenario=publish-green)
 
-## 建 PR 已返回编号、详情暂不可读 · 产品 PR #24 待批准 · 2026-11-22
+## 建 PR 已返回编号、详情暂不可读 · 产品 PR #24 已合并 · 2026-11-22
 
 GitHub 的创建回执先进入 Temporal 历史。原 Workflow 保存 PR 编号，首次核对和重启后的核对都直接读取该编号。仓库、分支、工作流标记、开放状态、候选和远端 ref 全部通过才调度 CI。等待期间沿用交付 CLI 的 `reconcile-publication`。[产品 PR #24](https://github.com/wug7077-boop/xieshu-v2/pull/24) · [工作台 · 已知 PR 详情暂不可读](http://127.0.0.1:4378/xieshu/experiments/?run=4811f8e824e9220a4d02ca6fe7a4e259&scenario=known-pr-readback-unavailable&view=flat)
 
@@ -284,6 +304,6 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 下一步建议
 
-后续可用固定试验覆盖合并前最后一次 CI 复核。当前实现已接受匹配 PR 与完整 SHA 的批准后，若该 SHA 的检查暂时返回 `pending`，Run 会转人工。下一步先明确同一候选应等待到哪个结果，再用检查恢复、明确失败和候选变化三种观测验证合并门禁。
+批准后的最终 CI 复核已有 S10 候选和两条阻断回归。下次主线签收时，核对同一批准在 Worker 重启后的候选 SHA、合并写入次数及主线归档。
 
 真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，按后续阶段单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
