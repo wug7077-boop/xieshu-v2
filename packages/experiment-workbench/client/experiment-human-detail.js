@@ -7,6 +7,7 @@
     "manifest-steps": "归档业务摘要",
   };
   const fields = {
+    sourceWorkflowId: "候选归集 Workflow", sourceRunId: "候选归集 Run ID", sourceSlices: "源切片",
     sliceId: "切片", reportedSliceId: "回报中声明的切片", sliceCount: "切片数", repository: "仓库",
     runId: "父任务 Run ID", branch: "工作树分支", reportId: "会话回报 ID", writerLedgerEventId: "写入权账本事件号",
     acceptedSliceASha: "切片 A 的候选 SHA", acceptedSliceBSha: "切片 B 的候选 SHA",
@@ -69,6 +70,7 @@
     "stale-candidate": "候选已过期", "unverified-candidate": "候选未通过验证",
   };
   const values = {
+    mode: { split: "分开发布", combined: "合成发布" },
     reason: { "report-for-other-slice": "回报归属其他切片", "duplicate-report": "已处理的原回报", "candidate-outside-allowed-paths": "候选变更超出切片范围", "physical-worktree-held": "同一物理工作树已由另一身份持有", "confirmed-session-not-attached": "原会话当前未唯一挂在树上", "session-location-unavailable": "暂时无法核对会话挂接位置",
       "existing-session-attached": "工作树已有挂接的会话", "owner-state-changed": "持有者状态已变化",
       "operation-binding-mismatch": "原操作与请求身份不一致", "scope-mismatch": "原派发与请求范围不一致",
@@ -375,14 +377,15 @@
       list.append(el("dt", "", title), dd);
     };
     add("证据来源", el("span", "", label(sources, source) || source || "未记录"));
-    if (row.evidence === "writer-ledger" || row.evidence === "writer-cli") {
+    if (row.evidence === "writer-ledger" || row.evidence === "writer-cli" || row.evidence === "slice-pr-delivery") {
       add("来源编号", el("span", "", options.evidenceId(row.eventId)));
       if (evidenceFile) add("原件", el("span", "", evidenceFile));
       if (options.rawResource) {
         for (const id of new Set([row.eventId, ...(row.sourceRefs ?? [])]))
           add("回读记录", options.rawResource(id));
       } else {
-        add("留存范围", el("span", "", "此归档保存了步骤投影。CLI、传输与资源账本原件可从同轮本地捕获回读。"));
+        const sources = row.evidence === "slice-pr-delivery" ? "父子 Run、CLI 与传输记录" : "CLI、传输与资源账本";
+        add("留存范围", el("span", "", "此归档保留步骤投影。本地捕获可回读" + sources + "原件。"));
       }
     } else if (row.evidence === "scenario") {
       if (evidenceFile) add("原件", el("span", "", evidenceFile));

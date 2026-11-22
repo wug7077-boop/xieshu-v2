@@ -1,4 +1,4 @@
-import { sliceCollectionEvidence, writerEvidence } from '@xieshu-v2/experiment-trace';
+import { sliceCollectionEvidence, slicePrExternalEvidence, slicePrScenarios, slicePrSourceEvent, writerEvidence } from '@xieshu-v2/experiment-trace';
 import { createHash } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ const execFile = promisify(execFileCallback);
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const SIDES = new Set(['base', 'candidate']);
-const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake', 'writer-contention', 'parallel-slice-collection']);
+const SCENARIOS = new Set(['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake', 'writer-contention', 'parallel-slice-collection', ...Object.keys(slicePrScenarios)]);
 const ARCHIVE_MANIFEST = /^runs\/([0-9a-f]{40})\/([0-9]+-[0-9]+)\/manifest\.json$/;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:@+-]{1,160}$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -186,15 +186,20 @@ export function createCatalog({ roots = [], repository } = {}) {
       issueIntake: value.issueIntake,
       writerContention: value.writerContention,
       sliceCollection: value.sliceCollection,
+      slicePrDelivery: value.slicePrDelivery,
     };
   }
 
   async function event(key, side, scenario, eventId) {
     const writer = scenario === 'writer-contention';
     const slices = scenario === 'parallel-slice-collection';
+    const slicePr = Object.hasOwn(slicePrScenarios, scenario);
     const external = /^(?:cli|transport)-[1-9]\d{0,8}$/.test(String(eventId));
+    const rejectedApproval = /^approval-[12]$/.test(String(eventId));
+    const linkedRun = /^(?:collection|child-[12])-[1-9]\d{0,11}$/.test(String(eventId));
     const temporal = /^[0-9]{1,12}$/.test(String(eventId));
-    const validId = writer ? external || /^ledger-[1-9]\d{0,12}$/.test(String(eventId)) : temporal || (slices && external);
+    const validId = writer ? external || /^ledger-[1-9]\d{0,12}$/.test(String(eventId))
+      : temporal || ((slices || slicePr) && external) || (slicePr && (linkedRun || rejectedApproval));
     if (!SIDES.has(side) || !SCENARIOS.has(scenario) || !validId) throw httpError(404, 'event not found');
     const { capture } = await loadCapture(key, side, scenario);
     if (writer) {
@@ -207,11 +212,21 @@ export function createCatalog({ roots = [], repository } = {}) {
       if (!event) throw httpError(404, '双切片来源记录不存在');
       return {event};
     }
+    if (slicePr && (external || rejectedApproval)) {
+      const event = slicePrExternalEvidence(capture?.slicePrDelivery, eventId);
+      if (!event) throw httpError(404, '切片 PR 来源记录不存在');
+      return {event};
+    }
+    if (slicePr && linkedRun) {
+      const source = slicePrSourceEvent(capture?.slicePrDelivery, eventId);
+      if (!source || !/^EVENT_TYPE_[A-Z0-9_]+$/.test(source.eventType || '')) throw httpError(404, '切片 PR 关联事件不存在');
+      return {event: {...safeEvent(source, true, true), evidenceId: eventId}};
+    }
     const history = capture?.history;
     if (!Array.isArray(history?.events)) throw httpError(409, 'capture history is unavailable');
     const source = history.events.find(item => String(item?.eventId) === String(eventId));
     if (!source || !/^EVENT_TYPE_[A-Z0-9_]+$/.test(source.eventType || '')) throw httpError(404, 'event not found');
-    return { event: safeEvent(source, slices) };
+    return { event: safeEvent(source, slices || slicePr, slicePr) };
   }
 
   async function loadCapture(key, side, scenario) {
@@ -265,7 +280,7 @@ function countCaptures(manifest) {
   return count;
 }
 
-function safeEvent(source, slices) {
+function safeEvent(source, slices, slicePr) {
   const event = { eventId: String(source.eventId), eventType: source.eventType };
   const time = source.eventTime;
   if (time && typeof time === 'object' && /^\d+$/.test(String(time.seconds)) && Number.isInteger(Number(time.nanos))) {
@@ -277,6 +292,22 @@ function safeEvent(source, slices) {
     if (scheduled !== undefined && /^\d+$/.test(String(scheduled))) event.scheduledEventId = String(scheduled);
     const type = attrs.activityType?.name ?? attrs.activityType;
     if (boundedString(type)) event.activityType = type;
+    if (slicePr) {
+      for (const key of ['workflowId', 'runId']) {
+        if (boundedString(attrs.workflowExecution?.[key])) event[key] = attrs.workflowExecution[key];
+        if (boundedString(attrs.parentWorkflowExecution?.[key])) event['parent' + (key === 'workflowId' ? 'WorkflowId' : 'RunId')] = attrs.parentWorkflowExecution[key];
+      }
+      const request = attrs.acceptedRequest?.input;
+      const approval = request?.args?.payloads?.[0];
+      if (request?.name === 'approve' && approval?.metadata?.encoding === 'anNvbi9wbGFpbg==') {
+        try {
+          const decision = JSON.parse(Buffer.from(approval.data, 'base64').toString('utf8'));
+          if (boundedString(decision?.decisionId)) event.decisionId = decision.decisionId;
+          if (Number.isSafeInteger(decision?.pr) && decision.pr > 0) event.pr = decision.pr;
+          if (SHA.test(decision?.sha)) event.sha = decision.sha;
+        } catch {}
+      }
+    }
     if (['fixture-publish-ambiguous-first', 'fixture-publish-ambiguous-resumed',
       'fixture-publish-repair-readback-first', 'fixture-publish-repair-readback-resumed',
       'fixture-merge-receipt-lost-first', 'fixture-merge-receipt-lost-resumed',
@@ -320,6 +351,10 @@ function safeEvent(source, slices) {
         if (typeof decoded?.state === 'string') event.state = safeStatus(decoded.state);
         if (Number.isSafeInteger(decoded?.pr) && decoded.pr > 0) event.pr = decoded.pr;
         if (typeof decoded?.sha === 'string' && SHA.test(decoded.sha)) event.sha = decoded.sha.toLowerCase();
+        if (slicePr) {
+          if (['passed', 'prepared', 'blocked'].includes(decoded?.status)) event.status = decoded.status;
+          if (typeof decoded?.mergeSha === 'string' && SHA.test(decoded.mergeSha)) event.mergeSha = decoded.mergeSha;
+        }
         if (typeof decoded?.checkUrl === 'string') {
           const url = new URL(decoded.checkUrl);
           if (url.protocol === 'https:' && (url.hostname === 'github.com' || url.hostname.endsWith('.github.com'))) event.checkUrl = url.href;

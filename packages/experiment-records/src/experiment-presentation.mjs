@@ -70,6 +70,11 @@ export function withExperimentStatus(trace) {
         'duplicate-report': '已恢复', 'ready-for-integration': '待整合',
       }[row.outcome] ?? '已记录');
     }
+    if (row.evidence === 'slice-pr-delivery') {
+      const statuses = {unsupported: '未支持', registered: '已登记', prepared: '已完成',
+        published: '已发布', 'ci-passed': '已通过', accepted: '已接受', rejected: '已拒绝', merged: '已合并'};
+      return eventStatus(statuses[row.outcome] ?? '已记录');
+    }
     if (row.stage === 'issue-intake') return eventStatus(row.outcome === 'unsupported' ? '未支持' : '已登记');
     if (row.stage === 'issue-workspace-plan') return eventStatus('已完成');
     if (row.stage === 'issue-workspace-launch') return eventStatus('需核对');

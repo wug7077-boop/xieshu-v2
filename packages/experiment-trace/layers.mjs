@@ -1,4 +1,5 @@
 import { SLICE_COLLECTION, sliceCollectionTrace } from './slice-collection.mjs';
+import { slicePrScenarios, slicePrTrace } from './slice-pr-delivery.mjs';
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
@@ -1196,7 +1197,11 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention, sliceCollection } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
+  if (Object.hasOwn(slicePrScenarios, scenario)) {
+    const {coverage, phase, steps} = slicePrTrace(history, slicePrDelivery, slicePrScenarios[scenario]);
+    return {coverage, phase, rows: steps};
+  }
   if (scenario === WRITER_CONTENTION) {
     const {coverage, phase, rows} = writerTrace(writerContention);
     return {coverage, phase, rows};

@@ -1,5 +1,7 @@
 export { sliceCollectionEvidence } from './slice-collection.mjs';
 import { SLICE_COLLECTION, sliceCollectionTrace } from './slice-collection.mjs';
+export { slicePrExternalEvidence, slicePrScenarios, slicePrSourceEvent } from './slice-pr-delivery.mjs';
+import { slicePrScenarios, slicePrTrace } from './slice-pr-delivery.mjs';
 export { writerEvidence } from './writer-contention.mjs';
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
@@ -371,7 +373,15 @@ function assignIterations(rows) {
 }
 
 /** Project one fixed local simulation into a safe, deterministic behavioral trace. */
-export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, issueIntake, writerContention, sliceCollection } = {}) {
+export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
+  if (Object.hasOwn(slicePrScenarios, scenario)) {
+    const {coverage, phase, steps} = slicePrTrace(history, slicePrDelivery, slicePrScenarios[scenario]);
+    const supported = coverage === 'history';
+    return {scenario, workflow: 'slicePrDelivery', verdict: supported ? 'passed' : 'unsupported',
+      phase, buildIds: [], historyStatus: supported ? 'available' : 'not-started',
+      stateStatus: supported ? 'available' : 'not-started', evidenceSource: supported ? 'slice-pr-history' : 'slice-pr-cli',
+      steps: steps.map(({stage, outcome, eventId}) => ({stage, outcome, eventId}))};
+  }
   if (scenario === SLICE_COLLECTION) {
     const {coverage, phase, steps} = sliceCollectionTrace(history, sliceCollection);
     const supported = coverage === 'history';
@@ -458,12 +468,16 @@ export function compareScenarios(previous, current) {
   const refusedSliceEntry = row => row?.scenario === SLICE_COLLECTION && row.verdict === 'unsupported' &&
     row.evidenceSource === 'slice-cli' && row.historyStatus === 'not-started' && row.phase === 'unsupported' &&
     row.steps?.length === 1 && row.steps[0].stage === 'slice-collection-start' && row.steps[0].outcome === 'unsupported';
-  const observedHistory = row => row?.historyStatus === 'available' || refusedIssueEntry(row) || refusedSliceEntry(row) ||
+  const refusedSlicePrEntry = row => Object.hasOwn(slicePrScenarios, row?.scenario) && row.verdict === 'unsupported' &&
+    row.evidenceSource === 'slice-pr-cli' && row.historyStatus === 'not-started' && row.phase === 'unsupported' &&
+    row.steps?.length === 1 && row.steps[0].stage === 'slice-pr-start' && row.steps[0].outcome === 'unsupported';
+  const observedHistory = row => row?.historyStatus === 'available' || refusedIssueEntry(row) || refusedSliceEntry(row) || refusedSlicePrEntry(row) ||
     (row?.scenario === WRITER_CONTENTION && ['writer-cli', 'writer-ledger'].includes(row.evidenceSource));
   if (!observedHistory(previous) || !observedHistory(current)) {
     return { status: 'incomparable', firstDifference: null, reason: 'history is missing or empty' };
   }
-  const observedState = projection => refusedIssueEntry(projection) || refusedSliceEntry(projection) || (projection.stateStatus === 'available' && projection.phase !== 'unknown') ||
+  const observedState = projection => refusedIssueEntry(projection) || refusedSliceEntry(projection) || refusedSlicePrEntry(projection) ||
+    (projection.stateStatus === 'available' && projection.phase !== 'unknown') ||
     (projection.scenario === 'merge-receipt-lost' && projection.observedRun?.status === 'RUNNING');
   if (!observedState(previous) || !observedState(current)) {
     return { status: 'incomparable', firstDifference: null, reason: 'final state is missing or unknown' };
