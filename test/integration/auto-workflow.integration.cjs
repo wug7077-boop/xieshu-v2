@@ -20,6 +20,8 @@ const adapters = import('./measured-activities.mjs');
 const publicationScenario = 'publish-repair-readback';
 const mergeScenario = 'merge-receipt-lost';
 const mergeTrial = import('./merge-scenario.mjs');
+const initialPublicationTrial = import('./initial-publication-scenario.mjs');
+const initialPublicationScenario = 'create-pr-receipt-lost';
 const workflowPath = path.resolve(__dirname, '../../src/engine/auto-workflow.ts');
 const baseSha = '0'.repeat(40);
 const sha = { green: 'a'.repeat(40), fail: 'b'.repeat(40), repaired: 'c'.repeat(40), duplicate: 'd'.repeat(40), ambiguous: 'e'.repeat(40) };
@@ -58,7 +60,7 @@ async function waitForServer(port) {
   throw new Error(`Timed out waiting for local Temporal CLI; port=${port}; cli=${process.env.TEMPORAL_CLI || 'temporal'}`);
 }
 function scenario(id) {
-  if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0, observations: {}, recoveryObservations: [], transportLedger: new Map() });
+  if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0, observations: {}, recoveryObservations: [], readbackActivityIds: [], transportLedger: new Map() });
   return scenarios.get(id);
 }
 const activities = {
@@ -67,6 +69,7 @@ const activities = {
     s.candidates++;
     const proposed = {
       [mergeScenario]: s.mergeFixture?.candidateSha,
+      [initialPublicationScenario]: s.initialFixture?.candidateSha,
       [publicationScenario]: s.fixture && (previousSha === s.fixture.previousSha ? s.fixture.candidateSha : s.fixture.previousSha),
       'publish-green': sha.green,
       'publish-repair': previousSha === sha.fail ? sha.repaired : sha.fail,
@@ -79,6 +82,16 @@ const activities = {
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
     s.inspections++;
+    if (input.workflowId === initialPublicationScenario) {
+      s.inspectedPr = pr;
+      s.inspectedSha = candidateSha;
+      const observations = s.observations[activityInfo().activityId] = [];
+      const result = await s.initialFixture.invoke('inspectCandidate', input, pr, candidateSha);
+      observations.push({ title: '检查绑定 PR 的 CI', decision: '受测 GitHub 检查适配器读回通过结果',
+        input: { repository: input.repository, pr, head: candidateSha },
+        output: { status: result.status, head: candidateSha, checkUrl: result.checkUrl } });
+      return result;
+    }
     const failed = (s.fixture && candidateSha === s.fixture.previousSha) || (input.workflowId === 'publish-repair' && candidateSha === sha.fail) ||
       (input.workflowId === 'publish-ambiguous' && candidateSha === sha.ambiguous) || input.workflowId === 'publish-duplicate';
     const status = failed ? 'failed' : 'passed';
@@ -86,6 +99,10 @@ const activities = {
   },
   async publishCandidate(input, candidateSha, repair) {
     const s = scenario(input.workflowId);
+    if (input.workflowId === initialPublicationScenario) {
+      s.publishActivityId = activityInfo().activityId;
+      return (await initialPublicationTrial).publishInitialCandidate(s, input, candidateSha);
+    }
     if (repair !== undefined) assert.deepEqual(repair, { pr: 42, previousSha: s.published.at(-1) });
     s.published.push(candidateSha);
     if (s.fixture && candidateSha === s.fixture.candidateSha) {
@@ -123,6 +140,13 @@ const activities = {
     }
     return measurePublication('reconcilePublication', input, candidateSha, repair);
   },
+  async reconcileInitialPublication(input, candidateSha) {
+    const s = scenario(input.workflowId);
+    const activityId = activityInfo().activityId;
+    s.currentActivityId = activityId;
+    s.readbackActivityIds.push(activityId);
+    return (await initialPublicationTrial).reconcileInitialCandidate(s, input, candidateSha);
+  },
   async reconcileFeedback(input, feedback) {
     const s = scenario(input.workflowId);
     assert.deepEqual(feedback, s.feedback[0], 'readback must use the exact original operation');
@@ -138,6 +162,11 @@ const activities = {
     return (await mergeTrial).measureMerge(scenario(input.workflowId), activityInfo().activityId, 'reconcileMerge', input, approval);
   },
   async mergeCandidate(args, pr, candidateSha) {
+    if (args.workflowId === initialPublicationScenario) {
+      const s = scenario(args.workflowId);
+      s.currentActivityId = activityInfo().activityId;
+      return (await initialPublicationTrial).mergeInitialCandidate(s, args, pr, candidateSha);
+    }
     if (args.workflowId === mergeScenario)
       return (await mergeTrial).measureMerge(scenario(args.workflowId), activityInfo().activityId, 'mergeCandidate', args, pr, candidateSha);
     const observations = scenario(args.workflowId).observations[activityInfo().activityId] = [];
@@ -161,7 +190,7 @@ async function startWorker(id, identity = `fixture-${id}-first`) {
   };
 }
 function input(id) {
-  const fixture = scenario(id).fixture ?? scenario(id).mergeFixture;
+  const fixture = scenario(id).fixture ?? scenario(id).mergeFixture ?? scenario(id).initialFixture;
   if (fixture) return { ...fixture.input, maxRepairs: 1 };
   return { workflowId: id, repository: 'local/mock', branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
 }
@@ -235,6 +264,7 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   await fs.mkdir(captureDir, { recursive: true });
   const artifact = { scenario: id, verdict, state: snapshot.state, history: snapshot.history, adapterObservations:scenario(id).observations, recoveryObservations: scenario(id).recoveryObservations };
   if (scenario(id).observedRun) artifact.observedRun = scenario(id).observedRun;
+  if (scenario(id).initialPublicationTransport) artifact.initialPublicationTransport = scenario(id).initialPublicationTransport;
   if (scenario(id).mergeTransport) artifact.mergeTransport = scenario(id).mergeTransport;
   if (scenario(id).runId) {
     artifact.workflowId = id;
@@ -248,6 +278,7 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   await fs.writeFile(path.join(captureDir, `${id}.json`), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
 }
 async function run(id, label, fn, options = {}) {
+  if (process.env.XIESHU_LAB_SCENARIO && process.env.XIESHU_LAB_SCENARIO !== id) return;
   const capture = { state: null, result: null, handle: null, worker: null };
   let errorText;
   try {
@@ -307,6 +338,12 @@ async function run(id, label, fn, options = {}) {
       failures.push({ scenario: id, error: stopError });
       console.error(`not ok - ${id}: ${stopError}`);
     }
+  }
+
+  if (scenario(id).fixtureCleanup) {
+    try { await scenario(id).fixtureCleanup(); }
+    catch (error) { failures.push({ scenario: id, error: `fixture cleanup failed: ${briefError(error)}` }); }
+    scenario(id).fixtureCleanup = null;
   }
 
   if (errorText) console.error(`not ok - ${id}: ${errorText}`);
@@ -691,6 +728,21 @@ async function main() {
   await run(publicationScenario, 'repair publication readback matches the observed product behavior', publicationReadbackScenario);
   await run(mergeScenario, 'GitHub applies one merge PUT and loses the receipt', async capture => {
     await (await mergeTrial).exerciseMergeReceipt(capture, scenario(mergeScenario), { startWorker, startWorkflow, waitFor, historyJson, address: temporalAddress });
+  });
+
+  await run(initialPublicationScenario, 'GitHub creates one initial PR and loses the receipt', async capture => {
+    const { exerciseInitialPublication } = await initialPublicationTrial;
+    const s = scenario(initialPublicationScenario);
+    const readCli = async (workflowId, candidateSha) => {
+      const { stdout } = await runCommand('npm', ['run', '--silent', 'delivery', '--', 'reconcile-publication', workflowId, candidateSha], {
+        cwd: path.resolve(__dirname, '../..'), env: { ...process.env, TEMPORAL_ADDRESS: temporalAddress }, timeout: 30_000,
+      });
+      const reply = JSON.parse(stdout);
+      assert.equal(reply.workflowId, workflowId);
+      return reply.result;
+    };
+    await exerciseInitialPublication(capture, s, { startWorker, startWorkflow, waitFor, historyJson,
+      address: temporalAddress, readCli });
   });
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);

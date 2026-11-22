@@ -4,6 +4,7 @@ const names = {
   'publish-duplicate':'重复回报同一候选',
   'publish-ambiguous':'反馈写入结果不确定',
   'merge-receipt-lost':'合并回执丢失',
+  'create-pr-receipt-lost':'首个 PR 创建回执丢失',
   'publish-repair-readback':'返修发布回读延迟',
 };
 const labels = {
@@ -12,6 +13,10 @@ const labels = {
   base:'对照版', candidate:'候选版', 'candidate-read':'读取候选','candidate-publish':'发布候选',
   'ci-check':'检查 CI','feedback-delivery':'投递反馈','feedback-reconciliation':'核对反馈回执',
   'publication-reconciliation':'核对原 PR 的发布结果', 'awaiting-publication-reconciliation':'等待核对返修发布',conflict:'证据冲突',
+  'initial-publication-reconciliation':'核对首次 PR 创建回执',
+  'initial-publication-worker-replay':'重启 Worker 等待找回首个 PR',
+  'awaiting-initial-publication-reconciliation':'等待找回首个 PR',
+  'resumed-same-run':'同一 Run 已恢复',
   'workflow-task-failed':'工作流任务失败', 'run-still-running':'取证时 Run 仍在运行',
   'merge-reconciliation':'只读核对合并回执', 'awaiting-merge-reconciliation':'等待核对合并回执',
   confirmed:'已核对回执',pending:'待核对',approval:'批准',merge:'合并',workflow:'工作流',

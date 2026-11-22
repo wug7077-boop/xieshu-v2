@@ -73,6 +73,14 @@ function activityResult(fields, recheck, readResult) {
       }
       break;
     }
+    case 'reconcileInitialPublication':
+      if (fields.status === 'confirmed' && fields.pr && fields.head === fields.candidateSha)
+        return present('已收到回执', '只读核对找回原任务 PR，完整候选 SHA 匹配', SESSION);
+      if (fields.status === 'conflict')
+        return present('需核对', '找回的 PR 或候选与原任务绑定冲突，转人工核对', SESSION);
+      if (fields.status === 'pending')
+        return present('需核对', '尚未取得完整 PR 证据，原 Run 继续等待', SESSION);
+      break;
     case 'reconcileMerge':
       if (fields.status === 'confirmed' && fields.mergeSha && fields.head === fields.candidateSha)
         return present('已收到回执', '只读核对确认原 PR 已合并', MERGE);

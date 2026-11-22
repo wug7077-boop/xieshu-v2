@@ -27,13 +27,13 @@ case "$1" in
   fetch|push)
     if [ "$2" = "$FIXTURE_URL" ]; then
       cmd=$1; shift 2
-      if [ "$cmd" = "push" ]; then printf 'push\\n' >> "$GIT_CALLS"; fi
+      if [ "$cmd" = "push" ]; then printf 'push %s\\n' "$@" >> "$GIT_CALLS"; fi
       exec "$REAL_GIT" "$cmd" origin "$@"
     fi ;;
   ls-remote)
     if [ "$2" = "--refs" ] && [ "$3" = "$FIXTURE_URL" ]; then
       shift 3
-      exec "$REAL_GIT" ls-remote --refs origin "$@"
+      exec "$REAL_GIT" ls-remote --refs "$FIXTURE_BARE_REPO" "$@"
     fi ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -54,7 +54,7 @@ function pull(r) {
     base, body: r.body ?? marker };
 }
 if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls?')) {
-  // Older snapshots discover the existing PR by listing the branch.
+  // Ordinary publication fixtures start with an existing PR at the prior candidate.
   process.stdout.write(JSON.stringify([pull({ sha: env.PREVIOUS_SHA })]));
 } else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + fixture.pr && !args.includes('--method')) {
   const response = fixture.responses[Math.min(fixture.reads.length, fixture.responses.length - 1)];
@@ -79,7 +79,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
 `;
 
 export async function createPublicationFixture({
-  workflowId = 'publish-recovery-test', pr = 5, remoteAtCandidate = false, responses = [], candidatePath = 'sum.mjs', configureTransport,
+  workflowId = 'publish-recovery-test', pr = 5, remoteAtPrevious = true, remoteAtCandidate = false, responses = [], candidatePath = 'sum.mjs', configureTransport,
 }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-publish-recovery-'));
   const repo = path.join(root, 'repo');
@@ -101,7 +101,7 @@ export async function createPublicationFixture({
   await git(repo, 'push', 'origin', 'main');
   await git(repo, 'checkout', '-b', branch);
   const previousSha = await commit(1, 'failed candidate');
-  await git(repo, 'push', 'origin', branch);
+  if (remoteAtPrevious) await git(repo, 'push', 'origin', branch);
   const candidateSha = await commit(2, 'repaired candidate', candidatePath);
   if (remoteAtCandidate) await git(repo, 'push', 'origin', branch);
 
@@ -125,6 +125,7 @@ export async function createPublicationFixture({
   const env = { ...gitEnv, PATH: bin + path.delimiter + process.env.PATH,
     REAL_GIT: (await execFile('which', ['git'])).stdout.trim(), ORCA_CLI_COMMAND: 'orca',
     FIXTURE_URL: 'https://github.com/' + repository + '.git', TEST_REPO: repository,
+    FIXTURE_BARE_REPO: remote,
     GH_FIXTURE: ghFixture, GH_CALLS: ghCalls, GIT_CALLS: gitCalls, PREVIOUS_SHA: previousSha,
     PILOT_WORKTREE: repo, PILOT_WORKFLOW_ID: workflowId, PILOT_WORKSPACE_ID: input.workspaceIdentity,
     PILOT_SESSION_ID: input.sessionId, PILOT_BRANCH: branch };
@@ -140,7 +141,8 @@ export async function createPublicationFixture({
     async invoke(activity, ...args) {
       if (!args.length) args = [input, candidateSha, { pr, previousSha }];
       const { stdout } = await execFile(process.execPath,
-        ['--input-type=module', '-e', script, JSON.stringify([activity, ...args])], { cwd: repo, env, timeout: 20_000 });
+        ['--input-type=module', '-e', script, JSON.stringify([activity, ...args])],
+        { cwd: env.TEST_ACTIVITY_CWD || repo, env, timeout: 20_000 });
       const reply = JSON.parse(stdout);
       if (Object.hasOwn(reply, 'error')) throw ApplicationFailure.create({ message: reply.error, type: reply.type });
       return reply.result;

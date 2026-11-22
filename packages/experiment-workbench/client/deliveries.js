@@ -17,6 +17,7 @@ const fieldNames = {
   initialHead: "起始 SHA",
   candidateSha: "候选 SHA",
   head: "托管端 head SHA",
+  remoteHead: "远端分支 SHA",
   mergeSha: "合并 SHA",
   pr: "PR",
   checkUrl: "CI 检查",
@@ -82,6 +83,7 @@ const phaseNames = {
   "awaiting-repair-candidate": "等待返修候选",
   "awaiting-merge-reconciliation": "等待核对合并回执",
   "awaiting-publication-reconciliation": "等待发布回读核对",
+  "awaiting-initial-publication-reconciliation": "等待找回首个 PR",
   "reconciliation-required": "需要人工核对",
   "repair-budget-exhausted": "返修次数已用完",
 };
