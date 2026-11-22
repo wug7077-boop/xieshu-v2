@@ -2,7 +2,7 @@ import { describeTemporalEvents, eventStatus } from './temporal-event-presentati
 
 // Legacy manifests contain business outcomes, without the underlying event fields.
 const summaryStatuses = new Map(Object.entries({
-  'candidate-observed': '已取得', published: '已发布', delivered: '已完成',
+  'candidate-observed': '已取得', 'branch-ready': '已完成', published: '已发布', delivered: '已完成',
   'ci-passed': '已通过', 'ci-failed': '已失败', 'ci-pending': '待定',
   accepted: '已接受', approved: '已完成', 'approval-failed': '已失败', pending: '等待中',
   'run-still-running': '已失败', 'activity-completed': '已返回', 'activity-failed': '已失败', 'activity-timed-out': '已超时',
@@ -11,7 +11,12 @@ const summaryStatuses = new Map(Object.entries({
 
 function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
   if (typeof stage !== 'string') return '已记录';
-  if (stage === 'initial-publication-worker-replay') return '需核对';
+  if (stage === 'initial-publication-worker-replay' || stage === 'initial-push-worker-replay') return '需核对';
+  if (stage === 'activity-pushInitialCandidate-failed' && output.pushUncertain) return '需核对';
+  if (stage === 'activity-reconcileInitialPush-completed') {
+    if (output.status === 'confirmed' && output.remoteHead === input.candidateSha) return '已收到回执';
+    if (['pending', 'conflict'].includes(output.status)) return '需核对';
+  }
   if (stage === 'activity-publishCandidate-failed' && output.acknowledgement === 'lost' && output.creationApplied === true) return '需核对';
   if (stage === 'activity-reconcileInitialPublication-completed') {
     if (output.status === 'confirmed') return '已收到回执';
@@ -49,7 +54,11 @@ export function withExperimentStatus(trace) {
     if (row.stage === 'workflow' && row.outcome === 'workflow-completed') {
       return eventStatus(historyStatus(describe, { stage: 'workflow-completed', output: { phase: trace.phase } }));
     }
-    if (row.stage === 'initial-publication-worker-replay') return eventStatus('需核对');
+    if (['initial-publication-worker-replay', 'initial-push-worker-replay'].includes(row.stage)) return eventStatus('需核对');
+    if (row.stage === 'initial-push-reconciliation') {
+      if (row.outcome === 'confirmed') return eventStatus('已收到回执');
+      if (['pending', 'conflict'].includes(row.outcome)) return eventStatus('需核对');
+    }
     if (row.stage === 'initial-publication-reconciliation') {
       if (row.outcome === 'confirmed' && row.output?.pr && row.output?.head) return eventStatus('已收到回执');
       if (['pending', 'conflict'].includes(row.outcome)) return eventStatus('需核对');

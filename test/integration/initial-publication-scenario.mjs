@@ -3,7 +3,7 @@ import { createInitialPublicationFixture } from './initial-publication-fixture.m
 
 export const initialPublicationScenario = 'create-pr-receipt-lost';
 
-async function transportSnapshot(f) {
+export async function transportSnapshot(f) {
   const [calls, requests] = await Promise.all([f.calls(), f.requests()]);
   const pushes = calls.git.filter(line => line.startsWith('push ')).map(line => {
     const [, refspec = ''] = line.split(' ', 2);
@@ -40,13 +40,13 @@ export async function mergeInitialCandidate(s, input, pr, candidateSha) {
   return result;
 }
 
-export async function publishInitialCandidate(s, input, candidateSha) {
+export async function publishInitialCandidate(s, input, candidateSha, prepared) {
   const f = s.initialFixture;
   assert.ok(f, 'initial PR fixture must exist before the publication Activity runs');
   const observations = s.observations;
   const activityId = s.publishActivityId;
   try {
-    return await f.invoke('publishCandidate', input, candidateSha);
+    return await f.invoke('publishCandidate', input, candidateSha, ...(prepared ? [null, prepared] : []));
   } catch (error) {
     const snapshot = await transportSnapshot(f);
     const create = snapshot.requests.find(request => request.method === 'POST');

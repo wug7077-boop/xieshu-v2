@@ -1,7 +1,8 @@
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
 import { publicationStatus } from './publication.mjs';
-import { initialPublicationReplayEvidence } from './initial-publication-replay.mjs';
+import { initialPublicationReplayEvidence, initialPushReplayEvidence, initialPushStatus } from './initial-publication-replay.mjs';
+export { initialPushStatus } from './initial-publication-replay.mjs';
 export { mergeReceiptStatus, mergeReceiptReason } from './merge-receipt.mjs';
 
 const SCENARIOS = new Set([
@@ -12,6 +13,7 @@ const SCENARIOS = new Set([
   'publish-repair-readback',
   'merge-receipt-lost',
   'create-pr-receipt-lost',
+  'initial-push-receipt-lost',
 ]);
 const BUILD_ID = /^@temporalio\/worker@\d+\.\d+\.\d+\+[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -20,10 +22,13 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
+  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr',
   'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-initial-publication-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({
   readCandidate: 'candidate-read',
+  pushInitialCandidate: 'initial-push',
+  reconcileInitialPush: 'initial-push-reconciliation',
   publishCandidate: 'candidate-publish',
   inspectCandidate: 'ci-check',
   sendFeedback: 'feedback-delivery',
@@ -123,11 +128,16 @@ function phaseOf(state) {
   return 'unknown';
 }
 
-function initialPublicationReplayStep(observations, events, adapterObservations) {
-  const facts = Array.isArray(observations) ? observations.find(item => item?.kind === 'initial-publication-worker-replay') : null;
-  const proof = initialPublicationReplayEvidence(facts, events, adapterObservations);
-  if (!proof) return null;
-  return { stage: 'initial-publication-worker-replay', outcome: 'resumed-same-run', eventId: String(proof.task.eventId) };
+function restartStep(scenario, observations, events, adapterObservations) {
+  const cases = {
+    'create-pr-receipt-lost': ['initial-publication-worker-replay', initialPublicationReplayEvidence],
+    'initial-push-receipt-lost': ['initial-push-worker-replay', initialPushReplayEvidence],
+  };
+  if (!Array.isArray(observations) || !Object.hasOwn(cases, scenario)) return null;
+  const [stage, verify] = cases[scenario];
+  const facts = observations.find(item => item?.kind === stage);
+  const proof = verify(facts, events, adapterObservations);
+  return proof ? { stage, outcome: 'resumed-same-run', eventId: String(proof.task.eventId), sha: proof.candidateSha } : null;
 }
 
 function shaValid(value) { return typeof value === 'string' && SHA.test(value); }
@@ -188,6 +198,10 @@ function activityRows(events) {
       checkUrl: terminalValues.checkUrl ?? scheduledValues.checkUrl,
       status: terminalValues.status,
     };
+    if (stage === 'initial-push' || stage === 'initial-push-reconciliation') {
+      const [, candidate] = decode(scheduledAttrs.input)?.payloads ?? [];
+      values.sha = shaValid(candidate) ? candidate : null;
+    }
     if (stage === 'candidate-read' && terminal && terminalOutcome(terminal) === 'completed' && !terminalValues.sha) continue;
     if (stage === 'ci-check' && (!terminal ||
         (terminalOutcome(terminal) === 'completed' && terminalValues.status === 'pending'))) continue;
@@ -196,7 +210,11 @@ function activityRows(events) {
     if (!terminal) outcome = 'pending';
     else if (terminalOutcome(terminal) !== 'completed') outcome = terminalOutcome(terminal);
     else if (stage === 'candidate-read') outcome = 'candidate-observed';
-    else if (stage === 'candidate-publish') outcome = 'published';
+    else if (stage === 'initial-push') outcome = values.sha && terminalValues.sha === values.sha ? 'branch-ready' : 'activity-completed';
+    else if (stage === 'initial-push-reconciliation') {
+      const [binding, candidate] = decode(scheduledAttrs.input)?.payloads ?? [];
+      outcome = initialPushStatus(decode(terminalAttrs.result)?.payloads?.[0], binding, candidate) ?? 'activity-completed';
+    } else if (stage === 'candidate-publish') outcome = 'published';
     else if (stage === 'ci-check') {
       outcome = values.status === 'passed' ? 'ci-passed' : values.status === 'failed' ? 'ci-failed' :
         values.status === 'pending' ? 'ci-pending' : values.status === 'unknown' ? 'ci-unknown' : 'ci-unclassified';
@@ -304,7 +322,7 @@ function assignIterations(rows) {
     return iterationBySha.get(sha);
   };
   for (const row of rows) {
-    if (['candidate-read', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'initial-publication-reconciliation', 'merge-reconciliation', 'merge'].includes(row.stage)) {
+    if (['candidate-read', 'initial-push', 'initial-push-reconciliation', 'candidate-publish', 'ci-check', 'feedback-delivery', 'feedback-reconciliation', 'publication-reconciliation', 'initial-publication-reconciliation', 'merge-reconciliation', 'merge'].includes(row.stage)) {
       const iteration = iterationFor(row.sha);
       if (iteration != null) row.iteration = iteration;
     }
@@ -323,13 +341,12 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
   const phase = phaseOf(state);
   const running = scenario === 'merge-receipt-lost' && phase === 'unknown'
     ? runningAfterMergeFailure(observedRun, observedEvents) : null;
-  const initialPublicationReplay = scenario === 'create-pr-receipt-lost'
-    ? initialPublicationReplayStep(recoveryObservations, observedEvents, adapterObservations) : null;
+  const restart = restartStep(scenario, recoveryObservations, observedEvents, adapterObservations);
   const steps = assignIterations(collapseCandidateReads([
     ...rawActivities,
     ...approvalRows(observedEvents),
     ...workflowRows(observedEvents),
-    ...(initialPublicationReplay ? [initialPublicationReplay] : []),
+    ...(restart ? [restart] : []),
     ...(running ? [{ stage: 'workflow-task-failed', outcome: 'run-still-running', eventId: running.workflowTaskFailedEventId }] : []),
   ]).sort((left, right) => {
     const leftId = Number(left.eventId ?? left.scheduledEventId ?? left.acceptedEventId ?? 0);

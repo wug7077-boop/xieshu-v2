@@ -4,6 +4,9 @@
 const fs = require('node:fs');
 const env = process.env;
 const args = process.argv.slice(2);
+if (env.INITIAL_TRANSPORT_LOG) {
+  fs.appendFileSync(env.INITIAL_TRANSPORT_LOG, JSON.stringify({ command: 'gh', args }) + '\n');
+}
 const endpoint = args.find(value => value.startsWith('repos/'));
 const fixture = JSON.parse(fs.readFileSync(env.GH_FIXTURE, 'utf8'));
 const { repository, pr, mergeSha, approval } = fixture;
@@ -27,10 +30,16 @@ function output(value) { process.stdout.write(JSON.stringify(value)); }
 function fail(message) { process.stderr.write(message); process.exit(1); }
 
 if (endpoint === 'repos/' + repository + '/pulls' && args.includes('--method') && args.includes('POST')) {
+  const received = env.LOSE_INITIAL_PUSH_REPLY === '1';
+  const value = key => args.find(arg => arg.startsWith(key + '='))?.slice(key.length + 1);
+  if (value('head') !== env.PILOT_BRANCH || value('base') !== base.ref || !value('body')?.includes(marker)) {
+    fail('create POST did not target the workflow branch and marker');
+  }
   fixture.initialCreate.created = true;
   record({ method: 'POST', endpoint, pr, repository, branch: env.PILOT_BRANCH,
     baseBranch: base.ref, head: fixture.initialCreate.sha, bodyContainsWorkflowMarker: true,
-    applied: true, acknowledgement: 'lost' });
+    applied: true, acknowledgement: received ? 'received' : 'lost' });
+  if (received) { output({ number: pr }); process.exit(0); }
   process.stderr.write('fixture lost the created pull request response');
   process.exit(28);
 }

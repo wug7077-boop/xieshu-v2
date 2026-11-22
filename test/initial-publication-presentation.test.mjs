@@ -146,3 +146,73 @@ test('Worker 已重启而尚无回读时，历史能显示当时的等待状态'
   assert.deepEqual(restart.relatedEventIds, ['1', '3', '5']);
   assert.equal(restart.output.pr, undefined);
 });
+
+function capturedPush() {
+  const head = sha('b');
+  const workflowId = 'initial-push-receipt-lost';
+  const runId = '018cbb41-1722-4db8-b18a-80a9813a6f05';
+  const binding = { workflowId, repository: 'owner/repo', branch: 'pilot/push', baseBranch: 'main' };
+  const before = 'first-worker', after = 'second-worker';
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', {
+    originalExecutionRunId: runId, workflowId, input: args(binding),
+  });
+  activity(events, { schedule: 2, start: 3, terminal: 4, name: 'pushInitialCandidate', input: args(binding, head),
+    identity: before, failure: 'InitialPushUncertain' });
+  add(events, 5, 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED', { identity: after });
+  for (const [schedule, remoteHead] of [[6, null], [9, head]]) {
+    activity(events, { schedule, start: schedule + 1, terminal: schedule + 2, name: 'reconcileInitialPush',
+      input: args(binding, head), identity: after,
+      result: { ...binding, remoteHead, status: remoteHead ? 'confirmed' : 'pending' } });
+  }
+  activity(events, { schedule: 12, start: 13, terminal: 14, name: 'publishCandidate',
+    input: args(binding, head, null, { head }), identity: after, result: { pr: 47, head } });
+  const pre = { remoteHead: head, pushCount: 1, createPostCount: 0 };
+  return { scenario: workflowId, history: { events }, environment: 'local-temporal-fixture-adapters',
+    state: { phase: 'awaiting-approval' }, recoveryObservations: [
+      { kind: 'initial-push-worker-replay', head, eventId: '5', failedEventId: '4', workflowId, runId,
+        sameRun: true, resumedPhase: 'awaiting-initial-push-reconciliation', workerIdentity: after, previousWorkerIdentity: before, ...pre },
+    ], adapterObservations: {
+      2: [{ title: 'Git 首次推送候选', output: { ...binding, head, ...pre, acknowledgement: 'lost' } }],
+      6: [{ title: '只读核对首次推送', output: { ...pre, remoteHead: null } }],
+      9: [{ title: '只读核对首次推送', output: pre }],
+      12: [{ title: 'GitHub 创建首个 PR', output: { ...pre, pr: 47, head, createPostCount: 1, creationApplied: true, acknowledgement: 'received' } }],
+    } };
+}
+
+test('首次推送的独立事件区分重启时零次建 PR、只读核对后一次建 PR', async () => {
+  const capture = capturedPush();
+  const scenario = capture.scenario;
+  const layerTrace = projectLayerTrace(capture);
+  const service = {
+    read: async () => ({ source: 'archive', manifest: { sides: { candidate: { scenarios: { [scenario]: { layerTrace } } } } } }),
+  };
+  const trace = await ExperimentRecords.prototype.layers.call(service, 'round', 'candidate', scenario);
+  const row = id => trace.rows.find(item => item.eventId === String(id));
+  const status = id => trace.display[trace.rows.indexOf(row(id))].status;
+  assert.deepEqual([4, 5, 8, 11, 14].map(status), ['需核对', '需核对', '需核对', '已收到回执', '已发布']);
+  assert.deepEqual([4, 5, 8, 11, 14].map(id => [row(id).output.pushCount, row(id).output.createPostCount]),
+    [[1, 0], [1, 0], [1, 0], [1, 0], [1, 1]]);
+  assert.deepEqual(row(5).relatedEventIds, ['1', '2', '4', '6', '9', '8', '11', '12', '14']);
+  assert.equal(row(5).output.pr, undefined);
+  assert.equal(row(5).output.phase, 'awaiting-initial-push-reconciliation');
+  assert.equal(row(11).output.remoteHead, row(11).input.candidateSha);
+  assert.equal(row(14).output.pr, 47);
+  const business = projectScenario(capture);
+  assert.equal(business.scenario, scenario);
+  assert.deepEqual(business.steps.map(({ stage }) => stage), [
+    'initial-push', 'initial-push-worker-replay', 'initial-push-reconciliation', 'initial-push-reconciliation', 'candidate-publish',
+  ]);
+  const truncated = { ...capture, history: { events: capture.history.events.slice(0, 5) } };
+  assert.deepEqual(projectLayerTrace(truncated).rows.at(-1).relatedEventIds, ['1', '2', '4']);
+});
+
+test('首次推送的恢复投影拒绝另一分支或另一 Run 的证据', () => {
+  const capture = capturedPush();
+  capture.recoveryObservations[0].runId = '018cbb41-1722-4db8-b18a-80a9813a6f06';
+  assert.equal(projectLayerTrace(capture).rows.find(row => row.eventId === '5').stage, 'workflow-task-completed');
+  const read = capture.history.events.at(10).activityTaskCompletedEventAttributes;
+  read.result = args({ repository: 'owner/repo', branch: 'another', baseBranch: 'main', status: 'confirmed', remoteHead: sha('b') });
+  assert.notEqual(projectLayerTrace(capture).rows.find(row => row.eventId === '11').output.status, 'confirmed');
+  assert.notEqual(projectScenario(capture).steps.find(row => row.eventId === '11').outcome, 'confirmed');
+});

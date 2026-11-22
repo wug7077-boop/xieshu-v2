@@ -30,6 +30,11 @@ type Repair = { pr: number; previousSha: string };
 type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number; head: string | null; remoteHead: string | null; reason?: string };
 type PendingPublication = Repair & { sha: string; lastRead?: PublicationRead };
 type PublicationTarget = Pick<AutoInput, 'repository' | 'baseBranch' | 'branch'>;
+type PreparedPush = { head: string; observedPr?: number | null };
+type InitialPushRead = PublicationTarget & {
+  status: 'pending' | 'confirmed' | 'conflict'; remoteHead: string | null; reason?: string;
+};
+type InitialPush = PublicationTarget & { sha: string; prCreation: 'not-started' | 'scheduled'; lastRead?: InitialPushRead };
 type InitialPublicationRead = PublicationTarget & {
   status: 'pending' | 'confirmed' | 'conflict'; pr: number | null; head: string | null; remoteHead?: string | null; reason?: string;
 };
@@ -44,6 +49,7 @@ type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
   publication?: PendingPublication;
+  initialPush?: InitialPush;
   initialPublication?: PendingInitialPublication;
   merge?: PendingMerge;
 };
@@ -51,12 +57,13 @@ type State = {
 const query = defineQuery<State>('state');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
-const reconcilePublication = defineUpdate<PublicationRead | InitialPublicationRead, [string]>('reconcilePublication');
+const reconcilePublication = defineUpdate<PublicationRead | InitialPublicationRead | InitialPushRead, [string]>('reconcilePublication');
 const reconcileMerge = defineUpdate<MergeRead, [string]>('reconcileMerge');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
+  reconcileInitialPush(input: AutoInput, sha: string): Promise<InitialPushRead>;
   reconcileInitialPublication(input: AutoInput, sha: string): Promise<InitialPublicationRead>;
   reconcilePublication(input: AutoInput, sha: string, repair: Repair): Promise<PublicationRead>;
   reconcileMerge(input: AutoInput, approval: Approval): Promise<MergeRead>;
@@ -67,7 +74,8 @@ const readActivities = proxyActivities<{
   retry: { maximumAttempts: 1 },
 });
 const writeActivities = proxyActivities<{
-  publishCandidate(input: AutoInput, sha: string, repair?: Repair): Promise<{ pr: number; head: string }>;
+  pushInitialCandidate(input: AutoInput, sha: string): Promise<PreparedPush>;
+  publishCandidate(input: AutoInput, sha: string, repair?: Repair, prepared?: PreparedPush): Promise<{ pr: number; head: string }>;
   sendFeedback(input: AutoInput, feedback: Feedback): Promise<{ messageId: string }>;
   mergeCandidate(input: AutoInput & { approval: Approval }, pr: number, sha: string): Promise<{ mergeSha: string }>;
 }>({
@@ -119,7 +127,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let approvalUsed = false;
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
-  let publicationRead: Promise<PublicationRead | InitialPublicationRead> | undefined;
+  let publicationRead: Promise<PublicationRead | InitialPublicationRead | InitialPushRead> | undefined;
   let mergeRead: Promise<MergeRead> | undefined;
 
   function requirePendingMerge(sha: string): PendingMerge {
@@ -158,13 +166,62 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     return result;
   }
 
-  function requirePendingPublication(sha: string): PendingInitialPublication | PendingPublication {
-    const publication = state.phase === 'awaiting-initial-publication-reconciliation' ? state.initialPublication :
+  function requirePendingPublication(sha: string): InitialPush | PendingInitialPublication | PendingPublication {
+    const publication = state.phase === 'awaiting-initial-push-reconciliation' ? state.initialPush :
+      state.phase === 'awaiting-initial-publication-reconciliation' ? state.initialPublication :
       state.phase === 'awaiting-publication-reconciliation' ? state.publication : undefined;
     if (!publication || typeof sha !== 'string' || !SHA.test(sha) || publication.sha.toLowerCase() !== sha.toLowerCase()) {
       throw ApplicationFailure.nonRetryable('No pending publication for this candidate', 'InvalidPublicationReconciliation');
     }
     return publication;
+  }
+
+  async function checkInitialPush(push: InitialPush): Promise<InitialPushRead> {
+    const { repository, branch, baseBranch, sha } = push;
+    const binding = { repository, branch, baseBranch };
+    let result: InitialPushRead;
+    try {
+      result = await readActivities.reconcileInitialPush(input, sha);
+      if ((result?.repository != null && result.repository !== repository) ||
+          (result?.branch != null && result.branch !== branch) ||
+          (result?.baseBranch != null && result.baseBranch !== baseBranch) ||
+          (result?.remoteHead != null && SHA.test(result.remoteHead) && result.remoteHead !== sha)) {
+        result = { ...binding, status: 'conflict', remoteHead: result.remoteHead, reason: result.reason ?? 'receipt-binding' };
+      } else if (!result || !result.repository || !result.branch || !result.baseBranch ||
+          !['confirmed', 'pending', 'conflict'].includes(result.status) ||
+          (result.status === 'confirmed' && result.remoteHead !== sha)) {
+        result = { ...binding, status: 'pending', remoteHead: result?.remoteHead ?? null, reason: 'receipt-incomplete' };
+      }
+    } catch {
+      result = { ...binding, status: 'pending', remoteHead: null, reason: 'read-unavailable' };
+    }
+    push.lastRead = result;
+    if (result.status === 'confirmed') state.phase = 'creating-initial-pr';
+    if (result.status === 'conflict') state.phase = 'reconciliation-required';
+    return result;
+  }
+
+  async function prepareInitialPublication(sha: string): Promise<PreparedPush | undefined> {
+    const { repository, branch, baseBranch } = input;
+    const push: InitialPush = { repository, branch, baseBranch, sha, prCreation: 'not-started' };
+    state.initialPush = push;
+    state.phase = 'pushing-initial-candidate';
+    try {
+      const prepared = await writeActivities.pushInitialCandidate(input, sha);
+      if (prepared.head !== sha || (prepared.observedPr != null &&
+          (!Number.isSafeInteger(prepared.observedPr) || prepared.observedPr < 1))) {
+        throw new Error('Push receipt does not match the initial candidate');
+      }
+      return prepared;
+    } catch (error) {
+      if (!uncertainWrite(error, 'InitialPushUncertain')) {
+        state.phase = 'reconciliation-required';
+        return;
+      }
+      state.phase = 'awaiting-initial-push-reconciliation';
+      await condition(() => state.phase !== 'awaiting-initial-push-reconciliation');
+      if (push.lastRead?.status === 'confirmed') return { head: sha };
+    }
   }
 
   async function checkInitialPublication(publication: PendingInitialPublication): Promise<InitialPublicationRead> {
@@ -257,7 +314,8 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   }, { validator: requirePendingFeedback });
   setHandler(reconcilePublication, sha => {
     const publication = requirePendingPublication(sha);
-    publicationRead ??= ('previousSha' in publication ? checkPublication(publication) : checkInitialPublication(publication))
+    publicationRead ??= ('prCreation' in publication ? checkInitialPush(publication) :
+      'previousSha' in publication ? checkPublication(publication) : checkInitialPublication(publication))
       .finally(() => { publicationRead = undefined; });
     return publicationRead;
   }, { validator: requirePendingPublication });
@@ -312,11 +370,23 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.checkUrl = null;
       state.phase = 'publishing';
       const originalPr = state.pr !== null && patched('publish-repair-bound-pr-v1') ? state.pr : null;
+      let prepared: PreparedPush | undefined;
+      if (state.pr === null && patched('initial-push-before-create-v1')) {
+        prepared = await prepareInitialPublication(candidate.sha);
+        if (!prepared) break;
+        // Only this workflow continuation schedules the create Activity. A timed-out
+        // create can only take the PR readback path, even if no PR is visible yet.
+        state.phase = 'creating-initial-pr';
+        state.initialPush!.prCreation = 'scheduled';
+      }
       try {
-        const published = originalPr !== null
-          ? await writeActivities.publishCandidate(input, candidate.sha, { pr: originalPr, previousSha })
-          : await writeActivities.publishCandidate(input, candidate.sha);
-        if (originalPr !== null && published.pr !== originalPr) throw new Error('Repair was published to a different PR');
+        const published = prepared
+          ? await writeActivities.publishCandidate(input, candidate.sha, undefined, prepared)
+          : originalPr !== null
+            ? await writeActivities.publishCandidate(input, candidate.sha, { pr: originalPr, previousSha })
+            : await writeActivities.publishCandidate(input, candidate.sha);
+        const boundPr = originalPr ?? prepared?.observedPr;
+        if (boundPr != null && published.pr !== boundPr) throw new Error('Publication returned a different PR');
         if (!Number.isSafeInteger(published.pr) || published.pr < 1 || published.head !== candidate.sha) throw new Error('Published PR/head did not match candidate');
         state.pr = published.pr;
         state.phase = 'checking-ci';
@@ -324,6 +394,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         if (state.pr === null && uncertainWrite(error, 'InitialPublicationUncertain') && patched('initial-publication-reconciliation-v1')) {
           const { repository, baseBranch, branch } = input;
           state.initialPublication = { repository, baseBranch, branch, sha: candidate.sha };
+          if (prepared?.observedPr) state.initialPublication.observedPr = prepared.observedPr;
           state.phase = 'awaiting-initial-publication-reconciliation';
           await condition(() => state.phase !== 'awaiting-initial-publication-reconciliation');
           if (state.initialPublication.lastRead?.status !== 'confirmed') break;
