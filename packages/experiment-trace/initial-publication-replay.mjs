@@ -21,15 +21,9 @@ const resultOf = attrs => values(attrs?.result)[0];
 const validSha = value => typeof value === 'string' && SHA.test(value);
 const same = (left, right) => typeof left === 'string' && typeof right === 'string' && left === right;
 
-/**
- * Correlate the initial-PR recovery observation to the actual Temporal history and
- * adapter evidence. Later readbacks and CI are optional links on the restart row.
- */
-export function initialPublicationReplayEvidence(facts, events, adapterObservations = {}) {
-  if (facts?.kind !== 'initial-publication-worker-replay' || facts.sameRun !== true ||
-      facts.resumedPhase !== 'awaiting-initial-publication-reconciliation' ||
-      !facts.previousWorkerIdentity || !facts.workerIdentity || facts.previousWorkerIdentity === facts.workerIdentity ||
-      !validSha(facts.head) || facts.createPostCount !== 1 || facts.createPushCount !== 1) return null;
+function restartAfterWrite(facts, events, writeActivity) {
+  if (facts?.sameRun !== true || !facts.previousWorkerIdentity || !facts.workerIdentity ||
+      facts.previousWorkerIdentity === facts.workerIdentity || !validSha(facts.head)) return null;
   const ordered = [...(Array.isArray(events) ? events : [])].sort((a, b) => Number(idOf(a)) - Number(idOf(b)));
   const task = ordered.find(event => idOf(event) === String(facts.eventId) &&
     typeOf(event) === 'WORKFLOW_TASK_COMPLETED' && attrsOf(event).identity === facts.workerIdentity);
@@ -39,7 +33,7 @@ export function initialPublicationReplayEvidence(facts, events, adapterObservati
   if (!task || !started || !workflowInput || workflowInput.workflowId !== facts.workflowId ||
       !same(attrsOf(started).workflowId, facts.workflowId)) return null;
   const scheduled = ordered.filter(event => typeOf(event) === 'ACTIVITY_TASK_SCHEDULED');
-  const original = scheduled.find(event => attrsOf(event).activityType?.name === 'publishCandidate' &&
+  const original = scheduled.find(event => attrsOf(event).activityType?.name === writeActivity &&
     values(attrsOf(event).input)[0]?.workflowId === facts.workflowId);
   if (!original || Number(idOf(original)) >= Number(idOf(task))) return null;
   const [binding, candidate] = values(attrsOf(original).input);
@@ -47,6 +41,24 @@ export function initialPublicationReplayEvidence(facts, events, adapterObservati
   if (!validSha(candidateSha) || candidateSha.toLowerCase() !== facts.head.toLowerCase() ||
       !same(binding?.repository, workflowInput.repository) || !same(binding?.branch, workflowInput.branch) ||
       !same(binding?.baseBranch, workflowInput.baseBranch)) return null;
+  const failed = ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_FAILED' &&
+    String(attrsOf(event).scheduledEventId) === idOf(original) &&
+    attrsOf(event).identity === facts.previousWorkerIdentity);
+  if (!failed || Number(idOf(failed)) >= Number(idOf(task))) return null;
+  return { ordered, scheduled, task, started, original, failed, binding, candidateSha };
+}
+
+/**
+ * Correlate the initial-PR recovery observation to the actual Temporal history and
+ * adapter evidence. Later readbacks and CI are optional links on the restart row.
+ */
+export function initialPublicationReplayEvidence(facts, events, adapterObservations = {}) {
+  if (facts?.kind !== 'initial-publication-worker-replay' ||
+      facts.resumedPhase !== 'awaiting-initial-publication-reconciliation' ||
+      facts.createPostCount !== 1 || facts.createPushCount !== 1) return null;
+  const restart = restartAfterWrite(facts, events, 'publishCandidate');
+  if (!restart) return null;
+  const { ordered, scheduled, task, started, original, failed, binding, candidateSha } = restart;
   const publishObservation = (adapterObservations?.[attrsOf(original).activityId] ?? [])
     .find(item => item?.title === 'GitHub 创建首个 PR');
   const created = publishObservation?.output;
@@ -55,10 +67,6 @@ export function initialPublicationReplayEvidence(facts, events, adapterObservati
       !same(created.repository, binding.repository) || !same(created.branch, binding.branch) ||
       !same(created.baseBranch, binding.baseBranch) || !same(created.head, candidateSha) ||
       !Number.isSafeInteger(created.pr) || created.pr < 1) return null;
-  const failed = ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_FAILED' &&
-    String(attrsOf(event).scheduledEventId) === idOf(original) &&
-    attrsOf(event).identity === facts.previousWorkerIdentity);
-  if (!failed || Number(idOf(failed)) >= Number(idOf(task))) return null;
   // The restart is already observable before the first read. Link any
   // subsequent evidence for this binding that is actually present in the capture.
   const reads = scheduled.filter(event => {
@@ -87,4 +95,48 @@ export function initialPublicationReplayEvidence(facts, events, adapterObservati
   const ciResult = ci && ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
     String(attrsOf(event).scheduledEventId) === idOf(ci));
   return { task, started, original, failed, reads, readResults, ci, ciResult, binding, candidateSha };
+}
+
+// A read confirms only the bound remote branch and the full candidate from its schedule.
+export function initialPushStatus(result, binding, candidate) {
+  if (!['pending', 'confirmed', 'conflict'].includes(result?.status)) return undefined;
+  if (result.status === 'conflict') return 'conflict';
+  if (!same(result.repository, binding?.repository) || !same(result.branch, binding?.branch) ||
+      !same(result.baseBranch, binding?.baseBranch) || !validSha(candidate)) return undefined;
+  if (result.remoteHead != null && result.remoteHead !== candidate) return 'conflict';
+  return result.status === 'confirmed' && result.remoteHead === candidate ? 'confirmed' : 'pending';
+}
+
+export function initialPushReplayEvidence(facts, events, adapterObservations = {}) {
+  if (facts?.kind !== 'initial-push-worker-replay' ||
+      facts.resumedPhase !== 'awaiting-initial-push-reconciliation') return null;
+  const proof = restartAfterWrite(facts, events, 'pushInitialCandidate');
+  if (!proof) return null;
+  const { ordered, scheduled, original, failed, binding, candidateSha, task } = proof;
+  const loss = (adapterObservations[attrsOf(original).activityId] ?? [])
+    .find(item => item?.title === 'Git 首次推送候选')?.output;
+  if (String(facts.failedEventId) !== idOf(failed) || attrsOf(failed).failure?.applicationFailureInfo?.type !== 'InitialPushUncertain' ||
+      loss?.acknowledgement !== 'lost' || loss.remoteHead !== candidateSha ||
+      !same(loss.repository, binding.repository) || !same(loss.branch, binding.branch) ||
+      !same(loss.baseBranch, binding.baseBranch) || loss.head !== candidateSha ||
+      loss.pushCount !== 1 || loss.createPostCount !== 0 ||
+      facts.pushCount !== loss.pushCount || facts.createPostCount !== loss.createPostCount ||
+      facts.remoteHead !== loss.remoteHead) return null;
+  const matches = event => {
+    const [input, sha] = values(attrsOf(event).input);
+    return input?.workflowId === binding.workflowId && same(input.repository, binding.repository) &&
+      same(input.branch, binding.branch) && same(input.baseBranch, binding.baseBranch) && sha === candidateSha;
+  };
+  const reads = scheduled.filter(event => attrsOf(event).activityType?.name === 'reconcileInitialPush' &&
+    Number(idOf(event)) > Number(idOf(task)) && matches(event));
+  const readIds = new Set(reads.map(idOf));
+  const readResults = ordered.filter(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
+    readIds.has(String(attrsOf(event).scheduledEventId)));
+  const confirmed = readResults.find(event => initialPushStatus(resultOf(attrsOf(event)), binding, candidateSha) === 'confirmed');
+  const publish = confirmed && scheduled.find(event => attrsOf(event).activityType?.name === 'publishCandidate' &&
+    Number(idOf(event)) > Number(idOf(confirmed)) && matches(event) &&
+    values(attrsOf(event).input)[3]?.head === candidateSha);
+  const published = publish && ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
+    String(attrsOf(event).scheduledEventId) === idOf(publish));
+  return { ...proof, loss, reads, readResults, publish, published };
 }

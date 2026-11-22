@@ -2,7 +2,25 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
-## 首次建 PR 成功但回执丢失 · 产品 PR #22 待合并 · 2026-11-22
+## 首次 Git 推送回执丢失 · 产品 PR #23 待批准 · 2026-11-22
+
+主线 `f8765a6ba99360daead2463a663fee717303a379` 与功能候选 `9acd8c3ba5506c4c7c819b92937d4bb73870623e` 的本地对照轮次为 `2026-11-22T03-56-15-732Z-c1f8aacf`。基准、候选各八项通过。八项轨迹首次都在第 2 个业务步骤分叉（index 1）：基准把推送和建 PR 放在一次发布里，候选在同一位置单列首次 Git 推送。前七项终态相同。第八项 `initial-push-receipt-lost` 的基准在 #17 转人工，累计推送 1 次、建 PR 请求 0 次。候选在同一 Run 完成核对，CI 通过后等待批准。[工作台 · 首次推送回执丢失](http://127.0.0.1:4377/xieshu/experiments/?run=ccb32dfa7d1411ec370851a9e0daec9f&scenario=initial-push-receipt-lost&view=flat) · [产品 PR #23](https://github.com/wug7077-boop/xieshu-v2/pull/23)
+
+| 候选事件 | 可回读的证据 | 累计推送 / 建 PR 请求 |
+|---|---|---|
+| #15、#21 | 临时 Git 远端已接受候选，推送回执丢失。新 Worker 接手原 Run `01a20167-992a-7e07-9b66-220890c15d6a` 时，建 PR 活动尚未调度。 | 1 / 0 |
+| #25、#40 | 第一次只读核对暂时读不到远端，任务继续等待。之后两个并发核对共用一次读取，确认绑定分支为完整候选 `13fa29160a9e1c0594cfd36d6d8b910c3bf05f71`。错误 SHA 的核对请求在调度前被拒绝。 | 1 / 0 |
+| #48、#54 | 重新检查工作树、范围、同源 PR 和远端 ref 后首次创建 PR。模拟 GitHub 返回 #51，该 PR 与候选的检查通过，Run 等待批准。 | 1 / 1 |
+
+真实 Temporal、受测活动和临时裸 Git 仓库参与执行，GitHub 及 CI 由夹具提供。共享 Git 目录 `experiments/2026-11-22T03-56-15-732Z-c1f8aacf/{base,candidate}/initial-push-receipt-lost.json` 保存两侧历史与传输账本。在工作台展开候选 #21，可以点回 #15、#25、#40、#48。阅读视图显示当时的写入次数，Agent 视图保留完整远端 SHA。
+
+本机 170 项测试、八项 Temporal 集成、架构检查和严格 TypeScript 检查通过。两侧首次推送和首次建 PR 的四份历史均已重放；另重放试点 PR #4 至 #7 的原始历史（51、223、139、110 个事件）。补充进程试验对正在执行推送和建 PR 的 Worker 发送 SIGKILL，替换 Worker 后分别收到真实 Activity 超时。前者确认远端后创建一次；后者连续核对两次仍等待，累计创建一次。补充试验用计数夹具记录写入，原始历史和计数保存在同轮次本地目录 `worker-crash/`。
+
+GitHub 对同一基准和功能候选运行轮次 `2026-11-22T03-58-05-504Z-771c8b15`，两侧各八项通过。归档保留三层投影，manifest 为 605325 字节。[产品检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44982933550) · [云端试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44982933551) · [不可变归档](https://github.com/wug7077-boop/xieshu-v2/blob/697b2ac0e593f46bd041b3b3daaad18e165e6d1b/runs/9acd8c3ba5506c4c7c819b92937d4bb73870623e/44982933551-1/manifest.json)
+
+## 首次建 PR 成功但回执丢失 · 产品 PR #22 已合并 · 2026-11-22
+
+获批候选已合入主线 `f8765a6ba99360daead2463a663fee717303a379`。主线轮次 `2026-11-22T00-32-14-287Z-ac2ea442` 保留两版各七个固定场景的运行记录。[主线不可变归档](https://github.com/wug7077-boop/xieshu-v2/blob/60394b1ce1ad555aa2e3132387795ca8e24d87d6/runs/f8765a6ba99360daead2463a663fee717303a379/44967076050-1/manifest.json)
 
 整合提交保留两版功能提交的 Git 历史。两棵独立工作树都从主线 `0a79be429a0fbd6227b1cde51121f61dfe6e5545` 开始。两版各自对照主线，基准与候选各七个固定场景通过，原六项业务轨迹一致。新场景 `create-pr-receipt-lost` 的首次差异都在第 3 个业务步骤，基准在 #17 结束并要求人工核对。
 
@@ -230,8 +248,10 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 试验能说明什么
 
-七个固定场景都运行 Temporal。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+八个固定场景都运行 Temporal。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
 
 ## 下一步建议
+
+首次推送恢复通过验收后，下一项建议覆盖「GitHub 已返回建 PR 的编号，随后按编号读取详情暂时失败」。操作员目前可从错误中找到该编号。可让原 Run 保存这个编号并等待再次只读核对；固定试验应验证读取期间始终绑定同一编号且建 PR 请求总数为一次。
 
 真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。多切片并发、跨主题工作区写入排他、lead 更换，以及 V1 在途任务排空与退役，按后续阶段单独验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)

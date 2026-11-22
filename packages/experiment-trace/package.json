@@ -10,6 +10,7 @@
   "files": [
     "index.mjs",
     "layers.mjs",
+    "initial-publication-replay.mjs",
     "feedback-receipt.mjs",
     "publication.mjs",
     "merge-receipt.mjs"

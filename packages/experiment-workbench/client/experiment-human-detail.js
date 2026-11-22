@@ -21,6 +21,8 @@
     timeoutType: "超时类型", sendCount: "模拟发送次数", sendCountBefore: "核对前模拟发送次数",
     boundSessionFingerprint: "绑定会话指纹", targetSessionFingerprint: "目标会话指纹",
     operationFingerprint: "操作指纹", workerRestarted: "Worker 已重启",
+    pushCount: "累计推送次数", preparedHead: "已确认的分支 SHA", observedPr: "推送前已见 PR",
+    baseBranch: "目标分支", pushUncertain: "首次推送缺少回执", acknowledgement: "写入回执",
     createPostCount: "创建 PR 请求次数", createPushCount: "候选推送次数",
     creationApplied: "PR 已创建", repositoryMatched: "仓库匹配",
     baseBranchMatched: "目标分支匹配", workflowMarkerMatched: "流程标记匹配",
@@ -58,6 +60,8 @@
     "stale-candidate": "候选已过期", "unverified-candidate": "候选未通过验证",
   };
   const values = {
+    reason: { "branch-missing": "尚未看见远端分支", "remote-read-unavailable": "远端暂时无法读取",
+      "remote-head-mismatch": "远端分支 SHA 与候选不同", "binding-or-scope": "任务绑定或范围不符" },
     acknowledgement: { lost: "丢失", received: "已收到" },
     ciSource: { "local-fixture": "本地试验夹具" },
     ciStatus: { passed: "通过", failed: "失败", pending: "等待中", stale: "候选已变化" },
@@ -66,7 +70,8 @@
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
     mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
-    phase: { initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
+    phase: { "pushing-initial-candidate": "正在准备首个候选分支", "awaiting-initial-push-reconciliation": "等待核对首次推送", "creating-initial-pr": "发布首个 PR",
+      "awaiting-initial-publication-reconciliation": "等待找回首个 PR", initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
     state: { done: "已完成" },
     status: { confirmed: "已确认", conflict: "证据冲突", accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },
   };
@@ -159,6 +164,9 @@
     const candidate = candidateId ? `候选 ${candidateId}` : "候选";
     const merge = shortSha(output.mergeSha ?? event.mergeSha);
 
+    const writeCounts = output.pushCount != null && output.createPostCount != null
+      ? `此时累计推送 ${output.pushCount} 次，创建 PR 请求 ${output.createPostCount} 次。` : "";
+
     switch (row.stage) {
       case "workflow-started": {
         if (!event.repository) break;
@@ -173,12 +181,35 @@
         if (output.candidatePresent || sha || row.outcome === "candidate-observed")
           return `已从会话读取${candidate}。`;
         break;
+      case "activity-pushInitialCandidate-failed":
+      case "activity-publishCandidate-failed":
+        if (output.acknowledgement === "lost" && output.remoteHead && output.remoteHead === sha)
+          return `模拟远端已收到${candidate}，Worker 未取得推送回执。` + writeCounts;
+        break;
+      case "activity-pushInitialCandidate-completed":
+      case "initial-push":
+        if ((output.returnedSha && output.returnedSha === sha) || row.outcome === "branch-ready")
+          return `${candidate}的远端分支已就绪，可以继续发布首个 PR。`;
+        break;
+      case "initial-push-worker-replay":
+        if (output.workerRestarted && output.sameRun)
+          return `新 Worker 接手同一 Run，沿用${candidate}，等待只读核对原远端分支。` + writeCounts;
+        break;
+      case "initial-push-reconciliation":
+      case "activity-reconcileInitialPush-completed":
+        if (output.status === "confirmed" && output.remoteHead && output.remoteHead === sha)
+          return `只读核对确认原远端分支指向${candidate}，可以继续发布首个 PR。` + writeCounts;
+        if (output.status === "pending") return "本次回读尚未确认原远端分支，原 Run 继续等待。" + writeCounts;
+        if (output.status === "conflict") return "远端分支或任务绑定与候选冲突，转人工核对。" + writeCounts;
+        break;
       case "candidate-publish":
       case "activity-publishCandidate-completed":
         if (output.creationApplied === true && output.acknowledgement === "lost") {
           const count = output.createPostCount == null ? "" : "模拟创建请求共 " + output.createPostCount + " 次。";
           return "GitHub 已创建 " + target + "，但创建回执丢失。" + count;
         }
+        if (output.creationApplied === true && output.acknowledgement === "received" && pr != null)
+          return `已用原分支创建 ${target}，返回的 head 与${candidate}一致。` + writeCounts;
         if (candidateId && shortSha(output.returnedSha) && output.returnedSha.toLowerCase() !== sha.toLowerCase())
           return `${target} 返回的 head ${shortSha(output.returnedSha)} 与${candidate}不同，需核对。`;
         if (row.outcome === "published" || (pr != null && output.returnedSha))

@@ -55,6 +55,17 @@ function activityResult(fields, recheck, readResult) {
       if (fields.candidateSha) return present('已取得', '取得候选', SESSION);
       if (readResult) return present('等待中', '本次读取未取得新候选', SESSION);
       break;
+    case 'pushInitialCandidate':
+      if (fields.candidateSha && fields.head === fields.candidateSha)
+        return present('已完成', '取得首次推送的候选分支回执', SESSION);
+      if (fields.candidateSha && fields.head) return present('需核对', '分支回执与原候选 SHA 不符', SESSION);
+      break;
+    case 'reconcileInitialPush':
+      if (fields.status === 'confirmed' && fields.remoteHead && fields.remoteHead === fields.candidateSha)
+        return present('已收到回执', '只读核对确认原远端分支指向候选 SHA', SESSION);
+      if (fields.status === 'conflict') return present('需核对', '首次推送绑定冲突，需人工核对', SESSION);
+      if (fields.status === 'pending') return present('需核对', '尚未取得原远端分支的候选 SHA', SESSION);
+      break;
     case 'publishCandidate':
       if (fields.candidateSha && fields.head !== fields.candidateSha)
         return present('需核对', 'PR 的实际 head 与发布候选不符', SESSION);
@@ -120,6 +131,7 @@ export function describeTemporalEvents(index, indexOnly) {
         }
         break;
       case 'ACTIVITY_TASK_FAILED':
+        if (fields.pushUncertain) return present('需核对', 'Worker 未取得首次推送回执', SESSION);
         if (fields.receiptUncertain) return present('需核对', 'Worker 未取得可靠的合并回执', MERGE);
         break;
       case 'ACTIVITY_TASK_COMPLETED': {

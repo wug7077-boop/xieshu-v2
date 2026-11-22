@@ -21,18 +21,36 @@ export async function git(cwd, ...args) {
 
 // Redirect every transport to the temporary local remote, preserving production's expected URL.
 const gitShim = `#!/bin/sh
+if [ -n "$INITIAL_TRANSPORT_LOG" ]; then
+  case "$1" in fetch|push|ls-remote)
+    node -e 'require("node:fs").appendFileSync(process.env.INITIAL_TRANSPORT_LOG, JSON.stringify({command:"git",args:process.argv.slice(1)})+"\\n")' -- "$@" ;;
+  esac
+fi
 case "$1" in
   remote)
     if [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then printf '%s\\n' "$FIXTURE_URL"; exit 0; fi ;;
   fetch|push)
     if [ "$2" = "$FIXTURE_URL" ]; then
       cmd=$1; shift 2
-      if [ "$cmd" = "push" ]; then printf 'push %s\\n' "$@" >> "$GIT_CALLS"; fi
+      if [ "$cmd" = "push" ]; then
+        # Product puts its optional lease before the single SHA:ref refspec.
+        for argument in "$@"; do refspec="$argument"; done
+        printf 'push %s\\n' "$refspec" >> "$GIT_CALLS"
+        if [ -n "$LOSE_INITIAL_PUSH_REPLY" ]; then
+          "$REAL_GIT" push origin "$@" || exit $?
+          echo 'fixture lost the git push reply after applying the ref' >&2
+          exit 1
+        fi
+      fi
       exec "$REAL_GIT" "$cmd" origin "$@"
     fi ;;
   ls-remote)
     if [ "$2" = "--refs" ] && [ "$3" = "$FIXTURE_URL" ]; then
       shift 3
+      if [ -f "$HOLD_INITIAL_REF_READ" ] && [ "$1" = "refs/heads/$PILOT_BRANCH" ]; then
+        echo 'fixture temporarily cannot read the pushed ref' >&2
+        exit 1
+      fi
       exec "$REAL_GIT" ls-remote --refs "$FIXTURE_BARE_REPO" "$@"
     fi ;;
 esac
@@ -138,6 +156,7 @@ export async function createPublicationFixture({
   async function lines(file) { return (await readFile(file, 'utf8')).split('\n').filter(Boolean); }
   return {
     repo, input, previousSha, candidateSha, pr,
+    async remoteHead() { return git(remote, 'rev-parse', '--verify', 'refs/heads/' + branch); },
     async invoke(activity, ...args) {
       if (!args.length) args = [input, candidateSha, { pr, previousSha }];
       const { stdout } = await execFile(process.execPath,

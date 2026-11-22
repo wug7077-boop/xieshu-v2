@@ -24,7 +24,7 @@ if (args.includes('--method') && args[args.indexOf('--method') + 1] === 'POST') 
   if (state.losePostReply) fail('connection closed after the server applied the request');
   done(state.postResponse ?? state.pull);
 } else if (endpoint?.includes('/pulls?')) {
-  if (args.includes('--paginate') && args.includes('--slurp')) done(state.created ? state.pages : [[]]);
+  if (args.includes('--paginate') && args.includes('--slurp')) done(state.created ? state.pages : state.beforePages);
   else done(state.beforeCreate);
 } else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + state.pull.number) {
   state.details += 1;
@@ -53,13 +53,17 @@ async function setup(t, {
   pages,
   detailResponses,
   beforeCreate = [],
+  beforePages = [[]],
+  remoteAtCandidate = true,
+  remoteAtPrevious = true,
+  candidatePath,
   postResponse,
   losePostReply = true,
   rejectPost = false,
 } = {}) {
   const fixture = await createPublicationFixture({
     workflowId: 'initial-publish-recovery-test',
-    remoteAtCandidate: true,
+    remoteAtCandidate, remoteAtPrevious, candidatePath,
     async configureTransport({ root, bin, env, input, candidateSha, pr }) {
       env.TEST_ACTIVITY_CWD = root;
       const pull = boundPull(input, candidateSha, pr);
@@ -69,6 +73,7 @@ async function setup(t, {
         writeFile(env.GH_FIXTURE, JSON.stringify({
           pull,
           beforeCreate: typeof beforeCreate === 'function' ? beforeCreate(input, candidateSha, pr) : beforeCreate,
+          beforePages: typeof beforePages === 'function' ? beforePages(input, candidateSha, pr) : beforePages,
           pages: typeof pages === 'function' ? pages(input, candidateSha, pr) : (pages ?? [[pull]]),
           detailResponses: details.map(detail => detail === 'candidate' ? pull : detail),
           postResponse: postResponse ?? pull,
@@ -274,4 +279,155 @@ test('Git 读取不可用则保留已见 PR，原工作树移走后仍可只读�
   assert.equal(confirmed.status, 'confirmed');
   assert.equal(confirmed.remoteHead, f.candidateSha);
   assert.equal(confirmed.pr, f.pr);
+});
+
+function pushInitial(f) {
+  return f.invoke('pushInitialCandidate', f.input, f.candidateSha);
+}
+
+function createPrepared(f, prepared = { head: f.candidateSha }) {
+  return f.invoke('publishCandidate', f.input, f.candidateSha, null, prepared);
+}
+
+function observePush(f, input = f.input) {
+  return f.invoke('reconcileInitialPush', input, f.candidateSha);
+}
+
+test('首次推送只建远端 ref，准备建 PR 重验同一 ref 且仅发送一次 POST', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+  const prepared = await pushInitial(f);
+  assert.deepEqual(prepared, { head: f.candidateSha, observedPr: null });
+  assert.equal((await state(f)).posts, 0);
+  assert.deepEqual(await observePush(f), {
+    status: 'confirmed', repository: f.input.repository, baseBranch: f.input.baseBranch,
+    branch: f.input.branch, remoteHead: f.candidateSha,
+  });
+  const before = await f.calls();
+  assert.equal(before.git.length, 1);
+  assert.deepEqual(await createPrepared(f, prepared), { pr: f.pr, head: f.candidateSha });
+  assert.equal((await state(f)).posts, 1);
+  const after = await f.calls();
+  assert.deepEqual(after.git, before.git);
+  const listings = after.github.map(JSON.parse).filter(args => args.some(arg => arg.includes('/pulls?')));
+  assert.equal(listings.length, 2);
+  for (const args of listings) {
+    assert.ok(args.includes('--paginate') && args.includes('--slurp'));
+    const query = new URLSearchParams(args.find(arg => arg.includes('/pulls?')).split('?')[1]);
+    assert.equal(query.get('head'), f.input.repository.split('/')[0] + ':' + f.input.branch);
+    assert.equal(query.get('state'), 'all');
+    assert.equal(query.has('base'), false);
+  }
+});
+
+test('推送前发现分支被抢占时保留远端，经普通 Git 错误和只读核对得到冲突', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false });
+  const bin = path.join(f.repo, '..', 'bin');
+  const shim = path.join(bin, 'git');
+  await rename(shim, shim + '-fixture');
+  // Simulate another writer atomically creating this ref between ls-remote and push.
+  await writeFile(shim, `#!/bin/sh
+if [ "$1" = "push" ]; then
+  "$REAL_GIT" -C "$FIXTURE_BARE_REPO" update-ref "refs/heads/$PILOT_BRANCH" refs/heads/main || exit 1
+fi
+exec "$0-fixture" "$@"
+`, { mode: 0o755 });
+  await assert.rejects(pushInitial(f), error => error.type === 'InitialPushUncertain');
+  const read = await observePush(f);
+  assert.equal(read.status, 'conflict');
+  assert.equal(read.reason, 'remote-head-mismatch');
+  assert.equal(read.remoteHead, f.input.baseSha);
+  assert.equal((await state(f)).posts, 0);
+});
+
+test('首次推送核对独立于工作树，缺失或读取失败保持待核对，绑定不符拒绝', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false });
+  const remote = path.join(f.repo, '..', 'remote.git');
+  await rename(f.repo, f.repo + '.offline');
+  assert.deepEqual(await observePush(f), {
+    status: 'pending', repository: f.input.repository, baseBranch: f.input.baseBranch,
+    branch: f.input.branch, remoteHead: null, reason: 'branch-missing',
+  });
+  await rename(remote, remote + '.offline');
+  const waiting = await observePush(f);
+  assert.equal(waiting.status, 'pending');
+  assert.equal(waiting.reason, 'remote-read-unavailable');
+  const conflict = await observePush(f, { ...f.input, workflowId: 'another-workflow' });
+  assert.equal(conflict.status, 'conflict');
+  assert.equal(conflict.reason, 'binding-or-scope');
+  const calls = await f.calls();
+  assert.deepEqual([calls.git, calls.github], [[], []]);
+});
+
+test('两阶段之间远端移动、删除或不可读时禁止补推和建 PR', async t => {
+  const f = await setup(t);
+  const prepared = await pushInitial(f);
+  const remote = path.join(f.repo, '..', 'remote.git');
+  const ref = 'refs/heads/' + f.input.branch;
+  await git(remote, 'update-ref', ref, f.input.baseSha);
+  await assert.rejects(createPrepared(f, prepared), /远端分支与候选不符/);
+  await git(remote, 'update-ref', '-d', ref);
+  await assert.rejects(createPrepared(f, prepared), /远端分支与候选不符/);
+  await rename(remote, remote + '.offline');
+  await assert.rejects(createPrepared(f, prepared), error => error.type !== 'InitialPublicationUncertain');
+  assert.deepEqual((await f.calls()).git, []);
+  assert.equal((await state(f)).posts, 0);
+});
+
+test('准备建 PR 时重新核对本地 HEAD、允许路径和绑定候选', async t => {
+  const f = await setup(t);
+  await assert.rejects(createPrepared(f, { head: f.input.baseSha }), /首次推送记录/);
+  const prepared = await pushInitial(f);
+  await git(f.repo, 'checkout', '-B', f.input.branch, f.previousSha);
+  await assert.rejects(createPrepared(f, prepared), /工作树候选已经变化/);
+  assert.deepEqual((await f.calls()).git, []);
+  assert.equal((await state(f)).posts, 0);
+
+  const outside = await setup(t, { candidatePath: 'outside.mjs' });
+  await assert.rejects(createPrepared(outside), /allowlist/);
+  await assert.rejects(pushInitial(outside), /allowlist/);
+  assert.deepEqual((await outside.calls()).git, []);
+  assert.equal((await state(outside)).posts, 0);
+});
+
+test('已有唯一绑定 PR 由列表和精确 GET 复用，两阶段都不写入', async t => {
+  const f = await setup(t, { beforePages: (input, sha, pr) => [[], [boundPull(input, sha, pr)]] });
+  const prepared = await pushInitial(f);
+  assert.deepEqual(prepared, { head: f.candidateSha, observedPr: f.pr });
+  assert.deepEqual(await createPrepared(f, prepared), { pr: f.pr, head: f.candidateSha });
+  assert.equal((await state(f)).details, 2);
+  assert.deepEqual((await f.calls()).git, []);
+  assert.equal((await state(f)).posts, 0);
+});
+
+test('同源 PR 读回不完整、矛盾或先前所见编号已消失时拒绝写入', async t => {
+  const f = await setup(t);
+  const storagePath = path.join(f.repo, '..', 'responses.json');
+  const storage = await state(f);
+  const pull = boundPull(f.input, f.candidateSha, f.pr);
+  for (const [beforePages, observedPr] of [
+    [[], null], [null, null], [[[]], f.pr],
+    [[[], [pull]], f.pr + 1],
+    [[[pull], [pull]], null],
+    [[[], [{ ...pull, state: 'closed' }]], null],
+    [[[], [{ ...pull, base: { ...pull.base, ref: 'another-base' } }]], null],
+    [[[], [{ ...pull, head: { ...pull.head, sha: f.previousSha } }]], null],
+  ]) {
+    await writeFile(storagePath, JSON.stringify({ ...storage, beforePages }));
+    await assert.rejects(createPrepared(f, { head: f.candidateSha, observedPr }),
+      error => error.type !== 'InitialPublicationUncertain');
+    if (observedPr === null) {
+      await assert.rejects(pushInitial(f), error => error.type !== 'InitialPushUncertain');
+    }
+    assert.deepEqual((await f.calls()).git, []);
+    assert.equal((await state(f)).posts, 0);
+  }
+});
+
+test('独立建 PR 写入丢回执沿用建 PR 核对，恢复不补推', async t => {
+  const f = await setup(t);
+  await assert.rejects(createPrepared(f), error => error.type === 'InitialPublicationUncertain');
+  const result = await f.invoke('reconcileInitialPublication', f.input, f.candidateSha);
+  assert.equal(result.status, 'confirmed');
+  assert.deepEqual((await f.calls()).git, []);
+  assert.equal((await state(f)).posts, 1);
 });

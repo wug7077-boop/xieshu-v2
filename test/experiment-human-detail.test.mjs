@@ -47,3 +47,21 @@ test('首次找到原 PR 仅确认候选身份，CI 和批准仍在后续步骤'
     assert.ok(labels.includes('第 2 次回读确认唯一的 PR #51 指向原任务的候选 aaaaaaaa' + ref + '，可以继续检查 CI。'));
   }
 });
+
+test('首次推送的阅读视图把恢复当时的零次建 PR 与后续创建分开', async () => {
+  const { window, labels, buttons } = await humanDetail();
+  const candidateSha = 'a'.repeat(40);
+  let opened;
+  const render = (eventId, stage, output, relatedEventIds) => window.renderExperimentHumanDetail({
+    row: { layer: 'engine', stage, eventId, relatedEventIds, input: { candidateSha }, output },
+    eventLabel: '#' + eventId, display: {}, canOpenRelated: () => true, openRelated: id => { opened = id; },
+  });
+  render('21', 'initial-push-worker-replay', { workerRestarted: true, sameRun: true, pushCount: 1, createPostCount: 0 }, ['15']);
+  assert.ok(labels.some(value => typeof value === 'string' && value.includes('同一 Run') && value.includes('推送 1 次，创建 PR 请求 0 次')));
+  buttons[0].click();
+  assert.equal(opened, '15');
+  render('48', 'activity-publishCandidate-completed', {
+    pr: 51, returnedSha: candidateSha, creationApplied: true, acknowledgement: 'received', pushCount: 1, createPostCount: 1,
+  }, ['46']);
+  assert.ok(labels.some(value => typeof value === 'string' && value.includes('创建 PR #51') && value.includes('推送 1 次，创建 PR 请求 1 次')));
+});

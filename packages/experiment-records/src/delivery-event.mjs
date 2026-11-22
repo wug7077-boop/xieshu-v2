@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
+import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
 import { historyEventLayer } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 
@@ -89,6 +89,15 @@ function activityFields(attrs, schedule, scheduledEventId) {
   switch (activity) {
     case 'readCandidate':
       return result === null ? fields : { ...fields, candidateSha: match(result?.sha, SHA) };
+    case 'pushInitialCandidate':
+      return { ...fields, candidateSha: match(payload(schedule.input, 1), SHA), head: match(result?.head, SHA) };
+    case 'reconcileInitialPush': {
+      const candidateSha = match(payload(schedule.input, 1), SHA);
+      const status = initialPushStatus(result, input, candidateSha);
+      if (!status || status !== result.status) invalid();
+      return { ...fields, candidateSha, status, branch: match(input.branch, BRANCH),
+        ...(result.remoteHead == null ? {} : { remoteHead: match(result.remoteHead, SHA) }) };
+    }
     case 'publishCandidate':
       return {
         ...fields,
@@ -269,6 +278,8 @@ function findEvent(events, id) {
 
 const activityNames = {
   readCandidate: '读取原会话候选',
+  pushInitialCandidate: '首次推送候选分支',
+  reconcileInitialPush: '只读核对首次推送',
   publishCandidate: '发布候选 PR',
   inspectCandidate: '检查候选 CI',
   mergeCandidate: '合并候选 PR',
@@ -523,7 +534,7 @@ function scheduleFields(name, input) {
   const first = payload(input, 1);
   if (name === 'readCandidate') {
     if (typeof first === 'string' && SHA.test(first)) fields.previousSha = first;
-  } else if (name === 'publishCandidate') {
+  } else if (['publishCandidate', 'pushInitialCandidate', 'reconcileInitialPush', 'reconcileInitialPublication'].includes(name)) {
     fields.candidateSha = match(first, SHA);
   } else if (name === 'reconcileMerge') {
     fields.pr = integer(first?.pr);
@@ -561,6 +572,8 @@ function technicalFields(event, attrs, activity) {
   if (attrs.failure) {
     const kind = failureKinds.find((key) => Object.hasOwn(attrs.failure, key));
     if (kind) fields.failureKind = kind;
+    if (activity === 'pushInitialCandidate' && attrs.failure.applicationFailureInfo?.type === 'InitialPushUncertain')
+      fields.pushUncertain = true;
     if (activity === 'mergeCandidate' && attrs.failure.applicationFailureInfo?.type === 'MergeReceiptUncertain')
       fields.receiptUncertain = true;
   }

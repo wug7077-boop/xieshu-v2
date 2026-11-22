@@ -79,6 +79,15 @@ export function classifyInitialPublicationDetail(pull, binding, pr) {
   return { ...result, status: 'confirmed' };
 }
 
+/** A missing ref can still be a delayed observation of the original push. */
+export function observeInitialPush(binding, candidate, remoteHead) {
+  const result = { ...binding, remoteHead: remoteHead ?? null };
+  if (remoteHead === undefined) return { ...result, status: 'pending', reason: 'remote-read-unavailable' };
+  if (remoteHead === null) return { ...result, status: 'pending', reason: 'branch-missing' };
+  if (remoteHead !== candidate) return { ...result, status: 'conflict', reason: 'remote-head-mismatch' };
+  return { ...result, status: 'confirmed' };
+}
+
 // The push succeeded before the lost create response. A PR can still show
 // its old head after the remote ref has moved or been deleted.
 export function matchInitialPublicationRemote(receipt, remoteHead) {

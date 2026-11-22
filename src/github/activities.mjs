@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
-import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchInitialPublicationRemote } from '../domain/initial-publication.mjs';
+import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
@@ -15,7 +15,7 @@ const BUILTIN_PILOT = parseProject({
   allowedPaths: ['sum.mjs', 'test/sum.test.mjs', 'test/sum-all.test.mjs', 'test/sumAll.test.mjs'],
 });
 const BUILTIN_PILOT_DIGEST = projectDigest(BUILTIN_PILOT);
-const hex = value => /^[a-f0-9]{40}$/.test(value ?? '');
+const hex = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const project = process.env.XIESHU_PROJECT_SNAPSHOT
   ? parseProject(JSON.parse(process.env.XIESHU_PROJECT_SNAPSHOT))
   : BUILTIN_PILOT;
@@ -30,6 +30,8 @@ function check(ok, message, conflictReason = 'binding-or-scope') {
 class RepairPublicationUncertain extends Error {}
 
 class InitialPublicationUncertain extends Error {}
+
+class InitialPushUncertain extends Error {}
 
 class MergeReceiptUncertain extends Error {
   constructor(cause) {
@@ -74,7 +76,7 @@ async function listPulls(repository, query) {
     'api', '--paginate', '--slurp', '--hostname', 'github.com', `repos/${repository}/pulls?${query}`,
   ]);
   const pages = JSON.parse(output);
-  if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page))) return null;
+  if (!Array.isArray(pages) || pages.length === 0 || pages.some(page => !Array.isArray(page))) return null;
   return pages.flat();
 }
 
@@ -212,15 +214,103 @@ async function openIssueTitle(repository, issue) {
   return observed.title;
 }
 
-export async function publishCandidate(input, sha, repair) {
+async function publicationContext(input, sha) {
   const context = await trustedContext(input, sha);
-  const { repository, branch, base, url, git } = context;
+  const { repository, base, url, git } = context;
   const issue = validateIssue(input.issue);
   check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
   await git('fetch', url, `refs/heads/${base}`);
   await verifyCandidateScope(context, input, sha, await git('rev-parse', 'FETCH_HEAD'));
   const title = issue === null ? '协枢单 PR 交付 · ' + input.workflowId : await openIssueTitle(repository, issue);
+  return { ...context, title, issue };
+}
 
+// Only a complete, empty list authorizes first creation. An observed PR stays bound
+// to its number even if GitHub temporarily stops listing it between Activities.
+async function existingInitialPull(context, input, sha, observedPr) {
+  const pulls = await listPulls(context.repository, initialPublicationQuery(context));
+  if (Array.isArray(pulls) && pulls.length === 0) {
+    check(observedPr == null, `此前已见 PR #${observedPr}，列表暂未显示，须核对原 PR`);
+    return null;
+  }
+  const binding = initialPublicationBinding(input, sha, context);
+  const listed = classifyInitialPublicationList(pulls, binding);
+  check(listed.status !== 'conflict' && listed.pr !== null, '同源 PR 占用或绑定不完整：' + listed.reason);
+  check(observedPr == null || observedPr === listed.pr, '同源 PR 编号与推送前所见不符');
+  const confirmed = await confirmInitialPull(context, input, sha, listed.pr);
+  check(confirmed.status === 'confirmed', `无法核实同源 PR #${listed.pr}：${confirmed.reason}`);
+  return listed.pr;
+}
+
+export async function pushInitialCandidate(input, sha) {
+  const context = await publicationContext(input, sha);
+  const { git, url, branch } = context;
+  const ref = 'refs/heads/' + branch;
+  const observedPr = await existingInitialPull(context, input, sha, null);
+  const remote = await remoteBranchHead(git, url, ref);
+  if (remote !== sha) {
+    check(remote === null && observedPr === null, '远端分支与首次候选不符');
+    try {
+      await git('push', url, '--force-with-lease=' + ref + ':', sha + ':' + ref);
+    } catch (error) {
+      throw new InitialPushUncertain('Git 首次推送未取得回执，请核对原远端分支', { cause: error });
+    }
+  }
+  return { head: sha, observedPr };
+}
+
+export async function reconcileInitialPush(input, sha) {
+  const fields = { repository: project.repository, baseBranch: project.baseBranch,
+    branch: typeof input?.branch === 'string' ? input.branch : null };
+  try {
+    boundDelivery(input, sha);
+  } catch (error) {
+    return { status: 'conflict', ...fields, remoteHead: null, reason: error.conflictReason ?? 'binding-or-scope' };
+  }
+  let remoteHead;
+  try {
+    const url = `https://github.com/${fields.repository}.git`;
+    remoteHead = await remoteBranchHead((...args) => run('git', args), url, 'refs/heads/' + fields.branch);
+  } catch {
+    // A transport failure or malformed ref is not evidence of a competing push.
+  }
+  return observeInitialPush(fields, sha, remoteHead);
+}
+
+async function createInitialPull(context, input, sha) {
+  const { repository, branch, base, title, issue } = context;
+  let created;
+  try {
+    created = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
+      '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
+  } catch (error) {
+    if (definitiveWriteRejection(error)) throw error;
+    throw new InitialPublicationUncertain('GitHub 初次创建 PR 的回执尚未核实', { cause: error });
+  }
+  if (process.env.PILOT_LOSE_CREATE_REPLY === '1') {
+    throw new InitialPublicationUncertain('试点故障注入：GitHub 建 PR 后丢失响应');
+  }
+  if (!Number.isSafeInteger(created?.number) || created.number < 1) {
+    throw new InitialPublicationUncertain('GitHub 已接受建 PR 请求，但响应没有可核对的 PR 编号');
+  }
+  const receipt = await confirmInitialPull(context, input, sha, created.number);
+  if (receipt.status === 'confirmed') return { pr: created.number, head: sha };
+  if (receipt.status === 'conflict') {
+    check(false, 'GitHub 返回的 PR 与原仓库、分支、标记或候选不符');
+  }
+  throw new Error(`已收到 PR #${created.number} 的编号，但尚无法确认其完整绑定；请人工核对该 PR`);
+}
+
+export async function publishCandidate(input, sha, repair, prepared) {
+  const context = await publicationContext(input, sha);
+  const { repository, branch, url, git } = context;
+  if (prepared !== undefined) {
+    check(repair == null && prepared?.head === sha && (prepared.observedPr == null ||
+      (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
+    const pr = await existingInitialPull(context, input, sha, prepared.observedPr);
+    check(await remoteBranchHead(git, url, 'refs/heads/' + branch) === sha, '首次推送后远端分支与候选不符');
+    return pr === null ? createInitialPull(context, input, sha) : { pr, head: sha };
+  }
   let pr;
   if (repair !== undefined) {
     checkRepair(repair, sha);
@@ -247,28 +337,7 @@ export async function publishCandidate(input, sha, repair) {
       throw new RepairPublicationUncertain('原 PR 的候选推送未取得回执');
     }
   }
-  if (!pr) {
-    let created;
-    try {
-      created = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
-        '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
-    } catch (error) {
-      if (definitiveWriteRejection(error)) throw error;
-      throw new InitialPublicationUncertain('GitHub 初次创建 PR 的回执尚未核实', { cause: error });
-    }
-    if (process.env.PILOT_LOSE_CREATE_REPLY === '1') {
-      throw new InitialPublicationUncertain('试点故障注入：GitHub 建 PR 后丢失响应');
-    }
-    if (!Number.isSafeInteger(created?.number) || created.number < 1) {
-      throw new InitialPublicationUncertain('GitHub 已接受建 PR 请求，但响应没有可核对的 PR 编号');
-    }
-    const receipt = await confirmInitialPull(context, input, sha, created.number);
-    if (receipt.status === 'confirmed') return { pr: created.number, head: sha };
-    if (receipt.status === 'conflict') {
-      check(false, 'GitHub 返回的 PR 与原仓库、分支、标记或候选不符');
-    }
-    throw new Error(`已收到 PR #${created.number} 的编号，但尚无法确认其完整绑定；请人工核对该 PR`);
-  }
+  if (!pr) return createInitialPull(context, input, sha);
   // Git can already serve the new ref while the bound PR still reports its previous head.
   // Only that known predecessor is safe to wait for. Each retry below is a read.
   for (let attempt = 1; ; attempt += 1) {
