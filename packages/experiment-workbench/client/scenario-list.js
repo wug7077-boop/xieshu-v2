@@ -36,6 +36,10 @@
       id: 'S09', name: '已知 PR 详情暂不可读',
       description: '创建返回 PR 编号后详情暂不可读，重启后核对同一个 PR。',
     },
+    'approved-ci-pending': {
+      id: 'S10', name: '获批候选等待 CI',
+      description: '批准后的 CI 暂时待定，重启后沿用原批准复核，同一 SHA 转绿才合并。',
+    },
   };
 
   function node(tag, className, value) {

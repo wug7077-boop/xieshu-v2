@@ -1,3 +1,4 @@
+import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
@@ -55,12 +56,13 @@ const measuredTitles = new Set([
   '读取工作树绑定', '列举会话数', '回读会话位置', '回读最终候选', '适配器候选判定',
   '读取 Git transport', '读取 Orca transport', '执行真实候选合并门禁',
   '反例探针：过期候选 SHA', '反例探针：缺少人工授权', '反例探针：CI 未通过',
-  'GitHub 合并请求', '只读核对 GitHub 合并回执',
+  'GitHub 合并请求', '只读核对 GitHub 合并回执', '核对获批候选的 CI', '合并写入前复核 CI',
   'Git 首次推送候选', '只读核对首次推送', 'GitHub 创建首个 PR', '只读核对初次 PR 创建回执',
   '按编号只读核对新 PR',
   '推送前核对原 PR', '核对原 PR 的发布结果', ...feedbackTitles,
 ]);
 const measuredDecisions = new Set([
+  '按原 PR 和候选 SHA 读取 GitHub 检查', '模拟 GitHub 已按获批 SHA 合并并返回回执', '合并适配器读到同一 SHA 仍在等待，尚未发送 PUT',
   '模拟响应未匹配预期', '返回模拟仓根', '返回模拟分支', '返回模拟候选 SHA', '返回模拟仓库绑定',
   '返回模拟身份与项目绑定', '返回唯一模拟会话', '返回模拟工作树位置', '返回模拟完成态与候选标记',
   '适配器拒绝模拟观测', '适配器返回候选', '适配器返回空值', '探针调用异常',
@@ -692,6 +694,15 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     decision = status === undefined
       ? '检查返回缺少可识别 CI 状态；不能判定 CI 通过。'
       : `CI 返回 ${status}${matches === undefined ? '；未获得可比较的请求与返回 SHA' : `；返回 head${matches ? '与' : '不与'}请求 SHA 一致`}。仅呈现返回事实。`;
+    if (details?.some(entry => entry.title === '核对获批候选的 CI')) {
+      const check = approvedCiCheckEvidence(scheduleEvent, result, [...maps.eventById.values()], observations);
+      if (check) {
+        input.approvalSha = input.candidateSha;
+        output.mergeWriteCount = check.mergeWriteCount;
+        related.push(eventId(check.approval));
+        decision = `按批准记录核对同一 PR 与 SHA。CI 返回 ${status}，此时模拟 GitHub 共收到 ${check.mergeWriteCount} 次合并 PUT。`;
+      }
+    }
   } else if (activity === 'sendFeedback') {
     const receipt = typeof result?.messageId === 'string' && result.messageId.length > 0;
     output = receipt ? { receiptPresent: true } : { receiptObserved: false };
@@ -743,6 +754,19 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
       decision = 'Worker 未取得可靠的 GitHub 合并回执，需要回读原 PR。';
     }
     const transfer = details?.find(entry => entry.title === 'GitHub 合并请求');
+    if (failureObserved && attrs.failure?.applicationFailureInfo?.type === 'MergeCheckPendingBeforeWrite') {
+      output.ciStatus = 'pending';
+      decision = '合并适配器最后一次读到 CI 待定，合并被推迟。';
+      const read = details?.find(entry => entry.title === '合并写入前复核 CI' && entry.input.pr === input.pr &&
+        entry.input.candidateSha === candidateSha && entry.output.status === 'pending' &&
+        entry.output.head === candidateSha && entry.output.mergeWriteCount === 0);
+      if (approvalMatches && read) output.mergeWriteCount = 0;
+    }
+    if (!failureObserved && mergeSha && approvalMatches && transfer?.input.pr === input.pr &&
+        transfer.input.candidateSha === candidateSha && transfer.output.sha === candidateSha &&
+        transfer.output.acknowledgement === 'received' && transfer.output.mergeWriteCount > 0) {
+      Object.assign(output, { mergeWriteCount: transfer.output.mergeWriteCount, acknowledgement: 'received' });
+    }
     if (failureObserved && transfer?.output.acknowledgement === 'lost' && transfer.output.mergeWriteCount > 0) {
       Object.assign(output, { mergeWriteCount: transfer.output.mergeWriteCount, acknowledgement: 'lost' });
       decision = '模拟 GitHub 已执行合并并丢弃回执，Worker 未取得合并 SHA。';
@@ -1117,6 +1141,21 @@ function knownPrReplayRow(facts, events, adapterObservations) {
   });
 }
 
+function approvedCiReplayRow(facts, events, observations) {
+  const proof = approvedCiReplayEvidence(facts, events, observations);
+  if (!proof) return null;
+  return makeRow(proof.task, canonicalType(proof.task), {
+    layer: 'engine', stage: facts.kind, title: '重启 Worker 继续合并前 CI 复核',
+    outcome: '同一 Run 继续等待获批 SHA 的 CI',
+    input: { pr: facts.pr, approvalSha: facts.candidateSha },
+    decision: '新 Worker 接手原 Run。重启前后的检查仍绑定原批准，模拟 GitHub 两次读数均为零次合并 PUT。',
+    output: { sameRun: true, workerRestarted: true, runFingerprint: fingerprint(facts.runId),
+      ciStatus: 'pending', phase: facts.phase, mergeWriteCount: 0 },
+    relatedEventIds: [proof.started, proof.approval, proof.before, proof.after].map(eventId),
+    evidence: 'scenario',
+  });
+}
+
 /** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
 function historyProjection(history, environment, adapterObservations) {
   const ordered = orderEvents(history?.events);
@@ -1157,9 +1196,10 @@ export function projectLayerTrace({ history, state, environment, scenario, adapt
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
   for (const observation of Array.isArray(recoveryObservations) ? recoveryObservations : []) {
-    if (['publication-worker-replay', 'merge-worker-replay', 'initial-publication-worker-replay', 'initial-push-worker-replay', 'known-pr-readback-worker-replay'].includes(observation?.kind)) {
+    if (['publication-worker-replay', 'merge-worker-replay', 'initial-publication-worker-replay', 'initial-push-worker-replay', 'known-pr-readback-worker-replay', 'approved-ci-worker-replay'].includes(observation?.kind)) {
       let replay;
-      if (observation.kind === 'initial-push-worker-replay') replay = initialPushReplayRow(observation, events, adapterObservations);
+      if (observation.kind === 'approved-ci-worker-replay') replay = approvedCiReplayRow(observation, events, adapterObservations);
+      else if (observation.kind === 'initial-push-worker-replay') replay = initialPushReplayRow(observation, events, adapterObservations);
       else if (observation.kind === 'initial-publication-worker-replay') replay = initialPublicationReplayRow(observation, events, adapterObservations);
       else if (observation.kind === 'known-pr-readback-worker-replay') replay = knownPrReplayRow(observation, events, adapterObservations);
       else replay = workerReplayRow(observation, maps, events);

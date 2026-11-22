@@ -21,6 +21,8 @@ const labels = {
   'initial-publication-reconciliation':'核对首次 PR 创建回执',
   'initial-publication-worker-replay':'重启 Worker 等待找回首个 PR',
   'created-publication-confirmation':'按编号只读核对新 PR',
+  'approved-ci-pending':'获批候选等待 CI', 'approved-ci-worker-replay':'重启 Worker 继续合并前 CI 复核',
+  'ci-pending-before-merge':'发起合并前 CI 待定', 'ci-pending':'CI 待定',
   'known-pr-readback-worker-replay':'重启 Worker 核对已创建的 PR',
   'confirming-created-pr':'核对已创建的 PR',
   'created-pending-readback':'已创建，待核对详情',

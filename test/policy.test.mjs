@@ -23,6 +23,11 @@ test('merge requires the checked and explicitly approved current head of the sam
   const approval={repository:'a/b',pr:1,sha:h2,decisionId:'user-event'};
   const r={repository:'a/b',pr:1,sha:h2,currentHead:h2,approval,check:{head:h2,status:'passed'}};
   assert.equal(candidateMergeGate(r),'eligible');
+  const pending = { ...r, check: {head: h2, status: 'pending'} };
+  assert.equal(candidateMergeGate(pending), 'pending-check');
+  assert.equal(candidateMergeGate({...pending, currentHead:h1}), 'stale-candidate');
+  assert.equal(candidateMergeGate({...pending, approval:{...approval,sha:h1}}), 'missing-approval');
+  assert.equal(candidateMergeGate({...r, check:{head:h1,status:'pending'}}), 'unverified-candidate');
   for(const change of [{currentHead:h1},{approval:{...approval,sha:h1}},{approval:{...approval,pr:2}},{approval:null},{check:{head:h1,status:'passed'}},{check:{head:h2,status:'pending'}}])
     assert.notEqual(candidateMergeGate({...r,...change}),'eligible');
 });

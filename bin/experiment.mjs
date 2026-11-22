@@ -17,10 +17,10 @@ const workflow = 'src/engine/auto-workflow.ts';
 const harness = 'test/integration/auto-workflow.integration.cjs';
 const measuredAdapters = 'test/integration/measured-activities.mjs';
 const publicationFixture = 'test/integration/publication-fixture.mjs';
-const fixtures = [measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs',
+const fixtures = [measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs',
   'test/integration/initial-publication-gh.cjs', 'test/integration/initial-push-scenario.mjs',
   'test/integration/initial-publication-scenario.mjs', 'test/integration/initial-publication-fixture.mjs', 'test/integration/known-pr-scenario.mjs'];
-const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable'];
+const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending'];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
 if (values.help) {
   console.log('npm run experiment -- [--base <git-ref>] [--candidate <git-ref>] [--out <new-directory>]\n候选默认为 HEAD，对照版默认为候选的第一父提交。两端运行同一组场景，报告写入独立目录。');
@@ -55,7 +55,7 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
-const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
+const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/replay-history.mjs', 'packages/experiment-trace/approved-ci-replay.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
 
 async function save() {
   const json = JSON.stringify(manifest) + '\n';

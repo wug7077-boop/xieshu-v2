@@ -60,7 +60,7 @@ if (method === 'GET' && endpoint === pulls) {
   call.merged = merged;
   finish({
     number: value.number ?? pr, merged, state: value.state ?? (merged ? 'closed' : 'open'),
-    head: { sha: value.head ?? sha, ref: value.branch ?? env.PILOT_BRANCH, repo: { full_name: value.headRepository ?? repository } },
+    head: { sha: value.head ?? fixture.check?.head ?? sha, ref: value.branch ?? env.PILOT_BRANCH, repo: { full_name: value.headRepository ?? repository } },
     base: { ref: value.baseRef ?? 'main', repo: { full_name: value.baseRepository ?? repository } },
     body: value.body ?? '<!-- xieshu-v2-pilot ' + env.PILOT_WORKFLOW_ID + ' -->',
     merge_commit_sha: Object.hasOwn(value, 'mergeSha') ? value.mergeSha : merged ? fixture.mergeSha : null,
@@ -69,9 +69,12 @@ if (method === 'GET' && endpoint === pulls) {
 if (method === 'GET' && endpoint?.startsWith(query)) {
   const params = new URLSearchParams(endpoint.slice(query.length));
   if (params.get('head_sha') !== sha || params.get('branch') !== env.PILOT_BRANCH) finish(null, 'invalid CI lookup');
-  finish({ workflow_runs: [{ id: 111, run_attempt: 1, head_sha: sha, head_repository: { full_name: repository },
+  const status = fixture.check?.status ?? 'passed';
+  call.checkStatus = status;
+  finish({ workflow_runs: [{ id: 111, name: 'pilot', run_attempt: 1, head_sha: sha, head_repository: { full_name: repository },
     head_branch: env.PILOT_BRANCH, event: 'pull_request', pull_requests: [{ number: pr, base: { ref: 'main' } }],
-    html_url: checkUrl, status: 'completed', conclusion: 'success' }] });
+    html_url: checkUrl, status: status === 'pending' ? 'in_progress' : 'completed',
+    conclusion: status === 'pending' ? null : status === 'failed' ? 'failure' : 'success' }] });
 }
 if (method === 'GET' && endpoint === 'repos/' + repository + '/actions/runs/111/attempts/1/jobs')
   finish({ jobs: [{ name: 'candidate-test', conclusion: 'success', head_sha: sha }] });

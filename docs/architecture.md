@@ -30,7 +30,8 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 | 首次推送回执 | Temporal 把首次推送和创建 PR 分别记为两个写 Activity，每个最多一次。只要建 PR 活动尚未调度，原 Run 可在只读核对确认受信任远端分支为原候选 SHA 后继续创建。缺少证据时等待，其他 SHA 转人工。创建前重新检查工作树、范围、同源 PR 与远端 ref。创建活动调度后的回执歧义进入下一行的 PR 找回流程。旧历史沿用原发布活动。 |
 | 首次建 PR 回执 | GitHub 返回可信编号时，创建 Activity 先把编号返回给 Temporal；后续独立的只读 Activity 始终按该编号取详情并核对原远端 ref。原 Run 保存编号与候选绑定，等待和 Worker 重启后仍核对同一对象。PR 编号未知时，原 Workflow 保留仓库、源与目标分支及候选 SHA。只读 Activity 分页列出同源 PR、按编号取详情，并查远端 Git ref。领域规则核对唯一开放 PR 的归属、流程标记、PR head 和远端分支的完整候选 SHA。证据不足时保持等待，冲突转人工；确认编号后才调度 CI。 |
 | 返修候选发布回执 | Workflow 保存原 PR、失败 SHA 和修复 SHA。GitHub 发布 Activity 在已绑定返修写入后回读原 PR。回执不明时，Temporal 在同一 Run 等待操作员核对。只读 Activity 核对受信任仓库、原 PR、远端分支及候选范围。两处都确认修复 SHA 才进入 CI，冲突留证后转人工。 |
-| 合并回执不明 | 原 Run 保存已接受的决定 ID、仓库、目标分支、PR 和完整候选 SHA。合并写 Activity 最多执行一次，后续核对通过只读 Activity 获取原 PR。证据不足时保持等待，绑定一致且已合并时以 GitHub 的合并 SHA 完成原批准请求，冲突转人工。 |
+| 批准后的 CI 复核 | 已接受的批准 Update 持有仓库、PR、完整 SHA 与决定 ID。读到同一候选的 CI 仍待定，Temporal 用定时器等待并只读复核。若合并适配器在发送 PUT 前再次读到待定，它向 Workflow 返回明确的写入前结果，也走这条等待路径。CI 失败或候选变化使原批准转人工。 |
+| 合并回执不明 | 原 Run 保存已接受的决定 ID、仓库、目标分支、PR 和完整候选 SHA。合并 Activity 禁用自动重试。只有适配器明确报告检查待定且尚未发送 PUT 时，才可在复核通过后再次调度。PUT 回执不明时，通过只读 Activity 核对原 PR。证据不足时保持等待，绑定一致且已合并时以 GitHub 的合并 SHA 完成原批准请求，冲突转人工。 |
 
 这些接缝可沿单 PR 工作流逐步核对。切片派发代际、lead 交接及通用信箱契约的目标设计保存在原提案中。[会话适配器](../src/agents/orca.mjs) · [单 PR 工作流](../src/engine/auto-workflow.ts) · [重设计原提案](history/redesign-proposal.md)
 

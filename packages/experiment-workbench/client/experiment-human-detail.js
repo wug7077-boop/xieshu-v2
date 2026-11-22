@@ -255,12 +255,21 @@
           match = head.toLowerCase() === sha.toLowerCase()
             ? "，回读的 head 与候选一致" : `，回读的 head ${shortSha(head)} 与候选不同，需核对`;
         }
+        if (input.approvalSha && output.mergeWriteCount != null)
+          return `${checked} 的合并前复核结果为${verdict}${match}。本次复核时，模拟 GitHub 已收到 ${output.mergeWriteCount} 次合并 PUT。`;
         return `${checked} 的 CI 检查结果为${verdict}${match}。`;
       }
+      case "approved-ci-worker-replay":
+        return output.sameRun && output.mergeWriteCount === 0
+          ? `新 Worker 已接手同一 Run，继续按原批准核对 ${target}。重启前后的 CI 均为待定，模拟 GitHub 收到 0 次合并 PUT。`
+          : row.decision;
       case "workflow-task-failed":
         if (output.runStatus === "RUNNING") return "Worker 处理合并失败事件时出错。取证时 Run 仍在运行，业务阶段未取得。";
         break;
       case "activity-mergeCandidate-failed":
+        if (output.ciStatus === 'pending')
+          return '合并适配器最后一次检查时，同一 SHA 的 CI 仍待定。' +
+            (output.mergeWriteCount === 0 ? '模拟 GitHub 此时收到 0 次合并 PUT。' : '');
         if (output.acknowledgement === "lost" && output.mergeWriteCount != null)
           return `模拟 GitHub 已合并 ${target}，返回给 Worker 的回执丢失。夹具记录到 ${output.mergeWriteCount} 次合并请求。`;
         break;
@@ -282,7 +291,8 @@
       }
       case "activity-mergeCandidate-completed":
       case "merge":
-        if (merge) return `已取得 ${target} 的模拟合并回执，${candidate} 对应的合并提交为 ${merge}。`;
+        if (merge) return `已取得 ${target} 的模拟合并回执，${candidate} 对应的合并提交为 ${merge}。` +
+          (output.mergeWriteCount != null ? `模拟 GitHub 累计收到 ${output.mergeWriteCount} 次合并 PUT。` : '');
         if (row.outcome === "merged") return `归档记录了 ${target} 的模拟合并结果。`;
         break;
       case "activity-sendFeedback-failed":
