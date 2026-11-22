@@ -130,7 +130,7 @@ npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
 
 ## 并行收集两个切片的候选
 
-在 Orca 准备两棵独立工作树和分支，取得各树的原生 `identity.key` 和准备开工时的完整 HEAD。操作员在可信控制树保存项目清单和任务计划。两份文件都放在候选树之外，用相同的计划启动或恢复同一父任务。
+在 Orca 准备两棵独立工作树和分支，取得各树的原生 `identity.key` 和准备开工时的完整 HEAD。操作员在可信控制树保存项目清单和任务计划。两份文件都放在候选树之外。设置 `TEMPORAL_ADDRESS`，用相同的计划启动或恢复同一父任务。
 
 ```sh
 npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>
