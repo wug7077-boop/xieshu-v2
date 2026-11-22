@@ -1801,6 +1801,7 @@ ol.steps.grouped .step .step-button {
 .step-group.after .group-mark {
   color: #4a6584;
 }
+#timelines ol.steps li.step.diff > .step-button,
 ol.steps.grouped li.step.diff > .step-button {
   background: #fefce8;
 }

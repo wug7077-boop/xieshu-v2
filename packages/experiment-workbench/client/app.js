@@ -444,7 +444,13 @@ function renderScenarios() {
   $("scenario-count").textContent = keys.length;
   const info = window.scenarioInfo(state.scenario);
   $("timeline-scenario").textContent = info ? info.id + " " + info.name : state.scenario || "";
-  window.renderScenarioList($("scenarios"), rows, {onSelect: selectScenario, onJump: jumpToDifference});
+  const list = $("scenarios");
+  const activeLabel = list.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+  window.renderScenarioList(list, rows, {onSelect: selectScenario, onJump: jumpToDifference});
+  if (activeLabel) {
+    const replacement = [...list.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === activeLabel);
+    replacement?.focus({preventScroll: true});
+  }
 }
 function differenceRow(side) {
   const step = sideSteps(side)?.[differenceIndex()];
