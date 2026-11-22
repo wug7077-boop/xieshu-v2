@@ -227,7 +227,9 @@ export function createLiveDeliverySource({
       // With no answering Worker, keep the last observed business facts and leave phase unknown.
       const candidate = state ? state.sha : projected.findLast(({fields}) => fields.activity === 'readCandidate' && fields.candidateSha)?.fields.candidateSha;
       const forCandidate = ({ fields }) => fields.candidateSha === candidate && Boolean(candidate);
-      const published = projected.findLast(row => forCandidate(row) && row.fields.activity === 'publishCandidate' && row.fields.head === candidate);
+      const published = projected.findLast(row => forCandidate(row) && row.fields.head === candidate &&
+        (row.fields.activity === 'publishCandidate' ||
+          (row.fields.activity === 'confirmCreatedPublication' && row.fields.status === 'confirmed')));
       const prNumber = state ? state.pr : published?.fields.pr;
       const candidateRead = projected.findLast(row => forCandidate(row) && row.fields.activity === 'readCandidate');
       const forPull = row => forCandidate(row) && row.fields.pr === prNumber;

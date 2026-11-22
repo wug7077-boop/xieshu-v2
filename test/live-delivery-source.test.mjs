@@ -41,7 +41,11 @@ function createClient(history, fixtureHistory, queryResult = { phase: 'awaiting-
       return {
         async describe() { return executions.find((item) => item.workflowId === id && item.runId === runId); },
         async fetchHistory() { return histories.get(runId); },
-        async query(name) { queries.push(name); return queryResult; },
+        async query(name) {
+          queries.push(name);
+          if (queryResult instanceof Error) throw queryResult;
+          return queryResult;
+        },
       };
     },
   };
@@ -142,5 +146,46 @@ test('live merge evidence must match the approved decision in the bound Run', as
       assert.equal(record.evidenceEvents.merge, decisionId === 'approved' ? 4 : null);
       assert.equal(record.mergeSha, decisionId === 'approved' ? mergeSha : null);
     } finally { await source.close(); }
+  }
+});
+
+test('without a responding Worker, only an exact confirmed read binds the newly created PR', async t => {
+  const history = (await makeHistory(true)).toJSON();
+  const fixtureHistory = await makeHistory(false);
+  const jsonPayload = value => ({
+    metadata: { encoding: 'anNvbi9wbGFpbg==' }, data: Buffer.from(JSON.stringify(value)).toString('base64'),
+  });
+  const events = history.events;
+  const start = events[0].workflowExecutionStartedEventAttributes.input.payloads[0];
+  const input = JSON.parse(Buffer.from(start.data, 'base64').toString());
+  const candidate = 'e'.repeat(40);
+  const pr = 51;
+  const created = events[12].activityTaskCompletedEventAttributes;
+  created.result.payloads = [jsonPayload({ status: 'created', pr })];
+  const read = events[16].activityTaskScheduledEventAttributes;
+  read.activityType.name = 'confirmCreatedPublication';
+  read.input.payloads = [start, jsonPayload(candidate), jsonPayload(pr)];
+  const detail = events[18].activityTaskCompletedEventAttributes;
+  for (const status of ['pending', 'confirmed']) {
+    await t.test(status, async () => {
+      detail.result.payloads = [jsonPayload({
+        status, pr, head: status === 'confirmed' ? candidate : null, remoteHead: candidate,
+        repository: input.repository, branch: input.branch, baseBranch: input.baseBranch,
+      })];
+      const active = proto.temporal.api.history.v1.History.fromObject({ events: events.slice(0, 19) });
+      const source = createLiveDeliverySource({ address: 'unused-by-test', connectionFactory: fakeConnection,
+        clientFactory: () => createClient(active, fixtureHistory, new Error('Worker unavailable')) });
+      try {
+        const record = await source.read(workflowId, activeRunId);
+        assert.equal(record.queryStatus, 'unavailable');
+        assert.equal(record.phase, null);
+        assert.equal(record.pr, status === 'confirmed' ? 'https://github.com/local/mock/pull/51' : null);
+        const receipt = record.events.find(event => event.eventId === 13);
+        assert.equal(receipt.status, 'created');
+        assert.equal(receipt.head, undefined);
+      } finally {
+        await source.close();
+      }
+    });
   }
 });

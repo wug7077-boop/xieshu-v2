@@ -26,8 +26,10 @@ if (args.includes('--method') && args[args.indexOf('--method') + 1] === 'POST') 
 } else if (endpoint?.includes('/pulls?')) {
   if (args.includes('--paginate') && args.includes('--slurp')) done(state.created ? state.pages : state.beforePages);
   else done(state.beforeCreate);
-} else if (endpoint === 'repos/' + env.TEST_REPO + '/pulls/' + state.pull.number) {
+} else if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls/') && Number.isSafeInteger(Number(endpoint.split('/').at(-1))) && Number(endpoint.split('/').at(-1)) > 0) {
+  const number = Number(endpoint.split('/').at(-1));
   state.details += 1;
+  state.detailReads.push(number);
   const detail = state.detailResponses[Math.min(state.details - 1, state.detailResponses.length - 1)];
   fs.writeFileSync(env.GH_FIXTURE, JSON.stringify(state));
   if (detail.unavailable) fail('read temporarily unavailable');
@@ -67,7 +69,7 @@ async function setup(t, {
     async configureTransport({ root, bin, env, input, candidateSha, pr }) {
       env.TEST_ACTIVITY_CWD = root;
       const pull = boundPull(input, candidateSha, pr);
-      const details = detailResponses ?? [pull];
+      const details = typeof detailResponses === 'function' ? detailResponses(input, candidateSha, pr) : detailResponses ?? [pull];
       await Promise.all([
         writeFile(path.join(bin, 'gh'), ghShim, { mode: 0o755 }),
         writeFile(env.GH_FIXTURE, JSON.stringify({
@@ -76,12 +78,13 @@ async function setup(t, {
           beforePages: typeof beforePages === 'function' ? beforePages(input, candidateSha, pr) : beforePages,
           pages: typeof pages === 'function' ? pages(input, candidateSha, pr) : (pages ?? [[pull]]),
           detailResponses: details.map(detail => detail === 'candidate' ? pull : detail),
-          postResponse: postResponse ?? pull,
+          postResponse: typeof postResponse === 'function' ? postResponse(input, candidateSha, pr) : postResponse ?? pull,
           losePostReply,
           rejectPost,
           created: false,
           posts: 0,
           details: 0,
+          detailReads: [],
         })),
         writeFile(env.GH_CALLS, ''),
       ]);
@@ -93,6 +96,12 @@ async function setup(t, {
 
 async function publish(fixture) {
   return fixture.invoke('publishCandidate', fixture.input, fixture.candidateSha);
+}
+
+async function createWithRecordedNumber(fixture, recordCreatedPr = true) {
+  const prepared = await pushInitial(fixture);
+  return fixture.invoke('publishCandidate', fixture.input, fixture.candidateSha, null,
+    { ...prepared, recordCreatedPr });
 }
 
 async function state(fixture) {
@@ -430,4 +439,112 @@ test('独立建 PR 写入丢回执沿用建 PR 核对，恢复不补推', async 
   assert.equal(result.status, 'confirmed');
   assert.deepEqual((await f.calls()).git, []);
   assert.equal((await state(f)).posts, 1);
+});
+
+
+test('建 PR 已返回编号时先持久化编号，不依赖详情 GET 或列表回读', async t => {
+  const f = await setup(t, { remoteAtCandidate: true, losePostReply: false });
+  await pushInitial(f);
+  const before = await f.calls();
+  const created = await f.invoke('publishCandidate', f.input, f.candidateSha, null,
+    { head: f.candidateSha, recordCreatedPr: true });
+  assert.deepEqual(created, { status: 'created', pr: f.pr });
+  assert.equal((await state(f)).posts, 1);
+  assert.equal((await state(f)).details, 0);
+  const after = await f.calls();
+  const newCalls = after.github.slice(before.github.length).map(JSON.parse);
+  assert.equal(newCalls.filter(args => args.includes('--method') && args.includes('POST')).length, 1);
+  assert.equal(newCalls.some(args => args.some(arg => arg.includes('/pulls?'))), true);
+  assert.equal(newCalls.some(args => args.some(arg => arg.startsWith('repos/') && arg.includes('/pulls/') && !arg.includes('/pulls?'))), false);
+});
+
+test('建 PR 回执给出不同编号后，只读核对固定到该编号', async t => {
+  const f = await setup(t, {
+    remoteAtCandidate: true, losePostReply: false,
+    postResponse: (_input, _sha, pr) => ({ number: pr + 2 }),
+    detailResponses: (input, sha, pr) => [boundPull(input, sha, pr + 2)],
+  });
+  await pushInitial(f);
+  const created = await f.invoke('publishCandidate', f.input, f.candidateSha, null,
+    { head: f.candidateSha, recordCreatedPr: true });
+  assert.deepEqual(created, { status: 'created', pr: f.pr + 2 });
+  const before = await f.calls();
+  const confirmed = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, created.pr);
+  assert.equal(confirmed.status, 'confirmed');
+  assert.equal(confirmed.pr, f.pr + 2);
+  assert.equal(confirmed.head, f.candidateSha);
+  assert.equal(confirmed.remoteHead, f.candidateSha);
+  const after = await f.calls();
+  const api = after.github.slice(before.github.length).map(JSON.parse);
+  assert.deepEqual(api.map(args => args.find(arg => arg.startsWith('repos/'))), [
+    'repos/' + f.input.repository + '/pulls/' + (f.pr + 2),
+  ]);
+  assert.equal(api.some(args => args.includes('--method')), false);
+  assert.equal(api.some(args => args.some(arg => arg.includes('/pulls?'))), false);
+  assert.equal((await state(f)).posts, 1);
+});
+
+test('指定 PR 返回另一个号码、旧候选或错误工作流标记时转冲突', async t => {
+  for (const [label, detail] of [
+    ['number', (_input, _sha, pr, f) => boundPull(f.input, f.candidateSha, pr - 1)],
+    ['head', (input, _sha, pr) => boundPull(input, 'c'.repeat(40), pr)],
+    ['marker', (input, sha, pr) => boundPull(input, sha, pr, { body: '<!-- xieshu-v2-pilot other-workflow -->' })],
+  ]) {
+    await t.test(label, async t => {
+      const f = await setup(t, { remoteAtCandidate: true, losePostReply: false });
+      const requestedPr = f.pr + 3;
+      const statePath = path.join(f.repo, '..', 'responses.json');
+      const saved = await state(f);
+      const pull = detail(f.input, f.candidateSha, requestedPr, f);
+      saved.pull = boundPull(f.input, f.candidateSha, f.pr);
+      saved.detailResponses = [pull];
+      await writeFile(statePath, JSON.stringify(saved));
+      const before = await f.calls();
+      const result = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, requestedPr);
+      assert.equal(result.status, 'conflict');
+      assert.equal(result.pr, requestedPr);
+      assert.notEqual(result.reason, undefined);
+      const after = await f.calls();
+      const api = after.github.slice(before.github.length).map(JSON.parse);
+      assert.deepEqual(api.map(args => args.find(arg => arg.startsWith('repos/'))), [
+        'repos/' + f.input.repository + '/pulls/' + requestedPr,
+      ]);
+      assert.equal(api.some(args => args.includes('--method')), false);
+      assert.equal(api.some(args => args.some(arg => arg.includes('/pulls?'))), false);
+    });
+  }
+});
+
+test('指定 PR 暂时不可读或证据不完整时保留编号，远端缺失、变化或离线按证据判断', async t => {
+  const f = await setup(t, {
+    remoteAtCandidate: true, losePostReply: false,
+    detailResponses: [{ unavailable: true }, { number: 5, state: 'open' }, 'candidate'],
+  });
+  const unavailable = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, f.pr);
+  assert.deepEqual([unavailable.status, unavailable.pr, unavailable.remoteHead], ['pending', f.pr, f.candidateSha]);
+  assert.equal(unavailable.reason, 'pull-read-unavailable');
+  const incomplete = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, f.pr);
+  assert.deepEqual([incomplete.status, incomplete.pr, incomplete.remoteHead], ['pending', f.pr, f.candidateSha]);
+  assert.equal(incomplete.reason, 'pull-evidence-incomplete');
+  assert.equal((await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, 0)).status, 'conflict');
+
+  const remote = path.join(f.repo, '..', 'remote.git');
+  const responsesPath = path.join(f.repo, '..', 'responses.json');
+  const storage = await state(f);
+  storage.detailResponses = [{ number: f.pr, state: 'open' }];
+  await writeFile(responsesPath, JSON.stringify(storage));
+  await git(remote, 'update-ref', 'refs/heads/' + f.input.branch, f.previousSha);
+  const moved = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, f.pr);
+  assert.deepEqual([moved.status, moved.remoteHead], ['conflict', f.previousSha]);
+  await git(remote, 'update-ref', '-d', 'refs/heads/' + f.input.branch);
+  const missing = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, f.pr);
+  assert.deepEqual([missing.status, missing.remoteHead], ['conflict', null]);
+  const latest = await state(f);
+  latest.detailResponses = [boundPull(f.input, f.candidateSha, f.pr)];
+  await writeFile(responsesPath, JSON.stringify(latest));
+  await rename(remote, remote + '.offline');
+  const offline = await f.invoke('confirmCreatedPublication', f.input, f.candidateSha, f.pr);
+  assert.equal(offline.status, 'pending');
+  assert.equal(offline.reason, 'remote-read-unavailable');
+  assert.equal(offline.pr, f.pr);
 });

@@ -3,7 +3,7 @@ import proto from '@temporalio/proto';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, mergeReceiptReason, runningAfterMergeFailure } from './merge-receipt.mjs';
 import { publicationStatus } from './publication.mjs';
-import { initialPublicationReplayEvidence, initialPushReplayEvidence, initialPushStatus } from './initial-publication-replay.mjs';
+import { initialPublicationReplayEvidence, initialPushReplayEvidence, initialPushStatus, knownPrReadbackEvidence } from './initial-publication-replay.mjs';
 
 const eventTypeEnum = proto.temporal.api.enums.v1.EventType;
 const knownEventNames = new Set(Object.keys(eventTypeEnum).filter(name => name.startsWith('EVENT_TYPE_')));
@@ -13,7 +13,7 @@ const terminalActivityTypes = new Set([
 const activityLayers = new Map([
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
   ['pushInitialCandidate', 'domain'], ['reconcileInitialPush', 'domain'],
-  ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
+  ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
 ]);
 
 export function historyEventLayer(type, activity) {
@@ -35,8 +35,8 @@ const allowedDetailKeys = new Set([
   'worktreePlaceCount', 'matchingWorktreePlaceCount', 'state', 'entryCount', 'finalCandidateMatched',
   'shaMatches', 'probe', 'verdict', 'approvalPresent', 'approvalRepositoryMatched', 'approvalPrMatched',
   'approvalShaMatched', 'decisionIdPresent', 'sessionMatched', 'headMatchesCandidate', 'ciHeadMatchesCandidate', 'headSource', 'ciSource',
-  'mergeWriteCount', 'readNumber', 'pushCount', 'beforePush', 'remoteHead', 'sendCount', 'acknowledgement', 'historyBodyMatched', 'historyMessageMatched',
-  'createPushCount', 'createPostCount', 'creationApplied', 'repositoryMatched', 'baseBranchMatched', 'reason',
+  'mergeWriteCount', 'readNumber', 'prReadNumber', 'readCount', 'pr', 'pushCount', 'beforePush', 'remoteHead', 'sendCount', 'acknowledgement', 'historyBodyMatched', 'historyMessageMatched',
+  'createPushCount', 'createPostCount', 'creationApplied', 'repositoryMatched', 'baseBranchMatched', 'reason', 'prReadNumbers',
   'workflowMarkerMatched', 'sameRun', 'workerRestarted',
 ]);
 const safeEnumValues = new Set([
@@ -45,7 +45,7 @@ const safeEnumValues = new Set([
   'unverified-candidate', 'null', 'error', 'done', 'true', 'false', 'unknown', 'available', 'unavailable',
   'within-budget', 'over-budget', 'same', 'different', 'matched', 'mismatched', 'present', 'absent',
   'branch-missing', 'remote-read-unavailable', 'remote-head-mismatch', 'binding-or-scope',
-  'pull-not-visible', 'read-unavailable', 'multiple-matches', 'binding-mismatch',
+  'pull-not-visible', 'read-unavailable', 'multiple-matches', 'binding-mismatch', 'created',
 ]);
 const safeProbeLabels = new Set(['过期 SHA', '未授权', '失败 CI']);
 const safeRuleLabels = new Set(['candidate-sha', 'current-head', 'ci-passed', 'approval-present', 'approval-matches']);
@@ -57,6 +57,7 @@ const measuredTitles = new Set([
   '反例探针：过期候选 SHA', '反例探针：缺少人工授权', '反例探针：CI 未通过',
   'GitHub 合并请求', '只读核对 GitHub 合并回执',
   'Git 首次推送候选', '只读核对首次推送', 'GitHub 创建首个 PR', '只读核对初次 PR 创建回执',
+  '按编号只读核对新 PR',
   '推送前核对原 PR', '核对原 PR 的发布结果', ...feedbackTitles,
 ]);
 const measuredDecisions = new Set([
@@ -66,12 +67,13 @@ const measuredDecisions = new Set([
   '探针观察到预期拒绝', '探针未观察到预期拒绝', '门禁准入', '门禁拒绝',
   '临时远端已接收候选分支，Git 推送回执丢失', '远端分支暂时不可读，保留原 Run 等待',
   '同仓同分支回读到完整候选 SHA，允许继续建 PR', 'GitHub 返回创建回执并确认原候选',
+  'GitHub 返回新 PR 编号，等待核对详情', '按同一 PR 编号读取详情并确认候选',
   '模拟 GitHub 已合并，回执丢失', '回读原 PR 的合并结果',
   '原 PR 仍显示失败候选', '原 PR 已显示修复候选',
   '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执', '原会话未提供匹配的反馈消息',
 ]);
 const phaseNames = new Set([
-  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'awaiting-initial-publication-reconciliation',
+  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr', 'awaiting-initial-publication-reconciliation',
   'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-merge-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
   'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
   'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',
@@ -185,6 +187,11 @@ function activityInput(name, attrs) {
   if (name === 'publishCandidate' || name === 'reconcilePublication') {
     return compact({ candidateSha: sha(args[1]) ?? sha(first.sha), preparedHead: sha(args[3]?.head), previousSha: sha(args[2]?.previousSha), pr: safeInt(args[2]?.pr) });
   }
+  if (name === 'confirmCreatedPublication') return compact({
+    candidateSha: sha(args[1]), pr: safeInt(args[2]), branch: safeBranch(first.branch),
+    baseBranch: safeBranch(first.baseBranch), repositoryMatched: typeof first.repository === 'string' &&
+      first.repository.split('/').length === 2 && first.repository.split('/').every(part => /^[A-Za-z0-9_.-]+$/.test(part)),
+  });
   if (name === 'reconcileInitialPublication' || name === 'pushInitialCandidate' || name === 'reconcileInitialPush') return compact({
     candidateSha: sha(args[1]), branch: safeBranch(first.branch), baseBranch: safeBranch(first.baseBranch),
     repositoryMatched: typeof first.repository === 'string' && first.repository.split('/').length === 2 &&
@@ -257,7 +264,7 @@ function activityLabel(name) {
   return ({
     pushInitialCandidate: '首次推送候选分支', reconcileInitialPush: '只读核对首次推送',
     readCandidate: '读取候选', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
-    sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', reconcilePublication: '核对返修发布', mergeCandidate: '合并候选', reconcileMerge: '只读核对合并回执', reconcileInitialPublication: '核对首次 PR 创建回执', unknown: '未知活动',
+    sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', reconcilePublication: '核对返修发布', mergeCandidate: '合并候选', reconcileMerge: '只读核对合并回执', reconcileInitialPublication: '核对首次 PR 创建回执', confirmCreatedPublication: '按编号只读核对新 PR', unknown: '未知活动',
   })[name] ?? '未知活动';
 }
 function ciStatus(value) {
@@ -292,12 +299,13 @@ function safeDetailObject(value, feedback = false) {
   }) : {};
   for (const [key, item] of Object.entries(value)) {
     if (!allowedDetailKeys.has(key) || /^(?:workflowId|sessionId|orcaSessionId|identity|identityKey|decisionId|messageId|reportId|checkUrl|url|path|worktreePath|repository|branch|token|secret|credential|summary)$/i.test(key)) continue;
-    if (isObject(item)) {
-      if (key === 'input' || key === 'output' || key === 'expected' || key === 'actual' || key === 'adapterResult') result[key] = safeDetailObject(item);
-      continue;
-    }
     if (Array.isArray(item)) {
       if (key === 'checks') result[key] = item.map(entry => safeDetailValue('rule', entry)).filter(entry => entry !== undefined);
+      if (key === 'prReadNumbers') result[key] = item.map(safeInt).filter(entry => entry !== undefined).slice(0, 20);
+      continue;
+    }
+    if (isObject(item)) {
+      if (key === 'input' || key === 'output' || key === 'expected' || key === 'actual' || key === 'adapterResult') result[key] = safeDetailObject(item);
       continue;
     }
     const clean = safeDetailValue(key, item);
@@ -306,7 +314,7 @@ function safeDetailObject(value, feedback = false) {
   return result;
 }
 function safeDetailValue(key, value) {
-  if (['sendCount', 'readNumber', 'pushCount', 'mergeWriteCount'].includes(key)) return safeInt(value);
+  if (['sendCount', 'readNumber', 'prReadNumber', 'readCount', 'pr', 'createPostCount', 'createPushCount', 'pushCount', 'mergeWriteCount'].includes(key)) return safeInt(value);
   if (key === 'acknowledgement') return ['lost', 'received'].includes(value) ? value : undefined;
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -315,7 +323,7 @@ function safeDetailValue(key, value) {
   if (['actual', 'expected'].includes(key) && sha(value)) return sha(value);
   const text = value.trim();
   if (key === 'phase' && ['initial', 'post-restart'].includes(text)) return text;
-  if (key === 'status' && text === 'complete') return text;
+  if (key === 'status' && ['complete', 'created'].includes(text)) return text;
   if (safeEnumValues.has(text.toLowerCase())) return text;
   if (key === 'probe' && safeProbeLabels.has(text)) return text;
   if ((key === 'headSource' || key === 'ciSource') && text === 'local-fixture') return text;
@@ -343,6 +351,21 @@ function originalPublication(schedule, maps) {
   if (!operation) return undefined;
   return [...maps.scheduled.values()].find(event => Number(eventId(event)) < Number(eventId(schedule)) &&
     activityName(event) === 'publishCandidate' && publicationOperation(event) === operation);
+}
+
+function createdPublicationFor(schedule, maps) {
+  if (!schedule) return undefined;
+  const [binding, candidate, createdPrValue, prepared] = payloadValues(eventAttrs(schedule).input);
+  const createdPr = safeInt(createdPrValue) ?? safeInt(prepared?.createdPr);
+  if (!binding?.workflowId || !sha(candidate) || !createdPr) return undefined;
+  return [...maps.scheduled.values()].find(event => {
+    if (activityName(event) !== 'publishCandidate' || Number(eventId(event)) >= Number(eventId(schedule))) return false;
+    const [originalBinding, originalCandidate] = payloadValues(eventAttrs(event).input);
+    const terminal = (maps.terminals.get(eventId(event)) ?? []).find(item => canonicalType(item) === 'ACTIVITY_TASK_COMPLETED');
+    const result = terminal && resultValue(eventAttrs(terminal).result);
+    return originalBinding?.workflowId === binding.workflowId && originalCandidate === candidate &&
+      result?.status === 'created' && result.pr === createdPr;
+  });
 }
 
 function originalMerge(readback, maps) {
@@ -523,9 +546,17 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
   } else if (activity === 'publishCandidate') {
     const returnedSha = sha(result?.head);
     const pr = safeInt(result?.pr);
-    output = compact({ pr, returnedSha, resultPresent: isObject(result) });
+    output = compact({ pr, returnedSha, resultPresent: isObject(result), status: result?.status === 'created' ? 'created' : undefined });
+    const createdObservation = result?.status === 'created'
+      ? details?.find(step => step.title === 'GitHub 创建首个 PR')?.output : undefined;
+    if (createdObservation) Object.assign(output, compact({
+      createPostCount: safeInt(createdObservation.createPostCount),
+      createPushCount: safeInt(createdObservation.createPushCount),
+    }));
     const matches = input.candidateSha && returnedSha ? input.candidateSha.toLowerCase() === returnedSha.toLowerCase() : undefined;
-    decision = matches === undefined
+    decision = result?.status === 'created' && pr
+      ? `GitHub 返回新 PR #${pr}。PR 详情和候选 SHA 尚未核验，当前不能检查 CI。`
+      : matches === undefined
       ? '发布返回缺少候选 SHA 或请求输入；无法判断返回 head 是否匹配。'
       : `发布返回 PR ${pr ?? '未知'} 与 SHA；返回 head${matches ? '与' : '不与'}请求候选 SHA 一致。历史未证明 adapter 内部校验规则。`;
     const last = details?.filter(step => step.title === '核对原 PR 的发布结果').at(-1)?.output;
@@ -550,6 +581,47 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
       Object.assign(output, compact({ creationApplied: true, acknowledgement: 'received',
         pushCount: safeInt(creation.output.pushCount), createPostCount: safeInt(creation.output.createPostCount) }));
       decision = '使用已确认的分支创建首个 PR，返回的 PR head 与原候选 SHA 一致。';
+    }
+    if (result?.status === 'created' && pr) {
+      const detailsRead = [...maps.scheduled.values()].find(event => {
+        if (activityName(event) !== 'confirmCreatedPublication' || Number(eventId(event)) <= Number(eventId(scheduleEvent))) return false;
+        const [binding, candidateSha, createdPr] = payloadValues(eventAttrs(event).input);
+        return binding?.workflowId === payloadValues(scheduleAttrs.input)[0]?.workflowId &&
+          candidateSha === input.candidateSha && createdPr === pr;
+      });
+      if (detailsRead) related.push(eventId(detailsRead), ...(maps.terminals.get(eventId(detailsRead)) ?? []).map(eventId));
+    }
+  } else if (activity === 'confirmCreatedPublication') {
+    const [binding, candidateSha, requestedPr] = payloadValues(scheduleAttrs.input);
+    const status = ['pending', 'confirmed', 'conflict'].includes(result?.status) ? result.status : undefined;
+    const prMatches = Number.isSafeInteger(requestedPr) && requestedPr > 0 && result?.pr === requestedPr;
+    const bindingMatches = result?.repository === binding?.repository && result?.branch === binding?.branch &&
+      result?.baseBranch === binding?.baseBranch;
+    const head = sha(result?.head);
+    const remoteHead = sha(result?.remoteHead);
+    const confirmed = status === 'confirmed' && prMatches && bindingMatches &&
+        head === candidateSha && remoteHead === candidateSha && Boolean(sha(candidateSha));
+    const conflict = status === 'conflict' || (result?.pr != null && !prMatches) ||
+      (result?.repository != null && !bindingMatches) || (head && head !== candidateSha) ||
+      (remoteHead && remoteHead !== candidateSha);
+    const observed = details?.find(step => step.title === '按编号只读核对新 PR')?.output;
+    output = compact({ status: confirmed ? 'confirmed' : conflict ? 'conflict' : 'pending',
+      pr: prMatches ? requestedPr : safeInt(result?.pr) ?? safeInt(requestedPr), prReadNumber: safeInt(observed?.prReadNumber),
+      readNumber: safeInt(observed?.readNumber),
+      head: confirmed ? head : undefined, remoteHead, createPostCount: safeInt(observed?.createPostCount),
+      createPushCount: safeInt(observed?.createPushCount), reason: safeDetailValue('reason', result?.reason) });
+    decision = confirmed
+      ? `只读确认原 PR #${requestedPr} 的仓库、分支和候选 SHA 均匹配，可以继续检查 CI。`
+      : conflict ? '按原 PR 编号读取时发现绑定冲突，转人工核对。'
+        : '原 PR 编号已保存，但本次详情读取未能确认绑定，原 Run 继续等待。';
+    const original = createdPublicationFor(scheduleEvent, maps);
+    if (original) related.push(eventId(original), ...(maps.terminals.get(eventId(original)) ?? []).map(eventId));
+    if (confirmed && type === 'ACTIVITY_TASK_COMPLETED') {
+      const ci = [...maps.scheduled.values()].find(event => activityName(event) === 'inspectCandidate' &&
+        Number(eventId(event)) > Number(eventId(scheduleEvent)) &&
+        payloadValues(eventAttrs(event).input).some(value => value === requestedPr) &&
+        payloadValues(eventAttrs(event).input).some(value => value === candidateSha));
+      if (ci) related.push(eventId(ci), ...(maps.terminals.get(eventId(ci)) ?? []).map(eventId));
     }
   } else if (activity === 'reconcilePublication') {
     const status = publicationStatus(result, input.candidateSha, input.pr);
@@ -1026,6 +1098,25 @@ function initialPushReplayRow(facts, events, observations) {
   });
 }
 
+function knownPrReplayRow(facts, events, adapterObservations) {
+  const proof = knownPrReadbackEvidence(facts, events, adapterObservations);
+  if (!proof) return null;
+  const { started, task, create, createdEvent, beforeRestartObservation, readResults, ci } = proof;
+  return makeRow(task, canonicalType(task), {
+    layer: 'engine', stage: 'known-pr-readback-worker-replay', title: '重启 Worker 核对已创建的 PR',
+    outcome: '同一 Run 恢复，继续只读核对原 PR 编号',
+    input: compact({ candidateSha: facts.candidateSha, pr: facts.pr }),
+    decision: '新 Worker 接手同一 Run，沿用已记录的 PR 编号执行只读核对。此时没有再次创建 PR。',
+    output: { workerRestarted: true, sameRun: true, runFingerprint: fingerprint(facts.runId),
+      pr: facts.pr, createPostCount: facts.createPostCount, createPushCount: facts.createPushCount,
+      prReadNumber: beforeRestartObservation.prReadNumber,
+      readbackStatus: facts.readbackStatus, phase: 'awaiting-initial-publication-reconciliation' },
+    relatedEventIds: [eventId(started), eventId(create), eventId(createdEvent),
+      ...readResults.map(eventId), ...(ci ? [eventId(ci)] : [])],
+    evidence: 'scenario',
+  });
+}
+
 /** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
 function historyProjection(history, environment, adapterObservations) {
   const ordered = orderEvents(history?.events);
@@ -1066,10 +1157,11 @@ export function projectLayerTrace({ history, state, environment, scenario, adapt
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
   for (const observation of Array.isArray(recoveryObservations) ? recoveryObservations : []) {
-    if (['publication-worker-replay', 'merge-worker-replay', 'initial-publication-worker-replay', 'initial-push-worker-replay'].includes(observation?.kind)) {
+    if (['publication-worker-replay', 'merge-worker-replay', 'initial-publication-worker-replay', 'initial-push-worker-replay', 'known-pr-readback-worker-replay'].includes(observation?.kind)) {
       let replay;
       if (observation.kind === 'initial-push-worker-replay') replay = initialPushReplayRow(observation, events, adapterObservations);
       else if (observation.kind === 'initial-publication-worker-replay') replay = initialPublicationReplayRow(observation, events, adapterObservations);
+      else if (observation.kind === 'known-pr-readback-worker-replay') replay = knownPrReplayRow(observation, events, adapterObservations);
       else replay = workerReplayRow(observation, maps, events);
       if (replay) {
         const index = rows.findIndex(row => row.eventId === replay.eventId && row.stage === 'workflow-task-completed');

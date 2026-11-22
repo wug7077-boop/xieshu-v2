@@ -24,6 +24,8 @@ const initialPublicationTrial = import('./initial-publication-scenario.mjs');
 const initialPublicationScenario = 'create-pr-receipt-lost';
 const initialPushScenario = 'initial-push-receipt-lost';
 const initialPushTrial = import('./initial-push-scenario.mjs');
+const knownPrTrial = import('./known-pr-scenario.mjs');
+const knownPrScenario = 'known-pr-readback-unavailable';
 const workflowPath = path.resolve(__dirname, '../../src/engine/auto-workflow.ts');
 const baseSha = '0'.repeat(40);
 const sha = { green: 'a'.repeat(40), fail: 'b'.repeat(40), repaired: 'c'.repeat(40), duplicate: 'd'.repeat(40), ambiguous: 'e'.repeat(40) };
@@ -73,6 +75,7 @@ const activities = {
       [mergeScenario]: s.mergeFixture?.candidateSha,
       [initialPublicationScenario]: s.initialFixture?.candidateSha,
       [initialPushScenario]: s.initialFixture?.candidateSha,
+      [knownPrScenario]: s.initialFixture?.candidateSha,
       [publicationScenario]: s.fixture && (previousSha === s.fixture.previousSha ? s.fixture.candidateSha : s.fixture.previousSha),
       'publish-green': sha.green,
       'publish-repair': previousSha === sha.fail ? sha.repaired : sha.fail,
@@ -109,6 +112,10 @@ const activities = {
   },
   async publishCandidate(input, candidateSha, repair, prepared) {
     const s = scenario(input.workflowId);
+    if (input.workflowId === knownPrScenario) {
+      s.currentActivityId = activityInfo().activityId;
+      return (await knownPrTrial).publishKnownPr(s, input, candidateSha, prepared);
+    }
     if (input.workflowId === initialPublicationScenario) {
       s.publishActivityId = activityInfo().activityId;
       return (await initialPublicationTrial).publishInitialCandidate(s, input, candidateSha, prepared);
@@ -163,6 +170,19 @@ const activities = {
       await s.readbackGate.promise;
     }
     return (await initialPushTrial).measureRead(s, id, input, candidateSha);
+  },
+  async confirmCreatedPublication(input, candidateSha, pr) {
+    const s = scenario(input.workflowId);
+    const activityId = activityInfo().activityId;
+    s.currentActivityId = activityId;
+    s.readbackActivityIds.push(activityId);
+    if (s.readbackGate) {
+      s.readbackEntered.resolve();
+      await s.readbackGate.promise;
+    }
+    return input.workflowId === knownPrScenario
+      ? (await knownPrTrial).confirmKnownPr(s, input, candidateSha, pr)
+      : (await initialPushTrial).measureCreatedPrRead(s, activityId, input, candidateSha, pr);
   },
   async reconcileInitialPublication(input, candidateSha) {
     const s = scenario(input.workflowId);
@@ -290,6 +310,7 @@ async function saveCapture(id, verdict, snapshot, errorText) {
   if (scenario(id).observedRun) artifact.observedRun = scenario(id).observedRun;
   if (scenario(id).initialPublicationTransport) artifact.initialPublicationTransport = scenario(id).initialPublicationTransport;
   if (scenario(id).initialPushTransport) artifact.initialPushTransport = scenario(id).initialPushTransport;
+  if (scenario(id).knownPrTransport) artifact.knownPrTransport = scenario(id).knownPrTransport;
   if (scenario(id).mergeTransport) artifact.mergeTransport = scenario(id).mergeTransport;
   if (scenario(id).runId) {
     artifact.workflowId = id;
@@ -769,6 +790,9 @@ async function main() {
   });
   await run(initialPushScenario, 'Git applies one initial push before losing its reply, then PR creation waits for ref confirmation', async capture => {
     await (await initialPushTrial).exerciseInitialPush(capture, scenario(initialPushScenario), initialDependencies);
+  });
+  await run(knownPrScenario, 'PR creation returns its number before detail readback becomes temporarily unavailable', async capture => {
+    await (await knownPrTrial).exerciseKnownPrReadback(capture, scenario(knownPrScenario), initialDependencies);
   });
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);

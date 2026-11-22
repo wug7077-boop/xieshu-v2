@@ -30,7 +30,7 @@ function output(value) { process.stdout.write(JSON.stringify(value)); }
 function fail(message) { process.stderr.write(message); process.exit(1); }
 
 if (endpoint === 'repos/' + repository + '/pulls' && args.includes('--method') && args.includes('POST')) {
-  const received = env.LOSE_INITIAL_PUSH_REPLY === '1';
+  const received = env.LOSE_INITIAL_PUSH_REPLY === '1' || env.PILOT_CREATE_PR_REPLY_RECEIVED === '1';
   const value = key => args.find(arg => arg.startsWith(key + '='))?.slice(key.length + 1);
   if (value('head') !== env.PILOT_BRANCH || value('base') !== base.ref || !value('body')?.includes(marker)) {
     fail('create POST did not target the workflow branch and marker');
@@ -76,14 +76,21 @@ if (endpoint === 'repos/' + repository + '/pulls/' + pr + '/merge' && args.inclu
   process.exit(0);
 }
 if (endpoint === 'repos/' + repository + '/pulls/' + pr && !args.includes('--method')) {
-  const readNumber = requests.filter(request => request.method === 'GET' && request.endpoint === endpoint).length + 1;
-  record({ method: 'GET', endpoint, readNumber,
-    kind: fixture.merged ? 'merge-receipt' : readNumber === 1 ? 'publication-confirmation' : 'pr-read',
+  const create = fixture.initialCreate;
+  const readNumber = ++create.directReadNumber;
+  const status = create.directReadbacks?.[Math.min(readNumber - 1, (create.directReadbacks?.length ?? 1) - 1)] ?? 'found';
+  const available = status === 'found';
+  const kind = create.trackDirectReads
+    ? create.createdPrConfirmed ? 'ci-pr-read' : 'created-pr-read'
+    : fixture.merged ? 'merge-receipt' : readNumber === 1 ? 'publication-confirmation' : 'pr-read';
+  record({ method: 'GET', endpoint, pr: Number(pr), readNumber, kind,
     createPostCount: requests.filter(request => request.method === 'POST').length,
-    available: true, afterMerge: fixture.merged });
-  const readback = { method: 'GET', endpoint, afterMerge: fixture.merged, available: true };
+    available, afterMerge: fixture.merged });
+  const readback = { method: 'GET', endpoint, pr: Number(pr), kind, afterMerge: fixture.merged, available };
   fixture.mergeCalls.push(readback);
+  if (available && create.trackDirectReads) create.createdPrConfirmed = true;
   save();
+  if (!available) fail('fixture temporarily cannot read PR #' + pr + ' details');
   output(pull({ merged: fixture.merged }));
   process.exit(0);
 }

@@ -5,6 +5,7 @@ const names = {
   'publish-ambiguous':'反馈写入结果不确定',
   'merge-receipt-lost':'合并回执丢失',
   'initial-push-receipt-lost':'首次推送回执丢失',
+  'known-pr-readback-unavailable':'已知 PR 详情暂不可读',
   'create-pr-receipt-lost':'首个 PR 创建回执丢失',
   'publish-repair-readback':'返修发布回读延迟',
 };
@@ -19,6 +20,10 @@ const labels = {
   'awaiting-initial-push-reconciliation':'等待核对首次推送', 'creating-initial-pr':'发布首个 PR',
   'initial-publication-reconciliation':'核对首次 PR 创建回执',
   'initial-publication-worker-replay':'重启 Worker 等待找回首个 PR',
+  'created-publication-confirmation':'按编号只读核对新 PR',
+  'known-pr-readback-worker-replay':'重启 Worker 核对已创建的 PR',
+  'confirming-created-pr':'核对已创建的 PR',
+  'created-pending-readback':'已创建，待核对详情',
   'awaiting-initial-publication-reconciliation':'等待找回首个 PR',
   'resumed-same-run':'同一 Run 已恢复',
   'workflow-task-failed':'工作流任务失败', 'run-still-running':'取证时 Run 仍在运行',

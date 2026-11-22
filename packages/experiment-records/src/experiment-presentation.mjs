@@ -2,7 +2,7 @@ import { describeTemporalEvents, eventStatus } from './temporal-event-presentati
 
 // Legacy manifests contain business outcomes, without the underlying event fields.
 const summaryStatuses = new Map(Object.entries({
-  'candidate-observed': '已取得', 'branch-ready': '已完成', published: '已发布', delivered: '已完成',
+  'candidate-observed': '已取得', 'branch-ready': '已完成', 'created-pending-readback': '已创建待核验', published: '已发布', delivered: '已完成',
   'ci-passed': '已通过', 'ci-failed': '已失败', 'ci-pending': '待定',
   accepted: '已接受', approved: '已完成', 'approval-failed': '已失败', pending: '等待中',
   'run-still-running': '已失败', 'activity-completed': '已返回', 'activity-failed': '已失败', 'activity-timed-out': '已超时',
@@ -18,6 +18,11 @@ function historyStatus(describe, { stage, input = {}, output = {}, eventId }) {
     if (['pending', 'conflict'].includes(output.status)) return '需核对';
   }
   if (stage === 'activity-publishCandidate-failed' && output.acknowledgement === 'lost' && output.creationApplied === true) return '需核对';
+  if (stage === 'activity-publishCandidate-completed' && output.status === 'created') return '已创建待核验';
+  if (stage === 'activity-confirmCreatedPublication-completed') {
+    if (output.status === 'confirmed' && output.remoteHead === input.candidateSha && output.head === input.candidateSha) return '已收到回执';
+    if (['pending', 'conflict'].includes(output.status)) return '需核对';
+  }
   if (stage === 'activity-reconcileInitialPublication-completed') {
     if (output.status === 'confirmed') return '已收到回执';
     if (['pending', 'conflict'].includes(output.status)) return '需核对';
@@ -55,6 +60,12 @@ export function withExperimentStatus(trace) {
       return eventStatus(historyStatus(describe, { stage: 'workflow-completed', output: { phase: trace.phase } }));
     }
     if (['initial-publication-worker-replay', 'initial-push-worker-replay'].includes(row.stage)) return eventStatus('需核对');
+    if (row.stage === 'known-pr-readback-worker-replay') return eventStatus('需核对');
+    if (row.stage === 'candidate-publish' && row.outcome === 'created-pending-readback') return eventStatus('已创建待核验');
+    if (row.stage === 'created-publication-confirmation') {
+      if (row.outcome === 'confirmed') return eventStatus('已收到回执');
+      if (['pending', 'conflict'].includes(row.outcome)) return eventStatus('需核对');
+    }
     if (row.stage === 'initial-push-reconciliation') {
       if (row.outcome === 'confirmed') return eventStatus('已收到回执');
       if (['pending', 'conflict'].includes(row.outcome)) return eventStatus('需核对');

@@ -97,6 +97,100 @@ export function initialPublicationReplayEvidence(facts, events, adapterObservati
   return { task, started, original, failed, reads, readResults, ci, ciResult, binding, candidateSha };
 }
 
+/** Verify the known-PR readback replay from the original Run, worker identities and Activity results. */
+export function knownPrReadbackEvidence(facts, events, adapterObservations = {}) {
+  if (facts?.kind !== 'known-pr-readback-worker-replay' || facts.sameRun !== true ||
+      facts.resumedPhase !== 'awaiting-initial-publication-reconciliation' ||
+      typeof facts.runId !== 'string' || !facts.runId ||
+      !facts.previousWorkerIdentity || !facts.workerIdentity || facts.previousWorkerIdentity === facts.workerIdentity ||
+      !Number.isSafeInteger(facts.pr) || facts.pr < 1 || !validSha(facts.candidateSha) ||
+      facts.createPostCount !== 1 || facts.readbackStatus !== 'pending') return null;
+  const ordered = [...(Array.isArray(events) ? events : [])].sort((a, b) => Number(idOf(a)) - Number(idOf(b)));
+  const started = ordered.find(event => typeOf(event) === 'WORKFLOW_EXECUTION_STARTED' &&
+    attrsOf(event).originalExecutionRunId === facts.runId);
+  const workflowInput = started && values(attrsOf(started).input)[0];
+  const task = ordered.find(event => idOf(event) === String(facts.eventId) &&
+    typeOf(event) === 'WORKFLOW_TASK_COMPLETED' && attrsOf(event).identity === facts.workerIdentity);
+  if (!started || !workflowInput || !task || workflowInput.workflowId !== facts.workflowId ||
+      (attrsOf(started).workflowId != null && attrsOf(started).workflowId !== facts.workflowId)) return null;
+
+  const schedules = ordered.filter(event => typeOf(event) === 'ACTIVITY_TASK_SCHEDULED');
+  const create = schedules.find(event => attrsOf(event).activityType?.name === 'publishCandidate' &&
+    values(attrsOf(event).input)[0]?.workflowId === facts.workflowId);
+  if (!create || Number(idOf(create)) >= Number(idOf(task))) return null;
+  const [binding, candidateSha] = values(attrsOf(create).input);
+  if (!validSha(candidateSha) || candidateSha.toLowerCase() !== facts.candidateSha.toLowerCase() ||
+      binding?.repository !== workflowInput.repository || binding?.branch !== workflowInput.branch ||
+      binding?.baseBranch !== workflowInput.baseBranch) return null;
+  const createdEvent = ordered.find(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
+    String(attrsOf(event).scheduledEventId) === idOf(create) && attrsOf(event).identity === facts.previousWorkerIdentity);
+  const created = createdEvent && resultOf(attrsOf(createdEvent));
+  const createObservation = (adapterObservations?.[attrsOf(create).activityId] ?? [])
+    .find(item => item?.title === 'GitHub 创建首个 PR')?.output;
+  if (created?.status !== 'created' || created.pr !== facts.pr ||
+      createObservation?.createPostCount !== 1 || createObservation?.pr !== facts.pr ||
+      createObservation?.createPushCount !== 1 || createObservation?.acknowledgement !== 'received' ||
+      createObservation?.creationApplied !== true ||
+      !(adapterObservations?.[attrsOf(create).activityId] ?? []).some(item =>
+        item?.title === 'GitHub 创建首个 PR' && item.input?.head === candidateSha &&
+        item.input?.repository === binding.repository && item.input?.branch === binding.branch &&
+        item.input?.baseBranch === binding.baseBranch)) return null;
+
+  const matchesRead = event => {
+    const [readBinding, readSha, readPr] = values(attrsOf(event).input);
+    return attrsOf(event).activityType?.name === 'confirmCreatedPublication' &&
+      readBinding?.workflowId === facts.workflowId && readBinding.repository === binding.repository &&
+      readBinding.branch === binding.branch && readBinding.baseBranch === binding.baseBranch &&
+      readSha === candidateSha && readPr === facts.pr;
+  };
+  const reads = schedules.filter(event => matchesRead(event) && Number(idOf(event)) > Number(idOf(create)));
+  const readIds = new Set(reads.map(idOf));
+  const readResults = ordered.filter(event => typeOf(event) === 'ACTIVITY_TASK_COMPLETED' &&
+    readIds.has(String(attrsOf(event).scheduledEventId)));
+  const beforeRestart = readResults.find(event => Number(idOf(event)) < Number(idOf(task)) &&
+    attrsOf(event).identity === facts.previousWorkerIdentity && resultOf(attrsOf(event))?.status === 'pending');
+  const firstRead = beforeRestart && resultOf(attrsOf(beforeRestart));
+  const beforeRestartObservation = beforeRestart && (adapterObservations?.[
+    attrsOf(reads.find(event => idOf(event) === String(attrsOf(beforeRestart).scheduledEventId)))?.activityId] ?? [])
+    .find(item => item?.title === '按编号只读核对新 PR')?.output;
+  if (!beforeRestart || firstRead.pr !== facts.pr || firstRead.repository !== binding.repository ||
+      firstRead.branch !== binding.branch || firstRead.baseBranch !== binding.baseBranch ||
+      beforeRestartObservation?.prReadNumber !== facts.pr ||
+      beforeRestartObservation?.createPostCount !== 1) return null;
+
+  const afterRestart = reads.filter(event => Number(idOf(event)) > Number(idOf(task)));
+  const afterIds = new Set(afterRestart.map(idOf));
+  const afterResults = readResults.filter(event => afterIds.has(String(attrsOf(event).scheduledEventId)));
+  if (afterResults.some(event => {
+    const result = resultOf(attrsOf(event));
+    return attrsOf(event).identity !== facts.workerIdentity || result?.pr !== facts.pr ||
+      !['pending', 'confirmed', 'conflict'].includes(result?.status) ||
+      result.repository !== binding.repository || result.branch !== binding.branch ||
+      result.baseBranch !== binding.baseBranch;
+  })) return null;
+  const confirmed = afterResults.find(event => {
+    const result = resultOf(attrsOf(event));
+    return result?.status === 'confirmed' && result.pr === facts.pr &&
+      result.repository === binding.repository && result.branch === binding.branch &&
+      result.baseBranch === binding.baseBranch && result.head === candidateSha && result.remoteHead === candidateSha;
+  });
+  const readNumbers = afterResults.map(event => {
+    const schedule = afterRestart.find(item => idOf(item) === String(attrsOf(event).scheduledEventId));
+    const observation = (adapterObservations?.[attrsOf(schedule).activityId] ?? [])
+      .find(item => item?.title === '按编号只读核对新 PR')?.output;
+    return observation?.prReadNumber;
+  });
+  if (!afterResults.length || readNumbers.some(number => number !== facts.pr) ||
+      JSON.stringify(facts.prReadNumbers) !== JSON.stringify([facts.pr, ...readNumbers])) return null;
+  const ci = confirmed && schedules.find(event => {
+    const [input, pr, sha] = values(attrsOf(event).input);
+    return attrsOf(event).activityType?.name === 'inspectCandidate' && Number(idOf(event)) > Number(idOf(confirmed)) &&
+      input?.workflowId === facts.workflowId && pr === facts.pr && sha === candidateSha;
+  });
+  return { started, task, create, createdEvent, binding, candidateSha, pr: facts.pr,
+    beforeRestart, beforeRestartObservation, reads, readResults, afterRestart, afterResults, confirmed, ci };
+}
+
 // A read confirms only the bound remote branch and the full candidate from its schedule.
 export function initialPushStatus(result, binding, candidate) {
   if (!['pending', 'confirmed', 'conflict'].includes(result?.status)) return undefined;
