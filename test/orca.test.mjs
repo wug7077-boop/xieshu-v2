@@ -421,7 +421,10 @@ test('feedback checks the active writer at send time after a legacy startup, rel
   const next = {...claim, operationId: 'issue-launch-2', sliceId: 'next'};
   store.acquire(next);
   store.beginLaunch(next);
-  store.confirmLaunch(next, sessionId);
+  const currentWriter = store.confirmLaunch(next, sessionId);
+  await assert.rejects(bindDeliveryWriter(tree, target, {}), /释放记录/);
+  await assert.rejects(bindDeliveryWriter(tree, target, {writer}), /写入权/);
+  assert.equal((await bindDeliveryWriter(tree, target, {writer: currentWriter})).operationId, next.operationId);
   await assert.rejects(sendFeedback(target, {...feedback, key: 'later'}), /写入权/);
   // Existing transport evidence is still readable without issuing another send.
   assert.deepEqual(await sendFeedback(target, feedback), {messageId: 'msg_managed'});

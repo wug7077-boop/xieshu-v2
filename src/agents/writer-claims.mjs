@@ -1,12 +1,10 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
+import { command } from './native-orca.mjs';
 
-const exec = promisify(execFile);
 const active = "('reserved','attempted','confirmed')";
 const columns = `operation_id AS operationId, repository, workspace_identity AS workspaceIdentity, git_dir_key AS gitDirKey,
   workflow_id AS workflowId, slice_id AS sliceId, scope_digest AS scopeDigest, phase AS launchState,
@@ -44,21 +42,21 @@ function receipt(holder) {
   return { ...holder };
 }
 
-async function gitDirectories(repoPath) {
-  // A caller may run under a Git hook with checkout-specific environment overrides.
-  const env = { ...process.env };
-  delete env.GIT_DIR;
-  delete env.GIT_COMMON_DIR;
-  delete env.GIT_WORK_TREE;
-  const { stdout } = await exec('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--absolute-git-dir'], { cwd: repoPath, env });
-  const [commonDir, gitDir] = stdout.trimEnd().split('\n');
-  const common = await realpath(commonDir);
-  return { common, gitDir, file: path.join(common, 'xieshu-v2', 'writer-claims.sqlite') };
+async function gitPath(repoPath, option) {
+  const output = await command('git', ['rev-parse', '--path-format=absolute', option], repoPath);
+  return realpath(output.replace(/\n$/, ''));
+}
+
+function databasePath(common) {
+  return path.join(common, 'xieshu-v2', 'writer-claims.sqlite');
 }
 
 /** Look up the most recent ownership state without creating a database for an unmanaged checkout. */
 export async function readWorktreeWriter(worktreePath, binding) {
-  const { common, gitDir, file } = await gitDirectories(worktreePath);
+  const [common, gitDir] = await Promise.all([
+    gitPath(worktreePath, '--git-common-dir'), gitPath(worktreePath, '--absolute-git-dir'),
+  ]);
+  const file = databasePath(common);
   const resource = resourceOf({ ...binding, gitDir }, common);
   try {
     await stat(file);
@@ -70,8 +68,12 @@ export async function readWorktreeWriter(worktreePath, binding) {
   try {
     db.exec('PRAGMA busy_timeout=10000');
     // A released row fences old sessions even if their receipt predates writer metadata.
-    const operation = db.prepare(`SELECT ${columns} FROM writer_operations
-      WHERE (workspace_identity=? OR git_dir_key=?) AND phase!='waiting'
+    const operation = db.prepare(`SELECT ${columns}, EXISTS (
+        SELECT 1 FROM writer_operations retired WHERE retired.phase='released'
+          AND retired.workflow_id=writer.workflow_id AND retired.session_id=writer.session_id
+          AND (retired.workspace_identity=writer.workspace_identity OR retired.git_dir_key=writer.git_dir_key)
+      ) AS hasRetiredSession
+      FROM writer_operations writer WHERE (workspace_identity=? OR git_dir_key=?) AND phase!='waiting'
       ORDER BY phase='released', rowid DESC LIMIT 1`).get(resource.workspaceIdentity, resource.gitDirKey);
     return { resource, operation: receipt(operation) };
   } finally {
@@ -81,7 +83,8 @@ export async function readWorktreeWriter(worktreePath, binding) {
 
 /** All checkouts of one trusted Git repository resolve to the same resource-side database. */
 export async function openWriterClaims(repoPath) {
-  const { common, file } = await gitDirectories(repoPath);
+  const common = await gitPath(repoPath, '--git-common-dir');
+  const file = databasePath(common);
   const directory = path.dirname(file);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
