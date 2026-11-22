@@ -270,3 +270,112 @@ test('登记中的工单可查回父 Run；绑定后默认打开唯一的交付�
     await source.close();
   }
 });
+
+test('双切片父任务显示原 Run 的独立绑定、拒绝证据与终态', async () => {
+  const id = 'parent-slices';
+  const repository = 'local/mock';
+  const type = 'parallelSliceCollection';
+  const taskQueue = 'xieshu-v2-slice-collection/' + id;
+  const plan = { workflowId: id, repository, profileDigest: 'c'.repeat(64), planDigest: 'd'.repeat(64),
+    resourceDigest: 'e'.repeat(64), operatorPath: '/private/operator/plan.json',
+    slices: ['A', 'B'].map((id, i) => ({ id, workspaceIdentity: 'wt2:local:/private/worktree-' + id, baseSha: 'f'.repeat(40),
+      operationId: 'slice-' + ['a', 'b'][i].repeat(64) })) };
+  const [a, b] = plan.slices;
+  const [bindingA, bindingB] = plan.slices.map((item, i) => ({ workspaceIdentity: item.workspaceIdentity,
+    branch: 'feature/' + item.id, sessionId: [activeRunId, fixtureRunId][i], writerEventId: i + 11,
+    gitDirKey: ['1', '2'][i].repeat(64) }));
+  const candidateA = { sha: '1'.repeat(40), reportId: '/private/report/A' };
+  const candidateB = { sha: '2'.repeat(40), reportId: '/private/report/B' };
+  const oldReport = '/private/report/rejected';
+  const payload = (...args) => ({ payloads: args.map(data =>
+    ({ metadata: { encoding: 'anNvbi9wbGFpbg==' }, data: Buffer.from(JSON.stringify(data)).toString('base64') })) });
+  const start = (input, queue = taskQueue) => ({ eventId: '1', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
+    workflowExecutionStartedEventAttributes: { workflowType: { name: type }, taskQueue: { name: queue }, input: payload(input) } });
+  const schedule = (id, activity, ...args) => ({ eventId: String(id), eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED',
+    activityTaskScheduledEventAttributes: { activityType: { name: activity }, input: payload(...args) } });
+  const started = (id, scheduledEventId) => ({ eventId: String(id), eventType: 'EVENT_TYPE_ACTIVITY_TASK_STARTED',
+    activityTaskStartedEventAttributes: { scheduledEventId: String(scheduledEventId), identity: '/private/worker' } });
+  const result = (id, scheduledEventId, value) => ({ eventId: String(id), eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED',
+    activityTaskCompletedEventAttributes: { scheduledEventId: String(scheduledEventId), result: payload(value) } });
+  const finish = value => ({ eventId: '23', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+    workflowExecutionCompletedEventAttributes: { result: payload(value) } });
+  const asHistory = (...events) => proto.temporal.api.history.v1.History.fromObject({ events });
+  const base = [
+    start(plan),
+    schedule(2, 'dispatchSlice', a),
+    schedule(3, 'dispatchSlice', b),
+    started(4, 2),
+    result(5, 2, { status: 'confirmed', binding: bindingA }),
+    result(6, 3, { status: 'confirmed', binding: bindingB }),
+    schedule(7, 'readSliceCandidate', a, bindingA, []),
+    result(8, 7, { status: 'accepted', candidate: candidateA }),
+    schedule(9, 'readSliceCandidate', b, bindingB, []),
+    result(10, 9, { status: 'rejected', reason: 'report-for-other-slice', reportId: oldReport }),
+    schedule(11, 'readSliceCandidate', b, bindingA, []),
+    result(12, 11, { status: 'accepted', candidate: candidateA }),
+    schedule(13, 'readSliceCandidate', b, bindingB, [oldReport]),
+    result(14, 13, { status: 'rejected', reason: 'candidate-outside-allowed-paths', reportId: 'outside-scope' }),
+    schedule(15, 'readSliceCandidate', b, bindingB, [oldReport, 'outside-scope']),
+    result(16, 15, { status: 'rejected', reason: 'duplicate-report', reportId: oldReport }),
+    schedule(17, 'readSliceCandidate', b, bindingB, ['unseen-report']),
+    result(18, 17, { status: 'rejected', reason: 'duplicate-report', reportId: 'unseen-report' }),
+  ];
+  const full = [
+    ...base,
+    schedule(20, 'readSliceCandidate', b, bindingB, [oldReport, 'outside-scope']),
+    result(21, 20, { status: 'accepted', candidate: candidateB }),
+    finish({ workflowId: id, repository, phase: 'ready-for-integration', slices: [
+      { ...a, phase: 'accepted', binding: bindingA, candidate: candidateA },
+      { ...b, phase: 'accepted', binding: bindingB, candidate: candidateB },
+    ] }),
+  ];
+  const observed = asHistory(...base);
+  const another = asHistory(start({ ...plan, slices: [a, { ...b, workspaceIdentity: a.workspaceIdentity }] }));
+  const temporal = createClient(observed, another, new Error('Worker offline'));
+  const entry = (runId, queue) => ({ workflowId: id, runId, type, taskQueue: queue, status: { name: 'RUNNING' }, startTime: new Date() });
+  temporal.executions.splice(0, 2, entry(activeRunId, taskQueue), entry(fixtureRunId, taskQueue));
+  const source = createLiveDeliverySource({
+    address: 'unused-by-test', connectionFactory: fakeConnection, clientFactory: () => temporal,
+  });
+  try {
+    const rows = await source.list();
+    assert.deepEqual(rows.map(row => [row.workflowId, row.runId, row.sliceCollection]), [[id, activeRunId, true]]);
+    const before = await source.read(id);
+    assert.deepEqual(temporal.queries, ['sliceCollectionStatus']);
+    assert.equal(before.queryStatus, 'unavailable');
+    assert.equal(before.phase, null);
+    assert.deepEqual(before.slices.map(slice => [slice.id, slice.phase, slice.branch, slice.candidateSha]), [
+      ['A', 'accepted', 'feature/A', candidateA.sha], ['B', 'awaiting-candidate', 'feature/B', undefined],
+    ]);
+    assert.deepEqual(before.slices.map(slice => [slice.bindingEventId, slice.candidateEventId]), [[5, 8], [6, undefined]]);
+    assert.notEqual(before.slices[0].sessionFingerprint, before.slices[1].sessionFingerprint);
+    const rejected = await source.event(id, 10, activeRunId);
+    assert.equal(rejected.fields.sliceReason, 'report-for-other-slice');
+    assert.equal(rejected.fields.sliceId, 'B');
+    assert.equal(rejected.temporalWorkflowId, id);
+    assert.ok(rejected.step.relatedEventIds.includes(6));
+    const replay = await source.event(id, 16, activeRunId);
+    assert.equal(replay.fields.sliceReason, 'duplicate-report');
+    assert.ok(replay.step.relatedEventIds.includes(10));
+    assert.equal((await source.event(id, 18, activeRunId)).fields.sliceReason, undefined);
+    const wrongBinding = await source.event(id, 12, activeRunId);
+    assert.equal(wrongBinding.fields.candidateSha, undefined);
+    assert.equal(before.timeline.find(item => item.eventId === 12).highlighted, false);
+    assert.ok(!JSON.stringify([before, rejected, replay]).includes('/private/'));
+    assert.ok(!JSON.stringify([before, rejected, replay]).includes(bindingB.sessionId));
+
+    temporal.executions[0].status.name = 'COMPLETED';
+    temporal.histories.set(activeRunId, asHistory(...full));
+    const after = await source.read(id);
+    assert.equal(after.phase, 'ready-for-integration');
+    assert.equal(after.evidenceEvents.readyForIntegration, 23);
+    assert.equal(after.slices[1].candidateSha, candidateB.sha);
+    const ready = await source.event(id, 23, activeRunId);
+    assert.equal(ready.fields.phase, 'ready-for-integration');
+    assert.deepEqual(ready.step.relatedEventIds, [8, 21]);
+    assert.equal(after.pr, null);
+    await assert.rejects(source.event(id, 23, fixtureRunId), { status: 404 });
+  } finally {
+    await source.close();
+  }
+});

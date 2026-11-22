@@ -20,7 +20,7 @@ const labels = {
   "writer-release": "原持有者释放", "writer-released": "已释放", "writer-successor": "新持有者接管",
   "writer-transferred": "写入权已移交", "writer-stale-release": "回读旧释放请求", "writer-protected": "保留新持有者",
   'slice-collection-start':'发起双切片父任务', 'slice-dispatched':'绑定切片会话',
-  'slice-candidate-accepted':'候选通过核对', 'slice-candidate-rejected':'拒绝错归属回报',
+  'rejected':'已拒绝', 'slice-candidate-accepted':'候选通过核对', 'slice-candidate-rejected':'拒绝错归属回报',
   'slice-candidate-scope-rejected':'拒绝越界候选', 'slice-candidate-duplicate':'拒绝重复回报', 'slice-worker-resumed':'Worker 接回原父 Run', 'duplicate-report':'已识别重复回报',
   'slice-collection-completed':'两个切片收齐', 'ready-for-integration':'待整合',
   unsupported:'该版本尚无所需入口', 'issue-intake':'从工单发起任务', 'issue-workspace-plan':'登记创建操作',

@@ -48,7 +48,7 @@ function updateLayerButtons() {
 }
 const labels = {
   "slice-collection-start": "发起双切片父任务", "slice-dispatched": "绑定切片会话",
-  "slice-candidate-accepted": "候选通过核对", "slice-candidate-rejected": "拒绝错归属回报",
+  "rejected": "已拒绝", "slice-candidate-accepted": "候选通过核对", "slice-candidate-rejected": "拒绝错归属回报",
   "slice-candidate-scope-rejected": "拒绝越界候选", "slice-candidate-duplicate": "拒绝重复回报", "slice-worker-resumed": "接回原父 Run", "duplicate-report": "已识别重复回报",
   "slice-collection-completed": "两个切片收齐", "ready-for-integration": "待整合",
   "initial-push": "首次推送候选分支",
