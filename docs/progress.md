@@ -2,6 +2,22 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 首次 Git 推送回执丢失 · 产品 PR #23 待批准 · 2026-11-22
+
+主线 `f8765a6ba99360daead2463a663fee717303a379` 与功能候选 `9acd8c3ba5506c4c7c819b92937d4bb73870623e` 的本地对照轮次为 `2026-11-22T03-56-15-732Z-c1f8aacf`。基准、候选各八项通过。八项轨迹首次都在第 2 个业务步骤分叉（index 1）：基准把推送和建 PR 放在一次发布里，候选在同一位置单列首次 Git 推送。前七项终态相同。第八项 `initial-push-receipt-lost` 的基准在 #17 转人工，累计推送 1 次、建 PR 请求 0 次。候选在同一 Run 完成核对，CI 通过后等待批准。[工作台 · 首次推送回执丢失](http://127.0.0.1:4377/xieshu/experiments/?run=ccb32dfa7d1411ec370851a9e0daec9f&scenario=initial-push-receipt-lost&view=flat) · [产品 PR #23](https://github.com/wug7077-boop/xieshu-v2/pull/23)
+
+| 候选事件 | 可回读的证据 | 累计推送 / 建 PR 请求 |
+|---|---|---|
+| #15、#21 | 临时 Git 远端已接受候选，推送回执丢失。新 Worker 接手原 Run `01a20167-992a-7e07-9b66-220890c15d6a` 时，建 PR 活动尚未调度。 | 1 / 0 |
+| #25、#40 | 第一次只读核对暂时读不到远端，任务继续等待。之后两个并发核对共用一次读取，确认绑定分支为完整候选 `13fa29160a9e1c0594cfd36d6d8b910c3bf05f71`。错误 SHA 的核对请求在调度前被拒绝。 | 1 / 0 |
+| #48、#54 | 重新检查工作树、范围、同源 PR 和远端 ref 后首次创建 PR。模拟 GitHub 返回 #51，该 PR 与候选的检查通过，Run 等待批准。 | 1 / 1 |
+
+真实 Temporal、受测活动和临时裸 Git 仓库参与执行，GitHub 及 CI 由夹具提供。共享 Git 目录 `experiments/2026-11-22T03-56-15-732Z-c1f8aacf/{base,candidate}/initial-push-receipt-lost.json` 保存两侧历史与传输账本。在工作台展开候选 #21，可以点回 #15、#25、#40、#48。阅读视图显示当时的写入次数，Agent 视图保留完整远端 SHA。
+
+本机 170 项测试、八项 Temporal 集成、架构检查和严格 TypeScript 检查通过。两侧首次推送和首次建 PR 的四份历史均已重放；另重放试点 PR #4 至 #7 的原始历史（51、223、139、110 个事件）。补充进程试验对正在执行推送和建 PR 的 Worker 发送 SIGKILL，替换 Worker 后分别收到真实 Activity 超时。前者确认远端后创建一次；后者连续核对两次仍等待，累计创建一次。补充试验用计数夹具记录写入，原始历史和计数保存在同轮次本地目录 `worker-crash/`。
+
+GitHub 对同一基准和功能候选运行轮次 `2026-11-22T03-58-05-504Z-771c8b15`，两侧各八项通过。归档保留三层投影，manifest 为 605325 字节。[产品检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44982933550) · [云端试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44982933551) · [不可变归档](https://github.com/wug7077-boop/xieshu-v2/blob/697b2ac0e593f46bd041b3b3daaad18e165e6d1b/runs/9acd8c3ba5506c4c7c819b92937d4bb73870623e/44982933551-1/manifest.json)
+
 ## 首次建 PR 成功但回执丢失 · 产品 PR #22 已合并 · 2026-11-22
 
 获批候选已合入主线 `f8765a6ba99360daead2463a663fee717303a379`。主线轮次 `2026-11-22T00-32-14-287Z-ac2ea442` 保留两版各七个固定场景的运行记录。[主线不可变归档](https://github.com/wug7077-boop/xieshu-v2/blob/60394b1ce1ad555aa2e3132387795ca8e24d87d6/runs/f8765a6ba99360daead2463a663fee717303a379/44967076050-1/manifest.json)
