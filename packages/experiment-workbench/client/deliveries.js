@@ -29,6 +29,7 @@ const fieldNames = {
   conclusion: "检查结论",
   sessionKind: "会话类型",
   startedEventId: "启动事件",
+  initiatedEventId: "发起事件",
   workflowTaskCompletedEventId: "Workflow 任务完成事件",
   workflowTaskScheduledEventId: "Workflow 任务调度事件",
   timerId: "计时器 ID",
@@ -72,6 +73,11 @@ const sourceNames = {
 };
 const layerNames = { engine: "引擎层", domain: "领域层", pattern: "模式层" };
 const phaseNames = {
+  registered: "工单已登记",
+  "awaiting-worktree-plan": "等待核对建树计划",
+  launching: "正在创建工单工作树",
+  "awaiting-worktree-reconciliation": "等待核对原建树回执",
+  delivering: "已启动交付工作流",
   "discovering-candidate": "等待候选",
   publishing: "发布候选",
   "checking-ci": "等待 CI",
@@ -226,7 +232,8 @@ function renderRecord() {
     if (run.runId && !runs.some((entry) => entry.runId === run.runId)) runs.push(run);
   for (const run of runs) {
     if (!run.runId) continue;
-    const option = element("option", [run.runId, executionNames[run.status] || run.status, run.startedAt].filter(Boolean).join(" · "));
+    const kind = runs.some(item => item.registration) ? (run.registration ? "工单登记" : "交付") : null;
+    const option = element("option", [kind, run.runId, executionNames[run.status] || run.status, run.startedAt].filter(Boolean).join(" · "));
     option.value = run.runId;
     option.selected = run.runId === runId;
     selector.append(option);
@@ -239,6 +246,7 @@ function renderRecord() {
     const hasStart = record.evidenceSource !== "index" || events.some(e => e.eventId === 1 && e.issue === record.issue);
     addFact(bound, "关联工单", factWithEvent(issue, hasStart ? 1 : null));
   }
+  if (record.registration) addFact(bound, "登记 Workflow", record.temporalWorkflowId);
   addFact(bound, "执行 Agent", binding?.agent);
   addFact(bound, "会话指纹", binding?.sessionFingerprint);
   addFact(bound, "工作树指纹", binding?.workspaceFingerprint);
@@ -278,7 +286,9 @@ function renderRecord() {
   else if (record.evidenceSource !== "live")
     addFact(delivery, "GitHub 回读", "本机缺少 GitHub 合并回读");
   byId("archive-source").textContent =
-    record.evidenceSource === "live"
+    record.registration
+      ? `登记 Run 共 ${eventCount} 个 Temporal 事件，其中 ${events.length} 条为工单与工作树重点事件。`
+      : record.evidenceSource === "live"
       ? `在线读取的 Temporal 历史，共 ${eventCount ?? record.timeline.length} 个事件。`
       : record.evidenceSource === "history"
       ? `已核对全部 ${eventCount} 个 Temporal 历史事件。Orca 和 GitHub 记录单独标明来源。`
@@ -809,7 +819,7 @@ function taskSummary(row, status) {
     row.repository,
     row.issue && `Issue #${row.issue}`,
     row.pr && "PR #" + row.pr.split("/").at(-1),
-    phaseNames[row.phase] || row.phase || executionNames[status],
+    phaseNames[row.phase] || row.phase || (row.registration && status === "RUNNING" ? "工单登记中" : executionNames[status]),
   ].filter(Boolean).join(" · ");
 }
 
