@@ -273,8 +273,8 @@ function renderRecord() {
   if (record.registration) addFact(bound, "登记 Workflow", record.temporalWorkflowId);
   if (record.slicePrDelivery || record.slicePrChild) {
     addFact(bound, "发布方式", publicationMode[record.mode]);
-    addFact(bound, "原切片归集", workflowLink(record.sourceWorkflowId, record.sourceRunId));
-    if (record.slicePrChild) addFact(bound, "发布父 Run", workflowLink(record.releaseWorkflowId, record.releaseRunId));
+    addFact(bound, "原切片归集", workflowLink(record.sourceWorkflowId, record.sourceRunId, "查看归集 Run"));
+    if (record.slicePrChild) addFact(bound, "发布父 Run", workflowLink(record.releaseWorkflowId, record.releaseRunId, "查看发布父 Run"));
   }
   addFact(bound, "执行 Agent", binding?.agent);
   addFact(bound, "会话指纹", binding?.sessionFingerprint);
@@ -301,7 +301,7 @@ function renderRecord() {
   if (record.slicePrDelivery) {
     for (const item of record.deliveries) {
       const label = record.mode === "combined" ? "整合交付" : "切片 " + item.id;
-      addFact(delivery, label, factWithEvent(workflowLink(item.workflowId, item.runId) || "等待子 Run", item.eventId));
+      addFact(delivery, label, factWithEvent(workflowLink(item.workflowId, item.runId, "查看" + label + "子 Run") || "等待子 Run", item.eventId));
       addFact(delivery, label + " · 候选 SHA", factWithEvent(item.sha, item.eventId));
       for (const slice of item.sourceSlices) addFact(delivery, "来源切片 " + slice.id + " · SHA", slice.sha);
       if (item.pr) addFact(delivery, label + " · PR",
