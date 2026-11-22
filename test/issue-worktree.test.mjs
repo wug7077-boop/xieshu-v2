@@ -19,6 +19,11 @@ function fakeHost() {
     if (executable === 'git') {
       if (group === 'remote' && cwd === repo.path) return state.origin;
       if (group === 'rev-parse' && cwd === repo.path) return base;
+      if (group === 'merge-base' && action === '--is-ancestor' && cwd === state.trees[0].path) {
+        assert.deepEqual(args.slice(2), [base, state.creationHead]);
+        if (!state.fastForward) throw new Error('not an ancestor');
+        return '';
+      }
       if (group === 'branch' && cwd === repo.path) return '';
       if (group === 'reflog' && cwd === state.trees[0].path) return state.creation;
     }
@@ -117,4 +122,21 @@ test('recovery refuses a foreign issue, a different journaled prompt, and a seco
   state.agents.push({ ...state.agents[0], orcaSessionId: '19730531-22be-4b68-9740-61071c7271cd' });
   await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /会话尚不能唯一确认/);
   assert.equal(state.launches.length, 0);
+});
+
+test('native remote refresh binds the fast-forward creation SHA in both launch and read-only recovery', async () => {
+  const { run, state } = fakeHost();
+  const plan = await planIssueWorktree(input, { run });
+  observed(plan, state);
+  state.creationHead = '3'.repeat(40);
+  state.creation = [next + ' commit: candidate', state.creationHead + ' branch: Created from ' + plan.baseRef].join('\n');
+  state.fastForward = true;
+  for (const recover of [false, true]) {
+    const receipt = await prepareIssueWorktree(plan, { run, recover });
+    assert.equal(receipt.result.worktree.head, state.creationHead);
+    assert.equal(receipt.recovery.observedHead, next);
+  }
+  state.fastForward = false;
+  await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /未证实是登记基准的快进/);
+  assert.equal(state.launches.length, 1);
 });

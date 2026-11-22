@@ -57,7 +57,7 @@ async function sourceRepo(repository, run, expectedId) {
   return repo;
 }
 
-/** Resolve the local resource and pin the starting commit before recording the intent. */
+/** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -89,9 +89,18 @@ async function initialTree(plan, tree, run) {
   checkTree(plan, tree);
   const log = await run('git', ['reflog', 'show', '--format=%H %gs', tree.branch], tree.path);
   const creation = log.trimEnd().split('\n').at(-1);
-  check(creation === `${plan.baseSha} branch: Created from ${plan.baseRef}`,
+  const initialHead = creation.slice(0, 40);
+  check(sha.test(initialHead) && creation === `${initialHead} branch: Created from ${plan.baseRef}`,
     '无法确认原工作树的创建基准，保留待核对');
-  return { ...tree, head: plan.baseSha };
+  if (initialHead !== plan.baseSha) {
+    try {
+      // Orca may fast-forward the tracking ref immediately before adding the tree.
+      await run('git', ['merge-base', '--is-ancestor', plan.baseSha, initialHead], tree.path);
+    } catch (cause) {
+      throw new Error('实际建树基准未证实是登记基准的快进，保留待核对', { cause });
+    }
+  }
+  return { ...tree, head: initialHead };
 }
 
 async function recoverFromWorkspace(plan, run) {
@@ -134,8 +143,6 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run);
     if (!recover) {
-      const head = (await run('git', ['rev-parse', '--verify', plan.baseRef + '^{commit}'], plan.repoPath)).trim();
-      check(head === plan.baseSha, '派发前原基准已经变化');
       const branches = await run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath);
       check(!branches.trim(), '指定工单分支已存在，不能启动新的执行者');
     }
@@ -160,7 +167,8 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
       sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled',
       'Claude 会话绑定或原简报投递尚未确认');
     return { ...receipt, result: { ...receipt.result, worktree: tree },
-      ...(tree.head !== worktree.head ? { recovery: { source: 'git-branch-creation-reflog', observedHead: worktree.head } } : {}) };
+      ...(tree.head !== worktree.head || tree.head !== plan.baseSha
+        ? { recovery: { source: 'git-branch-creation-reflog', observedHead: worktree.head, plannedHead: plan.baseSha } } : {}) };
   } catch (cause) {
     const error = new Error(`工单启动待核对：${cause.message}`, { cause });
     error.code = 'ISSUE_WORKTREE_PENDING';
