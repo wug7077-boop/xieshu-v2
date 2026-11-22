@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
-import { heartbeat } from '@temporalio/activity';
+import { activityInfo, heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { parseProject, projectDigest } from '../domain/project.mjs';
 import { openIssueTitle } from '../github/api.mjs';
@@ -53,12 +53,23 @@ async function register(client, binding) {
       !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
-  return {handle, request, taskQueue, resumed};
+  return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId};
 }
 
-function activitiesFor(request, project, profilePath) {
+function activitiesFor(request, project, profilePath, runId) {
+  function checkRegistration() {
+    const execution = activityInfo().workflowExecution;
+    if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
+      throw new Error('Activity 与工单登记的 Workflow/Run 不符');
+    }
+  }
   async function observe(plan, options) {
     // Once launched, every error (including a malformed receipt) is reconciled against the same intent.
+    checkRegistration();
+    if (plan.repository !== request.repository || plan.issue !== request.issue ||
+        plan.workflowId !== request.workflowId || plan.baseRef !== 'refs/remotes/origin/' + project.baseBranch) {
+      throw new Error('工作树操作与在途工单绑定不符');
+    }
     try {
       const receipt = await prepareIssueWorktree(plan, options);
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
@@ -71,6 +82,7 @@ function activitiesFor(request, project, profilePath) {
   }
   return {
     async planIssueWorkspace() {
+      checkRegistration();
       const issueTitle = await openIssueTitle(request.repository, request.issue, {verifyRepository: true});
       return planIssueWorktree({...request, issueTitle, allowedPaths: project.allowedPaths});
     },
@@ -99,7 +111,7 @@ export async function runIssueTask(issue, filename) {
   let native;
   try {
     const client = new Client({connection});
-    const {handle, request, taskQueue, resumed} = await register(client, binding);
+    const {handle, request, taskQueue, resumed, runId} = await register(client, binding);
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));
@@ -109,7 +121,7 @@ export async function runIssueTask(issue, filename) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: activitiesFor(request, project, profilePath),
+      activities: activitiesFor(request, project, profilePath, runId),
     });
     await worker.runUntil(async () => {
       let recheck = resumed;
