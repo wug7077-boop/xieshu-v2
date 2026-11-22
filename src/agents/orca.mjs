@@ -95,19 +95,18 @@ function messageId(result) {
   return typeof value === 'string' && value ? value : null;
 }
 
-function validateInput(input) {
+function validateInput(input, worktreePath = process.env.PILOT_WORKTREE) {
   const { workflowId, workspaceIdentity, sessionId, branch, repository } = input ?? {};
   if (!workflowId || !workspaceIdentity || !SESSION.test(sessionId ?? '') || !branch || !repository) {
     throw new TypeError('workflowId, workspaceIdentity, UUID sessionId, repository, and branch are required');
   }
-  const worktreePath = process.env.PILOT_WORKTREE;
   if (!worktreePath) throw new Error('PILOT_WORKTREE must name the local candidate worktree');
   return { workflowId, workspaceIdentity, sessionId, branch, repository, worktreePath };
 }
 
 /** Recheck native workspace, Git checkout, remote repository, branch, and unique session binding. */
-async function verifyTarget(input) {
-  const { workspaceIdentity, sessionId, repository, branch, worktreePath } = validateInput(input);
+async function verifyTarget(input, localPath) {
+  const { workspaceIdentity, sessionId, repository, branch, worktreePath } = validateInput(input, localPath);
   const cli = cliPath();
   const identity = `identity:${workspaceIdentity}`;
   const worktreeText = await run(input, cli, ['worktree', 'show', '--worktree', identity, '--json']);
@@ -148,9 +147,9 @@ async function verifyTarget(input) {
 
   const listText = await run(input, cli,
     ['agent', 'list', '--worktree', identity, '--json']);
-  const listed = parseJson(listText, 'orca agent list').agents ?? [];
+  const {agents: listed = [], truncated} = parseJson(listText, 'orca agent list');
   const matchingSessions = listed.filter(agent => agent.orcaSessionId === sessionId);
-  if (listed.length !== 1 || matchingSessions.length !== 1 ||
+  if (truncated || listed.length !== 1 || matchingSessions.length !== 1 ||
       matchingSessions[0]?.worktreeId !== worktree.id) {
     throw new Error('Orca target session is not unique and bound to the requested worktree');
   }
@@ -171,7 +170,7 @@ async function verifyTarget(input) {
   return { worktree, history, places, actualHead, session };
 }
 
-function candidateFromFinalEntry(history, workflowId) {
+function candidateFromFinalEntry(history) {
   if (history.state !== 'done') return null;
   const entries = history.entries ?? [];
   let assistantIndex = -1;
@@ -183,9 +182,9 @@ function candidateFromFinalEntry(history, workflowId) {
   const finalText = typeof finalEntry.text === 'string' ? finalEntry.text.trimEnd() : '';
   const lastLine = finalText.split(/\r?\n/).at(-1)?.trim() ?? '';
   const candidate = /^XIESHU_CANDIDATE ([^\s]+) ([a-f0-9]{40})$/.exec(lastLine);
-  if (!candidate || candidate[1] !== workflowId) return null;
+  if (!candidate) return null;
   return {
-    sha: candidate[2],
+    reportFor: candidate[1], sha: candidate[2],
     reportId: finalEntry.messageId ?? finalEntry.id ?? `${history.orcaSessionId}#entry:${assistantIndex}:${candidate[2]}`,
   };
 }
@@ -194,10 +193,18 @@ function candidateFromFinalEntry(history, workflowId) {
 export async function readCandidate(input, previousSha) {
   const target = await verifyTarget(input);
   if (!target.places.some(place => place.worktreeId === target.worktree.id && place.state === 'done')) return null;
-  const candidate = candidateFromFinalEntry(target.history, input.workflowId);
-  if (!candidate || candidate.sha === previousSha || candidate.sha !== target.actualHead ||
+  const candidate = candidateFromFinalEntry(target.history);
+  if (!candidate || candidate.reportFor !== input.workflowId || candidate.sha === previousSha || candidate.sha !== target.actualHead ||
       target.worktree.head !== candidate.sha) return null;
-  return candidate;
+  return {sha: candidate.sha, reportId: candidate.reportId};
+}
+
+/** Observe the report and current Git HEAD without interpreting the report's claimed slice. */
+export async function observeSliceReport(input, worktreePath) {
+  const target = await verifyTarget(input, worktreePath);
+  if (target.places.length !== 1 || target.places[0].state !== 'done') return null;
+  const report = candidateFromFinalEntry(target.history);
+  return report && {...report, head: target.actualHead};
 }
 
 function feedbackOperation(input, receipt) {
