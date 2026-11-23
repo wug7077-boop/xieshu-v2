@@ -107,7 +107,7 @@ async function start(filename, project) {
       return;
     }
     case 'pause ':
-      if (target) return print(project.pause(target));
+      if (target) return print(await project.pause(target));
       break;
     case 'discard-slices ':
       if (target && third && fourth) {

@@ -176,11 +176,19 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       [plan.workflowChange, plan.profileChange].filter(change => change?.before === null);
     const receiptsField = plan.kind === 'offboard' ? 'removalReceipts' : 'receipts';
     for (const change of changes) {
-      const receipt = await submit(change, id, request);
+      const receipt = plan.kind === 'onboard' && initial.installSubmitted ? await readChange(change, id, request) :
+        await submit(change, id, request);
+      if (!receipt) fail('管理 PR 回执暂不可读，请稍后核对');
       store.transaction(() => {
         const row = requireProject(repository);
         const others = row[receiptsField].filter(item => item.repository !== receipt.repository || item.path !== receipt.path);
         store.put({...row, [receiptsField]: [...others, receipt]});
+      });
+    }
+    if (plan.kind === 'onboard') {
+      store.transaction(() => {
+        const row = requireProject(repository);
+        if (row.onboardPlan === id) store.put({...row, installSubmitted: true});
       });
     }
     if (plan.kind === 'offboard') {
@@ -242,11 +250,22 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     });
   }
 
-  function pause(repository) {
+  async function pause(repository) {
+    const project = requireProject(repository);
+    let receipts = project.receipts;
+    if (project.state === 'installing') {
+      if (!project.installSubmitted) fail('接入写入仍待确认，先用原计划核对回执');
+      const changes = [project.workflowChange, project.profileChange].filter(change => change?.before === null);
+      receipts = await Promise.all(changes.map(change => readChange(change, project.onboardPlan, request)));
+      if (receipts.some(receipt => !['merged', 'closed'].includes(receipt?.state))) {
+        fail('引导 PR 仍开放或待核对，先在 GitHub 结束该 PR');
+      }
+    }
     return store.transaction(() => {
       const row = requireProject(repository);
-      if (!['active', 'installing', 'paused'].includes(row.state)) fail('当前项目阶段不能暂停');
-      const result = {...row, state: 'paused'};
+      if (!['active', 'installing', 'paused'].includes(row.state) || row.onboardPlan !== project.onboardPlan ||
+          row.state !== project.state) fail('项目状态已变化，重新核对后再暂停');
+      const result = {...row, state: 'paused', ...(project.state === 'installing' && {receipts})};
       store.put(result);
       return result;
     });

@@ -23,7 +23,8 @@ export async function admitProjectTask(profile, operation, {filename, health = p
   }
   function known(current) {
     const previous = store.operation(repository, operation.id);
-    if (!previous || previous.onboardPlan !== current.onboardPlan) return undefined;
+    if (!previous) return undefined;
+    if (previous.onboardPlan !== current.onboardPlan) throw new Error('原操作属于历史接入版本，请使用新的任务 ID');
     if (previous.type !== operation.type || previous.address !== address) throw new Error('原操作的启动类型或 Temporal 地址不同');
     if (current.state === 'removed' || current.state === 'removing' || (previous.state === 'done' && operation.type === 'writer')) {
       throw new Error('该项目或写入操作已结束');

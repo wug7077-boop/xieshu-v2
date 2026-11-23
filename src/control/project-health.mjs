@@ -4,7 +4,7 @@ import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { requiredJob } from '../github/candidate-check.mjs';
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, workflowMetadata } from '../github/project-checks.mjs';
-import { readRepoFile, refTip } from '../github/project-remote.mjs';
+import { githubStatus, readRepoFile, refTip } from '../github/project-remote.mjs';
 import { projectDigest } from '../domain/project.mjs';
 
 const item = (name, status, detail, evidence) => ({name, status, detail, ...(evidence && {evidence})});
@@ -70,8 +70,31 @@ async function accessCheck(profile, request) {
     return item('GitHub 访问', 'unknown', '工单、PR、Actions 或目标分支的响应无法核实');
   }
   if (repository.permissions?.push === false) return item('GitHub 访问', 'blocked', '当前身份缺少仓库写权限');
-  return item('GitHub 访问', 'pass', '可读取工单、PR、Actions 和目标分支；写权限由实际授权操作取证',
-    {protected: branch.protected === true});
+  if (repository.allow_merge_commit === false) return item('GitHub 访问', 'blocked', '仓库禁用了当前交付使用的 merge commit');
+  const evidence = {protected: branch.protected === true};
+  if (branch.protected === true) {
+    const ref = encodeURIComponent(profile.baseBranch);
+    async function available(endpoint) {
+      try { return await request(profile.repository, endpoint); }
+      catch (error) {
+        if ([403, 404].includes(githubStatus(error))) return null;
+        throw error;
+      }
+    }
+    const [rules, protection] = await Promise.all([
+      available('rules/branches/' + ref),
+      available('branches/' + ref + '/protection'),
+    ]);
+    if (!rules && !protection) return item('GitHub 访问', 'unknown', '目标分支已受保护，详细保护规则暂不可读', evidence);
+    if (rules?.some(rule => ['required_linear_history', 'merge_queue'].includes(rule.type)) ||
+        protection?.required_linear_history?.enabled) {
+      return item('GitHub 访问', 'blocked', '目标分支要求线性历史或合并队列，与当前交付的直接 merge commit 不兼容', evidence);
+    }
+    evidence.rules = rules?.map(rule => rule.type) ?? [];
+    evidence.requiredChecks = protection?.required_status_checks?.contexts ??
+      branch.protection?.required_status_checks?.contexts ?? [];
+  }
+  return item('GitHub 访问', 'pass', '可读取工单、PR、Actions 和目标分支；写权限由实际授权操作取证', evidence);
 }
 
 async function recentCi(project, request) {
