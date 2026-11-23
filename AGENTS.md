@@ -31,6 +31,7 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 | 使用或修改工作台 | `README.md#试验可视化工作台` |
 | 查产品流程与待开发项 | `docs/product-flows.md` |
 | 查早期选型依据与试点记录 | `docs/history/` |
+| 查找或落盘任务资料、调研、决策与验收证据 | [资料落点与维护规则](docs/document-governance.md) |
 
 ## 关键约定
 
@@ -62,3 +63,17 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 - 里程碑验收后，把提交、检查和归档链接记入 `docs/progress.md`。
 - 跨层文档引用同一份运行证据。
 - `docs/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
+
+## Agent skills
+
+### Issue tracker
+
+需求、验收条件和任务依赖由 [GitHub Issue](docs/agents/issue-tracker.md) 维护。
+
+### Triage labels
+
+使用[分诊标签映射](docs/agents/triage-labels.md)。由操作员确认开工。
+
+### Domain docs
+
+协枢采用[单上下文的术语和决策布局](docs/agents/domain.md)。
