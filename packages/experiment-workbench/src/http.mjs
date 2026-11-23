@@ -2,9 +2,6 @@ import { readFile } from 'node:fs/promises';
 export const mount = '/xieshu/experiments';
 const files = new Map([
   ['', ['index.html', 'text/html']],
-  ['projects', ['projects.html', 'text/html']],
-  ['projects.js', ['projects.js', 'text/javascript']],
-  ['projects.css', ['projects.css', 'text/css']],
   ['deliveries', ['deliveries.html', 'text/html']],
   ['deliveries.js', ['deliveries.js', 'text/javascript']],
   ['app.js', ['app.js', 'text/javascript']],
@@ -18,7 +15,6 @@ export function createHandler(
   records,
   origin,
   getExperimentRunner = () => undefined,
-  projects,
 ) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -45,29 +41,6 @@ export function createHandler(
       if (!pathname.startsWith(mount + '/'))
         return json(404, { error: '路径不存在' });
       const route = pathname.slice(mount.length + 1);
-      if (route === 'api/projects') {
-        if (!projects) return json(404, {error: '启动工作台时加 --project-admin 可启用项目管理'});
-        if (req.method === 'GET' || req.method === 'HEAD') return json(200, await projects.list());
-        if (req.method === 'POST') {
-          if (req.headers.origin !== origin) return json(403, {error: '请从当前本机工作台操作'});
-          if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
-            return json(415, {error: '需要 JSON 请求'});
-          }
-          const chunks = [];
-          let length = 0;
-          for await (const chunk of req) {
-            length += chunk.length;
-            if (length > 16_384) return json(413, {error: '项目计划草案超出大小限制'});
-            chunks.push(chunk);
-          }
-          let body;
-          try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-          catch { return json(400, {error: '项目草案格式错误'}); }
-          return json(200, await projects.execute(body));
-        }
-        res.setHeader('Allow', 'GET, HEAD, POST');
-        return json(405, {error: '不支持该操作'});
-      }
       if (route === 'api/experiment') {
         const experimentRunner = getExperimentRunner();
         if (!experimentRunner)

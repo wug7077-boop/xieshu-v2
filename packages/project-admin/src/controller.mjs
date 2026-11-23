@@ -6,14 +6,17 @@ const exec = promisify(execFile);
 
 export function projectAdmin(config) {
   const { repository, statePath, temporalAddress } = config ?? {};
-  if (!repository) return undefined;
   if (
+    typeof repository !== 'string' ||
     !path.isAbsolute(repository) ||
     (statePath && !path.isAbsolute(statePath))
   ) {
     throw new Error('项目管理需要可信的绝对路径');
   }
-  async function run(args) {
+  const active = new Set();
+  let accepting = true;
+
+  async function invoke(args) {
     try {
       const { stdout } = await exec(
         process.execPath,
@@ -45,6 +48,19 @@ export function projectAdmin(config) {
       throw Object.assign(new Error(message), { status: 422 });
     }
   }
+  function run(args) {
+    if (!accepting)
+      throw Object.assign(new Error('项目管理正在停止'), { status: 503 });
+    const operation = invoke(args);
+    active.add(operation);
+    return operation.finally(() => active.delete(operation));
+  }
+
+  async function dispose() {
+    accepting = false;
+    await Promise.allSettled(active);
+  }
+
   function badRequest(message) {
     throw Object.assign(new Error(message), { status: 400 });
   }
@@ -102,5 +118,5 @@ export function projectAdmin(config) {
     }
     return badRequest('不支持该项目操作');
   }
-  return { list: () => run(['status']), execute };
+  return { list: () => run(['status']), execute, dispose };
 }

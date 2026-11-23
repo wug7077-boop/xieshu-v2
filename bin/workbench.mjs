@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
 import {
-  copyFile,
   mkdir,
   mkdtemp,
+  readFile,
   rm,
   symlink,
   writeFile,
@@ -27,14 +27,18 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
-const temporalAddress = values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe 或 experiment');
+const temporalAddress =
+  values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
+if (!['observe', 'experiment', 'project-admin'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment 或 project-admin');
+const standaloneAdmin = profileName === 'project-admin';
+const enableProjectAdmin = standaloneAdmin || values['project-admin'];
+const projectAdminBundle = '@xieshu-v2/project-admin';
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -55,34 +59,56 @@ const home = await mkdtemp(path.join(os.tmpdir(), 'xieshu-v2-dsh-'));
 try {
   const profile = path.join(home, 'profiles', profileName);
   await mkdir(profile, { recursive: true });
-  await copyFile(
-    path.join(root, 'profiles', 'dsh', profileName + '.json'),
-    path.join(profile, 'package.json'),
+  const manifest = JSON.parse(
+    await readFile(
+      path.join(root, 'profiles/dsh', profileName + '.json'),
+      'utf8',
+    ),
   );
+  if (enableProjectAdmin && !standaloneAdmin) {
+    manifest.dependencies[projectAdminBundle] = '0.1.0';
+    manifest.dsh.profile.bundles.push(projectAdminBundle);
+  }
+  await writeFile(path.join(profile, 'package.json'), JSON.stringify(manifest));
   await symlink(
     path.join(root, 'node_modules'),
     path.join(profile, 'node_modules'),
     'dir',
   );
-  // Apply machine-local settings only to plugins supplied by this profile.
-  const patch = [
-    {
-      id: 'xieshu-v2-experiment-records',
+  // The experiment bundle already supplies the listener in combined profiles.
+  const listener = {
+    id: 'xieshu-v2-webserver',
+    config: { host: '127.0.0.1', port },
+  };
+  const patch = standaloneAdmin
+    ? [{ insert: [{ ...listener, name: '@deepseek-ai/dsh-host-webserver' }] }]
+    : [
+        listener,
+        {
+          id: 'xieshu-v2-experiment-records',
+          config: {
+            roots,
+            repository: root,
+            ...(temporalAddress ? { temporalAddress } : {}),
+            signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
+          },
+        },
+      ];
+  if (enableProjectAdmin) {
+    patch.push({
+      id: 'xieshu-v2-project-admin',
       config: {
-        roots,
         repository: root,
-        ...(temporalAddress ? { temporalAddress } : {}),
-        signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
+        ...(temporalAddress && { temporalAddress }),
+        experimentNavigation: !standaloneAdmin,
       },
-    },
-    { id: 'xieshu-v2-webserver', config: { host: '127.0.0.1', port } },
-  ];
-  if (values['project-admin'])
-    patch.push({id: 'xieshu-v2-experiment-workbench', config: {projectAdmin: {
-      repository: root, ...(temporalAddress && {temporalAddress}),
-    }}});
+    });
+  }
   if (profileName === 'experiment')
-    patch.push({ id: 'xieshu-v2-experiment-runner', config: { repository: root } });
+    patch.push({
+      id: 'xieshu-v2-experiment-runner',
+      config: { repository: root },
+    });
   await writeFile(
     path.join(profile, 'cordis.patch.yml'),
     JSON.stringify(patch),

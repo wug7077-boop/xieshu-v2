@@ -1,6 +1,6 @@
 // Paths are resolved by dependency-cruiser, including workspace links and node: imports.
 const deliveryAdapters = '^src/(agents|github|control)/';
-const deliveryCommands = '^bin/(run-task|delivery)\\.mjs$';
+const deliveryCommands = '^bin/(run-task|delivery|project)\\.mjs$';
 const ioModules = '^(fs|child_process|worker_threads|http|http2|https|net|tls|dns|dgram|cluster|readline|sqlite)(/|$)';
 const externalClients = '^(node_modules/)?(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))';
 
@@ -13,7 +13,7 @@ module.exports = {
       from: { path: '^src/domain/' },
       to: { reachable: true, path: [
         ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
+        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin)/',
         '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
       ] },
     },
@@ -39,6 +39,15 @@ module.exports = {
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
         '^packages/experiment-(records|runner)/', '^bin/experiment\\.mjs$',
+      ] },
+    },
+    {
+      name: 'project-admin-uses-controller-command',
+      severity: 'error',
+      comment: '项目管理插件使用受限的控制端命令，复用原项目登记和交付规则。',
+      from: { path: '^packages/project-admin/' },
+      to: { reachable: true, path: [
+        deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },
     },
   ],

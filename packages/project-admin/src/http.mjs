@@ -1,0 +1,121 @@
+import { readFile } from 'node:fs/promises';
+
+export const mount = '/xieshu/projects';
+const oldPage = '/xieshu/experiments/projects';
+const aliases = new Map([
+  [oldPage, ''],
+  [oldPage + '/', ''],
+  [oldPage + '.js', 'projects.js'],
+  [oldPage + '.css', 'projects.css'],
+  ['/xieshu/experiments/api/projects', 'api/projects'],
+]);
+export const legacyPaths = [...aliases.keys()];
+const files = new Map([
+  ['', ['projects.html', 'text/html']],
+  ['projects.js', ['projects.js', 'text/javascript']],
+  ['projects.css', ['projects.css', 'text/css']],
+]);
+const experimentLinks = `
+        <a href="/xieshu/experiments/">固定试验</a>
+        <a href="/xieshu/experiments/deliveries">真实交付</a>`;
+
+async function handleApi(req, res, origin, controller, json) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    return json(200, await controller.list());
+  }
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'GET, HEAD, POST');
+    return json(405, { error: '不支持该操作' });
+  }
+  if (req.headers.origin !== origin)
+    return json(403, { error: '请从当前本机工作台操作' });
+  if (
+    req.headers['content-type']?.split(';')[0].trim() !== 'application/json'
+  ) {
+    return json(415, { error: '需要 JSON 请求' });
+  }
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 16_384)
+      return json(413, { error: '项目计划草案超出大小限制' });
+    chunks.push(chunk);
+  }
+  let body;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return json(400, { error: '项目草案格式错误' });
+  }
+  return json(200, await controller.execute(body));
+}
+
+export function createHandler(origin, controller, experimentNavigation) {
+  const host = new URL(origin).host;
+  return async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const json = (code, data) => {
+      res.writeHead(code, {
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      res.end(JSON.stringify(data));
+    };
+    try {
+      if (
+        req.headers.host !== host ||
+        (req.headers.origin && req.headers.origin !== origin)
+      ) {
+        return json(403, { error: '请从本机工作台地址访问' });
+      }
+      const { pathname, search } = new URL(req.url, origin);
+      const redirect =
+        pathname === mount ||
+        pathname === oldPage ||
+        pathname === oldPage + '/';
+      const route =
+        aliases.get(pathname) ??
+        (pathname.startsWith(mount + '/')
+          ? pathname.slice(mount.length + 1)
+          : undefined);
+      if (route === 'api/projects')
+        return await handleApi(req, res, origin, controller, json);
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.setHeader('Allow', 'GET, HEAD');
+        return json(405, { error: '此入口仅供读取' });
+      }
+      if (redirect) {
+        res.writeHead(308, { location: mount + '/' + search });
+        res.end();
+        return;
+      }
+      const asset = files.get(route);
+      if (!asset) return json(404, { error: '路径不存在' });
+      const text = await readFile(
+        new URL('../client/' + asset[0], import.meta.url),
+        'utf8',
+      );
+      const body =
+        route === ''
+          ? text.replace(
+              '<!-- experiment-navigation -->',
+              experimentNavigation ? experimentLinks : '',
+            )
+          : text;
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      );
+      res.writeHead(200, { 'Content-Type': asset[1] + '; charset=utf-8' });
+      res.end(body);
+    } catch (error) {
+      const status = [400, 422, 503].includes(error.status)
+        ? error.status
+        : 500;
+      return json(status, {
+        error: status === 500 ? '读取项目管理失败' : error.message,
+      });
+    }
+  };
+}
