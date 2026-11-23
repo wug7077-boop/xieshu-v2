@@ -12,6 +12,8 @@
 
 同一基准和候选的标准对照轮次为 `2026-11-23T12-16-55-673Z-d819b8b0`。两侧原有 16 个可执行场景均通过，16 项业务轨迹首次差异均为空。报告和 manifest 位于共享 Git 目录的 `experiments/2026-11-23T12-16-55-673Z-d819b8b0/`。
 
+对齐文档治理主线 `6f588333d1a8d6ac6c666f69e235e39ed6ce9cb1` 后，在功能候选 `cf3131499ed508fa9cd66980c43f4dc49ad21335` 复验同一工单。基准仍在开工入口拒绝、派发为零。候选分开收集 Run `01a20870-06b1-72bf-9d2b-d775605a2ff2` 在 #108 收齐，合成收集 Run `01a20870-0699-772f-9d47-5c7f563829d1` 在 #94 收齐。两轮重启前后每个切片各启动一次，发布结果分别是两个 PR 和一个 PR，夹具回读的父工单保持开放。原件位于共享 Git 目录的 `issue-slice-evidence/cf31314-oEeqRN/`。
+
 ## 分开 PR 的真实返修 · 试点 PR #12、#13 · 2026-11-23
 
 以产品 PR #32 当时的候选 `c0ed63bab13c13e21886152fde4d42e1a8be91e0` 实际运行协枢、Temporal、Orca 和 GitHub。GitHub 的固定试验轮次 `2026-11-23T03-53-46-847Z-2bd077f9` 通过，原 15 个场景一致，S15 在第 3 步分叉。[产品 PR #32](https://github.com/wug7077-boop/xieshu-v2/pull/32) · [GitHub 固定试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45108596375)
