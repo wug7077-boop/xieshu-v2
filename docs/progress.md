@@ -2,6 +2,16 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 从一张 GitHub Issue 交付 · 真实单 PR 与双切片对照 · 2026-11-23
+
+按 Matt Pocock 的 Spec 结构发布真实试点 Issue #16，用 `npm run task -- --issue 16 profiles/pilot.json` 开工。Orca 为工单创建独立工作树并绑定 Claude。原交付 Run 取得候选 `a0d025fdc93cc21ff78a558c957b73cabd5a908b`（#62），发布 PR #17，确认 `candidate-test` 通过（#101），接收针对该候选的人工批准（#108）并复核 CI（#111）。GitHub 回执（#117）确认合入 `main`，合并提交为 `c9920bf0ee131047cfcb9d3fe040b1e7e2569906`。GitHub 独立回读 Issue 已关闭，合并后的文件树与候选相同，22 项测试通过。[Issue #16](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/16) · [PR #17](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/17) · [候选 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45173198817) · [原 Run](http://127.0.0.1:4398/xieshu/experiments/deliveries?delivery=issue-16-92b0b9f36b8964236635f136&runId=01a20857-db49-7120-be37-52831326a9f5&event=117)
+
+双切片候选 `778ca33e1208765d78c5e34806a64fbaeb6752eb` 与主线 `cfffe83af808060585e5e17904867e13d7bec2a9` 用同一 Issue 计划对照。第一处差异在开工入口，基准拒绝，派发为零。候选在 #1 固定工单与切片计划，拒绝重叠范围和同工单改用单 PR。Worker 重启后保留原 Run 和会话，两切片各启动一次，在 #97 收齐。分开发布有两次候选推送、建 PR 和合并，合成各有一次。夹具回读分别确认父工单保持开放，工作台读取服务在收集、发布和子交付中均返回同一工单。试验运行真实 CLI、Git、Temporal，Orca 与 GitHub 响应由夹具提供。
+
+双切片原件位于共享 Git 目录的 `issue-slice-evidence/778ca33-deZl50/`，其中 `base/cli.json` 记录基准拒绝，`split/collection/history.json` 和 `combined/collection/history.json` 记录收集，发布对应各目录的 `history.json`、`transport.json` 和 `issue-workbench.json`。真实单 PR 的原始登记和交付历史、批准及 GitHub 回读位于 `~/.local/state/xieshu/v2-issue-nonfinite-01/evidence/`。
+
+同一基准和候选的标准对照轮次为 `2026-11-23T12-16-55-673Z-d819b8b0`。两侧原有 16 个可执行场景均通过，16 项业务轨迹首次差异均为空。报告和 manifest 位于共享 Git 目录的 `experiments/2026-11-23T12-16-55-673Z-d819b8b0/`。
+
 ## 分开 PR 的真实返修 · 试点 PR #12、#13 · 2026-11-23
 
 以产品 PR #32 当时的候选 `c0ed63bab13c13e21886152fde4d42e1a8be91e0` 实际运行协枢、Temporal、Orca 和 GitHub。GitHub 的固定试验轮次 `2026-11-23T03-53-46-847Z-2bd077f9` 通过，原 15 个场景一致，S15 在第 3 步分叉。[产品 PR #32](https://github.com/wug7077-boop/xieshu-v2/pull/32) · [GitHub 固定试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45108596375)
