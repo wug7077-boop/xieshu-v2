@@ -4,21 +4,27 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
+import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { sliceActivities } from '../agents/slice-activities.mjs';
 import { parseProject, projectDigest } from '../domain/project.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
+import { openIssue } from '../github/api.mjs';
 import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-async function prepare(workflowId, planPath, profilePath) {
+async function prepare(taskId, planPath, profilePath, issue) {
   const planFile = await realpath(planPath);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
+  const workflowId = issue === undefined ? taskId : issueTaskId(project.repository, issue) + '-intake';
   const plans = parseSlicePlan(workflowId, JSON.parse(await readFile(planFile, 'utf8')), project);
+  if (issue !== undefined && plans[0].allowedPaths.some(file => plans[1].allowedPaths.includes(file))) {
+    throw new Error('同一工单的两个并行切片须采用互不重叠的允许路径');
+  }
   const targets = await Promise.all(plans.map(async slice => {
     const target = await writerWorkspace(project, slice.workspaceIdentity);
     const relative = path.relative(await realpath(target.tree.path), planFile);
@@ -38,23 +44,37 @@ async function prepare(workflowId, planPath, profilePath) {
     operationId: 'slice-' + digest([project.repository.toLowerCase(), workflowId, id])}));
   const request = {workflowId, repository: project.repository, profileDigest: projectDigest(project), planDigest: digest(plans),
     resourceDigest: digest([hostname(), ...targets.map(({tree, resource}) => [tree.id, tree.path, tree.branch, resource.gitDir])]),
-    slices};
+    slices, ...(issue !== undefined && {issue})};
   return {request, project, plans: new Map(plans.map(plan => [plan.id, plan])),
     targets: new Map(plans.map((plan, index) => [plan.id, targets[index]]))};
 }
 
-export async function runSlices(args) {
-  const [workflowId, planPath, profilePath] = args;
-  if (args.length !== 3) throw new Error('用法：npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>');
-  const configured = await prepare(workflowId, planPath, profilePath);
-  await admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'});
+export async function runSlices(args, {issue} = {}) {
+  const [taskId, planPath, profilePath] = issue === undefined ? args : [undefined, ...args];
+  if (args.length !== (issue === undefined ? 3 : 2)) {
+    throw new Error('用法：npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>，或 --issue <编号> --slices <计划.json> <项目清单.json>');
+  }
+  const configured = await prepare(taskId, planPath, profilePath, issue);
+  const {workflowId} = configured.request;
+  const admit = () => admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'});
   const taskQueue = 'xieshu-v2-slice-collection/' + workflowId;
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
   let native;
   try {
     const client = new Client({connection});
-    const started = await client.workflow.start('parallelSliceCollection', {
+    let existing;
+    if (issue !== undefined) {
+      try {
+        const {runId} = await client.workflow.getHandle(workflowId).describe();
+        existing = client.workflow.getHandle(workflowId, runId);
+      } catch (error) {
+        if (!(error instanceof WorkflowNotFoundError)) throw error;
+        configured.request.issueRevision = digest(await openIssue(configured.project.repository, issue, {verifyRepository: true}));
+      }
+    }
+    if (!existing) await admit();
+    const started = existing ?? await client.workflow.start('parallelSliceCollection', {
       workflowId, taskQueue, args: [configured.request],
       workflowIdConflictPolicy: 'USE_EXISTING', workflowIdReusePolicy: 'REJECT_DUPLICATE',
     }).catch(async error => {
@@ -66,11 +86,21 @@ export async function runSlices(args) {
     const history = await handle.fetchHistory();
     const start = history.events[0]?.workflowExecutionStartedEventAttributes;
     const payload = start?.input?.payloads?.[0]?.data;
+    const original = payload && JSON.parse(Buffer.from(payload).toString());
+    if (issue !== undefined) {
+      if (start?.workflowType?.name !== 'parallelSliceCollection') throw new Error('该工单已登记为单 PR 任务，请沿原工单入口续办');
+      configured.request.issueRevision ??= original?.issueRevision;
+      if (!/^[a-f0-9]{64}$/.test(configured.request.issueRevision ?? '')) {
+        throw new Error('工单登记缺少已确认的工单版本摘要');
+      }
+    }
     if (start?.workflowType?.name !== 'parallelSliceCollection' || start.taskQueue?.name !== taskQueue ||
-        !payload || !isDeepStrictEqual(JSON.parse(Buffer.from(payload).toString()), configured.request)) {
+        !isDeepStrictEqual(original, configured.request)) {
       throw new Error('原父任务的计划、项目或工作树绑定不同');
     }
-    console.log(JSON.stringify({workflowId, runId, repository: configured.request.repository, taskQueue}));
+    if (existing) await admit();
+    console.log(JSON.stringify({workflowId, runId, repository: configured.request.repository, taskQueue,
+      ...(issue !== undefined && {issue, issueRevision: configured.request.issueRevision})}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));
       return;

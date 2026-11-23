@@ -12,7 +12,7 @@ export function api(repository, endpoint, ...args) {
   return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}${endpoint ? "/" + endpoint : ""}`, ...args]).then(JSON.parse);
 }
 
-export async function openIssueTitle(repository, issue, { verifyRepository = false } = {}) {
+export async function openIssue(repository, issue, { verifyRepository = false } = {}) {
   const observed = await api(repository, 'issues/' + issue);
   const isOpen = observed?.number === issue && observed.state === 'open' && !observed.pull_request &&
     typeof observed.title === 'string' && observed.title.trim().length > 0;
@@ -22,5 +22,9 @@ export async function openIssueTitle(repository, issue, { verifyRepository = fal
     throw Object.assign(new Error(!isOpen ? '关联目标不是 open issue' : '工单所属仓库与项目清单不符'),
       {conflictReason: 'binding-or-scope'});
   }
-  return observed.title;
+  return {title: observed.title, body: observed.body ?? null};
+}
+
+export async function openIssueTitle(repository, issue, options) {
+  return (await openIssue(repository, issue, options)).title;
 }

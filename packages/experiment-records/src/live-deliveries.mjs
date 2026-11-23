@@ -169,7 +169,7 @@ export function createLiveDeliverySource({
             const history = JSON.parse(historyToJSON(response.history));
             const id = info.type === 'issueTaskIntake' ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
             const input = inputFor(info, history, id);
-            if (input) rows.push({ ...info, deliveryId: id, repository: input.repository, issue: input.issue,
+            if (input) rows.push({ ...info, deliveryId: id, repository: input.repository, issue: input.issue ?? input.sliceDelivery?.issue,
               mode: input.mode ?? input.sliceDelivery?.mode });
           } catch (error) {
             if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
@@ -266,6 +266,7 @@ export function createLiveDeliverySource({
         const phase = readyEventId ? 'ready-for-integration' : collecting ? 'collecting-candidates' : null;
         return { workflowId: id, ...runSummary(selected), temporalWorkflowId: selected.workflowId,
           runs: rows.map(runSummary), repository: input.repository, status: description.status.name, phase, queryStatus,
+          ...(input.issue !== undefined && {issue: input.issue}),
           evidenceSource: 'live', slices, evidenceEvents: { readyForIntegration: readyEventId },
           events: timeline.filter(row => row.highlighted).map(row => ({ eventId: row.eventId, eventType: row.eventType, ...row.fields })),
           eventCount: history.events.length, timeline: orderedTimeline(timeline), binding: null, pr: null };
@@ -274,6 +275,7 @@ export function createLiveDeliverySource({
         const release = slicePrProjection(history, input, decode, state);
         return {workflowId: id, ...runSummary(selected), temporalWorkflowId: selected.workflowId,
           runs: rows.map(runSummary), repository: input.repository, status: description.status.name, queryStatus,
+          ...(input.issue !== undefined && {issue: input.issue}),
           evidenceSource: 'live', sourceWorkflowId: input.sourceWorkflowId, sourceRunId: input.sourceRunId,
           phase: release.phase, deliveries: release.deliveries, eventCount: history.events.length,
           timeline: orderedTimeline(release.timeline), binding: null, pr: null,
@@ -314,6 +316,7 @@ export function createLiveDeliverySource({
       const check = ciEvent?.fields;
       const mergeSha = mergeEvent?.fields.mergeSha ?? null;
       const runHistory = temporalTimeline(history, index);
+      const issue = input.issue ?? input.sliceDelivery?.issue;
       return {
         workflowId: id,
         runId: selected.runId,
@@ -327,7 +330,7 @@ export function createLiveDeliverySource({
             .update(JSON.stringify([input.sliceDelivery.sourceWorkflowId, input.sliceDelivery.sourceRunId])).digest('hex').slice(0, 32),
           releaseRunId: history.events[0].workflowExecutionStartedEventAttributes.parentWorkflowExecution.runId,
           sourceSlices: input.sliceDelivery.slices.map(slice => ({id: slice.id, sha: slice.sha}))}),
-        ...(input.issue !== undefined && { issue: input.issue }),
+        ...(issue !== undefined && {issue}),
         status: description.status.name,
         startedAt: timestamp(selected.startTime),
         events: index.events,

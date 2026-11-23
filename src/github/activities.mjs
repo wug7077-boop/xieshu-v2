@@ -186,8 +186,9 @@ async function readPull(pr, input, context) {
 }
 
 function pullBody(input, sha, context, issue) {
-  const issueLine = issue === null ? '' : `\n\nCloses #${issue}`;
   const source = input[localDelivery]?.source;
+  const issueLine = issue !== null ? `\n\nCloses #${issue}` :
+    source?.issue !== undefined ? `\n\n关联工单 #${source.issue}` : '';
   const provenance = source ? `\n父任务 ${source.workflowId}，源 Run ${source.runId}。\n` +
     source.slices.map(slice => `- 切片 ${slice.id} · ${slice.sha}`).join('\n') + '\n' : '';
   return `${marker(input.workflowId)}\n\n## Summary\n候选提交 ${sha}，目标仓库 ${context.repository}。\n${provenance}\n` +

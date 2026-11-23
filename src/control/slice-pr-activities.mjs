@@ -10,7 +10,7 @@ import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs
 import { decodePayload } from './slice-delivery-source.mjs';
 
 export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId, managed}) {
-  const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration} = request;
+  const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration, issue} = request;
   const byWorkflow = new Map(deliveries.map(delivery => [delivery.input.workflowId, delivery]));
   const sourceById = new Map(slices.map(slice => [slice.id, slice]));
   const acceptedRepairs = new Map();
@@ -50,7 +50,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
     return {project, managed, workflowId: wire.workflowId, candidateSha, allowedPaths, workspaceIdentity: wire.workspaceIdentity,
       worktreePath: targets.get(delivery.id).tree.path, sessionId: wire.sessionId, branch: wire.branch,
       approvalFile: path.join(approvalDirectory, 'approval.json'),
-      source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: wire.sliceDelivery.slices}};
+      source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: wire.sliceDelivery.slices, issue}};
   }
 
   async function acceptedRepair(input, firstSha) {

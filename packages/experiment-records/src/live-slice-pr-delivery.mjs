@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { temporalTimeline } from './delivery-event.mjs';
+import { issueSliceSource } from './live-slice-collection.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
 
 export const slicePrType = 'slicePrDelivery';
@@ -38,6 +39,7 @@ export function slicePrParent(info, start, input) {
   if (!matches(parentId, id) || start?.workflowType?.name !== slicePrType ||
       info.taskQueue !== slicePrQueue(id) || start.taskQueue?.name !== info.taskQueue ||
       start.originalExecutionRunId !== info.runId || input?.workflowId !== id || !modeAndSource(input, id) ||
+      !issueSliceSource(input.repository, input.sourceWorkflowId, input.issue) ||
       !matches(hash, input.resourceDigest) || !Array.isArray(input.deliveries) ||
       input.deliveries.length !== (input.mode === 'split' ? 2 : 1)) return null;
   const deliveries = input.deliveries.map((item, index) => {
@@ -45,7 +47,7 @@ export function slicePrParent(info, start, input) {
     const child = item?.input;
     if (!matches(identifier, item?.id) || child?.workflowId !== expected || child.repository !== input.repository ||
         !matches(branch, child.branch) || !matches(branch, child.baseBranch) || !matches(sha, child.baseSha) ||
-        !modeAndSource(child.sliceDelivery, id) || child.sliceDelivery.mode !== input.mode ||
+        !modeAndSource(child.sliceDelivery, id) || child.sliceDelivery.mode !== input.mode || child.sliceDelivery.issue !== input.issue ||
         !sourceSlices(child.sliceDelivery) || (input.mode === 'split' ?
           item.id !== child.sliceDelivery.slices[0].id || item.sha !== child.sliceDelivery.slices[0].sha : item.id !== 'combined')) return null;
     return {id: item.id, workflowId: expected, branch: child.branch, ...(item.sha && {sha: item.sha}),
@@ -53,7 +55,7 @@ export function slicePrParent(info, start, input) {
   });
   if (deliveries.includes(null) || new Set(deliveries.map(item => item.id)).size !== deliveries.length) return null;
   return {workflowId: id, repository: input.repository, mode: input.mode, sourceWorkflowId: input.sourceWorkflowId,
-    sourceRunId: input.sourceRunId, deliveries};
+    sourceRunId: input.sourceRunId, ...(input.issue !== undefined && {issue: input.issue}), deliveries};
 }
 
 export function slicePrChildQueue(id) {
@@ -67,6 +69,7 @@ export function slicePrChild(info, start, input) {
       start.originalExecutionRunId !== info.runId || start.parentWorkflowExecution?.workflowId !== parent ||
       !matches(runId, start.parentWorkflowExecution.runId) || input?.workflowId !== info.workflowId ||
       !modeAndSource(input.sliceDelivery, parent) || !sourceSlices(input.sliceDelivery) ||
+      !issueSliceSource(input.repository, input.sliceDelivery.sourceWorkflowId, input.sliceDelivery.issue) ||
       !matches(sha, input.candidateSha) || !matches(hash, input.profileDigest)) return null;
   return suffix === 'combined' ? (input.sliceDelivery.mode === 'combined' && input.sessionId === undefined ? input : null)
     : (input.sliceDelivery.mode === 'split' && matches(runId, input.sessionId) &&
@@ -87,7 +90,8 @@ export function slicePrProjection(history, input, decode, state) {
     const presentation = {...eventStatus(status), description, group: '切片 PR 发布'};
     highlights.set(eventId, { title, presentation, fields, technical: false, highlighted: true,
       layer: fields.activity ? 'domain' : 'engine', selectedEvidence: fields,
-      step: {input: {mode: input.mode}, decision: description, output: fields, relatedEventIds} });
+      step: {input: {mode: input.mode, ...(input.issue !== undefined && {issue: input.issue})},
+        decision: description, output: fields, relatedEventIds} });
   }
 
   const events = new Map(history.events.map(event => [String(event.eventId), event]));

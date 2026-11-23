@@ -8,7 +8,7 @@ const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
 const fixture = JSON.parse(readFileSync(process.env.SLICE_PR_CONFIG, 'utf8'));
-const { repository, remote, ledger, pullsPath, numbers } = fixture;
+const { repository, issue, remote, ledger, pullsPath, numbers } = fixture;
 const prefix = 'repos/' + repository + '/';
 const args = process.argv.slice(2);
 const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
@@ -24,6 +24,7 @@ const log = row => appendFileSync(ledger, JSON.stringify(row) + '\n');
 const writeJson = (file, value, flag = 'w') => writeFileSync(file, JSON.stringify(value), {flag, mode: 0o600});
 const git = (...argv) => execFileSync(process.env.SLICE_PR_REAL_GIT, ['--git-dir', remote, ...argv], {encoding:'utf8'}).trim();
 const fileFor = pr => path.join(pullsPath, String(pr) + '.json');
+const closesParent = body => new RegExp('\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#' + issue + '\\b', 'i').test(body);
 function readPull(pr) {
   try {
     const pull = JSON.parse(readFileSync(fileFor(pr), 'utf8'));
@@ -48,7 +49,12 @@ try {
   const url = new URL(endpoint, 'https://fixture.invalid');
   const route = url.pathname;
   const search = url.searchParams;
-  if (method === 'GET' && route === '/pulls') {
+  if (issue !== undefined && method === 'GET' && route === '/issues/' + issue) {
+    const closed = Object.values(numbers).map(readPull).some(pull => pull?.merged && closesParent(pull.body));
+    const state = closed ? 'closed' : 'open';
+    Object.assign(details, {action:'read-parent-issue', issue, state});
+    publish({number: issue, state});
+  } else if (method === 'GET' && route === '/pulls') {
     const branch = search.get('head')?.split(':')[1];
     assert.equal(search.get('head'), repository.split('/')[0] + ':' + branch);
     assert.ok(Object.hasOwn(numbers, branch));
@@ -61,6 +67,11 @@ try {
     Object.assign(details, {action:'create-pr', branch});
     assert.equal(base,'main');
     assert.ok(typeof title === 'string' && /<!-- xieshu-v2-pilot [\w.-]+ -->/.test(body));
+    if (issue !== undefined) {
+      assert.ok(body.includes('关联工单 #' + issue));
+      assert.equal(closesParent(body), false);
+      details.issue = issue;
+    }
     assert.ok(Object.hasOwn(numbers, branch));
     const number = numbers[branch];
     const sha = git('rev-parse', '--verify', 'refs/heads/' + branch);

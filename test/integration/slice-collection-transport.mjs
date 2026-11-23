@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const root = process.env.SLICE_TRIAL_DIR;
 const worker = process.env.SLICE_TRIAL_WORKER;
-const { repo, trees, workflowId } = JSON.parse(readFileSync(path.join(root, 'native.json'), 'utf8'));
+const { repo, trees, workflowId, issue } = JSON.parse(readFileSync(path.join(root, 'native.json'), 'utf8'));
 const sessionsDir = path.join(root, 'sessions');
 const [verb, subcommand, ...args] = process.argv.slice(2);
 const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
@@ -22,7 +22,13 @@ const place = row => ({
   orcaSessionId: row.sessionId, worktreeId: row.worktreeId, kind: 'chat', agent: 'claude', state: row.state,
 });
 
-if (verb === 'repo' && subcommand === 'list') {
+if (verb === 'api' && issue !== undefined && subcommand === '--hostname' && args.length === 2 &&
+    args[0] === 'github.com' && args[1] === 'repos/' + repo.projectId.slice(7) + '/issues/' + issue) {
+  const text = JSON.parse(readFileSync(path.join(root, 'issue.json'), 'utf8'));
+  record({action: 'issue-read', issue});
+  process.stdout.write(JSON.stringify({...text, number: issue, state: 'open',
+    html_url: 'https://github.com/' + repo.projectId.slice(7) + '/issues/' + issue}));
+} else if (verb === 'repo' && subcommand === 'list') {
   send({repos: [repo], truncated: false});
 } else if (verb === 'worktree' && subcommand === 'show' && tree) {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: tree.path, encoding: 'utf8'}).trim();
@@ -46,7 +52,8 @@ if (verb === 'repo' && subcommand === 'list') {
   const prompt = option('--prompt');
   const token = workflowId + '/' + tree.sliceId;
   if (option('--surface') !== 'chat' || option('--agent') !== 'claude' ||
-      !prompt?.includes(tree.brief) || !prompt.includes('XIESHU_CANDIDATE ' + token + ' ')) {
+      !prompt?.includes(tree.brief) || !prompt.includes('XIESHU_CANDIDATE ' + token + ' ') ||
+      (issue !== undefined && !prompt.includes('https://github.com/' + repo.projectId.slice(7) + '/issues/' + issue))) {
     throw new Error('Expected the assigned Claude chat brief and candidate token');
   }
   const sessionId = randomUUID();

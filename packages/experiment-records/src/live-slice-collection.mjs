@@ -52,13 +52,24 @@ function fingerprint(value) {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
 }
 
+export function issueSliceSource(repository, workflowId, issue) {
+  if (issue === undefined) return true;
+  if (typeof repository !== 'string' || !Number.isSafeInteger(issue) || issue <= 0) return false;
+  const key = createHash('sha256').update(repository.toLowerCase()).digest('hex').slice(0, 24);
+  return workflowId === 'issue-' + issue + '-' + key + '-intake';
+}
+
 export function sliceCollectionInput(input) {
   if (!input || ![input.profileDigest, input.planDigest, input.resourceDigest].every(value => matches(value, hash)) ||
       !Array.isArray(input.slices) || input.slices.length !== 2 ||
       !input.slices.every(slice => matches(slice?.id, id) && matches(slice.workspaceIdentity, workspace) &&
         matches(slice.baseSha, sha) && matches(slice.operationId, operation))) return null;
   if (sliceKeys.filter(key => key !== 'baseSha').some(key => input.slices[0][key] === input.slices[1][key])) return null;
-  return { workflowId: input.workflowId, repository: input.repository, slices: input.slices.map(slice => select(slice, sliceKeys)) };
+  const {workflowId, repository, issue, issueRevision} = input;
+  if (!issueSliceSource(repository, workflowId, issue) ||
+      (issue === undefined ? issueRevision !== undefined : !matches(issueRevision, hash))) return null;
+  return { workflowId, repository, ...(issue !== undefined && {issue, issueRevision}),
+    slices: input.slices.map(slice => select(slice, sliceKeys)) };
 }
 
 function confirmedBinding(slice, value) {
@@ -99,7 +110,8 @@ export function sliceCollectionProjection(history, input, decode) {
     if (event.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED' && eventId === 1) {
       add(event, '登记双切片父任务', '已登记', 'Temporal 已登记两个独立工作树和各自的起始提交。',
         { phase: 'collecting-candidates', sliceCount: input.slices.length },
-        { layer: 'engine', input: { workflowType: sliceCollectionType, repository: input.repository } });
+        { layer: 'engine', input: { workflowType: sliceCollectionType, repository: input.repository,
+          ...(input.issue !== undefined && {issue: input.issue, issueRevision: input.issueRevision}) } });
       continue;
     }
     const scheduled = event.activityTaskScheduledEventAttributes;
