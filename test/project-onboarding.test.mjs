@@ -70,6 +70,10 @@ test('adopts existing CI only after exact PR and job proof and recognizes drift 
   const {filename, service, files, remote, request, writes} = await fixture(t);
   const plan = await service.planOnboard(profile);
   assert.equal((await service.apply(plan.id)).state, 'installing');
+  const [details] = service.list(profile.repository);
+  assert.match(details.profileDigest, /^[a-f0-9]{64}$/);
+  assert.equal(details.plans[0].targetBase, sha);
+  assert.deepEqual(details.project.profile.allowedPaths, profile.allowedPaths);
   remote.observedRun = sha;
   await assert.rejects(service.verify(profile.repository, 4, candidate), /完整 SHA/);
   remote.observedRun = candidate;
@@ -96,7 +100,10 @@ test('install and cleanup collect separate target and control PRs while retainin
   const plan = await service.planOnboard(profile, {nodeVersion: '24', control: {repository: 'example/control', branch: 'main'}});
   assert.equal(plan.workflowChange.before, null);
   assert.match(plan.workflowChange.after, /npm ci --ignore-scripts/);
-  await service.apply(plan.id);
+  const staged = await service.apply(plan.id);
+  const waiting = await inspectWiring(staged, f.request);
+  assert.equal(waiting.report.status, 'blocked');
+  assert.deepEqual(waiting.report.evidence, {baseSha: sha, workflowBlob: null, workflowPath: workflowFile});
   await assert.rejects(service.pause(profile.repository), /引导 PR 仍开放/);
   await service.apply(plan.id);
   assert.deepEqual(writes.map(change => change.repository), ['example/target', 'example/control']);

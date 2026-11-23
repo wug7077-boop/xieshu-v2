@@ -180,7 +180,7 @@ npm run project -- apply <清理计划ID>
 
 维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；需要登记一个不同版本的 workflow 时先完成原项目的退出，再生成新计划。
 
-启用 `npm run workbench -- --profile observe --project-admin --temporal-address localhost:7233` 后，可在「项目接入」搜索仓库、按状态筛选、查看所选项目的证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
+启用 `npm run workbench -- --profile observe --project-admin --temporal-address localhost:7233` 后，可在「项目接入」搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 
 ## 每次迭代的流程试验
 

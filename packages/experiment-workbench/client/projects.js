@@ -199,21 +199,144 @@ function renderHealth(project, stale) {
     const summary = add(row, 'div');
     add(summary, 'strong', check.name);
     add(summary, 'p', check.detail);
-    if (
-      check.evidence?.sha ||
-      check.evidence?.updatedAt ||
-      check.evidence?.url
-    ) {
-      const meta = add(summary, 'div', '', 'check-meta');
-      if (check.evidence.updatedAt)
-        add(meta, 'time', stamp(check.evidence.updatedAt)).dateTime =
-          check.evidence.updatedAt;
-      if (check.evidence.sha)
-        add(meta, 'code', check.evidence.sha.slice(0, 12)).title =
-          check.evidence.sha;
-      githubLink(meta, '查看检查', check.evidence.url);
-    }
+    const meta = add(summary, 'div', '', 'check-meta');
+    renderCheckEvidence(meta, check.evidence);
     badge(add(row, 'span'), statuses[check.status] ?? statuses.unknown);
+  }
+}
+
+function renderCheckEvidence(meta, evidence = {}) {
+  const labels = {
+    baseSha: '目标 SHA',
+    workflowBlob: 'Workflow blob',
+    workflowPath: 'Workflow 路径',
+    repositoryId: '仓库 ID',
+    path: '本机路径',
+    address: '地址',
+    namespace: '命名空间',
+    sha: '候选 SHA',
+    conclusion: '运行结论',
+    rules: '分支规则',
+    requiredChecks: '必需检查',
+  };
+  const flags = {
+    protected: '分支保护',
+    mergeCommit: '允许合并提交',
+    pushPermission: '仓库推送权限',
+  };
+  for (const [key, label] of Object.entries(labels)) {
+    const value = evidence[key];
+    if (value == null || (Array.isArray(value) && !value.length)) continue;
+    const fact = add(meta, 'span', label + ' ');
+    add(fact, 'code', Array.isArray(value) ? value.join('、') : value);
+  }
+  for (const [key, label] of Object.entries(flags)) {
+    if (typeof evidence[key] === 'boolean')
+      add(meta, 'span', label + ' · ' + (evidence[key] ? '是' : '否'));
+  }
+  if (evidence.updatedAt)
+    add(meta, 'time', stamp(evidence.updatedAt)).dateTime = evidence.updatedAt;
+  githubLink(meta, '查看检查', evidence.url);
+}
+
+function pendingStep(project, pendingFiles) {
+  switch (project.state) {
+    case 'installing':
+      if (pendingFiles.some((receipt) => !receipt))
+        return '接下来：核对接入 PR，补办尚未提交的变更。';
+      if (pendingFiles.some((receipt) => receipt.state === 'closed')) {
+        return '接入 PR 已关闭。请先在 GitHub 确认原 PR 的处置。';
+      }
+      if (pendingFiles.some((receipt) => receipt.state !== 'merged')) {
+        return '接下来：审核并合并管理 PR，再回到这里核对回执。';
+      }
+      return '接下来：用目标仓开放 PR 的编号和完整候选 SHA 验收 CI。';
+    case 'active':
+      return '接单前会实时复核项目配置，合并前会再次核对候选 CI。';
+    case 'paused':
+      return '项目已停止接单。请排空在途任务后办理卸载，也可重新验收恢复接单。';
+    case 'removing':
+      return '接下来：在 GitHub 审核清理 PR，随后核对卸载结果。';
+    case 'removed':
+      return '项目已退出管理。登记记录和验收证据仍可查看。';
+  }
+  return '请先核实项目状态。';
+}
+
+function renderConfiguration({ project, profileDigest, plans = [] }) {
+  const {
+    profile,
+    repositoryId,
+    workflowBlob,
+    workflowChange,
+    profileChange,
+    dependencyWorkflow,
+  } = project;
+  const activePlan = plans.find((plan) => plan.id === project.onboardPlan);
+  const managedFiles = [workflowChange, profileChange].filter(
+    (change) => change?.before === null,
+  );
+  const fileReceipts = managedFiles.map((file) =>
+    project.receipts?.find(
+      (receipt) =>
+        receipt.repository === file.repository && receipt.path === file.path,
+    ),
+  );
+  const observed = project.health?.checks.find(
+    (check) => check.name === '项目接入',
+  )?.evidence;
+  q('#next-step').textContent = pendingStep(project, fileReceipts);
+
+  const fields = q('#project-config');
+  facts(fields, [
+    ['GitHub 仓库', profile.repository, true],
+    ['GitHub 仓库 ID', repositoryId, true],
+    ['计划基线 SHA', activePlan?.targetBase, true],
+    ['目标分支当前 SHA', observed?.baseSha, true],
+    ['Workflow 文件', '.github/workflows/' + profile.workflow, true],
+    ['Workflow 来源', workflowChange ? '接入计划安装' : '复用目标仓已有 CI'],
+    ['已验证 Workflow blob', workflowBlob ?? '等待接入验收', true],
+    ['依赖检查 Workflow', dependencyWorkflow ?? '未配置', true],
+    [
+      '可信清单来源',
+      profileChange
+        ? profileChange.repository +
+          ' / ' +
+          profileChange.baseBranch +
+          ' / ' +
+          profileChange.path
+        : '本机可信控制端',
+    ],
+    ['项目清单摘要', profileDigest, true],
+    ['当前接入计划 ID', project.onboardPlan, true],
+    ['当前卸载计划 ID', project.offboardPlan ?? '未生成', true],
+  ]);
+  githubLink(
+    fields.querySelector('dd'),
+    '查看仓库',
+    'https://github.com/' + profile.repository,
+    'receipt-link',
+  );
+  const scope = q('#project-scope');
+  scope.replaceChildren();
+  for (const path of profile.allowedPaths) add(add(scope, 'li'), 'code', path);
+  const history = q('#project-history');
+  history.replaceChildren();
+  const otherPlans = plans.filter(
+    (plan) => ![project.onboardPlan, project.offboardPlan].includes(plan.id),
+  );
+  q('#plan-history').hidden = !otherPlans.length;
+  for (const plan of otherPlans) {
+    const entry = add(history, 'li');
+    const detail = add(entry, 'div');
+    add(detail, 'span', plan.kind === 'onboard' ? '接入计划' : '卸载计划');
+    add(detail, 'p', plan.id, 'code');
+    add(
+      entry,
+      'span',
+      project.previousPlans?.includes(plan.id) ? '历史登记' : '草案',
+      'subtle',
+    );
   }
 }
 
@@ -236,6 +359,7 @@ function renderEvidence(proof) {
     ['候选 SHA', proof.sha, true],
     ['验证时间', stamp(proof.verifiedAt)],
   ]);
+  githubLink(panel, '查看验证 PR ↗', proof.prUrl, 'receipt-link');
   githubLink(panel, '查看 Actions 记录 ↗', proof.checkUrl, 'link-button');
 }
 
@@ -257,8 +381,14 @@ function renderActivity(outstanding, project) {
   }
 
   const changes = [
-    ...(project.receipts ?? []),
-    ...(project.removalReceipts ?? []),
+    ...(project.receipts ?? []).map((receipt) => ({
+      ...receipt,
+      purpose: '接入',
+    })),
+    ...(project.removalReceipts ?? []).map((receipt) => ({
+      ...receipt,
+      purpose: '卸载',
+    })),
   ];
   const links = q('#receipts');
   links.replaceChildren();
@@ -266,7 +396,9 @@ function renderActivity(outstanding, project) {
   for (const receipt of changes) {
     const item = add(links, 'li');
     const source = add(item, 'div');
-    add(source, 'p', receipt.path);
+    add(source, 'p', receipt.purpose + ' · ' + receipt.path);
+    if (receipt.head)
+      add(source, 'code', receipt.head).title = 'PR 当前 head SHA';
     githubLink(
       source,
       receipt.repository + ' #' + receipt.number,
@@ -334,6 +466,7 @@ function renderDetail(row) {
     void generatePlan({ action: 'offboard', repository });
   for (const button of [stop, verify, resume, offboard])
     button.disabled = planning || scanning || reading;
+  renderConfiguration(row);
   renderHealth(project, stale);
   renderEvidence(project.evidence);
   renderActivity(outstanding, project);
@@ -389,7 +522,7 @@ async function inspectProjects(repositories) {
           stale: false,
         };
         rows = rows.map((row) =>
-          repositoryOf(row) === repository ? next : row,
+          repositoryOf(row) === repository ? { ...row, ...next } : row,
         );
         if (!ready(next)) needsAttention++;
         renderList();

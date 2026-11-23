@@ -291,7 +291,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return rows.map(project => {
       const repo = project.profile.repository;
       const health = project.health;
-      return {project, stale: !health || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
+      return {project, profileDigest: projectDigest(project.profile), stale: !health || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
         outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo)};
     });
   }

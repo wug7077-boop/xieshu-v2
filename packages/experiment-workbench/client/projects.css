@@ -771,3 +771,51 @@ textarea.field {
 #operator-repository {
   overflow-wrap: anywhere;
 }
+
+.next-step {
+  background: var(--soft);
+  border: var(--hair) solid var(--line);
+  border-radius: var(--small);
+  color: var(--text);
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+}
+.project-config summary {
+  font-weight: 680;
+}
+.project-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin: var(--space-3) 0 0;
+}
+.project-fields div {
+  min-width: 0;
+}
+.project-fields dd,
+.scope-list li,
+.check-meta code,
+.activity code {
+  overflow-wrap: anywhere;
+}
+.config-heading {
+  margin-top: var(--space-4);
+}
+.scope-list {
+  padding: var(--space-2) 0 0 var(--space-4);
+}
+.plan-history {
+  margin-top: var(--space-3);
+  border-top: var(--hair) solid var(--line);
+}
+.receipt-link {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+}
+@media (max-width: 660px) {
+  .project-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

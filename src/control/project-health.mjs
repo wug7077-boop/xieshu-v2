@@ -30,23 +30,24 @@ export async function inspectWiring(project, request = api) {
   const {profile, repositoryId, workflowBlob, profileChange} = project;
   const observed = await observeProject(profile, request);
   const {repo, file, baseSha} = observed;
+  const evidence = {baseSha, workflowBlob: file?.sha ?? null, workflowPath: '.github/workflows/' + profile.workflow};
   if (repo.id !== repositoryId || repo.archived || repo.disabled) {
-    return {report: item('项目接入', 'blocked', '仓库身份变化、已停用或已归档'), observed};
+    return {report: item('项目接入', 'blocked', '仓库身份变化、已停用或已归档', evidence), observed};
   }
   if (!sha.test(baseSha) || !file || workflowBlob && file.sha !== workflowBlob) {
-    return {report: item('项目接入', 'blocked', file ? '目标分支 workflow 内容已变化' : '目标分支缺少登记的 workflow'), observed};
+    return {report: item('项目接入', 'blocked', file ? '目标分支 workflow 内容已变化' : '目标分支缺少登记的 workflow', evidence), observed};
   }
   const invalid = inspectWorkflow(file.text, profile);
-  if (invalid) return {report: item('项目接入', 'blocked', invalid), observed};
+  if (invalid) return {report: item('项目接入', 'blocked', invalid, evidence), observed};
   const [metadata, profileReady] = await Promise.all([
     workflowMetadata(profile, request),
     profileChange ? profileOnBase(profileChange, profile, request) : true,
   ]);
-  if (!profileReady) return {report: item('项目接入', 'blocked', '可信项目清单尚未入库或已变化'), observed};
+  if (!profileReady) return {report: item('项目接入', 'blocked', '可信项目清单尚未入库或已变化', evidence), observed};
   if (metadata.state !== 'active' || metadata.path !== '.github/workflows/' + profile.workflow) {
-    return {report: item('项目接入', 'blocked', '登记 workflow 未启用或路径不符'), observed};
+    return {report: item('项目接入', 'blocked', '登记 workflow 未启用或路径不符', evidence), observed};
   }
-  return {report: item('项目接入', 'pass', '目标分支、清单和 workflow 一致', {baseSha, workflowBlob: file.sha}), observed};
+  return {report: item('项目接入', 'pass', '目标分支、清单和 workflow 一致', evidence), observed};
 }
 
 async function temporalCheck(address) {
@@ -54,7 +55,7 @@ async function temporalCheck(address) {
   const connection = await Connection.connect({address, connectTimeout: '5s'});
   try {
     await connection.workflowService.describeNamespace({namespace: 'default'});
-    return item('Temporal', 'pass', '可连接交付使用的 default 命名空间', {address});
+    return item('Temporal', 'pass', '可连接交付使用的 default 命名空间', {address, namespace: 'default'});
   } finally { await connection.close(); }
 }
 
@@ -71,7 +72,8 @@ async function accessCheck(profile, request) {
   }
   if (repository.permissions?.push === false) return item('GitHub 访问', 'blocked', '当前身份缺少仓库写权限');
   if (repository.allow_merge_commit === false) return item('GitHub 访问', 'blocked', '仓库禁用了当前交付使用的 merge commit');
-  const evidence = {protected: branch.protected === true};
+  const evidence = {protected: branch.protected === true, mergeCommit: repository.allow_merge_commit,
+    pushPermission: repository.permissions?.push};
   if (branch.protected === true) {
     const ref = encodeURIComponent(profile.baseBranch);
     async function available(endpoint) {
@@ -135,8 +137,9 @@ export async function projectHealth(project, {request = api, address = process.e
     check('项目接入', async () => (await inspectWiring(project, request)).report),
     check('GitHub 访问', () => accessCheck(profile, request)),
     check('Orca', async () => {
-      await findOrca(profile.repository, command);
-      return item('Orca', 'pass', '已核对本机 Orca 源仓库及 Git origin');
+      const repo = await findOrca(profile.repository, command);
+      return item('Orca', 'pass', '已核对本机 Orca 源仓库及 Git origin', {repositoryId: repo.id, path: repo.path});
+
     }),
     check('Temporal', () => inspectTemporal(address)),
     check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})),

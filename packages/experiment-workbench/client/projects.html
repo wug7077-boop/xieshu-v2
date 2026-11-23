@@ -121,17 +121,30 @@
                 </div>
               </div>
               <dl class="properties" id="properties"></dl>
+              <p class="next-step" id="next-step"></p>
             </section>
             <div class="detail-grid">
-              <section class="card" aria-labelledby="health-title">
-                <div class="card-head">
-                  <div>
-                    <h3 id="health-title">就绪检查</h3>
-                    <p class="subtle" id="checked"></p>
+              <div class="stack">
+                <details class="card box project-config" open>
+                  <summary>接入配置与授权范围</summary>
+                  <dl class="project-fields" id="project-config"></dl>
+                  <h3 class="config-heading">允许修改的路径</h3>
+                  <ul class="scope-list" id="project-scope"></ul>
+                  <details class="plan-history" id="plan-history" hidden>
+                    <summary>历史计划</summary>
+                    <ul class="activity" id="project-history"></ul>
+                  </details>
+                </details>
+                <section class="card" aria-labelledby="health-title">
+                  <div class="card-head">
+                    <div>
+                      <h3 id="health-title">就绪检查</h3>
+                      <p class="subtle" id="checked"></p>
+                    </div>
                   </div>
-                </div>
-                <ul class="health" id="checks"></ul>
-              </section>
+                  <ul class="health" id="checks"></ul>
+                </section>
+              </div>
               <div class="stack inner-aside">
                 <section class="card evidence" aria-labelledby="evidence-title">
                   <h3 id="evidence-title">接入验证</h3>
