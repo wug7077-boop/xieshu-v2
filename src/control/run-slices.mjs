@@ -10,6 +10,7 @@ import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { sliceActivities } from '../agents/slice-activities.mjs';
 import { parseProject, projectDigest } from '../domain/project.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
+import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -46,6 +47,7 @@ export async function runSlices(args) {
   const [workflowId, planPath, profilePath] = args;
   if (args.length !== 3) throw new Error('用法：npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>');
   const configured = await prepare(workflowId, planPath, profilePath);
+  await admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'});
   const taskQueue = 'xieshu-v2-slice-collection/' + workflowId;
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});

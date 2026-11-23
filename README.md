@@ -154,6 +154,34 @@ npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清
 
 同一个收集 Run 的方式和候选在首次启动后固定。进程中断时以原命令接回。启动结果列出父发布 Workflow ID 和各子交付 ID。用 `npm run delivery -- get <Workflow ID>` 查父发布或子交付。每个实际合并沿用对应子交付的 `approval.json` 和 `approve`，批准内容匹配该子流程的仓库、PR 与完整候选 SHA。已验收候选固定，CI 失败保留该子交付的检查证据以供处理。
 
+## 项目接入、巡检与卸载
+
+用项目清单草案选择 GitHub 仓库、目标分支、workflow 文件名、必需 job 的显示名和允许修改的精确路径。计划会优先复用清单选中的现有 CI。缺少 workflow 时，`--node-version` 可为已有 `npm test` 和锁文件的 npm 仓库生成引导 CI。另指定 `--control-repo` 和 `--control-branch` 可将清单作为独立 PR 登记在控制仓的 `profiles/managed/`，否则登记在本机可信控制端。
+
+```bash
+npm run project -- plan onboard /path/to/draft.json --node-version 24
+npm run project -- apply <完整计划ID>
+npm run project -- verify owner/repo <接入验证PR编号> <完整候选SHA>
+npm run project -- doctor owner/repo
+npm run project -- watch --interval 300
+```
+
+`plan` 只读 GitHub，显示将提交的文件内容。确认完整计划 ID 后，`apply` 创建或找回同一组管理 PR。维护者在 GitHub 审核合并，合入后可用另一条目标仓内的真实开放 PR 做 `verify`。它核对目标分支的 workflow、PR 的完整候选 SHA、指定 job 的成功结果以及 GitHub、Temporal 和 Orca 的接入状态。输出的 `profilePath` 可直接传给 `npm run task`。使用 `--dependency-workflow <文件名>` 可额外回读目标分支的依赖检查结果。
+
+受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。状态文件默认为 Git 共享目录下的 `xieshu-v2/projects/registry.sqlite`。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
+
+退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。待发布的已完成收集 Run 可以继续发布，也可使用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃发布。等待写入占用按原操作释放后，再生成清理计划。
+
+```bash
+npm run project -- pause owner/repo
+npm run project -- plan offboard owner/repo
+npm run project -- apply <清理计划ID>
+```
+
+维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；需要登记一个不同版本的 workflow 时先完成原项目的退出，再生成新计划。
+
+启用 `npm run workbench -- --profile observe --project-admin --temporal-address localhost:7233` 后，可在「项目接入」查看证据、刷新巡检及生成计划。执行计划和验收接入仍使用可信控制端 CLI。
+
 ## 每次迭代的流程试验
 
 在 Linux x64 上运行 `npm run experiment:setup` 安装固定版本的 Temporal CLI。执行 `npm run experiment` 后打开输出目录里的 `report.html`，或让 agent 读取同目录的 `manifest.json`。默认用当前提交和它的第一父提交作对照。也可以指定两个已提交的版本。

@@ -20,13 +20,14 @@ const { values } = parseArgs({
     port: { type: 'string', default: '4328' },
     reports: { type: 'string', multiple: true, default: [] },
     'temporal-address': { type: 'string' },
+    'project-admin': { type: 'boolean' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
   },
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--dump-config]',
   );
   process.exit(0);
 }
@@ -76,6 +77,10 @@ try {
     },
     { id: 'xieshu-v2-webserver', config: { host: '127.0.0.1', port } },
   ];
+  if (values['project-admin'])
+    patch.push({id: 'xieshu-v2-experiment-workbench', config: {projectAdmin: {
+      repository: root, ...(temporalAddress && {temporalAddress}),
+    }}});
   if (profileName === 'experiment')
     patch.push({ id: 'xieshu-v2-experiment-runner', config: { repository: root } });
   await writeFile(

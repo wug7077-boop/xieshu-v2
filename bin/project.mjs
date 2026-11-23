@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { isValidBranch, parseProject } from '../src/domain/project.mjs';
+import { isReadinessBlocker } from '../src/control/project-health.mjs';
+import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
+import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
+
+const usage = `项目管理
+  npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
+                                                 [--dependency-workflow <file.yml>]
+  npm run project -- apply <完整计划 ID>
+  npm run project -- verify <owner/repo> <PR 编号> <完整 SHA>
+  npm run project -- status [owner/repo]
+  npm run project -- doctor <owner/repo>
+  npm run project -- watch [owner/repo] [--interval 300]
+  npm run project -- pause <owner/repo>
+  npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
+  npm run project -- plan offboard <owner/repo>
+  npm run project -- profile <owner/repo>`;
+
+const {positionals, values} = parseArgs({allowPositionals: true, options: {
+  help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
+  'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
+  draft: {type: 'string'},
+}});
+const [action, target, third, fourth] = positionals;
+const print = value => console.log(JSON.stringify(value, null, 2));
+
+async function readDraft(filename) {
+  const text = values.draft ?? await readFile(filename, 'utf8');
+  return parseProject(JSON.parse(text));
+}
+
+async function materializeProfile(filename, managed) {
+  const directory = path.join(path.dirname(filename), 'profiles');
+  await mkdir(directory, {recursive: true, mode: 0o700});
+  const filenamePart = managed.profile.repository.toLowerCase().replace('/', '--');
+  const snapshot = path.join(directory, filenamePart + '-' + managed.onboardPlan + '.json');
+  const contents = JSON.stringify(managed.profile, null, 2) + '\n';
+  try { await writeFile(snapshot, contents, {flag: 'wx', mode: 0o400}); }
+  catch (error) {
+    if (error.code !== 'EEXIST' || await readFile(snapshot, 'utf8') !== contents) throw error;
+  }
+  return snapshot;
+}
+
+async function start(filename, project) {
+  switch (action + ' ' + (action === 'plan' ? target : '')) {
+    case 'plan onboard': {
+      if (Boolean(third) === Boolean(values.draft)) break;
+      let control;
+      if (values['control-repo'] || values['control-branch']) {
+        if (!values['control-repo'] || !isValidBranch(values['control-branch'])) throw new Error('控制仓和有效控制分支需同时指定');
+        control = {repository: values['control-repo'], branch: values['control-branch']};
+      }
+      return print(await project.planOnboard(await readDraft(third), {nodeVersion: values['node-version'], control,
+        dependencyWorkflow: values['dependency-workflow']}));
+    }
+    case 'plan offboard':
+      if (third) return print(await project.planOffboard(third));
+      break;
+    case 'apply ':
+      if (target) return print(await project.apply(target));
+      break;
+    case 'verify ':
+      if (target && third && fourth && /^[1-9]\d*$/.test(third)) {
+        const result = await project.verify(target, Number(third), fourth);
+        return print({...result, profilePath: await materializeProfile(filename, result)});
+      }
+      break;
+    case 'status ':
+      return print(project.list(target));
+    case 'doctor ':
+      if (target) {
+        const report = await project.doctor(target);
+        if (report.project.health.checks.some(isReadinessBlocker)) {
+          process.exitCode = 1;
+        }
+        return print(report);
+      }
+      break;
+    case 'watch ': {
+      const seconds = Number(values.interval ?? '300');
+      if (!Number.isSafeInteger(seconds) || seconds < 5 || seconds > 86_400) throw new Error('巡检间隔须为 5 至 86400 秒');
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+      try {
+        while (!controller.signal.aborted) {
+          for (const {project: row} of project.list(target)) {
+            if (row.state === 'removed') continue;
+            try { print(await project.doctor(row.profile.repository)); }
+            catch (error) { print({repository: row.profile.repository, error: error.message}); }
+          }
+          await delay(seconds * 1000, undefined, {signal: controller.signal});
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError') throw error;
+      } finally {
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
+      }
+      return;
+    }
+    case 'pause ':
+      if (target) return print(project.pause(target));
+      break;
+    case 'discard-slices ':
+      if (target && third && fourth) {
+        await project.updateOperations(target);
+        return print(project.discardSlices(target, third, fourth));
+      }
+      break;
+    case 'profile ':
+      if (target) return console.log(await materializeProfile(filename, project.list(target)[0].project));
+      break;
+  }
+  throw new Error(usage);
+}
+
+try {
+  if (values.help || !action) console.log(usage);
+  else {
+    if (positionals.length > 4) throw new Error(usage);
+    const filename = await projectStorePath();
+    const store = openProjectStore(filename);
+    try { await start(filename, projectLifecycle(store)); }
+    finally { store.close(); }
+  }
+} catch (error) {
+  // The raw gh error contains command arguments. Display only safe project details.
+  console.error(error.cmd ? '外部命令失败，请核对 GitHub 权限、仓库设置或连接' : error.message);
+  process.exitCode = 1;
+}

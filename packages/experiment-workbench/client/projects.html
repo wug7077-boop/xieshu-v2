@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>项目接入 · 协枢</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="projects.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./"><span class="brand-mark">枢</span><span>协枢 <small> / 实验工作台</small></span></a>
+      <nav class="workbench-nav" aria-label="工作台导航">
+        <a href="./">固定试验</a>
+        <a href="deliveries">真实交付</a>
+        <a href="projects" aria-current="page">项目接入</a>
+      </nav>
+    </header>
+    <main class="shell delivery-shell">
+      <div class="page-heading">
+        <h1>项目接入</h1>
+        <button id="project-refresh" type="button" class="refresh">刷新列表</button>
+      </div>
+      <p id="project-notice" class="notice" role="status">读取项目状态…</p>
+      <section id="project-items" aria-label="受管项目"></section>
+      <section id="project-planning" class="delivery-panel" aria-labelledby="project-draft-heading" hidden>
+        <h2 id="project-draft-heading">生成接入计划</h2>
+        <form id="project-draft">
+          <p><label>仓库 <input name="repository" placeholder="owner/repo" required /></label>
+            <label>目标分支 <input name="baseBranch" value="main" required /></label></p>
+          <p><label>Workflow <input name="workflow" placeholder="check.yml" required /></label>
+            <label>必需 job <input name="job" required /></label>
+            <label>引导 CI 的 Node.js 版本 <input name="nodeVersion" placeholder="选填" /></label></p>
+          <p><label>允许路径（每行一项）<br /><textarea name="allowedPaths" rows="4" cols="32" required></textarea></label></p>
+          <details>
+            <summary>控制仓和依赖检查</summary>
+            <p><label>控制仓 <input name="controlRepository" placeholder="owner/repo" /></label>
+              <label>控制分支 <input name="controlBranch" /></label>
+              <label>依赖检查 workflow <input name="dependencyWorkflow" /></label></p>
+          </details>
+          <button class="refresh" type="submit">生成接入计划</button>
+        </form>
+      </section>
+      <section id="project-preview" class="delivery-panel" aria-labelledby="project-preview-heading" hidden>
+        <h2 id="project-preview-heading">计划预览</h2>
+        <p>核对计划后，从可信控制端运行以下命令。</p>
+        <pre id="project-command"></pre>
+        <pre id="project-plan" style="white-space:pre-wrap; overflow-wrap:anywhere"></pre>
+      </section>
+    </main>
+  </body>
+</html>
