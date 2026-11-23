@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
 import { createLiveDeliverySource } from '../packages/experiment-records/src/live-deliveries.mjs';
+import { slicePrProjection } from '../packages/experiment-records/src/live-slice-pr-delivery.mjs';
 
 const workflowId = 'publish-ambiguous';
 const activeRunId = '9aa109e4-7f5e-4af3-9d69-a797bc7e9321';
@@ -378,4 +379,37 @@ test('双切片父任务显示原 Run 的独立绑定、拒绝证据与终态', 
   } finally {
     await source.close();
   }
+});
+
+
+test('发布父 Run 认出同一可返修子 Run 的新 SHA 与合并回执', () => {
+  const input = {workflowId: 'release', sourceRunId: fixtureRunId, mode: 'split',
+    deliveries: [{workflowId: 'release-2', branch: 'slice/b', sha: 'a'.repeat(40)}]};
+  const item = input.deliveries[0];
+  const event = (eventId, eventType, field, attributes) => ({eventId: String(eventId), eventType: 'EVENT_TYPE_' + eventType, [field]: attributes});
+  const repaired = {phase: 'merged', sha: 'b'.repeat(40), pr: 13, mergeSha: 'c'.repeat(40), attempt: 2};
+  const ending = {workflowId: input.workflowId, sourceRunId: input.sourceRunId, mode: input.mode, phase: 'merged'};
+  function observe(maxRepairs, result = repaired, completedRun = activeRunId) {
+    const history = {events: [
+      event(1, 'WORKFLOW_EXECUTION_STARTED', 'workflowExecutionStartedEventAttributes', {}),
+      event(5, 'START_CHILD_WORKFLOW_EXECUTION_INITIATED', 'startChildWorkflowExecutionInitiatedEventAttributes', {workflowId: item.workflowId,
+        input: {workflowId: item.workflowId, candidateSha: item.sha, branch: item.branch, maxRepairs}}),
+      event(7, 'CHILD_WORKFLOW_EXECUTION_STARTED', 'childWorkflowExecutionStartedEventAttributes', {initiatedEventId: '5',
+        workflowType: {name: 'autoSinglePr'}, workflowExecution: {workflowId: item.workflowId, runId: activeRunId}}),
+      event(16, 'CHILD_WORKFLOW_EXECUTION_COMPLETED', 'childWorkflowExecutionCompletedEventAttributes', {
+        workflowExecution: {workflowId: item.workflowId, runId: completedRun}, result}),
+      event(20, 'WORKFLOW_EXECUTION_COMPLETED', 'workflowExecutionCompletedEventAttributes', {result: ending}),
+    ]};
+    return slicePrProjection(history, input, value => value);
+  }
+  const complete = observe(1);
+  assert.equal(complete.phase, 'merged');
+  assert.equal(complete.deliveries[0].sha, item.sha);
+  assert.equal(complete.deliveries[0].repairedSha, repaired.sha);
+  assert.equal(complete.deliveries[0].completionEventId, 16);
+  assert.equal(complete.timeline.find(row => row.eventId === 16).fields.candidateSha, repaired.sha);
+  assert.equal(observe(0, {...repaired, sha: item.sha, attempt: 1}).phase, 'merged');
+  assert.equal(observe(0).phase, 'needs-attention');
+  assert.equal(observe(1, {...repaired, attempt: 1}).phase, 'needs-attention');
+  assert.equal(observe(1, repaired, fixtureRunId).phase, 'needs-attention');
 });

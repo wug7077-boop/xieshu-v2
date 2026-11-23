@@ -1,6 +1,7 @@
 export const slicePrScenarios = Object.freeze({
   'slice-pr-split': 'split',
   'slice-pr-combined': 'combined',
+  'slice-pr-split-repair': 'split-repair',
 });
 
 const sha = /^[a-f0-9]{40}$/;
@@ -147,6 +148,11 @@ function childProof(parentEvents, report, children, delivery, index) {
 
 export function slicePrTrace(history, observation, mode) {
   const {report, transport, cli, children} = observation ?? {};
+  if (mode === 'split-repair') {
+    requireProof(report?.mode === mode, '分开返修场景无有效报告');
+    if (report.status === 'unsupported') return slicePrTrace(history, {...observation, report: {...report, mode:'split'}}, 'split');
+    return splitRepairTrace(history, observation);
+  }
   requireProof(report?.mode === mode && ['split', 'combined'].includes(mode) &&
     token(report.repository) && token(report.sourceWorkflowId) &&
     Array.isArray(cli) && Array.isArray(children) && Array.isArray(transport), '场景、源任务和报告不符');
@@ -287,6 +293,117 @@ export function slicePrTrace(history, observation, mode) {
   return {coverage: 'history', phase: 'merged', steps};
 }
 
+function splitRepairTrace(history, observation) {
+  const {report, transport, cli, children} = observation;
+  const fixed = report.status === 'passed';
+  const {slices} = sourceProof(observation);
+  const parent = eventMap(history);
+  const started = history.events[0];
+  const ended = history.events.at(-1);
+  const start = started.workflowExecutionStartedEventAttributes;
+  const finish = payload(ended.workflowExecutionCompletedEventAttributes?.result);
+  requireProof(start?.originalExecutionRunId === report.runId && payload(start.input)?.mode === 'split' &&
+    payload(start.input)?.sourceRunId === report.sourceRunId && finish?.phase === (fixed ? 'merged' : 'needs-attention'),
+    '分开返修的发布父 Run 不符');
+  const [a, b] = report.deliveries ?? [];
+  requireProof(children?.length === 2 && a?.id === 'A' && b?.id === 'B', '缺少并行交付证据');
+  const runs = [a, b].map(delivery => {
+    const run = children.find(row => row.workflowId === delivery.workflowId && row.runId === delivery.runId);
+    const events = eventMap(run?.history);
+    const outcome = payload(run.history.events.at(-1).workflowExecutionCompletedEventAttributes?.result);
+    const receipt = [...parent.values()].find(event => {
+      const child = event.childWorkflowExecutionCompletedEventAttributes;
+      return child?.workflowExecution?.workflowId === delivery.workflowId &&
+        child.workflowExecution.runId === delivery.runId && payload(child.result)?.phase === outcome?.phase;
+    });
+    requireProof(receipt && outcome?.phase === delivery.phase && outcome.pr === delivery.pr && outcome.sha === delivery.sha &&
+      slices.some(slice => slice.id === delivery.id && slice.sha === delivery.initialSha && slice.branch === delivery.branch),
+      '分开返修子 Run、原切片或 PR 不符');
+    return {events, receipt: id(receipt)};
+  });
+  const locate = ({events}, name, matches) => [...events.keys()].find(key => {
+    const observed = activity(events, key);
+    return observed.name === name && matches(observed);
+  });
+  const bDetails = {workflowId:b.workflowId, runId:b.runId, pr:b.pr, candidateSha:b.initialSha};
+  const bEvent = key => 'child-2-' + key;
+  const aEvent = key => 'child-1-' + key;
+  const failed = locate(runs[1], 'inspectCandidate', row => row.input[1] === b.pr &&
+    row.input[2] === b.initialSha && row.output?.status === 'failed' && row.output.head === b.initialSha);
+  requireProof(failed && a.phase === 'merged', '缺少 B 初始 CI 失败或 A 的合并回执');
+  const checkUrl = activity(runs[1].events, failed).output.checkUrl;
+  const transportWrites = action => transport.filter(row => row.ok && row.action === action);
+  requireProof(transportWrites('push').length === (fixed ? 3 : 2) &&
+    transportWrites('create-pr').length === 2 && transportWrites('merge-pr').length === (fixed ? 2 : 1) &&
+    transportWrites('merge-pr').some(row => row.pr === a.pr && row.requestedSha === a.sha && row.mergeSha === a.mergeSha),
+    '分开返修的 Git 与 GitHub 写入证据不符');
+  const steps = [
+    step(id(started), 'pattern', 'split-repair-start', '发布两个切片 PR', 'registered', '以分开方式发布原收集 Run 的两个候选。',
+      {sourceRunId:report.sourceRunId}, {runId:report.runId}),
+    step(bEvent(failed), 'domain', 'split-repair-ci-failed', 'B 的初始候选未通过 CI', 'failed', '同一个 PR 和完整 SHA 的检查返回失败。',
+      bDetails, {checkUrl}),
+  ];
+  if (!fixed) {
+    requireProof(report.status === 'repair-blocked' && b.phase === 'repair-budget-exhausted' && report.feedbackSends === 0,
+      '基准未记录实际的返修预算终态');
+    steps.push(step(runs[1].receipt, 'engine', 'split-repair-feedback', 'B 的返修预算已用尽', 'repair-budget-exhausted',
+      'B 的子 Run 结束。A 独立合并，父 Run 将 B 留给人工处理。', bDetails, {feedbackSends:0}));
+    return {coverage:'history', phase:finish.phase, steps};
+  }
+  const {repair} = report;
+  const feedback = locate(runs[1], 'sendFeedback', row => row.input[1]?.sha === b.initialSha &&
+    row.input[1]?.pr === b.pr && row.input[1]?.checkUrl === checkUrl && row.input[0]?.sessionId === repair?.feedback.sessionId &&
+    row.output?.messageId === repair?.feedback.messageId);
+  const resumed = cli.find(entry => entry.step === 'restarted');
+  const resumedApproval = cli.find(entry => entry.step === 'restarted-after-repair');
+  const [sent] = transportWrites('feedback-send');
+  const scopeRejected = [...runs[1].events.values()].find(event =>
+    event.activityTaskFailedEventAttributes?.failure?.message?.includes('超出受信任 allowlist'));
+  const refusal = cli.find(entry => entry.step === 'split-repair-B-old' && entry.exitCode > 0);
+  const aMerge = activity(runs[0].events, a.points?.merge);
+  const bPublish = activity(runs[1].events, b.points?.published);
+  const bCheck = activity(runs[1].events, b.points?.ci);
+  const bMerge = activity(runs[1].events, b.points?.merge);
+  const approved = payload(runs[1].events.get(String(b.points?.approval))?.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.args);
+  requireProof(feedback && report.feedbackSends === 1 && transportWrites('feedback-send').length === 1 &&
+    sent.sessionId === repair.feedback.sessionId && sent.messageId === repair.feedback.messageId &&
+    sent.sliceId === b.id && scopeRejected && aMerge.output?.mergeSha === a.mergeSha &&
+    resumed?.runId === report.runId && resumed.workflowId === report.workflowId && resumed.signal === 'SIGKILL' &&
+    resumedApproval?.runId === report.runId && resumedApproval.workflowId === report.workflowId && resumedApproval.exitCode === 0 &&
+    repair.restart.sameRun && repair.restart.feedbackSends === 1 && repair.restart.push === 2 && repair.restart.post === 2 && repair.restart.put === 1 &&
+    refusal && b.phase === 'merged' && repair.fixedSha === b.sha && b.sha !== b.initialSha &&
+    bPublish.name === 'publishCandidate' && bPublish.input[2]?.pr === b.pr && bPublish.input[2]?.previousSha === b.initialSha &&
+    bPublish.output?.pr === b.pr && bPublish.output.head === b.sha &&
+    bCheck.output?.head === b.sha && bCheck.output.status === 'passed' &&
+    approved?.pr === b.pr && approved.sha === b.sha && approved.repository === report.repository &&
+    bMerge.output?.mergeSha === b.mergeSha && transportWrites('merge-pr').some(row => row.pr === b.pr && row.requestedSha === b.sha),
+    '原切片反馈、重启、修复、CI 或批准证据不符');
+  steps.push(
+    step(bEvent(feedback), 'pattern', 'split-repair-feedback', '反馈送达 B 的原会话', 'sent',
+      '反馈绑定失败 SHA、原 PR 和 CI 链接。传输账本只记录一次发送。', bDetails, {checkUrl, feedbackSends:1},
+      {sourceRefs:[ref(transport, 'transport', sent)]}),
+    step(aEvent(a.points.merge), 'domain', 'split-repair-sibling-merged', 'A 独立合并', 'merged',
+      'A 走自己的 CI、批准和合并。B 的子 Run 继续等待修复。', {pr:a.pr, candidateSha:a.sha}, {mergeSha:a.mergeSha}),
+    step(bEvent(id(scopeRejected)), 'domain', 'split-repair-scope', '拒绝越过 B 路径的修复', 'rejected',
+      '该回报包含 A 的文件。Git 远端仍保留 B 的原候选。', {pr:b.pr, candidateSha:repair.outOfScope}, {accepted:false}),
+    step(ref(cli, 'cli', resumed), 'engine', 'split-repair-resumed', '重启后继续等待 B', 'resumed',
+      '原父子 Run 接续。重启没有增加推送、建 PR、合并或反馈发送。', bDetails, repair.restart),
+    step(bEvent(b.points.published), 'domain', 'split-repair-updated', '修复 SHA 更新 B 的原 PR', 'published',
+      '对照当前目标分支检查原切片允许路径，保留失败 SHA 为祖先。', bDetails, {candidateSha:b.sha}),
+    step(bEvent(b.points.ci), 'domain', 'split-repair-checked', 'B 的修复通过 CI', 'ci-passed',
+      '重新核对原 PR 上的新候选。旧 SHA 的批准请求被拒绝。', {pr:b.pr, candidateSha:b.sha}, {checkUrl:bCheck.output.checkUrl},
+      {sourceRefs:[ref(cli, 'cli', resumedApproval), ref(cli, 'cli', refusal)]}),
+    step(bEvent(b.points.approval), 'domain', 'split-repair-approved', '仅接受 B 的新 SHA 批准', 'accepted',
+      '同一个 PR 以修复后的完整 SHA 重新取得批准。', {pr:b.pr, candidateSha:b.sha}, {decisionId:approved.decisionId}),
+    step(bEvent(b.points.merge), 'pattern', 'split-repair-merged', '回读 B 的合并回执', 'merged',
+      '实际模拟合并请求使用 B 修复后的完整 SHA。', {pr:b.pr, candidateSha:b.sha}, {mergeSha:b.mergeSha}),
+    step(id(ended), 'engine', 'split-repair-completed', '发布父 Run 收齐两份回执', 'merged',
+      '父 Run 在两个子 Run 都返回合并回执后结束。', {runId:report.runId}, {phase:finish.phase},
+      {sourceRefs:[runs[0].receipt, runs[1].receipt]}),
+  );
+  return {coverage:'history', phase:finish.phase, steps};
+}
+
 export function slicePrSourceEvent(observation, key) {
   const matched = childEventKey.exec(key);
   if (matched) {
@@ -306,7 +423,8 @@ export function slicePrExternalEvidence(observation, key) {
   const row = (source === 'approval' ? observation?.report?.wrongApprovals : observation?.[source])?.[Number(ordinal) - 1];
   if (!row) return null;
   const keys = source === 'cli' ? ['step', 'worker', 'workflowId', 'runId', 'signal']
-    : source === 'approval' ? ['workflowId', 'decisionId'] : ['action', 'method', 'branch'];
+    : source === 'approval' ? ['workflowId', 'decisionId']
+    : row.action === 'feedback-send' ? ['action', 'sliceId', 'sessionId', 'messageId'] : ['action', 'method', 'branch'];
   const fields = Object.fromEntries(Object.entries(pick(row, keys)).filter(([, value]) => token(value)));
   if (Number.isSafeInteger(row.exitCode)) fields.exitCode = row.exitCode;
   if (prNumber(row.pr)) fields.pr = row.pr;

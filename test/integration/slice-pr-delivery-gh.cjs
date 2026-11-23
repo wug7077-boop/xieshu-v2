@@ -25,7 +25,11 @@ const writeJson = (file, value, flag = 'w') => writeFileSync(file, JSON.stringif
 const git = (...argv) => execFileSync(process.env.SLICE_PR_REAL_GIT, ['--git-dir', remote, ...argv], {encoding:'utf8'}).trim();
 const fileFor = pr => path.join(pullsPath, String(pr) + '.json');
 function readPull(pr) {
-  try { return JSON.parse(readFileSync(fileFor(pr), 'utf8')); }
+  try {
+    const pull = JSON.parse(readFileSync(fileFor(pr), 'utf8'));
+    if (pull.state === 'open') pull.head.sha = git('rev-parse', '--verify', 'refs/heads/' + pull.head.ref);
+    return pull;
+  }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 function record(action, pull) {
@@ -79,14 +83,17 @@ try {
     assert.equal(search.get('head_sha'), pull.head.sha);
     assert.equal(search.get('event'), 'pull_request');
     record('check', pull);
+    const fixed = fixture.failedSha && pull.number === numbers['trial/slice-B'] && pull.head.sha !== fixture.failedSha;
+    const runId = (fixed ? 200 : 100) + pull.number;
     publish({workflow_runs:[{
-      id: 100 + pull.number, name:'test.yml', run_attempt:1,
-      html_url:'https://github.com/' + repository + '/actions/runs/' + (100 + pull.number),
+      id: runId, name:'test.yml', run_attempt:1,
+      html_url:'https://github.com/' + repository + '/actions/runs/' + runId,
       head_sha:pull.head.sha, head_repository:{full_name:repository}, head_branch:branch, event:'pull_request',
-      pull_requests:[{number:pull.number, base:{ref:'main'}}], status:'completed', conclusion:'success',
+      pull_requests:[{number:pull.number, base:{ref:'main'}}], status:'completed', conclusion:pull.head.sha === fixture.failedSha ? 'failure' : 'success',
     }]});
   } else if (method === 'GET' && /^\/actions\/runs\/\d+\/attempts\/1\/jobs$/.test(route)) {
-    const pull = readPull(Number(route.split('/')[3]) - 100);
+    const runId = Number(route.split('/')[3]);
+    const pull = readPull(runId % 100);
     assert.ok(pull);
     record('job', pull);
     publish({jobs:[{name:'test', conclusion:'success', head_sha:pull.head.sha}]});

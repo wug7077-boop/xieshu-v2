@@ -57,7 +57,7 @@ function operationId(workflowId, key) {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 }
 
-function messageBody(input, receipt) {
+function messageBody(input, receipt, runtime) {
   return [
     `workflowId: ${input.workflowId}`,
     `key: ${receipt.key}`,
@@ -67,7 +67,8 @@ function messageBody(input, receipt) {
     `summary: ${receipt.summary ?? ''}`,
     '',
     '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：',
-    `XIESHU_CANDIDATE ${input.workflowId} <完整SHA>`,
+    ...(runtime.instructions ?? []),
+    `XIESHU_CANDIDATE ${runtime.candidateFor ?? input.workflowId} <完整SHA>`,
     '不要推送远端，也不要自行创建 PR。',
   ].join('\n');
 }
@@ -207,14 +208,14 @@ export async function observeSliceReport(input, worktreePath) {
   return report && {...report, head: target.actualHead};
 }
 
-function feedbackOperation(input, receipt) {
+function feedbackOperation(input, receipt, runtime) {
   if (typeof receipt?.key !== 'string' || !receipt.key || !SHA.test(receipt.sha ?? '')) {
     throw new TypeError('receipt.key and full receipt.sha are required');
   }
-  const dir = process.env.V2_RECEIPT_DIR;
+  const dir = runtime.receiptDir ?? process.env.V2_RECEIPT_DIR;
   if (!dir) throw new Error('V2_RECEIPT_DIR must explicitly name the local feedback receipt directory');
   const id = operationId(input.workflowId, receipt.key);
-  return { id, file: path.join(dir, id + '.json'), body: messageBody(input, receipt), subject: '候选反馈 ' + receipt.key };
+  return { id, file: path.join(dir, id + '.json'), body: messageBody(input, receipt, runtime), subject: '候选反馈 ' + receipt.key };
 }
 
 async function readIntent(input, operation) {
@@ -273,20 +274,21 @@ async function readFeedbackResult(input, target, operation, record) {
 }
 
 /** Check an existing delivery without creating an intent or calling the Orca transport. */
-export async function reconcileFeedback(input, receipt) {
-  const target = await verifyTarget(input);
-  const operation = feedbackOperation(input, receipt);
+export async function reconcileFeedback(input, receipt, runtime = {}) {
+  const target = await verifyTarget(input, runtime.worktreePath);
+  const operation = feedbackOperation(input, receipt, runtime);
   return readFeedbackResult(input, target, operation, await readIntent(input, operation));
 }
 
 /** Send exactly once from the process that reserved the attempt; later callers may only read it back. */
-export async function sendFeedback(input, receipt) {
-  const target = await verifyTarget(input);
-  const operation = feedbackOperation(input, receipt);
+export async function sendFeedback(input, receipt, runtime = {}) {
+  const target = await verifyTarget(input, runtime.worktreePath);
+  const operation = feedbackOperation(input, receipt, runtime);
+  const checkWriter = runtime.checkWriter ?? (() => checkFeedbackWriter(target.worktree.path, input));
   let record = await readIntent(input, operation);
   let reserved = false;
   if (!record || (record.state === 'pending' && !record.attemptedAt)) {
-    await checkFeedbackWriter(target.worktree.path, input);
+    await checkWriter();
   }
   if (!record) {
     const now = new Date().toISOString();
@@ -315,7 +317,7 @@ export async function sendFeedback(input, receipt) {
   }
 
   // The initial intent remains pending if the send fails. A late error cannot roll back a matched receipt.
-  await checkFeedbackWriter(target.worktree.path, input);
+  await checkWriter();
   const result = parseJson(await run(input, cliPath(), ['orchestration', 'send', '--to', target.session,
     '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full']), 'orca orchestration send');
   const id = messageId(result);

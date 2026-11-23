@@ -96,7 +96,7 @@ export function sliceActivities({request, project, runId, plans, targets}) {
       if (head.trim() !== report.sha || dirty || !await hasBoundWriter()) {
         return {status: 'pending', reason: 'worktree-changed-during-read'};
       }
-      return {status: 'accepted', candidate: {sha: report.sha, reportId: report.reportId}};
+      return {status: 'accepted', candidate: {sha: report.sha, reportId: report.reportId, allowedPaths: plans.get(slice.id).allowedPaths}};
     },
   };
 }
