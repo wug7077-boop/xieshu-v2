@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>项目接入 · 协枢</title>
+    <link rel="stylesheet" href="projects.css" />
+    <script src="projects.js" defer></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="nav">
+        <a href="./" class="brand"
+          ><span class="logo" aria-hidden="true">枢</span
+          ><span>协枢工作台</span></a
+        >
+        <nav class="navlinks" aria-label="工作台导航">
+          <!-- experiment-navigation -->
+          <a href="./" aria-current="page">项目接入</a>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap" id="projects">
+      <div class="hero">
+        <div>
+          <h1>项目接入</h1>
+          <p>查看接单状态、CI 检查和运行依赖。</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="refresh-list">
+            <span class="icon" aria-hidden="true">↻</span>刷新列表
+          </button>
+          <button type="button" class="btn primary" id="new-project" hidden>
+            <span class="icon" aria-hidden="true">+</span>新建接入计划
+          </button>
+        </div>
+      </div>
+      <p class="notice" role="status" id="notice">读取项目状态…</p>
+      <section id="workspace" hidden>
+        <div class="layout">
+          <aside class="card list" aria-labelledby="list-title">
+            <div class="section-title">
+              <h2 id="list-title">受管项目</h2>
+              <output
+                class="count"
+                id="count"
+                aria-label="符合筛选的项目数"
+              ></output>
+            </div>
+            <input
+              type="search"
+              class="filter"
+              id="filter"
+              placeholder="搜索仓库"
+              aria-label="搜索仓库"
+            />
+            <div class="chips" role="group" aria-label="项目状态筛选">
+              <button
+                type="button"
+                class="chip"
+                data-filter="all"
+                aria-pressed="true"
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-filter="ready"
+                aria-pressed="false"
+              >
+                已接入
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-filter="attention"
+                aria-pressed="false"
+              >
+                需关注
+              </button>
+            </div>
+            <ul class="repo-list" id="repo-list"></ul>
+            <nav class="pager" id="repo-pager" aria-label="项目分页" hidden>
+              <button type="button" class="btn" id="prev-repos">上一页</button>
+              <span class="count" id="repo-page"></span>
+              <button type="button" class="btn" id="next-repos">下一页</button>
+            </nav>
+            <button type="button" class="btn" id="inspect-list" disabled>
+              巡检筛选结果
+            </button>
+            <p class="no-results" id="empty-search" hidden>没有匹配的仓库。</p>
+          </aside>
+          <div class="detail" id="detail">
+            <section class="card detail-head" aria-labelledby="repo-name">
+              <div class="detail-actions">
+                <div>
+                  <p class="kicker" id="repo-owner"></p>
+                  <div class="header-name">
+                    <h2 class="repo-name" id="repo-name"></h2>
+                    <span class="pill" id="repo-state"></span>
+                  </div>
+                </div>
+                <div class="actions">
+                  <button type="button" class="btn" id="inspect">
+                    立即巡检
+                  </button>
+                  <button type="button" class="btn" id="pause-project" hidden>
+                    停用接单
+                  </button>
+                  <button type="button" class="btn" id="verify-project" hidden>
+                    验收接入
+                  </button>
+                  <button type="button" class="btn" id="resume-plan" hidden>
+                    核对计划回执
+                  </button>
+                  <button type="button" class="btn" id="offboard" hidden>
+                    卸载项目
+                  </button>
+                </div>
+              </div>
+              <dl class="properties" id="properties"></dl>
+              <p class="next-step" id="next-step"></p>
+            </section>
+            <div class="detail-grid">
+              <div class="stack">
+                <details class="card box project-config" open>
+                  <summary>接入配置与授权范围</summary>
+                  <dl class="project-fields" id="project-config"></dl>
+                  <h3 class="config-heading">允许修改的路径</h3>
+                  <ul class="scope-list" id="project-scope"></ul>
+                  <details class="plan-history" id="plan-history" hidden>
+                    <summary>历史计划</summary>
+                    <ul class="activity" id="project-history"></ul>
+                  </details>
+                </details>
+                <section class="card" aria-labelledby="health-title">
+                  <div class="card-head">
+                    <div>
+                      <h3 id="health-title">就绪检查</h3>
+                      <p class="subtle" id="checked"></p>
+                    </div>
+                  </div>
+                  <ul class="health" id="checks"></ul>
+                </section>
+              </div>
+              <div class="stack inner-aside">
+                <section class="card evidence" aria-labelledby="evidence-title">
+                  <h3 id="evidence-title">接入验证</h3>
+                  <div id="evidence"></div>
+                </section>
+                <section class="card box" aria-labelledby="activity-title">
+                  <div class="section-title">
+                    <h3 id="activity-title">待处理</h3>
+                    <output class="count" id="task-count"></output>
+                  </div>
+                  <ul class="activity" id="activity"></ul>
+                </section>
+                <section
+                  class="card box receipts"
+                  id="receipt-card"
+                  aria-labelledby="receipt-title"
+                  hidden
+                >
+                  <h3 id="receipt-title">管理 PR 与保留文件</h3>
+                  <ul class="activity" id="receipts"></ul>
+                </section>
+              </div>
+            </div>
+          </div>
+          <p class="card notice-line" id="empty-detail" hidden></p>
+        </div>
+      </section>
+    </main>
+    <dialog id="planner" aria-labelledby="dialog-title">
+      <div class="sheet-head">
+        <h2 id="dialog-title" tabindex="-1">新建接入计划</h2>
+        <button type="button" class="btn close" id="close" aria-label="关闭">
+          ×
+        </button>
+      </div>
+      <form id="plan-form">
+        <div class="sheet-body">
+          <div class="form-grid">
+            <label
+              >仓库<input
+                class="field"
+                name="repository"
+                placeholder="owner/repo"
+                required
+            /></label>
+            <label
+              >目标分支<input
+                class="field"
+                name="baseBranch"
+                value="main"
+                required
+            /></label>
+            <label
+              >Workflow<input
+                class="field"
+                name="workflow"
+                placeholder="check.yml"
+                required
+            /></label>
+            <label
+              >必需 job<input
+                class="field"
+                name="job"
+                placeholder="如 candidate-test"
+                required
+            /></label>
+            <label class="full"
+              >允许修改的路径（每行一项）<textarea
+                class="field"
+                name="allowedPaths"
+                rows="3"
+                placeholder="src/index.mjs"
+                required
+              ></textarea>
+            </label>
+          </div>
+          <details>
+            <summary>引导 CI、控制仓和依赖检查</summary>
+            <div class="form-grid">
+              <label
+                >Node.js 版本<input
+                  class="field"
+                  name="nodeVersion"
+                  placeholder="选填，例如 24"
+              /></label>
+              <label
+                >依赖检查 Workflow<input
+                  class="field"
+                  name="dependencyWorkflow"
+                  placeholder="选填"
+              /></label>
+              <label
+                >控制仓<input
+                  class="field"
+                  name="controlRepository"
+                  placeholder="选填"
+              /></label>
+              <label
+                >控制分支<input
+                  class="field"
+                  name="controlBranch"
+                  placeholder="选填"
+              /></label>
+            </div>
+          </details>
+        </div>
+        <p class="notice sheet-plan-notice" role="status" id="plan-error"></p>
+        <div class="sheet-foot">
+          <button type="button" class="btn" id="cancel">取消</button
+          ><button class="btn primary" type="submit">生成计划预览</button>
+        </div>
+      </form>
+      <section id="plan-preview" hidden>
+        <div class="sheet-body">
+          <p id="plan-message"></p>
+          <dl class="properties" id="plan-info"></dl>
+          <div class="plan-changes" id="plan-changes"></div>
+          <p class="subtle" id="plan-review"></p>
+          <details>
+            <summary>通过 CLI 执行</summary>
+            <pre class="command"><code id="plan-command"></code></pre>
+            <button type="button" class="btn" id="copy">复制执行命令</button>
+          </details>
+          <p class="sheet-status" id="copy-status" role="status"></p>
+        </div>
+        <div class="sheet-foot">
+          <button type="button" class="btn" id="back" hidden>返回编辑</button
+          ><button type="button" class="btn primary" id="apply-plan">
+            确认应用计划
+          </button>
+        </div>
+      </section>
+      <form id="operator-form" hidden>
+        <div class="sheet-body">
+          <p><strong id="operator-repository"></strong></p>
+          <p id="operator-description"></p>
+          <fieldset
+            class="form-grid verify-fields"
+            id="verify-fields"
+            disabled
+            hidden
+          >
+            <label
+              >验证 PR 编号<input
+                class="field"
+                name="pr"
+                type="number"
+                min="1"
+                step="1"
+                required
+            /></label>
+            <label
+              >完整候选 SHA<input
+                class="field"
+                name="sha"
+                pattern="[a-f0-9]{40}"
+                required
+            /></label>
+          </fieldset>
+        </div>
+        <div class="sheet-foot">
+          <button type="button" class="btn" id="operator-cancel">取消</button>
+          <button type="submit" class="btn primary" id="operator-submit">
+            确认
+          </button>
+        </div>
+      </form>
+      <p
+        class="notice sheet-plan-notice"
+        role="status"
+        id="operator-notice"
+      ></p>
+    </dialog>
+    <template id="repo-row">
+      <li>
+        <button class="repo" type="button" aria-pressed="false">
+          <span class="repo-cube" aria-hidden="true">▤</span
+          ><span
+            ><strong></strong
+            ><small
+              ><span class="dot" aria-hidden="true"></span><span></span></small
+          ></span>
+        </button>
+      </li>
+    </template>
+  </body>
+</html>

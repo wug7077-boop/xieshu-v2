@@ -1,0 +1,197 @@
+import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
+import { listActiveWriters } from '../agents/writer-claims.mjs';
+import { command, sourceRepo } from '../agents/native-orca.mjs';
+import { requiredJob } from '../github/candidate-check.mjs';
+import { api } from '../github/api.mjs';
+import { inspectWorkflow, observeProject, workflowMetadata } from '../github/project-checks.mjs';
+import { githubStatus, readRepoFile, refTip } from '../github/project-remote.mjs';
+import { projectDigest } from '../domain/project.mjs';
+
+const item = (name, status, detail, evidence) => ({name, status, detail, ...(evidence && {evidence})});
+const sha = /^[a-f0-9]{40}$/;
+export const isReadinessBlocker = check => check.blocking !== false && check.status !== 'pass';
+
+async function check(name, action) {
+  try { return await action(); }
+  catch { return item(name, 'unknown', '暂不可读，请核对来源、连接与权限'); }
+}
+
+export async function profileOnBase(change, profile, request = api) {
+  const repository = await request(change.repository, '');
+  if (repository.id !== change.repositoryId || repository.full_name?.toLowerCase() !== change.repository.toLowerCase()) return false;
+  const tip = await refTip(change.repository, change.baseBranch, request);
+  const file = tip && await readRepoFile(change.repository, change.path, tip, request);
+  if (!file) return false;
+  try { return projectDigest(JSON.parse(file.text)) === projectDigest(profile); }
+  catch { return false; }
+}
+
+export async function inspectWiring(project, request = api) {
+  const {profile, repositoryId, workflowBlob, profileChange} = project;
+  const observed = await observeProject(profile, request);
+  const {repo, file, baseSha} = observed;
+  const evidence = {baseSha, workflowBlob: file?.sha ?? null, workflowPath: '.github/workflows/' + profile.workflow};
+  if (repo.id !== repositoryId || repo.archived || repo.disabled) {
+    return {report: item('项目接入', 'blocked', '仓库身份变化、已停用或已归档', evidence), observed};
+  }
+  if (!sha.test(baseSha) || !file || workflowBlob && file.sha !== workflowBlob) {
+    return {report: item('项目接入', 'blocked', file ? '目标分支 workflow 内容已变化' : '目标分支缺少登记的 workflow', evidence), observed};
+  }
+  const invalid = inspectWorkflow(file.text, profile);
+  if (invalid) return {report: item('项目接入', 'blocked', invalid, evidence), observed};
+  const [metadata, profileReady] = await Promise.all([
+    workflowMetadata(profile, request),
+    profileChange ? profileOnBase(profileChange, profile, request) : true,
+  ]);
+  if (!profileReady) return {report: item('项目接入', 'blocked', '可信项目清单尚未入库或已变化', evidence), observed};
+  if (metadata.state !== 'active' || metadata.path !== '.github/workflows/' + profile.workflow) {
+    return {report: item('项目接入', 'blocked', '登记 workflow 未启用或路径不符', evidence), observed};
+  }
+  return {report: item('项目接入', 'pass', '目标分支、清单和 workflow 一致', evidence), observed};
+}
+
+async function temporalCheck(address) {
+  if (!address) return item('Temporal', 'unknown', '尚未指定 TEMPORAL_ADDRESS');
+  const connection = await Connection.connect({address, connectTimeout: '5s'});
+  try {
+    await connection.workflowService.describeNamespace({namespace: 'default'});
+    return item('Temporal', 'pass', '可连接交付使用的 default 命名空间', {address, namespace: 'default'});
+  } finally { await connection.close(); }
+}
+
+async function accessCheck(profile, request) {
+  const [issues, pulls, runs, branch, repository] = await Promise.all([
+    request(profile.repository, 'issues?state=open&per_page=1'),
+    request(profile.repository, 'pulls?state=open&per_page=1'),
+    request(profile.repository, 'actions/runs?per_page=1'),
+    request(profile.repository, 'branches/' + encodeURIComponent(profile.baseBranch)),
+    request(profile.repository, ''),
+  ]);
+  if (!Array.isArray(issues) || !Array.isArray(pulls) || !Array.isArray(runs.workflow_runs) || branch.name !== profile.baseBranch) {
+    return item('GitHub 访问', 'unknown', '工单、PR、Actions 或目标分支的响应无法核实');
+  }
+  if (repository.permissions?.push === false) return item('GitHub 访问', 'blocked', '当前身份缺少仓库写权限');
+  if (repository.allow_merge_commit === false) return item('GitHub 访问', 'blocked', '仓库禁用了当前交付使用的 merge commit');
+  const evidence = {protected: branch.protected === true, mergeCommit: repository.allow_merge_commit,
+    pushPermission: repository.permissions?.push};
+  if (branch.protected === true) {
+    const ref = encodeURIComponent(profile.baseBranch);
+    async function available(endpoint) {
+      try { return await request(profile.repository, endpoint); }
+      catch (error) {
+        if ([403, 404].includes(githubStatus(error))) return null;
+        throw error;
+      }
+    }
+    const [rules, protection] = await Promise.all([
+      available('rules/branches/' + ref),
+      available('branches/' + ref + '/protection'),
+    ]);
+    if (!rules && !protection) return item('GitHub 访问', 'unknown', '目标分支已受保护，详细保护规则暂不可读', evidence);
+    if (rules?.some(rule => ['required_linear_history', 'merge_queue'].includes(rule.type)) ||
+        protection?.required_linear_history?.enabled) {
+      return item('GitHub 访问', 'blocked', '目标分支要求线性历史或合并队列，与当前交付的直接 merge commit 不兼容', evidence);
+    }
+    evidence.rules = rules?.map(rule => rule.type) ?? [];
+    evidence.requiredChecks = protection?.required_status_checks?.contexts ??
+      branch.protection?.required_status_checks?.contexts ?? [];
+  }
+  return item('GitHub 访问', 'pass', '可读取工单、PR、Actions 和目标分支；写权限由实际授权操作取证', evidence);
+}
+
+async function recentCi(project, request) {
+  const {repository, baseBranch, workflow, job} = project.profile;
+  const {workflow_runs: runs} = await request(repository, 'actions/workflows/' + encodeURIComponent(workflow) +
+    '/runs?event=pull_request&per_page=20');
+  const latest = runs?.find(run => run.event === 'pull_request' && sha.test(run.head_sha) &&
+    run.head_repository?.full_name?.toLowerCase() === repository.toLowerCase() &&
+    run.pull_requests?.some(pull => pull.base.ref === baseBranch));
+  if (!latest) return item('项目 CI', 'unknown', '最近 20 条运行中未找到同仓目标分支的 PR 检查');
+  const evidence = {url: latest.html_url, updatedAt: latest.updated_at, sha: latest.head_sha, conclusion: latest.conclusion};
+  if (latest.status !== 'completed') return item('项目 CI', 'pending', '最近一条 PR 的 CI 尚未完成', evidence);
+  const observed = await requiredJob(repository, latest, job, latest.head_sha, request);
+  if (!observed) return item('项目 CI', 'unknown', '最近一条运行没有匹配该 SHA 的唯一指定 job', evidence);
+  return item('项目 CI', observed.conclusion === 'success' ? 'pass' : 'failed',
+    '最近一条同仓 PR 的指定 job 结论为 ' + observed.conclusion,
+    {...evidence, url: observed.html_url ?? evidence.url});
+}
+
+async function dependencyCheck(project, request) {
+  if (!project.dependencyWorkflow) return item('项目依赖', 'unconfigured', '项目未登记依赖检查 workflow');
+  const query = new URLSearchParams({branch: project.profile.baseBranch, per_page: '1'});
+  const data = await request(project.profile.repository, 'actions/workflows/' +
+    encodeURIComponent(project.dependencyWorkflow) + '/runs?' + query);
+  const latest = data.workflow_runs?.[0];
+  if (!latest) return item('项目依赖', 'unknown', '没有可读的依赖检查记录');
+  const baseSha = await refTip(project.profile.repository, project.profile.baseBranch, request);
+  const evidence = {url: latest.html_url, updatedAt: latest.updated_at, sha: latest.head_sha, conclusion: latest.conclusion};
+  if (!baseSha || latest.head_sha !== baseSha) return item('项目依赖', 'stale', '最近一次记录的 SHA 与当前目标分支不同', evidence);
+  if (latest.status !== 'completed') return item('项目依赖', 'pending', '依赖检查尚未完成', evidence);
+  return item('项目依赖', latest.conclusion === 'success' ? 'pass' : 'failed', '已读取目标分支的依赖检查结果', evidence);
+}
+
+export async function projectHealth(project, {request = api, address = process.env.TEMPORAL_ADDRESS,
+  findOrca = sourceRepo, inspectTemporal = temporalCheck} = {}) {
+  const {profile} = project;
+  const checks = await Promise.all([
+    check('项目接入', async () => (await inspectWiring(project, request)).report),
+    check('GitHub 访问', () => accessCheck(profile, request)),
+    check('Orca', async () => {
+      const repo = await findOrca(profile.repository, command);
+      return item('Orca', 'pass', '已核对本机 Orca 源仓库及 Git origin', {repositoryId: repo.id, path: repo.path});
+
+    }),
+    check('Temporal', () => inspectTemporal(address)),
+    check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})),
+    check('项目依赖', () => dependencyCheck(project, request)).then(report => ({...report, blocking: false})),
+  ]);
+  return {checkedAt: new Date().toISOString(), checks};
+}
+
+export async function inspectOperations(operations) {
+  const live = operations.filter(operation => operation.state === 'reserved' && operation.type !== 'writer');
+  const observations = [];
+  for (const [address, group] of Map.groupBy(live, operation => operation.address)) {
+    let connection;
+    try {
+      connection = await Connection.connect({address, connectTimeout: '5s'});
+      const client = new Client({connection});
+      for (const operation of group) {
+        try {
+          const handle = client.workflow.getHandle(operation.workflowId);
+          const info = await handle.describe();
+          const {events} = await client.workflow.getHandle(operation.workflowId, info.runId).fetchHistory();
+          const start = events[0]?.workflowExecutionStartedEventAttributes;
+          const data = start?.input?.payloads?.[0]?.data;
+          const binding = data && JSON.parse(Buffer.from(data).toString());
+          const digest = binding?.profileDigest ?? binding?.deliveries?.[0]?.input?.profileDigest;
+          if (start?.workflowType?.name !== operation.type || binding?.repository !== operation.repository ||
+              digest !== operation.profileDigest) continue;
+          let state = info.status.name === 'RUNNING' ? 'reserved' : 'done';
+          let publicationMerged;
+          if (info.status.name === 'COMPLETED' &&
+              ['parallelSliceCollection', 'slicePrDelivery'].includes(operation.type)) {
+            const result = await client.workflow.getHandle(operation.workflowId, info.runId).result();
+            if (operation.type === 'slicePrDelivery') publicationMerged = result.phase === 'merged';
+            else if (result.phase === 'ready-for-integration') state = 'awaiting-publication';
+          }
+          observations.push({...operation, runId: info.runId, state, ...(publicationMerged !== undefined && {publicationMerged})});
+        } catch (error) {
+          if (!(error instanceof WorkflowNotFoundError)) throw error;
+          // A missing receipt is still an admission; an operator can retry the same start.
+        }
+      }
+    } catch {
+      // Preserve outstanding operations when Temporal cannot confirm their outcome.
+    } finally { if (connection) await connection.close(); }
+  }
+  return observations;
+}
+
+export async function inspectProjectWriters(repository) {
+  const repo = await sourceRepo(repository, command);
+  return (await listActiveWriters(repo.path, repository)).map(writer => ({
+    id: writer.operationId, type: 'writer', state: 'held',
+    workflowId: writer.workflowId, workspaceIdentity: writer.workspaceIdentity, sliceId: writer.sliceId,
+  }));
+}

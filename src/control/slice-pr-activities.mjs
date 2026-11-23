@@ -9,7 +9,7 @@ import { observeSliceReport, reconcileFeedback, sendFeedback } from '../agents/o
 import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
 
-export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId}) {
+export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId, managed}) {
   const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration} = request;
   const byWorkflow = new Map(deliveries.map(delivery => [delivery.input.workflowId, delivery]));
   const sourceById = new Map(slices.map(slice => [slice.id, slice]));
@@ -47,7 +47,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
     const approvalDirectory = path.join(approvalRoot, wire.workflowId);
     if (await realpath(approvalDirectory) !== approvalDirectory) throw new Error('子 PR 人工决定目录已变化');
     const allowedPaths = wire.maxRepairs === 1 ? sourceById.get(delivery.id).allowedPaths : undefined;
-    return {project, workflowId: wire.workflowId, candidateSha, allowedPaths, workspaceIdentity: wire.workspaceIdentity,
+    return {project, managed, workflowId: wire.workflowId, candidateSha, allowedPaths, workspaceIdentity: wire.workspaceIdentity,
       worktreePath: targets.get(delivery.id).tree.path, sessionId: wire.sessionId, branch: wire.branch,
       approvalFile: path.join(approvalDirectory, 'approval.json'),
       source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: wire.sliceDelivery.slices}};

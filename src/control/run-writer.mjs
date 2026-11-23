@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseProject } from '../domain/project.mjs';
+import { admitProjectTask, finishProjectWriter } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 import { releaseWorkspaceWriter, startWorkspaceWriter, writerStatus, writerWorkspace } from '../agents/workspace-writer.mjs';
 
@@ -15,11 +17,17 @@ export async function runWriter(args) {
   if (JSON.stringify(project) !== JSON.stringify(checked)) throw new Error('核对工作树期间项目清单已变化');
   const owner = {workflowId, sliceId, operationId};
   if (action === 'status') return writerStatus(target);
-  if (action === 'release') return releaseWorkspaceWriter(target, owner);
+  const id = 'writer-' + createHash('sha256').update(JSON.stringify([identity, workflowId, sliceId, operationId])).digest('hex');
+  if (action === 'release') {
+    const result = await releaseWorkspaceWriter(target, owner);
+    if (['released', 'already-released'].includes(result.status)) await finishProjectWriter(checked, id);
+    return result;
+  }
   const brief = (await readFile(briefFile, 'utf8')).trim();
   if (!brief) throw new Error('需要非空切片简报');
   const prompt = [brief, '允许变更路径：' + checked.allowedPaths.join('、'),
     '任务 ' + workflowId + '，切片 ' + sliceId + '，本次启动标记 ' + operationId,
     '在当前树提交候选，最终回复末行写 XIESHU_CANDIDATE ' + workflowId + ' <完整SHA>。'].join('\n');
+  await admitProjectTask(checked, {id, type: 'writer', workflowId, workspaceIdentity: identity, sliceId, operationId});
   return startWorkspaceWriter(target, owner, prompt);
 }

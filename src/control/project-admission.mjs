@@ -1,0 +1,97 @@
+import { existsSync } from 'node:fs';
+import { projectDigest } from '../domain/project.mjs';
+import { isReadinessBlocker, projectHealth } from './project-health.mjs';
+import { openProjectStore, projectStorePath } from './project-store.mjs';
+
+function pinned(project) {
+  return {repositoryId: project.repositoryId, workflowBlob: project.workflowBlob};
+}
+
+/** Reserve an operation before any external start. The reservation survives lost
+ * start responses and is allowed to resume while the repository is paused. */
+export async function admitProjectTask(profile, operation, {filename, health = projectHealth} = {}) {
+  const storePath = filename ?? await projectStorePath({required: false});
+  if (!storePath || !existsSync(storePath)) return undefined;
+  const store = openProjectStore(storePath);
+  const repository = profile.repository;
+  const expectedDigest = projectDigest(profile);
+  const address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS;
+  function registered() {
+    const current = store.get(repository);
+    if (current && projectDigest(current.profile) !== expectedDigest) throw new Error('项目清单与已登记版本不符');
+    return current;
+  }
+  function known(current) {
+    const previous = store.operation(repository, operation.id);
+    if (!previous) return undefined;
+    if (previous.onboardPlan !== current.onboardPlan) throw new Error('原操作属于历史接入版本，请使用新的任务 ID');
+    if (previous.type !== operation.type || previous.address !== address) throw new Error('原操作的启动类型或 Temporal 地址不同');
+    if (current.state === 'removed' || current.state === 'removing' || (previous.state === 'done' && operation.type === 'writer')) {
+      throw new Error('该项目或写入操作已结束');
+    }
+    return previous;
+  }
+  function isContinuation(current) {
+    if (!['active', 'paused'].includes(current.state) || operation.type !== 'slicePrDelivery') return false;
+    const source = store.operation(repository, operation.sourceWorkflowId);
+    return source?.type === 'parallelSliceCollection' && source.onboardPlan === current.onboardPlan &&
+      source.address === address && (source.state === 'reserved' ||
+        (source.state === 'awaiting-publication' && source.runId === operation.sourceRunId));
+  }
+  const canStart = current => current.state === 'active' || isContinuation(current);
+  try {
+    const current = registered();
+    if (!current) return undefined;
+    const previous = known(current);
+    if (previous) return previous.managed;
+    if (!canStart(current)) {
+      throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
+    }
+    const snapshot = await health(current);
+    const result = store.transaction(() => {
+      const updated = registered();
+      if (updated?.onboardPlan !== current.onboardPlan || updated.workflowBlob !== current.workflowBlob) {
+        throw new Error('检查期间已登记项目发生变化');
+      }
+      const previous = known(updated);
+      if (previous) return previous.managed;
+      store.put({...updated, health: snapshot});
+      const blocked = snapshot.checks.find(item => isReadinessBlocker(item) &&
+        (operation.type !== 'writer' || item.name !== 'Temporal'));
+      if (!canStart(updated)) return {blocked: '项目已暂停接单'};
+      if (blocked && !isContinuation(updated)) return {blocked: blocked.name + '：' + blocked.detail};
+      const managed = pinned(updated);
+      store.putOperation(repository, {...operation, repository, managed, address, profileDigest: expectedDigest,
+        onboardPlan: current.onboardPlan, state: 'reserved'});
+      return managed;
+    });
+    if (result.blocked) throw new Error(result.blocked);
+    return result;
+  } finally { store.close(); }
+}
+
+export async function finishProjectWriter(profile, id) {
+  const filename = await projectStorePath({required: false});
+  if (!filename || !existsSync(filename)) return;
+  const store = openProjectStore(filename);
+  try {
+    store.transaction(() => {
+      const row = store.operation(profile.repository, id);
+      if (row?.type === 'writer') store.putOperation(profile.repository, {...row, state: 'done'});
+    });
+  } finally { store.close(); }
+}
+
+export async function managedProjectPin(profile, operationId) {
+  const filename = await projectStorePath({required: false});
+  if (!filename || !existsSync(filename)) return undefined;
+  const store = openProjectStore(filename);
+  try {
+    const row = store.operation(profile.repository, operationId);
+    if (!row) return undefined;
+    if (row.profileDigest !== projectDigest(profile) || row.address !== process.env.TEMPORAL_ADDRESS) {
+      throw new Error('需使用原项目清单及 Temporal 地址续办');
+    }
+    return row.managed;
+  } finally { store.close(); }
+}

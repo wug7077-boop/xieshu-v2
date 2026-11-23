@@ -7,6 +7,7 @@ import { NativeConnection, Worker } from '@temporalio/worker';
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { readProject } from './read-project.mjs';
+import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -23,7 +24,11 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
   if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
     throw new Error('状态和人工决定目录必须位于候选工作区之外');
   }
+  const managed = childRunId ? await managedProjectPin(project, id + '-intake') :
+    await admitProjectTask(project, {id, workflowId: id, type: 'autoSinglePr'});
+  delete process.env.XIESHU_MANAGED_PROJECT;
   Object.assign(process.env,{
+    ...(managed && {XIESHU_MANAGED_PROJECT: JSON.stringify(managed)}),
     XIESHU_WRITER_BINDING:JSON.stringify(writerBinding),
     XIESHU_PROJECT_SNAPSHOT:JSON.stringify(project),
     PILOT_WORKFLOW_ID:id,PILOT_BRANCH:input.branch,PILOT_WORKTREE:tree.path,PILOT_WORKSPACE_ID:input.workspaceIdentity,

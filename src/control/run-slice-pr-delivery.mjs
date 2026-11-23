@@ -10,6 +10,7 @@ import { command } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { parseProject, projectDigest } from '../domain/project.mjs';
+import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 import { decodePayload, loadSliceDeliverySource } from './slice-delivery-source.mjs';
 import { slicePrActivities } from './slice-pr-activities.mjs';
@@ -112,6 +113,8 @@ export async function runSlicePrDelivery(args) {
     const client = new Client({connection});
     const configured = await prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath, integrationIdentity, integrationBase});
     const {workflowId} = configured.request;
+    const managed = await admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'slicePrDelivery',
+      sourceWorkflowId, sourceRunId});
     const taskQueue = 'xieshu-v2-slice-pr/' + workflowId;
     const started = await client.workflow.start('slicePrDelivery', {
       workflowId, taskQueue, args: [configured.request],
@@ -143,7 +146,7 @@ export async function runSlicePrDelivery(args) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/slice-pr-delivery.ts', import.meta.url)),
-      activities: slicePrActivities({...configured, client, handle, runId}),
+      activities: slicePrActivities({...configured, client, handle, runId, managed}),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

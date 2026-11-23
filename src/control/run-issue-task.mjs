@@ -11,6 +11,7 @@ import { parseProject, projectDigest } from '../domain/project.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
 import { readProject } from './read-project.mjs';
+import { admitProjectTask } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 
@@ -25,13 +26,14 @@ async function findRegistration(client, id) {
   }
 }
 
-async function register(client, binding) {
+async function register(client, binding, admit) {
   const id = binding.workflowId + '-intake';
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
   let resumed = true;
   if (!handle) {
     const issueTitle = await openIssueTitle(binding.repository, binding.issue, {verifyRepository: true});
+    await admit();
     try {
       const started = await client.workflow.start('issueTaskIntake', {
         workflowId: id, taskQueue, args: [{...binding, issueTitle}], workflowIdReusePolicy: 'REJECT_DUPLICATE',
@@ -53,6 +55,7 @@ async function register(client, binding) {
       !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
+  if (resumed) await admit();
   return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId};
 }
 
@@ -102,6 +105,8 @@ export async function runIssueTask(issue, filename) {
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const repositoryKey = createHash('sha256').update(project.repository.toLowerCase()).digest('hex').slice(0, 24);
   const workflowId = 'issue-' + issue + '-' + repositoryKey;
+  const intakeId = workflowId + '-intake';
+  const admit = () => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'});
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
   const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,
@@ -111,7 +116,7 @@ export async function runIssueTask(issue, filename) {
   let native;
   try {
     const client = new Client({connection});
-    const {handle, request, taskQueue, resumed, runId} = await register(client, binding);
+    const {handle, request, taskQueue, resumed, runId} = await register(client, binding, admit);
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));

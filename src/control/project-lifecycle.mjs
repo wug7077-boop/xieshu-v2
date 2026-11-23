@@ -1,0 +1,316 @@
+import { createHash } from 'node:crypto';
+import { parseProject, projectDigest } from '../domain/project.mjs';
+import { api } from '../github/api.mjs';
+import { inspectWorkflow, observeProject, proveCandidate } from '../github/project-checks.mjs';
+import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
+import { inspectOperations, inspectProjectWriters, inspectWiring, isReadinessBlocker, projectHealth } from './project-health.mjs';
+
+const fail = message => { throw new Error(message); };
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const textOf = profile => JSON.stringify(profile, null, 2) + '\n';
+const held = operation => operation.state !== 'done';
+const matches = (left, right) => left.toLowerCase() === right.toLowerCase();
+
+function workflowTemplate(profile, nodeVersion) {
+  if (!/^\d{2}(?:\.\d+){0,2}$/.test(nodeVersion)) fail('请指定生成 CI 使用的 Node.js 版本');
+  return [
+    'name: Xieshu delivery checks',
+    'on:',
+    '  pull_request:',
+    '    branches: [' + JSON.stringify(profile.baseBranch) + ']',
+    'permissions:',
+    '  contents: read',
+    'jobs:',
+    '  required:',
+    '    name: ' + JSON.stringify(profile.job),
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: actions/checkout@v4',
+    '      - uses: actions/setup-node@v4',
+    '        with:',
+    '          node-version: ' + JSON.stringify(nodeVersion),
+    '      - run: npm ci --ignore-scripts',
+    '      - run: npm test',
+    '',
+  ].join('\n');
+}
+
+function changeFor(repository, repositoryId, baseBranch, baseSha, path, original, after) {
+  return {repository, repositoryId, baseBranch, baseSha, path, before: original?.sha ?? null, after};
+}
+
+export function projectLifecycle(store, {request = api, readOperations = inspectOperations, readWriters = inspectProjectWriters, health = projectHealth,
+  submit = submitProjectChange, readChange = readProjectChange, maxAgeMs = 30 * 60 * 1000} = {}) {
+  function requireProject(repository) {
+    const project = store.get(repository);
+    if (!project) fail('项目尚未登记');
+    return project;
+  }
+  function rememberPlan(plan) {
+    const result = {...plan, id: hash(plan)};
+    store.putPlan(result);
+    return result;
+  }
+
+  async function planOnboard(profileInput, {nodeVersion, control, dependencyWorkflow} = {}) {
+    const profile = parseProject(profileInput);
+    const observed = await observeProject(profile, request);
+    const {repo, baseSha, file} = observed;
+    if (repo.archived || repo.disabled) fail('目标仓库已归档或停用');
+    if (dependencyWorkflow) parseProject({...profile, workflow: dependencyWorkflow});
+    let workflowChange;
+    let profileChange;
+    if (file) {
+      const invalid = inspectWorkflow(file.text, profile);
+      if (invalid) fail(invalid + '；请先在目标项目修正 CI');
+    } else {
+      if (!nodeVersion) fail('没有可复用的 workflow；请指定 --node-version 生成 npm 引导 CI');
+      const [pkg, lock] = await Promise.all(['package.json', 'package-lock.json'].map(path =>
+        readRepoFile(profile.repository, path, baseSha, request)));
+      if (!pkg || !lock || typeof JSON.parse(pkg.text).scripts?.test !== 'string') {
+        fail('npm 引导 CI 需要基线已有 package-lock.json 和 npm test');
+      }
+      workflowChange = changeFor(profile.repository, repo.id, profile.baseBranch, baseSha, workflowPath(profile), null,
+        workflowTemplate(profile, nodeVersion));
+    }
+    if (control) {
+      const target = parseProject({...profile, repository: control.repository, baseBranch: control.branch});
+      const info = await repositoryInfo(target.repository, request);
+      if (!Number.isSafeInteger(info.id) || !info.full_name || !matches(info.full_name, target.repository) || info.archived || info.disabled) fail('控制仓身份不符或已停用');
+      const tip = await refTip(target.repository, target.baseBranch, request);
+      if (!tip) fail('控制仓分支不可读');
+      const path = 'profiles/managed/' + profile.repository.toLowerCase() + '.json';
+      const original = await readRepoFile(target.repository, path, tip, request);
+      let reusable;
+      try { reusable = original && projectDigest(JSON.parse(original.text)) === projectDigest(profile); }
+      catch { reusable = false; }
+      if (original && !reusable) fail('控制仓已有不同项目清单，请先人工核对');
+      profileChange = changeFor(target.repository, info.id, target.baseBranch, tip, path, original, original ? original.text : textOf(profile));
+    }
+    const current = store.get(profile.repository);
+    return rememberPlan({kind: 'onboard', profile, repositoryId: repo.id, targetBase: baseSha,
+      ...(current?.state === 'removed' && {afterOffboardPlan: current.offboardPlan}),
+      workflowBlob: file?.sha ?? null, ...(workflowChange && {workflowChange}),
+      ...(profileChange && {profileChange}), ...(dependencyWorkflow && {dependencyWorkflow})});
+  }
+
+  async function updateOperations(repository) {
+    const observations = await readOperations(store.operations(repository));
+    store.transaction(() => {
+      for (const operation of observations) {
+        if (store.operation(repository, operation.id)?.state === 'reserved') store.putOperation(repository, operation);
+      }
+      const rows = store.operations(repository);
+      for (const operation of rows.filter(row => row.state === 'awaiting-publication')) {
+        const publication = rows.find(row => row.type === 'slicePrDelivery' && row.state === 'done' &&
+          row.publicationMerged === true && row.sourceWorkflowId === operation.workflowId &&
+          row.sourceRunId === operation.runId);
+        if (publication) store.putOperation(repository, {...operation, state: 'done', publication: publication.workflowId});
+      }
+    });
+    const operations = store.operations(repository).filter(held);
+    let writers;
+    try {
+      writers = (await readWriters(repository)).filter(writer => !operations.some(row =>
+        row.type === 'writer' && row.operationId === writer.id && row.workspaceIdentity === writer.workspaceIdentity));
+    } catch {
+      writers = [{id: 'writer-inventory', type: 'writer', state: 'unknown', workflowId: null}];
+    }
+    store.transaction(() => {
+      const row = requireProject(repository);
+      store.put({...row, writers});
+    });
+    return [...operations, ...writers];
+  }
+
+  async function planOffboard(repository) {
+    const project = requireProject(repository);
+    if (project.state !== 'paused') fail('请先暂停接单');
+    if ((await updateOperations(repository)).length) fail('仍有在途任务、待发布切片或工作树写入占用');
+    const changes = [];
+    const retained = [];
+    for (const change of [project.workflowChange, project.profileChange].filter(Boolean)) {
+      const tip = await refTip(change.repository, change.baseBranch, request);
+      if (!tip) fail('待清理文件的目标分支不可读');
+      const original = await readRepoFile(change.repository, change.path, tip, request);
+      if (!original) continue;
+      if (change.before !== null || original.text !== change.after) {
+        retained.push({repository: change.repository, path: change.path, sha: original.sha});
+      } else {
+        changes.push(changeFor(change.repository, change.repositoryId, change.baseBranch, tip, change.path, original, null));
+      }
+    }
+    if (!project.workflowChange) retained.push({repository, path: workflowPath(project.profile), reason: 'reused'});
+    return rememberPlan({kind: 'offboard', profile: project.profile, fromPlan: project.onboardPlan, changes, retained});
+  }
+
+  async function inspectRemoval(change, id) {
+    const receipt = await readChange(change, id, request);
+    // A pending PR can still be merged. Keep it open for operator resolution.
+    if (receipt?.state === 'open') return {receipt, complete: false};
+    const tip = await refTip(change.repository, change.baseBranch, request);
+    if (!tip) fail('待清理文件的目标分支不可读');
+    const file = await readRepoFile(change.repository, change.path, tip, request);
+    if (!file) return {receipt, complete: true};
+    if (file.sha !== change.before) {
+      return {receipt, complete: true, retained: {repository: change.repository, path: change.path,
+        sha: file.sha, reason: 'changed-after-plan'}};
+    }
+    return {receipt: receipt ?? await submit(change, id, request), complete: false};
+  }
+
+  async function apply(id, expectedRepository) {
+    const plan = store.plan(id);
+    if (!plan) fail('需要先生成计划并确认完整计划 ID');
+    const repository = plan.profile.repository;
+    if (expectedRepository && !matches(repository, expectedRepository)) fail('确认的仓库与原计划不符');
+    if (plan.kind === 'offboard') await updateOperations(repository);
+    const initial = store.transaction(() => {
+      const current = store.get(repository);
+      if (plan.kind === 'onboard') {
+        if (current?.onboardPlan === id) return current;
+        if (current && (current.state !== 'removed' || current.offboardPlan !== plan.afterOffboardPlan)) {
+          fail('该仓库已有接入计划，需沿原计划继续');
+        }
+        const row = {profile: plan.profile, repositoryId: plan.repositoryId, state: 'installing',
+          onboardPlan: id, receipts: [], previousPlans: current ? [...(current.previousPlans ?? []), current.onboardPlan, current.offboardPlan] : [],
+          workflowBlob: plan.workflowBlob, workflowChange: plan.workflowChange,
+          profileChange: plan.profileChange, dependencyWorkflow: plan.dependencyWorkflow};
+        store.put(row);
+        return row;
+      }
+      if (current?.offboardPlan === id) return current;
+      if (current?.state !== 'paused' || current.onboardPlan !== plan.fromPlan ||
+          (store.operations(repository).some(held) || current.writers?.length)) fail('退出计划已失效或项目尚未排空');
+      const row = {...current, state: 'removing', offboardPlan: id, removalReceipts: [], retained: plan.retained};
+      store.put(row);
+      return row;
+    });
+    if (plan.kind === 'onboard' && initial.state !== 'installing' || plan.kind === 'offboard' && initial.state === 'removed') {
+      return initial;
+    }
+    const changes = plan.kind === 'offboard' ? plan.changes :
+      [plan.workflowChange, plan.profileChange].filter(change => change?.before === null);
+    const offboarding = plan.kind === 'offboard';
+    const receiptsField = offboarding ? 'removalReceipts' : 'receipts';
+    let complete = true;
+    for (const change of changes) {
+      const observation = offboarding ? await inspectRemoval(change, id) : {
+        receipt: initial.installSubmitted ? await readChange(change, id, request) : await submit(change, id, request),
+      };
+      const {receipt, retained} = observation;
+      if (!receipt && !observation.complete) fail('管理 PR 回执暂不可读，请稍后核对');
+      if (!observation.complete) complete = false;
+      store.transaction(() => {
+        const row = requireProject(repository);
+        const next = {...row};
+        if (receipt) {
+          const others = row[receiptsField].filter(item => item.repository !== receipt.repository || item.path !== receipt.path);
+          next[receiptsField] = [...others, receipt];
+        }
+        if (retained) {
+          const others = row.retained.filter(item => item.repository !== retained.repository || item.path !== retained.path);
+          next.retained = [...others, retained];
+        }
+        store.put(next);
+      });
+    }
+    store.transaction(() => {
+      const row = requireProject(repository);
+      if (!offboarding && row.onboardPlan === id) store.put({...row, installSubmitted: true});
+      if (offboarding && complete && row.offboardPlan === id && row.state === 'removing') {
+        store.put({...row, state: 'removed', removedAt: new Date().toISOString()});
+      }
+    });
+    return requireProject(repository);
+  }
+
+  async function doctor(repository) {
+    const project = requireProject(repository);
+    const outstanding = await updateOperations(repository);
+    const snapshot = project.state === 'removed' ? {checkedAt: new Date().toISOString(), checks: []} :
+      await health(project, {request});
+    store.transaction(() => {
+      const row = requireProject(repository);
+      if (row.onboardPlan === project.onboardPlan) store.put({...row, health: snapshot});
+    });
+    return {project: requireProject(repository), outstanding};
+  }
+
+  async function verify(repository, pr, sha) {
+    const project = requireProject(repository);
+    if (!['installing', 'active', 'paused'].includes(project.state)) fail('当前项目阶段不能接入');
+    const {report, observed} = await inspectWiring(project, request);
+    if (report.status !== 'pass') fail(report.detail);
+    if (project.workflowChange && observed.file.text !== project.workflowChange.after) fail('目标分支 CI 与已确认的计划不同');
+    const changes = [project.workflowChange, project.profileChange].filter(change => change?.before === null);
+    const receipts = await Promise.all(changes.map(change => readChange(change, project.onboardPlan, request)));
+    if (receipts.some(receipt => receipt?.state !== 'merged')) fail('引导 PR 尚未由维护者合入');
+    const evidence = await proveCandidate(project.profile, pr, sha, request);
+    if (evidence.status !== 'passed' || evidence.workflowBlob !== observed.file.sha) {
+      fail('接入 PR 还没有对应完整 SHA 的指定 job 成功证据，或该 PR 使用了不同版本的 workflow');
+    }
+    const snapshot = await health({...project, workflowBlob: observed.file.sha}, {request});
+    if (snapshot.checks.some(isReadinessBlocker)) {
+      store.transaction(() => {
+        const row = requireProject(repository);
+        if (row.onboardPlan === project.onboardPlan) store.put({...row, health: snapshot});
+      });
+      fail('流程配合检查未通过，请用 doctor 查看详情');
+    }
+    return store.transaction(() => {
+      const row = requireProject(repository);
+      if (row.onboardPlan !== project.onboardPlan || row.state !== project.state) fail('核对期间项目状态已变化');
+      const next = {...row, state: 'active', receipts, evidence: {...evidence, verifiedAt: snapshot.checkedAt}, health: snapshot,
+        workflowBlob: observed.file.sha};
+      store.put(next);
+      return next;
+    });
+  }
+
+  async function pause(repository) {
+    const project = requireProject(repository);
+    let receipts = project.receipts;
+    if (project.state === 'installing') {
+      if (!project.installSubmitted) fail('接入写入仍待确认，先用原计划核对回执');
+      const changes = [project.workflowChange, project.profileChange].filter(change => change?.before === null);
+      receipts = await Promise.all(changes.map(change => readChange(change, project.onboardPlan, request)));
+      if (receipts.some(receipt => !['merged', 'closed'].includes(receipt?.state))) {
+        fail('引导 PR 仍开放或待核对，先在 GitHub 结束该 PR');
+      }
+    }
+    return store.transaction(() => {
+      const row = requireProject(repository);
+      if (!['active', 'installing', 'paused'].includes(row.state) || row.onboardPlan !== project.onboardPlan ||
+          row.state !== project.state) fail('项目状态已变化，重新核对后再暂停');
+      const result = {...row, state: 'paused', ...(project.state === 'installing' && {receipts})};
+      store.put(result);
+      return result;
+    });
+  }
+
+  function discardSlices(repository, workflowId, runId) {
+    return store.transaction(() => {
+      if (requireProject(repository).state !== 'paused') fail('请先暂停项目');
+      const rows = store.operations(repository);
+      const item = rows.find(operation => operation.type === 'parallelSliceCollection' &&
+        operation.workflowId === workflowId && operation.runId === runId && operation.state === 'awaiting-publication');
+      if (!item || rows.some(operation => operation.sourceWorkflowId === workflowId && operation.sourceRunId === runId && held(operation))) {
+        fail('找不到可放弃的待发布收集 Run，或对应发布仍在途');
+      }
+      store.putOperation(repository, {...item, state: 'done', discarded: true});
+      return {workflowId, runId, state: 'discarded'};
+    });
+  }
+
+  function list(repository) {
+    const rows = repository ? [requireProject(repository)] : store.projects();
+    return rows.map(project => {
+      const repo = project.profile.repository;
+      const health = project.health;
+      return {project, profileDigest: projectDigest(project.profile), stale: !health || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
+        outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo)};
+    });
+  }
+  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations};
+}

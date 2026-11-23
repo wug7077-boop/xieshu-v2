@@ -9,7 +9,7 @@ export async function run(program, args, cwd) {
 }
 
 export function api(repository, endpoint, ...args) {
-  return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}/${endpoint}`, ...args]).then(JSON.parse);
+  return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}${endpoint ? "/" + endpoint : ""}`, ...args]).then(JSON.parse);
 }
 
 export async function openIssueTitle(repository, issue, { verifyRepository = false } = {}) {
