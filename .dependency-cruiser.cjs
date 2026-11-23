@@ -41,6 +41,17 @@ module.exports = {
         '^packages/experiment-(records|runner)/', '^bin/experiment\\.mjs$',
       ] },
     },
+    {
+      name: 'ci-panorama-read-only',
+      severity: 'error',
+      comment: 'CI 全景只经 gh CLI 读取 Actions；不引用交付适配器、其他插件或入口脚本。',
+      from: { path: '^packages/ci-panorama/' },
+      to: { reachable: true, path: [
+        deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
+        '^packages/experiment-(records|runner|workbench)/',
+        '^bin/(experiment|run-task|delivery)\\.mjs$',
+      ] },
+    },
   ],
   options: { doNotFollow: { path: '(^|/)node_modules/' } },
 };

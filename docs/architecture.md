@@ -59,7 +59,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 可信清单读取器解析配置和目标工作树的真实路径，并验证二者隔离，再把文件内容交给 `parseProject`。领域规则单独加载时只需要显式数据和确定性计算，如 `projectDigest` 的 SHA-256。[控制端读取器](../src/control/read-project.mjs) · [领域规则](../src/domain/project.mjs)
 
-每个 PR 运行 `npm run check:architecture`。检查覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现，以及只读记录服务到试验启动或交付写入。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../.dependency-cruiser.cjs) · [越界反例](../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
+每个 PR 运行 `npm run check:architecture`。检查覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现、只读记录服务到试验启动或交付写入，以及 CI 全景插件到交付适配器或仓库写入通道。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../.dependency-cruiser.cjs) · [越界反例](../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
 
 ## 旧仓仍可复用的业务规则
 
