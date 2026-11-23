@@ -355,14 +355,21 @@ function splitRepairTrace(history, observation) {
     row.input[1]?.pr === b.pr && row.input[1]?.checkUrl === checkUrl && row.input[0]?.sessionId === repair?.feedback.sessionId &&
     row.output?.messageId === repair?.feedback.messageId);
   const resumed = cli.find(entry => entry.step === 'restarted');
+  const resumedApproval = cli.find(entry => entry.step === 'restarted-after-repair');
+  const [sent] = transportWrites('feedback-send');
+  const scopeRejected = [...runs[1].events.values()].find(event =>
+    event.activityTaskFailedEventAttributes?.failure?.message?.includes('超出受信任 allowlist'));
   const refusal = cli.find(entry => entry.step === 'split-repair-B-old' && entry.exitCode > 0);
   const aMerge = activity(runs[0].events, a.points?.merge);
   const bPublish = activity(runs[1].events, b.points?.published);
   const bCheck = activity(runs[1].events, b.points?.ci);
   const bMerge = activity(runs[1].events, b.points?.merge);
   const approved = payload(runs[1].events.get(String(b.points?.approval))?.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.args);
-  requireProof(feedback && report.feedbackSends === 1 && aMerge.output?.mergeSha === a.mergeSha &&
-    resumed?.runId === report.runId && resumed.workflowId === report.workflowId && resumed.exitCode === 0 &&
+  requireProof(feedback && report.feedbackSends === 1 && transportWrites('feedback-send').length === 1 &&
+    sent.sessionId === repair.feedback.sessionId && sent.messageId === repair.feedback.messageId &&
+    sent.sliceId === b.id && scopeRejected && aMerge.output?.mergeSha === a.mergeSha &&
+    resumed?.runId === report.runId && resumed.workflowId === report.workflowId && resumed.signal === 'SIGKILL' &&
+    resumedApproval?.runId === report.runId && resumedApproval.workflowId === report.workflowId && resumedApproval.exitCode === 0 &&
     repair.restart.sameRun && repair.restart.feedbackSends === 1 && repair.restart.push === 2 && repair.restart.post === 2 && repair.restart.put === 1 &&
     refusal && b.phase === 'merged' && repair.fixedSha === b.sha && b.sha !== b.initialSha &&
     bPublish.name === 'publishCandidate' && bPublish.input[2]?.pr === b.pr && bPublish.input[2]?.previousSha === b.initialSha &&
@@ -373,16 +380,19 @@ function splitRepairTrace(history, observation) {
     '原切片反馈、重启、修复、CI 或批准证据不符');
   steps.push(
     step(bEvent(feedback), 'pattern', 'split-repair-feedback', '反馈送达 B 的原会话', 'sent',
-      '反馈绑定失败 SHA、原 PR 和 CI 链接。传输账本只记录一次发送。', bDetails, {checkUrl, feedbackSends:1}),
+      '反馈绑定失败 SHA、原 PR 和 CI 链接。传输账本只记录一次发送。', bDetails, {checkUrl, feedbackSends:1},
+      {sourceRefs:[ref(transport, 'transport', sent)]}),
     step(aEvent(a.points.merge), 'domain', 'split-repair-sibling-merged', 'A 独立合并', 'merged',
       'A 走自己的 CI、批准和合并。B 的子 Run 继续等待修复。', {pr:a.pr, candidateSha:a.sha}, {mergeSha:a.mergeSha}),
+    step(bEvent(id(scopeRejected)), 'domain', 'split-repair-scope', '拒绝越过 B 路径的修复', 'rejected',
+      '该回报包含 A 的文件。Git 远端仍保留 B 的原候选。', {pr:b.pr, candidateSha:repair.outOfScope}, {accepted:false}),
     step(ref(cli, 'cli', resumed), 'engine', 'split-repair-resumed', '重启后继续等待 B', 'resumed',
       '原父子 Run 接续。重启没有增加推送、建 PR、合并或反馈发送。', bDetails, repair.restart),
     step(bEvent(b.points.published), 'domain', 'split-repair-updated', '修复 SHA 更新 B 的原 PR', 'published',
       '对照当前目标分支检查原切片允许路径，保留失败 SHA 为祖先。', bDetails, {candidateSha:b.sha}),
     step(bEvent(b.points.ci), 'domain', 'split-repair-checked', 'B 的修复通过 CI', 'ci-passed',
       '重新核对原 PR 上的新候选。旧 SHA 的批准请求被拒绝。', {pr:b.pr, candidateSha:b.sha}, {checkUrl:bCheck.output.checkUrl},
-      {sourceRefs:[ref(cli, 'cli', refusal)]}),
+      {sourceRefs:[ref(cli, 'cli', resumedApproval), ref(cli, 'cli', refusal)]}),
     step(bEvent(b.points.approval), 'domain', 'split-repair-approved', '仅接受 B 的新 SHA 批准', 'accepted',
       '同一个 PR 以修复后的完整 SHA 重新取得批准。', {pr:b.pr, candidateSha:b.sha}, {decisionId:approved.decisionId}),
     step(bEvent(b.points.merge), 'pattern', 'split-repair-merged', '回读 B 的合并回执', 'merged',
@@ -413,7 +423,8 @@ export function slicePrExternalEvidence(observation, key) {
   const row = (source === 'approval' ? observation?.report?.wrongApprovals : observation?.[source])?.[Number(ordinal) - 1];
   if (!row) return null;
   const keys = source === 'cli' ? ['step', 'worker', 'workflowId', 'runId', 'signal']
-    : source === 'approval' ? ['workflowId', 'decisionId'] : ['action', 'method', 'branch'];
+    : source === 'approval' ? ['workflowId', 'decisionId']
+    : row.action === 'feedback-send' ? ['action', 'sliceId', 'sessionId', 'messageId'] : ['action', 'method', 'branch'];
   const fields = Object.fromEntries(Object.entries(pick(row, keys)).filter(([, value]) => token(value)));
   if (Number.isSafeInteger(row.exitCode)) fields.exitCode = row.exitCode;
   if (prNumber(row.pr)) fields.pr = row.pr;

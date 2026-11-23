@@ -224,6 +224,7 @@ async function measure(label, revision, driverFiles) {
       }
       const comparable = Object.values(side.scenarios).filter(row => row.verdict !== 'unavailable');
       const checksPassed = comparable.every(row => {
+        if (row.scenario === 'slice-pr-split-repair' && label === 'candidate' && row.phase !== 'merged') return false;
         if (row.scenario === writerScenario)
           return row.evidenceSource === 'writer-ledger' ? row.verdict === 'passed' :
             label === 'base' && row.evidenceSource === 'writer-cli' && row.verdict === 'writer-unsupported';

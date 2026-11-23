@@ -134,11 +134,11 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
       ({id, workspaceIdentity, branch:binding.branch, baseSha, sha:candidate.sha})),
   } : {status:'unsupported', completedEventId:null, slices:[]};
   const common = {mode, repository, controllerCommit, sourceWorkflowId, sourceRunId, source};
-  const persist = async (report, history = null, children = []) => {
+  const persist = async (report, history = null, children = [], feedback = []) => {
     await Promise.all([
       evidence('report', report), evidence('history', history), evidence('children', children),
       evidence('cli', cli), evidence('collection-history', sourceHistory),
-      calls().then(rows => evidence('transport', rows)),
+      calls().then(rows => evidence('transport', [...rows, ...feedback])),
     ]);
     console.log(JSON.stringify({scenario:'slice-pr-' + mode, status:report.status, workflowId:report.workflowId,
       runId:report.runId, writeCounts:report.writeCounts, points:report.points}));
@@ -432,6 +432,7 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
   const originalSession = {sessionId: sourceB.binding.sessionId};
 
   let restarted;
+  let awaitingApproval;
   let repair;
   let bApproval;
   if (bFailed.phase === 'awaiting-repair-candidate') {
@@ -476,6 +477,13 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
     const fixed = await waitState(b, ['awaiting-approval'], restarted);
     assert.equal(fixed.pr, b.pr);
     assert.equal(fixed.sha, fixedSha);
+    assert.equal((await terminate(restarted.child)).signal, 'SIGKILL');
+    await restarted.complete();
+    awaitingApproval = await invoke('restarted-after-repair', 'task', argsFor('split'));
+    assert.deepEqual(await waitFor('the original publication with a repaired candidate', () => awaitingApproval.receipt(), awaitingApproval), receipt);
+    const restored = await waitState(b, ['awaiting-approval'], awaitingApproval);
+    assert.equal(restored.pr, b.pr);
+    assert.equal(restored.sha, fixedSha);
     await decision(b, b.sha, false);
     assert.deepEqual(countWrites(await calls()), {push:3, post:2, put:1});
     assert.equal((await handle.query('slicePrStatus')).phase, 'delivering');
@@ -491,7 +499,7 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
   const result = await handle.result({followRuns:false});
   assert.equal(result.phase, repair ? 'merged' : 'needs-attention');
   assert.equal(bResult.phase, repair ? 'merged' : 'repair-budget-exhausted');
-  assert.equal((await (restarted ?? publish).complete()).exitCode, 0);
+  assert.equal((await (awaitingApproval ?? publish).complete()).exitCode, 0);
   const history = await handle.fetchHistory();
   const children = await Promise.all([a, b].map(async ({id, workflowId, runId, run}, index) =>
     ({id, workflowId, runId, result: index === 0 ? aResult : bResult, history:await run.fetchHistory()})));
@@ -512,9 +520,11 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
   assert.deepEqual(bMerges.map(row => row.requestedSha), repair ? [repair.fixedSha] : []);
   const remoteMain = await git(root, '--git-dir', remote, 'rev-parse', 'refs/heads/main');
   assert.equal(remoteMain, repair ? bResult.mergeSha : aResult.mergeSha);
-  const feedbackSends = (await feedbacks()).length;
+  const sent = (await feedbacks()).map(({action, sliceId, sessionId, messageId}) =>
+    ({action, sliceId, sessionId, messageId, ok:true}));
+  const feedbackSends = sent.length;
   assert.equal(feedbackSends, repair ? 1 : 0);
   assert.equal((await orcaLedger()).filter(row => row.action === 'launch').length, 2);
   await persist({...common, status:repair ? 'passed' : 'repair-blocked', workflowId:receipt.workflowId, runId:receipt.runId,
-    writeCounts, deliveries, result, remoteMain, repair, feedbackSends}, history, children);
+    writeCounts, deliveries, result, remoteMain, repair, feedbackSends}, history, children, sent);
 }
