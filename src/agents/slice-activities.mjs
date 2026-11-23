@@ -42,7 +42,11 @@ export function sliceActivities({request, project, runId, plans, targets}) {
 
       const plan = plans.get(slice.id);
       const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId};
-      const prompt = [plan.brief, '允许变更路径：' + plan.allowedPaths.join('、'),
+      const issueContext = request.issue === undefined ? [] : [
+        '父工单 https://github.com/' + request.repository + '/issues/' + request.issue + '。',
+        '按已确认的切片简报实施，提交以普通引用关联父工单。父工单由操作员整体验收后关闭。',
+      ];
+      const prompt = [...issueContext, plan.brief, '允许变更路径：' + plan.allowedPaths.join('、'),
         '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
         '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
           owner.workflowId + '/' + owner.sliceId + ' <完整SHA>。'].join('\n');

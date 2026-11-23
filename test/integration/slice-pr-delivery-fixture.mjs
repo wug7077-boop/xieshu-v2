@@ -69,7 +69,7 @@ async function setupTransport({root, env, sourcePlan, sourceReport, trees, failF
   await Promise.all([mkdir(bin), mkdir(pullsPath)]);
   await Promise.all([
     writeFile(nativeFile, JSON.stringify({...native, trees: [...native.trees, integration]})),
-    writeFile(config, JSON.stringify({repository: sourceReport.repository, remote, ledger, pullsPath, numbers, failedSha})),
+    writeFile(config, JSON.stringify({repository: sourceReport.repository, issue: sourceReport.issue, remote, ledger, pullsPath, numbers, failedSha})),
     copyFile(new URL('./slice-pr-delivery-gh.cjs', import.meta.url), path.join(bin, 'gh')),
     writeFile(path.join(bin, 'git'), gitShim),
     writeFile(ledger, ''),
@@ -127,13 +127,13 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   const evidence = (name, data) => writeFile(path.join(output, name + '.json'), JSON.stringify(data, null, 2) + '\n');
   const calls = async () => parseLines(await readFile(transport.ledger, 'utf8'));
   const cli = [];
-  const {repository, controllerCommit, workflowId:sourceWorkflowId, runId:sourceRunId = null} = sourceReport;
+  const {repository, controllerCommit, issue, workflowId:sourceWorkflowId, runId:sourceRunId = null} = sourceReport;
   const source = sourceReport.status === 'passed' ? {
     status:'passed', completedEventId:sourceReport.points.completed,
     slices:sourceReport.result.slices.map(({id, workspaceIdentity, baseSha, binding, candidate}) =>
       ({id, workspaceIdentity, branch:binding.branch, baseSha, sha:candidate.sha})),
   } : {status:'unsupported', completedEventId:null, slices:[]};
-  const common = {mode, repository, controllerCommit, sourceWorkflowId, sourceRunId, source};
+  const common = {mode, repository, controllerCommit, sourceWorkflowId, sourceRunId, source, ...(issue !== undefined && {issue})};
   const persist = async (report, history = null, children = [], feedback = []) => {
     await Promise.all([
       evidence('report', report), evidence('history', history), evidence('children', children),
@@ -321,6 +321,14 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
     assert.equal(result.sha, sha);
     assert.match(result.mergeSha, shaPattern);
     const history = await childHandle.fetchHistory();
+    if (issue !== undefined) {
+      const {stdout} = await run('gh', ['api', '--hostname', 'github.com', 'repos/' + repository + '/issues/' + issue],
+        {env: transport.env});
+      assert.equal(JSON.parse(stdout).state, 'open');
+      const childInput = value(history.events[0].workflowExecutionStartedEventAttributes.input);
+      assert.equal(childInput.sliceDelivery.issue, issue);
+      assert.equal(childInput.issue, undefined);
+    }
     childHistories.push({id, workflowId:childId, runId:childRun, history, result});
     deliveries.push({...child, mergeSha:result.mergeSha, approval,
       points:childPoints(history, {...child, mergeSha:result.mergeSha, approval})});
@@ -334,6 +342,7 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   const started = history.events[0];
   const ended = history.events.at(-1);
   assert.ok(started.workflowExecutionStartedEventAttributes && ended.workflowExecutionCompletedEventAttributes);
+  if (issue !== undefined) assert.equal(value(started.workflowExecutionStartedEventAttributes.input).issue, issue);
   const childStarts = history.events.flatMap(event => {
     const execution = event.childWorkflowExecutionStartedEventAttributes?.workflowExecution;
     return execution ? [{workflowId:execution.workflowId, runId:execution.runId, eventId:eventId(event)}] : [];
@@ -357,6 +366,17 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   assert.ok(requests.every(row => row.ok), 'Unsuccessful fixture transport. See ' + transport.ledger);
   const writeCounts = countWrites(requests);
   assert.deepEqual(writeCounts, {push:expectedCount, post:expectedCount, put:expectedCount});
+  if (issue !== undefined) {
+    const {createLiveDeliverySource} = await import('../../packages/experiment-records/src/live-deliveries.mjs');
+    const view = createLiveDeliverySource({address: env.TEMPORAL_ADDRESS});
+    try {
+      const executions = [{workflowId: sourceWorkflowId, runId: sourceRunId}, {workflowId, runId}, ...deliveries];
+      const observed = await Promise.all(executions.map(row => view.read(row.workflowId, row.runId)));
+      assert.ok(observed.every(row => row.repository === repository && row.issue === issue));
+      assert.equal(observed[0].timeline.find(event => event.eventId === 1).fields.issue, issue);
+      await evidence('issue-workbench', observed.map(({workflowId, runId, repository, issue}) => ({workflowId, runId, repository, issue})));
+    } finally { await view.close(); }
+  }
   for (const child of deliveries) {
     for (const action of ['push','create-pr','merge-pr']) {
       const request = requests.filter(row => row.action === action && row.branch === child.branch);

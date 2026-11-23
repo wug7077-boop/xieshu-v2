@@ -1,6 +1,7 @@
 // TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs <new-evidence-directory>
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
 import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -17,7 +18,10 @@ await mkdir(output);
 const control = fileURLToPath(new URL('../../', import.meta.url));
 const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-slice-trial-'));
 const repository = 'example/slices-trial';
-const workflowId = 'parallel-slices-trial';
+const issue = process.env.XIESHU_ISSUE_SLICE_TRIAL === '1' ? 17 : undefined;
+const issueText = {title: 'Deliver both independent fixtures', body: 'Accept A.mjs and B.mjs.'};
+const key = createHash('sha256').update(repository.toLowerCase()).digest('hex').slice(0, 24);
+const workflowId = issue === undefined ? 'parallel-slices-trial' : 'issue-' + issue + '-' + key + '-intake';
 const profile = path.join(root, 'project.json');
 const plan = path.join(root, 'plan.json');
 const transportFile = path.join(root, 'transport.jsonl');
@@ -111,11 +115,17 @@ async function setup() {
   await Promise.all([
     json(profile, {repository, baseBranch: 'main', workflow: 'test.yml', job: 'test', allowedPaths: ['A.mjs', 'B.mjs']}),
     json(plan, {slices}),
-    json(path.join(root, 'native.json'), {repo, trees, workflowId}),
+    json(path.join(root, 'native.json'), {repo, trees, workflowId, issue}),
     copyFile(new URL('./slice-collection-transport.mjs', import.meta.url), shim),
     writeFile(transportFile, ''),
   ]);
   await chmod(shim, 0o755);
+  if (issue !== undefined) {
+    await mkdir(path.join(root, 'issue-bin'));
+    await copyFile(shim, path.join(root, 'issue-bin', 'gh'));
+    await chmod(path.join(root, 'issue-bin', 'gh'), 0o755);
+    await json(path.join(root, 'issue.json'), issueText);
+  }
   return {slices, trees};
 }
 
@@ -177,11 +187,13 @@ async function run() {
   const client = new Client({connection});
   if (qaAddress) assert.deepEqual(await executions(client), [], 'Browser QA must use an empty Temporal dev server');
   const env = {...process.env, TEMPORAL_ADDRESS: address, ORCA_CLI_COMMAND: shim, SLICE_TRIAL_DIR: root,
+    ...(issue !== undefined && {PATH: path.join(root, 'issue-bin') + path.delimiter + process.env.PATH}),
     XIESHU_STATE_DIR: path.join(root, 'state'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'};
-  async function invoke(step, input = plan) {
+  const intake = issue === undefined ? ['--slices', workflowId] : ['--issue', String(issue), '--slices'];
+  async function invoke(step, input = plan, task = [...intake, input, profile]) {
     const row = {step, worker: step};
     cli.push(row);
-    const process = await start('npm', ['run', '--silent', 'task', '--', '--slices', workflowId, input, profile],
+    const process = await start('npm', ['run', '--silent', 'task', '--', ...task],
       {...env, SLICE_TRIAL_WORKER: step}, step);
     const complete = async () => {
       Object.assign(row, await process.child.done);
@@ -202,10 +214,10 @@ async function run() {
     const running = (await executions(client)).find(row => row.workflowId === workflowId);
     return running || (await ledger()).some(row => row.action === 'launch') && 'launch';
   });
-  const common = {controllerCommit, repository, workflowId};
+  const common = {controllerCommit, repository, workflowId, ...(issue !== undefined && {issue})};
   async function measureOptionalPublication(report, history) {
     const [publicationOutput, mode] = process.argv.slice(3);
-    if (!publicationOutput) return;
+    if (!publicationOutput || issue !== undefined && report.status === 'unsupported') return;
     const { measureSlicePrDelivery } = await import('./slice-pr-delivery-fixture.mjs');
     await measureSlicePrDelivery({output: publicationOutput, mode, root, profile, trees, env, client,
       sourcePlan: slices, sourceReport: report, sourceHistory: history, start, terminate, waitFor, executions, ledger, submit});
@@ -214,13 +226,17 @@ async function run() {
     const row = await first.complete();
     assert.notEqual(row.exitCode, 0);
     const log = await readFile(first.log, 'utf8');
-    const refusal = log.match(/Error: 用法：npm run task -- <任务 ID> <Orca 回执> \[项目清单\] \[工单号\]/);
+    const refusal = issue === undefined
+      ? log.match(/Error: 用法：npm run task -- <任务 ID> <Orca 回执> \[项目清单\] \[工单号\]/)
+      : log.match(/Error: 用法：npm run task -- --issue <编号> \[项目清单\]/);
     assert.ok(refusal, 'Valid S13 plan unexpectedly rejected. See ' + first.log);
     row.observedError = refusal[0];
     assert.deepEqual(await ledger(), []);
     assert.deepEqual(await executions(client), []);
     const zero = {A: 0, B: 0};
-    const report = {...common, status: 'unsupported', reason: '原 task 命令要求已有 Orca 回执', exitCode: row.exitCode,
+    const report = {...common, status: 'unsupported',
+      reason: issue === undefined ? '原 task 命令要求已有 Orca 回执' : '原 CLI 的工单入口只接受单 PR 任务',
+      exitCode: row.exitCode,
       executions: [], launchCounts: {beforeRestart: zero, afterRestart: zero}};
     await measureOptionalPublication(report, null);
     return report;
@@ -248,6 +264,17 @@ async function run() {
     const state = await query();
     return state?.slices.every(slice => slice.phase === 'awaiting-candidate') && slicesIn(state);
   }, first);
+  if (issue !== undefined) {
+    const conflict = await invoke('single-mode-refused', plan, ['--issue', String(issue), profile]);
+    assert.notEqual((await conflict.complete()).exitCode, 0);
+    assert.match(await readFile(conflict.log, 'utf8'), /工单已登记/);
+    const overlapping = path.join(root, 'overlapping-plan.json');
+    await json(overlapping, {slices: [slices[0], {...slices[1], allowedPaths: slices[0].allowedPaths}]});
+    const refused = await invoke('overlap-refused', overlapping);
+    assert.notEqual((await refused.complete()).exitCode, 0);
+    assert.match(await readFile(refused.log, 'utf8'), /互不重叠的允许路径/);
+    await json(path.join(root, 'issue.json'), {...issueText, body: 'Edited after dispatch.'});
+  }
   assert.notEqual(waiting.A.operationId, waiting.B.operationId);
   assert.notEqual(waiting.A.binding.sessionId, waiting.B.binding.sessionId);
   const launches = async () => Object.fromEntries((await ledger()).filter(row => row.action === 'launch').map(row => [row.sliceId, row]));
@@ -373,6 +400,13 @@ async function run() {
   assert.equal(trace.filter(row => row.action === 'read' && row.sliceId === 'A' && row.worker === 'restarted').length, 0);
 
   const history = await handle.fetchHistory();
+  if (issue !== undefined) {
+    const [registered] = decode(history.events[0].workflowExecutionStartedEventAttributes.input);
+    assert.equal(registered.issue, issue);
+    assert.equal(registered.issueRevision, createHash('sha256').update(JSON.stringify(issueText)).digest('hex'));
+    assert.equal(result.issue, issue);
+    assert.equal(trace.filter(row => row.action === 'issue-read').length, 1);
+  }
   const completed = history.events.at(-1);
   const completion = completed.workflowExecutionCompletedEventAttributes;
   assert.ok(completion);

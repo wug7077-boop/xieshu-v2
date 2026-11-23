@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { hostname } from 'node:os';
@@ -8,6 +7,7 @@ import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFo
 import { activityInfo, heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { parseProject, projectDigest } from '../domain/project.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
 import { readProject } from './read-project.mjs';
@@ -51,6 +51,9 @@ async function register(client, binding, admit) {
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const payload = start?.input?.payloads?.[0]?.data;
   const request = payload && JSON.parse(Buffer.from(payload).toString());
+  if (start?.workflowType?.name === 'parallelSliceCollection') {
+    throw new Error('工单已登记为双切片任务，请沿原计划和双切片入口续办');
+  }
   if (start?.workflowType?.name !== 'issueTaskIntake' || start.taskQueue?.name !== taskQueue ||
       !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
@@ -103,8 +106,7 @@ function activitiesFor(request, project, profilePath, runId) {
 export async function runIssueTask(issue, filename) {
   const profilePath = await realpath(filename);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
-  const repositoryKey = createHash('sha256').update(project.repository.toLowerCase()).digest('hex').slice(0, 24);
-  const workflowId = 'issue-' + issue + '-' + repositoryKey;
+  const workflowId = issueTaskId(project.repository, issue);
   const intakeId = workflowId + '-intake';
   const admit = () => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'});
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');

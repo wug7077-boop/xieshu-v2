@@ -1,4 +1,5 @@
 import { allowsChangedPaths, isValidBranch, projectDigest } from '../domain/project.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { sessionIdFormat } from '../agents/native-orca.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
@@ -27,6 +28,12 @@ export async function loadSliceDeliverySource(client, workflowId, runId, project
       !Array.isArray(result.slices) || result.slices.length !== 2) {
     throw new Error('切片收集原 Run 未完成或项目绑定不符');
   }
+  const {issue, issueRevision} = request;
+  if ((issue !== undefined || issueRevision !== undefined) &&
+      (!Number.isSafeInteger(issue) || issue <= 0 || result.issue !== issue || !fingerprint.test(issueRevision ?? '') ||
+        workflowId !== issueTaskId(project.repository, issue) + '-intake')) {
+    throw new Error('切片收集原 Run 的父工单绑定无效');
+  }
   const slices = request.slices.map(planned => {
     const {id, workspaceIdentity, baseSha, operationId} = planned ?? {};
     const ready = result.slices.find(row => row?.id === id);
@@ -51,5 +58,5 @@ export async function loadSliceDeliverySource(client, workflowId, runId, project
   if (slices[0].id === slices[1].id || slices[0].gitDirKey === slices[1].gitDirKey || slices[0].branch === slices[1].branch) {
     throw new Error('已收集的候选需要各自独立的工作树和分支');
   }
-  return slices;
+  return {slices, issue};
 }

@@ -25,8 +25,14 @@ if (args[0] === 'writer' && ['start','status','release'].includes(args[1])) {
   const {runSlices} = await import('../src/control/run-slices.mjs');
   await runSlices(args.slice(1));
 } else if (args[0] === '--issue') {
-  if (args.length > 3) throw new Error('用法：npm run task -- --issue <编号> [项目清单]');
-  await runIssueTask(issueNumber(args[1]), args[2] ?? pilotFile);
+  const issue = issueNumber(args[1]);
+  if (args[2] === '--slices') {
+    const { runSlices } = await import('../src/control/run-slices.mjs');
+    await runSlices(args.slice(3), {issue});
+  } else {
+    if (args.length > 3) throw new Error('用法：npm run task -- --issue <编号> [项目清单]');
+    await runIssueTask(issue, args[2] ?? pilotFile);
+  }
 } else {
   const [id, receiptPath, profilePath, issueText] = args;
   if (!/^[a-zA-Z0-9][\w.-]{0,99}$/.test(id ?? '') || !receiptPath || args.length > 4) {

@@ -28,12 +28,13 @@ function requireOutside(resource, file) {
 async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath, integrationIdentity, integrationBase}) {
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const profileDigest = projectDigest(project);
-  const slices = await loadSliceDeliverySource(client, sourceWorkflowId, sourceRunId, project);
+  const {slices, issue} = await loadSliceDeliverySource(client, sourceWorkflowId, sourceRunId, project);
   const workflowId = 'slice-pr-' + digest([sourceWorkflowId, sourceRunId]).slice(0, 32);
   const makeInput = (suffix, workspaceIdentity, branch, baseSha, sessionId, candidateSources, maxRepairs = 0) => ({
     workflowId: workflowId + '-' + suffix, repository: project.repository, baseBranch: project.baseBranch,
     workspaceIdentity, branch, baseSha, profileDigest, maxRepairs, ...(sessionId && {sessionId}),
-    sliceDelivery: {mode, sourceWorkflowId, sourceRunId, slices: candidateSources.map(({id, sha}) => ({id, sha}))},
+    sliceDelivery: {mode, sourceWorkflowId, sourceRunId, slices: candidateSources.map(({id, sha}) => ({id, sha})),
+      ...(issue !== undefined && {issue})},
   });
   const resources = new Map();
   const movedSlices = [];
@@ -96,7 +97,7 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
   const resourceDigest = digest([hostname(), approvalRoot,
     ...rows.map(({tree, resource}) => [tree.id, tree.path, tree.branch, resource.gitDirKey])]);
   const request = {workflowId, sourceWorkflowId, sourceRunId, repository: project.repository, mode, resourceDigest,
-    slices, deliveries, ...(integration && {integration})};
+    slices, deliveries, ...(issue !== undefined && {issue}), ...(integration && {integration})};
   return {request, project, targets, approvalRoot};
 }
 
@@ -132,6 +133,7 @@ export async function runSlicePrDelivery(args) {
       throw new Error('原发布任务的模式、候选、配置或工作树绑定不同');
     }
     console.log(JSON.stringify({workflowId, runId, sourceWorkflowId, sourceRunId, repository: configured.request.repository, mode,
+      ...(configured.request.issue !== undefined && {issue: configured.request.issue}),
       deliveries: configured.request.deliveries.map(({id, input}) => ({id, workflowId: input.workflowId}))}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));

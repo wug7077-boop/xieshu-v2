@@ -1,7 +1,7 @@
 import { defineQuery, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
 
 type Slice = { id: string; workspaceIdentity: string; baseSha: string; operationId: string };
-type Request = { workflowId: string; repository: string; slices: Slice[] };
+type Request = { workflowId: string; repository: string; slices: Slice[]; issue?: number };
 type Binding = { workspaceIdentity: string; sessionId: string; branch: string; writerEventId: number; gitDirKey: string };
 type Candidate = { sha: string; reportId: string; allowedPaths?: string[] };
 type Rejection = { reason: string; reportId: string };
@@ -25,8 +25,9 @@ const activities = proxyActivities<Activities>({
   retry: {maximumAttempts: 1},
 });
 
-export async function parallelSliceCollection({workflowId, repository, slices}: Request): Promise<State> {
+export async function parallelSliceCollection({workflowId, repository, slices, issue}: Request): Promise<State> {
   const state: State = {workflowId, repository, phase: 'collecting-candidates',
+    ...(issue !== undefined && {issue}),
     slices: slices.map(slice => ({...slice, phase: 'dispatching'}))};
   setHandler(status, () => state);
 
