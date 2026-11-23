@@ -1,7 +1,7 @@
 <!-- 从已归档的试验清单与 docs/product-flows.json 自动生成 -->
 # 协枢 V2 产品流程与待开发项
 
-依据主线提交 `dca60dbdd02c8dcf0bcdd46849cb3a2a08b93e5d` 的试验记录，15 个主编号、16 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]
+依据主线提交 `6f588333d1a8d6ac6c666f69e235e39ed6ce9cb1` 的试验记录，15 个主编号、16 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]
 
 ## 已完成的产品流程
 
@@ -31,5 +31,5 @@
 | 额外会话阻塞候选读取 | 暂缓。保持候选树的唯一会话门禁，交付中只保留原执行会话。若同类阻塞再次影响交付，补明确的流程阻塞原因。只有确实需要原会话返修时在同树另开会话调研，才评估变更权限模型。届时调研会话须获得可强制执行的只读访问，写入权继续绑定原执行会话。 | B 已提交修复，同树额外会话触发门禁。原 Run 留证并等待，期间无新增推送。关闭额外会话后，原 Run 接收修复 SHA 并更新原 PR，反馈累计仍只发一次。 | [真实阻塞记录](https://github.com/wug7077-boop/xieshu-v2/blob/22a8ffbacf696bb60e3ed4bf56da395fcb6c0c42/docs/progress.md#L13) |
 | 多切片任务的 lead 接管 | 暂缓。实际出现跨人或跨班推进，且需要收回旧 lead 权限时启动。纳入迁移范围后，先验收交接，再安排 V1 在途任务排空。 | A 已合并、B 正在返修时显式交接。新 lead 在同一父 Run 取得 A 的回执、B 的原会话和待办。Worker 重启后可继续推进，旧 lead 的迟到指令被拒并留证。B 沿原 PR 继续，修复 SHA 通过 CI 并取得独立批准。 | [多切片迁移方案](https://github.com/wug7077-boop/xieshu-v2/blob/22a8ffbacf696bb60e3ed4bf56da395fcb6c0c42/docs/history/redesign-proposal.md#L114) |
 
-[archive]: https://github.com/wug7077-boop/xieshu-v2/blob/experiment-history/runs/dca60dbdd02c8dcf0bcdd46849cb3a2a08b93e5d/45174215867-1/manifest.json
+[archive]: https://github.com/wug7077-boop/xieshu-v2/blob/experiment-history/runs/6f588333d1a8d6ac6c666f69e235e39ed6ce9cb1/45176457154-1/manifest.json
 [latest]: https://github.com/wug7077-boop/xieshu-v2/blob/experiment-history/docs/product-flows.md
