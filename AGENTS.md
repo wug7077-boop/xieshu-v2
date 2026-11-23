@@ -1,17 +1,79 @@
 # 协枢 V2 仓库约定
 
-本约定适用于本仓全部目录。开发入口是当前 V2 Git 工作树。V1 的 `task:workflow`、主题主树交接和 `delivery:workflow` 属于旧仓流程。V2 的 `npm run task` 用于用户指定的真实交付。普通仓库开发直接在 V2 分支实施。
+## 命令
 
-## 接手任务
+| 任务 | 命令 |
+|---|---|
+| 安装依赖（Node.js ≥ 24） | `npm ci --ignore-scripts` |
+| 全量单测 | `npm test` |
+| 单个测试文件 | `node --test test/<名称>.test.mjs` |
+| 模块依赖检查 | `npm run check:architecture` |
+| 集成回归 | `npm run test:integration` |
+| 安装固定版本 Temporal CLI（Linux x64） | `npm run experiment:setup` |
+| 迭代试验 | `npm run experiment` |
+| 对照 V1 的历史观察 | `npm run replay:v1 -- --lab <演练仓库> --round r004` |
+| 工作台 | `npm run workbench` |
+| 真实交付 | `npm run task`、`npm run delivery`、`npm run project` |
 
-- 开工时核对当前分支、HEAD 与已有改动。判断任务范围读 [README 的项目目标与边界](README.md#项目目标与边界)。接续实施读[进度与已验收基线](docs/progress.md)。`docs/history/` 保存当时的提案和试点记录，现状以当前代码及对应版本的证据为准。
-- 改交班、工作树绑定、候选检查、批准或续办时，先查[三层职责与 V1 规则索引](docs/architecture.md)。优先复用原有实现或带上原规则的拒绝用例。需要 Orca 之外的执行环境时，以首个真实任务为依据评估 ACP。
-- 改 DSH 服务、路由、页面或 profile 时，按[插件开发约定](docs/dsh-plugins.md)确定落点。试验前端的功能须直接服务于某层的流程步骤、版本对照或证据回读。
-- 需要定位实现时，若仓库已有 `.codegraph/`，先用 CodeGraph 查询符号和调用路径，其余情况直接用 `rg`。
+`npm run test:integration` 和 `npm run experiment` 需要 Temporal CLI，可用 `TEMPORAL_CLI` 指定。
+PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm ci --ignore-scripts`、`npm run check:architecture`、`npm test`。
 
-## 改动与交付
+## 外部参考
 
-- 让同一任务由一个 Workflow 推进。领域判断使用显式输入，外部读写放在 Activity 或其适配器中。写入回执不明时沿原操作键核对，再决定下一步。
-- 实际合并前核对目标仓库、PR、目标分支、当前完整 head SHA、该候选的检查和用户的明确批准。候选变化须取得对应决定。PR 合入、部署完成与目标环境验收分别取证。
-- 改流程行为时运行 `npm test`，用已提交的基准与候选跑[迭代试验](README.md#每次迭代的流程试验)。说明受影响的场景、预期与实际差异，并给出相应轮次或事件。历史兼容性用重放验证，插件生命周期用真实宿主验证。报告中区分真实交付、实际执行的规则及模拟的外部响应。
-- 责任边界改变时更新相应架构文档。里程碑验收后把提交、检查和归档链接记入[实施进度](docs/progress.md)。跨层文档引用同一份运行证据。
+| 什么时候读 | 文件 |
+|---|---|
+| 判断任务范围 | `README.md#项目目标与边界` |
+| 改交付流程（交班、工作树绑定、候选检查、批准、续办） | `docs/architecture.md` |
+| 改 DSH 服务、路由、页面或 profile | `docs/dsh-plugins.md` |
+| 接续实施，查已验收基线与下一步 | `docs/progress.md` |
+| 操作交付、切片或项目管理 CLI | `README.md#单-pr-自动交付` |
+| 跑迭代试验或读试验报告 | `README.md#每次迭代的流程试验` |
+| 使用或修改工作台 | `README.md#试验可视化工作台` |
+| 查产品流程与待开发项 | `docs/product-flows.md` |
+| 查早期选型依据与试点记录 | `docs/history/` |
+| 查找或落盘任务资料、调研、决策与验收证据 | [资料落点与维护规则](docs/document-governance.md) |
+
+## 关键约定
+
+### 架构约束
+- 同一任务由一个 Workflow 推进，每个任务只有一个控制写入的 Workflow。
+- 外部写入的回执不明时，沿原操作键核对，不重发。
+- 合并授权必须匹配仓库、PR 和完整候选 SHA；候选变化后重新核对检查与批准。
+- 工作流历史沿用原类型和 Activity 名称，保证既有实例可重放。
+- `npm run task` 和 `npm run experiment` 须能在 DSH 宿主未启动时独立运行。
+- 工作台只呈现三层的步骤、差异和取证范围；真实交付是否合入以托管端的 PR 与 SHA 为准。
+- 模块依赖与跨包引用的规则见 `docs/architecture.md#模块依赖约束`，依赖方向由 `npm run check:architecture` 强制。
+- 涉及 V1 已有的规则时，先核对原规则的输入、拒绝条件和证据，再把原实例与反例带入 V2 试验。
+- 当前复用 Orca；首个真实任务确需脱离 Orca 时再评估 ACP。
+
+### 真实交付
+- `npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca、Temporal 和 GitHub 写入，只在用户明确要求时运行。
+- 真实 GitHub 副作用的验收只使用明确选定的目标仓库。
+- 本仓不使用 V1 的 `task:workflow`、主题主树交接和 `delivery:workflow`。
+- 被派发任务时，每轮本地提交后在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。
+- 推送和创建 PR 由平台办理，被派发的会话不自行推送。
+
+### 验证与文档
+- 改流程行为后运行 `npm test` 和 `npm run experiment`，未提交的改动先提交为本地候选。
+- 试验报告写明受影响的场景、预期与实际差异，以及对应的轮次或事件。
+- 报告中区分真实交付、实际执行的规则和模拟的外部响应。
+- PR 合入、部署完成和目标环境验收分别取证。
+- 改 DSH 插件的装配或生命周期后，按 `docs/dsh-plugins.md#如何验收` 验证。
+- 职责或实现边界改变时，同步更新 `docs/architecture.md` 和 `docs/dsh-plugins.md` 的对应条目。
+- 里程碑验收后，把提交、检查和归档链接记入 `docs/progress.md`。
+- 跨层文档引用同一份运行证据。
+- `docs/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
+
+## Agent skills
+
+### Issue tracker
+
+需求、验收条件和任务依赖由 [GitHub Issue](docs/agents/issue-tracker.md) 维护。
+
+### Triage labels
+
+使用[分诊标签映射](docs/agents/triage-labels.md)。由操作员确认开工。
+
+### Domain docs
+
+协枢采用[单上下文的术语和决策布局](docs/agents/domain.md)。
