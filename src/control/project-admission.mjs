@@ -31,19 +31,22 @@ export async function admitProjectTask(profile, operation, {filename, health = p
     }
     return previous;
   }
-  function canStart(current) {
-    if (current.state === 'active') return true;
-    if (current.state !== 'paused' || !operation.sourceWorkflowId) return false;
+  function isContinuation(current) {
+    if (!['active', 'paused'].includes(current.state) || operation.type !== 'slicePrDelivery') return false;
     const source = store.operation(repository, operation.sourceWorkflowId);
     return source?.type === 'parallelSliceCollection' && source.onboardPlan === current.onboardPlan &&
-      (source.state === 'reserved' || (source.state === 'awaiting-publication' && source.runId === operation.sourceRunId));
+      source.address === address && (source.state === 'reserved' ||
+        (source.state === 'awaiting-publication' && source.runId === operation.sourceRunId));
   }
+  const canStart = current => current.state === 'active' || isContinuation(current);
   try {
     const current = registered();
     if (!current) return undefined;
     const previous = known(current);
     if (previous) return previous.managed;
-    if (!canStart(current)) throw new Error('项目暂未接单：' + current.state);
+    if (!canStart(current)) {
+      throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
+    }
     const snapshot = await health(current);
     const result = store.transaction(() => {
       const updated = registered();
@@ -55,7 +58,8 @@ export async function admitProjectTask(profile, operation, {filename, health = p
       store.put({...updated, health: snapshot});
       const blocked = snapshot.checks.find(item => isReadinessBlocker(item) &&
         (operation.type !== 'writer' || item.name !== 'Temporal'));
-      if (blocked || !canStart(updated)) return {blocked: blocked ? blocked.name + '：' + blocked.detail : '项目已暂停接单'};
+      if (!canStart(updated)) return {blocked: '项目已暂停接单'};
+      if (blocked && !isContinuation(updated)) return {blocked: blocked.name + '：' + blocked.detail};
       const managed = pinned(updated);
       store.putOperation(repository, {...operation, repository, managed, address, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'});

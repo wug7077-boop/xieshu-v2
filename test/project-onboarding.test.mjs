@@ -251,3 +251,64 @@ test('recent candidate failure is visible while incompatible merge configuration
   const blocked = await inspect();
   assert.match(blocked.checks.find(isReadinessBlocker).detail, /线性历史/);
 });
+
+test('failed publication stays outstanding until successful delivery or explicit discard', async t => {
+  const {service, store} = await fixture(t);
+  await service.apply((await service.planOnboard(profile)).id);
+  await service.verify(profile.repository, 4, candidate);
+  const repository = profile.repository;
+  const source = {id:'slices', type:'parallelSliceCollection', workflowId:'slices',
+    runId:'source-run', state:'awaiting-publication'};
+  const publication = {id:'publish', type:'slicePrDelivery', workflowId:'publish',
+    sourceWorkflowId:source.workflowId, sourceRunId:source.runId, state:'done'};
+  store.putOperation(repository, source);
+  await service.pause(repository);
+  for (const result of [publication, {...publication, publicationMerged:false},
+    {...publication, publicationMerged:true, sourceRunId:'other-run'}]) {
+    store.putOperation(repository, result);
+    await assert.rejects(service.planOffboard(repository), /待发布切片/);
+    assert.equal(store.operation(repository, source.id).state, 'awaiting-publication');
+  }
+  store.putOperation(repository, {...publication, publicationMerged:true});
+  assert.equal((await service.planOffboard(repository)).kind, 'offboard');
+  assert.equal(store.operation(repository, source.id).publication, publication.workflowId);
+});
+
+test('paused projects resume original writers and admit only publication of their bound slices despite CI drift', async t => {
+  const {service, store, filename} = await fixture(t);
+  await service.apply((await service.planOnboard(profile)).id);
+  const active = await service.verify(profile.repository, 4, candidate);
+  const repository = profile.repository;
+  const ready = async () => health;
+  const writer = {id:'original-writer', type:'writer', workflowId:'slices'};
+  const pin = await admitProjectTask(profile, writer, {filename, health:ready});
+  store.putOperation(repository, {id:'slices', workflowId:'slices', runId:'source-run', type:'parallelSliceCollection',
+    state:'awaiting-publication', onboardPlan:active.onboardPlan, address:process.env.TEMPORAL_ADDRESS});
+  await service.pause(repository);
+  const drift = async () => ({...health, checks:[{name:'项目接入',status:'blocked',detail:'CI 漂移'}]});
+  const args = {filename, health:drift};
+  assert.deepEqual(await admitProjectTask(profile, writer, args), pin);
+  await assert.rejects(admitProjectTask(profile, {...writer, id:'new-writer'}, args), /暂停接单/);
+  const publish = {id:'publish', workflowId:'publish', type:'slicePrDelivery', sourceWorkflowId:'slices', sourceRunId:'source-run'};
+  await assert.rejects(admitProjectTask(profile, {...publish, sourceRunId:'other-run'}, args), /暂停接单/);
+  assert.deepEqual(await admitProjectTask(profile, publish, args), pin);
+});
+
+test('offboarding retains a file edited after the cleanup plan was generated', async t => {
+  const {service, files, pulls, writes} = await fixture(t, {workflow:null});
+  const onboarding = await service.planOnboard(profile, {nodeVersion:'24'});
+  await service.apply(onboarding.id);
+  files.set(workflowFile, file('original-ci', onboarding.workflowChange.after));
+  pulls.get(workflowFile).state = 'merged';
+  await service.verify(profile.repository, 4, candidate);
+  await service.pause(profile.repository);
+  const removal = await service.planOffboard(profile.repository);
+  assert.equal(removal.changes[0].path, workflowFile);
+  pulls.delete(workflowFile);
+  files.set(workflowFile, file('human-edit', onboarding.workflowChange.after + '# maintain separately\n'));
+  const result = await service.apply(removal.id);
+  assert.equal(result.state, 'removed');
+  assert.equal(writes.length, 1);
+  assert.deepEqual(result.retained, [{repository:profile.repository, path:workflowFile,
+    sha:'human-edit', reason:'changed-after-plan'}]);
+});

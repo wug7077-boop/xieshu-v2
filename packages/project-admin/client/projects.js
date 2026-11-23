@@ -392,7 +392,8 @@ function renderActivity(outstanding, project) {
   ];
   const links = q('#receipts');
   links.replaceChildren();
-  q('#receipt-card').hidden = !changes.length;
+  const retained = project.retained ?? [];
+  q('#receipt-card').hidden = !changes.length && !retained.length;
   for (const receipt of changes) {
     const item = add(links, 'li');
     const source = add(item, 'div');
@@ -406,6 +407,18 @@ function renderActivity(outstanding, project) {
       'link-button',
     );
     add(item, 'span', receipts[receipt.state] ?? receipt.state, 'subtle');
+  }
+  for (const file of retained) {
+    const item = add(links, 'li');
+    const source = add(item, 'div');
+    add(source, 'p', file.repository + ' / ' + file.path);
+    if (file.sha) add(source, 'code', file.sha).title = '保留文件的 blob SHA';
+    add(
+      item,
+      'span',
+      file.reason === 'changed-after-plan' ? '计划后已改动，保留' : '保留',
+      'subtle',
+    );
   }
 }
 

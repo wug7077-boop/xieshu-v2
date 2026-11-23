@@ -168,11 +168,14 @@ export async function inspectOperations(operations) {
           if (start?.workflowType?.name !== operation.type || binding?.repository !== operation.repository ||
               digest !== operation.profileDigest) continue;
           let state = info.status.name === 'RUNNING' ? 'reserved' : 'done';
-          if (operation.type === 'parallelSliceCollection' && info.status.name === 'COMPLETED') {
+          let publicationMerged;
+          if (info.status.name === 'COMPLETED' &&
+              ['parallelSliceCollection', 'slicePrDelivery'].includes(operation.type)) {
             const result = await client.workflow.getHandle(operation.workflowId, info.runId).result();
-            if (result.phase === 'ready-for-integration') state = 'awaiting-publication';
+            if (operation.type === 'slicePrDelivery') publicationMerged = result.phase === 'merged';
+            else if (result.phase === 'ready-for-integration') state = 'awaiting-publication';
           }
-          observations.push({...operation, runId: info.runId, state});
+          observations.push({...operation, runId: info.runId, state, ...(publicationMerged !== undefined && {publicationMerged})});
         } catch (error) {
           if (!(error instanceof WorkflowNotFoundError)) throw error;
           // A missing receipt is still an admission; an operator can retry the same start.

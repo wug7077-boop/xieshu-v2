@@ -102,7 +102,8 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       }
       const rows = store.operations(repository);
       for (const operation of rows.filter(row => row.state === 'awaiting-publication')) {
-        const publication = rows.find(row => row.state === 'done' && row.sourceWorkflowId === operation.workflowId &&
+        const publication = rows.find(row => row.type === 'slicePrDelivery' && row.state === 'done' &&
+          row.publicationMerged === true && row.sourceWorkflowId === operation.workflowId &&
           row.sourceRunId === operation.runId);
         if (publication) store.putOperation(repository, {...operation, state: 'done', publication: publication.workflowId});
       }
@@ -143,6 +144,21 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return rememberPlan({kind: 'offboard', profile: project.profile, fromPlan: project.onboardPlan, changes, retained});
   }
 
+  async function inspectRemoval(change, id) {
+    const receipt = await readChange(change, id, request);
+    // A pending PR can still be merged. Keep it open for operator resolution.
+    if (receipt?.state === 'open') return {receipt, complete: false};
+    const tip = await refTip(change.repository, change.baseBranch, request);
+    if (!tip) fail('待清理文件的目标分支不可读');
+    const file = await readRepoFile(change.repository, change.path, tip, request);
+    if (!file) return {receipt, complete: true};
+    if (file.sha !== change.before) {
+      return {receipt, complete: true, retained: {repository: change.repository, path: change.path,
+        sha: file.sha, reason: 'changed-after-plan'}};
+    }
+    return {receipt: receipt ?? await submit(change, id, request), complete: false};
+  }
+
   async function apply(id, expectedRepository) {
     const plan = store.plan(id);
     if (!plan) fail('需要先生成计划并确认完整计划 ID');
@@ -175,36 +191,37 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     }
     const changes = plan.kind === 'offboard' ? plan.changes :
       [plan.workflowChange, plan.profileChange].filter(change => change?.before === null);
-    const receiptsField = plan.kind === 'offboard' ? 'removalReceipts' : 'receipts';
+    const offboarding = plan.kind === 'offboard';
+    const receiptsField = offboarding ? 'removalReceipts' : 'receipts';
+    let complete = true;
     for (const change of changes) {
-      const receipt = plan.kind === 'onboard' && initial.installSubmitted ? await readChange(change, id, request) :
-        await submit(change, id, request);
-      if (!receipt) fail('管理 PR 回执暂不可读，请稍后核对');
+      const observation = offboarding ? await inspectRemoval(change, id) : {
+        receipt: initial.installSubmitted ? await readChange(change, id, request) : await submit(change, id, request),
+      };
+      const {receipt, retained} = observation;
+      if (!receipt && !observation.complete) fail('管理 PR 回执暂不可读，请稍后核对');
+      if (!observation.complete) complete = false;
       store.transaction(() => {
         const row = requireProject(repository);
-        const others = row[receiptsField].filter(item => item.repository !== receipt.repository || item.path !== receipt.path);
-        store.put({...row, [receiptsField]: [...others, receipt]});
-      });
-    }
-    if (plan.kind === 'onboard') {
-      store.transaction(() => {
-        const row = requireProject(repository);
-        if (row.onboardPlan === id) store.put({...row, installSubmitted: true});
-      });
-    }
-    if (plan.kind === 'offboard') {
-      const current = requireProject(repository);
-      if (changes.length === current.removalReceipts.filter(receipt => receipt.state === 'merged').length) {
-        for (const change of changes) {
-          const tip = await refTip(change.repository, change.baseBranch, request);
-          if (!tip || await readRepoFile(change.repository, change.path, tip, request)) fail('目标分支仍有待清理文件');
+        const next = {...row};
+        if (receipt) {
+          const others = row[receiptsField].filter(item => item.repository !== receipt.repository || item.path !== receipt.path);
+          next[receiptsField] = [...others, receipt];
         }
-        store.transaction(() => {
-          const row = requireProject(repository);
-          if (row.offboardPlan === id) store.put({...row, state: 'removed', removedAt: new Date().toISOString()});
-        });
-      }
+        if (retained) {
+          const others = row.retained.filter(item => item.repository !== retained.repository || item.path !== retained.path);
+          next.retained = [...others, retained];
+        }
+        store.put(next);
+      });
     }
+    store.transaction(() => {
+      const row = requireProject(repository);
+      if (!offboarding && row.onboardPlan === id) store.put({...row, installSubmitted: true});
+      if (offboarding && complete && row.offboardPlan === id && row.state === 'removing') {
+        store.put({...row, state: 'removed', removedAt: new Date().toISOString()});
+      }
+    });
     return requireProject(repository);
   }
 
