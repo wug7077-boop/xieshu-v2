@@ -159,7 +159,7 @@ async function measureSlicePRs(snapshot, capture, revision) {
     const [report, cli, transport, collectionHistory, children] = await Promise.all(
       ['report', 'cli', 'transport', 'collection-history', 'children'].map(json));
     if (report.controllerCommit !== revision || report.mode !== mode) throw new Error('S14 切片 PR 测量的产品提交或模式不符');
-    const history = report.status === 'passed' ? await json('history') : null;
+    const history = report.status === 'unsupported' ? null : await json('history');
     const record = {scenario, history, slicePrDelivery: {report, cli, transport, collectionHistory, children}};
     await writeFile(path.join(capture, scenario + '.json'), JSON.stringify(record) + '\n');
   }

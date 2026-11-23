@@ -39,6 +39,8 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 这些接缝可沿单 PR 工作流逐步核对。切片派发代际、lead 交接及通用信箱契约的目标设计保存在原提案中。[会话适配器](../src/agents/orca.mjs) · [单 PR 工作流](../src/engine/auto-workflow.ts) · [重设计原提案](history/redesign-proposal.md)
 
+分开发布的返修沿用原单 PR 子 Run。模式层从原收集 Run 取得切片路径证据，把失败反馈交给原工作树的持有会话。领域层核对会话、写入权、失败 SHA 的祖先关系以及相对当前目标分支的路径范围。引擎层保留原 PR、返修回报和批准，Worker 从原子 Run 的历史恢复新候选资格。合并仍要求新完整 SHA 的检查和独立批准。
+
 ## DSH 插件装配
 
 DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。插件落点、服务注入、资源释放和配置验证见 [DSH 开发架构](dsh-plugins.md)。
