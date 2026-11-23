@@ -4,6 +4,7 @@ const names = {
   'parallel-slice-collection':'双切片候选归集',
   'slice-pr-split':'切片分开发布 PR',
   'slice-pr-combined':'切片合成发布 PR',
+  'slice-pr-split-repair':'分开 PR 的单切片返修',
   'publish-green':'候选首次通过',
   'publish-repair':'失败后修复',
   'publish-duplicate':'重复回报同一候选',

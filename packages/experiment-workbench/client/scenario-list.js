@@ -48,6 +48,10 @@
       id: 'S14b', name: '切片合成发布 PR',
       description: '在独立工作树合成一个候选，只发布一个 PR，检查和批准覆盖新的完整 SHA。',
     },
+    'slice-pr-split-repair': {
+      id: 'S15', name: '分开 PR 的单切片返修',
+      description: 'A 已合并，B 的 CI 失败。重启后沿 B 的原会话和 PR 验证修复，只批准新 SHA。',
+    },
     'writer-contention': {
       id: 'S12', name: '工作树写入排他',
       description: '两个切片争用同一工作树，检查原进程重启、拒绝释放与持有者移交的资源端账本。',

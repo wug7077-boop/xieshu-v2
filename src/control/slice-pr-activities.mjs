@@ -5,12 +5,15 @@ import path from 'node:path';
 import { command } from '../agents/native-orca.mjs';
 import { prepareIntegrationCandidate } from '../agents/integration-candidate.mjs';
 import { readWorktreeWriter } from '../agents/writer-claims.mjs';
-import { githubActivitiesFor } from '../github/activities.mjs';
+import { observeSliceReport, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
+import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
 
-export function slicePrActivities({request, targets, project, approvalRoot, handle, runId}) {
+export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId, managed}) {
   const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration} = request;
   const byWorkflow = new Map(deliveries.map(delivery => [delivery.input.workflowId, delivery]));
+  const sourceById = new Map(slices.map(slice => [slice.id, slice]));
+  const acceptedRepairs = new Map();
   let preparedSha;
 
   async function integratedSha() {
@@ -43,14 +46,85 @@ export function slicePrActivities({request, targets, project, approvalRoot, hand
     }
     const approvalDirectory = path.join(approvalRoot, wire.workflowId);
     if (await realpath(approvalDirectory) !== approvalDirectory) throw new Error('子 PR 人工决定目录已变化');
-    return {project, workflowId: wire.workflowId, candidateSha, workspaceIdentity: wire.workspaceIdentity,
+    const allowedPaths = wire.maxRepairs === 1 ? sourceById.get(delivery.id).allowedPaths : undefined;
+    return {project, managed, workflowId: wire.workflowId, candidateSha, allowedPaths, workspaceIdentity: wire.workspaceIdentity,
       worktreePath: targets.get(delivery.id).tree.path, sessionId: wire.sessionId, branch: wire.branch,
       approvalFile: path.join(approvalDirectory, 'approval.json'),
       source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: wire.sliceDelivery.slices}};
   }
 
+  async function acceptedRepair(input, firstSha) {
+    const execution = activityInfo().workflowExecution;
+    if (acceptedRepairs.has(execution.runId)) return acceptedRepairs.get(execution.runId);
+    const child = client.workflow.getHandle(execution.workflowId, execution.runId);
+    const {events} = await child.fetchHistory();
+    const schedules = new Set(events.filter(event => {
+      const scheduled = event.activityTaskScheduledEventAttributes;
+      return scheduled?.activityType?.name === 'readCandidate' &&
+        isDeepStrictEqual(decodePayload(scheduled.input), input) &&
+        decodePayload({payloads: [scheduled.input?.payloads?.[1]]}) === firstSha;
+    }).map(event => String(event.eventId)));
+    for (const event of events) {
+      const complete = event.activityTaskCompletedEventAttributes;
+      if (!schedules.has(String(complete?.scheduledEventId))) continue;
+      const repair = decodePayload(complete.result);
+      if (/^[a-f0-9]{40}$/.test(repair?.sha) && repair.sha !== firstSha && repair.reportId) {
+        acceptedRepairs.set(execution.runId, repair.sha);
+        return repair.sha;
+      }
+    }
+  }
+
+  async function requireSliceWriter(binding) {
+    const slice = sourceById.get(byWorkflow.get(binding.workflowId).id);
+    const {resource, operation} = await readWorktreeWriter(binding.worktreePath, {
+      repository: project.repository, workspaceIdentity: slice.workspaceIdentity,
+    });
+    if (resource.gitDirKey !== slice.gitDirKey || operation?.launchState !== 'confirmed' ||
+        operation.workflowId !== sourceWorkflowId || operation.sliceId !== slice.id ||
+        operation.operationId !== slice.operationId || operation.sessionId !== slice.sessionId ||
+        operation.workspaceIdentity !== slice.workspaceIdentity || operation.gitDirKey !== slice.gitDirKey ||
+        operation.repository !== resource.repository) {
+      throw new Error('返修必须沿用原切片、工作树和会话持有的写入权');
+    }
+    return slice;
+  }
+
+  function orcaInput(input, binding) {
+    return {...input,
+      commandRunner: (program, args, options) => command(program,
+        program === 'git' ? args : [...args, '--environment', 'local'], options.cwd ?? binding.worktreePath)};
+  }
+
+  async function feedbackContext(input, feedback) {
+    const binding = await bindingFor(input);
+    if (!binding.allowedPaths || feedback.sha !== binding.candidateSha) throw new Error('反馈与原切片候选不符');
+    const slice = sourceById.get(byWorkflow.get(binding.workflowId).id);
+    return [orcaInput(input, binding), feedback, {
+      worktreePath: binding.worktreePath,
+      receiptDir: path.join(path.dirname(binding.approvalFile), 'feedback'),
+      candidateFor: sourceWorkflowId + '/' + slice.id,
+      instructions: [
+        '仅可修改原切片允许路径：' + binding.allowedPaths.join('、'),
+        '目标分支可能已推进。请先取回 origin/' + project.baseBranch + '，必要时合入本分支，保留上方失败 SHA 为 Git 祖先。',
+      ],
+      checkWriter: () => requireSliceWriter(binding),
+    }];
+  }
+
   return {
-    ...githubActivitiesFor(bindingFor),
+    ...githubActivitiesFor(async input => {
+      const binding = await bindingFor(input);
+      if (!binding.allowedPaths) return binding;
+      const {approval, ...wire} = input;
+      return {...binding, repairSha: await acceptedRepair(wire, binding.candidateSha)};
+    }),
+    async sendFeedback(input, feedback) {
+      return sendFeedback(...await feedbackContext(input, feedback));
+    },
+    async reconcileFeedback(input, feedback) {
+      return reconcileFeedback(...await feedbackContext(input, feedback));
+    },
     async prepareSliceIntegration() {
       const activity = activityInfo();
       if (!integration || activity.workflowExecution.workflowId !== workflowId || activity.workflowExecution.runId !== runId) {
@@ -61,6 +135,20 @@ export function slicePrActivities({request, targets, project, approvalRoot, hand
     },
     async readCandidate(input, previousSha) {
       const binding = await bindingFor(input);
+      if (binding.allowedPaths && previousSha === binding.candidateSha) {
+        const slice = await requireSliceWriter(binding);
+        const report = await observeSliceReport(orcaInput(input, binding), binding.worktreePath);
+        if (!report || report.reportFor !== sourceWorkflowId + '/' + slice.id ||
+            report.sha !== report.head || report.sha === previousSha) return null;
+        await verifyLocalRepair(input, binding, report.sha, previousSha);
+        const [head, dirty] = await Promise.all([
+          command('git', ['rev-parse', 'HEAD'], binding.worktreePath),
+          command('git', ['status', '--porcelain=v1', '-z'], binding.worktreePath),
+        ]);
+        if (head.trim() !== report.sha || dirty) return null;
+        await requireSliceWriter(binding);
+        return {sha: report.sha, reportId: report.reportId};
+      }
       const current = await command('git', ['rev-parse', 'HEAD'], binding.worktreePath);
       const {resource} = await readWorktreeWriter(binding.worktreePath, {repository: project.repository, workspaceIdentity: binding.workspaceIdentity});
       const expected = targets.get(byWorkflow.get(input.workflowId).id).resource;

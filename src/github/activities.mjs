@@ -1,3 +1,6 @@
+import { observeProject, workflowMetadata } from './project-checks.mjs';
+import { readRepoFile, workflowPath } from './project-remote.mjs';
+import { readCandidateCheck } from './candidate-check.mjs';
 import { api, run, openIssueTitle } from './api.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -149,7 +152,7 @@ function boundDelivery(input, sha) {
   check(branch === (expectedBranch || (input.profileDigest === undefined && !input.sessionId ? 'pilot/single-pr' : null)), '分支与操作员绑定不符');
   check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
   check(local ? input.sessionId === local.sessionId : (!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID), '会话绑定不符');
-  if (local) check(sha === local.candidateSha, '交付候选必须匹配原切片或整合 SHA');
+  if (local) check(sha === local.candidateSha || sha === local.repairSha, '交付候选必须匹配原切片、返修或整合 SHA');
   return { project, digest, repository, branch, base };
 }
 
@@ -209,7 +212,9 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
     await requireAncestor(git, input.baseSha, sha);
   }
   const paths = splitNulPaths(await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha));
-  check(allowsChangedPaths(project, paths), '变更路径为空、非法或超出受信任 allowlist');
+  const allowedPaths = input[localDelivery]?.allowedPaths;
+  check(allowsChangedPaths(allowedPaths ? {...project, allowedPaths} : project, paths),
+    '变更路径为空、非法或超出受信任 allowlist');
 }
 
 function checkRepair(repair, sha) {
@@ -486,23 +491,24 @@ export async function inspectCandidate(input, pr, sha) {
   const pull = await readPull(pr, input, context);
   const result = { head: pull.head.sha, checkUrl: null };
   if (pull.head.sha !== sha || pull.state !== 'open') return { ...result, status: 'stale' };
-  const query = new URLSearchParams({ event: 'pull_request', head_sha: sha, branch: context.branch, per_page: '100' });
-  const { workflow_runs: runs } = await api(context.repository, `actions/workflows/${context.project.workflow}/runs?${query}`);
-  const eligible = runs.filter(run => run.head_sha === sha && run.head_repository?.full_name === context.repository &&
-    run.head_branch === context.branch && run.event === 'pull_request' &&
-    run.pull_requests?.some(item => item.number === pr && item.base.ref === context.base));
-  const latest = eligible.sort((a, b) => b.id - a.id || b.run_attempt - a.run_attempt)[0];
-  if (!latest) return { ...result, status: 'pending' };
-  result.checkUrl = latest.html_url;
-  if (latest.status !== 'completed') return { ...result, status: 'pending' };
-  if (!['success', 'failure', 'timed_out'].includes(latest.conclusion)) return { ...result, status: 'stale' };
-  if (latest.conclusion !== 'success') return {
-    ...result, status: 'failed', summary: `GitHub Actions ${latest.name} · attempt ${latest.run_attempt} · ${latest.conclusion}。查看所附 run 的失败步骤，修复后在同一分支提交并回报新候选。`,
-  };
-  const jobs = await api(context.repository, `actions/runs/${latest.id}/attempts/${latest.run_attempt}/jobs`);
-  const matches = Array.isArray(jobs.jobs) ? jobs.jobs.filter(item => item.name === context.project.job) : [];
-  const job = matches.length === 1 ? matches[0] : null;
-  return { ...result, status: job?.conclusion === 'success' && job.head_sha === sha ? 'passed' : 'failed' };
+  const managed = input[localDelivery]?.managed ?? JSON.parse(process.env.XIESHU_MANAGED_PROJECT ?? 'null');
+  if (managed) {
+    try {
+      const [{repo, file}, candidate, workflow] = await Promise.all([
+        observeProject(context.project),
+        readRepoFile(context.repository, workflowPath(context.project), sha),
+        workflowMetadata(context.project),
+      ]);
+      if (repo.id !== managed.repositoryId || file?.sha !== managed.workflowBlob ||
+          candidate?.sha !== managed.workflowBlob || workflow.state !== 'active' || workflow.path !== workflowPath(context.project)) {
+        return {...result, status: 'pending', summary: '项目 CI 配置漂移，等待维护者核对'};
+      }
+    } catch {
+      return {...result, status: 'pending', summary: '暂时无法核对项目 CI 配置'};
+    }
+  }
+  return readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
+    workflow: context.project.workflow, jobName: context.project.job, pr, sha}, result);
 }
 
 export async function mergeCandidate(input, pr, sha) {
@@ -624,6 +630,12 @@ export async function reconcileMerge(input, approval) {
     marker: marker(input.workflowId),
     pull,
   });
+}
+
+/** Validate an observed repair with the same Git read preflight used at publication. */
+export async function verifyLocalRepair(input, binding, sha, previousSha) {
+  const {git} = await publicationContext({...input, [localDelivery]: {...binding, repairSha: sha}}, sha);
+  await requireAncestor(git, previousSha, sha);
 }
 
 /** Install a local capability on Activity input. Temporal payloads cannot supply this symbol. */

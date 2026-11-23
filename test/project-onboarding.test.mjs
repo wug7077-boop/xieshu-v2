@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { admitProjectTask } from '../src/control/project-admission.mjs';
+import { inspectWiring, isReadinessBlocker, projectHealth } from '../src/control/project-health.mjs';
+import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { inspectWorkflow } from '../src/github/project-checks.mjs';
+import { submitProjectChange } from '../src/github/project-remote.mjs';
+
+const profile = {
+  repository: 'example/target', baseBranch: 'main', workflow: 'ci.yml', job: 'required job', allowedPaths: ['src/main.mjs'],
+};
+const sha = 'a'.repeat(40);
+const candidate = 'b'.repeat(40);
+const workflowFile = '.github/workflows/ci.yml';
+const originalWorkflow = 'on: pull_request\njobs:\n  test:\n    name: required job\n';
+const health = {checkedAt: new Date().toISOString(), checks: [{name: '项目接入', status: 'pass'}]};
+const request404 = () => Object.assign(new Error('missing'), {stderr: 'gh: Not Found (HTTP 404)'});
+const file = (sha, text) => ({type: 'file', encoding: 'base64', sha, content: Buffer.from(text).toString('base64')});
+
+async function fixture(t, {workflow = originalWorkflow} = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-project-test-'));
+  const filename = path.join(dir, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(async () => { store.close(); await rm(dir, {recursive: true, force: true}); });
+  const files = new Map([
+    ['package.json', file('pkg', '{"scripts":{"test":"node --test"}}')],
+    ['package-lock.json', file('lock', '{}')],
+  ]);
+  if (workflow) files.set(workflowFile, file('ci-blob', workflow));
+  const remote = {pullHead: candidate, observedRun: candidate, job: 'required job'};
+  const pulls = new Map();
+  let writers = [];
+  const writes = [];
+  async function request(repo, endpoint) {
+    if (!endpoint) return {full_name: repo, id: repo === profile.repository ? 17 : 18};
+    if (endpoint === 'git/ref/heads/main') return {ref: 'refs/heads/main', object: {type: 'commit', sha}};
+    if (endpoint.startsWith('contents/')) {
+      const key = endpoint.slice('contents/'.length).split('?')[0];
+      if (files.has(key)) return files.get(key);
+      throw request404();
+    }
+    if (endpoint === 'actions/workflows/ci.yml') return {state: 'active', path: workflowFile};
+    if (endpoint.startsWith('actions/workflows/ci.yml/runs?')) return {workflow_runs: [{
+      id: 223, run_attempt: 2, head_sha: remote.observedRun, head_repository: {full_name: repo}, head_branch: 'probe',
+      event: 'pull_request', pull_requests: [{number: 4, base: {ref: 'main'}}],
+      status: 'completed', conclusion: 'success', html_url: 'https://github.com/example/target/actions/runs/223',
+    }]};
+    if (endpoint === 'actions/runs/223/attempts/2/jobs') return {jobs: [{name: remote.job, head_sha: candidate, conclusion: 'success'}]};
+    if (endpoint === 'pulls/4') return {number: 4, state: 'open', base: {ref: 'main', repo: {full_name: repo}},
+      head: {sha: remote.pullHead, ref: 'probe', repo: {full_name: repo}}};
+    throw new Error('unexpected endpoint: ' + endpoint);
+  }
+  const service = projectLifecycle(store, {request, health: async () => health, readOperations: async () => [],
+    readWriters: async () => writers, readChange: async change => pulls.get(change.path),
+    submit: async change => {
+      if (!pulls.has(change.path)) {
+        writes.push(change);
+        pulls.set(change.path, {repository: change.repository, path: change.path, number: writes.length, state: 'open'});
+      }
+      return pulls.get(change.path);
+    }});
+  return {filename, service, store, files, remote, request, pulls, writes, setWriters: next => { writers = next; }};
+}
+
+test('adopts existing CI only after exact PR and job proof and recognizes drift before new work', async t => {
+  const {filename, service, files, remote, request, writes} = await fixture(t);
+  const plan = await service.planOnboard(profile);
+  assert.equal((await service.apply(plan.id)).state, 'installing');
+  const [details] = service.list(profile.repository);
+  assert.match(details.profileDigest, /^[a-f0-9]{64}$/);
+  assert.equal(details.plans[0].targetBase, sha);
+  assert.deepEqual(details.project.profile.allowedPaths, profile.allowedPaths);
+  remote.observedRun = sha;
+  await assert.rejects(service.verify(profile.repository, 4, candidate), /完整 SHA/);
+  remote.observedRun = candidate;
+  remote.job = 'different';
+  await assert.rejects(service.verify(profile.repository, 4, candidate), /完整 SHA/);
+  remote.job = profile.job;
+  assert.equal((await service.verify(profile.repository, 4, candidate)).state, 'active');
+  assert.equal(writes.length, 0);
+
+  const wiring = async project => ({...health, checks: [(await inspectWiring(project, request)).report]});
+  const task = {id: 'task-1', type: 'autoSinglePr', workflowId: 'task-1'};
+  const pin = await admitProjectTask(profile, task, {filename, health: wiring});
+  assert.equal(pin.workflowBlob, 'ci-blob');
+  files.set(workflowFile, file('drifted-ci', originalWorkflow + '# changed'));
+  await assert.rejects(admitProjectTask(profile, {...task, id: 'task-2'}, {filename, health: wiring}), /内容已变化/);
+  await service.pause(profile.repository);
+  assert.deepEqual(await admitProjectTask(profile, task, {filename, health: wiring}), pin);
+  await assert.rejects(service.planOffboard(profile.repository), /仍有在途/);
+});
+
+test('install and cleanup collect separate target and control PRs while retaining manually modified CI', async t => {
+  const f = await fixture(t, {workflow: null});
+  const {files, service, pulls, writes, setWriters} = f;
+  const plan = await service.planOnboard(profile, {nodeVersion: '24', control: {repository: 'example/control', branch: 'main'}});
+  assert.equal(plan.workflowChange.before, null);
+  assert.match(plan.workflowChange.after, /npm ci --ignore-scripts/);
+  const staged = await service.apply(plan.id);
+  const waiting = await inspectWiring(staged, f.request);
+  assert.equal(waiting.report.status, 'blocked');
+  assert.deepEqual(waiting.report.evidence, {baseSha: sha, workflowBlob: null, workflowPath: workflowFile});
+  await assert.rejects(service.pause(profile.repository), /引导 PR 仍开放/);
+  await service.apply(plan.id);
+  assert.deepEqual(writes.map(change => change.repository), ['example/target', 'example/control']);
+  files.set(workflowFile, file('ci-installed', plan.workflowChange.after));
+  files.set(plan.profileChange.path, file('profile-installed', plan.profileChange.after));
+  await assert.rejects(service.verify(profile.repository, 4, candidate), /引导 PR/);
+  for (const receipt of pulls.values()) receipt.state = 'merged';
+  assert.equal((await service.verify(profile.repository, 4, candidate)).state, 'active');
+
+  await service.pause(profile.repository);
+  setWriters([{id: 'claim', type: 'writer', state: 'held', workflowId: 'existing'}]);
+  await assert.rejects(service.planOffboard(profile.repository), /写入占用/);
+  setWriters([]);
+  files.set(workflowFile, file('ci-edited', plan.workflowChange.after + '# human change\n'));
+  const removal = await service.planOffboard(profile.repository);
+  assert.deepEqual(removal.changes.map(change => change.path), [plan.profileChange.path]);
+  assert.equal(removal.retained[0].path, workflowFile);
+  pulls.delete(plan.profileChange.path);
+  assert.equal((await service.apply(removal.id)).state, 'removing');
+  pulls.get(plan.profileChange.path).state = 'merged';
+  files.delete(plan.profileChange.path);
+  assert.equal((await service.apply(removal.id)).state, 'removed');
+  assert.equal((await service.apply(plan.id)).state, 'removed');
+});
+
+test('operator confirmation binds an approved plan to its repository before any write', async t => {
+  const {service, store, writes} = await fixture(t, {workflow: null});
+  const plan = await service.planOnboard(profile, {nodeVersion: '24'});
+  await assert.rejects(service.apply(plan.id, 'example/other'), /仓库与原计划不符/);
+  assert.equal(store.get(profile.repository), null);
+  assert.equal(writes.length, 0);
+  assert.equal((await service.apply(plan.id, profile.repository)).state, 'installing');
+  assert.equal(writes.length, 1);
+});
+
+test('onboard and offboard preserve previously adopted CI', async t => {
+  const {service, writes} = await fixture(t);
+  const first = await service.planOnboard(profile);
+  await service.apply(first.id);
+  await service.verify(profile.repository, 4, candidate);
+  await service.pause(profile.repository);
+  const removal = await service.planOffboard(profile.repository);
+  assert.equal(removal.retained[0].reason, 'reused');
+  assert.deepEqual(removal.changes, []);
+  assert.equal((await service.apply(removal.id)).state, 'removed');
+  const next = await service.planOnboard(profile);
+  assert.notEqual(first.id, next.id);
+  assert.equal((await service.apply(next.id)).state, 'installing');
+  assert.equal(writes.length, 0);
+});
+
+test('pausing during live readiness validation prevents a new reservation', async t => {
+  const {filename, service, store} = await fixture(t);
+  await service.apply((await service.planOnboard(profile)).id);
+  await service.verify(profile.repository, 4, candidate);
+  const result = admitProjectTask(profile, {id: 'new', type: 'autoSinglePr', workflowId: 'new'},
+    {filename, health: async () => { await service.pause(profile.repository); return health; }});
+  await assert.rejects(result, /暂停接单/);
+  assert.equal(store.operations(profile.repository).length, 0);
+});
+
+test('candidate workflow parser detects wrong event, branch, update trigger and job', () => {
+  assert.equal(inspectWorkflow(originalWorkflow, profile), null);
+  assert.match(inspectWorkflow(originalWorkflow.replace('pull_request', 'push'), profile), /事件/);
+  assert.match(inspectWorkflow(originalWorkflow.replace('pull_request', '{pull_request: {branches: [release]}}'), profile), /分支过滤/);
+  assert.match(inspectWorkflow(originalWorkflow.replace('pull_request', '{pull_request: {types: [opened]}}'), profile), /候选更新/);
+  assert.match(inspectWorkflow(originalWorkflow.replace('name: required job', 'name: other'), profile), /job/);
+});
+
+test('recovers a lost PR response without repeating a managed GitHub mutation', async () => {
+  let branch;
+  let branchTip;
+  let pull;
+  const mutations = [];
+  const change = {repository: profile.repository, repositoryId: 17, baseBranch: 'main', baseSha: sha,
+    path: workflowFile, before: null, after: originalWorkflow};
+  async function request(repo, endpoint, ...args) {
+    assert.equal(repo, profile.repository);
+    if (!endpoint) return {full_name: repo, id: 17};
+    if (endpoint.startsWith('pulls?')) return pull ? [pull] : [];
+    if (endpoint === 'git/ref/heads/main') return {ref: 'refs/heads/main', object: {type: 'commit', sha}};
+    if (endpoint.startsWith('git/ref/heads/')) {
+      if (!branch) throw request404();
+      return {ref: 'refs/heads/' + branch, object: {type: 'commit', sha: branchTip}};
+    }
+    if (args[0] === '--method') {
+      const fields = Object.fromEntries(args.filter((value, index) => index > 1 && index % 2 === 1)
+        .map(entry => [entry.split('=')[0], entry.slice(entry.indexOf('=') + 1)]));
+      mutations.push([args[1], endpoint]);
+      if (endpoint === 'git/refs') {
+        branch = fields.ref.slice('refs/heads/'.length);
+        branchTip = sha;
+        return {};
+      }
+      if (endpoint === 'contents/' + workflowFile) {
+        assert.equal(Buffer.from(fields.content, 'base64').toString(), originalWorkflow);
+        branchTip = candidate;
+        return {};
+      }
+      if (endpoint === 'pulls') {
+        pull = {number: 9, state: 'open', body: fields.body, base: {ref: 'main'},
+          head: {sha: candidate, ref: branch, repo: {full_name: repo}}};
+        throw new Error('response lost');
+      }
+    }
+    if (endpoint.startsWith('contents/')) {
+      if (endpoint.endsWith(candidate)) return file('added', originalWorkflow);
+      throw request404();
+    }
+    if (endpoint === 'compare/main...' + candidate) return {files: [{filename: workflowFile, status: 'added'}]};
+    if (endpoint === 'pulls/9') return pull;
+    throw new Error('unexpected endpoint: ' + endpoint);
+  }
+  assert.equal((await submitProjectChange(change, 'c'.repeat(64), request)).number, 9);
+  assert.equal((await submitProjectChange(change, 'c'.repeat(64), request)).number, 9);
+  assert.equal(mutations.length, 3);
+});
+
+test('recent candidate failure is visible while incompatible merge configuration blocks admission', async t => {
+  const f = await fixture(t);
+  const plan = await f.service.planOnboard(profile);
+  const registered = await f.service.apply(plan.id);
+  const repo = {full_name: profile.repository, id: 17, permissions: {push: true}, allow_merge_commit: true};
+  const branch = {name: 'main', protected: true};
+  let rules = [];
+  async function request(repository, endpoint) {
+    if (!endpoint) return repo;
+    if (endpoint === 'branches/main') return branch;
+    if (endpoint === 'rules/branches/main') return rules;
+    if (endpoint === 'branches/main/protection') throw request404();
+    if (endpoint.startsWith('actions/runs?')) return {workflow_runs: []};
+    if (endpoint.startsWith('issues?') || endpoint.startsWith('pulls?')) return [];
+    if (endpoint === 'actions/runs/223/attempts/2/jobs') {
+      return {jobs: [{name: profile.job, head_sha: candidate, conclusion: 'failure'}]};
+    }
+    return f.request(repository, endpoint);
+  }
+  const inspect = () => projectHealth(registered, {
+    request, findOrca: async () => ({}), inspectTemporal: async () => ({name: 'Temporal', status: 'pass'}),
+  });
+  const healthy = await inspect();
+  assert.equal(healthy.checks.find(check => check.name === '项目 CI').status, 'failed');
+  assert.equal(healthy.checks.some(isReadinessBlocker), false);
+  rules = [{type: 'required_linear_history'}];
+  const blocked = await inspect();
+  assert.match(blocked.checks.find(isReadinessBlocker).detail, /线性历史/);
+});
+
+test('failed publication stays outstanding until successful delivery or explicit discard', async t => {
+  const {service, store} = await fixture(t);
+  await service.apply((await service.planOnboard(profile)).id);
+  await service.verify(profile.repository, 4, candidate);
+  const repository = profile.repository;
+  const source = {id:'slices', type:'parallelSliceCollection', workflowId:'slices',
+    runId:'source-run', state:'awaiting-publication'};
+  const publication = {id:'publish', type:'slicePrDelivery', workflowId:'publish',
+    sourceWorkflowId:source.workflowId, sourceRunId:source.runId, state:'done'};
+  store.putOperation(repository, source);
+  await service.pause(repository);
+  for (const result of [publication, {...publication, publicationMerged:false},
+    {...publication, publicationMerged:true, sourceRunId:'other-run'}]) {
+    store.putOperation(repository, result);
+    await assert.rejects(service.planOffboard(repository), /待发布切片/);
+    assert.equal(store.operation(repository, source.id).state, 'awaiting-publication');
+  }
+  store.putOperation(repository, {...publication, publicationMerged:true});
+  assert.equal((await service.planOffboard(repository)).kind, 'offboard');
+  assert.equal(store.operation(repository, source.id).publication, publication.workflowId);
+});
+
+test('paused projects resume original writers and admit only publication of their bound slices despite CI drift', async t => {
+  const {service, store, filename} = await fixture(t);
+  await service.apply((await service.planOnboard(profile)).id);
+  const active = await service.verify(profile.repository, 4, candidate);
+  const repository = profile.repository;
+  const ready = async () => health;
+  const writer = {id:'original-writer', type:'writer', workflowId:'slices'};
+  const pin = await admitProjectTask(profile, writer, {filename, health:ready});
+  store.putOperation(repository, {id:'slices', workflowId:'slices', runId:'source-run', type:'parallelSliceCollection',
+    state:'awaiting-publication', onboardPlan:active.onboardPlan, address:process.env.TEMPORAL_ADDRESS});
+  await service.pause(repository);
+  const drift = async () => ({...health, checks:[{name:'项目接入',status:'blocked',detail:'CI 漂移'}]});
+  const args = {filename, health:drift};
+  assert.deepEqual(await admitProjectTask(profile, writer, args), pin);
+  await assert.rejects(admitProjectTask(profile, {...writer, id:'new-writer'}, args), /暂停接单/);
+  const publish = {id:'publish', workflowId:'publish', type:'slicePrDelivery', sourceWorkflowId:'slices', sourceRunId:'source-run'};
+  await assert.rejects(admitProjectTask(profile, {...publish, sourceRunId:'other-run'}, args), /暂停接单/);
+  assert.deepEqual(await admitProjectTask(profile, publish, args), pin);
+});
+
+test('offboarding retains a file edited after the cleanup plan was generated', async t => {
+  const {service, files, pulls, writes} = await fixture(t, {workflow:null});
+  const onboarding = await service.planOnboard(profile, {nodeVersion:'24'});
+  await service.apply(onboarding.id);
+  files.set(workflowFile, file('original-ci', onboarding.workflowChange.after));
+  pulls.get(workflowFile).state = 'merged';
+  await service.verify(profile.repository, 4, candidate);
+  await service.pause(profile.repository);
+  const removal = await service.planOffboard(profile.repository);
+  assert.equal(removal.changes[0].path, workflowFile);
+  pulls.delete(workflowFile);
+  files.set(workflowFile, file('human-edit', onboarding.workflowChange.after + '# maintain separately\n'));
+  const result = await service.apply(removal.id);
+  assert.equal(result.state, 'removed');
+  assert.equal(writes.length, 1);
+  assert.deepEqual(result.retained, [{repository:profile.repository, path:workflowFile,
+    sha:'human-edit', reason:'changed-after-plan'}]);
+});

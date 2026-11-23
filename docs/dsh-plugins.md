@@ -29,6 +29,10 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 工作台页面和 HTTP 路由通过注入的 `ctx.experimentRecords` 观察交付。事件详情调用 `deliveries.event`。固定试验的运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查会报告工作台导入这些交付实现的路径，插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../packages/experiment-workbench/src/http.mjs)
 
+独立的 `@xieshu-v2/project-admin` bundle 只注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由。可用 `--profile project-admin` 启动独立宿主，也可在试验 profile 加 `--project-admin` 共享原监听器。嵌入其他 DSH profile 时，宿主提供 WebServer，并为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径。可选的 `statePath` 必须与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一登记，`temporalAddress` 与交付入口共用。已有页面和 API 的兼容路由归新插件管理。
+
+插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../packages/project-admin/src/index.mjs) · [独立 profile](../profiles/dsh/project-admin.json) · [控制端入口](../bin/project.mjs)[管理入口](../bin/project.mjs)
+
 返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../test/integration/measured-activities.mjs) · [四场景驱动](../test/integration/auto-workflow.integration.cjs) · [实施进度](progress.md)
 
 S12 的固定试验把本机资源账本、CLI 回执和 Orca 传输记录交给记录服务。工作台按来源展示事件号，可从持有者或拒绝步骤回读原始记录。工单登记中的写入权回执也带资源事件号。写入权的申请、核对与释放由交付端办理。

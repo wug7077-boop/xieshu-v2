@@ -44,7 +44,7 @@ esac
 exec "$SLICE_PR_REAL_GIT" "$@"
 `;
 
-async function setupTransport({root, env, sourcePlan, sourceReport, trees}) {
+async function setupTransport({root, env, sourcePlan, sourceReport, trees, failFirstB}) {
   const nativeFile = path.join(root, 'native.json');
   const native = JSON.parse(await readFile(nativeFile, 'utf8'));
   const source = native.repo.path;
@@ -60,6 +60,7 @@ async function setupTransport({root, env, sourcePlan, sourceReport, trees}) {
   const ledger = path.join(root, 'publication.jsonl');
   const pullsPath = path.join(root, 'pulls');
   const config = path.join(root, 'publication.json');
+  const failedSha = failFirstB ? sourceReport.result?.slices.find(slice => slice.id === 'B')?.candidate.sha : undefined;
   const numbers = Object.fromEntries([...trees, integration].map((tree,index) =>
     [tree.branch.slice('refs/heads/'.length), 41 + index]));
   await git(source, 'worktree', 'add', '-b', 'trial/integration', integration.path, baseSha);
@@ -68,7 +69,7 @@ async function setupTransport({root, env, sourcePlan, sourceReport, trees}) {
   await Promise.all([mkdir(bin), mkdir(pullsPath)]);
   await Promise.all([
     writeFile(nativeFile, JSON.stringify({...native, trees: [...native.trees, integration]})),
-    writeFile(config, JSON.stringify({repository: sourceReport.repository, remote, ledger, pullsPath, numbers})),
+    writeFile(config, JSON.stringify({repository: sourceReport.repository, remote, ledger, pullsPath, numbers, failedSha})),
     copyFile(new URL('./slice-pr-delivery-gh.cjs', import.meta.url), path.join(bin, 'gh')),
     writeFile(path.join(bin, 'git'), gitShim),
     writeFile(ledger, ''),
@@ -76,7 +77,7 @@ async function setupTransport({root, env, sourcePlan, sourceReport, trees}) {
   await Promise.all(['git', 'gh'].map(file => chmod(path.join(bin, file), 0o755)));
   const realGit = (await run('which',['git'])).stdout.trim();
   return {integration, baseSha, remote, ledger, numbers, env: {...env, PATH: bin + path.delimiter + env.PATH,
-    SLICE_PR_CONFIG: config, SLICE_PR_REMOTE: remote, SLICE_PR_URL:'https://github.com/' + sourceReport.repository + '.git',
+    SLICE_PR_CONFIG: config, SLICE_PR_REPAIR: failFirstB ? '1' : '0', SLICE_PR_REMOTE: remote, SLICE_PR_URL:'https://github.com/' + sourceReport.repository + '.git',
     SLICE_PR_REAL_GIT:realGit, SLICE_PR_LEDGER:ledger,
     GIT_AUTHOR_DATE:'2026-01-01T00:00:00Z', GIT_COMMITTER_DATE:'2026-01-01T00:00:00Z',
   }};
@@ -118,9 +119,10 @@ function childPoints(history, {workflowId, pr, sha, mergeSha, approval}) {
 }
 
 export async function measureSlicePrDelivery({output, mode, root, profile, trees, env, client, sourcePlan, sourceReport, sourceHistory,
-  start, terminate, waitFor, executions, ledger: orcaLedger}) {
-  assert.ok(['split', 'combined'].includes(mode));
-  const transport = await setupTransport({root, env, sourcePlan, sourceReport, trees});
+  start, terminate, waitFor, executions, ledger: orcaLedger, submit}) {
+  assert.ok(['split', 'combined', 'split-repair'].includes(mode));
+  const repairTrial = mode === 'split-repair';
+  const transport = await setupTransport({root, env, sourcePlan, sourceReport, trees, failFirstB: repairTrial});
   const {integration, baseSha, numbers, remote} = transport;
   const evidence = (name, data) => writeFile(path.join(output, name + '.json'), JSON.stringify(data, null, 2) + '\n');
   const calls = async () => parseLines(await readFile(transport.ledger, 'utf8'));
@@ -132,11 +134,11 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
       ({id, workspaceIdentity, branch:binding.branch, baseSha, sha:candidate.sha})),
   } : {status:'unsupported', completedEventId:null, slices:[]};
   const common = {mode, repository, controllerCommit, sourceWorkflowId, sourceRunId, source};
-  const persist = async (report, history = null, children = []) => {
+  const persist = async (report, history = null, children = [], feedback = []) => {
     await Promise.all([
       evidence('report', report), evidence('history', history), evidence('children', children),
       evidence('cli', cli), evidence('collection-history', sourceHistory),
-      calls().then(rows => evidence('transport', rows)),
+      calls().then(rows => evidence('transport', [...rows, ...feedback])),
     ]);
     console.log(JSON.stringify({scenario:'slice-pr-' + mode, status:report.status, workflowId:report.workflowId,
       runId:report.runId, writeCounts:report.writeCounts, points:report.points}));
@@ -159,7 +161,7 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   const requestedSource = sourceRunId ?? '00000000-0000-4000-8000-000000000001';
   const argsFor = selected => ['--publish-slices', sourceWorkflowId, requestedSource, selected, profile,
     ...(selected === 'combined' ? [integration.identity.key, baseSha] : [])];
-  const publish = await invoke('publish', 'task', argsFor(mode));
+  const publish = await invoke('publish', 'task', argsFor(repairTrial ? 'split' : mode));
   const receipt = await waitFor('a S14 release receipt or a baseline refusal', async () =>
     await publish.receipt() || (publish.child.exitCode !== null && 'exited'));
   if (receipt === 'exited') {
@@ -177,13 +179,19 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   }
 
   assert.equal(source.status, 'passed');
-  assert.equal(receipt.mode, mode);
+  assert.equal(receipt.mode, repairTrial ? 'split' : mode);
   assert.equal(receipt.sourceWorkflowId, sourceWorkflowId);
   assert.equal(receipt.sourceRunId, sourceRunId);
   assert.notEqual(receipt.workflowId, sourceWorkflowId);
   const {workflowId, runId} = receipt;
   const handle = client.workflow.getHandle(workflowId, runId);
   assert.equal((await handle.describe()).type, 'slicePrDelivery');
+  if (repairTrial) {
+    await measureSplitRepair({client, handle, receipt, publish, invoke, argsFor, waitFor, terminate, calls, persist,
+      common, source, sourceReport, trees, numbers, root, remote, transport, orcaLedger, submit});
+    return;
+  }
+
   const expectedCount = mode === 'split' ? 2 : 1;
   assert.equal(receipt.deliveries?.length, expectedCount);
   const desired = mode === 'split' ? source.slices.map(slice => ({...slice, sourceSlices:[slice.id]})) :
@@ -372,4 +380,151 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
     points:{started:eventId(started), ended:eventId(ended), sourceCompleted:source.completedEventId,
       childStarts, ...(prepared && {prepared})},
   }, history, childHistories);
+}
+
+async function measureSplitRepair({client, handle, receipt, publish, invoke, argsFor, waitFor, terminate, calls, persist,
+  common, source, sourceReport, trees, numbers, root, remote, transport, orcaLedger, submit}) {
+  const {repository} = common;
+  function child(id) {
+    const {workflowId} = receipt.deliveries.find(row => row.id === id);
+    const slice = source.slices.find(row => row.id === id);
+    return {...slice, workflowId, pr: numbers[slice.branch], run: client.workflow.getHandle(workflowId)};
+  }
+  const a = child('A');
+  const b = child('B');
+  async function waitState(child, phases, worker) {
+    return waitFor(child.id + ' entering ' + phases.join(' or '), async () => {
+      const state = await tryQuery(child.run);
+      if (state?.phase === 'reconciliation-required') throw new Error(JSON.stringify(state));
+      return state && phases.includes(state.phase) && state;
+    }, worker);
+  }
+  const [aReady, bFailed] = await Promise.all([
+    waitState(a, ['awaiting-approval'], publish),
+    waitState(b, ['awaiting-repair-candidate', 'repair-budget-exhausted'], publish),
+  ]);
+  for (const [child, state] of [[a, aReady], [b, bFailed]]) {
+    assert.equal(state.pr, child.pr);
+    assert.equal(state.sha, child.sha);
+    child.runId = (await child.run.describe()).runId;
+    child.run = client.workflow.getHandle(child.workflowId, child.runId);
+  }
+  assert.deepEqual(countWrites(await calls()), {push:2, post:2, put:0});
+  async function decision(child, sha, accepted) {
+    const approval = {repository, pr:child.pr, sha, decisionId:'split-repair-' + child.id + (accepted ? '' : '-old')};
+    if (accepted) {
+      const file = path.join(transport.env.XIESHU_STATE_DIR, child.workflowId, 'approval.json');
+      await writeFile(file, JSON.stringify({action:'merge', workflowId:child.workflowId, ...approval,
+        source:'local fixture decision'}), {mode:0o600});
+    }
+    const request = await invoke(approval.decisionId, 'delivery', ['approve', child.workflowId, JSON.stringify(approval)]);
+    await waitFor(approval.decisionId + ' to exit', () => request.child.exitCode !== null);
+    const completed = await request.complete();
+    assert.equal(completed.exitCode === 0, accepted);
+    return approval;
+  }
+  const aApproval = await decision(a, a.sha, true);
+  const aResult = await a.run.result({followRuns:false});
+  assert.equal(aResult.phase, 'merged');
+  assert.deepEqual(countWrites(await calls()), {push:2, post:2, put:1});
+  const feedbacks = async () => (await orcaLedger()).filter(row => row.action === 'feedback-send');
+  const sourceB = sourceReport.result.slices.find(slice => slice.id === 'B');
+  const originalSession = {sessionId: sourceB.binding.sessionId};
+
+  let restarted;
+  let awaitingApproval;
+  let repair;
+  let bApproval;
+  if (bFailed.phase === 'awaiting-repair-candidate') {
+    assert.equal((await handle.query('slicePrStatus')).phase, 'delivering');
+    const [feedback] = await feedbacks();
+    assert.equal((await feedbacks()).length, 1);
+    assert.equal(feedback.sessionId, originalSession.sessionId);
+    assert.ok(feedback.body.includes(b.sha) && feedback.body.includes(bFailed.checkUrl));
+    assert.equal(feedback.messageId, bFailed.feedback);
+
+    const tree = trees.find(row => row.sliceId === 'B');
+    await git(tree.path, 'fetch', remote, 'refs/heads/main');
+    await git(tree.path, 'merge', '--no-edit', 'FETCH_HEAD');
+    await writeFile(path.join(tree.path, 'A.mjs'), 'export const foreignEdit = true;\n');
+    await git(tree.path, 'add', '--', 'A.mjs');
+    await git(tree.path, 'commit', '-m', 'Split repair outside the original scope');
+    const outOfScope = await git(tree.path, 'rev-parse', 'HEAD');
+    await submit(tree, originalSession, 'report-out-of-scope', receipt.sourceWorkflowId + '/B', outOfScope);
+    await waitFor('B rejecting a change to A.mjs', async () => (await b.run.fetchHistory()).events.some(event =>
+      event.activityTaskFailedEventAttributes?.failure?.message?.includes('超出受信任 allowlist')), publish);
+    assert.deepEqual(countWrites(await calls()), {push:2, post:2, put:1});
+
+    assert.equal((await terminate(publish.child)).signal, 'SIGKILL');
+    await publish.complete();
+    restarted = await invoke('restarted', 'task', argsFor('split'));
+    assert.deepEqual(await waitFor('the original publication after restart', () => restarted.receipt(), restarted), receipt);
+    const resumed = await waitState(b, ['awaiting-repair-candidate'], restarted);
+    assert.equal(resumed.pr, b.pr);
+    assert.equal(resumed.sha, b.sha);
+    assert.equal(resumed.feedback, feedback.messageId);
+    assert.equal((await a.run.result({followRuns:false})).mergeSha, aResult.mergeSha);
+    assert.equal((await handle.query('slicePrStatus')).phase, 'delivering');
+    assert.deepEqual(countWrites(await calls()), {push:2, post:2, put:1});
+    assert.equal((await feedbacks()).length, 1);
+
+    await git(tree.path, 'revert', '--no-edit', outOfScope);
+    await writeFile(path.join(tree.path, 'B.mjs'), 'export const slice = "B repaired";\n');
+    await git(tree.path, 'add', '--', 'B.mjs');
+    await git(tree.path, 'commit', '-m', 'Split repair in the original slice');
+    const fixedSha = await git(tree.path, 'rev-parse', 'HEAD');
+    await submit(tree, originalSession, 'report-repaired', receipt.sourceWorkflowId + '/B', fixedSha);
+    const fixed = await waitState(b, ['awaiting-approval'], restarted);
+    assert.equal(fixed.pr, b.pr);
+    assert.equal(fixed.sha, fixedSha);
+    assert.equal((await terminate(restarted.child)).signal, 'SIGKILL');
+    await restarted.complete();
+    awaitingApproval = await invoke('restarted-after-repair', 'task', argsFor('split'));
+    assert.deepEqual(await waitFor('the original publication with a repaired candidate', () => awaitingApproval.receipt(), awaitingApproval), receipt);
+    const restored = await waitState(b, ['awaiting-approval'], awaitingApproval);
+    assert.equal(restored.pr, b.pr);
+    assert.equal(restored.sha, fixedSha);
+    await decision(b, b.sha, false);
+    assert.deepEqual(countWrites(await calls()), {push:3, post:2, put:1});
+    assert.equal((await handle.query('slicePrStatus')).phase, 'delivering');
+    bApproval = await decision(b, fixedSha, true);
+    repair = {fixedSha, outOfScope, oldApprovalRejected:true,
+      feedback: {sessionId:feedback.sessionId, messageId:feedback.messageId, checkUrl:bFailed.checkUrl},
+      restart: {sameRun:true, push:2, post:2, put:1, feedbackSends:1}};
+  } else {
+    assert.equal((await feedbacks()).length, 0);
+  }
+
+  const bResult = await b.run.result({followRuns:false});
+  const result = await handle.result({followRuns:false});
+  assert.equal(result.phase, repair ? 'merged' : 'needs-attention');
+  assert.equal(bResult.phase, repair ? 'merged' : 'repair-budget-exhausted');
+  assert.equal((await (awaitingApproval ?? publish).complete()).exitCode, 0);
+  const history = await handle.fetchHistory();
+  const children = await Promise.all([a, b].map(async ({id, workflowId, runId, run}, index) =>
+    ({id, workflowId, runId, result: index === 0 ? aResult : bResult, history:await run.fetchHistory()})));
+  const record = (child, state, approval) => {
+    const {run, ...fields} = child;
+    const current = {...fields, initialSha:fields.sha, sha:state.sha, phase:state.phase, mergeSha:state.mergeSha};
+    return approval ? {...current, approval,
+      points:childPoints(children.find(row => row.id === child.id).history, {...current, approval})} : current;
+  };
+  const deliveries = [record(a, aResult, aApproval), record(b, bResult, bApproval)];
+  const transportRows = await calls();
+  assert.ok(transportRows.every(row => row.ok));
+  const writeCounts = countWrites(transportRows);
+  assert.deepEqual(writeCounts, repair ? {push:3, post:2, put:2} : {push:2, post:2, put:1});
+  const bPushes = transportRows.filter(row => row.action === 'push' && row.branch === b.branch);
+  assert.deepEqual(bPushes.map(row => row.sha), repair ? [b.sha, repair.fixedSha] : [b.sha]);
+  const bMerges = transportRows.filter(row => row.action === 'merge-pr' && row.pr === b.pr);
+  assert.deepEqual(bMerges.map(row => row.requestedSha), repair ? [repair.fixedSha] : []);
+  const remoteMain = await git(root, '--git-dir', remote, 'rev-parse', 'refs/heads/main');
+  assert.equal(remoteMain, repair ? bResult.mergeSha : aResult.mergeSha);
+  const sent = (await feedbacks()).map(({action, sliceId, sessionId, messageId}) =>
+    ({action, sliceId, sessionId, messageId, ok:true}));
+  const feedbackSends = sent.length;
+  assert.equal(feedbackSends, repair ? 1 : 0);
+  assert.equal((await orcaLedger()).filter(row => row.action === 'launch').length, 2);
+  await persist({...common, status:repair ? 'passed' : 'repair-blocked', workflowId:receipt.workflowId, runId:receipt.runId,
+    writeCounts, deliveries, result, remoteMain, repair, feedbackSends}, history, children, sent);
 }

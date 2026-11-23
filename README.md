@@ -152,7 +152,43 @@ npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清
 - `split` 用原来的切片分支和已验收 SHA 各发一个 PR。两条交付分别等待各自的 CI 和人工决定。
 - `combined` 在一棵独立、干净且没有执行会话的 Orca 工作树整合两个候选。这棵树从要交付的目标分支基线开出。整合保留两个原候选作为 Git 祖先，PR 正文记录两份来源。若 Git 给出冲突，父任务显示冲突路径。目标分支仍受 GitHub 交付门禁保护。
 
-同一个收集 Run 的方式和候选在首次启动后固定。进程中断时以原命令接回。启动结果列出父发布 Workflow ID 和各子交付 ID。用 `npm run delivery -- get <Workflow ID>` 查父发布或子交付。每个实际合并沿用对应子交付的 `approval.json` 和 `approve`，批准内容匹配该子流程的仓库、PR 与完整候选 SHA。已验收候选固定，CI 失败保留该子交付的检查证据以供处理。
+同一个收集 Run 的方式和候选在首次启动后固定。进程中断时以原命令接回。启动结果列出父发布 Workflow ID 和各子交付 ID。用 `npm run delivery -- get <Workflow ID>` 查父发布或子交付。每个实际合并沿用对应子交付的 `approval.json` 和 `approve`，批准内容匹配该子流程的仓库、PR 与完整候选 SHA。分开发布时，如果原收集回执保存了切片允许路径，子 Run 支持一次 CI 返修。失败反馈发回原 Orca 会话，候选回报继续使用原切片标记。修复提交须包含失败 SHA 和当前目标分支的历史，并且相对目标分支只改该切片允许的路径。子 Run 更新原 PR，检查通过后等待对新 SHA 的批准。合成发布和缺少切片路径证据的旧收集 Run 在 CI 失败时保留失败证据，交由操作员处理。
+
+## 项目接入、巡检与卸载
+
+用项目清单草案选择 GitHub 仓库、目标分支、workflow 文件名、必需 job 的显示名和允许修改的精确路径。计划会优先复用清单选中的现有 CI。缺少 workflow 时，`--node-version` 可为已有 `npm test` 和锁文件的 npm 仓库生成引导 CI。另指定 `--control-repo` 和 `--control-branch` 可将清单作为独立 PR 登记在控制仓的 `profiles/managed/`，否则登记在本机可信控制端。
+
+```bash
+npm run project -- plan onboard /path/to/draft.json --node-version 24
+npm run project -- apply <完整计划ID>
+npm run project -- verify owner/repo <接入验证PR编号> <完整候选SHA>
+npm run project -- doctor owner/repo
+npm run project -- watch --interval 300
+```
+
+`plan` 只读 GitHub，显示将提交的文件内容。确认完整计划 ID 后，`apply` 创建或找回同一组管理 PR。维护者在 GitHub 审核合并，合入后可用另一条目标仓内的真实开放 PR 做 `verify`。它核对目标分支的 workflow、PR 的完整候选 SHA、指定 job 的成功结果以及 GitHub、Temporal 和 Orca 的接入状态。输出的 `profilePath` 可直接传给 `npm run task`。使用 `--dependency-workflow <文件名>` 可额外回读目标分支的依赖检查结果。巡检同时显示最近一条同仓 PR 的指定 job 结论，并报告已知的 GitHub 权限、合并方法和分支保护冲突。
+
+受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。状态文件默认为 Git 共享目录下的 `xieshu-v2/projects/registry.sqlite`。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
+
+退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。切片写入由原收集 Workflow 续办。待发布的已完成收集 Run 可以继续发布，候选合并仍须核对登记的 CI 版本。发布未合并时保留原收集记录，也可使用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃发布。等待写入占用按原操作释放后，再生成清理计划。
+
+```bash
+npm run project -- pause owner/repo
+npm run project -- plan offboard owner/repo
+npm run project -- apply <清理计划ID>
+```
+
+维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；需要登记一个不同版本的 workflow 时先完成原项目的退出，再生成新计划。
+
+项目管理由独立的 `@xieshu-v2/project-admin` DSH 插件提供。仅启动项目管理时运行：
+
+```bash
+npm run workbench -- --profile project-admin --temporal-address localhost:7233
+```
+
+在 <http://127.0.0.1:4328/xieshu/projects/> 打开页面。需要和试验工作台同屏时，使用 `--profile observe --project-admin`。原项目页面链接会保留仓库选择并跳转到新入口。
+
+在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 
 ## 每次迭代的流程试验
 

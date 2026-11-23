@@ -4,12 +4,13 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
+import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { command } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { parseProject, projectDigest } from '../domain/project.mjs';
+import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 import { decodePayload, loadSliceDeliverySource } from './slice-delivery-source.mjs';
 import { slicePrActivities } from './slice-pr-activities.mjs';
@@ -29,19 +30,34 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
   const profileDigest = projectDigest(project);
   const slices = await loadSliceDeliverySource(client, sourceWorkflowId, sourceRunId, project);
   const workflowId = 'slice-pr-' + digest([sourceWorkflowId, sourceRunId]).slice(0, 32);
-  const makeInput = (suffix, workspaceIdentity, branch, baseSha, sessionId, candidateSources) => ({
+  const makeInput = (suffix, workspaceIdentity, branch, baseSha, sessionId, candidateSources, maxRepairs = 0) => ({
     workflowId: workflowId + '-' + suffix, repository: project.repository, baseBranch: project.baseBranch,
-    workspaceIdentity, branch, baseSha, profileDigest, maxRepairs: 0, ...(sessionId && {sessionId}),
+    workspaceIdentity, branch, baseSha, profileDigest, maxRepairs, ...(sessionId && {sessionId}),
     sliceDelivery: {mode, sourceWorkflowId, sourceRunId, slices: candidateSources.map(({id, sha}) => ({id, sha}))},
   });
   const resources = new Map();
+  const movedSlices = [];
   for (const slice of slices) {
     const target = await writerWorkspace(project, slice.workspaceIdentity);
     const {resource} = await readWorktreeWriter(target.tree.path, target.resource);
     const actualHead = (await command('git', ['rev-parse', 'HEAD'], target.tree.path)).trim();
+    // Repairable children validate HEAD when reading a candidate. A resumed worker may
+    // already see the local repair while the original publication is still waiting.
+    const repairable = mode === 'split' && slice.allowedPaths;
     if (resource.gitDirKey !== slice.gitDirKey || target.tree.branch !== 'refs/heads/' + slice.branch ||
-        actualHead !== slice.sha || target.tree.head !== actualHead) throw new Error('原切片 ' + slice.id + ' 的候选或工作树已变化');
+        (!repairable && actualHead !== slice.sha) || target.tree.head !== actualHead) {
+      throw new Error('原切片 ' + slice.id + ' 的候选或工作树已变化');
+    }
+    if (actualHead !== slice.sha) movedSlices.push(slice.id);
     resources.set(slice.id, {...target, resource: {...target.resource, gitDirKey: resource.gitDirKey}});
+  }
+  if (movedSlices.length) {
+    try {
+      await client.workflow.getHandle(workflowId).describe();
+    } catch (error) {
+      if (!(error instanceof WorkflowNotFoundError)) throw error;
+      throw new Error('首次发布要求切片工作树仍在原候选：' + movedSlices.join('、'));
+    }
   }
 
   let deliveries, integration;
@@ -50,7 +66,7 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
     deliveries = slices.map((slice, index) => {
       targets.set(slice.id, resources.get(slice.id));
       return {id: slice.id, sha: slice.sha,
-        input: makeInput(index + 1, slice.workspaceIdentity, slice.branch, slice.baseSha, slice.sessionId, [slice])};
+        input: makeInput(index + 1, slice.workspaceIdentity, slice.branch, slice.baseSha, slice.sessionId, [slice], slice.allowedPaths ? 1 : 0)};
     });
   } else {
     const target = await writerWorkspace(project, integrationIdentity);
@@ -97,6 +113,8 @@ export async function runSlicePrDelivery(args) {
     const client = new Client({connection});
     const configured = await prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath, integrationIdentity, integrationBase});
     const {workflowId} = configured.request;
+    const managed = await admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'slicePrDelivery',
+      sourceWorkflowId, sourceRunId});
     const taskQueue = 'xieshu-v2-slice-pr/' + workflowId;
     const started = await client.workflow.start('slicePrDelivery', {
       workflowId, taskQueue, args: [configured.request],
@@ -128,7 +146,7 @@ export async function runSlicePrDelivery(args) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/slice-pr-delivery.ts', import.meta.url)),
-      activities: slicePrActivities({...configured, handle, runId}),
+      activities: slicePrActivities({...configured, client, handle, runId, managed}),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

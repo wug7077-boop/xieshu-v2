@@ -70,6 +70,8 @@ const labels = {
   "creating-initial-pr": "发布首个 PR",
   "branch-ready": "候选分支已就绪",
   "resumed-same-run": "同一 Run 已恢复",
+  "sent": "已发送",
+  "resumed": "已接续",
   "candidate-read": "读取候选",
   "candidate-publish": "发布候选",
   "ci-check": "CI 检查",

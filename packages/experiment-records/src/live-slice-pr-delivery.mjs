@@ -76,6 +76,7 @@ export function slicePrChild(info, start, input) {
 export function slicePrProjection(history, input, decode, state) {
   const deliveries = new Map(input.deliveries.map(delivery => [delivery.workflowId, {...delivery}]));
   const highlights = new Map();
+  const repairableChildren = new Set();
   const matchingState = state?.workflowId === input.workflowId && state.sourceRunId === input.sourceRunId &&
     state.mode === input.mode;
   let phase = matchingState && phases.has(state.phase) ? state.phase : null;
@@ -123,6 +124,7 @@ export function slicePrProjection(history, input, decode, state) {
           started.workflowType?.name === 'autoSinglePr' && scheduled?.workflowId === delivery.workflowId &&
           args?.workflowId === delivery.workflowId && args.candidateSha === candidate && args.branch === delivery.branch) {
         Object.assign(delivery, {runId: started.workflowExecution.runId, sha: candidate, eventId});
+        if (input.mode === 'split' && args.maxRepairs === 1) repairableChildren.add(delivery.workflowId);
         add(event, '启动交付子 Run', '已登记', '可打开该发布子 Run，回读 PR、CI、批准和合并。',
           {workflowId: delivery.workflowId, runId: delivery.runId, candidateSha: candidate, branch: delivery.branch}, [1]);
       }
@@ -131,10 +133,16 @@ export function slicePrProjection(history, input, decode, state) {
     if (completed) {
       const delivery = deliveries.get(completed.workflowExecution?.workflowId);
       const result = decode(completed.result);
-      if (delivery?.runId && completed.workflowExecution.runId === delivery.runId && result?.sha === delivery.sha &&
+      // The result must come from the exact child Run observed above. Only a split
+      // child started with one repair can finish at its second candidate.
+      const repaired = repairableChildren.has(delivery?.workflowId) && result?.attempt === 2 &&
+        matches(sha, result.sha) && result.sha !== delivery.sha;
+      if (delivery?.runId && completed.workflowExecution.runId === delivery.runId && (result?.sha === delivery.sha || repaired) &&
           result.phase === 'merged' && Number.isSafeInteger(result.pr) && result.pr > 0 && matches(sha, result.mergeSha)) {
-        Object.assign(delivery, {pr: result.pr, mergeSha: result.mergeSha, completionEventId: eventId});
-        add(event, '取得交付子 Run 的合并回执', '已合并', '子 Run 返回指定 PR 与候选的合并回执。',
+        Object.assign(delivery, {pr: result.pr, mergeSha: result.mergeSha, completionEventId: eventId,
+          ...(repaired && {repairedSha: result.sha})});
+        add(event, '取得交付子 Run 的合并回执', '已合并',
+          repaired ? '原交付子 Run 返回返修候选在原 PR 的合并回执。' : '子 Run 返回指定 PR 与候选的合并回执。',
           {workflowId: delivery.workflowId, pr: result.pr, candidateSha: result.sha, mergeSha: result.mergeSha}, [delivery.eventId]);
       }
     }

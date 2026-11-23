@@ -303,6 +303,8 @@ function renderRecord() {
       const label = record.mode === "combined" ? "整合交付" : "切片 " + item.id;
       addFact(delivery, label, factWithEvent(workflowLink(item.workflowId, item.runId, "查看" + label + "子 Run") || "等待子 Run", item.eventId));
       addFact(delivery, label + " · 候选 SHA", factWithEvent(item.sha, item.eventId));
+      if (item.repairedSha)
+        addFact(delivery, label + " · 返修 SHA", factWithEvent(item.repairedSha, item.completionEventId));
       for (const slice of item.sourceSlices) addFact(delivery, "来源切片 " + slice.id + " · SHA", slice.sha);
       if (item.pr) addFact(delivery, label + " · PR",
         factWithEvent(githubLink(`https://github.com/${repository}/pull/${item.pr}`, "PR #" + item.pr), item.completionEventId));

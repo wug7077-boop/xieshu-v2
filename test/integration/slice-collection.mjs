@@ -208,7 +208,7 @@ async function run() {
     if (!publicationOutput) return;
     const { measureSlicePrDelivery } = await import('./slice-pr-delivery-fixture.mjs');
     await measureSlicePrDelivery({output: publicationOutput, mode, root, profile, trees, env, client,
-      sourcePlan: slices, sourceReport: report, sourceHistory: history, start, terminate, waitFor, executions, ledger});
+      sourcePlan: slices, sourceReport: report, sourceHistory: history, start, terminate, waitFor, executions, ledger, submit});
   }
   if (active === 'exited') {
     const row = await first.complete();
@@ -353,8 +353,12 @@ async function run() {
   const {A, B} = slicesIn(result);
   assert.equal(A.phase, 'accepted');
   assert.equal(B.phase, 'accepted');
-  assert.deepEqual(A.candidate, {sha: aSha, reportId: 'report-a'});
-  assert.deepEqual(B.candidate, {sha: bSha, reportId: 'report-b'});
+  assert.equal(A.candidate.sha, aSha);
+  assert.equal(A.candidate.reportId, 'report-a');
+  if (A.candidate.allowedPaths) assert.deepEqual(A.candidate.allowedPaths, ['A.mjs']);
+  assert.equal(B.candidate.sha, bSha);
+  assert.equal(B.candidate.reportId, 'report-b');
+  if (B.candidate.allowedPaths) assert.deepEqual(B.candidate.allowedPaths, ['B.mjs']);
   const resumedResult = await resumed.complete();
   assert.equal(resumedResult.exitCode, 0);
   assert.equal(resumedResult.signal, null);
