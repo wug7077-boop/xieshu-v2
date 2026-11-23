@@ -104,6 +104,63 @@ try {
       },
     });
   }
+  if (!standaloneAdmin) {
+    patch.push({
+      id: 'xieshu-v2-ci-panorama',
+      config: {
+        stateFile: path.join(path.dirname(common), '.xieshu', 'ci-projects.json'),
+        projects: [
+          {
+            repository: 'wug7077-boop/xieshu-v2',
+            role: '产品仓',
+            description:
+              'V2 产品与试验插件：PR 门禁检查、基准↔候选迭代试验、证据自动归档到 experiment-history 分支。',
+            workflowNotes: {
+              '.github/workflows/check.yml': {
+                summary: 'PR 门禁 · 管代码合规',
+                items: [
+                  'check:architecture — 架构依赖规则（dependency-cruiser）：领域规则不得碰外部 I/O、Workflow 只能经 Activity、工作台不得绕过记录服务、CI 全景不得引用交付适配器或写入通道；覆盖 94 个模块、260 条依赖',
+                  'npm test — 全量测试 235 项，覆盖交付流程（发布、合并、恢复、PR 门禁）、试验记录与分层投影、工作台宿主装配与页面、领域策略与项目清单、Orca/GitHub 适配、CI 全景插件等',
+                  '环境：Node 24 · npm ci --ignore-scripts · 权限 contents: read',
+                ],
+              },
+              '.github/workflows/experiment.yml': {
+                summary: '行为对比 · 管版本差异（不是代码规范）',
+                items: [
+                  '精确检出候选完整 SHA，并校验与事件一致',
+                  '选基准：PR → 目标分支；PR 更新 → 上一个候选；push main → 推送前提交；手动 → 指定或 HEAD^',
+                  '跑固定场景迭代试验，产出 manifest.json + report.html（artifact 留 90 天，失败时写 incomparable 占位）',
+                ],
+              },
+              '.github/workflows/experiment-archive.yml': {
+                summary: '证据链门禁 · 管证据可信（不是查代码）',
+                items: [
+                  '只接受同仓同源的 PR / push main / 手动 main 运行',
+                  '校验：唯一 artifact · ≤64MiB · zip 只收 manifest + report 两个文件 · 拒符号链接与重复 · manifest 里的候选 SHA 必须等于上游 head_sha',
+                  '通过后以 fast-forward 追加到 experiment-history 分支 runs/<sha>/<runId>-<attempt>/，相同证据幂等退出',
+                ],
+              },
+            },
+          },
+          {
+            repository: 'wug7077-boop/xieshu-v2-pilot',
+            role: '验证仓',
+            description:
+              '真实 GitHub 副作用的验收目标仓：交付 CLI 在此开 PR，候选审批后按完整 SHA 合并。',
+            workflowNotes: {
+              '.github/workflows/pilot.yml': {
+                summary: '候选验证 · 管真实副作用目标仓',
+                items: [
+                  'node --test（Node 内置测试器，无依赖安装）',
+                  '失败→修复→重跑即交付流程验证本身',
+                ],
+              },
+            },
+          },
+        ],
+      },
+    });
+  }
   if (profileName === 'experiment')
     patch.push({
       id: 'xieshu-v2-experiment-runner',

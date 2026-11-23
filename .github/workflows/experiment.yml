@@ -100,6 +100,16 @@ jobs:
 
           XIESHU_BASE_SELECTION="$selection" npm run experiment -- --base "$base" --out "$out"
 
+      - name: Generate product flow document for main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/iteration"
+          node bin/product-flows.mjs --manifest "$out/manifest.json" \
+            --repository "$GITHUB_REPOSITORY" --run "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --out "$out/product-flows.md"
+
       - name: Preserve a minimal failure explanation
         if: always()
         shell: bash

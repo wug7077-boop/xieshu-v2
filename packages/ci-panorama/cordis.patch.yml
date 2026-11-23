@@ -1,0 +1,3 @@
+- insert:
+    - id: xieshu-v2-ci-panorama
+      name: '@xieshu-v2/ci-panorama'

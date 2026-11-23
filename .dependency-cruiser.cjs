@@ -42,6 +42,17 @@ module.exports = {
       ] },
     },
     {
+      name: 'ci-panorama-read-only',
+      severity: 'error',
+      comment: 'CI 全景只经 gh CLI 读取 Actions；不引用交付适配器、其他插件或入口脚本。',
+      from: { path: '^packages/ci-panorama/' },
+      to: { reachable: true, path: [
+        deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
+        '^packages/(experiment-(records|runner|workbench)|project-admin)/',
+        '^bin/(experiment|run-task|delivery)\\.mjs$',
+      ] },
+    },
+    {
       name: 'project-admin-uses-controller-command',
       severity: 'error',
       comment: '项目管理插件使用受限的控制端命令，复用原项目登记和交付规则。',

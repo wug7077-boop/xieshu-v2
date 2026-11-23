@@ -31,6 +31,7 @@ jobs:
       UPSTREAM_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
       UPSTREAM_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      UPSTREAM_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Verify upstream identity and locate its unique artifact
@@ -79,7 +80,11 @@ jobs:
           python3 - "$RUNNER_TEMP/experiment.zip" "$RUNNER_TEMP/evidence" <<'PY'
           import os, stat, sys, zipfile
           archive, destination = sys.argv[1:]
-          limits = {'manifest.json': 1_048_576, 'report.html': 10_485_760}
+          required = {'manifest.json': 1_048_576, 'report.html': 10_485_760}
+          limits = {**required}
+          if (os.environ['UPSTREAM_BRANCH'] == 'main' and os.environ['UPSTREAM_CONCLUSION'] == 'success'
+                  and os.environ['UPSTREAM_EVENT'] in {'push', 'workflow_dispatch'}):
+              limits['product-flows.md'] = 65_536
           found = set()
           with zipfile.ZipFile(archive) as zipped:
               for item in zipped.infolist():
@@ -99,7 +104,7 @@ jobs:
                   with open(target, 'xb') as output:
                       output.write(data)
                   found.add(item.filename)
-          if found != set(limits):
+          if not set(required) <= found:
               raise SystemExit('artifact is missing manifest.json or report.html')
           PY
 
@@ -140,9 +145,16 @@ jobs:
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
           unset auth TOKEN
 
+          files=(manifest.json report.html)
+          if [[ -f "$RUNNER_TEMP/evidence/product-flows.md" ]]; then
+            jq -e '.status == "passed"' "$RUNNER_TEMP/evidence/manifest.json" >/dev/null
+            files+=(product-flows.md)
+          fi
           mkdir -p "$record"
-          cp -- "$RUNNER_TEMP/evidence/manifest.json" "$record/manifest.json"
-          cp -- "$RUNNER_TEMP/evidence/report.html" "$record/report.html"
+          for file in "${files[@]}"; do
+            cp -- "$RUNNER_TEMP/evidence/$file" "$record/$file"
+          done
+          record_paths=("${files[@]/#/$record/}")
 
           for attempt in 1 2 3 4 5 6 7 8; do
             remote_line="$(git ls-remote --heads origin refs/heads/experiment-history)"
@@ -152,11 +164,12 @@ jobs:
               parent="$(git rev-parse FETCH_HEAD)"
               existing="$(git ls-tree -r --name-only "$parent" -- "$record")"
               if [[ -n "$existing" ]]; then
-                expected="$(printf '%s\n%s' "$record/manifest.json" "$record/report.html" | sort)"
+                expected="$(printf '%s\n' "${record_paths[@]}" | sort)"
                 actual="$(printf '%s\n' "$existing" | sort)"
                 [[ "$actual" == "$expected" ]] || { echo "archive path already contains different files" >&2; exit 1; }
-                git show "$parent:$record/manifest.json" | cmp - "$RUNNER_TEMP/evidence/manifest.json"
-                git show "$parent:$record/report.html" | cmp - "$RUNNER_TEMP/evidence/report.html"
+                for file in "${files[@]}"; do
+                  git show "$parent:$record/$file" | cmp - "$RUNNER_TEMP/evidence/$file"
+                done
                 echo 'identical evidence already archived'
                 exit 0
               fi
@@ -165,7 +178,15 @@ jobs:
             export GIT_INDEX_FILE="$RUNNER_TEMP/history-index"
             rm -f "$GIT_INDEX_FILE"
             if [[ -n "$parent" ]]; then git read-tree "$parent"; else git read-tree --empty; fi
-            git add -- "$record/manifest.json" "$record/report.html"
+            git add -- "${record_paths[@]}"
+            if [[ -f "$record/product-flows.md" ]]; then
+              main_ref="$(git ls-remote --heads origin refs/heads/main)"
+              if [[ "${main_ref%%[[:space:]]*}" == "$sha" ]]; then
+                mkdir -p docs
+                cp -- "$record/product-flows.md" docs/product-flows.md
+                git add -- docs/product-flows.md
+              fi
+            fi
             tree="$(git write-tree)"
             if [[ -n "$parent" ]]; then
               commit="$(printf 'Archive experiment %s attempt %s\n' "$UPSTREAM_RUN_ID" "$UPSTREAM_ATTEMPT" | git commit-tree "$tree" -p "$parent")"
