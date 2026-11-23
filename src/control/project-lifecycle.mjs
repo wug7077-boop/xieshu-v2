@@ -143,10 +143,11 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return rememberPlan({kind: 'offboard', profile: project.profile, fromPlan: project.onboardPlan, changes, retained});
   }
 
-  async function apply(id) {
+  async function apply(id, expectedRepository) {
     const plan = store.plan(id);
     if (!plan) fail('需要先生成计划并确认完整计划 ID');
     const repository = plan.profile.repository;
+    if (expectedRepository && !matches(repository, expectedRepository)) fail('确认的仓库与原计划不符');
     if (plan.kind === 'offboard') await updateOperations(repository);
     const initial = store.transaction(() => {
       const current = store.get(repository);

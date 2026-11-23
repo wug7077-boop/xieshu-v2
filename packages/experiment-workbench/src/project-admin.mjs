@@ -5,46 +5,102 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 
 export function projectAdmin(config) {
-  const {repository, statePath, temporalAddress} = config ?? {};
+  const { repository, statePath, temporalAddress } = config ?? {};
   if (!repository) return undefined;
-  if (!path.isAbsolute(repository) || statePath && !path.isAbsolute(statePath)) {
+  if (
+    !path.isAbsolute(repository) ||
+    (statePath && !path.isAbsolute(statePath))
+  ) {
     throw new Error('项目管理需要可信的绝对路径');
   }
   async function run(args) {
     try {
-      const {stdout} = await exec(process.execPath, [path.join(repository, 'bin/project.mjs'), ...args], {
-        cwd: repository, timeout: 60_000, maxBuffer: 2 * 1024 * 1024,
-        env: {...process.env, ...(statePath && {XIESHU_PROJECT_STATE: statePath}),
-          ...(temporalAddress && {TEMPORAL_ADDRESS: temporalAddress})},
-      });
+      const { stdout } = await exec(
+        process.execPath,
+        [path.join(repository, 'bin/project.mjs'), ...args],
+        {
+          cwd: repository,
+          timeout: 60_000,
+          maxBuffer: 2 * 1024 * 1024,
+          env: {
+            ...process.env,
+            ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
+            ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
+          },
+        },
+      );
       return JSON.parse(stdout);
     } catch (error) {
       // doctor exits nonzero for a failed check while retaining its structured evidence.
       if (args[0] === 'doctor' && error.stdout) {
-        try { return JSON.parse(error.stdout); }
-        catch { /* fall back to the message below */ }
+        try {
+          return JSON.parse(error.stdout);
+        } catch {
+          /* fall back to the message below */
+        }
       }
-      const message = typeof error.stderr === 'string' && error.stderr.trim() || '项目管理暂不可用';
-      throw Object.assign(new Error(message), {status: 422});
+      const message =
+        (typeof error.stderr === 'string' && error.stderr.trim()) ||
+        '项目管理暂不可用';
+      throw Object.assign(new Error(message), { status: 422 });
     }
+  }
+  function badRequest(message) {
+    throw Object.assign(new Error(message), { status: 400 });
   }
   function execute(body) {
     const repo = body?.repository;
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? '')) throw Object.assign(new Error('请填写 owner/repo'), {status: 400});
+    if (
+      typeof repo !== 'string' ||
+      !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
+    ) {
+      badRequest('请填写 owner/repo');
+    }
     if (body.action === 'doctor') return run(['doctor', repo]);
+    if (['apply', 'pause', 'verify'].includes(body.action)) {
+      if (body.confirmed !== true) badRequest('请确认当前项目操作');
+      if (body.action === 'pause') return run(['pause', repo]);
+      if (body.action === 'apply') {
+        if (
+          typeof body.planId !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(body.planId)
+        )
+          badRequest('请确认完整计划 ID');
+        return run(['apply', body.planId, '--repository', repo]);
+      }
+      if (
+        !Number.isSafeInteger(body.pr) ||
+        body.pr < 1 ||
+        typeof body.sha !== 'string' ||
+        !/^[a-f0-9]{40}$/.test(body.sha)
+      ) {
+        badRequest('请填写 PR 编号和完整候选 SHA');
+      }
+      const result = run(['verify', repo, String(body.pr), body.sha]);
+      return result.then(({ profilePath, ...project }) => project);
+    }
     if (body.action === 'offboard') return run(['plan', 'offboard', repo]);
     if (body.action === 'onboard') {
-      const draft = {repository: repo, baseBranch: body.baseBranch, workflow: body.workflow,
-        job: body.job, allowedPaths: body.allowedPaths};
+      const draft = {
+        repository: repo,
+        baseBranch: body.baseBranch,
+        workflow: body.workflow,
+        job: body.job,
+        allowedPaths: body.allowedPaths,
+      };
       const args = ['plan', 'onboard', '--draft=' + JSON.stringify(draft)];
       if (body.nodeVersion) args.push('--node-version=' + body.nodeVersion);
       if (body.controlRepository || body.controlBranch) {
-        args.push('--control-repo=' + body.controlRepository, '--control-branch=' + body.controlBranch);
+        args.push(
+          '--control-repo=' + body.controlRepository,
+          '--control-branch=' + body.controlBranch,
+        );
       }
-      if (body.dependencyWorkflow) args.push('--dependency-workflow=' + body.dependencyWorkflow);
+      if (body.dependencyWorkflow)
+        args.push('--dependency-workflow=' + body.dependencyWorkflow);
       return run(args);
     }
-    throw Object.assign(new Error('项目工作台支持生成计划和刷新就绪状态'), {status: 400});
+    return badRequest('不支持该项目操作');
   }
-  return {list: () => run(['status']), execute};
+  return { list: () => run(['status']), execute };
 }

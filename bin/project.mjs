@@ -11,7 +11,7 @@ import { openProjectStore, projectStorePath } from '../src/control/project-store
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
                                                  [--dependency-workflow <file.yml>]
-  npm run project -- apply <完整计划 ID>
+  npm run project -- apply <完整计划 ID> [--repository <owner/repo>]
   npm run project -- verify <owner/repo> <PR 编号> <完整 SHA>
   npm run project -- status [owner/repo]
   npm run project -- doctor <owner/repo>
@@ -24,7 +24,7 @@ const usage = `项目管理
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
-  draft: {type: 'string'},
+  draft: {type: 'string'}, repository: {type: 'string'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -63,7 +63,7 @@ async function start(filename, project) {
       if (third) return print(await project.planOffboard(third));
       break;
     case 'apply ':
-      if (target) return print(await project.apply(target));
+      if (target) return print(await project.apply(target, values.repository));
       break;
     case 'verify ':
       if (target && third && fourth && /^[1-9]\d*$/.test(third)) {

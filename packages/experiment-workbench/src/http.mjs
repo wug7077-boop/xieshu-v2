@@ -4,6 +4,7 @@ const files = new Map([
   ['', ['index.html', 'text/html']],
   ['projects', ['projects.html', 'text/html']],
   ['projects.js', ['projects.js', 'text/javascript']],
+  ['projects.css', ['projects.css', 'text/css']],
   ['deliveries', ['deliveries.html', 'text/html']],
   ['deliveries.js', ['deliveries.js', 'text/javascript']],
   ['app.js', ['app.js', 'text/javascript']],

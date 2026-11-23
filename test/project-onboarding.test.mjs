@@ -122,6 +122,16 @@ test('install and cleanup collect separate target and control PRs while retainin
   assert.equal((await service.apply(plan.id)).state, 'removed');
 });
 
+test('operator confirmation binds an approved plan to its repository before any write', async t => {
+  const {service, store, writes} = await fixture(t, {workflow: null});
+  const plan = await service.planOnboard(profile, {nodeVersion: '24'});
+  await assert.rejects(service.apply(plan.id, 'example/other'), /仓库与原计划不符/);
+  assert.equal(store.get(profile.repository), null);
+  assert.equal(writes.length, 0);
+  assert.equal((await service.apply(plan.id, profile.repository)).state, 'installing');
+  assert.equal(writes.length, 1);
+});
+
 test('onboard and offboard preserve previously adopted CI', async t => {
   const {service, writes} = await fixture(t);
   const first = await service.planOnboard(profile);
