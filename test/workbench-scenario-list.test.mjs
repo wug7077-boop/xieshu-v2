@@ -27,10 +27,10 @@ test('场景目录的固定编号稳定，对未知场景保留原标识', async
     'publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous',
     'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost',
     'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', 'issue-worktree-intake', 'writer-contention', 'parallel-slice-collection',
-    'slice-pr-split', 'slice-pr-combined',
+    'slice-pr-split', 'slice-pr-combined', 'slice-pr-split-repair',
   ];
   assert.deepEqual(keys.map(key => window.scenarioInfo(key).id),
-    ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08', 'S09', 'S10', 'S11', 'S12', 'S13', 'S14a', 'S14b']);
+    ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08', 'S09', 'S10', 'S11', 'S12', 'S13', 'S14a', 'S14b', 'S15']);
   assert.ok(keys.every(key => window.scenarioInfo(key).description));
   assert.equal(window.scenarioInfo('future-scenario'), null);
   assert.equal(window.scenarioInfo('toString'), null);

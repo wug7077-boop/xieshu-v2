@@ -2,6 +2,31 @@
 
 本页记录最近验收的产品基线、覆盖范围和下一项建议。功能合入并获得运行证据后更新相应条目，保留指向具体提交、试验轮次和归档的链接。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 分开 PR 的真实返修 · 试点 PR #12、#13 · 2026-11-23
+
+以产品 PR #32 当时的候选 `c0ed63bab13c13e21886152fde4d42e1a8be91e0` 实际运行协枢、Temporal、Orca 和 GitHub。GitHub 的固定试验轮次 `2026-11-23T03-53-46-847Z-2bd077f9` 通过，原 15 个场景一致，S15 在第 3 步分叉。[产品 PR #32](https://github.com/wug7077-boop/xieshu-v2/pull/32) · [GitHub 固定试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45108596375)
+
+| 真实证据 | 实测结果 |
+| --- | --- |
+| [A 的 PR #12](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/12) · [回执 #51](http://127.0.0.1:4391/xieshu/experiments/deliveries?delivery=slice-pr-4096a6019aed61295c2fb296f3025365-1&runId=01a2068c-c5fe-787d-8bb5-25f4e9f3c80a&event=51) | A 的独立测试先获批合并，回读合并提交 `82c11cc6043eefb7caaa6929be761080c937e4d4`。随后强制终止并重启发布 Worker，父 Run 与两个子 Run 保持原 ID。 |
+| [B 的失败 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45108957174) · [反馈 #52](http://127.0.0.1:4391/xieshu/experiments/deliveries?delivery=slice-pr-4096a6019aed61295c2fb296f3025365-2&runId=01a2068c-c5c1-7ccd-9f1b-2d3d24b3d112&event=52) | 真实 CI 失败 SHA 为 `4a2b8a79af650b1c32849c79037926ac65883283`。原 Claude 会话收到一次反馈，重启后沿原交付子 Run 等待修复。 |
+| [候选门禁事件 #2095](http://127.0.0.1:4391/xieshu/experiments/deliveries?delivery=slice-pr-4096a6019aed61295c2fb296f3025365-2&runId=01a2068c-c5c1-7ccd-9f1b-2d3d24b3d112&event=2095) | 工作树另有一条已完成的 CI 调研会话，候选读取按会话唯一性门禁暂停。用户同意关闭调研标签页，其历史仍可读取，原交付子 Run 自动接续。 |
+| [B 的 PR #13](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/13) · [修复 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45111918885) · [回执 #3280](http://127.0.0.1:4391/xieshu/experiments/deliveries?delivery=slice-pr-4096a6019aed61295c2fb296f3025365-2&runId=01a2068c-c5c1-7ccd-9f1b-2d3d24b3d112&event=3280) | 原 Claude 会话回报 `1df86b64cd55a053a1e0f506daae4ac10f5f3ef8`。原交付子 Run 在 #3247 更新原 PR，#3264 回读该 SHA 的 CI 通过，#3271 接受独立批准，#3280 取得合并提交 `71d8d7b07f68ac58926a622474c6dff036cb6fa4`。 |
+
+父 Run 在 #12 和 #16 收到两个子回执，#20 返回 `merged`。本轮发现旧工作台要求子 Run 回执中的候选 SHA 等于起始 SHA，导致父 Run 误显示「需核对」。修正只读投影后，从同一份 Temporal 历史回读到「已合并」，原候选和返修候选均可追溯。拉取试点 `main` 后复跑 19 项测试，全部通过。本机原始记录索引位于 `~/.local/state/xieshu/v2-split-live-repair-01/evidence/signoff.json`。[父 Run 终态 #20](http://127.0.0.1:4391/xieshu/experiments/deliveries?delivery=slice-pr-4096a6019aed61295c2fb296f3025365&runId=01a2068c-bfa2-7926-afe1-0aa830b0ef2d&event=20)
+
+## 分开 PR 的单切片返修 · S15 固定试验 · 2026-11-23
+
+轮次 `2026-11-23T03-37-25-255Z-f3024540` 对照产品主线 `dc5533341c637d88db0586712c045d3d5b1f2dd9` 和候选 `436fe482cb602c6fcd6e2e59774dc0421f9d8bca`。原 15 个场景的业务步骤一致。两侧各 16 个场景完成，S15 第 3 步首次分叉。基准的 B 子 Run 以 `repair-budget-exhausted` 结束，父 Run 返回 `needs-attention`。候选将失败反馈送达 B 的原会话，父 Run 继续交付。[S15 对照与事件](http://127.0.0.1:4390/xieshu/experiments/?run=433d74f9fa88a0169ed011f982ae84d3&scenario=slice-pr-split-repair)
+
+| 候选证据 | 实测结果 |
+| --- | --- |
+| B #35、#41，Orca 传输 #40 | B 的初始 CI 失败。反馈包含原 PR #42、失败 SHA 和检查链接，原会话收到 1 次。 |
+| A #51，B #58，CLI #3 | A 独立合并 PR #41。B 越界回报被拒，原 PR head 保持。强制重启发布 Worker 后继续等待 B，同一父子 Run 的推送、建 PR、合并和反馈次数均未增长。 |
+| B #80、#86、#93、#102，父 Run #20 | B 保留失败提交和最新目标分支为祖先，以允许路径内的新 SHA 更新原 PR。新 SHA 的 CI 通过，第二次重启后旧 SHA 的批准仍被拒绝，新 SHA 的批准及合并成功。父 Run 收齐两份回执后返回 `merged`。 |
+
+候选共记录 3 次 Git push、2 次创建 PR 和 2 次合并请求。固定试验实际运行 CLI、Temporal、Git、SQLite 和交付适配器，Orca 与 GitHub 使用模拟传输。完整证据位于本机 Git 共享目录下的 `experiments/2026-11-23T03-37-25-255Z-f3024540/`。226 项单测、架构检查、本地 Temporal 集成和上一轮真实分开交付的 4 份历史重放通过。
+
 ## 已收齐切片的分开与合成发布 · S14a、S14b 固定试验 · 2026-11-23
 
 轮次 `2026-11-22T16-36-01-976Z-a2450537` 对照主线 `306aabdd2e426af2ee86f1452ce1f693925bde4f` 和功能候选 `2049406966ffd051ceeeb4cc1cccc55044e6dca0`。原 13 个场景业务步骤一致，候选 15/15 通过。S14a、S14b 都在第 1 步分叉，基准实际拒绝发布命令，Git push、建 PR 和合并均为零。

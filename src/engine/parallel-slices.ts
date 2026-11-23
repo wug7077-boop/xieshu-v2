@@ -3,7 +3,7 @@ import { defineQuery, proxyActivities, setHandler, sleep } from '@temporalio/wor
 type Slice = { id: string; workspaceIdentity: string; baseSha: string; operationId: string };
 type Request = { workflowId: string; repository: string; slices: Slice[] };
 type Binding = { workspaceIdentity: string; sessionId: string; branch: string; writerEventId: number; gitDirKey: string };
-type Candidate = { sha: string; reportId: string };
+type Candidate = { sha: string; reportId: string; allowedPaths?: string[] };
 type Rejection = { reason: string; reportId: string };
 type Dispatch = { status: 'confirmed'; binding: Binding } | { status: 'pending'; reason: string; writerEventId?: number };
 type Observation = { status: 'accepted'; candidate: Candidate } |

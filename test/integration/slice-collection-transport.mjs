@@ -37,6 +37,7 @@ if (verb === 'repo' && subcommand === 'list') {
     send({orcaSessionId: sessionId, kind: 'chat', places: [place(row)]});
   } else {
     const entries = [{kind: 'message', role: 'user', text: row.prompt, messageId: 'initial-' + sessionId}];
+    if (row.feedback) entries.push({kind: 'message', role: 'user', text: row.feedback.body, messageId: row.feedback.messageId});
     if (row.report) entries.push({kind: 'message', role: 'assistant', text: row.report.text, messageId: row.report.id});
     record({action: 'read', sliceId: row.sliceId, workspaceIdentity: row.workspaceIdentity, sessionId, reportId: row.report?.id});
     send({orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: row.state, entries, truncated: false});
@@ -55,8 +56,19 @@ if (verb === 'repo' && subcommand === 'list') {
   record({action: 'launch', workflowId, sliceId: tree.sliceId, workspaceIdentity: tree.identity.key, sessionId});
   send({worktreeId: tree.id, operationId: randomUUID(), outcome: {kind: 'structured', sessionId},
     prompt: {delivery: 'submit', outcome: 'journaled', messageId: 'initial-' + sessionId}});
+} else if (verb === 'orchestration' && subcommand === 'send' && process.env.SLICE_PR_REPAIR === '1') {
+  const sessionId = option('--to')?.replace(/^orca_session_id:/, '');
+  const row = sessions().find(candidate => candidate.sessionId === sessionId);
+  const body = option('--body');
+  if (row?.sliceId !== 'B' || row.feedback || option('--type') !== 'status' ||
+      !body?.includes(workflowId + '/B <完整SHA>')) throw new Error('Unexpected split repair feedback');
+  const messageId = 'msg_split_repair';
+  const feedback = {messageId, body};
+  writeFileSync(path.join(sessionsDir, sessionId + '.json'), JSON.stringify({...row, feedback}));
+  record({action: 'feedback-send', sliceId: row.sliceId, sessionId, ...feedback});
+  send({message: {id: messageId}});
 } else {
-  // Any unexpected write, including worktree creation or message sending, fails the trial.
+  // Any other write fails the trial.
   record({action: 'unexpected', verb, subcommand});
   throw new Error('Unexpected fixture request: ' + [verb, subcommand, select].filter(Boolean).join(' '));
 }

@@ -1,4 +1,4 @@
-import { isValidBranch, projectDigest } from '../domain/project.mjs';
+import { allowsChangedPaths, isValidBranch, projectDigest } from '../domain/project.mjs';
 import { sessionIdFormat } from '../agents/native-orca.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
@@ -40,8 +40,13 @@ export async function loadSliceDeliverySource(client, workflowId, runId, project
         !sha.test(candidate?.sha ?? '') || candidate.sha === baseSha || typeof candidate.reportId !== 'string' || !candidate.reportId) {
       throw new Error('原 Run 中的切片、会话或候选绑定不完整');
     }
+    const {allowedPaths} = candidate;
+    if (allowedPaths !== undefined &&
+        (!allowsChangedPaths(project, allowedPaths) || new Set(allowedPaths).size !== allowedPaths.length)) {
+      throw new Error('原 Run 的切片允许路径无效');
+    }
     return {id, workspaceIdentity, baseSha, operationId, branch: binding.branch, sessionId: binding.sessionId,
-      gitDirKey: binding.gitDirKey, sha: candidate.sha};
+      gitDirKey: binding.gitDirKey, sha: candidate.sha, ...(allowedPaths && {allowedPaths})};
   });
   if (slices[0].id === slices[1].id || slices[0].gitDirKey === slices[1].gitDirKey || slices[0].branch === slices[1].branch) {
     throw new Error('已收集的候选需要各自独立的工作树和分支');

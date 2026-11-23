@@ -152,7 +152,7 @@ function boundDelivery(input, sha) {
   check(branch === (expectedBranch || (input.profileDigest === undefined && !input.sessionId ? 'pilot/single-pr' : null)), '分支与操作员绑定不符');
   check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
   check(local ? input.sessionId === local.sessionId : (!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID), '会话绑定不符');
-  if (local) check(sha === local.candidateSha, '交付候选必须匹配原切片或整合 SHA');
+  if (local) check(sha === local.candidateSha || sha === local.repairSha, '交付候选必须匹配原切片、返修或整合 SHA');
   return { project, digest, repository, branch, base };
 }
 
@@ -212,7 +212,9 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
     await requireAncestor(git, input.baseSha, sha);
   }
   const paths = splitNulPaths(await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha));
-  check(allowsChangedPaths(project, paths), '变更路径为空、非法或超出受信任 allowlist');
+  const allowedPaths = input[localDelivery]?.allowedPaths;
+  check(allowsChangedPaths(allowedPaths ? {...project, allowedPaths} : project, paths),
+    '变更路径为空、非法或超出受信任 allowlist');
 }
 
 function checkRepair(repair, sha) {
@@ -628,6 +630,12 @@ export async function reconcileMerge(input, approval) {
     marker: marker(input.workflowId),
     pull,
   });
+}
+
+/** Validate an observed repair with the same Git read preflight used at publication. */
+export async function verifyLocalRepair(input, binding, sha, previousSha) {
+  const {git} = await publicationContext({...input, [localDelivery]: {...binding, repairSha: sha}}, sha);
+  await requireAncestor(git, previousSha, sha);
 }
 
 /** Install a local capability on Activity input. Temporal payloads cannot supply this symbol. */
