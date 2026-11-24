@@ -182,9 +182,10 @@ jobs:
             if [[ -f "$record/product-flows.md" ]]; then
               main_ref="$(git ls-remote --heads origin refs/heads/main)"
               if [[ "${main_ref%%[[:space:]]*}" == "$sha" ]]; then
-                mkdir -p docs
-                cp -- "$record/product-flows.md" docs/product-flows.md
-                git add -- docs/product-flows.md
+                mkdir -p docs/reference
+                cp -- "$record/product-flows.md" docs/reference/product-flows.md
+                git add -- docs/reference/product-flows.md
+                git rm --cached --ignore-unmatch -- docs/product-flows.md
               fi
             fi
             tree="$(git write-tree)"

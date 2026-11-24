@@ -42,7 +42,7 @@ test('流程表来自本轮通过证据并按场景编号排序，两项债务�
   assert.match(markdown, /\| 额外会话阻塞候选读取 \|/);
   assert.match(markdown, /\| 多切片任务的 lead 接管 \|/);
   assert.ok(markdown.includes('/runs/' + sha + '/' + run + '/manifest.json'));
-  assert.ok(markdown.includes('/blob/experiment-history/docs/product-flows.md'));
+  assert.ok(markdown.includes('/blob/experiment-history/docs/reference/product-flows.md'));
 });
 
 test('缺少通过证据、场景说明或匹配轮次时拒绝生成完成表', async t => {

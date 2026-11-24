@@ -69,7 +69,7 @@ export function createHandler(origin, controller, experimentNavigation) {
       ) {
         return json(403, { error: '请从本机工作台地址访问' });
       }
-      const { pathname, search } = new URL(req.url, origin);
+      const { pathname, search, searchParams } = new URL(req.url, origin);
       const redirect =
         pathname === mount ||
         pathname === oldPage ||
@@ -85,6 +85,10 @@ export function createHandler(origin, controller, experimentNavigation) {
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
       }
+      if (route === 'api/governance')
+        return json(200, await controller.governance(searchParams.get('repository')));
+      if (route === 'api/governance-dispatch')
+        return json(200, await controller.governanceProgress(searchParams.get('repository'),searchParams.get('planId')));
       if (redirect) {
         res.writeHead(308, { location: mount + '/' + search });
         res.end();

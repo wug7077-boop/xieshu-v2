@@ -202,10 +202,14 @@ export async function readCandidate(input, previousSha) {
 
 /** Observe the report and current Git HEAD without interpreting the report's claimed slice. */
 export async function observeSliceReport(input, worktreePath) {
+  const target = await observeBoundCandidate(input, worktreePath);
+  return target.report && {...target.report, head: target.head};
+}
+
+export async function observeBoundCandidate(input, worktreePath) {
   const target = await verifyTarget(input, worktreePath);
-  if (target.places.length !== 1 || target.places[0].state !== 'done') return null;
-  const report = candidateFromFinalEntry(target.history);
-  return report && {...report, head: target.actualHead};
+  const done = target.places.length === 1 && target.places[0].state === 'done' && target.history.state === 'done';
+  return {done,head:target.actualHead,report:done ? candidateFromFinalEntry(target.history) : null};
 }
 
 function feedbackOperation(input, receipt, runtime) {

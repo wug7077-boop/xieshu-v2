@@ -1,6 +1,28 @@
 # V2 实施进度
 
-本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
+本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
+
+## 文档治理派发 · 工作台到本地候选
+
+实现候选 `7df350e5ca74ec78a941bc3b9b0c67b0a7f66c48` 将治理预览、范围确认和实施进度连到同一派发。真实试点对 `dsh-tunnel-view` 的基线 `dd05746e6b11ba3562c5da9456db12bb4fb9ead2` 从工作台确认 20 个路径。脚本在独立 Orca 工作树暂存迁移，Claude 会话 `1c02ad4f-e560-4a89-9da4-11bfa4ec1b8a` 回报了本地候选 `96c28d508b713192b6928a1df3669c7012c9912d`。Run `01a20c70-5b27-7bad-9a74-c2ee9af3c646` 核对候选 HEAD、授权路径和治理状态后结束。三次并发重复请求回读了同一工作树、会话与候选。重新打开页面可以回读原时间线，GitHub 主线仍指向原基线，候选分支留在本机。
+
+独立 Temporal 夹具 Run `01a20c77-c8c6-7f15-95eb-3283ed7478c4` 模拟建树和启动的回执丢失。各执行一次并各回读一次，结束后项目登记能识别该任务已完成。混合迁移夹具有一处内容冲突，生产脚本只暂存了 15 个无冲突路径，再运行得到相同的暂存树。冲突路径进入绑定会话的简报。254 项测试、严格 TypeScript 检查和架构检查通过。证据在共享 Git 目录 `fixed-document-governance-evidence/dispatch/`，见 `live.json`、`browser-timeline.txt`、`repeat.json`、`mixed-conflict.json` 和 `recovery-final.log`。[派发入口](../../README.md#文档治理检查与补齐)
+
+标准对照轮次 `2026-11-24T07-32-35-413Z-2a38397f` 以 `9f6169c217e951b15fda95bc26b618e72d5d7a5f` 为基准。16 个既有场景两侧均通过，轨迹一致，首次差异均为空。清单与报告在同一证据目录的 `comparison-final/manifest.json` 和 `comparison-final/report.html`。
+
+## 固定目录治理 · 协枢自身迁移与生成回归
+
+基准 `13485e01018c8a5fd4b37d000af0215b83644f2e` 上的架构、插件和流程登记移到 `docs/reference/`，进度移到 `docs/other/`。项目治理巡检、补丁和面板共用固定布局。旧自定义落点文件随其他存量资料迁移，面板展示来源、目标和冲突。[目录总图](../document-governance.md)
+
+以已归档的主线试验轮次 `45316520998-1` 重新生成 `docs/reference/product-flows.md`。除落点引用之外，产物与该轮既有输出逐字节相同，覆盖 15 个主编号和 16 个可执行场景。以隔离 Git 索引核对归档更新后的目录，最新入口只保留新路径，原轮次证据继续从历史目录回读。253 项测试及架构检查通过。共享 Git 目录下 `fixed-document-governance-evidence/` 保存原清单、生成文件和索引验证。[归档原件](https://github.com/wug7077-boop/xieshu-v2/blob/ad3003b15a22dc1104a811bc51419970977f5668/runs/13485e01018c8a5fd4b37d000af0215b83644f2e/45316520998-1/manifest.json)
+
+受管试点 `wug7077-boop/dsh-tunnel-view` 以主线 `dd05746e6b11ba3562c5da9456db12bb4fb9ead2` 生成计划，在独立工作树一键迁移原治理规则、插件约定和技术债，补齐项目内治理约定及 Issue 模板。按固定提交核对旧仓的 5 处引用。试点候选 `7c6fbc7898ad7a70cd7540976c9c824d2de3bb4d` 的 36 项测试通过，提交回读为零待处理项。真实工作台核对了旧治理规则到新目录的迁移，以及两项 Matt 技能的预览。前后回读见同一证据目录的 `tunnel-before.json`、`tunnel-after.json`，面板记录见 `workbench-checked.json`。
+
+## 受管项目文档治理 · 只读巡检与补齐预览
+
+以 `13485e01018c8a5fd4b37d000af0215b83644f2e` 为基准，候选在项目接入页增加文档治理面板，由控制端读取受管项目的目标提交。维护者可展开落盘规则、工单约定、任务卡要求、Issue 模板、方案与调研目录，查看拟增加或追加的内容，再在独立工作树生成补丁。默认工单约定要求以 Matt Pocock 的 `/to-spec` 形成正式方案，方案确认后用 `$mattpocock-skills:implement-spec` 推进实施与验收。[命令与落点配置](../../README.md#文档治理检查与补齐)
+
+对 `wug7077-boop/dsh-tunnel-view` 的 `dd05746e6b11ba3562c5da9456db12bb4fb9ead2` 只读检查得到 8 项结果和 6 个拟改路径。在真实 DSH 项目管理宿主中展开了主线上已有的治理规则和拟新增的工单约定，预览中可读到两项技能。隔离 Git 测试覆盖只写指定工作树、过期拒绝、保留既有模板及重复巡检。252 项测试和架构检查通过。共享 Git 目录下 `project-doc-governance-evidence/13485e0/` 保存 CLI 回读与工作台记录。本轮停在受管项目的补齐预览。
 
 ## 受管项目工单准入 · 只读预览与启停
 
@@ -10,13 +32,13 @@
 
 在隔离试验中，启用后同一缺项工单不会写入项目预留、Temporal 登记、Orca 工作树或会话。补齐后进入登记 Run `01a20b3e-5e4f-7df9-bcdf-c3695b311938`。关闭准入、暂停接单并重启 Worker，原交付 Run `01a20b3e-e0ad-75d6-8a14-856e0951f567` 继续，原任务卡与预览一致，建树和启动各一次。并发切换、退出排空和重接用 SQLite 回归测试验收。同工单双切片对照 Run `01a20b3e-b03c-7bdf-81bb-9038cf8498a4` 在 #108 收齐，两条会话各启动一次。进程试验运行真实控制 CLI、Git、SQLite 和 Temporal，GitHub 与 Orca 响应用夹具。
 
-原件在共享 Git 目录的 `managed-issue-evidence/2f79a92-b5gceV/`。真实预览见 `real-preview.json`，启停及恢复见 `trial/preview-missing.json`、`trial/policy-off.json`、`trial/project-paused.json`、`trial/workbench-event-1.json`。定向试验用 `XIESHU_ISSUE_ADMISSION_TRIAL=managed` 运行[工单开工夹具](../test/integration/issue-intake.mjs)。
+原件在共享 Git 目录的 `managed-issue-evidence/2f79a92-b5gceV/`。真实预览见 `real-preview.json`，启停及恢复见 `trial/preview-missing.json`、`trial/policy-off.json`、`trial/project-paused.json`、`trial/workbench-event-1.json`。定向试验用 `XIESHU_ISSUE_ADMISSION_TRIAL=managed` 运行[工单开工夹具](../../test/integration/issue-intake.mjs)。
 
 标准对照轮次 `2026-11-24T01-49-13-563Z-f7594b9c` 的 16 个既有场景在基准和候选均通过，业务轨迹一致，首次差异均为空。归档见 `comparison/manifest.json` 与 `comparison/report.html`。同一候选通过 250 项单测、12 项集成检查和架构检查。
 
 ## 从 Issue 追溯开工方案 · 固定试验与试点判据
 
-已登记到[待开发的流程产品债](product-flows.md#待开发的流程产品债)。主线 `2cd7573` 的隔离试验中，仅有标题的工单仍会触发建树和启动会话。原型加上检查后，缺验收条件的夹具工单在登记前被拒。补齐后创建一棵树、启动一个会话，登记事件 #1 和任务简报记录工单版本与验收项。试验使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 由夹具提供响应。原型、传输账本及历史保存在共享 Git 目录的 `issue-readiness-evidence/2cd7573-4ivWPh/`。
+已登记到[待开发的流程产品债](../reference/product-flows.md#待开发的流程产品债)。主线 `2cd7573` 的隔离试验中，仅有标题的工单仍会触发建树和启动会话。原型加上检查后，缺验收条件的夹具工单在登记前被拒。补齐后创建一棵树、启动一个会话，登记事件 #1 和任务简报记录工单版本与验收项。试验使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 由夹具提供响应。原型、传输账本及历史保存在共享 Git 目录的 `issue-readiness-evidence/2cd7573-4ivWPh/`。
 
 候选 `801779841d4303109d2a088a7c8cf288b9dcfbc8` 在可信项目清单显式启用 `issueAdmission: "required"` 后，对新登记检查目标、范围和验收条件。独立方案用本仓完整提交的文件永久链接，经只读核对后记录提交、路径和 blob SHA。Temporal 登记保留任务卡，Orca 首发简报引用这份快照。双切片各引用分配到的验收项，继续使用操作员确认的允许路径。
 
@@ -27,7 +49,7 @@
 | 既有登记续办 | 登记开始时未启用准入，重启前切换为启用。续办沿原登记 Run `01a20b0d-da60-7843-9181-ba924e897ef0` 推进，建树和启动仍各一次。 |
 | 两种发布方式 | 启用准入后，分开发布 Run `01a20b11-8ecf-72ed-aa7e-6d72cc0c454f` 回读两个合并回执，合成发布 Run `01a20b11-7cd6-7b3f-b1f1-f38a09ea0a35` 回读一个。两组均在 #20 完成，父单仍开放，原件见 `split-delivery/` 和 `combined-delivery/`。 |
 
-本轮使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 响应由夹具提供。共享 Git 目录下的 `issue-plan-evidence/8017798-VhM3by/` 保存原始记录。单任务见 `single/parent-history.json`、`single/original-brief.json`，双切片见 `slices/history.json`、`slices/slice-briefs.json`，两组各有工作台只读回读 `workbench-event-1.json`。复跑使用 `XIESHU_ISSUE_ADMISSION_TRIAL=1` 执行[单任务夹具](../test/integration/issue-intake.mjs)，或同时设 `XIESHU_ISSUE_SLICE_TRIAL=1` 执行[双切片夹具](../test/integration/slice-collection.mjs)。旧登记续办使用 `XIESHU_ISSUE_ADMISSION_TRIAL=resume-legacy`。
+本轮使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 响应由夹具提供。共享 Git 目录下的 `issue-plan-evidence/8017798-VhM3by/` 保存原始记录。单任务见 `single/parent-history.json`、`single/original-brief.json`，双切片见 `slices/history.json`、`slices/slice-briefs.json`，两组各有工作台只读回读 `workbench-event-1.json`。复跑使用 `XIESHU_ISSUE_ADMISSION_TRIAL=1` 执行[单任务夹具](../../test/integration/issue-intake.mjs)，或同时设 `XIESHU_ISSUE_SLICE_TRIAL=1` 执行[双切片夹具](../../test/integration/slice-collection.mjs)。旧登记续办使用 `XIESHU_ISSUE_ADMISSION_TRIAL=resume-legacy`。
 
 标准对照轮次 `2026-11-24T00-56-15-543Z-82248ba7` 以 `2cd75737f4d85c37004a5b0c8d99c9429e012f1f` 为基准。两侧的 16 个既有场景均通过，业务轨迹一致，首次差异均为空。清单和报告在 `comparison/manifest.json` 与 `comparison/report.html`。同一功能候选通过 249 项单测、12 项集成检查和架构检查。
 
@@ -120,7 +142,7 @@
 | #12、#15、#16 | 首个模拟 Orca 启动已生效，持有者进程在接收回执前被终止。会话暂不可见时保留待核对，随后凭原简报和原会话恢复。重启前后该树的外部启动次数均为 1。 |
 | #17、#23、#26、#27 | 非持有者释放被拒；会话仍挂在树上也不能释放。关闭原会话并由原操作明确释放后，另一切片启动第 2 个会话。重放旧操作保留新持有者。 |
 
-本轮使用真实 CLI 进程、Git 工作树、SQLite 及 DSH 观察宿主，S12 的 Claude 启动、会话位置与回报由 Orca 传输夹具提供。账本原件、CLI 退出结果及传输明细在 `candidate/writer-contention.json`。S11 另用真实 Temporal 验证新版工单入口先建树、后派发，两代入口均只创建一棵树、启动一个 Claude 会话。单测 217 项通过，架构检查和 TypeScript 严格检查通过；旧版工单登记 31 个历史事件及交付 44 个历史事件重放通过。[进程试验](../test/integration/writer-contention.mjs) · [工作树适配器](../src/agents/workspace-writer.mjs)
+本轮使用真实 CLI 进程、Git 工作树、SQLite 及 DSH 观察宿主，S12 的 Claude 启动、会话位置与回报由 Orca 传输夹具提供。账本原件、CLI 退出结果及传输明细在 `candidate/writer-contention.json`。S11 另用真实 Temporal 验证新版工单入口先建树、后派发，两代入口均只创建一棵树、启动一个 Claude 会话。单测 217 项通过，架构检查和 TypeScript 严格检查通过；旧版工单登记 31 个历史事件及交付 44 个历史事件重放通过。[进程试验](../../test/integration/writer-contention.mjs) · [工作树适配器](../../src/agents/workspace-writer.mjs)
 
 ## 从已有 Issue 登记任务与工作树 · S11 已合入主线 · 2026-11-22
 
@@ -135,7 +157,7 @@
 | 交付子 Run #7、#18、#26 | 子执行先等候候选，随后通过原会话读到完整 SHA。Git 向临时远端推送一次。 |
 | 交付子 Run #34、#40 | 模拟 GitHub 收到一次建 PR 请求，PR #37 正文关联 `Closes #17`。核对该 PR 与候选后进入 `checking-ci`。 |
 
-试验使用真实 npm CLI、Temporal、Git 和临时工作树，Orca 与 GitHub 的外部响应由夹具提供。缺失工单、已关闭工单、PR 编号、异仓工单链接及无效编号均在创建前被拒绝。本机完整历史与传输账本位于该轮目录下的 `candidate/issue-worktree-intake.json`。工作台按登记和交付 Run 区分事件号，可在工单一行内从等待建树查到绑定的分支与 PR。[进程试验](../test/integration/issue-intake.mjs)
+试验使用真实 npm CLI、Temporal、Git 和临时工作树，Orca 与 GitHub 的外部响应由夹具提供。缺失工单、已关闭工单、PR 编号、异仓工单链接及无效编号均在创建前被拒绝。本机完整历史与传输账本位于该轮目录下的 `candidate/issue-worktree-intake.json`。工作台按登记和交付 Run 区分事件号，可在工单一行内从等待建树查到绑定的分支与 PR。[进程试验](../../test/integration/issue-intake.mjs)
 
 ## S03 重复候选按完成事件取证
 
@@ -249,7 +271,7 @@ GitHub 轮次 `2026-11-21T21-06-55-049Z-b6384e7c` 对照同一主线与整合功
 
 ## 合并已生效但回执丢失 · 产品 PR #21 · 2026-11-22
 
-第六个固定场景 `merge-receipt-lost` 让受测版本的合并适配器执行已获批准的合并。模拟 GitHub 先把 PR #42 标为已合并、写入传输记录，再丢弃响应。Temporal、适配器、领域判断、Worker 重启和两次交付 CLI 核对均实际执行。试验使用本地批准记录与模拟 GitHub 响应。[产品 PR #21](https://github.com/wug7077-boop/xieshu-v2/pull/21) · [只读核对命令](../README.md#单-pr-自动交付)
+第六个固定场景 `merge-receipt-lost` 让受测版本的合并适配器执行已获批准的合并。模拟 GitHub 先把 PR #42 标为已合并、写入传输记录，再丢弃响应。Temporal、适配器、领域判断、Worker 重启和两次交付 CLI 核对均实际执行。试验使用本地批准记录与模拟 GitHub 响应。[产品 PR #21](https://github.com/wug7077-boop/xieshu-v2/pull/21) · [只读核对命令](../../README.md#单-pr-自动交付)
 
 以主线 `b4032b0ede7f3aa1a155a8e67b30958bf0ca244b` 对照功能候选 `290b0e04081fb2b7ce085d2d45c58e4e91585c85`。本地轮次 `2026-11-21T19-30-43-040Z-8885e71c` 和云端轮次 `2026-11-21T19-31-36-431Z-fb2ab7a3` 两侧各六个场景通过。原五项的业务轨迹一致。新场景两侧均在 #35 记录合并 Activity 失败，夹具均只收到一次 PUT。第 7 个业务步骤首次分叉，基准 #38 记录 Workflow Task 失败，取证时 Run 仍为 `RUNNING`，业务阶段未能取得；候选 #47 的只读核对返回 `pending`。[本地工作台](http://127.0.0.1:4372/xieshu/experiments/?run=0ca35557dce39e14918fd30ad560bc91&scenario=merge-receipt-lost&view=flat) · [云端永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/ca9f3cd3f6513594298f6b47db7a8eadd5405537/runs/290b0e04081fb2b7ce085d2d45c58e4e91585c85/44941369026-1/manifest.json)
 
@@ -271,13 +293,13 @@ GitHub 轮次 `2026-11-21T21-06-55-049Z-b6384e7c` 对照同一主线与整合功
 
 本机 123 项测试和架构检查通过。真实 Cordis 宿主卸载、重新装配记录服务后仍能读取 #118；连接不可用时仍能打开本地签收记录。另以历史试点 PR #4 的完整原件校验已完成运行的投影，合并回执为 #46。本地固定试验轮次 `2026-11-21T18-59-10-545Z-80ab60d8` 对照 `89c689a` 与 `f394f08`，两侧各五个场景通过，首次业务差异均为空。[固定试验对照](http://127.0.0.1:4370/xieshu/experiments/?run=ebafa83d1bd80d18344e3f8008328b30) · [云端试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44938514626)
 
-用户批准 PR #6 的上述完整候选后，原 Run 的 #125 接受该决定，#128 复核同一 SHA 的 CI，#134 取得 GitHub 合并回执，#138 完成批准请求，#139 返回 `merged`。GitHub 确认已合入试点仓 `main`，合并提交 `c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a` 的文件树与获批候选一致。合并树的 8 项测试通过，139 个 Temporal 事件完整离线重放通过。写入签收索引前后，工作台均列出同一笔任务；归档后仍能用原 Run 回看 #118 和 #134，并能展开 GitHub 原件的合并记录。[签收索引](history/claude-iterator-close-signoff.json) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a) · [工作台回执 #134](http://127.0.0.1:4370/xieshu/experiments/deliveries?delivery=v2-claude-iterator-close-01&runId=01a1ff6f-891b-77c5-bce8-215f0c993350&event=134)
+用户批准 PR #6 的上述完整候选后，原 Run 的 #125 接受该决定，#128 复核同一 SHA 的 CI，#134 取得 GitHub 合并回执，#138 完成批准请求，#139 返回 `merged`。GitHub 确认已合入试点仓 `main`，合并提交 `c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a` 的文件树与获批候选一致。合并树的 8 项测试通过，139 个 Temporal 事件完整离线重放通过。写入签收索引前后，工作台均列出同一笔任务；归档后仍能用原 Run 回看 #118 和 #134，并能展开 GitHub 原件的合并记录。[签收索引](../history/claude-iterator-close-signoff.json) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/c3bad7f70f6a74d9c73e2cb8f83cfa29883b134a) · [工作台回执 #134](http://127.0.0.1:4370/xieshu/experiments/deliveries?delivery=v2-claude-iterator-close-01&runId=01a1ff6f-891b-77c5-bce8-215f0c993350&event=134)
 
 ## 观察与试验两种 DSH 配置 · PR #19 合入 · 2026-11-22
 
 GitHub 将批准的候选 `5d9c02b94c1d7eb07d5ef493ddc7bce8fed5ae1b` 合入 `main`，合并提交为 `51e04bb1875dbe908f0aaaf6eda127d5bd754956`，文件树与候选一致。主线轮次 `2026-11-21T18-37-53-672Z-ac06c4ca` 对照合并前的 `00e04e7` 与合并后的 `51e04bb`，两侧各五个固定场景全部通过，五项均无首次业务差异。[候选检查](https://github.com/wug7077-boop/xieshu-v2/pull/19/checks) · [主线试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44936559172) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/9234d07809a95774f01309cc4605409c1dda9690/runs/51e04bb1875dbe908f0aaaf6eda127d5bd754956/44936559172-1/manifest.json)
 
-以 `00e04e7` 为基准，功能候选 `d36c329` 通过 113 项测试与架构检查。`observe` 在浏览器隐藏运行按钮，运行接口的 GET、HEAD、POST 均返回 404。相同的固定试验和真实事件直链仍可回读。在同一 Cordis 宿主卸载启动器后，试点 PR #4 的 #46 仍引用调度 #44，候选和合并 SHA 与原件一致。交付 CLI 另在独立 Temporal 与合成只读 Orca 上验证了启动绑定和等待候选。[观察配置](../profiles/dsh/observe.json) · [试验配置](../profiles/dsh/experiment.json) · [PR #19](https://github.com/wug7077-boop/xieshu-v2/pull/19)
+以 `00e04e7` 为基准，功能候选 `d36c329` 通过 113 项测试与架构检查。`observe` 在浏览器隐藏运行按钮，运行接口的 GET、HEAD、POST 均返回 404。相同的固定试验和真实事件直链仍可回读。在同一 Cordis 宿主卸载启动器后，试点 PR #4 的 #46 仍引用调度 #44，候选和合并 SHA 与原件一致。交付 CLI 另在独立 Temporal 与合成只读 Orca 上验证了启动绑定和等待候选。[观察配置](../../profiles/dsh/observe.json) · [试验配置](../../profiles/dsh/experiment.json) · [PR #19](https://github.com/wug7077-boop/xieshu-v2/pull/19)
 
 从试验配置的页面运行轮次 `2026-11-21T18-26-27-625Z-a66773ff`，基准和候选各五个场景通过，各场景首次差异均为空。GitHub 独立运行试验 CLI 的轮次 `2026-11-21T18-25-19-071Z-a4b4d36a` 也全部通过。其中「重复候选」在第 5 个业务步骤首次分叉，候选捕获时已调度读取 #40，尚无完成事件；两侧均处于 `awaiting-repair-candidate`。其余四项一致。[工作台本地轮次](http://127.0.0.1:4328/xieshu/experiments/?run=ff8ff1d5225f514f4613a29fa2df2e6c) · [云端永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/18b968affd530384152af523c0cfbf7b13bc0fb1/runs/d36c329ed465e484474548156faad06fa0bcae41/44935417616-1/manifest.json)
 
@@ -293,7 +315,7 @@ GitHub 将批准的候选 `5d9c02b94c1d7eb07d5ef493ddc7bce8fed5ae1b` 合入 `mai
 
 GitHub 确认候选 `817e1ff33ae93c1fd0418a267e1a6c42d3de8fe6` 合入 `main`，合并提交为 `00e04e79d90d56e96e798ea0bf0564100909cfbe`。合并时保留两侧新增的进度条目。合入后的主线五场景双侧通过，首次业务差异均为空。[PR #16](https://github.com/wug7077-boop/xieshu-v2/pull/16) · [主线永久归档](https://github.com/wug7077-boop/xieshu-v2/blob/a6cd5167d6da94e185d2757cd5f2ac450722c80d/runs/00e04e79d90d56e96e798ea0bf0564100909cfbe/44934809975-1/manifest.json)
 
-在主线基准 `954e69e` 上运行新检查，定位到 `src/domain/project.mjs:2 → fs/promises`。功能候选 `c007a26` 将可信清单读取移入控制端，48 个模块、93 条依赖全部通过。110 项测试通过，覆盖三条禁止方向及其修复提示、可信清单真实路径校验、历史重放和 DSH 插件卸载。[架构约束](architecture.md#模块依赖约束) · [PR #16](https://github.com/wug7077-boop/xieshu-v2/pull/16) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44932267360)
+在主线基准 `954e69e` 上运行新检查，定位到 `src/domain/project.mjs:2 → fs/promises`。功能候选 `c007a26` 将可信清单读取移入控制端，48 个模块、93 条依赖全部通过。110 项测试通过，覆盖三条禁止方向及其修复提示、可信清单真实路径校验、历史重放和 DSH 插件卸载。[架构约束](../reference/architecture.md#模块依赖约束) · [PR #16](https://github.com/wug7077-boop/xieshu-v2/pull/16) · [候选检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44932267360)
 
 固定试验轮次 `2026-11-21T17-49-10-423Z-ccf6d41c` 对照 `954e69e` 与 `c007a26`，两侧各五个场景通过，五项首次业务差异均为空。另用候选版 DSH 从已签收的试点 PR #4 历史回读 #46，核对候选和合并 SHA 及关联调度 #44。同一事件的 POST 请求返回 405。[本地对照轮次](http://127.0.0.1:4328/xieshu/experiments/?run=d9ee7fcb1b23aa76fb70eac47a52f081) · [云端对照](https://github.com/wug7077-boop/xieshu-v2/actions/runs/44932267320) · [试点合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
 
@@ -332,7 +354,7 @@ GitHub 确认候选 `817e1ff33ae93c1fd0418a267e1a6c42d3de8fe6` 合入 `main`，�
 
 本轮实际运行 Temporal、交付核对命令、发布与回读适配器，以及临时 Git 远端。GitHub 回应、Orca 消息传输和合并由夹具提供。原始记录在共享 Git 目录的 `experiments/2026-11-21T15-28-41-596Z-7ec40bdc/`，两侧 `publish-repair-readback.json` 含完整历史及读取次序，本地 `verification.json` 汇总七次回读、各次写入计数和历史重放结果。
 
-`npm test` 通过 81 项。用独立 clone 推进目标分支的回归覆盖了 PR 关闭、目标基线分叉和临时读取失败。旧版四个固定场景、试点 #4 的 51 个事件和试点 #5 两个 Run 的 195、223 个事件均已离线重放。[发布适配器回归](../test/github-publish-recovery.test.mjs) · [交付 CLI](../README.md#单-pr-自动交付)
+`npm test` 通过 81 项。用独立 clone 推进目标分支的回归覆盖了 PR 关闭、目标基线分叉和临时读取失败。旧版四个固定场景、试点 #4 的 51 个事件和试点 #5 两个 Run 的 195、223 个事件均已离线重放。[发布适配器回归](../../test/github-publish-recovery.test.mjs) · [交付 CLI](../../README.md#单-pr-自动交付)
 
 ## 真实返修试点 · 原 PR 发布回读 · 2026-11-21
 
@@ -353,7 +375,7 @@ GitHub 确认候选 `817e1ff33ae93c1fd0418a267e1a6c42d3de8fe6` 合入 `main`，�
 
 ## 单 PR 产品候选 · 原 Workflow 核对反馈回执 · 2026-11-21
 
-本地开发分支 `feat/workflow-feedback-reconciliation` 以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准。候选 `416af4ed04c5f5317547e3fde322ddc4c3d68648` 通过 68 项测试，已离线重放旧版待核对终态的 29 个事件和实际试点 PR #4 的 51 个事件。发布、合并或候选变化引起的其他待核对状态仍按原处置办理。[核对命令](../README.md#单-pr-自动交付) · [试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
+本地开发分支 `feat/workflow-feedback-reconciliation` 以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准。候选 `416af4ed04c5f5317547e3fde322ddc4c3d68648` 通过 68 项测试，已离线重放旧版待核对终态的 29 个事件和实际试点 PR #4 的 51 个事件。发布、合并或候选变化引起的其他待核对状态仍按原处置办理。[核对命令](../../README.md#单-pr-自动交付) · [试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
 
 轮次 `2026-11-21T12-39-06-903Z-e1aed57f` 的两侧各执行四个固定场景。首绿、普通返修与重复候选的业务步骤一致。回执丢失场景在第 5 个业务步骤首次分叉，基准以 `reconciliation-required` 结束（#29），候选保留原执行，第一次读取回执返回 `pending`（#38）。[本轮回执丢失的基准与候选](http://127.0.0.1:4329/xieshu/experiments/?run=66ab9ad08c1bc14ae361929ffffb536f&scenario=publish-ambiguous)
 
@@ -391,7 +413,7 @@ GitHub 确认候选 `817e1ff33ae93c1fd0418a267e1a6c42d3de8fe6` 合入 `main`，�
 
 本地工作台候选 `4a661ca2fd6c1711a436c90aafed69c8a15644ee` 通过 69 项测试，含真实宿主卸载重装、只有索引时的回读及原件不符时的拒绝用例。固定场景以主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 为基准，在轮次 `2026-11-21T07-01-42-186Z-4fa53230` 两侧各执行四个场景，全部通过。四项业务轨迹的 `firstDifference` 均为 `null`。[固定试验对照](http://127.0.0.1:4328/xieshu/experiments/?run=7539ad60ba5e4ab6b317c976a9fa268d&scenario=publish-green)
 
-控制端从主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 运行 `npm run task`，使用 `profiles/pilot.json`。任务 `v2-claude-sum-iterable-01` 绑定一棵从试点仓库 `main` 创建的 Orca 工作树和一个 Claude 结构化会话。Claude 在原会话回报完整候选 SHA，为可迭代数值序列实现 `sumIterable` 并补充三个用例。[运行索引及原始证据摘要](history/claude-task-signoff.json) · [实际试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
+控制端从主线 `3b7c3dd0c852d585ca2654fd21e7c2a73688fcfc` 运行 `npm run task`，使用 `profiles/pilot.json`。任务 `v2-claude-sum-iterable-01` 绑定一棵从试点仓库 `main` 创建的 Orca 工作树和一个 Claude 结构化会话。Claude 在原会话回报完整候选 SHA，为可迭代数值序列实现 `sumIterable` 并补充三个用例。[运行索引及原始证据摘要](../history/claude-task-signoff.json) · [实际试点 PR #4](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/4)
 
 同一个 `autoSinglePr` 执行取得候选 `349b0227e705acd7011f00e5f9feccafdc9d2d4d`（#7），发布 PR（#13），回读绿灯（#30）。用户针对该仓库、PR 和 SHA 明确批准后，操作员通过 `npm run delivery -- approve` 提交决定。Workflow 接受 Update（#37），再次确认该 SHA 的检查通过（#40），随后 `mergeCandidate` 返回 GitHub 的合并回执（#46）。Update 完成（#50）及 Workflow 终态 `merged`（#51）均记录相同合并 SHA。[候选检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/44874141803) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/b68732cd78fd4b5c5c685d0206f745e7d4dabc2a)
 
@@ -403,7 +425,7 @@ GitHub 确认候选 `817e1ff33ae93c1fd0418a267e1a6c42d3de8fe6` 合入 `main`，�
 
 | 已完成 | 验收证据 |
 |---|---|
-| 提取候选与授权规则，建立 V1 影子回放及 Temporal 历史重放 | r004、r007 的处置逐步可查；真实试点 PR #1 经人工批准后按 H2 合并，78 个历史事件可离线重放。[产品 PR #1](https://github.com/wug7077-boop/xieshu-v2/pull/1) · [首个试点及回放数据](history/single-pr-pilot.md) |
+| 提取候选与授权规则，建立 V1 影子回放及 Temporal 历史重放 | r004、r007 的处置逐步可查；真实试点 PR #1 经人工批准后按 H2 合并，78 个历史事件可离线重放。[产品 PR #1](https://github.com/wug7077-boop/xieshu-v2/pull/1) · [首个试点及回放数据](../history/single-pr-pilot.md) |
 | 用 Orca 会话发现候选、投递 CI 反馈，由 Temporal 驱动单 PR | 两个独立的真实试点分别走到首绿待批准、红灯后原会话修复再待批准。截至本次基线两项 PR 均开放。[产品 PR #3](https://github.com/wug7077-boop/xieshu-v2/pull/3) · [首绿试点](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2) · [返修试点](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3) |
 | 以项目清单配置仓库、允许路径和必需检查 | 在第二个仓库交付了 V2 自身的工单 #2，产品 PR #4 已合入，工单已关闭。[产品 PR #4](https://github.com/wug7077-boop/xieshu-v2/pull/4) · [工单 #2](https://github.com/wug7077-boop/xieshu-v2/issues/2) |
 | 每次迭代运行两版对照，用 DSH 插件查看三层轨迹 | 固定场景覆盖首绿、返修、重复候选、反馈写入结果不确定。人和 agent 可读取同一份步骤投影，按层定位首处分叉。[试验与归档 PR #5](https://github.com/wug7077-boop/xieshu-v2/pull/5) · [工作台 PR #6](https://github.com/wug7077-boop/xieshu-v2/pull/6) |
@@ -451,10 +473,10 @@ PR #9 的候选 `8a060b024d69cf1e359f14ce66aeba84cf133c15` 通过 61 项测试�
 
 ## 试验能说明什么
 
-S01–S11 与 S13、S14a 与 S14b 使用 Temporal，S12 验证在本机资源端执行的写入权约束。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../test/integration/measured-activities.mjs) · [调试模块原评估](history/flow-debug-assessment.md) · [工作台使用方法](../README.md#试验可视化工作台)
+S01–S11 与 S13、S14a 与 S14b 使用 Temporal，S12 验证在本机资源端执行的写入权约束。首次发布和返修发布的回执场景实际向临时 Git 远端推送，并执行受测 GitHub 适配器。建 PR 和合并的回执丢失由模拟 GitHub 在写入生效后触发，传输记录可以核对写入次数。CI 和人工决定来自夹具。真实交付的 GitHub 与 Temporal 证据见前面的试点记录。旧的精简归档仅保存当时的业务摘要。[试验夹具](../../test/integration/measured-activities.mjs) · [调试模块原评估](../history/flow-debug-assessment.md) · [工作台使用方法](../../README.md#试验可视化工作台)
 
 ## 下一步建议
 
 批准后的最终 CI 复核已随 #26 在主线签收。S10 保留原批准、Worker 重启和合并回执的事件。
 
-真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。工作树写入权已在 S12 签收。S13 验收到收齐候选。S14a、S14b 在固定试验分别接通两个 PR 和一个整合 PR。lead 更换、V1 在途任务排空与退役分别验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](history/redesign-proposal.md#从现在切到-v2)
+真实返修单已由试点 PR #5 签收。返修发布回读通过本轮固定试验后，下一笔真实交付可直接选用已有仓库需求，并沿用同一 Workflow、会话、PR 和完整 SHA 的签收方式。工作树写入权已在 S12 签收。S13 验收到收齐候选。S14a、S14b 在固定试验分别接通两个 PR 和一个整合 PR。lead 更换、V1 在途任务排空与退役分别验收。继续复用 Orca；首个实际任务确需脱离 Orca 运行时，再评估 ACP 接入。[四阶段迁移方案](../history/redesign-proposal.md#从现在切到-v2)

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -15,6 +15,25 @@ export function projectAdmin(config) {
   }
   const active = new Set();
   let accepting = true;
+  let worker;
+  const env = () => ({
+    ...process.env,
+    ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
+    ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
+  });
+
+  function ensureWorker(status) {
+    if (!status?.running || worker || !accepting) return status;
+    const child = spawn(process.execPath,[path.join(repository,'bin/project.mjs'),'governance-worker'],
+      {cwd:repository,env:env(),stdio:['ignore','ignore','inherit']});
+    const done = new Promise(resolve=>child.once('close',()=>{
+      if (worker?.child===child) worker = undefined;
+      resolve();
+    }));
+    child.on('error',()=>{});
+    worker = {child,done};
+    return status;
+  }
 
   async function invoke(args) {
     try {
@@ -25,11 +44,7 @@ export function projectAdmin(config) {
           cwd: repository,
           timeout: 60_000,
           maxBuffer: 2 * 1024 * 1024,
-          env: {
-            ...process.env,
-            ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
-            ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
-          },
+          env: env(),
         },
       );
       return JSON.parse(stdout);
@@ -59,18 +74,33 @@ export function projectAdmin(config) {
   async function dispose() {
     accepting = false;
     await Promise.allSettled(active);
+    if (worker) {
+      const {child,done} = worker;
+      child.kill('SIGTERM');
+      await done;
+    }
   }
 
   function badRequest(message) {
     throw Object.assign(new Error(message), { status: 400 });
   }
-  function execute(body) {
-    const repo = body?.repository;
+  function validateRepository(repo) {
     if (
       typeof repo !== 'string' ||
       !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
     ) {
       badRequest('请填写 owner/repo');
+    }
+    return repo;
+  }
+  function execute(body) {
+    const repo = validateRepository(body?.repository);
+    if (body.action === 'governance-dispatch') {
+      if (body.confirmed !== true || typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId) ||
+          typeof body.baseSha !== 'string' || !/^[a-f0-9]{40}$/.test(body.baseSha)) {
+        badRequest('请先确认完整治理计划和基线 SHA');
+      }
+      return run(['governance-dispatch',repo,body.planId,body.baseSha]).then(ensureWorker);
     }
     if (body.action === 'doctor') return run(['doctor', repo]);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
@@ -118,5 +148,11 @@ export function projectAdmin(config) {
     }
     return badRequest('不支持该项目操作');
   }
-  return { list: () => run(['status']), execute, dispose };
+  return { list: () => run(['status']),
+    governanceProgress(repository,planId) {
+      const repo = validateRepository(repository);
+      if (planId !== null && !/^[a-f0-9]{64}$/.test(planId)) badRequest('治理计划 ID 无效');
+      return run(['governance-progress',repo,...(planId ? [planId] : [])]).then(ensureWorker);
+    },
+    governance: repository => run(['governance', validateRepository(repository)]), execute, dispose };
 }

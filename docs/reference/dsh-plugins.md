@@ -1,0 +1,63 @@
+# DSH 插件开发架构
+
+V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cordis 服务连接插件。CLI、纯领域规则和 Temporal Workflow 保持各自的执行入口。宿主与交付流程的职责归属见[技术栈与架构约束](architecture.md#技术栈与架构约束)。首个可运行实例是本地试验工作台。新增能力优先沿用下面已经验证的接口。
+
+真实交付记录服务从交付启动历史或签收索引投影 Issue 编号，页面按已核对的仓库生成工单链接。工单登记、工作树创建和接续由独立交付 CLI 办理。观察器按登记与子交付各自的 Workflow 类型、队列与 Run 区分事件，再把两段执行归到同一任务。
+
+## 一个请求怎样走过工作台
+
+| 从哪里到哪里 | 谁负责什么 |
+|---|---|
+| 浏览器 → `experiment-workbench` | 工作台通过 DSH 的 `webServer` 注册 `/xieshu/experiments/`。页面选择轮次、基准或候选、场景和层，HTTP 处理器将查询交给记录服务。[路由注册](../../packages/experiment-workbench/src/index.mjs) · [HTTP 入口](../../packages/experiment-workbench/src/http.mjs) |
+| 工作台 → `ctx.experimentRecords` | Cordis 注入记录服务。它从本地捕获或 Git 归档读取证据，提供轮次、事件、分层轨迹和比较。较早的归档只返回当时留存的摘要。[服务实现](../../packages/experiment-records/src/index.mjs) |
+| 「真实交付」→ `ctx.experimentRecords.deliveries` | 同一服务合并本地签收索引与指定 Temporal 服务的真实交付。profile 注入签收原件目录和可选的交付 Temporal 地址。观察器按 Workflow 类型、任务队列与启动绑定识别交付，按 Run ID 查询状态与历史。宿主卸载时释放客户端连接。服务验证来源及其与本单的关联，合成包含所有 Temporal 事件的交付时间线，索引中的编号标记签收重点。页面与只读 API 共用排序和事件标识，缺失原件与缺失时间分别呈现。[签收目录](../../packages/experiment-records/src/deliveries.mjs) · [Temporal 事件](../../packages/experiment-records/src/delivery-event.mjs) · [Orca 与 GitHub 记录](../../packages/experiment-records/src/delivery-source-timeline.mjs) |
+| 试验 CLI 和记录服务 → `experiment-trace` | 两个入口复用同一普通 JS 包生成业务轨迹及分层步骤。CLI 将投影随运行保存。页面可按步骤和事件号回读，投影库可独立测试。[分层投影](../../packages/experiment-trace/layers.mjs) · [试验 CLI](../../bin/experiment.mjs) |
+| 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
+| 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
+
+工作台只监听本机回环地址。其职责是呈现三层的步骤、差异和取证范围。页面上的“试验通过”描述这一轮试验。判断真实交付是否合入仍须核对托管端的对应 PR 与 SHA。
+
+## 新能力放在哪里
+
+| 需求 | 在 V2 的落点 |
+|---|---|
+| 已有宿主能力，例如提供 HTTP 服务 | 消费方声明所需服务，通过 `ctx` 使用它。WebServer 的监听和关闭由提供方管理。 |
+| 现有插件已拥有相关事实，例如给试验步骤增加查询 | 扩展该服务的接口，消费方通过服务取数。源码投影与旧归档的兼容处理留在记录和投影模块。 |
+| 多个入口共用的计算，例如候选准入或事件投影 | 单一业务规则放在对应领域模块，多入口共享的投影可提取普通 npm 包。纯函数接受显式事实，CLI 和测试可直接调用。 |
+| 能力需要由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口。是否拆包取决于是否存在这个独立的装配需求。 |
+| 要向 Orca 或 GitHub 写入，或等待批准、超时和恢复 | 改对应的 Activity、适配器或 Temporal Workflow。一个交付实例只有一个流程决定下一步。插件卸载只结束它在宿主中持有的资源。 |
+
+工作台页面和 HTTP 路由通过注入的 `ctx.experimentRecords` 观察交付。事件详情调用 `deliveries.event`。固定试验的运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查会报告工作台导入这些交付实现的路径，插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../../packages/experiment-workbench/src/http.mjs)
+
+独立的 `@xieshu-v2/project-admin` bundle 只注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由。可用 `--profile project-admin` 启动独立宿主，也可在试验 profile 加 `--project-admin` 共享原监听器。嵌入其他 DSH profile 时，宿主提供 WebServer，并为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径。可选的 `statePath` 必须与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一登记，`temporalAddress` 与交付入口共用。已有页面和 API 的兼容路由归新插件管理。
+
+插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)[管理入口](../../bin/project.mjs)
+
+文档治理标签页通过项目管理插件的只读入口预览同一份目录树、迁移状态和补丁。确认派发走已有本机项目操作入口，只提交仓库、计划 ID 和基线 SHA。控制端登记 Workflow，插件在需要时启动文档治理 Worker，通过只读回读刷新进度。卸载插件时停止 Worker，原任务历史仍由 Temporal 保存。[文档治理命令](../../README.md#文档治理检查与补齐)
+
+返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../../test/integration/measured-activities.mjs) · [四场景驱动](../../test/integration/auto-workflow.integration.cjs) · [实施进度](../other/progress.md)
+
+S12 的固定试验把本机资源账本、CLI 回执和 Orca 传输记录交给记录服务。工作台按来源展示事件号，可从持有者或拒绝步骤回读原始记录。工单登记中的写入权回执也带资源事件号。写入权的申请、核对与释放由交付端办理。
+
+S13 运行记录在同一父任务下展示两个切片。固定试验可打开派发、接受候选、重启和拒绝回报的事件。真实交付使用配置的 Temporal 地址回读父任务与各切片的证据。父任务的启动、恢复和候选判断由交付端办理。
+
+S14a 和 S14b 使用同一套记录服务回读发布父任务与单 PR 子 Workflow。固定试验保留父子 Run 的来源链接、模拟传输与批准记录。真实交付由 Temporal 记录服务回读发布父和各子任务的 PR、SHA、CI 和合并证据。
+
+## 如何装配
+
+1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../../packages/experiment-workbench/package.json) · [普通库清单](../../packages/experiment-trace/package.json)
+2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../../profiles/dsh/observe.json) · [试验 profile](../../profiles/dsh/experiment.json) · [工作台 patch](../../packages/experiment-workbench/cordis.patch.yml) · [启动器](../../bin/workbench.mjs)
+3. **显式提供与消费服务。** 记录插件通过 Cordis `Service` 提供 `experimentRecords`。工作台以 `inject = ['experimentRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
+
+## 如何验收
+
+从 V2 仓库根目录执行。宿主版本和安装方式见[工作台使用说明](../../README.md#试验可视化工作台)。
+
+```sh
+npm ci --ignore-scripts
+npm run workbench -- --profile observe --dump-config
+npm run workbench -- --profile experiment --dump-config
+node --test test/workbench-host.test.mjs
+```
+
+仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench` 和 `xieshu-v2-ci-panorama`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而记录服务仍可用，重新装配后路由恢复。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)

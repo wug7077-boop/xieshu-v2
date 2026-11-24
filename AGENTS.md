@@ -23,13 +23,13 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 | 什么时候读 | 文件 |
 |---|---|
 | 判断任务范围 | `README.md#项目目标与边界` |
-| 改交付流程（交班、工作树绑定、候选检查、批准、续办） | `docs/architecture.md` |
-| 改 DSH 服务、路由、页面或 profile | `docs/dsh-plugins.md` |
-| 接续实施，查已验收基线与下一步 | `docs/progress.md` |
+| 改交付流程（交班、工作树绑定、候选检查、批准、续办） | `docs/reference/architecture.md` |
+| 改 DSH 服务、路由、页面或 profile | `docs/reference/dsh-plugins.md` |
+| 接续实施，查已验收基线与下一步 | `docs/other/progress.md` |
 | 操作交付、切片或项目管理 CLI | `README.md#单-pr-自动交付` |
 | 跑迭代试验或读试验报告 | `README.md#每次迭代的流程试验` |
 | 使用或修改工作台 | `README.md#试验可视化工作台` |
-| 查产品流程与待开发项 | `docs/product-flows.md` |
+| 查产品流程与待开发项 | `docs/reference/product-flows.md` |
 | 查早期选型依据与试点记录 | `docs/history/` |
 | 查找或落盘任务资料、调研、决策与验收证据 | [资料落点与维护规则](docs/document-governance.md) |
 
@@ -42,7 +42,7 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 - 工作流历史沿用原类型和 Activity 名称，保证既有实例可重放。
 - `npm run task` 和 `npm run experiment` 须能在 DSH 宿主未启动时独立运行。
 - 工作台只呈现三层的步骤、差异和取证范围；真实交付是否合入以托管端的 PR 与 SHA 为准。
-- 模块依赖与跨包引用的规则见 `docs/architecture.md#模块依赖约束`，依赖方向由 `npm run check:architecture` 强制。
+- 模块依赖与跨包引用的规则见[模块依赖约束](docs/reference/architecture.md#模块依赖约束)，依赖方向由 `npm run check:architecture` 强制。
 - 涉及 V1 已有的规则时，先核对原规则的输入、拒绝条件和证据，再把原实例与反例带入 V2 试验。
 - 当前复用 Orca；首个真实任务确需脱离 Orca 时再评估 ACP。
 
@@ -58,11 +58,11 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 - 试验报告写明受影响的场景、预期与实际差异，以及对应的轮次或事件。
 - 报告中区分真实交付、实际执行的规则和模拟的外部响应。
 - PR 合入、部署完成和目标环境验收分别取证。
-- 改 DSH 插件的装配或生命周期后，按 `docs/dsh-plugins.md#如何验收` 验证。
-- 职责或实现边界改变时，同步更新 `docs/architecture.md` 和 `docs/dsh-plugins.md` 的对应条目。
-- 里程碑验收后，把提交、检查和归档链接记入 `docs/progress.md`。
+- 改 DSH 插件的装配或生命周期后，按[插件验收](docs/reference/dsh-plugins.md#如何验收)验证。
+- 职责或实现边界改变时，同步更新 `docs/reference/architecture.md` 和 `docs/reference/dsh-plugins.md` 的对应条目。
+- 里程碑验收后，把提交、检查和归档链接记入 `docs/other/progress.md`。
 - 跨层文档引用同一份运行证据。
-- `docs/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
+- `docs/reference/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
 
 ## Agent skills
 
@@ -77,3 +77,5 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 ### Domain docs
 
 协枢采用[单上下文的术语和决策布局](docs/agents/domain.md)。
+
+交付执行按 [任务卡要求](docs/agents/task-card.md)。

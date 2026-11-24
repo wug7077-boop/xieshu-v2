@@ -10,6 +10,10 @@ const headings = new Map([
 const required = [['goal', '目标'], ['scope', '范围'], ['acceptance', '验收条件']];
 export const acceptanceId = /^AC[1-9]\d*$/;
 
+export function issueTemplateField(label) {
+  return typeof label === 'string' ? headings.get(label.trim().toLowerCase()) : undefined;
+}
+
 function issueSections(body) {
   const sections = new Map();
   let current;
@@ -41,6 +45,10 @@ function issueSections(body) {
     const meaningful = lines.some(line => !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
     return [key, meaningful ? lines.join('\n').trim() : ''];
   }));
+}
+
+export function issueTemplateFields(body) {
+  return Object.keys(issueSections(body));
 }
 
 function parsePlanLink(repository, text) {

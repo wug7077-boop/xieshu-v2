@@ -384,6 +384,30 @@ h1 {
   padding: var(--space-5) var(--space-6);
   margin-bottom: var(--space-4);
 }
+.detail-tabs {
+  display: flex;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+  border-bottom: var(--hair) solid var(--line);
+}
+.detail-tabs button {
+  min-height: var(--tap);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.detail-tabs button[aria-selected="true"] {
+  border-bottom-color: currentColor;
+  color: var(--ink);
+  font-weight: 700;
+}
+.detail-tabs button:focus-visible {
+  outline-offset: -3px;
+}
 .kicker {
   color: var(--muted);
   font-size: var(--text-sm);
@@ -814,8 +838,95 @@ textarea.field {
   align-items: center;
   min-height: var(--tap);
 }
+.governance-plan {
+  padding: 0 var(--space-5) var(--space-5);
+  overflow-wrap: anywhere;
+}
+.governance-plan details {
+  margin: var(--space-2) 0;
+}
+.governance-plan pre {
+  padding: var(--space-3);
+  margin: var(--space-2) 0 var(--space-3);
+  background: var(--soft);
+  border: var(--hair) solid var(--line);
+  border-radius: var(--small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#governance-prompt {
+  margin: 0;
+}
+.governance-events {
+  margin: var(--space-3) 0 0;
+  padding-inline-start: var(--space-5);
+}
+.governance-events li + li {
+  margin-top: var(--space-2);
+}
+#governance-dispatch-scope {
+  max-height: 35vh;
+  overflow: auto;
+}
 @media (max-width: 660px) {
   .project-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.governance-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(0, 1.1fr);
+  gap: 16px;
+}
+
+.governance-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.governance-tree ul ul {
+  border-inline-start: 1px solid var(--border, #cbd5e1);
+  margin-inline-start: 10px;
+  padding-inline-start: 9px;
+}
+
+.governance-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-block: 3px;
+}
+
+.governance-node button {
+  background: transparent;
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 3px 5px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.governance-node button[aria-current="true"] {
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.governance-node .badge {
+  flex-shrink: 0;
+}
+
+.governance-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 840px) {
+  .governance-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 }

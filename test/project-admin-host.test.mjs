@@ -61,6 +61,7 @@ test('loads project administration alone and retains both registrations across d
   const config = { repository: root, statePath };
   seed(statePath);
   const list = origin + mount + 'api/projects';
+  const governance = origin + mount + 'api/governance?repository=example%2Funknown';
   const legacyList = origin + legacy + 'api/projects';
   const oldDetail = origin + legacy + 'projects?repo=test%2Fdsh-tunnel-view';
   assert.equal(ctx.get('experimentRecords'), undefined);
@@ -69,6 +70,14 @@ test('loads project administration alone and retains both registrations across d
   const first = await ctx.plugin(projectAdmin, config);
   const home = await (await fetch(origin + mount)).text();
   assert.match(home, /项目接入/);
+  assert.match(home, /role="tab" id="tab-governance" aria-controls="panel-governance"/);
+  assert.match(home, /id="panel-governance" role="tabpanel" aria-labelledby="tab-governance" hidden/);
+  assert.match(home, /id="governance-prompt-title">Agent 提示词/);
+  assert.match(home, /id="copy-governance-prompt">复制提示词/);
+  assert.match(home, /id="dispatch-governance" disabled>派 Agent 改造/);
+  assert.match(home, /id="governance-dispatch-title">改造进度/);
+  assert.equal((await fetch(governance)).status, 422);
+  assert.equal((await fetch(governance, {method:'POST',headers:{Origin:origin}})).status, 405);
   assert.doesNotMatch(home, /href="\/xieshu\/experiments\/"/);
   assert.equal((await fetch(origin + mount + 'projects.css')).status, 200);
   assert.equal((await fetch(origin + mount + 'projects.js')).status, 200);
@@ -97,6 +106,11 @@ test('loads project administration alone and retains both registrations across d
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
+  const progress = origin + mount + 'api/governance-dispatch?repository=' + encodeURIComponent(tunnel);
+  assert.equal(await (await fetch(progress)).json(),null);
+  const dispatch = {action:'governance-dispatch',repository:tunnel, planId:'a'.repeat(64),baseSha:'b'.repeat(40)};
+  assert.equal((await post({Origin:origin},dispatch)).status,400);
+  assert.equal((await post({Origin:'http://example.invalid'},{...dispatch,confirmed:true})).status,403);
   const apply = {
     action: 'apply',
     repository: tunnel,
@@ -117,7 +131,7 @@ test('loads project administration alone and retains both registrations across d
   assert.match((await mismatch.json()).error, /仓库与原计划不符/);
 
   await first.dispose();
-  for (const url of [list, legacyList, oldDetail])
+  for (const url of [list, legacyList, oldDetail, governance])
     assert.equal((await fetch(url)).status, 404);
   await ctx.plugin(ExperimentRecords, { repository: temp, roots: [temp] });
   await ctx.plugin(workbench);
