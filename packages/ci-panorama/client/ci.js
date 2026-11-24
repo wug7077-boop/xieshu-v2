@@ -121,7 +121,7 @@ async function removeProject(repository) {
 
 function repoCard(p) {
   const note = p.description || p.githubDescription || '';
-  return `<div class="repo-card">
+  return `<div class="repo-card card">
     <div class="name mono">${esc(p.repository)}</div>
     ${note ? `<p>${esc(note)}</p>` : ''}
     <div class="nums">
@@ -177,7 +177,7 @@ function flowSvg(p) {
     parts.push(`<text x="${cx}" y="${labelY}" font-size="9.5" fill="${lineColor}" text-anchor="middle">${esc(label)}</text>`);
   });
   parts.push('</svg>');
-  return `<div class="flow-box">${parts.join('')}<div class="flow-note">分支标注为窗口内实际出现的触发事件（超过 100 次运行的 workflow 只反映最近 100 条）；虚线分支由本仓其他 workflow 完成后的 workflow_run 事件触发。</div></div>`;
+  return `<div class="flow-box card">${parts.join('')}<div class="flow-note">分支标注为窗口内实际出现的触发事件（超过 100 次运行的 workflow 只反映最近 100 条）；虚线分支由本仓其他 workflow 完成后的 workflow_run 事件触发。</div></div>`;
 }
 
 function barChart(p) {
@@ -206,7 +206,7 @@ function barChart(p) {
       <div class="bar-val"><b>${esc(w.total)}</b> 次${bad ? ` · <span class="bad-ic">${bad} 失败</span>` : ''}</div>
     </div>`;
   }).join('');
-  return `<div class="chart">
+  return `<div class="chart card">
     <div class="legend">
       <span class="key"><span class="sw" id="legend-ok"></span>成功（各 workflow 身份色）</span>
       <span class="key"><span class="sw bad"></span>失败</span>
@@ -236,7 +236,7 @@ function workflowCards(p) {
     const skip = w.byConclusion.skipped ?? 0;
     const other = otherCount(w);
     const scope = w.windowExact ? '结论分布为全量' : `结论分布为最近 ${w.windowSize} 条`;
-    return `<div class="wf" data-idx="${w.colorIndex}">
+    return `<div class="wf card" data-idx="${w.colorIndex}">
       <div class="head"><span class="dot" data-dot="${w.colorIndex}"></span><span class="nm">${esc(w.name)}</span><span class="file mono">${esc(w.path)}</span></div>
       ${w.note ? `<div class="duty">
         <p class="duty-sum">${esc(w.note.summary)}</p>
@@ -265,7 +265,7 @@ function failureTable(p) {
         <td><a href="${esc(f.url ?? '#')}" target="_blank" rel="noreferrer">Run ↗</a></td>
       </tr>`).join('')
     : '<tr><td colspan="6" class="empty-row">窗口内无失败记录</td></tr>';
-  return `<div class="table-box"><table>
+  return `<div class="table-box card"><table>
     <thead><tr><th>时间</th><th>分支</th><th>Workflow</th><th>结果</th><th>后续</th><th>链接</th></tr></thead>
     <tbody>${content}</tbody></table></div>`;
 }

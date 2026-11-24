@@ -1,0 +1,16 @@
+/* CI 报告页取色使用的变量；固定为浅色值，避免跟随宿主主题。 */
+:root {
+  --background: #f4f6f3;
+  --card: #fff;
+  --foreground: #1f3129;
+  --popover: #fff;
+  --popover-foreground: #1f3129;
+  --muted-foreground: #6a7c72;
+  --border: #e1e8e3;
+  --input: #c7d3cb;
+  --primary: #2a6350;
+  --destructive: #a33a31;
+  --radius: 12px;
+  --font-sans: Inter, "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}

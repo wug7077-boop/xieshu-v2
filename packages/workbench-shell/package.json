@@ -1,0 +1,14 @@
+{
+  "name": "@xieshu-v2/workbench-shell",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./navigation.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "navigation.mjs",
+    "shell.css"
+  ]
+}

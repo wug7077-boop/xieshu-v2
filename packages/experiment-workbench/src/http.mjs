@@ -1,5 +1,8 @@
 import { readFile } from 'node:fs/promises';
+import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
 export const mount = '/xieshu/experiments';
+// 左侧导航列出的入口。项目接入与 CI 全景由各自的插件装配。
+const navigation = ['experiments', 'deliveries', 'projects', 'ci'];
 const files = new Map([
   ['', ['index.html', 'text/html']],
   ['deliveries', ['deliveries.html', 'text/html']],
@@ -24,6 +27,15 @@ export function createHandler(
         'Content-Type': 'application/json; charset=utf-8',
       });
       res.end(JSON.stringify(data));
+    };
+    // 页面与样式在返回前带上内容安全策略；页面同时插入左侧导航。
+    const send = (type, body) => {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      );
+      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+      res.end(body);
     };
     try {
       if (
@@ -75,18 +87,19 @@ export function createHandler(
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
       }
+      if (route === 'shell.css')
+        return send('text/css', await readShellCss());
       const asset = files.get(route);
       if (asset) {
+        const page = asset[1] === 'text/html';
         const body = await readFile(
           new URL('../client/' + asset[0], import.meta.url),
+          page ? 'utf8' : null,
         );
-        res.setHeader(
-          'Content-Security-Policy',
-          "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        return send(
+          asset[1],
+          page ? withNavigation(body, navigation) : body,
         );
-        res.writeHead(200, { 'Content-Type': asset[1] + '; charset=utf-8' });
-        res.end(body);
-        return;
       }
       const parts = route.split('/');
       if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'compare') {
