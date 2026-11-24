@@ -2,6 +2,14 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## 文档治理派发 · 工作台到本地候选
+
+实现候选 `7df350e5ca74ec78a941bc3b9b0c67b0a7f66c48` 将治理预览、范围确认和实施进度连到同一派发。真实试点对 `dsh-tunnel-view` 的基线 `dd05746e6b11ba3562c5da9456db12bb4fb9ead2` 从工作台确认 20 个路径。脚本在独立 Orca 工作树暂存迁移，Claude 会话 `1c02ad4f-e560-4a89-9da4-11bfa4ec1b8a` 回报了本地候选 `96c28d508b713192b6928a1df3669c7012c9912d`。Run `01a20c70-5b27-7bad-9a74-c2ee9af3c646` 核对候选 HEAD、授权路径和治理状态后结束。三次并发重复请求回读了同一工作树、会话与候选。重新打开页面可以回读原时间线，GitHub 主线仍指向原基线，候选分支留在本机。
+
+独立 Temporal 夹具 Run `01a20c77-c8c6-7f15-95eb-3283ed7478c4` 模拟建树和启动的回执丢失。各执行一次并各回读一次，结束后项目登记能识别该任务已完成。混合迁移夹具有一处内容冲突，生产脚本只暂存了 15 个无冲突路径，再运行得到相同的暂存树。冲突路径进入绑定会话的简报。254 项测试、严格 TypeScript 检查和架构检查通过。证据在共享 Git 目录 `fixed-document-governance-evidence/dispatch/`，见 `live.json`、`browser-timeline.txt`、`repeat.json`、`mixed-conflict.json` 和 `recovery-final.log`。[派发入口](../../README.md#文档治理检查与补齐)
+
+标准对照轮次 `2026-11-24T07-32-35-413Z-2a38397f` 以 `9f6169c217e951b15fda95bc26b618e72d5d7a5f` 为基准。16 个既有场景两侧均通过，轨迹一致，首次差异均为空。清单与报告在同一证据目录的 `comparison-final/manifest.json` 和 `comparison-final/report.html`。
+
 ## 固定目录治理 · 协枢自身迁移与生成回归
 
 基准 `13485e01018c8a5fd4b37d000af0215b83644f2e` 上的架构、插件和流程登记移到 `docs/reference/`，进度移到 `docs/other/`。项目治理巡检、补丁和面板共用固定布局。旧自定义落点文件随其他存量资料迁移，面板展示来源、目标和冲突。[目录总图](../document-governance.md)
