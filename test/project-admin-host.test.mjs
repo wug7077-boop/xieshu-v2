@@ -341,3 +341,117 @@ test('unloading closes project routes while an accepted command finishes in the 
     await writeFile(release, '');
   }
 });
+
+test('project administration binds pre-commit operations to a registered Orca linked worktree', async (t) => {
+  const {ctx, origin, temp} = await host(t);
+  const {precommitSmoke} = await import('../src/control/precommit-smoke.mjs');
+  const fixture = await precommitSmoke('init');
+  t.after(() => rm(fixture.root, {recursive: true, force: true}));
+  const statePath = path.join(temp, 'managed.sqlite');
+  seed(statePath);
+  const binary = path.join(temp, 'orca-fixture');
+  const repo = {id: 'local-gate', kind: 'git', path: fixture.main,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + pilot}};
+  const tree = {id: 'local-gate::target', repoId: repo.id, projectId: 'github:' + pilot,
+    displayName: '目标树', path: fixture.target, branch: 'refs/heads/target', identity: {key: 'wt2:local:gate-target'}};
+  const base = {...tree, id: 'local-gate::base', path: fixture.main, branch: 'refs/heads/main',
+    identity: {key: 'wt2:local:gate-base'}};
+  const foreign = {...tree, repoId: 'other-repo', id: 'other-repo::foreign',
+    identity: {key: 'wt2:local:gate-foreign'}};
+  const mismatched = {...tree, id: 'local-gate::mismatch', path: fixture.sibling,
+    identity: {key: 'wt2:local:gate-mismatch'}};
+  await writeFile(binary, `#!/usr/bin/env node
+const [area, action, selector, value] = process.argv.slice(2);
+const trees = ${JSON.stringify([tree, base, foreign, mismatched])};
+let result;
+if (area === 'repo' && action === 'list') result = {repos: [${JSON.stringify(repo)}]};
+if (area === 'worktree' && action === 'list' && selector === '--repo' && value === 'id:local-gate')
+  result = {worktrees: trees};
+if (area === 'worktree' && action === 'show' && selector === '--worktree')
+  result = {worktree: trees.find(tree => value === 'identity:' + tree.identity.key)};
+if (!result) process.exit(1);
+console.log(JSON.stringify({ok: true, result}));
+`, {mode: 0o700});
+
+  const fixtureEnv = {
+    ORCA_CLI_COMMAND: binary, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  };
+  for (const [key, value] of Object.entries(fixtureEnv)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const git = (cwd, ...args) => spawnSync('git', args, {cwd, encoding: 'utf8', env: process.env});
+  const ok = (cwd, ...args) => {
+    const result = git(cwd, ...args);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return result.stdout.trim();
+  };
+  ok(fixture.main, 'remote', 'add', 'origin', 'https://github.com/' + pilot);
+  await ctx.plugin(projectAdmin, {repository: root, statePath});
+  const endpoint = origin + mount + 'api/precommit-worktree';
+  const query = values => endpoint + '?' + new URLSearchParams(values);
+  const get = values => fetch(query(values));
+  const body = {repository: pilot, identity: tree.identity.key, confirmed: true};
+  const post = (action, overrides, requestOrigin = origin) => fetch(endpoint, {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: requestOrigin},
+    body: JSON.stringify({...body, action, ...overrides}),
+  });
+  const change = async (action, state) => {
+    const response = await post(action);
+    const report = await response.json();
+    assert.equal(response.status, 200, report?.error);
+    assert.equal(report.intended, state);
+    assert.equal(report.effective, state);
+    return report;
+  };
+
+  const list = await (await get({repository: pilot})).json();
+  assert(list.some(item => item.identity === tree.identity.key));
+  assert(!list.some(item => [base.identity.key, foreign.identity.key].includes(item.identity)));
+  assert.equal((await get({repository: pilot, root: fixture.sibling})).status, 400);
+  assert.equal((await post('enable', {confirmed: false})).status, 400);
+  assert.equal((await post('enable', {worktree: fixture.sibling})).status, 400);
+  assert.equal((await post('enable', {}, 'https://example.invalid')).status, 403);
+  assert.equal((await post('enable', {repository: 'example/unregistered'})).status, 422);
+  for (const identity of [base.identity.key, foreign.identity.key, mismatched.identity.key]) {
+    assert.equal((await post('enable', {identity})).status, 422);
+  }
+
+  ok(fixture.main, 'config', '--local', 'extensions.worktreeConfig', 'false');
+  const unsupported = await (await get({repository: pilot, identity: tree.identity.key})).json();
+  assert.equal(unsupported.effective, 'unavailable');
+  assert.match(unsupported.reason, /extensions.worktreeConfig/);
+  assert.equal((await post('enable')).status, 422);
+  assert.equal(ok(fixture.main, 'config', '--local', '--get', 'extensions.worktreeConfig'), 'false');
+  ok(fixture.main, 'config', '--local', 'extensions.worktreeConfig', 'true');
+  const old = path.join(fixture.main, '.git', 'hooks', 'pre-commit');
+  await mkdir(path.dirname(old), {recursive:true});
+  await writeFile(old, '#!/bin/sh\nexit 41\n', {mode:0o700});
+  const conflict = await (await get({repository: pilot, identity: tree.identity.key})).json();
+  assert.equal(conflict.canEnable, false);
+  assert.match(conflict.reason, /已有 hook/);
+  assert.equal((await post('enable')).status, 422);
+  assert.equal(await readFile(old, 'utf8'), '#!/bin/sh\nexit 41\n');
+  await rm(old);
+
+  const enabled = await change('enable', 'enabled');
+  for (const worktree of [fixture.target, fixture.sibling]) {
+    await writeFile(path.join(worktree, 'bad.txt'), 'bad \n');
+    ok(worktree, 'add', '--', 'bad.txt');
+  }
+  const blocked = git(fixture.target, 'commit', '-m', 'reject bad staged');
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stdout + blocked.stderr, /trailing whitespace/);
+  ok(fixture.sibling, 'commit', '-m', 'unmanaged sibling');
+  const disabled = await change('disable', 'disabled');
+  assert.equal(disabled.hooksPath, enabled.hooksPath);
+  ok(fixture.target, 'commit', '-m', 'allow when disabled');
+  const reenabled = await change('enable', 'enabled');
+  assert.equal(reenabled.hooksPath, enabled.hooksPath);
+  await change('uninstall', 'uninstalled');
+  assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
+});

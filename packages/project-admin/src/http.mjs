@@ -92,6 +92,14 @@ export function createHandler(origin, controller, experimentNavigation) {
           : undefined);
       if (route === 'api/projects')
         return await handleApi(req, res, origin, { read: controller.list, execute: controller.execute }, json);
+      if (route === 'api/precommit-worktree') {
+        if ([...searchParams.keys()].some(key => !['repository', 'identity'].includes(key)))
+          return json(400, { error: '提交前检查只接受项目和工作树身份' });
+        return await handleApi(req, res, origin, {
+          read: () => controller.precommitWorktree(searchParams.get('repository'), searchParams.get('identity')),
+          execute: controller.changePrecommitWorktree,
+        }, json);
+      }
       if (route === 'api/precommit-smoke') {
         if (search) return json(400, { error: '提交前检查试验不接受查询参数' });
         return await handleApi(req, res, origin, {

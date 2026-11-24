@@ -112,6 +112,28 @@ export function projectAdmin(config) {
     }
   }
 
+  function precommitWorktree(repository, identity) {
+    const repo = validateRepository(repository);
+    if (identity === null) return run(['precommit-worktree', 'list', repo]);
+    return run(['precommit-worktree', 'status', repo, validateWorktreeIdentity(identity)]);
+  }
+
+  function changePrecommitWorktree(body) {
+    if (!body || Object.keys(body).length !== 4 || body.confirmed !== true ||
+        !['enable', 'disable', 'uninstall'].includes(body.action)) {
+      badRequest('请确认指定工作树的提交前检查操作');
+    }
+    return run(['precommit-worktree', body.action, validateRepository(body.repository),
+      validateWorktreeIdentity(body.identity)]);
+  }
+
+  function validateWorktreeIdentity(identity) {
+    if (typeof identity !== 'string' || !/^wt2:[a-zA-Z0-9_:-]{1,200}$/.test(identity)) {
+      badRequest('请选择本地 Orca 工作树');
+    }
+    return identity;
+  }
+
   function validateRepository(repo) {
     if (
       typeof repo !== 'string' ||
@@ -182,5 +204,5 @@ export function projectAdmin(config) {
       if (planId !== null && !/^[a-f0-9]{64}$/.test(planId)) badRequest('治理计划 ID 无效');
       return run(['governance-progress',repo,...(planId ? [planId] : [])]).then(ensureWorker);
     },
-    governance: repository => run(['governance', validateRepository(repository)]), execute, precommitSmoke, dispose };
+    governance: repository => run(['governance', validateRepository(repository)]), execute, precommitSmoke, precommitWorktree, changePrecommitWorktree, dispose };
 }
