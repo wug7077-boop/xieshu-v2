@@ -55,4 +55,6 @@ node bin/project.mjs precommit-smoke uninstall "$root"
 
 运行 `node --test test/precommit-smoke.test.mjs test/project-admin-host.test.mjs`。在实际 Git 仓库验证干净提交、新增空白与冲突标记的拒绝、仅未暂存内容有问题、禁用后放行与再启用后拒绝、主树和另一棵 linked worktree 的隔离、已有 hook 与配置值保留、安装漂移和卸载。部分提交验证显式路径的改动，同时让其他已暂存内容留在原索引。拒绝用例核对 HEAD 和索引保持原样。宿主测试还验证请求带外部路径或跨源写入时被拒绝，以及插件重新装配后试验状态重置。已在 Orca 浏览器点击完成创建、启用、禁用、再启用和卸载，核对了页面状态。
 
+宿主升级到 DSH `0.2.2-rc.5` 后，重新用标准项目管理 profile 启动。Orca 浏览器验证页面显示状态并完成启用、禁用、再启用、卸载。启用后实际提交拒绝尾随空白，禁用后同一份暂存内容提交成功，卸载后恢复原有 hook 查找方式。
+
 Linux 上使用 Git 2.43.0 验证。真实项目安装、旧 hook 串接和其他平台留待验证。此次变更只涉及临时客户端门禁，未运行交付实验。

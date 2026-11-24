@@ -266,7 +266,7 @@ GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建
 
 ## 试验可视化工作台
 
-在安装了 DSH CLI `0.2.2-rc.1` 的主机上执行以下命令。需要安装宿主时可运行 `npm install -g @deepseek-ai/dsh@0.2.2-rc.1`。
+在安装了 DSH CLI `0.2.2-rc.5` 的主机上执行以下命令。需要安装宿主时可运行 `npm install -g @deepseek-ai/dsh@0.2.2-rc.5`。
 
 ```bash
 npm ci --ignore-scripts
