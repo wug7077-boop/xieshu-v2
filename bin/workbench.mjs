@@ -8,6 +8,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { startGovernanceWorker } from './governance-worker-process.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,28 +23,27 @@ const { values } = parseArgs({
     'temporal-address': { type: 'string' },
     'project-admin': { type: 'boolean' },
     precommit: { type: 'boolean' },
+    'document-governance': { type: 'boolean' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
   },
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|project-admin|precommit] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--precommit] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance|precommit] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--precommit] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'project-admin', 'precommit'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment、project-admin 或 precommit');
+if (!['observe', 'experiment', 'project-admin', 'document-governance', 'precommit'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、project-admin、document-governance 或 precommit');
 const standaloneAdmin = profileName === 'project-admin';
-const standalonePrecommit = profileName === 'precommit';
-const standalone = standaloneAdmin || standalonePrecommit;
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
-const projectAdminBundle = '@xieshu-v2/project-admin';
-const enablePrecommit = standalonePrecommit || values.precommit;
-const precommitBundle = '@xieshu-v2/precommit-workbench';
+const enableGovernance = profileName === 'document-governance' || values['document-governance'];
+const enablePrecommit = profileName === 'precommit' || values.precommit;
+const standalone = profileName === 'precommit' || standaloneAdmin || profileName === 'document-governance';
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -70,13 +70,15 @@ try {
       'utf8',
     ),
   );
-  if (enableProjectAdmin && !standaloneAdmin) {
-    manifest.dependencies[projectAdminBundle] = '0.1.0';
-    manifest.dsh.profile.bundles.push(projectAdminBundle);
-  }
-  if (enablePrecommit && !standalonePrecommit) {
-    manifest.dependencies[precommitBundle] = '0.1.0';
-    manifest.dsh.profile.bundles.push(precommitBundle);
+  for (const [enabled, bundle] of [
+    [enableProjectAdmin, '@xieshu-v2/project-admin'],
+    [enablePrecommit, '@xieshu-v2/precommit-workbench'],
+    [enableGovernance, '@xieshu-v2/document-governance'],
+  ]) {
+    if (enabled && !manifest.dsh.profile.bundles.includes(bundle)) {
+      manifest.dependencies[bundle] = '0.1.0';
+      manifest.dsh.profile.bundles.push(bundle);
+    }
   }
   await writeFile(path.join(profile, 'package.json'), JSON.stringify(manifest));
   await symlink(
@@ -109,14 +111,16 @@ try {
       config: {
         repository: root,
         ...(temporalAddress && { temporalAddress }),
-        experimentNavigation: !standalone,
       },
     });
   }
   if (enablePrecommit) {
+    patch.push({ id: 'xieshu-v2-precommit-workbench', config: { repository: root } });
+  }
+  if (enableGovernance) {
     patch.push({
-      id: 'xieshu-v2-precommit-workbench',
-      config: { repository: root, projectNavigation: enableProjectAdmin, experimentNavigation: !standalone },
+      id: 'xieshu-v2-document-governance',
+      config: { repository: root, ...(temporalAddress && { temporalAddress }) },
     });
   }
   if (!standalone) {
@@ -192,6 +196,12 @@ try {
     env: { ...process.env, DSH_HOME: home },
     stdio: 'inherit',
   });
+  let stopWorker;
+  if (enableGovernance && !values['dump-config']) {
+    host.once('spawn', () => {
+      stopWorker = startGovernanceWorker(root, temporalAddress);
+    });
+  }
   const stop = () => host.kill('SIGTERM');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
@@ -209,6 +219,7 @@ try {
     );
     process.exitCode = 1;
   } finally {
+    await stopWorker?.();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
   }

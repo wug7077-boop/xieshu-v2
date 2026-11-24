@@ -1,3 +1,4 @@
+import { readCommand } from '@xieshu-v2/project-console/http';
 import { readFile } from 'node:fs/promises';
 import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
 
@@ -17,44 +18,24 @@ const files = new Map([
   ['projects.css', ['projects.css', 'text/css']],
 ]);
 
-async function handleApi(req, res, origin, { read, execute }, json) {
+async function handleApi(req, res, origin, controller, json, hasGovernance) {
   if (req.method === 'GET' || req.method === 'HEAD') {
-    return json(200, await read());
+    return json(200, await controller.list());
   }
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, HEAD, POST');
     return json(405, { error: '不支持该操作' });
   }
-  if (req.headers.origin !== origin)
-    return json(403, { error: '请从当前本机工作台操作' });
-  if (
-    req.headers['content-type']?.split(';')[0].trim() !== 'application/json'
-  ) {
-    return json(415, { error: '需要 JSON 请求' });
+  const command = await readCommand(req, origin);
+  if (command?.action === 'governance-dispatch' && hasGovernance) {
+    res.writeHead(307, { location: '/xieshu/governance/api/governance-dispatch' });
+    return res.end();
   }
-  const chunks = [];
-  let length = 0;
-  for await (const chunk of req) {
-    length += chunk.length;
-    if (length > 16_384)
-      return json(413, { error: '项目计划草案超出大小限制' });
-    chunks.push(chunk);
-  }
-  let body;
-  try {
-    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    return json(400, { error: '项目草案格式错误' });
-  }
-  return json(200, await execute(body));
+  return json(200, await controller.execute(command));
 }
 
-export function createHandler(origin, controller, experimentNavigation, hasPrecommit) {
+export function createHandler(origin, controller, navigation = () => ['projects']) {
   const host = new URL(origin).host;
-  // 独立宿主只列本页；与试验工作台共享监听器时，后者连同 CI 全景一并可达。
-  const navigation = experimentNavigation
-    ? ['experiments', 'deliveries', 'projects', 'ci']
-    : ['projects'];
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -91,15 +72,20 @@ export function createHandler(origin, controller, experimentNavigation, hasPreco
           ? pathname.slice(mount.length + 1)
           : undefined);
       if (route === 'api/projects')
-        return await handleApi(req, res, origin, { read: controller.list, execute: controller.execute }, json);
+        return await handleApi(req, res, origin, controller, json, navigation().includes('governance'));
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
       }
-      if (route === 'api/governance')
-        return json(200, await controller.governance(searchParams.get('repository')));
-      if (route === 'api/governance-dispatch')
-        return json(200, await controller.governanceProgress(searchParams.get('repository'),searchParams.get('planId')));
+      if ((route === 'api/governance' || route === 'api/governance-dispatch') && navigation().includes('governance')) {
+        res.writeHead(302, { location: '/xieshu/governance/' + route + search });
+        return res.end();
+      }
+      if ((route === '' || pathname === mount) && searchParams.get('tab') === 'governance' && navigation().includes('governance')) {
+        searchParams.delete('tab');
+        res.writeHead(302, { location: '/xieshu/governance/?' + searchParams });
+        return res.end();
+      }
       if (redirect) {
         res.writeHead(308, { location: mount + '/' + search });
         res.end();
@@ -113,12 +99,14 @@ export function createHandler(origin, controller, experimentNavigation, hasPreco
         new URL('../client/' + asset[0], import.meta.url),
         'utf8',
       );
-      return send(
-        asset[1],
-        asset[1] === 'text/html' ? withNavigation(text, hasPrecommit() ? [...navigation, 'precommit'] : navigation) : text,
-      );
+      if (asset[1] !== 'text/html') return send(asset[1], text);
+      const pages = navigation();
+      const link = pages.includes('governance')
+        ? '<a id="governance-link" href="/xieshu/governance/">文档治理</a>'
+        : '';
+      return send(asset[1], withNavigation(text.replace('<!-- governance-link -->', link), pages));
     } catch (error) {
-      const status = [400, 422, 503].includes(error.status)
+      const status = [400, 403, 413, 415, 422, 503].includes(error.status)
         ? error.status
         : 500;
       return json(status, {
