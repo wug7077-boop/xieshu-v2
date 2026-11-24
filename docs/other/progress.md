@@ -2,6 +2,14 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## 真实交付按接入项目筛选 · 本地候选验收
+
+交付页左栏在「任务」上方增加项目下拉框，默认「全部项目」。选项合并项目接入插件的只读名单与交付记录里的仓库；已登记但暂无交付的项目也保留。选中仓库只列该项目的任务，写入 `repo` 查询参数且不改变中栏事件轨迹和右栏详情布局。切换项目时清空不属于当前项目的任务、Run 和事件，无记录时显示「该项目暂无交付记录」并清掉上一任务的摘要、轨迹和详情。带项目的任务、Run 和事件直链、复制事件链接、刷新与浏览器前进后退都恢复同一项目和记录；旧链接仍按全部项目打开，指向别的项目任务时一并清空旧任务状态。项目接入入口缺席或名单读取失败时仍可用交付记录浏览。
+
+本地浏览器用真实登记、签收索引与 Temporal 回读核对了组合工作台和独立观察工作台：默认全部项目显示 4 条任务和 3 个登记仓库；试点筛选只显示 3 条任务；`dsh-tunnel-view` 空态清空上一任务的详情；十步历史往返、刷新、事件直链与旧链接均恢复预期状态。协调者复查发现全部项目内事件后退会重新读取整张任务列表，已在 `popstate` 统一 URL 与内存中的缺省项目；最终在旧链接 `v2-claude-iterator-close-01` 的 #118 和带 `repo` 的同一事件上各点开 #116 再后退，Network 均只有 `api/deliveries/v2-claude-iterator-close-01/events/118?runId=...`，没有 `api/deliveries?withStatus=1`。观察配置下项目名单路由返回 404，交付页仍能从记录中的仓库筛选。三张页面截图和后退取证保存在共享 Git 目录 `delivery-project-filter-evidence/`。[默认全部项目](../../.git/delivery-project-filter-evidence/01-combined-all-projects.png) · [试点筛选](../../.git/delivery-project-filter-evidence/02-combined-pilot-project.png) · [空项目](../../.git/delivery-project-filter-evidence/03-combined-project-without-deliveries.png) · [复查后退](../../.git/delivery-project-filter-evidence/04-reviewer-back-old-link.png) · [共享事件链接](../../.git/delivery-project-filter-evidence/05-shared-event-link.png)
+
+自动化回归新增 3 项页面级测试，覆盖选项合并、筛选、空态、链接恢复、前进后退、事件内后退只请求事件，以及项目名单缺席或失败；另有两个宿主测试核对名单路由的装配与缺席。`npm test` 通过 257 项，`npm run check:architecture` 通过。浏览器观察是实际读取本机登记与 Temporal 的结果，页面级测试使用内存响应，不代替托管端 PR 与 SHA 的合入核对。
+
 ## 文档治理派发 · 工作台到本地候选
 
 实现候选 `7df350e5ca74ec78a941bc3b9b0c67b0a7f66c48` 将治理预览、范围确认和实施进度连到同一派发。真实试点对 `dsh-tunnel-view` 的基线 `dd05746e6b11ba3562c5da9456db12bb4fb9ead2` 从工作台确认 20 个路径。脚本在独立 Orca 工作树暂存迁移，Claude 会话 `1c02ad4f-e560-4a89-9da4-11bfa4ec1b8a` 回报了本地候选 `96c28d508b713192b6928a1df3669c7012c9912d`。Run `01a20c70-5b27-7bad-9a74-c2ee9af3c646` 核对候选 HEAD、授权路径和治理状态后结束。三次并发重复请求回读了同一工作树、会话与候选。重新打开页面可以回读原时间线，GitHub 主线仍指向原基线，候选分支留在本机。

@@ -144,6 +144,9 @@ test('loads project administration alone and retains both registrations across d
     /href="\/xieshu\/experiments\/"/,
   );
   assert.equal((await fetch(origin + legacy)).status, 200);
+  // 组合工作台在同一来源提供真实交付页和项目接入名单。
+  assert.equal((await fetch(origin + legacy + 'deliveries')).status, 200);
+  assert.equal((await fetch(list)).status, 200);
   assert.deepEqual(await (await fetch(list)).json(), registered);
   await combined.dispose();
   assert.equal((await fetch(list)).status, 404);

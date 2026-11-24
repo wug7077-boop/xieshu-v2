@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import { createHandler } from '../packages/experiment-workbench/src/http.mjs';
 
 const runId = '22222222-2222-4222-8222-222222222222';
@@ -69,4 +71,322 @@ test('数据源不可用时保留 503 状态', async (t) => {
   const url = await serve(t, deliveries);
   assert.equal((await fetch(url + '?withStatus=1')).status, 503);
   assert.equal((await fetch(url + '/task-1?runId=' + runId)).status, 503);
+});
+
+// 真实交付页脚本使用的最小 DOM：元素树、属性查询和事件监听。
+class Node {}
+class Text extends Node {
+  constructor(text) {
+    super();
+    this.textContent = String(text);
+  }
+}
+class Element extends Node {
+  constructor(tag) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.childNodes = [];
+    this.dataset = {};
+    this.attributes = {};
+    this.listeners = {};
+    this.className = '';
+    this.classList = { add() {} };
+  }
+  get children() {
+    return this.childNodes.filter((child) => child instanceof Element);
+  }
+  get options() {
+    return this.children;
+  }
+  get previousElementSibling() {
+    const siblings = this.parentElement.children;
+    return siblings[siblings.indexOf(this) - 1];
+  }
+  get textContent() {
+    return this.childNodes.map((child) => child.textContent).join('');
+  }
+  set textContent(text) {
+    this.replaceChildren(new Text(text));
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      const child = typeof node === 'string' ? new Text(node) : node;
+      child.parentElement = this;
+      this.childNodes.push(child);
+    }
+  }
+  appendChild(node) {
+    this.append(node);
+    return node;
+  }
+  replaceChildren(...nodes) {
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+  addEventListener(type, listener) {
+    (this.listeners[type] ??= []).push(listener);
+  }
+  dispatch(type) {
+    for (const listener of this.listeners[type] ?? []) listener({ target: this });
+  }
+  matches(selector) {
+    const tag = selector.match(/^[a-z]+/i)?.[0];
+    if (tag && tag.toUpperCase() !== this.tagName) return false;
+    const className = selector.match(/\.([\w-]+)/)?.[1];
+    if (className && !this.className.split(/\s+/).includes(className)) return false;
+    const attribute = (name) =>
+      name.startsWith('data-')
+        ? this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())]
+        : this.attributes[name];
+    return [...selector.matchAll(/\[([^\]]+)\]/g)].every(([, name]) => attribute(name) !== undefined);
+  }
+  querySelectorAll(selector) {
+    const parts = selector.trim().split(/\s+/);
+    const within = (node, index) =>
+      index < 0 || (node.matches(parts[index]) && within(node.parentElement, index - 1));
+    const found = [];
+    const walk = (node) => {
+      for (const child of node.children) {
+        if (within(child, parts.length - 1)) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+function pageDocument() {
+  const document = new Element('#document');
+  for (const className of ['delivery-shell', 'timeline-controls'])
+    document.append(Object.assign(new Element('div'), { className }));
+  const ids = new Map();
+  document.getElementById = (id) => {
+    if (!ids.has(id)) {
+      const node = Object.assign(new Element('div'), { id });
+      // 两份事实清单在页面里各有一个小标题排在前面。
+      const parent = id.endsWith('-facts') ? document.appendChild(new Element('section')) : document;
+      if (parent !== document) parent.append(new Element('h3'));
+      parent.append(node);
+      ids.set(id, node);
+    }
+    return ids.get(id);
+  };
+  document.createElement = (tag) => new Element(tag);
+  document.createTextNode = (text) => new Text(text);
+  return document;
+}
+
+// 地址栏与历史：pushState 追加条目，replaceState 改写当前条目，go 触发 popstate。
+function addressBar(href, popstate) {
+  const entries = [href];
+  let cursor = 0;
+  const location = { href, get search() { return new URL(this.href).search; } };
+  const history = {
+    pushState: (_state, _title, url) => {
+      entries.splice(cursor + 1, Infinity, String(url));
+      location.href = entries[++cursor];
+    },
+    replaceState: (_state, _title, url) => {
+      location.href = entries[cursor] = String(url);
+    },
+    go: (delta) => {
+      location.href = entries[(cursor += delta)];
+      popstate();
+    },
+  };
+  return { location, history };
+}
+
+const respond = (status, body) => ({ ok: status === 200, status, json: async () => body });
+// 页面的读取都由已完成的 Promise 应答，让出一轮事件循环即可等它渲染完。
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+// 用内存响应打开真实交付页并记录请求。项目接入名单由另一插件提供，未装配时为 404。
+async function openPage(deliveries, projects, search = '') {
+  const document = pageDocument();
+  const window = new Element('window');
+  const { location, history } = addressBar(
+    'http://127.0.0.1:4328/xieshu/experiments/deliveries' + search,
+    () => window.dispatch('popstate'),
+  );
+  const page = {
+    document, window, location, history, Node, URL, URLSearchParams, requests: [],
+    fetch: async (path) => {
+      page.requests.push(path);
+      if (path === '/xieshu/projects/api/projects') return projects;
+      const { pathname, searchParams } = new URL(path, location.href);
+      const [, id, , key] = pathname.split('/xieshu/experiments/api/deliveries')[1].split('/');
+      return respond(200, id
+        ? key ? deliveries.event(id, key, searchParams.get('runId')) : deliveries.read(id, searchParams.get('runId') ?? undefined)
+        : deliveries.listWithStatus());
+    },
+  };
+  runInNewContext(
+    await readFile(new URL('../packages/experiment-workbench/client/deliveries.js', import.meta.url), 'utf8'),
+    page,
+  );
+  await settle();
+  return page;
+}
+
+const pilot = 'wug7077-boop/xieshu-v2-pilot';
+const product = 'wug7077-boop/xieshu-v2';
+const tunnel = 'wug7077-boop/dsh-tunnel-view';
+const legacy = 'example/legacy';
+const registered = (...repositories) => respond(200, repositories.map((repository) => ({ project: { profile: { repository } } })));
+const absent = respond(404, {});
+const view = (page) => {
+  const byId = (id) => page.document.getElementById(id);
+  const project = byId('delivery-project');
+  return {
+    byId, project,
+    params: () => Object.fromEntries(new URL(page.location.href).searchParams),
+    options: () => project.options.map((option) => option.textContent),
+    tasks: () => byId('delivery-list').querySelectorAll('a[data-workflow]').map((link) => link.dataset.workflow),
+    events: () => byId('delivery-events').querySelectorAll('a[data-event]').map((link) => link.href),
+    select: async (repository) => { project.value = repository; project.dispatch('change'); await settle(); },
+    open: async (href) => { page.navigate(new URL(href), true); await settle(); },
+    go: async (delta) => { page.history.go(delta); await settle(); },
+    requests: page.requests,
+  };
+};
+
+// 三个仓库各有一条交付，事件 1 和 2 是签收重点。
+function deliveryData() {
+  const rows = [pilot, product, legacy].map((repository, index) => ({ workflowId: 'task-' + index, runId, repository, phase: 'merged' }));
+  return {
+    rows,
+    listWithStatus: async () => ({ deliveries: rows, liveStatus: { status: 'disabled' } }),
+    read: async (id) => ({
+      ...rows.find((row) => row.workflowId === id), evidenceSource: 'index', events: [], eventCount: 1,
+      timeline: ['1', '2'].map((key) => ({ key, eventId: Number(key), time: null, layer: 'domain', source: 'index', highlighted: true,
+        presentation: { tone: 'info', icon: 'i', status: '已记录', description: '读取候选', group: '会话与候选' } })),
+    }),
+    event: async () => ({ source: 'index', eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED', fields: {} }),
+  };
+}
+
+test('真实交付页按接入项目筛选任务，链接、刷新和前进后退保留项目', async () => {
+  const page = await openPage(deliveryData(), registered(pilot, tunnel, product));
+  const { byId, project, params, options, tasks, select, go } = view(page);
+  const heading = () => byId('task-heading').textContent;
+
+  // 初次打开显示全部项目，选项含已登记但没有交付的仓库。
+  assert.deepEqual(options(), ['全部项目', legacy, tunnel, product, pilot]);
+  assert.equal(project.value, '');
+  assert.equal(byId('project-selector').hidden, false);
+  assert.deepEqual(tasks(), ['task-0', 'task-1', 'task-2']);
+  assert.equal(heading(), 'task-0');
+  assert.deepEqual(params(), { delivery: 'task-0' });
+
+  await select(product);
+  assert.deepEqual(params(), { delivery: 'task-1', repo: product });
+  assert.deepEqual(tasks(), ['task-1']);
+  assert.equal(heading(), 'task-1');
+  assert.equal(new URL(byId('delivery-list').querySelector('a[data-workflow]').href).searchParams.get('repo'), product);
+  assert.ok(byId('delivery-events').textContent && byId('event-content').textContent);
+
+  // 已接入但暂无交付的项目：清空上一任务的摘要、轨迹和详情。
+  await select(tunnel);
+  assert.deepEqual(params(), { repo: tunnel });
+  assert.equal(byId('delivery-notice').textContent, '未配置在线交付观察 · 该项目暂无交付记录');
+  assert.deepEqual(tasks(), []);
+  assert.equal(byId('delivery-record').hidden, true);
+  assert.equal(byId('delivery-events').textContent + byId('event-content').textContent, '');
+
+  await go(-1);
+  assert.deepEqual(params(), { delivery: 'task-1', repo: product });
+  assert.equal(heading(), 'task-1');
+  assert.equal(project.value, product);
+  await go(-1);
+  assert.deepEqual(params(), { delivery: 'task-0' });
+  assert.equal(project.value, '');
+  assert.deepEqual(tasks(), ['task-0', 'task-1', 'task-2']);
+  await go(1);
+  assert.deepEqual(params(), { delivery: 'task-1', repo: product });
+
+  byId('refresh-deliveries').dispatch('click');
+  await settle();
+  assert.deepEqual(params(), { delivery: 'task-1', repo: product });
+  assert.equal(heading(), 'task-1');
+
+  // 选中的项目仍包含当前任务时，任务、Run 和事件保留。
+  await select('');
+  assert.deepEqual(params(), { delivery: 'task-1' });
+  await select(product);
+  assert.deepEqual(params(), { delivery: 'task-1', repo: product });
+});
+
+test('真实交付页恢复带项目的事件链接，老链接照常打开，别的项目的任务随链接清空', async () => {
+  const data = deliveryData();
+  const link = async (values) => view(await openPage(data, registered(pilot, tunnel, product), '?' + new URLSearchParams(values)));
+  const copied = (page) => Object.fromEntries(new URL(page.byId('copy-event').dataset.url).searchParams);
+
+  const shared = await link({ delivery: 'task-1', runId, event: '1', repo: product });
+  assert.equal(shared.project.value, product);
+  assert.deepEqual(shared.tasks(), ['task-1']);
+  assert.equal(shared.byId('task-heading').textContent, 'task-1');
+  assert.equal(shared.byId('copy-event').hidden, false);
+  assert.deepEqual(copied(shared), { delivery: 'task-1', event: '1', runId, repo: product });
+
+  // 只含任务、Run 和事件号的老链接仍属于全部项目，复制的事件链接不带项目。
+  const old = await link({ delivery: 'task-2', runId, event: '1' });
+  assert.equal(old.project.value, '');
+  assert.deepEqual(old.tasks(), ['task-0', 'task-1', 'task-2']);
+  assert.equal(old.byId('task-heading').textContent, 'task-2');
+  assert.deepEqual(copied(old), { delivery: 'task-2', event: '1', runId });
+
+  // 同一任务内后退只重渲染事件，不重新读取任务列表和项目名单。
+  for (const values of [{ delivery: 'task-0', event: '1', runId }, { delivery: 'task-1', event: '1', runId, repo: product }]) {
+    const traced = await link(values);
+    await traced.open(traced.events()[1]);
+    assert.deepEqual(traced.params(), { ...values, event: '2' });
+    const loaded = traced.requests.length;
+    await traced.go(-1);
+    assert.deepEqual(traced.params(), values);
+    assert.deepEqual(traced.requests.slice(loaded), ['api/deliveries/' + values.delivery + '/events/1?runId=' + runId]);
+  }
+
+  // 链接里的任务属于别的项目时，任务、Run 和事件一并清空。
+  const mismatched = await link({ repo: tunnel, delivery: 'task-0', runId, event: '1' });
+  assert.deepEqual(mismatched.params(), { repo: tunnel });
+  assert.equal(mismatched.byId('delivery-notice').textContent, '未配置在线交付观察 · 该项目暂无交付记录');
+  assert.equal(mismatched.byId('delivery-record').hidden, true);
+
+  // 两处都没有登记的仓库仍可作为选项打开；格式无效的仓库参数被丢弃。
+  const unknown = await link({ repo: 'example/unknown', delivery: 'task-0' });
+  assert.equal(unknown.project.value, 'example/unknown');
+  assert.deepEqual(unknown.params(), { repo: 'example/unknown' });
+  assert.equal(unknown.byId('delivery-notice').textContent, mismatched.byId('delivery-notice').textContent);
+  const invalid = await link({ repo: '../etc', delivery: 'task-0' });
+  assert.equal(invalid.project.value, '');
+  assert.deepEqual(invalid.params(), { delivery: 'task-0' });
+});
+
+test('项目接入入口缺席或读取失败时，真实交付页照常浏览', async () => {
+  const data = deliveryData();
+  const observe = view(await openPage(data, absent));
+  assert.deepEqual(observe.options(), ['全部项目', legacy, product, pilot]);
+  assert.deepEqual(observe.tasks(), ['task-0', 'task-1', 'task-2']);
+  await observe.select(product);
+  assert.deepEqual(observe.tasks(), ['task-1']);
+
+  const empty = view(await openPage({ ...data, listWithStatus: async () => ({ deliveries: [], liveStatus: { status: 'disabled' } }) }, absent));
+  assert.deepEqual(empty.options(), ['全部项目']);
+  assert.equal(empty.byId('project-selector').hidden, true);
+  assert.equal(empty.byId('delivery-notice').textContent, '未配置在线交付观察');
+
+  const failing = view(await openPage(data, respond(422, { error: '项目管理暂不可用' })));
+  assert.match(failing.byId('delivery-notice').textContent, /项目接入名单读取失败 · 项目管理暂不可用/);
+  assert.deepEqual(failing.tasks(), ['task-0', 'task-1', 'task-2']);
 });
