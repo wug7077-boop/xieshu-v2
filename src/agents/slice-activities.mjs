@@ -1,5 +1,6 @@
 import { activityInfo } from '@temporalio/activity';
 import { allowsChangedPaths } from '../domain/project.mjs';
+import { issueCardBrief } from '../domain/issue-card.mjs';
 import { command } from './native-orca.mjs';
 import { observeSliceReport } from './orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
@@ -47,6 +48,7 @@ export function sliceActivities({request, project, runId, plans, targets}) {
         '按已确认的切片简报实施，提交以普通引用关联父工单。父工单由操作员整体验收后关闭。',
       ];
       const prompt = [...issueContext, plan.brief, '允许变更路径：' + plan.allowedPaths.join('、'),
+        ...issueCardBrief(request.issueCard, request.issueAcceptance?.[slice.id]),
         '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
         '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
           owner.workflowId + '/' + owner.sliceId + ' <完整SHA>。'].join('\n');

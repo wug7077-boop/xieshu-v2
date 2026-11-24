@@ -31,7 +31,7 @@ function isValidPath(value) {
 /** Validate and normalize an untrusted project profile into a frozen value. */
 export function parseProject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) fail('expected an object');
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value).filter(key => key !== 'issueAdmission').sort();
   if (keys.length !== REQUIRED_KEYS.length || keys.some((key, i) => key !== [...REQUIRED_KEYS].sort()[i])) {
     fail(`expected exactly these fields: ${REQUIRED_KEYS.join(', ')}`);
   }
@@ -48,6 +48,9 @@ export function parseProject(value) {
   }
   if (typeof value.job !== 'string' || !value.job || value.job.length > 255 || value.job.trim() !== value.job || /[\x00-\x1f\x7f]/.test(value.job)) fail('job must be an exact Actions job display name');
   if (!Array.isArray(value.allowedPaths) || value.allowedPaths.length === 0) fail('allowedPaths must be a non-empty array');
+  if (Object.hasOwn(value, 'issueAdmission') && value.issueAdmission !== 'required') {
+    fail('issueAdmission must be required when supplied');
+  }
 
   const allowedPaths = [];
   const seen = new Set();
@@ -65,10 +68,11 @@ export function parseProject(value) {
     workflow: value.workflow,
     job: value.job,
     allowedPaths: Object.freeze(allowedPaths),
+    ...(value.issueAdmission && {issueAdmission: value.issueAdmission}),
   });
 }
 
-/** SHA-256 of the canonical, validated profile representation. */
+/** SHA-256 of the delivery binding. Issue admission is evaluated only when opening a new registration. */
 export function projectDigest(project) {
   const normalized = parseProject(project);
   const canonical = JSON.stringify({

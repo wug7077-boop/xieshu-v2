@@ -19,7 +19,13 @@ const control = fileURLToPath(new URL('../../', import.meta.url));
 const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-slice-trial-'));
 const repository = 'example/slices-trial';
 const issue = process.env.XIESHU_ISSUE_SLICE_TRIAL === '1' ? 17 : undefined;
-const issueText = {title: 'Deliver both independent fixtures', body: 'Accept A.mjs and B.mjs.'};
+const checksAdmission = issue !== undefined && process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
+const planCommit = '1'.repeat(40);
+const planBlob = '2'.repeat(40);
+const planUrl = 'https://github.com/' + repository + '/blob/' + planCommit + '/docs/plan.md';
+const issueText = {title: 'Deliver both independent fixtures', body: checksAdmission ?
+  '## 目标\nDeliver A and B\n## 范围\nA.mjs and B.mjs\n## 验收条件\n- AC1: A returns 1\n- AC2: B returns 2\n## 方案文档\n[设计](' + planUrl + ')' :
+  'Accept A.mjs and B.mjs.'};
 const key = createHash('sha256').update(repository.toLowerCase()).digest('hex').slice(0, 24);
 const workflowId = issue === undefined ? 'parallel-slices-trial' : 'issue-' + issue + '-' + key + '-intake';
 const profile = path.join(root, 'project.json');
@@ -110,10 +116,12 @@ async function setup() {
     await git(source, 'worktree', 'add', '-b', branch, dir, 'main');
     trees.push({id: repo.id + '::' + dir, repoId: repo.id, projectId: repo.projectId, path: dir, brief, sliceId: id,
       branch: 'refs/heads/' + branch, baseRef: 'refs/remotes/origin/main', identity: {key: workspaceIdentity, executionHostId: 'local'}});
-    slices.push({id, workspaceIdentity, baseSha: head, allowedPaths: [id + '.mjs'], brief});
+    slices.push({id, workspaceIdentity, baseSha: head, allowedPaths: [id + '.mjs'], brief,
+      ...(checksAdmission && {acceptanceIds: ['AC' + (index + 1)]})});
   }
   await Promise.all([
-    json(profile, {repository, baseBranch: 'main', workflow: 'test.yml', job: 'test', allowedPaths: ['A.mjs', 'B.mjs']}),
+    json(profile, {repository, baseBranch: 'main', workflow: 'test.yml', job: 'test', allowedPaths: ['A.mjs', 'B.mjs'],
+      ...(checksAdmission && {issueAdmission: 'required'})}),
     json(plan, {slices}),
     json(path.join(root, 'native.json'), {repo, trees, workflowId, issue}),
     copyFile(new URL('./slice-collection-transport.mjs', import.meta.url), shim),
@@ -208,6 +216,27 @@ async function run() {
     };
     return {...process, complete, row};
   }
+  if (checksAdmission) {
+    const issueFile = path.join(root, 'issue.json');
+    await json(issueFile, {...issueText, body: issueText.body.replace(planCommit, 'main')});
+    const drifting = await invoke('moving-plan-link');
+    assert.notEqual((await drifting.complete()).exitCode, 0);
+    assert.match(await readFile(drifting.log, 'utf8'), /GitHub 文件永久链接/);
+    assert.equal((await ledger()).filter(row => row.action === 'plan-read').length, 0);
+    await json(issueFile, issueText);
+    const unreadable = await invoke('plan-unreadable');
+    assert.notEqual((await unreadable.complete()).exitCode, 0);
+    assert.match(await readFile(unreadable.log, 'utf8'), /无法读取独立方案/);
+    await json(path.join(root, 'design.json'), {type: 'file', encoding: 'base64', sha: planBlob,
+      content: Buffer.from('Use independent commits for A and B.').toString('base64')});
+    const badPlan = path.join(root, 'bad-acceptance-ids.json');
+    await json(badPlan, {slices: [slices[0], {...slices[1], acceptanceIds: ['AC3']}]});
+    const unmapped = await invoke('unmapped-acceptance', badPlan);
+    assert.notEqual((await unmapped.complete()).exitCode, 0);
+    assert.match(await readFile(unmapped.log, 'utf8'), /切片 B 必须引用父工单中存在的验收项编号/);
+    assert.deepEqual(await executions(client), []);
+    assert.equal((await ledger()).filter(row => row.action === 'launch').length, 0);
+  }
   const first = await invoke('first');
   const active = await waitFor('the valid launch request or the baseline refusal', async () => {
     if (first.child.exitCode !== null) return 'exited';
@@ -274,6 +303,7 @@ async function run() {
     assert.notEqual((await refused.complete()).exitCode, 0);
     assert.match(await readFile(refused.log, 'utf8'), /互不重叠的允许路径/);
     await json(path.join(root, 'issue.json'), {...issueText, body: 'Edited after dispatch.'});
+    if (checksAdmission) await rm(path.join(root, 'design.json'));
   }
   assert.notEqual(waiting.A.operationId, waiting.B.operationId);
   assert.notEqual(waiting.A.binding.sessionId, waiting.B.binding.sessionId);
@@ -405,7 +435,31 @@ async function run() {
     assert.equal(registered.issue, issue);
     assert.equal(registered.issueRevision, createHash('sha256').update(JSON.stringify(issueText)).digest('hex'));
     assert.equal(result.issue, issue);
-    assert.equal(trace.filter(row => row.action === 'issue-read').length, 1);
+    assert.equal(trace.filter(row => row.action === 'issue-read').length, checksAdmission ? 4 : 1);
+    if (checksAdmission) {
+      assert.deepEqual(registered.issueCard.document, {commit: planCommit, path: 'docs/plan.md', url: planUrl, blob: planBlob});
+      assert.equal(registered.issueCard.revision, registered.issueRevision);
+      assert.deepEqual(registered.issueAcceptance, {A: ['AC1'], B: ['AC2']});
+      const prompts = {};
+      for (const [id, criterion, other] of [['A', 'A returns 1', 'B returns 2'], ['B', 'B returns 2', 'A returns 1']]) {
+        const {prompt} = JSON.parse(await readFile(path.join(root, 'sessions', original[id].sessionId + '.json'), 'utf8'));
+        assert.ok(prompt.includes(planUrl) && prompt.includes(registered.issueRevision));
+        assert.ok(prompt.includes(criterion) && !prompt.includes(other));
+        prompts[id] = prompt;
+      }
+      assert.equal(trace.filter(row => row.action === 'plan-read').length, 3);
+      const {createLiveDeliverySource} = await import('../../packages/experiment-records/src/live-deliveries.mjs');
+      const view = createLiveDeliverySource({address});
+      try {
+        const event = await view.event(workflowId, '1', runId);
+        assert.equal(event.fields.issueRevision, registered.issueRevision);
+        assert.equal(event.fields.planCommit, planCommit);
+        assert.equal(event.fields.planPath, 'docs/plan.md');
+        await evidence('workbench-event-1.json', event);
+      } finally { await view.close(); }
+      await evidence('slice-briefs.json', prompts);
+      await evidence('issue-card.json', {card: registered.issueCard, acceptance: registered.issueAcceptance});
+    }
   }
   const completed = history.events.at(-1);
   const completion = completed.workflowExecutionCompletedEventAttributes;

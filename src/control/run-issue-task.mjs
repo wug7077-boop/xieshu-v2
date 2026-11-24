@@ -14,6 +14,7 @@ import { readProject } from './read-project.mjs';
 import { admitProjectTask } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
+import { readIssueForIntake } from './issue-admission.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -26,17 +27,18 @@ async function findRegistration(client, id) {
   }
 }
 
-async function register(client, binding, admit) {
+async function register(client, binding, project, admit) {
   const id = binding.workflowId + '-intake';
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
   let resumed = true;
   if (!handle) {
-    const issueTitle = await openIssueTitle(binding.repository, binding.issue, {verifyRepository: true});
+    const {observed, card} = await readIssueForIntake(project, binding.issue);
     await admit();
     try {
       const started = await client.workflow.start('issueTaskIntake', {
-        workflowId: id, taskQueue, args: [{...binding, issueTitle}], workflowIdReusePolicy: 'REJECT_DUPLICATE',
+        workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card})}],
+        workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
       handle = client.workflow.getHandle(id, started.firstExecutionRunId);
       resumed = false;
@@ -90,7 +92,7 @@ function activitiesFor(request, project, profilePath, runId) {
     async planIssueWorkspace() {
       checkRegistration();
       const issueTitle = await openIssueTitle(request.repository, request.issue, {verifyRepository: true});
-      return planIssueWorktree({...request, issueTitle, allowedPaths: project.allowedPaths});
+      return planIssueWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle, allowedPaths: project.allowedPaths});
     },
     async launchIssueWorkspace(plan) {
       heartbeat(plan.operationId);
@@ -118,7 +120,7 @@ export async function runIssueTask(issue, filename) {
   let native;
   try {
     const client = new Client({connection});
-    const {handle, request, taskQueue, resumed, runId} = await register(client, binding, admit);
+    const {handle, request, taskQueue, resumed, runId} = await register(client, binding, project, admit);
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));

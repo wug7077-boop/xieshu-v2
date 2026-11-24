@@ -17,3 +17,15 @@
 `/to-spec` 发布需求和验收条件。`/to-tickets` 发布需要独立跟踪的子工单。同一工单内的并行切片由执行计划记录。
 
 操作员用[现有 Issue 开工入口](../../README.md#从已有-github-issue-开工)选择工单。Orca 任务卡引用工单号或链接，记录执行范围和会话。工单状态由 GitHub 持有，交付状态和合并回执从对应 Workflow 与 PR 回读。
+
+### 启用开工检查时的工单写法
+
+| 内容 | Markdown 标题 |
+| --- | --- |
+| 目标 | `目标`、`Problem Statement`、`Goal` |
+| 范围 | `范围`、`Implementation Decisions`、`Scope` |
+| 验收条件 | `验收条件`、`Testing Decisions`、`Acceptance Criteria` |
+| 正文短方案 | `方案`、`Solution` |
+| 独立方案链接 | `方案文档`、`Design Document` |
+
+前三项必填。同一工单有两个切片时，为分配给切片的验收项加编号。独立方案沿用项目自己的文档位置，在对应段落放一条本仓文件的完整提交永久链接。登记时核对文件可读并记录工单版本、提交、路径和文件 SHA。执行范围与允许路径继续由可信项目清单和操作员确认的切片计划决定。
