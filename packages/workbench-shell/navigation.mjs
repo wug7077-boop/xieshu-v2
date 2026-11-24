@@ -1,0 +1,53 @@
+import { readFile } from 'node:fs/promises';
+
+// 工作台的页面入口。各插件只列出同一宿主里已装配的入口，避免指向不存在的页面。
+export const entries = {
+  experiments: {
+    href: '/xieshu/experiments/',
+    label: '固定试验',
+    path:
+      '<path d="M10 2v7.3L4.7 18.6a2 2 0 0 0 1.7 3h11.2a2 2 0 0 0 1.7-3L14 9.3V2"/><path d="M8.5 2h7"/><path d="M7.5 15h9"/>',
+  },
+  deliveries: {
+    href: '/xieshu/experiments/deliveries',
+    label: '真实交付',
+    path: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/>',
+  },
+  projects: {
+    href: '/xieshu/projects/',
+    label: '项目接入',
+    path:
+      '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  },
+  ci: {
+    href: '/xieshu/ci/',
+    label: 'CI 全景',
+    path:
+      '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  },
+};
+
+export function readShellCss() {
+  return readFile(new URL('./shell.css', import.meta.url));
+}
+
+// 页面用 HTML 注释标明自己；在这里打开外壳并插入左侧导航，关闭标签放到文档末尾。
+export function withNavigation(html, available) {
+  const current = /<!-- workbench-navigation:(\w+) -->/.exec(html)?.[1];
+  if (!current) return html;
+  const home = entries[current]?.href ?? entries[available[0]].href;
+  const items = available
+    .map((key) => {
+      const { href, label, path } = entries[key];
+      const currentAttribute =
+        key === current ? ' aria-current="page"' : '';
+      return `<a class="wb-item" href="${href}"${currentAttribute}><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>${label}</a>`;
+    })
+    .join('');
+  return html
+    .replace(
+      /<!-- workbench-navigation:\w+ -->/,
+      `<div class="wb"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>工作台</small></span></a><nav class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">`,
+    )
+    .replace('</body>', '</div></div></body>');
+}

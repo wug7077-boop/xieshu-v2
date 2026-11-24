@@ -71,6 +71,11 @@ test('loads project administration alone and retains both registrations across d
   const first = await ctx.plugin(projectAdmin, config);
   const home = await (await fetch(origin + mount)).text();
   assert.match(home, /项目接入/);
+  assert.match(home, /<aside class="wb-nav">/);
+  assert.match(home, /href="\/xieshu\/projects\/" aria-current="page"/);
+  const shellCss = await fetch(origin + mount + 'shell.css');
+  assert.equal(shellCss.status, 200);
+  assert.match(shellCss.headers.get('content-type') ?? '', /text\/css/);
   assert.match(home, /role="tab" id="tab-governance" aria-controls="panel-governance"/);
   assert.match(home, /id="panel-governance" role="tabpanel" aria-labelledby="tab-governance" hidden/);
   assert.match(home, /id="governance-prompt-title">Agent 提示词/);
@@ -140,10 +145,9 @@ test('loads project administration alone and retains both registrations across d
     ...config,
     experimentNavigation: true,
   });
-  assert.match(
-    await (await fetch(origin + mount)).text(),
-    /href="\/xieshu\/experiments\/"/,
-  );
+  const combinedPage = await (await fetch(origin + mount)).text();
+  assert.match(combinedPage, /href="\/xieshu\/experiments\/"/);
+  assert.match(combinedPage, /href="\/xieshu\/ci\/"/);
   assert.equal((await fetch(origin + legacy)).status, 200);
   // 组合工作台在同一来源提供真实交付页和项目接入名单。
   assert.equal((await fetch(origin + legacy + 'deliveries')).status, 200);

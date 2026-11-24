@@ -17,6 +17,9 @@
       "patch": "./cordis.patch.yml"
     }
   },
+  "dependencies": {
+    "@xieshu-v2/workbench-shell": "0.1.0"
+  },
   "engines": {
     "node": ">=24.9.0",
     "dsh": "0.2.2-rc.5"

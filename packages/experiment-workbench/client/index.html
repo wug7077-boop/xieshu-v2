@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>流程实验 · 协枢</title>
+    <link rel="stylesheet" href="shell.css" />
     <link rel="stylesheet" href="styles.css" />
     <script src="layer-comparison.js" defer></script>
     <script src="experiment-human-detail.js" defer></script>
@@ -11,36 +12,17 @@
     <script src="app.js" defer></script>
   </head>
   <body>
-    <header class="topbar">
-      <a class="brand" href="./"
-        ><span class="brand-mark">枢</span
-        ><span>协枢 <small> / 实验工作台</small></span></a
-      >
-      <nav class="workbench-nav" aria-label="工作台导航">
-        <a href="./" aria-current="page">固定试验</a>
-        <a href="deliveries">真实交付</a>
-        <a href="projects">项目接入</a>
-        <a href="/xieshu/ci/">CI 全景</a>
-      </nav>
-    </header>
-    <main class="shell">
-      <div class="page-heading">
+    <!-- workbench-navigation:experiments -->
+    <div class="wb-main">
+      <header class="page-heading wb-head">
         <div>
           <h1>三层流程试验</h1>
           <p>按执行顺序查看模式、领域与引擎各层的流程，对照两版行为。</p>
         </div>
-        <div class="experiment-actions">
+        <div class="experiment-actions wb-actions">
           <div class="action-buttons">
-            <button id="refresh" class="refresh" type="button">
-              <span aria-hidden="true">↻</span> 刷新数据
-            </button>
-            <button
-              id="run-experiment"
-              hidden
-              class="run-experiment"
-              type="button"
-              disabled
-            >
+            <button id="refresh" class="btn" type="button">↻ 刷新数据</button>
+            <button id="run-experiment" hidden class="btn primary" type="button" disabled>
               运行本版试验
             </button>
           </div>
@@ -53,81 +35,77 @@
             >正在检查试验状态…</span
           >
         </div>
-      </div>
+      </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
-      <div class="workspace">
-        <aside class="sidebar">
-          <div class="section-heading">
-            <div><h2>实验轮次</h2></div>
+      <div class="workspace cols">
+        <aside class="sidebar card col-list">
+          <div class="section-heading card-h">
+            <h2>实验轮次</h2>
             <span id="run-count" class="count">0</span>
           </div>
-          <nav id="runs" aria-label="实验轮次"></nav>
+          <div class="scroll"><nav id="runs" aria-label="实验轮次"></nav></div>
         </aside>
-        <section class="content" aria-label="实验详情">
+        <section class="content stack" aria-label="实验详情">
           <div id="main-state" class="state">正在加载实验轮次…</div>
-          <div id="content" hidden>
-            <div id="run-header"></div>
-            <div class="compare-control">
-              <label for="compare-run">对照版本</label
-              ><select id="compare-run"></select
-              ><span>选择历史轮次时，比较双方候选版本</span>
-            </div>
-            <div class="section-heading scenario-heading">
-              <div><h2>场景列表</h2></div>
-              <span id="scenario-count" class="count">0</span>
-            </div>
-            <div id="scenarios" class="scenarios" aria-label="场景选择"></div>
-            <div id="comparison"></div>
-            <div class="section-heading timeline-heading">
-              <div><h2>三层执行流程</h2><span id="timeline-scenario" class="timeline-scenario"></span></div>
-              <span class="section-hint">按执行顺序</span>
-            </div>
-            <p class="execution-note">
-              Temporal
-              引擎实际执行；模式与领域动作的执行证据以各事件标注为准，外部响应模拟。
-            </p>
-            <div class="layer-controls">
-              <div
-                id="layer-filters"
-                class="layer-filters"
-                role="group"
-                aria-label="按层筛选"
-              >
-                <button type="button" data-layer="all" aria-pressed="true">
-                  全部</button
-                ><button
-                  type="button"
-                  data-layer="pattern"
-                  aria-pressed="false"
-                >
-                  模式层</button
-                ><button type="button" data-layer="domain" aria-pressed="false">
-                  领域层</button
-                ><button type="button" data-layer="engine" aria-pressed="false">
-                  引擎层
-                </button>
+          <div id="content" class="stack" hidden>
+            <section id="run-header" class="card"></section>
+            <section class="card">
+              <div class="card-h"><h2>场景列表</h2><span id="scenario-count" class="count">0</span></div>
+              <div class="card-b">
+                <div class="compare-control">
+                  <label class="lbl" for="compare-run">对照版本</label
+                  ><select id="compare-run" class="field"></select
+                  ><span>选择历史轮次时，比较双方候选版本</span>
+                </div>
+                <div id="scenarios" class="scenarios" aria-label="场景选择"></div>
+                <div id="comparison"></div>
               </div>
-              <label class="technical-toggle"
-                ><input id="grouping" type="checkbox" checked />
-                按业务步骤分组</label
-              ><label class="technical-toggle"
-                ><input id="technical" type="checkbox" />
-                <span id="technical-label">展开引擎内部调度</span></label
-              >
-            </div>
-            <div
-              id="layer-comparison"
-              class="layer-comparison"
-              role="status"
-              aria-live="polite"
-            ></div>
-            <div id="timelines" class="timelines" aria-live="polite"></div>
-            <section class="detail" aria-labelledby="experiment-detail-title">
-              <div class="section-heading experiment-detail-heading">
+            </section>
+            <section class="card">
+              <div class="card-h"><h2>三层执行流程<span id="timeline-scenario" class="timeline-scenario"></span></h2><span class="section-hint">按执行顺序</span></div>
+              <div class="card-b">
+                <p class="execution-note">
+                  Temporal 引擎实际执行；模式与领域动作的执行证据以各事件标注为准，外部响应模拟。
+                </p>
+              <div class="layer-controls">
+                <div
+                  id="layer-filters"
+                  class="layer-filters wb-seg"
+                  role="group"
+                  aria-label="按层筛选"
+                >
+                  <button type="button" data-layer="all" aria-pressed="true">
+                    全部</button
+                  ><button
+                    type="button"
+                    data-layer="pattern"
+                    aria-pressed="false"
+                  >
+                    模式层</button
+                  ><button type="button" data-layer="domain" aria-pressed="false">
+                    领域层</button
+                  ><button type="button" data-layer="engine" aria-pressed="false">
+                    引擎层
+                  </button>
+                </div>
+                <label class="technical-toggle check"
+                  ><input id="grouping" type="checkbox" checked />
+                  按业务步骤分组</label
+                ><label class="technical-toggle check"
+                  ><input id="technical" type="checkbox" />
+                  <span id="technical-label">展开引擎内部调度</span></label
+                >
+              </div>
+              <div id="layer-comparison" class="layer-comparison" role="status" aria-live="polite"></div>
+              <div id="timelines" class="timelines" aria-live="polite"></div>
+              </div>
+            </section>
+            <section class="detail card" aria-labelledby="experiment-detail-title">
+              <div class="card-h experiment-detail-heading">
                 <h2 id="experiment-detail-title">事件详情</h2>
                 <div
                   id="detail-modes"
-                  class="layer-filters"
+                  class="layer-filters wb-seg"
                   role="group"
                   aria-label="详情视图"
                 >
@@ -149,18 +127,19 @@
                   </button>
                 </div>
               </div>
-              <div
-                id="detail"
-                role="region"
-                aria-label="事件详情正文"
-                aria-live="polite"
-                tabindex="-1"
-              ></div>
+              <div class="card-b">
+                <div
+                  id="detail"
+                  role="region"
+                  aria-label="事件详情正文"
+                  aria-live="polite"
+                  tabindex="-1"
+                ></div>
+              </div>
             </section>
           </div>
         </section>
       </div>
-    </main>
-    <footer>协枢实验工作台</footer>
+    </div>
   </body>
 </html>
