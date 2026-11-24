@@ -63,11 +63,13 @@ const templatePath = /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/i;
 
 export function isGovernanceInput(path) {
   if (Object.hasOwn(legacyFiles,path) || canonical.has(path) || templatePath.test(path)) return true;
+  if (/(?:^|\/)(?:licenses?|vendor|third[_-]party)(?:\/|$)/i.test(path)) return false;
   const basename = posix.basename(path);
   if (/^(?:AGENTS|CLAUDE)\.md$/i.test(basename)) return false;
   if (dedicated.test(basename) && !path.startsWith('docs/') &&
       ![...legacyDirectories.keys()].some(directory=>path.startsWith(directory+'/'))) return false;
-  return document.test(path) && !path.startsWith('.scratch/');
+  return document.test(path) && !path.startsWith('.scratch/') &&
+    (!/\.txt$/i.test(path) || path.startsWith('docs/'));
 }
 
 function migrationTarget(path) {
@@ -271,7 +273,8 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   for (const [from,text] of files) {
     if (typeof text !== 'string') continue;
     const path = moves.get(from) ?? from;
-    const after = document.test(from) ? rewriteReferences(text,from,path,treePaths,moves) : text;
+    let after = document.test(from) ? rewriteReferences(text,from,path,treePaths,moves) : text;
+    if (path===governance) after = after.replace('，沿用现有目录。','，按本页固定目录归档。');
     proposed.set(path,after);
     if (path !== from || after !== text) {
       const record = {path,from,before:text,after,action:path===from?'update':'move'};

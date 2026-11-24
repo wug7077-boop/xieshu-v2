@@ -59,6 +59,7 @@ test('fixed layout migrates existing files and links in a checked separate workt
   await file('GOVERNANCE.md','# 原有规则\n\n参见[项目入口](README.md)。\n');
   await file('docs/plans/route.md','# Scope\n\n[规则]: ../../GOVERNANCE.md\n');
   await file('notes/补充 说明.md','# 其他管理资料');
+  await file('licenses/SeedThree.txt','Third-party license\n');
   await file('docs/agents/governance.json',JSON.stringify({rules:'GOVERNANCE.md',plans:'notes'}));
   commit();
   const {report}=await readDocumentGovernance(project,options);
@@ -70,6 +71,7 @@ test('fixed layout migrates existing files and links in a checked separate workt
   assert.equal(moved.path,'docs/document-governance.md');
   assert.ok(moved.preview.includes('](../README.md)'));
   assert.ok(report.changes.some(change=>change.path==='docs/other/legacy-governance.json'));
+  assert.ok(!report.changes.some(change=>change.from==='licenses/SeedThree.txt'));
   const guide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
   assert.ok(guide.includes('/to-spec') && guide.includes('$mattpocock-skills:implement-spec'));
   await assert.rejects(applyDocumentGovernance(project,repo,report.id,options),/干净独立分支/);
