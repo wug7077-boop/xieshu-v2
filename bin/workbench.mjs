@@ -215,7 +215,7 @@ try {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     console.error(
-      '请先安装 DSH 宿主：npm install -g @deepseek-ai/dsh@0.2.2-rc.1',
+      '请先安装 DSH 宿主：npm install -g @deepseek-ai/dsh@0.2.2-rc.5',
     );
     process.exitCode = 1;
   } finally {
