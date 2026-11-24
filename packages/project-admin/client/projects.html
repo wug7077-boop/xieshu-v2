@@ -35,6 +35,11 @@
           </button>
         </div>
       </div>
+      <details>
+        <summary>提交前检查冒烟</summary>
+        <p>在协枢控制树运行 <code>node bin/project.mjs precommit-smoke init</code>，创建临时 Git fixture。</p>
+        <p>运行 <code>node bin/project.mjs precommit-smoke status &lt;fixture 路径&gt;</code> 查看配置意图和实际状态。启用、禁用和卸载也在终端操作。</p>
+      </details>
       <p class="notice" role="status" id="notice">读取项目状态…</p>
       <section id="workspace" hidden>
         <div class="layout">

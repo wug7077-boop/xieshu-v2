@@ -10,6 +10,7 @@ import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGover
 import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
+import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
@@ -30,7 +31,9 @@ const usage = `项目管理
   npm run project -- governance-worker
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
-  npm run project -- profile <owner/repo>`;
+  npm run project -- profile <owner/repo>
+  node bin/project.mjs precommit-smoke init
+  node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
@@ -138,6 +141,10 @@ async function start(filename, project) {
 
 try {
   if (values.help || !action) console.log(usage);
+  else if (action === 'precommit-smoke') {
+    if (fourth !== undefined) throw new Error(usage);
+    print(await precommitSmoke(target, third));
+  }
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
     print(await previewIssue(target, Number(third)));
