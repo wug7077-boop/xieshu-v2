@@ -14,6 +14,7 @@ export function apply(ctx, config) {
     origin,
     controller,
     config.experimentNavigation === true,
+    () => Boolean(ctx.get('precommitWorkbench')),
   );
   ctx.effect(() => controller.dispose);
   ctx.effect(() => host.register({ kind: 'prefix', path: mount, handler }));

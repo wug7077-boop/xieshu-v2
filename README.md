@@ -264,6 +264,17 @@ S14a 和 S14b 分别以 `split` 和 `combined` 发布一组已验收的切片。
 
 GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
 
+## 提交前检查工作台
+
+工作台插件与项目接入共用项目登记。独立启动时可直接选择已经验收的项目和 Orca 工作树。合用时，在项目接入的导航中打开「提交前检查」。
+
+```sh
+npm run workbench -- --profile precommit
+npm run workbench -- --profile project-admin --precommit
+```
+
+插件在 `/xieshu/precommit/` 展示配置意图、实际状态和不能启用的原因，提供启用、禁用及卸载。仓库须已启用 Git 工作树私有配置。门禁在本地 `git commit` 时执行，停用工作台只关闭管理入口。要移除已安装的 hook，请在页面或 CLI 对该工作树执行卸载。 [设计与复测](docs/explanation/design/precommit-smoke.md)
+
 ## 试验可视化工作台
 
 在安装了 DSH CLI `0.2.2-rc.5` 的主机上执行以下命令。需要安装宿主时可运行 `npm install -g @deepseek-ai/dsh@0.2.2-rc.5`。

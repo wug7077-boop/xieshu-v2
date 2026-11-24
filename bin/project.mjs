@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -147,6 +147,21 @@ try {
   else if (action === 'precommit-smoke') {
     if (fourth !== undefined) throw new Error(usage);
     print(await precommitSmoke(target, third));
+  }
+  else if (action === 'precommit-worktree' && target === 'projects' && positionals.length === 2) {
+    const filename = await projectStorePath();
+    const exists = await access(filename).then(() => true, error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    if (!exists) print([]);
+    else {
+      const store = openProjectStore(filename, {readOnly:true});
+      try {
+        print(store.projects().filter(row => ['active', 'paused'].includes(row.state))
+          .map(row => ({repository: row.profile.repository, state: row.state})));
+      } finally { store.close(); }
+    }
   }
   else if (action === 'precommit-worktree') {
     if (!isValidRepository(third) || positionals.length !== (target === 'list' ? 3 : 4)) throw new Error(usage);

@@ -152,19 +152,3 @@ dialog::backdrop { background: rgba(20, 44, 33, 0.42); }
   .governance-layout { grid-template-columns: minmax(0, 1fr); }
   .sheet-head, .sheet-body, .sheet-foot { padding: 14px; }
 }
-
-.precommit-smoke {
-  margin-bottom: var(--space-4);
-  padding: var(--space-4);
-}
-.precommit-smoke summary {
-  cursor: pointer;
-  font-weight: 650;
-}
-.precommit-smoke > p,
-.precommit-smoke > .actions {
-  margin-top: var(--space-3);
-}
-.precommit-smoke [hidden] {
-  display: none;
-}

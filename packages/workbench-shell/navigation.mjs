@@ -19,6 +19,11 @@ export const entries = {
     path:
       '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
   },
+  precommit: {
+    href: '/xieshu/precommit/',
+    label: '提交前检查',
+    path: '<path d="M7 3h10v4H7z"/><path d="M5 5v16h14V5"/><path d="m8 14 2 2 5-5"/>',
+  },
   ci: {
     href: '/xieshu/ci/',
     label: 'CI 全景',

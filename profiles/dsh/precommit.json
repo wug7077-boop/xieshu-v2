@@ -1,0 +1,14 @@
+{
+  "name": "xieshu-v2-precommit-profile",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
+    "@xieshu-v2/precommit-workbench": "0.1.0"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["@xieshu-v2/precommit-workbench"]
+    }
+  }
+}

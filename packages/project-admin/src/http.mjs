@@ -49,7 +49,7 @@ async function handleApi(req, res, origin, { read, execute }, json) {
   return json(200, await execute(body));
 }
 
-export function createHandler(origin, controller, experimentNavigation) {
+export function createHandler(origin, controller, experimentNavigation, hasPrecommit) {
   const host = new URL(origin).host;
   // 独立宿主只列本页；与试验工作台共享监听器时，后者连同 CI 全景一并可达。
   const navigation = experimentNavigation
@@ -92,21 +92,6 @@ export function createHandler(origin, controller, experimentNavigation) {
           : undefined);
       if (route === 'api/projects')
         return await handleApi(req, res, origin, { read: controller.list, execute: controller.execute }, json);
-      if (route === 'api/precommit-worktree') {
-        if ([...searchParams.keys()].some(key => !['repository', 'identity'].includes(key)))
-          return json(400, { error: '提交前检查只接受项目和工作树身份' });
-        return await handleApi(req, res, origin, {
-          read: () => controller.precommitWorktree(searchParams.get('repository'), searchParams.get('identity')),
-          execute: controller.changePrecommitWorktree,
-        }, json);
-      }
-      if (route === 'api/precommit-smoke') {
-        if (search) return json(400, { error: '提交前检查试验不接受查询参数' });
-        return await handleApi(req, res, origin, {
-          read: () => controller.precommitSmoke(),
-          execute: controller.precommitSmoke,
-        }, json);
-      }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
@@ -130,7 +115,7 @@ export function createHandler(origin, controller, experimentNavigation) {
       );
       return send(
         asset[1],
-        asset[1] === 'text/html' ? withNavigation(text, navigation) : text,
+        asset[1] === 'text/html' ? withNavigation(text, hasPrecommit() ? [...navigation, 'precommit'] : navigation) : text,
       );
     } catch (error) {
       const status = [400, 422, 503].includes(error.status)
