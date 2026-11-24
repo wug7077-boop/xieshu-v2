@@ -57,8 +57,9 @@ test('precommit workbench operates only its own fixture and toggles real Git com
   assert.equal((await fetch(origin + projects)).status, 404);
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), []);
   const page = await (await fetch(origin + mount)).text();
+  assert.match(page, /<h1>门禁管理<\/h1>/);
   assert.match(page, /提交前检查试验/);
-  assert.match(page, /aria-current="page">.*提交前检查/);
+  assert.match(page, /aria-current="page">.*门禁管理/);
   assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
   for (const action of ['init', 'status', 'enable', 'disable', 'uninstall']) {
     assert.match(page, new RegExp(`data-smoke-action="${action}"`));

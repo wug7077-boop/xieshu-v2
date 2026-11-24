@@ -53,7 +53,7 @@ node bin/project.mjs precommit-smoke uninstall "$root"
 
 ## 按已登记项目操作工作树
 
-最终优化树把试验用的暂存检查复用到「提交前检查 → 工作树提交前检查」。选择已验收的项目和 Orca 工作树后，页面回读配置意图、实际状态与不能启用的原因。启用、禁用和卸载都要确认项目和工作树。接入项目暂停后可以查询、禁用或卸载已有检查。
+最终优化树把试验用的暂存检查复用到「门禁管理 → 工作树门禁」。选择已验收的项目和 Orca 工作树后，页面回读配置意图、实际状态与不能启用的原因。启用、禁用和卸载都要确认项目和工作树。接入项目暂停后可以查询、禁用或卸载已有检查。
 
 控制端从项目登记读取仓库和基准分支，再使用 Orca 原生 identity 核对本机仓库、分支和 Git 管理目录。门禁只作用于目标 linked worktree。仓库须预先启用 `extensions.worktreeConfig`，遇到已有 hook 或外部 `core.hooksPath` 时停止安装。禁用和再启用只更新工作树私有的检查设置。卸载移除协枢写入的脚本与配置。现有工作台侧栏与 DSH `0.2.2-rc.5` 装配一起验证。
 
@@ -66,7 +66,7 @@ npm run project -- precommit-worktree status owner/repo 'wt2:…'
 
 ## 插件装配与停用
 
-`--profile precommit` 可独立启动页面与 API。`--profile project-admin --precommit` 在同一个 WebServer 加载两者，项目接入导航根据插件状态显示入口。门禁控制器只调用项目 CLI，并从同一份项目登记取得操作对象。
+`--profile precommit` 可独立启动页面与 API。`--profile project-admin --precommit` 在同一个 WebServer 加载两者，项目接入导航根据插件状态显示「门禁管理」入口。门禁控制器只调用项目 CLI，并从同一份项目登记取得操作对象。
 
 宿主测试在检查已启用时停用插件，验证页面、API 和导航退出，目标树仍会拦截同一个坏暂存提交。重装后可回读同一个已启用规则和 hook 位置，再由操作员禁用或卸载。
 

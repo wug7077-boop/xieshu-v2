@@ -36,7 +36,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)[管理入口](../../bin/project.mjs)
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供页面、资源和 API。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入按宿主中的 `precommitWorkbench` 服务显示导航。两者各自通过固定的控制端命令读取同一项目登记。真实工作树操作仍由控制端复核 Orca identity，临时试验路径由门禁插件实例持有。
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供页面、资源和 API。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入按宿主中的 `precommitWorkbench` 服务显示「门禁管理」导航。两者各自通过固定的控制端命令读取同一项目登记。真实工作树操作仍由控制端复核 Orca identity，临时试验路径由门禁插件实例持有。
 
 停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 hook 仍随 `git commit` 执行。重装插件读取原状态。Git hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
 

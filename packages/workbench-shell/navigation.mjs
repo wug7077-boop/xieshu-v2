@@ -21,7 +21,7 @@ export const entries = {
   },
   precommit: {
     href: '/xieshu/precommit/',
-    label: '提交前检查',
+    label: '门禁管理',
     path: '<path d="M7 3h10v4H7z"/><path d="M5 5v16h14V5"/><path d="m8 14 2 2 5-5"/>',
   },
   ci: {
