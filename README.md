@@ -186,6 +186,20 @@ npm run project -- watch --interval 300
 
 受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。状态文件默认为 Git 共享目录下的 `xieshu-v2/projects/registry.sqlite`。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
 
+### 预览和切换工单准入
+
+```sh
+npm run project -- issue-preview owner/repo 18
+npm run project -- issue-policy owner/repo required
+npm run project -- issue-policy owner/repo off
+```
+
+预览可在接入前运行，读取开放或已关闭 GitHub Issue 的正文和可选方案。返回 `ready` 或 `needs-attention`，可据工单现有写法核对原因。已关闭工单可用来确认格式，新开工仍要求工单开放。预览只读 GitHub，准入模式的切换只写控制端项目登记。
+
+项目通过接入验收后可设置 `required` 或 `off`。设置优先于项目清单里的 `issueAdmission`，同时适用于单 Issue 和双切片开工。`required` 在新登记前检查内容，`off` 关闭这一项检查。两种模式都遵循项目的暂停、退出和已有交付门禁。已经登记的任务沿原 Run 和任务卡续办。卸载仍须排空在途工作，历史保留，重接时由新接入配置决定准入模式。
+
+### 暂停与卸载
+
 退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。切片写入由原收集 Workflow 续办。待发布的已完成收集 Run 可以继续发布，候选合并仍须核对登记的 CI 版本。发布未合并时保留原收集记录，也可使用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃发布。等待写入占用按原操作释放后，再生成清理计划。
 
 ```bash

@@ -21,10 +21,10 @@ export async function projectStorePath({required = true} = {}) {
   }
 }
 
-export function openProjectStore(filename) {
-  mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
-  const db = new DatabaseSync(filename, {timeout: 5000});
-  db.exec(`
+export function openProjectStore(filename, {readOnly = false} = {}) {
+  if (!readOnly) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
+  const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
+  if (!readOnly) db.exec(`
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS operations(repository TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,

@@ -7,9 +7,21 @@ function pinned(project) {
   return {repositoryId: project.repositoryId, workflowBlob: project.workflowBlob};
 }
 
+function issueModeFor(profile, registered) {
+  return registered?.issuePolicy ?? registered?.profile.issueAdmission ?? profile.issueAdmission ?? 'off';
+}
+
+export async function projectIssueMode(profile, {filename} = {}) {
+  const storePath = filename ?? await projectStorePath({required: false});
+  if (!storePath || !existsSync(storePath)) return issueModeFor(profile);
+  const store = openProjectStore(storePath, {readOnly: true});
+  try { return issueModeFor(profile, store.get(profile.repository)); }
+  finally { store.close(); }
+}
+
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
-export async function admitProjectTask(profile, operation, {filename, health = projectHealth} = {}) {
+export async function admitProjectTask(profile, operation, {filename, health = projectHealth, issueMode} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
@@ -19,6 +31,9 @@ export async function admitProjectTask(profile, operation, {filename, health = p
   function registered() {
     const current = store.get(repository);
     if (current && projectDigest(current.profile) !== expectedDigest) throw new Error('项目清单与已登记版本不符');
+    if (issueMode !== undefined && issueMode !== issueModeFor(profile, current)) {
+      throw new Error('工单准入设置已变化，请重新开工');
+    }
     return current;
   }
   function known(current) {

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection } from '@temporalio/client';
+import { openProjectStore } from '../../src/control/project-store.mjs';
 import { git } from './publication-fixture.mjs';
 
 const output = path.resolve(process.argv[2] ?? 'issue-intake-evidence');
@@ -90,9 +91,17 @@ async function trial() {
   await git(checkout, 'update-ref', 'refs/remotes/origin/main', initialHead);
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
-  const checksAdmission = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
-  await writeFile(profile, JSON.stringify({ repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
-    ...(checksAdmission && {issueAdmission: 'required'}) }));
+  const managed = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
+  const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
+    ...(checksAdmission && !managed && {issueAdmission: 'required'})};
+  await writeFile(profile, JSON.stringify(profileValue));
+  const registry = path.join(root, 'managed.sqlite');
+  if (managed) {
+    const store = openProjectStore(registry);
+    try { store.put({profile: profileValue, state: 'active', repositoryId: 17, workflowBlob: 'fixture-ci', onboardPlan: 'fixture-onboard'}); }
+    finally { store.close(); }
+  }
   await Promise.all(['gh', 'orca', 'git'].map(async name => {
     const file = path.join(bin, name);
     await copyFile(new URL('./issue-intake-transport.mjs', import.meta.url), file);
@@ -112,8 +121,14 @@ async function trial() {
   const client = new Client({ connection });
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
-    TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim() };
+    TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim(),
+    ...(managed && {XIESHU_PROJECT_STATE: registry}) };
   const launch = (issue, log) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile], { cwd: control, env }, log);
+  async function project(log, ...args) {
+    const process = start('npm', ['run', '--silent', 'project', '--', ...args], {cwd: control, env}, log);
+    assert.equal((await process.done).code, 0);
+    return JSON.parse(await readFile(path.join(output, log), 'utf8'));
+  }
 
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
@@ -145,13 +160,30 @@ async function trial() {
   assert.equal((await trace()).filter(row => row.action === 'create-request').length, 0);
   assert.deepEqual((await trace()).filter(row => row.action === 'read-issue').map(row => row.number), [404, 18, 19, 20]);
   if (checksAdmission) {
+    if (managed) {
+      const preview = await project('preview-missing.json', 'issue-preview', repository, '17');
+      assert.equal(preview.status, 'needs-attention');
+      assert.match(preview.reason, /缺少.*目标.*范围.*验收条件/);
+      const enabled = await project('policy-required.json', 'issue-policy', repository, 'required');
+      assert.equal(enabled.issuePolicy, 'required');
+    }
     const incomplete = launch(17, 'incomplete.log');
     await until('the incomplete issue refusal', () => incomplete.exitCode !== null, 30_000);
     assert.notEqual(incomplete.exitCode, 0);
     assert.match(await readFile(path.join(output, 'incomplete.log'), 'utf8'), /缺少.*目标.*范围.*验收条件/);
     assert.deepEqual(await executions(client), []);
     assert.equal((await trace()).filter(row => row.action === 'create-request' || row.action === 'agent-launch-request').length, 0);
+    if (managed) {
+      const store = openProjectStore(registry, {readOnly:true});
+      try { assert.deepEqual(store.operations(repository), []); }
+      finally { store.close(); }
+    }
     await writeFile(path.join(root, 'issue-body.md'), '## Problem Statement\nKeep the original intake\n## Implementation Decisions\nChange example.mjs only\n## Testing Decisions\n- AC1: published PR targets the original issue\n## Solution\nUse the existing adapter');
+    if (managed) {
+      const preview = await project('preview-ready.json', 'issue-preview', repository, '17');
+      assert.equal(preview.status, 'ready');
+      assert.deepEqual(Object.keys(preview.card.acceptanceItems), ['AC1']);
+    }
   }
   const first = launch(17, 'first.log');
   const concurrent = launch(17, 'concurrent.log');
@@ -167,6 +199,12 @@ async function trial() {
   assert.equal(attached[0].registration, attached[1].registration);
   const before = await executions(client);
   await Promise.all([killGroup(first), killGroup(concurrent)]);
+  if (managed) {
+    const disabled = await project('policy-off.json', 'issue-policy', repository, 'off');
+    assert.equal(disabled.issuePolicy, 'off');
+    const paused = await project('project-paused.json', 'pause', repository);
+    assert.equal(paused.state, 'paused');
+  }
   if (checksAdmission) await writeFile(path.join(root, 'issue-body.md'), 'Edited after registration. This version lacks the required sections.');
   if (process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'resume-legacy') {
     const priorProfile = JSON.parse(await readFile(profile, 'utf8'));
@@ -217,6 +255,10 @@ async function trial() {
     assert.match(ref.prompt, /published PR targets the original issue/);
     assert.ok(ref.prompt.includes(registrationInput.issueCard.revision));
     assert.doesNotMatch(ref.prompt, /Edited after registration/);
+    if (managed) {
+      const preview = JSON.parse(await readFile(path.join(output, 'preview-ready.json'), 'utf8'));
+      assert.deepEqual(registrationInput.issueCard, preview.card);
+    }
     await json('issue-card.json', registrationInput.issueCard);
     await json('original-brief.json', {prompt: ref.prompt});
     const {createLiveDeliverySource} = await import('../../packages/experiment-records/src/live-deliveries.mjs');

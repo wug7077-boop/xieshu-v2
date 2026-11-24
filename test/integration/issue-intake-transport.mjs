@@ -51,9 +51,25 @@ if (path.basename(process.argv[1]) === 'git') {
   execFileSync(process.env.ISSUE_TRIAL_GIT, [verb, ...target], { stdio: 'inherit' });
 } else if (verb === 'api') {
   const endpoint = args.find(value => value.startsWith('repos/'));
+  const rootEndpoint = 'repos/' + repository;
   const prefix = 'repos/' + repository + '/issues/';
   const pulls = 'repos/' + repository + '/pulls';
-  if (endpoint === pulls && option('--method') === 'POST') {
+  if (endpoint === rootEndpoint) {
+    send({id: 17, full_name: repository, permissions: {push: true}, allow_merge_commit: true});
+  } else if (endpoint === rootEndpoint + '/branches/main') {
+    send({name: 'main', protected: false});
+  } else if (endpoint === rootEndpoint + '/git/ref/heads/main') {
+    send({ref: 'refs/heads/main', object: {type: 'commit', sha: git(parent, 'rev-parse', 'HEAD')}});
+  } else if (endpoint?.startsWith(rootEndpoint + '/contents/.github/workflows/pilot.yml?ref=')) {
+    send({type: 'file', encoding: 'base64', sha: 'fixture-ci',
+      content: Buffer.from('on: pull_request\njobs:\n  candidate-test:\n    runs-on: ubuntu-latest\n').toString('base64')});
+  } else if (endpoint === rootEndpoint + '/actions/workflows/pilot.yml') {
+    send({state: 'active', path: '.github/workflows/pilot.yml'});
+  } else if ([rootEndpoint + '/issues?state=open&per_page=1', pulls + '?state=open&per_page=1'].includes(endpoint)) {
+    send([]);
+  } else if (endpoint === rootEndpoint + '/actions/runs?per_page=1') {
+    send({workflow_runs: []});
+  } else if (endpoint === pulls && option('--method') === 'POST') {
     const field = name => args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
     const head = { sha: git(checkout, 'rev-parse', 'HEAD'), ref: field('head'), repo: { full_name: repository } };
     const pull = { number: 37, state: 'open', merged: false, head, base: { ref: field('base'), repo: { full_name: repository } }, body: field('body') };

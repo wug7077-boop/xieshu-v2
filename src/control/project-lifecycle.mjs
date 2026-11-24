@@ -46,6 +46,16 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     if (!project) fail('项目尚未登记');
     return project;
   }
+
+  function setIssuePolicy(repository, mode) {
+    if (mode !== 'required' && mode !== 'off') fail('工单准入模式须为 required 或 off');
+    return store.transaction(() => {
+      const project = requireProject(repository);
+      if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置工单准入');
+      if (project.issuePolicy !== mode) store.put({...project, issuePolicy: mode});
+      return {repository: project.profile.repository, state: project.state, issuePolicy: mode};
+    });
+  }
   function rememberPlan(plan) {
     const result = {...plan, id: hash(plan)};
     store.putPlan(result);
@@ -312,5 +322,5 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
         outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo)};
     });
   }
-  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations};
+  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations, setIssuePolicy};
 }

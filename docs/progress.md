@@ -2,6 +2,18 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 受管项目工单准入 · 只读预览与启停
+
+真实试点已经证明开工版本可留证并走完合并。下一步把该检查接入控制端项目登记。候选 `2f79a922c0306f5a92ca5da1b9a6ecd5fb49c822` 提供逐工单预览和逐项目启停。预览沿用开工校验，接入前可查既有工单。项目通过接入验收后选择 `required` 或 `off`。开工预留时复核模式，续办沿原 Run，卸载沿既有排空和回读流程。
+
+以已签收的 `3dc10456feb334a013a39ccfd169ad3b2717ef2d` 为基准，这项定向试验首次差异在项目 CLI。基准缺少预览入口，候选能返回缺项和可用的工单快照。在真实 GitHub 只读预览已关闭的试点 Issue #18，回读了原方案文件 `sum.mjs` 和 AC1 至 AC3，指定的隔离登记库保持未创建。[试点 Issue #18](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/18)
+
+在隔离试验中，启用后同一缺项工单不会写入项目预留、Temporal 登记、Orca 工作树或会话。补齐后进入登记 Run `01a20b3e-5e4f-7df9-bcdf-c3695b311938`。关闭准入、暂停接单并重启 Worker，原交付 Run `01a20b3e-e0ad-75d6-8a14-856e0951f567` 继续，原任务卡与预览一致，建树和启动各一次。并发切换、退出排空和重接用 SQLite 回归测试验收。同工单双切片对照 Run `01a20b3e-b03c-7bdf-81bb-9038cf8498a4` 在 #108 收齐，两条会话各启动一次。进程试验运行真实控制 CLI、Git、SQLite 和 Temporal，GitHub 与 Orca 响应用夹具。
+
+原件在共享 Git 目录的 `managed-issue-evidence/2f79a92-b5gceV/`。真实预览见 `real-preview.json`，启停及恢复见 `trial/preview-missing.json`、`trial/policy-off.json`、`trial/project-paused.json`、`trial/workbench-event-1.json`。定向试验用 `XIESHU_ISSUE_ADMISSION_TRIAL=managed` 运行[工单开工夹具](../test/integration/issue-intake.mjs)。
+
+标准对照轮次 `2026-11-24T01-49-13-563Z-f7594b9c` 的 16 个既有场景在基准和候选均通过，业务轨迹一致，首次差异均为空。归档见 `comparison/manifest.json` 与 `comparison/report.html`。同一候选通过 250 项单测、12 项集成检查和架构检查。
+
 ## 从 Issue 追溯开工方案 · 固定试验与试点判据
 
 已登记到[待开发的流程产品债](product-flows.md#待开发的流程产品债)。主线 `2cd7573` 的隔离试验中，仅有标题的工单仍会触发建树和启动会话。原型加上检查后，缺验收条件的夹具工单在登记前被拒。补齐后创建一棵树、启动一个会话，登记事件 #1 和任务简报记录工单版本与验收项。试验使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 由夹具提供响应。原型、传输账本及历史保存在共享 Git 目录的 `issue-readiness-evidence/2cd7573-4ivWPh/`。

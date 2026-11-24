@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isValidBranch, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
+import { previewIssue } from '../src/control/issue-admission.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 
@@ -17,6 +18,8 @@ const usage = `项目管理
   npm run project -- doctor <owner/repo>
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
+  npm run project -- issue-preview <owner/repo> <Issue 编号>
+  npm run project -- issue-policy <owner/repo> required|off
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>`;
@@ -109,6 +112,9 @@ async function start(filename, project) {
     case 'pause ':
       if (target) return print(await project.pause(target));
       break;
+    case 'issue-policy ':
+      if (target && third && !fourth) return print(project.setIssuePolicy(target, third));
+      break;
     case 'discard-slices ':
       if (target && third && fourth) {
         await project.updateOperations(target);
@@ -124,6 +130,10 @@ async function start(filename, project) {
 
 try {
   if (values.help || !action) console.log(usage);
+  else if (action === 'issue-preview') {
+    if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
+    print(await previewIssue(target, Number(third)));
+  }
   else {
     if (positionals.length > 4) throw new Error(usage);
     const filename = await projectStorePath();
