@@ -8,6 +8,8 @@
 
 以已归档的主线试验轮次 `45316520998-1` 重新生成 `docs/reference/product-flows.md`。除落点引用之外，产物与该轮既有输出逐字节相同，覆盖 15 个主编号和 16 个可执行场景。以隔离 Git 索引核对归档更新后的目录，最新入口只保留新路径，原轮次证据继续从历史目录回读。253 项测试及架构检查通过。共享 Git 目录下 `fixed-document-governance-evidence/` 保存原清单、生成文件和索引验证。[归档原件](https://github.com/wug7077-boop/xieshu-v2/blob/ad3003b15a22dc1104a811bc51419970977f5668/runs/13485e01018c8a5fd4b37d000af0215b83644f2e/45316520998-1/manifest.json)
 
+受管试点 `wug7077-boop/dsh-tunnel-view` 以主线 `dd05746e6b11ba3562c5da9456db12bb4fb9ead2` 生成计划，在独立工作树一键迁移原治理规则、插件约定和技术债，补齐项目内治理约定及 Issue 模板。按固定提交核对旧仓的 5 处引用。试点候选 `7c6fbc7898ad7a70cd7540976c9c824d2de3bb4d` 的 36 项测试通过，提交回读为零待处理项。真实工作台核对了旧治理规则到新目录的迁移，以及两项 Matt 技能的预览。前后回读见同一证据目录的 `tunnel-before.json`、`tunnel-after.json`，面板记录见 `workbench-checked.json`。
+
 ## 受管项目文档治理 · 只读巡检与补齐预览
 
 以 `13485e01018c8a5fd4b37d000af0215b83644f2e` 为基准，候选在项目接入页增加文档治理面板，由控制端读取受管项目的目标提交。维护者可展开落盘规则、工单约定、任务卡要求、Issue 模板、方案与调研目录，查看拟增加或追加的内容，再在独立工作树生成补丁。默认工单约定要求以 Matt Pocock 的 `/to-spec` 形成正式方案，方案确认后用 `$mattpocock-skills:implement-spec` 推进实施与验收。[命令与落点配置](../../README.md#文档治理检查与补齐)
