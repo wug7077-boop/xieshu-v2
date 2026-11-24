@@ -23,11 +23,13 @@
 
 真实受管项目试点使用控制端 `cd20cabd4bd94d756685424fa6c73531b3c8186b`，在 `wug7077-boop/xieshu-v2-pilot` 从 Issue #18 启动 Claude。登记 Run `01a20b26-76ca-75ce-abcf-56281422e4d7` 的 #1 固定工单版本 `407d2042393ac8e6125e2d9499915a51dd215dfec7930d611198a9c20c26c150` 和 `c9920bf0ee131047cfcb9d3fe040b1e7e2569906` 的 `sum.mjs`。#7 的首发简报包含该版本、方案链接和三个验收项。交付 Run `01a20b26-956b-7a48-a1c4-fd24ae949e93` 的 #78 发布 PR #19，候选 `622437c8e36bf5ebdedff9b60d6026a56e75119e` 仅修改 `test/sum-all.test.mjs`。GitHub `candidate-test` 通过 26 项测试，#101 回读通过。
 
-在等待批准时重启 Worker，登记和交付 Run 均沿用原 ID，登记事件 #1 回读一致。Temporal 各调度一次建树、推送和发布，GitHub 按原分支只回查到一个 PR。实单原件在 `~/.local/state/xieshu/v2-issue-plan-overflow-01/evidence/`，索引为 `candidate-signoff.json`。当前等待合并批准。[Issue #18](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/18) · [PR #19](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/19) · [候选 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45304785711/job/138145843578) · [登记 #1](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-76ca-75ce-abcf-56281422e4d7&event=1) · [CI #101](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-956b-7a48-a1c4-fd24ae949e93&event=101)
+在等待批准时重启 Worker，登记和交付 Run 均沿用原 ID，登记事件 #1 回读一致。Temporal 各调度一次建树、推送和发布，GitHub 按原分支只回查到一个 PR。[Issue #18](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/18) · [PR #19](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/19) · [候选 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45304785711/job/138145843578) · [登记 #1](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-76ca-75ce-abcf-56281422e4d7&event=1) · [CI #101](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-956b-7a48-a1c4-fd24ae949e93&event=101)
+
+原交付 Run 在 #108 接受绑定 PR #19 和完整候选的批准，复核后只调度一次合并，在 #117 回读合并提交 `1c4f9f0f6d231e6e1fc17e0cb4688267f72c66db`，#121 完成批准请求，#122 返回 `merged`。原登记 Run 也完成。GitHub 独立回读确认 Issue #18 随合并关闭，合并提交包含获批候选，在该提交运行 `node --test` 共 26 项通过。实单原件在 `~/.local/state/xieshu/v2-issue-plan-overflow-01/evidence/`，最终索引为 `signoff.json`。[合并回执 #117](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-956b-7a48-a1c4-fd24ae949e93&event=117) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/1c4f9f0f6d231e6e1fc17e0cb4688267f72c66db)
 
 | 验证结果 | 下一步 |
 | --- | --- |
-| 完整工单能正常开工，缺项在登记、建树和启动会话前可解释地被拒，任务卡能回读原版本，重启后也能接回原 Run | 选一个真实受管项目试点，优先沿用其已有 Issue 写法。真实交付复验后，再评估将规则纳入接入、停用和卸载的流程。 |
+| 固定试验覆盖缺项拒绝和双切片分配，真实试点覆盖工作流续办、候选 CI、合并与工单关闭 | 当前已满足。后续在受管项目的接入流程评估如何预览项目现有工单格式，以及启用、停用和卸载时如何沿用已登记任务的规则。 |
 | 已有模板内容齐全，却因标题或格式被误拒 | 先按已有模板补字段映射，在报告中观察误判，复验通过后再扩大启用范围。 |
 | 方案或验收项在开工后漂移，或重启后不能回读原版本 | 优先修复版本绑定与恢复，复验原 Run 和原任务卡后再扩大试点。 |
 
