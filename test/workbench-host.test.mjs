@@ -29,6 +29,14 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   const ui = await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
   assert.equal((await fetch(url + 'deliveries')).status, 200);
+  const deliveriesPage = await (await fetch(url + 'deliveries')).text();
+  assert.match(deliveriesPage, /id="project-selector"/);
+  assert.match(deliveriesPage, /id="delivery-project"[\s\S]*全部项目/);
+  // 观察配置没有装配项目接入，名单路由缺席。
+  assert.equal(
+    (await fetch(origin + '/xieshu/projects/api/projects')).status,
+    404,
+  );
   const deliveries = url + 'api/deliveries';
   assert.deepEqual(await (await fetch(deliveries)).json(), []);
   const historyDir = path.join(dir, 'docs', 'history');

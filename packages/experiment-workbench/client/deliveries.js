@@ -123,9 +123,15 @@ let record;
 let eventRequest = 0;
 let deliveryRequest = 0;
 let selectedSummary;
+let selectedRepository = null;
 let renderedFilter;
 const rowLinks = new Map();
 const expandedGroups = new Set();
+const repositoryFormat = /^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i;
+
+// GitHub 仓库身份不区分大小写。
+const repositoryKey = (repository) =>
+  typeof repository === "string" ? repository.toLowerCase() : null;
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -191,6 +197,7 @@ function pageUrl(workflowId, key, filters, runId = null) {
   url.searchParams.set("delivery", workflowId);
   if (key != null) url.searchParams.set("event", key);
   if (runId) url.searchParams.set("runId", runId);
+  if (selectedRepository) url.searchParams.set("repo", selectedRepository);
   if (filters.highlights) url.searchParams.set("view", "highlights");
   else if (!filters.grouped) url.searchParams.set("view", "dates");
   if (filters.technical) url.searchParams.set("technical", "1");
@@ -814,7 +821,8 @@ byId("layer-filters").addEventListener("click", (event) => {
 });
 window.addEventListener("popstate", () => {
   const params = new URLSearchParams(location.search);
-  if (!record || params.get("delivery") !== record.workflowId ||
+  if ((params.get("repo") ?? "") !== (selectedRepository ?? "") || !record ||
+      params.get("delivery") !== record.workflowId ||
       ((params.get("runId") || selectedSummary?.runId) !== record.runId)) {
     loadDelivery().catch(showLoadError);
   } else {
@@ -857,6 +865,14 @@ byId("delivery-run").addEventListener("change", (event) => {
   loadDelivery().catch(showLoadError);
 });
 
+byId("delivery-project").addEventListener("change", (event) => {
+  const url = new URL(location.href);
+  if (event.target.value) url.searchParams.set("repo", event.target.value);
+  else url.searchParams.delete("repo");
+  history.pushState(null, "", url);
+  loadDelivery().catch(showLoadError);
+});
+
 byId("refresh-deliveries").addEventListener("click", () => {
   const url = new URL(location.href);
   url.searchParams.delete("runId");
@@ -883,6 +899,42 @@ function taskSummary(row, status) {
   ].filter(Boolean).join(" · ");
 }
 
+// 未装配项目接入插件时没有这条路由，交付浏览照常可用。
+async function readRegistered() {
+  try {
+    const response = await fetch("/xieshu/projects/api/projects");
+    if (response.status === 404) return { repositories: [] };
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "读取失败");
+    return { repositories: result.map((row) => row.project.profile.repository) };
+  } catch (error) {
+    return { repositories: [], notice: "项目接入名单读取失败 · " + error.message };
+  }
+}
+
+// 选项合并项目接入登记与交付记录中的仓库；链接里的仓库两处都没有时仍保留为选项。
+function renderProjectSelector(repositories, requested) {
+  // 两处来源已由服务核对，只有链接里的仓库需要先按登记入口的格式规则核对。
+  const candidates = repositoryFormat.test(requested ?? "")
+    ? [...repositories, requested]
+    : repositories;
+  const options = new Map();
+  for (const repository of candidates) {
+    const key = repositoryKey(repository);
+    if (key && !options.has(key)) options.set(key, repository);
+  }
+  const selected = options.get(repositoryKey(requested)) ?? null;
+  const selector = byId("delivery-project");
+  const all = element("option", "全部项目");
+  all.value = "";
+  selector.replaceChildren(all);
+  for (const [, name] of [...options].sort())
+    selector.append(Object.assign(element("option", name), { value: name }));
+  selector.value = selected ?? "";
+  byId("project-selector").hidden = !options.size;
+  return selected;
+}
+
 async function loadDelivery() {
   const request = ++deliveryRequest;
   ++eventRequest;
@@ -898,15 +950,37 @@ async function loadDelivery() {
   showPane("tasks");
   byId("delivery-notice").textContent = "正在读取交付记录…";
   byId("refresh-deliveries").disabled = true;
-  const response = await getJson("?withStatus=1");
+  const [response, registered] = await Promise.all([
+    getJson("?withStatus=1"),
+    readRegistered(),
+  ]);
   if (request !== deliveryRequest) return;
   const { deliveries: list, liveStatus } = response;
   const params = new URLSearchParams(location.search);
-  const id = params.get("delivery") ?? list[0]?.workflowId;
+  const url = new URL(location.href);
+  selectedRepository = renderProjectSelector(
+    [...registered.repositories, ...list.map((row) => row.repository)],
+    params.get("repo"),
+  );
+  const visible = selectedRepository
+    ? list.filter((row) => repositoryKey(row.repository) === repositoryKey(selectedRepository))
+    : list;
+  // 换到别的项目后，原任务的 Run 和事件一并清空。
+  const previous = list.find((row) => row.workflowId === params.get("delivery"));
+  if (previous && !visible.includes(previous))
+    for (const key of ["delivery", "runId", "event"]) {
+      params.delete(key);
+      url.searchParams.delete(key);
+    }
+  if (selectedRepository) url.searchParams.set("repo", selectedRepository);
+  else url.searchParams.delete("repo");
+  const id = params.get("delivery") ?? visible[0]?.workflowId;
+  if (id && !params.has("delivery")) url.searchParams.set("delivery", id);
+  if (url.href !== location.href) history.replaceState(null, "", url.href);
   selectedSummary = list.find((row) => row.workflowId === id);
   const listNode = byId("delivery-list");
   listNode.replaceChildren();
-  for (const row of list) {
+  for (const row of visible) {
     const item = element("li");
     const link = element("a");
     link.dataset.workflow = row.workflowId;
@@ -919,26 +993,26 @@ async function loadDelivery() {
     item.append(link);
     listNode.append(item);
   }
-  const sourceNotice = liveStatus?.status === "offline"
-    ? "在线交付暂不可用" + (liveStatus.message ? " · " + liveStatus.message : "")
-    : liveStatus?.status === "disabled" ? "未配置在线交付观察" : "";
-  if (!list.length) {
-    byId("delivery-notice").textContent = sourceNotice || "暂无真实交付记录。";
+  const sourceNotice = [
+    liveStatus?.status === "offline"
+      ? "在线交付暂不可用" + (liveStatus.message ? " · " + liveStatus.message : "")
+      : liveStatus?.status === "disabled" ? "未配置在线交付观察" : "",
+    registered.notice,
+  ].filter(Boolean).join(" · ");
+  if (!visible.length) {
+    byId("delivery-notice").textContent = selectedRepository
+      ? [sourceNotice, "该项目暂无交付记录"].filter(Boolean).join(" · ")
+      : sourceNotice || "暂无真实交付记录。";
     byId("delivery-record").hidden = true;
     byId("refresh-deliveries").disabled = false;
     return;
   }
-  if (!list.some((row) => row.workflowId === id)) {
+  if (!visible.some((row) => row.workflowId === id)) {
     byId("delivery-notice").textContent =
       [sourceNotice, "找不到此任务的交付记录。请从任务列表中选择。"].filter(Boolean).join(" · ");
     byId("delivery-record").hidden = true;
     byId("refresh-deliveries").disabled = false;
     return;
-  }
-  if (!params.has("delivery")) {
-    const url = new URL(location.href);
-    url.searchParams.set("delivery", id);
-    history.replaceState(null, "", url.href);
   }
   const runId = params.get("runId");
   const result = await getJson("/" + encodeURIComponent(id) +

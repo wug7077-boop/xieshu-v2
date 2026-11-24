@@ -1310,6 +1310,16 @@ footer span {
 #run-selector[hidden] {
   display: none;
 }
+#project-selector {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+  color: #586961;
+  font-size: 13px;
+}
+#project-selector[hidden] {
+  display: none;
+}
 #delivery-run {
   min-width: 0;
   max-width: min(calc(100% - 2em), 430px);
@@ -1319,6 +1329,19 @@ footer span {
   background: white;
   color: var(--ink);
   font: inherit;
+}
+/* 左栏较窄，仓库全名用小一号字并允许省略。 */
+#delivery-project {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
 }
 .delivery-facts {
   display: grid;

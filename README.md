@@ -289,7 +289,7 @@ npm run workbench -- --profile observe --port 4329
 
 工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
 
-从页面顶端进入「真实交付」，上方保留所选任务的会话绑定、候选、CI 和 GitHub 合并信息。下方左栏选择任务，中栏默认显示完整交付时间线，右栏展示所选事件详情。轨迹行首是事件号和层次，事件名称下方是说明，状态图标和文字靠右。Temporal 沿用 Workflow 历史编号；外部记录使用带 Orca 或 GitHub 前缀的工作台编号，GitHub 检查步骤沿用作业内步骤号。行间时间表示相邻记录的时间差，缺少时间的记录单列。「只看签收重点」按会话与候选、检查与批准、合并与终态三个环节列出相应事件。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
+从页面顶端进入「真实交付」，上方保留所选任务的会话绑定、候选、CI 和 GitHub 合并信息。下方左栏在项目下拉框下选择任务，默认是「全部项目」；下拉框合并已接入项目与交付记录里的仓库，已接入但尚无交付的项目也会列出。选择仓库后只显示该项目的任务，没有记录时清空上一任务的摘要、事件轨迹和详情，并提示「该项目暂无交付记录」。选择写入链接的 `repo` 参数；任务、Run、事件直链、复制事件链接、刷新和浏览器前进后退都保留当前项目，旧的只含 `delivery`、`runId` 或 `event` 的链接仍按「全部项目」打开。没有装配项目接入插件时选项来自交付记录，浏览不受影响。中栏默认显示完整交付时间线，右栏展示所选事件详情。轨迹行首是事件号和层次，事件名称下方是说明，状态图标和文字靠右。Temporal 沿用 Workflow 历史编号；外部记录使用带 Orca 或 GitHub 前缀的工作台编号，GitHub 检查步骤沿用作业内步骤号。行间时间表示相邻记录的时间差，缺少时间的记录单列。「只看签收重点」按会话与候选、检查与批准、合并与终态三个环节列出相应事件。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
 
 在事件轨迹上选择「全部」「模式层」「领域层」或「引擎层」，也可以同时勾选「只看签收重点」。例如筛选领域层重点，可连续核对发布 PR、CI 通过、合并前复核与合并回执。点开其他层的关联事件会切到对应层，浏览器后退可恢复先前的筛选和事件。[试点 PR #4 的领域层签收重点](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&layer=domain&view=highlights)
 
