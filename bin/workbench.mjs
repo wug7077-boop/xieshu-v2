@@ -22,6 +22,7 @@ const { values } = parseArgs({
     reports: { type: 'string', multiple: true, default: [] },
     'temporal-address': { type: 'string' },
     'project-admin': { type: 'boolean' },
+    precommit: { type: 'boolean' },
     'document-governance': { type: 'boolean' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
@@ -29,19 +30,20 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance|precommit] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--precommit] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'project-admin', 'document-governance'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment、project-admin 或 document-governance');
+if (!['observe', 'experiment', 'project-admin', 'document-governance', 'precommit'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、project-admin、document-governance 或 precommit');
 const standaloneAdmin = profileName === 'project-admin';
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
 const enableGovernance = profileName === 'document-governance' || values['document-governance'];
-const standalone = standaloneAdmin || profileName === 'document-governance';
+const enablePrecommit = profileName === 'precommit' || values.precommit;
+const standalone = profileName === 'precommit' || standaloneAdmin || profileName === 'document-governance';
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -70,6 +72,7 @@ try {
   );
   for (const [enabled, bundle] of [
     [enableProjectAdmin, '@xieshu-v2/project-admin'],
+    [enablePrecommit, '@xieshu-v2/precommit-workbench'],
     [enableGovernance, '@xieshu-v2/document-governance'],
   ]) {
     if (enabled && !manifest.dsh.profile.bundles.includes(bundle)) {
@@ -110,6 +113,9 @@ try {
         ...(temporalAddress && { temporalAddress }),
       },
     });
+  }
+  if (enablePrecommit) {
+    patch.push({ id: 'xieshu-v2-precommit-workbench', config: { repository: root } });
   }
   if (enableGovernance) {
     patch.push({

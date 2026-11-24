@@ -76,9 +76,9 @@ function announce(value, state = 'ok') {
   notice.hidden = !value;
 }
 
-async function request(body) {
+async function request(body, endpoint = 'api/projects') {
   const response = await fetch(
-    'api/projects',
+    endpoint,
     body
       ? {
           method: 'POST',

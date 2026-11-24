@@ -1,0 +1,27 @@
+#precommit { max-width: 960px; }
+#precommit h1 { font-size: 20px; }
+#precommit .wb-head p { color: var(--muted); }
+.check-panel {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+.check-panel summary { cursor: pointer; font-size: 14px; font-weight: 650; }
+.check-panel > p { margin-top: 10px; }
+.check-panel .actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin-top: 14px; }
+.check-panel label { display: grid; gap: 4px; flex: 1 1 180px; color: var(--muted); }
+.check-panel select { min-width: 0; width: 100%; }
+.check-panel .properties {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 12px;
+  margin: 14px 0 0;
+}
+.check-panel dt { color: var(--muted); }
+.check-panel dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.check-panel .notice { color: var(--muted); }
+.check-panel .notice[data-state='error'] { color: var(--bad); }
+.check-panel button:disabled { cursor: default; opacity: .55; }
+.check-panel [hidden] { display: none; }

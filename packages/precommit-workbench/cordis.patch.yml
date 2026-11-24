@@ -1,0 +1,3 @@
+- insert:
+    - id: xieshu-v2-precommit-workbench
+      name: '@xieshu-v2/precommit-workbench'
