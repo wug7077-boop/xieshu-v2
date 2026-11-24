@@ -17,11 +17,14 @@ const statuses = {
 };
 const receipts = { open: '开放', closed: '已关闭', merged: '已合入' };
 const filters = [...document.querySelectorAll('[data-filter]')];
+const projectTabs = [...document.querySelectorAll('[data-project-tab]')];
 const planner = q('#planner');
 const form = q('#plan-form');
 const operatorForm = q('#operator-form');
 let rows = [];
-let selected = new URLSearchParams(location.search).get('repo');
+const locationParams = new URLSearchParams(location.search);
+let selected = locationParams.get('repo');
+const initialTab = locationParams.get('tab') === 'governance' ? 'governance' : 'overview';
 let filterMode = 'all';
 const pageSize = 6;
 let listPage = 1;
@@ -129,6 +132,21 @@ function selectRepository(repository) {
   history.replaceState(history.state, '', url);
 }
 
+function selectDetailTab(name, focus = false) {
+  for (const button of projectTabs) {
+    const active = button.dataset.projectTab === name;
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+    document.getElementById(button.getAttribute('aria-controls')).hidden = !active;
+    if (active && focus) button.focus();
+  }
+  q('#overview-actions').hidden = name !== 'overview';
+  const url = new URL(location.href);
+  if (name === 'governance') url.searchParams.set('tab', name);
+  else url.searchParams.delete('tab');
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
+}
+
 function renderList() {
   const visible = visibleRows();
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
@@ -207,7 +225,27 @@ function renderHealth(project, stale) {
   }
 }
 
+function showGovernancePrompt(repository, report) {
+  const conflicts = report?.checks.map(({from,path,detail}) =>
+    '- '+(from ? from+' → ' : '')+path+' · '+detail);
+  const changes = report?.changes.map(({from,path,action,detail}) =>
+    '- '+(action === 'move' ? from+' → '+path : path+' · '+detail));
+  q('#governance-prompt').textContent = [
+    '在 '+repository+' 的独立工作树核对基准提交 '+(report?.baseSha ?? '[目标完整 SHA]')+'。',
+    '先读 AGENTS.md 和 docs/document-governance.md，再打开清单中的原文、目标文件及引用。',
+    '按已确认的迁移清单迁移文档。处理冲突时只改清单涉及的资料，保留有追溯价值的来源，更新现行引用。',
+    '无对应落点的旧文档放入 docs/other/。按已有工单约定保留 /to-spec 与 $mattpocock-skills:implement-spec 要求。',
+    '需要整理 AGENTS.md 时使用 /agents-md。迁移提交后，从协枢 V2 仓库运行 npm run project -- governance-local <工作树根目录> 复核。',
+    '汇报实际改动路径、引用核对结果和仍需维护者决定的问题。', '',
+    '冲突清单', ...(conflicts?.length ? conflicts : [report ? '无' : '[文档检查后填入]']), '',
+    '迁移清单', ...(changes?.length ? changes : [report ? '无' : '[文档检查后填入]']),
+  ].join('\n');
+  q('#governance-prompt-status').textContent = report ?
+    '已填入所选项目的目标提交和清单。' : '检查文档后填入目标提交和清单。';
+}
+
 function showGovernance(report) {
+  showGovernancePrompt(report.repository, report);
   const plan = q('#governance-plan');
   const moves = report.changes.filter(change=>change.action==='move').length;
   const updates = report.changes.length-moves;
@@ -287,23 +325,6 @@ function showGovernance(report) {
     add(plan,'p','在目标提交的干净独立工作树应用，再核对 Git 差异。','subtle');
     add(plan,'pre','npm run project -- governance-apply '+report.repository+' /path/to/worktree '+report.id);
   }
-  const brief = add(plan,'details');
-  add(brief,'summary','交给 Agent 迁移');
-  const instructions = add(brief,'pre',[
-    '在 '+report.repository+' 的独立工作树核对基线 '+report.baseSha+'，按协枢固定目录迁移项目文档。',
-    '使用 docs/document-governance.md 维护落点总图，更新所有现行引用与生成入口；没有落点的旧资料进入 docs/other/。',
-    '保留原文和历史证据，核对下面的冲突和移动。使用 /agents-md 整理 AGENTS.md。',
-    '在工单约定写明 /to-spec 和 $mattpocock-skills:implement-spec。',
-    ...report.checks.map(check=>check.path+' · '+check.detail),
-    ...report.changes.map(change=>change.action==='move'?change.from+' → '+change.path:change.detail+' '+change.path),
-    '迁移提交后用 npm run project -- governance-local <工作树根目录> 复核，汇报检查与生成结果。',
-  ].join('\n'));
-  const copy = add(brief,'button','复制 Agent 任务','btn');
-  copy.type = 'button';
-  copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(instructions.textContent); copy.textContent = '已复制 Agent 任务'; }
-    catch { copy.textContent = '请选中任务文字复制'; }
-  };
 }
 
 function renderGovernance(repository) {
@@ -312,12 +333,11 @@ function renderGovernance(repository) {
   governanceRequest++;
   const status = q('#governance-status');
   const button = q('#inspect-governance');
-  const list = q('#governance-checks');
   const plan = q('#governance-plan');
   const clear = () => {
-    list.replaceChildren();
     plan.replaceChildren();
     plan.hidden = true;
+    showGovernancePrompt(repository);
   };
   clear();
   status.textContent = '检查目标分支上的规则、模板与任务卡。';
@@ -919,4 +939,30 @@ form.onsubmit = (event) => {
   void generatePlan({ ...data, action: 'onboard' });
 };
 
+for (const [index,button] of projectTabs.entries()) {
+  button.onclick = () => selectDetailTab(button.dataset.projectTab);
+  button.onkeydown = (event) => {
+    let target;
+    if (event.key === 'ArrowLeft') target = (index + projectTabs.length - 1) % projectTabs.length;
+    if (event.key === 'ArrowRight') target = (index + 1) % projectTabs.length;
+    if (event.key === 'Home') target = 0;
+    if (event.key === 'End') target = projectTabs.length - 1;
+    if (target === undefined) return;
+    event.preventDefault();
+    selectDetailTab(projectTabs[target].dataset.projectTab, true);
+  };
+}
+q('#copy-governance-prompt').onclick = async () => {
+  const prompt = q('#governance-prompt');
+  const text = prompt.textContent;
+  let message;
+  try {
+    await navigator.clipboard.writeText(text);
+    message = '已复制提示词。';
+  } catch {
+    message = '请选中下方提示词文字进行复制。';
+  }
+  if (prompt.textContent === text) q('#governance-prompt-status').textContent = message;
+};
+selectDetailTab(initialTab);
 void load();

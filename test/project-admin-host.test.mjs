@@ -70,7 +70,10 @@ test('loads project administration alone and retains both registrations across d
   const first = await ctx.plugin(projectAdmin, config);
   const home = await (await fetch(origin + mount)).text();
   assert.match(home, /项目接入/);
-  assert.match(home, /文档治理/);
+  assert.match(home, /role="tab" id="tab-governance" aria-controls="panel-governance"/);
+  assert.match(home, /id="panel-governance" role="tabpanel" aria-labelledby="tab-governance" hidden/);
+  assert.match(home, /id="governance-prompt-title">Agent 提示词/);
+  assert.match(home, /id="copy-governance-prompt">复制提示词/);
   assert.equal((await fetch(governance)).status, 422);
   assert.equal((await fetch(governance, {method:'POST',headers:{Origin:origin}})).status, 405);
   assert.doesNotMatch(home, /href="\/xieshu\/experiments\/"/);

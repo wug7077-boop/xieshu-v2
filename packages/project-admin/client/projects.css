@@ -384,6 +384,30 @@ h1 {
   padding: var(--space-5) var(--space-6);
   margin-bottom: var(--space-4);
 }
+.detail-tabs {
+  display: flex;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+  border-bottom: var(--hair) solid var(--line);
+}
+.detail-tabs button {
+  min-height: var(--tap);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.detail-tabs button[aria-selected="true"] {
+  border-bottom-color: currentColor;
+  color: var(--ink);
+  font-weight: 700;
+}
+.detail-tabs button:focus-visible {
+  outline-offset: -3px;
+}
 .kicker {
   color: var(--muted);
   font-size: var(--text-sm);
@@ -829,6 +853,9 @@ textarea.field {
   border-radius: var(--small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+#governance-prompt {
+  margin: 0;
 }
 @media (max-width: 660px) {
   .project-fields {
