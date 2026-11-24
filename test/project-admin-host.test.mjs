@@ -9,6 +9,7 @@ import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
+import * as governancePlugin from '@xieshu-v2/document-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -75,14 +76,8 @@ test('loads project administration alone and retains both registrations across d
   const shellCss = await fetch(origin + mount + 'shell.css');
   assert.equal(shellCss.status, 200);
   assert.match(shellCss.headers.get('content-type') ?? '', /text\/css/);
-  assert.match(home, /role="tab" id="tab-governance" aria-controls="panel-governance"/);
-  assert.match(home, /id="panel-governance" role="tabpanel" aria-labelledby="tab-governance" hidden/);
-  assert.match(home, /id="governance-prompt-title">Agent 提示词/);
-  assert.match(home, /id="copy-governance-prompt">复制提示词/);
-  assert.match(home, /id="dispatch-governance" disabled>派 Agent 改造/);
-  assert.match(home, /id="governance-dispatch-title">改造进度/);
-  assert.equal((await fetch(governance)).status, 422);
-  assert.equal((await fetch(governance, {method:'POST',headers:{Origin:origin}})).status, 405);
+  assert.doesNotMatch(home, /id="governance-link"|id="panel-governance"/);
+  assert.equal((await fetch(governance)).status, 404);
   assert.doesNotMatch(home, /href="\/xieshu\/experiments\/"/);
   assert.equal((await fetch(origin + mount + 'projects.css')).status, 200);
   assert.equal((await fetch(origin + mount + 'projects.js')).status, 200);
@@ -111,11 +106,6 @@ test('loads project administration alone and retains both registrations across d
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
-  const progress = origin + mount + 'api/governance-dispatch?repository=' + encodeURIComponent(tunnel);
-  assert.equal(await (await fetch(progress)).json(),null);
-  const dispatch = {action:'governance-dispatch',repository:tunnel, planId:'a'.repeat(64),baseSha:'b'.repeat(40)};
-  assert.equal((await post({Origin:origin},dispatch)).status,400);
-  assert.equal((await post({Origin:'http://example.invalid'},{...dispatch,confirmed:true})).status,403);
   const apply = {
     action: 'apply',
     repository: tunnel,
@@ -142,11 +132,10 @@ test('loads project administration alone and retains both registrations across d
   await ctx.plugin(workbench);
   const combined = await ctx.plugin(projectAdmin, {
     ...config,
-    experimentNavigation: true,
   });
   const combinedPage = await (await fetch(origin + mount)).text();
   assert.match(combinedPage, /href="\/xieshu\/experiments\/"/);
-  assert.match(combinedPage, /href="\/xieshu\/ci\/"/);
+  assert.doesNotMatch(combinedPage, /href="\/xieshu\/ci\/"/);
   assert.equal((await fetch(origin + legacy)).status, 200);
   // 组合工作台在同一来源提供真实交付页和项目接入名单。
   assert.equal((await fetch(origin + legacy + 'deliveries')).status, 200);
@@ -155,6 +144,43 @@ test('loads project administration alone and retains both registrations across d
   await combined.dispose();
   assert.equal((await fetch(list)).status, 404);
   assert.equal((await fetch(origin + legacy)).status, 200);
+});
+
+test('治理独立装配，组合时保留项目链接，卸载后可从原登记恢复', async (t) => {
+  const { ctx, origin, temp } = await host(t);
+  const config = { repository: root, statePath: path.join(temp, 'projects.sqlite') };
+  seed(config.statePath);
+  const url = origin + '/xieshu/governance/';
+  const projectPage = origin + mount;
+  const instance = await ctx.plugin(governancePlugin, config);
+  assert.equal((await fetch(projectPage)).status, 404);
+  const page = await (await fetch(url)).text();
+  assert.match(page, /href="\/xieshu\/governance\/" aria-current="page"/);
+  assert.match(page, /id="dispatch-governance"/);
+  assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
+  for (const asset of ['shell.css', 'governance.css', 'governance.js'])
+    assert.equal((await fetch(url + asset)).status, 200);
+  const projects = async () => (await (await fetch(url + 'api/projects')).json()).map(row => row.project.profile.repository);
+  assert.deepEqual(await projects(), [tunnel, pilot]);
+  const dispatch = url + 'api/governance-dispatch';
+  assert.equal(await (await fetch(dispatch + '?repository=' + tunnel)).json(), null);
+  assert.equal((await fetch(url + 'api/governance?repository=example/unknown')).status, 422);
+  const body = {action:'governance-dispatch', repository:tunnel, planId,baseSha:'b'.repeat(40)};
+  const post = (source, data) => fetch(dispatch, {method:'POST',
+    headers:{Origin:source, 'Content-Type':'application/json'}, body:JSON.stringify(data)});
+  assert.equal((await post(origin, body)).status, 400);
+  assert.equal((await post('http://example.invalid', {...body,confirmed:true})).status, 403);
+
+  await ctx.plugin(projectAdmin, config);
+  assert.match(await (await fetch(projectPage)).text(), /id="governance-link"/);
+  const oldUrl = projectPage + '?tab=governance&repo=test%2Fdsh-tunnel-view';
+  const redirect = await fetch(oldUrl, {redirect:'manual'});
+  assert.equal(redirect.headers.get('location'), '/xieshu/governance/?repo=test%2Fdsh-tunnel-view');
+  await instance.dispose();
+  assert.equal((await fetch(url)).status, 404);
+  assert.doesNotMatch(await (await fetch(projectPage)).text(), /id="governance-link"/);
+  await ctx.plugin(governancePlugin, config);
+  assert.deepEqual(await projects(), [tunnel, pilot]);
 });
 
 async function untilFile(pathname) {
@@ -216,4 +242,31 @@ test('unloading closes project routes while an accepted command finishes in the 
   } finally {
     await writeFile(release, '');
   }
+});
+
+test('治理进度查询只回读，旧派发入口按原仓库、计划和基线转交一次', async (t) => {
+  const { ctx, origin, temp } = await host(t);
+  await mkdir(path.join(temp, 'bin'));
+  await writeFile(path.join(temp, 'bin/project.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync('calls', JSON.stringify(args) + '\\n');
+    console.log(JSON.stringify({running:true, args}));
+  `);
+  await ctx.plugin(projectAdmin, { repository: temp });
+  await ctx.plugin(governancePlugin, { repository: temp });
+  const repo = 'example/project';
+  const progress = origin + mount + 'api/governance-dispatch?repository=' + repo;
+  assert.deepEqual((await (await fetch(progress)).json()).args, ['governance-progress', repo]);
+  const baseSha = 'b'.repeat(40);
+  const response = await fetch(origin + mount + 'api/projects', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action:'governance-dispatch', repository:repo, planId, baseSha, confirmed:true }),
+  });
+  assert.equal(response.status, 200);
+  const expected = ['governance-dispatch', repo, planId, baseSha];
+  assert.deepEqual((await response.json()).args, expected);
+  const calls = await readFile(path.join(temp, 'calls'), 'utf8');
+  assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['governance-progress', repo], expected]);
 });

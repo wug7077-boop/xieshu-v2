@@ -13,7 +13,7 @@ module.exports = {
       from: { path: '^src/domain/' },
       to: { reachable: true, path: [
         ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin)/',
+        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console)/',
         '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
       ] },
     },
@@ -48,7 +48,7 @@ module.exports = {
       from: { path: '^packages/ci-panorama/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
-        '^packages/(experiment-(records|runner|workbench)|project-admin)/',
+        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console)/',
         '^bin/(experiment|run-task|delivery)\\.mjs$',
       ] },
     },
@@ -56,7 +56,7 @@ module.exports = {
       name: 'project-admin-uses-controller-command',
       severity: 'error',
       comment: '项目管理插件使用受限的控制端命令，复用原项目登记和交付规则。',
-      from: { path: '^packages/project-admin/' },
+      from: { path: '^packages/(project-admin|document-governance|project-console)/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },

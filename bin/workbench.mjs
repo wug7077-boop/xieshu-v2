@@ -8,6 +8,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { startGovernanceWorker } from './governance-worker-process.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,24 +22,26 @@ const { values } = parseArgs({
     reports: { type: 'string', multiple: true, default: [] },
     'temporal-address': { type: 'string' },
     'project-admin': { type: 'boolean' },
+    'document-governance': { type: 'boolean' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
   },
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|project-admin] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'project-admin'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment 或 project-admin');
+if (!['observe', 'experiment', 'project-admin', 'document-governance'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、project-admin 或 document-governance');
 const standaloneAdmin = profileName === 'project-admin';
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
-const projectAdminBundle = '@xieshu-v2/project-admin';
+const enableGovernance = profileName === 'document-governance' || values['document-governance'];
+const standalone = standaloneAdmin || profileName === 'document-governance';
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -65,9 +68,14 @@ try {
       'utf8',
     ),
   );
-  if (enableProjectAdmin && !standaloneAdmin) {
-    manifest.dependencies[projectAdminBundle] = '0.1.0';
-    manifest.dsh.profile.bundles.push(projectAdminBundle);
+  for (const [enabled, bundle] of [
+    [enableProjectAdmin, '@xieshu-v2/project-admin'],
+    [enableGovernance, '@xieshu-v2/document-governance'],
+  ]) {
+    if (enabled && !manifest.dsh.profile.bundles.includes(bundle)) {
+      manifest.dependencies[bundle] = '0.1.0';
+      manifest.dsh.profile.bundles.push(bundle);
+    }
   }
   await writeFile(path.join(profile, 'package.json'), JSON.stringify(manifest));
   await symlink(
@@ -80,7 +88,7 @@ try {
     id: 'xieshu-v2-webserver',
     config: { host: '127.0.0.1', port },
   };
-  const patch = standaloneAdmin
+  const patch = standalone
     ? [{ insert: [{ ...listener, name: '@deepseek-ai/dsh-host-webserver' }] }]
     : [
         listener,
@@ -100,11 +108,16 @@ try {
       config: {
         repository: root,
         ...(temporalAddress && { temporalAddress }),
-        experimentNavigation: !standaloneAdmin,
       },
     });
   }
-  if (!standaloneAdmin) {
+  if (enableGovernance) {
+    patch.push({
+      id: 'xieshu-v2-document-governance',
+      config: { repository: root, ...(temporalAddress && { temporalAddress }) },
+    });
+  }
+  if (!standalone) {
     patch.push({
       id: 'xieshu-v2-ci-panorama',
       config: {
@@ -177,6 +190,12 @@ try {
     env: { ...process.env, DSH_HOME: home },
     stdio: 'inherit',
   });
+  let stopWorker;
+  if (enableGovernance && !values['dump-config']) {
+    host.once('spawn', () => {
+      stopWorker = startGovernanceWorker(root, temporalAddress);
+    });
+  }
   const stop = () => host.kill('SIGTERM');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
@@ -194,6 +213,7 @@ try {
     );
     process.exitCode = 1;
   } finally {
+    await stopWorker?.();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
   }

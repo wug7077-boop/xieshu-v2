@@ -1,107 +1,9 @@
-import { execFile, spawn } from 'node:child_process';
-import path from 'node:path';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
+import { projectCommands, badRequest, validateRepository } from '@xieshu-v2/project-console';
 
 export function projectAdmin(config) {
-  const { repository, statePath, temporalAddress } = config ?? {};
-  if (
-    typeof repository !== 'string' ||
-    !path.isAbsolute(repository) ||
-    (statePath && !path.isAbsolute(statePath))
-  ) {
-    throw new Error('项目管理需要可信的绝对路径');
-  }
-  const active = new Set();
-  let accepting = true;
-  let worker;
-  const env = () => ({
-    ...process.env,
-    ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
-    ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
-  });
-
-  function ensureWorker(status) {
-    if (!status?.running || worker || !accepting) return status;
-    const child = spawn(process.execPath,[path.join(repository,'bin/project.mjs'),'governance-worker'],
-      {cwd:repository,env:env(),stdio:['ignore','ignore','inherit']});
-    const done = new Promise(resolve=>child.once('close',()=>{
-      if (worker?.child===child) worker = undefined;
-      resolve();
-    }));
-    child.on('error',()=>{});
-    worker = {child,done};
-    return status;
-  }
-
-  async function invoke(args) {
-    try {
-      const { stdout } = await exec(
-        process.execPath,
-        [path.join(repository, 'bin/project.mjs'), ...args],
-        {
-          cwd: repository,
-          timeout: 60_000,
-          maxBuffer: 2 * 1024 * 1024,
-          env: env(),
-        },
-      );
-      return JSON.parse(stdout);
-    } catch (error) {
-      // doctor exits nonzero for a failed check while retaining its structured evidence.
-      if (args[0] === 'doctor' && error.stdout) {
-        try {
-          return JSON.parse(error.stdout);
-        } catch {
-          /* fall back to the message below */
-        }
-      }
-      const message =
-        (typeof error.stderr === 'string' && error.stderr.trim()) ||
-        '项目管理暂不可用';
-      throw Object.assign(new Error(message), { status: 422 });
-    }
-  }
-  function run(args) {
-    if (!accepting)
-      throw Object.assign(new Error('项目管理正在停止'), { status: 503 });
-    const operation = invoke(args);
-    active.add(operation);
-    return operation.finally(() => active.delete(operation));
-  }
-
-  async function dispose() {
-    accepting = false;
-    await Promise.allSettled(active);
-    if (worker) {
-      const {child,done} = worker;
-      child.kill('SIGTERM');
-      await done;
-    }
-  }
-
-  function badRequest(message) {
-    throw Object.assign(new Error(message), { status: 400 });
-  }
-  function validateRepository(repo) {
-    if (
-      typeof repo !== 'string' ||
-      !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
-    ) {
-      badRequest('请填写 owner/repo');
-    }
-    return repo;
-  }
+  const { run, dispose } = projectCommands(config);
   function execute(body) {
     const repo = validateRepository(body?.repository);
-    if (body.action === 'governance-dispatch') {
-      if (body.confirmed !== true || typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId) ||
-          typeof body.baseSha !== 'string' || !/^[a-f0-9]{40}$/.test(body.baseSha)) {
-        badRequest('请先确认完整治理计划和基线 SHA');
-      }
-      return run(['governance-dispatch',repo,body.planId,body.baseSha]).then(ensureWorker);
-    }
     if (body.action === 'doctor') return run(['doctor', repo]);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
       if (body.confirmed !== true) badRequest('请确认当前项目操作');
@@ -148,11 +50,5 @@ export function projectAdmin(config) {
     }
     return badRequest('不支持该项目操作');
   }
-  return { list: () => run(['status']),
-    governanceProgress(repository,planId) {
-      const repo = validateRepository(repository);
-      if (planId !== null && !/^[a-f0-9]{64}$/.test(planId)) badRequest('治理计划 ID 无效');
-      return run(['governance-progress',repo,...(planId ? [planId] : [])]).then(ensureWorker);
-    },
-    governance: repository => run(['governance', validateRepository(repository)]), execute, dispose };
+  return { list: () => run(['status']), execute, dispose };
 }

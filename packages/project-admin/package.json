@@ -7,12 +7,19 @@
     ".": "./src/index.mjs",
     "./package.json": "./package.json"
   },
-  "files": ["src", "cordis.patch.yml", "client"],
+  "files": [
+    "src",
+    "cordis.patch.yml",
+    "client"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   },
   "dependencies": {
-    "@xieshu-v2/workbench-shell": "0.1.0"
+    "@xieshu-v2/workbench-shell": "0.1.0",
+    "@xieshu-v2/project-console": "0.1.0"
   },
   "engines": {
     "node": ">=24.9.0",
