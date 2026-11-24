@@ -13,7 +13,7 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { issueRevision, sliceIssueAcceptance } from '../domain/issue-card.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
-import { admitProjectTask } from './project-admission.mjs';
+import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -57,7 +57,7 @@ export async function runSlices(args, {issue} = {}) {
   }
   const configured = await prepare(taskId, planPath, profilePath, issue);
   const {workflowId} = configured.request;
-  const admit = () => admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'});
+  const admit = issueMode => admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'}, {issueMode});
   const taskQueue = 'xieshu-v2-slice-collection/' + workflowId;
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
@@ -65,13 +65,15 @@ export async function runSlices(args, {issue} = {}) {
   try {
     const client = new Client({connection});
     let existing;
+    let issueMode;
     if (issue !== undefined) {
       try {
         const {runId} = await client.workflow.getHandle(workflowId).describe();
         existing = client.workflow.getHandle(workflowId, runId);
       } catch (error) {
         if (!(error instanceof WorkflowNotFoundError)) throw error;
-        const {observed, card} = await readIssueForIntake(configured.project, issue);
+        issueMode = await projectIssueMode(configured.project);
+        const {observed, card} = await readIssueForIntake(configured.project, issue, {mode: issueMode});
         configured.request.issueRevision = issueRevision(observed);
         if (card) {
           configured.request.issueCard = card;
@@ -79,7 +81,7 @@ export async function runSlices(args, {issue} = {}) {
         }
       }
     }
-    if (!existing) await admit();
+    if (!existing) await admit(issueMode);
     const started = existing ?? await client.workflow.start('parallelSliceCollection', {
       workflowId, taskQueue, args: [configured.request],
       workflowIdConflictPolicy: 'USE_EXISTING', workflowIdReusePolicy: 'REJECT_DUPLICATE',

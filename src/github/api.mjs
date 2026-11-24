@@ -12,17 +12,22 @@ export function api(repository, endpoint, ...args) {
   return run('gh', ['api', '--hostname', 'github.com', `repos/${repository}${endpoint ? "/" + endpoint : ""}`, ...args]).then(JSON.parse);
 }
 
-export async function openIssue(repository, issue, { verifyRepository = false } = {}) {
-  const observed = await api(repository, 'issues/' + issue);
-  const isOpen = observed?.number === issue && observed.state === 'open' && !observed.pull_request &&
+export async function observeIssue(repository, issue, {verifyRepository = false, includeClosed = false, request = api} = {}) {
+  const observed = await request(repository, 'issues/' + issue);
+  const isIssue = observed?.number === issue && (observed.state === 'open' || includeClosed && observed.state === 'closed') && !observed.pull_request &&
     typeof observed.title === 'string' && observed.title.trim().length > 0;
   const url = `https://github.com/${repository}/issues/${issue}`;
   const sameRepository = !verifyRepository || observed?.html_url?.toLowerCase() === url.toLowerCase();
-  if (!isOpen || !sameRepository) {
-    throw Object.assign(new Error(!isOpen ? '关联目标不是 open issue' : '工单所属仓库与项目清单不符'),
+  if (!isIssue || !sameRepository) {
+    throw Object.assign(new Error(!isIssue ? (includeClosed ? '关联目标不是 Issue' : '关联目标不是 open issue') : '工单所属仓库与项目清单不符'),
       {conflictReason: 'binding-or-scope'});
   }
-  return {title: observed.title, body: observed.body ?? null};
+  return {title: observed.title, body: observed.body ?? null, state: observed.state};
+}
+
+export async function openIssue(repository, issue, options) {
+  const {title, body} = await observeIssue(repository, issue, {...options, includeClosed: false});
+  return {title, body};
 }
 
 export async function openIssueTitle(repository, issue, options) {

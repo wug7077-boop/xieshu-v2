@@ -11,6 +11,12 @@ function fail(message) {
   throw new TypeError(`Invalid project: ${message}`);
 }
 
+export function isValidRepository(repository) {
+  if (typeof repository !== 'string') return false;
+  const parts = repository.split('/');
+  return parts.length === 2 && OWNER.test(parts[0]) && REPOSITORY_NAME.test(parts[1]) && !parts[1].includes('..');
+}
+
 export function isValidBranch(branch) {
   if (typeof branch !== 'string' || branch.length === 0 || branch.length > 255) return false;
   if (branch === '@' || branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/')) return false;
@@ -36,10 +42,7 @@ export function parseProject(value) {
     fail(`expected exactly these fields: ${REQUIRED_KEYS.join(', ')}`);
   }
 
-  if (typeof value.repository !== 'string') fail('repository must be owner/repo');
-  const repositoryParts = value.repository.split('/');
-  if (repositoryParts.length !== 2 || !OWNER.test(repositoryParts[0]) || !REPOSITORY_NAME.test(repositoryParts[1]) ||
-      repositoryParts[1].includes('..')) {
+  if (!isValidRepository(value.repository)) {
     fail('repository must contain a valid owner and repository name');
   }
   if (!isValidBranch(value.baseBranch)) fail('baseBranch is not a valid branch name');

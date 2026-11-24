@@ -11,7 +11,7 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
 import { readProject } from './read-project.mjs';
-import { admitProjectTask } from './project-admission.mjs';
+import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
@@ -33,8 +33,9 @@ async function register(client, binding, project, admit) {
   let handle = await findRegistration(client, id);
   let resumed = true;
   if (!handle) {
-    const {observed, card} = await readIssueForIntake(project, binding.issue);
-    await admit();
+    const mode = await projectIssueMode(project);
+    const {observed, card} = await readIssueForIntake(project, binding.issue, {mode});
+    await admit(mode);
     try {
       const started = await client.workflow.start('issueTaskIntake', {
         workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card})}],
@@ -110,7 +111,7 @@ export async function runIssueTask(issue, filename) {
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
   const intakeId = workflowId + '-intake';
-  const admit = () => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'});
+  const admit = issueMode => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'}, {issueMode});
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
   const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { admitProjectTask } from '../src/control/project-admission.mjs';
+import { admitProjectTask, projectIssueMode } from '../src/control/project-admission.mjs';
 import { inspectWiring, isReadinessBlocker, projectHealth } from '../src/control/project-health.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -65,6 +65,42 @@ async function fixture(t, {workflow = originalWorkflow} = {}) {
     }});
   return {filename, service, store, files, remote, request, pulls, writes, setWriters: next => { writers = next; }};
 }
+
+test('managed admission toggles new Issue work and preserves original reservations through pause and exit', async t => {
+  const {filename, store, service, writes} = await fixture(t);
+  const {repository} = profile;
+  const plan = await service.planOnboard(profile);
+  await service.apply(plan.id);
+  assert.throws(() => service.setIssuePolicy(repository, 'required'), /接入验收/);
+  await service.verify(repository, 4, candidate);
+  assert.equal(await projectIssueMode(profile, {filename}), 'off');
+  const operation = id => ({id, workflowId: id, type: 'issueTaskIntake'});
+  await assert.rejects(admitProjectTask(profile, operation('racing'), {filename, issueMode:'off', health: async () => {
+    service.setIssuePolicy(repository, 'required');
+    return health;
+  }}), /准入设置已变化/);
+  assert.equal(store.operation(repository, 'racing'), null);
+  assert.equal(await projectIssueMode(profile, {filename}), 'required');
+  const pin = await admitProjectTask(profile, operation('original'), {filename, issueMode:'required', health:async () => health});
+  service.setIssuePolicy(repository, 'off');
+  assert.equal(await projectIssueMode({...profile, issueAdmission:'required'}, {filename}), 'off');
+  await service.pause(repository);
+  assert.deepEqual(await admitProjectTask(profile, operation('original'), {filename}), pin);
+  await assert.rejects(admitProjectTask(profile, operation('blocked'), {filename, issueMode:'off'}), /暂停接单/);
+  await assert.rejects(service.planOffboard(repository), /仍有在途任务/);
+  store.transaction(() => {
+    store.putOperation(repository, {...store.operation(repository, 'original'), state:'done'});
+  });
+  const exit = await service.planOffboard(repository);
+  assert.equal((await service.apply(exit.id)).state, 'removed');
+  assert.throws(() => service.setIssuePolicy(repository, 'required'), /接入验收/);
+  assert.deepEqual(store.operation(repository, 'original').managed, pin);
+  const rejoin = await service.planOnboard(profile);
+  await service.apply(rejoin.id);
+  await service.verify(repository, 4, candidate);
+  assert.equal(await projectIssueMode(profile, {filename}), 'off');
+  assert.deepEqual(writes, []);
+});
 
 test('adopts existing CI only after exact PR and job proof and recognizes drift before new work', async t => {
   const {filename, service, files, remote, request, writes} = await fixture(t);
