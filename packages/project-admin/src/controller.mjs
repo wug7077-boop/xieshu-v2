@@ -64,14 +64,17 @@ export function projectAdmin(config) {
   function badRequest(message) {
     throw Object.assign(new Error(message), { status: 400 });
   }
-  function execute(body) {
-    const repo = body?.repository;
+  function validateRepository(repo) {
     if (
       typeof repo !== 'string' ||
       !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
     ) {
       badRequest('请填写 owner/repo');
     }
+    return repo;
+  }
+  function execute(body) {
+    const repo = validateRepository(body?.repository);
     if (body.action === 'doctor') return run(['doctor', repo]);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
       if (body.confirmed !== true) badRequest('请确认当前项目操作');
@@ -118,5 +121,6 @@ export function projectAdmin(config) {
     }
     return badRequest('不支持该项目操作');
   }
-  return { list: () => run(['status']), execute, dispose };
+  return { list: () => run(['status']),
+    governance: repository => run(['governance', validateRepository(repository)]), execute, dispose };
 }

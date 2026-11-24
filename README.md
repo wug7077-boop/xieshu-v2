@@ -218,6 +218,19 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 在 <http://127.0.0.1:4328/xieshu/projects/> 打开页面。需要和试验工作台同屏时，使用 `--profile observe --project-admin`。原项目页面链接会保留仓库选择并跳转到新入口。
 
+### 文档治理检查与补齐
+
+在「项目接入」选中已登记的仓库，点击「检查文档」。面板按目标分支的完整 SHA 列出落盘规则、工单与方案写法、任务卡要求、GitHub Issue 模板、AGENTS.md、方案与调研目录及已声明的治理资料。可展开主线文件预览，也可查看拟补齐的内容。
+
+```sh
+npm run project -- governance owner/repo
+npm run project -- governance-apply owner/repo /path/to/worktree <完整计划ID>
+```
+
+第一条命令只读。第二条用于维护者确认后在指定的干净独立分支上生成文件，执行前重验项目、基线和计划 ID。缺失目录随入口说明一起建立，已有文本保留，必要时拟在 AGENTS.md 或工单约定追加内容。已有模板字段需要核对时会标记人工核对。工作树上的变更可以通过 Git 查看和提交。
+
+项目可在 `docs/agents/governance.json` 声明现有落点。可选键 `rules`、`issueGuide`、`taskCard` 指向 Markdown 文件，`plans`、`research` 指向目录，`extra` 列出其他需要在面板可见的 Markdown 文件或目录。路径相对仓库根。默认正式方案用 Matt Pocock 的 `/to-spec` 写入 Issue，确认后按 `$mattpocock-skills:implement-spec` 推进实施与验收。协枢沿既有流程登记、派发和办理 PR。
+
 在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 
 ## 每次迭代的流程试验

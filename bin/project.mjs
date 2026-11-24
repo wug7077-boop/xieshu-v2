@@ -3,9 +3,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { isValidBranch, parseProject } from '../src/domain/project.mjs';
+import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
+import { applyDocumentGovernance, readDocumentGovernance } from '../src/control/document-governance.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 
@@ -20,6 +21,8 @@ const usage = `项目管理
   npm run project -- pause <owner/repo>
   npm run project -- issue-preview <owner/repo> <Issue 编号>
   npm run project -- issue-policy <owner/repo> required|off
+  npm run project -- governance <owner/repo>
+  npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>`;
@@ -133,6 +136,18 @@ try {
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
     print(await previewIssue(target, Number(third)));
+  }
+  else if (action === 'governance' || action === 'governance-apply') {
+    const apply = action === 'governance-apply';
+    if (!isValidRepository(target) || positionals.length !== (apply ? 4 : 2) ||
+        (apply && !/^[a-f0-9]{64}$/.test(fourth))) throw new Error(usage);
+    const store = openProjectStore(await projectStorePath(), {readOnly:true});
+    let registered;
+    try { registered = store.get(target); }
+    finally { store.close(); }
+    if (!registered) throw new Error('项目尚未登记');
+    print(apply ? await applyDocumentGovernance(registered, third, fourth) :
+      (await readDocumentGovernance(registered)).report);
   }
   else {
     if (positionals.length > 4) throw new Error(usage);

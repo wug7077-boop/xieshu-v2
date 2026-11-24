@@ -31,6 +31,8 @@ let planning = false;
 let operating = false;
 let approvedPlan;
 let operatorAction;
+let governanceRepository;
+let governanceRequest = 0;
 
 function add(parent, tag, value = '', className) {
   const node = document.createElement(tag);
@@ -203,6 +205,88 @@ function renderHealth(project, stale) {
     renderCheckEvidence(meta, check.evidence);
     badge(add(row, 'span'), statuses[check.status] ?? statuses.unknown);
   }
+}
+
+function showGovernance(report) {
+  const list = q('#governance-checks');
+  const plan = q('#governance-plan');
+  const attention = report.checks.filter(check => check.status !== 'ready').length;
+  q('#governance-status').textContent = attention ? attention + ' 项需处理' : '治理检查项齐全';
+  const labels = {ready:['已找到','pass'], missing:['待补齐','warn'], review:['人工核对','warn']};
+  for (const check of report.checks) {
+    const item = add(list,'li');
+    const facts = add(item,'div');
+    add(facts,'strong',check.name);
+    add(facts,'p',check.detail);
+    const source = add(facts,'div','','check-meta');
+    add(source,'code',check.path);
+    badge(add(item,'span'),labels[check.status] ?? statuses.unknown);
+  }
+  plan.hidden = false;
+  add(plan,'p',report.baseBranch + ' · ' + report.baseSha,'code');
+  const sourceLink = (parent,path,kind='blob') => {
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+    githubLink(parent,path,'https://github.com/' + report.repository + '/' + kind + '/' + report.baseSha + '/' + encoded);
+  };
+  if (report.resources.length) {
+    add(plan,'h4','主线资料');
+    for (const source of report.resources) {
+      const panel = add(plan,'details');
+      add(panel,'summary',source.name + ' · ' + source.path);
+      sourceLink(panel,source.path,source.kind==='directory'?'tree':'blob');
+      if (source.kind==='directory') {
+        const entries=add(panel,'ul');
+        for (const path of source.entries) sourceLink(add(entries,'li'),path);
+        add(panel,'p',source.total ? '共 ' + source.total + ' 个 Markdown 文件' : '该目录暂无 Markdown 文件','subtle');
+      } else {
+        add(panel,'pre',source.preview);
+        if (source.truncated) add(panel,'p','这里只显示开头，全文见文件链接。','subtle');
+      }
+    }
+  }
+  if (!report.changes.length) return;
+  add(plan,'h4','拟补齐文件');
+  for (const change of report.changes) {
+    const panel = add(plan,'details');
+    add(panel,'summary',(change.action === 'create' ? '新增 ' : '追加 ') + change.path);
+    add(panel,'pre',change.preview);
+  }
+  add(plan,'p','在同一基线的干净独立分支生成。把 /path/to/worktree 换成目标工作树。','subtle');
+  add(plan,'pre','npm run project -- governance-apply ' + report.repository + ' /path/to/worktree ' + report.id);
+}
+
+function renderGovernance(repository) {
+  if (governanceRepository === repository) return;
+  governanceRepository = repository;
+  governanceRequest++;
+  const status = q('#governance-status');
+  const button = q('#inspect-governance');
+  const list = q('#governance-checks');
+  const plan = q('#governance-plan');
+  const clear = () => {
+    list.replaceChildren();
+    plan.replaceChildren();
+    plan.hidden = true;
+  };
+  clear();
+  status.textContent = '检查目标分支上的规则、模板与任务卡。';
+  button.disabled = false;
+  button.onclick = async () => {
+    const current = ++governanceRequest;
+    clear();
+    button.disabled = true;
+    status.textContent = '正在读取目标分支…';
+    try {
+      const response = await fetch('api/governance?' + new URLSearchParams({repository}));
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      if (governanceRequest === current) showGovernance(result);
+    } catch (error) {
+      if (governanceRequest === current) status.textContent = error.message;
+    } finally {
+      if (governanceRequest === current) button.disabled = false;
+    }
+  };
 }
 
 function renderCheckEvidence(meta, evidence = {}) {
@@ -481,6 +565,7 @@ function renderDetail(row) {
     button.disabled = planning || scanning || reading;
   renderConfiguration(row);
   renderHealth(project, stale);
+  renderGovernance(repository);
   renderEvidence(project.evidence);
   renderActivity(outstanding, project);
 }

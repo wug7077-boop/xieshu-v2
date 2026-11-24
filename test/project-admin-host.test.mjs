@@ -61,6 +61,7 @@ test('loads project administration alone and retains both registrations across d
   const config = { repository: root, statePath };
   seed(statePath);
   const list = origin + mount + 'api/projects';
+  const governance = origin + mount + 'api/governance?repository=example%2Funknown';
   const legacyList = origin + legacy + 'api/projects';
   const oldDetail = origin + legacy + 'projects?repo=test%2Fdsh-tunnel-view';
   assert.equal(ctx.get('experimentRecords'), undefined);
@@ -69,6 +70,9 @@ test('loads project administration alone and retains both registrations across d
   const first = await ctx.plugin(projectAdmin, config);
   const home = await (await fetch(origin + mount)).text();
   assert.match(home, /项目接入/);
+  assert.match(home, /文档治理/);
+  assert.equal((await fetch(governance)).status, 422);
+  assert.equal((await fetch(governance, {method:'POST',headers:{Origin:origin}})).status, 405);
   assert.doesNotMatch(home, /href="\/xieshu\/experiments\/"/);
   assert.equal((await fetch(origin + mount + 'projects.css')).status, 200);
   assert.equal((await fetch(origin + mount + 'projects.js')).status, 200);
@@ -117,7 +121,7 @@ test('loads project administration alone and retains both registrations across d
   assert.match((await mismatch.json()).error, /仓库与原计划不符/);
 
   await first.dispose();
-  for (const url of [list, legacyList, oldDetail])
+  for (const url of [list, legacyList, oldDetail, governance])
     assert.equal((await fetch(url)).status, 404);
   await ctx.plugin(ExperimentRecords, { repository: temp, roots: [temp] });
   await ctx.plugin(workbench);

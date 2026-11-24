@@ -814,6 +814,22 @@ textarea.field {
   align-items: center;
   min-height: var(--tap);
 }
+.governance-plan {
+  padding: 0 var(--space-5) var(--space-5);
+  overflow-wrap: anywhere;
+}
+.governance-plan details {
+  margin: var(--space-2) 0;
+}
+.governance-plan pre {
+  padding: var(--space-3);
+  margin: var(--space-2) 0 var(--space-3);
+  background: var(--soft);
+  border: var(--hair) solid var(--line);
+  border-radius: var(--small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 660px) {
   .project-fields {
     grid-template-columns: minmax(0, 1fr);
