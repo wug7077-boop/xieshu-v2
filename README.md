@@ -224,6 +224,8 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 检查出改动后，点击「派 Agent 改造」并确认本次允许修改的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。也可独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
 
+原 Claude 会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
+
 ```sh
 npm run project -- governance owner/repo
 npm run project -- governance-apply owner/repo /path/to/worktree <完整计划ID>

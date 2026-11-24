@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { governanceTaskQueue, readGovernanceDispatch, startGovernanceDispatch } from '../../src/control/governance-dispatch.mjs';
+import { inspectOperations } from '../../src/control/project-health.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 
 const address = process.env.TEMPORAL_ADDRESS;
@@ -85,6 +86,13 @@ try {
     assert.deepEqual(counts,{create:1,recover:1,script:1,launch:1,reconcileLaunch:1});
     const after = await startGovernanceDispatch(repository,planId,baseSha,{...options,read:()=>assert.fail('不能重新核对原派发')});
     assert.equal(after.runId,first.runId);
+    const registry = openProjectStore(filename,{readOnly:true});
+    const rows = registry.operations(repository);
+    registry.close();
+    assert.equal(rows.length,1);
+    const [operation] = await inspectOperations(rows);
+    assert.equal(operation.state,'done');
+    assert.equal(operation.runId,first.runId);
     console.log(JSON.stringify({runId:first.runId,counts,result},null,2));
   });
 } finally {

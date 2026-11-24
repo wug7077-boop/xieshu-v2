@@ -34,7 +34,8 @@ export function governanceTask(project, planning, id) {
     '核对暂存和最终变更路径。确认无未提交改动后，在最终答复末行输出 XIESHU_CANDIDATE '+id+' <完整SHA>。',
   ].join('\n');
   return {id,planId:report.id,baseSha:report.baseSha,repository:report.repository,baseBranch:report.baseBranch,
-    repositoryId:project.repositoryId,branch:'xieshu/'+id,scriptPatch,scriptPaths,allowedPaths,prompt};
+    repositoryId:project.repositoryId,profileDigest:projectDigest(project.profile),branch:'xieshu/'+id,
+    scriptPatch,scriptPaths,allowedPaths,prompt};
 }
 
 async function usingClient(fn,address) {
