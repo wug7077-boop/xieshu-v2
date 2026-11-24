@@ -7,10 +7,17 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const prefix = 'xieshu-precommit-';
-const marker = 'xieshu-precommit-smoke-v1\n';
+const marker = 'xieshu-precommit-smoke-v2\n';
 const checkId = 'staged-diff';
+const rule = 'xieshu.stagedDiff';
 const hook = `#!/bin/sh
-exec git diff --cached --check --no-ext-diff --no-textconv --
+state=$(git config --worktree --get ${rule}) || exit 1
+case "$state" in
+  enabled) exec git diff --cached --check --no-ext-diff --no-textconv -- ;;
+  disabled) exit 0 ;;
+esac
+echo 'xieshu staged-diff: invalid rule state' >&2
+exit 1
 `;
 
 async function git(cwd, args, { missing = false } = {}) {
@@ -83,7 +90,10 @@ async function observe(fixture) {
   const { target, gitDir, common, directory, file } = fixture;
   const entries = await git(target, ['config', '--null', '--worktree', '--get-all', 'core.hooksPath'], { missing: true });
   const local = entries?.split('\0').slice(0, -1) ?? [];
+  const paths = await git(target, ['config', '--null', '--get-all', 'core.hooksPath'], { missing: true });
+  const configuredPaths = paths?.split('\0').slice(0, -1) ?? [];
   const configured = await git(target, ['config', '--show-scope', '--show-origin', '--get', 'core.hooksPath'], { missing: true });
+  const setting = await git(target, ['config', '--worktree', '--get', rule], { missing: true });
   const hooksPath = await git(target, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
   const info = await ifPresent(() => lstat(file));
   const owned = info?.isFile() && await readFile(file, 'utf8') === hook;
@@ -96,10 +106,12 @@ async function observe(fixture) {
       if (error.code !== 'EACCES') throw error;
     }
   }
-  const intended = local.includes(directory) ? 'enabled' : owned ? 'disabled' : 'uninstalled';
+  const intended = setting === undefined ? 'uninstalled'
+    : ['enabled', 'disabled'].includes(setting) ? setting : 'invalid';
   const selected = hooksPath === directory;
-  const effective = selected && owned && executable ? 'enabled'
-    : selected || intended === 'enabled' ? 'unavailable' : intended;
+  const installed = selected && owned && executable;
+  const effective = intended === 'uninstalled' && !selected ? 'uninstalled'
+    : installed && ['enabled', 'disabled'].includes(intended) ? intended : 'unavailable';
 
   const defaults = await ifPresent(() => readdir(path.join(common, 'hooks'))) ?? [];
   const existingHooks = defaults.filter(name => !name.endsWith('.sample')).sort();
@@ -109,7 +121,7 @@ async function observe(fixture) {
       configFile: path.join(gitDir, 'config.worktree'),
       hooksPath, hooksPathSetting: configured ?? null, existingHooks,
     },
-    local, configured, info, owned, executable,
+    local, configuredPaths, setting, info, owned, executable,
   };
 }
 
@@ -123,13 +135,12 @@ async function change(fixture, action) {
   }
   try {
     const current = await observe(fixture);
-    if (action !== 'disable' && current.info && !current.owned) {
-      throw new Error('现有 pre-commit 文件的内容不属于冒烟检查');
-    }
     if (action === 'enable') {
       const otherFiles = (await ifPresent(() => readdir(directory)))?.some(name => name !== 'pre-commit');
-      if (otherFiles || current.status.existingHooks.length || (current.configured !== undefined &&
-          (current.local.length !== 1 || current.local[0] !== directory || current.status.hooksPath !== directory))) {
+      const externalPath = current.configuredPaths.length &&
+        (current.configuredPaths.length !== 1 || current.local[0] !== directory ||
+          current.status.hooksPath !== directory);
+      if (otherFiles || (current.info && !current.owned) || current.status.existingHooks.length || externalPath) {
         throw new Error('检测到已有 hook 或 core.hooksPath，无法接管');
       }
       if (!current.executable) {
@@ -138,19 +149,23 @@ async function change(fixture, action) {
         await writeFile(staged, hook, { mode: 0o700, flag: 'wx' });
         await rename(staged, file);
       }
+      await git(target, ['config', '--worktree', '--replace-all', rule, 'enabled']);
       if (!current.local.includes(directory)) {
         await git(target, ['config', '--worktree', 'core.hooksPath', directory]);
+      }
+    } else if (action === 'disable') {
+      if (current.setting !== undefined) {
+        await git(target, ['config', '--worktree', '--replace-all', rule, 'disabled']);
       }
     } else {
       if (current.local.includes(directory)) {
         await git(target, ['config', '--worktree', '--fixed-value', '--unset-all', 'core.hooksPath', directory]);
       }
-      if (action === 'uninstall') {
-        if (current.owned) await unlink(file);
-        try { await rmdir(directory); }
-        catch (error) {
-          if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error;
-        }
+      if (current.setting !== undefined) await git(target, ['config', '--worktree', '--unset-all', rule]);
+      if (current.owned) await unlink(file);
+      try { await rmdir(directory); }
+      catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error;
       }
     }
     return (await observe(fixture)).status;

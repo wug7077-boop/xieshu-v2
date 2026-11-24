@@ -84,6 +84,34 @@ export function projectAdmin(config) {
   function badRequest(message) {
     throw Object.assign(new Error(message), { status: 400 });
   }
+  let smokeFixture;
+  let smokeBusy = false;
+  async function precommitSmoke(body) {
+    const action = body === undefined ? 'status' : body?.action;
+    if (body !== undefined && (!['init', 'enable', 'disable', 'uninstall'].includes(action) ||
+        Object.keys(body).length !== 1)) {
+      badRequest('提交前检查试验仅接受操作名称');
+    }
+    if (smokeBusy) {
+      throw Object.assign(new Error('提交前检查试验正在执行操作'), { status: 503 });
+    }
+    smokeBusy = true;
+    try {
+      if (action === 'init' && !smokeFixture) {
+        smokeFixture = await run(['precommit-smoke', 'init']);
+      }
+      if (!smokeFixture) {
+        if (action === 'status') return null;
+        badRequest('请先创建临时试验');
+      }
+      const command = action === 'init' ? 'status' : action;
+      const status = await run(['precommit-smoke', command, smokeFixture.root]);
+      return { target: smokeFixture.target, sibling: smokeFixture.sibling, status };
+    } finally {
+      smokeBusy = false;
+    }
+  }
+
   function validateRepository(repo) {
     if (
       typeof repo !== 'string' ||
@@ -154,5 +182,5 @@ export function projectAdmin(config) {
       if (planId !== null && !/^[a-f0-9]{64}$/.test(planId)) badRequest('治理计划 ID 无效');
       return run(['governance-progress',repo,...(planId ? [planId] : [])]).then(ensureWorker);
     },
-    governance: repository => run(['governance', validateRepository(repository)]), execute, dispose };
+    governance: repository => run(['governance', validateRepository(repository)]), execute, precommitSmoke, dispose };
 }

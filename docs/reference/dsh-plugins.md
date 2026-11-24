@@ -34,7 +34,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)[管理入口](../../bin/project.mjs)
 
-「提交前检查冒烟」提供本地复测命令。状态、启用、禁用和卸载由终端中的项目 CLI 办理，浏览器无需持有临时 fixture 路径或 Git 写入权限。[冒烟设计与复测](../explanation/design/precommit-smoke.md)
+「提交前检查试验」通过 `/xieshu/projects/api/precommit-smoke` 读取状态并办理创建、启用、禁用和卸载。写操作复用项目管理的同源 JSON 校验。插件实例保管自己创建的临时 fixture 路径，浏览器提交操作名称。插件停止时清除该关联，临时 Git 仓库供终端复测。[冒烟设计与复测](../explanation/design/precommit-smoke.md)
 
 文档治理标签页通过项目管理插件的只读入口预览同一份目录树、迁移状态和补丁。确认派发走已有本机项目操作入口，只提交仓库、计划 ID 和基线 SHA。控制端登记 Workflow，插件在需要时启动文档治理 Worker，通过只读回读刷新进度。卸载插件时停止 Worker，原任务历史仍由 Temporal 保存。[文档治理命令](../../README.md#文档治理检查与补齐)
 

@@ -19,9 +19,9 @@ const experimentLinks = `
         <a href="/xieshu/experiments/">固定试验</a>
         <a href="/xieshu/experiments/deliveries">真实交付</a>`;
 
-async function handleApi(req, res, origin, controller, json) {
+async function handleApi(req, res, origin, { read, execute }, json) {
   if (req.method === 'GET' || req.method === 'HEAD') {
-    return json(200, await controller.list());
+    return json(200, await read());
   }
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, HEAD, POST');
@@ -48,7 +48,7 @@ async function handleApi(req, res, origin, controller, json) {
   } catch {
     return json(400, { error: '项目草案格式错误' });
   }
-  return json(200, await controller.execute(body));
+  return json(200, await execute(body));
 }
 
 export function createHandler(origin, controller, experimentNavigation) {
@@ -80,7 +80,14 @@ export function createHandler(origin, controller, experimentNavigation) {
           ? pathname.slice(mount.length + 1)
           : undefined);
       if (route === 'api/projects')
-        return await handleApi(req, res, origin, controller, json);
+        return await handleApi(req, res, origin, { read: controller.list, execute: controller.execute }, json);
+      if (route === 'api/precommit-smoke') {
+        if (search) return json(400, { error: '提交前检查试验不接受查询参数' });
+        return await handleApi(req, res, origin, {
+          read: () => controller.precommitSmoke(),
+          execute: controller.precommitSmoke,
+        }, json);
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });

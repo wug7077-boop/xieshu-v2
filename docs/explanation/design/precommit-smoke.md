@@ -8,7 +8,20 @@
 - `core.hooksPath` 改变整个 hook 目录。pre-commit 提供迁移模式，运行旧 hook 并在卸载时复原。这个候选遇到现有 `core.hooksPath` 或默认目录里的非样例条目时拒绝启用，保留已有 hook 的执行。可以用 fixture 验证这项拒绝行为。 [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corehooksPath) · [pre-commit 迁移模式](https://pre-commit.com/#running-in-migration-mode)
 - 注册的 `staged-diff` 运行固定的 `git diff --cached --check --no-ext-diff --no-textconv --`，按 Git 的空白与冲突标记规则检查新增内容。Git 将实际提交索引传给 hook。检查退出非零会阻止提交。该门禁运行在客户端，可用 `git commit --no-verify` 跳过。 [git-diff](https://git-scm.com/docs/git-diff) · [githooks](https://git-scm.com/docs/githooks#_pre_commit)
 
+Codex 候选 `2a36f8b` 将操作限定在自己创建的 fixture，直接使用 Git 的暂存 diff 检查。Claude 候选 `5b315e9` 验证了工作台操作闭环和显式路径部分提交，其控制器可以接收普通工作树的绝对路径，控制端自行解析 diff 并可动态修改共享扩展。最终候选保留 Codex 的 fixture 和 Git 检查，加入工作台操作及部分提交验证，扩展仍只在新建 fixture 时设置。
+
 ## 操作与状态
+
+### 工作台
+
+1. 在协枢控制树用 `npm run workbench -- --profile project-admin` 启动项目管理，在「项目接入」展开「提交前检查试验」。
+2. 点击「创建临时试验」，再点击「启用检查」。页面展示 `staged-diff` 的配置意图、实际状态及目标树和对照树路径。
+3. 在终端按下方示例向目标树提交。可点击「禁用检查」重试同一暂存内容，再点击「启用检查」复测。对照树的提交行为不受影响。
+4. 点击「卸载检查」恢复目标树原有的 hook 查找行为。
+
+同一项目管理插件实例中的页面共用一个试验。服务端保管创建时取得的根路径，API 请求只接受操作名称。插件停止后会忘记本次路径，临时仓库仍留在磁盘，便于用 CLI 查看或复测。
+
+### CLI
 
 在协枢控制树运行以下命令。首次调用输出 fixture 的根路径、主树、目标树和另一棵 linked worktree。将 `root` 设为命令返回的原始绝对路径。CLI 隔离系统、全局和环境注入的 Git 配置。为使手动提交和状态使用相同的 Git 配置，请从未注入 Git 环境变量的普通终端运行，在演练子 shell 中设置示例中的变量。
 
@@ -34,12 +47,12 @@ node bin/project.mjs precommit-smoke enable "$root"
 node bin/project.mjs precommit-smoke uninstall "$root"
 ```
 
-`status` 可独立调用。目标树的私有 `core.hooksPath` 指向受管目录时，`intended` 为 `enabled`。私有配置未选择门禁、受管脚本仍存在时为 `disabled`，其余为 `uninstalled`。`effective` 另核对 Git 解析出的目录、脚本内容和执行权限。路径被覆盖或脚本缺失时可以看到 `enabled` 与 `unavailable` 的组合。该字段描述同一 fixture 环境中下一次普通提交会看到的配置。
+`status` 可独立调用。`intended` 取自目标树 `config.worktree` 中的 `xieshu.stagedDiff`。`effective` 另核对 Git 解析出的目录、脚本内容和执行权限。路径被覆盖或脚本缺失时可以看到 `enabled` 与 `unavailable` 的组合。状态描述同一 fixture 环境中下一次普通提交会看到的配置。
 
-禁用移除协枢写入的路径值，下一次提交回到原 hook 查找位置。重新启用前再次检查有无已有 hook。卸载还会移除协枢的脚本，保留其他 Git 设置和 hook。fixture 可留作复测，也可在演练结束后删除。
-
-「项目接入」页面提供命令入口提示。受管项目登记目前没有可用于可信绑定该检查的本地目标工作树，且 fixture 的绝对路径无需经浏览器传递。本轮用项目 CLI 的 JSON 展示状态与控制门禁。真实项目接入、旧 hook 串接和跨平台兼容性留待另行验证。
+首次启用安装 hook 并设置工作树私有的 `core.hooksPath`。禁用和再启用通过 Git 原子更新规则配置，下一次提交中同一个 hook 读取该值。再启用会重新核对已有 hook。卸载才移除协枢写入的路径值、规则配置和脚本，并恢复此前的 hook 查找位置。若安装期间另行加入默认目录中的 hook，卸载后 Git 才会重新查找该目录。此版 fixture 使用新标记，请重新创建临时试验来复测。
 
 ## 可复测证据
 
-运行 `node --test test/precommit-smoke.test.mjs`。测试使用实际 Git 仓库和提交，涵盖干净提交、新增空白与冲突标记的拒绝、仅未暂存内容有问题、禁用后放行与再启用后拒绝、主树与另一棵 linked worktree 的隔离、已有 hook 与配置值保留，以及安装漂移和卸载。拒绝用例同时核对 HEAD 和索引保持原样。
+运行 `node --test test/precommit-smoke.test.mjs test/project-admin-host.test.mjs`。在实际 Git 仓库验证干净提交、新增空白与冲突标记的拒绝、仅未暂存内容有问题、禁用后放行与再启用后拒绝、主树和另一棵 linked worktree 的隔离、已有 hook 与配置值保留、安装漂移和卸载。部分提交验证显式路径的改动，同时让其他已暂存内容留在原索引。拒绝用例核对 HEAD 和索引保持原样。宿主测试还验证请求带外部路径或跨源写入时被拒绝，以及插件重新装配后试验状态重置。已在 Orca 浏览器点击完成创建、启用、禁用、再启用和卸载，核对了页面状态。
+
+Linux 上使用 Git 2.43.0 验证。真实项目安装、旧 hook 串接和其他平台留待验证。此次变更只涉及临时客户端门禁，未运行交付实验。

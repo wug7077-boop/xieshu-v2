@@ -99,9 +99,9 @@ function announce(value, state = 'ok') {
   notice.hidden = !value;
 }
 
-async function request(body) {
+async function request(body, endpoint = 'api/projects') {
   const response = await fetch(
-    'api/projects',
+    endpoint,
     body
       ? {
           method: 'POST',
@@ -1095,3 +1095,66 @@ q('#copy-governance-prompt').onclick = async () => {
 };
 selectDetailTab(initialTab);
 void load();
+
+const smokePanel = q('#precommit-smoke');
+const smokeButtons = [...smokePanel.querySelectorAll('[data-smoke-action]')];
+const smokeLabels = {
+  uninstalled: '未安装',
+  enabled: '已启用',
+  disabled: '已禁用',
+  unavailable: '不可用',
+  invalid: '配置无效',
+};
+let smokeTrial = null;
+let smokeLoading = false;
+
+async function refreshSmoke(action) {
+  if (smokeLoading) return;
+  smokeLoading = true;
+  const notice = q('#smoke-notice');
+  for (const button of smokeButtons) button.disabled = true;
+  notice.hidden = false;
+  notice.dataset.state = 'ok';
+  notice.textContent = '正在读取试验状态…';
+  try {
+    const result = await request(action === 'status' ? undefined : { action }, 'api/precommit-smoke');
+    smokeTrial = result;
+    q('#smoke-report').hidden = !result;
+    if (result) {
+      const { check, intended, effective } = result.status;
+      q('#smoke-check').textContent = check;
+      q('#smoke-intended').textContent = smokeLabels[intended];
+      q('#smoke-effective').textContent = smokeLabels[effective];
+      q('#smoke-target').textContent = result.target;
+      q('#smoke-sibling').textContent = result.sibling;
+    }
+    notice.textContent = {
+      init: '临时试验已创建。',
+      enable: '启用操作已完成。',
+      disable: '禁用操作已完成。',
+      uninstall: '卸载操作已完成。',
+      status: result ? '状态已刷新。' : '请先创建临时试验。',
+    }[action];
+  } catch (error) {
+    notice.textContent = error.message || '无法读取提交前检查试验。';
+    notice.dataset.state = 'error';
+  } finally {
+    smokeLoading = false;
+    for (const button of smokeButtons) {
+      const command = button.dataset.smokeAction;
+      const status = smokeTrial?.status;
+      if (command === 'init') button.disabled = Boolean(smokeTrial);
+      else if (command !== 'status') {
+        button.disabled = !status || ((command === 'disable' || command === 'uninstall') &&
+          status.intended === 'uninstalled' && status.effective === 'uninstalled');
+      } else button.disabled = false;
+    }
+  }
+}
+
+for (const button of smokeButtons) {
+  button.onclick = () => void refreshSmoke(button.dataset.smokeAction);
+}
+smokePanel.addEventListener('toggle', () => {
+  if (smokePanel.open) void refreshSmoke('status');
+});

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -151,6 +152,129 @@ test('loads project administration alone and retains both registrations across d
   await combined.dispose();
   assert.equal((await fetch(list)).status, 404);
   assert.equal((await fetch(origin + legacy)).status, 200);
+});
+
+test('project administration operates only its own fixture and toggles real Git commits', async (t) => {
+  const { ctx, origin, temp } = await host(t);
+  const config = { repository: root, statePath: path.join(temp, 'unused.sqlite') };
+  const instance = await ctx.plugin(projectAdmin, config);
+  const endpoint = origin + mount + 'api/precommit-smoke';
+  const post = (body, headers = { Origin: origin }) => fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  const change = async action => {
+    const response = await post({ action });
+    const result = await response.json();
+    assert.equal(response.status, 200, result?.error);
+    return result;
+  };
+  const page = await (await fetch(origin + mount)).text();
+  assert.match(page, /提交前检查试验/);
+  for (const action of ['init', 'status', 'enable', 'disable', 'uninstall']) {
+    assert.match(page, new RegExp(`data-smoke-action="${action}"`));
+  }
+  assert.equal(await (await fetch(endpoint)).json(), null);
+  assert.equal((await post({ action: 'init' }, {})).status, 403);
+  assert.equal((await post({ action: 'init' }, { Origin: 'https://example.invalid' })).status, 403);
+  assert.equal((await post({ action: 'enable' })).status, 400);
+  assert.equal((await post({ action: 'init', root: temp })).status, 400);
+  assert.equal((await fetch(endpoint + '?root=' + encodeURIComponent(temp))).status, 400);
+  assert.equal(await (await fetch(endpoint)).json(), null);
+
+  const initial = await change('init');
+  const { target, sibling } = initial;
+  const fixtureRoot = path.dirname(target);
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  assert.deepEqual(await change('init'), initial);
+  assert.deepEqual(await (await fetch(endpoint)).json(), initial);
+  for (const action of ['enable', 'disable', 'uninstall']) {
+    assert.equal((await post({ action, worktree: root })).status, 400);
+  }
+  assert.deepEqual(await (await fetch(endpoint)).json(), initial);
+
+  const gitEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  const git = (cwd, ...args) => spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+  const ok = (cwd, ...args) => {
+    const result = git(cwd, ...args);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return result.stdout.trim();
+  };
+  const stage = async (cwd, name, contents) => {
+    await writeFile(path.join(cwd, name), contents);
+    ok(cwd, 'add', '--', name);
+  };
+  const blocked = (diagnostic, ...paths) => {
+    const head = ok(target, 'rev-parse', 'HEAD');
+    const index = ok(target, 'write-tree');
+    const result = git(target, 'commit', '-m', 'rejected', ...paths);
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    assert.match(result.stdout + result.stderr, diagnostic);
+    assert.equal(ok(target, 'rev-parse', 'HEAD'), head);
+    assert.equal(ok(target, 'write-tree'), index);
+  };
+  const expectState = (report, state) =>
+    assert.deepEqual([report.status.check, report.status.intended, report.status.effective],
+      ['staged-diff', state, state]);
+
+  expectState(initial, 'uninstalled');
+  const enabled = await change('enable');
+  expectState(enabled, 'enabled');
+  const installedHook = path.join(enabled.status.hooksPath, 'pre-commit');
+  const hookBefore = await readFile(installedHook, 'utf8');
+  await stage(target, 'part.txt', 'clean\n');
+  await stage(target, 'keep.txt', 'clean\n');
+  await writeFile(path.join(target, 'part.txt'), 'bad unstaged \n');
+  ok(target, 'commit', '-m', 'only unstaged content is bad');
+  assert.equal(ok(target, 'show', 'HEAD:part.txt'), 'clean');
+  assert.equal(await readFile(path.join(target, 'part.txt'), 'utf8'), 'bad unstaged \n');
+
+  await stage(target, 'keep.txt', 'stay staged \n');
+  blocked(/trailing whitespace/);
+  await writeFile(path.join(target, 'part.txt'), 'clean partial\n');
+  ok(target, 'commit', '-m', 'clean explicit path', '--', 'part.txt');
+  assert.equal(ok(target, 'diff', '--cached', '--name-only'), 'keep.txt');
+  await writeFile(path.join(target, 'part.txt'), 'bad partial \n');
+  blocked(/part\.txt:1: trailing whitespace/, '--', 'part.txt');
+
+  const disabled = await change('disable');
+  expectState(disabled, 'disabled');
+  assert.equal(disabled.status.hooksPathSetting, enabled.status.hooksPathSetting);
+  assert.equal(await readFile(installedHook, 'utf8'), hookBefore);
+  ok(target, 'commit', '-m', 'disabled accepts staged whitespace');
+  const reenabled = await change('enable');
+  expectState(reenabled, 'enabled');
+  assert.equal(reenabled.status.hooksPathSetting, enabled.status.hooksPathSetting);
+  await stage(target, 'conflict.txt', '<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> other\n');
+  blocked(/leftover conflict marker/);
+  await stage(sibling, 'bad.txt', 'bad sibling \n');
+  ok(sibling, 'commit', '-m', 'sibling accepts bad staged diff');
+
+  const uninstalled = await change('uninstall');
+  expectState(uninstalled, 'uninstalled');
+  assert.equal(uninstalled.status.hooksPathSetting, null);
+  await assert.rejects(readFile(installedHook), { code: 'ENOENT' });
+  ok(target, 'commit', '-m', 'uninstalled accepts staged conflict marker');
+  await mkdir(uninstalled.status.hooksPath, { recursive: true });
+  const externalHook = path.join(uninstalled.status.hooksPath, 'commit-msg');
+  const externalContents = '#!/bin/sh\necho fixture-existing-hook >&2\nexit 1\n';
+  await writeFile(externalHook, externalContents, { mode: 0o700 });
+  const refused = await post({ action: 'enable' });
+  assert.equal(refused.status, 422);
+  assert.match((await refused.json()).error, /已有 hook/);
+  assert.equal(await readFile(externalHook, 'utf8'), externalContents);
+  blocked(/fixture-existing-hook/, '--allow-empty');
+
+  await instance.dispose();
+  assert.equal((await fetch(endpoint)).status, 404);
+  await ctx.plugin(projectAdmin, config);
+  assert.equal(await (await fetch(endpoint)).json(), null);
+  await assert.rejects(readFile(config.statePath), { code: 'ENOENT' });
 });
 
 async function untilFile(pathname) {

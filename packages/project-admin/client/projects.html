@@ -35,10 +35,24 @@
           </button>
         </div>
       </div>
-      <details>
-        <summary>提交前检查冒烟</summary>
-        <p>在协枢控制树运行 <code>node bin/project.mjs precommit-smoke init</code>，创建临时 Git fixture。</p>
-        <p>运行 <code>node bin/project.mjs precommit-smoke status &lt;fixture 路径&gt;</code> 查看配置意图和实际状态。启用、禁用和卸载也在终端操作。</p>
+      <details class="card precommit-smoke" id="precommit-smoke">
+        <summary>提交前检查试验</summary>
+        <p>在临时 Git 工作树中试验客户端检查。启用后，在目标树提交以触发检查。</p>
+        <div class="actions">
+          <button type="button" class="btn primary" data-smoke-action="init">创建临时试验</button>
+          <button type="button" class="btn" data-smoke-action="status">刷新状态</button>
+          <button type="button" class="btn" data-smoke-action="enable" disabled>启用检查</button>
+          <button type="button" class="btn" data-smoke-action="disable" disabled>禁用检查</button>
+          <button type="button" class="btn" data-smoke-action="uninstall" disabled>卸载检查</button>
+        </div>
+        <p role="status" class="notice" id="smoke-notice" hidden></p>
+        <dl class="properties" id="smoke-report" hidden>
+          <div><dt>注册检查</dt><dd id="smoke-check"></dd></div>
+          <div><dt>配置意图</dt><dd id="smoke-intended"></dd></div>
+          <div><dt>实际状态</dt><dd id="smoke-effective"></dd></div>
+          <div><dt>目标工作树</dt><dd><code id="smoke-target"></code></dd></div>
+          <div><dt>对照工作树</dt><dd><code id="smoke-sibling"></code></dd></div>
+        </dl>
       </details>
       <p class="notice" role="status" id="notice">读取项目状态…</p>
       <section id="workspace" hidden>
