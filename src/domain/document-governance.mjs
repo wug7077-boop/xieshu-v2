@@ -57,6 +57,7 @@ const legacyDirectories = new Map([
 const canonical = new Set(layout.map(([path])=>path));
 const topics = new Set(layout.filter(([, ,kind])=>kind==='directory').map(([path])=>path)
   .filter(path=>!['docs','docs/agents'].includes(path)));
+const scaffold = [...topics].filter(path=>![...topics].some(child=>child.startsWith(path+'/')));
 const document = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
 const dedicated = /^(?:README|AGENTS|CLAUDE|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|LICENSE|COPYING|NOTICE|CHANGELOG)(?:\.\w+)?$/i;
 const templatePath = /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/i;
@@ -111,7 +112,7 @@ function governanceRules() {
     '## 固定目录', '',
     ...layout.filter(([path])=>path!=='docs' && path!==governance).map(([path,name])=>'- '+path+' · '+name), '',
     '每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。', '',
-    '目录按实际内容创建。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。', '',
+    '固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。', '',
     '先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。', '',
   ].join('\n');
 }
@@ -274,7 +275,9 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     if (typeof text !== 'string') continue;
     const path = moves.get(from) ?? from;
     let after = document.test(from) ? rewriteReferences(text,from,path,treePaths,moves) : text;
-    if (path===governance) after = after.replace('，沿用现有目录。','，按本页固定目录归档。');
+    if (path===governance) after = after
+      .replace('，沿用现有目录。','，按本页固定目录归档。')
+      .replace('目录按实际内容创建。','固定文档目录随改造建立，文档按实际需要写入。');
     proposed.set(path,after);
     if (path !== from || after !== text) {
       const record = {path,from,before:text,after,action:path===from?'update':'move'};
@@ -323,12 +326,16 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
       ].join('\n')),'补齐本地 tracker 的固定落点。');
     }
   }
-  if (tracker === 'github' && treePaths.has('.scratch')) {
-    conflict('.scratch','GitHub tracker 下发现跟踪中的本地任务目录。请核对内容并确认工单迁移或历史归档。');
+  for (const directory of tracker==='local' ? [...scaffold,'.scratch'] : scaffold) {
+    if (treePaths.has(directory) || destinations.has(directory)) continue;
+    if ([...destinations].some(path=>path.startsWith(directory+'/'))) continue;
+    const path = directory+'/.gitkeep';
+    if (!hasSpace(path)) conflict(directory,'目录落点被占用。');
+    else edit(path,'','建立固定目录。');
   }
   if (tracker === 'local') {
     for (const [path,type] of treePaths) {
-      if (type==='blob' && path.startsWith('.scratch/') &&
+      if (type==='blob' && path.startsWith('.scratch/') && posix.basename(path)!=='.gitkeep' &&
           !/^\.scratch\/[^/]+\/(?:spec\.md|map\.md|issues\/\d{2,}-[^/]+\.md|research\/[^/]+\.md)$/.test(path)) {
         conflict('.scratch','本地任务文件的路径不符合 tracker 约定，请核对后迁至标准位置。',path);
       }
@@ -360,17 +367,18 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     const existing = treePaths.get(path);
     const inside = candidate => candidate === path || candidate.startsWith(path+'/');
     const related = changes.filter(change=>inside(change.path));
+    const applicable = (kind!=='github' || tracker==='github') && (kind!=='local' || tracker==='local');
     if (kind === 'required' && !related.length && !files.get(path)?.trim()) {
       conflict(path,path==='README.md'?'缺少项目目标和用法，需要维护者提供实际内容。':'固定约定为空或无法读取。');
     }
-    if (kind !== 'required' && kind !== 'optional' && existing && existing !== 'tree') conflict(path,'应为目录，现有路径被占用。');
-    const status = checks.some(check=>inside(check.path) && check.status==='conflict') ? 'conflict' :
-      kind === 'github' && tracker !== 'github' || kind === 'local' && tracker !== 'local' ? 'inapplicable' :
+    if (applicable && kind !== 'required' && kind !== 'optional' && existing && existing !== 'tree') conflict(path,'应为目录，现有路径被占用。');
+    const status = !applicable ? 'inapplicable' :
+      checks.some(check=>inside(check.path) && check.status==='conflict') ? 'conflict' :
       related.some(change=>change.action==='move') ? 'move' :
       related.length ? 'missing' : existing ? 'ready' :
       kind === 'github' || kind === 'required' ? 'missing' : 'optional';
     resources.push({name,path,status,
-      entries:existing==='tree' ? [...treePaths].filter(([entry,type])=>entry.startsWith(path+'/') && type==='blob').map(([entry])=>entry).sort().slice(0,24) : [],
+      entries:existing==='tree' ? [...treePaths].filter(([entry,type])=>entry.startsWith(path+'/') && type==='blob' && posix.basename(entry)!=='.gitkeep').map(([entry])=>entry).sort().slice(0,24) : [],
       preview:files.get(path)?.slice(0,16_000) ?? null,exists:Boolean(existing),directory:kind!=='optional' && kind!=='required'});
   }
   for (const path of templates) {

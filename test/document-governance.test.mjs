@@ -60,13 +60,17 @@ test('fixed layout migrates existing files and links in a checked separate workt
   await file('docs/plans/route.md','# Scope\n\n[规则]: ../../GOVERNANCE.md\n');
   await file('notes/补充 说明.md','# 其他管理资料');
   await file('licenses/SeedThree.txt','Third-party license\n');
+  await file('.scratch/old/notes.md','# 旧 tracker 保留资料\n');
   await file('docs/agents/governance.json',JSON.stringify({rules:'GOVERNANCE.md',plans:'notes'}));
   commit();
   const {report}=await readDocumentGovernance(project,options);
   assert.equal(report.blocked,false);
   assert.deepEqual((await readLocalDocumentGovernance(repo)).report,report);
   assert.ok(report.resources.some(node=>node.path==='docs/document-governance.md'&&node.status==='move'));
-  assert.ok(report.resources.some(node=>node.path==='docs/tutorials'&&node.status==='optional'));
+  assert.ok(report.resources.some(node=>node.path==='docs/tutorials'&&node.status==='missing'));
+  assert.ok(report.resources.some(node=>node.path==='.scratch'&&node.status==='inapplicable'));
+  assert.ok(report.changes.some(change=>change.path==='docs/tutorials/.gitkeep'));
+  assert.ok(!report.changes.some(change=>change.from.startsWith('.scratch')));
   const moved=report.changes.find(change=>change.from==='GOVERNANCE.md');
   assert.equal(moved.path,'docs/document-governance.md');
   assert.ok(moved.preview.includes('](../README.md)'));
@@ -89,6 +93,7 @@ test('fixed layout migrates existing files and links in a checked separate workt
   const design=await readFile(path.join(checkout,'docs/explanation/design/route.md'),'utf8');
   assert.ok(design.includes('[规则]: ../../document-governance.md'));
   assert.equal(await readFile(path.join(checkout,'docs/other/notes/补充 说明.md'),'utf8'),'# 其他管理资料');
+  assert.equal(await readFile(path.join(checkout,'docs/explanation/research/.gitkeep'),'utf8'),'');
   const template=await readFile(path.join(checkout,'.github/ISSUE_TEMPLATE/delivery.md'),'utf8');
   const body=template.replace(/^(## .+)$/gm,'$1\n测试字段');
   assert.ok(issueCard(repository,1,{title:'测试规格',body}).scope);
