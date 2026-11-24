@@ -2,7 +2,7 @@
 // Simulated Orca transport. Actual Git operations and resource claims happen outside this shim.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const root = process.env.SLICE_TRIAL_DIR;
@@ -28,6 +28,15 @@ if (verb === 'api' && issue !== undefined && subcommand === '--hostname' && args
   record({action: 'issue-read', issue});
   process.stdout.write(JSON.stringify({...text, number: issue, state: 'open',
     html_url: 'https://github.com/' + repo.projectId.slice(7) + '/issues/' + issue}));
+} else if (verb === 'api' && issue !== undefined && args[1] ===
+    'repos/' + repo.projectId.slice(7) + '/contents/docs/plan.md?ref=' + '1'.repeat(40)) {
+  record({action: 'plan-read', ref: args[1]});
+  const file = path.join(root, 'design.json');
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Not Found (HTTP 404)\n');
+    process.exit(1);
+  }
+  process.stdout.write(readFileSync(file, 'utf8'));
 } else if (verb === 'repo' && subcommand === 'list') {
   send({repos: [repo], truncated: false});
 } else if (verb === 'worktree' && subcommand === 'show' && tree) {

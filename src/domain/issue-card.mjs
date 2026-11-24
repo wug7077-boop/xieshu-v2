@@ -1,0 +1,100 @@
+import { createHash } from 'node:crypto';
+
+const headings = new Map([
+  ['目标', 'goal'], ['problem statement', 'goal'], ['goal', 'goal'],
+  ['范围', 'scope'], ['implementation decisions', 'scope'], ['scope', 'scope'],
+  ['验收条件', 'acceptance'], ['testing decisions', 'acceptance'], ['acceptance criteria', 'acceptance'],
+  ['方案', 'solution'], ['solution', 'solution'],
+  ['方案文档', 'document'], ['design document', 'document'],
+]);
+const required = [['goal', '目标'], ['scope', '范围'], ['acceptance', '验收条件']];
+export const acceptanceId = /^AC[1-9]\d*$/;
+
+function issueSections(body) {
+  const sections = new Map();
+  let current;
+  let fence;
+  const markdown = typeof body === 'string' ? body : '';
+  for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const delimiter = /^ {0,3}(~{3,}|\x60{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) fence = undefined;
+      continue;
+    }
+    if (delimiter) {
+      fence = delimiter[1];
+      continue;
+    }
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (heading) {
+      const key = headings.get(heading[2].toLowerCase());
+      if (key || !current || heading[1].length <= current.level) {
+        current = key ? {key, level: heading[1].length} : undefined;
+        if (current && sections.has(key)) throw new Error('工单包含重复的段落：' + heading[2]);
+        if (current) sections.set(key, []);
+        continue;
+      }
+    }
+    if (current) sections.get(current.key).push(line);
+  }
+  return Object.fromEntries([...sections].map(([key, lines]) => {
+    const meaningful = lines.some(line => !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
+    return [key, meaningful ? lines.join('\n').trim() : ''];
+  }));
+}
+
+function parsePlanLink(repository, text) {
+  const url = /^\[[^\]\n]+\]\(([^()\s]+)\)$/.exec(text)?.[1] ?? text;
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/([0-9a-f]{40})\/([^?#\s]+)$/.exec(url);
+  const invalid = () => new Error('方案文档需要一条本项目 GitHub 文件永久链接，含完整提交 SHA 和文件路径');
+  if (!match || match[1].toLowerCase() !== repository.toLowerCase()) throw invalid();
+  let segments;
+  try { segments = match[3].split('/').map(decodeURIComponent); }
+  catch { throw invalid(); }
+  if (segments.some(part => !part || part === '.' || part === '..' || /[/\\\x00-\x1f\x7f]/.test(part))) throw invalid();
+  return {commit: match[2], path: segments.join('/'),
+    url: 'https://github.com/' + repository + '/blob/' + match[2] + '/' + segments.map(encodeURIComponent).join('/')};
+}
+
+export function issueRevision(issue) {
+  return createHash('sha256').update(JSON.stringify(issue)).digest('hex');
+}
+
+export function issueCard(repository, number, issue) {
+  const sections = issueSections(issue.body);
+  const missing = required.filter(([key]) => !sections[key]).map(([, label]) => label);
+  if (missing.length) throw new Error('工单缺少：' + missing.join('、'));
+  const acceptance = {};
+  for (const line of sections.acceptance.split('\n')) {
+    const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?(AC[1-9]\d*)(?:[：:]|\s+-)\s*(\S.*)$/.exec(line);
+    if (!item) continue;
+    if (Object.hasOwn(acceptance, item[1])) throw new Error('工单包含重复验收项：' + item[1]);
+    acceptance[item[1]] = item[2].trim();
+  }
+  return {url: 'https://github.com/' + repository + '/issues/' + number, title: issue.title, revision: issueRevision(issue),
+    goal: sections.goal, scope: sections.scope, acceptance: sections.acceptance, acceptanceItems: acceptance,
+    ...(sections.solution && {solution: sections.solution}),
+    ...(Object.hasOwn(sections, 'document') && {document: parsePlanLink(repository, sections.document)})};
+}
+
+export function sliceIssueAcceptance(card, plans) {
+  for (const {id, acceptanceIds} of plans.values()) {
+    if (!acceptanceIds?.length || acceptanceIds.some(key => !Object.hasOwn(card.acceptanceItems, key))) {
+      throw new Error('切片 ' + id + ' 必须引用父工单中存在的验收项编号');
+    }
+  }
+  return Object.fromEntries([...plans].map(([id, {acceptanceIds}]) => [id, acceptanceIds]));
+}
+
+export function issueCardBrief(card, acceptanceIds) {
+  if (!card) return [];
+  const items = acceptanceIds?.map(id => id + '：' + card.acceptanceItems[id]).join('\n') ?? card.acceptance;
+  return [
+    '以下为登记时固定的工单资料，执行范围以操作员确认的简报和允许路径为准。',
+    '工单版本 ' + card.revision,
+    ...(card.document ? ['独立方案 ' + card.document.url] : []),
+    '目标\n' + card.goal,
+    ...(acceptanceIds ? [] : ['范围\n' + card.scope, ...(card.solution ? ['方案\n' + card.solution] : [])]),
+    '验收条件\n' + items,
+  ];
+}

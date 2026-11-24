@@ -72,6 +72,7 @@ if (path.basename(process.argv[1]) === 'git') {
     if (number === 404) { process.stderr.write('HTTP 404: Not Found\n'); process.exit(1); }
     if (![17, 18, 19, 20].includes(number)) throw Error('Unknown fixture issue');
     send({ number, state: number === 18 ? 'closed' : 'open', title: 'Verify existing issue binding', html_url: 'https://github.com/' + (number === 20 ? 'different/repo' : repository) + '/issues/' + number,
+      ...(existsSync(path.join(root, 'issue-body.md')) && {body: readFileSync(path.join(root, 'issue-body.md'), 'utf8')}),
       ...(number === 19 ? { pull_request: {} } : {}) });
   } else throw Error('Unexpected gh request: ' + endpoint);
 } else if (verb === 'repo' && args[0] === 'list') {

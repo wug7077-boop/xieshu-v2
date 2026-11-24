@@ -1,5 +1,6 @@
 import { temporalTimeline } from './delivery-event.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
+import { issueCardEvidence } from './live-issue-card.mjs';
 
 const activities = new Map([
   ['planIssueWorkspace', '核对工单与建树计划'],
@@ -43,7 +44,8 @@ export function registrationEvents(history, input, decode) {
     const schedule = event.activityTaskScheduledEventAttributes;
     if (event.eventId === '1' || event.eventId === 1) {
       add(event, '登记 GitHub 工单', '已记录', '该仓库的工单已在 Temporal 登记，后续启动按同一任务查回。',
-        { workflowType: 'issueTaskIntake', repository: input.repository, issue: input.issue, targetBranch: input.baseBranch, phase: 'registered' }, 'completed');
+        { workflowType: 'issueTaskIntake', repository: input.repository, issue: input.issue, targetBranch: input.baseBranch, phase: 'registered',
+          ...issueCardEvidence(input.issueCard) }, 'completed');
       continue;
     }
     if (schedule && activities.has(schedule.activityType?.name)) {

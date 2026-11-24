@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { projectTemporalEventEvidence, temporalTimeline } from './delivery-event.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
+import { issueCardEvidence } from './live-issue-card.mjs';
 
 export const sliceCollectionType = 'parallelSliceCollection';
 export const sliceCollectionQueue = id => 'xieshu-v2-slice-collection/' + id;
@@ -68,7 +69,9 @@ export function sliceCollectionInput(input) {
   const {workflowId, repository, issue, issueRevision} = input;
   if (!issueSliceSource(repository, workflowId, issue) ||
       (issue === undefined ? issueRevision !== undefined : !matches(issueRevision, hash))) return null;
+  const card = issue !== undefined && input.issueCard?.revision === issueRevision ? issueCardEvidence(input.issueCard) : {};
   return { workflowId, repository, ...(issue !== undefined && {issue, issueRevision}),
+    ...card,
     slices: input.slices.map(slice => select(slice, sliceKeys)) };
 }
 
@@ -111,7 +114,8 @@ export function sliceCollectionProjection(history, input, decode) {
       add(event, '登记双切片父任务', '已登记', 'Temporal 已登记两个独立工作树和各自的起始提交。',
         { phase: 'collecting-candidates', sliceCount: input.slices.length },
         { layer: 'engine', input: { workflowType: sliceCollectionType, repository: input.repository,
-          ...(input.issue !== undefined && {issue: input.issue, issueRevision: input.issueRevision}) } });
+          ...(input.issue !== undefined && {issue: input.issue, issueRevision: input.issueRevision}),
+          ...(input.planCommit && {planCommit: input.planCommit, planPath: input.planPath}) } });
       continue;
     }
     const scheduled = event.activityTaskScheduledEventAttributes;

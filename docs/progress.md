@@ -2,6 +2,37 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](architecture.md#旧仓仍可复用的业务规则)。
 
+## 从 Issue 追溯开工方案 · 固定试验与试点判据
+
+已登记到[待开发的流程产品债](product-flows.md#待开发的流程产品债)。主线 `2cd7573` 的隔离试验中，仅有标题的工单仍会触发建树和启动会话。原型加上检查后，缺验收条件的夹具工单在登记前被拒。补齐后创建一棵树、启动一个会话，登记事件 #1 和任务简报记录工单版本与验收项。试验使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 由夹具提供响应。原型、传输账本及历史保存在共享 Git 目录的 `issue-readiness-evidence/2cd7573-4ivWPh/`。
+
+候选 `801779841d4303109d2a088a7c8cf288b9dcfbc8` 在可信项目清单显式启用 `issueAdmission: "required"` 后，对新登记检查目标、范围和验收条件。独立方案用本仓完整提交的文件永久链接，经只读核对后记录提交、路径和 blob SHA。Temporal 登记保留任务卡，Orca 首发简报引用这份快照。双切片各引用分配到的验收项，继续使用操作员确认的允许路径。
+
+| 针对性试验 | 实测结果 |
+| --- | --- |
+| 单 Issue · 正文短方案 | 主线同类缺项工单在登记 #1 被接收。候选启用准入后首次差异在登记前，拒绝缺项，Temporal 登记、建树和启动会话均为 0。补齐后各创建一次。修改在线 Issue 并重启 Worker，仍使用登记 Run `01a20b0d-e3bf-78f7-aac0-9c38825fce8e` 的事件 #1 和原简报，沿原子 Run 到已发布的 PR #37。 |
+| 单 Issue · 双切片共用独立方案 | 指向可变分支的链接、不可读的固定文件和引用不存在验收项的切片均在登记前被拒。通过后在父 Run `01a20b0d-d714-78f3-9de8-a0625d7be98e` 的 #1 保留唯一方案版本。A 和 B 的简报各自包含 AC1 或 AC2。改写在线 Issue、撤下方案夹具并重启，原 Run 收齐两个候选（#108），两条会话各启动一次。 |
+| 既有登记续办 | 登记开始时未启用准入，重启前切换为启用。续办沿原登记 Run `01a20b0d-da60-7843-9181-ba924e897ef0` 推进，建树和启动仍各一次。 |
+| 两种发布方式 | 启用准入后，分开发布 Run `01a20b11-8ecf-72ed-aa7e-6d72cc0c454f` 回读两个合并回执，合成发布 Run `01a20b11-7cd6-7b3f-b1f1-f38a09ea0a35` 回读一个。两组均在 #20 完成，父单仍开放，原件见 `split-delivery/` 和 `combined-delivery/`。 |
+
+本轮使用真实 CLI、Git 和 Temporal，GitHub 和 Orca 响应由夹具提供。共享 Git 目录下的 `issue-plan-evidence/8017798-VhM3by/` 保存原始记录。单任务见 `single/parent-history.json`、`single/original-brief.json`，双切片见 `slices/history.json`、`slices/slice-briefs.json`，两组各有工作台只读回读 `workbench-event-1.json`。复跑使用 `XIESHU_ISSUE_ADMISSION_TRIAL=1` 执行[单任务夹具](../test/integration/issue-intake.mjs)，或同时设 `XIESHU_ISSUE_SLICE_TRIAL=1` 执行[双切片夹具](../test/integration/slice-collection.mjs)。旧登记续办使用 `XIESHU_ISSUE_ADMISSION_TRIAL=resume-legacy`。
+
+标准对照轮次 `2026-11-24T00-56-15-543Z-82248ba7` 以 `2cd75737f4d85c37004a5b0c8d99c9429e012f1f` 为基准。两侧的 16 个既有场景均通过，业务轨迹一致，首次差异均为空。清单和报告在 `comparison/manifest.json` 与 `comparison/report.html`。同一功能候选通过 249 项单测、12 项集成检查和架构检查。
+
+试点准备阶段用既有 Issue #16 核对 Matt Pocock 工单写法及固定提交的文件回读，结果保存在 `pilot-read-only.json`。[既有试点 Issue #16](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/16)
+
+真实受管项目试点使用控制端 `cd20cabd4bd94d756685424fa6c73531b3c8186b`，在 `wug7077-boop/xieshu-v2-pilot` 从 Issue #18 启动 Claude。登记 Run `01a20b26-76ca-75ce-abcf-56281422e4d7` 的 #1 固定工单版本 `407d2042393ac8e6125e2d9499915a51dd215dfec7930d611198a9c20c26c150` 和 `c9920bf0ee131047cfcb9d3fe040b1e7e2569906` 的 `sum.mjs`。#7 的首发简报包含该版本、方案链接和三个验收项。交付 Run `01a20b26-956b-7a48-a1c4-fd24ae949e93` 的 #78 发布 PR #19，候选 `622437c8e36bf5ebdedff9b60d6026a56e75119e` 仅修改 `test/sum-all.test.mjs`。GitHub `candidate-test` 通过 26 项测试，#101 回读通过。
+
+在等待批准时重启 Worker，登记和交付 Run 均沿用原 ID，登记事件 #1 回读一致。Temporal 各调度一次建树、推送和发布，GitHub 按原分支只回查到一个 PR。[Issue #18](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/18) · [PR #19](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/19) · [候选 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45304785711/job/138145843578) · [登记 #1](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-76ca-75ce-abcf-56281422e4d7&event=1) · [CI #101](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-956b-7a48-a1c4-fd24ae949e93&event=101)
+
+原交付 Run 在 #108 接受绑定 PR #19 和完整候选的批准，复核后只调度一次合并，在 #117 回读合并提交 `1c4f9f0f6d231e6e1fc17e0cb4688267f72c66db`，#121 完成批准请求，#122 返回 `merged`。原登记 Run 也完成。GitHub 独立回读确认 Issue #18 随合并关闭，合并提交包含获批候选，在该提交运行 `node --test` 共 26 项通过。实单原件在 `~/.local/state/xieshu/v2-issue-plan-overflow-01/evidence/`，最终索引为 `signoff.json`。[合并回执 #117](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-956b-7a48-a1c4-fd24ae949e93&event=117) · [GitHub 合并提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/1c4f9f0f6d231e6e1fc17e0cb4688267f72c66db)
+
+| 验证结果 | 下一步 |
+| --- | --- |
+| 固定试验覆盖缺项拒绝和双切片分配，真实试点覆盖工作流续办、候选 CI、合并与工单关闭 | 当前已满足。后续在受管项目的接入流程评估如何预览项目现有工单格式，以及启用、停用和卸载时如何沿用已登记任务的规则。 |
+| 已有模板内容齐全，却因标题或格式被误拒 | 先按已有模板补字段映射，在报告中观察误判，复验通过后再扩大启用范围。 |
+| 方案或验收项在开工后漂移，或重启后不能回读原版本 | 优先修复版本绑定与恢复，复验原 Run 和原任务卡后再扩大试点。 |
+
 ## 从一张 GitHub Issue 交付 · 真实单 PR 与双切片对照 · 2026-11-23
 
 按 Matt Pocock 的 Spec 结构发布真实试点 Issue #16，用 `npm run task -- --issue 16 profiles/pilot.json` 开工。Orca 为工单创建独立工作树并绑定 Claude。原交付 Run 取得候选 `a0d025fdc93cc21ff78a558c957b73cabd5a908b`（#62），发布 PR #17，确认 `candidate-test` 通过（#101），接收针对该候选的人工批准（#108）并复核 CI（#111）。GitHub 回执（#117）确认合入 `main`，合并提交为 `c9920bf0ee131047cfcb9d3fe040b1e7e2569906`。GitHub 独立回读 Issue 已关闭，合并后的文件树与候选相同，22 项测试通过。[Issue #16](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/16) · [PR #17](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/17) · [候选 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45173198817) · [原 Run](http://127.0.0.1:4398/xieshu/experiments/deliveries?delivery=issue-16-92b0b9f36b8964236635f136&runId=01a20857-db49-7120-be37-52831326a9f5&event=117)

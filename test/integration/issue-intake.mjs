@@ -90,7 +90,9 @@ async function trial() {
   await git(checkout, 'update-ref', 'refs/remotes/origin/main', initialHead);
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
-  await writeFile(profile, JSON.stringify({ repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'] }));
+  const checksAdmission = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
+  await writeFile(profile, JSON.stringify({ repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
+    ...(checksAdmission && {issueAdmission: 'required'}) }));
   await Promise.all(['gh', 'orca', 'git'].map(async name => {
     const file = path.join(bin, name);
     await copyFile(new URL('./issue-intake-transport.mjs', import.meta.url), file);
@@ -142,6 +144,15 @@ async function trial() {
   }
   assert.equal((await trace()).filter(row => row.action === 'create-request').length, 0);
   assert.deepEqual((await trace()).filter(row => row.action === 'read-issue').map(row => row.number), [404, 18, 19, 20]);
+  if (checksAdmission) {
+    const incomplete = launch(17, 'incomplete.log');
+    await until('the incomplete issue refusal', () => incomplete.exitCode !== null, 30_000);
+    assert.notEqual(incomplete.exitCode, 0);
+    assert.match(await readFile(path.join(output, 'incomplete.log'), 'utf8'), /缺少.*目标.*范围.*验收条件/);
+    assert.deepEqual(await executions(client), []);
+    assert.equal((await trace()).filter(row => row.action === 'create-request' || row.action === 'agent-launch-request').length, 0);
+    await writeFile(path.join(root, 'issue-body.md'), '## Problem Statement\nKeep the original intake\n## Implementation Decisions\nChange example.mjs only\n## Testing Decisions\n- AC1: published PR targets the original issue\n## Solution\nUse the existing adapter');
+  }
   const first = launch(17, 'first.log');
   const concurrent = launch(17, 'concurrent.log');
   // Both OS processes start before a response can reach either Worker.
@@ -156,6 +167,11 @@ async function trial() {
   assert.equal(attached[0].registration, attached[1].registration);
   const before = await executions(client);
   await Promise.all([killGroup(first), killGroup(concurrent)]);
+  if (checksAdmission) await writeFile(path.join(root, 'issue-body.md'), 'Edited after registration. This version lacks the required sections.');
+  if (process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'resume-legacy') {
+    const priorProfile = JSON.parse(await readFile(profile, 'utf8'));
+    await writeFile(profile, JSON.stringify({...priorProfile, issueAdmission: 'required'}));
+  }
   await rm(path.join(root, 'hold-response'));
   launch(17, 'restarted.log');
   // A missed heartbeat expires the single-attempt launch after the owning Worker dies.
@@ -194,6 +210,23 @@ async function trial() {
   });
   const history = await handle.fetchHistory();
   const parentHistory = await client.workflow.getHandle(registration.id, registration.runId).fetchHistory();
+  if (checksAdmission) {
+    const registrationInput = JSON.parse(Buffer.from(parentHistory.events[0].workflowExecutionStartedEventAttributes.input.payloads[0].data).toString());
+    assert.match(registrationInput.issueCard.revision, /^[a-f0-9]{64}$/);
+    assert.match(ref.prompt, /Keep the original intake/);
+    assert.match(ref.prompt, /published PR targets the original issue/);
+    assert.ok(ref.prompt.includes(registrationInput.issueCard.revision));
+    assert.doesNotMatch(ref.prompt, /Edited after registration/);
+    await json('issue-card.json', registrationInput.issueCard);
+    await json('original-brief.json', {prompt: ref.prompt});
+    const {createLiveDeliverySource} = await import('../../packages/experiment-records/src/live-deliveries.mjs');
+    const view = createLiveDeliverySource({address});
+    try {
+      const event = await view.event(child.id, '1', registration.runId);
+      assert.equal(event.fields.issueRevision, registrationInput.issueCard.revision);
+      await json('workbench-event-1.json', event);
+    } finally { await view.close(); }
+  }
   const ledger = await trace();
   assert.equal(ledger.filter(row => row.action === 'create-request').length, 1);
   assert.equal(ledger.filter(row => row.action === 'tree-and-session-created').length, 1);

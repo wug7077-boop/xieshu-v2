@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { check, command, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
+import { issueCardBrief } from '../domain/issue-card.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
-export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle }, { run = command } = {}) {
+export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
   const baseSha = (await run('git', ['rev-parse', '--verify', baseRef + '^{commit}'], repo.path)).trim();
@@ -15,7 +16,9 @@ export async function planIssueWorktree({ repository, issue, baseBranch, workflo
   const issueUrl = `https://github.com/${repository}/issues/${issue}`;
   const prompt = [
     `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
-    `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
+    issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
+      : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
+    ...issueCardBrief(issueCard),
     '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
     `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
   ].join('\n');

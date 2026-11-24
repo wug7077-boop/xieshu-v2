@@ -10,8 +10,9 @@ import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { sliceActivities } from '../agents/slice-activities.mjs';
 import { parseProject, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
+import { issueRevision, sliceIssueAcceptance } from '../domain/issue-card.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
-import { openIssue } from '../github/api.mjs';
+import { readIssueForIntake } from './issue-admission.mjs';
 import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 
@@ -70,7 +71,12 @@ export async function runSlices(args, {issue} = {}) {
         existing = client.workflow.getHandle(workflowId, runId);
       } catch (error) {
         if (!(error instanceof WorkflowNotFoundError)) throw error;
-        configured.request.issueRevision = digest(await openIssue(configured.project.repository, issue, {verifyRepository: true}));
+        const {observed, card} = await readIssueForIntake(configured.project, issue);
+        configured.request.issueRevision = issueRevision(observed);
+        if (card) {
+          configured.request.issueCard = card;
+          configured.request.issueAcceptance = sliceIssueAcceptance(card, configured.plans);
+        }
       }
     }
     if (!existing) await admit();
@@ -89,7 +95,13 @@ export async function runSlices(args, {issue} = {}) {
     const original = payload && JSON.parse(Buffer.from(payload).toString());
     if (issue !== undefined) {
       if (start?.workflowType?.name !== 'parallelSliceCollection') throw new Error('该工单已登记为单 PR 任务，请沿原工单入口续办');
-      configured.request.issueRevision ??= original?.issueRevision;
+      if (existing) {
+        configured.request.issueRevision = original?.issueRevision;
+        if (original?.issueCard) {
+          configured.request.issueCard = original.issueCard;
+          configured.request.issueAcceptance = sliceIssueAcceptance(original.issueCard, configured.plans);
+        }
+      }
       if (!/^[a-f0-9]{64}$/.test(configured.request.issueRevision ?? '')) {
         throw new Error('工单登记缺少已确认的工单版本摘要');
       }
