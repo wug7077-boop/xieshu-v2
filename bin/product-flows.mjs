@@ -2,8 +2,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
-const source = new URL('../docs/product-flows.json', import.meta.url);
-const document = new URL('../docs/product-flows.md', import.meta.url);
+const source = new URL('../docs/reference/product-flows.json', import.meta.url);
+const document = new URL('../docs/reference/product-flows.md', import.meta.url);
 const shaPattern = /^[a-f0-9]{40}$/;
 const repositoryPattern = /^[A-Za-z0-9][\w-]*\/[A-Za-z0-9_.-]+$/;
 const runPattern = /^[1-9]\d*-[1-9]\d*$/;
@@ -53,7 +53,7 @@ function render(manifest, metadata, repository, run) {
 
   const row = values => '| ' + values.join(' | ') + ' |';
   return [
-    '<!-- 从已归档的试验清单与 docs/product-flows.json 自动生成 -->',
+    '<!-- 从已归档的试验清单与 docs/reference/product-flows.json 自动生成 -->',
     '# 协枢 V2 产品流程与待开发项',
     '',
     `依据主线提交 \`${candidate}\` 的试验记录，${count} 个主编号、${scenarios.length} 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]`,
@@ -71,7 +71,7 @@ function render(manifest, metadata, repository, run) {
     ...debtRows.map(row),
     '',
     `[archive]: ${repositoryUrl}/blob/experiment-history/runs/${candidate}/${run}/manifest.json`,
-    `[latest]: ${repositoryUrl}/blob/experiment-history/docs/product-flows.md`,
+    `[latest]: ${repositoryUrl}/blob/experiment-history/docs/reference/product-flows.md`,
     '',
   ].join('\n');
 }

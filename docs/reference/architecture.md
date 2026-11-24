@@ -1,12 +1,12 @@
 # 三层职责和迁移边界
 
-本页维护 V2 架构约定与可复用的 V1 规则。职责或实现边界改变时，随代码更新对应条目。验收结果和待办由[实施进度](progress.md)维护，早期选型依据见[重设计原提案](history/redesign-proposal.md)。
+本页维护 V2 架构约定与可复用的 V1 规则。职责或实现边界改变时，随代码更新对应条目。验收结果和待办由[实施进度](../other/progress.md)维护，早期选型依据见[重设计原提案](../history/redesign-proposal.md)。
 
 ## 技术栈与架构约束
 
 V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Workflow 与 Activity**。**DSH 与 Cordis** 为需要宿主的能力装配插件。新增能力按下表确定归属，同一任务由一个 Workflow 推进。
 
-运行环境采用 Node.js 和 npm workspaces。CLI、适配器及领域模块使用 JavaScript ES 模块，Workflow 使用 TypeScript 和 Temporal TypeScript SDK。根包要求 Node.js 24 及以上，工作台插件要求 24.9 及以上。依赖版本以包清单和锁文件为准，DSH 宿主兼容版本以插件包的 `engines.dsh` 和 peer 依赖为准。[根包清单](../package.json) · [依赖锁](../package-lock.json) · [工作台插件清单](../packages/experiment-workbench/package.json)
+运行环境采用 Node.js 和 npm workspaces。CLI、适配器及领域模块使用 JavaScript ES 模块，Workflow 使用 TypeScript 和 Temporal TypeScript SDK。根包要求 Node.js 24 及以上，工作台插件要求 24.9 及以上。依赖版本以包清单和锁文件为准，DSH 宿主兼容版本以插件包的 `engines.dsh` 和 peer 依赖为准。[根包清单](../../package.json) · [依赖锁](../../package-lock.json) · [工作台插件清单](../../packages/experiment-workbench/package.json)
 
 | 层 | 谁持有事实 | 协枢的职责 |
 |---|---|---|
@@ -18,7 +18,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 当前复用 Orca，首个实际任务确需脱离 Orca 运行时再评估 ACP。产品仓库维护一套构建和 CI。v1 继续服务已有任务，本仓库独立发布；每个任务只有一个控制写入的工作流。
 
-每次合并均以仓库、PR 和候选对应的人工决定为准。运行 `npm test` 会重放脱敏的 78 事件历史，验证既有工作流的兼容性。[回归测试](../test/replay-history.test.mjs) · [首轮验收记录](history/single-pr-pilot.md)
+每次合并均以仓库、PR 和候选对应的人工决定为准。运行 `npm test` 会重放脱敏的 78 事件历史，验证既有工作流的兼容性。[回归测试](../../test/replay-history.test.mjs) · [首轮验收记录](../history/single-pr-pilot.md)
 
 ## 三层怎样协作
 
@@ -39,7 +39,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 | 批准后的 CI 复核 | 已接受的批准 Update 持有仓库、PR、完整 SHA 与决定 ID。读到同一候选的 CI 仍待定，Temporal 用定时器等待并只读复核。若合并适配器在发送 PUT 前再次读到待定，它向 Workflow 返回明确的写入前结果，也走这条等待路径。CI 失败或候选变化使原批准转人工。 |
 | 合并回执不明 | 原 Run 保存已接受的决定 ID、仓库、目标分支、PR 和完整候选 SHA。合并 Activity 禁用自动重试。只有适配器明确报告检查待定且尚未发送 PUT 时，才可在复核通过后再次调度。PUT 回执不明时，通过只读 Activity 核对原 PR。证据不足时保持等待，绑定一致且已合并时以 GitHub 的合并 SHA 完成原批准请求，冲突转人工。 |
 
-这些接缝可沿单 PR 工作流逐步核对。切片派发代际、lead 交接及通用信箱契约的目标设计保存在原提案中。[会话适配器](../src/agents/orca.mjs) · [单 PR 工作流](../src/engine/auto-workflow.ts) · [重设计原提案](history/redesign-proposal.md)
+这些接缝可沿单 PR 工作流逐步核对。切片派发代际、lead 交接及通用信箱契约的目标设计保存在原提案中。[会话适配器](../../src/agents/orca.mjs) · [单 PR 工作流](../../src/engine/auto-workflow.ts) · [重设计原提案](../history/redesign-proposal.md)
 
 分开发布的返修沿用原单 PR 子 Run。模式层从原收集 Run 取得切片路径证据，把失败反馈交给原工作树的持有会话。领域层核对会话、写入权、失败 SHA 的祖先关系以及相对当前目标分支的路径范围。引擎层保留原 PR、返修回报和批准，Worker 从原子 Run 的历史恢复新候选资格。合并仍要求新完整 SHA 的检查和独立批准。
 
@@ -53,9 +53,9 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。插件落点、服务注入、资源释放和配置验证见 [DSH 开发架构](dsh-plugins.md)。
 
-交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过必需的记录服务回读结果。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../bin/run-task.mjs) · [试验入口](../bin/experiment.mjs) · [工作台启动试验](../packages/experiment-runner/package.json)
+交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过必需的记录服务回读结果。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../../bin/run-task.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
 
-真实交付结束后，工作台通过同一个记录服务读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。此只读入口可在交付 Worker、Temporal 和 Orca 会话结束后使用。批准与合并仍由绑定任务的 Workflow 处理。[真实交付观察入口](../README.md#试验可视化工作台)
+真实交付结束后，工作台通过同一个记录服务读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。此只读入口可在交付 Worker、Temporal 和 Orca 会话结束后使用。批准与合并仍由绑定任务的 Workflow 处理。[真实交付观察入口](../../README.md#试验可视化工作台)
 
 ## 模块依赖约束
 
@@ -67,9 +67,9 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 | 交付、试验与观察 | 两个 CLI 可脱离 DSH 运行。观察配置只装配读取与展示能力，试验配置可经启动服务运行固定试验。真实交付的写操作由绑定任务的 Workflow 执行 | 在真实交付事件路由接受批准、重发或合并 | 直接运行 CLI，离线回读已签收事件，验证事件路由对 POST 返回 405 |
 | DSH 插件 | 需用 profile 独立选择、替换或启停的能力由插件提供。共享的轨迹投影留在普通包，页面折叠留在前端 | 为一个只供页面使用的显示函数注册常驻服务，或在插件卸载时改变真实任务状态 | 在宿主中装配、释放并重新装配，核对路由与资源生命周期 |
 
-可信清单读取器解析配置和目标工作树的真实路径，并验证二者隔离，再把文件内容交给 `parseProject`。领域规则单独加载时只需要显式数据和确定性计算，如 `projectDigest` 的 SHA-256。[控制端读取器](../src/control/read-project.mjs) · [领域规则](../src/domain/project.mjs)
+可信清单读取器解析配置和目标工作树的真实路径，并验证二者隔离，再把文件内容交给 `parseProject`。领域规则单独加载时只需要显式数据和确定性计算，如 `projectDigest` 的 SHA-256。[控制端读取器](../../src/control/read-project.mjs) · [领域规则](../../src/domain/project.mjs)
 
-每个 PR 运行 `npm run check:architecture`。检查覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现、只读记录服务到试验启动或交付写入，以及 CI 全景插件到交付适配器或仓库写入通道。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../.dependency-cruiser.cjs) · [越界反例](../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
+每个 PR 运行 `npm run check:architecture`。检查覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现、只读记录服务到试验启动或交付写入，以及 CI 全景插件到交付适配器或仓库写入通道。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../../.dependency-cruiser.cjs) · [越界反例](../../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
 
 ## 旧仓仍可复用的业务规则
 
@@ -77,12 +77,12 @@ V1 保存了已经在交付中使用的规则和对应测试。表中旧仓链�
 
 | 业务问题 | V1 可以复用什么 | V2 已覆盖什么，哪里还需要它 |
 |---|---|---|
-| 计划改版后，原批准还适用吗？ | 方案与任务卡用 tracker 提交和内容摘要固定。办理动作前核对决定的阶段、范围及候选。[方案规范](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/development/plan-spec.md) · [决定测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-decision.test.mjs) | V2 已固定项目清单摘要，影子回放可判定计划拒绝后等待新决定。完整的计划修订、逐卡授权和工单回链仍可沿用 V1 规则。[项目清单](../src/domain/project.mjs) · [影子规则](../src/domain/shadow.mjs) |
-| 交班后谁有权继续？ | 协调者派发、lead 接管。应用动作前由当前身份回读，核对动作与授权范围。[编排规则](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/delivery-flow/src/orchestration.mjs) · [编排回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-orchestration.test.mjs) | [V1 影子规则](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/delivery-flow/src/shadow.mjs)及其[拒绝用例](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-v2-policy.test.mjs)已迁入 V2，在影子模式检查旧摘要、角色和派发代际。现行产品交付使用一个绑定的执行会话。扩展到 lead 更换和多切片时，可从 V1 的拒绝路径提取验收例。[策略回归](../test/policy.test.mjs) |
-| 两个任务能否写同一棵工作树？ | 准备阶段核对原生身份、父树与目标提交；执行侧保留工作区写入归属信息。[工作区准备](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/orca-workspaces/src/prepare.mjs) · [写入占用测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/writer-claims.test.mjs) | V2 在单 PR 路径上回读仓库、分支、HEAD、工作区和会话绑定。跨主题资源端的原子排他与接管仍是多切片阶段的验收项。[候选适配器](../src/agents/orca.mjs) |
-| 新提交能否沿用旧 CI 或合并许可？ | PR 门禁将检查、人工决定与候选对应；处理前回读目标。[旧 PR 门禁](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/scripts/delivery-pr-gate.mjs) · [门禁回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/pr-gate.test.mjs) | V2 已实现仓库、PR、精确 SHA、检查和批准一致才准入，合并时传期望 SHA。扩展 review 或其他托管端时可继续复用旧门禁用例。[候选规则](../src/domain/shadow.mjs) · [GitHub 活动](../src/github/activities.mjs) |
-| 哪份“通过”可以作为证据？ | 验证器绑定 PR、head/base 和受信配置，验收用例覆盖来源漂移与伪造通过回执。[固定验证器](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/twin-quality/src/native-gate.mjs) · [验证器回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/native-gate.test.mjs) | V2 已核对 GitHub workflow、候选 SHA、PR、分支和指定 job。需要本地可信检查时，复用旧仓的验证器版本和回执来源校验。[现行 CI 核对](../src/github/activities.mjs) |
-| 外部写入丢了响应，是否可以重发？ | 保存原操作与待办，按原身份核对结果。重启恢复和并发认领都有现成用例。[旧续办实现](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/continuations/src/runtime.mjs) · [续办回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-continuation.test.mjs) | V2 反馈发送已使用稳定操作键，结果不明时转待核对。在反馈回执丢失的固定场景中，夹具运行此适配器，记录模拟传输次数，重启 Worker 后查询状态并沿原操作键回读原会话。[Orca 发送](../src/agents/orca.mjs) · [工作流处置](../src/engine/auto-workflow.ts) |
-| PR 合并后，什么能证明验收完成？ | 按任务卡逐项核对 AC 与证据；分别记录 PR 合入、目标环境生效和用户收口。[旧交付约定](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/development/delivery-flow.md) · [验收保存测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/task-acceptance-save.test.mjs) · [外部观察测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-observations.test.mjs) | 当前 V2 单 PR 工作流可确认 `merged`。产品需要宣称部署、生效或跨切片验收时，应接入相应环境及 AC 的证据来源。[工作流](../src/engine/auto-workflow.ts) |
+| 计划改版后，原批准还适用吗？ | 方案与任务卡用 tracker 提交和内容摘要固定。办理动作前核对决定的阶段、范围及候选。[方案规范](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/development/plan-spec.md) · [决定测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-decision.test.mjs) | V2 已固定项目清单摘要，影子回放可判定计划拒绝后等待新决定。完整的计划修订、逐卡授权和工单回链仍可沿用 V1 规则。[项目清单](../../src/domain/project.mjs) · [影子规则](../../src/domain/shadow.mjs) |
+| 交班后谁有权继续？ | 协调者派发、lead 接管。应用动作前由当前身份回读，核对动作与授权范围。[编排规则](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/delivery-flow/src/orchestration.mjs) · [编排回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-orchestration.test.mjs) | [V1 影子规则](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/delivery-flow/src/shadow.mjs)及其[拒绝用例](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-v2-policy.test.mjs)已迁入 V2，在影子模式检查旧摘要、角色和派发代际。现行产品交付使用一个绑定的执行会话。扩展到 lead 更换和多切片时，可从 V1 的拒绝路径提取验收例。[策略回归](../../test/policy.test.mjs) |
+| 两个任务能否写同一棵工作树？ | 准备阶段核对原生身份、父树与目标提交；执行侧保留工作区写入归属信息。[工作区准备](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/orca-workspaces/src/prepare.mjs) · [写入占用测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/writer-claims.test.mjs) | V2 在单 PR 路径上回读仓库、分支、HEAD、工作区和会话绑定。跨主题资源端的原子排他与接管仍是多切片阶段的验收项。[候选适配器](../../src/agents/orca.mjs) |
+| 新提交能否沿用旧 CI 或合并许可？ | PR 门禁将检查、人工决定与候选对应；处理前回读目标。[旧 PR 门禁](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/scripts/delivery-pr-gate.mjs) · [门禁回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/pr-gate.test.mjs) | V2 已实现仓库、PR、精确 SHA、检查和批准一致才准入，合并时传期望 SHA。扩展 review 或其他托管端时可继续复用旧门禁用例。[候选规则](../../src/domain/shadow.mjs) · [GitHub 活动](../../src/github/activities.mjs) |
+| 哪份“通过”可以作为证据？ | 验证器绑定 PR、head/base 和受信配置，验收用例覆盖来源漂移与伪造通过回执。[固定验证器](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/twin-quality/src/native-gate.mjs) · [验证器回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/native-gate.test.mjs) | V2 已核对 GitHub workflow、候选 SHA、PR、分支和指定 job。需要本地可信检查时，复用旧仓的验证器版本和回执来源校验。[现行 CI 核对](../../src/github/activities.mjs) |
+| 外部写入丢了响应，是否可以重发？ | 保存原操作与待办，按原身份核对结果。重启恢复和并发认领都有现成用例。[旧续办实现](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/packages/continuations/src/runtime.mjs) · [续办回归](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-continuation.test.mjs) | V2 反馈发送已使用稳定操作键，结果不明时转待核对。在反馈回执丢失的固定场景中，夹具运行此适配器，记录模拟传输次数，重启 Worker 后查询状态并沿原操作键回读原会话。[Orca 发送](../../src/agents/orca.mjs) · [工作流处置](../../src/engine/auto-workflow.ts) |
+| PR 合并后，什么能证明验收完成？ | 按任务卡逐项核对 AC 与证据；分别记录 PR 合入、目标环境生效和用户收口。[旧交付约定](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/development/delivery-flow.md) · [验收保存测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/task-acceptance-save.test.mjs) · [外部观察测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-observations.test.mjs) | 当前 V2 单 PR 工作流可确认 `merged`。产品需要宣称部署、生效或跨切片验收时，应接入相应环境及 AC 的证据来源。[工作流](../../src/engine/auto-workflow.ts) |
 
 迁移一条规则时，将对应的 V1 实例和反例带入 V2 试验，给出预期处置、实际返回及证据位置。工作流状态和等待交给 Temporal；Orca、Git 和 GitHub 继续持有各自的外部事实。这样可以复用旧仓积累的业务判断，同时让 V2 保持一个推进同一任务的写入者。

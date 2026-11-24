@@ -1,6 +1,6 @@
 # 协枢 v2 三层重设计方案
 
-> 历史提案，迁自 V1 工作区的 `docs/research/2026-11-21-xieshu-v2-architecture.md`。下文保留当时的取舍、拟议接口和四阶段出口。旧仓代码链接固定在试点提交 `31836ad6`。该提交保存了提案正文，工作区版另补了 r007 记录的引用。[V1 提案存档](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/research/2026-11-21-xieshu-v2-architecture.md)。当前产品边界和交付证据见[架构](../architecture.md)与[实施进度](../progress.md)。
+> 历史提案，迁自 V1 工作区的 `docs/research/2026-11-21-xieshu-v2-architecture.md`。下文保留当时的取舍、拟议接口和四阶段出口。旧仓代码链接固定在试点提交 `31836ad6`。该提交保存了提案正文，工作区版另补了 r007 记录的引用。[V1 提案存档](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/research/2026-11-21-xieshu-v2-architecture.md)。当前产品边界和交付证据见[架构](../reference/architecture.md)与[实施进度](../other/progress.md)。
 
 2026-11-21 · 架构提案。取样基线为本地 `main@93971e167` 和当前工作区内的 P1/P2 演练修订。文中的 v2 接口都是拟议契约。
 

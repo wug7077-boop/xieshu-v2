@@ -225,8 +225,8 @@ function rewriteReferences(text, from, to, treePaths, moves) {
   const links = text.replace(/(\]\(<?|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]+<?)([^\s)>\n]+)/gm,
     (_,open,target)=>open+relocate(target));
   if (from.startsWith('docs/history/')) return links;
-  return links.replace(/\x60([^\x60\r\n]+)\x60/g, (match,path)=>
-    moves.has(path) ? '\x60'+moves.get(path)+'\x60' : match);
+  return links.replace(/\x60([^\x60\r\n#?]+)([?#][^\x60\r\n]*)?\x60/g, (match,path,suffix='')=>
+    moves.has(path) ? '\x60'+moves.get(path)+suffix+'\x60' : match);
 }
 
 function append(text, addition) {

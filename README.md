@@ -12,13 +12,13 @@
 | 产品迭代 | 用同一组场景运行两个已提交的产品版本，模式层、领域层或引擎层的哪一步最先不同？人和 agent 能否从同一记录核对输入、判断、输出与事件号？ |
 | 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于观察在途任务的等待状态，回看会话、候选、批准与合并证据。真实交付由操作员通过交付 CLI 执行。 |
 
-本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 保留业务规则、反例和既有任务。S12 已覆盖本机同一工作树的写入排他。父任务派发多个切片和 lead 更换按后续阶段分别验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/architecture.md)
+本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 保留业务规则、反例和既有任务。S12 已覆盖本机同一工作树的写入排他。父任务派发多个切片和 lead 更换按后续阶段分别验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/reference/architecture.md)
 
 ## 方案与进度
 
-- 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/dsh-plugins.md)。
-- [当前实施进度](docs/progress.md)列出已验收的产品基线、真实试点、自动归档和下一项建议。
-- [技术栈与架构约束](docs/architecture.md#技术栈与架构约束)规定运行环境、三层职责和 DSH 装配边界，并索引可复用的 V1 业务规则。
+- 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
+- [当前实施进度](docs/other/progress.md)列出已验收的产品基线、真实试点、自动归档和下一项建议。
+- [技术栈与架构约束](docs/reference/architecture.md#技术栈与架构约束)规定运行环境、三层职责和 DSH 装配边界，并索引可复用的 V1 业务规则。
 - [三层重设计原提案](docs/history/redesign-proposal.md)保留选型依据、上游代码和四阶段验收条件。[首个单 PR 试点](docs/history/single-pr-pilot.md)和[流程调试模块评估](docs/history/flow-debug-assessment.md)记录了最初的实测与设计取舍。
 
 ## 开发与验证
@@ -299,4 +299,4 @@ npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:
 
 已签收的任务来自当前版本的 `docs/history/*-signoff.json`。同一 Workflow 在列表中占一行，同一 Run 已有归档时优先使用签收证据。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 
-`npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/architecture.md#dsh-插件装配)
+`npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/reference/architecture.md#dsh-插件装配)
