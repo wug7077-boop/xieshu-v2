@@ -19,7 +19,11 @@
 
 标准对照轮次 `2026-11-24T00-56-15-543Z-82248ba7` 以 `2cd75737f4d85c37004a5b0c8d99c9429e012f1f` 为基准。两侧的 16 个既有场景均通过，业务轨迹一致，首次差异均为空。清单和报告在 `comparison/manifest.json` 与 `comparison/report.html`。同一功能候选通过 249 项单测、12 项集成检查和架构检查。
 
-试点准备已从 GitHub 只读回查。既有试点 Issue #16 的 Matt Pocock 工单可解析出 AC1 至 AC3，同仓按完整 SHA 可回读示例文件。结果保存在 `pilot-read-only.json`。两个候选受管仓当前均无开放工单，真实试点待选单。[既有试点 Issue #16](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/16)
+试点准备阶段用既有 Issue #16 核对 Matt Pocock 工单写法及固定提交的文件回读，结果保存在 `pilot-read-only.json`。[既有试点 Issue #16](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/16)
+
+真实受管项目试点使用控制端 `cd20cabd4bd94d756685424fa6c73531b3c8186b`，在 `wug7077-boop/xieshu-v2-pilot` 从 Issue #18 启动 Claude。登记 Run `01a20b26-76ca-75ce-abcf-56281422e4d7` 的 #1 固定工单版本 `407d2042393ac8e6125e2d9499915a51dd215dfec7930d611198a9c20c26c150` 和 `c9920bf0ee131047cfcb9d3fe040b1e7e2569906` 的 `sum.mjs`。#7 的首发简报包含该版本、方案链接和三个验收项。交付 Run `01a20b26-956b-7a48-a1c4-fd24ae949e93` 的 #78 发布 PR #19，候选 `622437c8e36bf5ebdedff9b60d6026a56e75119e` 仅修改 `test/sum-all.test.mjs`。GitHub `candidate-test` 通过 26 项测试，#101 回读通过。
+
+在等待批准时重启 Worker，登记和交付 Run 均沿用原 ID，登记事件 #1 回读一致。Temporal 各调度一次建树、推送和发布，GitHub 按原分支只回查到一个 PR。实单原件在 `~/.local/state/xieshu/v2-issue-plan-overflow-01/evidence/`，索引为 `candidate-signoff.json`。当前等待合并批准。[Issue #18](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/18) · [PR #19](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/19) · [候选 CI](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/45304785711/job/138145843578) · [登记 #1](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-76ca-75ce-abcf-56281422e4d7&event=1) · [CI #101](http://127.0.0.1:4406/xieshu/experiments/deliveries?delivery=issue-18-92b0b9f36b8964236635f136&runId=01a20b26-956b-7a48-a1c4-fd24ae949e93&event=101)
 
 | 验证结果 | 下一步 |
 | --- | --- |
