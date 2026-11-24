@@ -1,0 +1,556 @@
+/* 工作台外壳：四个页面共用的样式令牌、左侧导航和通用控件。
+   页面自己的样式表在本文件之后加载，用同一组令牌补充页面特有的样式。 */
+:root {
+  color-scheme: light;
+  --bg: #f4f6f3;
+  --surface: #fff;
+  --soft: #f6f8f6;
+  --soft-2: #edf1ee;
+  --ink: #1f3129;
+  --text: #3b4e44;
+  --muted: #6a7c72;
+  --faint: #98a89f;
+  --line: #e1e8e3;
+  --line-strong: #c7d3cb;
+  --accent: #2a6350;
+  --accent-hover: #22503f;
+  --accent-soft: #e7f1eb;
+  --accent-ring: #b9d4c6;
+  --link: #2b6a55;
+  --ok: #27664a;
+  --ok-bg: #e4f1e8;
+  --info: #345e77;
+  --info-bg: #e8eef5;
+  --wait: #83591a;
+  --wait-bg: #f9efd7;
+  --bad: #a33a31;
+  --bad-bg: #fbeae8;
+  --neutral: #55685e;
+  --neutral-bg: #edf1ee;
+  --focus: #d99a2b;
+  --r-card: 12px;
+  --r-ctl: 8px;
+  --shadow: 0 1px 2px rgba(28, 73, 54, 0.04), 0 6px 18px rgba(35, 62, 45, 0.05);
+  --font:
+    Inter, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans CJK SC",
+    "Microsoft YaHei", system-ui, sans-serif;
+  --mono:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --nav-w: 216px;
+  --nav-bg: #1b372d;
+  --nav-grad: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.07),
+    rgba(255, 255, 255, 0) 34%
+  );
+  --nav-line: rgba(255, 255, 255, 0.12);
+  --nav-text: #b9cdc2;
+  --nav-text-strong: #f2f7f4;
+  --nav-hover: rgba(255, 255, 255, 0.07);
+  --nav-active: rgba(255, 255, 255, 0.13);
+  --nav-active-text: #fff;
+  --nav-accent: #8ee0b6;
+  --nav-mark-bg: #fff;
+  --nav-mark-fg: #1f5240;
+  /* CI 页沿用报告页的 CSS 变量名，统一指向本外壳的令牌。 */
+  --background: var(--bg);
+  --card: var(--surface);
+  --foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --muted-foreground: var(--muted);
+  --border: var(--line);
+  --input: var(--line-strong);
+  --primary: var(--accent);
+  --destructive: var(--bad);
+  --radius: var(--r-card);
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 13px/1.55 var(--font);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+p,
+ul,
+ol,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+h1,
+h2,
+h3,
+h4,
+h5 {
+  color: var(--ink);
+  font-weight: 650;
+  line-height: 1.35;
+}
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+code,
+.mono {
+  font-family: var(--mono);
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cdd8d1;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 左侧导航与主区 */
+.wb {
+  display: flex;
+  align-items: stretch;
+  min-height: 100vh;
+}
+.wb-nav {
+  flex: none;
+  align-self: flex-start;
+  position: sticky;
+  top: 0;
+  width: var(--nav-w);
+  height: 100vh;
+  overflow-y: auto;
+  background: var(--nav-bg);
+  background-image: var(--nav-grad);
+  color: var(--nav-text);
+}
+.wb-nav-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 12px 16px;
+}
+.wb-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 8px 14px;
+  border-bottom: 1px solid var(--nav-line);
+  color: var(--nav-text-strong);
+  text-decoration: none;
+}
+.wb-brand:hover {
+  text-decoration: none;
+}
+.wb-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--nav-mark-bg);
+  color: var(--nav-mark-fg);
+  font-size: 16px;
+  font-weight: 700;
+}
+.wb-brand b {
+  display: block;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+}
+.wb-brand small {
+  display: block;
+  margin-top: 2px;
+  color: var(--nav-text);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+.wb-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wb-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--nav-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.wb-item svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wb-item:hover {
+  background: var(--nav-hover);
+  color: var(--nav-text-strong);
+  text-decoration: none;
+}
+.wb-item[aria-current="page"] {
+  background: var(--nav-active);
+  color: var(--nav-active-text);
+  font-weight: 650;
+}
+.wb-item[aria-current="page"] svg {
+  color: var(--nav-accent);
+}
+.wb-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--nav-accent);
+}
+.wb-main-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.wb-main {
+  flex: 1;
+  min-width: 0;
+  padding: 18px 24px 28px;
+}
+
+/* 页头、卡片与堆叠 */
+.wb-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.wb-head h1 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.wb-head p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.wb-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.card {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+}
+.card-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 50px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.card-h h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+.card-b {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.cols {
+  display: grid;
+  grid-template-columns: 252px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.col-list {
+  position: sticky;
+  top: 14px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 28px);
+}
+.col-list > .scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+/* 通用控件 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--soft);
+  border-color: #a9bcb0;
+  text-decoration: none;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn.primary:hover {
+  background: var(--accent-hover);
+}
+.btn.sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.field {
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+input.field,
+select.field {
+  height: 32px;
+}
+.wb-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--soft-2);
+  border-radius: var(--r-ctl);
+}
+.wb-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.wb-seg button:hover {
+  color: var(--ink);
+}
+.wb-seg button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow:
+    0 1px 2px rgba(28, 73, 54, 0.14),
+    0 0 0 1px rgba(28, 73, 54, 0.05);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--neutral-bg);
+  color: var(--neutral);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+.count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--soft-2);
+  color: var(--muted);
+  font: 600 11.5px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.count:empty {
+  display: none;
+}
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media (max-width: 1240px) {
+  :root {
+    --nav-w: 200px;
+  }
+  .wb-main {
+    padding: 16px 18px 24px;
+  }
+  .cols {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+}
+@media (max-width: 1040px) {
+  .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .col-list {
+    position: static;
+    max-height: none;
+  }
+  .col-list > .scroll {
+    max-height: 240px;
+  }
+}
+@media (max-width: 760px) {
+  .wb {
+    flex-direction: column;
+    min-height: 0;
+  }
+  .wb-nav {
+    position: static;
+    width: 100%;
+    height: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .wb-nav-inner {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 10px 12px;
+  }
+  .wb-brand {
+    flex: none;
+    padding: 0;
+    border-bottom: 0;
+  }
+  .wb-brand small {
+    display: none;
+  }
+  .wb-menu {
+    flex-direction: row;
+    flex-wrap: nowrap;
+  }
+  .wb-item {
+    flex: none;
+    height: 34px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .wb-item[aria-current="page"]::before {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: -10px;
+    width: auto;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+  }
+  .wb-main {
+    padding: 14px 12px 20px;
+  }
+}

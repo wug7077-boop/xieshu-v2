@@ -16,6 +16,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 
+四个工作台页面左侧共用 `@xieshu-v2/workbench-shell` 的导航和样式令牌：每个插件在自己的路由前缀下提供 `shell.css`，HTTP 处理器把 HTML 中的 `<!-- workbench-navigation:<入口> -->` 换成当前装配里可用的入口，并把深绿侧栏标为当前页。独立项目宿主只列项目接入；试验宿主并列固定试验、真实交付、项目接入与 CI 全景。页面样式表在 `shell.css` 之后加载，只补充各页特有规则，不重复定义主题令牌。新增页面沿用同一方法即可保持风格一致。
+
 工作台只监听本机回环地址。其职责是呈现三层的步骤、差异和取证范围。页面上的“试验通过”描述这一轮试验。判断真实交付是否合入仍须核对托管端的对应 PR 与 SHA。
 
 ## 新能力放在哪里
@@ -46,6 +48,7 @@ S14a 和 S14b 使用同一套记录服务回读发布父任务与单 PR 子 Work
 
 ## 如何装配
 
+0. **共用工作台外壳。** 普通包 `@xieshu-v2/workbench-shell` 导出导航入口、`withNavigation()` 和 `readShellCss()`。三个工作台插件各自声明它作为 npm 依赖，在自己的前缀下提供同一份 CSS；它不注入 DSH 服务，也不引入跨插件的模块依赖。
 1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../../packages/experiment-workbench/package.json) · [普通库清单](../../packages/experiment-trace/package.json)
 2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../../profiles/dsh/observe.json) · [试验 profile](../../profiles/dsh/experiment.json) · [工作台 patch](../../packages/experiment-workbench/cordis.patch.yml) · [启动器](../../bin/workbench.mjs)
 3. **显式提供与消费服务。** 记录插件通过 Cordis `Service` 提供 `experimentRecords`。工作台以 `inject = ['experimentRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)

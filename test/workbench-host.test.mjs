@@ -28,8 +28,17 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   assert.equal((await fetch(url)).status, 404);
   const ui = await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
+  const experimentsCss = await fetch(url + 'shell.css');
+  assert.equal(experimentsCss.status, 200);
+  assert.match(experimentsCss.headers.get('content-type') ?? '', /text\/css/);
+  assert.match(experimentsCss.headers.get('content-security-policy') ?? '', /default-src 'self'/);
+  const experimentsPage = await (await fetch(url)).text();
+  assert.match(experimentsPage, /<aside class="wb-nav">/);
+  assert.match(experimentsPage, /href="\/xieshu\/experiments\/" aria-current="page"/);
+  assert.match(experimentsPage, /href="shell\.css"/);
   assert.equal((await fetch(url + 'deliveries')).status, 200);
   const deliveriesPage = await (await fetch(url + 'deliveries')).text();
+  assert.match(deliveriesPage, /href="\/xieshu\/experiments\/deliveries" aria-current="page"/);
   assert.match(deliveriesPage, /id="project-selector"/);
   assert.match(deliveriesPage, /id="delivery-project"[\s\S]*全部项目/);
   // 观察配置没有装配项目接入，名单路由缺席。

@@ -619,8 +619,8 @@ function showPane(pane) {
 
 // Keep the selected row visible for deep links, related events and browser history.
 function revealRow(link) {
-  const list = byId("delivery-events");
-  if (!list.clientHeight) return;
+  const list = byId("delivery-events").parentElement;
+  if (!list?.clientHeight) return;
   const area = list.getBoundingClientRect();
   const row = link.getBoundingClientRect();
   if (row.top < area.top) list.scrollTop += row.top - area.top;
@@ -734,7 +734,7 @@ async function renderSelection(openDetails = false, reveal = true) {
   eventName(row, byId("event-heading"));
   byId("detail-state").replaceChildren(statusBadge(row.presentation));
   byId("event-description").textContent = row.presentation.description;
-  byId("detail-scroll").scrollTop = 0;
+  byId("detail-scroll").parentElement.scrollTop = 0;
   panel.textContent = "正在读取事件…";
   if (openDetails) {
     showPane("details");

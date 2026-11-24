@@ -4,24 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>项目接入 · 协枢</title>
+    <link rel="stylesheet" href="shell.css" />
     <link rel="stylesheet" href="projects.css" />
     <script src="projects.js" defer></script>
   </head>
   <body>
-    <header class="top">
-      <div class="nav">
-        <a href="./" class="brand"
-          ><span class="logo" aria-hidden="true">枢</span
-          ><span>协枢工作台</span></a
-        >
-        <nav class="navlinks" aria-label="工作台导航">
-          <!-- experiment-navigation -->
-          <a href="./" aria-current="page">项目接入</a>
-        </nav>
-      </div>
-    </header>
-    <main class="wrap" id="projects">
-      <div class="hero">
+    <!-- workbench-navigation:projects -->
+    <main class="wb-main" id="projects">
+      <header class="hero wb-head">
         <div>
           <h1>项目接入</h1>
           <p>查看接单状态、CI 检查和运行依赖。</p>
@@ -34,11 +24,11 @@
             <span class="icon" aria-hidden="true">+</span>新建接入计划
           </button>
         </div>
-      </div>
+      </header>
       <p class="notice" role="status" id="notice">读取项目状态…</p>
       <section id="workspace" hidden>
         <div class="layout">
-          <aside class="card list" aria-labelledby="list-title">
+          <aside class="card list col-list" aria-labelledby="list-title">
             <div class="section-title">
               <h2 id="list-title">受管项目</h2>
               <output
@@ -47,49 +37,53 @@
                 aria-label="符合筛选的项目数"
               ></output>
             </div>
-            <input
-              type="search"
-              class="filter"
-              id="filter"
-              placeholder="搜索仓库"
-              aria-label="搜索仓库"
-            />
-            <div class="chips" role="group" aria-label="项目状态筛选">
-              <button
-                type="button"
-                class="chip"
-                data-filter="all"
-                aria-pressed="true"
-              >
-                全部
-              </button>
-              <button
-                type="button"
-                class="chip"
-                data-filter="ready"
-                aria-pressed="false"
-              >
-                已接入
-              </button>
-              <button
-                type="button"
-                class="chip"
-                data-filter="attention"
-                aria-pressed="false"
-              >
-                需关注
+            <div class="scroll">
+              <input
+                type="search"
+                class="filter field"
+                id="filter"
+                placeholder="搜索仓库"
+                aria-label="搜索仓库"
+              />
+              <div class="chips wb-seg" role="group" aria-label="项目状态筛选">
+                <button
+                  type="button"
+                  class="chip"
+                  data-filter="all"
+                  aria-pressed="true"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  class="chip"
+                  data-filter="ready"
+                  aria-pressed="false"
+                >
+                  已接入
+                </button>
+                <button
+                  type="button"
+                  class="chip"
+                  data-filter="attention"
+                  aria-pressed="false"
+                >
+                  需关注
+                </button>
+              </div>
+              <ul class="repo-list" id="repo-list"></ul>
+              <p class="no-results" id="empty-search" hidden>没有匹配的仓库。</p>
+            </div>
+            <div class="list-foot">
+              <nav class="pager" id="repo-pager" aria-label="项目分页" hidden>
+                <button type="button" class="btn sm" id="prev-repos">上一页</button>
+                <span class="count" id="repo-page"></span>
+                <button type="button" class="btn sm" id="next-repos">下一页</button>
+              </nav>
+              <button type="button" class="btn" id="inspect-list" disabled>
+                巡检筛选结果
               </button>
             </div>
-            <ul class="repo-list" id="repo-list"></ul>
-            <nav class="pager" id="repo-pager" aria-label="项目分页" hidden>
-              <button type="button" class="btn" id="prev-repos">上一页</button>
-              <span class="count" id="repo-page"></span>
-              <button type="button" class="btn" id="next-repos">下一页</button>
-            </nav>
-            <button type="button" class="btn" id="inspect-list" disabled>
-              巡检筛选结果
-            </button>
-            <p class="no-results" id="empty-search" hidden>没有匹配的仓库。</p>
           </aside>
           <div class="detail" id="detail">
             <section class="card detail-head" aria-labelledby="repo-name">

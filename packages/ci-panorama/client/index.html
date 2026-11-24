@@ -4,33 +4,36 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CI 全景 · 协枢</title>
+    <link rel="stylesheet" href="shell.css" />
+    <link rel="stylesheet" href="colors.css" />
     <link rel="stylesheet" href="styles.css" />
     <script src="ci.js" defer></script>
   </head>
   <body>
-    <header class="topbar">
-      <a class="brand" href="/xieshu/experiments/"
-        ><span class="brand-mark">枢</span
-        ><span>协枢 <small>/ CI 全景</small></span></a
-      >
-      <nav class="workbench-nav" aria-label="工作台导航">
-        <a href="/xieshu/experiments/">固定试验</a>
-        <a href="/xieshu/experiments/deliveries">真实交付</a>
-        <a href="./" aria-current="page">CI 全景</a>
-      </nav>
-    </header>
-    <div class="wrap">
-      <header class="page-head">
-        <h1>GitHub CI 全景</h1>
-        <div class="sub">
-          <span id="summary">正在载入…</span> · 数据来自 GitHub Actions（gh CLI 实测）
+    <!-- workbench-navigation:ci -->
+    <main class="wb-main">
+      <header class="page-head wb-head">
+        <div>
+          <h1>GitHub CI 全景</h1>
+          <p><span id="summary">正在载入…</span> · 数据来自 GitHub Actions（gh CLI 实测）</p>
+        </div>
+        <div class="poll">
+          <label for="poll-select">实时刷新</label>
+          <select id="poll-select" class="field">
+            <option value="30000" selected>每 30 秒</option>
+            <option value="15000">每 15 秒</option>
+            <option value="60000">每 60 秒</option>
+            <option value="0">关闭</option>
+          </select>
+          <button type="button" id="refresh-now" class="btn">↻ 立即刷新</button>
+          <span id="poll-status" class="poll-status" role="status" aria-live="polite"></span>
         </div>
       </header>
 
-      <section class="manager" aria-label="项目管理">
+      <section class="manager card" aria-label="项目管理">
         <div class="chips" id="chips"></div>
         <form id="add-form" class="add-form" autocomplete="off">
-          <input
+          <input class="field" form="add-form"
             id="add-repository"
             name="repository"
             placeholder="owner/name"
@@ -38,23 +41,12 @@
             pattern="[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+"
             title="GitHub 仓库全名，例如 wug7077-boop/xieshu-v2"
           />
-          <input id="add-role" name="role" placeholder="角色标签（可选）" maxlength="40" />
-          <button type="submit" id="add-submit">添加项目</button>
+          <input class="field" form="add-form" id="add-role" name="role" placeholder="角色标签（可选）" maxlength="40" />
+          <button type="submit" id="add-submit" class="btn">添加项目</button>
         </form>
-        <div class="poll">
-          <label for="poll-select">实时刷新</label>
-          <select id="poll-select">
-            <option value="30000" selected>每 30 秒</option>
-            <option value="15000">每 15 秒</option>
-            <option value="60000">每 60 秒</option>
-            <option value="0">关闭</option>
-          </select>
-          <button type="button" id="refresh-now">↻ 立即刷新</button>
-          <span id="poll-status" class="poll-status" role="status" aria-live="polite"></span>
-        </div>
       </section>
 
-      <main id="projects"></main>
-    </div>
+      <div id="projects"></div>
+    </main>
   </body>
 </html>

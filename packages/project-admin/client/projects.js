@@ -214,7 +214,7 @@ function renderList() {
     button.onclick = (event) => {
       selectRepository(repository);
       renderList();
-      if (event.detail && matchMedia('(max-width:660px)').matches) {
+      if (event.detail && matchMedia('(max-width:760px)').matches) {
         q('#detail').scrollIntoView({ block: 'start' });
       }
     };

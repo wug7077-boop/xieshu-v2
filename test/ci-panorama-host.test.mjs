@@ -89,6 +89,13 @@ test('CI panorama serves pages and APIs, manages the project list, and releases 
   const page = await fetch(url);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'self'/);
+  const pageBody = await page.text();
+  assert.match(pageBody, /<aside class="wb-nav">/);
+  assert.match(pageBody, /href="\/xieshu\/ci\/" aria-current="page"/);
+  const shellCss = await fetch(url + 'shell.css');
+  assert.equal(shellCss.status, 200);
+  assert.match(shellCss.headers.get('content-type') ?? '', /text\/css/);
+  assert.equal((await fetch(url + 'colors.css')).status, 200);
   assert.equal((await fetch(url + 'styles.css')).status, 200);
   assert.equal((await fetch(url + 'ci.js')).status, 200);
   assert.equal(

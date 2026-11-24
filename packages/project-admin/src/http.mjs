@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
 
 export const mount = '/xieshu/projects';
 const oldPage = '/xieshu/experiments/projects';
@@ -15,9 +16,6 @@ const files = new Map([
   ['projects.js', ['projects.js', 'text/javascript']],
   ['projects.css', ['projects.css', 'text/css']],
 ]);
-const experimentLinks = `
-        <a href="/xieshu/experiments/">固定试验</a>
-        <a href="/xieshu/experiments/deliveries">真实交付</a>`;
 
 async function handleApi(req, res, origin, controller, json) {
   if (req.method === 'GET' || req.method === 'HEAD') {
@@ -53,6 +51,10 @@ async function handleApi(req, res, origin, controller, json) {
 
 export function createHandler(origin, controller, experimentNavigation) {
   const host = new URL(origin).host;
+  // 独立宿主只列本页；与试验工作台共享监听器时，后者连同 CI 全景一并可达。
+  const navigation = experimentNavigation
+    ? ['experiments', 'deliveries', 'projects', 'ci']
+    : ['projects'];
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -61,6 +63,15 @@ export function createHandler(origin, controller, experimentNavigation) {
         'Content-Type': 'application/json; charset=utf-8',
       });
       res.end(JSON.stringify(data));
+    };
+    // 页面与样式在返回前带上内容安全策略；页面同时插入左侧导航。
+    const send = (type, body) => {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      );
+      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+      res.end(body);
     };
     try {
       if (
@@ -94,25 +105,18 @@ export function createHandler(origin, controller, experimentNavigation) {
         res.end();
         return;
       }
+      if (route === 'shell.css')
+        return send('text/css', await readShellCss());
       const asset = files.get(route);
       if (!asset) return json(404, { error: '路径不存在' });
       const text = await readFile(
         new URL('../client/' + asset[0], import.meta.url),
         'utf8',
       );
-      const body =
-        route === ''
-          ? text.replace(
-              '<!-- experiment-navigation -->',
-              experimentNavigation ? experimentLinks : '',
-            )
-          : text;
-      res.setHeader(
-        'Content-Security-Policy',
-        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      return send(
+        asset[1],
+        asset[1] === 'text/html' ? withNavigation(text, navigation) : text,
       );
-      res.writeHead(200, { 'Content-Type': asset[1] + '; charset=utf-8' });
-      res.end(body);
     } catch (error) {
       const status = [400, 422, 503].includes(error.status)
         ? error.status
