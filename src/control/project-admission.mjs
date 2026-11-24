@@ -21,16 +21,17 @@ export async function projectIssueMode(profile, {filename} = {}) {
 
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
-export async function admitProjectTask(profile, operation, {filename, health = projectHealth, issueMode} = {}) {
+export async function admitProjectTask(profile, operation, {filename, health = projectHealth, issueMode,
+  onboardPlan, address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
   const repository = profile.repository;
   const expectedDigest = projectDigest(profile);
-  const address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS;
   function registered() {
     const current = store.get(repository);
     if (current && projectDigest(current.profile) !== expectedDigest) throw new Error('项目清单与已登记版本不符');
+    if (onboardPlan !== undefined && current?.onboardPlan !== onboardPlan) throw new Error('项目接入版本已变化，请重新检查');
     if (issueMode !== undefined && issueMode !== issueModeFor(profile, current)) {
       throw new Error('工单准入设置已变化，请重新开工');
     }
@@ -53,7 +54,8 @@ export async function admitProjectTask(profile, operation, {filename, health = p
       source.address === address && (source.state === 'reserved' ||
         (source.state === 'awaiting-publication' && source.runId === operation.sourceRunId));
   }
-  const canStart = current => current.state === 'active' || isContinuation(current);
+  const governance = operation.type === 'documentGovernance';
+  const canStart = current => current.state === 'active' || (governance && current.state === 'installing') || isContinuation(current);
   try {
     const current = registered();
     if (!current) return undefined;
@@ -62,7 +64,7 @@ export async function admitProjectTask(profile, operation, {filename, health = p
     if (!canStart(current)) {
       throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
     }
-    const snapshot = await health(current);
+    const snapshot = governance ? null : await health(current);
     const result = store.transaction(() => {
       const updated = registered();
       if (updated?.onboardPlan !== current.onboardPlan || updated.workflowBlob !== current.workflowBlob) {
@@ -70,8 +72,8 @@ export async function admitProjectTask(profile, operation, {filename, health = p
       }
       const previous = known(updated);
       if (previous) return previous.managed;
-      store.put({...updated, health: snapshot});
-      const blocked = snapshot.checks.find(item => isReadinessBlocker(item) &&
+      if (snapshot) store.put({...updated, health: snapshot});
+      const blocked = snapshot?.checks.find(item => isReadinessBlocker(item) &&
         (operation.type !== 'writer' || item.name !== 'Temporal'));
       if (!canStart(updated)) return {blocked: '项目已暂停接单'};
       if (blocked && !isContinuation(updated)) return {blocked: blocked.name + '：' + blocked.detail};

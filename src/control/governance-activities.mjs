@@ -1,0 +1,132 @@
+import { command, check, orca, sourceRepo } from '../agents/native-orca.mjs';
+import { startWorkspaceWriter, writerWorkspace } from '../agents/workspace-writer.mjs';
+import { observeBoundCandidate } from '../agents/orca.mjs';
+import { repositoryInfo, refTip } from '../github/project-remote.mjs';
+import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
+
+export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
+  writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip } = {}) {
+  const baseRef = task => 'refs/remotes/origin/' + task.baseBranch;
+  const marker = task => 'xieshu-governance ' + task.id;
+  const git = (tree,...args) => run('git',args,tree.path);
+  const paths = output => output.split('\0').filter(Boolean).sort();
+  const same = (left,right) => JSON.stringify(left) === JSON.stringify(right);
+
+  async function bind(task, tree) {
+    check(tree?.identity?.key && tree.branch === 'refs/heads/' + task.branch &&
+      tree.baseRef === baseRef(task) && tree.comment === marker(task), 'Orca 工作树与原治理操作不符');
+    const target = await writerWorkspace(task,tree.identity.key,run);
+    check(target.tree.id === tree.id && target.tree.comment === marker(task) &&
+      target.tree.branch === 'refs/heads/' + task.branch && target.tree.baseRef === baseRef(task), 'Orca 工作树回读不一致');
+    return target;
+  }
+
+  async function prepared(task,tree) {
+    const target = await bind(task,tree);
+    const head = (await git(target.tree,'rev-parse','HEAD')).trim();
+    if (head !== task.baseSha) return {status:'blocked',reason:'工作树基线已变化，请重新检查目标分支。'};
+    return { status:'ok', workspace:{identity:tree.identity.key,id:tree.id,path:target.tree.path,branch:task.branch} };
+  }
+
+  const decisions = error => ({ status:'blocked', reason:error.message });
+
+  return {
+    async createGovernanceWorkspace(task) {
+      let repo;
+      try {
+        const [remote,base,source] = await Promise.all([
+          repoInfo(task.repository),tip(task.repository,task.baseBranch),sourceRepo(task.repository,run),
+        ]);
+        check(remote?.id === task.repositoryId && remote?.full_name?.toLowerCase() === task.repository.toLowerCase() &&
+          base === task.baseSha,'仓库身份或目标 SHA 已变化，请重新检查文档。');
+        repo = source;
+        check(!(await run('git',['branch','--list','--format=%(refname)',task.branch],repo.path)).trim(),
+          '同名治理分支已存在，请核对原工作树。');
+      } catch (error) { return decisions(error); }
+
+      const {result} = await orca(run,['worktree','create','--repo','id:'+repo.id,'--name','治理-'+task.id.slice(-12),
+        '--branch',task.branch,'--base-branch',baseRef(task),'--comment',marker(task),'--no-parent','--setup','skip'],repo.path);
+      return prepared(task,result.worktree);
+    },
+
+    async recoverGovernanceWorkspace(task) {
+      const repo = await sourceRepo(task.repository,run);
+      const {result} = await orca(run,['worktree','list','--repo','id:'+repo.id],repo.path);
+      if (result.truncated) return {status:'pending',reason:'暂未取得完整的 Orca 工作树回执。'};
+      const found = result.worktrees.filter(tree=>tree.branch==='refs/heads/'+task.branch);
+      if (!found.length) return {status:'pending',reason:'原建树操作暂未回读到，已保留同一派发。'};
+      if (found.length!==1 || !found[0].identity?.key) return {status:'blocked',reason:'原治理工作树无法唯一确认。'};
+      const {result:{worktree}} = await orca(run,['worktree','show','--worktree','identity:'+found[0].identity.key],repo.path);
+      if (worktree?.comment!==marker(task)) return {status:'blocked',reason:'同名工作树缺少原操作标记。'};
+      return prepared(task,worktree);
+    },
+
+    async runGovernanceScript(task,workspace) {
+      try {
+        const target = await bind(task,{...workspace,identity:{key:workspace.identity},branch:'refs/heads/'+workspace.branch,
+          baseRef:baseRef(task),comment:marker(task)});
+        const tree = target.tree;
+        check((await git(tree,'rev-parse','HEAD')).trim()===task.baseSha,'脚本执行前工作树基线已变化。');
+        const [staged,unstaged,untracked] = await Promise.all([
+          git(tree,'diff','--cached','--no-renames','--name-only','-z'),
+          git(tree,'diff','--no-renames','--name-only','-z'),
+          git(tree,'ls-files','--others','--exclude-standard','-z'),
+        ]);
+        check(!unstaged && !untracked,'工作树已有非治理脚本的改动。');
+        if (!task.scriptPatch) {
+          check(!staged,'工作树已有暂存改动。');
+          return {status:'ok',count:0};
+        }
+        await withGovernancePatch(task.scriptPatch,async filename=>{
+          if (staged) {
+            check(same(paths(staged),task.scriptPaths),'暂存路径与原脚本计划不一致。');
+            await git(tree,'apply','--cached','--reverse','--check','--whitespace=nowarn',filename);
+          } else {
+            await git(tree,'apply','--index','--check','--whitespace=nowarn',filename);
+            await git(tree,'apply','--index','--whitespace=nowarn',filename);
+          }
+        });
+        return {status:'ok',count:task.scriptPaths.length};
+      } catch (error) { return decisions(error); }
+    },
+
+    async launchGovernanceClaude(task,workspace) {
+      const target = await bind(task,{...workspace,identity:{key:workspace.identity},branch:'refs/heads/'+workspace.branch,
+        baseRef:baseRef(task),comment:marker(task)});
+      const launch = await writer(target,{workflowId:task.id,sliceId:'governance',operationId:task.planId},task.prompt,run);
+      if (launch.status==='confirmed') return {status:'ok',sessionId:launch.holder.sessionId};
+      return {status:'pending',reason:launch.reason ?? '正在回读同一工作树上的 Claude 会话。'};
+    },
+
+    async readGovernanceCandidate(task,workspace,sessionId) {
+      const candidate = await observe({workflowId:task.id, repository:task.repository, workspaceIdentity:workspace.identity,
+        branch:workspace.branch,sessionId, commandRunner:(program,args,options)=>run(program,
+          program==='git'?args:[...args,'--environment','local'],options.cwd)},workspace.path);
+      if (!candidate.done) return {status:'pending'};
+      if (!candidate.report || candidate.report.reportFor!==task.id || candidate.report.sha!==candidate.head) {
+        return {status:'pending',reason:'原会话还没有回报与工作树 HEAD 一致的候选。'};
+      }
+      try {
+        const sha = candidate.head;
+        check(sha!==task.baseSha,'候选没有治理改动。');
+        await git(workspace,'merge-base','--is-ancestor',task.baseSha,sha);
+        const diff = await git(workspace,'diff','--raw','--no-renames','--no-abbrev','-z',task.baseSha,sha);
+        const pairs = diff.split('\0');
+        const changed = [];
+        for (let i=0;i<pairs.length-1;i+=2) {
+          const [record,file] = pairs.slice(i,i+2);
+          check(/^:\d{6} (?:100644|000000) [a-f0-9]{40} [a-f0-9]{40} [AMD]$/.test(record) &&
+            task.allowedPaths.includes(file),'候选含超出本次确认范围或文件类型的改动。');
+          changed.push(file);
+        }
+        check(changed.length>0 && !(await git(workspace,'status','--porcelain=v1','-z','--untracked-files=all')),
+          '候选为空或工作树仍有未提交改动。');
+        const {report} = await readLocal(workspace.path);
+        check(report.baseSha===sha && !report.blocked && !report.changes.length,'候选仍有文档治理待处理项。');
+        return {status:'ok',candidate:{sha,paths:changed.sort()}};
+      } catch (error) {
+        return {status:'blocked',reason:error.message};
+      }
+    },
+  };
+}

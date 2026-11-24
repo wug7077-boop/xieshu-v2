@@ -857,6 +857,17 @@ textarea.field {
 #governance-prompt {
   margin: 0;
 }
+.governance-events {
+  margin: var(--space-3) 0 0;
+  padding-inline-start: var(--space-5);
+}
+.governance-events li + li {
+  margin-top: var(--space-2);
+}
+#governance-dispatch-scope {
+  max-height: 35vh;
+  overflow: auto;
+}
 @media (max-width: 660px) {
   .project-fields {
     grid-template-columns: minmax(0, 1fr);

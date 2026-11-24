@@ -76,17 +76,23 @@ export async function applyDocumentGovernance(registered, worktree, id, options)
       head !== report.baseSha || repo?.toLowerCase() !== report.repository.toLowerCase() || dirty) {
     throw new Error('请使用与计划仓库和基线一致的干净独立分支工作树');
   }
+  await withGovernancePatch(patch,async filename=>{
+    await git('apply','--check','--whitespace=nowarn',filename);
+    await git('apply','--whitespace=nowarn',filename);
+  });
+  return {...report, applied:report.changes.map(change=>change.path)};
+}
+
+export async function withGovernancePatch(patch, apply) {
   const temp = await mkdtemp(path.join(tmpdir(),'xieshu-doc-governance-'));
   try {
     const filename = path.join(temp,'governance.patch');
     await writeFile(filename,patch,{mode:0o600});
-    await git('apply','--check','--whitespace=nowarn',filename);
-    await git('apply','--whitespace=nowarn',filename);
+    return await apply(filename);
   } catch (error) {
     if (!error.cmd) throw error;
     throw new Error('治理补丁与当前工作树不符，请重新预览并核对文件', {cause:error});
   } finally {
     await rm(temp,{recursive:true,force:true});
   }
-  return {...report, applied:report.changes.map(change=>change.path)};
 }

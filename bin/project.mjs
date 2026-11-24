@@ -7,6 +7,7 @@ import { isValidBranch, isValidRepository, parseProject } from '../src/domain/pr
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
 import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
+import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 
@@ -24,6 +25,9 @@ const usage = `项目管理
   npm run project -- governance <owner/repo>
   npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
   npm run project -- governance-local <工作树根目录>
+  npm run project -- governance-dispatch <owner/repo> <完整计划 ID> <完整基线 SHA>
+  npm run project -- governance-progress <owner/repo> [完整计划 ID]
+  npm run project -- governance-worker
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>`;
@@ -141,6 +145,15 @@ try {
   else if (action === 'governance-local') {
     if (positionals.length !== 2) throw new Error(usage);
     print((await readLocalDocumentGovernance(target)).report);
+  }
+  else if (action === 'governance-worker' && positionals.length === 1) {
+    await runGovernanceWorker();
+  }
+  else if (action === 'governance-dispatch' || action === 'governance-progress') {
+    const dispatch = action === 'governance-dispatch';
+    if (!isValidRepository(target) || (third !== undefined && !/^[a-f0-9]{64}$/.test(third)) ||
+        (dispatch ? positionals.length !== 4 || !/^[a-f0-9]{40}$/.test(fourth) : positionals.length > 3)) throw new Error(usage);
+    print(dispatch ? await startGovernanceDispatch(target,third,fourth) : await readGovernanceDispatch(target,third));
   }
   else if (action === 'governance' || action === 'governance-apply') {
     const apply = action === 'governance-apply';

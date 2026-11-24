@@ -25,7 +25,7 @@ export function isValidBranch(branch) {
   return true;
 }
 
-function isValidPath(value) {
+export function isValidPath(value) {
   if (typeof value !== 'string' || value.length === 0 || value.startsWith('/') || value.includes('\\')) return false;
   if (/[\x00-\x1f\x7f:]/.test(value) || value.split('/').some((part) => part === '' || part === '.' || part === '..')) return false;
   const parts = value.split('/');

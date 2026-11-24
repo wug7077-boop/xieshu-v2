@@ -87,6 +87,8 @@ export function createHandler(origin, controller, experimentNavigation) {
       }
       if (route === 'api/governance')
         return json(200, await controller.governance(searchParams.get('repository')));
+      if (route === 'api/governance-dispatch')
+        return json(200, await controller.governanceProgress(searchParams.get('repository'),searchParams.get('planId')));
       if (redirect) {
         res.writeHead(308, { location: mount + '/' + search });
         res.end();

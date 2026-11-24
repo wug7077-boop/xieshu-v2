@@ -36,6 +36,25 @@ let approvedPlan;
 let operatorAction;
 let governanceRepository;
 let governanceRequest = 0;
+let governanceReport;
+let governanceProjectState;
+let governanceProgress;
+let progressRequest = 0;
+let progressTimer;
+let submittingGovernance = false;
+
+const governancePhases = {
+  registered: '已登记',
+  'creating-worktree': '正在创建独立工作树',
+  'recovering-worktree': '正在核对原工作树回执',
+  'applying-script': '正在执行确定性迁移',
+  'starting-claude': '正在启动 Claude',
+  'recovering-claude': '正在核对原 Claude 会话',
+  'agent-working': 'Claude 处理中，等待候选',
+  'needs-review': '需要人工核对',
+  unconfirmed: '登记尚未取得 Workflow 回执',
+  ready: '本地候选已核对，等待审阅',
+};
 
 function add(parent, tag, value = '', className) {
   const node = document.createElement(tag);
@@ -145,6 +164,7 @@ function selectDetailTab(name, focus = false) {
   if (name === 'governance') url.searchParams.set('tab', name);
   else url.searchParams.delete('tab');
   if (url.href !== location.href) history.replaceState(history.state, '', url);
+  void refreshGovernanceProgress();
 }
 
 function renderList() {
@@ -245,6 +265,8 @@ function showGovernancePrompt(repository, report) {
 }
 
 function showGovernance(report) {
+  governanceReport = report;
+  updateGovernanceDispatchButton();
   showGovernancePrompt(report.repository, report);
   const plan = q('#governance-plan');
   const moves = report.changes.filter(change=>change.action==='move').length;
@@ -327,16 +349,23 @@ function showGovernance(report) {
   }
 }
 
-function renderGovernance(repository) {
-  if (governanceRepository === repository) return;
+function renderGovernance(repository,state) {
+  governanceProjectState = state;
+  if (governanceRepository === repository) {
+    updateGovernanceDispatchButton();
+    return;
+  }
   governanceRepository = repository;
   governanceRequest++;
+  showGovernanceProgress(null);
   const status = q('#governance-status');
   const button = q('#inspect-governance');
   const plan = q('#governance-plan');
   const clear = () => {
     plan.replaceChildren();
     plan.hidden = true;
+    governanceReport = undefined;
+    updateGovernanceDispatchButton();
     showGovernancePrompt(repository);
   };
   clear();
@@ -358,7 +387,107 @@ function renderGovernance(repository) {
       if (governanceRequest === current) button.disabled = false;
     }
   };
+  void refreshGovernanceProgress();
 }
+
+function updateGovernanceDispatchButton() {
+  const button = q('#dispatch-governance');
+  const same = governanceReport && governanceProgress?.planId === governanceReport.id;
+  button.textContent = same && governanceProgress.phase !== 'unconfirmed' ? '查看原派发' : '派 Agent 改造';
+  button.disabled = submittingGovernance || !governanceReport?.dispatchPaths.length ||
+    (!same && !['active','installing'].includes(governanceProjectState));
+}
+
+function showGovernanceProgress(result) {
+  governanceProgress = result;
+  updateGovernanceDispatchButton();
+  const card = q('#governance-dispatch-progress');
+  card.hidden = !result;
+  if (!result) return;
+  const label = governancePhases[result.phase] ?? result.phase;
+  const status = q('#governance-dispatch-state');
+  if (status.textContent !== label) status.textContent = label;
+  facts(q('#governance-dispatch-receipt'), [
+    ['目标提交',result.baseSha,true], ['迁移计划',result.planId,true],
+    ['Workflow / Run',result.runId,true],
+    ['独立工作树',result.workspace?.path,true], ['Claude 会话',result.sessionId,true],
+    ['脚本处理文件数',result.scriptCount], ['本地候选提交',result.candidate?.sha,true],
+  ]);
+  const events = q('#governance-dispatch-events');
+  events.replaceChildren();
+  for (const event of result.events) {
+    const li = add(events,'li');
+    add(li,'strong',governancePhases[event.phase] ?? event.phase);
+    add(li,'span',' · '+stamp(event.at),'subtle');
+    if (event.detail) add(li,'p',event.detail,'subtle');
+  }
+}
+
+async function refreshGovernanceProgress(planId) {
+  clearTimeout(progressTimer);
+  const current = ++progressRequest;
+  if (!governanceRepository || q('#panel-governance').hidden || q('#detail').hidden) return;
+  const query = new URLSearchParams({repository:governanceRepository});
+  if (planId) query.set('planId',planId);
+  try {
+    const response = await fetch('api/governance-dispatch?'+query);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    if (current !== progressRequest) return;
+    showGovernanceProgress(data);
+    if (data?.running) progressTimer = setTimeout(()=>void refreshGovernanceProgress(data.planId),2500);
+  } catch (error) {
+    if (current !== progressRequest || !governanceProgress) return;
+    q('#governance-dispatch-state').textContent = '暂时无法回读进度。'+error.message;
+    if (governanceProgress.running) progressTimer = setTimeout(()=>void refreshGovernanceProgress(planId),4000);
+  }
+}
+
+const governanceDialog = q('#governance-dispatch-dialog');
+q('#dispatch-governance').onclick = () => {
+  const plan = governanceReport;
+  if (!plan) return;
+  if (governanceProgress?.planId === plan.id && governanceProgress.phase !== 'unconfirmed') {
+    void refreshGovernanceProgress(plan.id);
+    q('#governance-dispatch-progress').scrollIntoView({block:'nearest'});
+    return;
+  }
+  facts(q('#governance-dispatch-confirm-facts'),[
+    ['仓库',plan.repository], ['目标提交',plan.baseSha,true], ['迁移计划',plan.id,true],
+  ]);
+  const list = q('#governance-dispatch-scope');
+  list.replaceChildren();
+  for (const path of plan.dispatchPaths) add(add(list,'li'),'code',path);
+  q('#governance-dispatch-error').textContent = '';
+  governanceDialog.showModal();
+};
+q('#cancel-governance-dispatch').onclick = () => governanceDialog.close();
+governanceDialog.oncancel = event => { if (submittingGovernance) event.preventDefault(); };
+q('#governance-dispatch-form').onsubmit = async event => {
+  event.preventDefault();
+  if (submittingGovernance || !governanceReport) return;
+  const plan = governanceReport;
+  const buttons = [q('#confirm-governance-dispatch'),q('#cancel-governance-dispatch')];
+  submittingGovernance = true;
+  buttons.forEach(button=>{button.disabled=true;});
+  updateGovernanceDispatchButton();
+  q('#governance-dispatch-error').textContent = '';
+  try {
+    const result = await request({action:'governance-dispatch',repository:plan.repository,planId:plan.id,
+      baseSha:plan.baseSha,confirmed:true});
+    showGovernanceProgress(result);
+    governanceDialog.close();
+    q('#governance-dispatch-progress').scrollIntoView({block:'nearest'});
+    void refreshGovernanceProgress(plan.id);
+  } catch (error) {
+    q('#governance-dispatch-error').textContent = error.message;
+    void refreshGovernanceProgress(plan.id);
+  } finally {
+    submittingGovernance = false;
+    buttons.forEach(button=>{button.disabled=false;});
+    updateGovernanceDispatchButton();
+  }
+};
 
 function renderCheckEvidence(meta, evidence = {}) {
   const labels = {
@@ -636,7 +765,7 @@ function renderDetail(row) {
     button.disabled = planning || scanning || reading;
   renderConfiguration(row);
   renderHealth(project, stale);
-  renderGovernance(repository);
+  renderGovernance(repository,state);
   renderEvidence(project.evidence);
   renderActivity(outstanding, project);
 }

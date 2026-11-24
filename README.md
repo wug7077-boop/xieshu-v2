@@ -222,6 +222,8 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 新接入项目完成登记后，在「项目接入」选中仓库，打开「文档治理」标签页并点击「检查文档」。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制，检查后会填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
 
+检查出改动后，点击「派 Agent 改造」并确认本次允许修改的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。也可独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
+
 ```sh
 npm run project -- governance owner/repo
 npm run project -- governance-apply owner/repo /path/to/worktree <完整计划ID>

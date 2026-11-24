@@ -385,14 +385,34 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     resources.push({name:'Issue 模板',path,status:'ready',entries:[],preview:files.get(path)?.slice(0,16_000) ?? null,exists:true,directory:false});
   }
 
-  const diff = changes.map(change=>change.action==='move' ?
+  const changePatch = change=>change.action==='move' ?
     patch(change.from,change.before,null)+patch(change.path,null,change.after) :
-    patch(change.path,change.before,change.after)).join('');
+    patch(change.path,change.before,change.after);
+  const isConflictPath = path => checks.some(check=>[check.path,check.from].filter(Boolean)
+    .some(target=>path===target || path.startsWith(target+'/')));
+  const script = changes.filter(change=>!isConflictPath(change.path) && !isConflictPath(change.from));
+  const conflictMoves = new Map(checks.filter(check=>check.from && check.from!==check.path &&
+    isGovernanceInput(check.path) && !check.from.startsWith(check.path+'/')).map(check=>[check.from,check.path]));
+  const paths = new Set(changes.flatMap(change=>[change.from,change.path]));
+  for (const check of checks) {
+    for (const candidate of [check.from,check.path]) {
+      if (candidate && ((isGovernanceInput(candidate) && document.test(candidate)) ||
+          (isTemplate(candidate) && files.has(candidate)))) paths.add(candidate);
+    }
+  }
+  for (const [file,text] of files) {
+    if (typeof text==='string' && document.test(file) &&
+        rewriteReferences(text,file,file,treePaths,conflictMoves)!==text) paths.add(file);
+  }
+  const dispatchPaths = [...paths].sort();
+  const diff = changes.map(changePatch).join('');
   const blocked = checks.some(check=>check.status==='conflict');
-  const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,diff,checks])).digest('hex');
-  return {report:{id,repository,baseBranch,baseSha,tracker,blocked,checks,resources,
+  const scriptPatch = script.map(changePatch).join('');
+  const scriptPaths = [...new Set(script.flatMap(change=>[change.from,change.path]))].sort();
+  const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,diff,checks,dispatchPaths,scriptPaths])).digest('hex');
+  return {report:{id,repository,baseBranch,baseSha,tracker,blocked,checks,resources,dispatchPaths,
     changes:changes.map(({path,from,action,before,after,detail})=>({
       path,from,action,detail:detail ?? (action==='move'?'迁至统一落点，并更新可识别的引用。':'同步更新已迁移的路径引用。'),
       previous:action==='move'?before.slice(0,16_000):null,preview:after.slice(0,16_000),
-    }))},patch:diff};
+    }))},patch:diff,scriptPatch,scriptPaths};
 }

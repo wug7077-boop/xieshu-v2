@@ -74,6 +74,8 @@ test('loads project administration alone and retains both registrations across d
   assert.match(home, /id="panel-governance" role="tabpanel" aria-labelledby="tab-governance" hidden/);
   assert.match(home, /id="governance-prompt-title">Agent 提示词/);
   assert.match(home, /id="copy-governance-prompt">复制提示词/);
+  assert.match(home, /id="dispatch-governance" disabled>派 Agent 改造/);
+  assert.match(home, /id="governance-dispatch-title">改造进度/);
   assert.equal((await fetch(governance)).status, 422);
   assert.equal((await fetch(governance, {method:'POST',headers:{Origin:origin}})).status, 405);
   assert.doesNotMatch(home, /href="\/xieshu\/experiments\/"/);
@@ -104,6 +106,11 @@ test('loads project administration alone and retains both registrations across d
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
+  const progress = origin + mount + 'api/governance-dispatch?repository=' + encodeURIComponent(tunnel);
+  assert.equal(await (await fetch(progress)).json(),null);
+  const dispatch = {action:'governance-dispatch',repository:tunnel, planId:'a'.repeat(64),baseSha:'b'.repeat(40)};
+  assert.equal((await post({Origin:origin},dispatch)).status,400);
+  assert.equal((await post({Origin:'http://example.invalid'},{...dispatch,confirmed:true})).status,403);
   const apply = {
     action: 'apply',
     repository: tunnel,
