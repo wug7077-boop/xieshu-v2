@@ -4,9 +4,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { readDocumentGovernance, applyDocumentGovernance } from '../src/control/document-governance.mjs';
+import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
-import { parseGovernanceLayout } from '../src/domain/document-governance.mjs';
 
 const repository = 'example/delivery';
 const project = {repositoryId:17,state:'active',
@@ -33,7 +32,7 @@ async function fixture(t) {
     if (!endpoint) return {id:17,full_name:repository};
     if (endpoint==='git/ref/heads/main') return {ref:'refs/heads/main',object:{type:'commit',sha:base}};
     if (endpoint==='git/trees/'+base+'?recursive=1') {
-      const list=git(repo,'ls-tree','-rt',base).split('\n').filter(Boolean).map(line=>{
+      const list=git(repo,'ls-tree','-rtz',base).split('\0').filter(Boolean).map(line=>{
         const [,mode,type,sha,path]=/^(\S+) (\S+) (\S+)\t(.+)$/.exec(line);
         return {mode,type,sha,path};
       });
@@ -53,59 +52,84 @@ async function fixture(t) {
   return {root,repo,file,commit,options:{request}};
 }
 
-test('governance preview preserves project paths and applies a checked scaffold to a separate clean branch', async t=>{
+test('fixed layout migrates existing files and links in a checked separate worktree', async t=>{
   const {root,repo,file,commit,options}=await fixture(t);
-  await file('AGENTS.md','# 原有指令\n\n保留现有测试约定。');
-  await file('docs/local-rules.md','# 原有规则\n');
-  await file('notes/design/accepted.md','# 已接受方案\n');
-  await file('notes/evidence.md','# 其他管理资料\n');
-  await file('notes/decisions/01.md','# 已接受的长期决策\n');
-  await file('docs/agents/governance.json',JSON.stringify({rules:'docs/local-rules.md',plans:'notes/design',extra:['notes/evidence.md','notes/decisions']}));
+  await file('AGENTS.md','# 原有指令\n\n参见[规则](GOVERNANCE.md)。');
+  await file('README.md','# 项目目标\n\n看[路线](docs/plans/route.md#scope)和[附件](notes/补充%20说明.md)。\n');
+  await file('GOVERNANCE.md','# 原有规则\n\n参见[项目入口](README.md)。\n');
+  await file('docs/plans/route.md','# Scope\n\n[规则]: ../../GOVERNANCE.md\n');
+  await file('notes/补充 说明.md','# 其他管理资料');
+  await file('docs/agents/governance.json',JSON.stringify({rules:'GOVERNANCE.md',plans:'notes'}));
   commit();
   const {report}=await readDocumentGovernance(project,options);
-  assert.ok(report.resources.some(entry=>entry.path==='docs/local-rules.md'&&entry.preview.includes('原有规则')));
-  assert.ok(report.resources.some(entry=>entry.path==='notes/design'&&entry.entries.includes('notes/design/accepted.md')));
-  assert.ok(report.resources.some(entry=>entry.path==='notes/evidence.md'));
-  assert.ok(report.resources.some(entry=>entry.path==='notes/decisions' && entry.entries.includes('notes/decisions/01.md')));
-  assert.ok(!report.changes.some(change=>change.path==='GOVERNANCE.md' || change.path.startsWith('notes/design/')));
+  assert.equal(report.blocked,false);
+  assert.deepEqual((await readLocalDocumentGovernance(repo)).report,report);
+  assert.ok(report.resources.some(node=>node.path==='docs/document-governance.md'&&node.status==='move'));
+  assert.ok(report.resources.some(node=>node.path==='docs/tutorials'&&node.status==='optional'));
+  const moved=report.changes.find(change=>change.from==='GOVERNANCE.md');
+  assert.equal(moved.path,'docs/document-governance.md');
+  assert.ok(moved.preview.includes('](../README.md)'));
+  assert.ok(report.changes.some(change=>change.path==='docs/other/legacy-governance.json'));
   const guide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
   assert.ok(guide.includes('/to-spec') && guide.includes('$mattpocock-skills:implement-spec'));
   await assert.rejects(applyDocumentGovernance(project,repo,report.id,options),/干净独立分支/);
-  const checkout=path.join(root,'scaffold');
+  const checkout=path.join(root,'migration');
   git(repo,'worktree','add','-b','governance',checkout,'main');
   await assert.rejects(applyDocumentGovernance(project,checkout,'0'.repeat(64),options),/重新预览/);
   const applied=await applyDocumentGovernance(project,checkout,report.id,options);
   assert.deepEqual(applied.applied,report.changes.map(row=>row.path));
   assert.equal(git(repo,'status','--porcelain'),'');
   const entry=await readFile(path.join(checkout,'AGENTS.md'),'utf8');
-  assert.ok(entry.startsWith('# 原有指令\n\n保留现有测试约定。\n') && entry.includes('](notes/design)'));
+  assert.ok(entry.startsWith('# 原有指令\n')&&entry.includes('](docs/document-governance.md)'));
+  const readme=await readFile(path.join(checkout,'README.md'),'utf8');
+  assert.ok(readme.includes('](docs/explanation/design/route.md#scope)'));
+  assert.ok(readme.includes('](docs/other/notes/%E8%A1%A5%E5%85%85%20%E8%AF%B4%E6%98%8E.md)'));
+  const design=await readFile(path.join(checkout,'docs/explanation/design/route.md'),'utf8');
+  assert.ok(design.includes('[规则]: ../../document-governance.md'));
+  assert.equal(await readFile(path.join(checkout,'docs/other/notes/补充 说明.md'),'utf8'),'# 其他管理资料');
   const template=await readFile(path.join(checkout,'.github/ISSUE_TEMPLATE/delivery.md'),'utf8');
   const body=template.replace(/^(## .+)$/gm,'$1\n测试字段');
   assert.ok(issueCard(repository,1,{title:'测试规格',body}).scope);
   await assert.rejects(applyDocumentGovernance(project,checkout,report.id,options),/干净独立分支/);
   git(checkout,'add','.');
-  git(checkout,'commit','-m','Accept scaffold');
+  git(checkout,'commit','-m','Accept migration');
   git(repo,'merge','--ff-only','governance');
   const after=(await readDocumentGovernance(project,options)).report;
   assert.deepEqual(after.changes,[]);
-  assert.ok(after.checks.every(check=>check.status==='ready'));
-  assert.ok(after.resources.some(entry=>entry.path==='docs/research'&&entry.kind==='directory'));
+  assert.equal(after.blocked,false);
 });
 
-test('existing nonstandard templates are visible for review and unsafe mappings are rejected', async t=>{
+test('migration blocks collisions and incompatible templates without overwriting files', async t=>{
   const {file,commit,options}=await fixture(t);
+  await file('README.md','# 项目\n');
+  await file('GOVERNANCE.md','# 旧规则\n');
+  await file('docs/document-governance.md','# 冲突规则\n');
   await file('.github/ISSUE_TEMPLATE/legacy.md','---\nname: Existing\nabout: Existing\n---\n## 自定义需求\n');
-  await file('docs/agents/issue-tracker.md','# 既有工单约定\n\n正式方案须使用 /to-spec。\n');
+  await file('docs/agents/issue-tracker.md','# Issue tracker: GitHub\n\n正式方案须使用 /to-spec。\n');
   commit();
   const {report,patch}=await readDocumentGovernance(project,options);
-  assert.equal(report.checks.find(check=>check.name==='GitHub Issue 模板').status,'review');
-  assert.equal(report.checks.find(check=>check.name==='Matt 方案要求').status,'missing');
+  assert.equal(report.blocked,true);
+  assert.ok(report.checks.some(check=>check.path==='docs/document-governance.md'&&check.from==='GOVERNANCE.md'));
+  assert.ok(report.checks.some(check=>check.path==='.github/ISSUE_TEMPLATE'));
+  assert.ok(report.resources.some(entry=>entry.path.endsWith('legacy.md')&&entry.preview.includes('自定义需求')));
+  assert.ok(!report.changes.some(change=>change.from==='GOVERNANCE.md'||change.path.startsWith('.github/ISSUE_TEMPLATE/')));
   const guide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md');
-  assert.equal(guide.action,'append');
   assert.ok(guide.preview.includes('$mattpocock-skills:implement-spec'));
   assert.ok(patch.includes('+正式方案须使用 /to-spec。'));
-  assert.ok(report.resources.some(entry=>entry.path.endsWith('legacy.md')&&entry.preview.includes('自定义需求')));
-  assert.ok(!report.changes.some(change=>change.path.startsWith('.github/ISSUE_TEMPLATE/')));
-  assert.throws(()=>parseGovernanceLayout('{"research":"../outside"}'),/仓库内路径/);
-  assert.throws(()=>parseGovernanceLayout('{"plans":".github/workflows/other"}'),/仓库内路径/);
+  await assert.rejects(applyDocumentGovernance(project,'/unused',report.id,options),/计划有冲突/);
+});
+
+test('local Markdown tracker keeps task documents in .scratch and skips the GitHub template', async t=>{
+  const {file,commit,options}=await fixture(t);
+  await file('README.md','# 项目\n');
+  await file('docs/agents/issue-tracker.md','# Issue tracker: Local Markdown\n');
+  await file('.scratch/feature/spec.md','# 需求\n');
+  commit();
+  const {report}=await readDocumentGovernance(project,options);
+  assert.equal(report.tracker,'local');
+  assert.equal(report.blocked,false);
+  assert.ok(report.resources.some(node=>node.path==='.scratch'&&node.entries.includes('.scratch/feature/spec.md')));
+  assert.ok(report.resources.some(node=>node.path==='.github/ISSUE_TEMPLATE'&&node.status==='inapplicable'));
+  assert.ok(!report.changes.some(change=>change.path.startsWith('.github/ISSUE_TEMPLATE')||change.from.startsWith('.scratch')));
+  assert.ok(report.changes.some(change=>change.path==='docs/agents/issue-tracker.md'&&change.preview.includes('.scratch/<effort>/map.md')));
 });

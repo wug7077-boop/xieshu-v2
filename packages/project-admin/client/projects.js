@@ -208,51 +208,102 @@ function renderHealth(project, stale) {
 }
 
 function showGovernance(report) {
-  const list = q('#governance-checks');
   const plan = q('#governance-plan');
-  const attention = report.checks.filter(check => check.status !== 'ready').length;
-  q('#governance-status').textContent = attention ? attention + ' 项需处理' : '治理检查项齐全';
-  const labels = {ready:['已找到','pass'], missing:['待补齐','warn'], review:['人工核对','warn']};
-  for (const check of report.checks) {
-    const item = add(list,'li');
-    const facts = add(item,'div');
-    add(facts,'strong',check.name);
-    add(facts,'p',check.detail);
-    const source = add(facts,'div','','check-meta');
-    add(source,'code',check.path);
-    badge(add(item,'span'),labels[check.status] ?? statuses.unknown);
-  }
+  const moves = report.changes.filter(change=>change.action==='move').length;
+  const updates = report.changes.length-moves;
+  q('#governance-status').textContent = report.blocked ? report.checks.length+' 项需核对' :
+    report.changes.length ? moves+' 项待迁移 · '+updates+' 项待补齐或更新' : '文档目录符合治理规则';
   plan.hidden = false;
-  add(plan,'p',report.baseBranch + ' · ' + report.baseSha,'code');
-  const sourceLink = (parent,path,kind='blob') => {
-    const encoded = path.split('/').map(encodeURIComponent).join('/');
-    githubLink(parent,path,'https://github.com/' + report.repository + '/' + kind + '/' + report.baseSha + '/' + encoded);
+  add(plan,'p',report.baseBranch+' · '+report.baseSha+' · Tracker '+(report.tracker==='local'?'本地 Markdown':'GitHub'),'code');
+  const grid = add(plan,'div','','governance-layout');
+  const navigation = add(grid,'nav','','governance-tree');
+  navigation.setAttribute('aria-label','固定文档目录');
+  const detail = add(grid,'section','','governance-detail');
+  detail.setAttribute('aria-label','文档与迁移详情');
+  const labels = {
+    ready:['已符合','pass'], move:['待迁移','warn'], missing:['待补齐','warn'],
+    conflict:['需核对','warn'], optional:['按需','off'], inapplicable:['不适用','off'],
   };
-  if (report.resources.length) {
-    add(plan,'h4','主线资料');
-    for (const source of report.resources) {
-      const panel = add(plan,'details');
-      add(panel,'summary',source.name + ' · ' + source.path);
-      sourceLink(panel,source.path,source.kind==='directory'?'tree':'blob');
-      if (source.kind==='directory') {
-        const entries=add(panel,'ul');
-        for (const path of source.entries) sourceLink(add(entries,'li'),path);
-        add(panel,'p',source.total ? '共 ' + source.total + ' 个 Markdown 文件' : '该目录暂无 Markdown 文件','subtle');
-      } else {
-        add(panel,'pre',source.preview);
-        if (source.truncated) add(panel,'p','这里只显示开头，全文见文件链接。','subtle');
+  const paths = new Set(report.resources.map(node=>node.path));
+  function parent(path) {
+    const candidate = path.slice(0,path.lastIndexOf('/'));
+    return paths.has(candidate) ? candidate : '';
+  }
+  function sourceLink(container,path,directory=false) {
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+    return githubLink(container,path,'https://github.com/'+report.repository+'/'+(directory?'tree':'blob')+'/'+report.baseSha+'/'+encoded);
+  }
+  function matches(node,path) { return path === node.path || path?.startsWith(node.path+'/'); }
+  const buttons = new Map();
+  function show(node) {
+    for (const button of buttons.values()) button.removeAttribute('aria-current');
+    buttons.get(node.path)?.setAttribute('aria-current','true');
+    detail.replaceChildren();
+    add(detail,'h4',node.name);
+    add(detail,'p',node.path,'code');
+    badge(add(detail,'span'),labels[node.status]);
+    if (node.exists) sourceLink(add(detail,'p'),node.path,node.directory);
+    if (node.preview !== null) add(detail,'pre',node.preview);
+    if (node.entries.length) {
+      const entries = add(detail,'ul');
+      for (const path of node.entries) sourceLink(add(entries,'li'),path);
+    }
+    for (const check of report.checks.filter(check=>matches(node,check.path))) {
+      add(detail,'p',check.detail, 'notice');
+      if (check.from) sourceLink(add(detail,'p'),check.from);
+    }
+    for (const change of report.changes.filter(change=>matches(node,change.path))) {
+      const details = add(detail,'details');
+      add(details,'summary',change.action==='move'?change.from+' → '+change.path:
+        (change.action==='create'?'新增 ':'更新 ')+change.path);
+      add(details,'p',change.detail);
+      if (change.previous !== null) {
+        sourceLink(add(details,'p'),change.from);
+        const old = add(details,'details');
+        add(old,'summary','查看原文');
+        add(old,'pre',change.previous);
       }
+      add(details,'pre',change.preview);
     }
   }
-  if (!report.changes.length) return;
-  add(plan,'h4','拟补齐文件');
-  for (const change of report.changes) {
-    const panel = add(plan,'details');
-    add(panel,'summary',(change.action === 'create' ? '新增 ' : '追加 ') + change.path);
-    add(panel,'pre',change.preview);
+  function renderTree(container,folder='') {
+    const list = add(container,'ul');
+    for (const node of report.resources.filter(node=>parent(node.path)===folder)) {
+      const item = add(list,'li');
+      const row = add(item,'div','','governance-node');
+      const button = add(row,'button',folder?node.path.slice(folder.length+1):node.path);
+      button.type = 'button';
+      button.onclick = ()=>show(node);
+      buttons.set(node.path,button);
+      badge(add(row,'span'),labels[node.status]);
+      if (report.resources.some(entry=>parent(entry.path)===node.path)) renderTree(item,node.path);
+    }
   }
-  add(plan,'p','在同一基线的干净独立分支生成。把 /path/to/worktree 换成目标工作树。','subtle');
-  add(plan,'pre','npm run project -- governance-apply ' + report.repository + ' /path/to/worktree ' + report.id);
+  renderTree(navigation);
+  show(report.resources.find(node=>node.path==='docs/document-governance.md')??report.resources[0]);
+  if (!report.changes.length && !report.blocked) return;
+  add(plan,'h4','应用迁移计划');
+  if (!report.blocked) {
+    add(plan,'p','在目标提交的干净独立工作树应用，再核对 Git 差异。','subtle');
+    add(plan,'pre','npm run project -- governance-apply '+report.repository+' /path/to/worktree '+report.id);
+  }
+  const brief = add(plan,'details');
+  add(brief,'summary','交给 Agent 迁移');
+  const instructions = add(brief,'pre',[
+    '在 '+report.repository+' 的独立工作树核对基线 '+report.baseSha+'，按协枢固定目录迁移项目文档。',
+    '使用 docs/document-governance.md 维护落点总图，更新所有现行引用与生成入口；没有落点的旧资料进入 docs/other/。',
+    '保留原文和历史证据，核对下面的冲突和移动。使用 /agents-md 整理 AGENTS.md。',
+    '在工单约定写明 /to-spec 和 $mattpocock-skills:implement-spec。',
+    ...report.checks.map(check=>check.path+' · '+check.detail),
+    ...report.changes.map(change=>change.action==='move'?change.from+' → '+change.path:change.detail+' '+change.path),
+    '迁移提交后用 npm run project -- governance-local <工作树根目录> 复核，汇报检查与生成结果。',
+  ].join('\n'));
+  const copy = add(brief,'button','复制 Agent 任务','btn');
+  copy.type = 'button';
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(instructions.textContent); copy.textContent = '已复制 Agent 任务'; }
+    catch { copy.textContent = '请选中任务文字复制'; }
+  };
 }
 
 function renderGovernance(repository) {

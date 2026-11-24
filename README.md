@@ -220,16 +220,17 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 ### 文档治理检查与补齐
 
-在「项目接入」选中已登记的仓库，点击「检查文档」。面板按目标分支的完整 SHA 列出落盘规则、工单与方案写法、任务卡要求、GitHub Issue 模板、AGENTS.md、方案与调研目录及已声明的治理资料。可展开主线文件预览，也可查看拟补齐的内容。
+新接入项目完成登记后，在「项目接入」选中仓库并点击「检查文档」。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。按需目录在有材料时创建。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
 
 ```sh
 npm run project -- governance owner/repo
 npm run project -- governance-apply owner/repo /path/to/worktree <完整计划ID>
+npm run project -- governance-local /path/to/worktree
 ```
 
-第一条命令只读。第二条用于维护者确认后在指定的干净独立分支上生成文件，执行前重验项目、基线和计划 ID。缺失目录随入口说明一起建立，已有文本保留，必要时拟在 AGENTS.md 或工单约定追加内容。已有模板字段需要核对时会标记人工核对。工作树上的变更可以通过 Git 查看和提交。
+第一条命令只读。维护者确认计划后，用第二条在目标提交的干净独立工作树执行迁移、改写可识别的 Markdown 引用和生成缺失规则。执行前重验项目、基线和计划 ID。计划有冲突时，从面板复制 Agent 任务，核对重名文件、复杂链接和生成入口。第三条读取工作树已提交的 HEAD，适用于迁移 PR 合并前复核。合并之后再核对主线目录。
 
-项目可在 `docs/agents/governance.json` 声明现有落点。可选键 `rules`、`issueGuide`、`taskCard` 指向 Markdown 文件，`plans`、`research` 指向目录，`extra` 列出其他需要在面板可见的 Markdown 文件或目录。路径相对仓库根。默认正式方案用 Matt Pocock 的 `/to-spec` 写入 Issue，确认后按 `$mattpocock-skills:implement-spec` 推进实施与验收。协枢沿既有流程登记、派发和办理 PR。
+项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。正式方案用 Matt Pocock 的 `/to-spec` 写入所选 tracker，确认后按 `$mattpocock-skills:implement-spec` 推进实施与验收。工作台可核对 GitHub 模板或本地 `.scratch/` 布局。协枢真实交付沿既有 GitHub Issue 流程登记、派发和办理 PR。[目录与维护规则](docs/document-governance.md)
 
 在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 

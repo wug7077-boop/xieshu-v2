@@ -1,12 +1,30 @@
+import { execFile } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { governanceLayoutPath, isGovernanceInput, parseGovernanceLayout, planDocumentGovernance } from '../domain/document-governance.mjs';
+import { promisify } from 'node:util';
+import { isGovernanceInput, planDocumentGovernance } from '../domain/document-governance.mjs';
 import { parseProject } from '../domain/project.mjs';
 import { api, run } from '../github/api.mjs';
 import { readRepoFile, refTip, repositoryInfo } from '../github/project-remote.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
+const execute = promisify(execFile);
+const githubOrigin = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i;
+const readDoc = row => row.type === 'blob' && row.mode === '100644' && !(row.size > 100_000);
+
+async function planSnapshot(repository,baseBranch,baseSha,tree,read) {
+  const treePaths = new Map(tree.map(row=>[row.path,row.type]));
+  const input = tree.filter(row=>row.type==='blob' && isGovernanceInput(row.path))
+    .sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+  if (input.length > 160) throw new Error('待核对文档超过 160 份，请使用 agent 在独立工作树按目录分批迁移');
+  const files = new Map();
+  for (let index=0; index<input.length; index+=8) {
+    const batch = await Promise.all(input.slice(index,index+8).map(async row=>[row.path,readDoc(row)?await read(row):null]));
+    for (const [name,text] of batch) files.set(name,text?.includes('\0')?null:text);
+  }
+  return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths});
+}
 
 export async function readDocumentGovernance(registered, {request = api} = {}) {
   const {repository,baseBranch} = parseProject(registered.profile);
@@ -17,32 +35,33 @@ export async function readDocumentGovernance(registered, {request = api} = {}) {
   if (!sha.test(baseSha ?? '')) throw new Error('目标分支提交不可读');
   const tree = await request(repository, 'git/trees/' + baseSha + '?recursive=1');
   if (!Array.isArray(tree?.tree) || tree.truncated !== false) throw new Error('目标仓目录回读不完整');
-  const treePaths = new Map(tree.tree.map(row=>[row.path,row.type]));
-  async function readText(row) {
-    if (row.type !== 'blob' || !/^100(?:644|755)$/.test(row.mode) || row.size > 100_000) return null;
+  return planSnapshot(repository,baseBranch,baseSha,tree.tree,async row=>{
     const file = await readRepoFile(repository,row.path,baseSha,request);
-    if (!file || file.sha !== row.sha || file.text.includes('\0')) throw new Error('治理文件与目标提交的树不符：' + row.path);
+    if (!file || file.sha !== row.sha) throw new Error('治理文件与目标提交的树不符：' + row.path);
     return file.text;
-  }
-  const mapping = tree.tree.find(row=>row.path===governanceLayoutPath);
-  const mappingText = mapping ? await readText(mapping) : undefined;
-  if (mapping && mappingText === null) throw new Error('文档落点配置需为普通可读文件');
-  let layout;
-  try {layout = parseGovernanceLayout(mappingText);}
-  catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    throw new Error('文档落点配置 JSON 格式错误');
-  }
-  const input = tree.tree.filter(row=>isGovernanceInput(row.path,layout)).sort((a,b)=>a.path.localeCompare(b.path,'en'));
-  if (input.length > 32) throw new Error('待检查的治理文件超过 32 个，请先核对项目模板目录');
-  const files = new Map(await Promise.all(input.map(async row =>
-    [row.path,row === mapping ? mappingText : layout.extra?.includes(row.path) && !/\.md$/i.test(row.path) ? null : await readText(row)])));
-  return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths,layout});
+  });
+}
+
+export async function readLocalDocumentGovernance(directory) {
+  const cwd = await realpath(directory);
+  const git = (...args)=>run('git',args,cwd);
+  const [root,baseSha,branch,origin] = await Promise.all([
+    git('rev-parse','--show-toplevel'),git('rev-parse','HEAD'),git('branch','--show-current'),git('remote','get-url','origin'),
+  ]);
+  const repository = githubOrigin.exec(origin)?.[1];
+  if (cwd !== await realpath(root) || !repository || !sha.test(baseSha)) throw new Error('需要 GitHub 项目的独立工作树根目录');
+  const tree = (await git('ls-tree','-rztl','--full-tree',baseSha)).split('\0').filter(Boolean).map(line=>{
+    const [,mode,type,sha,size,name] = /^(\S+) (\S+) (\S+) +([\d-]+)\t([\s\S]+)$/.exec(line);
+    return {path:name,mode,type,sha,size:Number(size)};
+  });
+  return planSnapshot(repository,branch||'HEAD',baseSha,tree,async row=>
+    (await execute('git',['cat-file','blob',row.sha],{cwd,maxBuffer:105_000})).stdout);
 }
 
 export async function applyDocumentGovernance(registered, worktree, id, options) {
   const {report, patch} = await readDocumentGovernance(registered, options);
   if (report.id !== id) throw new Error('治理计划或目标分支已变化，请重新预览');
+  if (report.blocked) throw new Error('治理计划有冲突，请在独立工作树核对后再迁移');
   if (!patch) return {...report, applied:[]};
   if (!['active','installing','paused'].includes(registered.state)) throw new Error('当前项目阶段不能生成治理文件');
   if (!path.isAbsolute(worktree)) throw new Error('需要目标独立工作树的绝对路径');
@@ -52,7 +71,7 @@ export async function applyDocumentGovernance(registered, worktree, id, options)
     git('rev-parse','--show-toplevel'), git('branch','--show-current'), git('rev-parse','HEAD'),
     git('remote','get-url','origin'), git('status','--porcelain=v1','--untracked-files=all'),
   ]);
-  const repo = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i.exec(origin)?.[1];
+  const repo = githubOrigin.exec(origin)?.[1];
   if (directory !== await realpath(root) || !branch || branch === report.baseBranch ||
       head !== report.baseSha || repo?.toLowerCase() !== report.repository.toLowerCase() || dirty) {
     throw new Error('请使用与计划仓库和基线一致的干净独立分支工作树');

@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
-import { applyDocumentGovernance, readDocumentGovernance } from '../src/control/document-governance.mjs';
+import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 
@@ -23,6 +23,7 @@ const usage = `项目管理
   npm run project -- issue-policy <owner/repo> required|off
   npm run project -- governance <owner/repo>
   npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
+  npm run project -- governance-local <工作树根目录>
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>`;
@@ -136,6 +137,10 @@ try {
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
     print(await previewIssue(target, Number(third)));
+  }
+  else if (action === 'governance-local') {
+    if (positionals.length !== 2) throw new Error(usage);
+    print((await readLocalDocumentGovernance(target)).report);
   }
   else if (action === 'governance' || action === 'governance-apply') {
     const apply = action === 'governance-apply';
