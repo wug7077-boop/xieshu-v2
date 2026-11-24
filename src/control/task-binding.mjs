@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { projectDigest } from '../domain/project.mjs';
 
-export function taskBinding(receipt, project, id, issue) {
+export function taskBinding(receipt, project, id, issue, pathPolicyDigest) {
   const {worktree:tree,launch} = receipt.result ?? {};
   if (!receipt.ok || launch?.outcome?.kind !== 'structured' || launch.prompt?.outcome !== 'journaled' ||
       !tree?.identity?.key || !path.isAbsolute(tree.path) || !/^[a-f0-9]{40}$/.test(tree.head) ||
@@ -16,6 +16,7 @@ export function taskBinding(receipt, project, id, issue) {
   return {
     workflowId:id,repository:project.repository,baseBranch:project.baseBranch,profileDigest:projectDigest(project),
     ...(issue ? {issue} : {}),
+    ...(pathPolicyDigest && {pathPolicyDigest}),
     branch,baseSha:tree.head,workspaceIdentity:tree.identity.key,
     sessionId:launch.outcome.sessionId,
   };

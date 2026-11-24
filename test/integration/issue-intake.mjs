@@ -10,6 +10,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection } from '@temporalio/client';
+import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { git } from './publication-fixture.mjs';
 
@@ -85,13 +86,23 @@ async function trial() {
   await git(checkout, 'init', '-b', 'main');
   await git(checkout, 'config', 'user.name', 'Issue trial');
   await git(checkout, 'config', 'user.email', 'trial@example.invalid');
+  const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
+  if (pathTrial) {
+    await git(checkout, 'config', 'extensions.worktreeConfig', 'true');
+    for (const file of ['database/change.sql', 'database/delete.sql', 'database/move.sql', 'backend/main.mjs',
+      'frontend/main.mjs', '.github/workflows/pilot.yml']) {
+      await mkdir(path.dirname(path.join(checkout, file)), {recursive: true});
+      await writeFile(path.join(checkout, file), file + '\n');
+    }
+    await git(checkout, 'add', '--all');
+  }
   await git(checkout, 'commit', '--allow-empty', '-m', 'Starting commit');
   const initialHead = await git(checkout, 'rev-parse', 'HEAD');
   await git(root, 'clone', '--bare', checkout, path.join(root, 'remote.git'));
   await git(checkout, 'update-ref', 'refs/remotes/origin/main', initialHead);
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
-  const managed = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const managed = Boolean(pathTrial) || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -126,12 +137,15 @@ async function trial() {
   const launch = (issue, log) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile], { cwd: control, env }, log);
   async function project(log, ...args) {
     const process = start('npm', ['run', '--silent', 'project', '--', ...args], {cwd: control, env}, log);
-    assert.equal((await process.done).code, 0);
-    return JSON.parse(await readFile(path.join(output, log), 'utf8'));
+    const result = await process.done;
+    const text = await readFile(path.join(output, log), 'utf8');
+    assert.equal(result.code, 0, text);
+    return JSON.parse(text);
   }
 
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
+  if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
   assert.notEqual(empty.exitCode, 0);
@@ -281,6 +295,171 @@ async function trial() {
     creates: 1, sessions: 1, pr: delivered.pr, candidateSha: delivered.sha, createPullRequests: 1, phaseAfterPublication: delivered.phase, initialReadCheckpointEvent: String(initialHistory.events.find(event => event.activityTaskCompletedEventAttributes).eventId), temporalStartEvent: String(startEvent.eventId), precondition: 'native create applied; response held until both original CLI process groups were killed' };
   await Promise.all([json('report.json', evidence), json('parent-history.json', parentHistory), json('delivery-history.json', history), json('transport.json', ledger)]);
   console.log(JSON.stringify(evidence));
+}
+
+async function runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry}) {
+  const id = issueTaskId(repository, 17);
+  const ordinary = pathTrial === 'ordinary';
+  const policyFile = path.join(root, 'control-policy.json');
+  const rules = [{id: 'project.database', path: 'database/'}];
+  await writeFile(path.join(root, 'issue-body.md'), '## 目标\n跨模块新增能力\n## 范围\n现有模块及必要的新文件\n## 验收条件\n- AC1: 验证实际 diff');
+  let version;
+  if (ordinary) {
+    await writeFile(policyFile, JSON.stringify({rules}));
+    ({version} = await project('policy-version.json', 'path-policy', repository, policyFile));
+    const exception = {repository, taskId: id, rule: rules[0].id, version, path: 'database/approved.sql'};
+    await writeFile(policyFile, JSON.stringify({rules, exceptions: [exception]}));
+    await project('policy-enabled.json', 'path-policy', repository, policyFile);
+  }
+  await rm(path.join(root, 'hold-response'));
+  const originalWorker = launch(17, 'delivery.log');
+  await until('bound ordinary fixture', async () => (await trace()).some(row => row.action === 'tree-and-session-created'));
+  const {worktree, launch: original, prompt} = JSON.parse(await readFile(path.join(root, 'external-receipt.json'), 'utf8'));
+  const cwd = worktree.path;
+  const handle = client.workflow.getHandle(id);
+  const state = (phase, sha) => until(phase + ' (' + (sha ?? 'any SHA') + ')', async () => {
+    const result = await handle.query('state').catch(() => null);
+    return result?.phase === phase && (sha === undefined || result.sha === sha) && result;
+  });
+  await state('discovering-candidate');
+  const store = openProjectStore(registry, {readOnly:true});
+  let pin;
+  try { pin = store.operation(repository, id + '-intake').managed.pathPolicy; }
+  finally { store.close(); }
+  const change = (file, contents) => writeFile(path.join(cwd, file), contents + '\n');
+  const commit = async (...args) => {
+    await git(cwd, 'add', '--all');
+    await git(cwd, 'commit', ...args);
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+  const report = () => writeFile(path.join(root, 'report-candidate'), '');
+  const hideReport = () => rm(path.join(root, 'report-candidate'));
+  const writes = async () => (await trace()).filter(row => ['git-push', 'create-pr'].includes(row.action));
+  const remoteHead = () => git(root, 'ls-remote', '--heads', path.join(root, 'remote.git'), worktree.branch);
+  if (!ordinary) {
+    assert.equal(pin, undefined);
+    assert.match(prompt, /example.mjs/);
+    await change('new.txt', 'outside old allowlist');
+    const sha = await commit('-m', 'Outside legacy scope');
+    await report();
+    assert.equal((await handle.result()).phase, 'reconciliation-required');
+    assert.deepEqual(await writes(), []);
+    assert.equal(await remoteHead(), '');
+    return json('report.json', {status: 'passed', controllerCommit: revision, repository, legacyRejected: sha,
+      delivery: {id, runId: (await handle.describe()).runId}, writes: []});
+  }
+
+  assert.equal(pin.version, version);
+  assert.doesNotMatch(prompt, /example.mjs/);
+  for (const part of ['跨模块新增能力', 'AC1: 验证实际 diff', '本次启动标记', 'XIESHU_CANDIDATE ' + id + ' <完整SHA>']) {
+    assert.ok(prompt.includes(part));
+  }
+  // Change project settings while the task is running. The hook still loads the reservation.
+  await project('policy-off.json', 'path-policy', repository, 'off');
+  await killGroup(originalWorker);
+  launch(17, 'resumed-delivery.log');
+  await until('worker attached to the original delivery', () => cliBinding('resumed-delivery.log', row => row.workspace === worktree.identity.key));
+  const hook = await project('hook.json', 'precommit-worktree', 'enable', repository, worktree.identity.key);
+  assert.equal(hook.effective, 'enabled');
+  assert.deepEqual(hook.pathPolicy, {version, taskId: id});
+
+  await change('path-policy.json', JSON.stringify({rules: []}));
+  await change('database/add.sql', 'new sensitive file');
+  await change('database/change.sql', 'change sensitive file');
+  await rm(path.join(cwd, 'database/delete.sql'));
+  await git(cwd, 'mv', 'database/move.sql', 'moved.sql');
+  await change('.github/workflows/pilot.yml', 'edit platform workflow');
+  await change('database/approved.sql', 'exact project exception');
+  const expected = ['.github/workflows/pilot.yml', 'database/add.sql', 'database/change.sql', 'database/delete.sql', 'database/move.sql'];
+  await assert.rejects(commit('-m', 'Staged gate rejects real commit'), error => {
+    const block = JSON.parse(error.stderr.split('\n').find(line => line.startsWith('{')));
+    assert.equal(block.version, version);
+    assert.deepEqual(block.violations.map(item => item.path), expected);
+    return true;
+  });
+  assert.equal(await git(cwd, 'rev-parse', 'HEAD'), initialHead);
+  const firstBlocked = await commit('--no-verify', '-m', 'Bypass the local hook');
+  await report();
+  await state('awaiting-feedback-reconciliation', firstBlocked);
+  const receipt = await handle.executeUpdate('reconcileFeedback', {args: [firstBlocked]});
+  assert.equal(receipt.status, 'confirmed');
+  const firstState = await state('awaiting-repair-candidate', firstBlocked);
+  assert.equal(firstState.pr, null);
+  assert.deepEqual(firstState.pathGate.violations.map(item => item.path), expected);
+  assert.deepEqual(await writes(), []);
+  assert.equal(await remoteHead(), '');
+
+  await hideReport();
+  await git(cwd, '-c', 'core.hooksPath=/dev/null', 'revert', '--no-edit', firstBlocked);
+  await change('new.txt', 'unrelated but ordinary edit');
+  const reverted = await commit('-m', 'Ordinary net diff above reverted sensitive commit');
+  assert.equal(await git(cwd, 'diff', '--name-only', initialHead, reverted), 'new.txt');
+  await report();
+  await state('awaiting-feedback-reconciliation', reverted);
+  assert.equal((await handle.executeUpdate('reconcileFeedback', {args: [reverted]})).status, 'confirmed');
+  const revertedState = await state('awaiting-repair-candidate', reverted);
+  assert.deepEqual(revertedState.pathGate.violations, firstState.pathGate.violations);
+  assert.deepEqual(await writes(), []);
+  assert.equal(await remoteHead(), '');
+
+  await hideReport();
+  await git(cwd, 'reset', '--hard', initialHead);
+  await change('backend/main.mjs', 'cross-module backend edit');
+  await change('frontend/main.mjs', 'cross-module frontend edit');
+  await change('new.txt', 'outside the old allowlist');
+  await change('unrelated.txt', 'left to PR review');
+  await change('database/approved.sql', 'exact project exception');
+  const accepted = await commit('-m', 'Cross-module implementation with ordinary extraneous edit');
+  await writeFile(path.join(root, 'review-rejected'), accepted);
+  await report();
+  const reviewed = await state('awaiting-repair-candidate', accepted);
+  assert.equal(reviewed.pr, 37);
+  assert.equal(await remoteHead(), accepted + '\t' + worktree.branch);
+  const published = await writes();
+  assert.deepEqual(published.filter(row => row.action === 'create-pr'), [{action: 'create-pr', pr: 37, sha: accepted, closes: ['Closes #17']}]);
+  assert.equal(published.filter(row => row.action === 'git-push').length, 1);
+
+  await hideReport();
+  await change('database/change.sql', 'sensitive repair');
+  const blockedRepair = await commit('--no-verify', '-m', 'Repair cannot bypass the published task gate');
+  await report();
+  const repairState = await state('awaiting-repair-candidate', blockedRepair);
+  assert.equal(repairState.pr, 37);
+  assert.deepEqual(repairState.pathGate.violations, [{path: 'database/change.sql', rule: 'project.database'}]);
+  assert.equal(await remoteHead(), accepted + '\t' + worktree.branch);
+  assert.deepEqual(await writes(), published);
+
+  await hideReport();
+  await git(cwd, 'reset', '--hard', accepted);
+  await rm(path.join(cwd, 'unrelated.txt'));
+  const repaired = await commit('-m', 'Address the simulated review on the original PR');
+  await report();
+  await state('checking-ci', repaired);
+  await until('repair pushed to the same PR branch', async () => await remoteHead() === repaired + '\t' + worktree.branch);
+  const repairedWrites = await writes();
+  assert.equal(repairedWrites.filter(row => row.action === 'git-push').length, 2);
+  assert.equal(repairedWrites.filter(row => row.action === 'create-pr').length, 1);
+
+  const ledger = await trace();
+  const feedback = ledger.filter(row => row.action === 'feedback');
+  assert.equal(feedback.length, 4);
+  assert.ok(feedback.every(row => row.sessionId === original.outcome.sessionId));
+  assert.equal(firstState.feedback, feedback[0].id);
+  assert.equal(revertedState.feedback, feedback[1].id);
+  assert.equal(reviewed.feedback, feedback[2].id);
+  assert.equal(repairState.feedback, feedback[3].id);
+  assert.doesNotMatch(feedback[0].body, /^pr:/m);
+  assert.match(feedback[0].body, /platform.github-workflows/);
+  assert.match(feedback[2].body, /Fixture human review rejection/);
+  assert.match(feedback[2].body, /^pr: 37$/m);
+  const history = await handle.fetchHistory();
+  const execution = await handle.describe();
+  await Promise.all([
+    json('report.json', {status: 'passed', controllerCommit: revision, repository, version, initialHead,
+      firstBlocked, reverted, accepted, blockedRepair, repaired, pr: reviewed.pr, delivery: {id, runId: execution.runId},
+      feedback: feedback.map(({id, sessionId}) => ({id, sessionId}))}),
+    json('delivery-history.json', history), json('transport.json', ledger), json('original-brief.json', {prompt}),
+  ]);
 }
 
 try {

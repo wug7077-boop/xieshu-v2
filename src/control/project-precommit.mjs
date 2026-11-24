@@ -1,11 +1,12 @@
 import { realpath } from 'node:fs/promises';
 import { command, orca, sourceRepo } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { precommitGate } from './precommit-gate.mjs';
 
 const operations = new Set(['status', 'enable', 'disable', 'uninstall']);
 
-export async function projectPrecommit(registration, action, identity, run = command) {
+export async function projectPrecommit(registration, action, identity, run = command, readOperation = () => null) {
   if (!registration || !['active', 'paused'].includes(registration.state)) {
     throw new Error('需要已验收的接入项目');
   }
@@ -24,6 +25,19 @@ export async function projectPrecommit(registration, action, identity, run = com
     throw new Error('项目已暂停，无法启用提交前检查');
   }
   const {tree, resource} = await writerWorkspace(profile, identity, run);
+  let policy;
+  if (Number.isSafeInteger(tree.linkedIssue) && tree.linkedIssue > 0) {
+    const id = issueTaskId(profile.repository, tree.linkedIssue);
+    if (tree.branch === 'refs/heads/xieshu/' + id) {
+      const operation = readOperation(id + '-intake');
+      if (operation?.type === 'issueTaskIntake' && operation.onboardPlan === registration.onboardPlan) {
+        policy = operation.managed?.pathPolicy;
+        if (policy && (policy.repository !== profile.repository || policy.taskId !== id)) {
+          throw new Error('工作树与原工单路径门禁绑定不符');
+        }
+      }
+    }
+  }
   const git = async (cwd, args, {missing = false} = {}) => {
     try { return (await run('git', args, cwd)).replace(/\n$/, ''); }
     catch (error) {
@@ -32,6 +46,6 @@ export async function projectPrecommit(registration, action, identity, run = com
     }
   };
   return precommitGate(action, {
-    target: await realpath(tree.path), expectedGitDir: resource.gitDir,
+    target: await realpath(tree.path), expectedGitDir: resource.gitDir, policy,
   }, git);
 }

@@ -16,7 +16,8 @@ export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
 export async function runBoundTask({ id, receipt, profilePath, issue, childRunId }) {
   const tree = receipt?.result?.worktree;
   const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
-  const input = taskBinding(receipt, project, id, issue);
+  const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
+  const input = taskBinding(receipt, project, id, issue, managed?.pathPolicy?.digest);
   const writerBinding = await bindDeliveryWriter(tree.path, input, receipt);
   const dir = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks',id);
   await mkdir(dir, {recursive:true,mode:0o700});
@@ -24,11 +25,10 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
   if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
     throw new Error('状态和人工决定目录必须位于候选工作区之外');
   }
-  const managed = childRunId ? await managedProjectPin(project, id + '-intake') :
-    await admitProjectTask(project, {id, workflowId: id, type: 'autoSinglePr'});
+  const pin = childRunId ? managed : await admitProjectTask(project, {id, workflowId: id, type: 'autoSinglePr'});
   delete process.env.XIESHU_MANAGED_PROJECT;
   Object.assign(process.env,{
-    ...(managed && {XIESHU_MANAGED_PROJECT: JSON.stringify(managed)}),
+    ...(pin && {XIESHU_MANAGED_PROJECT: JSON.stringify(pin)}),
     XIESHU_WRITER_BINDING:JSON.stringify(writerBinding),
     XIESHU_PROJECT_SNAPSHOT:JSON.stringify(project),
     PILOT_WORKFLOW_ID:id,PILOT_BRANCH:input.branch,PILOT_WORKTREE:tree.path,PILOT_WORKSPACE_ID:input.workspaceIdentity,

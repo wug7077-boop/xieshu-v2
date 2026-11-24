@@ -7,7 +7,7 @@ import { issueCardBrief } from '../domain/issue-card.mjs';
 const sha = /^[a-f0-9]{40}$/;
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
-export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard }, { run = command } = {}) {
+export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
   const baseSha = (await run('git', ['rev-parse', '--verify', baseRef + '^{commit}'], repo.path)).trim();
@@ -16,9 +16,10 @@ export async function planIssueWorktree({ repository, issue, baseBranch, workflo
   const issueUrl = `https://github.com/${repository}/issues/${issue}`;
   const prompt = [
     `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
-    issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
+    pathPolicyDigest ? '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前检查与发布门禁会核对敏感路径。'
+      : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
       : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
-    ...issueCardBrief(issueCard),
+    ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
     '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
     `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
   ].join('\n');

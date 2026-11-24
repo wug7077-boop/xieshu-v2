@@ -14,7 +14,7 @@ import { readProject } from './read-project.mjs';
 import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
-import { readIssueForIntake } from './issue-admission.mjs';
+import { prepareIssueCard, readIssueForIntake } from './issue-admission.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -32,13 +32,16 @@ async function register(client, binding, project, admit) {
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
   let resumed = true;
+  let managed;
   if (!handle) {
     const mode = await projectIssueMode(project);
-    const {observed, card} = await readIssueForIntake(project, binding.issue, {mode});
-    await admit(mode);
+    const {observed, card: admittedCard} = await readIssueForIntake(project, binding.issue, {mode});
+    managed = await admit(mode);
+    const pathPolicyDigest = managed?.pathPolicy?.digest;
+    const card = admittedCard ?? (pathPolicyDigest && await prepareIssueCard(project.repository, binding.issue, observed));
     try {
       const started = await client.workflow.start('issueTaskIntake', {
-        workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card})}],
+        workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card}), ...(pathPolicyDigest && {pathPolicyDigest})}],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
       handle = client.workflow.getHandle(id, started.firstExecutionRunId);
@@ -61,7 +64,8 @@ async function register(client, binding, project, admit) {
       !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
-  if (resumed) await admit();
+  if (resumed) managed = await admit(undefined, request.pathPolicyDigest === undefined);
+  if (request.pathPolicyDigest !== managed?.pathPolicy?.digest) throw new Error('工单路径门禁与原登记版本不符');
   return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId};
 }
 
@@ -83,7 +87,7 @@ function activitiesFor(request, project, profilePath, runId) {
       const receipt = await prepareIssueWorktree(plan, options);
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
       if (projectDigest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
-      const input = taskBinding(receipt, checked, request.workflowId, request.issue);
+      const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest);
       return {status: 'bound', binding: {input, receipt}};
     } catch (error) {
       return {status: 'pending', nativeOperationId: error.operationId, reason: error.message, ...(error.writer && {writer: error.writer})};
@@ -111,7 +115,7 @@ export async function runIssueTask(issue, filename) {
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
   const intakeId = workflowId + '-intake';
-  const admit = issueMode => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'}, {issueMode});
+  const admit = (issueMode, legacyIntake) => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'}, {issueMode, legacyIntake});
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
   const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,

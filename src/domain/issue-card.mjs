@@ -94,11 +94,11 @@ export function sliceIssueAcceptance(card, plans) {
   return Object.fromEntries([...plans].map(([id, {acceptanceIds}]) => [id, acceptanceIds]));
 }
 
-export function issueCardBrief(card, acceptanceIds) {
+export function issueCardBrief(card, acceptanceIds, introduction = '以下为登记时固定的工单资料，执行范围以操作员确认的简报和允许路径为准。') {
   if (!card) return [];
   const items = acceptanceIds?.map(id => id + '：' + card.acceptanceItems[id]).join('\n') ?? card.acceptance;
   return [
-    '以下为登记时固定的工单资料，执行范围以操作员确认的简报和允许路径为准。',
+    introduction,
     '工单版本 ' + card.revision,
     ...(card.document ? ['独立方案 ' + card.document.url] : []),
     '目标\n' + card.goal,
