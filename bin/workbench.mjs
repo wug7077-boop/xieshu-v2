@@ -21,24 +21,29 @@ const { values } = parseArgs({
     reports: { type: 'string', multiple: true, default: [] },
     'temporal-address': { type: 'string' },
     'project-admin': { type: 'boolean' },
+    precommit: { type: 'boolean' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
   },
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|project-admin] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin|precommit] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--precommit] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'project-admin'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment 或 project-admin');
+if (!['observe', 'experiment', 'project-admin', 'precommit'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、project-admin 或 precommit');
 const standaloneAdmin = profileName === 'project-admin';
+const standalonePrecommit = profileName === 'precommit';
+const standalone = standaloneAdmin || standalonePrecommit;
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
 const projectAdminBundle = '@xieshu-v2/project-admin';
+const enablePrecommit = standalonePrecommit || values.precommit;
+const precommitBundle = '@xieshu-v2/precommit-workbench';
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -69,6 +74,10 @@ try {
     manifest.dependencies[projectAdminBundle] = '0.1.0';
     manifest.dsh.profile.bundles.push(projectAdminBundle);
   }
+  if (enablePrecommit && !standalonePrecommit) {
+    manifest.dependencies[precommitBundle] = '0.1.0';
+    manifest.dsh.profile.bundles.push(precommitBundle);
+  }
   await writeFile(path.join(profile, 'package.json'), JSON.stringify(manifest));
   await symlink(
     path.join(root, 'node_modules'),
@@ -80,7 +89,7 @@ try {
     id: 'xieshu-v2-webserver',
     config: { host: '127.0.0.1', port },
   };
-  const patch = standaloneAdmin
+  const patch = standalone
     ? [{ insert: [{ ...listener, name: '@deepseek-ai/dsh-host-webserver' }] }]
     : [
         listener,
@@ -100,11 +109,17 @@ try {
       config: {
         repository: root,
         ...(temporalAddress && { temporalAddress }),
-        experimentNavigation: !standaloneAdmin,
+        experimentNavigation: !standalone,
       },
     });
   }
-  if (!standaloneAdmin) {
+  if (enablePrecommit) {
+    patch.push({
+      id: 'xieshu-v2-precommit-workbench',
+      config: { repository: root, projectNavigation: enableProjectAdmin, experimentNavigation: !standalone },
+    });
+  }
+  if (!standalone) {
     patch.push({
       id: 'xieshu-v2-ci-panorama',
       config: {
@@ -190,7 +205,7 @@ try {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     console.error(
-      '请先安装 DSH 宿主：npm install -g @deepseek-ai/dsh@0.2.2-rc.1',
+      '请先安装 DSH 宿主：npm install -g @deepseek-ai/dsh@0.2.2-rc.5',
     );
     process.exitCode = 1;
   } finally {

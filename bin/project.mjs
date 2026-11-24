@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -10,6 +10,8 @@ import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGover
 import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
+import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
+import { projectPrecommit } from '../src/control/project-precommit.mjs';
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
@@ -30,7 +32,11 @@ const usage = `项目管理
   npm run project -- governance-worker
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
-  npm run project -- profile <owner/repo>`;
+  npm run project -- profile <owner/repo>
+  npm run project -- precommit-worktree list <owner/repo>
+  npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity>
+  node bin/project.mjs precommit-smoke init
+  node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
@@ -138,6 +144,33 @@ async function start(filename, project) {
 
 try {
   if (values.help || !action) console.log(usage);
+  else if (action === 'precommit-smoke') {
+    if (fourth !== undefined) throw new Error(usage);
+    print(await precommitSmoke(target, third));
+  }
+  else if (action === 'precommit-worktree' && target === 'projects' && positionals.length === 2) {
+    const filename = await projectStorePath();
+    const exists = await access(filename).then(() => true, error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    if (!exists) print([]);
+    else {
+      const store = openProjectStore(filename, {readOnly:true});
+      try {
+        print(store.projects().filter(row => ['active', 'paused'].includes(row.state))
+          .map(row => ({repository: row.profile.repository, state: row.state})));
+      } finally { store.close(); }
+    }
+  }
+  else if (action === 'precommit-worktree') {
+    if (!isValidRepository(third) || positionals.length !== (target === 'list' ? 3 : 4)) throw new Error(usage);
+    const store = openProjectStore(await projectStorePath(), {readOnly:true});
+    let registration;
+    try { registration = store.get(third); }
+    finally { store.close(); }
+    print(await projectPrecommit(registration, target, fourth));
+  }
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
     print(await previewIssue(target, Number(third)));

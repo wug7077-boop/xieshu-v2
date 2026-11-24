@@ -17,9 +17,9 @@ const files = new Map([
   ['projects.css', ['projects.css', 'text/css']],
 ]);
 
-async function handleApi(req, res, origin, controller, json) {
+async function handleApi(req, res, origin, { read, execute }, json) {
   if (req.method === 'GET' || req.method === 'HEAD') {
-    return json(200, await controller.list());
+    return json(200, await read());
   }
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, HEAD, POST');
@@ -46,10 +46,10 @@ async function handleApi(req, res, origin, controller, json) {
   } catch {
     return json(400, { error: '项目草案格式错误' });
   }
-  return json(200, await controller.execute(body));
+  return json(200, await execute(body));
 }
 
-export function createHandler(origin, controller, experimentNavigation) {
+export function createHandler(origin, controller, experimentNavigation, hasPrecommit) {
   const host = new URL(origin).host;
   // 独立宿主只列本页；与试验工作台共享监听器时，后者连同 CI 全景一并可达。
   const navigation = experimentNavigation
@@ -91,7 +91,7 @@ export function createHandler(origin, controller, experimentNavigation) {
           ? pathname.slice(mount.length + 1)
           : undefined);
       if (route === 'api/projects')
-        return await handleApi(req, res, origin, controller, json);
+        return await handleApi(req, res, origin, { read: controller.list, execute: controller.execute }, json);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
@@ -115,7 +115,7 @@ export function createHandler(origin, controller, experimentNavigation) {
       );
       return send(
         asset[1],
-        asset[1] === 'text/html' ? withNavigation(text, navigation) : text,
+        asset[1] === 'text/html' ? withNavigation(text, hasPrecommit() ? [...navigation, 'precommit'] : navigation) : text,
       );
     } catch (error) {
       const status = [400, 422, 503].includes(error.status)
