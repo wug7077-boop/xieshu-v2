@@ -19,6 +19,38 @@ test('the packaged governance overview matches the rules document', () => {
   execFileSync(process.execPath, [generator, '--check']);
 });
 
+test('a shared topic layout update is proposed even when the older fixed directories already exist', async t=>{
+  const {repo,file,commit,options}=await fixture(t);
+  const rules='docs/document-governance.md';
+  const guide='docs/agents/issue-tracker.md';
+  await file('README.md','# 项目\n');
+  await file(rules,[
+    '# 项目治理','', '## 固定目录','', '- .scratch · 本地 tracker','',
+    '每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。','',
+    '## 本项目约定','', '观察结果由原记录回查。','',
+  ].join('\n'));
+  await file(guide,[
+    '# Issue tracker: GitHub','', '- 正式方案须使用 /to-spec 和 implement-spec。',
+    '- 短方案写在 Issue 的 Solution 段。独立方案放 docs/explanation/design/，从 Issue 的 Design Document 段引用本仓文件的完整提交永久链接。','',
+  ].join('\n'));
+  commit();
+  const {report}=await readDocumentGovernance(project,options);
+  for (const path of [rules,guide]) {
+    const change=report.changes.find(change=>change.path===path);
+    assert.equal(change?.action,'update',path);
+    assert.ok(change.preview.includes('.scratch/<feature-slug>/spec.md'),path);
+    assert.ok(report.dispatchPaths.includes(path),path);
+    await file(path,change.preview);
+  }
+  const migrated=await readFile(path.join(repo,rules),'utf8');
+  assert.match(migrated,/观察结果由原记录回查。/);
+  assert.doesNotMatch(await readFile(path.join(repo,guide),'utf8'),/docs\/explanation\/design/);
+  commit();
+  const after=(await readDocumentGovernance(project,options)).report;
+  assert.ok(after.changes.every(change=>![rules,guide].includes(change.path)));
+  assert.ok(after.changes.every(change=>!change.path.startsWith('.scratch/')));
+});
+
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(),'xieshu-governance-test-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
