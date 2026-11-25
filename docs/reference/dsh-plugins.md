@@ -11,12 +11,12 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 浏览器 → `experiment-workbench` | 工作台通过 DSH 的 `webServer` 注册 `/xieshu/experiments/`。页面选择轮次、基准或候选、场景和层，HTTP 处理器将查询交给记录服务。[路由注册](../../packages/experiment-workbench/src/index.mjs) · [HTTP 入口](../../packages/experiment-workbench/src/http.mjs) |
 | 工作台 → `ctx.experimentRecords` | Cordis 注入记录服务。它从本地捕获或 Git 归档读取证据，提供轮次、事件、分层轨迹和比较。较早的归档只返回当时留存的摘要。[服务实现](../../packages/experiment-records/src/index.mjs) |
 | 「真实交付」→ `ctx.experimentRecords.deliveries` | 同一服务合并本地签收索引与指定 Temporal 服务的真实交付。profile 注入签收原件目录和可选的交付 Temporal 地址。观察器按 Workflow 类型、任务队列与启动绑定识别交付，按 Run ID 查询状态与历史。宿主卸载时释放客户端连接。服务验证来源及其与本单的关联，合成包含所有 Temporal 事件的交付时间线，索引中的编号标记签收重点。页面与只读 API 共用排序和事件标识，缺失原件与缺失时间分别呈现。[签收目录](../../packages/experiment-records/src/deliveries.mjs) · [Temporal 事件](../../packages/experiment-records/src/delivery-event.mjs) · [Orca 与 GitHub 记录](../../packages/experiment-records/src/delivery-source-timeline.mjs) |
-| 「真实交付」项目筛选 → `project-admin` 的 `GET /xieshu/projects/api/projects` | 交付页直接请求同源的只读项目名单，合并已登记仓库与交付记录里的仓库作为左栏选项；插件由 profile 装配，名单路由缺席时只保留交付记录中的仓库，浏览不受影响。仓库全名写入 `repo` 查询参数，任务和事件链接、浏览器前进后退共用该参数；链接指向别的项目的任务时清空任务、Run 和事件。工作台不因此依赖项目接入服务的写入能力。[HTTP 入口](../../packages/project-admin/src/http.mjs) · [交付页脚本](../../packages/experiment-workbench/client/deliveries.js) |
+| 「真实交付」项目筛选 → `project-admin` 的 `GET /xieshu/projects/api/repositories` | 同源接口只读原有登记，返回仓库全名字符串数组。交付页合并已登记仓库与交付记录里的仓库作为左栏选项。名单路由缺席时使用交付记录中的仓库，链接指定的有效仓库也会保留。仓库全名写入 `repo` 查询参数，任务和事件链接、浏览器前进后退共用该参数。链接指向别的项目的任务时清空任务、Run 和事件。[HTTP 入口](../../packages/project-admin/src/http.mjs) · [交付页脚本](../../packages/experiment-workbench/client/deliveries.js) |
 | 试验 CLI 和记录服务 → `experiment-trace` | 两个入口复用同一普通 JS 包生成业务轨迹及分层步骤。CLI 将投影随运行保存。页面可按步骤和事件号回读，投影库可独立测试。[分层投影](../../packages/experiment-trace/layers.mjs) · [试验 CLI](../../bin/experiment.mjs) |
 | 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 
-四个工作台页面左侧共用 `@xieshu-v2/workbench-shell` 的导航和样式令牌：每个插件在自己的路由前缀下提供 `shell.css`，HTTP 处理器把 HTML 中的 `<!-- workbench-navigation:<入口> -->` 换成当前装配里可用的入口，并把深绿侧栏标为当前页。独立项目宿主只列项目接入；试验宿主并列固定试验、真实交付、项目接入与 CI 全景。页面样式表在 `shell.css` 之后加载，只补充各页特有规则，不重复定义主题令牌。新增页面沿用同一方法即可保持风格一致。
+工作台页面共用 `@xieshu-v2/workbench-shell`。各插件在装配时登记本页入口，卸载时释放；每次返回 HTML 时读取该宿主当前的入口。各页在自己的前缀下提供共享样式。
 
 工作台只监听本机回环地址。其职责是呈现三层的步骤、差异和取证范围。页面上的“试验通过”描述这一轮试验。判断真实交付是否合入仍须核对托管端的对应 PR 与 SHA。
 
@@ -36,13 +36,13 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)[管理入口](../../bin/project.mjs)
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供页面、资源和 API。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入按宿主中的 `precommitWorkbench` 服务显示「门禁管理」导航。两者各自通过固定的控制端命令读取同一项目登记。真实工作树操作仍由控制端复核 Orca identity，临时试验路径由门禁插件实例持有。
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供页面、资源和 API。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入按宿主中的导航登记显示「门禁管理」导航。两者各自通过固定的控制端命令读取同一项目登记。真实工作树操作仍由控制端复核 Orca identity，临时试验路径由门禁插件实例持有。
 
 门禁管理的「工作树门禁」操作对已绑定的普通工单读取项目登记中的任务快照，并安装同版本的敏感路径暂存检查。路径命中只提示，空白问题和冲突标记仍按 `staged-diff` 规则阻断提交。项目规则与例外的配置入口暂为可信控制端 CLI。发布阻断由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [普通工单门禁配置和复测](../explanation/design/precommit-smoke.md#普通工单路径门禁冒烟)
 
 停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 hook 仍随 `git commit` 执行。重装插件读取原状态。Git hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
 
-文档治理标签页通过项目管理插件的只读入口预览同一份目录树、迁移状态和补丁。确认派发走已有本机项目操作入口，只提交仓库、计划 ID 和基线 SHA。控制端登记 Workflow，插件在需要时启动文档治理 Worker，通过只读回读刷新进度。卸载插件时停止 Worker，原任务历史仍由 Temporal 保存。[文档治理命令](../../README.md#文档治理检查与补齐)
+独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供项目选择、计划预览、确认派发和进度查询。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理命令](../../README.md#文档治理检查与补齐)
 
 返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../../test/integration/measured-activities.mjs) · [四场景驱动](../../test/integration/auto-workflow.integration.cjs) · [实施进度](../other/progress.md)
 
@@ -54,7 +54,7 @@ S14a 和 S14b 使用同一套记录服务回读发布父任务与单 PR 子 Work
 
 ## 如何装配
 
-0. **共用工作台外壳。** 普通包 `@xieshu-v2/workbench-shell` 导出导航入口、`withNavigation()` 和 `readShellCss()`。三个工作台插件各自声明它作为 npm 依赖，在自己的前缀下提供同一份 CSS；它不注入 DSH 服务，也不引入跨插件的模块依赖。
+0. **共用工作台外壳。** 普通包 `@xieshu-v2/workbench-shell` 导出导航入口、`withNavigation()` 和 `readShellCss()`。各工作台插件各自声明它作为 npm 依赖，在自己的前缀下提供同一份 CSS；它不注入 DSH 服务，也不引入跨插件的模块依赖。
 1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../../packages/experiment-workbench/package.json) · [普通库清单](../../packages/experiment-trace/package.json)
 2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../../profiles/dsh/observe.json) · [试验 profile](../../profiles/dsh/experiment.json) · [工作台 patch](../../packages/experiment-workbench/cordis.patch.yml) · [启动器](../../bin/workbench.mjs)
 3. **显式提供与消费服务。** 记录插件通过 Cordis `Service` 提供 `experimentRecords`。工作台以 `inject = ['experimentRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
@@ -67,7 +67,9 @@ S14a 和 S14b 使用同一套记录服务回读发布父任务与单 PR 子 Work
 npm ci --ignore-scripts
 npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
-node --test test/workbench-host.test.mjs
+npm run workbench -- --profile document-governance --dump-config
+npm run workbench -- --project-admin --document-governance --dump-config
+node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/live-delivery-http.test.mjs
 ```
 
 仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench` 和 `xieshu-v2-ci-panorama`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而记录服务仍可用，重新装配后路由恢复。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)

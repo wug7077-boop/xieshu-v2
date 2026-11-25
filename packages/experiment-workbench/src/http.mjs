@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
 export const mount = '/xieshu/experiments';
 // 左侧导航列出的入口。项目接入与 CI 全景由各自的插件装配。
-const navigation = ['experiments', 'deliveries', 'projects', 'ci'];
 const files = new Map([
   ['', ['index.html', 'text/html']],
   ['deliveries', ['deliveries.html', 'text/html']],
@@ -18,6 +17,7 @@ export function createHandler(
   records,
   origin,
   getExperimentRunner = () => undefined,
+  navigation = () => ['experiments', 'deliveries'],
 ) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -98,7 +98,7 @@ export function createHandler(
         );
         return send(
           asset[1],
-          page ? withNavigation(body, navigation) : body,
+          page ? withNavigation(body, navigation()) : body,
         );
       }
       const parts = route.split('/');

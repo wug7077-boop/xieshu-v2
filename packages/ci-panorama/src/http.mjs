@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
 
 export const mount = '/xieshu/ci';
-const navigation = ['experiments', 'deliveries', 'projects', 'ci'];
 const files = new Map([
   ['', ['index.html', 'text/html']],
   ['ci.js', ['ci.js', 'text/javascript']],
@@ -35,7 +34,7 @@ function projectFields(value) {
   return { repository, role: pick('role'), description: pick('description') };
 }
 
-export function createHandler(service, origin) {
+export function createHandler(service, origin, navigation = () => ['ci']) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -112,7 +111,7 @@ export function createHandler(service, origin) {
         );
         return send(
           asset[1],
-          page ? withNavigation(body, navigation) : body,
+          page ? withNavigation(body, navigation()) : body,
         );
       }
       return json(404, { error: '路径不存在' });

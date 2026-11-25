@@ -1,3 +1,4 @@
+import { registerNavigation } from '@xieshu-v2/workbench-shell';
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
 import { precommitWorkbench } from './controller.mjs';
 import { createHandler, mount } from './http.mjs';
@@ -9,11 +10,7 @@ export function apply(ctx, config) {
   const host = ctx.webServer;
   if (!isLoopbackHost(host.host)) throw new Error('提交前检查需要本机回环地址');
   const controller = precommitWorkbench(config);
-  const navigation = [
-    ...(config.experimentNavigation ? ['experiments', 'deliveries', 'ci'] : []),
-    ...(config.projectNavigation ? ['projects'] : []),
-    'precommit',
-  ];
+  const navigation = registerNavigation(ctx, 'precommit');
   const origin = host.getOrigin();
   const handler = createHandler(origin, controller, navigation);
   ctx.effect(() => controller.dispose);

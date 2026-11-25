@@ -1,0 +1,79 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+export function projectCommands(config) {
+  const { repository, statePath, temporalAddress } = config ?? {};
+  if (
+    typeof repository !== 'string' ||
+    !path.isAbsolute(repository) ||
+    (statePath && !path.isAbsolute(statePath))
+  ) {
+    throw new Error('项目管理需要可信的绝对路径');
+  }
+  const active = new Set();
+  let accepting = true;
+  const env = () => ({
+    ...process.env,
+    ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
+    ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
+  });
+
+  async function invoke(args) {
+    try {
+      const { stdout } = await exec(
+        process.execPath,
+        [path.join(repository, 'bin/project.mjs'), ...args],
+        {
+          cwd: repository,
+          timeout: 60_000,
+          maxBuffer: 2 * 1024 * 1024,
+          env: env(),
+        },
+      );
+      return JSON.parse(stdout);
+    } catch (error) {
+      // doctor exits nonzero for a failed check while retaining its structured evidence.
+      if (args[0] === 'doctor' && error.stdout) {
+        try {
+          return JSON.parse(error.stdout);
+        } catch {
+          /* fall back to the message below */
+        }
+      }
+      const message =
+        (typeof error.stderr === 'string' && error.stderr.trim()) ||
+        '项目管理暂不可用';
+      throw Object.assign(new Error(message), { status: 422 });
+    }
+  }
+  function run(args) {
+    if (!accepting)
+      throw Object.assign(new Error('项目管理正在停止'), { status: 503 });
+    const operation = invoke(args);
+    active.add(operation);
+    return operation.finally(() => active.delete(operation));
+  }
+
+  async function dispose() {
+    accepting = false;
+    await Promise.allSettled(active);
+  }
+
+  return { run, dispose };
+}
+
+export function badRequest(message) {
+  throw Object.assign(new Error(message), { status: 400 });
+}
+export function validateRepository(repo) {
+  if (
+    typeof repo !== 'string' ||
+    !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
+  ) {
+    badRequest('请填写 owner/repo');
+  }
+  return repo;
+}

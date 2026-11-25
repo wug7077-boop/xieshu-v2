@@ -220,11 +220,13 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 在 <http://127.0.0.1:4328/xieshu/projects/> 打开页面。需要和试验工作台同屏时，使用 `--profile observe --project-admin`。原项目页面链接会保留仓库选择并跳转到新入口。
 
+真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
+
 ### 文档治理检查与补齐
 
-新接入项目完成登记后，在「项目接入」选中仓库，打开「文档治理」标签页并点击「检查文档」。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制，检查后会填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
+用 `npm run workbench -- --profile document-governance` 单独启动治理页面；或用 `npm run workbench -- --project-admin --document-governance` 同时装配试验工作台、项目接入和文档治理。打开 `/xieshu/governance/`，选择已登记的仓库并点击「检查文档」。组合装配时也可从项目详情直接进入。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制，检查后会填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
 
-检查出改动后，点击「派 Agent 改造」并确认本次允许修改的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。也可独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
+检查出改动后，点击「派 Agent 改造」并确认本次允许修改的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。工作台启动器在启用治理时管理同一队列的 Worker，重启后恢复轮询。自行嵌入 DSH 宿主时，独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
 
 原 Claude 会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
 

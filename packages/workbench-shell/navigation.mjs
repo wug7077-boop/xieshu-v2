@@ -19,6 +19,11 @@ export const entries = {
     path:
       '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
   },
+  governance: {
+    href: '/xieshu/governance/',
+    label: '文档治理',
+    path: '<path d="M5 3h10l4 4v14H5zM9 11h6M9 15h6"/>',
+  },
   precommit: {
     href: '/xieshu/precommit/',
     label: '门禁管理',
@@ -31,6 +36,19 @@ export const entries = {
       '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   },
 };
+
+const mounted = new WeakMap();
+
+// Scope entries to the Cordis host and remove them when the owning plugin unloads.
+export function registerNavigation(ctx, ...keys) {
+  const pages = mounted.get(ctx.root) ?? new Set();
+  mounted.set(ctx.root, pages);
+  ctx.effect(() => {
+    for (const key of keys) pages.add(key);
+    return () => { for (const key of keys) pages.delete(key); };
+  });
+  return () => Object.keys(entries).filter(key => pages.has(key));
+}
 
 export function readShellCss() {
   return readFile(new URL('./shell.css', import.meta.url));

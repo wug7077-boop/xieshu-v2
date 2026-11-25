@@ -1,3 +1,4 @@
+import { registerNavigation } from '@xieshu-v2/workbench-shell';
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
 import { projectAdmin } from './controller.mjs';
 import { createHandler, legacyPaths, mount } from './http.mjs';
@@ -13,8 +14,7 @@ export function apply(ctx, config) {
   const handler = createHandler(
     origin,
     controller,
-    config.experimentNavigation === true,
-    () => Boolean(ctx.get('precommitWorkbench')),
+    registerNavigation(ctx, 'projects'),
   );
   ctx.effect(() => controller.dispose);
   ctx.effect(() => host.register({ kind: 'prefix', path: mount, handler }));

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>文档治理 · 协枢</title>
+    <link rel="stylesheet" href="shell.css" />
+    <link rel="stylesheet" href="governance.css" />
+    <script src="governance.js" defer></script>
+  </head>
+  <body>
+    <!-- workbench-navigation:governance -->
+    <main class="wb-main">
+      <header class="wb-head">
+        <div>
+          <h1>文档治理</h1>
+          <p>检查目标分支的文档，核对迁移范围并跟踪改造进度。</p>
+        </div>
+        <div class="wb-actions">
+          <label for="repository">受管项目</label>
+          <select class="field" id="repository" disabled></select>
+        </div>
+      </header>
+      <p id="notice" role="status">正在读取项目…</p>
+      <div class="stack" id="panel-governance" hidden>
+        <section class="card" aria-labelledby="governance-title">
+          <div class="card-h">
+            <div>
+              <h2 id="governance-title">文档检查</h2>
+              <p class="subtle" id="governance-status" role="status"></p>
+            </div>
+            <button class="btn" type="button" id="inspect-governance">检查文档</button>
+          </div>
+          <div class="governance-plan" id="governance-plan" hidden></div>
+        </section>
+        <section class="card" id="governance-dispatch-progress" aria-labelledby="governance-dispatch-title" hidden>
+          <div class="card-h">
+            <div>
+              <h2 id="governance-dispatch-title">改造进度</h2>
+              <p class="subtle" id="governance-dispatch-state" role="status"></p>
+            </div>
+          </div>
+          <div class="governance-plan">
+            <dl class="project-fields" id="governance-dispatch-receipt"></dl>
+            <ol class="governance-events" id="governance-dispatch-events"></ol>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="governance-prompt-title">
+          <div class="card-h">
+            <div>
+              <h2 id="governance-prompt-title">Agent 提示词</h2>
+              <p class="subtle" id="governance-prompt-status" role="status">检查文档后填入目标提交和清单。</p>
+            </div>
+            <div class="wb-actions">
+              <button class="btn" type="button" id="copy-governance-prompt">复制提示词</button>
+              <button class="btn primary" type="button" id="dispatch-governance" disabled>派 Agent 改造</button>
+            </div>
+          </div>
+          <div class="governance-plan">
+            <pre id="governance-prompt" tabindex="0" aria-labelledby="governance-prompt-title"></pre>
+          </div>
+        </section>
+      </div>
+    </main>
+    <dialog id="governance-dispatch-dialog" aria-labelledby="governance-dispatch-dialog-title">
+      <div class="sheet-head">
+        <h2 id="governance-dispatch-dialog-title">确认文档治理派发</h2>
+      </div>
+      <form id="governance-dispatch-form">
+        <div class="sheet-body">
+          <p>协枢会安排脚本和 Claude 在独立工作树处理以下文件，结果保留为本地提交。</p>
+          <dl class="project-fields" id="governance-dispatch-confirm-facts"></dl>
+          <h3 class="config-heading">本次允许修改的文件</h3>
+          <ul class="scope-list" id="governance-dispatch-scope"></ul>
+          <p class="sheet-status" id="governance-dispatch-error" role="alert"></p>
+        </div>
+        <div class="sheet-foot">
+          <button type="button" class="btn" id="cancel-governance-dispatch">取消</button>
+          <button type="submit" class="btn primary" id="confirm-governance-dispatch">确认并派发</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

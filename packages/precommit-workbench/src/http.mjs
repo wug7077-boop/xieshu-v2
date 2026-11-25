@@ -78,7 +78,7 @@ export function createHandler(origin, controller, navigation) {
       if (!asset) return json(404, {error: '路径不存在'});
       const [file, type] = asset;
       const content = await readFile(new URL('../client/' + file, import.meta.url), 'utf8');
-      return send(200, type, type === 'text/html' ? withNavigation(content, navigation) : content);
+      return send(200, type, type === 'text/html' ? withNavigation(content, navigation()) : content);
     } catch (error) {
       const status = [400, 413, 422, 503].includes(error.status) ? error.status : 500;
       return json(status, {error: status === 500 ? '读取提交前检查失败' : error.message});

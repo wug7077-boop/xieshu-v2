@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
+import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as ci from '@xieshu-v2/ci-panorama';
+import * as governance from '@xieshu-v2/document-governance';
+import ExperimentRecords from '@xieshu-v2/experiment-records';
+import ExperimentRunner from '@xieshu-v2/experiment-runner';
+import * as workbench from '@xieshu-v2/experiment-workbench';
+import * as precommit from '@xieshu-v2/precommit-workbench';
+import * as projectAdmin from '@xieshu-v2/project-admin';
+import observe from '../profiles/dsh/observe.json' with { type: 'json' };
+import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
+
+const defaultPages = [
+  '/xieshu/experiments/',
+  '/xieshu/experiments/deliveries',
+  '/xieshu/ci/',
+];
+const optionalPages = [
+  ['@xieshu-v2/document-governance', '/xieshu/governance/'],
+  ['@xieshu-v2/precommit-workbench', '/xieshu/precommit/'],
+  ['@xieshu-v2/project-admin', '/xieshu/projects/'],
+];
+const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page)];
+
+async function startHost(t, profile) {
+  const repository = await mkdtemp(path.join(os.tmpdir(), 'xieshu-navigation-'));
+  const ctx = new Context();
+  t.after(async () => {
+    try {
+      await ctx.fiber.dispose();
+    } finally {
+      await rm(repository, { recursive: true, force: true });
+    }
+  });
+  const projectConfig = { repository, statePath: path.join(repository, 'projects.sqlite') };
+  const bundles = new Map([
+    ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
+    ['@xieshu-v2/document-governance', [governance, projectConfig]],
+    ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
+    ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
+    ['@xieshu-v2/experiment-workbench', [workbench]],
+    ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
+    ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
+  ]);
+  const fibers = new Map();
+  const mount = async (bundle) => {
+    fibers.set(bundle, await ctx.plugin(...bundles.get(bundle)));
+  };
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  for (const bundle of profile.dsh.profile.bundles) await mount(bundle);
+  return { origin: ctx.webServer.getOrigin(), mount, fibers };
+}
+
+async function assertNavigation(origin, available) {
+  for (const page of allPages) {
+    const response = await fetch(origin + page);
+    const html = await response.text();
+    if (!available.includes(page)) {
+      assert.equal(response.status, 404, page);
+      continue;
+    }
+    assert.equal(response.status, 200, page);
+    const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
+    assert.ok(menu, page + ' should render a sidebar menu');
+    const links = [...menu[1].matchAll(/<a\b([^>]*)>/g)].map(([, attrs]) => ({
+      href: /\bhref="([^"]+)"/.exec(attrs)?.[1],
+      current: /\baria-current="page"/.test(attrs),
+    }));
+    assert.deepEqual(links.map(({ href }) => href).sort(), available.toSorted(), page);
+    assert.deepEqual(links.filter(({ current }) => current).map(({ href }) => href), [page], page);
+  }
+}
+
+for (const [name, profile] of Object.entries({ observe, experiment })) {
+  test(`the default ${name} profile only links to its mounted pages`, async (t) => {
+    const { origin } = await startHost(t, profile);
+    await assertNavigation(origin, defaultPages);
+  });
+}
+
+test('sidebar links follow plugin mounts and disposals on their own host', async (t) => {
+  const { origin, mount, fibers } = await startHost(t, observe);
+  const otherHost = await startHost(t, experiment);
+  const available = [...defaultPages];
+  for (const [bundle, page] of optionalPages) {
+    await mount(bundle);
+    available.push(page);
+    await assertNavigation(origin, available);
+  }
+  await assertNavigation(otherHost.origin, defaultPages);
+
+  await fibers.get('@xieshu-v2/experiment-workbench').dispose();
+  await assertNavigation(origin, available.filter((page) => !page.startsWith('/xieshu/experiments/')));
+  await mount('@xieshu-v2/experiment-workbench');
+
+  await fibers.get('@xieshu-v2/ci-panorama').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/ci/'));
+  await mount('@xieshu-v2/ci-panorama');
+
+  for (const [bundle] of optionalPages.toReversed()) {
+    await fibers.get(bundle).dispose();
+    available.pop();
+    await assertNavigation(origin, available);
+  }
+});

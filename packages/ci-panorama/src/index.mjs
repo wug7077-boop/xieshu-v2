@@ -1,3 +1,4 @@
+import { registerNavigation } from '@xieshu-v2/workbench-shell';
 import Schema from '@deepseek-ai/schemastery';
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -183,7 +184,7 @@ export async function apply(ctx, config) {
   ctx.effect(() => host.register({
     kind: 'prefix',
     path: mount,
-    handler: createHandler(panorama, host.getOrigin()),
+    handler: createHandler(panorama, host.getOrigin(), registerNavigation(ctx, 'ci')),
   }));
   ctx.logger.info('协枢 V2 CI 全景 ' + host.getOrigin() + mount + '/');
 }

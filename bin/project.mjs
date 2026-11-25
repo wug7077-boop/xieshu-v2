@@ -19,6 +19,7 @@ const usage = `项目管理
   npm run project -- apply <完整计划 ID> [--repository <owner/repo>]
   npm run project -- verify <owner/repo> <PR 编号> <完整 SHA>
   npm run project -- status [owner/repo]
+  npm run project -- repositories
   npm run project -- doctor <owner/repo>
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
@@ -50,6 +51,18 @@ const print = value => console.log(JSON.stringify(value, null, 2));
 async function readDraft(filename) {
   const text = values.draft ?? await readFile(filename, 'utf8');
   return parseProject(JSON.parse(text));
+}
+
+async function readRegistrations() {
+  const filename = await projectStorePath();
+  try { await access(filename); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const store = openProjectStore(filename, {readOnly: true});
+  try { return store.projects(); }
+  finally { store.close(); }
 }
 
 async function materializeProfile(filename, managed) {
@@ -156,20 +169,13 @@ try {
     if (fourth !== undefined) throw new Error(usage);
     print(await precommitSmoke(target, third));
   }
+  else if (action === 'repositories') {
+    if (positionals.length !== 1) throw new Error(usage);
+    print((await readRegistrations()).map(row => row.profile.repository));
+  }
   else if (action === 'precommit-worktree' && target === 'projects' && positionals.length === 2) {
-    const filename = await projectStorePath();
-    const exists = await access(filename).then(() => true, error => {
-      if (error.code === 'ENOENT') return false;
-      throw error;
-    });
-    if (!exists) print([]);
-    else {
-      const store = openProjectStore(filename, {readOnly:true});
-      try {
-        print(store.projects().filter(row => ['active', 'paused'].includes(row.state))
-          .map(row => ({repository: row.profile.repository, state: row.state})));
-      } finally { store.close(); }
-    }
+    print((await readRegistrations()).filter(row => ['active', 'paused'].includes(row.state))
+      .map(row => ({repository: row.profile.repository, state: row.state})));
   }
   else if (action === 'precommit-worktree') {
     if (!isValidRepository(third) || positionals.length !== (target === 'list' ? 3 : 4)) throw new Error(usage);
