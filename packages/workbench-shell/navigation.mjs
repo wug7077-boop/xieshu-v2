@@ -29,6 +29,11 @@ export const entries = {
     label: '门禁管理',
     path: '<path d="M7 3h10v4H7z"/><path d="M5 5v16h14V5"/><path d="m8 14 2 2 5-5"/>',
   },
+  'gate-diagnostics': {
+    href: '/xieshu/gate-diagnostics/',
+    label: '门禁诊断',
+    path: '<path d="M9 3h6M10 3v6l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8"/>',
+  },
   ci: {
     href: '/xieshu/ci/',
     label: 'CI 全景',
@@ -56,7 +61,8 @@ export function readShellCss() {
 
 // 页面用 HTML 注释标明自己；在这里打开外壳并插入左侧导航，关闭标签放到文档末尾。
 export function withNavigation(html, available) {
-  const current = /<!-- workbench-navigation:(\w+) -->/.exec(html)?.[1];
+  const marker = /<!-- workbench-navigation:([\w-]+) -->/;
+  const current = marker.exec(html)?.[1];
   if (!current) return html;
   const home = entries[current]?.href ?? entries[available[0]].href;
   const items = available
@@ -69,7 +75,7 @@ export function withNavigation(html, available) {
     .join('');
   return html
     .replace(
-      /<!-- workbench-navigation:\w+ -->/,
+      marker,
       `<div class="wb"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>工作台</small></span></a><nav class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">`,
     )
     .replace('</body>', '</div></div></body>');

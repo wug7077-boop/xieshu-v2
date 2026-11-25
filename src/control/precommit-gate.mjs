@@ -72,6 +72,7 @@ async function observe(fixture) {
     status: {
       worktree: target, check: checkId, intended, effective,
       configFile: path.join(gitDir, 'config.worktree'),
+      managedHookFile: file, managedPolicyFile: policyFile,
       hooksPath, hooksPathSetting: configured ?? null, existingHooks,
       canEnable: !conflict,
       ...(policy && {pathPolicy: {version: policy.version, taskId: policy.taskId}}),
@@ -150,7 +151,8 @@ export async function precommitGate(action, {target, expectedGitDir, expectedCom
   const extension = await git(target, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {missing:true});
   if (extension !== 'true') {
     if (action !== 'status') throw new Error(extensionReason);
-    return {worktree: target, check: checkId, intended: 'uninstalled', effective: 'unavailable', reason: extensionReason};
+    return {worktree: target, check: checkId, intended: 'uninstalled', effective: 'unavailable', reason: extensionReason,
+      configFile: path.join(gitDir, 'config.worktree')};
   }
   const directory = path.join(gitDir, 'xieshu-precommit');
   const file = path.join(directory, 'pre-commit');

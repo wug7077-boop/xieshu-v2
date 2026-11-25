@@ -155,6 +155,18 @@ function activityFields(attrs, schedule, scheduledEventId) {
         ...(remoteHead === null ? {} : { remoteHead }),
       };
     }
+    case 'reconcilePublication': {
+      const candidateSha = match(payload(schedule.input, 1), SHA);
+      const repair = payload(schedule.input, 2);
+      const pr = integer(repair?.pr);
+      const {status, head, remoteHead} = result ?? {};
+      if (!['pending', 'confirmed', 'conflict'].includes(status) || result.pr !== pr ||
+          !SHA.test(repair.previousSha) || repair.previousSha === candidateSha ||
+          (status === 'confirmed' && (head !== candidateSha || remoteHead !== candidateSha))) invalid();
+      return {...fields, status, candidateSha, pr,
+        ...(head == null ? {} : {head: match(head, SHA)}),
+        ...(remoteHead == null ? {} : {remoteHead: match(remoteHead, SHA)})};
+    }
     case 'reconcileMerge': {
       const approval = payload(schedule.input, 1);
       const status = mergeReceiptStatus(result, input, approval);
@@ -307,6 +319,7 @@ const activityNames = {
   mergeCandidate: '合并候选 PR',
   reconcileMerge: '只读核对合并回执',
   reconcileInitialPublication: '只读找回首次 PR',
+  reconcilePublication: '只读核对返修发布',
   sendFeedback: '发送返修反馈',
 };
 const types = {

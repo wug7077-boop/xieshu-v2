@@ -36,11 +36,17 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)[管理入口](../../bin/project.mjs)
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供页面、资源和 API。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入按宿主中的导航登记显示「门禁管理」导航。两者各自通过固定的控制端命令读取同一项目登记。真实工作树操作仍由控制端复核 Orca identity，临时试验路径由门禁插件实例持有。
+### 门禁管理
+
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按执行阶段排列的门禁清单。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入和门禁管理通过固定的控制端命令读取同一项目登记。提交前分组通过原确认流程管理 Hook，控制端复核 Orca identity。固定试验页面由独立的诊断插件提供，宿主登记 `gate-diagnostics` 时导航才展示 `/xieshu/gate-diagnostics/`。原有 `api/precommit-smoke` 继续支持兼容调用。
 
 门禁管理的「工作树门禁」操作对已绑定的普通工单读取项目登记中的任务快照，并安装同版本的敏感路径暂存检查。路径命中只提示，空白问题和冲突标记仍按 `staged-diff` 规则阻断提交。项目规则与例外的配置入口暂为可信控制端 CLI。发布阻断由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [普通工单门禁配置和复测](../explanation/design/precommit-smoke.md#普通工单路径门禁冒烟)
 
-停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 hook 仍随 `git commit` 执行。重装插件读取原状态。Git hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
+`api/gate-context` 读取项目当前配置和登记内固定的普通工单策略。`api/gate-deliveries` 和 `api/gate-run` 消费宿主可选的 `deliveryRecords` 服务。按仓库、Workflow ID、Run ID 读取发布证据，再按同一 PR 和候选 SHA 关联 CI 和批准。原交付或原始历史缺失时说明可读范围。工作树 Hook 没有持久化执行日志。
+
+停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 Hook 仍随 `git commit` 执行。重装插件读取原状态。Git Hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
+
+### 文档治理
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)
 
@@ -70,6 +76,7 @@ npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/live-delivery-http.test.mjs
+node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 ```
 
 仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench` 和 `xieshu-v2-ci-panorama`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而两个记录服务仍可用，重新装配后路由恢复。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)

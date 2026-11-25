@@ -12,6 +12,7 @@ import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
 import { projectPrecommit } from '../src/control/project-precommit.mjs';
+import { projectGates } from '../src/control/project-gates.mjs';
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
@@ -35,6 +36,7 @@ const usage = `项目管理
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>
   npm run project -- path-policy <owner/repo> [<policy.json>|off]
+  npm run project -- gate-context <owner/repo>
   npm run project -- precommit-worktree list <owner/repo>
   npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity>
   node bin/project.mjs precommit-smoke init
@@ -176,6 +178,13 @@ try {
   else if (action === 'precommit-worktree' && target === 'projects' && positionals.length === 2) {
     print((await readRegistrations()).filter(row => ['active', 'paused'].includes(row.state))
       .map(row => ({repository: row.profile.repository, state: row.state})));
+  }
+  else if (action === 'gate-context') {
+    if (!isValidRepository(target) || positionals.length !== 2) throw new Error(usage);
+    const filename = await projectStorePath();
+    const store = openProjectStore(filename, {readOnly:true});
+    try { print(projectGates(store.get(target), store.operations(target), filename)); }
+    finally { store.close(); }
   }
   else if (action === 'precommit-worktree') {
     if (!isValidRepository(third) || positionals.length !== (target === 'list' ? 3 : 4)) throw new Error(usage);

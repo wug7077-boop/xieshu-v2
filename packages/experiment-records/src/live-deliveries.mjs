@@ -1,6 +1,7 @@
 import { Client, Connection } from '@temporalio/client';
 import { historyToJSON } from '@temporalio/common/proto-utils';
 import { createHash } from 'node:crypto';
+import { deliveryGateEvidence } from './delivery-gates.mjs';
 import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
 import {
   projectDeliveryEvent,
@@ -299,7 +300,8 @@ export function createLiveDeliverySource({
       const forCandidate = ({ fields }) => fields.candidateSha === candidate && Boolean(candidate);
       const published = projected.findLast(row => forCandidate(row) && row.fields.head === candidate &&
         (row.fields.activity === 'publishCandidate' ||
-          (row.fields.activity === 'confirmCreatedPublication' && row.fields.status === 'confirmed')));
+          (['confirmCreatedPublication', 'reconcileInitialPublication', 'reconcilePublication'].includes(row.fields.activity) &&
+            row.fields.status === 'confirmed')));
       const prNumber = state ? state.pr : published?.fields.pr;
       const candidateRead = projected.findLast(row => forCandidate(row) && row.fields.activity === 'readCandidate');
       const forPull = row => forCandidate(row) && row.fields.pr === prNumber;
@@ -317,6 +319,9 @@ export function createLiveDeliverySource({
       const mergeSha = mergeEvent?.fields.mergeSha ?? null;
       const runHistory = temporalTimeline(history, index);
       const issue = input.issue ?? input.sliceDelivery?.issue;
+      const pr = Number.isSafeInteger(prNumber) && prNumber > 0
+        ? `https://github.com/${input.repository}/pull/${prNumber}` : null;
+      const candidateSha = SHA.test(candidate) ? candidate : null;
       return {
         workflowId: id,
         runId: selected.runId,
@@ -325,6 +330,7 @@ export function createLiveDeliverySource({
         targetBranch: input.baseBranch,
         binding: index.binding,
         ...(selected.taskQueue === slicePrChildQueue(id) && {slicePrChild: true, mode: input.sliceDelivery.mode,
+          slicePathScope: input.maxRepairs === 1 ? 'frozen' : 'project',
           sourceWorkflowId: input.sliceDelivery.sourceWorkflowId, sourceRunId: input.sliceDelivery.sourceRunId,
           releaseWorkflowId: 'slice-pr-' + createHash('sha256')
             .update(JSON.stringify([input.sliceDelivery.sourceWorkflowId, input.sliceDelivery.sourceRunId])).digest('hex').slice(0, 32),
@@ -342,10 +348,8 @@ export function createLiveDeliverySource({
           ci: ciEvent?.eventId ?? null,
           merge: mergeEvent?.eventId ?? null,
         },
-        pr: Number.isSafeInteger(prNumber) && prNumber > 0
-          ? `https://github.com/${input.repository}/pull/${prNumber}`
-          : null,
-        candidateSha: SHA.test(candidate) ? candidate : null,
+        pr, candidateSha,
+        gateEvidence: deliveryGateEvidence(history, {repository: input.repository, pr, candidateSha, mergeSha}),
         ci: check?.checkUrl ?? null,
         ciStatus: check ? (check.head === candidate ? check.status : 'stale') : null,
         mergeSha,
