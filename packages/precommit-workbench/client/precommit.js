@@ -385,6 +385,8 @@ function jumpToHook() {
   const navigation = apply({...current, view: 'hook', identity: tree?.identity ?? null}, 'push');
   // 视图与焦点在切换时立即落定；读取 Hook 期间后退或换页后，不再把焦点拉回工作树页。
   showView('hook', true);
+  // 没有可核实的工作树时选择不变，不会有后续状态读取触发重绘，这里直接更新提示。
+  render();
   return navigation;
 }
 
