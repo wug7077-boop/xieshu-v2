@@ -6,18 +6,70 @@
 
 ```mermaid
 flowchart TD
-    draft["起草目标、范围、初步验收"] --> unknown{"假设错了会改变范围、契约或验收？"}
-    unknown -->|"会"| verify["按需查证或确认取舍，留下依据"]
-    unknown -->|"不会"| confirm["维护者确认正式 Issue 和 AC"]
-    verify --> confirm
-    confirm --> dispatch["操作员确认开工，协枢固定版本并派发任务卡"]
-    dispatch --> build["AI 在一棵工作树实施并复验"]
-    build --> candidate["回报候选 SHA，关联逐项验收证据"]
-    candidate --> checks["发布 PR 并核对候选 CI，补齐所需证据"]
-    checks -->|"需返修"| build
-    checks -->|"通过"| approve["人工批准同一候选，协枢复核并合并"]
-    approve --> receipt["回读合并回执和试点证据"]
+    subgraph PRE["A–E · 需求澄清与 Issue 定稿"]
+        direction TD
+        A["A · 维护者提出需求，主 Agent 起草目标、范围和初步验收项"]
+        B{"B · Agent 判断，按需委派子 Agent：假设错了会改变范围、契约或验收吗？"}
+        C["C · Agent 按需查证，回报实际结果、依据和建议"]
+        D["D · 主 Agent 核对结论，整理关键决定和验收项"]
+        E{"E · 维护者看结果、判断和待批准事项，确认 Issue 定稿？"}
+
+        A --> B
+        B -->|"不会"| D
+        B -->|"会，事实可查"| C
+        B -->|"会，需要产品取舍"| D
+        C --> D
+        D -->|"有取舍时附上选项、影响和推荐"| E
+        E -->|"需修改或补证据"| A
+    end
+
+    subgraph BUILD["F–J · 协枢开工与候选验证"]
+        direction TD
+        F["F · 操作员确认开工，协枢固定 Issue 和规格版本"]
+        G["G · Orca 派发任务卡，绑定工作树与会话"]
+        H["H · AI 自主探索、实现和验证"]
+        R["R · 带证据回到 Issue，重新确认受影响的决定"]
+        I["I · 核对本地可验证的 AC，重跑相关反例和回归"]
+        L{"L · 本地验收通过？"}
+        J["J · 提交并回报候选 SHA，关联本地验收证据"]
+
+        F --> G --> H --> I --> L
+        L -->|"否，继续修正"| H
+        L -->|"是"| J
+        H -. "发现范围、契约或验收前提有问题" .-> R
+    end
+
+    subgraph SHIP["K–Q · PR 检查、批准与合入"]
+        direction TD
+        K["K · 协枢核对候选，发布或更新 PR"]
+        M{"M · 当前候选的检查和验收证据齐全并通过？"}
+        N["N · 将失败证据发回原会话"]
+        W["W · 等待检查或补跑所需验收"]
+        O["O · 人工批准指定仓库、PR 和完整候选 SHA"]
+        P{"P · 合并前复核：仍是获批 SHA，检查仍通过？"}
+        Q["Q · 合并并保存回执，关联 Issue、候选和验收证据"]
+
+        K --> M
+        M -->|"失败"| N
+        M -->|"待定或缺证据"| W
+        W --> M
+        M -->|"通过"| O --> P
+        P -->|"通过"| Q
+        P -->|"候选或检查状态变化"| M
+    end
+
+    E -->|"批准定稿"| F
+    R --> B
+    J --> K
+    N --> H
+
+    classDef agent fill:#fff0d9,stroke:#a85d00,color:#332000
+    classDef approval fill:#e7f0ff,stroke:#3464a0,color:#172e50
+    class B,C agent
+    class E,F,O approval
 ```
+
+橙色的 B、C 由主 Agent 负责，可以按需交给子 Agent。蓝色的 E、F、O 分别确认 Issue 定稿、开工和合并。首轮试点的 M 由评审人工核对逐项验收证据。
 
 ## 定稿前
 
