@@ -14,8 +14,7 @@ try {
   }));
   const violations = sensitivePaths(policy, paths);
   if (violations.length) {
-    console.error(JSON.stringify({status: 'blocked', taskId: policy.taskId, version: policy.version, violations}));
-    process.exitCode = 1;
+    console.error(JSON.stringify({status: 'warning', taskId: policy.taskId, version: policy.version, violations}));
   }
 } catch (error) {
   console.error('xieshu path policy: ' + error.message);

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { Client, Connection } from '@temporalio/client';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
-import { git } from './publication-fixture.mjs';
+import { git, gitResult } from './publication-fixture.mjs';
 
 const output = path.resolve(process.argv[2] ?? 'issue-intake-evidence');
 await mkdir(output);
@@ -332,7 +332,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     await git(cwd, 'commit', ...args);
     return git(cwd, 'rev-parse', 'HEAD');
   };
-  const report = () => writeFile(path.join(root, 'report-candidate'), '');
+  const report = sha => writeFile(path.join(root, 'report-candidate'), sha);
   const hideReport = () => rm(path.join(root, 'report-candidate'));
   const writes = async () => (await trace()).filter(row => ['git-push', 'create-pr'].includes(row.action));
   const remoteHead = () => git(root, 'ls-remote', '--heads', path.join(root, 'remote.git'), worktree.branch);
@@ -341,7 +341,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     assert.match(prompt, /example.mjs/);
     await change('new.txt', 'outside old allowlist');
     const sha = await commit('-m', 'Outside legacy scope');
-    await report();
+    await report(sha);
     assert.equal((await handle.result()).phase, 'reconciliation-required');
     assert.deepEqual(await writes(), []);
     assert.equal(await remoteHead(), '');
@@ -363,6 +363,15 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   assert.equal(hook.effective, 'enabled');
   assert.deepEqual(hook.pathPolicy, {version, taskId: id});
 
+  await change('staged-diff.txt', 'trailing whitespace \n<<<<<<< HEAD\n=======\n>>>>>>> other');
+  await assert.rejects(commit('-m', 'Staged diff must still block'), error => {
+    assert.match(error.stderr, /trailing whitespace/);
+    assert.match(error.stderr, /leftover conflict marker/);
+    return true;
+  });
+  assert.equal(await git(cwd, 'rev-parse', 'HEAD'), initialHead);
+  await rm(path.join(cwd, 'staged-diff.txt'));
+
   await change('path-policy.json', JSON.stringify({rules: []}));
   await change('database/add.sql', 'new sensitive file');
   await change('database/change.sql', 'change sensitive file');
@@ -370,31 +379,35 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   await git(cwd, 'mv', 'database/move.sql', 'moved.sql');
   await change('.github/workflows/pilot.yml', 'edit platform workflow');
   await change('database/approved.sql', 'exact project exception');
-  const expected = ['.github/workflows/pilot.yml', 'database/add.sql', 'database/change.sql', 'database/delete.sql', 'database/move.sql'];
-  await assert.rejects(commit('-m', 'Staged gate rejects real commit'), error => {
-    const block = JSON.parse(error.stderr.split('\n').find(line => line.startsWith('{')));
-    assert.equal(block.version, version);
-    assert.deepEqual(block.violations.map(item => item.path), expected);
-    return true;
-  });
-  assert.equal(await git(cwd, 'rev-parse', 'HEAD'), initialHead);
-  const firstBlocked = await commit('--no-verify', '-m', 'Bypass the local hook');
-  await report();
+  const expected = [
+    {path: '.github/workflows/pilot.yml', rule: 'platform.github-workflows'},
+    ...['add', 'change', 'delete', 'move'].map(name => ({path: 'database/' + name + '.sql', rule: 'project.database'})),
+  ];
+  await git(cwd, 'add', '--all');
+  const firstCommit = await gitResult(cwd, 'commit', '-m', 'Sensitive paths warn and allow the local commit');
+  const warning = JSON.parse(firstCommit.stderr.split('\n').find(line => line.startsWith('{')));
+  assert.deepEqual(warning, {status: 'warning', taskId: id, version, violations: expected});
+  const firstBlocked = await git(cwd, 'rev-parse', 'HEAD');
+  assert.match(firstBlocked, /^[a-f0-9]{40}$/);
+  assert.notEqual(firstBlocked, initialHead);
+  assert.equal(await git(cwd, 'rev-parse', 'HEAD^'), initialHead);
+  await report(firstBlocked);
   await state('awaiting-feedback-reconciliation', firstBlocked);
   const receipt = await handle.executeUpdate('reconcileFeedback', {args: [firstBlocked]});
   assert.equal(receipt.status, 'confirmed');
   const firstState = await state('awaiting-repair-candidate', firstBlocked);
   assert.equal(firstState.pr, null);
-  assert.deepEqual(firstState.pathGate.violations.map(item => item.path), expected);
-  assert.deepEqual(await writes(), []);
-  assert.equal(await remoteHead(), '');
+  assert.deepEqual(firstState.pathGate, {sha: firstBlocked, baseSha: initialHead, version, violations: expected});
+  assert.equal(firstState.feedback, receipt.messageId);
+  const firstPublication = {writes: await writes(), remoteRef: await remoteHead()};
+  assert.deepEqual(firstPublication, {writes: [], remoteRef: ''});
 
   await hideReport();
-  await git(cwd, '-c', 'core.hooksPath=/dev/null', 'revert', '--no-edit', firstBlocked);
+  await git(cwd, 'revert', '--no-edit', firstBlocked);
   await change('new.txt', 'unrelated but ordinary edit');
   const reverted = await commit('-m', 'Ordinary net diff above reverted sensitive commit');
   assert.equal(await git(cwd, 'diff', '--name-only', initialHead, reverted), 'new.txt');
-  await report();
+  await report(reverted);
   await state('awaiting-feedback-reconciliation', reverted);
   assert.equal((await handle.executeUpdate('reconcileFeedback', {args: [reverted]})).status, 'confirmed');
   const revertedState = await state('awaiting-repair-candidate', reverted);
@@ -411,7 +424,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   await change('database/approved.sql', 'exact project exception');
   const accepted = await commit('-m', 'Cross-module implementation with ordinary extraneous edit');
   await writeFile(path.join(root, 'review-rejected'), accepted);
-  await report();
+  await report(accepted);
   const reviewed = await state('awaiting-repair-candidate', accepted);
   assert.equal(reviewed.pr, 37);
   assert.equal(await remoteHead(), accepted + '\t' + worktree.branch);
@@ -421,8 +434,8 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
 
   await hideReport();
   await change('database/change.sql', 'sensitive repair');
-  const blockedRepair = await commit('--no-verify', '-m', 'Repair cannot bypass the published task gate');
-  await report();
+  const blockedRepair = await commit('-m', 'Sensitive repair commits locally and remains subject to the publication gate');
+  await report(blockedRepair);
   const repairState = await state('awaiting-repair-candidate', blockedRepair);
   assert.equal(repairState.pr, 37);
   assert.deepEqual(repairState.pathGate.violations, [{path: 'database/change.sql', rule: 'project.database'}]);
@@ -433,7 +446,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   await git(cwd, 'reset', '--hard', accepted);
   await rm(path.join(cwd, 'unrelated.txt'));
   const repaired = await commit('-m', 'Address the simulated review on the original PR');
-  await report();
+  await report(repaired);
   await state('checking-ci', repaired);
   await until('repair pushed to the same PR branch', async () => await remoteHead() === repaired + '\t' + worktree.branch);
   const repairedWrites = await writes();
@@ -449,14 +462,17 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   assert.equal(reviewed.feedback, feedback[2].id);
   assert.equal(repairState.feedback, feedback[3].id);
   assert.doesNotMatch(feedback[0].body, /^pr:/m);
-  assert.match(feedback[0].body, /platform.github-workflows/);
+  assert.ok(feedback[0].body.split('\n').includes('sha: ' + firstBlocked));
+  const pathGate = feedback[0].body.split('\n').find(line => line.startsWith('pathGate: '));
+  assert.deepEqual(JSON.parse(pathGate.slice('pathGate: '.length)), firstState.pathGate);
   assert.match(feedback[2].body, /Fixture human review rejection/);
   assert.match(feedback[2].body, /^pr: 37$/m);
   const history = await handle.fetchHistory();
   const execution = await handle.describe();
   await Promise.all([
     json('report.json', {status: 'passed', controllerCommit: revision, repository, version, initialHead,
-      firstBlocked, reverted, accepted, blockedRepair, repaired, pr: reviewed.pr, delivery: {id, runId: execution.runId},
+      firstBlocked, firstCommit: {...firstCommit, sha: firstBlocked, warning}, firstPublication,
+      reverted, accepted, blockedRepair, repaired, pr: reviewed.pr, delivery: {id, runId: execution.runId},
       feedback: feedback.map(({id, sessionId}) => ({id, sessionId}))}),
     json('delivery-history.json', history), json('transport.json', ledger), json('original-brief.json', {prompt}),
   ]);

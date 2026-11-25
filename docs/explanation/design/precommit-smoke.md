@@ -91,6 +91,8 @@ Linux 上使用 Git 2.43.0 验证。真实项目安装、旧 hook 串接和其�
 
 派工后可在门禁管理启用该工作树的 hook，或使用 `precommit-worktree enable`。它按原单工单登记复制任务快照到工作树私有的 Git 管理目录。发布端从同一登记读取原快照，并核对 Temporal Run 固定的摘要。路径门禁归属和仓库绑定沿控制端核对，候选文件无法参与门禁配置。前端规则编辑、策略版本展示、自动安装和现存第三方 hook 的组合留待后续验证。
 
+敏感路径命中时，hook 向标准错误输出包含任务 ID、策略版本、路径和规则的结构化警告，Git 继续提交。原有 `staged-diff` 仍阻断空白问题和冲突标记。路径检查器读取快照、核对绑定或读取暂存 diff 时发生异常，仍以非零状态退出。
+
 正式发布前检查目标分支到候选的净 diff 和引入的提交历史。重命名按两条路径核验，后续撤回也保留此前敏感路径的记录。无 PR 的敏感候选收到带路径、规则、基线及完整候选 SHA 的消息。若发送结果不明，用现有 `reconcile-feedback` 流程沿原候选 SHA 核对回执。首次推送前拒绝后，修复需要从尚未发布的提交历史移除敏感变更。PR 已建时，普通返修继续绑定原 PR 与已发布候选。项目清单中的精确路径继续供遗留任务和切片使用。
 
 在自用临时目录复测。需要本地 Temporal CLI。两组工单场景走原登记、派工、候选发现、发布和反馈流程。Git 提交、暂存 hook、临时裸仓推送与 Temporal 均实际执行。Orca 会话与消息传输、GitHub 读取与建 PR 由测试适配器模拟。夹具将人工评审退回映射成带失败回执的检查，覆盖反馈复用。实际 GitHub Review 事件的接入留待后续。
@@ -102,4 +104,4 @@ XIESHU_PATH_POLICY_TRIAL=legacy TEMPORAL_CLI=/path/to/temporal node test/integra
 TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs /tmp/path-policy-slices
 ```
 
-工单夹具在输出目录保留报告、原简报、Temporal 历史和传输日志。双切片报告的 `rejectedScopeA` 对应 A 修改 B 的授权路径时的拒绝事件。
+普通工单夹具用已启用的 hook 执行普通 `git commit`，在报告中保存警告、真实 HEAD 和首推前拒绝时的远端分支及写入观察。同一个 SHA 通过原会话回报，再核对发布阻断和反馈回执。工单夹具同时保留原简报、Temporal 历史和传输日志。双切片报告的 `rejectedScopeA` 对应 A 修改 B 的授权路径时的拒绝事件。

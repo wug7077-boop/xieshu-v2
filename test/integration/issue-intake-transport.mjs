@@ -143,9 +143,11 @@ if (path.basename(process.argv[1]) === 'git') {
   const { prompt } = load();
   record({ action: 'read-session', sessionId });
   const entries = [{ kind: 'message', role: 'user', messageId: 'original-issue-brief', text: prompt }];
-  const head = git(checkout, 'rev-parse', 'HEAD');
-  if (reported) entries.push({ kind: 'message', role: 'assistant', messageId: pathTrial ? 'candidate-' + head : 'candidate',
-    text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + head });
+  if (reported) {
+    const sha = pathTrial ? readFileSync(path.join(root, 'report-candidate'), 'utf8') : git(checkout, 'rev-parse', 'HEAD');
+    entries.push({ kind: 'message', role: 'assistant', messageId: pathTrial ? 'candidate-' + sha : 'candidate',
+      text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + sha });
+  }
   if (pathTrial) {
     const messages = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(row => row.action === 'feedback');

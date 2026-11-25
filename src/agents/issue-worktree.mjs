@@ -16,7 +16,7 @@ export async function planIssueWorktree({ repository, issue, baseBranch, workflo
   const issueUrl = `https://github.com/${repository}/issues/${issue}`;
   const prompt = [
     `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
-    pathPolicyDigest ? '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前检查与发布门禁会核对敏感路径。'
+    pathPolicyDigest ? '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。'
       : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
       : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
     ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),

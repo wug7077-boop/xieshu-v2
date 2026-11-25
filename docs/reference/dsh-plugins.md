@@ -38,7 +38,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供页面、资源和 API。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入按宿主中的 `precommitWorkbench` 服务显示「门禁管理」导航。两者各自通过固定的控制端命令读取同一项目登记。真实工作树操作仍由控制端复核 Orca identity，临时试验路径由门禁插件实例持有。
 
-门禁管理的「工作树门禁」操作对已绑定的普通工单读取项目登记中的任务快照，并安装同版本的敏感路径暂存检查。项目规则与例外的配置入口暂为可信控制端 CLI。发布前核验由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [普通工单门禁配置和复测](../explanation/design/precommit-smoke.md#普通工单路径门禁冒烟)
+门禁管理的「工作树门禁」操作对已绑定的普通工单读取项目登记中的任务快照，并安装同版本的敏感路径暂存检查。路径命中只提示，空白问题和冲突标记仍按 `staged-diff` 规则阻断提交。项目规则与例外的配置入口暂为可信控制端 CLI。发布阻断由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [普通工单门禁配置和复测](../explanation/design/precommit-smoke.md#普通工单路径门禁冒烟)
 
 停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 hook 仍随 `git commit` 执行。重装插件读取原状态。Git hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
 
