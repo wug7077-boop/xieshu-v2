@@ -7,7 +7,9 @@ import { issueCardBrief } from '../domain/issue-card.mjs';
 const sha = /^[a-f0-9]{40}$/;
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
-export async function planIssueWorktree({ repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest }, { run = command } = {}) {
+export async function planIssueWorktree({
+  repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, displayTitle = issueTitle,
+}, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
   const baseSha = (await run('git', ['rev-parse', '--verify', baseRef + '^{commit}'], repo.path)).trim();
@@ -23,7 +25,11 @@ export async function planIssueWorktree({ repository, issue, baseBranch, workflo
     '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
     `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
   ].join('\n');
+  const displayName = Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
+    displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)
+    ? `#${issue} ${displayTitle.trim()}` : undefined;
   return { writerProtocol: 1, repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
+    ...(displayName && {displayName}),
     branch: 'xieshu/' + workflowId, baseRef, baseSha, prompt };
 }
 
@@ -76,6 +82,21 @@ async function recoverFromWorkspace(plan, run) {
       observedHead, initialHeadSource: 'git-branch-creation-reflog' } };
 }
 
+async function setIssueDisplayName(plan, tree, run) {
+  if (!plan.displayName || tree.displayName === plan.displayName) return tree;
+  try {
+    const boundedRun = (program, args, cwd) => run(program, args, cwd, {timeout: 3000});
+    const {result} = await orca(boundedRun, ['worktree', 'set', '--worktree', 'identity:' + tree.identity.key,
+      '--display-name', plan.displayName], plan.repoPath);
+    check(result.worktree?.identity?.key === tree.identity.key && result.worktree.displayName === plan.displayName,
+      '未确认 Orca 显示名');
+    return {...tree, displayName: result.worktree.displayName};
+  } catch (error) {
+    console.warn(`[${plan.workflowId}] Orca 工作树显示名设置失败 ${JSON.stringify(error?.message ?? String(error))}`);
+    return tree;
+  }
+}
+
 async function prepareClaimedIssueTree(plan, recover, run) {
   let tree, observedHead;
   if (recover) {
@@ -88,6 +109,7 @@ async function prepareClaimedIssueTree(plan, recover, run) {
       '--comment', marker(plan), '--no-parent', '--setup', 'skip'], plan.repoPath);
     observedHead = result.worktree?.head;
     tree = await initialTree(plan, result.worktree, run);
+    tree = await setIssueDisplayName(plan, tree, run);
   }
   const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
   const target = await writerWorkspace(project, tree.identity.key, run);
