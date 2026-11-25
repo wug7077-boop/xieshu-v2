@@ -11,7 +11,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 浏览器 → `experiment-workbench` | 工作台通过 DSH 的 `webServer` 注册 `/xieshu/experiments/`。页面选择轮次、基准或候选、场景和层，HTTP 处理器将查询交给记录服务。[路由注册](../../packages/experiment-workbench/src/index.mjs) · [HTTP 入口](../../packages/experiment-workbench/src/http.mjs) |
 | 工作台 → `ctx.experimentRecords` | Cordis 注入记录服务。它从本地捕获或 Git 归档读取证据，提供轮次、事件、分层轨迹和比较。较早的归档只返回当时留存的摘要。[服务实现](../../packages/experiment-records/src/index.mjs) |
 | 「真实交付」→ `ctx.deliveryRecords` | 服务合并本地签收索引与指定 Temporal 服务的真实交付，提供列表、状态、详情和事件查询。它使用记录 bundle 原有的仓库、签收原件目录和可选 Temporal 地址，并在 bundle 卸载时释放客户端连接。观察器按 Workflow 类型、任务队列与启动绑定识别交付，按 Run ID 查询状态与历史。服务验证来源及其与本单的关联，合成包含所有 Temporal 事件的交付时间线，索引中的编号标记签收重点。页面与只读 API 共用排序和事件标识，缺失原件与缺失时间分别呈现。[服务实现](../../packages/experiment-records/src/delivery-records.mjs) · [签收目录](../../packages/experiment-records/src/deliveries.mjs) · [Temporal 事件](../../packages/experiment-records/src/delivery-event.mjs) · [Orca 与 GitHub 记录](../../packages/experiment-records/src/delivery-source-timeline.mjs) |
-| 「真实交付」项目筛选 → `project-admin` 的 `GET /xieshu/projects/api/projects` | 交付页直接请求同源的只读项目名单，合并已登记仓库与交付记录里的仓库作为左栏选项；插件由 profile 装配，名单路由缺席时只保留交付记录中的仓库，浏览不受影响。仓库全名写入 `repo` 查询参数，任务和事件链接、浏览器前进后退共用该参数；链接指向别的项目的任务时清空任务、Run 和事件。工作台不因此依赖项目接入服务的写入能力。[HTTP 入口](../../packages/project-admin/src/http.mjs) · [交付页脚本](../../packages/experiment-workbench/client/deliveries.js) |
+| 「真实交付」项目筛选 → `project-admin` 的 `GET /xieshu/projects/api/repositories` | 同源接口只读原有登记，返回仓库全名字符串数组。交付页合并已登记仓库与交付记录里的仓库作为左栏选项。名单路由缺席时使用交付记录中的仓库，链接指定的有效仓库也会保留。仓库全名写入 `repo` 查询参数，任务和事件链接、浏览器前进后退共用该参数。链接指向别的项目的任务时清空任务、Run 和事件。[HTTP 入口](../../packages/project-admin/src/http.mjs) · [交付页脚本](../../packages/experiment-workbench/client/deliveries.js) |
 | 试验 CLI 和记录服务 → `experiment-trace` | 两个入口复用同一普通 JS 包生成业务轨迹及分层步骤。CLI 将投影随运行保存。页面可按步骤和事件号回读，投影库可独立测试。[分层投影](../../packages/experiment-trace/layers.mjs) · [试验 CLI](../../bin/experiment.mjs) |
 | 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
@@ -67,7 +67,7 @@ npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
-node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs
+node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/live-delivery-http.test.mjs
 ```
 
 仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench` 和 `xieshu-v2-ci-panorama`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而两个记录服务仍可用，重新装配后路由恢复。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)

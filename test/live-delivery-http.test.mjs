@@ -226,7 +226,7 @@ async function openPage(deliveries, projects, search = '') {
     document, window, location, history, Node, URL, URLSearchParams, requests: [],
     fetch: async (path) => {
       page.requests.push(path);
-      if (path === '/xieshu/projects/api/projects') return projects;
+      if (path === '/xieshu/projects/api/repositories') return projects;
       const { pathname, searchParams } = new URL(path, location.href);
       const [, id, , key] = pathname.split('/xieshu/experiments/api/deliveries')[1].split('/');
       return respond(200, id
@@ -246,7 +246,7 @@ const pilot = 'wug7077-boop/xieshu-v2-pilot';
 const product = 'wug7077-boop/xieshu-v2';
 const tunnel = 'wug7077-boop/dsh-tunnel-view';
 const legacy = 'example/legacy';
-const registered = (...repositories) => respond(200, repositories.map((repository) => ({ project: { profile: { repository } } })));
+const registered = (...repositories) => respond(200, repositories);
 const absent = respond(404, {});
 const view = (page) => {
   const byId = (id) => page.document.getElementById(id);
@@ -392,4 +392,8 @@ test('项目接入入口缺席或读取失败时，真实交付页照常浏览',
   const failing = view(await openPage(data, respond(422, { error: '项目管理暂不可用' })));
   assert.match(failing.byId('delivery-notice').textContent, /项目接入名单读取失败 · 项目管理暂不可用/);
   assert.deepEqual(failing.tasks(), ['task-0', 'task-1', 'task-2']);
+
+  const malformed = view(await openPage(data, respond(200, [{ project: { profile: { repository: tunnel } } }])));
+  assert.match(malformed.byId('delivery-notice').textContent, /仓库名单格式不正确/);
+  assert.deepEqual(malformed.options(), ['全部项目', legacy, product, pilot]);
 });

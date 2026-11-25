@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -62,6 +62,7 @@ test('loads project administration alone and retains both registrations across d
   const config = { repository: root, statePath };
   seed(statePath);
   const list = origin + mount + 'api/projects';
+  const repositories = origin + mount + 'api/repositories';
   const governance = origin + mount + 'api/governance?repository=example%2Funknown';
   const legacyList = origin + legacy + 'api/projects';
   const oldDetail = origin + legacy + 'projects?repo=test%2Fdsh-tunnel-view';
@@ -126,7 +127,7 @@ test('loads project administration alone and retains both registrations across d
   assert.match((await mismatch.json()).error, /仓库与原计划不符/);
 
   await first.dispose();
-  for (const url of [list, legacyList, oldDetail, governance])
+  for (const url of [list, repositories, legacyList, oldDetail, governance])
     assert.equal((await fetch(url)).status, 404);
   await ctx.plugin(ExperimentRecords, { repository: temp, roots: [temp] });
   await ctx.plugin(workbench);
@@ -139,11 +140,36 @@ test('loads project administration alone and retains both registrations across d
   assert.equal((await fetch(origin + legacy)).status, 200);
   // 组合工作台在同一来源提供真实交付页和项目接入名单。
   assert.equal((await fetch(origin + legacy + 'deliveries')).status, 200);
-  assert.equal((await fetch(list)).status, 200);
+  assert.deepEqual(await (await fetch(repositories)).json(), [tunnel, pilot]);
   assert.deepEqual(await (await fetch(list)).json(), registered);
   await combined.dispose();
-  assert.equal((await fetch(list)).status, 404);
+  for (const url of [list, repositories])
+    assert.equal((await fetch(url)).status, 404);
   assert.equal((await fetch(origin + legacy)).status, 200);
+});
+
+test('serves only repository names without creating a registry, and accepts only same-origin reads', async (t) => {
+  const { ctx, origin, temp } = await host(t);
+  const statePath = path.join(temp, 'projects.sqlite');
+  const url = origin + mount + 'api/repositories';
+  await ctx.plugin(projectAdmin, { repository: root, statePath });
+
+  const empty = await fetch(url);
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), []);
+  await assert.rejects(access(statePath), { code: 'ENOENT' });
+
+  seed(statePath);
+  const response = await fetch(url, { headers: { Origin: origin } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), [tunnel, pilot]);
+  const head = await fetch(url, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  assert.equal((await fetch(url, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+  const post = await fetch(url, { method: 'POST', headers: { Origin: origin } });
+  assert.equal(post.status, 405);
+  assert.equal(post.headers.get('allow'), 'GET, HEAD');
 });
 
 test('治理独立装配，组合时保留项目链接，卸载后可从原登记恢复', async (t) => {
