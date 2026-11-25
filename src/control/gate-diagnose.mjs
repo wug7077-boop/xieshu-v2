@@ -52,6 +52,7 @@ export async function gateHealth(statePath, repository, identity) {
       readOperation: id => store.operation(repository, id), address: process.env.TEMPORAL_ADDRESS};
     const results = {};
     for (const gate of await loadGateProviders()) {
+      if (gate.status === 'pending') continue;
       try {
         results[gate.id] = gate.health ? await gate.health(context)
           : {status: 'unavailable', detail: gate.reason ?? '该 provider 尚无健康诊断能力'};
@@ -68,7 +69,7 @@ export async function gateHealth(statePath, repository, identity) {
 /** 隔离冒烟：每个 provider 在自己的临时夹具中执行，外部调用经过替身并留下台账。 */
 export async function gateSmoke(id) {
   const gates = await loadGateProviders();
-  const selected = id === undefined ? gates.filter(gate => gate.smoke) : gates.filter(gate => gate.id === id);
+  const selected = gates.filter(gate => gate.smoke && (id === undefined || gate.id === id));
   if (!selected.length) {
     return {generatedAt: new Date().toISOString(), verdict: 'unsupported', gates: {},
       detail: id ? '未找到该门禁的冒烟实现' : '没有可冒烟的门禁'};
@@ -77,10 +78,6 @@ export async function gateSmoke(id) {
   const results = {};
   try {
     for (const gate of selected) {
-      if (!gate.smoke) {
-        results[gate.id] = {verdict: 'unsupported', detail: gate.reason ?? '该 provider 尚无冒烟实现'};
-        continue;
-      }
       try { results[gate.id] = await gate.smoke({standIns}); }
       catch (error) { results[gate.id] = {verdict: 'error', detail: '冒烟探针故障：' + error.message}; }
     }

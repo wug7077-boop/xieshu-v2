@@ -152,6 +152,8 @@ const rules = [
     view(state) {
       const policy = pin(state);
       const active = policy.state === 'pinned';
+      const excluded = policy.state === 'off' || state.task?.sliceCollection || state.run?.slicePrChild;
+      const applicability = active ? '适用' : excluded ? '不适用' : '待核实';
       const confirmed = active && state.run?.gateEvidence?.pathPolicyDigest === policy.digest;
       const blocks = confirmed
         ? (state.run.gateEvidence.blocks ?? []).filter(block => block.version === policy.version)
@@ -159,6 +161,7 @@ const rules = [
       const status = blocks.length ? ['曾拦截', 'bad'] : bindingStatus(state.run, policy) ??
         ({off: notApplicable, unavailable, unknown: waiting}[policy.state] ?? waiting);
       return [status, [
+        ['本工单是否适用', applicability],
         ['执行时机', '协枢推送候选及发布 PR 前复核，命中时向原交付会话反馈。', true],
         ['项目当前设置', currentPolicy(state), true],
         ['当前项目规则及例外', policyRules(state.project?.pathPolicy), true],
@@ -170,7 +173,7 @@ const rules = [
           active && state.run?.status === 'available' && state.run.gateEvidence.pathPolicyDigest === undefined
             ? '执行来源缺少策略摘要，无法核对发布时的策略版本。'
             : publicationEvidence(state, blocks, confirmed), true],
-      ]];
+      ], applicability];
     },
   },
   {
@@ -178,13 +181,15 @@ const rules = [
     purpose: '按交付项目清单或冻结的切片范围核对候选。', effect: ['阻断发布', 'bad'],
     view(state) {
       const scope = pathScope(state, pin(state));
+      const applicability = scope.status === unavailable ? '待核实' : scope.status[0];
       return [scope.status, [
+        ['本工单是否适用', applicability],
         ['执行时机', '发布或更新候选前，检查变更范围。'],
         ['配置落盘', '原交付项目清单，或切片计划与收集 Run'],
         ['本单范围', scope.details, true],
         ['发布执行记录', scope.status === notApplicable ? '本单使用敏感路径门禁。'
           : publicationEvidence(state, []), true],
-      ]];
+      ], applicability];
     },
   },
   {
@@ -244,16 +249,21 @@ export function mountRules() {
     const tags = element('span', '', 'rule-tags');
     const impact = element('span', effect[0], 'rule-tag');
     impact.dataset.tone = effect[1];
+    const applicabilityTag = element('span', '', 'rule-tag');
+    applicabilityTag.hidden = true;
     const status = element('span', '', 'rule-tag');
-    tags.append(impact, status);
+    tags.append(impact, applicabilityTag, status);
     summary.append(heading, tags);
     const body = element('dl', '', 'rule-body');
     rule.append(summary, body);
     document.querySelector('#' + stage + '-rules').append(rule);
     return state => {
-      const [[label, tone], facts] = view(state);
+      const [[label, tone], facts, applicability] = view(state);
+      applicabilityTag.textContent = applicability ?? '';
+      applicabilityTag.hidden = !applicability;
       status.textContent = label;
       status.dataset.tone = tone ?? '';
+      status.hidden = applicability === label || applicability === '不适用';
       body.replaceChildren(...facts.map(([key, value, wide]) => {
         const pair = element('div', '', wide ? 'wide' : '');
         pair.append(element('dt', key), element('dd', value));

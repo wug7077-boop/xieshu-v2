@@ -4,9 +4,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // 执行时机按发生顺序排列。provider 只引用表中的时机，页面按它分组。
 export const timings = Object.freeze({
-  commit: 'Pre-commit · 本地提交时',
-  publish: 'Pre-publish · 候选发布前',
-  merge: 'Pre-merge · 合并前',
+  commit: '提交前',
+  publish: '候选推送前',
+  merge: '合并前',
 });
 
 // 状态、判定和用例结论的统一用语；CLI 输出与页面共用同一份。

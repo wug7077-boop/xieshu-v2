@@ -103,7 +103,7 @@ async function smoke({standIns} = {}) {
 
 export default defineGate({
   id: 'sensitive-path',
-  name: 'Sensitive paths · 敏感路径门禁',
+  name: 'Sensitive Paths · 敏感路径门禁',
   purpose: '按工单固定的路径快照在提交时提示敏感路径，并在候选发布前阻断。',
   timings: [
     {at: 'commit', effect: '命中仅输出 JSON 提示并允许本地提交；空白和冲突标记仍由 staged-diff 阻断', records: 'git commit 标准错误中的 JSON 警告；无持久记录'},
