@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { isGovernanceInput, planDocumentGovernance } from '../domain/document-governance.mjs';
 import { parseProject } from '../domain/project.mjs';
@@ -12,6 +13,17 @@ const sha = /^[a-f0-9]{40}$/;
 const execute = promisify(execFile);
 const githubOrigin = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i;
 const readDoc = row => row.type === 'blob' && row.mode === '100644' && !(row.size > 100_000);
+
+async function readGitHubWithRetry(request, repository, endpoint) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await request(repository, endpoint); }
+    catch (error) {
+      if (!/(?:^|\n)Get "[^"\r\n]+": (?:unexpected )?EOF\s*$/i.test(error.stderr ?? '')) throw error;
+      if (attempt === 2) throw new Error('GitHub 读取连接中断，已重试，请重新检查文档。', {cause:error});
+      await delay(200 * (attempt + 1));
+    }
+  }
+}
 
 async function planSnapshot(repository,baseBranch,baseSha,tree,read) {
   const treePaths = new Map(tree.map(row=>[row.path,row.type]));
@@ -28,15 +40,16 @@ async function planSnapshot(repository,baseBranch,baseSha,tree,read) {
 
 export async function readDocumentGovernance(registered, {request = api} = {}) {
   const {repository,baseBranch} = parseProject(registered.profile);
-  const [repo, baseSha] = await Promise.all([repositoryInfo(repository, request), refTip(repository, baseBranch, request)]);
+  const read = (owner, endpoint) => readGitHubWithRetry(request, owner, endpoint);
+  const [repo, baseSha] = await Promise.all([repositoryInfo(repository, read), refTip(repository, baseBranch, read)]);
   if (repo?.id !== registered.repositoryId || repo?.full_name?.toLowerCase() !== repository.toLowerCase()) {
     throw new Error('GitHub 仓库身份与项目登记不符');
   }
   if (!sha.test(baseSha ?? '')) throw new Error('目标分支提交不可读');
-  const tree = await request(repository, 'git/trees/' + baseSha + '?recursive=1');
+  const tree = await read(repository, 'git/trees/' + baseSha + '?recursive=1');
   if (!Array.isArray(tree?.tree) || tree.truncated !== false) throw new Error('目标仓目录回读不完整');
   return planSnapshot(repository,baseBranch,baseSha,tree.tree,async row=>{
-    const file = await readRepoFile(repository,row.path,baseSha,request);
+    const file = await readRepoFile(repository,row.path,baseSha,read);
     if (!file || file.sha !== row.sha) throw new Error('治理文件与目标提交的树不符：' + row.path);
     return file.text;
   });
