@@ -8,10 +8,13 @@ import { createHandler } from '../packages/experiment-workbench/src/http.mjs';
 
 const runId = '22222222-2222-4222-8222-222222222222';
 
-async function serve(t, deliveries) {
+async function serve(t, deliveries, { legacy = false } = {}) {
   const server = createServer((req, res) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
-    return createHandler({ deliveries }, origin)(req, res);
+    const handler = legacy
+      ? createHandler({ deliveries }, origin)
+      : createHandler({}, origin, undefined, undefined, deliveries);
+    return handler(req, res);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -30,7 +33,7 @@ test('真实任务列表提供实时数据源状态，旧 API 保持数组', asy
     read: async () => ({ workflowId: 'task-1', runId }),
     event: async () => ({ runId }),
   };
-  const url = await serve(t, deliveries);
+  const url = await serve(t, deliveries, { legacy: true });
 
   const legacy = await fetch(url);
   assert.equal(legacy.status, 200);

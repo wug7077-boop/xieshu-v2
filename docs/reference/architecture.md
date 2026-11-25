@@ -55,9 +55,9 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。插件落点、服务注入、资源释放和配置验证见 [DSH 开发架构](dsh-plugins.md)。
 
-交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过必需的记录服务回读结果。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../../bin/run-task.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
+交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过 `experimentRecords` 回读固定试验的捕获和归档。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../../bin/run-task.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
 
-真实交付结束后，工作台通过同一个记录服务读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。此只读入口可在交付 Worker、Temporal 和 Orca 会话结束后使用。批准与合并仍由绑定任务的 Workflow 处理。[真实交付观察入口](../../README.md#试验可视化工作台)
+工作台通过独立的 `deliveryRecords` 查询真实交付。该服务持有可选的 Temporal 只读连接，并读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。签收记录可在交付 Worker、Temporal 和 Orca 会话结束后回读。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../../README.md#试验可视化工作台)
 
 ## 模块依赖约束
 
