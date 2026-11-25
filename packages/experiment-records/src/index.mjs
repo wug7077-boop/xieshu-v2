@@ -7,9 +7,7 @@ import { projectTemporalEventEvidence } from './delivery-event.mjs';
 import { summaryLayerTrace } from './summary.mjs';
 import { withExperimentStatus } from './experiment-presentation.mjs';
 import { createCatalog } from './catalog.mjs';
-import { createDeliveryCatalog } from './deliveries.mjs';
-import { combineDeliverySources } from './delivery-sources.mjs';
-import { createLiveDeliverySource } from './live-deliveries.mjs';
+import { mountDeliveryRecords } from './delivery-records.mjs';
 
 export const name = 'xieshu-v2-experiment-records';
 export const Config = Schema.object({
@@ -34,9 +32,8 @@ export default class ExperimentRecords extends Service {
   constructor(ctx, config) {
     super(ctx, 'experimentRecords');
     this.catalog = createCatalog(config);
-    const live = config.temporalAddress ? createLiveDeliverySource({ address: config.temporalAddress }) : null;
-    if (live) ctx.effect(() => () => live.close());
-    this.deliveries = combineDeliverySources(createDeliveryCatalog(config), live);
+    // Preserve the original service entry point for existing callers.
+    this.deliveries = mountDeliveryRecords(ctx, config);
   }
   list() {
     return this.catalog.list();
