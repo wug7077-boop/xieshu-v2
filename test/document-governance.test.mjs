@@ -59,6 +59,42 @@ async function fixture(t) {
   return {root,repo,file,commit,options:{request}};
 }
 
+test('governance retries interrupted GitHub reads and keeps the pinned document version', async t=>{
+  const {file,commit,options}=await fixture(t);
+  await file('README.md','# 项目\n');
+  commit();
+  const reads=new Map();
+  const {report}=await readDocumentGovernance(project,{request:async (owner,endpoint)=>{
+    const count=(reads.get(endpoint)??0)+1;
+    reads.set(endpoint,count);
+    if (count===1 && (endpoint==='git/ref/heads/main' || endpoint?.startsWith('contents/README.md?'))) {
+      throw Object.assign(new Error('GitHub read interrupted'),{stderr:'Get "https://api.github.com/fixture": EOF\n'});
+    }
+    return options.request(owner,endpoint);
+  }});
+  assert.equal(report.blocked,false);
+  assert.equal(reads.get('git/ref/heads/main'),2);
+  assert.equal(reads.get('contents/README.md?ref='+report.baseSha),2);
+});
+
+test('governance bounds retries and does not retry GitHub permission errors', async t=>{
+  for (const [name,stderr,attempts,message] of [
+    ['interrupted reads','Get "https://api.github.com/fixture": EOF\n',3,/连接中断/],
+    ['permission errors','gh: Forbidden (HTTP 403)\n',1,/CLI failed/],
+  ]) {
+    await t.test(name,async()=>{
+      let calls=0;
+      await assert.rejects(readDocumentGovernance(project,{request:async (_owner,endpoint)=>{
+        if (!endpoint) return {id:17,full_name:repository};
+        assert.equal(endpoint,'git/ref/heads/main');
+        ++calls;
+        throw Object.assign(new Error('CLI failed'),{stderr});
+      }}),message);
+      assert.equal(calls,attempts);
+    });
+  }
+});
+
 test('fixed layout migrates existing files and links in a checked separate worktree', async t=>{
   const {root,repo,file,commit,options}=await fixture(t);
   await file('AGENTS.md','# 原有指令\n\n参见[规则](GOVERNANCE.md)。');
