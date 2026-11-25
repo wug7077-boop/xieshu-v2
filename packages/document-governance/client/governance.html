@@ -21,6 +21,14 @@
           <select class="field" id="repository" disabled></select>
         </div>
       </header>
+      <details class="card governance-overview">
+        <summary>文档治理全景图</summary>
+        <div class="governance-overview-body">
+          <p>目录树展示资料的约定落点和本仓示例。下方的「文档检查」读取所选项目的实际状态。</p>
+          <pre tabindex="0" aria-label="目录结构与说明"><!-- governance-overview-tree --></pre>
+          <p>GitHub 项目用 <code>.scratch/</code> 聚拢主题草稿，正式规格与工单在 GitHub。采用本地 Markdown tracker 的项目将 <code>.scratch/</code> 作为正式任务记录。</p>
+        </div>
+      </details>
       <p id="notice" role="status">正在读取项目…</p>
       <div class="stack" id="panel-governance" hidden>
         <section class="card" aria-labelledby="governance-title">

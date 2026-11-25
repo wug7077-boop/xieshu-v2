@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
@@ -12,6 +13,11 @@ const repository = 'example/delivery';
 const project = {repositoryId:17,state:'active',
   profile:{repository,baseBranch:'main',workflow:'ci.yml',job:'candidate-test',allowedPaths:['README.md']}};
 const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trimEnd();
+
+test('the packaged governance overview matches the rules document', () => {
+  const generator = fileURLToPath(new URL('../scripts/generate-governance-overview.mjs', import.meta.url));
+  execFileSync(process.execPath, [generator, '--check']);
+});
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(),'xieshu-governance-test-'));
@@ -69,7 +75,8 @@ test('fixed layout migrates existing files and links in a checked separate workt
   assert.deepEqual((await readLocalDocumentGovernance(repo)).report,report);
   assert.ok(report.resources.some(node=>node.path==='docs/document-governance.md'&&node.status==='move'));
   assert.ok(report.resources.some(node=>node.path==='docs/tutorials'&&node.status==='missing'));
-  assert.ok(report.resources.some(node=>node.path==='.scratch'&&node.status==='inapplicable'));
+  assert.ok(report.resources.some(node=>node.path==='.scratch'&&node.status==='ready'&&
+    node.entries.includes('.scratch/old/notes.md')));
   assert.ok(report.changes.some(change=>change.path==='docs/tutorials/.gitkeep'));
   assert.ok(!report.changes.some(change=>change.from.startsWith('.scratch')));
   const moved=report.changes.find(change=>change.from==='GOVERNANCE.md');
@@ -79,6 +86,7 @@ test('fixed layout migrates existing files and links in a checked separate workt
   assert.ok(!report.changes.some(change=>change.from==='licenses/SeedThree.txt'));
   const guide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
   assert.ok(guide.includes('/to-spec') && guide.includes('$mattpocock-skills:implement-spec'));
+  assert.ok(guide.includes('.scratch/<feature-slug>/spec.md'));
   await assert.rejects(applyDocumentGovernance(project,repo,report.id,options),/干净独立分支/);
   const checkout=path.join(root,'migration');
   git(repo,'worktree','add','-b','governance',checkout,'main');
@@ -137,11 +145,14 @@ test('local Markdown tracker keeps task documents in .scratch and skips the GitH
   await file('README.md','# 项目\n');
   await file('docs/agents/issue-tracker.md','# Issue tracker: Local Markdown\n');
   await file('.scratch/feature/spec.md','# 需求\n');
+  await file('.scratch/feature/design.md','# 详细设计\n');
+  await file('.scratch/feature/research/options.md','# 选项调研\n');
   commit();
   const {report}=await readDocumentGovernance(project,options);
   assert.equal(report.tracker,'local');
   assert.equal(report.blocked,false);
   assert.ok(report.resources.some(node=>node.path==='.scratch'&&node.entries.includes('.scratch/feature/spec.md')));
+  assert.ok(report.resources.some(node=>node.path==='.scratch'&&node.entries.includes('.scratch/feature/design.md')));
   assert.ok(report.resources.some(node=>node.path==='.github/ISSUE_TEMPLATE'&&node.status==='inapplicable'));
   assert.ok(!report.changes.some(change=>change.path.startsWith('.github/ISSUE_TEMPLATE')||change.from.startsWith('.scratch')));
   assert.ok(report.changes.some(change=>change.path==='docs/agents/issue-tracker.md'&&change.preview.includes('.scratch/<effort>/map.md')));

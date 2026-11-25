@@ -7,6 +7,11 @@ a { color: var(--link); }
 dt { color: var(--muted); font-size: 12px; }
 dd { margin-top: 2px; color: var(--ink); font-size: 12.5px; font-weight: 650; overflow-wrap: anywhere; }
 code, .code { font-family: var(--mono); font-size: 0.92em; font-variant-numeric: tabular-nums; }
+.governance-overview { margin-bottom: 16px; }
+.governance-overview summary { padding: 12px 16px; color: var(--ink); font-weight: 650; cursor: pointer; }
+.governance-overview-body { padding: 0 16px 16px; color: var(--muted); font-size: 13px; }
+.governance-overview-body p { margin: 0; }
+.governance-overview pre { margin: 12px 0; padding: 12px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--text); font: 12px/1.65 var(--mono); }
 .project-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 12px 0 0; }
 .project-fields dd { font-weight: 400; overflow-wrap: anywhere; }
 .project-fields div { min-width: 0; }

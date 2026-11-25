@@ -183,6 +183,9 @@ test('治理独立装配，组合时保留项目链接，卸载后可从原登�
   const page = await (await fetch(url)).text();
   assert.match(page, /href="\/xieshu\/governance\/" aria-current="page"/);
   assert.match(page, /id="dispatch-governance"/);
+  assert.match(page, /<summary>文档治理全景图<\/summary>/);
+  assert.match(page, /&lt;feature-slug&gt;/);
+  assert.match(page, /research\/&lt;主题&gt;\.md/);
   assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
   for (const asset of ['shell.css', 'governance.css', 'governance.js'])
     assert.equal((await fetch(url + asset)).status, 200);

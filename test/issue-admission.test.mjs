@@ -9,14 +9,15 @@ const blob = 'b'.repeat(40);
 const path = 'docs/work plan.md';
 const url = `https://github.com/${repository}/blob/${commit}/docs/work%20plan.md`;
 
-function issueRequest(t, {state = 'open', documentError} = {}) {
+function issueRequest(t, {state = 'open', documentError, documentPath = path} = {}) {
+  const encodedPath = documentPath.split('/').map(encodeURIComponent).join('/');
   return t.mock.fn(async (repo, endpoint) => {
     assert.equal(repo, repository);
     if (endpoint === `issues/${number}`) return {
       number, state, title: 'Fixed plan', html_url: `https://github.com/${repository}/issues/${number}`,
-      body: `## 目标\n修复导出\n## 范围\n导出模块\n## 验收条件\n- AC1: 导出保留标题\n## 方案文档\n[方案](${url})`,
+      body: `## 目标\n修复导出\n## 范围\n导出模块\n## 验收条件\n- AC1: 导出保留标题\n## 方案文档\n[方案](https://github.com/${repository}/blob/${commit}/${encodedPath})`,
     };
-    assert.equal(endpoint, `contents/docs/work%20plan.md?ref=${commit}`);
+    assert.equal(endpoint, `contents/${encodedPath}?ref=${commit}`);
     if (documentError) throw documentError;
     return {type: 'file', encoding: 'base64', sha: blob, content: Buffer.from('Keep the title').toString('base64')};
   });
@@ -47,6 +48,13 @@ test('Issue preview and required intake share the task card contract', async t =
     assert.deepEqual(preview, {repository, issue: number, state: 'open', status: 'needs-attention',
       reason: '无法读取独立方案：' + path});
     await assert.rejects(intake(request), {message: preview.reason, cause: documentError});
+  });
+
+  await t.test('a committed topic spec in .scratch can be pinned', async t => {
+    const documentPath = '.scratch/export/spec.md';
+    const {card} = await intake(issueRequest(t, {documentPath}));
+    assert.deepEqual(card.document, {commit, path: documentPath, blob,
+      url: `https://github.com/${repository}/blob/${commit}/${documentPath}`});
   });
 
   await t.test('a closed Issue can still preview its card but cannot start', async t => {

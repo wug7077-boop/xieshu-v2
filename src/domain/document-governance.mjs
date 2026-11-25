@@ -38,7 +38,7 @@ const layout = [
   ['docs/history','历史归档','directory'],
   [other,'其他文档','directory'],
   ['.github/ISSUE_TEMPLATE','GitHub Issue 模板','github'],
-  ['.scratch','本地 tracker','local'],
+  ['.scratch','主题草稿或本地 Markdown tracker','scratch'],
 ];
 const legacyFiles = {
   'GOVERNANCE.md':governance,
@@ -111,7 +111,8 @@ function governanceRules() {
   return [
     '## 固定目录', '',
     ...layout.filter(([path])=>path!=='docs' && path!==governance).map(([path,name])=>'- '+path+' · '+name), '',
-    '每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。', '',
+    '每个项目使用一个 tracker。主题草稿可放 .scratch/<feature-slug>/，以 spec.md 为入口，专题调研放 research/，详细设计按需写入 design.md。', '',
+    'GitHub 项目将正式规格、任务票和 Wayfinder 地图发布到 Issue。需要引用长方案时链接 .scratch/<feature-slug>/spec.md 的完整提交版本。本地 Markdown 项目将 .scratch/ 中的正式任务资料随仓库提交。', '',
     '固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。', '',
     '先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。', '',
   ].join('\n');
@@ -131,7 +132,7 @@ function defaults(repository) {
       '- 项目工单在 https://github.com/' + repository + '/issues。开工和登记使用同一个 Issue。',
       '- ' + mattRequirement,
       '- 用 Problem Statement、Implementation Decisions 和 Testing Decisions 写清目标、范围和验收条件。',
-      '- 短方案写在 Issue 的 Solution 段。独立方案放 docs/explanation/design/，从 Issue 的 Design Document 段引用本仓文件的完整提交永久链接。',
+      '- 短方案写在 Issue 的 Solution 段。需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。',
       '- Wayfinder 地图用带 wayfinder:map 标签的父 Issue，决策票用子 Issue，真实阻塞关系记录在 tracker。',
       '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项。需要独立跟踪的工作才使用子工单。',
       '- 修改 AGENTS.md 时使用 /agents-md。需要拆独立工单时，可在运行端显式选用 Matt Pocock 的 /to-tickets。', '',
@@ -321,6 +322,7 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
         '- .scratch/<feature-slug>/spec.md 保存正式方案。',
         '- .scratch/<feature-slug>/issues/NN-<slug>.md 保存任务票，含 Status:、Blocked by: 与 ## Comments。',
         '- .scratch/<feature-slug>/research/<主题>.md 保存与任务绑定的调研。',
+        '- .scratch/<feature-slug>/design.md 按需保存详细设计。',
         '- .scratch/<effort>/map.md 保存 Wayfinder 索引；决策票写入同级 issues/，含 Type:、Status:、Blocked by: 与 ## Answer。',
         '',
       ].join('\n')),'补齐本地 tracker 的固定落点。');
@@ -336,7 +338,7 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   if (tracker === 'local') {
     for (const [path,type] of treePaths) {
       if (type==='blob' && path.startsWith('.scratch/') && posix.basename(path)!=='.gitkeep' &&
-          !/^\.scratch\/[^/]+\/(?:spec\.md|map\.md|issues\/\d{2,}-[^/]+\.md|research\/[^/]+\.md)$/.test(path)) {
+          !/^\.scratch\/[^/]+\/(?:spec\.md|design\.md|map\.md|issues\/\d{2,}-[^/]+\.md|research\/[^/]+\.md)$/.test(path)) {
         conflict('.scratch','本地任务文件的路径不符合 tracker 约定，请核对后迁至标准位置。',path);
       }
     }
@@ -367,7 +369,7 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     const existing = treePaths.get(path);
     const inside = candidate => candidate === path || candidate.startsWith(path+'/');
     const related = changes.filter(change=>inside(change.path));
-    const applicable = (kind!=='github' || tracker==='github') && (kind!=='local' || tracker==='local');
+    const applicable = kind!=='github' || tracker==='github';
     if (kind === 'required' && !related.length && !files.get(path)?.trim()) {
       conflict(path,path==='README.md'?'缺少项目目标和用法，需要维护者提供实际内容。':'固定约定为空或无法读取。');
     }

@@ -7,7 +7,8 @@
 | 需求、验收和任务依赖 | [GitHub Issue](agents/issue-tracker.md) | 工单记录需求，独立跟踪的任务用子工单。Orca 任务卡引用工单，记录具体执行。 |
 | 用法、稳定架构和插件边界 | [README](../README.md)、[架构](reference/architecture.md)、[DSH 插件约定](reference/dsh-plugins.md) | 使用方式、职责或约束改变时，随对应改动更新。现行行为以当前代码和对应版本的证据为准。 |
 | 术语和长期决策 | `GLOSSARY.md`、`docs/adr/` | 出现需要统一的术语时补定义。重要取舍正式确认后按 [ADR 维护约定](agents/domain.md#adr-维护)记录，链接相关工单或研究。 |
-| 独立方案、调研及明确拒绝的提案 | `docs/explanation/design/`、`docs/explanation/research/`、`.out-of-scope/` | 方案由工单链接完整提交。调研记问题、结论和来源。明确拒绝的功能按概念归档，附原工单、理由及重议条件。 |
+| 主题草稿、方案与配套材料 | `.scratch/<feature-slug>/` | 从 `spec.md` 进入。专题调研放 `research/`，详细设计按需放 `design.md`。使用 GitHub tracker 时，按需固定长方案供工单引用。 |
+| 跨任务说明与调研、明确拒绝的提案 | `docs/explanation/`、`.out-of-scope/` | 跨任务资料按原落点维护。明确拒绝的功能按概念归档，附决定、理由及重议条件。 |
 | 当前进度和验收基线 | [实施进度](other/progress.md) | 阶段变化时更新当前进度。验收后追加结论及原始证据链接，保留历史验收。 |
 | 场景覆盖和流程债 | [产品流程清单](reference/product-flows.md) | 维护[场景和待开发项登记](reference/product-flows.json)，依据试验归档生成 Markdown。 |
 | 已结档的提案和试点 | [历史](history/) | 结档时保留当时的版本、结论和证据，注明现行入口。 |
@@ -28,28 +29,51 @@
 
 ## 固定目录
 
-- AGENTS.md · Agent 入口
-- README.md · 项目目标、边界与用法
-- GLOSSARY.md · 领域术语
-- .out-of-scope · 明确拒绝的提案
-- docs/agents · 技能与交付规则
-- docs/agents/issue-tracker.md · 工单、方案与 Matt 技能
-- docs/agents/task-card.md · 任务卡要求
-- docs/agents/triage-labels.md · 分诊标签
-- docs/agents/domain.md · 术语与 ADR 约定
-- docs/adr · 长期决策
-- docs/tutorials · 教程
-- docs/how-to · 操作指南
-- docs/reference · 接口、约束与登记
-- docs/explanation · 解释与设计取舍
-- docs/explanation/design · 独立方案
-- docs/explanation/research · 跨任务调研
-- docs/history · 历史归档
-- docs/other · 其他文档
-- .github/ISSUE_TEMPLATE · GitHub Issue 模板
-- .scratch · 本地 tracker
+全景图列出约定落点和本仓示例。标记「按需」的内容在有实际资料时写入。
 
-每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。
+```text
+/
+├── AGENTS.md                          Agent 入口，技能三节指向 docs/agents/
+├── README.md                          项目目标、边界与用法
+├── GLOSSARY.md                        Matt 术语表，一词一义，按需创建
+├── .out-of-scope/                     Matt 拒绝提案档案，一概念一文件，按需写入
+├── .github/ISSUE_TEMPLATE/            GitHub tracker 的工单模板
+├── docs/
+│   ├── document-governance.md         全景图与资料维护规则
+│   ├── agents/                        Matt 技能配置与协枢交付约定
+│   │   ├── issue-tracker.md           tracker 选择与方案登记方式
+│   │   ├── task-card.md               协枢开工简报与执行证据
+│   │   ├── triage-labels.md           分诊角色与标签映射
+│   │   └── domain.md                  术语与 ADR 布局及维护约定
+│   ├── adr/                           Matt 长期决策，按需写入 NNNN-主题.md
+│   ├── tutorials/                     带读者完成一次学习目标
+│   ├── how-to/                        完成具体工作的步骤
+│   ├── reference/                     接口、约束与登记表
+│   │   ├── architecture.md            例：三层职责与约束
+│   │   ├── dsh-plugins.md             例：DSH 插件装配与验收
+│   │   └── product-flows.md / .json    例：流程登记，Markdown 由脚本生成
+│   ├── explanation/                  原因、设计取舍及跨任务调研
+│   │   ├── design/                    既有设计与跨任务设计说明
+│   │   └── research/                  跨任务调研
+│   ├── history/                      已结档的提案、试点和任务资料
+│   └── other/                        其他文档，如当前实施进度
+└── .scratch/                         主题草稿，或本地 Markdown tracker
+    ├── <feature-slug>/                一个需求或功能
+    │   ├── spec.md                    主题入口，记录目标、范围、方案与验收
+    │   ├── research/<主题>.md         协枢扩展，记录专题调研与证据
+    │   ├── design.md                  协枢扩展，详细设计按需创建
+    │   └── issues/NN-<slug>.md        本地实施票，含 Status、Blocked by、Comments
+    └── <effort>/                      本地 tracker 的一次 Wayfinder 规划
+        ├── map.md                     地图索引，含 Notes、Decisions-so-far、Fog
+        └── issues/NN-<slug>.md        决策票，含 Type、Status、Blocked by、Answer
+```
+
+每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：
+
+- **GitHub tracker。** `/to-spec` 把已确认的规格发布到 GitHub Issue。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。
+- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。
+
+修改上方目录树后，运行 `node scripts/generate-governance-overview.mjs` 更新治理页面使用的目录图。
 
 固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。
 

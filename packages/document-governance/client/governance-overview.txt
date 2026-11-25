@@ -1,0 +1,34 @@
+/
+├── AGENTS.md                          Agent 入口，技能三节指向 docs/agents/
+├── README.md                          项目目标、边界与用法
+├── GLOSSARY.md                        Matt 术语表，一词一义，按需创建
+├── .out-of-scope/                     Matt 拒绝提案档案，一概念一文件，按需写入
+├── .github/ISSUE_TEMPLATE/            GitHub tracker 的工单模板
+├── docs/
+│   ├── document-governance.md         全景图与资料维护规则
+│   ├── agents/                        Matt 技能配置与协枢交付约定
+│   │   ├── issue-tracker.md           tracker 选择与方案登记方式
+│   │   ├── task-card.md               协枢开工简报与执行证据
+│   │   ├── triage-labels.md           分诊角色与标签映射
+│   │   └── domain.md                  术语与 ADR 布局及维护约定
+│   ├── adr/                           Matt 长期决策，按需写入 NNNN-主题.md
+│   ├── tutorials/                     带读者完成一次学习目标
+│   ├── how-to/                        完成具体工作的步骤
+│   ├── reference/                     接口、约束与登记表
+│   │   ├── architecture.md            例：三层职责与约束
+│   │   ├── dsh-plugins.md             例：DSH 插件装配与验收
+│   │   └── product-flows.md / .json    例：流程登记，Markdown 由脚本生成
+│   ├── explanation/                  原因、设计取舍及跨任务调研
+│   │   ├── design/                    既有设计与跨任务设计说明
+│   │   └── research/                  跨任务调研
+│   ├── history/                      已结档的提案、试点和任务资料
+│   └── other/                        其他文档，如当前实施进度
+└── .scratch/                         主题草稿，或本地 Markdown tracker
+    ├── <feature-slug>/                一个需求或功能
+    │   ├── spec.md                    主题入口，记录目标、范围、方案与验收
+    │   ├── research/<主题>.md         协枢扩展，记录专题调研与证据
+    │   ├── design.md                  协枢扩展，详细设计按需创建
+    │   └── issues/NN-<slug>.md        本地实施票，含 Status、Blocked by、Comments
+    └── <effort>/                      本地 tracker 的一次 Wayfinder 规划
+        ├── map.md                     地图索引，含 Notes、Decisions-so-far、Fog
+        └── issues/NN-<slug>.md        决策票，含 Type、Status、Blocked by、Answer
