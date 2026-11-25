@@ -11,6 +11,15 @@ const base = '1'.repeat(40);
 const next = '2'.repeat(40);
 const sessionId = '19730531-22be-4b68-9740-61071c7271cc';
 
+test('issue tree plans freeze the registered display title independently of the launch brief', async () => {
+  const {run} = fakeHost();
+  const plan = await planIssueWorktree({...input, displayTitle: '  修复中文 / 标题  '}, {run});
+  assert.equal(plan.displayName, '#14 修复中文 / 标题');
+  assert.match(plan.prompt, /Sparse input/);
+  const invalid = await planIssueWorktree({...input, displayTitle: 'Invalid\nTitle'}, {run});
+  assert.equal(invalid.displayName, undefined);
+});
+
 function fakeHost() {
   const state = { repos: [repo], origin: 'git@github.com:acme/demo.git', trees: [], agents: [],
     history: [], creation: base + ' branch: Created from refs/remotes/origin/main', launches: [] };

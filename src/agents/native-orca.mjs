@@ -10,7 +10,7 @@ export function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-export async function command(program, args, cwd) {
+export async function command(program, args, cwd, { timeout = 90_000 } = {}) {
   const env = {...process.env};
   if (program === 'git') {
     delete env.GIT_DIR;
@@ -19,7 +19,7 @@ export async function command(program, args, cwd) {
     delete env.GIT_INDEX_FILE;
     delete env.GIT_NAMESPACE;
   }
-  return (await exec(program, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 90_000 })).stdout;
+  return (await exec(program, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout })).stdout;
 }
 
 function nativeFailure(envelope) {

@@ -97,7 +97,8 @@ function activitiesFor(request, project, profilePath, runId) {
     async planIssueWorkspace() {
       checkRegistration();
       const issueTitle = await openIssueTitle(request.repository, request.issue, {verifyRepository: true});
-      return planIssueWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle, allowedPaths: project.allowedPaths});
+      return planIssueWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
+        displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle, allowedPaths: project.allowedPaths});
     },
     async launchIssueWorkspace(plan) {
       heartbeat(plan.operationId);

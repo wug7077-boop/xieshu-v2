@@ -121,6 +121,23 @@ if (path.basename(process.argv[1]) === 'git') {
   writeFileSync(snapshot, JSON.stringify({ worktree }), { flag: 'wx' });
   const launch = agent ? await launchSession(worktree) : undefined;
   orca({ worktree, launch });
+} else if (verb === 'worktree' && args[0] === 'set') {
+  const state = load();
+  const identity = 'identity:' + state.worktree.identity.key;
+  const displayName = option('--display-name');
+  if (option('--worktree') !== identity || displayName !== '#17 Verify existing issue binding' || state.launch) {
+    throw Error('Expected display name on the new issue tree before agent launch');
+  }
+  const rejected = process.env.XIESHU_ISSUE_DISPLAY_NAME_TRIAL === 'reject';
+  record({ action: 'set-display-name', identity: state.worktree.identity.key, displayName, rejected });
+  if (rejected) {
+    send({ok: false, error: {message: 'Fixture refused display name'}});
+    process.exitCode = 1;
+  } else {
+    state.worktree.displayName = displayName;
+    writeFileSync(snapshot, JSON.stringify(state));
+    orca({ worktree: state.worktree });
+  }
 } else if (verb === 'agent' && args[0] === 'launch') {
   const worktreeSelector = option('--worktree');
   record({ action: 'agent-launch-request', worktreeSelector, agent: option('--agent'), surface: option('--surface') });

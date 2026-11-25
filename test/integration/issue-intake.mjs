@@ -286,6 +286,14 @@ async function trial() {
   const ledger = await trace();
   assert.equal(ledger.filter(row => row.action === 'create-request').length, 1);
   assert.equal(ledger.filter(row => row.action === 'tree-and-session-created').length, 1);
+  // The experiment also runs this harness against revisions that have no display-name hook.
+  const renames = ledger.filter(row => row.action === 'set-display-name');
+  const rejectRename = process.env.XIESHU_ISSUE_DISPLAY_NAME_TRIAL === 'reject';
+  if (renames.length || process.env.XIESHU_ISSUE_DISPLAY_NAME_TRIAL) {
+    assert.deepEqual(renames, [{action: 'set-display-name', identity: input.workspaceIdentity,
+      displayName: '#17 Verify existing issue binding', rejected: rejectRename}]);
+    assert.equal(ref.worktree.displayName, rejectRename ? child.id : '#17 Verify existing issue binding');
+  }
   assert.equal(ledger.filter(row => row.action === 'git-push').length, 1);
   assert.deepEqual(ledger.filter(row => row.action === 'create-pr'), [{ action: 'create-pr', pr: 37, sha: advancedHead, closes: ['Closes #17'] }]);
   assert.equal(delivered.sha, advancedHead);
