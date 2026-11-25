@@ -18,6 +18,8 @@
 
 操作员用[现有 Issue 开工入口](../../README.md#从已有-github-issue-开工)选择工单。Orca 任务卡引用工单号或链接，记录执行范围和会话。工单状态由 GitHub 持有，交付状态和合并回执从对应 Workflow 与 PR 回读。
 
+Issue 定稿前的按需查证与候选逐项验收在 [#65 单工作树试点](https://github.com/wug7077-boop/xieshu-v2/issues/65) 验证。目标路径与通过条件见[流程清单](../reference/product-flows.md#待开发的流程产品债)。
+
 ### 启用开工检查时的工单写法
 
 | 内容 | Markdown 标题 |
