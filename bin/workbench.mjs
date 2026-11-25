@@ -23,6 +23,7 @@ const { values } = parseArgs({
     'temporal-address': { type: 'string' },
     'project-admin': { type: 'boolean' },
     precommit: { type: 'boolean' },
+    'gate-diagnostics': { type: 'boolean' },
     'document-governance': { type: 'boolean' },
     'dump-config': { type: 'boolean' },
     help: { type: 'boolean' },
@@ -30,20 +31,21 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance|precommit] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--precommit] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance|precommit|gate-diagnostics] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--precommit] [--gate-diagnostics] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'project-admin', 'document-governance', 'precommit'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment、project-admin、document-governance 或 precommit');
+if (!['observe', 'experiment', 'project-admin', 'document-governance', 'precommit', 'gate-diagnostics'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、project-admin、document-governance、precommit 或 gate-diagnostics');
 const standaloneAdmin = profileName === 'project-admin';
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
 const enableGovernance = profileName === 'document-governance' || values['document-governance'];
 const enablePrecommit = profileName === 'precommit' || values.precommit;
-const standalone = profileName === 'precommit' || standaloneAdmin || profileName === 'document-governance';
+const enableGateDiagnostics = profileName === 'gate-diagnostics' || values['gate-diagnostics'];
+const standalone = profileName === 'precommit' || standaloneAdmin || profileName === 'document-governance' || profileName === 'gate-diagnostics';
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -74,6 +76,7 @@ try {
     [enableProjectAdmin, '@xieshu-v2/project-admin'],
     [enablePrecommit, '@xieshu-v2/precommit-workbench'],
     [enableGovernance, '@xieshu-v2/document-governance'],
+    [enableGateDiagnostics, '@xieshu-v2/gate-diagnostics'],
   ]) {
     if (enabled && !manifest.dsh.profile.bundles.includes(bundle)) {
       manifest.dependencies[bundle] = '0.1.0';
@@ -116,6 +119,12 @@ try {
   }
   if (enablePrecommit) {
     patch.push({ id: 'xieshu-v2-precommit-workbench', config: { repository: root } });
+  }
+  if (enableGateDiagnostics) {
+    patch.push({
+      id: 'xieshu-v2-gate-diagnostics',
+      config: { repository: root, ...(temporalAddress && { temporalAddress }) },
+    });
   }
   if (enableGovernance) {
     patch.push({

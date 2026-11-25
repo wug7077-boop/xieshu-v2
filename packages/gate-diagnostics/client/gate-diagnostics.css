@@ -1,0 +1,22 @@
+.wb-main { max-width: 1100px; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.mode-badge { border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--muted); }
+.panel { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 16px 0; }
+.panel h2 { margin: 0 0 8px; }
+.hint { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+.timing { margin: 14px 0 22px; }
+.timing h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.gate-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 8px 0; }
+.gate-card h4 { margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+.gate-card dl { display: grid; grid-template-columns: 110px 1fr; gap: 5px 14px; margin: 0; font-size: 13px; }
+.gate-card dt { color: var(--muted); }
+.gate-card dd { margin: 0; overflow-wrap: anywhere; }
+.status { border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 500; }
+.status-ready { background: #14532d; color: #dcfce7; }
+.status-pending { background: #713f12; color: #fef3c7; }
+.status-unavailable { background: #7f1d1d; color: #fee2e2; }
+.controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+.controls label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.controls select { min-width: 240px; }
+.report { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 12px; max-height: 520px; overflow: auto; }
+button:disabled { opacity: .5; cursor: not-allowed; }

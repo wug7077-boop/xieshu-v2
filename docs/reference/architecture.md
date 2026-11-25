@@ -93,3 +93,7 @@ V1 保存了已经在交付中使用的规则和对应测试。表中旧仓链�
 | PR 合并后，什么能证明验收完成？ | 按任务卡逐项核对 AC 与证据；分别记录 PR 合入、目标环境生效和用户收口。[旧交付约定](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/docs/development/delivery-flow.md) · [验收保存测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/task-acceptance-save.test.mjs) · [外部观察测试](https://github.com/wug7077-boop/dsh-xieshu/blob/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595/tests/delivery-observations.test.mjs) | 当前 V2 单 PR 工作流可确认 `merged`。产品需要宣称部署、生效或跨切片验收时，应接入相应环境及 AC 的证据来源。[工作流](../../src/engine/auto-workflow.ts) |
 
 迁移一条规则时，将对应的 V1 实例和反例带入 V2 试验，给出预期处置、实际返回及证据位置。工作流状态和等待交给 Temporal；Orca、Git 和 GitHub 继续持有各自的外部事实。这样可以复用旧仓积累的业务判断，同时让 V2 保持一个推进同一任务的写入者。
+
+## 门禁诊断
+
+门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 的历史。诊断不持有安装状态，卸载不改变工作树。隔离冒烟在子进程中复用生产 hook 与发布入口，外部调用只经过替身。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)

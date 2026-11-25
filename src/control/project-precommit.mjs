@@ -25,19 +25,6 @@ export async function projectPrecommit(registration, action, identity, run = com
     throw new Error('项目已暂停，无法启用提交前检查');
   }
   const {tree, resource} = await writerWorkspace(profile, identity, run);
-  let policy;
-  if (Number.isSafeInteger(tree.linkedIssue) && tree.linkedIssue > 0) {
-    const id = issueTaskId(profile.repository, tree.linkedIssue);
-    if (tree.branch === 'refs/heads/xieshu/' + id) {
-      const operation = readOperation(id + '-intake');
-      if (operation?.type === 'issueTaskIntake' && operation.onboardPlan === registration.onboardPlan) {
-        policy = operation.managed?.pathPolicy;
-        if (policy && (policy.repository !== profile.repository || policy.taskId !== id)) {
-          throw new Error('工作树与原工单路径门禁绑定不符');
-        }
-      }
-    }
-  }
   const git = async (cwd, args, {missing = false} = {}) => {
     try { return (await run('git', args, cwd)).replace(/\n$/, ''); }
     catch (error) {
@@ -46,6 +33,22 @@ export async function projectPrecommit(registration, action, identity, run = com
     }
   };
   return precommitGate(action, {
-    target: await realpath(tree.path), expectedGitDir: resource.gitDir, policy,
+    target: await realpath(tree.path), expectedGitDir: resource.gitDir,
+    policy: worktreePathPolicy(registration, tree, readOperation),
   }, git);
+}
+
+/** 普通工单工作树在登记时固定的路径门禁快照；其他工作树返回 undefined。 */
+export function worktreePathPolicy(registration, tree, readOperation = () => null) {
+  const {repository} = registration.profile;
+  if (!Number.isSafeInteger(tree.linkedIssue) || tree.linkedIssue <= 0) return undefined;
+  const id = issueTaskId(repository, tree.linkedIssue);
+  if (tree.branch !== 'refs/heads/xieshu/' + id) return undefined;
+  const operation = readOperation(id + '-intake');
+  if (operation?.type !== 'issueTaskIntake' || operation.onboardPlan !== registration.onboardPlan) return undefined;
+  const policy = operation.managed?.pathPolicy;
+  if (policy && (policy.repository !== repository || policy.taskId !== id)) {
+    throw new Error('工作树与原工单路径门禁绑定不符');
+  }
+  return policy;
 }

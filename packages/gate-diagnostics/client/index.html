@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>门禁诊断 · 协枢工作台</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="gate-diagnostics.css">
+<!-- workbench-navigation:gate-diagnostics -->
+</head>
+<body>
+<div class="wb-main">
+<header class="page-head">
+  <div><h1>门禁诊断</h1><p>同一个入口诊断所有已装载门禁：区分真实项目状态与隔离冒烟证据。</p></div>
+  <span class="mode-badge" id="mode">只读目录</span>
+</header>
+<section class="panel" aria-labelledby="catalog-title">
+  <h2 id="catalog-title">规则目录</h2>
+  <p class="hint" id="catalog-note"></p>
+  <div id="catalog" class="catalog"></div>
+</section>
+<section class="panel" aria-labelledby="health-title">
+  <h2 id="health-title">真实项目健康</h2>
+  <p class="hint">只读读取登记项目与绑定的 Orca 工作树；执行证据不足时呈现待验证。</p>
+  <div class="controls">
+    <label>登记项目 <select id="project"></select></label>
+    <label>工作树 <select id="worktree"></select></label>
+    <button id="check-health" type="button">核对健康</button>
+  </div>
+  <pre id="health" class="report">还未选择目标。</pre>
+</section>
+<section class="panel" aria-labelledby="smoke-title">
+  <h2 id="smoke-title">隔离冒烟</h2>
+  <p class="hint">只在临时 Git 夹具与替身传输中执行；不会安装到项目、写入 GitHub 或改动交付 Run。</p>
+  <div class="controls">
+    <label>门禁 <select id="smoke-gate"><option value="">全部支持的门禁</option></select></label>
+    <button id="run-smoke" type="button">执行冒烟</button>
+  </div>
+  <pre id="smoke" class="report">尚未执行。</pre>
+</section>
+</div>
+<script type="module" src="gate-diagnostics.js"></script>
+</body>
+</html>
