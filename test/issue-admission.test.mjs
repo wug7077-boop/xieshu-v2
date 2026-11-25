@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { previewIssue, readIssueForIntake } from '../src/control/issue-admission.mjs';
+
+const repository = 'example/target';
+const number = 17;
+const commit = 'a'.repeat(40);
+const blob = 'b'.repeat(40);
+const path = 'docs/work plan.md';
+const url = `https://github.com/${repository}/blob/${commit}/docs/work%20plan.md`;
+
+function issueRequest(t, {state = 'open', documentError} = {}) {
+  return t.mock.fn(async (repo, endpoint) => {
+    assert.equal(repo, repository);
+    if (endpoint === `issues/${number}`) return {
+      number, state, title: 'Fixed plan', html_url: `https://github.com/${repository}/issues/${number}`,
+      body: `## 目标\n修复导出\n## 范围\n导出模块\n## 验收条件\n- AC1: 导出保留标题\n## 方案文档\n[方案](${url})`,
+    };
+    assert.equal(endpoint, `contents/docs/work%20plan.md?ref=${commit}`);
+    if (documentError) throw documentError;
+    return {type: 'file', encoding: 'base64', sha: blob, content: Buffer.from('Keep the title').toString('base64')};
+  });
+}
+
+function intake(request) {
+  return readIssueForIntake({repository}, number, {mode: 'required', request});
+}
+
+test('Issue preview and required intake share the task card contract', async t => {
+  await t.test('both read and pin the same independent plan', async t => {
+    const request = issueRequest(t);
+    const preview = await previewIssue(repository, number, {request});
+    const {card} = await intake(request);
+
+    assert.deepEqual(preview, {repository, issue: number, state: 'open', status: 'ready', card});
+    assert.deepEqual(card.document, {commit, path, url, blob});
+    assert.deepEqual(card.acceptanceItems, {AC1: '导出保留标题'});
+    const expectedReads = [[repository, `issues/${number}`], [repository, `contents/docs/work%20plan.md?ref=${commit}`]];
+    assert.deepEqual(request.mock.calls.map(call => call.arguments), [...expectedReads, ...expectedReads]);
+  });
+
+  await t.test('a failed plan read reports the same reason in both paths', async t => {
+    const documentError = new Error('Forbidden');
+    const request = issueRequest(t, {documentError});
+    const preview = await previewIssue(repository, number, {request});
+
+    assert.deepEqual(preview, {repository, issue: number, state: 'open', status: 'needs-attention',
+      reason: '无法读取独立方案：' + path});
+    await assert.rejects(intake(request), {message: preview.reason, cause: documentError});
+  });
+
+  await t.test('a closed Issue can still preview its card but cannot start', async t => {
+    const request = issueRequest(t, {state: 'closed'});
+    const preview = await previewIssue(repository, number, {request});
+
+    assert.equal(preview.state, 'closed');
+    assert.equal(preview.status, 'ready');
+    await assert.rejects(intake(request), {message: '关联目标不是 open issue'});
+    assert.equal(request.mock.callCount(), 3);
+  });
+});
