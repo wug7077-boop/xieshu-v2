@@ -18,6 +18,7 @@ export function createHandler(
   origin,
   getExperimentRunner = () => undefined,
   navigation = () => ['experiments', 'deliveries'],
+  deliveryRecords = records.deliveries,
 ) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -107,12 +108,12 @@ export function createHandler(
       }
       if (parts[0] === 'api' && parts[1] === 'deliveries') {
         if (parts.length === 2) return json(200, searchParams.get('withStatus') === '1'
-          ? await records.deliveries.listWithStatus() : await records.deliveries.list());
+          ? await deliveryRecords.listWithStatus() : await deliveryRecords.list());
         const runId = searchParams.get('runId') ?? undefined;
         if (parts.length === 3 && parts[2])
-          return json(200, await records.deliveries.read(parts[2], runId));
+          return json(200, await deliveryRecords.read(parts[2], runId));
         if (parts.length === 5 && parts[3] === 'events')
-          return json(200, await records.deliveries.event(parts[2], parts[4], runId));
+          return json(200, await deliveryRecords.event(parts[2], parts[4], runId));
       }
       if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'compare') {
         return json(200, await records.compare(parts[2], parts[3], parts[4]));

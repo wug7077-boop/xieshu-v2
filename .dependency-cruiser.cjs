@@ -34,7 +34,7 @@ module.exports = {
     {
       name: 'workbench-observes-delivery',
       severity: 'error',
-      comment: '通过 experimentRecords 回读证据，通过可选的 experimentRunner 启动固定试验。',
+      comment: '通过 experimentRecords 回读固定试验，通过 deliveryRecords 回读真实交付，通过可选的 experimentRunner 启动固定试验。',
       from: { path: '^packages/experiment-workbench/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
