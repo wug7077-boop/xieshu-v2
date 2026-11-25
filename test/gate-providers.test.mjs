@@ -33,7 +33,7 @@ test('内置与追加目录中的 provider 都能被发现，无需改动路由'
   assert.deepEqual(providerDirectories('/one' + path.delimiter + '/two'), ['/one', '/two']);
   const gates = await loadGateProviders([directory]);
   const ids = gates.map(gate => gate.id);
-  assert.deepEqual(ids.toSorted(), ['failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
+  assert.deepEqual(ids.toSorted(), ['allowed-paths', 'failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
   const fixture = gates.find(gate => gate.id === 'fixture-gate');
   assert.equal(fixture.status, 'ready');
   assert.equal(gateCatalogEntry(fixture).source, undefined, '目录项不外露本地路径');

@@ -27,10 +27,11 @@ function renderCatalog() {
     const title = document.createElement('h3');
     title.textContent = label;
     section.append(title);
-    const gates = catalog.gates.filter(item => item.timings.some(use => use.at === key));
+    const gates = catalog.gates.filter(item => item.timings.some(use => use.at === key))
+      .sort((a, b) => Number(b.status === 'ready') - Number(a.status === 'ready'));
     if (!gates.length) {
       const empty = document.createElement('p');
-      empty.textContent = '这个阶段暂无可用的诊断。';
+      empty.textContent = '待接入 · 这个阶段暂无可用的诊断。';
       section.append(empty);
     }
     for (const gate of gates) {

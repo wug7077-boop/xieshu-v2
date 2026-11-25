@@ -109,9 +109,18 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
 
   const catalog = await (await fetch(origin + mount + 'api/catalog')).json();
   const ids = catalog.gates.map(gate => gate.id);
-  assert.deepEqual(ids.toSorted(), ['failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
+  assert.deepEqual(ids.toSorted(), ['allowed-paths', 'failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
   assert.equal(catalog.gates.find(gate => gate.id === 'fixture-gate').status, 'ready');
-  assert.equal(catalog.gates.find(gate => gate.id === 'staged-diff').timings[0].label, 'Pre-commit · 本地提交时');
+  assert.deepEqual(catalog.timings, {commit: '提交前', publish: '候选推送前', merge: '合并前'});
+  const management = await readFile(new URL('../packages/precommit-workbench/client/index.html', import.meta.url), 'utf8');
+  const headings = [...management.matchAll(/<h2 id="(?:commit|push|merge)-stage">([^<]+)/g)]
+    .map(([, heading]) => heading.trim());
+  assert.deepEqual(headings, Object.values(catalog.timings));
+  const allowed = catalog.gates.find(gate => gate.id === 'allowed-paths');
+  assert.equal(allowed.name, 'Allowed Paths · 路径范围检查');
+  assert.equal(allowed.status, 'pending');
+  assert.equal(allowed.timings[0].label, '候选推送前');
+  assert.deepEqual(allowed.capabilities, {health: false, smoke: false});
 
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(),
     [{repository, state: 'active', onboardPlan: 'plan-gate'}]);
@@ -127,6 +136,7 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.notEqual(health.status, 'healthy');
   assert.equal(health.gates['staged-diff'].status, 'uninstalled');
   assert.equal(health.gates['sensitive-path'].status, 'uninstalled');
+  assert.equal(health.gates['allowed-paths'], undefined);
   assert.equal(health.gates['fixture-gate'].status, 'pending');
   assert.equal(health.gates['failing-gate'].status, 'error');
   assert.equal(health.gates['sensitive-path'].evidence.publication.status, 'unknown');
@@ -146,6 +156,8 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(all.verdict, 'error');
   assert.equal(all.gates['sensitive-path'].verdict, 'passed');
   assert.equal(all.gates['failing-gate'].verdict, 'error');
+  assert.equal(all.gates['allowed-paths'], undefined);
+  assert.equal((await smokeOne('allowed-paths')).verdict, 'unsupported');
 
   assert.equal((await fetch(origin + mount + 'api/catalog', {
     method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: '{}',
