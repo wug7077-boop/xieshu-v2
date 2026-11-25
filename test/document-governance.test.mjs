@@ -38,43 +38,57 @@ async function fixture(t) {
     const base=git(repo,'rev-parse','main');
     if (!endpoint) return {id:17,full_name:repository};
     if (endpoint==='git/ref/heads/main') return {ref:'refs/heads/main',object:{type:'commit',sha:base}};
-    if (endpoint==='git/trees/'+base+'?recursive=1') {
-      const list=git(repo,'ls-tree','-rtz',base).split('\0').filter(Boolean).map(line=>{
-        const [,mode,type,sha,path]=/^(\S+) (\S+) (\S+)\t(.+)$/.exec(line);
-        return {mode,type,sha,path};
-      });
-      return {truncated:false,tree:list};
-    }
-    const match=/^contents\/(.+)\?ref=([a-f0-9]{40})$/.exec(endpoint);
-    assert.ok(match,endpoint);
-    const name=match[1].split('/').map(decodeURIComponent).join('/');
-    const object=match[2]+':'+name;
-    const content=execFileSync('git',['show',object],{cwd:repo}).toString('base64');
-    return {type:'file',encoding:'base64',content,sha:git(repo,'rev-parse',object)};
+    assert.fail('unexpected per-file GitHub request: '+endpoint);
   }
   function commit() {
     git(repo,'add','.');
     git(repo,'commit','-m','Fixture change');
   }
-  return {root,repo,file,commit,options:{request}};
+  return {root,repo,file,commit,options:{request,objectDirectory:repo}};
 }
 
-test('governance retries interrupted GitHub reads and keeps the pinned document version', async t=>{
+test('governance retries the branch lookup, then reads the pinned Git snapshot', async t=>{
   const {file,commit,options}=await fixture(t);
   await file('README.md','# 项目\n');
   commit();
+  await file('README.md','# 未提交草稿\n');
   const reads=new Map();
-  const {report}=await readDocumentGovernance(project,{request:async (owner,endpoint)=>{
+  const {report}=await readDocumentGovernance(project,{...options,request:async (owner,endpoint)=>{
     const count=(reads.get(endpoint)??0)+1;
     reads.set(endpoint,count);
-    if (count===1 && (endpoint==='git/ref/heads/main' || endpoint?.startsWith('contents/README.md?'))) {
+    if (count===1 && endpoint==='git/ref/heads/main') {
       throw Object.assign(new Error('GitHub read interrupted'),{stderr:'Get "https://api.github.com/fixture": EOF\n'});
     }
     return options.request(owner,endpoint);
   }});
   assert.equal(report.blocked,false);
   assert.equal(reads.get('git/ref/heads/main'),2);
-  assert.equal(reads.get('contents/README.md?ref='+report.baseSha),2);
+  assert.equal(reads.size,2);
+  assert.equal(report.resources.find(row=>row.path==='README.md').preview,'# 项目\n');
+});
+
+test('governance fetches only the pinned snapshot when the commit is unavailable locally', async t=>{
+  const {root,repo,file,commit,options}=await fixture(t);
+  await file('README.md','# 项目\n');
+  commit();
+  const pin=git(repo,'rev-parse','HEAD');
+  const emptyGit=path.join(root,'empty.git');
+  git(root,'init','--bare',emptyGit);
+  const fetchCalls=[];
+  let download;
+  const {report}=await readDocumentGovernance(project,{
+    ...options,
+    objectDirectory:emptyGit,
+    fetchSnapshot:async (directory,owner,commit)=>{
+      download=directory;
+      fetchCalls.push({owner,commit});
+      git(directory,'fetch','--no-tags','--depth=1',repo,commit);
+    },
+  });
+  assert.deepEqual(fetchCalls,[{owner:repository,commit:pin}]);
+  assert.equal(report.baseSha,pin);
+  assert.equal(report.resources.find(row=>row.path==='README.md').preview,'# 项目\n');
+  await assert.rejects(readFile(path.join(download,'FETCH_HEAD')),{code:'ENOENT'});
 });
 
 test('governance bounds retries and does not retry GitHub permission errors', async t=>{

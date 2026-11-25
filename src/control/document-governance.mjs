@@ -3,14 +3,16 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { isGovernanceInput, planDocumentGovernance } from '../domain/document-governance.mjs';
 import { parseProject } from '../domain/project.mjs';
 import { api, run } from '../github/api.mjs';
-import { readRepoFile, refTip, repositoryInfo } from '../github/project-remote.mjs';
+import { refTip, repositoryInfo } from '../github/project-remote.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const execute = promisify(execFile);
+const controlTree = fileURLToPath(new URL('../../', import.meta.url));
 const githubOrigin = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i;
 const readDoc = row => row.type === 'blob' && row.mode === '100644' && !(row.size > 100_000);
 
@@ -38,7 +40,44 @@ async function planSnapshot(repository,baseBranch,baseSha,tree,read) {
   return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths});
 }
 
-export async function readDocumentGovernance(registered, {request = api} = {}) {
+async function hasCommit(directory, commit) {
+  try {
+    return await run('git',['--no-replace-objects','cat-file','-t',commit],directory) === 'commit';
+  } catch (error) {
+    if (error.code === 128) return false;
+    throw error;
+  }
+}
+
+async function fetchGitSnapshot(directory, repository, commit) {
+  const args = ['-c','http.version=HTTP/1.1','fetch','--quiet','--no-tags','--no-recurse-submodules',
+    '--depth=1','https://github.com/'+repository+'.git',commit];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await execute('git',args,{cwd:directory,timeout:12_000,
+        env:{...process.env,GIT_TERMINAL_PROMPT:'0'}});
+      return;
+    } catch (error) {
+      if (!error.killed && !/TLS connection was non-properly terminated|early EOF|connection reset/i.test(error.stderr ?? '')) throw error;
+      if (attempt === 1) throw new Error('GitHub Git 快照下载连接中断，未生成治理计划。',{cause:error});
+      await delay(250);
+    }
+  }
+}
+
+async function planGitCommit(repository, branch, commit, directory) {
+  const tree = (await run('git',['--no-replace-objects','ls-tree','-rztl','--full-tree',commit],directory))
+    .split('\0').filter(Boolean).map(line=>{
+      const [,mode,type,sha,size,name] = /^(\S+) (\S+) (\S+) +([\d-]+)\t([\s\S]+)$/.exec(line);
+      return {path:name,mode,type,sha,size:Number(size)};
+    });
+  return planSnapshot(repository,branch,commit,tree,async row=>
+    (await execute('git',['--no-replace-objects','cat-file','blob',row.sha],{cwd:directory,maxBuffer:105_000})).stdout);
+}
+
+export async function readDocumentGovernance(registered, {
+  request = api, objectDirectory = controlTree, fetchSnapshot = fetchGitSnapshot,
+} = {}) {
   const {repository,baseBranch} = parseProject(registered.profile);
   const read = (owner, endpoint) => readGitHubWithRetry(request, owner, endpoint);
   const [repo, baseSha] = await Promise.all([repositoryInfo(repository, read), refTip(repository, baseBranch, read)]);
@@ -46,13 +85,20 @@ export async function readDocumentGovernance(registered, {request = api} = {}) {
     throw new Error('GitHub 仓库身份与项目登记不符');
   }
   if (!sha.test(baseSha ?? '')) throw new Error('目标分支提交不可读');
-  const tree = await read(repository, 'git/trees/' + baseSha + '?recursive=1');
-  if (!Array.isArray(tree?.tree) || tree.truncated !== false) throw new Error('目标仓目录回读不完整');
-  return planSnapshot(repository,baseBranch,baseSha,tree.tree,async row=>{
-    const file = await readRepoFile(repository,row.path,baseSha,read);
-    if (!file || file.sha !== row.sha) throw new Error('治理文件与目标提交的树不符：' + row.path);
-    return file.text;
-  });
+  if (await hasCommit(objectDirectory,baseSha)) {
+    return planGitCommit(repository,baseBranch,baseSha,objectDirectory);
+  }
+  const directory = await mkdtemp(path.join(tmpdir(),'xieshu-governance-snapshot-'));
+  try {
+    await run('git',['init','--bare','--quiet'],directory);
+    await fetchSnapshot(directory,repository,baseSha);
+    if (await run('git',['rev-parse','FETCH_HEAD'],directory) !== baseSha) {
+      throw new Error('下载的 Git 快照与目标提交不符');
+    }
+    return await planGitCommit(repository,baseBranch,baseSha,directory);
+  } finally {
+    await rm(directory,{recursive:true,force:true});
+  }
 }
 
 export async function readLocalDocumentGovernance(directory) {
@@ -63,12 +109,7 @@ export async function readLocalDocumentGovernance(directory) {
   ]);
   const repository = githubOrigin.exec(origin)?.[1];
   if (cwd !== await realpath(root) || !repository || !sha.test(baseSha)) throw new Error('需要 GitHub 项目的独立工作树根目录');
-  const tree = (await git('ls-tree','-rztl','--full-tree',baseSha)).split('\0').filter(Boolean).map(line=>{
-    const [,mode,type,sha,size,name] = /^(\S+) (\S+) (\S+) +([\d-]+)\t([\s\S]+)$/.exec(line);
-    return {path:name,mode,type,sha,size:Number(size)};
-  });
-  return planSnapshot(repository,branch||'HEAD',baseSha,tree,async row=>
-    (await execute('git',['cat-file','blob',row.sha],{cwd,maxBuffer:105_000})).stdout);
+  return planGitCommit(repository,branch||'HEAD',baseSha,cwd);
 }
 
 export async function applyDocumentGovernance(registered, worktree, id, options) {
