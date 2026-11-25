@@ -38,7 +38,10 @@ const usage = `项目管理
   npm run project -- precommit-worktree list <owner/repo>
   npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity>
   node bin/project.mjs precommit-smoke init
-  node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>`;
+  node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>
+  node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
+  node bin/project.mjs gate-diagnose worktrees <owner/repo>
+  node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
@@ -168,6 +171,20 @@ try {
   else if (action === 'precommit-smoke') {
     if (fourth !== undefined) throw new Error(usage);
     print(await precommitSmoke(target, third));
+  }
+  else if (action === 'gate-diagnose') {
+    const {gateDiagnose} = await import('../src/control/gate-diagnose.mjs');
+    const count = positionals.length;
+    if (target === 'catalog' || target === 'projects' || target === 'smoke') {
+      if (count > (target === 'smoke' ? 3 : 2)) throw new Error(usage);
+      print(await gateDiagnose(target, {id: third}));
+    } else if (target === 'worktrees') {
+      if (count !== 3) throw new Error(usage);
+      print(await gateDiagnose(target, {repository: third}));
+    } else if (target === 'health') {
+      if (count !== 4) throw new Error(usage);
+      print(await gateDiagnose(target, {repository: third, identity: fourth}));
+    } else throw new Error(usage);
   }
   else if (action === 'repositories') {
     if (positionals.length !== 1) throw new Error(usage);

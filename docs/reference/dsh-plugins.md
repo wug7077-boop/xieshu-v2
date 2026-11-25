@@ -15,6 +15,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 试验 CLI 和记录服务 → `experiment-trace` | 两个入口复用同一普通 JS 包生成业务轨迹及分层步骤。CLI 将投影随运行保存。页面可按步骤和事件号回读，投影库可独立测试。[分层投影](../../packages/experiment-trace/layers.mjs) · [试验 CLI](../../bin/experiment.mjs) |
 | 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
+| 「门禁诊断」→ `gate-diagnostics` → 固定的控制端命令 | 插件在 `webServer` 注册 `/xieshu/gate-diagnostics/`，规则目录、健康与冒烟路由由已加载的 provider 目录生成。HTTP 处理器只接受仓库全名、工作树 identity 和门禁 ID，交给控制器在子进程中运行 `gate-diagnose`。登记文件只读打开；冒烟只在临时夹具与替身传输中执行。[路由注册](../../packages/gate-diagnostics/src/index.mjs) · [HTTP 入口](../../packages/gate-diagnostics/src/http.mjs) · [控制器](../../packages/gate-diagnostics/src/controller.mjs) · [控制端入口](../../bin/project.mjs) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`。各插件在装配时登记本页入口，卸载时释放；每次返回 HTML 时读取该宿主当前的入口。各页在自己的前缀下提供共享样式。
 
@@ -73,3 +74,15 @@ node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/l
 ```
 
 仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench` 和 `xieshu-v2-ci-panorama`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而两个记录服务仍可用，重新装配后路由恢复。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)
+
+## 门禁诊断插件验收
+
+可选的 `@xieshu-v2/gate-diagnostics` bundle 注入本机 `webServer`，在 `/xieshu/gate-diagnostics/` 提供规则目录、真实项目健康和隔离冒烟。用 `--profile gate-diagnostics` 单独启动，或加 `--gate-diagnostics` 与其他页面组合；装配时登记「门禁诊断」导航。宿主为 `xieshu-v2-gate-diagnostics` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与 `temporalAddress` 和交付入口对齐。页面和通用路由不认识具体门禁：加载内置 provider 目录及可信控制端环境变量 `XIESHU_GATE_PROVIDER_DIRS` 列出的目录，新增声明和实现即可接入，加载失败的条目标为不可用。停用诊断插件关闭路由、撤下导航并等待已经接收的命令结束；诊断不持有安装状态，卸载不改变工作树。 [诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [独立 profile](../../profiles/dsh/gate-diagnostics.json) · [provider 注册与证据判定](../explanation/design/gate-diagnostics.md)
+
+```sh
+npm run workbench -- --profile gate-diagnostics --dump-config
+npm run workbench -- --profile precommit --gate-diagnostics --dump-config
+node --test test/gate-diagnostics-host.test.mjs test/gate-providers.test.mjs test/gate-health.test.mjs test/gate-publication-probe.test.mjs
+```
+
+两种诊断配置都应列出 `xieshu-v2-gate-diagnostics`。宿主测试验证挂载时页面与只读 API 可访问，目录包含追加目录中的第三个 provider，健康与冒烟前后登记文件和夹具配置不变，卸载后路由消失且在途命令收尾，重新装配后路由恢复。改页面或装配后，在真实浏览器核对独立与组合装配、两页导航、真实健康与隔离冒烟。[诊断宿主测试](../../test/gate-diagnostics-host.test.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)

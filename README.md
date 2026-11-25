@@ -319,3 +319,24 @@ npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:
 已签收的任务来自当前版本的 `docs/history/*-signoff.json`。同一 Workflow 在列表中占一行，同一 Run 已有归档时优先使用签收证据。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 
 `npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/reference/architecture.md#dsh-插件装配)
+
+## 门禁诊断工作台
+
+诊断插件从同一个入口核对已装载的门禁，把两类证据分开呈现。「真实项目健康」只读查看已登记项目与绑定的 Orca 工作树上的安装状态和执行证据；「隔离冒烟」在临时 Git 夹具与替身传输里复测门禁是否仍按声明生效。探针不安装、启停、提交或推送，也不写入项目登记、GitHub 和现有交付 Run。
+
+```sh
+npm run workbench -- --profile gate-diagnostics
+npm run workbench -- --profile precommit --gate-diagnostics
+```
+
+打开 <http://127.0.0.1:4328/xieshu/gate-diagnostics/>。「规则目录」按执行时机列出每条规则的英文 · 中文名称、作用、命中后果和记录落点。「真实项目健康」选择登记项目与工作树后给出各门禁的状态、读取时间和来源，证据不足时显示待验证；要读取发布前门禁的执行证据，按[试验可视化工作台](#试验可视化工作台)的方式提供 Temporal 地址。「隔离冒烟」可对单条或全部支持的门禁执行，逐条报告预期与实际。与门禁管理同宿主时，两页通过左侧导航互相进入。
+
+不用工作台时可直接调用 CLI：
+
+```sh
+node bin/project.mjs gate-diagnose catalog
+node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>
+node bin/project.mjs gate-diagnose smoke [<门禁 ID>]
+```
+
+新增门禁只需在 provider 目录增加声明和实现，目录、页面和路由随之生成。[设计与复测](docs/explanation/design/gate-diagnostics.md)

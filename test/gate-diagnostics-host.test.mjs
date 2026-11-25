@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Context } from '@deepseek-ai/cordis';
+import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as diagnostics from '@xieshu-v2/gate-diagnostics';
+import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
+import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const mount = '/xieshu/gate-diagnostics/';
+const repository = 'test/gate-fixture';
+const taskId = issueTaskId(repository, 17);
+const identity = 'wt2:local:gate-target';
+
+const gitEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+};
+const git = (cwd, ...args) => {
+  const result = spawnSync('git', args, {cwd, env: gitEnv, encoding: 'utf8'});
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout.trim();
+};
+
+async function host(t) {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-gate-diagnostics-'));
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(temp, {recursive: true, force: true});
+  });
+  await ctx.plugin(WebServer, {host: '127.0.0.1', port: 0});
+  return {temp, ctx, origin: ctx.webServer.getOrigin()};
+}
+
+function seed(temp, fixture, policy) {
+  const statePath = path.join(temp, 'registry.sqlite');
+  const store = openProjectStore(statePath);
+  try {
+    const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['README.md']};
+    store.put({profile, state: 'active', onboardPlan: 'plan-gate', receipts: []});
+    store.putOperation(repository, {id: taskId + '-intake', workflowId: taskId + '-intake', type: 'issueTaskIntake',
+      onboardPlan: 'plan-gate', managed: {pathPolicy: policy}});
+  } finally { store.close(); }
+  return statePath;
+}
+
+function orcaStandIn(temp, fixture) {
+  const binary = path.join(temp, 'orca-fixture');
+  const repo = {id: 'local-gate', kind: 'git', path: fixture.main,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}};
+  const tree = {id: 'local-gate::target', repoId: repo.id, projectId: 'github:' + repository,
+    displayName: '目标树', path: fixture.target, linkedIssue: 17, branch: 'refs/heads/xieshu/' + taskId,
+    identity: {key: identity}};
+  const script = `#!/usr/bin/env node
+const [area, action, selector, value] = process.argv.slice(2);
+const repo = ${JSON.stringify(repo)};
+const tree = ${JSON.stringify(tree)};
+let result;
+if (area === 'repo' && action === 'list') result = {repos: [repo]};
+if (area === 'worktree' && action === 'show' && selector === '--worktree')
+  result = {worktree: value === 'identity:${identity}' ? tree : null};
+if (area === 'worktree' && action === 'list' && selector === '--repo' && value === 'id:local-gate')
+  result = {worktrees: [tree]};
+if (!result) process.exit(1);
+console.log(JSON.stringify({ok: true, result}));
+`;
+  return writeFile(binary, script, {mode: 0o700}).then(() => binary);
+}
+
+async function digest(filename) {
+  return createHash('sha256').update(await readFile(filename)).digest('hex');
+}
+
+test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提供', async t => {
+  const {temp, ctx, origin} = await host(t);
+  const fixture = await precommitSmoke('init');
+  t.after(() => rm(fixture.root, {recursive: true, force: true}));
+  git(fixture.main, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
+  git(fixture.target, 'branch', '-m', 'xieshu/' + taskId);
+  const policy = bindPathPolicy(repository, taskId,
+    parsePathPolicy(repository, {rules: [{id: 'project.private', path: 'private/'}]}));
+  const statePath = seed(temp, fixture, policy);
+  const binary = await orcaStandIn(temp, fixture);
+  process.env.ORCA_CLI_COMMAND = binary;
+  process.env.XIESHU_GATE_PROVIDER_DIRS = path.join(root, 'test/fixtures/gate-provider');
+  t.after(() => {
+    delete process.env.ORCA_CLI_COMMAND;
+    delete process.env.XIESHU_GATE_PROVIDER_DIRS;
+  });
+
+  const config = {repository: root, statePath};
+  let instance = await ctx.plugin(diagnostics, config);
+  const page = await fetch(origin + mount);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /<h1>门禁诊断<\/h1>/);
+  assert.match(html, /aria-current="page"[^>]*>.*门禁诊断/);
+  assert.doesNotMatch(html, /href="\/xieshu\/precommit\/"/);
+
+  const catalog = await (await fetch(origin + mount + 'api/catalog')).json();
+  const ids = catalog.gates.map(gate => gate.id);
+  assert.deepEqual(ids.toSorted(), ['failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
+  assert.equal(catalog.gates.find(gate => gate.id === 'fixture-gate').status, 'ready');
+  assert.equal(catalog.gates.find(gate => gate.id === 'staged-diff').timings[0].label, 'Pre-commit · 本地提交时');
+
+  assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(),
+    [{repository, state: 'active', onboardPlan: 'plan-gate'}]);
+  const worktrees = await (await fetch(origin + mount + 'api/worktrees?repository=' + repository)).json();
+  assert.deepEqual(worktrees.map(tree => tree.identity), [identity]);
+
+  const stateBefore = await digest(statePath);
+  const configBefore = await digest(path.join(fixture.main, '.git/config'));
+  const filesBefore = (await readdir(fixture.target)).sort();
+  const health = await (await fetch(origin + mount + 'api/health?repository=' + repository +
+    '&identity=' + encodeURIComponent(identity))).json();
+  assert.equal(health.status, 'error', JSON.stringify(health));
+  assert.notEqual(health.status, 'healthy');
+  assert.equal(health.gates['staged-diff'].status, 'uninstalled');
+  assert.equal(health.gates['sensitive-path'].status, 'uninstalled');
+  assert.equal(health.gates['fixture-gate'].status, 'pending');
+  assert.equal(health.gates['failing-gate'].status, 'error');
+  assert.equal(health.gates['sensitive-path'].evidence.publication.status, 'unknown');
+  assert.equal(await digest(statePath), stateBefore);
+  assert.equal(await digest(path.join(fixture.main, '.git/config')), configBefore);
+  assert.deepEqual((await readdir(fixture.target)).sort(), filesBefore);
+
+  const smokeOne = async id => (await fetch(origin + mount + 'api/smoke', {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify(id ? {id} : {}),
+  })).json();
+  const staged = await smokeOne('staged-diff');
+  assert.equal(staged.verdict, 'passed');
+  assert.equal(staged.gates['staged-diff'].verdict, 'passed');
+  const third = await smokeOne('fixture-gate');
+  assert.equal(third.gates['fixture-gate'].verdict, 'passed');
+  const all = await smokeOne();
+  assert.equal(all.verdict, 'error');
+  assert.equal(all.gates['sensitive-path'].verdict, 'passed');
+  assert.equal(all.gates['failing-gate'].verdict, 'error');
+
+  assert.equal((await fetch(origin + mount + 'api/catalog', {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: '{}',
+  })).status, 405);
+  assert.equal((await fetch(origin + mount + 'api/smoke', {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: 'https://example.invalid'}, body: '{}',
+  })).status, 403);
+  assert.equal((await fetch(origin + mount + 'api/smoke', {
+    method: 'POST', headers: {'Content-Type': 'text/plain', Origin: origin}, body: '{}',
+  })).status, 415);
+  assert.equal((await fetch(origin + mount + 'api/smoke', {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin},
+    body: JSON.stringify({id: 'staged-diff', path: '/tmp'}),
+  })).status, 400);
+  assert.equal((await fetch(origin + mount + 'api/worktrees?repository=' + repository + '&path=/tmp')).status, 400);
+  assert.equal((await fetch(origin + mount + 'api/health?repository=../x&identity=' + encodeURIComponent(identity))).status, 400);
+  assert.equal((await fetch(origin + mount + 'api/health?repository=' + repository + '&identity=' + encodeURIComponent(identity))).status, 200);
+  // 只读入口不接收写入，冒烟只接收同源 POST，路由之间不互相代答。
+  for (const route of ['api/catalog', 'api/projects', 'api/worktrees']) {
+    assert.equal((await fetch(origin + mount + route, {
+      method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: '{}',
+    })).status, 405);
+  }
+  assert.equal((await fetch(origin + mount + 'api/smoke')).status, 405);
+
+  // 卸载后路由消失，重新装配后恢复。
+  await instance.dispose();
+  assert.equal((await fetch(origin + mount)).status, 404);
+  instance = await ctx.plugin(diagnostics, config);
+  assert.equal((await fetch(origin + mount)).status, 200);
+  await instance.dispose();
+});
+
+test('卸载会等待在途冒烟结束，隔离夹具照常清理', async () => {
+  const controller = gateController({repository: root, statePath: path.join(os.tmpdir(), 'unused-gate-state.sqlite')});
+  const inflight = controller.smoke('staged-diff');
+  await controller.dispose();
+  // 在途的隔离冒烟照常收尾并给出结论；卸载后不再接受新的诊断。
+  assert.equal((await inflight).verdict, 'passed');
+  await assert.rejects(async () => controller.catalog(), /正在停止/);
+});

@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { defineGate, gateCatalogEntry, loadGateProviders, providerDirectories, timings, vocabulary, worstStatus } from '../src/control/gate-providers/index.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+test('provider 声明校验时机、双语名称与探针能力', () => {
+  const gate = defineGate({id: 'unit', name: 'Unit gate · 单测门禁', purpose: '验证声明',
+    timings: [{at: 'commit', effect: '拒绝提交', records: '事件'}], health() {}, smoke() {}});
+  const entry = gateCatalogEntry(gate);
+  assert.equal(entry.timings[0].label, timings.commit);
+  assert.deepEqual(entry.capabilities, {health: true, smoke: true});
+  assert.equal(entry.health, undefined);
+  assert.throws(() => defineGate({id: 'bad', name: 'no chinese', purpose: 'x', timings: [{at: 'commit', effect: 'x', records: 'x'}]}),
+    /英文 · 中文/);
+  assert.throws(() => defineGate({id: 'bad', name: 'Bad · 名称', purpose: 'x', timings: [{at: 'deploy', effect: 'x', records: 'x'}]}),
+    /执行时机/);
+});
+
+test('总状态不让已验证生效盖住不确定的结果', () => {
+  assert.equal(worstStatus('healthy', 'pending'), 'pending');
+  assert.equal(worstStatus('healthy', 'unknown', 'disabled'), 'unknown');
+  assert.equal(worstStatus('healthy', 'invalid'), 'invalid');
+  assert.equal(vocabulary.status.healthy, 'Verified · 已验证生效');
+});
+
+test('内置与追加目录中的 provider 都能被发现，无需改动路由', async () => {
+  const directory = path.join(root, 'test/fixtures/gate-provider');
+  assert.deepEqual(providerDirectories('/one' + path.delimiter + '/two'), ['/one', '/two']);
+  const gates = await loadGateProviders([directory]);
+  const ids = gates.map(gate => gate.id);
+  assert.deepEqual(ids.toSorted(), ['failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
+  const fixture = gates.find(gate => gate.id === 'fixture-gate');
+  assert.equal(fixture.status, 'ready');
+  assert.equal(gateCatalogEntry(fixture).source, undefined, '目录项不外露本地路径');
+  assert.equal((await fixture.smoke()).verdict, 'passed');
+  const failing = gates.find(gate => gate.id === 'failing-gate');
+  await assert.rejects(() => failing.health(), /fixture health unavailable/);
+  await assert.rejects(() => failing.smoke(), /fixture smoke failed/);
+  const missing = await loadGateProviders([path.join(directory, 'absent')]);
+  assert.equal(missing.at(-1).status, 'unavailable');
+});

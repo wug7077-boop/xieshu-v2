@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as ci from '@xieshu-v2/ci-panorama';
+import * as diagnostics from '@xieshu-v2/gate-diagnostics';
 import * as governance from '@xieshu-v2/document-governance';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
@@ -22,6 +23,7 @@ const defaultPages = [
 ];
 const optionalPages = [
   ['@xieshu-v2/document-governance', '/xieshu/governance/'],
+  ['@xieshu-v2/gate-diagnostics', '/xieshu/gate-diagnostics/'],
   ['@xieshu-v2/precommit-workbench', '/xieshu/precommit/'],
   ['@xieshu-v2/project-admin', '/xieshu/projects/'],
 ];
@@ -41,6 +43,7 @@ async function startHost(t, profile) {
   const bundles = new Map([
     ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
     ['@xieshu-v2/document-governance', [governance, projectConfig]],
+    ['@xieshu-v2/gate-diagnostics', [diagnostics, projectConfig]],
     ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
     ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
     ['@xieshu-v2/experiment-workbench', [workbench]],
