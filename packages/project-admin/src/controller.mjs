@@ -50,5 +50,10 @@ export function projectAdmin(config) {
     }
     return badRequest('不支持该项目操作');
   }
-  return { list: () => run(['status']), execute, dispose };
+  return {
+    list: () => run(['status']),
+    listRepositories: () => run(['repositories']),
+    execute,
+    dispose,
+  };
 }
