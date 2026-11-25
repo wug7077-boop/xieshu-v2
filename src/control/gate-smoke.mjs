@@ -55,8 +55,9 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 
-/** 生产形态的候选仓库：origin 指向 GitHub 地址，基线已在本地裸仓，工单分支上有一个新候选。 */
-export async function publicationFixture(directory, policy, clean, reverted = false) {
+/** 生产形态的候选仓库：origin 指向 GitHub 地址，基线已在本地裸仓，工单分支上有一个新候选。
+ * clean 为真时候选改白名单内的 README.md，并新增 extra 列出的普通文件；否则改动敏感的 workflow 文件。 */
+export async function publicationFixture(directory, policy, clean, reverted = false, extra = []) {
   await mkdir(directory, {recursive: true});
   const field = path.join(directory, 'field');
   const remote = path.join(directory, 'remote.git');
@@ -82,7 +83,11 @@ export async function publicationFixture(directory, policy, clean, reverted = fa
     await mkdir(path.dirname(path.join(field, changed)), {recursive: true});
     await writeFile(path.join(field, changed), 'name: extra\n');
   }
-  git(field, 'add', '--', changed);
+  for (const name of extra) {
+    await mkdir(path.dirname(path.join(field, name)), {recursive: true});
+    await writeFile(path.join(field, name), 'candidate\n');
+  }
+  git(field, 'add', '--', changed, ...extra);
   git(field, 'commit', '-m', clean ? 'clean candidate' : 'sensitive candidate');
   if (reverted) {
     git(field, 'rm', '--', changed);
@@ -93,7 +98,7 @@ export async function publicationFixture(directory, policy, clean, reverted = fa
   return {field, remote, ledger, url, branch, profile, sha: git(field, 'rev-parse', 'HEAD'),
     input: {repository: policy.repository, baseBranch: 'main', branch, workflowId: policy.taskId,
       workspaceIdentity: 'wt2:gate-fixture', issue, pathPolicyDigest: policy.digest,
-      profileDigest: projectDigest(profile)}};
+      ...(policy.mode && {pathMode: policy.mode}), profileDigest: projectDigest(profile)}};
 }
 
 /** 在独立进程中用替身环境调用生产发布入口；台账记录替身看到的每次外部调用。 */

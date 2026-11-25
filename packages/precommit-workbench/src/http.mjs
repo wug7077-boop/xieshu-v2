@@ -15,12 +15,12 @@ const gateQueries = {
   'api/gate-run': ['delivery', ['repository', 'workflowId', 'runId']],
 };
 
-async function readBody(req) {
+async function readBody(req, limit = 4096) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 4096) throw Object.assign(new Error('提交前检查请求过大'), {status: 413});
+    if (size > limit) throw Object.assign(new Error('提交前检查请求过大'), {status: 413});
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
@@ -40,6 +40,18 @@ export function createHandler(origin, controller, navigation) {
     };
     const json = (status, body) => send(status, 'application/json', JSON.stringify(body));
     const read = req.method === 'GET' || req.method === 'HEAD';
+    // 写入只接受当前页面发出的同源 JSON 请求；已答复拒绝时返回 true，调用方不得继续执行写入。
+    const sameOriginJson = () => {
+      if (req.headers.origin !== origin) {
+        json(403, {error: '请从当前本机工作台操作'});
+        return true;
+      }
+      if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+        json(415, {error: '需要 JSON 请求'});
+        return true;
+      }
+      return false;
+    };
 
     try {
       if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) {
@@ -72,12 +84,19 @@ export function createHandler(origin, controller, navigation) {
           res.setHeader('Allow', 'GET, HEAD, POST');
           return json(405, {error: '不支持该操作'});
         }
-        if (req.headers.origin !== origin) return json(403, {error: '请从当前本机工作台操作'});
-        if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
-          return json(415, {error: '需要 JSON 请求'});
-        }
+        if (sameOriginJson()) return;
         const body = await readBody(req);
         return json(200, worktree ? await controller.change(body) : await controller.smoke(body));
+      }
+      if (route === 'api/gate-allowlist') {
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return json(405, {error: '路径白名单需要显式写入请求'});
+        }
+        if (search) return json(400, {error: '路径白名单不接受查询参数'});
+        if (sameOriginJson()) return;
+        // 一份项目白名单可达上千行路径。
+        return json(200, await controller.allowlist(await readBody(req, 256 * 1024)));
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');

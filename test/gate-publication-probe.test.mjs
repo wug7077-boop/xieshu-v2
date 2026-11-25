@@ -9,24 +9,30 @@ import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { publicationFixture, publicationProbe, readLedger, standInDirectory } from '../src/control/gate-smoke.mjs';
 
 const repository = 'wug7077-boop/xieshu-v2-fixture';
-const policy = bindPathPolicy(repository, issueTaskId(repository, 17),
-  parsePathPolicy(repository, {rules: [{id: 'project.private', path: 'private/'}]}));
+const taskId = issueTaskId(repository, 17);
+const rules = parsePathPolicy(repository, {rules: [{id: 'project.private', path: 'private/'}]});
+// 模式引入前的登记只固定敏感路径策略。
+const policy = bindPathPolicy(repository, taskId, rules);
+const pinned = allowlist => bindPathPolicy(repository, taskId, rules, allowlist);
+const strict = pinned({mode: 'strict', paths: ['README.md']});
+const open = pinned({mode: 'open'});
+const ordinary = ['src/sum.mjs', 'test/sum.test.mjs'];
 
-async function setup(t, clean) {
+async function setup(t, bound = policy, clean = false, extra = []) {
   const state = await mkdtemp(path.join(await realpath(tmpdir()), 'gate-probe-'));
   const standIns = await standInDirectory();
   t.after(async () => {
     await rm(state, {recursive: true, force: true});
     await rm(standIns, {recursive: true, force: true});
   });
-  return {standIns, ...await publicationFixture(state, policy, clean)};
+  return {standIns, ...await publicationFixture(state, bound, clean, false, extra)};
 }
 
 const pushed = (remote, branch) =>
   spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/' + branch], {cwd: remote}).status === 0;
 
 test('发布探针在任何推送之前阻断敏感候选', async t => {
-  const prepared = await setup(t, false);
+  const prepared = await setup(t);
   const {error} = publicationProbe(policy, prepared, prepared.standIns);
   assert.equal(error.type, 'SensitivePathsBlocked');
   assert.ok(error.details.violations.some(item => item.rule === 'platform.github-workflows'));
@@ -40,7 +46,7 @@ test('发布探针在任何推送之前阻断敏感候选', async t => {
 });
 
 test('发布探针把干净候选推送到隔离的本地裸仓', async t => {
-  const prepared = await setup(t, true);
+  const prepared = await setup(t, policy, true);
   const {error, result} = publicationProbe(policy, prepared, prepared.standIns);
   assert.equal(error, undefined, error?.message);
   assert.equal(result.head, prepared.sha);
@@ -51,8 +57,67 @@ test('发布探针把干净候选推送到隔离的本地裸仓', async t => {
   assert.ok(!records.some(row => row.refused));
 });
 
+test('关闭严格白名单的新工单可以发布清单外的普通改动和新增测试文件', async t => {
+  const prepared = await setup(t, open, true, ordinary);
+  const {error, result} = publicationProbe(open, prepared, prepared.standIns);
+  assert.equal(error, undefined, error?.message);
+  assert.equal(result.head, prepared.sha);
+  assert.equal(pushed(prepared.remote, prepared.branch), true);
+  assert.deepEqual((await readLedger(prepared.ledger)).filter(row => row.transport === 'push').map(row => row.transport),
+    ['push']);
+});
+
+test('模式引入前固定了敏感路径策略的登记沿用原判断，不核对路径清单', async t => {
+  const prepared = await setup(t, policy, true, ordinary);
+  const {error, result} = publicationProbe(policy, prepared, prepared.standIns);
+  assert.equal(error, undefined, error?.message);
+  assert.equal(result.head, prepared.sha);
+  assert.equal(pushed(prepared.remote, prepared.branch), true);
+});
+
+test('关闭严格白名单时敏感路径仍在第一次外部推送前阻断', async t => {
+  for (const extra of [[], ordinary]) {
+    const prepared = await setup(t, open, false, extra);
+    const {error} = publicationProbe(open, prepared, prepared.standIns);
+    assert.equal(error.type, 'SensitivePathsBlocked', error.message);
+    assert.ok(error.details.violations.some(item => item.rule === 'platform.github-workflows'));
+    assert.equal(pushed(prepared.remote, prepared.branch), false);
+    assert.deepEqual((await readLedger(prepared.ledger)).filter(row => row.read).map(row => row.read), ['worktree']);
+  }
+});
+
+test('严格白名单在推送前拒绝清单外的普通改动，清单内的改动和敏感阻断照旧', async t => {
+  const outside = await setup(t, strict, true, ordinary);
+  const refused = publicationProbe(strict, outside, outside.standIns);
+  assert.match(refused.error.message, /超出开工时固定的路径白名单/);
+  assert.equal(refused.error.type, null);
+  assert.equal(pushed(outside.remote, outside.branch), false);
+  assert.deepEqual((await readLedger(outside.ledger)).filter(row => row.read).map(row => row.read), ['worktree']);
+
+  const inside = await setup(t, strict, true);
+  const allowed = publicationProbe(strict, inside, inside.standIns);
+  assert.equal(allowed.error, undefined, allowed.error?.message);
+  assert.equal(allowed.result.head, inside.sha);
+  assert.equal(pushed(inside.remote, inside.branch), true);
+
+  // 同一候选同时命中敏感路径和清单外文件时，仍按敏感路径阻断并走原会话反馈。
+  const sensitive = await setup(t, strict, false, ordinary);
+  const {error} = publicationProbe(strict, sensitive, sensitive.standIns);
+  assert.equal(error.type, 'SensitivePathsBlocked', error.message);
+  assert.equal(pushed(sensitive.remote, sensitive.branch), false);
+  assert.deepEqual((await readLedger(sensitive.ledger)).filter(row => row.transport === 'push'), []);
+});
+
+test('回报的路径模式与开工登记不符时在推送前拒绝', async t => {
+  const prepared = await setup(t, strict, true);
+  prepared.input.pathMode = 'open';
+  const {error} = publicationProbe(strict, prepared, prepared.standIns);
+  assert.match(error.message, /路径白名单模式与原登记不符/);
+  assert.equal(pushed(prepared.remote, prepared.branch), false);
+});
+
 test('替身拒绝未声明的 Git、GitHub 与 Orca 调用，不触达真实服务', async t => {
-  const prepared = await setup(t, true);
+  const prepared = await setup(t, policy, true);
   const env = {...process.env, GATE_SMOKE_LEDGER: prepared.ledger, GATE_SMOKE_URL: prepared.url,
     GATE_SMOKE_REMOTE: prepared.remote, GATE_SMOKE_REPOSITORY: repository, GATE_SMOKE_ISSUE: '17',
     PILOT_WORKTREE: prepared.field};

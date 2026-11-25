@@ -56,6 +56,18 @@
           <h2 id="push-stage">候选推送前 <small>协枢发布候选</small></h2>
         </header>
         <div class="rules" id="push-rules"></div>
+        <details id="gate-allowlist">
+          <summary>管理项目路径白名单</summary>
+          <p class="notice">按接入项目保存，无需选择工作树。每行一个仓库内的精确相对文件路径，可以列出工单要新增的文件。保存后只影响之后登记的新普通工单：候选在推送前核对，本地提交不受影响。</p>
+          <label class="allowlist-editor">路径白名单
+            <textarea id="gate-allowlist-paths" rows="10" spellcheck="false" placeholder="src/main.mjs&#10;test/main.test.mjs"></textarea>
+          </label>
+          <div class="actions">
+            <label class="check"><input type="checkbox" id="gate-allowlist-enabled" /> 启用严格白名单（开启时清单不能为空）</label>
+            <button type="button" class="btn" data-gate-allowlist="save" disabled>保存白名单</button>
+          </div>
+          <p class="notice" role="status" id="gate-allowlist-notice"></p>
+        </details>
       </section>
       <section class="check-panel stage" aria-labelledby="merge-stage">
         <header class="stage-head">

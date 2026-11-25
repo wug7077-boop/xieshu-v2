@@ -10,7 +10,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection } from '@temporalio/client';
+import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { admitProjectTask } from '../../src/control/project-admission.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { git, gitResult } from './publication-fixture.mjs';
 
@@ -145,7 +147,7 @@ async function trial() {
 
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
-  if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry});
+  if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
   assert.notEqual(empty.exitCode, 0);
@@ -305,11 +307,17 @@ async function trial() {
   console.log(JSON.stringify(evidence));
 }
 
-async function runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry}) {
+// ordinary: 已配置敏感规则；strict: 启用严格白名单；legacy: 模式引入前的登记；其余为未启用严格白名单的普通工单。
+async function runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address}) {
   const id = issueTaskId(repository, 17);
   const ordinary = pathTrial === 'ordinary';
+  const strict = pathTrial === 'strict';
+  const legacy = pathTrial === 'legacy';
   const policyFile = path.join(root, 'control-policy.json');
   const rules = [{id: 'project.database', path: 'database/'}];
+  const allowlistFile = path.join(root, 'allowlist.txt');
+  const fixed = ['backend/main.mjs', 'test/new.test.mjs'];
+  const health = async () => ({checkedAt: new Date().toISOString(), checks: []});
   await writeFile(path.join(root, 'issue-body.md'), '## 目标\n跨模块新增能力\n## 范围\n现有模块及必要的新文件\n## 验收条件\n- AC1: 验证实际 diff');
   let version;
   if (ordinary) {
@@ -318,6 +326,15 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     const exception = {repository, taskId: id, rule: rules[0].id, version, path: 'database/approved.sql'};
     await writeFile(policyFile, JSON.stringify({rules, exceptions: [exception]}));
     await project('policy-enabled.json', 'path-policy', repository, policyFile);
+  }
+  if (strict) {
+    await writeFile(allowlistFile, fixed.join('\n') + '\n');
+    await project('allowlist-on.json', 'path-allowlist', repository, 'on', allowlistFile);
+  }
+  if (legacy) {
+    // 模式引入前的登记没有固定路径门禁，续办时沿用原项目清单逐文件核对。
+    const intake = id + '-intake';
+    await admitProjectTask(profileValue, {id: intake, workflowId: intake, type: 'issueTaskIntake'}, {filename: registry, address, legacyIntake: true, health});
   }
   await rm(path.join(root, 'hold-response'));
   const originalWorker = launch(17, 'delivery.log');
@@ -334,7 +351,10 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   let pin;
   try { pin = store.operation(repository, id + '-intake').managed.pathPolicy; }
   finally { store.close(); }
-  const change = (file, contents) => writeFile(path.join(cwd, file), contents + '\n');
+  const change = async (file, contents) => {
+    await mkdir(path.dirname(path.join(cwd, file)), {recursive: true});
+    await writeFile(path.join(cwd, file), contents + '\n');
+  };
   const commit = async (...args) => {
     await git(cwd, 'add', '--all');
     await git(cwd, 'commit', ...args);
@@ -344,7 +364,17 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   const hideReport = () => rm(path.join(root, 'report-candidate'));
   const writes = async () => (await trace()).filter(row => ['git-push', 'create-pr'].includes(row.action));
   const remoteHead = () => git(root, 'ls-remote', '--heads', path.join(root, 'remote.git'), worktree.branch);
-  if (!ordinary) {
+  // 门禁管理使用的生产读路径：从真实 Temporal 历史回读所选 Run 启动时固定的路径模式。
+  const gateEvidence = async () => {
+    const view = createLiveDeliverySource({address});
+    try {
+      const {runId} = await handle.describe();
+      const {pathMode, pathPolicyDigest, publication} = (await view.read(id, runId)).gateEvidence;
+      return {pathMode, pathPolicyDigest, publication};
+    } finally { await view.close(); }
+  };
+  if (legacy) {
+    // 旧 Run 沿原范围复验原结果：清单外改动在首次推送前被拒。
     assert.equal(pin, undefined);
     assert.match(prompt, /example.mjs/);
     await change('new.txt', 'outside old allowlist');
@@ -353,12 +383,84 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     assert.equal((await handle.result()).phase, 'reconciliation-required');
     assert.deepEqual(await writes(), []);
     assert.equal(await remoteHead(), '');
-    return json('report.json', {status: 'passed', controllerCommit: revision, repository, legacyRejected: sha,
-      delivery: {id, runId: (await handle.describe()).runId}, writes: []});
+    const evidence = await gateEvidence();
+    assert.deepEqual(evidence, {pathMode: null, pathPolicyDigest: null, publication: null});
+    return json('report.json', {status: 'passed', controllerCommit: revision, repository, pathMode: 'legacy', legacyRejected: sha,
+      gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: []});
   }
-
-  assert.equal(pin.version, version);
+  if (ordinary) assert.equal(pin.version, version);
   assert.doesNotMatch(prompt, /example.mjs/);
+  if (strict) {
+    assert.equal(pin.mode, 'strict');
+    assert.deepEqual(pin.allowlist, fixed);
+    assert.ok(prompt.includes('只在当前工作树的允许路径内实施：' + fixed.join('、')));
+    assert.ok(prompt.includes('超出范围的改动会在发布前被拒绝'));
+  } else {
+    assert.equal(pin.mode, 'open');
+    assert.equal('allowlist' in pin, false);
+    assert.ok(prompt.includes('按工单目标与验收条件实施，PR 按实际 diff 审查'));
+  }
+  if (!ordinary && !strict) {
+    // 严格白名单关闭：旧项目清单之外的一般改动和新增测试文件照常发布，逐文件清单不再拦截。
+    await change('backend/main.mjs', 'cross-module backend edit');
+    await change('new.txt', 'outside the old allowlist');
+    await change('test/new.test.mjs', 'test("added", () => {});');
+    const sha = await commit('-m', 'Ordinary edits and a new test outside the old allowlist');
+    assert.equal(await git(cwd, 'diff', '--name-only', initialHead, sha), 'backend/main.mjs\nnew.txt\ntest/new.test.mjs');
+    await report(sha);
+    const delivered = await state('checking-ci', sha);
+    assert.equal(delivered.pr, 37);
+    await until('ordinary candidate pushed', async () => await remoteHead() === sha + '\t' + worktree.branch);
+    const published = await writes();
+    assert.deepEqual(published.filter(row => row.action === 'create-pr'), [{action: 'create-pr', pr: 37, sha, closes: ['Closes #17']}]);
+    assert.equal(published.filter(row => row.action === 'git-push').length, 1);
+    const evidence = await gateEvidence();
+    assert.equal(evidence.pathMode, 'open');
+    assert.equal(evidence.pathPolicyDigest, pin.digest);
+    assert.equal(evidence.publication?.activity, 'confirmCreatedPublication');
+    return json('report.json', {status: 'passed', controllerCommit: revision, repository, pathMode: pin.mode, initialHead, published: sha,
+      pr: delivered.pr, gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: published});
+  }
+  if (strict) {
+    // 清单内的改动照常发布，再由夹具的评审拒绝进入返修。
+    await change('backend/main.mjs', 'cross-module backend edit');
+    await change('test/new.test.mjs', 'test("added", () => {});');
+    const inside = await commit('-m', 'Changes inside the allowlist fixed at registration');
+    await writeFile(path.join(root, 'review-rejected'), inside);
+    await report(inside);
+    const reviewed = await state('awaiting-repair-candidate', inside);
+    assert.equal(reviewed.pr, 37);
+    const published = await writes();
+    assert.deepEqual(published.filter(row => row.action === 'create-pr'), [{action: 'create-pr', pr: 37, sha: inside, closes: ['Closes #17']}]);
+    assert.equal(published.filter(row => row.action === 'git-push').length, 1);
+    // 运行中改写项目清单并重启 Worker：已开工的工单仍按开工时固定的清单核对，清单外的返修在推送前被拒。
+    await writeFile(allowlistFile, 'frontend/main.mjs\n');
+    await project('allowlist-edited.json', 'path-allowlist', repository, 'on', allowlistFile);
+    await killGroup(originalWorker);
+    launch(17, 'resumed-delivery.log');
+    await until('worker attached to the original delivery', () => cliBinding('resumed-delivery.log', row => row.workspace === worktree.identity.key));
+    await hideReport();
+    await change('frontend/main.mjs', 'repair outside the allowlist fixed at registration');
+    const outside = await commit('-m', 'Repair outside the fixed allowlist');
+    await report(outside);
+    assert.equal((await handle.result()).phase, 'reconciliation-required');
+    assert.deepEqual(await writes(), published);
+    assert.equal(await remoteHead(), inside + '\t' + worktree.branch);
+    // 改写后的清单只用于之后登记的工单。
+    const intake = issueTaskId(repository, 21) + '-intake';
+    const later = await admitProjectTask(profileValue, {id: intake, workflowId: intake, type: 'issueTaskIntake'}, {filename: registry, address, health});
+    assert.equal(later.pathPolicy.mode, 'strict');
+    assert.deepEqual(later.pathPolicy.allowlist, ['frontend/main.mjs']);
+    const reread = openProjectStore(registry, {readOnly: true});
+    try { assert.deepEqual(reread.operation(repository, id + '-intake').managed.pathPolicy, pin); }
+    finally { reread.close(); }
+    const evidence = await gateEvidence();
+    // 所选 Run 的当前候选是被拒的返修：回读不到它的发布记录。
+    assert.deepEqual(evidence, {pathMode: 'strict', pathPolicyDigest: pin.digest, publication: null});
+    return json('report.json', {status: 'passed', controllerCommit: revision, repository, pathMode: 'strict', allowlist: fixed,
+      editedAllowlist: later.pathPolicy.allowlist, initialHead, published: inside, rejected: outside, pr: reviewed.pr,
+      gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: published});
+  }
   for (const part of ['跨模块新增能力', 'AC1: 验证实际 diff', '本次启动标记', 'XIESHU_CANDIDATE ' + id + ' <完整SHA>']) {
     assert.ok(prompt.includes(part));
   }

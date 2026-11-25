@@ -229,7 +229,21 @@ function showGovernanceProgress(result) {
     ['Workflow / Run',result.runId,true],
     ['独立工作树',result.workspace?.path,true], ['Claude 会话',result.sessionId,true],
     ['脚本处理文件数',result.scriptCount], ['本地候选提交',result.candidate?.sha,true],
+    ...(result.candidate && [['实际改动路径',result.candidate.paths.join('\n'),true]]),
   ]);
+  const outside = result.candidate?.unplanned;
+  const unplanned = q('#governance-unplanned');
+  unplanned.hidden = !result.candidate;
+  unplanned.replaceChildren();
+  if (result.candidate) {
+    add(unplanned,'h4',outside === undefined ? '此候选核对早于计划外改动记录，请按实际改动路径对照迁移计划审阅。'
+      : outside.length ? '计划外改动 · '+outside.length+' 个路径不在迁移计划内，请审阅' : '没有计划外改动');
+    for (const {path,diff} of outside ?? []) {
+      const detail = add(unplanned,'details');
+      add(detail,'summary',path);
+      add(detail,'pre',diff);
+    }
+  }
   const events = q('#governance-dispatch-events');
   events.replaceChildren();
   for (const event of result.events) {

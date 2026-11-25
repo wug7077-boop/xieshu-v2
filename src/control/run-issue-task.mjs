@@ -37,11 +37,12 @@ async function register(client, binding, project, admit) {
     const mode = await projectIssueMode(project);
     const {observed, card: admittedCard} = await readIssueForIntake(project, binding.issue, {mode});
     managed = await admit(mode);
-    const pathPolicyDigest = managed?.pathPolicy?.digest;
+    const {digest: pathPolicyDigest, mode: pathMode} = managed?.pathPolicy ?? {};
     const card = admittedCard ?? (pathPolicyDigest && await prepareIssueCard(project.repository, binding.issue, observed));
     try {
       const started = await client.workflow.start('issueTaskIntake', {
-        workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card}), ...(pathPolicyDigest && {pathPolicyDigest})}],
+        workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card}),
+          ...(pathPolicyDigest && {pathPolicyDigest}), ...(pathMode && {pathMode})}],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
       handle = client.workflow.getHandle(id, started.firstExecutionRunId);
@@ -65,11 +66,13 @@ async function register(client, binding, project, admit) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
   if (resumed) managed = await admit(undefined, request.pathPolicyDigest === undefined);
-  if (request.pathPolicyDigest !== managed?.pathPolicy?.digest) throw new Error('工单路径门禁与原登记版本不符');
-  return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId};
+  if (request.pathPolicyDigest !== managed?.pathPolicy?.digest || request.pathMode !== managed?.pathPolicy?.mode) {
+    throw new Error('工单路径门禁与原登记版本不符');
+  }
+  return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId, managed};
 }
 
-function activitiesFor(request, project, profilePath, runId) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -87,7 +90,7 @@ function activitiesFor(request, project, profilePath, runId) {
       const receipt = await prepareIssueWorktree(plan, options);
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
       if (projectDigest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
-      const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest);
+      const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest, request.pathMode);
       return {status: 'bound', binding: {input, receipt}};
     } catch (error) {
       return {status: 'pending', nativeOperationId: error.operationId, reason: error.message, ...(error.writer && {writer: error.writer})};
@@ -98,7 +101,8 @@ function activitiesFor(request, project, profilePath, runId) {
       checkRegistration();
       const issueTitle = await openIssueTitle(request.repository, request.issue, {verifyRepository: true});
       return planIssueWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
-        displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle, allowedPaths: project.allowedPaths});
+        displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
+        allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
     },
     async launchIssueWorkspace(plan) {
       heartbeat(plan.operationId);
@@ -126,7 +130,7 @@ export async function runIssueTask(issue, filename) {
   let native;
   try {
     const client = new Client({connection});
-    const {handle, request, taskQueue, resumed, runId} = await register(client, binding, project, admit);
+    const {handle, request, taskQueue, resumed, runId, managed} = await register(client, binding, project, admit);
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));
@@ -136,7 +140,7 @@ export async function runIssueTask(issue, filename) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: activitiesFor(request, project, profilePath, runId),
+      activities: activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
     });
     await worker.runUntil(async () => {
       let recheck = resumed;

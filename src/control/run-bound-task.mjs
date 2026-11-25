@@ -17,7 +17,7 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
   const tree = receipt?.result?.worktree;
   const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
   const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
-  const input = taskBinding(receipt, project, id, issue, managed?.pathPolicy?.digest);
+  const input = taskBinding(receipt, project, id, issue, managed?.pathPolicy?.digest, managed?.pathPolicy?.mode);
   const writerBinding = await bindDeliveryWriter(tree.path, input, receipt);
   const dir = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks',id);
   await mkdir(dir, {recursive:true,mode:0o700});

@@ -30,6 +30,8 @@ export function projectGates(registration, operations, registry) {
     }
     return [{issue, workflowId, policy}];
   });
+  // 未配置过的项目以接入清单的路径为初始白名单，开关关闭；不因此写入登记。
   return {repository, registry, workflow, job, allowedPaths, profileDigest: projectDigest(profile),
-    pathPolicy: pathPolicy ?? null, tasks};
+    pathPolicy: pathPolicy ?? null, pathAllowlist: registration.pathAllowlist ?? {enabled: false, paths: allowedPaths},
+    tasks};
 }

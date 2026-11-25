@@ -1,6 +1,6 @@
 import { parsePathPolicy } from '../domain/path-policy.mjs';
 import { createHash } from 'node:crypto';
-import { parseProject, projectDigest } from '../domain/project.mjs';
+import { parsePathAllowlist, parseProject, projectDigest } from '../domain/project.mjs';
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, proveCandidate } from '../github/project-checks.mjs';
 import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
@@ -55,6 +55,19 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置工单准入');
       if (project.issuePolicy !== mode) store.put({...project, issuePolicy: mode});
       return {repository: project.profile.repository, state: project.state, issuePolicy: mode};
+    });
+  }
+  /** 只影响之后登记的新普通工单；名单和开关一起保存，无效输入不写入。省略名单时沿用已保存的清单。 */
+  function setPathAllowlist(repository, enabled, text) {
+    if (typeof enabled !== 'boolean') fail('路径白名单开关须为 on 或 off');
+    const supplied = text === undefined ? undefined : [...parsePathAllowlist(text)];
+    return store.transaction(() => {
+      const project = requireProject(repository);
+      if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置路径白名单');
+      const paths = supplied ?? project.pathAllowlist?.paths ?? project.profile.allowedPaths;
+      if (enabled && !paths.length) fail('启用路径白名单时清单不能为空');
+      store.put({...project, pathAllowlist: {enabled, paths}});
+      return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
     });
   }
   function setPathPolicy(repository, value) {
@@ -335,5 +348,6 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
         outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo)};
     });
   }
-  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations, setIssuePolicy, setPathPolicy};
+  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations,
+    setIssuePolicy, setPathAllowlist, setPathPolicy};
 }

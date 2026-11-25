@@ -13,12 +13,15 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
 
   const active = new Set();
   let accepting = true;
-  async function invoke(args) {
+  async function invoke(args, input) {
     try {
-      const {stdout} = await exec(process.execPath, [path.join(repository, 'bin/project.mjs'), ...args], {
+      const pending = exec(process.execPath, [path.join(repository, 'bin/project.mjs'), ...args], {
         cwd: repository, timeout: 60_000, maxBuffer: 2 * 1024 * 1024,
         env: {...process.env, ...(statePath && {XIESHU_PROJECT_STATE: statePath})},
       });
+      // 白名单文本经标准输入传给可信控制端，不进入命令参数或临时文件。
+      pending.child.stdin.end(input);
+      const {stdout} = await pending;
       return JSON.parse(stdout);
     } catch (error) {
       throw Object.assign(new Error(error.stderr?.trim() || '提交前检查暂不可用'), {status: 422});
@@ -90,6 +93,15 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
     return identity;
   }
 
+  /** 名单与开关在同一次项目登记更新中保存，只影响之后登记的新普通工单。 */
+  function setPathAllowlist(body) {
+    if (!body || Object.keys(body).length !== 4 || body.confirmed !== true || typeof body.enabled !== 'boolean' ||
+        typeof body.paths !== 'string') {
+      badRequest('请确认指定项目的路径白名单和开关');
+    }
+    return invoke(['path-allowlist', validateRepository(body.repository), body.enabled ? 'on' : 'off', '-'], body.paths);
+  }
+
   function validateRepository(repo) {
     if (
       typeof repo !== 'string' ||
@@ -99,12 +111,14 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
     }
     return repo;
   }
+
   const delivery = deliveryReadback(getRecords, badRequest);
   return {
     projects: () => run(() => invoke(['precommit-worktree', 'projects'])),
     smoke: body => run(() => precommitSmoke(body)),
     worktree: (repo, identity) => run(() => precommitWorktree(repo, identity)),
     change: body => run(() => changePrecommitWorktree(body)),
+    allowlist: body => run(() => setPathAllowlist(body)),
     context: repo => run(() => invoke(['gate-context', validateRepository(repo)])),
     deliveries: repo => run(() => delivery.list(validateRepository(repo))),
     delivery: (repo, id, runId) => run(() => delivery.run(validateRepository(repo), id, runId)),

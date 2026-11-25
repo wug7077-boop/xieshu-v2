@@ -157,11 +157,13 @@ function boundDelivery(input, sha) {
   check(local ? input.sessionId === local.sessionId : (!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID), '会话绑定不符');
   if (local) check(sha === local.candidateSha || sha === local.repairSha, '交付候选必须匹配原切片、返修或整合 SHA');
   const pathPolicy = local ? undefined : JSON.parse(process.env.XIESHU_MANAGED_PROJECT ?? 'null')?.pathPolicy;
-  if (input.pathPolicyDigest !== undefined || pathPolicy !== undefined) {
+  if (input.pathPolicyDigest !== undefined || input.pathMode !== undefined || pathPolicy !== undefined) {
     check(!local && !input.sliceDelivery && Number.isSafeInteger(input.issue) && input.issue > 0 &&
       issueTaskId(repository, input.issue) === workflowId && branch === 'xieshu/' + workflowId &&
       matchesPathPolicyBinding(pathPolicy, repository, workflowId, input.pathPolicyDigest),
       '普通工单路径门禁与原登记版本不符');
+    // Runs registered before path modes existed carry no mode and keep their original checks.
+    check(input.pathMode === undefined || input.pathMode === pathPolicy.mode, '普通工单路径白名单模式与原登记不符');
   }
   return { project, digest, repository, branch, base, pathPolicy };
 }
@@ -241,6 +243,11 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
       });
     }
     check(paths.length !== 0, '候选净变更为空');
+    // A task registered with strict allowlist still checks its pinned paths file by file.
+    if (pathPolicy.mode === 'strict') {
+      check(allowsChangedPaths({...project, allowedPaths: pathPolicy.allowlist}, paths),
+        '变更路径为空、非法或超出开工时固定的路径白名单');
+    }
     return;
   }
   const paths = splitNulPaths(await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha));

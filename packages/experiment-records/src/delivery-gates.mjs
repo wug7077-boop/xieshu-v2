@@ -107,8 +107,8 @@ export function deliveryGateEvidence(history, scope) {
       (approval && row.update === 'approve' && row.acceptedEventId === approval.eventId)) &&
     (!approval || row.eventId > approval.eventId) && (!row.decisionId || row.decisionId === approval?.decisionId));
   return {
-    // null denotes a verified run which started without a pin. Omit the field for an index alone.
-    ...(start && {pathPolicyDigest: start.pathPolicyDigest ?? null}),
+    // null denotes a verified run which started without a pin or path mode. Omit the fields for an index alone.
+    ...(start && {pathPolicyDigest: start.pathPolicyDigest ?? null, pathMode: start.pathMode ?? null}),
     ...(hash.test(start?.profileDigest ?? scope.profileDigest) && {profileDigest: start?.profileDigest ?? scope.profileDigest}),
     blocks: history ? readPathFailures(history, start) : [],
     publication: publication ? {eventId: publication.eventId, activity: publication.activity} : null,

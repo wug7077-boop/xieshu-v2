@@ -228,7 +228,7 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 用 `npm run workbench -- --profile document-governance` 单独启动治理页面；或用 `npm run workbench -- --project-admin --document-governance` 同时装配试验工作台、项目接入和文档治理。打开 `/xieshu/governance/`，选择已登记的仓库并点击「检查文档」。组合装配时也可从项目详情直接进入。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制，检查后会填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
 
-检查出改动后，点击「派 Agent 改造」并确认本次允许修改的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。工作台启动器在启用治理时管理同一队列的 Worker，重启后恢复轮询。自行嵌入 DSH 宿主时，独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
+检查出改动后，点击「派 Agent 改造」并确认本次计划处理的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤，并列出本地候选的实际改动路径；计划外的改动连同差异一并列出，留待审阅。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。工作台启动器在启用治理时管理同一队列的 Worker，重启后恢复轮询。自行嵌入 DSH 宿主时，独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
 
 原 Claude 会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
 
@@ -278,7 +278,7 @@ npm run workbench -- --profile project-admin --precommit
 npm run workbench -- --profile observe --precommit
 ```
 
-在 `/xieshu/precommit/` 展开规则可核对命中处置、配置落盘和执行来源。提交前分组管理工作树 Hook，提供启用、禁用、卸载和刷新。仓库须已启用 Git 工作树私有配置。敏感路径在本地只提示，协枢按工单固定的版本在发布前拦截。
+在 `/xieshu/precommit/` 展开规则可核对命中处置、配置落盘和执行来源，每条规则另标项目级、工作树级或当前候选的配置归属。「管理项目路径白名单」按所选项目查看、编辑和启停清单，无需选择工作树；每行一个仓库内精确相对文件路径，保存后只影响之后登记的新工单。提交前分组管理工作树 Hook，提供启用、禁用、卸载和刷新。仓库须已启用 Git 工作树私有配置。敏感路径在本地只提示，协枢按工单固定的版本在发布前拦截。
 
 观察 profile 提供真实交付回读。可选择具体 Run 核对发布历史和同一 PR、完整候选 SHA 的 CI 及操作员批准。独立启动时仍可核对项目当前设置、工单固定策略和工作树 Hook 状态。宿主装配门禁诊断插件时，导航显示「门禁诊断」。 [插件装配](docs/reference/dsh-plugins.md#门禁管理) · [冒烟设计与复测](docs/explanation/design/precommit-smoke.md)
 

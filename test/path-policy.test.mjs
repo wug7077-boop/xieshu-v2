@@ -30,26 +30,76 @@ test('path exceptions apply to one repository, task, rule version and exact path
   }
 });
 
+test('a pinned allowlist mode fixes the exact paths of a task and keeps earlier pins unchanged', () => {
+  const configured = parsePathPolicy(repository, {rules});
+  // 模式引入前的登记：没有 mode，也没有清单。
+  const earlier = bindPathPolicy(repository, taskId, configured);
+  assert.equal('mode' in earlier, false);
+  const open = bindPathPolicy(repository, taskId, configured, {mode: 'open'});
+  const strict = bindPathPolicy(repository, taskId, configured,
+    {mode: 'strict', paths: ['src/new.mjs', 'docs/guide.md', 'src/new.mjs']});
+  assert.equal(open.mode, 'open');
+  assert.equal('allowlist' in open, false);
+  assert.deepEqual(strict.allowlist, ['docs/guide.md', 'src/new.mjs']);
+  for (const pin of [earlier, open, strict]) {
+    assert.equal(matchesPathPolicyBinding(JSON.parse(JSON.stringify(pin)), repository, taskId, pin.digest), true);
+  }
+  assert.equal(new Set([earlier.digest, open.digest, strict.digest]).size, 3);
+  for (const [label, binding, pattern] of [
+    ['missing paths', {mode: 'strict'}, /非空路径清单/],
+    ['blank paths', {mode: 'strict', paths: [' ', '']}, /非空路径清单/],
+    ['forbidden path', {mode: 'strict', paths: ['.github/workflows/ci.yml']}, /无效路径/],
+    ['unknown mode', {mode: 'relaxed'}, /须为 open 或 strict/],
+    ['no binding value', null, /须为 open 或 strict/],
+  ]) assert.throws(() => bindPathPolicy(repository, taskId, configured, binding), pattern, label);
+  // 清单或模式被改动后的快照通不过绑定校验。
+  assert.equal(matchesPathPolicyBinding({...strict, allowlist: [...strict.allowlist, 'other.mjs']},
+    repository, taskId, strict.digest), false);
+  assert.equal(matchesPathPolicyBinding({...earlier, mode: 'open'}, repository, taskId, earlier.digest), false);
+  assert.equal(matchesPathPolicyBinding({...strict, mode: 'open'}, repository, taskId, strict.digest), false);
+});
+
+const briefRun = async (program, args) => {
+  if (args[0] === 'repo') return JSON.stringify({ok: true, result: {repos: [{
+    id: 'repo', kind: 'git', path: '/tmp/path-policy-brief', gitRemoteIdentity: {
+      canonicalKey: 'github.com/' + repository, remoteName: 'origin',
+    },
+  }]}});
+  assert.equal(program, 'git');
+  return args[0] === 'remote' ? 'https://github.com/' + repository + '.git' : 'a'.repeat(40);
+};
+
 test('ordinary issue brief stays the same size as the legacy project list grows to 188 entries', async () => {
   const config = parsePathPolicy(repository, {rules});
-  const pin = bindPathPolicy(repository, taskId, config);
+  const pin = bindPathPolicy(repository, taskId, config, {mode: 'open'});
   const input = {repository, workflowId: taskId, issue: 17, baseBranch: 'main', issueTitle: 'Add a feature',
-    pathPolicyDigest: pin.digest, issueCard: {revision: 'original', goal: 'Feature goal',
+    pathPolicyDigest: pin.digest, pathMode: 'open', issueCard: {revision: 'original', goal: 'Feature goal',
       scope: 'Both modules', acceptance: 'AC1: write and read the feature'}};
-  const run = async (program, args) => {
-    if (args[0] === 'repo') return JSON.stringify({ok: true, result: {repos: [{
-      id: 'repo', kind: 'git', path: '/tmp/path-policy-brief', gitRemoteIdentity: {
-        canonicalKey: 'github.com/' + repository, remoteName: 'origin',
-      },
-    }]}});
-    assert.equal(program, 'git');
-    return args[0] === 'remote' ? 'https://github.com/' + repository + '.git' : 'a'.repeat(40);
-  };
-  const short = await planIssueWorktree({...input, allowedPaths: ['old.mjs']}, {run});
-  const long = await planIssueWorktree({...input, allowedPaths: Array.from({length: 188}, (_, i) => 'legacy/module-' + i)}, {run});
+  const short = await planIssueWorktree({...input, allowedPaths: ['old.mjs']}, {run: briefRun});
+  const long = await planIssueWorktree({...input, allowedPaths: Array.from({length: 188}, (_, i) => 'legacy/module-' + i)},
+    {run: briefRun});
   assert.equal(short.prompt, long.prompt.replace(long.operationId, short.operationId));
   assert.equal(short.prompt.length, long.prompt.length);
   assert.doesNotMatch(long.prompt, /legacy\/module/);
+  assert.match(long.prompt, /提交前提示敏感路径，发布门禁会拦截敏感历史。/);
   for (const part of [input.issueCard.goal, input.issueCard.acceptance, long.operationId,
     'XIESHU_CANDIDATE ' + taskId + ' <完整SHA>']) assert.ok(long.prompt.includes(part));
+});
+
+test('the issue brief lists the pinned allowlist only for a task registered in strict mode', async () => {
+  const config = parsePathPolicy(repository, {rules});
+  const strict = bindPathPolicy(repository, taskId, config, {mode: 'strict', paths: ['src/new.mjs']});
+  const input = {repository, workflowId: taskId, issue: 17, baseBranch: 'main', issueTitle: 'Add a feature',
+    issueCard: {revision: 'original', goal: 'Feature goal'}};
+  const pinned = await planIssueWorktree({...input, pathPolicyDigest: strict.digest, pathMode: 'strict',
+    allowedPaths: strict.allowlist}, {run: briefRun});
+  assert.match(pinned.prompt, /只在当前工作树的允许路径内实施：src\/new\.mjs。超出范围的改动会在发布前被拒绝。/);
+  assert.match(pinned.prompt, /提交前提示敏感路径，发布门禁会拦截敏感历史。/);
+  // 既有 Run 的简报沿用原判断：未固定路径模式的工单仍按项目清单提示。
+  const {issueCard, ...unpinned} = input;
+  const legacy = await planIssueWorktree({...unpinned, allowedPaths: ['old.mjs']}, {run: briefRun});
+  assert.match(legacy.prompt, /请先阅读该工单需求，只在当前工作树的允许路径内实施：old\.mjs。/);
+  assert.match((await planIssueWorktree({...input, allowedPaths: ['old.mjs']}, {run: briefRun})).prompt,
+    /只在当前工作树的允许路径内实施：old\.mjs。/);
+  assert.doesNotMatch(legacy.prompt, /敏感路径/);
 });
