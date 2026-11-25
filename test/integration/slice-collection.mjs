@@ -323,6 +323,13 @@ async function run() {
     assert.ok(Number.isSafeInteger(binding.writerEventId) && binding.writerEventId > 0);
   }
   const [treeA, treeB] = trees;
+  const crossSliceSha = await commit(treeA, 'B.mjs');
+  await submit(treeA, original.A, 'scope-a', workflowId + '/A', crossSliceSha);
+  const rejectedCrossSlice = await waitFor('A rejected for changing a path authorized only for B', async () =>
+    activityResults(await handle.fetchHistory()).find(row => row.name === 'readSliceCandidate' &&
+      row.input[0]?.id === 'A' && row.result?.reason === 'candidate-outside-allowed-paths' &&
+      row.result.reportId === 'scope-a'), first);
+  await git(treeA.path, 'reset', '--hard', slices[0].baseSha);
   const aSha = await commit(treeA, 'A.mjs');
   await submit(treeA, original.A, 'report-a', workflowId + '/A', aSha);
   await waitFor('A accepted while B is waiting', async () => {
@@ -473,6 +480,7 @@ async function run() {
   };
   const points = {
     started: idOf(history.events[0]),
+    rejectedScopeA: rejectedCrossSlice.eventId,
     acceptedA: point('A', row => row.result?.status === 'accepted'),
     rejectedB: point('B', row => row.result?.reason === 'report-for-other-slice'),
     duplicateB: point('B', row => row.result?.reason === 'duplicate-report' && Number(row.eventId) > lastBeforeStop),

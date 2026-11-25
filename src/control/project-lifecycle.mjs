@@ -1,3 +1,4 @@
+import { parsePathPolicy } from '../domain/path-policy.mjs';
 import { createHash } from 'node:crypto';
 import { parseProject, projectDigest } from '../domain/project.mjs';
 import { api } from '../github/api.mjs';
@@ -56,6 +57,18 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       return {repository: project.profile.repository, state: project.state, issuePolicy: mode};
     });
   }
+  function setPathPolicy(repository, value) {
+    return store.transaction(() => {
+      const project = requireProject(repository);
+      if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置路径门禁');
+      const {pathPolicy: previous, ...row} = project;
+      if (value === undefined) return previous ?? null;
+      const pathPolicy = value === null ? null : parsePathPolicy(project.profile.repository, value);
+      store.put(pathPolicy ? {...row, pathPolicy} : row);
+      return pathPolicy;
+    });
+  }
+
   function rememberPlan(plan) {
     const result = {...plan, id: hash(plan)};
     store.putPlan(result);
@@ -322,5 +335,5 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
         outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo)};
     });
   }
-  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations, setIssuePolicy};
+  return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations, setIssuePolicy, setPathPolicy};
 }

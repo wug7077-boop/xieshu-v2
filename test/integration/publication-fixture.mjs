@@ -15,8 +15,12 @@ const gitEnv = {
 };
 
 // Fixed inputs keep commit IDs comparable across control and candidate runs.
+export function gitResult(cwd, ...args) {
+  return execFile('git', args, { cwd, env: gitEnv });
+}
+
 export async function git(cwd, ...args) {
-  return (await execFile('git', args, { cwd, env: gitEnv })).stdout.trim();
+  return (await gitResult(cwd, ...args)).stdout.trim();
 }
 
 // Redirect every transport to the temporary local remote, preserving production's expected URL.

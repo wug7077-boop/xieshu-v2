@@ -2,12 +2,15 @@ import { observeProject, workflowMetadata } from './project-checks.mjs';
 import { readRepoFile, workflowPath } from './project-remote.mjs';
 import { readCandidateCheck } from './candidate-check.mjs';
 import { api, run, openIssueTitle } from './api.mjs';
+import { ApplicationFailure } from '@temporalio/activity';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
+import { matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
 
 const exec = promisify(execFile);
@@ -153,12 +156,19 @@ function boundDelivery(input, sha) {
   check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
   check(local ? input.sessionId === local.sessionId : (!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID), '会话绑定不符');
   if (local) check(sha === local.candidateSha || sha === local.repairSha, '交付候选必须匹配原切片、返修或整合 SHA');
-  return { project, digest, repository, branch, base };
+  const pathPolicy = local ? undefined : JSON.parse(process.env.XIESHU_MANAGED_PROJECT ?? 'null')?.pathPolicy;
+  if (input.pathPolicyDigest !== undefined || pathPolicy !== undefined) {
+    check(!local && !input.sliceDelivery && Number.isSafeInteger(input.issue) && input.issue > 0 &&
+      issueTaskId(repository, input.issue) === workflowId && branch === 'xieshu/' + workflowId &&
+      matchesPathPolicyBinding(pathPolicy, repository, workflowId, input.pathPolicyDigest),
+      '普通工单路径门禁与原登记版本不符');
+  }
+  return { project, digest, repository, branch, base, pathPolicy };
 }
 
 async function trustedContext(input, sha) {
   const bound = boundDelivery(input, sha);
-  const { project, digest, repository, branch, base } = bound;
+  const { repository, branch } = bound;
   const cwd = input[localDelivery]?.worktreePath ?? process.env.PILOT_WORKTREE;
   check(typeof cwd === 'string' && cwd.length > 0, '缺少目标工作树路径');
   const cli = process.env.ORCA_CLI_COMMAND || 'orca-ide';
@@ -170,7 +180,7 @@ async function trustedContext(input, sha) {
   const gitRaw = (...args) => runRaw('git', args, cwd);
   const url = `https://github.com/${repository}.git`;
   check(await git('remote', 'get-url', 'origin') === url && await git('rev-parse', '--abbrev-ref', 'HEAD') === branch, 'Git 写入目标不符');
-  return { project, digest, repository, branch, base, cwd, url, git, gitRaw };
+  return { ...bound, cwd, url, git, gitRaw };
 }
 
 function boundPull(pr, input, context) {
@@ -205,12 +215,33 @@ async function remoteBranchHead(git, url, ref) {
 }
 
 async function verifyCandidateScope(context, input, sha, baseHead) {
-  const { git, gitRaw, project } = context;
+  const { git, gitRaw, project, pathPolicy } = context;
   check(hex(baseHead), '无法核实目标分支的基线');
-  await requireAncestor(git, baseHead, sha, 'base-diverged');
+  const readGit = pathPolicy ? (...args) => git('--no-replace-objects', ...args) : git;
+  await requireAncestor(readGit, baseHead, sha, 'base-diverged');
   if (input.baseSha) {
     check(hex(input.baseSha), '初始基线不是完整 SHA');
-    await requireAncestor(git, input.baseSha, sha);
+    await requireAncestor(readGit, input.baseSha, sha);
+  }
+  if (pathPolicy) {
+    const options = ['--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none'];
+    check(await readGit('rev-parse', '--is-shallow-repository') === 'false', '完整历史是发布前路径门禁的必要条件');
+    // Compare the actual net diff and every introduced commit. For merges, history
+    // also includes each introduced parent, and the combined diff adds merge-only edits.
+    const [net, history] = await Promise.all([
+      gitRaw('--no-replace-objects', 'diff', ...options, baseHead, sha, '--'),
+      gitRaw('--no-replace-objects', 'log', '--full-history', '--root', '--no-show-signature', '--no-notes', '--format=', '--diff-merges=combined',
+        ...options, baseHead + '..' + sha, '--'),
+    ]);
+    const paths = nulPaths(net);
+    const violations = sensitivePaths(pathPolicy, [...paths, ...nulPaths(history)]);
+    if (violations.length) {
+      throw ApplicationFailure.nonRetryable('敏感路径发布门禁拒绝候选', 'SensitivePathsBlocked', {
+        sha, baseSha: baseHead, version: pathPolicy.version, violations,
+      });
+    }
+    check(paths.length !== 0, '候选净变更为空');
+    return;
   }
   const paths = splitNulPaths(await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha));
   const allowedPaths = input[localDelivery]?.allowedPaths;

@@ -34,6 +34,7 @@ const usage = `项目管理
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>
+  npm run project -- path-policy <owner/repo> [<policy.json>|off]
   npm run project -- precommit-worktree list <owner/repo>
   npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity>
   node bin/project.mjs precommit-smoke init
@@ -139,6 +140,13 @@ async function start(filename, project) {
     case 'pause ':
       if (target) return print(await project.pause(target));
       break;
+    case 'path-policy ':
+      if (isValidRepository(target) && !fourth) {
+        const config = third === undefined ? undefined : third === 'off' ? null : JSON.parse(await readFile(third, 'utf8'));
+        if (third && third !== 'off' && config === null) throw new Error('路径门禁文件须为 JSON 对象');
+        return print(project.setPathPolicy(target, config));
+      }
+      break;
     case 'issue-policy ':
       if (target && third && !fourth) return print(project.setIssuePolicy(target, third));
       break;
@@ -172,10 +180,9 @@ try {
   else if (action === 'precommit-worktree') {
     if (!isValidRepository(third) || positionals.length !== (target === 'list' ? 3 : 4)) throw new Error(usage);
     const store = openProjectStore(await projectStorePath(), {readOnly:true});
-    let registration;
-    try { registration = store.get(third); }
-    finally { store.close(); }
-    print(await projectPrecommit(registration, target, fourth));
+    try {
+      print(await projectPrecommit(store.get(third), target, fourth, undefined, id => store.operation(third, id)));
+    } finally { store.close(); }
   }
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // External responses for the process-level Issue intake trial. Git is real.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -10,6 +10,7 @@ const repoId = '09f494a1-80e8-4fd0-a623-b06e1c5aa836';
 const sessionId = 'fd8653ec-8e39-49bd-94b6-06e13d3b742f';
 const issue = 17;
 const pullFile = path.join(root, 'pull.json');
+const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
 const reported = existsSync(path.join(root, 'report-candidate'));
 const parent = path.join(root, 'base');
 const checkout = path.join(root, 'issue-tree');
@@ -33,6 +34,7 @@ async function launchSession(worktree) {
   const launch = { worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { delivery: 'submit', outcome: 'journaled', messageId: 'original-issue-brief' } };
   writeFileSync(snapshot, JSON.stringify({worktree, launch, prompt}));
   record({ action: 'tree-and-session-created', identity: worktree.identity.key, sessionId, head: worktree.head });
+  if (pathTrial) return launch;
   // The checkout can advance while the controller is offline.
   writeFileSync(path.join(checkout, 'example.mjs'), 'export const example = 1;\n');
   git(checkout, 'add', 'example.mjs');
@@ -48,7 +50,9 @@ if (path.basename(process.argv[1]) === 'git') {
   const url = 'https://github.com/' + repository + '.git';
   const target = transports.includes(verb) ? args.map(arg => arg === url ? path.join(root, 'remote.git') : arg) : args;
   if (verb === 'push') record({ action: 'git-push', refspec: args.at(-1) });
-  execFileSync(process.env.ISSUE_TRIAL_GIT, [verb, ...target], { stdio: 'inherit' });
+  const result = spawnSync(process.env.ISSUE_TRIAL_GIT, [verb, ...target], {stdio: 'inherit'});
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
 } else if (verb === 'api') {
   const endpoint = args.find(value => value.startsWith('repos/'));
   const rootEndpoint = 'repos/' + repository;
@@ -79,9 +83,18 @@ if (path.basename(process.argv[1]) === 'git') {
   } else if (endpoint?.startsWith(pulls + '?') && args.includes('--slurp')) {
     send([existsSync(pullFile) ? [JSON.parse(readFileSync(pullFile))] : []]);
   } else if (endpoint === pulls + '/37') {
-    send(JSON.parse(readFileSync(pullFile)));
+    const pull = JSON.parse(readFileSync(pullFile));
+    if (pathTrial) pull.head.sha = git(path.join(root, 'remote.git'), 'rev-parse', 'refs/heads/' + pull.head.ref);
+    send(pull);
   } else if (endpoint?.startsWith('repos/' + repository + '/actions/workflows/pilot.yml/runs?')) {
-    send({ workflow_runs: [] });
+    const query = new URLSearchParams(endpoint.split('?')[1]);
+    const sha = query.get('head_sha');
+    const review = path.join(root, 'review-rejected');
+    const reject = pathTrial && existsSync(review) && readFileSync(review, 'utf8') === sha;
+    send({ workflow_runs: reject ? [{id: 42, name: 'Fixture human review rejection', run_attempt: 1,
+      head_sha: sha, head_repository: {full_name: repository}, head_branch: query.get('branch'), event: 'pull_request',
+      pull_requests: [{number: 37, base: {ref: 'main'}}], html_url: 'https://github.com/' + repository + '/actions/runs/42',
+      status: 'completed', conclusion: 'failure'}] : [] });
   } else if (endpoint?.startsWith(prefix)) {
     const number = Number(endpoint.slice(prefix.length));
     record({ action: 'read-issue', number });
@@ -130,8 +143,27 @@ if (path.basename(process.argv[1]) === 'git') {
   const { prompt } = load();
   record({ action: 'read-session', sessionId });
   const entries = [{ kind: 'message', role: 'user', messageId: 'original-issue-brief', text: prompt }];
-  if (reported) entries.push({ kind: 'message', role: 'assistant', messageId: 'candidate', text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + git(checkout, 'rev-parse', 'HEAD') });
+  if (reported) {
+    const sha = pathTrial ? readFileSync(path.join(root, 'report-candidate'), 'utf8') : git(checkout, 'rev-parse', 'HEAD');
+    entries.push({ kind: 'message', role: 'assistant', messageId: pathTrial ? 'candidate-' + sha : 'candidate',
+      text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + sha });
+  }
+  if (pathTrial) {
+    const messages = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.action === 'feedback');
+    entries.push(...messages.map(message => ({kind: 'message', role: 'user', messageId: message.id, text: message.body})));
+  }
   orca({ orcaSessionId: sessionId, kind: 'chat', source: 'chat', agent: 'claude', state: location.state, entries });
+} else if (pathTrial && verb === 'orchestration' && args[0] === 'send') {
+  if (option('--to') !== 'orca_session_id:' + sessionId) throw Error('Feedback targets another session');
+  const body = option('--body');
+  const id = 'msg_fixture_' + /^sha: ([a-f0-9]{40})$/m.exec(body)[1];
+  record({action: 'feedback', id, sessionId, body});
+  if (body.includes('pathGate: ') && !body.includes('\npr: ')) {
+    process.stderr.write('fixture lost the native reply after delivery');
+    process.exit(1);
+  }
+  orca({message: {id}});
 } else {
   throw Error('Unexpected transport command ' + verb + ' ' + args[0]);
 }

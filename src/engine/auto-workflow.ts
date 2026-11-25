@@ -23,10 +23,12 @@ type AutoInput = {
   sliceDelivery?: { mode: 'split' | 'combined' };
   baseSha: string;
   maxRepairs?: number;
+  pathPolicyDigest?: string;
 };
 type Candidate = { sha: string; reportId: string };
 type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
-type Feedback = { key: string; sha: string; pr: number; checkUrl: string | null; summary: string };
+type PathGate = { sha: string; baseSha: string; version: string; violations: { path: string; rule: string }[] };
+type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate };
 type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
 type Repair = { pr: number; previousSha: string };
 type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number; head: string | null; remoteHead: string | null; reason?: string };
@@ -54,6 +56,7 @@ type ApprovedCheck = Approval & {
 type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
+  pathGate?: PathGate;
   publication?: PendingPublication;
   initialPush?: InitialPush;
   initialPublication?: PendingInitialPublication;
@@ -115,6 +118,15 @@ function uncertainWrite(error: unknown, failureType: string): boolean {
     (error.cause instanceof ApplicationFailure && error.cause.type === failureType);
 }
 
+function blockedPaths(error: unknown, input: AutoInput, sha: string): PathGate | undefined {
+  if (!input.pathPolicyDigest || !(error instanceof ActivityFailure) ||
+      !(error.cause instanceof ApplicationFailure) || error.cause.type !== 'SensitivePathsBlocked') return;
+  const details = error.cause.details?.[0] as PathGate | undefined;
+  if (details?.sha === sha && SHA.test(details.baseSha) && /^[a-f0-9]{64}$/.test(details.version) &&
+      Array.isArray(details.violations) && details.violations.length &&
+      details.violations.every(entry => typeof entry?.path === 'string' && typeof entry.rule === 'string')) return details;
+}
+
 function validInput(x: AutoInput): boolean {
   return !!x && [x.workflowId, x.repository, x.branch, x.baseBranch, x.workspaceIdentity].every(v => typeof v === 'string' && !!v.trim()) &&
     ((typeof x.sessionId === 'string' && !!x.sessionId.trim()) ||
@@ -135,6 +147,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   const state: State = { phase: 'discovering-candidate', sha: null, pr: null, checkUrl: null, attempt: 0, feedback: null, mergeSha: null };
   let previousSha = input.baseSha;
   let currentReport: string | null = null;
+  const blockedCandidates = new Set<string>();
   let approvalUsed = false;
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
@@ -259,6 +272,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       }
       return prepared;
     } catch (error) {
+      if (blockedPaths(error, input, sha)) throw error;
       if (!uncertainWrite(error, 'InitialPushUncertain')) {
         state.phase = 'reconciliation-required';
         return;
@@ -362,6 +376,24 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     return { status: 'pending' };
   }
 
+  async function deliverFeedback(feedback: Feedback): Promise<boolean> {
+    state.phase = 'sending-feedback';
+    try {
+      const sent = await writeActivities.sendFeedback(input, feedback);
+      state.feedback = sent.messageId;
+    } catch {
+      if (!patched('feedback-reconciliation-v1')) {
+        state.phase = 'reconciliation-required';
+        return false;
+      }
+      pendingFeedback = feedback;
+      state.phase = 'awaiting-feedback-reconciliation';
+      await condition(() => state.feedback !== null);
+      pendingFeedback = undefined;
+    }
+    return true;
+  }
+
   setHandler(query, () => ({ ...state }));
   setHandler(reconcileMerge, sha => {
     const pending = requirePendingMerge(sha);
@@ -416,7 +448,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   while (state.phase !== 'merged' && state.phase !== 'reconciliation-required' && state.phase !== 'repair-budget-exhausted') {
     if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate') {
       const candidate = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
-      if (!candidate || !SHA.test(candidate.sha) || candidate.sha.toLowerCase() === previousSha.toLowerCase() || !candidate.reportId || candidate.reportId === currentReport) {
+      if (!candidate || !SHA.test(candidate.sha) || candidate.sha.toLowerCase() === previousSha.toLowerCase() || !candidate.reportId || candidate.reportId === currentReport || blockedCandidates.has(candidate.sha)) {
         await sleep(CANDIDATE_POLL);
         continue;
       }
@@ -426,18 +458,19 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.feedback = null;
       state.checkUrl = null;
       state.phase = 'publishing';
+      delete state.pathGate;
       const originalPr = state.pr !== null && patched('publish-repair-bound-pr-v1') ? state.pr : null;
       let prepared: PreparedPush | undefined;
-      if (state.pr === null && patched('initial-push-before-create-v1')) {
-        prepared = await prepareInitialPublication(candidate.sha);
-        if (!prepared) break;
-        // Only this workflow continuation schedules the create Activity. A timed-out
-        // create can only take the PR readback path, even if no PR is visible yet.
-        state.phase = 'creating-initial-pr';
-        state.initialPush!.prCreation = 'scheduled';
-      }
-      const recordCreatedPr = prepared !== undefined && patched('persist-created-pr-before-read-v1');
       try {
+        if (state.pr === null && patched('initial-push-before-create-v1')) {
+          prepared = await prepareInitialPublication(candidate.sha);
+          if (!prepared) break;
+          // Only this workflow continuation schedules the create Activity. A timed-out
+          // create can only take the PR readback path, even if no PR is visible yet.
+          state.phase = 'creating-initial-pr';
+          state.initialPush!.prCreation = 'scheduled';
+        }
+        const recordCreatedPr = prepared !== undefined && patched('persist-created-pr-before-read-v1');
         const published = prepared
           ? await writeActivities.publishCandidate(input, candidate.sha, undefined, recordCreatedPr ? { ...prepared, recordCreatedPr: true } : prepared)
           : originalPr !== null
@@ -455,6 +488,24 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
           state.phase = 'checking-ci';
         }
       } catch (error) {
+        const blocked = blockedPaths(error, input, candidate.sha);
+        if (blocked) {
+          state.pathGate = blocked;
+          blockedCandidates.add(blocked.sha);
+          const feedback: Feedback = {
+            key: `${input.workflowId}:${blocked.sha}:path-policy`,
+            sha: blocked.sha, ...(state.pr !== null && {pr: state.pr}), checkUrl: null, pathGate: blocked,
+            summary: prepared
+              ? '候选已推送，但建 PR 前路径门禁拒绝创建。请联系操作员核对远端分支，再处理敏感路径。'
+              : '发布前路径门禁已阻断该候选。请从本次待发布的提交历史移除列出的敏感路径变更，重新提交并回报新的完整 SHA。',
+          };
+          if (!await deliverFeedback(feedback)) break;
+          if (prepared) { state.phase = 'reconciliation-required'; break; }
+          delete state.initialPush;
+          state.attempt -= 1;
+          state.phase = 'awaiting-repair-candidate';
+          continue;
+        }
         if (state.pr === null && uncertainWrite(error, 'InitialPublicationUncertain') && patched('initial-publication-reconciliation-v1')) {
           const receipt = prepared?.observedPr ? { observedPr: prepared.observedPr } : {};
           if (!await resolveInitialPublication(candidate.sha, receipt)) break;
@@ -483,21 +534,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         sha: state.sha!, pr: state.pr!, checkUrl: state.checkUrl,
         summary: check.summary || `CI failed for ${state.sha}`,
       };
-      state.phase = 'sending-feedback';
-      try {
-        const sent = await writeActivities.sendFeedback(input, feedback);
-        state.feedback = sent.messageId;
-      } catch {
-        if (!patched('feedback-reconciliation-v1')) {
-          // Histories recorded before this wait completed with the unresolved outcome.
-          state.phase = 'reconciliation-required';
-          break;
-        }
-        pendingFeedback = feedback;
-        state.phase = 'awaiting-feedback-reconciliation';
-        await condition(() => state.feedback !== null);
-        pendingFeedback = undefined;
-      }
+      if (!await deliverFeedback(feedback)) break;
       previousSha = feedback.sha;
       state.phase = 'awaiting-repair-candidate';
     }

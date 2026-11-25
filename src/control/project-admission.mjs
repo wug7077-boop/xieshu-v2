@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { bindPathPolicy } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
@@ -22,7 +23,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 export async function admitProjectTask(profile, operation, {filename, health = projectHealth, issueMode,
-  onboardPlan, address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
+  onboardPlan, legacyIntake = false, address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
@@ -78,6 +79,9 @@ export async function admitProjectTask(profile, operation, {filename, health = p
       if (!canStart(updated)) return {blocked: '项目已暂停接单'};
       if (blocked && !isContinuation(updated)) return {blocked: blocked.name + '：' + blocked.detail};
       const managed = pinned(updated);
+      if (operation.type === 'issueTaskIntake' && !legacyIntake && updated.pathPolicy) {
+        managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length), updated.pathPolicy);
+      }
       store.putOperation(repository, {...operation, repository, managed, address, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'});
       return managed;
