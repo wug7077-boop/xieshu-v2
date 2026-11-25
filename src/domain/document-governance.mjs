@@ -106,13 +106,26 @@ function compatibleTemplate(path, text) {
 }
 
 const mattRequirement = '正式方案须使用 Matt Pocock 的 /to-spec 编写并发布到本项目的 tracker。正式方案确认后，须使用 $mattpocock-skills:implement-spec 按工单和依赖推进实现、测试与评审。由协枢管理的登记、派发、PR 和合并沿原交付流程办理。';
+const topicRules = [
+  '每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：',
+  '- **GitHub tracker。** `/to-spec` 把已确认的规格发布到 GitHub Issue。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
+    '- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。',
+].join('\n\n');
+const legacyTrackerRule = '每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。';
+const githubPlanRule = '需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。';
+const legacyGitHubPlanRule = /独立方案放 `?docs\/explanation\/design\/`?，从 Issue 的 Design Document 段引用本仓文件的完整提交永久链接。/g;
+
+function alignTopicRules(rules) {
+  const updated = rules.replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n');
+  if (updated.includes(legacyTrackerRule)) return updated.replace(legacyTrackerRule,topicRules);
+  return updated.includes(topicRules) ? updated : append(updated,'## 主题资料与 tracker\n\n'+topicRules+'\n');
+}
 
 function governanceRules() {
   return [
     '## 固定目录', '',
     ...layout.filter(([path])=>path!=='docs' && path!==governance).map(([path,name])=>'- '+path+' · '+name), '',
-    '每个项目使用一个 tracker。主题草稿可放 .scratch/<feature-slug>/，以 spec.md 为入口，专题调研放 research/，详细设计按需写入 design.md。', '',
-    'GitHub 项目将正式规格、任务票和 Wayfinder 地图发布到 Issue。需要引用长方案时链接 .scratch/<feature-slug>/spec.md 的完整提交版本。本地 Markdown 项目将 .scratch/ 中的正式任务资料随仓库提交。', '',
+    topicRules, '',
     '固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。', '',
     '先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。', '',
   ].join('\n');
@@ -132,7 +145,7 @@ function defaults(repository) {
       '- 项目工单在 https://github.com/' + repository + '/issues。开工和登记使用同一个 Issue。',
       '- ' + mattRequirement,
       '- 用 Problem Statement、Implementation Decisions 和 Testing Decisions 写清目标、范围和验收条件。',
-      '- 短方案写在 Issue 的 Solution 段。需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。',
+      '- 短方案写在 Issue 的 Solution 段。'+githubPlanRule,
       '- Wayfinder 地图用带 wayfinder:map 标签的父 Issue，决策票用子 Issue，真实阻塞关系记录在 tracker。',
       '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项。需要独立跟踪的工作才使用子工单。',
       '- 修改 AGENTS.md 时使用 /agents-md。需要拆独立工单时，可在运行端显式选用 Matt Pocock 的 /to-tickets。', '',
@@ -305,8 +318,10 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     else if (path !== agents) edit(path,content[path],'缺少固定规则，生成项目内约定。');
   }
   const rules = proposed.get(governance);
-  if (rules && !/^## 固定目录\s*$/m.test(rules) && rules !== content[governance]) {
-    edit(governance,append(rules,governanceRules()),'保留项目细则并补充统一目录。');
+  if (rules) {
+    const next = /^## 固定目录\s*$/m.test(rules) ?
+      alignTopicRules(rules) : append(rules,governanceRules());
+    if (next !== rules) edit(governance,next,'保留项目细则并同步统一目录与主题资料规则。');
   }
 
   const issueText = proposed.get(issueGuide);
@@ -315,6 +330,14 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     const requiredLines = issueText.split('\n').filter(line=>/须|必须|统一|\bmust\b|\brequired\b/i.test(line));
     if (!['/to-spec','implement-spec'].every(skill=>requiredLines.some(line=>line.includes(skill)))) {
       edit(issueGuide,append(issueText,'## 正式方案\n\n'+mattRequirement+'\n'),'写清两项 Matt 技能的职责。');
+    }
+    if (tracker === 'github') {
+      const current = proposed.get(issueGuide);
+      const aligned = current.replace(legacyGitHubPlanRule,githubPlanRule);
+      const hasTopicPlan = aligned.split('\n').some(line=>
+        line.includes('.scratch/<feature-slug>/') && line.includes('spec.md') && line.includes('完整提交'));
+      const next = hasTopicPlan ? aligned : append(aligned,'## 长方案落点\n\n'+githubPlanRule+'\n');
+      if (next !== current) edit(issueGuide,next,'同步 GitHub 工单引用主题方案的路径。');
     }
     if (tracker === 'local' && !issueText.includes('.scratch/<effort>/map.md')) {
       edit(issueGuide,append(proposed.get(issueGuide),[
