@@ -79,8 +79,12 @@ export async function admitProjectTask(profile, operation, {filename, health = p
       if (!canStart(updated)) return {blocked: '项目已暂停接单'};
       if (blocked && !isContinuation(updated)) return {blocked: blocked.name + '：' + blocked.detail};
       const managed = pinned(updated);
-      if (operation.type === 'issueTaskIntake' && !legacyIntake && updated.pathPolicy) {
-        managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length), updated.pathPolicy);
+      // A new ordinary task always pins its path policy, even without project rules: the
+      // snapshot fixes the sensitive rules, the allowlist mode and its paths for this task.
+      if (operation.type === 'issueTaskIntake' && !legacyIntake) {
+        managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
+          updated.pathPolicy ?? {rules: [], exceptions: []},
+          updated.pathAllowlist?.enabled ? {mode: 'strict', paths: updated.pathAllowlist.paths} : {mode: 'open'});
       }
       store.putOperation(repository, {...operation, repository, managed, address, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'});

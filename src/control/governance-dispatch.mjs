@@ -27,7 +27,8 @@ export function governanceTask(project, planning, id) {
   const prompt = [
     '协枢文档治理任务 '+id+'。基线 '+report.baseSha+'，计划 '+report.id+'。',
     '先读当前工作树的 AGENTS.md 和 docs/document-governance.md。已有安全的脚本改动已暂存，请保留并复核。',
-    '仅处理下面列出的治理冲突及引用。允许修改的精确路径 '+JSON.stringify(allowedPaths)+'。',
+    '处理下面列出的治理冲突及引用，计划路径 '+JSON.stringify(allowedPaths)+'。',
+    '更新引用确需改动计划外的文档时可以修改，计划外改动会连同差异记录给维护者审阅。',
     '缺少落点的旧文档归入 docs/other/，按项目要求保留 /to-spec、implement-spec 及相关治理约定。',
     '核对内容和相对链接，把本次治理改动提交到当前本地分支。不要推送、创建 PR、修改 GitHub 或开发文件。',
     '冲突清单 '+JSON.stringify(report.checks.map(({path,from,detail})=>({path,from,detail}))),

@@ -7,6 +7,8 @@ import { admitProjectTask, projectIssueMode } from '../src/control/project-admis
 import { inspectWiring, isReadinessBlocker, projectHealth } from '../src/control/project-health.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { bindPathPolicy, matchesPathPolicyBinding, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { inspectWorkflow } from '../src/github/project-checks.mjs';
 import { submitProjectChange } from '../src/github/project-remote.mjs';
 
@@ -100,6 +102,77 @@ test('managed admission toggles new Issue work and preserves original reservatio
   await service.verify(repository, 4, candidate);
   assert.equal(await projectIssueMode(profile, {filename}), 'off');
   assert.deepEqual(writes, []);
+});
+
+test('each project keeps its own allowlist and every new Issue task pins the setting at registration', async t => {
+  const {filename, store, service} = await fixture(t);
+  const {repository} = profile;
+  const plan = await service.planOnboard(profile);
+  await service.apply(plan.id);
+  assert.throws(() => service.setPathAllowlist(repository, true, 'README.md'), /接入验收/);
+  await service.verify(repository, 4, candidate);
+  const intake = issue => {
+    const id = issueTaskId(repository, issue) + '-intake';
+    return {id, workflowId: id, type: 'issueTaskIntake'};
+  };
+  const admit = (operation, options = {}) =>
+    admitProjectTask(profile, operation, {filename, health: async () => health, ...options});
+  const registered = operation => store.operation(repository, operation.id).managed;
+  const pinned = managed => matchesPathPolicyBinding(managed.pathPolicy, repository,
+    managed.pathPolicy.taskId, managed.pathPolicy.digest);
+
+  // 未配置过的项目不改登记：新工单固定为一般路径模式，没有项目规则时平台规则仍然生效。
+  const open = await admit(intake(17));
+  assert.equal(open.pathPolicy.mode, 'open');
+  assert.deepEqual(open.pathPolicy.rules, []);
+  assert.equal('allowlist' in open.pathPolicy, false);
+  assert.equal(pinned(open), true);
+  assert.equal(store.get(repository).pathAllowlist, undefined);
+
+  // 启用空名单或含无效路径的名单被拒，原设置不被覆盖。
+  assert.throws(() => service.setPathAllowlist(repository, true, ' \n'), /清单不能为空/);
+  assert.throws(() => service.setPathAllowlist(repository, true, 'src/main.mjs\n../outside.mjs'), /无效路径「\.\.\/outside\.mjs」/);
+  assert.throws(() => service.setPathAllowlist(repository, true, '.github/workflows/ci.yml'), /无效路径/);
+  assert.throws(() => service.setPathAllowlist(repository, 'yes', ''), /开关须为 on 或 off/);
+  assert.equal(store.get(repository).pathAllowlist, undefined);
+
+  service.setPathAllowlist(repository, true, 'test/new.test.mjs\nsrc/main.mjs\ntest/new.test.mjs');
+  const strict = await admit(intake(18));
+  assert.equal(strict.pathPolicy.mode, 'strict');
+  assert.deepEqual(strict.pathPolicy.allowlist, ['src/main.mjs', 'test/new.test.mjs']);
+  assert.equal(pinned(strict), true);
+  // 开启白名单不改变接入清单身份。
+  assert.equal(store.get(repository).profileDigest, undefined);
+  assert.deepEqual(store.get(repository).profile, profile);
+
+  // 编辑只影响之后登记的工单；已登记的工单续办时读回原快照，敏感路径策略另行保存。
+  service.setPathAllowlist(repository, true, 'docs/only.md');
+  assert.deepEqual(await admit(intake(18)), strict);
+  service.setPathAllowlist(repository, false);
+  assert.deepEqual(store.get(repository).pathAllowlist, {enabled: false, paths: ['docs/only.md']});
+  const relaxed = await admit(intake(19));
+  assert.equal(relaxed.pathPolicy.mode, 'open');
+  const sensitive = {rules: [{id: 'project.private', path: 'private/'}]};
+  service.setPathPolicy(repository, sensitive);
+  const configured = parsePathPolicy(repository, sensitive);
+  const guarded = await admit(intake(20));
+  assert.equal(guarded.pathPolicy.mode, 'open');
+  assert.deepEqual(guarded.pathPolicy.rules, configured.rules);
+  assert.deepEqual(await admit(intake(18)), strict);
+  assert.deepEqual(registered(intake(18)), strict);
+
+  // 模式引入前的登记：续办读回原快照；原登记没有策略的旧 Run 续办时仍不固定策略。
+  const earlier = {...intake(21), onboardPlan: store.get(repository).onboardPlan, address: undefined, state: 'reserved',
+    managed: {repositoryId: 17, workflowBlob: 'ci-blob',
+      pathPolicy: bindPathPolicy(repository, issueTaskId(repository, 21), configured)}};
+  store.putOperation(repository, earlier);
+  assert.equal('mode' in (await admit(intake(21))).pathPolicy, false);
+  assert.equal('pathPolicy' in await admit(intake(22), {legacyIntake: true}), false);
+  assert.equal('pathPolicy' in registered(intake(22)), false);
+
+  await service.pause(repository);
+  service.setPathAllowlist(repository, false, 'README.md');
+  assert.deepEqual(await admit(intake(18)), strict);
 });
 
 test('adopts existing CI only after exact PR and job proof and recognizes drift before new work', async t => {

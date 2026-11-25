@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { issueTaskId } from './issue-task.mjs';
-import { isValidPath } from './project.mjs';
+import { isValidPath, parsePathAllowlist } from './project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const safePath = value => isValidPath(value) && !value.includes('\uFFFD');
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+/** 普通工单对项目路径白名单的用法：open 只按敏感路径核对，strict 另按开工时固定的白名单逐文件核对。 */
+const pathModes = ['open', 'strict'];
 const matches = (rule, path) => rule.path.endsWith('/')
   ? path === rule.path.slice(0, -1) || path.startsWith(rule.path)
   : path === rule.path;
@@ -45,17 +47,27 @@ export function parsePathPolicy(repository, value) {
   return {rules, exceptions, version};
 }
 
-export function bindPathPolicy(repository, taskId, configured) {
+/** allowlist 只在给出时进入快照，既有登记（没有路径白名单绑定）的摘要保持不变。 */
+export function bindPathPolicy(repository, taskId, configured, allowlist) {
   const {rules, exceptions, version} = parsePathPolicy(repository, {
     rules: configured.rules, exceptions: configured.exceptions,
   });
   const snapshot = {repository, taskId, version, rules, exceptions: exceptions.filter(entry => entry.taskId === taskId)};
+  if (allowlist !== undefined) {
+    if (!allowlist || !pathModes.includes(allowlist.mode)) throw new Error('路径白名单模式须为 open 或 strict');
+    snapshot.mode = allowlist.mode;
+    if (allowlist.mode === 'strict') {
+      snapshot.allowlist = parsePathAllowlist(allowlist.paths ?? []);
+      if (!snapshot.allowlist.length) throw new Error('严格白名单须提供非空路径清单');
+    }
+  }
   return {...snapshot, digest: digest(snapshot)};
 }
 
 export function matchesPathPolicyBinding(policy, repository, taskId, expectedDigest) {
-  if (!policy || typeof expectedDigest !== 'string' || policy.repository !== repository || policy.taskId !== taskId) return false;
-  const pin = bindPathPolicy(repository, taskId, policy);
+  if (!policy || typeof expectedDigest !== 'string' || policy.repository !== repository || policy.taskId !== taskId ||
+      (policy.mode !== undefined && !pathModes.includes(policy.mode))) return false;
+  const pin = bindPathPolicy(repository, taskId, policy, policy.mode && {mode: policy.mode, paths: policy.allowlist});
   return pin.digest === expectedDigest && JSON.stringify(pin) === JSON.stringify(policy);
 }
 

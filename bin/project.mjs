@@ -26,6 +26,7 @@ const usage = `项目管理
   npm run project -- pause <owner/repo>
   npm run project -- issue-preview <owner/repo> <Issue 编号>
   npm run project -- issue-policy <owner/repo> required|off
+  npm run project -- path-allowlist <owner/repo> on|off [<allowlist.txt>|-]
   npm run project -- governance <owner/repo>
   npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
   npm run project -- governance-local <工作树根目录>
@@ -81,6 +82,12 @@ async function materializeProfile(filename, managed) {
     if (error.code !== 'EEXIST' || await readFile(snapshot, 'utf8') !== contents) throw error;
   }
   return snapshot;
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function start(filename, project) {
@@ -154,6 +161,12 @@ async function start(filename, project) {
       break;
     case 'issue-policy ':
       if (target && third && !fourth) return print(project.setIssuePolicy(target, third));
+      break;
+    case 'path-allowlist ':
+      if (isValidRepository(target) && ['on', 'off'].includes(third)) {
+        const text = fourth === undefined ? undefined : fourth === '-' ? await readStdin() : await readFile(fourth, 'utf8');
+        return print(project.setPathAllowlist(target, third === 'on', text));
+      }
       break;
     case 'discard-slices ':
       if (target && third && fourth) {

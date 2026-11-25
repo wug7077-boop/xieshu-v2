@@ -38,8 +38,14 @@
 .selection label { display: grid; gap: 4px; flex: 1 1 180px; min-width: 0; color: var(--muted); }
 .selection select { min-width: 0; width: 100%; color: var(--ink); }
 .selection select:disabled { color: var(--muted); }
-#precommit-worktree { background: var(--soft); padding: 8px 12px; border-radius: var(--r-ctl); margin-bottom: 6px; }
-#precommit-worktree summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+#precommit-worktree, #gate-allowlist { background: var(--soft); padding: 8px 12px; border-radius: var(--r-ctl); margin-bottom: 6px; }
+#precommit-worktree summary, #gate-allowlist summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+#gate-allowlist { margin: 6px 0 0; }
+.allowlist-editor { display: grid; gap: 4px; margin-top: 10px; color: var(--muted); font: 12px var(--mono); }
+.allowlist-editor textarea { width: 100%; min-height: 12em; padding: 8px 10px; resize: vertical; color: var(--ink); font: 12px/1.6 var(--mono); }
+#gate-allowlist .check { display: flex; align-items: center; gap: 6px; color: var(--ink); }
+.rule-body .scroll { max-height: 20em; overflow: auto; }
+.rule-scope { background: var(--accent-soft); color: var(--accent); }
 .properties, .rule-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 0; }
 .properties { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
 .check-panel dt, .notice { color: var(--muted); }

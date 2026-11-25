@@ -50,6 +50,7 @@
           </div>
           <div class="governance-plan">
             <dl class="project-fields" id="governance-dispatch-receipt"></dl>
+            <div class="governance-unplanned" id="governance-unplanned" hidden></div>
             <ol class="governance-events" id="governance-dispatch-events"></ol>
           </div>
         </section>
@@ -76,9 +77,9 @@
       </div>
       <form id="governance-dispatch-form">
         <div class="sheet-body">
-          <p>协枢会安排脚本和 Claude 在独立工作树处理以下文件，结果保留为本地提交。</p>
+          <p>协枢会安排脚本和 Claude 在独立工作树处理以下文件，结果保留为本地提交。计划外的改动会连同差异记录，留待审阅。</p>
           <dl class="project-fields" id="governance-dispatch-confirm-facts"></dl>
-          <h3 class="config-heading">本次允许修改的文件</h3>
+          <h3 class="config-heading">本次计划处理的文件</h3>
           <ul class="scope-list" id="governance-dispatch-scope"></ul>
           <p class="sheet-status" id="governance-dispatch-error" role="alert"></p>
         </div>

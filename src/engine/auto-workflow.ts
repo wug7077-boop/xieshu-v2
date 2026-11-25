@@ -24,6 +24,7 @@ type AutoInput = {
   baseSha: string;
   maxRepairs?: number;
   pathPolicyDigest?: string;
+  pathMode?: 'open' | 'strict';
 };
 type Candidate = { sha: string; reportId: string };
 type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };

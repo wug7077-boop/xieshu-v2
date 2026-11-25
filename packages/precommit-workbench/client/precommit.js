@@ -5,6 +5,8 @@ const repository = q('#precommit-repository');
 const worktree = q('#precommit-identity');
 const task = q('#gate-task');
 const buttons = [...document.querySelectorAll('[data-precommit-action]')];
+const allowlist = {paths: q('#gate-allowlist-paths'), enabled: q('#gate-allowlist-enabled'),
+  save: q('[data-gate-allowlist="save"]')};
 const names = {enable: '启用检查', disable: '禁用检查', uninstall: '卸载检查'};
 const headings = {projects: '选择项目', trees: '选择工作树', tasks: '选择工单或 Run'};
 const renderRules = mountRules();
@@ -12,6 +14,7 @@ const state = {};
 let rows = [];
 let tasks = new Map();
 let changing = false;
+let savingAllowlist = false;
 let projectRequest;
 let hookRequest;
 let taskRequest;
@@ -44,19 +47,29 @@ function options(select, placeholder, values) {
   select.value = [...select.options].some(option => option.value === current) ? current : '';
 }
 
+function fillAllowlist(setting) {
+  allowlist.paths.value = setting.paths.join('\n');
+  allowlist.enabled.checked = setting.enabled;
+}
+
 function render() {
   const {hook, hookError} = state;
+  const busy = changing || savingAllowlist;
   const writable = rows.some(row => row.repository === repository.value && row.state === 'active');
-  repository.disabled = changing || !rows.length;
-  worktree.disabled = changing || worktree.options.length === 1;
-  task.disabled = changing || !tasks.size;
+  const configurable = Boolean(state.project);
+  repository.disabled = busy || !rows.length;
+  worktree.disabled = busy || worktree.options.length === 1;
+  task.disabled = busy || !tasks.size;
+  allowlist.paths.disabled = savingAllowlist || !configurable;
+  allowlist.enabled.disabled = savingAllowlist || !configurable;
+  allowlist.save.disabled = busy || !configurable;
   q('#precommit-report').hidden = !hook;
   q('#precommit-check').textContent = hook?.check ?? '';
   q('#precommit-intended').textContent = hook ? hookLabel(hook.intended) : '';
   q('#precommit-effective').textContent = hook ? hookLabel(hook.effective) : '';
   for (const button of buttons) {
     const action = button.dataset.precommitAction;
-    button.disabled = changing || !worktree.value || (action !== 'status' && (!hook ||
+    button.disabled = busy || !worktree.value || (action !== 'status' && (!hook ||
       (action === 'enable' ? !writable || !hook.canEnable || hook.effective === 'enabled' : hook.intended === 'uninstalled')));
   }
   notice('precommit-notice', hookError || state.hookMessage || hook?.reason, Boolean(hookError));
@@ -94,6 +107,8 @@ async function loadProject() {
   const selected = repository.value;
   Object.assign(state, {project: null, projectError: null, hook: null, hookError: null, task: null, run: null,
     hookMessage: selected ? '正在读取工作树…' : '', deliveries: selected ? {status:'loading'} : null});
+  fillAllowlist({enabled: false, paths: []});
+  notice('gate-allowlist-notice', selected ? '' : '请选择接入项目，读取当前的路径白名单。');
   options(worktree, headings.trees, []);
   updateTasks();
   if (!selected) return;
@@ -109,6 +124,7 @@ async function loadProject() {
   await Promise.all([
     read('api/gate-context', result => {
       state.project = result;
+      fillAllowlist(result.pathAllowlist);
       updateTasks();
     }, reason => {
       state.projectError = reason;
@@ -188,6 +204,31 @@ async function loadRun() {
   render();
 }
 
+/** 保存只改所选项目的白名单开关与清单，不触碰工作树 Hook 和其他项目设置。 */
+async function saveAllowlist() {
+  const selected = repository.value;
+  const enabled = allowlist.enabled.checked;
+  if (savingAllowlist || !state.project) return;
+  if (!window.confirm('保存路径白名单 · ' + selected + ' · ' + (enabled ? '开启' : '关闭') +
+      '？只影响之后登记的新普通工单。')) return;
+  savingAllowlist = true;
+  render();
+  try {
+    const result = await request('api/gate-allowlist', page.signal,
+      {repository: selected, enabled, paths: allowlist.paths.value, confirmed: true});
+    state.project = {...state.project, pathAllowlist: result.pathAllowlist};
+    fillAllowlist(result.pathAllowlist);
+    notice('gate-allowlist-notice', '已保存：严格白名单' + (result.pathAllowlist.enabled ? '开启' : '关闭') +
+      '，只影响之后登记的新普通工单。');
+  } catch (error) {
+    // 保留页面上的编辑内容以便修正；登记中的原配置没有被覆盖。
+    notice('gate-allowlist-notice', error.message + ' 原配置未被覆盖，刷新页面可回读。', true);
+  } finally {
+    savingAllowlist = false;
+    render();
+  }
+}
+
 async function init() {
   render();
   notice('project-notice', '正在读取接入项目…');
@@ -195,6 +236,7 @@ async function init() {
     rows = (await request('api/projects', page.signal)).filter(row => ['active', 'paused'].includes(row.state));
     options(repository, headings.projects, rows.map(row => [row.repository, row.repository]));
     notice('project-notice', rows.length ? '' : '当前没有已验收的接入项目。');
+    notice('gate-allowlist-notice', rows.length ? '请选择接入项目，读取当前的路径白名单。' : '');
     if (repository.value) void loadProject();
   } catch (error) {
     if (!page.signal.aborted) notice('project-notice', error.message, true);
@@ -210,6 +252,7 @@ worktree.onchange = () => {
 };
 task.onchange = () => void loadRun();
 for (const button of buttons) button.onclick = () => void updateHook(button.dataset.precommitAction);
+allowlist.save.onclick = () => void saveAllowlist();
 
 window.addEventListener('pagehide', () => {
   page.abort();

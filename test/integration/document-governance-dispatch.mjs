@@ -28,7 +28,9 @@ const options = {filename,address,read};
 const counts = {create:0,recover:0,script:0,launch:0,reconcileLaunch:0};
 const workspace = {identity:'fixture-tree',id:'native-receipt',path:'/fixture/docs',branch:'fixture-branch'};
 const sessionId = 'fixed-claude-session';
-const candidate = {sha:'c'.repeat(40),paths:['docs/document-governance.md']};
+// 候选带一个计划外路径及其差异，经 Workflow 状态和进度回读原样返回给维护者。
+const candidate = {sha:'c'.repeat(40),paths:['docs/document-governance.md','docs/other/links.md'],
+  unplanned:[{path:'docs/other/links.md',diff:'diff --git a/docs/other/links.md b/docs/other/links.md\n+链接已更新\n'}]};
 const connection = await NativeConnection.connect({address});
 try {
   const worker = await Worker.create({connection,taskQueue:governanceTaskQueue(filename),

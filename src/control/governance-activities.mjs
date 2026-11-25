@@ -11,6 +11,9 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
   const git = (tree,...args) => run('git',args,tree.path);
   const paths = output => output.split('\0').filter(Boolean).sort();
   const same = (left,right) => JSON.stringify(left) === JSON.stringify(right);
+  const diffLimit = 4000;
+  const diffFiles = 16;
+  const diffOmitted = '… 计划外改动超过 ' + diffFiles + ' 个文件，此文件的差异未记录，请在本地候选中查看。';
 
   async function bind(task, tree) {
     check(tree?.identity?.key && tree.branch === 'refs/heads/' + task.branch &&
@@ -115,15 +118,22 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
         const changed = [];
         for (let i=0;i<pairs.length-1;i+=2) {
           const [record,file] = pairs.slice(i,i+2);
-          check(/^:\d{6} (?:100644|000000) [a-f0-9]{40} [a-f0-9]{40} [AMD]$/.test(record) &&
-            task.allowedPaths.includes(file),'候选含超出本次确认范围或文件类型的改动。');
+          check(/^:\d{6} (?:100644|000000) [a-f0-9]{40} [a-f0-9]{40} [AMD]$/.test(record),'候选含不支持文件类型的改动。');
           changed.push(file);
         }
         check(changed.length>0 && !(await git(workspace,'status','--porcelain=v1','-z','--untracked-files=all')),
           '候选为空或工作树仍有未提交改动。');
         const {report} = await readLocal(workspace.path);
         check(report.baseSha===sha && !report.blocked && !report.changes.length,'候选仍有文档治理待处理项。');
-        return {status:'ok',candidate:{sha,paths:changed.sort()}};
+        // A path outside the plan no longer rejects the candidate: its change is recorded for review.
+        // 差异随候选进入 Workflow 历史，总量有界：超出预算的文件只记路径。
+        const unplanned = [];
+        for (const [index,file] of changed.filter(file=>!task.allowedPaths.includes(file)).sort().entries()) {
+          const text = index < diffFiles ? await git(workspace,'diff','--no-renames','--no-color','--no-ext-diff','--no-textconv',
+            task.baseSha,sha,'--',file) : '';
+          unplanned.push({path:file,diff:!text ? diffOmitted : text.length>diffLimit ? text.slice(0,diffLimit)+'\n… 差异已截断' : text});
+        }
+        return {status:'ok',candidate:{sha,paths:changed.sort(),unplanned}};
       } catch (error) {
         return {status:'blocked',reason:error.message};
       }

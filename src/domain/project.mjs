@@ -100,3 +100,24 @@ export function allowsChangedPaths(project, paths) {
   const allowed = new Set(normalized.allowedPaths);
   return paths.every((item) => isValidPath(item) && allowed.has(item));
 }
+
+/**
+ * 项目路径白名单：每行一个仓库内的精确相对文件路径（或等价的字符串数组），可以列出尚不存在的文件。
+ * 空行忽略，同一路径只保留一次，结果排序后冻结。任何无效路径都使整份名单被拒绝。
+ */
+export function parsePathAllowlist(value) {
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split('\n') : null;
+  if (!items) throw new TypeError('路径白名单须为每行一个路径的文本');
+  const paths = [];
+  for (const raw of items) {
+    if (typeof raw !== 'string') throw new TypeError('路径白名单的每一项须为路径文本');
+    const item = raw.trim();
+    if (!item) continue;
+    if (!isValidPath(item)) {
+      throw new TypeError('路径白名单含无效路径「' + item + '」：每行须为仓库内的精确相对文件路径，不含 .git、' +
+        '.github/workflows、..、冒号或反斜杠');
+    }
+    if (!paths.includes(item)) paths.push(item);
+  }
+  return Object.freeze(paths.sort());
+}

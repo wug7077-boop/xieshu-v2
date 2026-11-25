@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parseProject, projectDigest, allowsChangedPaths } from '../src/domain/project.mjs';
+import { parsePathAllowlist, parseProject, projectDigest, allowsChangedPaths } from '../src/domain/project.mjs';
 import { readProject } from '../src/control/read-project.mjs';
 
 const valid = () => ({
@@ -65,6 +65,21 @@ test('parseProject rejects malformed identity, refs, workflow, job, and path lis
     { ...valid(), extra: true },
   ];
   for (const input of invalidCases) assert.throws(() => parseProject(input), TypeError);
+});
+
+test('parsePathAllowlist keeps exact relative paths, drops blank lines and duplicates, and rejects any invalid path', () => {
+  const allowlist = parsePathAllowlist('test/new.test.mjs\n\n  src/main.mjs  \ntest/new.test.mjs\n');
+  assert.deepEqual(allowlist, ['src/main.mjs', 'test/new.test.mjs']);
+  assert.equal(Object.isFrozen(allowlist), true);
+  assert.deepEqual(parsePathAllowlist(['b.md', 'a.md', 'b.md']), ['a.md', 'b.md']);
+  assert.deepEqual(parsePathAllowlist(''), []);
+  assert.deepEqual(parsePathAllowlist('docs/README.md'), ['docs/README.md']);
+  for (const text of ['../outside.mjs', '/etc/passwd', '.git/config', '.github/workflows/ci.yml', 'src/../secret',
+    'src\\secret', 'C:\\secret', 'a:b.md', 'src/', 'docs/../README.md']) {
+    assert.throws(() => parsePathAllowlist('README.md\n' + text), /路径白名单含无效路径/, text);
+  }
+  assert.throws(() => parsePathAllowlist(null), /路径白名单须为/);
+  assert.throws(() => parsePathAllowlist([42]), /每一项须为路径文本/);
 });
 
 test('readProject reads only a validated config whose real path is outside the worktree', async (t) => {

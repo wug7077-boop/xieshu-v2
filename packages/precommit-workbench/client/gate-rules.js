@@ -77,6 +77,50 @@ function pinnedPolicy(policy) {
   return policy.state === 'off' ? '未配置固定策略' : '待核实';
 }
 
+const pathModes = {open: '一般路径模式', strict: '严格白名单'};
+const pathModesNote = '当前设置只影响之后登记的新普通工单。普通工单在登记时固定白名单开关、实际路径清单和敏感路径策略，' +
+  '并沿用整个交付：开关关闭时只按敏感路径门禁核对，开启时另按固定的清单逐文件核对。模式引入前登记的工单沿用原判断；' +
+  '编辑清单、切换开关、返修或重启 Worker 不改变已登记的范围，并行切片沿用冻结范围。';
+
+function currentAllowlist(state) {
+  const {project, projectError} = state;
+  if (!project) return projectError || '请选择接入项目，读取当前设置。';
+  const {enabled, paths} = project.pathAllowlist;
+  return '严格白名单 ' + (enabled ? '开启' : '关闭') + ' · ' + paths.length + ' 条路径\n' + paths.join('\n');
+}
+
+/** 普通工单登记时固定的路径模式；legacy 表示引入路径模式前的登记。 */
+function pinnedMode(policy) {
+  if (policy.state === 'pinned') return pathModes[policy.mode] ? policy.mode : 'legacy';
+  return policy.state === 'off' ? 'legacy' : 'unknown';
+}
+
+function fixedAllowlist(policy) {
+  if (policy.reason) return policy.reason;
+  if (policy.mode === 'strict') return '严格白名单 开启 · ' + policy.allowlist.length + ' 条路径\n' + policy.allowlist.join('\n');
+  return {open: '严格白名单 关闭 · 按敏感路径门禁核对',
+    legacy: policy.state === 'pinned' ? '模式引入前登记：已固定敏感路径策略，不核对路径白名单'
+      : '模式引入前登记：未固定路径策略，按原交付项目清单逐文件核对',
+    unknown: '待核实'}[pinnedMode(policy)];
+}
+
+/** 所选 Run 启动时实际固定的路径模式；缺证据或与登记对不上时说明待核实的原因。 */
+function runPathMode(state, policy) {
+  const {run} = state;
+  if (!run) return state.task ? '此工单尚无可读取的交付 Run。' : '选择交付 Run 后核对其启动时的路径模式。';
+  if (run.status === 'loading') return '正在读取所选 Run…';
+  if (run.status !== 'available') return run.reason || '待核实。';
+  const {pathMode} = run.gateEvidence ?? {};
+  if (pathMode === undefined) return '执行来源缺少路径模式，此 Run 实际采用的路径检查待核实。';
+  if (policy.state === 'unavailable' || (policy.state === 'off' && policy.reason)) {
+    return '所选 Run 与工单登记的策略摘要无法核对，待核实。';
+  }
+  if (pathMode === null) return pinnedMode(policy) === 'legacy'
+    ? '启动时未固定路径模式，按原判断执行。' : '启动时未固定路径模式，与登记不符，待核实。';
+  return pathMode === policy.mode ? '启动时固定为' + pathModes[pathMode] + '，与登记一致。'
+    : '启动时固定为' + pathModes[pathMode] + '，与登记不符，待核实。';
+}
+
 function publicationEvidence(state, blocks, showSuccess = true) {
   const published = showSuccess && state.run?.gateEvidence?.publication;
   const lines = blocks.map(block => runEvent(state, block) + ' · ' + block.activity +
@@ -90,34 +134,45 @@ function publicationEvidence(state, blocks, showSuccess = true) {
 function pathScope(state, policy) {
   if (state.task?.sliceCollection) return {status: ['适用'], details:
     '收集时按各切片冻结计划的允许路径验收。发布范围随交付方式确定，请选择对应的发布子 Run 核对。'};
-  if (policy.state === 'pinned') return {status: notApplicable, details: '此工单使用固定的敏感路径策略。'};
-  if (policy.state === 'off' || state.run?.slicePrChild) {
+  // 登记为已固定策略、所选 Run 却未绑定策略时，原判断无法核对。
+  if (policy.state === 'unavailable' || (policy.state === 'off' && policy.reason)) {
+    return {status: unavailable, details: policy.reason};
+  }
+  if (state.run?.slicePrChild) {
     const {run, project} = state;
     const scopedProfile = project && run?.gateEvidence?.profileDigest === project.profileDigest;
-    if (run?.slicePrChild) {
-      const source = '收集任务 ' + run.sourceWorkflowId + '\nRun ' + run.sourceRunId +
-        '\n' + run.sourceSlices.map(slice => slice.id + ' · ' + slice.sha).join('\n');
-      const mode = run.mode === 'split' ? '分开发布' : '合成发布';
-      const paths = run.slicePathScope === 'frozen'
-        ? (run.frozenPaths?.map(({id, candidateEventId, allowedPaths}) =>
-            id + ' · 收集事件 #' + candidateEventId + '\n' + allowedPaths.join('\n')).join('\n\n') ||
-          '按原切片冻结计划的允许路径检查。完整路径清单暂不可核对。')
-        : scopedProfile ? '原交付绑定的项目清单路径\n' + project.allowedPaths.join('\n')
-          : '使用原交付项目清单。当前未核实原项目清单版本。';
-      return {status: ['适用'], details: mode + ' · 核对候选与收集回执的绑定。\n' + source + '\n' + paths};
-    }
-    return {status: ['适用'], details: scopedProfile
-      ? '原交付绑定的项目清单路径\n' + project.allowedPaths.join('\n')
+    const source = '收集任务 ' + run.sourceWorkflowId + '\nRun ' + run.sourceRunId +
+      '\n' + run.sourceSlices.map(slice => slice.id + ' · ' + slice.sha).join('\n');
+    const mode = run.mode === 'split' ? '分开发布' : '合成发布';
+    const paths = run.slicePathScope === 'frozen'
+      ? (run.frozenPaths?.map(({id, candidateEventId, allowedPaths}) =>
+          id + ' · 收集事件 #' + candidateEventId + '\n' + allowedPaths.join('\n')).join('\n\n') ||
+        '按原切片冻结计划的允许路径检查。完整路径清单暂不可核对。')
+      : scopedProfile ? '原交付绑定的项目清单路径\n' + project.allowedPaths.join('\n')
+        : '使用原交付项目清单。当前未核实原项目清单版本。';
+    return {status: ['适用'], details: mode + ' · 核对候选与收集回执的绑定。\n' + source + '\n' + paths};
+  }
+  const fixed = pinnedMode(policy);
+  if (fixed === 'unknown') return {status: waiting, details: policy.reason || '待核实'};
+  const {run, project} = state;
+  const scoped = project && run?.gateEvidence?.profileDigest === project.profileDigest;
+  if (fixed === 'strict') {
+    return {status: ['适用'], details: '登记时固定的路径白名单\n' + policy.allowlist.join('\n')};
+  }
+  if (fixed === 'legacy' && policy.state === 'off') {
+    // 模式引入前登记且未固定策略的工单，按原交付项目清单逐文件核对。
+    return {status: ['适用'], details: scoped ? '原交付项目清单路径\n' + project.allowedPaths.join('\n')
       : '使用交付登记时的项目清单。当前未核实原项目清单版本。'};
   }
-  return {status: policy.state === 'unavailable' ? unavailable : waiting, details: pinnedPolicy(policy)};
+  return {status: notApplicable, details: fixed === 'open' ? '不核对路径白名单，敏感路径门禁仍适用。'
+    : '按原判断，不核对路径白名单。'};
 }
 
 const checks = {passed: ['已通过', 'ok'], failed: ['未通过', 'bad'], pending: ['待通过', 'warn'], stale: ['候选已变化', 'warn']};
 
 const rules = [
   {
-    stage: 'commit', name: 'Staged Diff · 暂存差异检查',
+    stage: 'commit', name: 'Staged Diff · 暂存差异检查', scope: '工作树级',
     purpose: '检查本次提交中的冲突标记和空白问题。', effect: ['阻断提交', 'bad'],
     view: state => [localState(state), [
       ['执行时机', 'git commit 读取本次提交的暂存索引时'],
@@ -129,7 +184,7 @@ const rules = [
     ]],
   },
   {
-    stage: 'commit', name: 'Sensitive Paths · 敏感路径检查',
+    stage: 'commit', name: 'Sensitive Paths · 敏感路径检查', scope: '工作树级',
     purpose: '提示本次暂存改动命中的工单保护路径。', effect: ['仅提示', 'warn'],
     view(state) {
       const binding = state.hook?.pathPolicy;
@@ -147,7 +202,7 @@ const rules = [
     },
   },
   {
-    stage: 'push', name: 'Sensitive Paths · 敏感路径门禁',
+    stage: 'push', name: 'Sensitive Paths · 敏感路径门禁', scope: '项目级',
     purpose: '按工单固定策略检查净差异与待发布的提交历史。', effect: ['阻断发布', 'bad'],
     view(state) {
       const policy = pin(state);
@@ -166,7 +221,7 @@ const rules = [
         ['项目当前设置', currentPolicy(state), true],
         ['当前项目规则及例外', policyRules(state.project?.pathPolicy), true],
         ['工单固定版本', pinnedPolicy(policy), true],
-        ['平台规则', '工单策略启用时保护 .github/workflows，并拒绝无效 Git 路径。', true],
+        ['平台规则', '保护 .github/workflows，并拒绝无效 Git 路径；新登记的普通工单始终适用。', true],
         ['固定的项目规则及例外', active ? policyRules(policy) : '—', true],
         ['配置落盘', state.project?.registry || '控制端项目登记 registry.sqlite', true],
         ['发布执行记录', policy.state === 'off' ? '此交付未绑定敏感路径策略。' :
@@ -177,23 +232,32 @@ const rules = [
     },
   },
   {
-    stage: 'push', name: 'Allowed Paths · 路径范围检查',
-    purpose: '按交付项目清单或冻结的切片范围核对候选。', effect: ['阻断发布', 'bad'],
+    stage: 'push', name: 'Allowed Paths · 路径范围检查', scope: '项目级',
+    purpose: '普通工单默认只按敏感路径核对；严格白名单按工单开工时固定的清单逐文件核对，切片按冻结范围核对。',
+    effect: ['阻断发布', 'bad'],
     view(state) {
-      const scope = pathScope(state, pin(state));
+      const policy = pin(state);
+      const scope = pathScope(state, policy);
+      const sliced = Boolean(state.task?.sliceCollection || state.run?.slicePrChild);
       const applicability = scope.status === unavailable ? '待核实' : scope.status[0];
       return [scope.status, [
         ['本工单是否适用', applicability],
-        ['执行时机', '发布或更新候选前，检查变更范围。'],
-        ['配置落盘', '原交付项目清单，或切片计划与收集 Run'],
-        ['本单范围', scope.details, true],
-        ['发布执行记录', scope.status === notApplicable ? '本单使用敏感路径门禁。'
+        ['执行时机', '协枢推送候选前核对净变更；本地提交不拦截，候选可先在本地生成。'],
+        ['项目当前设置', currentAllowlist(state), 'wide scroll'],
+        ['工单开工时固定的设置', !state.task ? '请选择工单或交付 Run。'
+          : sliced ? '并行切片沿用收集时冻结的允许路径。' : fixedAllowlist(policy), 'wide scroll'],
+        ['所选 Run 的实际路径模式', sliced ? '切片发布子 Run 沿用冻结范围，见下方本单范围。'
+          : runPathMode(state, policy), true],
+        ['本单范围', scope.details, 'wide scroll'],
+        ['新旧状态说明', pathModesNote, true],
+        ['编辑范围', '在下方「管理项目路径白名单」中按项目查看、编辑和启停，无需选择工作树。', true],
+        ['发布执行记录', scope.status === notApplicable ? '本单不核对路径白名单。'
           : publicationEvidence(state, []), true],
       ], applicability];
     },
   },
   {
-    stage: 'merge', name: 'Required CI · 必需 CI 检查',
+    stage: 'merge', name: 'Required CI · 必需 CI 检查', scope: '项目级',
     purpose: '核对同一 PR 与完整候选 SHA 对应的必需检查。', effect: ['阻断合并', 'bad'],
     view(state) {
       const ci = state.run?.gateEvidence?.ci;
@@ -214,7 +278,7 @@ const rules = [
     },
   },
   {
-    stage: 'merge', name: 'Merge Approval · 合并批准',
+    stage: 'merge', name: 'Merge Approval · 合并批准', scope: '当前候选',
     purpose: '核对操作员批准的仓库、PR 与完整候选 SHA。', effect: ['阻断合并', 'bad'],
     view(state) {
       const {approval, merge} = state.run?.gateEvidence ?? {};
@@ -241,18 +305,21 @@ function element(tag, text, className) {
 }
 
 export function mountRules() {
-  const render = rules.map(({stage, name, purpose, effect, view}) => {
+  const render = rules.map(({stage, name, scope, purpose, effect, view}) => {
     const rule = element('details', '', 'rule');
     const summary = document.createElement('summary');
     const heading = document.createElement('span');
     heading.append(element('strong', name, 'rule-name'), element('span', purpose, 'rule-purpose'));
     const tags = element('span', '', 'rule-tags');
+    const owner = element('span', scope, 'rule-tag rule-scope');
+    owner.title = scope === '项目级' ? '按接入项目保存，切换工作树不变' : scope === '工作树级'
+      ? '只作用于所选工作树，不改项目设置' : '跟随当前 PR 与完整候选 SHA';
     const impact = element('span', effect[0], 'rule-tag');
     impact.dataset.tone = effect[1];
     const applicabilityTag = element('span', '', 'rule-tag');
     applicabilityTag.hidden = true;
     const status = element('span', '', 'rule-tag');
-    tags.append(impact, applicabilityTag, status);
+    tags.append(owner, impact, applicabilityTag, status);
     summary.append(heading, tags);
     const body = element('dl', '', 'rule-body');
     rule.append(summary, body);
@@ -265,7 +332,7 @@ export function mountRules() {
       status.dataset.tone = tone ?? '';
       status.hidden = applicability === label || applicability === '不适用';
       body.replaceChildren(...facts.map(([key, value, wide]) => {
-        const pair = element('div', '', wide ? 'wide' : '');
+        const pair = element('div', '', typeof wide === 'string' ? wide : wide ? 'wide' : '');
         pair.append(element('dt', key), element('dd', value));
         return pair;
       }));

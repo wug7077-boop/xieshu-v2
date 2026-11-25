@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -240,7 +240,7 @@ test('local Markdown tracker keeps task documents in .scratch and skips the GitH
   assert.ok(report.changes.some(change=>change.path==='docs/agents/issue-tracker.md'&&change.preview.includes('.scratch/<effort>/map.md')));
 });
 
-test('a governance candidate uses the reported HEAD and only the confirmed exact paths', async t=>{
+test('a governance candidate records changes outside the plan and still rejects unsupported file types', async t=>{
   const {repo,file,commit}=await fixture(t);
   await file('README.md','# 项目\n');
   commit();
@@ -253,16 +253,35 @@ test('a governance candidate uses the reported HEAD and only the confirmed exact
   const workspace = {path:repo,identity:'fixture',branch:'governance'};
   let reportFor = task.id;
   const head = () => git(repo,'rev-parse','HEAD');
+  const read = () => activities.readGovernanceCandidate(task,workspace,'session');
   const activities = governanceActivities({
     observe: async()=>({done:true,head:head(),report:{reportFor,sha:head()}}),
     readLocal:async()=>({report:{baseSha:head(),blocked:false,changes:[]}}),
   });
-  assert.deepEqual(await activities.readGovernanceCandidate(task,workspace,'session'),
-    {status:'ok',candidate:{sha:head(),paths:[allowed]}});
+  assert.deepEqual(await read(), {status:'ok',candidate:{sha:head(),paths:[allowed],unplanned:[]}});
   reportFor = 'unrelated-task';
-  assert.equal((await activities.readGovernanceCandidate(task,workspace,'session')).status,'pending');
+  assert.equal((await read()).status,'pending');
   reportFor = task.id;
-  await file('src/main.mjs','export const value=1;\n');
+  // 计划外的文档不再使候选被拒：路径和差异随候选 SHA 记录，留给维护者审阅。
+  const outside = 'docs/other/links.md';
+  await file(outside,'[治理规则](../document-governance.md)\n');
   commit();
-  assert.match((await activities.readGovernanceCandidate(task,workspace,'session')).reason,/超出本次确认范围/);
+  const reviewed = await read();
+  assert.equal(reviewed.status,'ok');
+  assert.equal(reviewed.candidate.sha,head());
+  assert.deepEqual(reviewed.candidate.paths,[allowed,outside]);
+  assert.deepEqual(reviewed.candidate.unplanned.map(row=>row.path),[outside]);
+  assert.match(reviewed.candidate.unplanned[0].diff,new RegExp('^diff --git a/'+outside+' b/'+outside+'$','m'));
+  assert.match(reviewed.candidate.unplanned[0].diff,/^\+\[治理规则\]\(\.\.\/document-governance\.md\)$/m);
+  // 进入 Workflow 历史的差异总量有界：超出预算的计划外文件只记路径。
+  for (let i=0;i<17;i++) await file('docs/other/extra-'+String(i).padStart(2,'0')+'.md','extra\n');
+  commit();
+  const rows = (await read()).candidate.unplanned;
+  assert.equal(rows.length,18);
+  assert.ok(rows.slice(0,16).every(row=>row.diff.startsWith('diff --git')));
+  assert.deepEqual(rows.slice(16).map(row=>row.path),['docs/other/extra-16.md',outside]);
+  assert.ok(rows.slice(16).every(row=>row.diff.includes('此文件的差异未记录')));
+  await symlink('links.md',path.join(repo,'docs/other/link.md'));
+  commit();
+  assert.match((await read()).reason,/不支持文件类型/);
 });

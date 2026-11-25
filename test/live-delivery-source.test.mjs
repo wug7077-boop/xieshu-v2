@@ -10,7 +10,7 @@ const workflowId = 'publish-ambiguous';
 const activeRunId = '9aa109e4-7f5e-4af3-9d69-a797bc7e9321';
 const fixtureRunId = 'f0d511ae-5fb9-43ad-972f-e379d0410991';
 
-async function makeHistory(withProfileDigest, issue) {
+async function makeHistory(withProfileDigest, issue, pathMode) {
   const history = JSON.parse(
     await readFile(new URL('./fixtures/feedback-closed-before-reconciliation.json', import.meta.url), 'utf8'),
   );
@@ -19,6 +19,8 @@ async function makeHistory(withProfileDigest, issue) {
     const input = JSON.parse(Buffer.from(attrs.input.payloads[0].data, 'base64').toString());
     input.profileDigest = 'a'.repeat(64);
     if (issue !== undefined) input.issue = issue;
+    // 普通工单启动时固定的路径门禁：模式引入前启动的 Run 两者都不带。
+    if (pathMode !== undefined) Object.assign(input, {pathPolicyDigest: 'f'.repeat(64), pathMode});
     attrs.input.payloads[0].data = Buffer.from(JSON.stringify(input)).toString('base64');
   }
   return proto.temporal.api.history.v1.History.fromObject(history);
@@ -108,6 +110,24 @@ test('reads a selected Run from its bound history without exposing session ident
     assert.equal(temporal.queries.length, 1);
   } finally {
     await source.close();
+  }
+});
+
+test('所选 Run 回读启动时固定的路径模式和策略摘要，引入前启动的 Run 核实为 null', async () => {
+  for (const [pathMode, expected] of [[undefined, null], ['open', 'open'], ['strict', 'strict']]) {
+    const temporal = createClient(await makeHistory(true, 78, pathMode), await makeHistory(false));
+    const source = createLiveDeliverySource({
+      address: 'unused-by-test',
+      connectionFactory: fakeConnection,
+      clientFactory: () => temporal,
+    });
+    try {
+      const { gateEvidence } = await source.read(workflowId, activeRunId);
+      assert.equal(gateEvidence.pathMode, expected);
+      assert.equal(gateEvidence.pathPolicyDigest, pathMode ? 'f'.repeat(64) : null);
+    } finally {
+      await source.close();
+    }
   }
 });
 

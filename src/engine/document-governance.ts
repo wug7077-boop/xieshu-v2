@@ -2,7 +2,7 @@ import { defineQuery, proxyActivities, setHandler, sleep } from '@temporalio/wor
 
 type Task = { id: string; repository: string; baseBranch: string; baseSha: string; planId: string };
 type Workspace = { identity: string; id: string; path: string; branch: string };
-type Candidate = { sha: string; paths: string[] };
+type Candidate = { sha: string; paths: string[]; unplanned?: { path: string; diff: string }[] };
 type Result<T> = { status: 'ok' } & T | { status: 'pending' | 'blocked'; reason?: string };
 type Activities = {
   createGovernanceWorkspace(task: Task): Promise<Result<{ workspace: Workspace }>>;

@@ -41,17 +41,17 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ### 门禁管理
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按执行阶段排列的门禁清单。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入和门禁管理通过固定的控制端命令读取同一项目登记。提交前分组通过原确认流程管理 Hook，控制端复核 Orca identity。固定试验页面由独立的诊断插件提供，宿主登记 `gate-diagnostics` 时导航才展示 `/xieshu/gate-diagnostics/`。原有 `api/precommit-smoke` 继续支持兼容调用。
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按执行阶段排列的门禁清单，每条规则标注配置归属：项目级按接入项目保存，切换工作树不变；工作树级只作用于所选工作树；当前候选跟随所选 PR 与完整候选 SHA。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入和门禁管理通过固定的控制端命令读取同一项目登记。提交前分组通过原确认流程管理 Hook，控制端复核 Orca identity。固定试验页面由独立的诊断插件提供，宿主登记 `gate-diagnostics` 时导航才展示 `/xieshu/gate-diagnostics/`。原有 `api/precommit-smoke` 继续支持兼容调用。
 
-门禁管理的「工作树门禁」操作对已绑定的普通工单读取项目登记中的任务快照，并安装同版本的敏感路径暂存检查。路径命中只提示，空白问题和冲突标记仍按 `staged-diff` 规则阻断提交。项目规则与例外的配置入口暂为可信控制端 CLI。发布阻断由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [普通工单门禁配置和复测](../explanation/design/precommit-smoke.md#普通工单路径门禁冒烟)
+门禁管理的「工作树门禁」操作对已绑定的普通工单读取项目登记中的任务快照，并安装同版本的敏感路径暂存检查。路径命中只提示，空白问题和冲突标记仍按 `staged-diff` 规则阻断提交；Hook 的启用、禁用和卸载只影响所选工作树，不改项目设置。「管理项目路径白名单」按所选项目查看、编辑和启停实际清单，无需选择工作树：每行一个仓库内精确相对文件路径，可为尚不存在的新文件，启用时须非空。名单与开关经 `api/gate-allowlist` 在同一次项目登记更新中保存，非法输入被拒且原配置不变，只影响之后登记的新工单。规则卡同时展示项目当前设置、工单开工时固定的设置、所选 Run 的实际路径模式和本单范围。敏感路径规则与例外的配置入口仍为可信控制端 CLI，本页不提供其编辑面板。发布阻断由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [普通工单门禁配置和复测](../explanation/design/precommit-smoke.md#普通工单路径门禁冒烟)
 
-`api/gate-context` 读取项目当前配置和登记内固定的普通工单策略。`api/gate-deliveries` 和 `api/gate-run` 消费宿主可选的 `deliveryRecords` 服务。按仓库、Workflow ID、Run ID 读取发布证据，再按同一 PR 和候选 SHA 关联 CI 和批准。原交付或原始历史缺失时说明可读范围。工作树 Hook 没有持久化执行日志。
+`api/gate-context` 读取项目当前配置（敏感路径策略、路径白名单）和登记内固定的普通工单策略。`api/gate-allowlist` 是页面唯一的路径白名单写入口，只接受同源 JSON 与显式确认，名单文本经标准输入交给可信控制端。`api/gate-deliveries` 和 `api/gate-run` 消费宿主可选的 `deliveryRecords` 服务。按仓库、Workflow ID、Run ID 读取发布证据和启动时固定的路径模式，再按同一 PR 和候选 SHA 关联 CI 和批准。原交付或原始历史缺失时说明可读范围。工作树 Hook 没有持久化执行日志。
 
 停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 Hook 仍随 `git commit` 执行。重装插件读取原状态。Git Hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
 
 ### 文档治理
 
-独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)
+独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)
 
 返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../../test/integration/measured-activities.mjs) · [四场景驱动](../../test/integration/auto-workflow.integration.cjs) · [实施进度](../other/progress.md)
 
