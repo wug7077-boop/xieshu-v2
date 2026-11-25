@@ -77,6 +77,8 @@ export function createHandler(origin, controller, navigation = () => ['projects'
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
       }
+      if (route === 'api/repositories')
+        return json(200, await controller.listRepositories());
       if ((route === 'api/governance' || route === 'api/governance-dispatch') && navigation().includes('governance')) {
         res.writeHead(302, { location: '/xieshu/governance/' + route + search });
         return res.end();

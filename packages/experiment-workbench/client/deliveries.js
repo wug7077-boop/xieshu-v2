@@ -902,11 +902,13 @@ function taskSummary(row, status) {
 // 未装配项目接入插件时没有这条路由，交付浏览照常可用。
 async function readRegistered() {
   try {
-    const response = await fetch("/xieshu/projects/api/projects");
+    const response = await fetch("/xieshu/projects/api/repositories");
     if (response.status === 404) return { repositories: [] };
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "读取失败");
-    return { repositories: result.map((row) => row.project.profile.repository) };
+    if (!Array.isArray(result) || !result.every((repo) => typeof repo === "string"))
+      throw new Error("仓库名单格式不正确");
+    return { repositories: result };
   } catch (error) {
     return { repositories: [], notice: "项目接入名单读取失败 · " + error.message };
   }
