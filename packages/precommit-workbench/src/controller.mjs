@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { deliveryReadback } from './delivery-readback.mjs';
 
 const exec = promisify(execFile);
 
-export function precommitWorkbench({repository, statePath} = {}) {
+export function precommitWorkbench({repository, statePath} = {}, getRecords = () => undefined) {
   if (typeof repository !== 'string' || !path.isAbsolute(repository) ||
       (statePath !== undefined && (typeof statePath !== 'string' || !path.isAbsolute(statePath)))) {
     throw new Error('提交前检查需要可信的协枢仓库和项目登记路径');
@@ -98,11 +99,15 @@ export function precommitWorkbench({repository, statePath} = {}) {
     }
     return repo;
   }
+  const delivery = deliveryReadback(getRecords, badRequest);
   return {
     projects: () => run(() => invoke(['precommit-worktree', 'projects'])),
     smoke: body => run(() => precommitSmoke(body)),
     worktree: (repo, identity) => run(() => precommitWorktree(repo, identity)),
     change: body => run(() => changePrecommitWorktree(body)),
+    context: repo => run(() => invoke(['gate-context', validateRepository(repo)])),
+    deliveries: repo => run(() => delivery.list(validateRepository(repo))),
+    delivery: (repo, id, runId) => run(() => delivery.run(validateRepository(repo), id, runId)),
     dispose,
   };
 }

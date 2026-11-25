@@ -172,7 +172,11 @@ export function sliceCollectionProjection(history, input, decode) {
           matches(result.candidate?.sha, sha) && result.candidate.sha !== slice.baseSha &&
           matches(result.candidate.reportId, reportId) && !rejectedReports.has(result.candidate.reportId) && !candidates.has(slice.id)) {
         candidates.set(slice.id, result.candidate);
-        Object.assign(summary, { phase: 'accepted', candidateSha: result.candidate.sha, candidateEventId: eventId });
+        const paths = result.candidate.allowedPaths;
+        const allowedPaths = Array.isArray(paths) && paths.length && paths.every(file => typeof file === 'string' && file.length)
+          ? paths : undefined;
+        Object.assign(summary, { phase: 'accepted', candidateSha: result.candidate.sha, candidateEventId: eventId,
+          ...(allowedPaths && {allowedPaths}) });
         add(event, '接受切片候选 · ' + slice.id, '已接受', '候选来自该切片绑定的会话，提交与工作树核对通过。',
           { scheduledEventId, candidateSha: result.candidate.sha, reportFingerprint: fingerprint(result.candidate.reportId) }, details);
       } else if (activity === 'readSliceCandidate' && result?.status === 'rejected' &&

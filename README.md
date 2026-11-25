@@ -268,14 +268,17 @@ GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建
 
 ## 门禁管理工作台
 
-工作台插件与项目接入共用项目登记。独立启动时可直接选择已经验收的项目和 Orca 工作树。合用时，在项目接入的导航中打开「门禁管理」。
+「门禁管理」按提交前、候选推送前、合并前三个阶段列出规则。独立启动时可选择已验收项目、Orca 工作树和项目登记的工单。合用时，从工作台导航打开「门禁管理」。
 
 ```sh
 npm run workbench -- --profile precommit
 npm run workbench -- --profile project-admin --precommit
+npm run workbench -- --profile observe --precommit
 ```
 
-插件在 `/xieshu/precommit/` 展示配置意图、实际状态和不能启用的原因，提供启用、禁用及卸载。仓库须已启用 Git 工作树私有配置。门禁在本地 `git commit` 时执行，停用工作台只关闭管理入口。要移除已安装的 hook，请在页面或 CLI 对该工作树执行卸载。 [设计与复测](docs/explanation/design/precommit-smoke.md)
+在 `/xieshu/precommit/` 展开规则可核对命中处置、配置落盘和执行来源。提交前分组管理工作树 Hook，提供启用、禁用、卸载和刷新。仓库须已启用 Git 工作树私有配置。敏感路径在本地只提示，协枢按工单固定的版本在发布前拦截。
+
+观察 profile 提供真实交付回读。可选择具体 Run 核对发布历史和同一 PR、完整候选 SHA 的 CI 及操作员批准。独立启动时仍可核对项目当前设置、工单固定策略和工作树 Hook 状态。宿主装配门禁诊断插件时，导航显示「门禁诊断」。 [插件装配](docs/reference/dsh-plugins.md#门禁管理) · [冒烟设计与复测](docs/explanation/design/precommit-smoke.md)
 
 ## 试验可视化工作台
 

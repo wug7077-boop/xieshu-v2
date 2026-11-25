@@ -6,7 +6,7 @@
     <title>门禁管理 · 协枢</title>
     <link rel="stylesheet" href="shell.css" />
     <link rel="stylesheet" href="precommit.css" />
-    <script src="precommit.js" defer></script>
+    <script type="module" src="precommit.js"></script>
   </head>
   <body>
     <!-- workbench-navigation:precommit -->
@@ -14,47 +14,56 @@
       <header class="wb-head">
         <div>
           <h1>门禁管理</h1>
-          <p>配置本机 Orca 工作树在 Git 提交前运行的检查。</p>
+          <p>查看门禁何时执行、会拦截什么，以及哪些结果已有证据。</p>
         </div>
       </header>
-      <details class="check-panel" id="precommit-worktree" open>
-        <summary>工作树门禁</summary>
+
+      <div class="check-panel selection">
         <div class="actions">
-          <label>接入项目 <select id="precommit-repository"><option value="">选择项目</option></select></label>
-          <label>工作树 <select id="precommit-identity" disabled><option value="">选择工作树</option></select></label>
-          <button type="button" class="btn" data-precommit-action="status" disabled>刷新状态</button>
+          <label>接入项目 <select id="precommit-repository" disabled><option value="">选择项目</option></select></label>
+          <label>本地工作树 <select id="precommit-identity" disabled><option value="">选择工作树</option></select></label>
+          <label>工单 / 交付 Run <select id="gate-task" disabled><option value="">选择工单或 Run</option></select></label>
         </div>
-        <dl class="properties" id="precommit-report" hidden>
-          <div><dt>注册检查</dt><dd id="precommit-check"></dd></div>
-          <div><dt>配置意图</dt><dd id="precommit-intended"></dd></div>
-          <div><dt>实际状态</dt><dd id="precommit-effective"></dd></div>
-        </dl>
-        <div class="actions">
-          <button type="button" class="btn" data-precommit-action="enable" disabled>启用检查</button>
-          <button type="button" class="btn" data-precommit-action="disable" disabled>禁用检查</button>
-          <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载检查</button>
-        </div>
-        <p class="notice" role="status" id="precommit-notice" hidden></p>
-      </details>
-      <details class="check-panel" id="precommit-smoke">
-        <summary>提交前检查试验</summary>
-        <p>在临时 Git 工作树中试验客户端检查。启用后，在目标树提交以触发检查。</p>
-        <div class="actions">
-          <button type="button" class="btn primary" data-smoke-action="init">创建临时试验</button>
-          <button type="button" class="btn" data-smoke-action="status">刷新状态</button>
-          <button type="button" class="btn" data-smoke-action="enable" disabled>启用检查</button>
-          <button type="button" class="btn" data-smoke-action="disable" disabled>禁用检查</button>
-          <button type="button" class="btn" data-smoke-action="uninstall" disabled>卸载检查</button>
-        </div>
-        <p role="status" class="notice" id="smoke-notice" hidden></p>
-        <dl class="properties" id="smoke-report" hidden>
-          <div><dt>注册检查</dt><dd id="smoke-check"></dd></div>
-          <div><dt>配置意图</dt><dd id="smoke-intended"></dd></div>
-          <div><dt>实际状态</dt><dd id="smoke-effective"></dd></div>
-          <div><dt>目标工作树</dt><dd><code id="smoke-target"></code></dd></div>
-          <div><dt>对照工作树</dt><dd><code id="smoke-sibling"></code></dd></div>
-        </dl>
-      </details>
+        <p class="notice" role="status" id="project-notice"></p>
+        <p class="notice" role="status" id="task-notice"></p>
+      </div>
+
+      <section class="check-panel stage" aria-labelledby="commit-stage">
+        <header class="stage-head">
+          <span class="stage-mark" aria-hidden="true">&gt;_</span>
+          <h2 id="commit-stage">提交前 <small>本地 <code>git commit</code></small></h2>
+        </header>
+        <details id="precommit-worktree">
+          <summary>管理工作树 Hook</summary>
+          <dl class="properties" id="precommit-report" hidden>
+            <div><dt>注册检查</dt><dd id="precommit-check"></dd></div>
+            <div><dt>配置意图</dt><dd id="precommit-intended"></dd></div>
+            <div><dt>实际状态</dt><dd id="precommit-effective"></dd></div>
+          </dl>
+          <div class="actions">
+            <button type="button" class="btn" data-precommit-action="status" disabled>刷新状态</button>
+            <button type="button" class="btn" data-precommit-action="enable" disabled>启用检查</button>
+            <button type="button" class="btn" data-precommit-action="disable" disabled>禁用检查</button>
+            <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载检查</button>
+          </div>
+        </details>
+        <p class="notice" role="status" id="precommit-notice"></p>
+        <div class="rules" id="commit-rules"></div>
+      </section>
+      <section class="check-panel stage" aria-labelledby="push-stage">
+        <header class="stage-head">
+          <span class="stage-mark" aria-hidden="true">↑</span>
+          <h2 id="push-stage">候选推送前 <small>协枢发布候选</small></h2>
+        </header>
+        <div class="rules" id="push-rules"></div>
+      </section>
+      <section class="check-panel stage" aria-labelledby="merge-stage">
+        <header class="stage-head">
+          <span class="stage-mark" aria-hidden="true">↪</span>
+          <h2 id="merge-stage">合并前 <small>GitHub 检查与操作员批准</small></h2>
+        </header>
+        <div class="rules" id="merge-rules"></div>
+      </section>
     </main>
   </body>
 </html>

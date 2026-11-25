@@ -73,6 +73,7 @@ export function combineDeliverySources(archive, live) {
     const external = record.timeline.filter(row => row.source !== 'index');
     return { ...record, ...(online.issue !== undefined && { issue: online.issue }),
       evidenceSource: 'live', phase: online.phase, ciStatus: online.ciStatus,
+      gateEvidence: online.gateEvidence,
       evidenceEvents: online.evidenceEvents, githubReadback: record.githubReadback ?? online.githubReadback,
       timeline: orderedTimeline([...temporal, ...external]) };
   }

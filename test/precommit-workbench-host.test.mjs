@@ -9,7 +9,10 @@ import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as precommit from '@xieshu-v2/precommit-workbench';
+import { registerNavigation, withNavigation } from '@xieshu-v2/workbench-shell';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/precommit/';
@@ -38,7 +41,7 @@ function seed(filename) {
   } finally { store.close(); }
 }
 
-test('precommit workbench operates only its own fixture and toggles real Git commits', async (t) => {
+test('precommit smoke compatibility API operates only its own fixture and toggles real Git commits', async (t) => {
   const { ctx, origin, temp } = await host(t);
   const config = { repository: root, statePath: path.join(temp, 'unused.sqlite') };
   const instance = await ctx.plugin(precommit, config);
@@ -58,11 +61,13 @@ test('precommit workbench operates only its own fixture and toggles real Git com
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), []);
   const page = await (await fetch(origin + mount)).text();
   assert.match(page, /<h1>门禁管理<\/h1>/);
-  assert.match(page, /提交前检查试验/);
+  assert.doesNotMatch(page, /提交前检查试验|data-smoke-action/);
+  assert.doesNotMatch(await (await fetch(origin + mount + 'precommit.js')).text(), /api\/precommit-smoke/);
   assert.match(page, /aria-current="page">.*门禁管理/);
   assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
-  for (const action of ['init', 'status', 'enable', 'disable', 'uninstall']) {
-    assert.match(page, new RegExp(`data-smoke-action="${action}"`));
+  assert.doesNotMatch(page, /gate-diagnostics/);
+  for (const stage of ['提交前', '候选推送前', '合并前']) {
+    assert.match(page, new RegExp(`<h2[^>]*>${stage}`));
   }
   assert.equal(await (await fetch(endpoint)).json(), null);
   assert.equal((await post({ action: 'init' }, {})).status, 403);
@@ -164,6 +169,87 @@ test('precommit workbench operates only its own fixture and toggles real Git com
   await ctx.plugin(precommit, config);
   assert.equal(await (await fetch(endpoint)).json(), null);
   await assert.rejects(readFile(config.statePath), { code: 'ENOENT' });
+});
+
+test('gate readback works with optional delivery and diagnostic services on the same host', async t => {
+  const {ctx, origin, temp} = await host(t);
+  const statePath = path.join(temp, 'registry.sqlite');
+  seed(statePath);
+  const registry = openProjectStore(statePath);
+  const workflowId = issueTaskId(pilot, 55);
+  const policy = bindPathPolicy(pilot, workflowId,
+    parsePathPolicy(pilot, {rules:[{id:'project.deploy',path:'deployment.yml'}]}));
+  for (const [id, type, managed] of [[workflowId, 'issueTaskIntake', {pathPolicy:policy}],
+    [issueTaskId(pilot, 56), 'parallelSliceCollection', {}]]) {
+    registry.putOperation(pilot, {repository:pilot, id:id + '-intake', workflowId:id + '-intake', type, managed});
+  }
+  registry.close();
+  await ctx.plugin(precommit, {repository:root, statePath});
+  const json = async (route, params) => (await fetch(origin + mount + 'api/' + route + '?' + new URLSearchParams(params))).json();
+  const from = {repository:pilot};
+  const context = await json('gate-context', from);
+  assert.equal(context.registry, statePath);
+  assert.equal(context.pathPolicy, null);
+  assert.equal(context.job, 'candidate-test');
+  assert.deepEqual(context.tasks, [
+    {issue:55, workflowId, policy:{state:'pinned', ...policy}},
+    {issue:56, workflowId:issueTaskId(pilot, 56), sliceCollection:true, policy:{state:'off'}},
+  ]);
+  assert.equal((await json('gate-deliveries', from)).status, 'unavailable');
+  const runId = 'b038a843-64fa-4abe-8480-3be84c6d7d21';
+  const record = {workflowId, runId, repository:pilot, issue:55, evidenceSource:'live',
+    gateEvidence:{ci:{eventId:12, status:'passed'}}};
+  const delivery = await ctx.plugin(ctx => ctx.provide('deliveryRecords', {
+    listWithStatus: async () => ({deliveries:[record, {...record, repository:tunnel}], liveStatus:{status:'available'}}),
+    read: async () => record,
+  }));
+  assert.deepEqual((await json('gate-deliveries', from)).runs, [{workflowId, runId, issue:55}]);
+  assert.equal((await json('gate-run', {...from, workflowId, runId})).gateEvidence.ci.status, 'passed');
+  assert.equal((await json('gate-run', {repository:tunnel, workflowId, runId})).status, 'missing');
+  assert.equal((await json('gate-run', {...from, workflowId})).error, '门禁查询参数与当前选择不符');
+  await delivery.dispose();
+  assert.equal((await json('gate-run', {...from, workflowId, runId})).status, 'unavailable');
+
+  const sliceId = 'slice-pr-release-1';
+  const sourceWorkflowId = issueTaskId(pilot, 56);
+  const sourceRunId = 'b038a843-64fa-4abe-8480-3be84c6d7d22';
+  const sliceSha = 'b'.repeat(40);
+  const child = {...record, workflowId:sliceId, slicePrChild:true, slicePathScope:'frozen',
+    sourceWorkflowId, sourceRunId, sourceSlices:[{id:'A', sha:sliceSha}]};
+  const slice = {id:'A', candidateSha:sliceSha, candidateEventId:37, allowedPaths:['src/gate.mjs']};
+  let source = {repository:pilot, workflowId:sourceWorkflowId, runId:sourceRunId, sliceCollection:true, slices:[slice]};
+  const sliceDelivery = await ctx.plugin(ctx => ctx.provide('deliveryRecords', {
+    read: async (id, run) => {
+      if (id === sliceId && run === runId) return child;
+      assert.equal(id, sourceWorkflowId);
+      assert.equal(run, sourceRunId);
+      return source;
+    },
+  }));
+  const readScope = () => json('gate-run', {...from, workflowId:sliceId, runId});
+  assert.deepEqual((await readScope()).frozenPaths, [
+    {id:'A', candidateEventId:37, allowedPaths:['src/gate.mjs']},
+  ]);
+  source = {...source, slices:[{...slice, candidateSha:'c'.repeat(40)}]};
+  assert.equal((await readScope()).frozenPaths, undefined);
+  await sliceDelivery.dispose();
+
+  const href = '/xieshu/gate-diagnostics/';
+  const diagnostics = await ctx.plugin({
+    inject: ['webServer'],
+    apply(ctx) {
+      const navigation = registerNavigation(ctx, 'gate-diagnostics');
+      ctx.effect(() => ctx.webServer.register({kind:'prefix', path:href.slice(0, -1), handler(_req, res) {
+        res.end(withNavigation('<body><!-- workbench-navigation:gate-diagnostics --></body>', navigation()));
+      }}));
+    },
+  });
+  const gate = () => fetch(origin + mount).then(res => res.text());
+  assert.match(await gate(), /href="\/xieshu\/gate-diagnostics\/"/);
+  assert.match(await (await fetch(origin + href)).text(), /aria-current="page">.*门禁诊断/);
+  await diagnostics.dispose();
+  assert.doesNotMatch(await gate(), /gate-diagnostics/);
+  assert.equal((await fetch(origin + href)).status, 404);
 });
 
 test('precommit workbench binds pre-commit operations to a registered Orca linked worktree', async (t) => {

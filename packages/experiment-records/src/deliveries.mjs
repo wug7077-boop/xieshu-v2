@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { deliveryGateEvidence } from './delivery-gates.mjs';
 import path from 'node:path';
 import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
 import {
@@ -378,6 +379,7 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
         rows.push({ key, displayId, layer, source, time, title, highlighted, presentation });
       return {
         ...index,
+        gateEvidence: deliveryGateEvidence(history, index),
         evidenceSource: history ? 'history' : 'index',
         githubReadback: readback,
         timeline: orderedTimeline(rows),

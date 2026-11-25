@@ -6,7 +6,14 @@ const assets = new Map([
   ['', ['index.html', 'text/html']],
   ['precommit.js', ['precommit.js', 'text/javascript']],
   ['precommit.css', ['precommit.css', 'text/css']],
+  ['gate-rules.js', ['gate-rules.js', 'text/javascript']],
 ]);
+
+const gateQueries = {
+  'api/gate-context': ['context', ['repository']],
+  'api/gate-deliveries': ['deliveries', ['repository']],
+  'api/gate-run': ['delivery', ['repository', 'workflowId', 'runId']],
+};
 
 async function readBody(req) {
   const chunks = [];
@@ -44,6 +51,13 @@ export function createHandler(origin, controller, navigation) {
       }
       const route = pathname.slice(mount.length + 1);
       if (route === 'api/projects' && read && !search) return json(200, await controller.projects());
+      if (read && Object.hasOwn(gateQueries, route)) {
+        const [method, keys] = gateQueries[route];
+        if (searchParams.size !== keys.length || !keys.every(key => searchParams.has(key))) {
+          return json(400, {error: '门禁查询参数与当前选择不符'});
+        }
+        return json(200, await controller[method](...keys.map(key => searchParams.get(key))));
+      }
       if (route === 'api/precommit-worktree' || route === 'api/precommit-smoke') {
         const worktree = route === 'api/precommit-worktree';
         if (search && (!read || !worktree || [...searchParams.keys()].some(key => !['repository', 'identity'].includes(key)))) {
