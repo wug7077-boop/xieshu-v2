@@ -7,6 +7,7 @@ const assets = new Map([
   ['precommit.js', ['precommit.js', 'text/javascript']],
   ['precommit.css', ['precommit.css', 'text/css']],
   ['gate-rules.js', ['gate-rules.js', 'text/javascript']],
+  ['gate-location.js', ['gate-location.js', 'text/javascript']],
 ]);
 
 const gateQueries = {

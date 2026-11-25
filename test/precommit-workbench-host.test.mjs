@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,8 +68,8 @@ test('precommit smoke compatibility API operates only its own fixture and toggle
   assert.match(page, /aria-current="page">.*门禁管理/);
   assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
   assert.doesNotMatch(page, /gate-diagnostics/);
-  for (const stage of ['提交前', '候选推送前', '合并前']) {
-    assert.match(page, new RegExp(`<h2[^>]*>${stage}`));
+  for (const view of ['交付检查', '项目规则', '工作树 Hook']) {
+    assert.match(page, new RegExp(`role="tab"[^>]*>${view}</button>`));
   }
   assert.equal(await (await fetch(endpoint)).json(), null);
   assert.equal((await post({ action: 'init' }, {})).status, 403);
@@ -199,14 +200,22 @@ test('gate readback works with optional delivery and diagnostic services on the 
   ]);
   assert.equal((await json('gate-deliveries', from)).status, 'unavailable');
   const runId = 'b038a843-64fa-4abe-8480-3be84c6d7d21';
-  const record = {workflowId, runId, repository:pilot, issue:55, evidenceSource:'live',
-    gateEvidence:{ci:{eventId:12, status:'passed'}}};
+  const binding = {branch: workflowId, workspaceFingerprint: '0f1e2d3c4b5a'};
+  const record = {workflowId, runId, repository:pilot, issue:55, evidenceSource:'live', phase:'checking-ci', status:'RUNNING',
+    binding, gateEvidence:{ci:{eventId:12, status:'passed'}}};
   const delivery = await ctx.plugin(ctx => ctx.provide('deliveryRecords', {
     listWithStatus: async () => ({deliveries:[record, {...record, repository:tunnel}], liveStatus:{status:'available'}}),
     read: async () => record,
   }));
   assert.deepEqual((await json('gate-deliveries', from)).runs, [{workflowId, runId, issue:55}]);
-  assert.equal((await json('gate-run', {...from, workflowId, runId})).gateEvidence.ci.status, 'passed');
+  // 可读状态与 Temporal 执行状态是两个字段；工作树只给出绑定指纹，不公开原始 identity。
+  const run = await json('gate-run', {...from, workflowId, runId});
+  assert.equal(run.status, 'available');
+  assert.equal(run.executionStatus, 'RUNNING');
+  assert.equal(run.phase, 'checking-ci');
+  assert.deepEqual(run.binding, binding);
+  assert.equal(run.gateEvidence.ci.status, 'passed');
+  assert.equal('workspaceIdentity' in run.gateEvidence, false);
   assert.equal((await json('gate-run', {repository:tunnel, workflowId, runId})).status, 'missing');
   assert.equal((await json('gate-run', {...from, workflowId})).error, '门禁查询参数与当前选择不符');
   await delivery.dispose();
@@ -427,6 +436,9 @@ console.log(JSON.stringify({ok: true, result}));
 
   const list = await (await get({repository: pilot})).json();
   assert(list.some(item => item.identity === tree.identity.key));
+  // 与真实交付记录的工作树指纹同一算法，页面据此核对原 Run 的工作树。
+  assert.equal(list.find(item => item.identity === tree.identity.key).workspaceFingerprint,
+    createHash('sha256').update(tree.identity.key).digest('hex').slice(0, 12));
   assert(!list.some(item => [base.identity.key, foreign.identity.key].includes(item.identity)));
   assert.equal((await get({repository: pilot, root: fixture.sibling})).status, 400);
   assert.equal((await post('enable', {confirmed: false})).status, 400);

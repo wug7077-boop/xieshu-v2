@@ -6,6 +6,11 @@ const publications = new Set([
   'pushInitialCandidate', 'reconcileInitialPush', 'publishCandidate',
   'confirmCreatedPublication', 'reconcileInitialPublication', 'reconcilePublication',
 ]);
+// 严格白名单与原项目清单的拒绝以普通失败留在历史，没有结构化详情；清单外的具体路径没有随事件保存。
+const scopeRejections = new Set([
+  '变更路径为空、非法或超出开工时固定的路径白名单',
+  '变更路径为空、非法或超出受信任 allowlist',
+]);
 
 function payload(container, index = 0) {
   const item = container?.payloads?.[index];
@@ -51,6 +56,24 @@ function readPathFailures(history, start) {
     return receipt?.eventId > block.eventId && receipt.gate.version === block.version &&
       receipt.gate.baseSha === block.baseSha && JSON.stringify(receipt.gate.violations) === JSON.stringify(block.violations)
       ? {...block, feedbackEventId: receipt.eventId} : block;
+  });
+}
+
+function readScopeRejections(history, start) {
+  const events = new Map(history.events.map(event => [Number(event.eventId), event]));
+  return history.events.flatMap(event => {
+    const eventId = Number(event.eventId);
+    const failed = event.activityTaskFailedEventAttributes;
+    const info = failed?.failure?.applicationFailureInfo;
+    if (info?.type !== 'Error' || !scopeRejections.has(failed.failure.message)) return [];
+    const scheduled = Number(failed.scheduledEventId);
+    const schedule = events.get(scheduled)?.activityTaskScheduledEventAttributes;
+    const input = payload(schedule?.input);
+    const candidateSha = payload(schedule?.input, 1);
+    if (scheduled >= eventId || !publications.has(schedule?.activityType?.name) || !start ||
+        ['repository', 'workflowId', 'branch', 'baseBranch'].some(key => input?.[key] !== start[key]) ||
+        !sha.test(candidateSha ?? '')) return [];
+    return [{eventId, activity: schedule.activityType.name, candidateSha, reason: failed.failure.message}];
   });
 }
 
@@ -111,6 +134,7 @@ export function deliveryGateEvidence(history, scope) {
     ...(start && {pathPolicyDigest: start.pathPolicyDigest ?? null, pathMode: start.pathMode ?? null}),
     ...(hash.test(start?.profileDigest ?? scope.profileDigest) && {profileDigest: start?.profileDigest ?? scope.profileDigest}),
     blocks: history ? readPathFailures(history, start) : [],
+    scopeRejections: history ? readScopeRejections(history, start) : [],
     publication: publication ? {eventId: publication.eventId, activity: publication.activity} : null,
     ci: ci ? {eventId: ci.eventId, status: ci.head === candidateSha ? ci.status : 'stale',
       checkUrl: ci.checkUrl ?? scope.ci ?? null} : null,

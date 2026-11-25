@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { deliveryReadback } from './delivery-readback.mjs';
@@ -73,7 +74,11 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
 
   function precommitWorktree(repository, identity) {
     const repo = validateRepository(repository);
-    if (identity === null) return invoke(['precommit-worktree', 'list', repo]);
+    if (identity === null) {
+      // 与真实交付记录里的工作树指纹同一算法：页面据此把原 Run 的绑定核对到本项目唯一的工作树。
+      return invoke(['precommit-worktree', 'list', repo]).then(rows =>
+        rows.map(row => ({...row, workspaceFingerprint: createHash('sha256').update(row.identity).digest('hex').slice(0, 12)})));
+    }
     return invoke(['precommit-worktree', 'status', repo, validateWorktreeIdentity(identity)]);
   }
 
