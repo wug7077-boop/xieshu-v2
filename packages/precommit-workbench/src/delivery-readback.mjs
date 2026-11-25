@@ -57,7 +57,12 @@ export function deliveryReadback(getRecords, badRequest) {
         const {issue, evidenceSource, gateEvidence, candidateSha, pr, requiredJob, slicePrChild, mode,
           sourceWorkflowId, sourceRunId, sourceSlices, slicePathScope} = row;
         const frozenPaths = slicePrChild ? await frozenScope(records, row) : undefined;
+        // 当前阶段与执行状态：在线历史取查询结果，签收记录没有执行状态，阶段取最后一个带阶段的事件。
+        const phase = row.phase ?? row.events?.findLast(event => event.phase)?.phase ?? null;
         return {status: 'available', workflowId, runId, issue, evidenceSource, gateEvidence, candidateSha, pr, requiredJob,
+          phase, executionStatus: row.status ?? null,
+          // 沿用真实交付公共投影的边界：只给出分支与工作树指纹，由页面和所选项目的工作树比对。
+          ...(row.binding && {binding: {branch: row.binding.branch, workspaceFingerprint: row.binding.workspaceFingerprint}}),
           ...(slicePrChild && {slicePrChild, mode, sourceWorkflowId, sourceRunId, sourceSlices, slicePathScope, frozenPaths})};
       });
     },

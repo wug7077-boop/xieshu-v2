@@ -373,6 +373,19 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
       return {pathMode, pathPolicyDigest, publication};
     } finally { await view.close(); }
   };
+  // 路径范围的拒绝以普通失败留在历史：门禁管理据此回读被拒的候选与原因。
+  const scopeRejections = async () => {
+    const view = createLiveDeliverySource({address});
+    try {
+      const {runId} = await handle.describe();
+      return (await view.read(id, runId)).gateEvidence.scopeRejections.map(({activity, candidateSha, reason}) => [activity, candidateSha, reason]);
+    } finally { await view.close(); }
+  };
+  // 各分支都保留原始 Temporal 历史：门禁管理的回读测试与浏览器验收用它做可重复的隔离夹具。
+  const finish = async report => {
+    await json('delivery-history.json', await handle.fetchHistory());
+    return json('report.json', report);
+  };
   if (legacy) {
     // 旧 Run 沿原范围复验原结果：清单外改动在首次推送前被拒。
     assert.equal(pin, undefined);
@@ -385,7 +398,8 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     assert.equal(await remoteHead(), '');
     const evidence = await gateEvidence();
     assert.deepEqual(evidence, {pathMode: null, pathPolicyDigest: null, publication: null});
-    return json('report.json', {status: 'passed', controllerCommit: revision, repository, pathMode: 'legacy', legacyRejected: sha,
+    assert.deepEqual(await scopeRejections(), [['pushInitialCandidate', sha, '变更路径为空、非法或超出受信任 allowlist']]);
+    return finish({status: 'passed', controllerCommit: revision, repository, pathMode: 'legacy', legacyRejected: sha,
       gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: []});
   }
   if (ordinary) assert.equal(pin.version, version);
@@ -418,7 +432,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     assert.equal(evidence.pathMode, 'open');
     assert.equal(evidence.pathPolicyDigest, pin.digest);
     assert.equal(evidence.publication?.activity, 'confirmCreatedPublication');
-    return json('report.json', {status: 'passed', controllerCommit: revision, repository, pathMode: pin.mode, initialHead, published: sha,
+    return finish({status: 'passed', controllerCommit: revision, repository, pathMode: pin.mode, initialHead, published: sha,
       pr: delivered.pr, gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: published});
   }
   if (strict) {
@@ -455,9 +469,10 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     try { assert.deepEqual(reread.operation(repository, id + '-intake').managed.pathPolicy, pin); }
     finally { reread.close(); }
     const evidence = await gateEvidence();
-    // 所选 Run 的当前候选是被拒的返修：回读不到它的发布记录。
+    // 所选 Run 的当前候选是被拒的返修：回读不到它的发布记录，只回读到拒绝它的活动与原因。
     assert.deepEqual(evidence, {pathMode: 'strict', pathPolicyDigest: pin.digest, publication: null});
-    return json('report.json', {status: 'passed', controllerCommit: revision, repository, pathMode: 'strict', allowlist: fixed,
+    assert.deepEqual(await scopeRejections(), [['publishCandidate', outside, '变更路径为空、非法或超出开工时固定的路径白名单']]);
+    return finish({status: 'passed', controllerCommit: revision, repository, pathMode: 'strict', allowlist: fixed,
       editedAllowlist: later.pathPolicy.allowlist, initialHead, published: inside, rejected: outside, pr: reviewed.pr,
       gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: published});
   }

@@ -105,3 +105,19 @@ TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs /tmp/p
 ```
 
 普通工单夹具用已启用的 hook 执行普通 `git commit`，在报告中保存警告、真实 HEAD 和首推前拒绝时的远端分支及写入观察。同一个 SHA 通过原会话回报，再核对发布阻断和反馈回执。工单夹具同时保留原简报、Temporal 历史和传输日志。双切片报告的 `rejectedScopeA` 对应 A 修改 B 的授权路径时的拒绝事件。
+
+## 门禁管理三视图与真实 Run 证据
+
+门禁管理页把原来的单页规则清单拆成交付检查、项目规则和工作树 Hook 三个视图，选择写在地址里，刷新、前进后退与深链接恢复同一项目、Run 和工作树。三个视图共用页面内单一规则索引，覆盖暂存差异检查、本地敏感路径提示、候选推送前敏感路径、路径范围检查、必需 CI 和合并批准；新规则进入索引后按声明显示，不需要专用页面。
+
+交付检查用所选 Run 的 Temporal 证据给出当前阶段和第一条阻断或等待，其余规则仍逐条展开。每条规则分别说明项目当前设置、工单开工时固定的策略与范围、所选 Run 的实际路径模式和发布、CI、批准、合并事件；事件链接指向「真实交付」中同一 Run 的确切事件。签收索引缺少执行事件时显示无证据，不把规则标成通过。项目规则平级列出项目级条目，按规则能力显示操作：只有路径白名单复用已验证的编辑表单，敏感路径规则与例外仍由控制端 CLI 管理。工作树 Hook 只作用于所选树；由 Run 跳到原工作树时，用交付记录里的分支和工作树指纹在本项目工作树列表中唯一核对，核对不到或已清理时保持空选。
+
+复测：
+
+```sh
+npm test
+npm run check:architecture
+node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
+```
+
+`test/fixtures/gate-runs/` 保存三个由 `XIESHU_PATH_POLICY_TRIAL` 场景真实执行得到的 Temporal 历史（普通工单停在等待 CI、严格白名单拒绝、模式引入前的清单拒绝），单测按事件号截断后核对阻断、等待、通过和不适用状态。重新生成方法见该目录的 README。浏览器验收使用一台独立宿主（`--profile observe --precommit --gate-diagnostics`）和真实只读 Temporal，复测了已合并 Run、运行中 Run、项目规则展开、从 Run 跳转原工作树、深链接、跨项目切换、420px 窄屏和规则逐条展开，39 项检查无页面错误。真实记录里 #63、#61、#55 三个 Run 的绑定各唯一匹配一棵工作树，已合并的 #42 工作树已清理，跳转后说明原因并保持空选。另把 `api/precommit-worktree` 的 GET 人为延迟 1.2 秒，验证「查看原工作树 Hook → 立即切项目规则 → 后退两次」后视图与焦点停在交付检查，不会被慢响应拉回 Hook。证据在共享 Git 目录 `issue-63-gate-views-evidence/browser/steps.json` 与 `steps-cleaned.json`。

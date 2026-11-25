@@ -14,6 +14,7 @@ import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
+import { stages } from '../packages/precommit-workbench/client/gate-rules.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/gate-diagnostics/';
@@ -112,10 +113,10 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.deepEqual(ids.toSorted(), ['allowed-paths', 'failing-gate', 'fixture-gate', 'sensitive-path', 'staged-diff']);
   assert.equal(catalog.gates.find(gate => gate.id === 'fixture-gate').status, 'ready');
   assert.deepEqual(catalog.timings, {commit: '提交前', publish: '候选推送前', merge: '合并前'});
+  // 门禁管理页的规则索引与诊断目录使用同一组时机名称。
   const management = await readFile(new URL('../packages/precommit-workbench/client/index.html', import.meta.url), 'utf8');
-  const headings = [...management.matchAll(/<h2 id="(?:commit|push|merge)-stage">([^<]+)/g)]
-    .map(([, heading]) => heading.trim());
-  assert.deepEqual(headings, Object.values(catalog.timings));
+  assert.match(management, /role="tablist"[^>]*aria-label="门禁管理视图"/);
+  assert.deepEqual(stages, catalog.timings);
   const allowed = catalog.gates.find(gate => gate.id === 'allowed-paths');
   assert.equal(allowed.name, 'Allowed Paths · 路径范围检查');
   assert.equal(allowed.status, 'pending');

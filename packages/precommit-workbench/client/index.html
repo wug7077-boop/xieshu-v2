@@ -14,50 +14,69 @@
       <header class="wb-head">
         <div>
           <h1>门禁管理</h1>
-          <p>查看门禁何时执行、会拦截什么，以及哪些结果已有证据。</p>
+          <p>按交付 Run、接入项目和工作树查看全部门禁：何时执行、会拦截什么，以及哪些结果已有证据。</p>
         </div>
+        <label class="select-field">接入项目
+          <select id="precommit-repository" class="field" disabled><option value="">选择项目</option></select>
+        </label>
       </header>
+      <p class="notice" role="status" id="project-notice"></p>
 
-      <div class="check-panel selection">
-        <div class="actions">
-          <label>接入项目 <select id="precommit-repository" disabled><option value="">选择项目</option></select></label>
-          <label>本地工作树 <select id="precommit-identity" disabled><option value="">选择工作树</option></select></label>
-          <label>工单 / 交付 Run <select id="gate-task" disabled><option value="">选择工单或 Run</option></select></label>
+      <nav class="gate-tabs" role="tablist" aria-label="门禁管理视图">
+        <button type="button" role="tab" id="tab-delivery" data-view="delivery" aria-controls="view-delivery" aria-selected="true">交付检查</button>
+        <button type="button" role="tab" id="tab-project" data-view="project" aria-controls="view-project" aria-selected="false" tabindex="-1">项目规则</button>
+        <button type="button" role="tab" id="tab-hook" data-view="hook" aria-controls="view-hook" aria-selected="false" tabindex="-1">工作树 Hook</button>
+      </nav>
+
+      <section id="view-delivery" role="tabpanel" aria-labelledby="tab-delivery">
+        <div class="title-row">
+          <h2>交付状态</h2>
+          <label class="select-field">工单 / 交付 Run
+            <select id="gate-task" class="field" disabled><option value="">选择工单或 Run</option></select>
+          </label>
         </div>
-        <p class="notice" role="status" id="project-notice"></p>
         <p class="notice" role="status" id="task-notice"></p>
-      </div>
-
-      <section class="check-panel stage" aria-labelledby="commit-stage">
-        <header class="stage-head">
-          <span class="stage-mark" aria-hidden="true">&gt;_</span>
-          <h2 id="commit-stage">提交前 <small>本地 <code>git commit</code></small></h2>
-        </header>
-        <details id="precommit-worktree">
-          <summary>管理工作树 Hook</summary>
-          <dl class="properties" id="precommit-report" hidden>
-            <div><dt>注册检查</dt><dd id="precommit-check"></dd></div>
-            <div><dt>配置意图</dt><dd id="precommit-intended"></dd></div>
-            <div><dt>实际状态</dt><dd id="precommit-effective"></dd></div>
-          </dl>
-          <div class="actions">
-            <button type="button" class="btn" data-precommit-action="status" disabled>刷新状态</button>
-            <button type="button" class="btn" data-precommit-action="enable" disabled>启用检查</button>
-            <button type="button" class="btn" data-precommit-action="disable" disabled>禁用检查</button>
-            <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载检查</button>
+        <article class="card recap" aria-labelledby="recap-title">
+          <div class="row">
+            <span id="recap-phase" class="pill"></span>
+            <h3 id="recap-title"></h3>
           </div>
-        </details>
-        <p class="notice" role="status" id="precommit-notice"></p>
-        <div class="rules" id="commit-rules"></div>
+          <p id="recap-reason"></p>
+          <p id="recap-others" class="recap-others"></p>
+          <dl class="facts" id="recap-facts" hidden>
+            <div><dt>交付 Run</dt><dd id="recap-run"></dd></div>
+            <div><dt>原工作树</dt><dd id="recap-tree"></dd></div>
+            <div><dt>候选 SHA</dt><dd><code id="recap-sha"></code></dd></div>
+            <div><dt>PR</dt><dd id="recap-pr"></dd></div>
+            <div><dt>策略记录</dt><dd id="recap-policy"></dd></div>
+          </dl>
+          <div class="recap-actions" id="recap-actions">
+            <button type="button" class="btn primary" id="recap-event" aria-expanded="false" aria-controls="recap-event-box"></button>
+            <button type="button" class="btn" id="recap-jump">查看原工作树 Hook</button>
+          </div>
+          <div class="recap-event" id="recap-event-box" hidden>
+            <h4 id="recap-event-title"></h4>
+            <p id="recap-event-detail"></p>
+            <p id="recap-event-next" class="muted"></p>
+            <p id="recap-event-link"></p>
+          </div>
+        </article>
+        <section class="card rules" aria-label="全部门禁">
+          <div class="rules-head rule-columns"><span>执行时机</span><span>门禁</span><span>本次结果</span></div>
+          <div id="delivery-rules"></div>
+        </section>
       </section>
-      <section class="check-panel stage" aria-labelledby="push-stage">
-        <header class="stage-head">
-          <span class="stage-mark" aria-hidden="true">↑</span>
-          <h2 id="push-stage">候选推送前 <small>协枢发布候选</small></h2>
-        </header>
-        <div class="rules" id="push-rules"></div>
-        <details id="gate-allowlist">
-          <summary>管理项目路径白名单</summary>
+
+      <section id="view-project" role="tabpanel" aria-labelledby="tab-project" hidden>
+        <div class="title-row">
+          <h2>项目规则</h2>
+          <span class="pill">用于之后登记的新普通工单</span>
+        </div>
+        <section class="card rules" aria-label="项目级门禁">
+          <div class="rules-head rule-columns"><span>执行时机</span><span>门禁</span><span>当前配置</span></div>
+          <div id="project-rules"></div>
+        </section>
+        <div id="gate-allowlist-editor" hidden>
           <p class="notice">按接入项目保存，无需选择工作树。每行一个仓库内的精确相对文件路径，可以列出工单要新增的文件。保存后只影响之后登记的新普通工单：候选在推送前核对，本地提交不受影响。</p>
           <label class="allowlist-editor">路径白名单
             <textarea id="gate-allowlist-paths" rows="10" spellcheck="false" placeholder="src/main.mjs&#10;test/main.test.mjs"></textarea>
@@ -67,14 +86,41 @@
             <button type="button" class="btn" data-gate-allowlist="save" disabled>保存白名单</button>
           </div>
           <p class="notice" role="status" id="gate-allowlist-notice"></p>
-        </details>
+        </div>
       </section>
-      <section class="check-panel stage" aria-labelledby="merge-stage">
-        <header class="stage-head">
-          <span class="stage-mark" aria-hidden="true">↪</span>
-          <h2 id="merge-stage">合并前 <small>GitHub 检查与操作员批准</small></h2>
-        </header>
-        <div class="rules" id="merge-rules"></div>
+
+      <section id="view-hook" role="tabpanel" aria-labelledby="tab-hook" hidden>
+        <div class="title-row">
+          <h2>工作树 Hook</h2>
+          <label class="select-field">本地工作树
+            <select id="precommit-identity" class="field" disabled><option value="">选择工作树</option></select>
+          </label>
+        </div>
+        <article class="card hook-card">
+          <div class="row">
+            <h3>暂存差异检查</h3>
+            <span id="precommit-effective" class="pill"></span>
+          </div>
+          <dl class="properties">
+            <div><dt>工作树</dt><dd id="precommit-tree"></dd></div>
+            <div><dt>关联工单</dt><dd id="precommit-issue"></dd></div>
+            <div><dt>注册检查</dt><dd id="precommit-check"></dd></div>
+            <div><dt>配置意图</dt><dd id="precommit-intended"></dd></div>
+            <div><dt>执行时机</dt><dd>当前工作树运行 <code>git commit</code> 时</dd></div>
+            <div><dt>处理方式</dt><dd>暂存差异异常阻断提交，敏感路径命中只提示。</dd></div>
+          </dl>
+          <div class="actions">
+            <button type="button" class="btn" data-precommit-action="status" disabled>刷新状态</button>
+            <button type="button" class="btn" data-precommit-action="enable" disabled>启用检查</button>
+            <button type="button" class="btn" data-precommit-action="disable" disabled>禁用检查</button>
+            <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载检查</button>
+          </div>
+          <p class="notice" role="status" id="precommit-notice"></p>
+        </article>
+        <section class="card rules" aria-label="工作树级门禁">
+          <div class="rules-head rule-columns"><span>执行时机</span><span>门禁</span><span>工作树状态</span></div>
+          <div id="hook-rules"></div>
+        </section>
       </section>
     </main>
   </body>
