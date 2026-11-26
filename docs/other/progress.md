@@ -2,6 +2,14 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## Issue 定稿与候选验收 · #65 真实单工作树试点 · 2026-11-26
+
+工单定稿指引、只读初判提示词和逐项验收表已随 PR #69 合入（`4c03e80eef5881256857926ad11e97b25ed9c117`）。随后用独立工单 #70 验证从准入到合并的流程。在本仓启用 `issue-policy required` 后，预览和登记得到相同的任务卡，登记版本为 `1f64de6997f9e82c6dc033ff739e45d1b2e35a180e54cd6f93a4e7041f4d0a97`。Orca 会话 `9e23562b-67bf-4e77-b51e-c48b6abcd9e2` 的首条简报含方案正文，末条回报按 AC1–AC3 列出候选、结果及证据。工单快照未附独立方案文件。[流程 PR #69](https://github.com/wug7077-boop/xieshu-v2/pull/69) · [试点工单 #70](https://github.com/wug7077-boop/xieshu-v2/issues/70)
+
+原始冒烟中，两种跨包私有导入都通过了架构检查。在最终候选 `471b1e3c78c71d13b670c31563b30b153a4c908c` 上独立复跑，包名私有子路径触发 `no-unresolved-imports`，跨包相对路径触发 `workspace-package-exports-only`，两次均退出 1。撤销注入后退出 0。最初调研有 16 条未解析依赖，开工基线实测 19 条，最终候选为 0。GitHub 的交付检查和迭代试验均通过。[原始反例](../../.scratch/issue-acceptance-evidence/research/standing-guide-rehearsal.md) · [候选复核表](https://github.com/wug7077-boop/xieshu-v2/pull/72#issuecomment-7181174430) · [交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45744747768) · [迭代试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45744747732)
+
+Temporal Workflow `issue-70-79e460ad11d5e726efa62545` 的事件 1811、1916、1923、1926、1932、1937 分别记录候选、检查、批准、合并前复查、合并和终态。批准记录 `approve-issue-70-pr72-471b1e3` 绑定本仓、PR #72 和上述完整候选，来源为 `operator-authorized-coordinator`。GitHub 合并提交 `5b87020ec9f58fd5a7bf1618171256804508f491` 与 Workflow 回执一致。本地原件位于 `~/.local/state/xieshu/v2-issue-65-process-01/`。操作员在 2026-11-26 01:21（北京时间）的协调会话中授权协调者决定是否合并已通过验证的候选（会话 `72ec69bb-80aa-49a1-85cb-845feb5632a0`，第 174 条）。上述批准记录保存了这次授权实际对应的 PR 和候选。归档中尚缺批准当时的门禁管理页与真实交付页留证。[试点 PR #72](https://github.com/wug7077-boop/xieshu-v2/pull/72) · [父工单结项记录](https://github.com/wug7077-boop/xieshu-v2/issues/65#issuecomment-7181299320)
+
 ## 门禁管理三视图 · Issue #63 · 本地候选验收
 
 门禁管理页改为交付检查、项目规则和工作树 Hook 三个视图，共用项目、交付 Run 与工作树的地址参数；刷新、前进后退和深链接恢复同一选择。交付检查按所选 Run 的 Temporal 证据先给当前阶段与第一条阻断或等待，再按执行时机列出暂存差异检查、本地敏感路径提示、敏感路径门禁、路径范围检查、必需 CI 和合并批准。每条规则用原 Run 的命中路径、候选与基线 SHA、CI 检查名和事件号说明结果，事件链接指向「真实交付」中同一 Run 的确切事件；签收索引缺少执行事件时显示无证据，不标通过。项目规则平级展示当前配置，只有路径白名单保留编辑入口。工作树 Hook 只作用于所选工作树，由 Run 跳转时按交付记录中的分支与工作树指纹在项目工作树列表中唯一核对，核对不到或已清理时保持空选。项目当前设置与已登记工单的固定策略分开显示。
