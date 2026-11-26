@@ -85,14 +85,25 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         .run(record.id, record.scope ?? 'global', JSON.stringify(record));
     },
     clarificationTopic(repo, topic) {
+      if (readOnly && !hasTable('clarification_topics')) return null;
       return decode(db.prepare('SELECT data FROM clarification_topics WHERE repository=? AND topic=?').get(repositoryKey(repo), topic));
+    },
+    clarificationTopics(repo) {
+      if (readOnly && !hasTable('clarification_topics')) return [];
+      return db.prepare('SELECT data FROM clarification_topics WHERE repository=? ORDER BY topic')
+        .all(repositoryKey(repo)).map(decode);
     },
     putClarificationTopic(record) {
       db.prepare('INSERT OR REPLACE INTO clarification_topics VALUES(?,?,?)')
         .run(repositoryKey(record.repository), record.topic, JSON.stringify(record));
     },
     investigationDecision(id) {
+      if (readOnly && !hasTable('investigation_decisions')) return null;
       return decode(db.prepare('SELECT data FROM investigation_decisions WHERE decision_id=?').get(id));
+    },
+    investigationDecisions() {
+      if (readOnly && !hasTable('investigation_decisions')) return [];
+      return db.prepare('SELECT data FROM investigation_decisions ORDER BY decision_id').all().map(decode);
     },
     putInvestigationDecision(record) {
       db.prepare('INSERT OR REPLACE INTO investigation_decisions VALUES(?,?)').run(record.decisionId, JSON.stringify(record));

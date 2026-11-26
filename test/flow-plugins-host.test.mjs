@@ -47,6 +47,11 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   for (const asset of ['shell.css', 'flow-plugins.css', 'flow-plugins.js']) {
     const res = await fetch(origin + mount + asset);
     assert.equal(res.status, 200, asset);
+    if (asset === 'flow-plugins.js') {
+      const js = await res.text();
+      assert.match(js, /生效方式/);
+      assert.match(js, /plugin\.mechanism/);
+    }
   }
 
   // Listing does not create the SQLite registry before any write.

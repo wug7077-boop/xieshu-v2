@@ -19,6 +19,21 @@ dirname(XIESHU_PROJECT_STATE)/clarification-authorities/owner/repo.pub
 
 例如仓库 `acme/service` 对应 `clarification-authorities/acme/service.pub`。按仓库实际部署保护状态目录与私钥权限。
 
+### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
+
+本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。其他已登记仓库可通过以下命令在目标工作树根目录安装、查看或卸载三端会话 Hook：
+
+```sh
+npm run --silent project -- clarification-hooks install /path/to/target-repo
+npm run --silent project -- clarification-hooks status /path/to/target-repo
+npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
+```
+
+Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不创建数据库）：
+
+- 仓库已登记且启用 `requirement-clarification` 时，向主协调会话自动注入 `grilling` 指引、在途未结项主题与 `clarification open/save` 命令，无需人工提醒或模型自行查开关；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
+- 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
+
 ## A：保存和回读草稿
 
 CLI 的主题参数是小写 slug。首次打开：
