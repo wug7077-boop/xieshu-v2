@@ -104,7 +104,8 @@ async function trial() {
   await git(checkout, 'update-ref', 'refs/remotes/origin/main', initialHead);
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
-  const managed = Boolean(pathTrial) || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
+  const managed = Boolean(pathTrial) || revisionTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -148,6 +149,7 @@ async function trial() {
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
   if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address});
+  if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry, address});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
   assert.notEqual(empty.exitCode, 0);
@@ -304,6 +306,127 @@ async function trial() {
     workspaceIdentity: input.workspaceIdentity, branch: input.branch, sessionId: input.sessionId, initialHead, advancedHead,
     creates: 1, sessions: 1, pr: delivered.pr, candidateSha: delivered.sha, createPullRequests: 1, phaseAfterPublication: delivered.phase, initialReadCheckpointEvent: String(initialHistory.events.find(event => event.activityTaskCompletedEventAttributes).eventId), temporalStartEvent: String(startEvent.eventId), precondition: 'native create applied; response held until both original CLI process groups were killed' };
   await Promise.all([json('report.json', evidence), json('parent-history.json', parentHistory), json('delivery-history.json', history), json('transport.json', ledger)]);
+  console.log(JSON.stringify(evidence));
+}
+
+async function runRevisionTrial({launch, project, client, revision, registry, address}) {
+  const body = criterion =>
+    '## Problem Statement\nKeep the original intake\n## Implementation Decisions\nChange example.mjs only\n' +
+    '## Testing Decisions\n- AC1: ' + criterion + '\n## Solution\nUse the existing adapter';
+  const operationId = issueTaskId(repository, 17) + '-intake';
+  const noSideEffects = async () => {
+    const store = openProjectStore(registry, {readOnly: true});
+    try { assert.deepEqual(store.operations(repository), []); }
+    finally { store.close(); }
+    assert.deepEqual(await executions(client), []);
+    const rows = await trace();
+    assert.deepEqual(rows.filter(row => ['create-request', 'tree-and-session-created', 'agent-launch-request'].includes(row.action)), []);
+  };
+
+  const originalCriterion = '失败';
+  const revisedCriterion = '告警';
+  const newerCriterion = '已更新验收';
+  await writeFile(path.join(root, 'issue-body.md'), body(originalCriterion));
+  const policy = await project('revision-policy-off.json', 'issue-policy', repository, 'off');
+  assert.equal(policy.issuePolicy, 'off');
+  const enabled = await project('revision-plugin-on.json', 'flow-plugins', 'enable', 'issue-revision-admission', '--repository', repository);
+  assert.equal(enabled.enabled, true);
+
+  const missing = launch(17, 'revision-missing-approval.log');
+  await until('missing approval refusal', () => missing.exitCode !== null, 30_000);
+  assert.notEqual(missing.exitCode, 0);
+  assert.match(await readFile(path.join(output, 'revision-missing-approval.log'), 'utf8'), /缺少批准/);
+  assert.equal(await project('revision-readback-missing.json', 'issue-readback', repository, '17'), null);
+  await noSideEffects();
+
+  const originalPreview = await project('revision-preview-original.json', 'issue-preview', repository, '17');
+  assert.equal(originalPreview.status, 'ready');
+  const originalApproval = await project('revision-approval-original.json', 'issue-approve', repository, '17', originalPreview.card.revision, 'revision-original');
+  assert.equal(originalApproval.revision, originalPreview.card.revision);
+  await writeFile(path.join(root, 'issue-body.md'), body(revisedCriterion));
+  const revisedPreview = await project('revision-preview-revised-ac1.json', 'issue-preview', repository, '17');
+  assert.equal(revisedPreview.status, 'ready');
+  const difference = await project('revision-diff-stale.json', 'issue-diff', repository, '17');
+  assert.equal(difference.status, 'changed');
+  assert.deepEqual(difference.differences, [
+    {field: 'acceptance', approved: originalPreview.card.acceptance, current: revisedPreview.card.acceptance},
+    {field: 'acceptanceItems.AC1', approved: '失败', current: '告警'},
+    {field: 'revision', approved: originalPreview.card.revision, current: revisedPreview.card.revision},
+  ]);
+  const stale = launch(17, 'revision-stale-approval.log');
+  await until('stale approval refusal', () => stale.exitCode !== null, 30_000);
+  assert.notEqual(stale.exitCode, 0);
+  assert.match(await readFile(path.join(output, 'revision-stale-approval.log'), 'utf8'), /工单定稿核对失败/);
+  await noSideEffects();
+
+  const approvedPreview = revisedPreview;
+  assert.equal(approvedPreview.status, 'ready');
+  const approval = await project('revision-approval-current.json', 'issue-approve', repository, '17', approvedPreview.card.revision, 'revision-current');
+  assert.equal(approval.revision, approvedPreview.card.revision);
+  assert.deepEqual(await project('revision-readback-approved.json', 'issue-readback', repository, '17'), approval);
+  assert.equal(approvedPreview.card.acceptanceItems.AC1, '告警');
+
+  const first = launch(17, 'revision-first.log');
+  await until('revision trial worktree and session', async () => (await trace()).some(row => row.action === 'tree-and-session-created'));
+  const originalBinding = await until('revision trial registration binding',
+    () => cliBinding('revision-first.log', row => row.registration === operationId));
+  const intake = (await executions(client)).find(row => row.id === operationId && row.type === 'issueTaskIntake');
+  assert.ok(intake, 'the pinned issue card should be present in the real intake Workflow');
+  const intakeHistory = await client.workflow.getHandle(intake.id, intake.runId).fetchHistory();
+  const intakeInput = JSON.parse(Buffer.from(intakeHistory.events[0].workflowExecutionStartedEventAttributes.input.payloads[0].data).toString());
+  assert.equal(intakeInput.issueCard.revision, approvedPreview.card.revision);
+  assert.deepEqual(intakeInput.issueCard, approvedPreview.card);
+
+  await killGroup(first);
+  await writeFile(path.join(root, 'issue-body.md'), body(newerCriterion));
+  const newerPreview = await project('revision-preview-newer.json', 'issue-preview', repository, '17');
+  const newerApproval = await project('revision-approval-newer.json', 'issue-approve', repository, '17', newerPreview.card.revision, 'revision-newer');
+  assert.notEqual(newerApproval.revision, approval.revision);
+  assert.equal((await project('revision-plugin-off.json', 'flow-plugins', 'disable', 'issue-revision-admission', '--repository', repository)).enabled, false);
+  assert.equal((await project('revision-plugin-reenabled.json', 'flow-plugins', 'enable', 'issue-revision-admission', '--repository', repository)).enabled, true);
+
+  await rm(path.join(root, 'hold-response'));
+  launch(17, 'revision-resumed.log');
+  const resumed = await until('resumed original registration binding',
+    () => cliBinding('revision-resumed.log', row => row.registration === operationId));
+  assert.equal(resumed.workflowId, originalBinding.workflowId);
+  const resumedIntake = (await executions(client)).find(row => row.id === operationId && row.type === 'issueTaskIntake');
+  assert.ok(resumedIntake);
+  assert.equal(resumedIntake.runId, intake.runId);
+  const reservationStore = openProjectStore(registry, {readOnly: true});
+  let reservation;
+  try { reservation = reservationStore.operation(repository, operationId); }
+  finally { reservationStore.close(); }
+  assert.equal(reservation.state, 'reserved');
+  assert.deepEqual(reservation.intakeRequest.issueCard, approvedPreview.card);
+  const {createLiveDeliverySource} = await import('../../packages/experiment-records/src/live-deliveries.mjs');
+  const view = createLiveDeliverySource({address});
+  let eventOne;
+  try {
+    eventOne = await view.event(intakeInput.workflowId, '1', intake.runId);
+    assert.equal(eventOne.fields.issueRevision, approvedPreview.card.revision);
+  } finally { await view.close(); }
+  const ref = JSON.parse(await readFile(path.join(root, 'external-receipt.json'), 'utf8'));
+  assert.ok(ref.prompt.includes(approvedPreview.card.revision));
+  assert.ok(ref.prompt.includes('AC1: 告警'));
+  assert.doesNotMatch(ref.prompt, /AC1: 已更新验收/);
+  const rows = await trace();
+  assert.equal(rows.filter(row => row.action === 'create-request').length, 1);
+  assert.equal(rows.filter(row => row.action === 'tree-and-session-created').length, 1);
+  const evidence = {status: 'passed', controllerCommit: revision, repository, issue: 17,
+    issuePolicy: 'off', repositoryPlugin: 'enabled', deniedBeforeReservation: ['缺少批准', 'AC1 失败→告警'],
+    noSideEffectsOnDenial: true, approvedRevision: approval.revision, newerRevision: newerApproval.revision,
+    reservation: {id: operationId, state: reservation.state, issueRevision: reservation.intakeRequest.issueCard.revision},
+    workflowId: intake.id, runId: intake.runId, resumedRunId: resumedIntake.runId,
+    event1: eventOne, originalRevisionRetainedAfterApprovalAndPluginToggle: true,
+    creates: rows.filter(row => row.action === 'create-request').length,
+    sessions: rows.filter(row => row.action === 'tree-and-session-created').length};
+  await json('revision-original-brief.json', {revision: approvedPreview.card.revision, prompt: ref.prompt});
+  await json('revision-intake-input.json', intakeInput);
+  await json('revision-reservation.json', reservation);
+  await json('revision-event-1.json', eventOne);
+  await json('transport.json', rows);
+  await json('report.json', evidence);
   console.log(JSON.stringify(evidence));
 }
 

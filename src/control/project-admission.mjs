@@ -2,6 +2,9 @@ import { existsSync } from 'node:fs';
 import { bindPathPolicy } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
+import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
+import { assertApprovedIssueCard } from './issue-approval.mjs';
+import { readIssueForIntake } from './issue-admission.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 function pinned(project) {
@@ -22,7 +25,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
-export async function admitProjectTask(profile, operation, {filename, health = projectHealth, issueMode,
+async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
   onboardPlan, legacyIntake = false, address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
@@ -61,10 +64,14 @@ export async function admitProjectTask(profile, operation, {filename, health = p
     const current = registered();
     if (!current) return undefined;
     const previous = known(current);
-    if (previous) return previous.managed;
+    if (previous) return previous;
     if (!canStart(current)) {
       throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
     }
+    const initialMode = issueModeFor(profile, current);
+    const firstIssue = operation.type === 'issueTaskIntake' && !existingIntake;
+    const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
+    const request = intake && await intake();
     const snapshot = governance ? null : await health(current);
     const result = store.transaction(() => {
       const updated = registered();
@@ -72,7 +79,14 @@ export async function admitProjectTask(profile, operation, {filename, health = p
         throw new Error('检查期间已登记项目发生变化');
       }
       const previous = known(updated);
-      if (previous) return previous.managed;
+      if (previous) return previous;
+      if (intake && initialMode !== issueModeFor(profile, updated)) {
+        throw new Error('工单准入设置已变化，请重新开工');
+      }
+      if (firstIssue && revisionEnabled !== isIssueRevisionAdmissionEnabled(store, repository)) {
+        throw new Error('工单定稿核对设置已变化，请重新开工');
+      }
+      if (revisionEnabled) assertApprovedIssueCard(store, repository, request?.issue, request?.issueCard);
       if (snapshot) store.put({...updated, health: snapshot});
       const blocked = snapshot?.checks.find(item => isReadinessBlocker(item) &&
         (operation.type !== 'writer' || item.name !== 'Temporal'));
@@ -86,13 +100,53 @@ export async function admitProjectTask(profile, operation, {filename, health = p
           updated.pathPolicy ?? {rules: [], exceptions: []},
           updated.pathAllowlist?.enabled ? {mode: 'strict', paths: updated.pathAllowlist.paths} : {mode: 'open'});
       }
-      store.putOperation(repository, {...operation, repository, managed, address, profileDigest: expectedDigest,
-        onboardPlan: current.onboardPlan, state: 'reserved'});
-      return managed;
+      const reservation = {...operation, repository, managed, address, profileDigest: expectedDigest,
+        onboardPlan: current.onboardPlan, state: 'reserved'};
+      if (request) {
+        reservation.intakeRequest = {...request, pathPolicyDigest: managed.pathPolicy.digest, pathMode: managed.pathPolicy.mode};
+      }
+      store.putOperation(repository, reservation);
+      return reservation;
     });
     if (result.blocked) throw new Error(result.blocked);
     return result;
   } finally { store.close(); }
+}
+
+export async function admitProjectTask(profile, operation, options) {
+  return (await reserveProjectTask(profile, operation, options))?.managed;
+}
+
+/** A managed first start commits the exact Temporal input alongside its operation key.
+ * A lost start receipt or a competing starter therefore needs no new GitHub observation. */
+export async function reserveIssueIntake(project, binding, {readIssue = readIssueForIntake, ...options} = {}) {
+  const id = binding.workflowId + '-intake';
+  const operation = {id, workflowId: id, type: 'issueTaskIntake'};
+  async function prepare(mode) {
+    const {observed, card} = await readIssue(project, binding.issue, {mode});
+    return {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
+  }
+  const reserve = () => reserveProjectTask(project, operation, {...options, intake: () => prepare('required')});
+  let reservation = await reserve();
+  if (!reservation) {
+    const request = await prepare(project.issueAdmission);
+    // Enrollment can finish while an unmanaged Issue is being read.
+    reservation = await reserve();
+    if (!reservation) return {request};
+  }
+  const managed = reservation?.managed;
+  if (reservation?.intakeRequest) {
+    const request = reservation.intakeRequest;
+    if (!Object.keys(binding).every(key => request[key] === binding[key])) {
+      throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
+    }
+    return {managed, request};
+  }
+  // Reservations made before intake snapshots existed retain their original admission behavior.
+  const mode = managed?.pathPolicy ? 'required' : await projectIssueMode(project, options);
+  const request = await prepare(mode);
+  if (managed?.pathPolicy) Object.assign(request, {pathPolicyDigest: managed.pathPolicy.digest, pathMode: managed.pathPolicy.mode});
+  return {managed, request};
 }
 
 export async function finishProjectWriter(profile, id) {

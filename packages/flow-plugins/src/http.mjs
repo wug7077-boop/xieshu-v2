@@ -34,14 +34,31 @@ export function createHandler(origin, controller, navigation) {
       }
       const route = pathname.slice(mount.length + 1);
       if (route === 'api/plugins') {
-        if (search) return json(400, { error: '流程插件接口不接受查询参数' });
-        if (read) return json(200, await controller.list());
+        const query = new URLSearchParams(search);
+        const repositories = query.getAll('repository');
+        if ([...query.keys()].some(key => key !== 'repository') || repositories.length > 1) {
+          return json(400, { error: '流程插件接口仅接受一个 repository 参数' });
+        }
+        const repository = repositories[0];
+        if (repository !== undefined && !repository) {
+          return json(400, { error: '仓库须为 owner/repo' });
+        }
+        if (read) return json(200, await controller.list(repository));
+        if (search) return json(400, { error: '切换插件时请在请求正文指定 repository' });
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'GET, HEAD, POST');
           return json(405, { error: '不支持该操作' });
         }
         const body = await readCommand(req, origin);
         return json(200, await controller.toggle(body));
+      }
+      if (route === 'api/repositories') {
+        if (search) return json(400, { error: '仓库列表接口不接受查询参数' });
+        if (!read) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return json(405, { error: '此入口仅供读取' });
+        }
+        return json(200, { repositories: await controller.repositories() });
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');

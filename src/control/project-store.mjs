@@ -31,6 +31,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       PRIMARY KEY(repository,id));
     CREATE TABLE IF NOT EXISTS flow_plugins(id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(id,scope));
+    CREATE TABLE IF NOT EXISTS issue_approval_decisions(decision_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
+      issue INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS issue_approvals(repository TEXT NOT NULL, issue INTEGER NOT NULL,
+      decision_id TEXT NOT NULL, PRIMARY KEY(repository,issue));
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
@@ -76,6 +80,33 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     putFlowPlugin(record) {
       db.prepare('INSERT OR REPLACE INTO flow_plugins VALUES(?,?,?)')
         .run(record.id, record.scope ?? 'global', JSON.stringify(record));
+    },
+    issueApproval(repo, issue) {
+      if (readOnly && !hasTable('issue_approvals')) return null;
+      const row = db.prepare(`SELECT d.data FROM issue_approvals a JOIN issue_approval_decisions d
+        ON d.decision_id=a.decision_id WHERE a.repository=? AND a.issue=?`).get(repositoryKey(repo), issue);
+      return row ? JSON.parse(row.data) : null;
+    },
+    issueApprovalDecision(id) {
+      if (readOnly && !hasTable('issue_approval_decisions')) return null;
+      return decode(db.prepare('SELECT data FROM issue_approval_decisions WHERE decision_id=?').get(id));
+    },
+    putIssueApprovalDecision(decision, expectedDecisionId) {
+      const repo = repositoryKey(decision.repository);
+      const current = db.prepare('SELECT decision_id FROM issue_approvals WHERE repository=? AND issue=?').get(repo, decision.issue)?.decision_id ?? null;
+      const previous = db.prepare('SELECT data FROM issue_approval_decisions WHERE decision_id=?').get(decision.decisionId);
+      if (previous) {
+        const saved = JSON.parse(previous.data);
+        const {decidedAt: _savedAt, ...savedPayload} = saved;
+        const {decidedAt: _newAt, ...newPayload} = decision;
+        if (JSON.stringify(savedPayload) !== JSON.stringify(newPayload)) throw new Error('决定 ID 已用于不同的仓库、工单或版本');
+        return saved;
+      }
+      if (current !== expectedDecisionId) throw new Error('读取期间已有更新的批准决定，请重新预览');
+      db.prepare('INSERT INTO issue_approval_decisions VALUES(?,?,?,?)')
+        .run(decision.decisionId, repo, decision.issue, JSON.stringify(decision));
+      db.prepare('INSERT OR REPLACE INTO issue_approvals VALUES(?,?,?)').run(repo, decision.issue, decision.decisionId);
+      return decision;
     },
   };
 }

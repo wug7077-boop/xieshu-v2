@@ -4,7 +4,7 @@ import { observeIssue, openIssue } from '../github/api.mjs';
 import { readRepoFile } from '../github/project-remote.mjs';
 
 export async function prepareIssueCard(repository, number, observed, request) {
-  const card = issueCard(repository, number, observed);
+  const card = issueCard(repository.toLowerCase(), number, observed);
   if (card.document) {
     const {path, commit} = card.document;
     const file = await readRepoFile(repository, path, commit, request)

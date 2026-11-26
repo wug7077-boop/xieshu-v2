@@ -11,10 +11,9 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
 import { readProject } from './read-project.mjs';
-import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
+import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
-import { prepareIssueCard, readIssueForIntake } from './issue-admission.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 
 async function findRegistration(client, id) {
@@ -28,22 +27,18 @@ async function findRegistration(client, id) {
   }
 }
 
-async function register(client, binding, project, admit) {
+export async function registerIssueTask(client, binding, project, options = {}) {
   const id = binding.workflowId + '-intake';
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
   let resumed = true;
   let managed;
   if (!handle) {
-    const mode = await projectIssueMode(project);
-    const {observed, card: admittedCard} = await readIssueForIntake(project, binding.issue, {mode});
-    managed = await admit(mode);
-    const {digest: pathPolicyDigest, mode: pathMode} = managed?.pathPolicy ?? {};
-    const card = admittedCard ?? (pathPolicyDigest && await prepareIssueCard(project.repository, binding.issue, observed));
+    const reserved = await reserveIssueIntake(project, binding, options);
+    managed = reserved.managed;
     try {
       const started = await client.workflow.start('issueTaskIntake', {
-        workflowId: id, taskQueue, args: [{...binding, issueTitle: observed.title, ...(card && {issueCard: card}),
-          ...(pathPolicyDigest && {pathPolicyDigest}), ...(pathMode && {pathMode})}],
+        workflowId: id, taskQueue, args: [reserved.request],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
       handle = client.workflow.getHandle(id, started.firstExecutionRunId);
@@ -66,7 +61,8 @@ async function register(client, binding, project, admit) {
       !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
-  if (resumed) managed = await admit(undefined, request.pathPolicyDigest === undefined);
+  if (resumed) managed = await admitProjectTask(project, {id, workflowId: id, type: 'issueTaskIntake'},
+    {...options, existingIntake: true, legacyIntake: request.pathPolicyDigest === undefined});
   if (request.pathPolicyDigest !== managed?.pathPolicy?.digest || request.pathMode !== managed?.pathPolicy?.mode) {
     throw new Error('工单路径门禁与原登记版本不符');
   }
@@ -130,8 +126,6 @@ export async function runIssueTask(issue, filename) {
   const profilePath = await realpath(filename);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
-  const intakeId = workflowId + '-intake';
-  const admit = (issueMode, legacyIntake) => admitProjectTask(project, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake'}, {issueMode, legacyIntake});
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
   const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,
@@ -141,7 +135,7 @@ export async function runIssueTask(issue, filename) {
   let native;
   try {
     const client = new Client({connection});
-    const {handle, request, taskQueue, resumed, runId, managed} = await register(client, binding, project, admit);
+    const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project);
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));

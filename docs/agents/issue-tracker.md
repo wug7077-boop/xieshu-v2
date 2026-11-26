@@ -21,6 +21,16 @@
 3. **查证。** 读代码、测试、配置或文档能确认的事实，由子 Agent 当场查清并附 `路径:行号`，不反问维护者。需要实跑基线测试、改代码构造最小复现或跨模型独立复核时，子 Agent 只交回冒烟验证单，由主 Agent 按[临时冒烟树](#临时冒烟树)取证。
 4. **批准。** 主 Agent 核对结论，把已定范围、切片和验收项整理成 Issue 草稿，按[定稿简报](#定稿简报)交给维护者。维护者批准后再发布正式 Issue。
 
+### 修订、定稿与首次开工核对
+
+主 Agent 完成 B–E 核查并更新 GitHub Issue 后，在可信控制端运行 `npm run project -- issue-preview owner/repo 18`，把完整卡片交给维护者审阅。独立方案随卡固定提交、路径和 blob。
+
+1. 维护者用 `issue-approve owner/repo 18 "$reviewed_revision" "$decision_id"` 批准刚审阅的 `card.revision`。此处及下文的项目子命令均加前缀 `npm run project --`。控制端重读 Issue；若版本已变，回到预览。
+2. 用 `issue-readback owner/repo 18` 回读当前决定的来源、时间、版本和任务卡。重试沿用同一决定 ID；再次批准新版时使用新 ID。
+3. 对已启用核对的仓库，操作员取得单树开工授权后发起登记。若当前卡与批准卡有差异，用 `issue-diff owner/repo 18` 核对两个版本及具体字段（如 `acceptanceItems.AC1`），再交维护者重新定稿。已取得预留的任务继续使用原始输入。
+
+按仓启用方法见[从已有 Issue 开工](../../README.md#单-pr-自动交付)。双切片遵循项目的通用工单准入策略。PR 合并另按仓库、PR 和完整候选 SHA 批准。
+
 ### 只读初判提示词
 
 `B · 只读初判子 Agent` 负责判断哪些未知会改变交付，并在只读范围内查清现状。把 `<仓库路径>`、`{{BASE_SHA}}` 和 `{{DRAFT_REQUIREMENT}}` 替换成仓库路径、基准 SHA 和需求草稿，再交给只读子 Agent。
@@ -127,4 +137,4 @@ Issue 定稿前的按需查证与候选逐项验收在 [#65 单工作树试点](
 
 验收项写成 `- AC1: …` 这样的单行。需要随任务卡交给执行者的证据链接或复核命令写在同一行：单工作树简报带上整段验收条件，双切片简报只带分配到的那一行，续行会丢失。
 
-真实试点开工前，先用 `npm run project -- issue-preview <owner/repo> <编号>` 确认 `ready`，再由操作员用 `npm run project -- issue-policy <owner/repo> required` 开启准入。启用后新登记在建树和派发前固定工单版本与独立方案；已登记的任务沿原快照续办。
+需要对单树与双切片统一启用通用格式检查时，先用 `npm run project -- issue-preview <owner/repo> <编号>` 确认 `ready`，再由操作员用 `npm run project -- issue-policy <owner/repo> required` 开启准入。启用后新登记在建树和派发前固定工单版本与独立方案；已登记的任务沿原快照续办。

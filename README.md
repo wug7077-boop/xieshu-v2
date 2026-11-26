@@ -45,6 +45,17 @@ npm run task -- --issue 17 profiles/pilot.json
 
 试点项目可在可信控制端的项目清单增加 `"issueAdmission": "required"`。新登记在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](docs/agents/issue-tracker.md#启用开工检查时的工单写法)。登记事件 #1 保存实际采用的工单版本和独立方案位置，Orca 首发简报引用同一版本。续办沿用原登记。
 
+若维护者需要在开工前固定已审阅的版本，可为已登记仓库启用 `issue-revision-admission`。插件默认关闭。选择试点仓库后，即使其通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
+
+```sh
+npm run project -- flow-plugins enable issue-revision-admission --repository owner/repo
+npm run project -- issue-preview owner/repo 18
+npm run project -- issue-approve owner/repo 18 "$reviewed_revision" "$decision_id"
+npm run project -- issue-readback owner/repo 18
+```
+
+`reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](docs/agents/issue-tracker.md#修订定稿与首次开工核对)
+
 在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「真实交付」在工单登记后即可列出任务。绑定前可查看登记 Run 的阶段和事件，绑定后默认打开交付子 Run，显示原树分支、指纹及已发布的 PR。同一工单只占一行，切换 Run 可分别核对两段历史。交付 ID 可用于下文的批准和核对命令。
 
 ### 在已有工作树启动或交接 Claude

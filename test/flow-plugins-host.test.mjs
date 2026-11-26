@@ -9,6 +9,7 @@ import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import { isFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/flow-plugins/';
@@ -40,6 +41,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /<h1>流程插件<\/h1>/);
+  assert.match(html, /id="repository-select"/);
   assert.match(html, /href="\/xieshu\/flow-plugins\/" aria-current="page"/);
   assert.doesNotMatch(html, /href="\/xieshu\/experiments\/"/);
   for (const asset of ['shell.css', 'flow-plugins.css', 'flow-plugins.js']) {
@@ -51,14 +53,26 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const api = origin + mount + 'api/plugins';
   const initial = await (await fetch(api)).json();
   assert.equal(initial.scope, 'global');
-  assert.equal(initial.plugins.length, 1);
+  assert.equal(initial.plugins.length, 2);
   assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
   assert.equal(initial.plugins[0].enabled, true);
   assert.equal(initial.plugins[0].updatedAt, null);
   await assert.rejects(access(statePath), { code: 'ENOENT' });
+  assert.deepEqual(await (await fetch(origin + mount + 'api/repositories')).json(), { repositories: [] });
 
-  const post = (headers, body) =>
-    fetch(api, {
+  const registry = openProjectStore(statePath);
+  registry.put({ profile: { repository: 'acme/demo' }, state: 'active' });
+  registry.close();
+  assert.deepEqual(await (await fetch(origin + mount + 'api/repositories')).json(), {
+    repositories: ['acme/demo'],
+  });
+  const repoPlugins = await (await fetch(api + '?repository=acme%2Fdemo')).json();
+  const admission = repoPlugins.plugins.find(item => item.id === 'issue-revision-admission');
+  assert.equal(admission.scope, 'repository:acme/demo');
+  assert.equal(admission.enabled, false);
+
+  const post = (headers, body, suffix = '') =>
+    fetch(api + suffix, {
       method: 'POST',
       headers,
       body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -92,6 +106,32 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     422,
   );
   assert.equal((await fetch(api + '?scope=global')).status, 400);
+  assert.equal((await fetch(api + '?repository=acme%2Fdemo&repository=other/repo')).status, 400);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'issue-revision-admission', enabled: true, repository: 'invalid' },
+  )).status, 422);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'issue-revision-admission', enabled: false },
+  )).status, 422);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'orca-issue-display-name', enabled: false, repository: 'acme/demo' },
+  )).status, 422);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'issue-revision-admission', enabled: true, repository: 'acme/demo' },
+  )).status, 200);
+  assert.equal(await isFlowPluginEnabled('issue-revision-admission', {
+    filename: statePath,
+    repository: 'acme/demo',
+  }), true);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'issue-revision-admission', enabled: false, repository: 'acme/demo' },
+    '?repository=acme%2Fdemo',
+  )).status, 400);
   const putRes = await fetch(api, { method: 'PUT', headers: { Origin: origin } });
   assert.equal(putRes.status, 405);
   assert.equal(putRes.headers.get('allow'), 'GET, HEAD, POST');

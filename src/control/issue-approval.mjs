@@ -1,0 +1,99 @@
+import { existsSync } from 'node:fs';
+import { isValidRepository } from '../domain/project.mjs';
+import { previewIssue } from './issue-admission.mjs';
+import { openProjectStore, projectStorePath } from './project-store.mjs';
+
+function validIssue(repository, number) {
+  if (!isValidRepository(repository) || !Number.isSafeInteger(number) || number <= 0) {
+    throw new Error('需要有效仓库和工单编号');
+  }
+}
+
+function sameContext(record, repository, issue, revision) {
+  return record.repository.toLowerCase() === repository.toLowerCase() && record.issue === issue && record.revision === revision;
+}
+
+export async function approveIssue(repository, number, revision, decisionId, {
+  request, filename, now = () => new Date().toISOString(),
+} = {}) {
+  validIssue(repository, number);
+  if (!/^[a-f0-9]{64}$/.test(revision ?? '') || typeof decisionId !== 'string' || !decisionId.trim()) {
+    throw new Error('批准需要预览版本和非空决定 ID');
+  }
+  decisionId = decisionId.trim();
+  const storePath = filename ?? await projectStorePath();
+  let store = openProjectStore(storePath);
+  let expectedDecisionId;
+  try {
+    const previous = store.issueApprovalDecision(decisionId);
+    if (previous) {
+      if (!sameContext(previous, repository, number, revision)) throw new Error('决定 ID 已用于不同的仓库、工单或版本');
+      return previous;
+    }
+    expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
+  } finally { store.close(); }
+
+  const preview = await previewIssue(repository, number, {request});
+  if (preview.status !== 'ready') throw new Error('当前工单无法生成定稿卡：' + preview.reason);
+  if (preview.card.revision !== revision) throw new Error('工单版本已变化，请重新预览并定稿');
+  const decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
+    source: {type: 'project-cli', command: 'issue-approve'}, decidedAt: now()};
+
+  store = openProjectStore(storePath);
+  try {
+    return store.transaction(() => store.putIssueApprovalDecision(decision, expectedDecisionId));
+  } finally { store.close(); }
+}
+
+export async function readIssueApproval(repository, number, {filename} = {}) {
+  validIssue(repository, number);
+  const storePath = filename ?? await projectStorePath({required: false});
+  if (!storePath || !existsSync(storePath)) return null;
+  const store = openProjectStore(storePath, {readOnly: true});
+  try { return store.issueApproval(repository, number); }
+  finally { store.close(); }
+}
+
+/** Verify and return the pinned card while the caller holds the project reservation lock. */
+export function assertApprovedIssueCard(store, repository, issue, card) {
+  validIssue(repository, issue);
+  const approval = store.issueApproval(repository, issue);
+  if (!approval || approval.revision !== card?.revision || JSON.stringify(approval.card) !== JSON.stringify(card)) {
+    const currentRevision = card?.revision ?? '(未提供)';
+    const approvedRevision = approval?.revision ?? '(缺少批准)';
+    const differences = approval && card ? diffIssueCards(approval.card, card) : [];
+    const detail = differences.length
+      ? '\n差异：\n' + differences.map(row => `- ${row.field}: ${JSON.stringify(row.approved)} -> ${JSON.stringify(row.current)}`).join('\n')
+      : '';
+    const preview = `npm run project -- issue-preview ${repository} ${issue}`;
+    const approve = `npm run project -- issue-approve ${repository} ${issue} ${currentRevision} <新决定 ID>`;
+    throw new Error(`工单定稿核对失败：预留 revision=${currentRevision}，已批准 revision=${approvedRevision}${detail}\n重新预览：${preview}\n重新批准：${approve}`);
+  }
+  return approval.card;
+}
+
+function leafValues(value, prefix = '', result = {}) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of Object.keys(value).sort()) leafValues(value[key], prefix ? `${prefix}.${key}` : key, result);
+  } else result[prefix] = value;
+  return result;
+}
+
+export function diffIssueCards(approved, current) {
+  const before = leafValues(approved);
+  const after = leafValues(current);
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
+    .filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+    .map(key => ({field: key, approved: before[key] ?? null, current: after[key] ?? null}));
+}
+
+export async function diagnoseIssueApproval(repository, number, {request, filename} = {}) {
+  const approval = await readIssueApproval(repository, number, {filename});
+  const current = await previewIssue(repository, number, {request});
+  if (!approval) return {repository, issue: number, status: 'unapproved', current};
+  if (current.status !== 'ready') return {repository, issue: number, status: 'needs-attention', approval, current,
+    differences: [{field: 'status', approved: 'ready', current: current.status, reason: current.reason}]};
+  const differences = diffIssueCards(approval.card, current.card);
+  return {repository, issue: number, status: differences.length ? 'changed' : 'matches', approval,
+    current, differences};
+}

@@ -10,10 +10,12 @@ import { promisify } from 'node:util';
 import {
   FLOW_PLUGIN_CATALOG,
   GLOBAL_SCOPE,
+  isIssueRevisionAdmissionEnabled,
   isFlowPluginEnabled,
   listFlowPlugins,
   setFlowPluginEnabled,
 } from '../src/control/flow-plugins.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
 import { resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
 
@@ -30,7 +32,7 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
-  assert.equal(listed.plugins.length, 1);
+  assert.equal(listed.plugins.length, 2);
   assert.deepEqual(
     {
       id: listed.plugins[0].id,
@@ -50,6 +52,60 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
     },
   );
   await assert.rejects(access(statePath), { code: 'ENOENT' });
+});
+
+test('issue revision admission is disabled by default and configured per registered repository', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-plugins-repository-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, 'registry.sqlite');
+
+  await assert.rejects(
+    setFlowPluginEnabled('issue-revision-admission', true, {
+      filename: statePath,
+      repository: 'acme/one',
+    }),
+    /目标仓库必须已登记/,
+  );
+  assert.equal(await isFlowPluginEnabled('issue-revision-admission', {
+    filename: statePath,
+    repository: 'acme/one',
+  }), false);
+
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository: 'Acme/One' }, state: 'active' });
+  } finally {
+    store.close();
+  }
+
+  const enabled = await setFlowPluginEnabled('issue-revision-admission', true, {
+    filename: statePath,
+    repository: 'acme/one',
+    now: () => '2026-11-26T03:00:00.000Z',
+  });
+  assert.equal(enabled.scope, 'repository:acme/one');
+  assert.equal(enabled.enabled, true);
+  assert.equal(await isFlowPluginEnabled('issue-revision-admission', {
+    filename: statePath,
+    repository: 'ACME/ONE',
+  }), true);
+
+  const registeredStore = openProjectStore(statePath, { readOnly: true });
+  try {
+    assert.equal(isIssueRevisionAdmissionEnabled(registeredStore, 'acme/one'), true);
+    assert.equal(isIssueRevisionAdmissionEnabled(registeredStore, 'acme/two'), false);
+  } finally {
+    registeredStore.close();
+  }
+  assert.equal(await isFlowPluginEnabled('issue-revision-admission', {
+    filename: statePath,
+    repository: 'acme/two',
+  }), false);
+
+  const listed = await listFlowPlugins({ filename: statePath, repository: 'acme/one' });
+  const plugin = listed.plugins.find(item => item.id === 'issue-revision-admission');
+  assert.equal(plugin.scope, 'repository:acme/one');
+  assert.equal(plugin.enabled, true);
 });
 
 test('reads legacy project registries without a flow_plugins table as default enabled', async t => {
@@ -181,4 +237,44 @@ test('project CLI flow-plugins subcommand lists and toggles persisted plugin sta
     exec(process.execPath, [projectCli, 'flow-plugins', 'disable', 'does-not-exist'], { cwd: root, env }),
     /未知流程插件/,
   );
+});
+
+test('project CLI scopes repository plugins by a valid registered repository and rejects ambiguous toggles', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-plugins-cli-repository-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, 'registry.sqlite');
+  const store = openProjectStore(statePath);
+  store.put({ profile: { repository: 'acme/one' }, state: 'active' });
+  store.close();
+  const env = { ...process.env, XIESHU_PROJECT_STATE: statePath };
+  const cli = async (...args) => JSON.parse((await exec(process.execPath, [projectCli, ...args], { cwd: root, env })).stdout);
+
+  const listed = await cli('flow-plugins', 'list', '--repository', 'acme/one');
+  assert.equal(listed.plugins.find(item => item.id === 'issue-revision-admission').enabled, false);
+  const enabled = await cli('flow-plugins', 'enable', 'issue-revision-admission', '--repository', 'acme/one');
+  assert.equal(enabled.scope, 'repository:acme/one');
+  assert.equal(enabled.enabled, true);
+  const disabled = await cli('flow-plugins', 'disable', 'issue-revision-admission', '--repository', 'acme/one');
+  assert.equal(disabled.enabled, false);
+
+  await assert.rejects(
+    exec(process.execPath, [projectCli, 'flow-plugins', 'disable', 'issue-revision-admission'], { cwd: root, env }),
+    /需要指定已登记仓库/,
+  );
+  await assert.rejects(
+    exec(process.execPath, [projectCli, 'flow-plugins', 'enable', 'orca-issue-display-name', '--repository', 'acme/one'], { cwd: root, env }),
+    /全局流程插件不能带仓库参数切换/,
+  );
+  await assert.rejects(
+    exec(process.execPath, [projectCli, 'flow-plugins', 'list', '--repository', 'invalid'], { cwd: root, env }),
+    /有效的 owner\/repo/,
+  );
+
+  const reread = openProjectStore(statePath, { readOnly: true });
+  try {
+    assert.equal(reread.flowPlugin('issue-revision-admission', 'repository'), null);
+    assert.equal(reread.flowPlugin('issue-revision-admission', 'repository:acme/one').enabled, false);
+  } finally {
+    reread.close();
+  }
 });
