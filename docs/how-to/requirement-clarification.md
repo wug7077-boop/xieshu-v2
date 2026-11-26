@@ -168,3 +168,5 @@ npm run --silent project -- clarification close "$REPO" "$TOPIC" close.json
 ```
 
 `record` 将调查事实写入 A 主题树 `.scratch/<topic>/research/`；草稿在 `.scratch/<topic>/spec.md`。A 是主题资料唯一协调写入者，B 只回报事实。`open` 按原操作标记找回主题树；若原树暂不可用，保留状态并找回原树后重试，不会静默替换。`close.json` 必须含 `owner`、`destination`，可选 `archiveRef`（`refs/remotes/`、`refs/tags/` 或 `refs/heads/` 下的完整 Git ref）。`close` 只读 Git 状态，不删除工作树；若结果不确定，保留原状态和主题树，找回原身份后继续核对。长期资料按仓库资料治理归档；状态库和签署私钥不属于候选资料。
+
+使用 GitHub tracker 时，主 Agent 将正式 Issue 引用的长方案提交到主题分支，并在 GitHub 回读该提交中的文档。里程碑验收后，从 `docs/other/progress.md` 链接主题入口和验收证据。若进度记录在独立分支，通过文档 PR 提交给主分支；交付回执列出文档提交、PR 及其实际合入状态。`clarification close` 返回的是本地资料归属和留树判断，远端提交和 PR 的结果需另行回读。[资料治理规则](../document-governance.md) · [#78 主题入口](../../.scratch/requirement-clarification/spec.md)
