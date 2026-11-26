@@ -1,6 +1,10 @@
 # 需求澄清与调查放行
 
-方案状态：插件边界已确认，尚待实施。维护者确认按最新流程图交付一个插件，内部设澄清、调查放行两个入口，并已确认 Q1、Q2 和两种草稿记录方式。首期仅限已在协枢登记的仓库显式启用，默认关闭。可信放行与回执恢复按 C2 实测界定。对应代码基准为 `a6713cb7142782060cbbb5fd4e0a974477628201`。[完整 A–Q 流程图](flow-diagram.html) · [插件设计与验收场景](design.md)
+#78 已验收，PR #79 已合入主分支。交付的是一个仓级插件，需求澄清和受管调查派工共用开关。下文记录以 `a6713cb7142782060cbbb5fd4e0a974477628201` 为基准定稿的需求。实施时使用的固定原版仍可从工单回读。[工单与定稿](https://github.com/wug7077-boop/xieshu-v2/issues/78) · [合入回执](https://github.com/wug7077-boop/xieshu-v2/pull/79) · [验收记录](../../docs/other/progress.md)
+
+[完整 A–Q 流程图](flow-diagram.html) · [插件设计与验收场景](design.md) · [操作指南](../../docs/how-to/requirement-clarification.md)
+
+后续的全局开关方案拟将所有已登记仓库改为默认启用，当前处于草稿阶段。[全局开关工单草稿](global-switch.md)
 
 ## 本次交付范围
 

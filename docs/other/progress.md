@@ -4,6 +4,8 @@
 
 ## 需求澄清与调查放行 · #78 · 2026-11-26
 
+主题文档收录了 #78 的方案、设计、流程图和调查证据。后续全局开关仍是独立草稿。[主题入口](../../.scratch/requirement-clarification/spec.md) · [流程图](../../.scratch/requirement-clarification/flow-diagram.html) · [全局开关草稿](../../.scratch/requirement-clarification/global-switch.md)
+
 仓级插件 `requirement-clarification` 已合入 `main`。已登记仓库可显式启用同一开关，在 A 保存和恢复独立主题草稿，并在用户放行整版后通过 A→B 派出受限调查。F 的工单定稿核对继续使用独立开关 `issue-revision-admission`。候选为 `b62a735ee3ccb8c5b935ed0242335cb9e69d3cc7`，合并提交为 `25fa27b98908024da83a21b07a7988d10e74f7f8`。[工单 #78](https://github.com/wug7077-boop/xieshu-v2/issues/78) · [PR #79](https://github.com/wug7077-boop/xieshu-v2/pull/79) · [合入版操作指南](https://github.com/wug7077-boop/xieshu-v2/blob/25fa27b98908024da83a21b07a7988d10e74f7f8/docs/how-to/requirement-clarification.md)
 
 试点三次保存后受管派工数为零。维护者确认整版后，主协调者签署决定 `i78-mpmtwo88-whole-v1`。Orca 派出一个真实 Codex 任务 `task_0e1908681661`，任务简报与冻结版本逐字匹配。调查树回收后，两份结论的内容哈希与回收前一致，保留的主题树承载唯一副本。丢回执场景采用故障注入，另起控制进程沿原键核对，首发总数为一次。独立四列报告存于验收主机 `~/.local/state/xieshu/independent-acceptance/issue-78-01a21734-dcc5-70f8-ae94-3124e6a1c6c3/final-report.md`。
