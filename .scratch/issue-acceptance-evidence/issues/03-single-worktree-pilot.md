@@ -3,6 +3,7 @@
 - **Status** 待开工
 - **Blocked by** [02 候选验收证据交接](02-candidate-evidence-handoff.md)
 - **对应验收** AC3
+- **Comments** 2026-11-26：`issue-preview` 与 `issue-policy required` 两项前置已核对。试点工单草稿和 2 项待批准取舍见[演练记录](../research/standing-guide-rehearsal.md#c2-实测)，批准后立项。
 
 在本仓 `wug7077-boop/xieshu-v2` 另立独立真实试点工单（题目：DSH 插件跨包私有 `src/*` 导入与 ESM `exports` 解析门禁，直接消费 `C2` 已核实的 `2b/2c` 双反例，避免与 `#65` 自身单树 Workflow ID 冲突）。开工前先运行只读 `npm run project -- issue-preview wug7077-boop/xieshu-v2 <编号>` 确认 `ready`，并经操作员执行 `npm run project -- issue-policy wug7077-boop/xieshu-v2 required` 开启工单准入。验证绑定正式交付树后的任务卡完整携带固定版本、单行 `AC<n>:` 和原始证据入口；实施 Agent 进树首步核验相关基线测试与原始反例，完成后用最终候选重跑反例并提交四列验收表。
 
