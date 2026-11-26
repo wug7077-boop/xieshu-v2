@@ -1,0 +1,88 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { investigationTarget } from '../agents/clarification-worktree.mjs';
+import { observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
+import { checkCurrentBinding, checkDecisionTrees, decisionFor } from './investigation-release.mjs';
+import { currentTopic, transaction } from './clarification-session.mjs';
+
+function freezeIntent(decision) {
+  const {decisionId, binding: {repository, topic, draft, codeBase, scope, userDecisions, target, agent, runId}} = decision;
+  const operationKey = 'investigation-' + randomUUID();
+  const brief = [
+    `B · 限范围调查。仓库 ${repository}，主题 ${topic}，决定 ${decisionId}，操作键 ${operationKey}。`,
+    `目标工作树 ${target.identity}。请先用 git rev-parse '${draft.commit}:${draft.path}' 核对 blob ${draft.blob}，`,
+    `再用 git show '${draft.commit}:${draft.path}' 阅读整版草稿。被调查代码的独立基准为 ${codeBase}，按此提交查证。`,
+    '调查目标：' + scope.objective, '允许的范围：', ...scope.permissions.map(permission => '- ' + permission),
+    '待查问题：', ...scope.questions.map(question => '- ' + question),
+    '按草稿中的例子、排除项及结果分叉调查。请用原任务回报草稿 commit/path/blob、适用代码基准、证据位置及输出、受影响的条目。',
+    ...userDecisions.map(item => `留给用户的决定 ${item.id}：${item.question}`),
+    '本次只读。需要写入或另开临时验证树时，请回报主 Agent。主题资料由主 Agent 写入，产品取舍带回给用户。不办理定稿、开工或合并。',
+  ].join('\n');
+  return {operationKey, brief, target, agent, runId};
+}
+
+function view(decision, status, extra = {}) {
+  const {decisionId, revision, binding, source, intent, receipt, delivery} = decision;
+  return {decisionId, revision, binding, status, source, decidedAt: decision.decidedAt, operationKey: intent?.operationKey,
+    brief: intent?.brief, receipt, delivery, ...(decision.startError && {startError: decision.startError}), ...extra};
+}
+
+export async function investigationStatus(ctx, decisionId) {
+  const decision = decisionFor(ctx, decisionId);
+  if (!decision.intent) return view(decision, decision.source ? 'released' : 'awaiting-release');
+  if (decision.delivery) return view(decision, 'delivered');
+  let delivery;
+  try {
+    const {head: _atReview, ...boundTree} = decision.intent.target;
+    const observed = await investigationTarget(ctx.store.get(ctx.repository).profile, boundTree.identity, ctx.run);
+    if (!isDeepStrictEqual(observed, boundTree)) throw new Error('原生目标树身份已改变');
+    delivery = await observeInvestigation(decision.intent, decision.receipt, ctx.run);
+  } catch (error) {
+    const latest = decisionFor(ctx, decisionId);
+    if (latest.delivery) return view(latest, 'delivered');
+    return view(latest, 'pending-reconciliation', {reason: error.message,
+      recovery: `待核对。保留原操作键，只用 clarification status ${ctx.repository} ${ctx.topic} ${decisionId} 核实原 Run、Task、Dispatch 与首发消息，零重发。`});
+  }
+  return ctx.store.transaction(() => {
+    const latest = decisionFor(ctx, decisionId);
+    ctx.store.putInvestigationDecision({...latest, delivery});
+    const topic = currentTopic(ctx);
+    if (topic.pendingDecisionId === decisionId) ctx.store.putClarificationTopic({...topic, pendingDecisionId: null});
+    return view({...latest, delivery}, 'delivered');
+  });
+}
+
+export async function dispatchInvestigation(ctx, decisionId) {
+  const decision = decisionFor(ctx, decisionId);
+  if (decision.intent) return investigationStatus(ctx, decisionId);
+  if (!decision.source) throw new Error('尚无可信的整版调查放行。请操作员核对 preview 并签署 release');
+  await checkDecisionTrees(ctx, decision);
+  const intent = transaction(ctx, () => {
+    const latest = decisionFor(ctx, decisionId);
+    if (latest.intent) return null;
+    const topic = checkCurrentBinding(ctx, latest);
+    if (topic.pendingDecisionId) throw new Error('已有调查待核对，请沿原决定 status：' + topic.pendingDecisionId);
+    if (topic.activeDecisionId !== decisionId) throw new Error('当前主题的调查决定已变化，请重新回 A 核对');
+    const frozen = freezeIntent(latest);
+    ctx.store.putInvestigationDecision({...latest, intent: frozen});
+    ctx.store.putClarificationTopic({...topic, pendingDecisionId: decisionId});
+    return frozen;
+  });
+
+  if (intent) {
+    let receipt;
+    let startError;
+    try {
+      receipt = await startInvestigation(intent, ctx.run);
+    } catch (error) {
+      receipt = error.receipt;
+      startError = error.message;
+    }
+    // Finish journaling an already reserved write even when the operator has since disabled the plugin.
+    ctx.store.transaction(() => {
+      const latest = decisionFor(ctx, decisionId);
+      ctx.store.putInvestigationDecision({...latest, receipt, ...(startError && {startError})});
+    });
+  }
+  return investigationStatus(ctx, decisionId);
+}

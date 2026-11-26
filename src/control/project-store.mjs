@@ -35,6 +35,9 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       issue INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_approvals(repository TEXT NOT NULL, issue INTEGER NOT NULL,
       decision_id TEXT NOT NULL, PRIMARY KEY(repository,issue));
+    CREATE TABLE IF NOT EXISTS clarification_topics(repository TEXT NOT NULL, topic TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(repository,topic));
+    CREATE TABLE IF NOT EXISTS investigation_decisions(decision_id TEXT PRIMARY KEY, data TEXT NOT NULL);
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
@@ -80,6 +83,19 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     putFlowPlugin(record) {
       db.prepare('INSERT OR REPLACE INTO flow_plugins VALUES(?,?,?)')
         .run(record.id, record.scope ?? 'global', JSON.stringify(record));
+    },
+    clarificationTopic(repo, topic) {
+      return decode(db.prepare('SELECT data FROM clarification_topics WHERE repository=? AND topic=?').get(repositoryKey(repo), topic));
+    },
+    putClarificationTopic(record) {
+      db.prepare('INSERT OR REPLACE INTO clarification_topics VALUES(?,?,?)')
+        .run(repositoryKey(record.repository), record.topic, JSON.stringify(record));
+    },
+    investigationDecision(id) {
+      return decode(db.prepare('SELECT data FROM investigation_decisions WHERE decision_id=?').get(id));
+    },
+    putInvestigationDecision(record) {
+      db.prepare('INSERT OR REPLACE INTO investigation_decisions VALUES(?,?)').run(record.decisionId, JSON.stringify(record));
     },
     issueApproval(repo, issue) {
       if (readOnly && !hasTable('issue_approvals')) return null;

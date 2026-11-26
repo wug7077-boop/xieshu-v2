@@ -29,11 +29,28 @@ export async function command(program, args, cwd, { timeout = 90_000 } = {}) {
   return (await exec(program, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout })).stdout;
 }
 
-function nativeFailure(envelope) {
+function nativeFailure(envelope, args) {
   const detail = envelope?.error;
   const error = new Error(detail?.message || 'Orca 未返回有效回执');
-  const operationId = detail?.data?.operationId;
+  const data = detail?.data;
+  const operationId = data?.operationId;
   if (typeof operationId === 'string' && operationId) error.operationId = operationId;
+  const recovery = [data, data?.receipt, data?.result, data?.result?.receipt];
+  if (args[0] === 'orchestration' && args[1] === 'worker-start') {
+    // Transport errors and failed launches expose their original lookup keys in different envelopes.
+    const result = envelope?.result;
+    recovery.push({requestId: data?.orchestrationRequestId}, result, result?.receipt, result?.mutation);
+  }
+  const receipt = {};
+  for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
+    for (const source of recovery) {
+      if (typeof source?.[key] === 'string' && source[key]) {
+        receipt[key] = source[key];
+        break;
+      }
+    }
+  }
+  if (Object.keys(receipt).length) error.receipt = receipt;
   return error;
 }
 
@@ -46,12 +63,12 @@ export async function orca(run, args, cwd) {
     for (const output of [error.stdout, error.stderr]) {
       let reply;
       try { reply = JSON.parse(output); } catch { continue; }
-      if (reply.ok === false) throw nativeFailure(reply);
+      if (reply.ok === false) throw nativeFailure(reply, args);
     }
     throw error;
   }
   const result = JSON.parse(text);
-  if (result.ok !== true || !result.result) throw nativeFailure(result);
+  if (result.ok !== true || !result.result) throw nativeFailure(result, args);
   return result;
 }
 

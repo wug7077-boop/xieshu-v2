@@ -1,0 +1,123 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { clarificationTree } from '../agents/clarification-worktree.mjs';
+import { createClarificationDraft, DEFAULT_GRILLING_GUIDE, extractOpenQuestions, formatClarificationDraft } from '../domain/clarification-draft.mjs';
+import { draftPath, readTopicFile, textVersion, writeTopicFile } from './clarification-files.mjs';
+import { isRequirementClarificationEnabled } from './flow-plugins.mjs';
+
+export function requireFields(input, fields) {
+  if (!input || Array.isArray(input) || typeof input !== 'object' ||
+      Object.keys(input).some(key => !fields.includes(key)) || fields.some(key => !Object.hasOwn(input, key))) {
+    throw new Error('本操作需要这些字段：' + fields.join('、'));
+  }
+}
+
+export function registeredProject({store, repository}) {
+  const project = store.get(repository);
+  if (!project || project.state === 'removed' || !isRequirementClarificationEnabled(store, repository)) {
+    throw new Error('请先登记此仓库并显式启用 requirement-clarification');
+  }
+  return project.profile;
+}
+
+export function transaction(ctx, action) {
+  return ctx.store.transaction(() => {
+    registeredProject(ctx);
+    return action();
+  });
+}
+
+export const currentTopic = ctx => ctx.store.clarificationTopic(ctx.repository, ctx.topic);
+
+export async function resolveTopic(ctx, record, create = false) {
+  if (!record) throw new Error('尚无主题草稿，请先从 A 保存并回读');
+  let tree;
+  try {
+    const claimCreate = () => transaction(ctx, () => {
+      const latest = currentTopic(ctx);
+      if (latest.operationKey !== record.operationKey || latest.creationAttempted || latest.tree) return false;
+      ctx.store.putClarificationTopic({...latest, creationAttempted: true});
+      return true;
+    });
+    tree = await clarificationTree(registeredProject(ctx), record, create ? claimCreate : null, ctx.run);
+  } catch (cause) {
+    throw new Error(`主题树待核对（${record.operationKey}）。请找回原树后重新 open：${cause.message}`, {cause});
+  }
+  return transaction(ctx, () => {
+    const latest = currentTopic(ctx);
+    if (latest?.operationKey !== record.operationKey || (latest.tree && !isDeepStrictEqual(latest.tree, tree))) {
+      throw new Error('主题树身份已变化，请找回原树后重新 open');
+    }
+    if (latest.tree) return latest;
+    const attached = {...latest, tree};
+    ctx.store.putClarificationTopic(attached);
+    return attached;
+  });
+}
+
+export function sessionView(ctx, record) {
+  const relative = draftPath(ctx.topic);
+  const markdown = record?.tree ? readTopicFile(record.tree.path, relative) : null;
+  const version = textVersion(markdown);
+  const draft = record?.draft ?? createClarificationDraft({title: ctx.topic});
+  const edited = version !== (record?.version ?? null);
+  return {
+    repository: ctx.repository, topic: ctx.topic, tree: record?.tree ?? null, path: relative,
+    guide: DEFAULT_GRILLING_GUIDE, draft, markdown, version, openQuestions: extractOpenQuestions(draft),
+    needsReview: edited, ...(edited && {recovery: '原树 spec.md 有独立修改。请按 markdown 合并到 draft，带当前 version 保存并整版回读。'}),
+    activeDecisionId: record?.activeDecisionId ?? null, needsClarification: record?.needsClarification ?? false,
+    findings: record?.findings ?? [], closure: record?.closure ?? null,
+  };
+}
+
+export async function openClarification(ctx) {
+  const record = currentTopic(ctx);
+  if (record?.tree || record?.creationAttempted) await resolveTopic(ctx, record);
+  return transaction(ctx, () => sessionView(ctx, currentTopic(ctx)));
+}
+
+export async function saveClarification(ctx, input) {
+  requireFields(input, ['expectedVersion', 'draft']);
+  if (input.expectedVersion !== null && !/^[a-f0-9]{64}$/.test(input.expectedVersion)) {
+    throw new Error('请使用 open 返回的 version');
+  }
+  const draft = createClarificationDraft(input.draft);
+  const markdown = formatClarificationDraft(draft);
+  const version = textVersion(markdown);
+  const record = transaction(ctx, () => {
+    const existing = currentTopic(ctx);
+    if (existing) return existing;
+    if (input.expectedVersion !== null) throw new Error('主题不存在，请重新 open');
+    const record = {repository: ctx.repository, topic: ctx.topic, operationKey: randomUUID(), tree: null,
+      epoch: 0, version: null, activeDecisionId: null, findings: []};
+    ctx.store.putClarificationTopic(record);
+    return record;
+  });
+  await resolveTopic(ctx, record, true);
+  return transaction(ctx, () => {
+    const current = currentTopic(ctx);
+    const relative = draftPath(ctx.topic);
+    const diskVersion = textVersion(readTopicFile(current.tree.path, relative));
+    if (diskVersion !== input.expectedVersion && diskVersion !== version) {
+      throw new Error('草稿已变化，请重新 open 并合并改动');
+    }
+    if (diskVersion !== version) writeTopicFile(current.tree.path, relative, markdown);
+    // A failed acknowledgement can leave the exact intended file on disk before the DB commit.
+    if (current.version !== version || diskVersion !== version || !isDeepStrictEqual(current.draft, draft)) {
+      ctx.store.putClarificationTopic({...current, draft, version, epoch: current.epoch + 1,
+        activeDecisionId: null, needsClarification: false, closure: null});
+    }
+    return sessionView(ctx, currentTopic(ctx));
+  });
+}
+
+export function reviewedDraft(ctx) {
+  const record = currentTopic(ctx);
+  const markdown = record?.tree && readTopicFile(record.tree.path, draftPath(ctx.topic));
+  if (record?.needsClarification) throw new Error('调查推翻了边界，请回 A 结合研究记录修订并保存新草稿');
+  if (record?.closure || !markdown || !record.draft || textVersion(markdown) !== record.version ||
+      markdown !== formatClarificationDraft(record.draft)) {
+    throw new Error('请恢复原主题，在 A 合并并保存最新草稿后重新回读');
+  }
+  return {record, markdown};
+}
