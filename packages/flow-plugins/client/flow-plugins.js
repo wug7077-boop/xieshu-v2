@@ -75,11 +75,18 @@ function renderCard(plugin) {
   titleWrap.append(title, idTag);
 
   const statusPill = document.createElement('span');
-  statusPill.className = `pill ${plugin.enabled ? 'is-enabled' : 'is-disabled'}`;
-  const dot = document.createElement('span');
-  dot.className = 'dot';
-  dot.setAttribute('aria-hidden', 'true');
-  statusPill.append(dot, document.createTextNode(plugin.enabled ? '已启用' : '已停用'));
+  const needsRepository = plugin.scope === 'repository';
+  statusPill.className = 'pill';
+  if (needsRepository) {
+    statusPill.textContent = '按仓库配置';
+  } else {
+    statusPill.classList.add(plugin.enabled ? 'is-enabled' : 'is-disabled');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const scopeLabel = currentRepository && plugin.scope === 'global' ? '全局' : '';
+    statusPill.append(dot, document.createTextNode(scopeLabel + (plugin.enabled ? '已启用' : '已停用')));
+  }
 
   head.append(titleWrap, statusPill);
 
@@ -95,7 +102,7 @@ function renderCard(plugin) {
   addMetaRow(meta, '适用阶段', plugin.stage);
   addMetaRow(meta, '生效范围', formatScope(plugin.scope));
   addMetaRow(meta, '默认状态', plugin.defaultEnabled ? '默认启用' : '默认停用');
-  addMetaRow(meta, '最近变更时间', formatTime(plugin.updatedAt));
+  if (!needsRepository) addMetaRow(meta, '最近变更时间', formatTime(plugin.updatedAt));
 
   body.append(desc, meta);
 
@@ -118,15 +125,17 @@ function renderCard(plugin) {
   button.textContent = busy ? '切换中…' : !canToggle ? '不可在此范围切换' : plugin.enabled ? '停止' : '启动';
   if (canToggle) button.addEventListener('click', () => togglePlugin(plugin));
 
-  footer.append(hint, button);
+  footer.append(hint);
+  if (canToggle) footer.append(button);
   card.append(head, body, footer);
   return card;
 }
 
 function render() {
   listEl.replaceChildren();
-  const enabledCount = plugins.filter(item => item.enabled).length;
-  summaryEl.textContent = `已启用 ${enabledCount} / 共 ${plugins.length} 项`;
+  const scoped = plugins.filter(item => currentRepository ? item.scope.startsWith('repository:') : item.scope === 'global');
+  const enabledCount = scoped.filter(item => item.enabled).length;
+  summaryEl.textContent = `${currentRepository ? '本仓' : '全局'}已启用 ${enabledCount} / 共 ${scoped.length} 项`;
   emptyEl.hidden = plugins.length > 0;
   for (const plugin of plugins) {
     listEl.append(renderCard(plugin));
