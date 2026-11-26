@@ -12,6 +12,8 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     id: 'orca-issue-display-name',
     name: 'Orca 工作树中文显示名',
     stage: '工单开工 · 建树阶段',
+    mechanism:
+      '协枢流程内置钩子 · 工单开工建树阶段（run-issue-task.mjs 读取开关写入建树计划，确认新树后经 Orca 适配器设置显示名）',
     description:
       '从 GitHub Issue 开工创建 Orca 工作树后，将显示名设置为「#<工单号> <工单标题>」，便于在 Orca 侧边栏识别任务。停用后对新开工的工单立即生效，不再生成或设置显示名，且不影响在途或历史 Run 重放。',
     scope: GLOBAL_SCOPE,
@@ -21,6 +23,8 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     id: 'issue-revision-admission',
     name: '工单修订与定稿核对',
     stage: '工单开工 · 单工作树首次登记',
+    mechanism:
+      '协枢控制端准入门禁 · 单工作树首次登记预留前（project-admission.mjs 事务内读取开关并核对已批准的任务卡版本）',
     description:
       '首次登记前核对已批准的工单版本；仅对单工作树登记生效，按仓库独立启用。',
     scope: REPOSITORY_SCOPE,
@@ -30,8 +34,10 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     id: 'requirement-clarification',
     name: '需求澄清与调查放行',
     stage: '工单定稿前 · A 与 A→B',
+    mechanism:
+      '会话 Hook 自动注入 Agent + 控制端受管门禁 · Claude / Codex（UserPromptSubmit）与 Antigravity（PreInvocation）自动读库向主协调会话注入 grilling 指引（自动排除交付与调查 worker 树），A→B 派工由 clarification 控制端门禁核对',
     description:
-      '主 Agent 在主题树中访谈并保存草稿。整版获准后，按固定草稿向受监督的 Orca 调查者派工。',
+      '启用后由会话 Hook 在 Claude、Codex、Antigravity 主协调会话自动感知开关并注入 grilling 指引与在途草稿（排除交付与调查 worker 树），无需手动查开关；整版获准后按固定草稿向受监督的 Orca 调查者派工。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: false,
   }),
@@ -72,6 +78,7 @@ function projectPluginState(entry, stored, scope) {
     id: entry.id,
     name: entry.name,
     stage: entry.stage,
+    mechanism: entry.mechanism,
     description: entry.description,
     scope,
     defaultEnabled: entry.defaultEnabled,

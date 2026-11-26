@@ -33,6 +33,10 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
   assert.equal(listed.plugins.length, 3);
+  const mechanisms = Object.fromEntries(listed.plugins.map(item => [item.id, item.mechanism]));
+  assert.match(mechanisms['orca-issue-display-name'], /协枢流程内置钩子.*run-issue-task\.mjs/);
+  assert.match(mechanisms['issue-revision-admission'], /协枢控制端准入门禁.*project-admission\.mjs/);
+  assert.match(mechanisms['requirement-clarification'], /会话 Hook 自动注入 Agent.*Claude.*Codex.*Antigravity/);
   assert.deepEqual(
     {
       id: listed.plugins[0].id,

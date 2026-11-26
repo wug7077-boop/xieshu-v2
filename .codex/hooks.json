@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": xieshu-clarification-hook; if [ -f ./bin/clarification-hook.mjs ]; then node ./bin/clarification-hook.mjs --agent codex; elif [ -f ../bin/clarification-hook.mjs ]; then node ../bin/clarification-hook.mjs --agent codex; else printf '{}\\n'; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

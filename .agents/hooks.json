@@ -1,0 +1,11 @@
+{
+  "xieshu-clarification": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ": xieshu-clarification-hook; if [ -f ./bin/clarification-hook.mjs ]; then node ./bin/clarification-hook.mjs --agent antigravity; elif [ -f ../bin/clarification-hook.mjs ]; then node ../bin/clarification-hook.mjs --agent antigravity; else printf '{}\\n'; fi",
+        "timeout": 10
+      }
+    ]
+  }
+}

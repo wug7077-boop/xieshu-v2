@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": xieshu-clarification-hook; if [ -n \"${CLAUDE_PROJECT_DIR-}\" ] && [ -f \"${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs\" ]; then node \"${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs\" --agent claude; elif [ -f ./bin/clarification-hook.mjs ]; then node ./bin/clarification-hook.mjs --agent claude; elif [ -f ../bin/clarification-hook.mjs ]; then node ../bin/clarification-hook.mjs --agent claude; else printf '{}\\n'; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

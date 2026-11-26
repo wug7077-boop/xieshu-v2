@@ -1,0 +1,291 @@
+import { createHash } from 'node:crypto';
+import { DEFAULT_GRILLING_GUIDE } from './clarification-draft.mjs';
+import { isValidRepository } from './project.mjs';
+
+export const SUPPORTED_HOOK_AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
+export const CLARIFICATION_MARKER_PREFIX = 'xieshu:requirement-clarification';
+
+const GITHUB_REMOTE_RE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#\s]+\/[^/?#\s]+?)(?:\.git)?\/?$/i;
+const MARKER_RE = /\[xieshu:requirement-clarification:(active|inactive)\s+repo=([^\s\]]+)(?:\s+sig=([a-f0-9]{12}))?\]/g;
+
+export function parseGitHubRemote(remoteUrl) {
+  if (typeof remoteUrl !== 'string' || !remoteUrl.trim()) return null;
+  const match = GITHUB_REMOTE_RE.exec(remoteUrl.trim());
+  if (!match) return null;
+  return isValidRepository(match[1]) ? match[1].toLowerCase() : null;
+}
+
+export function parseLastTranscriptMarker(transcriptTail) {
+  if (typeof transcriptTail !== 'string' || !transcriptTail) return null;
+  let last = null;
+  for (const match of transcriptTail.matchAll(MARKER_RE)) {
+    last = {
+      active: match[1] === 'active',
+      repository: match[2].toLowerCase(),
+      signature: match[3] ?? null,
+    };
+  }
+  return last;
+}
+
+export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = '' } = {}) {
+  let payload = {};
+  if (typeof stdinText === 'string' && stdinText.trim()) {
+    try {
+      const parsed = JSON.parse(stdinText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { malformed: true };
+      }
+      payload = parsed;
+    } catch {
+      return { malformed: true };
+    }
+  }
+
+  let agent = typeof agentFlag === 'string' && SUPPORTED_HOOK_AGENTS.includes(agentFlag) ? agentFlag : '';
+  if (!agent) {
+    if (
+      payload.hookEventName === 'PreInvocation'
+      || payload.hookEventName === 'PostInvocation'
+      || Array.isArray(payload.workspacePaths)
+      || typeof payload.invocationNum === 'number'
+      || Boolean(env.ORCA_ANTIGRAVITY_EVENT)
+    ) {
+      agent = 'antigravity';
+    } else if (env.CODEX_THREAD_ID || env.CODEX_CI) {
+      agent = 'codex';
+    } else {
+      agent = 'claude';
+    }
+  }
+
+  const eventName = typeof payload.hookEventName === 'string' && payload.hookEventName
+    ? payload.hookEventName
+    : typeof payload.hook_event_name === 'string' && payload.hook_event_name
+      ? payload.hook_event_name
+      : env.ORCA_ANTIGRAVITY_EVENT || 'SessionStart';
+
+  const workspaceFromArray = Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0] === 'string'
+    ? payload.workspacePaths[0]
+    : '';
+  const workspaceCwd = (typeof payload.cwd === 'string' && payload.cwd)
+    || workspaceFromArray
+    || env.CLAUDE_PROJECT_DIR
+    || cwd;
+
+  const promptText = typeof payload.prompt === 'string'
+    ? payload.prompt
+    : typeof payload.lastUserInput === 'string'
+      ? payload.lastUserInput
+      : '';
+
+  const transcriptPath = typeof payload.transcript_path === 'string'
+    ? payload.transcript_path
+    : typeof payload.transcriptPath === 'string'
+      ? payload.transcriptPath
+      : '';
+
+  const sessionId = typeof payload.session_id === 'string'
+    ? payload.session_id
+    : typeof payload.conversationId === 'string'
+      ? payload.conversationId
+      : env.ORCA_AGENT_SESSION_ID || '';
+
+  return {
+    malformed: false,
+    agent,
+    eventName,
+    workspaceCwd,
+    promptText,
+    transcriptPath,
+    sessionId,
+  };
+}
+
+export function classifyWorkerExclusion({
+  env = {},
+  promptText = '',
+  branch = '',
+  worktreeComment = '',
+  hasActiveWriterClaim = false,
+  isInvestigationTarget = false,
+} = {}) {
+  if (env.ORCA_DISPATCH_ID || env.ORCA_TASK_ID || env.CLAUDE_CODE_SUBAGENT || env.CODEX_SUBAGENT) {
+    return 'dispatched-worker-env';
+  }
+  if (/^──── From: .+ ────/m.test(promptText)) {
+    return 'inter-agent-mail';
+  }
+  if (/(?:^|\n)=== TASK ===(?:\r?\n|$)/.test(promptText) || /\bXIESHU_CANDIDATE\s+\S+\s+(?:<完整SHA>|[a-f0-9]{40})/.test(promptText)) {
+    return 'dispatched-worker-prompt';
+  }
+  if (typeof worktreeComment === 'string' && worktreeComment.startsWith('xieshu-issue-intake ')) {
+    return 'delivery-intake-comment';
+  }
+  if (!branch) {
+    return 'detached-worktree';
+  }
+  if (/^xieshu\/(?!clarification\/)/.test(branch)) {
+    return 'delivery-worker-branch';
+  }
+  if (/(?:^|\/)smoke\//.test(branch) || /-smoke$/.test(branch) || /^investigation\//.test(branch)) {
+    return 'investigation-or-smoke-branch';
+  }
+  if (hasActiveWriterClaim) {
+    return 'delivery-writer-worktree';
+  }
+  if (isInvestigationTarget) {
+    return 'investigation-worker-worktree';
+  }
+  return null;
+}
+
+export function isSupportedHookEvent(agent, eventName) {
+  if (agent === 'antigravity') {
+    return eventName === 'SessionStart' || eventName === 'PreInvocation';
+  }
+  if (agent === 'claude' || agent === 'codex') {
+    return eventName === 'SessionStart' || eventName === 'UserPromptSubmit';
+  }
+  return false;
+}
+
+export function formatHookOutput(agent, eventName, text) {
+  if (!text) return {};
+  if (agent === 'antigravity') {
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: text,
+          },
+        },
+      ],
+    };
+  }
+  return {
+    hookSpecificOutput: {
+      hookEventName: eventName,
+      additionalContext: text,
+    },
+  };
+}
+
+function buildClarificationContext({ repository, signature, controlRoot, currentTopic, openTopics = [] }) {
+  const prefix = controlRoot ? `npm --prefix ${JSON.stringify(controlRoot)} run --silent project --` : 'npm run --silent project --';
+  const topicLines = [];
+  if (currentTopic) {
+    topicLines.push(`- 当前工作树已绑定未结项主题 \`${currentTopic.topic}\`（标题：${currentTopic.title || currentTopic.topic}${currentTopic.needsClarification ? ' · 调查推翻边界，待回 A 修订' : ''}）。`);
+  }
+  const others = openTopics.filter(item => item.topic !== currentTopic?.topic).slice(0, 5);
+  for (const item of others) {
+    topicLines.push(`- 在途未结项主题 \`${item.topic}\`：${item.title || item.topic}${item.needsClarification ? '（待回 A 修订）' : ''}`);
+  }
+
+  return [
+    `[${CLARIFICATION_MARKER_PREFIX}:active repo=${repository} sig=${signature}]`,
+    `仓库 \`${repository}\` 已启用协枢「需求澄清与调查放行（requirement-clarification）」流程插件（由会话 Hook 自动注入，无需手动查询开关）。`,
+    '',
+    '### 触发与边界约定',
+    `- 当用户提出新的功能需求、方案设想或继续上述未结项主题讨论时，使用下方 \`grilling\` 指引澄清目标与边界，并通过受管命令读写主题草稿（首次保存自动创建或复用独立主题树，不污染主树；单条确认或保存不触发受管 B 派工）。`,
+    '- 普通代码问答、已知缺陷定位或无需立项的只读讨论直接回答，不强行新建主题草稿。',
+    `- 打开/恢复主题草稿：\`${prefix} clarification open ${repository} <主题slug>\``,
+    `- 保存主题草稿：\`${prefix} clarification save ${repository} <主题slug> <save.json|->\``,
+    '- 整版经用户明确放行后，按 `docs/how-to/requirement-clarification.md` 办理 `preview -> release -> dispatch`。',
+    ...(topicLines.length ? ['', '### 当前仓库在途主题', ...topicLines] : []),
+    '',
+    DEFAULT_GRILLING_GUIDE,
+  ].join('\n');
+}
+
+export function evaluateClarificationHook({
+  parsed,
+  env = {},
+  repository = null,
+  branch = '',
+  worktreeComment = '',
+  hasActiveWriterClaim = false,
+  isInvestigationTarget = false,
+  projectRegistered = false,
+  pluginEnabled = false,
+  currentTopic = null,
+  openTopics = [],
+  lastTranscriptMarker = null,
+  controlRoot = '',
+}) {
+  if (!parsed || parsed.malformed) {
+    return { action: 'skip', reason: 'malformed-input', output: {} };
+  }
+  const { agent, eventName, promptText } = parsed;
+  if (!isSupportedHookEvent(agent, eventName)) {
+    return { action: 'skip', reason: 'unsupported-event', output: {} };
+  }
+  if (!repository) {
+    return { action: 'skip', reason: 'unmanaged-git-repository', output: {} };
+  }
+
+  const workerReason = classifyWorkerExclusion({
+    env,
+    promptText,
+    branch,
+    worktreeComment,
+    hasActiveWriterClaim,
+    isInvestigationTarget,
+  });
+  if (workerReason) {
+    return { action: 'skip', reason: workerReason, output: {} };
+  }
+  if (!projectRegistered) {
+    return { action: 'skip', reason: 'unregistered-repository', output: {} };
+  }
+
+  const normalizedRepo = repository.toLowerCase();
+  if (!pluginEnabled) {
+    if (lastTranscriptMarker?.active && lastTranscriptMarker.repository === normalizedRepo) {
+      const text = `[${CLARIFICATION_MARKER_PREFIX}:inactive repo=${normalizedRepo}] 仓库 \`${normalizedRepo}\` 已停用「需求澄清与调查放行」插件，后续对话不再自动注入受管 A 草稿流程。`;
+      return {
+        action: 'deactivate',
+        reason: 'plugin-disabled-after-active',
+        output: formatHookOutput(agent, eventName, text),
+      };
+    }
+    return { action: 'skip', reason: 'plugin-disabled', output: {} };
+  }
+
+  const normalizedTopics = openTopics.map(item => ({
+    topic: item.topic,
+    title: item.title ?? '',
+    needsClarification: Boolean(item.needsClarification),
+  }));
+  const signature = createHash('sha256')
+    .update(JSON.stringify([
+      normalizedRepo,
+      currentTopic ? { topic: currentTopic.topic, needsClarification: Boolean(currentTopic.needsClarification) } : null,
+      normalizedTopics,
+    ]))
+    .digest('hex')
+    .slice(0, 12);
+
+  if (
+    eventName !== 'SessionStart'
+    && lastTranscriptMarker?.active
+    && lastTranscriptMarker.repository === normalizedRepo
+    && lastTranscriptMarker.signature === signature
+  ) {
+    return { action: 'skip', reason: 'already-injected', output: {} };
+  }
+
+  const contextText = buildClarificationContext({
+    repository: normalizedRepo,
+    signature,
+    controlRoot,
+    currentTopic,
+    openTopics: normalizedTopics,
+  });
+  return {
+    action: 'inject',
+    reason: 'plugin-enabled',
+    signature,
+    output: formatHookOutput(agent, eventName, contextText),
+  };
+}
