@@ -58,7 +58,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `issue-revision-admission` 是仓库级流程插件，由首次单树登记的控制端逻辑消费；DSH 页面只管理插件状态，不持有定稿决定或决定其是否匹配。维护者批准指定任务卡版本后，可信控制端保存按仓库、Issue、版本与 `decisionId` 绑定的决定，并提供回读。登记预留提交前再次核对批准、当前卡片和插件状态；拒绝时返回差异及定稿记录，不能创建登记预留、Workflow、Orca 工作树或会话。`issue-policy` 的项目通用格式校验与本插件互相独立；双切片继续沿原策略。旧 Run 续办不读取新批准，沿原任务卡快照恢复。
 
-`requirement-clarification` 也是仓级流程插件，由控制端 `clarification` CLI 和领域模块消费；工作台仅管理按仓启停。A 与 A→B 共用同一插件 ID：A 协调写主题草稿，A→B 在独立 Orca 树按已签署的固定版本做受限只读调查，可复用已有树或按需创建临时树。授权公钥从可信控制端共享状态库旁的 `clarification-authorities/<owner>/<repo>.pub` 读取，操作员签署私钥及状态库均须在候选写权限之外。该能力不改变旧 A→D/EF/O 路径。操作命令、输入 JSON、签名与恢复流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。
+`requirement-clarification` 也是仓级流程插件，由控制端 `clarification` CLI 和领域模块消费；工作台仅管理按仓启停。A、A→B 与主题资料交付核对共用同一插件 ID：A 协调写主题草稿，A→B 在独立 Orca 树按已签署的固定版本做受限只读调查，可复用已有树或按需创建临时树。授权公钥从可信控制端共享状态库旁的 `clarification-authorities/<owner>/<repo>.pub` 读取，操作员签署私钥及状态库均须在候选写权限之外。控制端按主题清单登记资料来源和去向，在 SQLite 写事务外只读核对文档 PR、固定引用及读者入口；结项汇总同版凭据，重新检查本地留树原因。该能力不改变旧 A→D/EF/O 路径。操作命令、输入 JSON、签名与恢复流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。
 
 控制端命令入口为 `npm run project -- flow-plugins enable|disable issue-revision-admission --repository <owner/repo>`、`npm run project -- issue-approve <owner/repo> <Issue 编号> <64 位预览版本> <决定 ID>`、`issue-readback <owner/repo> <Issue 编号>` 和 `issue-diff <owner/repo> <Issue 编号>`。批准需显式传入审阅过的版本；完整参数和输出以 [`bin/project.mjs`](../../bin/project.mjs) 为准。批准同一决定的重试应幂等；相同 ID 绑定不同内容需拒绝，旧决定重试不得覆盖新决定。此定稿批准与开工授权、PR 合并批准分离。
 

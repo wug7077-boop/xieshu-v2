@@ -2,6 +2,10 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## 按约定核实资料交付并办理主题结项 · #81 · 候选验收
+
+本单约定由主 Agent 将方案、完整流程图与验收摘要交付到 `main`。本节是读者入口。合入后须依据实际文档 PR 和目标分支回读结果登记交付，再按本地原件情况登记结项和留树结论。[工单方案](../../.scratch/document-delivery-closure/spec.md) · [详细设计](../../.scratch/document-delivery-closure/research/document-lifecycle-review.md) · [完整双泳道流程图](../../.scratch/document-delivery-closure/flow-diagram.html) · [设计附图](../../.scratch/document-delivery-closure/document-lifecycle-flow.html) · [验收摘要与 #80 回读证据](../../.scratch/document-delivery-closure/acceptance.md)
+
 ## 需求澄清与调查放行 · #78 · 2026-11-26
 
 主题文档收录了 #78 的方案、设计、流程图和调查证据。后续全局开关仍是独立草稿。[主题入口](../../.scratch/requirement-clarification/spec.md) · [流程图](../../.scratch/requirement-clarification/flow-diagram.html) · [全局开关草稿](../../.scratch/requirement-clarification/global-switch.md)
