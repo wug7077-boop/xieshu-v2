@@ -13,7 +13,7 @@ module.exports = {
       from: { path: '^src/domain/' },
       to: { reachable: true, path: [
         ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics)/',
+        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins)/',
         '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
       ] },
     },
@@ -48,15 +48,15 @@ module.exports = {
       from: { path: '^packages/ci-panorama/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
-        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics)/',
+        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins)/',
         '^bin/(experiment|run-task|delivery)\\.mjs$',
       ] },
     },
     {
       name: 'project-tools-use-controller-command',
       severity: 'error',
-      comment: '项目管理、文档治理、提交前检查与门禁诊断插件使用受限的控制端命令，复用原项目登记和交付规则。',
-      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics)/' },
+      comment: '项目管理、文档治理、提交前检查、门禁诊断与流程插件管理使用受限的控制端命令，复用原项目登记和交付规则。',
+      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins)/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },

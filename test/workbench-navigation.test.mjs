@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as ci from '@xieshu-v2/ci-panorama';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
+import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import * as governance from '@xieshu-v2/document-governance';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
@@ -19,6 +20,7 @@ import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
 const defaultPages = [
   '/xieshu/experiments/',
   '/xieshu/experiments/deliveries',
+  '/xieshu/flow-plugins/',
   '/xieshu/ci/',
 ];
 const optionalPages = [
@@ -43,6 +45,7 @@ async function startHost(t, profile) {
   const bundles = new Map([
     ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
     ['@xieshu-v2/document-governance', [governance, projectConfig]],
+    ['@xieshu-v2/flow-plugins', [flowPlugins, projectConfig]],
     ['@xieshu-v2/gate-diagnostics', [diagnostics, projectConfig]],
     ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
     ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
@@ -104,6 +107,10 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await fibers.get('@xieshu-v2/ci-panorama').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/ci/'));
   await mount('@xieshu-v2/ci-panorama');
+
+  await fibers.get('@xieshu-v2/flow-plugins').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/flow-plugins/'));
+  await mount('@xieshu-v2/flow-plugins');
 
   for (const [bundle] of optionalPages.toReversed()) {
     await fibers.get(bundle).dispose();

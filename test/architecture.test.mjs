@@ -83,6 +83,18 @@ test('rejects coupling the read-only records bundle to the experiment runner', a
   assert.match(result.output, /records-read-only/);
 });
 
+test('rejects flow-plugins importing control-plane or agent implementations directly', async (t) => {
+  const root = await createProject(t, {
+    'packages/flow-plugins/src/controller.mjs': "export { listFlowPlugins } from '../../../src/control/flow-plugins.mjs';\n",
+    'src/control/flow-plugins.mjs': 'export const listFlowPlugins = async () => ({ plugins: [] });\n',
+  });
+
+  const result = check(root);
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /project-tools-use-controller-command/);
+  assert.match(result.output, /packages\/flow-plugins\/src\/controller\.mjs:1\b/);
+});
+
 test('allows domain calculation and the workbench fixed-experiment entrypoint', async (t) => {
   const root = await createProject(t, {
     'src/domain/decision.mjs': 'export const decide = (candidate) => candidate.valid;\n',

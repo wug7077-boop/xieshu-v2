@@ -13,6 +13,7 @@ import { openProjectStore, projectStorePath } from '../src/control/project-store
 import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
 import { projectPrecommit } from '../src/control/project-precommit.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
+import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
@@ -44,7 +45,9 @@ const usage = `项目管理
   node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
-  node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>`;
+  node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>
+  npm run project -- flow-plugins list
+  npm run project -- flow-plugins enable|disable <流程插件 ID>`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
@@ -199,6 +202,13 @@ try {
     } else if (target === 'health') {
       if (count !== 4) throw new Error(usage);
       print(await gateDiagnose(target, {repository: third, identity: fourth}));
+    } else throw new Error(usage);
+  }
+  else if (action === 'flow-plugins') {
+    if (target === 'list' && positionals.length === 2) {
+      print(await listFlowPlugins());
+    } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {
+      print(await setFlowPluginEnabled(third, target === 'enable'));
     } else throw new Error(usage);
   }
   else if (action === 'repositories') {

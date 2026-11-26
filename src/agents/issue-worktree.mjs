@@ -8,7 +8,8 @@ const sha = /^[a-f0-9]{40}$/;
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
-  repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode, displayTitle = issueTitle,
+  repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
+  displayTitle = issueTitle, enableDisplayName = true,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -27,7 +28,7 @@ export async function planIssueWorktree({
     '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
     `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
   ].join('\n');
-  const displayName = Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
+  const displayName = enableDisplayName && Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
     displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)
     ? `#${issue} ${displayTitle.trim()}` : undefined;
   return { writerProtocol: 1, repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,

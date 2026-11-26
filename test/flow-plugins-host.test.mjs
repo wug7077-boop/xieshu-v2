@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Context } from '@deepseek-ai/cordis';
+import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as flowPlugins from '@xieshu-v2/flow-plugins';
+import { isFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const mount = '/xieshu/flow-plugins/';
+
+async function host(t) {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-plugins-host-'));
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(temp, { recursive: true, force: true });
+  });
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  return { temp, ctx, origin: ctx.webServer.getOrigin() };
+}
+
+test('flow-plugins bundle mounts standalone, toggles state via controller, and preserves state across unload', async t => {
+  const { temp, ctx, origin } = await host(t);
+  const statePath = path.join(temp, 'registry.sqlite');
+  const config = { repository: root, statePath };
+
+  assert.equal((await fetch(origin + mount)).status, 404);
+  let instance = await ctx.plugin(flowPlugins, config);
+
+  const redirect = await fetch(origin + '/xieshu/flow-plugins', { redirect: 'manual' });
+  assert.equal(redirect.status, 308);
+  assert.equal(redirect.headers.get('location'), mount);
+
+  const page = await fetch(origin + mount);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /<h1>流程插件<\/h1>/);
+  assert.match(html, /href="\/xieshu\/flow-plugins\/" aria-current="page"/);
+  assert.doesNotMatch(html, /href="\/xieshu\/experiments\/"/);
+  for (const asset of ['shell.css', 'flow-plugins.css', 'flow-plugins.js']) {
+    const res = await fetch(origin + mount + asset);
+    assert.equal(res.status, 200, asset);
+  }
+
+  // Listing does not create the SQLite registry before any write.
+  const api = origin + mount + 'api/plugins';
+  const initial = await (await fetch(api)).json();
+  assert.equal(initial.scope, 'global');
+  assert.equal(initial.plugins.length, 1);
+  assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
+  assert.equal(initial.plugins[0].enabled, true);
+  assert.equal(initial.plugins[0].updatedAt, null);
+  await assert.rejects(access(statePath), { code: 'ENOENT' });
+
+  const post = (headers, body) =>
+    fetch(api, {
+      method: 'POST',
+      headers,
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+  // Security & validation checks: loopback host + same-origin + JSON + strict schema.
+  assert.equal((await post({ 'Content-Type': 'application/json' }, { id: 'orca-issue-display-name', enabled: false })).status, 403);
+  assert.equal(
+    (await post({ Origin: 'https://example.invalid', 'Content-Type': 'application/json' }, { id: 'orca-issue-display-name', enabled: false })).status,
+    403,
+  );
+  assert.equal((await fetch(api, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'text/plain' }, { id: 'orca-issue-display-name', enabled: false })).status,
+    415,
+  );
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'application/json' }, { id: 'orca-issue-display-name', enabled: false, extra: 1 })).status,
+    400,
+  );
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'application/json' }, { id: 'INVALID_ID', enabled: false })).status,
+    400,
+  );
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'application/json' }, { id: 'orca-issue-display-name', enabled: 'no' })).status,
+    400,
+  );
+  assert.equal(
+    (await post({ Origin: origin, 'Content-Type': 'application/json' }, { id: 'unknown-plugin', enabled: false })).status,
+    422,
+  );
+  assert.equal((await fetch(api + '?scope=global')).status, 400);
+  const putRes = await fetch(api, { method: 'PUT', headers: { Origin: origin } });
+  assert.equal(putRes.status, 405);
+  assert.equal(putRes.headers.get('allow'), 'GET, HEAD, POST');
+  const pagePost = await fetch(origin + mount, { method: 'POST', headers: { Origin: origin } });
+  assert.equal(pagePost.status, 405);
+  assert.equal(pagePost.headers.get('allow'), 'GET, HEAD');
+
+  // Toggle off via API.
+  const disableRes = await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'orca-issue-display-name', enabled: false },
+  );
+  assert.equal(disableRes.status, 200);
+  const disabled = await disableRes.json();
+  assert.equal(disabled.id, 'orca-issue-display-name');
+  assert.equal(disabled.enabled, false);
+  assert.ok(disabled.updatedAt);
+
+  // Unloading releases routes and navigation while keeping persisted state intact.
+  await instance.dispose();
+  assert.equal((await fetch(origin + mount)).status, 404);
+  assert.equal((await fetch(api)).status, 404);
+  assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), false);
+
+  // Remounting restores routes and reads the persisted disabled state.
+  instance = await ctx.plugin(flowPlugins, config);
+  const reloaded = await (await fetch(api)).json();
+  assert.equal(reloaded.plugins[0].enabled, false);
+  assert.equal(reloaded.plugins[0].updatedAt, disabled.updatedAt);
+
+  // Toggle back on.
+  const enableRes = await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'orca-issue-display-name', enabled: true },
+  );
+  assert.equal(enableRes.status, 200);
+  assert.equal((await enableRes.json()).enabled, true);
+  assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
+  await instance.dispose();
+});
+
+test('rejects mounting flow-plugins on a non-loopback webServer host', () => {
+  const ctx = {
+    webServer: { host: '0.0.0.0', getOrigin: () => 'http://0.0.0.0:4328' },
+  };
+  assert.throws(() => flowPlugins.apply(ctx, { repository: root }), /本机回环地址/);
+});
+
+async function untilFile(pathname) {
+  for (let i = 0; i < 100; i++) {
+    try {
+      return await readFile(pathname, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await delay(25);
+  }
+  throw new Error('控制端尚未开始处理已接受的命令');
+}
+
+test('unloading flow-plugins closes routes while waiting for an accepted toggle command to finish', async t => {
+  const { temp, ctx, origin } = await host(t);
+  const started = path.join(temp, 'started');
+  const release = path.join(temp, 'release');
+  const done = path.join(temp, 'done');
+  await mkdir(path.join(temp, 'bin'));
+  await writeFile(
+    path.join(temp, 'bin/project.mjs'),
+    `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    if (process.argv[2] !== 'flow-plugins' || process.argv[3] !== 'disable') process.exit(2);
+    writeFileSync('started', process.argv[4]);
+    for (let i = 0; i < 200 && !existsSync('release'); i++) await delay(25);
+    if (!existsSync('release')) process.exit(3);
+    writeFileSync('done', 'disabled');
+    console.log(JSON.stringify({ id: process.argv[4], enabled: false, updatedAt: '2026-11-26T00:00:00.000Z' }));
+  `,
+  );
+
+  const instance = await ctx.plugin(flowPlugins, { repository: temp });
+  const endpoint = origin + mount + 'api/plugins';
+  const inflight = fetch(endpoint, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'orca-issue-display-name', enabled: false }),
+  });
+  try {
+    assert.equal(await untilFile(started), 'orca-issue-display-name');
+    let disposed = false;
+    const disposing = instance.dispose().then(() => { disposed = true; });
+    await delay(30);
+    assert.equal(disposed, false);
+    assert.ok([404, 503].includes((await fetch(endpoint)).status));
+    await writeFile(release, '');
+    assert.deepEqual(await (await inflight).json(), {
+      id: 'orca-issue-display-name',
+      enabled: false,
+      updatedAt: '2026-11-26T00:00:00.000Z',
+    });
+    await disposing;
+    assert.equal(await readFile(done, 'utf8'), 'disabled');
+    assert.equal((await fetch(endpoint)).status, 404);
+  } finally {
+    await writeFile(release, '');
+  }
+});

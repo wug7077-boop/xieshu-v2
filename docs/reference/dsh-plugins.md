@@ -16,6 +16,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → 固定的控制端命令 | 插件在 `webServer` 注册 `/xieshu/gate-diagnostics/`，规则目录、健康与冒烟路由由已加载的 provider 目录生成。HTTP 处理器只接受仓库全名、工作树 identity 和门禁 ID，交给控制器在子进程中运行 `gate-diagnose`。登记文件只读打开；冒烟只在临时夹具与替身传输中执行。[路由注册](../../packages/gate-diagnostics/src/index.mjs) · [HTTP 入口](../../packages/gate-diagnostics/src/http.mjs) · [控制器](../../packages/gate-diagnostics/src/controller.mjs) · [控制端入口](../../bin/project.mjs) |
+| 「流程插件」→ `flow-plugins` → 受限控制端命令 | 插件在 `webServer` 注册 `/xieshu/flow-plugins/`，通过 `@xieshu-v2/project-console` 调用 `bin/project.mjs flow-plugins` 读取内置声明式目录及控制端共享 SQLite 中的启停状态，并在本机回环地址与同源 JSON 校验通过后执行动态启动或停止。页面以卡片呈现插件名称、适用阶段、说明、当前状态、最近变更时间与启停按钮；列表查询只读，不创建空登记文件。[路由注册](../../packages/flow-plugins/src/index.mjs) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [控制器](../../packages/flow-plugins/src/controller.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`。各插件在装配时登记本页入口，卸载时释放；每次返回 HTML 时读取该宿主当前的入口。各页在自己的前缀下提供共享样式。
 
@@ -31,7 +32,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 能力需要由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口。是否拆包取决于是否存在这个独立的装配需求。 |
 | 要向 Orca 或 GitHub 写入，或等待批准、超时和恢复 | 改对应的 Activity、适配器或 Temporal Workflow。一个交付实例只有一个流程决定下一步。插件卸载只结束它在宿主中持有的资源。 |
 
-工单工作树的显示名由 Orca 建树适配器在确认新树后设置。交付 CLI 直接执行该钩子，工作台继续从交付记录读取 Orca 回执。[建树适配器](../../src/agents/issue-worktree.mjs)
+工单工作树的显示名由流程插件 `orca-issue-display-name`（默认启用、全局生效）控制。交付 CLI 在 `planIssueWorkspace` 阶段读取控制端共享 SQLite 中的流程插件状态，决定是否在建树计划中写入 `displayName`；Orca 建树适配器仅在计划含 `displayName` 时于确认新树后执行设置，工作台继续从交付记录读取 Orca 回执。[流程插件目录](../../src/control/flow-plugins.mjs) · [建树适配器](../../src/agents/issue-worktree.mjs)
 
 工作台页面和 HTTP 路由通过注入的 `ctx.deliveryRecords` 观察真实交付，事件详情调用 `deliveryRecords.event`。固定试验由 `ctx.experimentRecords` 回读归档，运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查会报告工作台导入这些交付实现的路径，插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../../packages/experiment-workbench/src/http.mjs)
 
@@ -48,6 +49,12 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 `api/gate-context` 读取项目当前配置（敏感路径策略、路径白名单）和登记内固定的普通工单策略。`api/gate-allowlist` 是页面唯一的路径白名单写入口，只接受同源 JSON 与显式确认，名单文本经标准输入交给可信控制端。`api/gate-deliveries` 列出项目的交付 Run；`api/gate-run` 消费宿主可选的 `deliveryRecords` 服务，按仓库、Workflow ID、Run ID 读取发布证据、启动时固定的路径模式、当前阶段（`phase`）和实际执行状态（`executionStatus`，与 API 可读状态分开）。同一响应只给出原 Run 绑定的分支与工作树指纹；`api/precommit-worktree` 的列表用同一算法（`sha256(identity)` 前 12 位）给出每棵树的工作树指纹，页面在本项目列表里唯一比对，历史证据不足或树已清理时保持空选。原交付或原始历史缺失时说明可读范围。工作树 Hook 没有持久化执行日志。
 
 停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的工作树级 Hook 仍随 `git commit` 执行。重装插件读取原状态。Git Hook 的禁用与卸载通过指定工作树的控制端操作完成。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [冒烟设计与复测](../explanation/design/precommit-smoke.md)
+
+### 流程插件
+
+独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell` 与 `@xieshu-v2/project-console`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面与 `api/plugins` 接口。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。
+
+宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，经固定控制端命令 `flow-plugins enable|disable` 持久化状态。卸载插件会关闭路由、撤下「流程插件」导航并等待在途命令完成，不改变已保存的流程插件启停状态，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 
 ### 文档治理
 
@@ -76,14 +83,15 @@ S14a 和 S14b 回读发布父任务与单 PR 子 Workflow。固定试验归档�
 npm ci --ignore-scripts
 npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
+npm run workbench -- --profile flow-plugins --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
-node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/live-delivery-http.test.mjs
+node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
 
-仅试验配置应列出 `xieshu-v2-experiment-runner`。两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench` 和 `xieshu-v2-ci-panorama`。宿主测试验证挂载时页面可访问，卸载工作台后路由消失而两个记录服务仍可用，重新装配后路由恢复。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)
+仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench`、`xieshu-v2-ci-panorama` 和 `xieshu-v2-flow-plugins`；独立配置 `--profile flow-plugins` 仅包含 `xieshu-v2-webserver` 和 `xieshu-v2-flow-plugins`。宿主测试验证挂载时页面可访问，卸载工作台或流程插件后各自路由与导航消失、记录服务与持久化状态仍可用，重新装配后路由恢复。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。[宿主与证据测试](../../test/workbench-host.test.mjs) · [流程插件宿主测试](../../test/flow-plugins-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)
 
 ## 门禁诊断插件验收
 

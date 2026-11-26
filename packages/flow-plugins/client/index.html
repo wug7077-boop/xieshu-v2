@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>流程插件 · 协枢工作台</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="flow-plugins.css">
+<!-- workbench-navigation:flow-plugins -->
+</head>
+<body>
+<div class="wb-main">
+  <header class="wb-head">
+    <div>
+      <h1>流程插件</h1>
+      <p>管理交付流程中的可插拔能力。当前为全局生效（整机所有受管仓库），启停对新开工任务立即生效，不影响在途与历史 Run；卸载本页面不改变已保存状态。</p>
+    </div>
+    <div class="wb-actions">
+      <span class="pill" id="plugin-summary">加载中…</span>
+      <button class="btn" id="refresh-plugins" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div id="feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+
+  <section aria-label="已注册流程插件">
+    <div id="plugin-list" class="plugin-grid"></div>
+    <p id="plugin-empty" class="empty-state" hidden>尚未注册任何流程插件。</p>
+  </section>
+</div>
+<script type="module" src="flow-plugins.js"></script>
+</body>
+</html>

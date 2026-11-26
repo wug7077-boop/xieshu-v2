@@ -18,6 +18,9 @@ test('issue tree plans freeze the registered display title independently of the 
   assert.match(plan.prompt, /Sparse input/);
   const invalid = await planIssueWorktree({...input, displayTitle: 'Invalid\nTitle'}, {run});
   assert.equal(invalid.displayName, undefined);
+  const disabled = await planIssueWorktree({...input, displayTitle: '修复中文 / 标题', enableDisplayName: false}, {run});
+  assert.equal(disabled.displayName, undefined);
+  assert.match(disabled.prompt, /Sparse input/);
 });
 
 function fakeHost() {
