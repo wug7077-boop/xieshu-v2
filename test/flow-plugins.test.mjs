@@ -32,7 +32,7 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
-  assert.equal(listed.plugins.length, 2);
+  assert.equal(listed.plugins.length, 3);
   assert.deepEqual(
     {
       id: listed.plugins[0].id,
@@ -106,6 +106,59 @@ test('issue revision admission is disabled by default and configured per registe
   const plugin = listed.plugins.find(item => item.id === 'issue-revision-admission');
   assert.equal(plugin.scope, 'repository:acme/one');
   assert.equal(plugin.enabled, true);
+});
+
+test('requirement clarification is one disabled-by-default repository switch shared by A and A-to-B', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-plugins-clarification-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, 'registry.sqlite');
+
+  const catalogEntry = FLOW_PLUGIN_CATALOG.find(item => item.id === 'requirement-clarification');
+  assert.equal(catalogEntry.scope, 'repository');
+  assert.equal(catalogEntry.defaultEnabled, false);
+  assert.match(catalogEntry.stage, /A 与 A→B/);
+  assert.equal(await isFlowPluginEnabled('requirement-clarification', {
+    filename: statePath,
+    repository: 'acme/one',
+  }), false);
+  await assert.rejects(
+    setFlowPluginEnabled('requirement-clarification', true, {
+      filename: statePath,
+      repository: 'acme/one',
+    }),
+    /目标仓库必须已登记/,
+  );
+
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository: 'acme/one' }, state: 'active' });
+    store.put({ profile: { repository: 'acme/two' }, state: 'active' });
+  } finally {
+    store.close();
+  }
+
+  const enabled = await setFlowPluginEnabled('requirement-clarification', true, {
+    filename: statePath,
+    repository: 'acme/one',
+  });
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.scope, 'repository:acme/one');
+  // Both A and A→B consult this same plugin ID and therefore share this persisted state.
+  assert.equal(await isFlowPluginEnabled('requirement-clarification', {
+    filename: statePath,
+    repository: 'acme/one',
+  }), true);
+  assert.equal(await isFlowPluginEnabled('requirement-clarification', {
+    filename: statePath,
+    repository: 'acme/two',
+  }), false);
+  assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
+
+  const listed = await listFlowPlugins({ filename: statePath, repository: 'acme/one' });
+  const cardData = listed.plugins.find(item => item.id === 'requirement-clarification');
+  assert.equal(cardData.name, '需求澄清与调查放行');
+  assert.equal(cardData.scope, 'repository:acme/one');
+  assert.equal(cardData.enabled, true);
 });
 
 test('reads legacy project registries without a flow_plugins table as default enabled', async t => {

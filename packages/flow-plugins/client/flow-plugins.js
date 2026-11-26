@@ -115,7 +115,7 @@ function renderCard(plugin) {
   const canToggle = repositoryPlugin ? Boolean(currentRepository) : !currentRepository;
   hint.textContent = !canToggle
     ? repositoryPlugin ? '请选择已登记仓库后查看或切换此插件' : '请在“全局设置”切换此插件'
-    : plugin.enabled ? '新开工任务将执行此插件' : '新开工任务将跳过此插件';
+    : plugin.enabled ? '流程进入适用阶段时生效' : '当前范围已停用';
 
   const button = document.createElement('button');
   const busy = pending.has(pluginKey(plugin));
@@ -189,7 +189,7 @@ async function togglePlugin(plugin) {
     if (!response.ok) throw new Error(data.error || '更新流程插件状态失败');
     if (viewId === repositoryViewId && viewRepository === currentRepository) {
       plugins = plugins.map(item => (item.id === data.id && item.scope === plugin.scope ? data : item));
-      showFeedback(`已${data.enabled ? '启动' : '停止'}「${data.name}」，将对新开工任务立即生效。`, 'ok');
+      showFeedback(`已${data.enabled ? '启用' : '停用'}「${data.name}」。`, 'ok');
     }
   } catch (error) {
     if (viewId === repositoryViewId && viewRepository === currentRepository) {

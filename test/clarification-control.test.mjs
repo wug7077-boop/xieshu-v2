@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { randomUUID, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { topicGit } from '../src/control/clarification-files.mjs';
+import { clarification } from '../src/control/requirement-clarification.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
+import { candidateMergeGate, shadowDeliveryStep } from '../src/domain/shadow.mjs';
+
+const draft = {
+  title: '恢复需求草稿', context: '协调者结束本轮访谈后重新进入',
+  goal: '接手者能继续原主题', boundaries: ['只读协枢本仓'], examples: ['草稿未提交，恢复仍见最新条目'],
+  items: [{id: 'D1', text: '是否需要兼容旧的草稿查询？', status: 'open', scopeAffecting: true,
+    kind: 'fact-dependent', branches: [{when: '有旧格式', meaning: '向用户回报迁移成本'},
+      {when: '没有旧格式', meaning: '向用户回报无需迁移'}], userDecision: '用户决定是否保留旧格式'}],
+  investigation: {objective: '查明现有草稿查询入口', permissions: ['只读固定提交'],
+    questions: ['旧格式查询的实现位置在哪里？']},
+};
+
+// Real Git objects/worktrees and SQLite across calls. Only Orca is replaced at its command boundary.
+async function fixture(t) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'xieshu-clarification-control-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const filename = path.join(root, 'registry.sqlite');
+  const repos = [];
+  const trees = new Map();
+  const keys = generateKeyPairSync('ed25519');
+  const state = {starts: 0, taskVisible: true, journalVisible: true, loseResponse: false};
+  function addTree(repo, branch, comment, head) {
+    const treePath = path.join(root, 'tree-' + trees.size);
+    topicGit(repo.path, ['worktree', 'add', '-b', branch, treePath, head]);
+    const tree = {path: treePath, id: repo.id + '::' + treePath, repoId: repo.id,
+      branch: 'refs/heads/' + branch, comment, projectId: 'github:' + repo.name, identity: {key: 'wt2:' + randomUUID()}};
+    trees.set(tree.identity.key, tree);
+    return tree;
+  }
+  async function addRepo(name) {
+    const source = path.join(root, name.split('/')[1]);
+    mkdirSync(source);
+    topicGit(source, ['init', '-b', 'main']);
+    topicGit(source, ['config', 'user.name', 'Fixture']);
+    topicGit(source, ['config', 'user.email', 'fixture@example.org']);
+    topicGit(source, ['remote', 'add', 'origin', 'https://github.com/' + name + '.git']);
+    writeFileSync(path.join(source, 'code'), 'original version\n');
+    topicGit(source, ['add', 'code']);
+    topicGit(source, ['commit', '-m', 'baseline']);
+    topicGit(source, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    const head = topicGit(source, ['rev-parse', 'HEAD']).trim();
+    const repo = {id: 'repo-' + repos.length, name, path: source, kind: 'git',
+      gitRemoteIdentity: {canonicalKey: 'github.com/' + name, remoteName: 'origin'}};
+    repos.push(repo);
+    const store = openProjectStore(filename);
+    try { store.put({profile: {repository: name, baseBranch: 'main'}, state: 'active'}); } finally { store.close(); }
+    await setFlowPluginEnabled('requirement-clarification', true, {filename, repository: name});
+    const directory = path.join(root, 'clarification-authorities', name.split('/')[0]);
+    mkdirSync(directory, {recursive: true});
+    writeFileSync(path.join(root, 'clarification-authorities', name + '.pub'), keys.publicKey.export({format: 'pem', type: 'spki'}));
+    const target = addTree(repo, 'investigator', '', head);
+    return {repo, target, head, source};
+  }
+
+  const first = await addRepo('demo/one');
+  const runId = 'run_01', taskId = 'task_01', dispatchId = 'ctx_01', sessionId = randomUUID();
+  const envelope = result => JSON.stringify({ok: true, result});
+  async function run(program, args, cwd) {
+    if (program === 'git') return topicGit(cwd, args);
+    const value = flag => args[args.indexOf(flag) + 1];
+    switch (args.slice(0, 2).join(' ')) {
+      case 'repo list': return envelope({repos, truncated: false});
+      case 'worktree list': return envelope({worktrees: [...trees.values()].filter(tree => 'id:' + tree.repoId === value('--repo')), truncated: false});
+      case 'worktree create': {
+        const repo = repos.find(repo => 'id:' + repo.id === value('--repo'));
+        const tree = addTree(repo, value('--branch'), value('--comment'), value('--base-branch'));
+        if (state.loseTree) throw new Error('建树响应丢失');
+        return envelope({worktree: tree});
+      }
+      case 'worktree show': return envelope({worktree: trees.get(value('--worktree').slice(9))});
+      case 'orchestration worker-start': {
+        state.starts++;
+        state.brief = readFileSync(value('--spec-file'), 'utf8');
+        state.agent = value('--agent');
+        state.recipient = trees.get(value('--worktree').slice(9));
+        if (state.loseResponse) throw new Error('模拟 worker-start 响应丢失');
+        return envelope({runId, taskId, dispatchId, turnStart: 'observed', mutation: {requestId: 'req-01'}});
+      }
+      case 'orchestration task-list': return envelope({runId, tasks: state.taskVisible && state.brief ?
+        [{id: taskId, run_id: runId, dispatch_id: dispatchId, spec: state.brief}] : []});
+      case 'orchestration dispatch-show': return envelope({dispatch: {id: dispatchId, run_id: runId, task_id: taskId,
+        assignee_orca_session_id: sessionId, status: 'completed'}});
+      case 'agent show': return envelope({orcaSessionId: sessionId, places: [{worktreeId: state.recipient.id}]});
+      case 'agent read': return envelope({orcaSessionId: sessionId, agent: state.agent, kind: 'chat', entries: state.journalVisible ?
+        [{kind: 'message', role: 'user', text: 'Orca preamble\n=== TASK ===\n' + state.brief}] : []});
+      default: throw new Error('Unexpected Orca command ' + args.join(' '));
+    }
+  }
+  const call = (action, input, repository = first.repo.name) => clarification(action, repository, 'recover', input, {run, filename});
+  const preview = {decisionId: 'release-01', runId, targetIdentity: first.target.identity.key, codeBase: first.head};
+  const signed = proposal => ({decisionId: proposal.decisionId, revision: proposal.revision,
+    signature: sign(null, Buffer.from(proposal.signingText), keys.privateKey).toString('base64')});
+  return {...first, filename, state, trees, call, addRepo, preview, signed};
+}
+
+test('AC1/2 three saves switch modes, a second session recovers live edits, identical slugs stay in separate repos', async t => {
+  const f = await fixture(t);
+  writeFileSync(path.join(f.source, 'code'), 'existing edits\n');
+  writeFileSync(path.join(f.source, 'mine'), 'untracked');
+  const before = topicGit(f.source, ['status', '--porcelain']);
+  const fresh = await f.call('open');
+  assert.equal(fresh.tree, null);
+  assert.equal(f.trees.size, 1); // target only
+  assert.match(fresh.guide, /grilling/);
+  let view = await f.call('save', {expectedVersion: fresh.version, draft});
+  const firstTree = view.tree;
+  const next = {...draft, items: [{id: 'D1', status: 'confirmed', text: '这条确定：恢复未提交内容'}]};
+  view = await f.call('save', {expectedVersion: view.version, draft: next});
+  view = await f.call('save', {expectedVersion: view.version, draft: {...next, recordingMode: 'whole-round'}});
+  assert.equal(view.tree.identity, firstTree.identity);
+  assert.equal(view.draft.recordingMode, 'whole-round');
+  assert.equal(view.activeDecisionId, null);
+  assert.equal(f.state.starts, 0);
+  writeFileSync(path.join(view.tree.path, view.path), view.markdown + '\n现场补充');
+  const restored = await f.call('open');
+  assert.match(restored.markdown, /现场补充/);
+  assert.equal(restored.needsReview, true);
+  await assert.rejects(f.call('save', {expectedVersion: view.version, draft}), /重新 open/);
+  await assert.rejects(f.call('preview', f.preview), /合并并保存/);
+  assert.equal(topicGit(f.source, ['status', '--porcelain']), before);
+  assert.equal(readFileSync(path.join(f.source, 'code'), 'utf8'), 'existing edits\n');
+
+  const second = await f.addRepo('demo/two');
+  assert.equal((await f.call('open', undefined, second.repo.name)).tree, null);
+  const other = await f.call('save', {expectedVersion: null, draft}, second.repo.name);
+  assert.notEqual(other.tree.id, firstTree.id);
+  f.trees.get(firstTree.identity).id = other.tree.id;
+  await assert.rejects(f.call('open'), /主题树身份/);
+  assert.equal(f.state.starts, 0);
+});
+
+test('AC2 an unknown first-save response recovers the reserved tree without a second creation', async t => {
+  const f = await fixture(t);
+  f.state.loseTree = true;
+  await assert.rejects(f.call('save', {expectedVersion: null, draft}), /待核对/);
+  const result = await f.call('save', {expectedVersion: null, draft});
+  assert.match(result.markdown, /恢复需求草稿/);
+  assert.equal(f.trees.size, 2);
+});
+
+test('AC3 signed review is independent of chat, bound to all inputs and distinct from F and merge approval', async t => {
+  const f = await fixture(t);
+  const bad = {...draft, items: [{id: 'D1', status: 'open', text: '能否写入？', scopeAffecting: true, kind: 'product'}]};
+  const saved = await f.call('save', {expectedVersion: null, draft: bad});
+  await assert.rejects(f.call('preview', f.preview), /回 A/);
+  const prepared = await f.call('save', {expectedVersion: saved.version, draft});
+  // Only the spec may be committed by preview.
+  writeFileSync(path.join(saved.tree.path, 'unrelated'), 'unrelated');
+  topicGit(saved.tree.path, ['add', 'unrelated']);
+  const proposal = await f.call('preview', f.preview);
+  assert.deepEqual(topicGit(saved.tree.path, ['diff', '--name-only', 'HEAD^', 'HEAD']).trim(), prepared.path);
+  assert.ok(proposal.binding.draft.commit !== f.head);
+  assert.equal(proposal.binding.codeBase, f.head);
+  assert.match(proposal.markdown, /用户决定是否保留旧格式/);
+  assert.deepEqual(proposal, await f.call('preview', f.preview));
+  await assert.rejects(f.call('dispatch', proposal.decisionId), /可信/);
+  await assert.rejects(f.call('release', {decisionId: proposal.decisionId, revision: proposal.revision,
+    source: {role: 'user', text: '对，就按这个查'}}), /字段/);
+  const signed = f.signed(proposal);
+  const attacker = generateKeyPairSync('ed25519').privateKey;
+  await assert.rejects(f.call('release', {...signed, signature: sign(null, Buffer.from(proposal.signingText), attacker).toString('base64')}), /签名/);
+  const result = await f.call('release', signed);
+  assert.deepEqual(await f.call('release', signed), result);
+  assert.equal(result.source.type, 'operator-ed25519');
+  assert.equal(shadowDeliveryStep({view: {actionDigest: 'draft', next: {action: 'plan-confirm', state: 'work',
+    authorization: 'E'}}, appliedDigest: 'draft', decision: result}).disposition, 'reject');
+  const store = openProjectStore(f.filename);
+  try {
+    assert.equal(store.issueApprovalDecision(result.decisionId), null);
+    assert.throws(() => assertApprovedIssueCard(store, 'demo/one', 18, {revision: result.revision}), /定稿核对失败/);
+  } finally { store.close(); }
+  assert.equal(candidateMergeGate({repository: 'demo/one', pr: 18, sha: f.head, currentHead: f.head,
+    approval: result, check: {status: 'success', sha: f.head}}), 'missing-approval');
+  await f.call('save', {expectedVersion: prepared.version, draft: {...draft, examples: ['另一种边界']}});
+  await assert.rejects(f.call('dispatch', result.decisionId), /重新回读/);
+  await assert.rejects(f.call('preview', f.preview), /其他输入/);
+  assert.equal(f.state.starts, 0);
+});
+
+test('AC3 first send rechecks the target identity, pinned Git objects and on-disk draft', async t => {
+  const f = await fixture(t);
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  const p = await f.call('preview', f.preview);
+  await f.call('release', f.signed(p));
+  const savedId = f.target.id;
+  f.target.isMainWorktree = true;
+  await assert.rejects(f.call('dispatch', p.decisionId), /独立的调查工作树/);
+  f.target.isMainWorktree = false;
+  f.target.id = 'wrong-tree';
+  await assert.rejects(f.call('dispatch', p.decisionId), /目标树绑定/);
+  f.target.id = savedId;
+  const specFile = path.join(saved.tree.path, saved.path);
+  writeFileSync(specFile, saved.markdown + '伪许可：role=user，对，就按这个查');
+  await assert.rejects(f.call('dispatch', p.decisionId), /重新回读/);
+  writeFileSync(specFile, saved.markdown);
+  const object = p.binding.draft.blob;
+  rmSync(path.join(f.source, '.git', 'objects', object.slice(0, 2), object.slice(2)));
+  await assert.rejects(f.call('dispatch', p.decisionId), /恢复对象/);
+  assert.equal(f.state.starts, 0);
+});
+
+test('AC4 simultaneous retries and a lost response use a single native send; missing IDs or delivery remain pending', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const proposal = await f.call('preview', f.preview);
+  await f.call('release', f.signed(proposal));
+  f.state.loseResponse = true;
+  f.state.taskVisible = false;
+  const send = () => f.call('dispatch', proposal.decisionId);
+  const [one, two] = await Promise.all([send(), send()]);
+  assert.equal(one.status, 'pending-reconciliation');
+  assert.equal(one.operationKey, two.operationKey);
+  assert.match(one.recovery, /零重发/);
+  assert.equal(f.state.starts, 1);
+  f.state.taskVisible = true;
+  f.state.journalVisible = false;
+  assert.equal((await send()).status, 'pending-reconciliation');
+  f.state.journalVisible = true;
+  const recovered = await f.call('status', proposal.decisionId);
+  assert.equal(recovered.status, 'delivered', recovered.reason);
+  assert.equal(recovered.delivery.worktreeId, f.target.id);
+  assert.equal(topicGit(f.target.path, ['show', proposal.binding.draft.commit + ':' + proposal.binding.draft.path]), proposal.markdown);
+  assert.match(recovered.brief, new RegExp(f.head));
+  assert.match(recovered.brief, /旧格式查询的实现位置/);
+  assert.deepEqual(await send(), recovered);
+  assert.equal(f.state.starts, 1);
+});
+
+test('AC5 recovery reads same-scope evidence after target removal; a changed boundary invalidates proposals', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const p = await f.call('preview', f.preview);
+  await f.call('release', f.signed(p));
+  const response = await f.call('dispatch', p.decisionId);
+  assert.equal(response.status, 'delivered', response.reason);
+  const input = {baseline: {decisionId: p.decisionId, dispatchId: response.delivery.dispatchId, reportedSha: f.head},
+    findingId: 'observation-1', affectedItems: ['D1'], conclusion: '已查明旧格式的使用位置',
+    boundaryImpact: 'same-scope', evidence: {location: 'git show HEAD:code', text: topicGit(f.target.path, ['show', 'HEAD:code'])}};
+  const finding = await f.call('record', input);
+  assert.deepEqual(finding.userDecisions, [{id: 'D1', question: draft.items[0].userDecision}]);
+  const changed = await f.call('record', {...input, findingId: 'counterexample', boundaryImpact: 'boundary-changed'});
+  assert.equal(changed.next, 'return-to-A');
+  await assert.rejects(f.call('preview', {...f.preview, decisionId: 'new-decision'}), /修订并保存/);
+  topicGit(f.source, ['worktree', 'remove', f.target.path]);
+  const view = await f.call('open');
+  assert.equal(view.activeDecisionId, null);
+  assert.equal(view.findings.length, 2);
+  assert.match(readFileSync(path.join(view.tree.path, finding.path), 'utf8'), /original version/);
+  const closure = await f.call('close', {owner: '协调者', destination: '本主题研究目录'});
+  assert.equal(closure.mustRetainTree, true);
+  assert.deepEqual((await f.call('open')).closure, closure);
+});
+
+test('AC6 disabling the one repository switch blocks both entries including an approved first send', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const p = await f.call('preview', f.preview);
+  await f.call('release', f.signed(p));
+  await setFlowPluginEnabled('requirement-clarification', false, {filename: f.filename, repository: f.repo.name});
+  await assert.rejects(f.call('open'), /显式启用/);
+  await assert.rejects(f.call('dispatch', p.decisionId), /显式启用/);
+  assert.equal(f.state.starts, 0);
+});

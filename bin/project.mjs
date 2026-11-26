@@ -51,6 +51,9 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>
   npm run project -- flow-plugins list [--repository <owner/repo>]
+  npm run project -- clarification open <owner/repo> <主题>
+  npm run project -- clarification save|preview|release|record|close <owner/repo> <主题> <输入.json|->
+  npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
   npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
@@ -207,6 +210,16 @@ try {
       if (count !== 4) throw new Error(usage);
       print(await gateDiagnose(target, {repository: third, identity: fourth}));
     } else throw new Error(usage);
+  }
+  else if (action === 'clarification') {
+    const {clarification} = await import('../src/control/requirement-clarification.mjs');
+    const argument = positionals[4];
+    if (positionals.length !== (target === 'open' ? 4 : 5)) throw new Error(usage);
+    let input = argument;
+    if (['save', 'preview', 'release', 'record', 'close'].includes(target)) {
+      input = JSON.parse(argument === '-' ? await readStdin() : await readFile(argument, 'utf8'));
+    }
+    print(await clarification(target, third, fourth, input));
   }
   else if (action === 'flow-plugins') {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {

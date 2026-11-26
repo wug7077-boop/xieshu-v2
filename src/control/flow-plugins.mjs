@@ -26,6 +26,15 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     scope: REPOSITORY_SCOPE,
     defaultEnabled: false,
   }),
+  Object.freeze({
+    id: 'requirement-clarification',
+    name: '需求澄清与调查放行',
+    stage: '工单定稿前 · A 与 A→B',
+    description:
+      '主 Agent 在主题树中访谈并保存草稿。整版获准后，按固定草稿向受监督的 Orca 调查者派工。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: false,
+  }),
 ]);
 
 const catalogById = new Map(FLOW_PLUGIN_CATALOG.map(entry => [entry.id, entry]));
@@ -138,8 +147,11 @@ export async function setFlowPluginEnabled(
   const store = openProjectStore(storePath);
   try {
     const record = store.transaction(() => {
-      if (entry.scope === REPOSITORY_SCOPE && enabled && !store.get(repository)) {
-        throw new Error('启用仓库级流程插件前，目标仓库必须已登记');
+      if (entry.scope === REPOSITORY_SCOPE && enabled) {
+        const project = store.get(repository);
+        if (!project || (id === 'requirement-clarification' && project.state === 'removed')) {
+          throw new Error('启用仓库级流程插件前，目标仓库必须已登记');
+        }
       }
       const next = { id: entry.id, scope: resolvedScope, enabled, updatedAt: now() };
       store.putFlowPlugin(next);
@@ -154,4 +166,8 @@ export async function setFlowPluginEnabled(
 export function isIssueRevisionAdmissionEnabled(store, repository) {
   const stored = store.flowPlugin('issue-revision-admission', repositoryScope(repository));
   return stored ? Boolean(stored.enabled) : false;
+}
+
+export function isRequirementClarificationEnabled(store, repository) {
+  return store.flowPlugin('requirement-clarification', repositoryScope(repository))?.enabled === true;
 }

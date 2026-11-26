@@ -32,8 +32,20 @@ export async function command(program, args, cwd, { timeout = 90_000 } = {}) {
 function nativeFailure(envelope) {
   const detail = envelope?.error;
   const error = new Error(detail?.message || 'Orca 未返回有效回执');
-  const operationId = detail?.data?.operationId;
+  const data = detail?.data;
+  const operationId = data?.operationId;
   if (typeof operationId === 'string' && operationId) error.operationId = operationId;
+  const recovery = [data, data?.receipt, data?.result, data?.result?.receipt];
+  const receipt = {};
+  for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
+    for (const source of recovery) {
+      if (typeof source?.[key] === 'string' && source[key]) {
+        receipt[key] = source[key];
+        break;
+      }
+    }
+  }
+  if (Object.keys(receipt).length) error.receipt = receipt;
   return error;
 }
 
