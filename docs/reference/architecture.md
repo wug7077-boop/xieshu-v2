@@ -71,7 +71,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 |---|---|---|---|
 | 领域规则 | 控制端读取可信项目清单，领域函数接收项目值、候选、CI 和批准，计算准入结果 | 在 `allowsChangedPaths` 中读配置文件，或为确认 SHA 启动 `gh` | 直接传入旧 SHA 的批准，核对 `candidateMergeGate` 的拒绝结果 |
 | 流程推进 | 每个任务由绑定的 Temporal Workflow 持有等待和恢复状态。Workflow 经 Activity 请求外部操作，写入回执不明时沿原操作键核对 | Workflow 导入 GitHub 发布实现，或在 Worker 重启后只凭超时重发反馈 | 重放旧历史，在「反馈回执不明」场景核对原会话、操作键和外部发送次数 |
-| 跨模块复用 | workspace 包通过包名及 `exports` 公开接口协作。工作台和 agent API 通过记录服务回读同一事件 | 跨包相对引用另一包的私有实现，引入包间循环依赖，或由页面自行推断批准状态 | 评审公开接口及依赖方向，核对同一事件的编号、来源和 SHA |
+| 跨模块复用 | workspace 包通过包名及 `exports` 公开接口协作。工作台和 agent API 通过记录服务回读同一事件 | 跨包相对引用另一包的私有实现、按包名导入未导出子路径、引入无法解析的导入或包间循环依赖，或由页面自行推断批准状态 | `npm run check:architecture` 常驻拦截跨包私有导入与无法解析的导入；评审公开接口及循环依赖，核对同一事件的编号、来源和 SHA |
 | 交付、试验与观察 | 两个 CLI 可脱离 DSH 运行。观察配置只装配读取与展示能力，试验配置可经启动服务运行固定试验。真实交付的写操作由绑定任务的 Workflow 执行 | 在真实交付事件路由接受批准、重发或合并 | 直接运行 CLI，离线回读已签收事件，验证事件路由对 POST 返回 405 |
 | DSH 插件 | 需用 profile 独立选择、替换或启停的能力由插件提供。共享的轨迹投影留在普通包，页面折叠留在前端 | 为一个只供页面使用的显示函数注册常驻服务，或在插件卸载时改变真实任务状态 | 在宿主中装配、释放并重新装配，核对路由与资源生命周期 |
 
@@ -79,7 +79,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 提交前检查试验由项目 CLI 的独立本地分支管理。临时 fixture 在初始化时开启 Git 的 worktree 配置，控制端只为固定目标树设置私有 Hook 路径。已安装的 Hook 在每次提交时读取私有规则状态，并使用 Git 本次提交的索引。已验收项目可用 `precommit-worktree` 按 Orca identity 管理已启用私有配置的 linked worktree。工作树操作复用同样的暂存检查与冲突判断。门禁管理工作台从项目登记回读当前及固定配置，从 Git 回读 Hook 状态，从可选的真实交付记录服务回读发布、CI 和批准证据。提交前试验有独立入口。 [冒烟设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins.md#门禁管理)
 
-每个 PR 运行 `npm run check:architecture`。检查覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现、只读记录服务到试验启动或交付写入，以及 CI 全景插件到交付适配器或仓库写入通道。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的位置、依赖路径及建议入口。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，跨包公开入口与循环依赖在本轮由评审核对。[依赖规则](../../.dependency-cruiser.cjs) · [越界反例](../../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
+每个 PR 运行 `npm run check:architecture`。检查启用 ESM `exports` 运行时解析（`exportsFields: ['exports']` 与 `conditionNames: ['import', 'require', 'node', 'default']`，不含 `types`），覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现、只读记录服务到试验启动或交付写入、CI 全景插件到交付适配器或仓库写入通道、全巡航范围（`src`、`bin`、`packages`）内跨包导入其他 workspace 包未由 `package.json#exports` 公开的文件（`workspace-package-exports-only`），以及所有无法解析的导入边（`no-unresolved-imports`，覆盖包名私有子路径与依赖导出失配）。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的文件行号、规则名、依赖路径及说明。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，包间循环依赖与公开接口设计由评审核对。[依赖规则](../../.dependency-cruiser.cjs) · [越界反例](../../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
 
 ## 旧仓仍可复用的业务规则
 
