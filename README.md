@@ -39,7 +39,7 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 npm run task -- --issue 17 profiles/pilot.json
 ```
 
-将示例中的 17 替换为该仓库的开放 Issue。控制端核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。CLI 输出登记 ID 和交付任务 ID。保持命令运行以服务本单的 Worker。
+将示例中的 17 替换为该仓库的开放 Issue。控制端核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。CLI 输出登记 ID 和交付任务 ID。保持命令运行以服务本单的 Worker。
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。设置失败时 CLI 记录告警并继续开工。
 

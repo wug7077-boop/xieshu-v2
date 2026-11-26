@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { check, command, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
+import { check, command, configuredAgent, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { issueCardBrief } from '../domain/issue-card.mjs';
 
@@ -134,6 +134,7 @@ async function prepareClaimedIssueTree(plan, recover, run) {
 export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command } = {}) {
   let observedOperationId = nativeOperationId;
   try {
+    const agent = configuredAgent();
     const repo = await sourceRepo(plan.repository, run, plan.repoId);
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
     if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run);
@@ -146,7 +147,7 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
     }
     const args = ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
       '--branch', plan.branch, '--base-branch', plan.baseRef, '--issue', String(plan.issue), '--comment', marker(plan),
-      '--no-parent', '--setup', 'skip', '--surface', 'chat', '--agent', 'claude', '--prompt', plan.prompt];
+      '--no-parent', '--setup', 'skip', '--surface', 'chat', '--agent', agent, '--prompt', plan.prompt];
     if (recover) args.push('--retry-launch', nativeOperationId);
     let receipt;
     try {

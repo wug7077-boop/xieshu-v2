@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 import { planIssueWorktree, prepareIssueWorktree } from '../src/agents/issue-worktree.mjs';
+import { configuredAgent } from '../src/agents/native-orca.mjs';
+import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
+
+const exec = promisify(execFile);
 
 const input = { repository: 'acme/demo', issue: 14, workflowId: 'issue-14',
   baseBranch: 'main', issueTitle: 'Sparse input', allowedPaths: ['src/sum.mjs'] };
@@ -25,7 +34,7 @@ test('issue tree plans freeze the registered display title independently of the 
 
 function fakeHost() {
   const state = { repos: [repo], origin: 'git@github.com:acme/demo.git', trees: [], agents: [],
-    history: [], creation: base + ' branch: Created from refs/remotes/origin/main', launches: [] };
+    history: [], historyAgent: 'claude', creation: base + ' branch: Created from refs/remotes/origin/main', launches: [] };
   async function run(executable, args, cwd) {
     const [group, action] = args;
     if (executable === 'git') {
@@ -52,7 +61,7 @@ function fakeHost() {
     if (group === 'worktree' && action === 'show') return ok({ worktree: state.trees[0] });
     if (group === 'agent' && action === 'list') return ok({ agents: state.agents });
     if (group === 'agent' && action === 'show') return ok({ orcaSessionId: sessionId, places: state.agents });
-    if (group === 'agent' && action === 'read') return ok({ orcaSessionId: sessionId, kind: 'chat', agent: 'claude', entries: state.history });
+    if (group === 'agent' && action === 'read') return ok({ orcaSessionId: sessionId, kind: 'chat', agent: state.historyAgent, entries: state.history });
     throw new Error('unexpected command ' + args.join(' '));
   }
   return { state, run };
@@ -65,12 +74,13 @@ async function historicPlan(host) {
   return plan;
 }
 
-function observed(plan, state) {
+function observed(plan, state, agent = 'claude') {
   const tree = { repoId: repo.id, projectId: 'github:' + plan.repository, linkedIssue: input.issue,
     id: 'repo-1::/trees/issue-14', identity: { key: 'wt2:local:tree14' }, path: '/trees/issue-14',
     branch: 'refs/heads/' + plan.branch, head: next, baseRef: plan.baseRef, comment: 'xieshu-issue-intake ' + plan.operationId };
   state.trees.push(tree);
-  state.agents.push({ kind: 'chat', agent: 'claude', worktreeId: tree.id, orcaSessionId: sessionId });
+  state.historyAgent = agent;
+  state.agents.push({ kind: 'chat', agent, worktreeId: tree.id, orcaSessionId: sessionId });
   state.history.push({ kind: 'message', role: 'user', text: plan.prompt });
 }
 
@@ -158,4 +168,84 @@ test('native remote refresh binds the fast-forward creation SHA in both launch a
   state.fastForward = false;
   await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /未证实是登记基准的快进/);
   assert.equal(state.launches.length, 1);
+});
+
+function withOrcaAgent(t, value) {
+  const previous = process.env.XIESHU_ORCA_AGENT;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XIESHU_ORCA_AGENT;
+    else process.env.XIESHU_ORCA_AGENT = previous;
+  });
+  if (value === undefined) delete process.env.XIESHU_ORCA_AGENT;
+  else process.env.XIESHU_ORCA_AGENT = value;
+}
+
+test('XIESHU_ORCA_AGENT=antigravity controls launch and read-only session recovery', async t => {
+  withOrcaAgent(t, 'antigravity');
+  assert.equal(configuredAgent(), 'antigravity');
+  const host = fakeHost();
+  const plan = await historicPlan(host);
+  observed(plan, host.state, 'antigravity');
+  const launched = await prepareIssueWorktree(plan, host);
+  assert.equal(launched.result.launch.outcome.sessionId, sessionId);
+  const args = host.state.launches[0];
+  assert.equal(args[args.indexOf('--agent') + 1], 'antigravity');
+
+  const recovered = await prepareIssueWorktree(plan, { run: host.run, recover: true });
+  assert.equal(recovered.result.launch.outcome.sessionId, sessionId);
+  assert.equal(recovered.recovery.source, 'orca-workspace-session-readback');
+
+  host.state.agents[0].agent = 'claude';
+  await assert.rejects(prepareIssueWorktree(plan, { run: host.run, recover: true }), /会话尚不能唯一确认/);
+  host.state.agents[0].agent = 'antigravity';
+  host.state.historyAgent = 'codex';
+  await assert.rejects(prepareIssueWorktree(plan, { run: host.run, recover: true }), /派发简报/);
+  assert.equal(host.state.launches.length, 1);
+});
+
+test('workspace writer launch passes configured XIESHU_ORCA_AGENT to Orca', async t => {
+  withOrcaAgent(t, 'antigravity');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'issue-worktree-agent-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'repo');
+  await exec('git', ['init', '--quiet', '-b', 'main', source]);
+  const gitDir = (await exec('git', ['rev-parse', '--absolute-git-dir'], { cwd: source })).stdout.trimEnd();
+  const launches = [];
+  const target = {
+    repo: { path: source },
+    tree: { id: 'repo-1::' + source, identity: { key: 'wt2:local:tree14' } },
+    resource: { repository: 'acme/demo', workspaceIdentity: 'wt2:local:tree14', gitDir },
+  };
+  const owner = { workflowId: 'issue-14', sliceId: 'delivery', operationId: 'op-antigravity' };
+  const run = async (_executable, args) => {
+    const [group, action] = args;
+    if (group === 'agent' && action === 'list') return JSON.stringify({ ok: true, result: { agents: [] } });
+    if (group === 'agent' && action === 'launch') {
+      launches.push(args);
+      return JSON.stringify({ ok: true, result: {
+        worktreeId: target.tree.id, outcome: { kind: 'structured', sessionId }, prompt: { outcome: 'journaled' },
+      } });
+    }
+    throw new Error('unexpected command ' + args.join(' '));
+  };
+  const writer = await startWorkspaceWriter(target, owner, 'dispatch brief', run);
+  assert.equal(writer.status, 'confirmed');
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0][launches[0].indexOf('--agent') + 1], 'antigravity');
+});
+
+test('invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery', async t => {
+  withOrcaAgent(t, 'unknown-agent');
+  assert.throws(() => configuredAgent(), /不支持的 Orca 执行 Agent：unknown-agent/);
+  const { run, state } = fakeHost();
+  const plan = await historicPlan({ run });
+  observed(plan, state, 'claude');
+  await assert.rejects(prepareIssueWorktree(plan, { run }), /不支持的 Orca 执行 Agent：unknown-agent/);
+  await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /不支持的 Orca 执行 Agent：unknown-agent/);
+  await assert.rejects(startWorkspaceWriter(
+    { repo: { path: '/nonexistent' }, tree: { id: 'repo-1::/nonexistent', identity: { key: 'wt2:local:tree14' } },
+      resource: { repository: 'acme/demo', workspaceIdentity: 'wt2:local:tree14', gitDir: '/nonexistent/.git' } },
+    { workflowId: 'issue-14', sliceId: 'delivery', operationId: 'op-invalid' }, 'dispatch brief', run),
+    /不支持的 Orca 执行 Agent：unknown-agent/);
+  assert.equal(state.launches.length, 0);
 });

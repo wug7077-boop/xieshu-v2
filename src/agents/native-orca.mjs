@@ -5,9 +5,16 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 export const sessionIdFormat = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const cli = () => process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca');
+const supportedAgents = /^(?:claude|antigravity|codex)$/;
 
 export function check(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+export function configuredAgent() {
+  const value = process.env.XIESHU_ORCA_AGENT?.trim() || 'claude';
+  check(supportedAgents.test(value), '不支持的 Orca 执行 Agent：' + value);
+  return value;
 }
 
 export async function command(program, args, cwd, { timeout = 90_000 } = {}) {
@@ -64,12 +71,13 @@ export async function sourceRepo(repository, run, expectedId) {
 }
 
 export async function journaledSession(tree, repoPath, prompt, run = command) {
+  const expectedAgent = configuredAgent();
   const identity = 'identity:' + tree.identity.key;
   const { result: { agents, truncated } } = await orca(run, ['agent', 'list', '--worktree', identity], repoPath);
   const [agent] = agents;
-  check(!truncated && agents.length === 1 && agent.kind === 'chat' && agent.agent === 'claude' &&
+  check(!truncated && agents.length === 1 && agent.kind === 'chat' && agent.agent === expectedAgent &&
     sessionIdFormat.test(agent.orcaSessionId) && agent.worktreeId === tree.id,
-    '原工作树的 Claude 会话尚不能唯一确认');
+    '原工作树的执行会话尚不能唯一确认');
   const session = 'orca_session_id:' + agent.orcaSessionId;
   const [location, journal] = await Promise.all([
     orca(run, ['agent', 'show', session], repoPath),
@@ -80,7 +88,7 @@ export async function journaledSession(tree, repoPath, prompt, run = command) {
   const first = history.entries?.find(entry => entry.kind === 'message' && entry.role === 'user');
   check(location.result.orcaSessionId === agent.orcaSessionId && places?.length === 1 &&
     places[0].worktreeId === tree.id && history.orcaSessionId === agent.orcaSessionId &&
-    history.kind === 'chat' && history.agent === 'claude' && first?.text === prompt,
+    history.kind === 'chat' && history.agent === expectedAgent && first?.text === prompt,
     '未能从原会话回读本次工单的派发简报');
   return agent.orcaSessionId;
 }
