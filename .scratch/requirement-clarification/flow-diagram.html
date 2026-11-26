@@ -207,18 +207,18 @@
 </style></head><body><main class="wrap"><h1 class="title">协枢交付流程 · 按插件职责看</h1>
 <p class="subtitle">已确认的设计：本次交付一个插件，两个入口共用同一份主题草稿。F 处沿用已有的工单核对插件。</p>
 <div class="map" aria-label="按插件职责划分的完整流程">
-<section class="module"><h2><span class="tag">新增设计 · 尚待实施</span>需求澄清与调查放行</h2><section class="inner"><h3>入口一 · A　需求澄清与草稿记录</h3><p>主 Agent 用 grilling 分轮追问。边聊边记或最后统一落盘，汇入同一份草稿。关键产品分歧继续讨论，技术未知整理为调查问题。</p><p>“这条确定”只更新条目。可多次保存、下次继续，调查派工次数为零。</p></section>
+<section class="module"><h2><span class="tag">新增设计 · 尚待实施</span>需求澄清与调查放行</h2><section class="inner"><h3>入口一 · A　需求澄清与草稿记录</h3><p>主 Agent 用 grilling 分轮追问。首次保存时创建或复用独立主题树；边聊边记或集中落盘都写入该树，续聊沿用原稿。关键产品分歧继续讨论，技术未知整理为调查问题。</p><p>“这条确定”只更新条目。可多次保存、下次继续，调查派工次数为零。</p></section>
 <div class="down">↓　需要派 B 调查时</div>
 <section class="inner"><h3>入口二 · A → B　整版放行与调查派发</h3><div class="io"><div><b>输入</b><span>回读整版后你说“对，就按这版查”；附草稿版本、代码基准与待查问题</span></div><i>→</i><div><b>核对</b><span>草稿可读、关键分歧已处理、用户确认绑定该版</span></div><i>→</i><div><b>输出</b><span>B 收到调查简报，打开与获批版本一致的草稿</span></div></div><p class="return">↶ 未放行或草稿已变：回 A 展示差异并确认。首期拟覆盖受管 B 派工入口。</p></section>
 </section><div class="down">↓　调查授权</div>
-<section class="lane"><h2>B–D　调查、验证与写回</h2><p>B 初判；C1 只读核查，C2 按需由主 Agent 建临时树实跑。D 将结论、适用基准和证据写回同一主题。简单需求可由 A 直达 D。</p></section>
+<section class="lane"><h2>B–D　调查、验证与写回</h2><p>B/C1 按基准只读核查；C2 按需另开临时冒烟树，取证后回收。D 由主 Agent 将结论、基准和证据入口写回原主题树。简单需求可由 A 直达 D。</p></section>
 <div class="down">↓　提交整版方案</div>
 <section class="lane"><h2>E　维护者批准定稿</h2><p>主 Agent 发布或更新正式 GitHub Issue，回读目标、范围和 AC。若要求修订，回 A 补查或重审。</p></section>
 <div class="down">↓　操作员确认正式开工</div>
 <section class="module existing"><h2><span class="tag">已有 · 按仓启用</span>F　工单修订与定稿核对</h2><p><code>issue-revision-admission</code> · 单工作树首次登记</p><div class="io"><div><b>输入</b><span>仓库、Issue、获批任务卡版本、当前任务卡</span></div><i>→</i><div><b>核对</b><span>登记预留前比对任务卡与该工单的批准记录</span></div><i>→</i><div><b>输出</b><span>以核对通过的任务卡登记正式 Run</span></div></div><p class="return">↶ 版本不符：展示差异，重新预览与定稿。这里使用 E 后的工单批准。</p></section>
 <div class="down">↓　已冻结的任务卡</div>
 <section class="lane"><h2>G–J　正式开发与候选回报</h2><p>G 绑定正式树，H 实施，I/L 验收，J 回报候选。前提失效走 R 重审。</p></section><div class="down">↓　候选完整 SHA</div>
-<section class="lane"><h2>K–Q　发布、批准与归档</h2><p>K 发布 PR，M 检查；W 补证、N 返修。O 批准具体候选，P 合并前复核，Q 保存回执并收口资料。</p></section></div>
+<section class="lane"><h2>K–Q　发布、批准与归档</h2><p>K 发布 PR，M 检查；W 补证、N 返修。O 批准具体候选，P 合并前复核，Q 保存回执；确认主题资料已归档、引用可读后，再决定保留或回收主题树。</p></section></div>
 <details class="expand"><summary>展开完整 A–Q 节点、分支与回退路径</summary><div class="legend"><span class="badge b-agent"><i class="sw"></i>草稿与调查</span><span class="badge b-smoke"><i class="sw"></i>临时树验证</span><span class="badge b-approve"><i class="sw"></i>维护者确认</span><span class="badge b-delivery"><i class="sw"></i>正式交付树</span></div>
 <div class="controls" role="group" aria-label="查看记录方式"><button data-mode="all" aria-pressed="true">两种方式并看</button><button data-mode="each" aria-pressed="false">边聊边记</button><button data-mode="batch" aria-pressed="false">聊完一起记</button></div>
 <p id="hint" aria-live="polite">两种方式可中途切换，都写回同一主题。图中红色虚线表示前提改变后的重审路径。</p>
