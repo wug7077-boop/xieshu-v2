@@ -8,7 +8,7 @@ const files = new Map([
   ['governance.js', ['governance.js', 'text/javascript']],
   ['governance.css', ['governance.css', 'text/css']],
 ]);
-const overview = new URL('../client/governance-overview.txt', import.meta.url);
+const rulesAsset = new URL('../client/governance-rules.txt', import.meta.url);
 
 export function createHandler(origin, controller, navigation) {
   const host = new URL(origin).host;
@@ -49,9 +49,12 @@ export function createHandler(origin, controller, navigation) {
       const body = await readFile(new URL('../client/' + asset[0], import.meta.url), 'utf8');
       res.setHeader('Content-Type', asset[1] + '; charset=utf-8');
       if (route !== '') return res.end(body);
-      const tree = (await readFile(overview, 'utf8')).trimEnd()
-        .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-      return res.end(withNavigation(body.replace('<!-- governance-overview-tree -->', () => tree), navigation()));
+      const rules = (await readFile(rulesAsset, 'utf8')).trimEnd();
+      const tree = /^```text\n([\s\S]+?)^```$/m.exec(rules)[1];
+      const escapeHtml = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      const page = body.replace('<!-- governance-overview-tree -->', () => escapeHtml(tree))
+        .replace('<!-- governance-shared-rules -->', () => escapeHtml(rules));
+      return res.end(withNavigation(page, navigation()));
     } catch (error) {
       const status = [400, 403, 413, 415, 422, 503].includes(error.status) ? error.status : 500;
       json(status, { error: status === 500 ? '读取文档治理失败' : error.message });

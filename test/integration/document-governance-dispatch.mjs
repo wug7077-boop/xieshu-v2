@@ -21,9 +21,9 @@ const {profile,repositoryId} = {repositoryId:73,profile:{repository,baseBranch:'
 const store = openProjectStore(filename);
 store.put({profile,repositoryId,onboardPlan:'initial',state:'installing'});
 store.close();
-const read = async () => ({report:{id:planId,baseSha,repository,baseBranch:'main',
+const read = async () => ({report:{id:planId,baseSha,repository,baseBranch:'main',sharedRules:'fixture governance standard',
   dispatchPaths:['docs/document-governance.md'],changes:[{path:'docs/document-governance.md'}],checks:[]},
-  sharedRules:'fixture governance standard',scriptPatch:'fixture',scriptPaths:['docs/document-governance.md']});
+  scriptPatch:'fixture',scriptPaths:['docs/document-governance.md']});
 const options = {filename,address,read};
 const counts = {create:0,recover:0,script:0,launch:0,reconcileLaunch:0};
 const workspace = {identity:'fixture-tree',id:'native-receipt',path:'/fixture/docs',branch:'fixture-branch'};

@@ -1,4 +1,5 @@
 const q = (selector) => document.querySelector(selector);
+const defaultGovernanceRules = q('#governance-prompt').textContent;
 let governanceRepository;
 let governanceRequest = 0;
 let governanceReport;
@@ -72,6 +73,8 @@ function showGovernancePrompt(repository, report) {
   q('#governance-prompt').textContent = [
     '在 '+repository+' 的独立工作树核对基准提交 '+(report?.baseSha ?? '[目标完整 SHA]')+'。',
     '先读 AGENTS.md 和 docs/document-governance.md，再打开清单中的原文、目标文件及引用。',
+    '将以下协枢共用规则完整同步到目标仓 docs/document-governance.md，保留项目细则，登记实际资料入口和更新时机。',
+    report?.sharedRules ?? defaultGovernanceRules,
     '按已确认的迁移清单迁移文档。处理冲突时只改清单涉及的资料，保留有追溯价值的来源，更新现行引用。',
     '无对应落点的旧文档放入 docs/other/。按已有工单约定保留 /to-spec 与 $mattpocock-skills:implement-spec 要求。',
     '需要整理 AGENTS.md 时使用 /agents-md。迁移提交后，从协枢 V2 仓库运行 npm run project -- governance-local <工作树根目录> 复核。',

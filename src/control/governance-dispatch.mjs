@@ -29,7 +29,7 @@ export function governanceTask(project, planning, id) {
     '先读当前工作树的 AGENTS.md 和 docs/document-governance.md。已有安全的脚本改动已暂存，请保留并复核。',
     '以本次简报附带的协枢 docs/document-governance.md 共用段为准，将完整共用段同步到接入项目的 docs/document-governance.md。',
     '盘点项目已有资料，在共用段外保留项目细则，写明本项目的实际主落点、维护时机和证据入口。核对迁移分类、引用与历史证据。',
-    planning.sharedRules,
+    report.sharedRules,
     '处理下面列出的治理冲突及引用，计划路径 '+JSON.stringify(allowedPaths)+'。',
     '更新引用确需改动计划外的文档时可以修改，计划外改动会连同差异记录给维护者审阅。',
     '缺少落点的旧文档归入 docs/other/，按项目要求保留 /to-spec、implement-spec 及相关治理约定。',
@@ -39,7 +39,7 @@ export function governanceTask(project, planning, id) {
   ].join('\n');
   return {id,planId:report.id,baseSha:report.baseSha,repository:report.repository,baseBranch:report.baseBranch,
     repositoryId:project.repositoryId,profileDigest:projectDigest(project.profile),branch:'xieshu/'+id,
-    scriptPatch,scriptPaths,allowedPaths,prompt,sharedRules:planning.sharedRules};
+    scriptPatch,scriptPaths,allowedPaths,prompt,sharedRules:report.sharedRules};
 }
 
 async function usingClient(fn,address) {

@@ -186,6 +186,10 @@ test('治理独立装配，组合时保留项目链接，卸载后可从原登�
   assert.match(page, /<summary>文档治理全景图<\/summary>/);
   assert.match(page, /&lt;feature-slug&gt;/);
   assert.match(page, /research\/&lt;主题&gt;\.md/);
+  const prompt = /<pre id="governance-prompt"[^>]*>([\s\S]*?)<\/pre>/.exec(page)[1];
+  assert.match(prompt, /&lt;!-- xieshu:governance:start --&gt;/);
+  assert.match(prompt, /### 证据引用/);
+  assert.match(prompt, /&lt;!-- xieshu:governance:end --&gt;/);
   assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
   for (const asset of ['shell.css', 'governance.css', 'governance.js'])
     assert.equal((await fetch(url + asset)).status, 200);

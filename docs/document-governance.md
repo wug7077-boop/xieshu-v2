@@ -14,7 +14,7 @@
 | 已结档的提案和试点 | [历史](history/) | 结档时保留当时的版本、结论和证据，注明现行入口。 |
 | 运行与交付证据 | GitHub、Temporal、试验归档和本地 `.xieshu/reports/` | 由对应动作生成，按[工作台入口](../README.md#试验可视化工作台)回读。 |
 
-接入项目的改造预览、派工简报和候选复查共用下方规则。接入仓保留项目细则，逐项指明本项目已有资料的实际入口。修改目录树后，运行 `node scripts/generate-governance-overview.mjs` 更新治理页面的目录图。
+接入项目的改造预览、派工简报和候选复查共用下方规则。接入仓保留项目细则，逐项指明本项目已有资料的实际入口。修改共用规则后，运行 `node scripts/generate-governance-overview.mjs` 更新治理页面的提示词和目录图。
 
 <!-- xieshu:governance:start -->
 ## 维护规则

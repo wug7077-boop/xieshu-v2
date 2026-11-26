@@ -436,9 +436,9 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   const scriptPatch = script.map(changePatch).join('');
   const scriptPaths = [...new Set(script.flatMap(change=>[change.from,change.path]))].sort();
   const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,sharedRules,diff,checks,dispatchPaths,scriptPaths])).digest('hex');
-  return {report:{id,repository,baseBranch,baseSha,tracker,blocked,checks,resources,dispatchPaths,
+  return {report:{id,repository,baseBranch,baseSha,tracker,sharedRules,blocked,checks,resources,dispatchPaths,
     changes:changes.map(({path,from,action,before,after,detail})=>({
       path,from,action,detail:detail ?? (action==='move'?'迁至统一落点，并更新可识别的引用。':'同步更新已迁移的路径引用。'),
       previous:action==='move'?before.slice(0,16_000):null,preview:after.slice(0,16_000),
-    }))},patch:diff,scriptPatch,scriptPaths,sharedRules};
+    }))},patch:diff,scriptPatch,scriptPaths};
 }
