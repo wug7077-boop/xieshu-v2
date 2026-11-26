@@ -53,7 +53,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const api = origin + mount + 'api/plugins';
   const initial = await (await fetch(api)).json();
   assert.equal(initial.scope, 'global');
-  assert.equal(initial.plugins.length, 2);
+  assert.equal(initial.plugins.length, 3);
   assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
   assert.equal(initial.plugins[0].enabled, true);
   assert.equal(initial.plugins[0].updatedAt, null);
@@ -70,6 +70,10 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const admission = repoPlugins.plugins.find(item => item.id === 'issue-revision-admission');
   assert.equal(admission.scope, 'repository:acme/demo');
   assert.equal(admission.enabled, false);
+  const clarification = repoPlugins.plugins.find(item => item.id === 'requirement-clarification');
+  assert.equal(clarification.scope, 'repository:acme/demo');
+  assert.equal(clarification.defaultEnabled, false);
+  assert.equal(clarification.enabled, false);
 
   const post = (headers, body, suffix = '') =>
     fetch(api + suffix, {
@@ -127,6 +131,18 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     filename: statePath,
     repository: 'acme/demo',
   }), true);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'requirement-clarification', enabled: true, repository: 'acme/demo' },
+  )).status, 200);
+  assert.equal(await isFlowPluginEnabled('requirement-clarification', {
+    filename: statePath,
+    repository: 'acme/demo',
+  }), true);
+  assert.equal(await isFlowPluginEnabled('requirement-clarification', {
+    filename: statePath,
+    repository: 'acme/other',
+  }), false);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
     { id: 'issue-revision-admission', enabled: false, repository: 'acme/demo' },

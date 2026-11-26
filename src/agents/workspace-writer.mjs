@@ -6,7 +6,7 @@ import { command, check, configuredAgent, orca, sourceRepo, sessionIdFormat, jou
 import { openWriterClaims } from './writer-claims.mjs';
 
 /** Resolve both sides from the local resource host. Paths and task-state directories are not lock keys. */
-export async function writerWorkspace(project, identity, run = command) {
+export async function inspectWorkspace(project, identity, run = command) {
   check(typeof identity === 'string' && identity.startsWith('wt2:'), '需要 Orca 工作树的原生 identity');
   const repo = await sourceRepo(project.repository, run);
   const selector = 'identity:' + identity;
@@ -23,8 +23,14 @@ export async function writerWorkspace(project, identity, run = command) {
   const [sourceDir, treeDir, gitRoot, nativeRoot] = await Promise.all(
     [sourceCommon.trimEnd(), treeCommon.trimEnd(), root.trimEnd(), tree.path].map(value => realpath(value)));
   check(sourceDir === treeDir && gitRoot === nativeRoot && tree.branch === 'refs/heads/' + branch.trimEnd() &&
-    isValidBranch(branch.trimEnd()) && branch.trimEnd() !== project.baseBranch, 'Git 工作树、仓库或可写分支与 Orca 不符');
+    isValidBranch(branch.trimEnd()), 'Git 工作树、仓库或分支与 Orca 不符');
   return {repo, tree, resource: {repository: project.repository, workspaceIdentity: identity, gitDir: gitDir.trimEnd()}};
+}
+
+export async function writerWorkspace(project, identity, run = command) {
+  const target = await inspectWorkspace(project, identity, run);
+  check(target.tree.branch !== 'refs/heads/' + project.baseBranch, 'Git 工作树、仓库或可写分支与 Orca 不符');
+  return target;
 }
 
 async function attachedSessions(target, run) {
