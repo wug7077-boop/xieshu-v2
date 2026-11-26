@@ -2,6 +2,14 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## 需求澄清与调查放行 · #78 · 2026-11-26
+
+仓级插件 `requirement-clarification` 已合入 `main`。已登记仓库可显式启用同一开关，在 A 保存和恢复独立主题草稿，并在用户放行整版后通过 A→B 派出受限调查。F 的工单定稿核对继续使用独立开关 `issue-revision-admission`。候选为 `b62a735ee3ccb8c5b935ed0242335cb9e69d3cc7`，合并提交为 `25fa27b98908024da83a21b07a7988d10e74f7f8`。[工单 #78](https://github.com/wug7077-boop/xieshu-v2/issues/78) · [PR #79](https://github.com/wug7077-boop/xieshu-v2/pull/79) · [合入版操作指南](https://github.com/wug7077-boop/xieshu-v2/blob/25fa27b98908024da83a21b07a7988d10e74f7f8/docs/how-to/requirement-clarification.md)
+
+试点三次保存后受管派工数为零。维护者确认整版后，主协调者签署决定 `i78-mpmtwo88-whole-v1`。Orca 派出一个真实 Codex 任务 `task_0e1908681661`，任务简报与冻结版本逐字匹配。调查树回收后，两份结论的内容哈希与回收前一致，保留的主题树承载唯一副本。丢回执场景采用故障注入，另起控制进程沿原键核对，首发总数为一次。独立四列报告存于验收主机 `~/.local/state/xieshu/independent-acceptance/issue-78-01a21734-dcc5-70f8-ae94-3124e6a1c6c3/final-report.md`。
+
+AC1–AC6 通过，全量单测 408 项通过。首次并行对照出现基线进程被终止及候选 Temporal 连接超时。串行轮次 `2026-11-26T10-34-28-575Z-8b8b75ab` 与 GitHub 归档均有 16 项可比场景，结果全部相同。正式交付 Run `01a21734-dcc5-70f8-ae94-3124e6a1c6c3` 的事件 7341 接受维护者委托的合并决定 `approve-issue-78-pr79-b62a735`，7344 复核同一候选通过，7350 返回合并提交，7355 记录终态 `merged`。GitHub 随合并关闭 #78。[交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45805898834) · [流程试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45805898880/artifacts/15110700688)
+
 ## Issue 定稿与候选验收 · #65 真实单工作树试点 · 2026-11-26
 
 工单定稿指引、只读初判提示词和逐项验收表已随 PR #69 合入（`4c03e80eef5881256857926ad11e97b25ed9c117`）。随后用独立工单 #70 验证从准入到合并的流程。在本仓启用 `issue-policy required` 后，预览和登记得到相同的任务卡，登记版本为 `1f64de6997f9e82c6dc033ff739e45d1b2e35a180e54cd6f93a4e7041f4d0a97`。Orca 会话 `9e23562b-67bf-4e77-b51e-c48b6abcd9e2` 的首条简报含方案正文，末条回报按 AC1–AC3 列出候选、结果及证据。工单快照未附独立方案文件。[流程 PR #69](https://github.com/wug7077-boop/xieshu-v2/pull/69) · [试点工单 #70](https://github.com/wug7077-boop/xieshu-v2/issues/70)
