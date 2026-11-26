@@ -232,7 +232,7 @@ function showGovernanceProgress(result) {
     ['Workflow / Run',result.runId,true],
     ['独立工作树',result.workspace?.path,true], ['Claude 会话',result.sessionId,true],
     ['脚本处理文件数',result.scriptCount], ['本地候选提交',result.candidate?.sha,true],
-    ...(result.candidate && [['实际改动路径',result.candidate.paths.join('\n'),true]]),
+    ...(result.candidate ? [['实际改动路径',result.candidate.paths.join('\n'),true]] : []),
   ]);
   const outside = result.candidate?.unplanned;
   const unplanned = q('#governance-unplanned');
