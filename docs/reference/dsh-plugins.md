@@ -56,6 +56,10 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，经固定控制端命令 `flow-plugins enable|disable` 持久化状态。卸载插件会关闭路由、撤下「流程插件」导航并等待在途命令完成，不改变已保存的流程插件启停状态，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 
+`issue-revision-admission` 是仓库级流程插件，由首次单树登记的控制端逻辑消费；DSH 页面只管理插件状态，不持有定稿决定或决定其是否匹配。维护者批准指定任务卡版本后，可信控制端保存按仓库、Issue、版本与 `decisionId` 绑定的决定，并提供回读。登记预留提交前再次核对批准、当前卡片和插件状态；拒绝时返回差异及定稿记录，不能创建登记预留、Workflow、Orca 工作树或会话。`issue-policy` 的项目通用格式校验与本插件互相独立；双切片继续沿原策略。旧 Run 续办不读取新批准，沿原任务卡快照恢复。
+
+控制端命令入口为 `npm run project -- flow-plugins enable|disable issue-revision-admission --repository <owner/repo>`、`npm run project -- issue-approve <owner/repo> <Issue 编号> <64 位预览版本> <决定 ID>`、`issue-readback <owner/repo> <Issue 编号>` 和 `issue-diff <owner/repo> <Issue 编号>`。批准需显式传入审阅过的版本；完整参数和输出以 [`bin/project.mjs`](../../bin/project.mjs) 为准。批准同一决定的重试应幂等；相同 ID 绑定不同内容需拒绝，旧决定重试不得覆盖新决定。此定稿批准与开工授权、PR 合并批准分离。
+
 ### 文档治理
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。预览会列出接入项目缺失的共用规则。已有共用段出现差异时，派工简报附上本次规范，供 agent 核对差异并保留项目细则。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)

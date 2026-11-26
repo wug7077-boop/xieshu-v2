@@ -68,21 +68,35 @@ export function issueRevision(issue) {
   return createHash('sha256').update(JSON.stringify(issue)).digest('hex');
 }
 
-export function issueCard(repository, number, issue) {
-  const sections = issueSections(issue.body);
-  const missing = required.filter(([key]) => !sections[key]).map(([, label]) => label);
-  if (missing.length) throw new Error('工单缺少：' + missing.join('、'));
+function acceptanceItems(text) {
   const acceptance = {};
-  for (const line of sections.acceptance.split('\n')) {
+  for (const line of text.split('\n')) {
     const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?(AC[1-9]\d*)(?:[：:]|\s+-)\s*(\S.*)$/.exec(line);
     if (!item) continue;
     if (Object.hasOwn(acceptance, item[1])) throw new Error('工单包含重复验收项：' + item[1]);
     acceptance[item[1]] = item[2].trim();
   }
-  return {url: 'https://github.com/' + repository + '/issues/' + number, title: issue.title, revision: issueRevision(issue),
-    goal: sections.goal, scope: sections.scope, acceptance: sections.acceptance, acceptanceItems: acceptance,
-    ...(sections.solution && {solution: sections.solution}),
-    ...(Object.hasOwn(sections, 'document') && {document: parsePlanLink(repository, sections.document)})};
+  return acceptance;
+}
+
+export function issueCard(repository, number, issue) {
+  const fields = {url: 'https://github.com/' + repository + '/issues/' + number, title: issue.title, revision: issueRevision(issue)};
+  try {
+    const sections = issueSections(issue.body);
+    for (const [key] of required) fields[key] = sections[key] || null;
+    fields.solution = sections.solution || null;
+    if (!Object.hasOwn(sections, 'document')) fields.document = null;
+    const missing = required.filter(([key]) => !sections[key]).map(([, label]) => label);
+    fields.acceptanceItems = acceptanceItems(sections.acceptance ?? '');
+    if (missing.length) throw new Error('工单缺少：' + missing.join('、'));
+    if (Object.hasOwn(sections, 'document')) fields.document = parsePlanLink(repository, sections.document);
+    if (!fields.solution) delete fields.solution;
+    if (!fields.document) delete fields.document;
+    return fields;
+  } catch (error) {
+    // Absent required sections are known to be missing. Unparsed fields stay absent.
+    throw Object.assign(error, {issueFields: fields});
+  }
 }
 
 export function sliceIssueAcceptance(card, plans) {

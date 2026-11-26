@@ -1,7 +1,7 @@
 import { badRequest, projectCommands } from '@xieshu-v2/project-console';
 
 const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
-const allowedKeys = new Set(['id', 'enabled']);
+const allowedKeys = new Set(['id', 'enabled', 'repository']);
 
 export function flowPluginsController(config) {
   const { run, dispose } = projectCommands(config);
@@ -19,11 +19,21 @@ export function flowPluginsController(config) {
     if (typeof body.enabled !== 'boolean') {
       badRequest('启停状态须为布尔值');
     }
-    return run(['flow-plugins', body.enabled ? 'enable' : 'disable', body.id]);
+    if (body.repository !== undefined && (typeof body.repository !== 'string' || !body.repository)) {
+      badRequest('仓库须为 owner/repo');
+    }
+    return run([
+      'flow-plugins', body.enabled ? 'enable' : 'disable', body.id,
+      ...(body.repository === undefined ? [] : ['--repository', body.repository]),
+    ]);
   }
 
   return {
-    list: () => run(['flow-plugins', 'list']),
+    list: repository => run([
+      'flow-plugins', 'list',
+      ...(repository === undefined ? [] : ['--repository', repository]),
+    ]),
+    repositories: () => run(['repositories']),
     toggle,
     dispose,
   };

@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
+import { approveIssue, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
 import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
 import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
@@ -26,6 +27,9 @@ const usage = `项目管理
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
   npm run project -- issue-preview <owner/repo> <Issue 编号>
+  npm run project -- issue-approve <owner/repo> <Issue 编号> <预览版本> <决定 ID>
+  npm run project -- issue-readback <owner/repo> <Issue 编号>
+  npm run project -- issue-diff <owner/repo> <Issue 编号>
   npm run project -- issue-policy <owner/repo> required|off
   npm run project -- path-allowlist <owner/repo> on|off [<allowlist.txt>|-]
   npm run project -- governance <owner/repo>
@@ -46,8 +50,8 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>
-  npm run project -- flow-plugins list
-  npm run project -- flow-plugins enable|disable <流程插件 ID>`;
+  npm run project -- flow-plugins list [--repository <owner/repo>]
+  npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
@@ -205,10 +209,13 @@ try {
     } else throw new Error(usage);
   }
   else if (action === 'flow-plugins') {
+    if (values.repository !== undefined && !isValidRepository(values.repository)) {
+      throw new Error('--repository 须为有效的 owner/repo');
+    }
     if (target === 'list' && positionals.length === 2) {
-      print(await listFlowPlugins());
+      print(await listFlowPlugins({ repository: values.repository }));
     } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {
-      print(await setFlowPluginEnabled(third, target === 'enable'));
+      print(await setFlowPluginEnabled(third, target === 'enable', { repository: values.repository }));
     } else throw new Error(usage);
   }
   else if (action === 'repositories') {
@@ -236,6 +243,20 @@ try {
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
     print(await previewIssue(target, Number(third)));
+  }
+  else if (action === 'issue-approve') {
+    if (positionals.length !== 5 || !/^[1-9]\d*$/.test(third ?? '') || !/^[a-f0-9]{64}$/.test(fourth ?? '') || !positionals[4]) {
+      throw new Error(usage);
+    }
+    print(await approveIssue(target, Number(third), fourth, positionals[4]));
+  }
+  else if (action === 'issue-readback') {
+    if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
+    print(await readIssueApproval(target, Number(third)));
+  }
+  else if (action === 'issue-diff') {
+    if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
+    print(await diagnoseIssueApproval(target, Number(third)));
   }
   else if (action === 'governance-local') {
     if (positionals.length !== 2) throw new Error(usage);

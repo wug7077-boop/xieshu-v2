@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
-import { openProjectStore, projectStorePath } from './project-store.mjs';
+import { isValidRepository } from '../domain/project.mjs';
+import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
 export const GLOBAL_SCOPE = 'global';
+export const REPOSITORY_SCOPE = 'repository';
 export const FLOW_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
 // Built-in declarative flow plugin catalog. Add new entries here to register additional plugins.
@@ -14,6 +16,15 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
       '从 GitHub Issue 开工创建 Orca 工作树后，将显示名设置为「#<工单号> <工单标题>」，便于在 Orca 侧边栏识别任务。停用后对新开工的工单立即生效，不再生成或设置显示名，且不影响在途或历史 Run 重放。',
     scope: GLOBAL_SCOPE,
     defaultEnabled: true,
+  }),
+  Object.freeze({
+    id: 'issue-revision-admission',
+    name: '工单修订与定稿核对',
+    stage: '工单开工 · 单工作树首次登记',
+    description:
+      '首次登记前核对已批准的工单版本；仅对单工作树登记生效，按仓库独立启用。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: false,
   }),
 ]);
 
@@ -33,6 +44,20 @@ function validateScope(scope) {
   return scope;
 }
 
+function repositoryScope(repository) {
+  if (typeof repository !== 'string' || !repository.trim()) {
+    throw new Error('仓库级流程插件需要指定已登记仓库');
+  }
+  if (!isValidRepository(repository)) throw new Error('仓库须为有效的 owner/repo');
+  return `${REPOSITORY_SCOPE}:${repositoryKey(repository)}`;
+}
+
+function pluginScope(entry, repository) {
+  return entry.scope === REPOSITORY_SCOPE
+    ? repository === undefined ? REPOSITORY_SCOPE : repositoryScope(repository)
+    : GLOBAL_SCOPE;
+}
+
 function projectPluginState(entry, stored, scope) {
   return {
     id: entry.id,
@@ -50,9 +75,11 @@ export function flowPluginCatalog() {
   return FLOW_PLUGIN_CATALOG;
 }
 
-export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE } = {}) {
+export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE, repository } = {}) {
   const entry = resolveEntry(id);
-  const resolvedScope = validateScope(scope);
+  const resolvedScope = entry.scope === REPOSITORY_SCOPE
+    ? repositoryScope(repository)
+    : validateScope(scope);
   const storePath = filename ?? await projectStorePath({ required: false });
   if (!storePath || !existsSync(storePath)) return entry.defaultEnabled;
   const store = openProjectStore(storePath, { readOnly: true });
@@ -64,15 +91,18 @@ export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE }
   }
 }
 
-export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE } = {}) {
+export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, repository } = {}) {
   const resolvedScope = validateScope(scope);
   const storePath = filename ?? await projectStorePath({ required: false });
   const storedById = new Map();
   if (storePath && existsSync(storePath)) {
     const store = openProjectStore(storePath, { readOnly: true });
     try {
-      for (const row of store.flowPlugins(resolvedScope)) {
-        if (row?.id) storedById.set(row.id, row);
+      for (const entry of FLOW_PLUGIN_CATALOG) {
+        const targetScope = pluginScope(entry, repository);
+        if (targetScope === REPOSITORY_SCOPE) continue;
+        const row = store.flowPlugin(entry.id, targetScope);
+        if (row) storedById.set(entry.id, row);
       }
     } finally {
       store.close();
@@ -80,17 +110,27 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE } = {}) {
   }
   return {
     scope: resolvedScope,
-    plugins: FLOW_PLUGIN_CATALOG.map(entry => projectPluginState(entry, storedById.get(entry.id), resolvedScope)),
+    plugins: FLOW_PLUGIN_CATALOG.map(entry => projectPluginState(
+      entry,
+      storedById.get(entry.id),
+      pluginScope(entry, repository),
+    )),
   };
 }
 
 export async function setFlowPluginEnabled(
   id,
   enabled,
-  { filename, scope = GLOBAL_SCOPE, now = () => new Date().toISOString() } = {},
+  { filename, scope = GLOBAL_SCOPE, repository, now = () => new Date().toISOString() } = {},
 ) {
   const entry = resolveEntry(id);
-  const resolvedScope = validateScope(scope);
+  if (entry.scope === GLOBAL_SCOPE && repository !== undefined) {
+    throw new Error('全局流程插件不能带仓库参数切换');
+  }
+  const resolvedScope = entry.scope === REPOSITORY_SCOPE
+    ? repositoryScope(repository)
+    : GLOBAL_SCOPE;
+  if (entry.scope === GLOBAL_SCOPE) validateScope(scope);
   if (typeof enabled !== 'boolean') {
     throw new Error('流程插件启停状态须为布尔值');
   }
@@ -98,6 +138,9 @@ export async function setFlowPluginEnabled(
   const store = openProjectStore(storePath);
   try {
     const record = store.transaction(() => {
+      if (entry.scope === REPOSITORY_SCOPE && enabled && !store.get(repository)) {
+        throw new Error('启用仓库级流程插件前，目标仓库必须已登记');
+      }
       const next = { id: entry.id, scope: resolvedScope, enabled, updatedAt: now() };
       store.putFlowPlugin(next);
       return next;
@@ -106,4 +149,9 @@ export async function setFlowPluginEnabled(
   } finally {
     store.close();
   }
+}
+
+export function isIssueRevisionAdmissionEnabled(store, repository) {
+  const stored = store.flowPlugin('issue-revision-admission', repositoryScope(repository));
+  return stored ? Boolean(stored.enabled) : false;
 }

@@ -13,9 +13,14 @@
   <header class="wb-head">
     <div>
       <h1>流程插件</h1>
-      <p>管理交付流程中的可插拔能力。当前为全局生效（整机所有受管仓库），启停对新开工任务立即生效，不影响在途与历史 Run；卸载本页面不改变已保存状态。</p>
+      <p>全局插件在“全局设置”中管理；仓库级插件请选择已登记仓库。启停对新开工任务立即生效，不影响在途与历史 Run；卸载本页面不改变已保存状态。</p>
     </div>
     <div class="wb-actions">
+      <label class="repository-picker">配置范围
+        <select id="repository-select" aria-label="选择流程插件配置范围">
+          <option value="">全局设置</option>
+        </select>
+      </label>
       <span class="pill" id="plugin-summary">加载中…</span>
       <button class="btn" id="refresh-plugins" type="button">刷新</button>
     </div>

@@ -3,9 +3,17 @@ const emptyEl = document.getElementById('plugin-empty');
 const summaryEl = document.getElementById('plugin-summary');
 const feedbackEl = document.getElementById('feedback');
 const refreshBtn = document.getElementById('refresh-plugins');
+const repositorySelect = document.getElementById('repository-select');
 
 let plugins = [];
+let currentRepository = '';
+let listRequestId = 0;
+let repositoryViewId = 0;
 const pending = new Set();
+
+function pluginKey(plugin) {
+  return `${plugin.scope}:${plugin.id}`;
+}
 
 function showFeedback(message, kind = 'ok') {
   if (!message) {
@@ -21,6 +29,8 @@ function showFeedback(message, kind = 'ok') {
 
 function formatScope(scope) {
   if (scope === 'global') return '全局（整机所有受管仓库）';
+  if (scope.startsWith('repository:')) return `仓库（${scope.slice('repository:'.length)}）`;
+  if (scope === 'repository') return '仓库级（请选择仓库查看状态）';
   return scope || '全局';
 }
 
@@ -94,15 +104,19 @@ function renderCard(plugin) {
 
   const hint = document.createElement('span');
   hint.className = 'plugin-hint';
-  hint.textContent = plugin.enabled ? '新开工任务将执行此插件' : '新开工任务将跳过此插件';
+  const repositoryPlugin = plugin.scope.startsWith('repository:') || plugin.scope === 'repository';
+  const canToggle = repositoryPlugin ? Boolean(currentRepository) : !currentRepository;
+  hint.textContent = !canToggle
+    ? repositoryPlugin ? '请选择已登记仓库后查看或切换此插件' : '请在“全局设置”切换此插件'
+    : plugin.enabled ? '新开工任务将执行此插件' : '新开工任务将跳过此插件';
 
   const button = document.createElement('button');
-  const busy = pending.has(plugin.id);
+  const busy = pending.has(pluginKey(plugin));
   button.type = 'button';
   button.className = plugin.enabled ? 'btn stop' : 'btn primary';
-  button.disabled = busy;
-  button.textContent = busy ? '切换中…' : plugin.enabled ? '停止' : '启动';
-  button.addEventListener('click', () => togglePlugin(plugin));
+  button.disabled = busy || !canToggle;
+  button.textContent = busy ? '切换中…' : !canToggle ? '不可在此范围切换' : plugin.enabled ? '停止' : '启动';
+  if (canToggle) button.addEventListener('click', () => togglePlugin(plugin));
 
   footer.append(hint, button);
   card.append(head, body, footer);
@@ -120,44 +134,87 @@ function render() {
 }
 
 async function loadPlugins({ silent = false } = {}) {
+  const requestId = ++listRequestId;
+  const requestedRepository = currentRepository;
   refreshBtn.disabled = true;
   if (!silent) showFeedback('');
   try {
-    const response = await fetch('api/plugins', { cache: 'no-store' });
+    const query = requestedRepository ? `?repository=${encodeURIComponent(requestedRepository)}` : '';
+    const response = await fetch(`api/plugins${query}`, { cache: 'no-store' });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '读取流程插件失败');
+    if (requestId !== listRequestId || requestedRepository !== currentRepository) return;
     plugins = Array.isArray(data.plugins) ? data.plugins : [];
     render();
   } catch (error) {
+    if (requestId !== listRequestId || requestedRepository !== currentRepository) return;
     summaryEl.textContent = '读取失败';
     showFeedback(error.message || '读取流程插件失败', 'error');
   } finally {
-    refreshBtn.disabled = false;
+    if (requestId === listRequestId) refreshBtn.disabled = false;
   }
 }
 
 async function togglePlugin(plugin) {
   const nextEnabled = !plugin.enabled;
-  pending.add(plugin.id);
+  const viewRepository = currentRepository;
+  const viewId = repositoryViewId;
+  const repository = plugin.scope.startsWith('repository:')
+    ? plugin.scope.slice('repository:'.length)
+    : undefined;
+  const key = pluginKey(plugin);
+  pending.add(key);
   render();
   showFeedback('');
   try {
     const response = await fetch('api/plugins', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: plugin.id, enabled: nextEnabled }),
+      body: JSON.stringify({
+        id: plugin.id,
+        enabled: nextEnabled,
+        ...(repository && { repository }),
+      }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '更新流程插件状态失败');
-    plugins = plugins.map(item => (item.id === data.id ? data : item));
-    showFeedback(`已${data.enabled ? '启动' : '停止'}「${data.name}」，将对新开工任务立即生效。`, 'ok');
+    if (viewId === repositoryViewId && viewRepository === currentRepository) {
+      plugins = plugins.map(item => (item.id === data.id && item.scope === plugin.scope ? data : item));
+      showFeedback(`已${data.enabled ? '启动' : '停止'}「${data.name}」，将对新开工任务立即生效。`, 'ok');
+    }
   } catch (error) {
-    showFeedback(error.message || '更新流程插件状态失败', 'error');
+    if (viewId === repositoryViewId && viewRepository === currentRepository) {
+      showFeedback(error.message || '更新流程插件状态失败', 'error');
+    }
   } finally {
-    pending.delete(plugin.id);
+    pending.delete(key);
     render();
   }
 }
 
+async function loadRepositories() {
+  try {
+    const response = await fetch('api/repositories', { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '读取已登记仓库失败');
+    for (const repository of data.repositories || []) {
+      const option = document.createElement('option');
+      option.value = repository;
+      option.textContent = repository;
+      repositorySelect.append(option);
+    }
+  } catch (error) {
+    showFeedback(error.message || '读取已登记仓库失败', 'error');
+  }
+}
+
+repositorySelect.addEventListener('change', () => {
+  repositoryViewId++;
+  currentRepository = repositorySelect.value;
+  plugins = [];
+  render();
+  showFeedback('');
+  loadPlugins();
+});
 refreshBtn.addEventListener('click', () => loadPlugins());
-loadPlugins();
+loadRepositories().then(() => loadPlugins());
