@@ -20,7 +20,7 @@
 
 ## 可复用的 `B · 只读初判与基准核查` 提示词模板
 
-主 Agent 在起草复杂或跨模块 Issue 时，将下方模板连同需求草稿与最新 `origin/main` SHA 一并交给只读子 Agent（简单单文件改动可由主 Agent 按同一判据直接快核）：
+主 Agent 在起草复杂或跨模块 Issue 时，将下方模板连同需求草稿与最新 `origin/main` SHA 一并交给只读子 Agent（简单单文件改动可由主 Agent 按同一判据直接快核）。演练后定稿的版本以常驻指引的[只读初判提示词](../../../docs/agents/issue-tracker.md#只读初判提示词)为准，本节保留设计期模板供对照，两处差异见[演练记录](standing-guide-rehearsal.md#提示词修正)。
 
 ```xml
 <role>
