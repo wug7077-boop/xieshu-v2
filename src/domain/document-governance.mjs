@@ -115,29 +115,26 @@ const legacyTrackerRule = '每个项目使用一个 tracker。GitHub 项目把�
 const githubPlanRule = '需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。';
 const legacyGitHubPlanRule = /独立方案放 `?docs\/explanation\/design\/`?，从 Issue 的 Design Document 段引用本仓文件的完整提交永久链接。/g;
 
-function alignTopicRules(rules) {
-  const updated = rules.replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n');
-  if (updated.includes(legacyTrackerRule)) return updated.replace(legacyTrackerRule,topicRules);
-  return updated.includes(topicRules) ? updated : append(updated,'## 主题资料与 tracker\n\n'+topicRules+'\n');
+function installSharedRules(text, sharedRules) {
+  // Only retire verbatim boilerplate emitted by earlier versions.
+  const directoryList = layout.filter(([path])=>path!=='docs' && path!==governance)
+    .map(([path,name])=>'- '+path+' · '+name).join('\n');
+  const projectText = text.replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n')
+    .replace('## 固定目录\n\n'+directoryList,'')
+    .replace('## 主题资料与 tracker\n\n'+topicRules,'').replace(topicRules,'')
+    .replace(legacyTrackerRule,'')
+    .replace('固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。','')
+    .replace('先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。','');
+  return append(projectText, sharedRules+'\n');
 }
 
-function governanceRules() {
-  return [
-    '## 固定目录', '',
-    ...layout.filter(([path])=>path!=='docs' && path!==governance).map(([path,name])=>'- '+path+' · '+name), '',
-    topicRules, '',
-    '固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。', '',
-    '先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。', '',
-  ].join('\n');
-}
-
-function defaults(repository) {
+function defaults(repository, sharedRules) {
   return {
     [governance]: [
       '# 文档治理', '',
       '本页是项目资料落点总图。职责变化时更新本页和引用入口。', '',
       '从 [AGENTS.md](../AGENTS.md) 和 [README.md](../README.md) 进入。任务资料按 [工单及方案约定](agents/issue-tracker.md) 管理，执行按 [任务卡要求](agents/task-card.md) 留证。', '',
-      governanceRules(),
+      sharedRules, '',
     ].join('\n'),
     [issueGuide]: [
       '# Issue tracker: GitHub', '',
@@ -254,8 +251,8 @@ function isTemplate(path) {
   return templatePath.test(path) && !/\/config\.ya?ml$/i.test(path);
 }
 
-export function planDocumentGovernance({repository, baseBranch, baseSha, files, treePaths}) {
-  const content = defaults(repository);
+export function planDocumentGovernance({repository, baseBranch, baseSha, files, treePaths, sharedRules}) {
+  const content = defaults(repository, sharedRules);
   const moves = new Map();
   const destinations = new Set();
   const checks = [];
@@ -318,10 +315,14 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     else if (path !== agents) edit(path,content[path],'缺少固定规则，生成项目内约定。');
   }
   const rules = proposed.get(governance);
-  if (rules) {
-    const next = /^## 固定目录\s*$/m.test(rules) ?
-      alignTopicRules(rules) : append(rules,governanceRules());
-    if (next !== rules) edit(governance,next,'保留项目细则并同步统一目录与主题资料规则。');
+  const normalizedRules = rules?.replaceAll('\r\n','\n');
+  const sharedBlocks = normalizedRules?.match(/^<!-- xieshu:governance:(?:start|end) -->$/gm);
+  if (rules && !(sharedBlocks?.length===2 && normalizedRules.includes(sharedRules))) {
+    if (rules.includes('<!-- xieshu:governance:')) {
+      conflict(governance,'共用规则与本次派工规范不同。核对差异，将项目细则保留在共用段外，并同步完整共用段。');
+    } else {
+      edit(governance,installSharedRules(rules,sharedRules),'保留项目细则并补齐共用治理规范。');
+    }
   }
 
   const issueText = proposed.get(issueGuide);
@@ -434,10 +435,10 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   const blocked = checks.some(check=>check.status==='conflict');
   const scriptPatch = script.map(changePatch).join('');
   const scriptPaths = [...new Set(script.flatMap(change=>[change.from,change.path]))].sort();
-  const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,diff,checks,dispatchPaths,scriptPaths])).digest('hex');
+  const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,sharedRules,diff,checks,dispatchPaths,scriptPaths])).digest('hex');
   return {report:{id,repository,baseBranch,baseSha,tracker,blocked,checks,resources,dispatchPaths,
     changes:changes.map(({path,from,action,before,after,detail})=>({
       path,from,action,detail:detail ?? (action==='move'?'迁至统一落点，并更新可识别的引用。':'同步更新已迁移的路径引用。'),
       previous:action==='move'?before.slice(0,16_000):null,preview:after.slice(0,16_000),
-    }))},patch:diff,scriptPatch,scriptPaths};
+    }))},patch:diff,scriptPatch,scriptPaths,sharedRules};
 }

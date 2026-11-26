@@ -123,7 +123,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
         }
         check(changed.length>0 && !(await git(workspace,'status','--porcelain=v1','-z','--untracked-files=all')),
           '候选为空或工作树仍有未提交改动。');
-        const {report} = await readLocal(workspace.path);
+        const {report} = await readLocal(workspace.path,task.sharedRules);
         check(report.baseSha===sha && !report.blocked && !report.changes.length,'候选仍有文档治理待处理项。');
         // A path outside the plan no longer rejects the candidate: its change is recorded for review.
         // 差异随候选进入 Workflow 历史，总量有界：超出预算的文件只记路径。

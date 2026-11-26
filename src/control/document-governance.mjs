@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,7 +27,14 @@ async function readGitHubWithRetry(request, repository, endpoint) {
   }
 }
 
-async function planSnapshot(repository,baseBranch,baseSha,tree,read) {
+async function readSharedRules() {
+  const source = await readFile(new URL('../../docs/document-governance.md', import.meta.url), 'utf8');
+  const sharedRules = /^<!-- xieshu:governance:start -->$[\s\S]*?^<!-- xieshu:governance:end -->$/m.exec(source.replaceAll('\r\n','\n'))?.[0];
+  if (!sharedRules) throw new Error('协枢文档治理规范缺少接入项目共用规则');
+  return sharedRules;
+}
+
+async function planSnapshot(repository,baseBranch,baseSha,tree,read,sharedRules) {
   const treePaths = new Map(tree.map(row=>[row.path,row.type]));
   const input = tree.filter(row=>row.type==='blob' && isGovernanceInput(row.path))
     .sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
@@ -37,7 +44,7 @@ async function planSnapshot(repository,baseBranch,baseSha,tree,read) {
     const batch = await Promise.all(input.slice(index,index+8).map(async row=>[row.path,readDoc(row)?await read(row):null]));
     for (const [name,text] of batch) files.set(name,text?.includes('\0')?null:text);
   }
-  return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths});
+  return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths,sharedRules:sharedRules ?? await readSharedRules()});
 }
 
 async function hasCommit(directory, commit) {
@@ -65,14 +72,14 @@ async function fetchGitSnapshot(directory, repository, commit) {
   }
 }
 
-async function planGitCommit(repository, branch, commit, directory) {
+async function planGitCommit(repository, branch, commit, directory, sharedRules) {
   const tree = (await run('git',['--no-replace-objects','ls-tree','-rztl','--full-tree',commit],directory))
     .split('\0').filter(Boolean).map(line=>{
       const [,mode,type,sha,size,name] = /^(\S+) (\S+) (\S+) +([\d-]+)\t([\s\S]+)$/.exec(line);
       return {path:name,mode,type,sha,size:Number(size)};
     });
   return planSnapshot(repository,branch,commit,tree,async row=>
-    (await execute('git',['--no-replace-objects','cat-file','blob',row.sha],{cwd:directory,maxBuffer:105_000})).stdout);
+    (await execute('git',['--no-replace-objects','cat-file','blob',row.sha],{cwd:directory,maxBuffer:105_000})).stdout,sharedRules);
 }
 
 export async function readDocumentGovernance(registered, {
@@ -101,7 +108,7 @@ export async function readDocumentGovernance(registered, {
   }
 }
 
-export async function readLocalDocumentGovernance(directory) {
+export async function readLocalDocumentGovernance(directory, sharedRules) {
   const cwd = await realpath(directory);
   const git = (...args)=>run('git',args,cwd);
   const [root,baseSha,branch,origin] = await Promise.all([
@@ -109,7 +116,7 @@ export async function readLocalDocumentGovernance(directory) {
   ]);
   const repository = githubOrigin.exec(origin)?.[1];
   if (cwd !== await realpath(root) || !repository || !sha.test(baseSha)) throw new Error('需要 GitHub 项目的独立工作树根目录');
-  return planGitCommit(repository,branch||'HEAD',baseSha,cwd);
+  return planGitCommit(repository,branch||'HEAD',baseSha,cwd,sharedRules);
 }
 
 export async function applyDocumentGovernance(registered, worktree, id, options) {

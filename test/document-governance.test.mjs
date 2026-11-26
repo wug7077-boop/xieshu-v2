@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
+import { governanceTask } from '../src/control/governance-dispatch.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
 
@@ -49,6 +50,33 @@ test('a shared topic layout update is proposed even when the older fixed directo
   const after=(await readDocumentGovernance(project,options)).report;
   assert.ok(after.changes.every(change=>![rules,guide].includes(change.path)));
   assert.ok(after.changes.every(change=>!change.path.startsWith('.scratch/')));
+});
+
+test('dispatch and candidate inspection use the shared rules from the confirmed plan', async t=>{
+  const {repo,file,commit,options}=await fixture(t);
+  await file('README.md','# 接入项目\n');
+  commit();
+  const planning=await readDocumentGovernance(project,options);
+  const task=governanceTask(project,planning,'governance-alignment');
+  const source=await readFile(new URL('../docs/document-governance.md',import.meta.url),'utf8');
+  assert.ok(source.includes(task.sharedRules));
+  for (const topic of ['主落点','### 文档用途','### 证据引用','## 固定目录','Wayfinder']) {
+    assert.ok(task.sharedRules.includes(topic),topic);
+  }
+  const rules='docs/document-governance.md';
+  const preview=planning.report.changes.find(change=>change.path===rules).preview;
+  assert.ok(preview.includes(task.sharedRules));
+  assert.ok(task.prompt.includes(task.sharedRules));
+  await file(rules,preview.replace('### 证据引用','### 本地补充'));
+  commit();
+  const drift=await readLocalDocumentGovernance(repo,task.sharedRules);
+  assert.ok(drift.report.checks.some(check=>check.status==='conflict' && check.path===rules));
+  assert.ok(!drift.scriptPaths.includes(rules));
+  await file(rules,preview+'\n## 本项目细则\n\n里程碑随版本标签归档。\n');
+  commit();
+  const aligned=await readLocalDocumentGovernance(repo,task.sharedRules);
+  assert.ok(aligned.report.checks.every(check=>check.path!==rules));
+  assert.ok(aligned.report.changes.every(change=>change.path!==rules));
 });
 
 async function fixture(t) {

@@ -23,7 +23,7 @@ store.put({profile,repositoryId,onboardPlan:'initial',state:'installing'});
 store.close();
 const read = async () => ({report:{id:planId,baseSha,repository,baseBranch:'main',
   dispatchPaths:['docs/document-governance.md'],changes:[{path:'docs/document-governance.md'}],checks:[]},
-  scriptPatch:'fixture',scriptPaths:['docs/document-governance.md']});
+  sharedRules:'fixture governance standard',scriptPatch:'fixture',scriptPaths:['docs/document-governance.md']});
 const options = {filename,address,read};
 const counts = {create:0,recover:0,script:0,launch:0,reconcileLaunch:0};
 const workspace = {identity:'fixture-tree',id:'native-receipt',path:'/fixture/docs',branch:'fixture-branch'};
@@ -50,7 +50,8 @@ try {
         counts.script++;
         return {status:'ok',count:1};
       },
-      async launchGovernanceClaude() {
+      async launchGovernanceClaude(task) {
+        assert.ok(task.prompt.includes(task.sharedRules));
         if (!counts.launch) {
           counts.launch++;
           return {status:'pending',reason:'fixture: launch took effect, receipt lost'};
