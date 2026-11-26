@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>协枢 A–Q · 产品交付与资料结项</title>
+<style>
+/* Main map */
+* { box-sizing: border-box; }
+body {
+  --ink: var(--foreground, #192e41);
+  --soft: var(--muted-foreground, #4e616c);
+  --line: var(--border, #cdd9dc);
+  --sea: var(--chart-2, #137565);
+  --blue: var(--chart-1, #386ba0);
+  margin: 0; padding: 18px; color: var(--ink); background: var(--background, #fff);
+  font: 15px/1.58 var(--font-sans, "Source Sans 3", "PingFang SC", "Microsoft YaHei", sans-serif);
+}
+main { max-width: 980px; margin: 0 auto; }
+h1,h2,h3,p,dl,dd { margin: 0; }
+h1 { font-size: clamp(23px, 3.8vw, 35px); line-height: 1.32; letter-spacing: -.035em; }
+h2 { font-size: 18px; } h3 { font-size: 16px; line-height: 1.4; }
+header p { margin: 5px 0 10px; color: var(--soft); }
+.legend { display: flex; flex-wrap: wrap; gap: 5px 17px; font-size: 12px; color: var(--soft); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 20px; border-top: 2px solid var(--blue); }
+.legend .dash { border-top: 2px dashed var(--sea); }
+.lanes, .pair { display: grid; grid-template-columns: minmax(0, 1fr) 83px minmax(0, 1fr); }
+.lanes { align-items: end; margin: 17px 0 11px; }
+.lanes h2 { border-bottom: 2px solid var(--line); padding-bottom: 4px; }
+.lanes h2:last-child { grid-column: 3; }
+.pair { align-items: stretch; margin: 0 0 20px; }
+.node { border: 1px solid var(--line); border-radius: 9px; padding: 11px 14px; background: var(--card,#f5f8fa); color: var(--card-foreground,#192e41); position: relative; }
+.node::after { content: "↓"; position: absolute; left: 50%; bottom: -20px; height: 19px; line-height: 18px; color: var(--soft); }
+.pair:last-child .product::after { content: none; }
+.node p, .closer p { font-size: 13px; margin-top: 3px; }
+.node small { display: block; margin-top: 5px; color: var(--soft); font-size: 12px; }
+.who { font-size: 12px; color: var(--soft); margin-bottom: 3px; }
+.owned { border-left: 4px solid var(--blue); }
+.material { background: var(--background,#fff); }
+.planned, .closer { border: 2px dashed var(--sea); }
+.handoff { align-self: center; padding: 0 6px; text-align: center; font-size: 11px; color: var(--soft); }
+.handoff b { position: relative; display: block; margin: 5px 1px; border-top: 1px solid var(--line); }
+.handoff b::after { content: ""; position: absolute; right: 0; top: -4px; border-right: 1px solid var(--soft); border-top: 1px solid var(--soft); width: 6px; height: 6px; transform: rotate(45deg); }
+.closer { background: var(--card, #f3f8f6); color: var(--card-foreground,#192e41); padding: 13px 16px; border-radius: 10px; }
+.closer code { font: .91em var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.out { display: grid; grid-template-columns: repeat(3,minmax(0, 1fr)); gap: 12px; margin: 10px 0 0; }
+.out div { border-top: 1px solid var(--line); padding-top: 5px; }
+.out dt { font-weight: 650; font-size: 14px; }
+.out dd { color: var(--soft); font-size: 13px; }
+.example, details { margin-top: 14px; border: 1px solid var(--line); padding: 12px 15px; border-radius: 8px; }
+.example-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 15px; }
+select { padding: 4px 6px; background: var(--background,#fff); color: var(--ink); border: 1px solid var(--input,#a3b4bd); border-radius: 5px; font: inherit; font-size: 13px; max-width: 100%; }
+select:focus-visible, summary:focus-visible, .original:focus-visible { outline: 2px solid var(--ring,#347199); outline-offset: 2px; }
+.result { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; margin: 9px 0 4px; }
+.result div { padding-left: 8px; border-left: 3px solid var(--sea); }
+.result div:first-child { border-color: var(--blue); }
+.result dt { font-size: 12px; color: var(--soft); } .result dd { font-size: 14px; font-weight: 650; }
+#case-note, details p { color: var(--soft); font-size: 13px; }
+summary { cursor: pointer; font-weight: 650; }
+.original { overflow-x: auto; } .original svg { width: 100%; min-width: 840px; height: auto; display: block; }
+@media(max-width:640px) {
+  body { padding: 10px; } .lanes { display: none; } .pairs { margin-top: 14px; }
+  .pair { display: block; border-left: 2px solid var(--line); padding-left: 10px; margin-bottom: 15px; }
+  .node { padding: 9px 11px; } .node::after { content: none; }
+  .handoff { text-align: left; padding: 2px 12px; } .handoff b { display: none; }
+  .handoff::before { content: "↓ "; } .result { grid-template-columns: repeat(2,1fr); }
+  .out { grid-template-columns: 1fr; gap: 3px; } .out div { display: grid; grid-template-columns: 6em 1fr; gap: 6px; }
+}
+@media print { body { padding: 0; } .pair,.closer,.example { break-inside: avoid; } }
+.stage-box {
+    fill: var(--background, #ffffff);
+    stroke: var(--border, #cbd5e1);
+    stroke-width: 1.4;
+  }
+  .stage-header {
+    fill: var(--muted, #f1f5f9);
+  }
+  .stage-title {
+    fill: var(--foreground, #0f172a);
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+  .node-std {
+    fill: var(--card, #f8fafc);
+    stroke: var(--border, #94a3b8);
+    stroke-width: 1.4;
+  }
+  .node-agent {
+    fill: rgba(245, 158, 11, 0.13);
+    stroke: #d97706;
+    stroke-width: 1.6;
+  }
+  .node-smoke {
+    fill: rgba(22, 163, 74, 0.13);
+    stroke: #16a34a;
+    stroke-width: 2.2;
+    stroke-dasharray: 6 4;
+  }
+  .node-approve {
+    fill: rgba(59, 130, 246, 0.13);
+    stroke: #2563eb;
+    stroke-width: 1.7;
+  }
+  .node-delivery {
+    fill: rgba(124, 58, 237, 0.12);
+    stroke: #7c3aed;
+    stroke-width: 2.1;
+  }
+  .node-warn {
+    fill: rgba(239, 68, 68, 0.10);
+    stroke: #dc2626;
+    stroke-width: 1.5;
+    stroke-dasharray: 5 3;
+  }
+  .t-main {
+    fill: var(--foreground, #0f172a);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .t-sub {
+    fill: var(--muted-foreground, #475569);
+    font-size: 11.5px;
+  }
+  .t-smoke-tag {
+    fill: #15803d;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  @media (prefers-color-scheme: dark) {
+    .t-smoke-tag { fill: #4ade80; }
+  }
+  .edge {
+    fill: none;
+    stroke: var(--muted-foreground, #64748b);
+    stroke-width: 1.6;
+  }
+  .edge-smoke {
+    fill: none;
+    stroke: #16a34a;
+    stroke-width: 2;
+  }
+  .edge-warn {
+    fill: none;
+    stroke: #dc2626;
+    stroke-width: 1.6;
+    stroke-dasharray: 6 4;
+  }
+  .edge-label-bg {
+    fill: var(--background, #ffffff);
+    stroke: var(--border, #e2e8f0);
+    stroke-width: 1;
+  }
+  .edge-label {
+    fill: var(--muted-foreground, #475569);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .edge-label-smoke {
+    fill: #15803d;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  @media (prefers-color-scheme: dark) {
+    .edge-label-smoke { fill: #4ade80; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>协枢 A–Q · 产品交付与资料结项</h1>
+    <p>左侧沿原流程推进产品，右侧跟踪同一任务的资料。横向箭头标出每一阶段交接的内容。</p>
+    <div class="legend" aria-label="图例"><span><i></i>实线框 · 现行</span><span><i class="dash"></i>虚线框 · 待实施</span></div>
+  </header>
+  <section aria-label="A 至 Q 产品与资料双泳道">
+    <div class="lanes"><h2>产品交付主线</h2><h2>资料交付与结项</h2></div>
+    <div class="pairs">
+      <div class="pair">
+        <article class="node product owned"><div class="who">需求澄清与调查放行插件</div><h3>A → B　澄清并放行调查</h3><p>主 Agent 按需追问，逐条或整轮保存。调查目标、权限和结果分叉明确，用户放行整版后派 B。</p></article>
+        <div class="handoff"><span>草稿版本</span><b aria-hidden="true"></b></div>
+        <article class="node material existing"><div class="who">现行 · 独立主题树</div><h3>先保存，派工时固定版本</h3><p>同一主题恢复同一份草稿。调查简报绑定草稿的提交、路径、blob 和调查范围，另列被查代码基准。</p></article>
+      </div>
+      <div class="pair">
+        <article class="node product"><div class="who">基准调查</div><h3>B / C → D　查证并写回</h3><p>C1 只读核查；需要实跑时，C2 使用临时树。D 汇总证据。简单需求可从 A 直达 D。</p></article>
+        <div class="handoff"><span>调查证据</span><b aria-hidden="true"></b></div>
+        <article class="node material existing"><div class="who">现行 · 主题记录</div><h3>结论回到主题，原件留在约定归档</h3><p>主 Agent 记录基准、结论和证据入口。C2 临时树回收后，原件仍须可读；影响产品边界的发现回 A。</p></article>
+      </div>
+      <div class="pair">
+        <article class="node product owned"><div class="who">工单修订与定稿核对插件 · F</div><h3>E → F　定稿并登记开工</h3><p>E 发布或更新正式 Issue；启用 F 时，首次单树开工核对本仓工单与获批版本。版本漂移须重新预览、定稿。</p></article>
+        <div class="handoff"><span>交付约定</span><b aria-hidden="true"></b></div>
+        <article class="node material planned"><div class="who">拟增 · 主 Agent</div><h3>逐项约定资料去向</h3><p>目标明确时登记负责人、来源版本、目的地与读者入口。方案和流程图可进 main；普通草稿可约定固定引用。</p><small>可随交付范围确定，不另设一轮审批。</small></article>
+      </div>
+      <div class="pair">
+        <article class="node product"><div class="who">正式交付树</div><h3>G → H → I / L → J　实施、验收、报候选</h3><p>G 绑定唯一正式树；H 实施；I 逐项验收。L 未通过回 H，通过后 J 回报完整 SHA。前提失效走 R 重审。</p></article>
+        <div class="handoff"><span>验收证据</span><b aria-hidden="true"></b></div>
+        <article class="node material existing"><div class="who">现行 · 候选证据</div><h3>按候选版本整理验收摘要</h3><p>关联逐项验收结果、候选 SHA、试验或 Run。进度页供读者查阅，原始记录可留在 GitHub、Temporal 或试验归档。</p></article>
+      </div>
+      <div class="pair">
+        <article class="node product"><div class="who">PR 检查与维护者批准</div><h3>K → M → O → P → Q　发布与合并</h3><p>K 发布 PR；M 缺证走 W，失败走 N 回 H。O 批准仓库、PR 和完整 SHA；P 复核，通过后 Q 合并并保存回执。</p></article>
+        <div class="handoff"><span>发布线索</span><b aria-hidden="true"></b></div>
+        <article class="node material planned"><div class="who">拟增 · 可信控制端</div><h3>按资料自己的目的地核对发布</h3><p>目标是 main 时，回读对应 PR、目标分支、约定文件及进度页的实际链接。固定引用归档则回读远端 ref、提交和 blob。</p><small>产品 PR 与文档 PR 可以相同，也可以分别办理。</small></article>
+      </div>
+    </div>
+  </section>
+  <section class="closer" aria-labelledby="close-heading">
+    <div class="who">拟增 · 首期接入需求澄清与调查放行插件，复用其开关</div>
+    <h2 id="close-heading">主题结项 · <code>clarification close</code></h2>
+    <p>目前由主 Agent 人工回读远端，<code>close</code> 检查本地资料和归档引用。拟由可信控制端先独立核对发布，<code>close</code> 再汇总同版凭据和本地事实。仅约定固定引用的草稿可直接按归档凭据结项。</p>
+    <dl class="out"><div><dt>文档交付</dt><dd>约定的文件和读者入口能否打开？</dd></div><div><dt>主题结项</dt><dd>交付约定是否已满足，或已明确放弃？</dd></div><div><dt>工作树回收</dt><dd>还有唯一原件、未提交内容或返修需要吗？</dd></div></dl>
+  </section>
+  <section class="example" aria-labelledby="ex-heading">
+    <div class="example-head"><h2 id="ex-heading"><label for="scenario">#79 / #80 · 按设计推演</label></h2>
+    <select id="scenario"><option value="pending">文档 PR 开放</option><option value="published">文档合入且入口有效</option><option value="retained">已交付，本地仍有唯一原件</option><option value="offline">核对时远端不可读</option></select></div>
+    <div aria-live="polite" aria-atomic="true">
+      <dl class="result"><div><dt>产品 PR #79</dt><dd>已合并</dd></div><div><dt>文档 PR #80</dt><dd id="doc">待合入</dd></div><div><dt>主题</dt><dd id="topic">继续办理</dd></div><div><dt>原主题树</dt><dd id="tree">保留待返修</dd></div></dl>
+      <p id="case-note">#80 开放时，主题分支已有文档，main 尚无方案。沿原文档 PR 继续核对。</p>
+    </div>
+  </section>
+  <details><summary>展开参考原图 · A–Q 的分流、返修与重新批准</summary>
+    <div class="original" tabindex="0" aria-label="A 至 Q 原图，小屏可横向滚动"><svg viewBox="0 0 1000 2290" role="img" aria-labelledby="dt dd"><title id="dt">协枢从聊天记录需求到合并归档的完整流程</title><desc id="dd">逐条记录或统一记录汇入同一草稿。A 至 D 调查验证并回写，E 定稿，F 登记，G 至 J 实施与验收，K 至 Q 发布批准和归档。前提失效走 R 重审；产品边界变化回 A。</desc><defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--muted-foreground, #64748b)" />
+      </marker>
+      <marker id="arr-smoke" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#16a34a" />
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#dc2626" />
+      </marker>
+    </defs><rect x="76" y="16" width="864" height="330" rx="12" class="stage-box"/><rect x="77" y="17" width="862" height="34" rx="11" class="stage-header"/><text x="96" y="39" class="stage-title">需求澄清与调查放行插件 · 入口一：讨论需求与记录草稿</text><g class="route "><rect x="310" y="62" width="420" height="53" rx="10" class="node-std"/><text x="520.0" y="85" text-anchor="middle" class="t-main">你提出需求，主 Agent 澄清目标</text><text x="520.0" y="104" text-anchor="middle" class="t-sub">你可以随时说“这条确定”或“先聊，最后一起记”。</text></g><path d="M 520 115 V 128 H 303 V 146" class="edge" marker-end="url(#arr)"/><path d="M 520 115 V 128 H 738 V 146" class="edge" marker-end="url(#arr)"/><g class="route each"><rect x="108" y="146" width="390" height="78" rx="10" class="node-agent"/><text x="303.0" y="169" text-anchor="middle" class="t-main">边聊边记 · 每次明确确认后写回</text><text x="303.0" y="188" text-anchor="middle" class="t-sub">更新对应条目，简短回读给你。</text><text x="303.0" y="207" text-anchor="middle" class="t-sub">你改变决定时修订原条目，保留影响验收的理由。</text></g><g class="route batch"><rect x="543" y="146" width="390" height="78" rx="10" class="node-agent"/><text x="738.0" y="169" text-anchor="middle" class="t-main">聊完一起记 · 讨论收束时汇总</text><text x="738.0" y="188" text-anchor="middle" class="t-sub">你说“整理成草稿”后，主 Agent 一次落盘。</text><text x="738.0" y="207" text-anchor="middle" class="t-sub">备选意见仍列为待决定，事实疑问列为待验证。</text></g><path d="M 303 224 V 242 H 520 V 260" class="edge" marker-end="url(#arr)"/><path d="M 738 224 V 242 H 520 V 260" class="edge" marker-end="url(#arr)"/><g class="route "><rect x="238" y="260" width="564" height="68" rx="10" class="node-std"/><text x="520.0" y="283" text-anchor="middle" class="t-main">同一份主题草稿 · 已确认 / 待决定 / 待验证</text><text x="520.0" y="302" text-anchor="middle" class="t-sub">主题工作树中的 .scratch/&lt;主题&gt;/spec.md</text><text x="520.0" y="321" text-anchor="middle" class="t-sub">逐条写入可合并提交；第一次派调查前，确认对方能打开该版。</text></g><path d="M 520 328 V 352" class="edge" marker-end="url(#arr)"/><rect x="76" y="356" width="864" height="331" rx="10" class="stage-box"/><rect x="77" y="357" width="862" height="34" rx="10" class="stage-header"/><text x="506" y="380" class="stage-title" text-anchor="middle">同一插件 · grilling 澄清与入口二：整版放行、受管派工</text><rect x="237" y="405" width="566" height="54" rx="10" class="node-agent"/><text x="520" y="429" class="t-main" text-anchor="middle">主 Agent 用 grilling 分轮追问，用户决定产品取舍</text><text x="520" y="448" class="t-sub" text-anchor="middle">回读目标、范围、关键例子与待调查的问题；可查事实由 Agent 核实。</text><path d="M 520 459 V 476" class="edge" marker-end="url(#arr)"/><rect x="240" y="478" width="560" height="58" rx="10" class="node-std"/><text x="520" y="502" class="t-main" text-anchor="middle">Q1 · 本次调查目标、权限与结果分叉是否已明确？</text><text x="520" y="521" class="t-sub" text-anchor="middle">技术未知可带入 B，写清问题、结果分叉和影响。</text><path d="M 240 505 H 137 V 432 H 236" class="edge-warn" marker-end="url(#arr-warn)"/><text x="155" y="487" class="edge-label" text-anchor="middle">仍有分歧</text><path d="M 520 536 V 550" class="edge" marker-end="url(#arr)"/><rect x="240" y="551" width="560" height="55" rx="10" class="node-approve"/><text x="520" y="575" class="t-main" text-anchor="middle">Q2 · 用户是否明确同意按这版调查？</text><text x="520" y="594" class="t-sub" text-anchor="middle">“这条确定”更新条目；“对，就按这个查”放行回读过的整版。</text><path d="M 800 578 H 896 V 432 H 805" class="edge-warn" marker-end="url(#arr-warn)"/><text x="868" y="554" class="edge-label" text-anchor="middle">未确认</text><path d="M 520 606 V 621" class="edge" marker-end="url(#arr)"/><rect x="220" y="623" width="600" height="53" rx="10" class="node-delivery"/><text x="520" y="647" class="t-main" text-anchor="middle">受管调查入口 · 固定草稿版本、放行决定与代码基准</text><text x="520" y="666" class="t-sub" text-anchor="middle">有阻塞或版本已变时留在 A；通过后 worker 读取本次核对的同一份输入。</text><path d="M 520 676 V 694" class="edge" marker-end="url(#arr)"/><g transform="translate(0 688)"><!-- ==================== STAGE 1: PRE (A-E) ==================== -->
+    <rect x="76" y="16" width="864" height="556" rx="12" class="stage-box" />
+    <rect x="77" y="17" width="862" height="34" rx="11" class="stage-header" />
+    <text x="96" y="39" class="stage-title">A–E · 需求澄清、基准核查与 Issue 定稿（未绑正式交付树；C2 统一复用一套临时树）</text>
+
+    <!-- Node A -->
+    <rect x="280" y="66" width="480" height="50" rx="8" class="node-std" />
+    <text x="520" y="88" text-anchor="middle" class="t-main">A → B · 主 Agent 交接可复核的调查输入</text>
+    <text x="520" y="106" text-anchor="middle" class="t-sub">交付可读的草稿版本、代码基准 SHA 与待查问题；简单需求可直达 D</text>
+
+    <!-- A -> B -->
+    <path d="M 520 116 L 520 144" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node B (Decision) -->
+    <polygon points="520,144 776,176 520,208 264,176" class="node-agent" />
+    <text x="520" y="172" text-anchor="middle" class="t-main">B · 只读子 Agent 初判（现状快核 + 反事实翻转测试）</text>
+    <text x="520" y="189" text-anchor="middle" class="t-sub">主线现状未明，或假设错了会改范围、契约、切片或验收吗？</text>
+
+    <!-- B -> D left bypass (不会 / 需产品取舍) -->
+    <path d="M 314 184 L 152 184 L 152 442 L 290 442" class="edge" marker-end="url(#arr)" />
+    <rect x="88" y="290" width="128" height="40" rx="6" class="edge-label-bg" />
+    <text x="152" y="307" text-anchor="middle" class="edge-label">不会（留给 H）/</text>
+    <text x="152" y="322" text-anchor="middle" class="edge-label">纯产品取舍</text>
+
+    <!-- B -> C -->
+    <path d="M 520 208 L 520 238" class="edge" marker-end="url(#arr)" />
+    <rect x="442" y="212" width="156" height="20" rx="5" class="edge-label-bg" />
+    <text x="520" y="226" text-anchor="middle" class="edge-label">会，事实可查（含现状基线）</text>
+
+    <!-- Node C (Verification mode split) -->
+    <rect x="284" y="238" width="472" height="50" rx="24" class="node-agent" />
+    <text x="520" y="260" text-anchor="middle" class="t-main">C · 查证方式分流（只读闭环 vs 申请 C2 临时树）</text>
+    <text x="520" y="277" text-anchor="middle" class="t-sub">静态读 origin/main 能查清，还是需跑基线单测 / 改码复现 / 跨模型复核？</text>
+
+    <!-- C -> C1 (Left-center: Read-only) -->
+    <path d="M 410 288 L 342 324" class="edge" marker-end="url(#arr)" />
+    <rect x="306" y="295" width="102" height="19" rx="5" class="edge-label-bg" />
+    <text x="357" y="308" text-anchor="middle" class="edge-label">静态只读够用</text>
+
+    <!-- Node C1 -->
+    <rect x="218" y="324" width="250" height="68" rx="8" class="node-agent" />
+    <text x="343" y="346" text-anchor="middle" class="t-main">C1 · 只读子 Agent 闭环（不建树）</text>
+    <text x="343" y="364" text-anchor="middle" class="t-sub">按基准 SHA 读代码、配置与测试</text>
+    <text x="343" y="380" text-anchor="middle" class="t-sub">附 path:line 依据，不反问可查事实</text>
+
+    <!-- C -> C2 (Right: Main Agent opens Smoke Tree!) -->
+    <path d="M 630 288 L 694 320" class="edge-smoke" marker-end="url(#arr-smoke)" />
+    <rect x="586" y="294" width="168" height="20" rx="5" class="edge-label-bg" />
+    <text x="670" y="308" text-anchor="middle" class="edge-label-smoke">提交 C2 验证单给主 Agent</text>
+
+    <!-- Node C2 (SMOKE / BASELINE TEST WORKTREE) -->
+    <rect x="482" y="320" width="418" height="76" rx="8" class="node-smoke" />
+    <text x="691" y="341" text-anchor="middle" class="t-smoke-tag">★ C2 · 主 Agent 开启并回收临时树（基于 origin/main 建 *-smoke）</text>
+    <text x="691" y="360" text-anchor="middle" class="t-main">派 Worker / 执行子 Agent 实跑基线单测、最小复现或跨模型复核</text>
+    <text x="691" y="379" text-anchor="middle" class="t-sub">只取实际结果与反例证据回 D；代码不推 PR、不合入，跑完由主 Agent 销毁</text>
+
+    <!-- C1 -> D and C2 -> D -->
+    <path d="M 343 392 L 430 416" class="edge" marker-end="url(#arr)" />
+    <path d="M 691 396 L 605 416" class="edge-smoke" marker-end="url(#arr-smoke)" />
+
+    <!-- Node D -->
+    <rect x="284" y="416" width="472" height="54" rx="8" class="node-std" />
+    <text x="520" y="439" text-anchor="middle" class="t-main">D · 主 Agent 核实回报，将结论写回同一主题草稿</text>
+    <text x="520" y="457" text-anchor="middle" class="t-sub">记录适用基准、证据入口和受影响 AC；再派工时携带新版草稿</text>
+
+    <!-- D -> E -->
+    <path d="M 520 470 L 520 498" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node E (Approval 1) -->
+    <rect x="290" y="498" width="460" height="56" rx="24" class="node-approve" />
+    <text x="520" y="522" text-anchor="middle" class="t-main">E · 你看结果、判断依据和待批准事项，确认 Issue 定稿？</text>
+    <text x="520" y="540" text-anchor="middle" class="t-sub">整版获批后发布或更新 Issue；需要修订时返回 A，按影响补查</text>
+
+    <!-- E -> A loop (Right inside PRE) -->
+    <path d="M 750 526 H 955 V -275 H 805" class="edge" marker-end="url(#arr)" />
+    <rect x="856" y="446" width="76" height="36" rx="5" class="edge-label-bg" />
+    <text x="894" y="461" text-anchor="middle" class="edge-label">需修改或</text>
+    <text x="894" y="476" text-anchor="middle" class="edge-label">补冒烟证据</text>
+
+    <!-- E -> F -->
+    <path d="M 520 554 L 520 622" class="edge" marker-end="url(#arr)" />
+    <rect x="480" y="576" width="80" height="20" rx="5" class="edge-label-bg" />
+    <text x="520" y="590" text-anchor="middle" class="edge-label">批准定稿</text>
+
+    <!-- ==================== STAGE 2: BUILD (F-J & R) ==================== -->
+    <rect x="76" y="604" width="864" height="482" rx="12" class="stage-box" />
+    <rect x="77" y="605" width="862" height="34" rx="11" class="stage-header" />
+    <text x="96" y="627" class="stage-title">F–J · 协枢开工与候选验证（全程在 G 绑定的唯一正式交付树内执行）</text>
+
+    <!-- Node F (Approval 2) -->
+    <rect x="290" y="652" width="460" height="50" rx="24" class="node-approve" />
+    <text x="520" y="674" text-anchor="middle" class="t-main">F · 操作员确认开工，协枢登记并固定 Issue 和规格版本</text>
+    <text x="520" y="691" text-anchor="middle" class="t-sub">启用定稿核对的单树先比对获批版本，再冻结本轮快照</text>
+
+    <!-- F -> G -->
+    <path d="M 520 702 L 520 726" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node G (Formal Delivery Tree) -->
+    <rect x="266" y="726" width="508" height="56" rx="8" class="node-delivery" />
+    <text x="520" y="749" text-anchor="middle" class="t-main">G · Orca 派发任务卡，创建并绑定唯一正式交付工作树与会话</text>
+    <text x="520" y="768" text-anchor="middle" class="t-sub">分支 xieshu/issue-&lt;N&gt;-... · 自动核验基准 SHA，带入固定 AC 与证据入口</text>
+
+    <!-- G -> H -->
+    <path d="M 520 782 L 520 806" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node H -->
+    <rect x="332" y="806" width="432" height="52" rx="8" class="node-std" />
+    <text x="548" y="828" text-anchor="middle" class="t-main">H · 进树先顺手核验相关基线测试与原始反例，再自主实现</text>
+    <text x="548" y="846" text-anchor="middle" class="t-sub">不另建冒烟树；本地修正与 PR 返修均在本会话继续</text>
+
+    <!-- H -.-> R (Premise invalid) -->
+    <path d="M 332 832 L 302 832" class="edge-warn" marker-end="url(#arr-warn)" />
+
+    <!-- Node R -->
+    <rect x="94" y="796" width="208" height="72" rx="8" class="node-warn" />
+    <text x="198" y="818" text-anchor="middle" class="t-main">R · 已定前提失效</text>
+    <text x="198" y="836" text-anchor="middle" class="t-sub">停报候选，带证据重审前提</text>
+    <text x="198" y="853" text-anchor="middle" class="t-sub">（净室对照复走主 Agent C2）</text>
+
+    <!-- R -> B (Left outer rail, zero crossings) -->
+    <path d="M 94 832 L 38 832 L 38 166 L 290 166" class="edge-warn" marker-end="url(#arr-warn)" />
+    <rect x="10" y="476" width="58" height="36" rx="5" class="edge-label-bg" />
+    <text x="39" y="491" text-anchor="middle" class="edge-label">回 B</text>
+    <text x="39" y="506" text-anchor="middle" class="edge-label">重审</text>
+
+    <!-- H -> I -->
+    <path d="M 520 858 L 520 884" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node I -->
+    <rect x="290" y="884" width="460" height="48" rx="8" class="node-std" />
+    <text x="520" y="905" text-anchor="middle" class="t-main">I · 逐项核对本地可验证的 AC，重跑 C 留下的反例和回归</text>
+    <text x="520" y="922" text-anchor="middle" class="t-sub">确认最终代码已解决原始反例且未破坏既有测试</text>
+
+    <!-- I -> L -->
+    <path d="M 520 932 L 520 956" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node L (Decision) -->
+    <rect x="360" y="956" width="320" height="42" rx="21" class="node-std" />
+    <text x="520" y="982" text-anchor="middle" class="t-main">L · 本地验收通过？</text>
+
+    <!-- L -> H loop (Right inside BUILD) -->
+    <path d="M 680 977 L 836 977 L 836 840 L 764 840" class="edge" marker-end="url(#arr)" />
+    <rect x="786" y="898" width="96" height="20" rx="5" class="edge-label-bg" />
+    <text x="834" y="912" text-anchor="middle" class="edge-label">否，继续修正</text>
+
+    <!-- L -> J -->
+    <path d="M 520 998 L 520 1024" class="edge" marker-end="url(#arr)" />
+    <rect x="498" y="1001" width="44" height="19" rx="5" class="edge-label-bg" />
+    <text x="520" y="1014" text-anchor="middle" class="edge-label">是</text>
+
+    <!-- Node J -->
+    <rect x="290" y="1024" width="460" height="48" rx="8" class="node-std" />
+    <text x="520" y="1045" text-anchor="middle" class="t-main">J · 提交并回报完整候选 SHA（XIESHU_CANDIDATE）</text>
+    <text x="520" y="1062" text-anchor="middle" class="t-sub">附上对应候选 SHA 的逐 AC 四列本地验收表</text>
+
+    <!-- J -> K -->
+    <path d="M 520 1072 L 520 1138" class="edge" marker-end="url(#arr)" />
+
+    <!-- ==================== STAGE 3: SHIP (K-Q) ==================== -->
+    <rect x="76" y="1104" width="864" height="494" rx="12" class="stage-box" />
+    <rect x="77" y="1105" width="862" height="34" rx="11" class="stage-header" />
+    <text x="96" y="1127" class="stage-title">K–Q · PR 检查、批准与合入（严格绑定仓库、PR 与完整候选 SHA）</text>
+
+    <!-- Node K -->
+    <rect x="290" y="1148" width="460" height="46" rx="8" class="node-std" />
+    <text x="520" y="1176" text-anchor="middle" class="t-main">K · 协枢核对候选，发布或更新 PR</text>
+
+    <!-- K -> M -->
+    <path d="M 520 1194 L 520 1220" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node M (Decision) -->
+    <rect x="280" y="1220" width="480" height="54" rx="24" class="node-std" />
+    <text x="520" y="1244" text-anchor="middle" class="t-main">M · 当前候选 SHA 的检查和验收证据齐全并通过？</text>
+    <text x="520" y="1261" text-anchor="middle" class="t-sub">平台核对 PR CI + 评审人工核对四列逐 AC 验收证据</text>
+
+    <!-- M -> W (Left: Pending or missing evidence) -->
+    <path d="M 290 1258 L 204 1258 L 204 1300" class="edge" marker-end="url(#arr)" />
+    <rect x="148" y="1267" width="112" height="20" rx="5" class="edge-label-bg" />
+    <text x="204" y="1281" text-anchor="middle" class="edge-label">待定或缺证据</text>
+
+    <!-- Node W -->
+    <rect x="96" y="1300" width="216" height="60" rx="8" class="node-std" />
+    <text x="204" y="1325" text-anchor="middle" class="t-main">W · 等待检查或补跑验收</text>
+    <text x="204" y="1344" text-anchor="middle" class="t-sub">针对当前候选 SHA 补齐证据</text>
+
+    <!-- W -> M -->
+    <path d="M 312 1330 L 352 1330 L 352 1274" class="edge" marker-end="url(#arr)" />
+
+    <!-- M -> N (Right: Failed) -->
+    <path d="M 756 1247 L 832 1247 L 832 1300" class="edge" marker-end="url(#arr)" />
+    <rect x="782" y="1267" width="98" height="20" rx="5" class="edge-label-bg" />
+    <text x="831" y="1281" text-anchor="middle" class="edge-label">失败，需返修</text>
+
+    <!-- Node N -->
+    <rect x="738" y="1300" width="186" height="60" rx="8" class="node-std" />
+    <text x="831" y="1325" text-anchor="middle" class="t-main">N · 将失败证据</text>
+    <text x="831" y="1344" text-anchor="middle" class="t-sub">发回原交付树会话</text>
+
+    <!-- N -> H (Right outer rail, zero crossings) -->
+    <path d="M 924 1330 L 966 1330 L 966 818 L 764 818" class="edge" marker-end="url(#arr)" />
+    <rect x="942" y="1058" width="48" height="36" rx="5" class="edge-label-bg" />
+    <text x="966" y="1073" text-anchor="middle" class="edge-label">回到</text>
+    <text x="966" y="1088" text-anchor="middle" class="edge-label">H 返修</text>
+
+    <!-- M -> O (Pass) -->
+    <path d="M 520 1274 L 520 1372" class="edge" marker-end="url(#arr)" />
+    <rect x="494" y="1312" width="52" height="20" rx="5" class="edge-label-bg" />
+    <text x="520" y="1326" text-anchor="middle" class="edge-label">通过</text>
+
+    <!-- Node O (Approval 3) -->
+    <rect x="290" y="1372" width="460" height="50" rx="24" class="node-approve" />
+    <text x="520" y="1394" text-anchor="middle" class="t-main">O · 人工批准指定仓库、PR 和完整候选 SHA</text>
+    <text x="520" y="1411" text-anchor="middle" class="t-sub">确认点 ③：合并授权绑定 40 位候选 SHA</text>
+
+    <!-- O -> P -->
+    <path d="M 520 1422 L 520 1448" class="edge" marker-end="url(#arr)" />
+
+    <!-- Node P (Pre-merge recheck) -->
+    <rect x="290" y="1448" width="460" height="50" rx="24" class="node-std" />
+    <text x="520" y="1471" text-anchor="middle" class="t-main">P · 合并前复核：候选仍是获批 SHA，检查仍通过？</text>
+    <text x="520" y="1488" text-anchor="middle" class="t-sub">防止批准后候选变更或检查回退</text>
+
+    <!-- P -> M loop (Left around W, above M->W at y=1234, zero crossings) -->
+    <path d="M 290 1473 L 54 1473 L 54 1234 L 284 1234" class="edge" marker-end="url(#arr)" />
+    <rect x="12" y="1364" width="84" height="36" rx="5" class="edge-label-bg" />
+    <text x="54" y="1379" text-anchor="middle" class="edge-label">候选或检查</text>
+    <text x="54" y="1394" text-anchor="middle" class="edge-label">状态变化</text>
+
+    <!-- P -> Q -->
+    <path d="M 520 1498 L 520 1528" class="edge" marker-end="url(#arr)" />
+    <rect x="494" y="1503" width="52" height="19" rx="5" class="edge-label-bg" />
+    <text x="520" y="1516" text-anchor="middle" class="edge-label">通过</text>
+
+    <!-- Node Q -->
+    <rect x="290" y="1528" width="460" height="52" rx="8" class="node-std" />
+    <text x="520" y="1551" text-anchor="middle" class="t-main">Q · 合并并保存回执</text>
+    <text x="520" y="1569" text-anchor="middle" class="t-sub">回读 PR 与合并 SHA；归档证据并收口本次任务资料</text>
+  </g></svg></div>
+  </details>
+</main>
+<script>
+const outcomes = {
+  pending: ["待合入","继续办理","保留待返修","#80 开放时，主题分支已有文档，main 尚无方案。沿原文档 PR 继续核对。"],
+  published: ["该版已交付","可以结项","可回收","#80 合入后回读到七个匹配文件。本例另假设读者入口有效，工作树干净且证据已有独立副本。"],
+  retained: ["该版已交付","可以结项","必须留树","文档与入口都已核实。本地还有唯一一份原件，安置并核实后才能办理回收。"],
+  offline: ["当前待核对","暂缓新结项","继续保留","沿原仓库和原文档 PR 重试。保留上次凭据及时间，历史交付记录仍可查。"]
+};
+const menu = document.querySelector("#scenario");
+const fields = ["doc","topic","tree","case-note"].map(id => document.getElementById(id));
+menu.addEventListener("change", () => {
+  outcomes[menu.value].forEach((text, index) => { fields[index].textContent = text; });
+});
+</script>
+</body>
+</html>
