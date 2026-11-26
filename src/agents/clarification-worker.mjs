@@ -52,7 +52,7 @@ export async function startInvestigation(intent, run = command) {
     await writeFile(specFile, intent.brief, {encoding: 'utf8', mode: 0o600, flag: 'wx'});
     const args = ['orchestration', 'worker-start', '--spec-file', specFile];
     if (intent.runId) args.push('--run', intent.runId);
-    args.push('--worktree', `identity:${intent.target.identity}`, '--agent', intent.agent);
+    args.push('--worktree', `identity:${intent.target.identity}`, '--agent', intent.agent, '--full');
     const {result} = await orca(run, args, intent.target.path);
     const ids = nativeIds(result, result.receipt, result.mutation, {
       runId: result.run?.id,

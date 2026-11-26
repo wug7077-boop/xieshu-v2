@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { topicGit } from '../src/control/clarification-files.mjs';
 import { clarification } from '../src/control/requirement-clarification.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -29,7 +31,8 @@ async function fixture(t) {
   const repos = [];
   const trees = new Map();
   const keys = generateKeyPairSync('ed25519');
-  const state = {starts: 0, taskVisible: true, journalVisible: true, loseResponse: false};
+  const state = {starts: 0, taskVisible: true, journalVisible: true, loseResponse: false,
+    workerStartResponse: null, blockReadback: false};
   function addTree(repo, branch, comment, head) {
     const treePath = path.join(root, 'tree-' + trees.size);
     topicGit(repo.path, ['worktree', 'add', '-b', branch, treePath, head]);
@@ -69,6 +72,9 @@ async function fixture(t) {
   async function run(program, args, cwd) {
     if (program === 'git') return topicGit(cwd, args);
     const value = flag => args[args.indexOf(flag) + 1];
+    if (state.blockReadback && !(args[0] === 'orchestration' && args[1] === 'worker-start')) {
+      throw new Error('模拟原生回读不可用');
+    }
     switch (args.slice(0, 2).join(' ')) {
       case 'repo list': return envelope({repos, truncated: false});
       case 'worktree list': return envelope({worktrees: [...trees.values()].filter(tree => 'id:' + tree.repoId === value('--repo')), truncated: false});
@@ -84,6 +90,15 @@ async function fixture(t) {
         state.brief = readFileSync(value('--spec-file'), 'utf8');
         state.agent = value('--agent');
         state.recipient = trees.get(value('--worktree').slice(9));
+        if (state.workerStartResponse) {
+          state.blockReadback = true;
+          if (state.workerStartResponse.exitNonzero) {
+            throw Object.assign(new Error('模拟原生 worker-start 非零退出'), {
+              stdout: JSON.stringify(state.workerStartResponse.envelope),
+            });
+          }
+          return JSON.stringify(state.workerStartResponse.envelope);
+        }
         if (state.loseResponse) throw new Error('模拟 worker-start 响应丢失');
         return envelope({runId, taskId, dispatchId, turnStart: 'observed', mutation: {requestId: 'req-01'}});
       }
@@ -235,6 +250,85 @@ test('AC4 simultaneous retries and a lost response use a single native send; mis
   assert.match(recovered.brief, /旧格式查询的实现位置/);
   assert.deepEqual(await send(), recovered);
   assert.equal(f.state.starts, 1);
+});
+
+test('AC4 persists all native worker-start receipt shapes across a fresh process', async t => {
+  const requestId = 'ef62e19a-c756-4d46-93f2-978ab510d812';
+  const runId = 'run_01', taskId = 'task_01', dispatchId = 'ctx_01';
+  const cases = [
+    {
+      response: {exitNonzero: true, envelope: {ok: false, error: {code: 'runtime_timeout',
+        message: 'worker-start transport timed out', data: {orchestrationRequestId: requestId,
+          recovery: {orchestrationRequestId: requestId, disposition: 'outcome_unknown'}}}}},
+      receipt: {requestId},
+    },
+    {
+      response: {exitNonzero: true, envelope: {ok: false, result: {
+        state: 'failed', failedStage: 'agent_readiness', runId, taskId, dispatchId,
+      }}},
+      receipt: {runId, taskId, dispatchId},
+    },
+    {
+      response: {envelope: {ok: true, result: {runId, taskId, dispatchId, mutation: {requestId}}}},
+      receipt: {requestId, runId, taskId, dispatchId},
+    },
+  ];
+
+  for (const scenario of cases) {
+    const f = await fixture(t);
+    f.preview.runId = null;
+    f.state.workerStartResponse = scenario.response;
+    await f.call('save', {expectedVersion: null, draft});
+    const proposal = await f.call('preview', f.preview);
+    await f.call('release', f.signed(proposal));
+    const response = await f.call('dispatch', proposal.decisionId);
+    assert.equal(response.status, 'pending-reconciliation');
+    assert.equal(f.state.starts, 1);
+
+    const receipt = {runId, taskId, dispatchId, stage: 'input_accepted', turnStart: 'unobserved',
+      effects: [{kind: 'dispatch_input', id: 'worker-01', state: 'accepted'}]};
+    const sessionId = randomUUID();
+    const dispatch = {id: dispatchId, run_id: runId, task_id: taskId,
+      assignee_handle: 'worker-01', assignee_orca_session_id: sessionId};
+    const requestQuery = `orchestration request-show --request ${requestId} --full`;
+    const taskQuery = `orchestration task-list --run ${runId} --full`;
+    const dispatchQuery = `orchestration dispatch-show --task ${taskId} --full`;
+    const workerQuery = `orchestration worker-show --dispatch ${dispatchId} --full`;
+    const replies = {
+      'repo list': {repos: [f.repo], truncated: false},
+      [`worktree show --worktree identity:${f.target.identity.key}`]: {worktree: f.target},
+      [requestQuery]: {requestId, method: 'orchestration.workerStart', state: 'completed', receipt},
+      [taskQuery]: {runId, tasks: [{id: taskId, run_id: runId, dispatch_id: dispatchId, spec: response.brief}]},
+      [dispatchQuery]: {dispatch},
+      [workerQuery]: {dispatch, projection: {runId, taskId, dispatchId, evidence: {durable: true}, workspace: {id: f.target.id}}},
+    };
+    function recover(action) {
+      const input = {action, filename: f.filename, repository: f.repo.name, topic: 'recover', decisionId: proposal.decisionId, replies};
+      const child = fileURLToPath(new URL('./fixtures/clarification-recover.mjs', import.meta.url));
+      const {result, calls} = JSON.parse(execFileSync(process.execPath, [child], {input: JSON.stringify(input), encoding: 'utf8'}));
+      assert.deepEqual(result.receipt, scenario.receipt);
+      assert.equal(result.operationKey, response.operationKey);
+      assert.equal(calls.some(call => call.startsWith('orchestration worker-start')), false);
+      assert.ok(calls.includes(taskQuery) && calls.includes(dispatchQuery));
+      return {result, calls};
+    }
+    const pending = recover('dispatch');
+    assert.equal(pending.result.status, 'pending-reconciliation');
+    assert.equal(pending.calls.includes(requestQuery), Boolean(scenario.receipt.requestId));
+    if (scenario.receipt.requestId) {
+      // The released session journal is unavailable. Require accepted input and a durable target projection.
+      receipt.turnStart = 'observed';
+    } else {
+      replies[`agent show orca_session_id:${sessionId}`] = {orcaSessionId: sessionId, places: [{worktreeId: f.target.id}]};
+      replies[`agent read orca_session_id:${sessionId} --limit 100`] = {orcaSessionId: sessionId, kind: 'chat', agent: f.state.agent,
+        entries: [{kind: 'message', role: 'user', text: 'Orca preamble\n=== TASK ===\n' + response.brief}]};
+    }
+    const recovered = recover('status');
+    assert.equal(recovered.result.status, 'delivered');
+    assert.deepEqual(recovered.result.delivery, {runId, taskId, dispatchId, sessionId, worktreeId: f.target.id});
+    assert.equal(recovered.calls.includes(workerQuery), Boolean(scenario.receipt.requestId));
+    assert.equal(f.state.starts, 1);
+  }
 });
 
 test('AC5 recovery reads same-scope evidence after target removal; a changed boundary invalidates proposals', async t => {

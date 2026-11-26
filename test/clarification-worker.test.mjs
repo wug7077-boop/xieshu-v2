@@ -99,6 +99,61 @@ test('starts in a caller-bound run and preserves native identifiers from a faile
   });
 });
 
+test('normalizes native transport, concise failure, and successful full-view receipts from worker-start', async () => {
+  const orchestrationRequestId = 'ef62e19a-c756-4d46-93f2-978ab510d812';
+  const scenarios = [
+    {
+      name: 'transport error',
+      response: {ok: false, error: {code: 'runtime_timeout', message: 'test transport boundary', data: {
+        orchestrationRequestId,
+        recovery: {orchestrationRequestId, disposition: 'outcome_unknown', workerDeathInferred: false},
+      }}},
+      expectedReceipt: {requestId: orchestrationRequestId},
+      failed: true,
+    },
+    {
+      name: 'nonzero concise worker-start result',
+      response: {ok: false, result: {state: 'failed', failedStage: 'agent_readiness', runId, taskId, dispatchId}},
+      expectedReceipt: {runId, taskId, dispatchId},
+      failed: true,
+    },
+    {
+      name: 'successful full worker-start view',
+      response: {ok: true, result: {runId, taskId, dispatchId, mutation: {requestId}}},
+      expectedReceipt: {requestId, runId, taskId, dispatchId},
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    let starts = 0;
+    const run = async (_program, args, cwd) => {
+      starts++;
+      assert.equal(args[0], 'orchestration');
+      assert.equal(args[1], 'worker-start');
+      assert.equal(args.includes('--run'), false);
+      assert.equal(args[args.indexOf('--worktree') + 1], `identity:${target.identity}`);
+      assert.equal(args[args.indexOf('--agent') + 1], intent.agent);
+      assert.ok(args.includes('--full'));
+      assert.deepEqual(args.slice(-3), ['--json', '--environment', 'local']);
+      assert.equal(cwd, target.path);
+      const output = JSON.stringify(scenario.response);
+      if (scenario.failed) throw Object.assign(new Error('native worker-start exited nonzero'), {stdout: output});
+      return output;
+    };
+
+    if (scenario.failed) {
+      await assert.rejects(startInvestigation({...intent, runId: null}, run), error => {
+        assert.equal(error.message, scenario.response.error?.message ?? 'Orca 未返回有效回执');
+        assert.deepEqual(error.receipt, scenario.expectedReceipt, scenario.name);
+        return true;
+      });
+    } else {
+      assert.deepEqual(await startInvestigation({...intent, runId: null}, run), scenario.expectedReceipt, scenario.name);
+    }
+    assert.equal(starts, 1, scenario.name);
+  }
+});
+
 test('observes only a unique exact task, linked dispatch, same target session and separated frozen brief', async () => {
   const {run, calls} = observationRunner();
   assert.deepEqual(await observeInvestigation(intent, {runId, taskId, dispatchId}, run), {

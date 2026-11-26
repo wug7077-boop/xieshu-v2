@@ -138,7 +138,9 @@ CLI 输入格式以 `src/control/requirement-clarification.mjs`、`src/control/i
 npm run --silent project -- clarification status "$REPO" "$TOPIC" retry-idempotency-v1
 ```
 
-如返回 `pending-reconciliation`，按提示核对原 Run、Task、Dispatch 和首发消息。B 完成后，`record.json` 的关键字段如下：
+如返回 `pending-reconciliation`，保留 `operationKey`，再次用同一决定运行 `status`。控制端以 `worker-start --full` 取得成功回执中的原请求 UUID，也从失败回执保存可用的请求、Run、Task 或 Dispatch ID。跨进程恢复时按原键查询，例如 `orca orchestration request-show --request <UUID> --full`。只有核对冻结简报、目标树和实际投递证据后，状态才转为 `delivered`。
+
+B 完成后，`record.json` 的关键字段如下：
 
 ```json
 {
