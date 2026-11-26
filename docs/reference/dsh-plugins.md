@@ -34,7 +34,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 工单工作树的显示名由流程插件 `orca-issue-display-name`（默认启用、全局生效）控制。交付 CLI 在 `planIssueWorkspace` 阶段读取控制端共享 SQLite 中的流程插件状态，决定是否在建树计划中写入 `displayName`；Orca 建树适配器仅在计划含 `displayName` 时于确认新树后执行设置，工作台继续从交付记录读取 Orca 回执。[流程插件目录](../../src/control/flow-plugins.mjs) · [建树适配器](../../src/agents/issue-worktree.mjs)
 
-工作台页面和 HTTP 路由通过注入的 `ctx.deliveryRecords` 观察真实交付，事件详情调用 `deliveryRecords.event`。固定试验由 `ctx.experimentRecords` 回读归档，运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查会报告工作台导入这些交付实现的路径，插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../../packages/experiment-workbench/src/http.mjs)
+工作台页面和 HTTP 路由通过注入的 `ctx.deliveryRecords` 观察真实交付，事件详情调用 `deliveryRecords.event`。固定试验由 `ctx.experimentRecords` 回读归档，运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查（`npm run check:architecture`）常驻拦截工作台或插件导入交付实现的路径、巡航范围内跨包导入其他 workspace 包未由 `package.json#exports` 公开的文件（`workspace-package-exports-only`）以及无法解析的导入边（`no-unresolved-imports`，含包名私有子路径与依赖导出失配），插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../../packages/experiment-workbench/src/http.mjs)
 
 独立的 `@xieshu-v2/project-admin` bundle 只注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由。可用 `--profile project-admin` 启动独立宿主，也可在试验 profile 加 `--project-admin` 共享原监听器。嵌入其他 DSH profile 时，宿主提供 WebServer，并为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径。可选的 `statePath` 必须与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一登记，`temporalAddress` 与交付入口共用。已有页面和 API 的兼容路由归新插件管理。
 
@@ -71,7 +71,7 @@ S14a 和 S14b 回读发布父任务与单 PR 子 Workflow。固定试验归档�
 ## 如何装配
 
 0. **共用工作台外壳。** 普通包 `@xieshu-v2/workbench-shell` 导出导航入口、`withNavigation()` 和 `readShellCss()`。各工作台插件各自声明它作为 npm 依赖，在自己的前缀下提供同一份 CSS；它不注入 DSH 服务，也不引入跨插件的模块依赖。
-1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。依赖版本以包清单和锁文件为准。[工作台包清单](../../packages/experiment-workbench/package.json) · [普通库清单](../../packages/experiment-trace/package.json)
+1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。跨包依赖须经 `package.json#exports` 公开入口，未公开包内文件与无法解析的导入均由 `npm run check:architecture` 常驻门禁拦截。依赖版本以包清单和锁文件为准。[工作台包清单](../../packages/experiment-workbench/package.json) · [普通库清单](../../packages/experiment-trace/package.json)
 2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../../profiles/dsh/observe.json) · [试验 profile](../../profiles/dsh/experiment.json) · [工作台 patch](../../packages/experiment-workbench/cordis.patch.yml) · [启动器](../../bin/workbench.mjs)
 3. **显式提供与消费服务。** 记录 bundle 同时提供 `experimentRecords` 和 `deliveryRecords`，分别供轮次查询和真实交付查询使用。`experimentRecords.deliveries` 保留为同一个真实交付服务的兼容入口。工作台以 `inject = ['experimentRecords', 'deliveryRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
 

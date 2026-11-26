@@ -1,8 +1,62 @@
+const fs = require('node:fs');
+const path = require('node:path');
+
 // Paths are resolved by dependency-cruiser, including workspace links and node: imports.
 const deliveryAdapters = '^src/(agents|github|control)/';
 const deliveryCommands = '^bin/(run-task|delivery|project)\\.mjs$';
 const ioModules = '^(fs|child_process|worker_threads|http|http2|https|net|tls|dns|dgram|cluster|readline|sqlite)(/|$)';
 const externalClients = '^(node_modules/)?(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))';
+const runtimeConditions = ['import', 'require', 'node', 'default'];
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, (char) => (char === '$' ? '[$]' : `\\${char}`));
+}
+
+function collectExportTargets(value, targets = []) {
+  if (typeof value === 'string') {
+    targets.push(value);
+    return targets;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectExportTargets(item, targets);
+    return targets;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value)) {
+      if (!key.startsWith('.') && !runtimeConditions.includes(key)) continue;
+      collectExportTargets(entry, targets);
+    }
+  }
+  return targets;
+}
+
+function exportTargetToPattern(pkgDirName, target) {
+  if (!target.startsWith('./')) return null;
+  const normalized = path.posix.normalize(target.slice(2));
+  if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.startsWith('/')) {
+    return null;
+  }
+  const fullPath = `packages/${pkgDirName}/${normalized}`;
+  const pattern = fullPath.split('*').map(escapeRegExp).join('.+');
+  return `^${pattern}$`;
+}
+
+function workspaceExportPatterns(rootDir = process.cwd()) {
+  const packagesDir = path.join(rootDir, 'packages');
+  if (!fs.existsSync(packagesDir)) return [];
+  const patterns = [];
+  for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const pkgJsonPath = path.join(packagesDir, entry.name, 'package.json');
+    if (!fs.existsSync(pkgJsonPath)) continue;
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    for (const target of collectExportTargets(pkg.exports)) {
+      const pattern = exportTargetToPattern(entry.name, target);
+      if (pattern) patterns.push(pattern);
+    }
+  }
+  return patterns;
+}
 
 module.exports = {
   forbidden: [
@@ -61,6 +115,31 @@ module.exports = {
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },
     },
+    {
+      name: 'workspace-package-exports-only',
+      severity: 'error',
+      comment: '跨包引用 workspace 包只能通过 package.json#exports 公开入口，不得导入包内私有文件。',
+      // When importing from packages/<pkg>/, $1 matches that package so intra-package imports are allowed.
+      // When importing from outside packages/ (e.g. src/, bin/), group 1 is absent so ^packages/$1/ never matches.
+      from: { path: '^(?:packages/([^/]+)/|(?!packages/))' },
+      to: {
+        path: '^packages/[^/]+/',
+        pathNot: ['^packages/$1/', ...workspaceExportPatterns()],
+      },
+    },
+    {
+      name: 'no-unresolved-imports',
+      severity: 'error',
+      comment: '所有导入必须可静态解析并符合包 exports 声明；禁止引用未导出子路径或不存在的模块。',
+      from: {},
+      to: { couldNotResolve: true },
+    },
   ],
-  options: { doNotFollow: { path: '(^|/)node_modules/' } },
+  options: {
+    doNotFollow: { path: '(^|/)node_modules/' },
+    enhancedResolveOptions: {
+      exportsFields: ['exports'],
+      conditionNames: runtimeConditions,
+    },
+  },
 };

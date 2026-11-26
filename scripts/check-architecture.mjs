@@ -12,20 +12,29 @@ const { output } = await cruise(['src', 'bin', 'packages'], {
 const { modules, summary } = JSON.parse(output);
 
 // dependency-cruiser resolves the edge. TypeScript locates its literal in the original JS/TS.
-function importLocation(from, target) {
+function importLocation(from, target, unresolvedTo) {
   const source = readFileSync(from, 'utf8');
-  const dependencies = modules.find(mod => mod.source === from).dependencies;
-  const specifiers = dependencies.filter(dep => dep.resolved === target).map(dep => dep.module);
+  const dependencies = modules.find(mod => mod.source === from)?.dependencies ?? [];
+  const candidates = unresolvedTo
+    ? [unresolvedTo, ...dependencies.filter(dep => dep.resolved === target).map(dep => dep.module)]
+    : dependencies.filter(dep => dep.resolved === target).map(dep => dep.module);
   const imports = ts.preProcessFile(source, true, true).importedFiles;
-  const match = imports.find(ref => specifiers.includes(ref.fileName.replace(/^node:/, '')));
+  const match = candidates.reduce(
+    (found, specifier) => found ?? imports.find(ref =>
+      ref.fileName === specifier || ref.fileName.replace(/^node:/, '') === specifier,
+    ),
+    undefined,
+  );
   return match ? from + ':' + source.slice(0, match.pos).split('\n').length : from;
 }
 
 for (const violation of summary.violations) {
   const chain = violation.via?.map(step => step.name) ?? [violation.to];
-  const location = importLocation(violation.from, chain[0]);
+  const location = importLocation(violation.from, chain[0], violation.via ? undefined : violation.unresolvedTo);
   const rule = config.forbidden.find(entry => entry.name === violation.rule.name);
-  console.error(`${location} [${rule.name}] → ${chain.join(' → ')}\n  ${rule.comment}`);
+  const ruleName = rule?.name ?? violation.rule.name;
+  const comment = rule?.comment ?? '';
+  console.error(`${location} [${ruleName}] → ${chain.join(' → ')}\n  ${comment}`);
 }
 if (summary.violations.length) {
   process.exitCode = 1;
