@@ -4,15 +4,23 @@ import { observeIssue, openIssue } from '../github/api.mjs';
 import { readRepoFile } from '../github/project-remote.mjs';
 
 export async function prepareIssueCard(repository, number, observed, request) {
-  const card = issueCard(repository.toLowerCase(), number, observed);
-  if (card.document) {
-    const {path, commit} = card.document;
-    const file = await readRepoFile(repository, path, commit, request)
-      .catch(error => { throw new Error('无法读取独立方案：' + path, {cause: error}); });
-    if (!file?.text.trim() || !/^[a-f0-9]{40}$/.test(file.sha)) throw new Error('无法读取独立方案：' + path);
-    card.document.blob = file.sha;
+  let card;
+  try {
+    card = issueCard(repository.toLowerCase(), number, observed);
+    if (card.document) {
+      const {path, commit} = card.document;
+      const file = await readRepoFile(repository, path, commit, request)
+        .catch(error => { throw new Error('无法读取独立方案：' + path, {cause: error}); });
+      if (!file?.text.trim() || !/^[a-f0-9]{40}$/.test(file.sha)) throw new Error('无法读取独立方案：' + path);
+      card.document.blob = file.sha;
+    }
+    return card;
+  } catch (error) {
+    const fields = card ?? error.issueFields;
+    if (fields) error.issueObservation = {repository, issue: number, status: 'needs-attention',
+      revision: fields.revision, reason: error.message, fields};
+    throw error;
   }
-  return card;
 }
 
 export async function readIssueForIntake(project, number, {mode = project.issueAdmission, request} = {}) {
@@ -31,6 +39,7 @@ export async function previewIssue(repository, number, {request} = {}) {
     const card = await prepareIssueCard(repository, number, {title, body}, request);
     return {...subject, status: 'ready', card};
   } catch (error) {
-    return {...subject, status: 'needs-attention', reason: error.message};
+    if (!error.issueObservation) throw error;
+    return {...subject, ...error.issueObservation};
   }
 }

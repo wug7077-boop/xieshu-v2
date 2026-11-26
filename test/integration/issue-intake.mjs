@@ -1,5 +1,6 @@
 // TEMPORAL_CLI=/path/to/temporal node test/integration/issue-intake.mjs /path/to/new-evidence-dir
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
@@ -326,7 +327,8 @@ async function runRevisionTrial({launch, project, client, revision, registry, ad
   const originalCriterion = '失败';
   const revisedCriterion = '告警';
   const newerCriterion = '已更新验收';
-  await writeFile(path.join(root, 'issue-body.md'), body(originalCriterion));
+  const originalBody = body(originalCriterion);
+  await writeFile(path.join(root, 'issue-body.md'), originalBody);
   const policy = await project('revision-policy-off.json', 'issue-policy', repository, 'off');
   assert.equal(policy.issuePolicy, 'off');
   const enabled = await project('revision-plugin-on.json', 'flow-plugins', 'enable', 'issue-revision-admission', '--repository', repository);
@@ -343,6 +345,46 @@ async function runRevisionTrial({launch, project, client, revision, registry, ad
   assert.equal(originalPreview.status, 'ready');
   const originalApproval = await project('revision-approval-original.json', 'issue-approve', repository, '17', originalPreview.card.revision, 'revision-original');
   assert.equal(originalApproval.revision, originalPreview.card.revision);
+  assert.equal(originalApproval.revision, createHash('sha256')
+    .update(JSON.stringify({title: 'Verify existing issue binding', body: originalBody})).digest('hex'));
+  const bodyWithoutAcceptance = '## Problem Statement\nKeep the original intake\n## Implementation Decisions\nChange example.mjs only\n## Solution\nUse the existing adapter';
+  await writeFile(path.join(root, 'issue-body.md'), bodyWithoutAcceptance);
+  const missingAcceptance = await project('revision-diff-missing-acceptance.json', 'issue-diff', repository, '17');
+  const missingAcceptanceRevision = createHash('sha256')
+    .update(JSON.stringify({title: 'Verify existing issue binding', body: bodyWithoutAcceptance})).digest('hex');
+  assert.equal(missingAcceptance.status, 'needs-attention');
+  assert.equal(missingAcceptance.approval.revision, originalApproval.revision);
+  assert.equal(missingAcceptance.current.revision, missingAcceptanceRevision);
+  assert.match(missingAcceptance.current.reason, /缺少.*验收条件/);
+  assert.deepEqual(missingAcceptance.differences.filter(row =>
+    ['acceptance', 'acceptanceItems.AC1', 'revision'].includes(row.field)), [
+    {field: 'acceptance', approved: originalPreview.card.acceptance, current: null},
+    {field: 'acceptanceItems.AC1', approved: '失败', current: null},
+    {field: 'revision', approved: originalApproval.revision, current: missingAcceptanceRevision},
+  ]);
+  assert.equal(typeof missingAcceptance.guidance, 'string');
+  assert.match(missingAcceptance.guidance, /补全|修复|添加/);
+  assert.match(missingAcceptance.guidance, /重新预览/);
+  const approvalInstruction = missingAcceptance.guidance.split('\n').find(line => line.includes('issue-approve'));
+  assert.ok(approvalInstruction);
+  assert.match(approvalInstruction, /issue-approve .*"\$reviewed_revision" "\$decision_id"/);
+  assert.doesNotMatch(approvalInstruction, new RegExp(missingAcceptanceRevision));
+  const brokenStart = launch(17, 'revision-missing-acceptance-start.log');
+  await until('missing-acceptance ordinary CLI refusal', () => brokenStart.exitCode !== null, 30_000);
+  assert.notEqual(brokenStart.exitCode, 0);
+  const cliDiagnosis = await readFile(path.join(output, 'revision-missing-acceptance-start.log'), 'utf8');
+  assert.ok(cliDiagnosis.includes(`当前 revision=${missingAcceptanceRevision}，已批准 revision=${originalApproval.revision}`));
+  assert.match(cliDiagnosis, /缺少.*验收条件/);
+  assert.match(cliDiagnosis, /acceptanceItems\.AC1: "失败" -> null/);
+  assert.match(cliDiagnosis, /请修复工单正文或方案引用，再重新预览/);
+  assert.ok(cliDiagnosis.includes(`issue-preview ${repository} 17`));
+  const cliApprovalInstruction = cliDiagnosis.split('\n').find(line => line.includes('issue-approve'));
+  assert.ok(cliApprovalInstruction);
+  assert.match(cliApprovalInstruction, /issue-approve .*"\$reviewed_revision" "\$decision_id"/);
+  assert.doesNotMatch(cliApprovalInstruction, new RegExp(missingAcceptanceRevision));
+  assert.deepEqual(await project('revision-readback-after-missing-acceptance.json', 'issue-readback', repository, '17'), originalApproval);
+  await noSideEffects();
+
   await writeFile(path.join(root, 'issue-body.md'), body(revisedCriterion));
   const revisedPreview = await project('revision-preview-revised-ac1.json', 'issue-preview', repository, '17');
   assert.equal(revisedPreview.status, 'ready');

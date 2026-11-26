@@ -173,3 +173,33 @@ test('identical Issue versions in different repositories or at different numbers
     assert.equal(result.revision, card.revision);
   }
 });
+
+test('an unreadable Issue cannot supply a version to the diff or replace an approval', async t => {
+  const filename = await fixture(t);
+  const {card} = await previewIssue(repo, issue, {request: issueRequest()});
+  const approved = await approveIssue(repo, issue, card.revision, 'original', {filename, request: issueRequest()});
+  const request = async () => { throw new Error('remote unavailable'); };
+  await assert.rejects(diagnoseIssueApproval(repo, issue, {request, filename}), {message: 'remote unavailable'});
+  assert.deepEqual(await readIssueApproval(repo, issue, {filename}), approved);
+});
+
+test('verified but incomplete Issue exposes its actual revision, while approval stays on the last complete card', async t => {
+  const filename = await fixture(t);
+  const valid = issueRequest();
+  const {card} = await previewIssue(repo, issue, {request: valid});
+  const original = await approveIssue(repo, issue, card.revision, 'original', {request: valid, filename});
+  const request = async (...args) => {
+    const result = await valid(...args);
+    return {...result, body: result.body.split('## 验收条件')[0]};
+  };
+  const report = await diagnoseIssueApproval(repo, issue, {request, filename});
+  const {revision} = report.current;
+  assert.match(revision, /^[a-f0-9]{64}$/);
+  assert.notEqual(revision, original.revision);
+  assert.equal(report.approval.revision, original.revision);
+  assert.ok(report.differences.some(row => row.field === 'acceptanceItems.AC1' && row.current === null));
+  assert.match(report.current.reason, /缺少.*验收条件/);
+  assert.ok(!report.guidance.includes(revision));
+  await assert.rejects(approveIssue(repo, issue, revision, 'invalid', {request, filename}), /无法生成定稿卡/);
+  assert.deepEqual(await readIssueApproval(repo, issue, {filename}), original);
+});

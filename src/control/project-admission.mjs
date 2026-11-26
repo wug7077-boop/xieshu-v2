@@ -3,7 +3,7 @@ import { bindPathPolicy } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
-import { assertApprovedIssueCard } from './issue-approval.mjs';
+import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
@@ -102,7 +102,14 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     const initialMode = issueModeFor(profile, current);
     const firstIssue = operation.type === 'issueTaskIntake' && !existingIntake;
     const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
-    const request = intake && await intake('required');
+    let request;
+    try {
+      request = intake && await intake('required');
+    } catch (error) {
+      if (!revisionEnabled || !error.issueObservation) throw error;
+      const approval = store.issueApproval(repository, error.issueObservation.issue);
+      throw new Error(incompleteIssueMessage(approval, error.issueObservation), {cause: error});
+    }
     const snapshot = governance ? null : await health(current);
     const result = store.transaction(() => {
       const updated = registered();

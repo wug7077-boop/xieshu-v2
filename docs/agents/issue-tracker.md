@@ -27,7 +27,7 @@
 
 1. 维护者用 `issue-approve owner/repo 18 "$reviewed_revision" "$decision_id"` 批准刚审阅的 `card.revision`。此处及下文的项目子命令均加前缀 `npm run project --`。控制端重读 Issue；若版本已变，回到预览。
 2. 用 `issue-readback owner/repo 18` 回读当前决定的来源、时间、版本和任务卡。重试沿用同一决定 ID；再次批准新版时使用新 ID。
-3. 对已启用核对的仓库，操作员取得单树开工授权后发起登记。若当前卡与批准卡有差异，用 `issue-diff owner/repo 18` 核对两个版本及具体字段（如 `acceptanceItems.AC1`），再交维护者重新定稿。已取得预留的任务继续使用原始输入。
+3. 对已启用核对的仓库，操作员取得单树开工授权后发起登记。若当前卡与批准卡有差异，用 `issue-diff owner/repo 18` 核对两个版本及具体字段（如 `acceptanceItems.AC1`），再交维护者重新定稿。若工单已读回但缺少验收段等必填内容，诊断会列出获批与当前版本、解析失败原因和已确认的字段变化。先修复正文，重新预览为 `ready` 后再批准审阅过的新版本。已取得预留的任务继续使用原始输入。
 
 按仓启用方法见[从已有 Issue 开工](../../README.md#单-pr-自动交付)。双切片遵循项目的通用工单准入策略。PR 合并另按仓库、PR 和完整候选 SHA 批准。
 

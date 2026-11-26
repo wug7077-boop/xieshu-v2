@@ -157,3 +157,15 @@ test('a legacy reservation without a Run or input remains pending in the pilot',
   assert.equal(starts[0].issueCard.acceptanceItems.AC1, '告警');
   assert.deepEqual(store.operation(profile.repository, id).intakeRequest, starts[0]);
 });
+
+test('failure to verify the Issue identity yields no invented current revision or new reservation', async t => {
+  const {approve, enable, reserve, profile, store} = await setup(t);
+  await approve('ready');
+  await enable(true);
+  const readIssue = (project, number, options) => readIssueForIntake(project, number, {...options, request: async () =>
+    ({number, title: 'untrusted', body: '', state: 'open', html_url: 'https://github.com/org/other/issues/' + number})});
+  await assert.rejects(reserve({readIssue}), error =>
+    error.message.includes('工单所属仓库与项目清单不符') && !error.issueObservation && !error.message.includes('revision='));
+  assert.deepEqual(store.operations(profile.repository), []);
+  assert.equal(store.issueApproval(profile.repository, 3).decisionId, 'ready');
+});

@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { isValidRepository } from '../domain/project.mjs';
 import { previewIssue } from './issue-admission.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
@@ -58,7 +59,7 @@ export async function readIssueApproval(repository, number, {filename} = {}) {
 export function assertApprovedIssueCard(store, repository, issue, card) {
   validIssue(repository, issue);
   const approval = store.issueApproval(repository, issue);
-  if (!approval || approval.revision !== card?.revision || JSON.stringify(approval.card) !== JSON.stringify(card)) {
+  if (!approval || approval.revision !== card?.revision || !isDeepStrictEqual(approval.card, card)) {
     const currentRevision = card?.revision ?? '(未提供)';
     const approvedRevision = approval?.revision ?? '(缺少批准)';
     const differences = approval && card ? diffIssueCards(approval.card, card) : [];
@@ -87,12 +88,36 @@ export function diffIssueCards(approved, current) {
     .map(key => ({field: key, approved: before[key] ?? null, current: after[key] ?? null}));
 }
 
+function incompleteIssueReport(approval, current) {
+  const {repository, issue, fields} = current;
+  const before = {};
+  if (approval) {
+    for (const key of Object.keys(fields)) before[key] = approval.card[key] ?? null;
+    // A pinned plan link can be parsed even when its blob could not be read.
+    if (before.document && fields.document && !fields.document.blob) {
+      const {blob, ...link} = before.document;
+      before.document = link;
+    }
+  }
+  const differences = approval ? [{field: 'status', approved: 'ready', current: current.status, reason: current.reason},
+    ...diffIssueCards(before, fields)] : [];
+  const guidance = `请修复工单正文或方案引用，再重新预览：npm run project -- issue-preview ${repository} ${issue}\n` +
+    `预览 ready 后，审阅可解析的新版本并重新定稿：npm run project -- issue-approve ${repository} ${issue} "$reviewed_revision" "$decision_id"`;
+  return {repository, issue, status: 'needs-attention', approval, current, differences, guidance};
+}
+
+export function incompleteIssueMessage(approval, current) {
+  const {differences, guidance} = incompleteIssueReport(approval, current);
+  const changes = differences.map(row => `${row.field}: ${JSON.stringify(row.approved)} -> ${JSON.stringify(row.current)}`);
+  return [`工单定稿核对失败：当前 revision=${current.revision}，已批准 revision=${approval?.revision ?? '(缺少批准)'}`,
+    current.reason, ...changes, guidance].join('\n');
+}
+
 export async function diagnoseIssueApproval(repository, number, {request, filename} = {}) {
   const approval = await readIssueApproval(repository, number, {filename});
   const current = await previewIssue(repository, number, {request});
+  if (current.status !== 'ready') return incompleteIssueReport(approval, current);
   if (!approval) return {repository, issue: number, status: 'unapproved', current};
-  if (current.status !== 'ready') return {repository, issue: number, status: 'needs-attention', approval, current,
-    differences: [{field: 'status', approved: 'ready', current: current.status, reason: current.reason}]};
   const differences = diffIssueCards(approval.card, current.card);
   return {repository, issue: number, status: differences.length ? 'changed' : 'matches', approval,
     current, differences};

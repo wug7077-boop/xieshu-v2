@@ -45,8 +45,11 @@ test('Issue preview and required intake share the task card contract', async t =
     const request = issueRequest(t, {documentError});
     const preview = await previewIssue(repository, number, {request});
 
-    assert.deepEqual(preview, {repository, issue: number, state: 'open', status: 'needs-attention',
-      reason: '无法读取独立方案：' + path});
+    assert.equal(preview.status, 'needs-attention');
+    assert.equal(preview.reason, '无法读取独立方案：' + path);
+    assert.equal(preview.fields.document.path, path);
+    assert.equal(preview.fields.document.blob, undefined);
+    assert.match(preview.revision, /^[0-9a-f]{64}$/);
     await assert.rejects(intake(request), {message: preview.reason, cause: documentError});
   });
 
