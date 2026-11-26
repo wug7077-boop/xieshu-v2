@@ -51,6 +51,37 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     }
     return previous;
   }
+  function pinIntake(reservation, request) {
+    const policy = reservation.managed.pathPolicy;
+    return {...reservation, intakeRequest: {...request,
+      ...(policy && {pathPolicyDigest: policy.digest, pathMode: policy.mode})}};
+  }
+
+  // Called only on the no-Workflow start path. A legacy row proves the operation
+  // key, but cannot establish which Issue card was used before the receipt was lost.
+  async function recoverReservation(previous, current) {
+    if (!intake || previous.intakeRequest) return previous;
+    function checkLegacyRecovery() {
+      if (isIssueRevisionAdmissionEnabled(store, repository)) {
+        throw new Error('旧预留待核对：原操作缺少启动快照，也未找到对应 Workflow Run。请按原操作键核对启动回执');
+      }
+    }
+    checkLegacyRecovery();
+    const recoveryMode = project => previous.managed.pathPolicy ? 'required' : issueModeFor(profile, project);
+    const mode = recoveryMode(current);
+    const request = await intake(mode);
+    return store.transaction(() => {
+      const updated = registered();
+      const reserved = updated && known(updated);
+      if (!reserved) throw new Error('旧预留已变化，请按原操作键核对');
+      if (reserved.intakeRequest) return reserved;
+      checkLegacyRecovery();
+      if (mode !== recoveryMode(updated)) throw new Error('工单准入设置已变化，请重新开工');
+      const pinned = pinIntake(reserved, request);
+      store.putOperation(repository, pinned);
+      return pinned;
+    });
+  }
   function isContinuation(current) {
     if (!['active', 'paused'].includes(current.state) || operation.type !== 'slicePrDelivery') return false;
     const source = store.operation(repository, operation.sourceWorkflowId);
@@ -64,14 +95,14 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     const current = registered();
     if (!current) return undefined;
     const previous = known(current);
-    if (previous) return previous;
+    if (previous) return await recoverReservation(previous, current);
     if (!canStart(current)) {
       throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
     }
     const initialMode = issueModeFor(profile, current);
     const firstIssue = operation.type === 'issueTaskIntake' && !existingIntake;
     const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
-    const request = intake && await intake();
+    const request = intake && await intake('required');
     const snapshot = governance ? null : await health(current);
     const result = store.transaction(() => {
       const updated = registered();
@@ -102,14 +133,12 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       }
       const reservation = {...operation, repository, managed, address, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'};
-      if (request) {
-        reservation.intakeRequest = {...request, pathPolicyDigest: managed.pathPolicy.digest, pathMode: managed.pathPolicy.mode};
-      }
-      store.putOperation(repository, reservation);
-      return reservation;
+      const pinnedReservation = request ? pinIntake(reservation, request) : reservation;
+      store.putOperation(repository, pinnedReservation);
+      return pinnedReservation;
     });
     if (result.blocked) throw new Error(result.blocked);
-    return result;
+    return await recoverReservation(result, current);
   } finally { store.close(); }
 }
 
@@ -126,7 +155,7 @@ export async function reserveIssueIntake(project, binding, {readIssue = readIssu
     const {observed, card} = await readIssue(project, binding.issue, {mode});
     return {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
   }
-  const reserve = () => reserveProjectTask(project, operation, {...options, intake: () => prepare('required')});
+  const reserve = () => reserveProjectTask(project, operation, {...options, intake: prepare});
   let reservation = await reserve();
   if (!reservation) {
     const request = await prepare(project.issueAdmission);
@@ -134,18 +163,10 @@ export async function reserveIssueIntake(project, binding, {readIssue = readIssu
     reservation = await reserve();
     if (!reservation) return {request};
   }
-  const managed = reservation?.managed;
-  if (reservation?.intakeRequest) {
-    const request = reservation.intakeRequest;
-    if (!Object.keys(binding).every(key => request[key] === binding[key])) {
-      throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
-    }
-    return {managed, request};
+  const {managed, intakeRequest: request} = reservation;
+  if (!Object.keys(binding).every(key => request[key] === binding[key])) {
+    throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
   }
-  // Reservations made before intake snapshots existed retain their original admission behavior.
-  const mode = managed?.pathPolicy ? 'required' : await projectIssueMode(project, options);
-  const request = await prepare(mode);
-  if (managed?.pathPolicy) Object.assign(request, {pathPolicyDigest: managed.pathPolicy.digest, pathMode: managed.pathPolicy.mode});
   return {managed, request};
 }
 

@@ -103,3 +103,57 @@ test('pilot admission is independent of general policy and applies only to the m
   })});
   assert.ok((await reserveIssueIntake(other, binding, {filename, health, readIssue})).request.issueCard);
 });
+
+test('a legacy reservation without a Run or input remains pending in the pilot', async t => {
+  const {filename, store, profile, binding, observed, enable, approve, health, readIssue} = await setup(t);
+  const id = binding.workflowId + '-intake';
+  const operation = {id, workflowId: id, type: 'issueTaskIntake'};
+  const managed = await admitProjectTask(profile, operation, {filename, health});
+  const original = store.operation(profile.repository, id);
+  assert.equal(original.intakeRequest, undefined);
+  const {card: originalCard} = await readIssue(profile, binding.issue, {mode: 'required'});
+  observed.body = observed.body.replace('失败', '告警');
+  const historicRequest = {...binding, issueTitle: originalCard.title, issueCard: originalCard,
+    pathPolicyDigest: managed.pathPolicy.digest, pathMode: managed.pathPolicy.mode};
+  let history;
+  const starts = [];
+  const client = {workflow: {
+    getHandle: () => ({
+      describe: async () => {
+        if (!history) throw new WorkflowNotFoundError('missing', id);
+        return {runId: 'original'};
+      },
+      fetchHistory: async () => history,
+    }),
+    start: async (_type, {args}) => { starts.push(...args); throw new Error('start attempted'); },
+  }};
+  const register = reader => registerIssueTask(client, binding, profile, {filename, readIssue: reader, health});
+  const noRead = () => assert.fail('cannot reconstruct a pilot reservation by rereading the Issue');
+  await enable(true);
+  await assert.rejects(register(noRead), /旧预留待核对/);
+  await approve('later');
+  await assert.rejects(register(noRead), /旧预留待核对/);
+  await enable(false);
+  await assert.rejects(register(async (...args) => {
+    await enable(true);
+    return readIssue(...args);
+  }), /旧预留待核对/);
+  assert.deepEqual(starts, []);
+  assert.deepEqual(store.operation(profile.repository, id), original);
+
+  history = {events: [{workflowExecutionStartedEventAttributes: {
+    workflowType: {name: 'issueTaskIntake'}, taskQueue: {name: 'xieshu-v2-' + id}, originalExecutionRunId: 'original',
+    input: {payloads: [{data: Buffer.from(JSON.stringify(historicRequest))}]},
+  }}]};
+  const resumed = await register(noRead);
+  assert.equal(resumed.runId, 'original');
+  assert.deepEqual(resumed.request, historicRequest);
+  assert.deepEqual(starts, []);
+  assert.deepEqual(store.operation(profile.repository, id), original);
+
+  history = undefined;
+  await enable(false);
+  await assert.rejects(register(readIssue), /start attempted/);
+  assert.equal(starts[0].issueCard.acceptanceItems.AC1, '告警');
+  assert.deepEqual(store.operation(profile.repository, id).intakeRequest, starts[0]);
+});
