@@ -29,8 +29,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS operations(repository TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(repository,id));
+    CREATE TABLE IF NOT EXISTS flow_plugins(id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(id,scope));
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
+  const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
   return {
     close: () => db.close(),
     transaction(action) {
@@ -58,6 +61,21 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     operations: repo => db.prepare('SELECT data FROM operations WHERE repository=? ORDER BY id').all(repositoryKey(repo)).map(decode),
     putOperation(repo, operation) {
       db.prepare('INSERT OR REPLACE INTO operations VALUES(?,?,?)').run(repositoryKey(repo), operation.id, JSON.stringify(operation));
+    },
+    flowPlugin(id, scope = 'global') {
+      if (readOnly && !hasTable('flow_plugins')) return null;
+      return decode(db.prepare('SELECT data FROM flow_plugins WHERE id=? AND scope=?').get(id, scope));
+    },
+    flowPlugins(scope = 'global') {
+      if (readOnly && !hasTable('flow_plugins')) return [];
+      const rows = scope === null
+        ? db.prepare('SELECT data FROM flow_plugins ORDER BY scope, id').all()
+        : db.prepare('SELECT data FROM flow_plugins WHERE scope=? ORDER BY id').all(scope);
+      return rows.map(decode);
+    },
+    putFlowPlugin(record) {
+      db.prepare('INSERT OR REPLACE INTO flow_plugins VALUES(?,?,?)')
+        .run(record.id, record.scope ?? 'global', JSON.stringify(record));
     },
   };
 }

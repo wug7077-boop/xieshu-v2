@@ -15,6 +15,7 @@ import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { prepareIssueCard, readIssueForIntake } from './issue-admission.mjs';
+import { isFlowPluginEnabled } from './flow-plugins.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -72,6 +73,19 @@ async function register(client, binding, project, admit) {
   return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId, managed};
 }
 
+export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
+  readTitle = openIssueTitle,
+  pluginEnabled = isFlowPluginEnabled,
+  planWorktree = planIssueWorktree,
+} = {}) {
+  const issueTitle = await readTitle(request.repository, request.issue, {verifyRepository: true});
+  const enableDisplayName = await pluginEnabled('orca-issue-display-name');
+  return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
+    displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
+    enableDisplayName,
+    allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
+}
+
 function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
@@ -99,10 +113,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   return {
     async planIssueWorkspace() {
       checkRegistration();
-      const issueTitle = await openIssueTitle(request.repository, request.issue, {verifyRepository: true});
-      return planIssueWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
-        displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
-        allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
+      return resolveIssueWorktreePlan(request, project, pathPolicy);
     },
     async launchIssueWorkspace(plan) {
       heartbeat(plan.operationId);
