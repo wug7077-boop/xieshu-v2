@@ -8,6 +8,8 @@
 
 461 项单测和架构检查通过。隔离工作台实点切仓、回读和批准，按原决定 ID 回读到 `released`。线上验证使用只读清单，未批准或派发实际调查。流程对照使用夹具响应，轮次为 `2026-11-27T14-25-47-875Z-75df04e7`。
 
+真实验收使用验证仓工单 #23。4328 对决定 `pilot-issue-23-workbench-v1` 记录 `operator-workbench` 批准。Orca Run `run_491b9939a985` 的唯一任务 `task_a9a16390517e` 按派发 `ctx_8c3e7d12f570` 完成，A 已按固定基准 `e3b4948ff66ac058d020b084c114cfa24e89fd57` 登记 B 回报。两种清理行为均保留原始 `TypeError`，验证仓 29 项单测通过。GitHub 工单以完成关闭，本机原始回执保存在 `.xieshu/reports/pilot-issue-23/`。[工单验收记录](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/23#issuecomment-7222620687)
+
 ## 需求澄清调查审批 · 4328 本机部署 · 2026-11-27
 
 本机 4328 工作台已切换到发布工作树 `~/.local/state/xieshu/workbench-release/6500c8b368f3`，运行单元为 `xieshu-workbench-4328-6500c8b368f3.service`，部署提交为 `6500c8b368f33e72b8b78d23dd915302c665fbf0`。流程插件、项目接入、文档治理、门禁管理和门禁诊断页面全部返回 200。调查审批页面及脚本返回 200，缺少口令的审批请求返回 403，本仓的需求澄清插件已启用。正式审批口令待操作员初始化。[调查审批](http://127.0.0.1:4328/xieshu/flow-plugins/investigations?repository=wug7077-boop%2Fxieshu-v2) · [操作指南](../how-to/requirement-clarification.md)
