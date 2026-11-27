@@ -53,6 +53,11 @@
     .heading p { color: var(--secondary-ink); font-size: 13px; }
     .map { --columns: minmax(0, 1fr) 54px minmax(0, 1.15fr) 54px minmax(0, 1fr); }
     .communication, .crossings { display: grid; grid-template-columns: var(--columns); }
+    .communication > .zone, .communication > .link { grid-row: 2; }
+    .integrations { grid-row: 1; grid-column: 1 / -1; display: grid; justify-items: center; }
+    .peer-label { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 2px 10px; padding: 5px 12px; border: 1px dashed var(--rule); border-radius: 7px; background: var(--panel); color: var(--secondary-ink); font-size: 12px; }
+    .peer-label strong { color: var(--ink); }
+    .peer-wire { color: var(--record); line-height: 18px; }
     .zone { min-width: 0; padding: 16px 17px 14px; background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; }
     .zone.core { border-color: color-mix(in srgb, var(--record) 72%, var(--rule)); background: color-mix(in srgb, var(--record) 6%, var(--panel)); }
     .role { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 650; color: var(--secondary-ink); margin-bottom: 5px; }
@@ -108,6 +113,9 @@
       .heading { display: block; }
       .heading p { margin-top: 3px; }
       .communication { display: flex; flex-direction: column; }
+      .integrations { order: -1; justify-items: stretch; margin-bottom: 10px; }
+      .peer-label { justify-content: flex-start; }
+      .peer-wire { display: none; }
       .zone { padding: 12px 15px; }
       .zone h3 { font-size: 18px; }
       .link { flex-direction: row; gap: 6px; line-height: 26px; }
@@ -155,7 +163,7 @@
     <section class="architecture" aria-labelledby="architecture-title">
       <div class="heading">
         <h2 id="architecture-title">架构与权限边界</h2>
-        <p>上层收发消息，下层办理正式业务操作。</p>
+        <p>各接入方通过同一套 HTTP API 收发消息，正式操作走下方业务流程。</p>
       </div>
       <figure class="map" aria-labelledby="architecture-title" aria-describedby="boundary-note">
         <div class="communication">
@@ -170,14 +178,14 @@
           </section>
           <div class="link"><span>收发</span><i class="exchange" aria-hidden="true"></i></div>
           <section class="zone core">
-            <p class="role">沟通记录</p>
+            <p class="role">统一接入边界 · HTTP / JSON</p>
             <h3>沟通事件插件</h3>
             <p>用户可见的消息按仓库和会话隔离。答复和结果始终关联原问题。</p>
             <p class="optional">方案三可扩展到已绑定、尚无工单的原生对话。</p>
           </section>
           <div class="link"><span>接续</span><i class="exchange" aria-hidden="true"></i></div>
           <section class="zone agent">
-            <p class="role">任务上下文</p>
+            <p class="role">原会话适配器</p>
             <h3>原主 Agent 会话</h3>
             <p>沿原任务提问、读回答复、回传结论。</p>
             <dl class="modes">
@@ -185,6 +193,10 @@
               <div><dt>方案二</dt><dd>答复后自动唤醒，待核实</dd></div>
             </dl>
           </section>
+          <aside class="integrations" aria-label="未来通过 HTTP API 接入的系统">
+            <div class="peer-label"><strong>其他接入方<b class="mobile-direction"> ↔ 沟通 API</b></strong><span>仓库工具提交自身消息 · 只读看板查询进展</span></div>
+            <span class="peer-wire" aria-hidden="true">↕</span>
+          </aside>
         </div>
         <div class="crossings">
           <div class="cross submit"><span><b class="mobile-direction">当前入口 → 业务域</b>用户明确提交业务操作</span></div>
