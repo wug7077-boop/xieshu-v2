@@ -77,11 +77,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `@xieshu-v2/communication` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`，在 `/xieshu/communication/` 提供任务对话页面。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile communication` 单独启动或加 `--communication` 与其他独立 profile 组合。宿主为 `xieshu-v2-communication` 配置可选的 `api`，即控制端沟通接口的本机回环地址，默认 `http://127.0.0.1:4330`；启动器取环境变量 `XIESHU_COMMUNICATION_API`。[独立 profile](../../profiles/dsh/communication.json) · [工作台启动器](../../bin/workbench.mjs)
 
-沟通事件、事项绑定与幂等由控制端的 `communication serve` 持有，生命周期独立于 DSH 宿主：宿主停用后，任务主会话仍可经命令行和会话 Hook 往返。页面不读写登记库，也不导入控制端实现，只经 `api/` 下的同源代理接入服务信息、事项对话、线程与事件读取，以及发消息和提交答复。请求须满足本机回环地址、同源 `Origin` 与 `application/json`（不超过 64 KiB）。代理附加工作台的用户入口身份，忽略浏览器发来的身份头；绑定、提问、撤回和确认已读没有代理，由任务主会话经命令行办理。控制端不可达时页面保留，读写都带回启动命令。
+沟通事件、事项绑定与幂等由控制端的 `communication serve` 持有，生命周期独立于 DSH 宿主：宿主停用后，任务主会话仍可经命令行和会话 Hook 往返。页面不读写登记库，也不导入控制端实现，只经 `api/` 下的同源代理接入服务信息、事项对话、线程与事件读取，以及发消息和提交答复。请求须满足本机回环地址、同源 `Origin` 与 `application/json`（不超过 64 KiB）。代理附加工作台的用户入口身份，忽略浏览器发来的身份头；绑定、提问、撤回和确认已读没有页面代理，分别由操作员和获授的原主会话办理。控制端不可达时页面保留，读写都带回启动命令。
 
 页面按仓库列出事项对话，按事件序号展示消息、待答问题、答复与关闭原因。请求和答复的状态取自控制端的投影，依次为待答复、答复已保存、任务主 Agent 已读、已回传结果或已关闭；引用的正式记录显示其当前生效、已被取代或已不存在。页面可见时每 3 秒刷新，重建时间线时保留未提交的草稿，回执不明的提交沿用原操作键。卸载插件关闭路由、撤下「任务对话」导航，不改变控制端的记录。[任务对话插件](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs) · [操作指南](../how-to/operator-communication.md)
 
-会话适配器并入 [`bin/clarification-hook.mjs`](../../bin/clarification-hook.mjs)：任务主会话每次运行时，该脚本在需求澄清之外读回读点之后的用户沟通并确认已读，读点只随实际读到的用户与控制端事件前进。绑定以 Orca 会话 ID（`ORCA_AGENT_SESSION_ID`）为准；当前会话没有承接事项，或控制端未启动时，不注入内容。[会话适配器](../../src/control/communication-hook.mjs)
+原会话安装独立的沟通 Hook（SessionStart、UserPromptSubmit、Stop）。Hook 取件保留读点，原会话实际收到后显式确认并关联回传。控制端按机器凭据核对仓库、事项及原生会话，工作台代理单独获授用户入口权限。绑定由操作端办理。[接入与取证](../how-to/operator-communication.md)
 
 ### 文档治理
 

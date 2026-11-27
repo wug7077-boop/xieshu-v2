@@ -44,7 +44,7 @@ async function readJson(req) {
   }
 }
 
-export function createHandler(origin, { api = DEFAULT_API } = {}, navigation = () => []) {
+export function createHandler(origin, { api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL } = {}, navigation = () => []) {
   const control = new URL(api);
   const host = new URL(origin).host;
   // 浏览器的身份一律换成工作台的用户入口再转给控制端，由控制端按当前管控模式核对是否受理。
@@ -57,12 +57,16 @@ export function createHandler(origin, { api = DEFAULT_API } = {}, navigation = (
       return json(405, { error: '任务对话接口不支持该请求方法' });
     }
     const write = method !== 'GET';
+    if (write && req.headers.origin !== origin) return json(403,{error:'请从当前工作台操作'});
     let response;
     try {
+      if (!credentialFile) return json(503,{error:'工作台机器凭据未配置'});
+      const { token, api: boundApi } = JSON.parse(await readFile(credentialFile,'utf8'));
+      if (new URL(boundApi).origin !== control.origin) return json(503,{error:'工作台凭据对应其他控制端'});
       response = await fetch(control.origin + '/v1/' + route + search, {
-        method,
+        method, redirect:'error',
         signal: AbortSignal.timeout(10_000),
-        headers: { 'x-xieshu-role': 'user', 'x-xieshu-entry': 'workbench', ...(write ? { 'content-type': 'application/json' } : {}) },
+        headers: { authorization:'Bearer ' + token, ...(write ? { 'content-type': 'application/json' } : {}) },
         body: write ? JSON.stringify(await readJson(req)) : undefined,
       });
     } catch (error) {

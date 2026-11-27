@@ -6,6 +6,8 @@
 
 ## 主 Agent 与用户的沟通事件插件 · #102 · 本地候选 · 2026-11-28
 
+本节保存整合前 Claude 候选的历史证据。上述候选使用的按头声明身份、Hook 提前确认方案已在整合分支替换。实地试点和合入状态另据原交付 Run。
+
 本单新增任务对话：控制端按已绑定事项保存统一事件序列（`message.recorded`、`input.requested`、`input.resolved`、`input.closed`），工作台与任务主会话经同一版本的 HTTP + JSON 接口收发，接口进程独立于工作台宿主；Issue 与它启动的交付任务共用一条线程，独立任务各自绑定。本节是 Claude 独立候选的本地验收记录：候选尚未发布和部署，验证仓的真实验收待两个候选比对整合后办理。[工单 #102](https://github.com/wug7077-boop/xieshu-v2/issues/102) · [方案](https://github.com/wug7077-boop/xieshu-v2/blob/521b1788e804642911f0f54604b7c581e2241580/.scratch/operator-communication-events/spec.md) · [事件设计](https://github.com/wug7077-boop/xieshu-v2/blob/521b1788e804642911f0f54604b7c581e2241580/.scratch/operator-communication-events/design.md) · [接口约定](https://github.com/wug7077-boop/xieshu-v2/blob/521b1788e804642911f0f54604b7c581e2241580/.scratch/operator-communication-events/http-api.md) · [操作指南](../how-to/operator-communication.md) · [插件约定](../reference/dsh-plugins.md#任务对话)
 
 - **实现**：领域纯函数 `src/domain/communication.mjs`；控制端 `src/control/communication.mjs`（事务内写事件、操作键幂等、按当前入口核对写入）、`communication-http.mjs`（只监听本机回环，拒绝带 `Origin` 或改写 `Host` 的请求）、`communication-cli.mjs` 与 `communication-hook.mjs`；工作台包 `packages/communication` 与 profile `profiles/dsh/communication.json`。带任务主会话身份的读写只属于绑定会话，不带身份的读取限于已登记仓库；工作台页经同源代理接入，代理一律按工作台用户入口转发。会话 Hook 在主会话运行或恢复时读回读点之后的用户沟通并确认已读，读点只随实际读到的内容前进。

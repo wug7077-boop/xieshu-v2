@@ -211,19 +211,19 @@ export function requestStage(request, readSequence) {
 }
 
 // 会话 Hook 注入的上下文：读回的用户沟通、仍在待答的请求、当前入口与回传命令。
-export function buildCommunicationContext({ thread, channel, controlRoot, readSequence, pending = [], openRequests = [] }) {
+export function buildCommunicationContext({ thread, channel, controlRoot, pending = [], openRequests = [] }) {
   if (!pending.length && !(channel === 'main-agent' && openRequests.length)) return '';
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const prefix = controlRoot ? `npm --prefix ${quote(controlRoot)} run --silent project --` : 'npm run --silent project --';
   const target = thread.issue === null ? `--task ${thread.task}` : `--issue ${thread.issue}`;
   const lines = [
     `[xieshu:communication:active repo=${thread.repository} thread=${thread.threadId}]`,
-    `本会话是事项 \`${communicationSubject(thread)}\` 的任务主 Agent，线程 \`${thread.threadId}\`。协枢沟通适配器已读回下方用户沟通并确认已读（读至事件 #${readSequence}）。`,
+    `本会话是事项 \`${communicationSubject(thread)}\` 的任务主 Agent，线程 \`${thread.threadId}\`。协枢取回了下方沟通。实际收到后显式确认；中断后可沿原读点重读。`,
   ];
   for (const event of pending) {
     if (event.type === 'message.recorded') {
       const reply = event.message.replyTo === null ? '' : `（回复事件 #${event.message.replyTo}）`;
-      lines.push(`- 事件 #${event.sequence} 用户消息${reply}，来自${ENTRY_LABELS[event.actor.entry] ?? event.actor.entry}：${excerpt(event.message.text)}`);
+      lines.push(`- 事件 #${event.sequence} 用户消息${reply}，来自${ENTRY_LABELS[event.actor.entry] ?? event.actor.principal ?? '登记来源'}：${excerpt(event.message.text)}`);
     } else if (event.type === 'input.resolved') {
       lines.push(`- 事件 #${event.sequence} 用户答复了请求 \`${event.resolution.requestId}\`（事件 #${event.resolution.requestSequence}）：${excerpt(answerText(event.resolution.answer))}`);
     } else if (event.type === 'input.closed') {
@@ -242,11 +242,12 @@ export function buildCommunicationContext({ thread, channel, controlRoot, readSe
     channel === 'workbench'
       ? '当前入口：工作台管控已开启。用户在工作台「任务对话」答复；请在提问时告知用户，答复保存后由本会话下次运行时自动读回。'
       : '当前入口：工作台管控已关闭。用户在本会话答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。',
+    ...(pending.length ? [`请先确认实际已读：${prefix} communication ack ${thread.repository} ${target} --sequence ${pending.at(-1).sequence}`] : []),
     `回传结果：${prefix} communication message ${thread.repository} ${target} --reply-to <所答复事件的序号> --text <结果>`,
     `回读线程：${prefix} communication show ${thread.repository} ${target}`,
   );
   if (channel === 'main-agent') {
-    lines.push(`记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
+    lines.push('自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。', `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
   }
   return lines.join('\n');
 }

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as communication from '@xieshu-v2/communication';
+import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -33,7 +34,9 @@ test('the task dialog page reaches the control end only as the workbench user en
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
   const origin = ctx.webServer.getOrigin();
   assert.equal((await fetch(origin + mount)).status, 404);
-  const config = { api: listening.url };
+  const env = {XIESHU_COMMUNICATION_HOME:temp};
+  const scoped = (role,extra={}) => grantAccess(store,{role,repository:REPO,api:listening.url,env,...extra});
+  const config = { api: listening.url,credentialFile:scoped('workbench').file };
   const instance = await ctx.plugin(communication, config);
 
   const redirect = await fetch(origin + mount.slice(0, -1), { redirect: 'manual' });
@@ -53,7 +56,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   const write = (route, method, body, headers = json) => fetch(api + route, { method, headers, body: JSON.stringify(body) });
 
   assert.deepEqual(await (await fetch(api + 'service')).json(), {
-    service: 'xieshu-communication', version: 1, channel: 'workbench', repositories: [REPO], store: statePath,
+    service: 'xieshu-communication', version: 1, channel: 'workbench', repositories: [REPO],
   });
   // 绑定、提问与确认已读由任务主会话办理，页面没有通往这些接口的代理。
   const bind = await write('threads', 'POST', { repository: REPO, issue: 7, session: SESSION });
@@ -63,8 +66,9 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.equal((await write('threads/t/input-requests', 'POST', {})).status, 404);
   assert.equal((await fetch(api + '../service')).status, 404);
 
-  const direct = communicationClient(listening.url);
-  const { threadId } = await direct.bind({ repository: REPO, issue: 7, session: SESSION });
+  const operator = communicationClient(listening.url,{token:JSON.parse(await readFile(scoped('operator').file)).token});
+  const { threadId } = await operator.bind({ repository: REPO, issue: 7, session: SESSION });
+  const direct = communicationClient(listening.url,{session:SESSION,token:JSON.parse(await readFile(scoped('agent',{threadId,session:SESSION}).file)).token});
   const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
   assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);
   assert.equal((await (await fetch(api + 'threads/' + threadId)).json()).requests[0].stage, 'open');
@@ -91,6 +95,16 @@ test('the task dialog page reaches the control end only as the workbench user en
   ]);
   assert.equal(view.requests[0].stage, 'saved');
 
+  // 先停止 DSH 页面，再通过原主会话 HTTP 接口沿原问题办理。
+  await instance.dispose();
+  assert.equal((await fetch(api + 'service')).status,404);
+  const next = await direct.request(threadId,{operationKey:'native-q',kind:'clarification',question:'关闭宿主还能回答吗？'});
+  store.putFlowPlugin({id:'workbench-control',scope:'global',enabled:false});
+  const saved = await direct.answer(threadId,next.request.requestId,{operationKey:'native-a',answer:{text:'可以'}},{entry:'main-agent'});
+  await direct.confirmRead(threadId,saved.sequence);
+  await direct.message(threadId,{operationKey:'native-result',text:'结论',replyTo:saved.sequence});
+  assert.equal((await direct.view(threadId)).requests.at(-1).stage,'result');
+  const mounted = await ctx.plugin(communication, config);
   // 控制端停掉后页面保留，读写都带回启动提示；宿主与它各自独立。
   await listening.close();
   const offline = await fetch(api + 'service');
@@ -98,11 +112,11 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.match((await offline.json()).error, /communication serve/);
   assert.equal((await write(answer, 'PUT', { operationKey: 'answer-3', answer: { option: '复用原结果' } })).status, 503);
 
-  await instance.dispose();
+  await mounted.dispose();
   assert.equal((await fetch(origin + mount)).status, 404);
   assert.equal((await fetch(api + 'service')).status, 404);
   // 宿主卸载不触碰控制端的记录。
-  assert.equal(store.communicationEvents(threadId).length, 3);
+  assert.equal(store.communicationEvents(threadId).length, 6);
 });
 
 test('rejects mounting the task dialog page on a non-loopback host or control end', () => {

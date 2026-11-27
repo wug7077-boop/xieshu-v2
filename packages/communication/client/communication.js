@@ -43,6 +43,7 @@ const subjectOf = thread => thread.issue === null ? thread.repository + ' 任务
 const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
 
 function whoOf(actor) {
+  if (actor.role === 'source') return '登记来源 · ' + actor.principal;
   if (actor.role === 'agent') return '任务主 Agent';
   return actor.role === 'control' ? '控制端' : actor.entry === 'workbench' ? '用户 · 工作台' : '用户 · 主会话';
 }

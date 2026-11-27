@@ -11,6 +11,6 @@ export function apply(ctx, config) {
   if (!isLoopbackHost(host.host)) throw new Error('任务对话需要本机回环地址');
   if (config?.api !== undefined && !isControlEnd(config.api)) throw new Error('控制端沟通接口地址须为本机回环地址');
   const navigation = registerNavigation(ctx, 'communication');
-  const handler = createHandler(host.getOrigin(), { api: config?.api }, navigation);
+  const handler = createHandler(host.getOrigin(), { api: config?.api, credentialFile:config?.credentialFile }, navigation);
   ctx.effect(() => host.register({ kind: 'prefix', path: mount, handler }));
 }

@@ -38,7 +38,7 @@ Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不�
 - 仓库已登记且启用 `requirement-clarification` 时，向主协调会话自动注入 `grilling` 指引、在途未结项主题与 `clarification open/save` 命令，无需人工提醒或模型自行查开关；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
 
-同一脚本还兼作任务主会话的沟通适配器：已承接事项的主会话在每次运行时读回用户在工作台或主会话留下的消息与答复，并确认已读。这一路经独立的控制端沟通接口办理，与需求澄清的开关和分支判断互不影响，见[任务对话指南](operator-communication.md)。
+任务对话使用独立的会话 Hook。安装与授权见[任务对话指南](operator-communication.md)。
 
 ## A：保存和回读草稿
 

@@ -42,6 +42,7 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS clarification_checks(id INTEGER PRIMARY KEY, agreement TEXT NOT NULL, data TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS clarification_checks_agreement ON clarification_checks(agreement,id);
     CREATE TABLE IF NOT EXISTS investigation_decisions(decision_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS communication_grants(digest TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_threads(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
       session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -203,14 +204,20 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       if (readOnly && !hasTable('communication_events')) return 0;
       return Number(db.prepare('SELECT MAX(sequence) AS last FROM communication_events WHERE thread_id=?').get(threadId)?.last ?? 0);
     },
-    communicationOperation(threadId, operationKey) {
+    communicationGrant(key) {
+      return decode(db.prepare('SELECT data FROM communication_grants WHERE digest=?').get(key));
+    },
+    putCommunicationGrant(key, grant) {
+      db.prepare('INSERT OR REPLACE INTO communication_grants VALUES(?,?)').run(key, JSON.stringify(grant));
+    },
+    communicationOperation(threadId, operationKey, principal) {
       if (readOnly && !hasTable('communication_events')) return null;
       return decode(db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND operation_key=?')
-        .get(threadId, operationKey));
+        .get(threadId, principal ? principal + "/" + operationKey : operationKey));
     },
     appendCommunicationEvent(event) {
       db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
-        .run(event.threadId, event.sequence, event.operationKey, JSON.stringify(event));
+        .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
     },
   };
 }

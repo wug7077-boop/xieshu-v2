@@ -32,7 +32,7 @@ function referenceState(store, repository, reference) {
   return { revision: record.revision, current, summary: { issue: record.issue, status: current ? 'current' : 'superseded' } };
 }
 
-const actorOf = actor => (actor.role === 'agent' ? { role: 'agent', session: actor.session } : { role: 'user', entry: actor.entry });
+const actorOf = actor => ({ ...actor });
 const payloadOf = event => (event.type === 'message.recorded' ? { message: event.message }
   : event.type === 'input.requested' ? { request: event.request }
   : event.type === 'input.resolved' ? { resolution: event.resolution } : { closure: event.closure });
@@ -65,7 +65,7 @@ export function communicationService(store, { now = () => new Date().toISOString
     }
   }
 
-  // 带任务主会话身份的读取只允许该会话承接的对话；匿名读取限于已登记仓库，供工作台与只读接入方使用。
+  // HTTP 层先核对机器授权；业务层再次核对任务主会话绑定。
   function readAs(thread, actor) {
     if (actor?.role === 'agent') agentFor(thread, actor);
   }
@@ -81,10 +81,10 @@ export function communicationService(store, { now = () => new Date().toISOString
     }
   }
 
-  function replay(thread, operationKey, type, content) {
-    const stored = store.communicationOperation(thread.threadId, operationKey);
+  function replay(thread, actor, operationKey, type, content) {
+    const stored = store.communicationOperation(thread.threadId, operationKey, actor.principal);
     if (!stored) return null;
-    if (stored.type !== type || JSON.stringify(stored.content) !== JSON.stringify(content)) {
+    if (stored.actor.role !== actor.role || stored.type !== type || JSON.stringify(stored.content, (key,value) => key === 'revision' ? undefined : value) !== JSON.stringify(content)) {
       throw communicationError(409, 'operation-key-conflict', '操作键已用于不同的内容，请换用新的操作键');
     }
     return { ...receipt(stored), duplicate: true };
@@ -136,6 +136,8 @@ export function communicationService(store, { now = () => new Date().toISOString
   }
 
   return {
+    grant: key => store.communicationGrant(key),
+    binding: id => threadFor(id),
     service() {
       return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(),
         repositories: store.projects().filter(project => project.state !== 'removed').map(project => project.profile.repository),
@@ -151,6 +153,7 @@ export function communicationService(store, { now = () => new Date().toISOString
       }
       if (session !== undefined) {
         const thread = store.communicationThreadBySession(normalizeSessionId(session));
+        if (thread) registered(thread.repository);
         return thread ? [summary(thread)] : [];
       }
       registered(repository);
@@ -164,7 +167,7 @@ export function communicationService(store, { now = () => new Date().toISOString
         registered(subject.repository);
         const existing = store.communicationThread(subject.threadId);
         if (existing) {
-          if (existing.sessionId !== sessionId) {
+          if (existing.repository !== subject.repository || existing.sessionId !== sessionId) {
             throw communicationError(409, 'thread-bound', '该事项已绑定其他任务主会话', { threadId: existing.threadId });
           }
           return existing;
@@ -205,15 +208,15 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.transaction(() => {
         const thread = threadFor(threadId);
         if (actor?.role === 'agent') agentFor(thread, actor);
-        else if (actor?.role !== 'user') throw communicationError(403, 'role-required', '发消息须带参与方身份');
-        const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
-        const repeated = replay(thread, operationKey, 'message.recorded', settled);
+        else if (!['user','source'].includes(actor?.role)) throw communicationError(403, 'role-required', '发消息须带参与方身份');
+        const repeated = replay(thread, actor, operationKey, 'message.recorded', content);
         if (repeated) return repeated;
+        const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
         if (actor.role === 'user') userEntry(actor);
         if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
           throw communicationError(422, 'reply-not-found', '回复的事件不存在');
         }
-        return receipt(append(thread, 'message.recorded', operationKey, actorOf(actor), settled, { message: settled }));
+        return receipt(append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled }));
       });
     },
 
@@ -223,9 +226,10 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.transaction(() => {
         const thread = threadFor(threadId);
         agentFor(thread, actor);
+        const repeated = replay(thread, actor, operationKey, 'input.requested', content);
+        if (repeated) return repeated;
         const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
-        return replay(thread, operationKey, 'input.requested', settled)
-          ?? receipt(append(thread, 'input.requested', operationKey, actorOf(actor), settled, { request: { requestId: randomUUID(), ...settled } }));
+        return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
       });
     },
 
@@ -238,7 +242,7 @@ export function communicationService(store, { now = () => new Date().toISOString
         const request = requestOf(threadId, requestId);
         const answer = normalizeAnswer(input.answer, request);
         const content = { requestId, answer };
-        const repeated = replay(thread, operationKey, 'input.resolved', content);
+        const repeated = replay(thread, actor, operationKey, 'input.resolved', content);
         if (repeated) return repeated;
         userEntry(actor);
         if (request.state !== 'open') {
@@ -271,7 +275,7 @@ export function communicationService(store, { now = () => new Date().toISOString
         agentFor(thread, actor);
         const request = requestOf(threadId, requestId);
         const content = { requestId, ...closure };
-        const repeated = replay(thread, operationKey, 'input.closed', content);
+        const repeated = replay(thread, actor, operationKey, 'input.closed', content);
         if (repeated) return repeated;
         if (request.state !== 'open') {
           throw communicationError(409, 'request-not-open', '请求已终结，不能再次关闭', { state: request.state });

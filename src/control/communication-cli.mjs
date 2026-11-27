@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { grantAccess, machineCredential } from './communication-access.mjs';
+import { manageSessionHooks } from './session-hook-config.mjs';
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import { COMMUNICATION_SCHEMA_VERSION, communicationThreadId, normalizeSessionId, parseReference } from '../domain/communication.mjs';
@@ -8,6 +12,9 @@ import { communicationService } from './communication.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
+  npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
+  npm run project -- communication install-hooks <工作树>
+  npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N
   npm run project -- communication serve [--port 4330]
   npm run project -- communication bind <owner/repo> (--issue <编号> | --task <任务 ID>) [--session <任务主会话 ID>]
   npm run project -- communication show <owner/repo> (--issue <编号> | --task <任务 ID>) [--after <游标>]
@@ -28,6 +35,7 @@ const options = {
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
   replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' },
+  role: { type:'string' }, sequence: { type:'string' },
   after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
 };
 
@@ -68,7 +76,9 @@ async function serve(values) {
     if (error.code !== 'EADDRINUSE') throw error;
     const url = `http://127.0.0.1:${port}`;
     try {
-      const running = await communicationClient(url, { timeout: 1000 }).service();
+      const credential = process.env.XIESHU_OPERATOR_CREDENTIAL && JSON.parse(readFileSync(process.env.XIESHU_OPERATOR_CREDENTIAL,'utf8'));
+      if (credential?.api !== url) throw Error('操作端未授权');
+      const running = await communicationClient(url, { timeout: 1000, token:credential.token }).service();
       if (running.service === 'xieshu-communication' && running.store === storePath) return { alreadyRunning: true, url };
     } catch { /* 下方按占用报告 */ }
     throw new Error(`端口 ${port} 已被其他进程占用，请用 --port 指定其他本机回环端口`);
@@ -105,13 +115,43 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
   }
   if (!repository || positionals.length !== 2) throw new Error(usage);
 
+  if (['install-hooks','uninstall-hooks'].includes(action)) {
+    const results = ['SessionStart','UserPromptSubmit','Stop'].map(event => manageSessionHooks(
+      action === 'install-hooks' ? 'install' : 'uninstall',repository,{
+        controlRoot:fileURLToPath(new URL('../../',import.meta.url)),agents:['claude','codex'],
+        definition:{tag:'xieshu-communication-' + event.toLowerCase(), event, script:'bin/communication-hook.mjs'}
+      }));
+    if (results.some(r => Object.values(r.agents).some(a => ['unknown','conflict','disabled'].includes(a.status)))) {
+      throw Error('Hook 装配失败：' + JSON.stringify(results));
+    }
+    return results;
+  }
+  const api = values.api ?? env.XIESHU_COMMUNICATION_API;
+  if (action === 'grant') {
+    const store = openProjectStore(await projectStorePath());
+    try {
+      const subject = values.issue || values.task ? communicationThreadId(repository,{
+        issue:values.issue && integer(values.issue,'工单编号'),task:values.task
+      }) : {};
+      return grantAccess(store,{role:values.role,repository:repository.toLowerCase(),threadId:subject.threadId,
+        session:values.session,api:api ?? DEFAULT_COMMUNICATION_API,env});
+    } finally { store.close(); }
+  }
   const subject = communicationThreadId(repository, {
     issue: values.issue === undefined ? undefined : integer(values.issue, '工单编号'),
     task: values.task,
   });
-  const client = communicationClient(values.api ?? env.XIESHU_COMMUNICATION_API ?? DEFAULT_COMMUNICATION_API);
+  const binding = action === 'bind';
+  const session = binding ? values.session : env.ORCA_AGENT_SESSION_ID;
+  if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
+  const role = binding ? 'operator' : session ? 'agent' : 'operator';
+  const credential = role === 'operator'
+    ? env.XIESHU_OPERATOR_CREDENTIAL && JSON.parse(readFileSync(env.XIESHU_OPERATOR_CREDENTIAL,'utf8'))
+    : machineCredential(role,session,env);
+  if (!credential) throw Error('当前机器身份尚未获得沟通授权');
+  if (api && api !== credential.api) throw Error('凭据绑定其他控制端');
+  const client = communicationClient(credential.api,{token:credential.token, session:!binding && session && normalizeSessionId(session)});
   const operationKey = () => values['operation-key'] ?? randomUUID();
-  const session = values.session ?? env.ORCA_AGENT_SESSION_ID;
   const agent = () => {
     if (!session) throw new Error(`需要任务主会话 ID：传入 --session，或在绑定的主会话中运行（环境变量 ORCA_AGENT_SESSION_ID）。\n${usage}`);
     return { role: 'agent', session: normalizeSessionId(session) };
@@ -131,6 +171,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
       if (!delivery) throw new Error('该事项未绑定到当前任务主会话');
       return delivery;
     }
+    case 'ack': return client.confirmRead(threadId,integer(values.sequence,'已读序号'),agent());
     case 'message':
       return client.message(threadId, {
         operationKey: operationKey(),
@@ -147,14 +188,9 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
         target: values.target === undefined ? undefined : parseReference(values.target),
       }, agent());
     case 'answer': {
-      const answer = values.option === undefined ? { text: await textOf(values.text, '--text', '答复') } : { option: values.option };
+      const answer = values.option === undefined ? { text: await textOf(values.text, '--text', '答复') } : { option: values.option.length === 1 ? values.option[0] : values.option };
       const receipt = await client.answer(threadId, required(values.request, '请求 ID（--request）'),
         { operationKey: operationKey(), answer }, { role: 'user', entry: 'main-agent' });
-      // 在主会话记录用户的当面答复即已读到它；当前会话是该事项的任务主 Agent 时一并确认已读。
-      if (session) {
-        await client.confirmRead(threadId, receipt.sequence, { role: 'agent', session: normalizeSessionId(session) })
-          .then(result => { receipt.readSequence = result.readSequence; }, () => {});
-      }
       return receipt;
     }
     case 'close':
