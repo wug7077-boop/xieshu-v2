@@ -67,17 +67,27 @@ export function extractAssistantTextFromTranscript(text, agent) {
   return undefined;
 }
 
+export function isStopGuardId(value) {
+  return typeof value === 'string' && idPattern.test(value);
+}
+
 export function stopGuardExpectedId({ role, workflowId, sliceId }) {
-  if (typeof workflowId !== 'string' || !idPattern.test(workflowId)) return null;
+  if (!isStopGuardId(workflowId)) return null;
   if (role === 'delivery' || role === 'governance') return workflowId;
-  if (role === 'slice' && typeof sliceId === 'string' && idPattern.test(sliceId)) return workflowId + '/' + sliceId;
+  if (role === 'slice' && isStopGuardId(sliceId)) return workflowId + '/' + sliceId;
   return null;
 }
 
-export function evaluateStopGuard({ expectedId, head, baseSha, status, text = '', continuation = false, blockedCount = 0 }) {
+export function stopGuardLastLine(text) {
+  return text.trimEnd().split('\n').at(-1);
+}
+
+export function evaluateStopGuard({
+  expectedId, head, baseSha, status, text = '', continuation = false, blockedCount = 0, sameBlockedState = false,
+}) {
   const allow = { action: 'allow' };
   if (!expectedId || !shaPattern.test(head) || typeof status !== 'string') return allow;
-  const lastLine = text.trimEnd().split('\n').at(-1);
+  const lastLine = stopGuardLastLine(text);
   if (blockedPattern.exec(lastLine)?.[1] === expectedId) return allow;
 
   const issues = [];
@@ -93,7 +103,7 @@ export function evaluateStopGuard({ expectedId, head, baseSha, status, text = ''
     if (candidate[2] !== head) issues.push(`候选 SHA 应为当前 HEAD ${head}，实际为 ${candidate[2]}。`);
   }
   if (!issues.length) return allow;
-  if (blockedCount >= STOP_BLOCK_LIMIT) return { action: 'allow', limitReached: true };
+  if (blockedCount >= STOP_BLOCK_LIMIT && !sameBlockedState) return { action: 'allow', limitReached: true };
   // 其他 Stop hook 也会开启 continuation。此时没有本钩子的计数，避免开启另一轮阻断。
   if (continuation && blockedCount === 0) return allow;
   return {
