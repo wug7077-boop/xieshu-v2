@@ -1,9 +1,9 @@
 import { communicationSession } from '../agents/communication-session.mjs';
 import { fileURLToPath } from 'node:url';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { buildCommunicationContext } from '../domain/communication.mjs';
 import { formatHookOutput } from '../domain/clarification-hook.mjs';
 import { communicationClient } from './communication-http.mjs';
+import { finalText, transcriptReply } from './communication-transcript.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
 import { machineCredential } from './communication-access.mjs';
 
@@ -19,35 +19,9 @@ export async function deliverPending(client, session, { controlRoot = DEFAULT_CO
   return {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context};
 }
 
-// On clients without last_assistant_message use only the final user-visible assistant text
-// from this turn. Do not walk back across a user prompt or include tool/reasoning blocks.
-function finalText(payload, agent) {
-  if (typeof payload.last_assistant_message === 'string') return payload.last_assistant_message.trim();
-  if (!payload.transcript_path) return '';
-  const fd = openSync(payload.transcript_path,constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) return '';
-    const buffer = Buffer.alloc(Math.min(stat.size,262144));
-    readSync(fd,buffer,0,buffer.length,stat.size-buffer.length);
-    for (const line of buffer.toString('utf8').trimEnd().split('\n').reverse()) {
-      let item;
-      try { item = JSON.parse(line); } catch { continue; }
-      const msg = agent === 'claude' ? item.message : item.payload;
-      if (msg?.role === 'user' || msg?.type === 'user_message') break;
-      if (msg?.role !== 'assistant' || !Array.isArray(msg.content)) continue;
-      if (msg.phase === 'commentary' || msg.content.some(b => b.type === 'tool_use')) break;
-      const visible = msg.content.filter(b => ['text','output_text'].includes(b.type)).map(b => b.text).join('\n').trim();
-      if (visible) return visible;
-    }
-    return '';
-  } finally { closeSync(fd); }
-}
-
-async function archiveNative(client, delivery, eventName, payload, session, agent, turn, journal) {
+async function archiveNative(client, delivery, eventName, payload, session, agent, turn, journal, proof) {
   const id = delivery.threadId;
   const view = await client.view(id);
-  const last = view.events.at(-1);
   const user = { role:'user',entry:'main-agent' };
   if (eventName === 'UserPromptSubmit' && typeof payload.prompt === 'string' && payload.prompt.trim()) {
     const text = payload.prompt.trim();
@@ -65,14 +39,20 @@ async function archiveNative(client, delivery, eventName, payload, session, agen
     journal.recorded(turn.turn,receipt.sequence);
   }
   if (eventName === 'Stop') {
-    const text = finalText(payload,agent);
-    if (!text) return;
-    if (!turn.received) return;
-    const resolution = view.events.findLast(e => e.sequence >= turn.received && e.type === 'input.resolved' &&
-      e.actor.entry === 'main-agent' && e.actor.session === session);
-    const replyTo = resolution?.sequence ?? turn.received;
-    if (last?.actor.role === 'agent' && last.message?.replyTo === replyTo && last.message.text === text) return;
-    await client.message(id,{operationKey:'native-assistant-' + turn.turn,text,replyTo},{role:'agent',session});
+    if (!turn.received) return false;
+    const owner = proof ? journal.fromTranscript(proof) : journal.current();
+    if (owner?.turn !== turn.turn) return false;
+    if (owner.requirePriorReply && !view.events.some(e => e.actor.role === 'agent' && e.actor.session === session &&
+        e.sequence < turn.received && e.message?.replyTo === owner.requirePriorReply)) return false;
+    const text = proof?.text ?? finalText(payload,agent,journal.isIsolated(turn));
+    if (!text) return false;
+    const replyTo = turn.received;
+    const alreadySent = view.events.some(e => e.actor.role === 'agent' && e.actor.session === session &&
+      e.message?.replyTo === replyTo && e.message.text === text);
+    if (!alreadySent) {
+      await client.message(id,{operationKey:'native-assistant-' + turn.turn,text,replyTo},{role:'agent',session});
+    }
+    return true;
   }
 }
 
@@ -93,12 +73,18 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     const client = communicationClient(credential.api,{timeout:2000,token:credential.token,session});
     let delivery = await deliverPending(client,session);
     if (!delivery) return {output:{}};
+    let proof;
+    if (eventName === 'Stop' && !turn && payload.turn_id == null && agent === 'claude' && delivery.channel === 'main-agent') {
+      proof = transcriptReply(payload);
+      if (proof) turn = journal.fromTranscript(proof);
+    }
+    let completed = true;
     if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
-      await archiveNative(client,delivery,eventName,payload,session,agent,turn,journal);
+      completed = await archiveNative(client,delivery,eventName,payload,session,agent,turn,journal,proof);
       if (eventName === 'UserPromptSubmit') delivery = await deliverPending(client,session);
     }
     if (eventName === 'Stop') {
-      if (turn && !turn.stopped) journal.stopped(turn.turn);
+      if (turn && !turn.stopped && completed) journal.stopped(turn.turn);
       const lastPending = delivery.pending.at(-1);
       const crossEntry = delivery.pending.some(e => e.actor.entry === 'workbench');
       const wake = lastPending && !payload.stop_hook_active &&

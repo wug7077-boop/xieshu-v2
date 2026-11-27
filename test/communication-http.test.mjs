@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
@@ -143,8 +144,9 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const native = {...env,ORCA_AGENT_SESSION_ID:session};
   delete native.XIESHU_COMMUNICATION_API;
   delete native.XIESHU_OPERATOR_CREDENTIAL;
-  const runHook = async (event,payload={}) => {
-    const script = hooks[event][0].hooks[0].command;
+  const claudeHooks = JSON.parse(await readFile(path.join(home,'.claude/settings.json'))).hooks;
+  const runHook = async (event,payload={},installed=hooks) => {
+    const script = installed[event][0].hooks[0].command;
     const child = spawn('sh',['-c',script],{cwd:home,env:native,stdio:['pipe','pipe','inherit']});
     let stdout=''; child.stdout.on('data',c => stdout+=c);
     const exit=once(child,'exit');
@@ -222,13 +224,114 @@ console.log(JSON.stringify({ok:true,result}));
   }
   // Identical texts in distinct real turns survive, each retried prompt / Stop produces one pair.
   for (const turn of ['repeat-1','repeat-2',null,null]) {
-    const identity = turn ? {turn_id:turn} : {};
+    const identity = turn ? {turn_id:turn} : {session_id:'serial-native'};
     const before = (await web.view(id)).events.length;
     for (let i=0;i<2;i++) await runHook('UserPromptSubmit',{...identity,prompt:'同样的消息'});
     for (let i=0;i<2;i++) await runHook('Stop',{...identity,last_assistant_message:'同样的回复'});
     const newEvents = (await web.view(id)).events.slice(before);
     assert.deepEqual(newEvents.map(e=>e.message.text),['同样的消息','同样的回复']);
     assert.equal(newEvents[1].message.replyTo,newEvents[0].sequence);
+  }
+  const mail = '──── From: COORDINATOR (status) ────\n核对仓库简称';
+  const submit = (runtime, turn, prompt) => runHook('UserPromptSubmit',{session_id:runtime,turn_id:turn,prompt});
+  const stopTurn = (runtime, turn, text, extra={}) => runHook('Stop',{
+    session_id:runtime,turn_id:turn,last_assistant_message:text,...extra,
+  });
+  for (const humanFirst of [true,false]) {
+    for (const keyed of [true,false]) {
+      const runtime = `interleave-${humanFirst}-${keyed}`;
+      const h = keyed ? 'human' : undefined, m = keyed ? 'mail' : undefined;
+      const before = (await web.view(id)).events.length;
+      const prompts = [[h,'批准来源？'],[m,mail]];
+      for (const [turn,prompt] of humanFirst ? prompts : prompts.toReversed()) await submit(runtime,turn,prompt);
+      const received = (await web.view(id)).events.at(-1).sequence;
+      const stops = [[h,'用户可见结论'],[m,'内部简称']];
+      for (const [turn,text] of humanFirst ? stops : stops.toReversed()) {
+        await stopTurn(runtime,turn,text);
+        await stopTurn(runtime,turn,text);
+      }
+      if (!keyed) await agent.message(id,{operationKey:runtime,replyTo:received,text:'显式用户结论'});
+      assert.deepEqual((await web.view(id)).events.slice(before).map(e => [e.message.text,e.message.replyTo]),[
+        ['批准来源？',null],[keyed ? '用户可见结论' : '显式用户结论',received],
+      ]);
+    }
+  }
+  // 较晚解决的请求拥有自己的轮次，迟到的 Stop 只能关联较早的原提问。
+  const runtime = 'late-native', start = (await web.view(id)).events.length;
+  await submit(runtime,'older','较早的问题');
+  const original = (await web.view(id)).events.at(-1).sequence;
+  await agent.request(id,{kind:'choice',options:['甲','乙'],operationKey:'overlap-choice',question:'哪项？'});
+  await submit(runtime,'newer','甲');
+  const transcript = path.join(home,'overlap.jsonl');
+  await writeFile(transcript,JSON.stringify({payload:{role:'assistant',content:[{type:'output_text',text:'其他轮次的回复'}]}}));
+  await stopTurn(runtime,'older',undefined,{transcript_path:transcript});
+  await stopTurn(runtime,'unknown','未知轮次');
+  await stopTurn(runtime,'older','较早的结论');
+  await stopTurn(runtime,'newer','选择结果');
+  await stopTurn(runtime,'older','较早的结论');
+  const late = (await web.view(id)).events.slice(start);
+  assert.deepEqual(late.slice(3).map(e=>[e.message.text,e.message.replyTo]),[
+    ['较早的结论',original],['选择结果',late[2].sequence],
+  ]);
+  // A recycled ID with different input cannot uniquely attribute a Stop, even after replay.
+  const conflict = (await web.view(id)).events.length;
+  await submit('conflict','same','用户提问');
+  await submit('conflict','same',mail);
+  await submit('conflict','same','用户提问');
+  await stopTurn('conflict','same','无法分辨收件人');
+  await stopTurn('conflict','same','无法分辨收件人');
+  assert.deepEqual((await web.view(id)).events.slice(conflict).map(e=>e.message.text),['用户提问']);
+  for (const session_id of ['resume','legacy-resume','reverse-resume']) {
+    const transcript_path = path.join(home,session_id+'.jsonl');
+    await writeFile(transcript_path,'');
+    const fire = (event,body) => runHook(event,{session_id,transcript_path,...body},claudeHooks);
+    const log = row => appendFile(transcript_path,JSON.stringify({sessionId:session_id,...row})+'\n');
+    const userRow = (uuid,content) => log({type:'user',uuid,message:{role:'user',content}});
+    const assistantRow = (uuid,parentUuid,text) => log({type:'assistant',uuid,parentUuid,
+      message:{role:'assistant',content:[{type:'text',text}],stop_reason:'end_turn'}});
+    const baseline = (await web.view(id)).events.length;
+    const newUser = async () => {
+      await fire('UserPromptSubmit',{prompt:'原批准来源？'});
+      await userRow('asked','原批准来源？');
+    };
+    const newMail = async () => {
+      await fire('UserPromptSubmit',{prompt:mail});
+      await userRow('mail',mail);
+    };
+    if (session_id === 'reverse-resume') { await newMail(); await newUser(); }
+    else { await newUser(); await newMail(); }
+    const asked = (await web.view(id)).events.at(-1).sequence;
+    await assistantRow('internal','mail','只给协调者');
+    await fire('Stop',{last_assistant_message:'只给协调者'});
+    await agent.message(id,{operationKey:session_id,replyTo:asked,text:'原会话已显式回复'});
+    if (session_id === 'legacy-resume') {
+      // 升级前真实收据的形状：提问有受理序号，后来的邮件被记为 stopped，尚无交错或转录辅助表记录。
+      const journal = new DatabaseSync(file+'.turns.sqlite');
+      try {
+        journal.prepare('UPDATE native_turns SET stopped=1 WHERE native=? AND human=0').run(session_id);
+        for (const table of ['native_overlapping_turns','native_prompt_boundaries']) {
+          journal.prepare(`DELETE FROM ${table} WHERE turn IN (SELECT turn FROM native_turns WHERE native=?)`).run(session_id);
+        }
+      } finally { journal.close(); }
+    }
+    for (const round of [1,2]) {
+      // 同文但各自独立。第一轮在提交 Hook 后写提问，第二轮在 Hook 前已落盘。
+      const input = '新的同文提问', text = '同样的可见结论';
+      if (round === 2) await userRow('h'+round,input);
+      await fire('UserPromptSubmit',{prompt:input});
+      await fire('UserPromptSubmit',{prompt:input});
+      const received = (await web.view(id)).events.at(-1).sequence;
+      await fire('Stop',{last_assistant_message:'只给协调者'});
+      if (round === 1) await userRow('h'+round,input);
+      await assistantRow('a'+round,'h'+round,text);
+      await fire('Stop',{last_assistant_message:'只给协调者'});
+      assert.equal((await web.view(id)).events.at(-1).sequence,received);
+      for (let n=0;n<2;n++) await fire('Stop',{last_assistant_message:text});
+      const result = (await web.view(id)).events.at(-1).message;
+      assert.deepEqual([result.text,result.replyTo],[text,received]);
+    }
+    assert.deepEqual((await web.view(id)).events.slice(baseline).map(e=>e.message.text),
+      ['原批准来源？','原会话已显式回复','新的同文提问','同样的可见结论','新的同文提问','同样的可见结论']);
   }
   db.put({state:'removed',profile:{repository}});
   await refused(agent.threads({session})); await refused(agent.view(id));

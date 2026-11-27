@@ -247,7 +247,7 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
     `回读线程：${prefix} communication show ${thread.repository} ${target}`,
   );
   if (channel === 'main-agent') {
-    lines.push('自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。', `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
+    lines.push('与内部邮件交错时，只把给用户的结论用上方 communication message 命令回传，--reply-to 填所答真人事件的序号。', '自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。', `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
   }
   return lines.join('\n');
 }
