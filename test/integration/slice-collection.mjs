@@ -20,6 +20,8 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-slice-trial-'));
 const repository = 'example/slices-trial';
 const issue = process.env.XIESHU_ISSUE_SLICE_TRIAL === '1' ? 17 : undefined;
 const checksAdmission = issue !== undefined && process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
+// 源仓开启工作树私有配置后，切片派工自动挂载受管工作树钩子。
+const hooksTrial = process.env.XIESHU_WORKTREE_HOOKS_TRIAL === '1';
 const planCommit = '1'.repeat(40);
 const planBlob = '2'.repeat(40);
 const planUrl = 'https://github.com/' + repository + '/blob/' + planCommit + '/docs/plan.md';
@@ -100,6 +102,7 @@ async function setup() {
   await git(source, 'init', '-b', 'main');
   await git(source, 'config', 'user.name', 'Slice trial');
   await git(source, 'config', 'user.email', 'trial@example.invalid');
+  if (hooksTrial) await git(source, 'config', 'extensions.worktreeConfig', 'true');
   await git(source, 'commit', '--allow-empty', '-m', 'S13 start');
   const head = await git(source, 'rev-parse', 'HEAD');
   await git(source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
@@ -162,7 +165,11 @@ async function submit(tree, launch, id, token, sha) {
 async function commit(tree, name) {
   await writeFile(path.join(tree.path, name), 'export const slice = ' + JSON.stringify(tree.sliceId) + ';\n');
   await git(tree.path, 'add', '--', name);
-  await git(tree.path, 'commit', '-m', 'S13 candidate ' + tree.sliceId + ' ' + name);
+  const message = 'S13 candidate ' + tree.sliceId + ' ' + name;
+  const outside = name !== tree.sliceId + '.mjs';
+  // 受管切片树上，越界提交先被本地门禁阻断；绕过后仍由候选读取按路径范围拒绝。
+  if (hooksTrial && outside) await assert.rejects(git(tree.path, 'commit', '-m', message), /提交已阻断/);
+  await git(tree.path, 'commit', ...(hooksTrial && outside ? ['--no-verify'] : []), '-m', message);
   return git(tree.path, 'rev-parse', 'HEAD');
 }
 
@@ -323,6 +330,26 @@ async function run() {
     assert.ok(Number.isSafeInteger(binding.writerEventId) && binding.writerEventId > 0);
   }
   const [treeA, treeB] = trees;
+  if (hooksTrial) {
+    // 两棵切片树写入父任务与切片身份并启用两条规则，快照按各自的允许路径固定。
+    for (const tree of trees) {
+      const setting = key => git(tree.path, 'config', '--worktree', '--get', key);
+      assert.equal(await setting('xieshu.role'), 'slice');
+      assert.equal(await setting('xieshu.workflowId'), workflowId);
+      assert.equal(await setting('xieshu.sliceId'), tree.sliceId);
+      assert.equal(await setting('xieshu.stagedDiff'), 'enabled');
+      assert.equal(await setting('xieshu.blockPush'), 'enabled');
+      const snapshot = JSON.parse(await readFile(path.join(await git(tree.path, 'rev-parse', '--absolute-git-dir'),
+        'xieshu-precommit', 'path-policy.json'), 'utf8'));
+      assert.deepEqual([snapshot.taskId, snapshot.mode, snapshot.allowlist],
+        [workflowId + '/' + tree.sliceId, 'strict', [tree.sliceId + '.mjs']]);
+    }
+    // 等首轮候选读取结束再提交：越界提交要多跑一次被阻断的 commit，不能让读取跨越 HEAD 变化。
+    await waitFor('the first candidate reads', async () => {
+      const rows = await ledger();
+      return ['A', 'B'].every(id => rows.some(row => row.action === 'read' && row.sliceId === id));
+    }, first);
+  }
   const crossSliceSha = await commit(treeA, 'B.mjs');
   await submit(treeA, original.A, 'scope-a', workflowId + '/A', crossSliceSha);
   const rejectedCrossSlice = await waitFor('A rejected for changing a path authorized only for B', async () =>

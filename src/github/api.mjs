@@ -3,8 +3,8 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-export async function run(program, args, cwd) {
-  const { stdout } = await exec(program, args, { cwd, timeout: 45_000, maxBuffer: 2_000_000 });
+export async function run(program, args, cwd, { env } = {}) {
+  const { stdout } = await exec(program, args, { cwd, ...(env && { env }), timeout: 45_000, maxBuffer: 2_000_000 });
   return stdout.trim();
 }
 

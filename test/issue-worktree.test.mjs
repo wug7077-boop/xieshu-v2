@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -248,4 +248,63 @@ test('invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery
     { workflowId: 'issue-14', sliceId: 'delivery', operationId: 'op-invalid' }, 'dispatch brief', run),
     /不支持的 Orca 执行 Agent：unknown-agent/);
   assert.equal(state.launches.length, 0);
+});
+
+test('工作树钩子由控制端注入的回调装配：确认新树之后、执行会话启动之前', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'issue-worktree-hooks-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'repo');
+  const treePath = path.join(root, 'tree');
+  const gitDir = path.join(source, '.git', 'worktrees', 'tree');
+  await exec('git', ['init', '--quiet', '-b', 'main', source]);
+  for (const [key, value] of [['user.name', 'Issue Tree'], ['user.email', 'issue@example.invalid']]) {
+    await exec('git', ['config', key, value], {cwd: source});
+  }
+  await exec('git', ['commit', '--allow-empty', '--quiet', '-m', 'base'], {cwd: source});
+  const base = (await exec('git', ['rev-parse', 'HEAD'], {cwd: source})).stdout.trim();
+  await exec('git', ['update-ref', 'refs/remotes/origin/main', base], {cwd: source});
+  const git = async (args, cwd) => args[0] === 'remote' ? 'git@github.com:acme/demo.git'
+    : (await exec('git', args, {cwd})).stdout;
+  const repos = JSON.stringify({ok: true, result: {repos: [{id: repo.id, kind: 'git', path: source,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/acme/demo'}}]}});
+  const plan = await planIssueWorktree({...input, enableWorktreeHooks: true}, {run: (program, args, cwd) =>
+    program === 'git' ? git(args, cwd) : repos});
+  assert.equal(plan.enableWorktreeHooks, true);
+  assert.equal((await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos}))
+    .enableWorktreeHooks, false);
+  let tree;
+  const events = [];
+  const run = async (program, args, cwd) => {
+    if (program === 'git') return git(args, cwd);
+    const [group, action] = args;
+    events.push(group === 'agent' ? action : group);
+    if (group === 'repo') return repos;
+    if (group === 'worktree' && action === 'create') {
+      await exec('git', ['worktree', 'add', '--quiet', '-b', plan.branch, treePath, plan.baseRef], {cwd: source});
+      tree = {repoId: repo.id, projectId: 'github:' + plan.repository, linkedIssue: plan.issue, id: 'repo-1::' + treePath,
+        identity: {key: 'wt2:local:tree14'}, path: treePath, branch: 'refs/heads/' + plan.branch, head: plan.baseSha,
+        baseRef: plan.baseRef, comment: 'xieshu-issue-intake ' + plan.operationId};
+      return JSON.stringify({ok: true, result: {worktree: tree}});
+    }
+    if (group === 'worktree' && ['show', 'set'].includes(action)) {
+      tree = {...tree, ...(action === 'set' && {displayName: args[args.indexOf('--display-name') + 1]})};
+      return JSON.stringify({ok: true, result: {worktree: tree}});
+    }
+    if (group === 'agent' && action === 'list') return JSON.stringify({ok: true, result: {agents: []}});
+    if (group === 'agent' && action === 'launch') return JSON.stringify({ok: true, result: {worktreeId: tree.id,
+      outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'}}});
+    throw new Error('unexpected command ' + args.join(' '));
+  };
+  const receipt = await prepareIssueWorktree(plan, {run, mountHooks: async target => {
+    events.push('mountHooks');
+    assert.equal(target.tree.identity.key, 'wt2:local:tree14');
+    assert.equal(target.resource.gitDir, gitDir);
+    assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
+  }});
+  assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+  // 装配紧跟在确认新树与工作区之后，先于读取执行会话与启动。
+  assert.ok(events.indexOf('mountHooks') > events.indexOf('worktree'));
+  assert.deepEqual(events.slice(-3), ['mountHooks', 'list', 'launch']);
+  // 执行层自身不装配钩子：回调是空操作时工作树保持原状。
+  assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
 });

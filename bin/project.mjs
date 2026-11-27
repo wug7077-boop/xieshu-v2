@@ -12,7 +12,7 @@ import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } 
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
-import { projectPrecommit } from '../src/control/project-precommit.mjs';
+import { projectPrecommit, projectWorktreeConfig } from '../src/control/project-precommit.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 
@@ -44,7 +44,8 @@ const usage = `项目管理
   npm run project -- path-policy <owner/repo> [<policy.json>|off]
   npm run project -- gate-context <owner/repo>
   npm run project -- precommit-worktree list <owner/repo>
-  npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity>
+  npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity> [staged-diff|block-direct-push]
+  npm run project -- worktree-config <owner/repo> [on]
   node bin/project.mjs precommit-smoke init
   node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
@@ -255,11 +256,17 @@ try {
     try { print(projectGates(store.get(target), store.operations(target), filename)); }
     finally { store.close(); }
   }
+  else if (action === 'worktree-config') {
+    if (!isValidRepository(target) || positionals.length > 3 || (third !== undefined && third !== 'on')) throw new Error(usage);
+    const store = openProjectStore(await projectStorePath(), {readOnly:true});
+    try { print(await projectWorktreeConfig(store.get(target), third === 'on')); }
+    finally { store.close(); }
+  }
   else if (action === 'precommit-worktree') {
-    if (!isValidRepository(third) || positionals.length !== (target === 'list' ? 3 : 4)) throw new Error(usage);
+    if (!isValidRepository(third) || positionals.length > (target === 'list' ? 3 : 5)) throw new Error(usage);
     const store = openProjectStore(await projectStorePath(), {readOnly:true});
     try {
-      print(await projectPrecommit(store.get(third), target, fourth, undefined, id => store.operation(third, id)));
+      print(await projectPrecommit(store.get(third), target, fourth, undefined, id => store.operation(third, id), positionals[4]));
     } finally { store.close(); }
   }
   else if (action === 'issue-preview') {

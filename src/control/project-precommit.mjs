@@ -2,11 +2,14 @@ import { realpath } from 'node:fs/promises';
 import { command, orca, sourceRepo } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
+import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { worktreeGit } from './gate-health.mjs';
 import { precommitGate } from './precommit-gate.mjs';
 
 const operations = new Set(['status', 'enable', 'disable', 'uninstall']);
+const worktreeConfig = 'extensions.worktreeConfig';
 
-export async function projectPrecommit(registration, action, identity, run = command, readOperation = () => null) {
+export async function projectPrecommit(registration, action, identity, run = command, readOperation = () => null, rule) {
   if (!registration || !['active', 'paused'].includes(registration.state)) {
     throw new Error('需要已验收的接入项目');
   }
@@ -35,7 +38,47 @@ export async function projectPrecommit(registration, action, identity, run = com
   return precommitGate(action, {
     target: await realpath(tree.path), expectedGitDir: resource.gitDir,
     policy: worktreePathPolicy(registration, tree, readOperation),
+    ...(rule && { rules: [rule] }),
   }, git);
+}
+
+/** 查询或显式开启源仓的 extensions.worktreeConfig。派工只在该扩展已开启时挂载工作树钩子，从不代为开启。 */
+export async function projectWorktreeConfig(registration, enable, run = command) {
+  if (!registration || !['active', 'paused'].includes(registration.state)) {
+    throw new Error('需要已验收的接入项目');
+  }
+  if (enable && registration.state !== 'active') throw new Error('项目已暂停，无法开启源仓的工作树配置');
+  const repo = await sourceRepo(registration.profile.repository, run);
+  const git = worktreeGit(run);
+  const read = () => git(repo.path, ['config', '--local', '--bool', '--get', worktreeConfig], { missing: true });
+  const before = await read();
+  if (enable && before !== 'true') await git(repo.path, ['config', '--local', worktreeConfig, 'true']);
+  return { repository: registration.profile.repository, sourceRepo: repo.path,
+    worktreeConfig: (await read()) === 'true', ...(enable && { changed: before !== 'true' }) };
+}
+
+/** 受管派工的装配入口：开关关闭、前提不满足或身份冲突时保留原状并继续派工，跳过原因以结构化告警写入日志。 */
+export async function dispatchWorktreeHooks({ target, role, workflowId, sliceId, binding }, {
+  enabled = () => isFlowPluginEnabled('worktree-git-hooks', { repository: target.resource.repository }),
+  git = worktreeGit(command), warn = console.warn,
+} = {}) {
+  const scope = { role, workflowId, ...(sliceId !== undefined && { sliceId }), repository: target.resource.repository };
+  const skipped = (reason, detail) => {
+    const result = { ...scope, status: 'skipped', reason, ...(detail && { detail }) };
+    warn(JSON.stringify({ worktreeHooks: result }));
+    return result;
+  };
+  try {
+    if (!await enabled()) return { ...scope, status: 'skipped', reason: 'plugin-disabled' };
+    const hook = await precommitGate('enable', {
+      target: await realpath(target.tree.path), expectedGitDir: target.resource.gitDir,
+      identity: { role, workflowId, sliceId }, policy: binding,
+      rules: ['staged-diff', 'block-direct-push'], preserve: true,
+    }, git);
+    return { ...scope, status: 'mounted', hook };
+  } catch (error) {
+    return skipped(error.reason ?? 'mount-failed', error.message);
+  }
 }
 
 /** 普通工单工作树在登记时固定的路径门禁快照；其他工作树返回 undefined。 */

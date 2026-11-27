@@ -64,6 +64,12 @@ export function bindPathPolicy(repository, taskId, configured, allowlist) {
   return {...snapshot, digest: digest(snapshot)};
 }
 
+/** 不带项目敏感路径规则的工作树绑定：给出允许路径即固定为 strict 白名单，否则为 open。 */
+export function bindWorktreeScope(repository, taskId, allowedPaths) {
+  return bindPathPolicy(repository, taskId, {rules: [], exceptions: []},
+    allowedPaths?.length ? {mode: 'strict', paths: allowedPaths} : {mode: 'open'});
+}
+
 export function matchesPathPolicyBinding(policy, repository, taskId, expectedDigest) {
   if (!policy || typeof expectedDigest !== 'string' || policy.repository !== repository || policy.taskId !== taskId ||
       (policy.mode !== undefined && !pathModes.includes(policy.mode))) return false;
@@ -88,4 +94,12 @@ export function sensitivePaths(policy, paths) {
       !policy.exceptions.some(exception => exception.rule === rule.id && exception.path === path))
       .map(rule => ({path, rule: rule.id}));
   });
+}
+
+/** 提交前路径判定的唯一口径：敏感路径提示后放行，发布前仍按全历史阻断；strict 白名单之外的路径提交即阻断。空暂存放行。 */
+export function evaluateCommitPaths(paths, binding) {
+  if (!Array.isArray(paths)) throw new TypeError('提交路径须为数组');
+  const sensitive = sensitivePaths(binding, paths);
+  const outside = binding.mode === 'strict' ? [...new Set(paths)].filter(path => !binding.allowlist.includes(path)) : [];
+  return {status: outside.length ? 'blocked' : 'allowed', sensitive, outside};
 }

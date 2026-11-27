@@ -6,6 +6,7 @@ import { ApplicationFailure } from '@temporalio/activity';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
@@ -261,6 +262,19 @@ function checkRepair(repair, sha) {
     '返修缺少原 PR 或失败候选');
 }
 
+/** 受管工作树的 pre-push 只认令牌：从工作树私有目录读取后经环境变量交给 git，推送命令行保持不变。 */
+async function pushWithToken(git, cwd) {
+  let token;
+  try {
+    const gitDir = await git('rev-parse', '--absolute-git-dir');
+    token = (await readFile(path.join(gitDir, 'xieshu-precommit', 'push-token'), 'utf8')).trim();
+  } catch {
+    // 非受管树没有令牌，按原样推送。
+  }
+  const env = token ? { ...process.env, XIESHU_PUSH_TOKEN: token } : undefined;
+  return (...args) => run('git', args, cwd, { env });
+}
+
 async function publicationContext(input, sha) {
   const context = await trustedContext(input, sha);
   const { repository, base, url, git } = context;
@@ -269,7 +283,7 @@ async function publicationContext(input, sha) {
   await git('fetch', url, `refs/heads/${base}`);
   await verifyCandidateScope(context, input, sha, await git('rev-parse', 'FETCH_HEAD'));
   const title = issue === null ? '协枢单 PR 交付 · ' + input.workflowId : await openIssueTitle(repository, issue);
-  return { ...context, title, issue };
+  return { ...context, title, issue, push: await pushWithToken(git, context.cwd) };
 }
 
 // Only a complete, empty list authorizes first creation. An observed PR stays bound
@@ -291,14 +305,14 @@ async function existingInitialPull(context, input, sha, observedPr) {
 
 export async function pushInitialCandidate(input, sha) {
   const context = await publicationContext(input, sha);
-  const { git, url, branch } = context;
+  const { push, url, branch } = context;
   const ref = 'refs/heads/' + branch;
   const observedPr = await existingInitialPull(context, input, sha, null);
-  const remote = await remoteBranchHead(git, url, ref);
+  const remote = await remoteBranchHead(context.git, url, ref);
   if (remote !== sha) {
     check(remote === null && observedPr === null, '远端分支与首次候选不符');
     try {
-      await git('push', url, '--force-with-lease=' + ref + ':', sha + ':' + ref);
+      await push('push', url, '--force-with-lease=' + ref + ':', sha + ':' + ref);
     } catch (error) {
       throw new InitialPushUncertain('Git 首次推送未取得回执，请核对原远端分支', { cause: error });
     }
@@ -350,7 +364,7 @@ async function createInitialPull(context, input, sha, recordCreatedPr = false) {
 
 export async function publishCandidate(input, sha, repair, prepared) {
   const context = await publicationContext(input, sha);
-  const { repository, branch, url, git } = context;
+  const { repository, branch, url, git, push } = context;
   if (prepared !== undefined) {
     check(repair == null && prepared?.head === sha && (prepared.observedPr == null ||
       (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
@@ -378,7 +392,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
   if (remote !== sha) {
     check(pr ? remote === previousHead && pr.head.sha === remote : remote === null, '远端分支与原 PR 候选不符');
     try {
-      await git('push', url, sha + ':' + ref);
+      await push('push', url, sha + ':' + ref);
     } catch (error) {
       if (!repair) throw error;
       throw new RepairPublicationUncertain('原 PR 的候选推送未取得回执');

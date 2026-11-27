@@ -551,12 +551,37 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     await json('delivery-history.json', await handle.fetchHistory());
     return json('report.json', report);
   };
+  // 派工自动挂载：受管树写入任务身份、绑定快照与两条规则，树内直接推送被 pre-push 拒绝且远端零写入。
+  const setting = key => git(cwd, 'config', '--worktree', '--get', key);
+  assert.equal(await setting('xieshu.role'), 'delivery');
+  assert.equal(await setting('xieshu.workflowId'), id);
+  assert.equal(await setting('xieshu.stagedDiff'), 'enabled');
+  assert.equal(await setting('xieshu.blockPush'), 'enabled');
+  const snapshot = JSON.parse(await readFile(path.join(await git(cwd, 'rev-parse', '--absolute-git-dir'),
+    'xieshu-precommit', 'path-policy.json'), 'utf8'));
+  assert.equal(snapshot.taskId, id);
+  assert.equal(snapshot.repository, repository);
+  await assert.rejects(git(cwd, 'push', path.join(root, 'remote.git'), 'HEAD:' + worktree.branch), /不接受直接 git push/);
+  assert.equal(await remoteHead(), '');
+  // 本地门禁先阻断越界提交，HEAD 与暂存区保持不变；绕过后仍由发布门禁拒绝。
+  const blockedLocally = async (...args) => {
+    await git(cwd, 'add', '--all');
+    const [head, staged] = await Promise.all([git(cwd, 'rev-parse', 'HEAD'), git(cwd, 'diff', '--cached', '--name-only')]);
+    const {stderr} = await gitResult(cwd, 'commit', ...args).then(() => assert.fail('越界提交应被本地门禁阻断'), error => error);
+    assert.match(stderr, /提交已阻断/);
+    assert.deepEqual(await Promise.all([git(cwd, 'rev-parse', 'HEAD'), git(cwd, 'diff', '--cached', '--name-only')]), [head, staged]);
+    return JSON.parse(stderr.split('\n').find(line => line.startsWith('{')));
+  };
   if (legacy) {
-    // 旧 Run 沿原范围复验原结果：清单外改动在首次推送前被拒。
+    // 旧 Run 沿原范围复验原结果：清单外改动在本地被阻断，绕过后仍在首次推送前被拒。
     assert.equal(pin, undefined);
     assert.match(prompt, /example.mjs/);
+    assert.equal(snapshot.mode, 'strict');
+    assert.deepEqual(snapshot.allowlist, ['example.mjs']);
     await change('new.txt', 'outside old allowlist');
-    const sha = await commit('-m', 'Outside legacy scope');
+    assert.deepEqual(await blockedLocally('-m', 'Outside legacy scope'),
+      {status: 'blocked', taskId: id, version: snapshot.version, violations: [], outside: ['new.txt']});
+    const sha = await commit('--no-verify', '-m', 'Outside legacy scope');
     await report(sha);
     assert.equal((await handle.result()).phase, 'reconciliation-required');
     assert.deepEqual(await writes(), []);
@@ -567,6 +592,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     return finish({status: 'passed', controllerCommit: revision, repository, pathMode: 'legacy', legacyRejected: sha,
       gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: []});
   }
+  assert.equal(snapshot.digest, pin.digest);
   if (ordinary) assert.equal(pin.version, version);
   assert.doesNotMatch(prompt, /example.mjs/);
   if (strict) {
@@ -620,7 +646,8 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     await until('worker attached to the original delivery', () => cliBinding('resumed-delivery.log', row => row.workspace === worktree.identity.key));
     await hideReport();
     await change('frontend/main.mjs', 'repair outside the allowlist fixed at registration');
-    const outside = await commit('-m', 'Repair outside the fixed allowlist');
+    assert.deepEqual((await blockedLocally('-m', 'Repair outside the fixed allowlist')).outside, ['frontend/main.mjs']);
+    const outside = await commit('--no-verify', '-m', 'Repair outside the fixed allowlist');
     await report(outside);
     assert.equal((await handle.result()).phase, 'reconciliation-required');
     assert.deepEqual(await writes(), published);

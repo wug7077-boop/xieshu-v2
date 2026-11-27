@@ -11,9 +11,11 @@ import { sliceActivities } from '../agents/slice-activities.mjs';
 import { parseProject, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { issueRevision, sliceIssueAcceptance } from '../domain/issue-card.mjs';
+import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
+import { dispatchWorktreeHooks } from './project-precommit.mjs';
 import { readProject } from './read-project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -124,7 +126,11 @@ export async function runSlices(args, {issue} = {}) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/parallel-slices.ts', import.meta.url)),
-      activities: sliceActivities({...configured, runId}),
+      activities: sliceActivities({...configured, runId,
+        // 钩子开关不进 Workflow 输入：续办时原请求须与登记逐字相同。
+        mountHooks: (target, slice) => dispatchWorktreeHooks({ target, role: 'slice', workflowId,
+          sliceId: slice.id, binding: bindWorktreeScope(configured.request.repository, workflowId + '/' + slice.id,
+            configured.plans.get(slice.id).allowedPaths) }) }),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

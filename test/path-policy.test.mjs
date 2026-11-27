@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { bindPathPolicy, matchesPathPolicyBinding, parsePathPolicy, sensitivePaths } from '../src/domain/path-policy.mjs';
+import { bindPathPolicy, bindWorktreeScope, evaluateCommitPaths, matchesPathPolicyBinding, parsePathPolicy, sensitivePaths } from '../src/domain/path-policy.mjs';
 
 const repository = 'example/path-policy';
 const taskId = issueTaskId(repository, 17);
@@ -57,6 +57,45 @@ test('a pinned allowlist mode fixes the exact paths of a task and keeps earlier 
     repository, taskId, strict.digest), false);
   assert.equal(matchesPathPolicyBinding({...earlier, mode: 'open'}, repository, taskId, earlier.digest), false);
   assert.equal(matchesPathPolicyBinding({...strict, mode: 'open'}, repository, taskId, strict.digest), false);
+});
+
+test('提交前路径判定：敏感路径只告警，strict 白名单之外阻断，空暂存放行', () => {
+  const configured = parsePathPolicy(repository, {rules});
+  const open = bindPathPolicy(repository, taskId, configured, {mode: 'open'});
+  const strict = bindPathPolicy(repository, taskId, configured,
+    {mode: 'strict', paths: ['release/approved.yml', 'src/new.mjs']});
+  assert.deepEqual(evaluateCommitPaths([], strict), {status: 'allowed', sensitive: [], outside: []});
+  // open：敏感路径进入告警，其余路径不拦。
+  assert.deepEqual(evaluateCommitPaths(['docs/guide.md', 'release/sibling.yml', '.github/workflows/ci.yml', 'release/sibling.yml'], open), {
+    status: 'allowed', outside: [],
+    sensitive: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'},
+      {path: 'release/sibling.yml', rule: 'project.release'}],
+  });
+  // strict：白名单之外的路径提交即阻断，同时命中的敏感路径一并报告。
+  assert.deepEqual(evaluateCommitPaths(['release/sibling.yml', 'src/new.mjs', 'docs/guide.md', 'release/approved.yml'], strict), {
+    status: 'blocked', outside: ['release/sibling.yml', 'docs/guide.md'],
+    sensitive: [{path: 'release/approved.yml', rule: 'project.release'}, {path: 'release/sibling.yml', rule: 'project.release'}],
+  });
+  // 在白名单内但命中敏感规则的路径只告警，不阻断。
+  assert.deepEqual(evaluateCommitPaths(['src/new.mjs', 'release/approved.yml'], strict), {
+    status: 'allowed', outside: [], sensitive: [{path: 'release/approved.yml', rule: 'project.release'}],
+  });
+  assert.deepEqual(evaluateCommitPaths(['src/new.mjs', 'src/new.mjs'], strict),
+    {status: 'allowed', sensitive: [], outside: []});
+  assert.throws(() => evaluateCommitPaths('src/new.mjs', strict), TypeError);
+
+  // 双切片、文档治理与未固定路径模式的工单没有项目敏感路径规则，绑定只带平台规则。
+  const slice = bindWorktreeScope(repository, taskId + '/A', ['A.mjs']);
+  assert.deepEqual(evaluateCommitPaths(['A.mjs', '.github/workflows/ci.yml'], slice), {
+    status: 'blocked', outside: ['.github/workflows/ci.yml'],
+    sensitive: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'}],
+  });
+  assert.equal(matchesPathPolicyBinding(JSON.parse(JSON.stringify(slice)), repository, taskId + '/A', slice.digest), true);
+  const governance = bindWorktreeScope(repository, taskId);
+  assert.equal('allowlist' in governance, false);
+  assert.deepEqual(evaluateCommitPaths(['docs/unplanned.md', '.github/workflows/ci.yml'], governance), {
+    status: 'allowed', outside: [], sensitive: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'}],
+  });
 });
 
 const briefRun = async (program, args) => {
