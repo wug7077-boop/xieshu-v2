@@ -14,7 +14,7 @@ export async function communicationSession(env = process.env, run = command) {
   }
   const handle = env.ORCA_TERMINAL_HANDLE;
   const worktree = env.ORCA_WORKTREE_ID;
-  if (!handle && !worktree) return null;
+  if (!handle && !worktree) return undefined;
   if (!handle || !worktree) throw failure();
   const read = (program,args,cwd) => run(program,args,cwd,{timeout:2200});
   const {result} = await orca(read,['terminal','show','--terminal',handle]);

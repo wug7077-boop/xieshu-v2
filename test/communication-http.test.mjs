@@ -27,7 +27,7 @@ async function command(args, env, input, options = {}) {
 test('structured UUID or unique native Orca terminal and pane receipts identify the original session',async () => {
   const env = {ORCA_TERMINAL_HANDLE:'term_abc',ORCA_WORKTREE_ID:'repo-id::/fixture'};
   assert.equal(await communicationSession({...env,ORCA_AGENT_SESSION_ID:session},() => assert.fail('structured session should not query terminals')),session);
-  assert.equal(await communicationSession({}),null);
+  assert.equal(await communicationSession({}),undefined);
   const terminal = {worktreeId:env.ORCA_WORKTREE_ID,tabId:'t-7',leafId:'p-2'};
   const row = {kind:'terminal',worktreeId:terminal.worktreeId,paneKey:'t-7:p-2',orcaSessionId:session};
   const lookup = (detail,agents,truncated=false) => communicationSession(env,async (_bin,args) => {
@@ -52,6 +52,8 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const state = path.join(home,'registry.sqlite');
   const env = {...process.env,XIESHU_COMMUNICATION_HOME:home,XIESHU_PROJECT_STATE:state};
   delete env.ORCA_AGENT_SESSION_ID;
+  delete env.ORCA_TERMINAL_HANDLE;
+  delete env.ORCA_WORKTREE_ID;
   t.after(() => rm(home,{recursive:true,force:true}));
   const db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
@@ -115,6 +117,15 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   ]) assert.deepEqual(await raw(path,method,headers,body),[status,code],path);
   const message = {operationKey:'1',text:'请核对'};
   const first = await web.message(id,message);
+  // An operator has its own machine credential and no native session. Viewing and cursor replay
+  // use that credential; enumerating this repository never grants an agent read receipt.
+  const operator = communicationClient(url,{token:JSON.parse(await readFile(env.XIESHU_OPERATOR_CREDENTIAL)).token});
+  assert.deepEqual((await operator.threads({repository})).threads.map(t => t.threadId).sort(),[id,b].sort());
+  assert.equal((await cli(['show',repository,'--issue','7'])).thread.readSequence,0);
+  assert.equal((await cli(['show',repository,'--issue','7','--after','0'])).events[0].eventId,first.eventId);
+  assert.deepEqual((await cli(['show',repository,'--issue','7','--after',String(first.sequence)])).events,[]);
+  await refused(operator.confirmRead(id,first.sequence));
+  await assert.rejects(cli(['ack',repository,'--issue','7','--sequence',String(first.sequence)]),/需要任务主会话/);
   const notice = await source.message(id,message);
   assert.notEqual(notice.eventId,first.eventId);
   assert.equal((await source.message(id,message)).eventId,notice.eventId);

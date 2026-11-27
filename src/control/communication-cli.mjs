@@ -158,7 +158,6 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     return { role: 'agent', session: normalizeSessionId(session) };
   };
   const { threadId } = subject;
-  const reader = () => (session === undefined ? undefined : agent());
 
   switch (action) {
     case 'bind':
@@ -166,7 +165,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
         session: agent().session });
     case 'show':
       // 在任务主会话里运行时带上会话身份，控制端据此拒绝读取别的会话承接的对话。
-      return values.after === undefined ? client.view(threadId, reader()) : client.events(threadId, integer(values.after, '游标', { zero: true }), reader());
+      return values.after === undefined ? client.view(threadId) : client.events(threadId, integer(values.after, '游标', { zero: true }));
     case 'read': {
       const delivery = await deliverPending(client, agent().session, { threadId });
       if (!delivery) throw new Error('该事项未绑定到当前任务主会话');
