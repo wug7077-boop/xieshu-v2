@@ -103,6 +103,18 @@ test('rejects flow-plugins importing control-plane or agent implementations dire
   assert.match(result.output, /packages\/flow-plugins\/src\/controller\.mjs:1\b/);
 });
 
+test('rejects the communication page importing the control-end implementation directly', async (t) => {
+  const root = await createProject(t, {
+    'packages/communication/src/http.mjs': "export { communicationService } from '../../../src/control/communication.mjs';\n",
+    'src/control/communication.mjs': 'export const communicationService = () => undefined;\n',
+  });
+
+  const result = check(root);
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /project-tools-use-controller-command/);
+  assert.match(result.output, /packages\/communication\/src\/http\.mjs:1\b/);
+});
+
 test('allows domain calculation and the workbench fixed-experiment entrypoint', async (t) => {
   const root = await createProject(t, {
     'src/domain/decision.mjs': 'export const decide = (candidate) => candidate.valid;\n',

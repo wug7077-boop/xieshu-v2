@@ -17,6 +17,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → 固定的控制端命令 | 插件在 `webServer` 注册 `/xieshu/gate-diagnostics/`，规则目录、健康与冒烟路由由已加载的 provider 目录生成。HTTP 处理器只接受仓库全名、工作树 identity 和门禁 ID，交给控制器在子进程中运行 `gate-diagnose`。登记文件只读打开；冒烟只在临时夹具与替身传输中执行。[路由注册](../../packages/gate-diagnostics/src/index.mjs) · [HTTP 入口](../../packages/gate-diagnostics/src/http.mjs) · [控制器](../../packages/gate-diagnostics/src/controller.mjs) · [控制端入口](../../bin/project.mjs) |
 | 「流程插件」→ `flow-plugins` → 受限控制端命令 | 插件在 `webServer` 注册 `/xieshu/flow-plugins/`，通过 `@xieshu-v2/project-console` 调用 `bin/project.mjs flow-plugins` 读取内置声明式目录及控制端共享 SQLite 中的启停状态，并在本机回环地址与同源 JSON 校验通过后执行动态启动或停止。页面以卡片呈现插件名称、适用阶段、生效方式（协枢内置钩子、控制端准入门禁或会话 Hook 注入 Agent）、说明、当前状态、最近变更时间与启停按钮；列表查询只读，不创建空登记文件。[路由注册](../../packages/flow-plugins/src/index.mjs) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [控制器](../../packages/flow-plugins/src/controller.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) |
+| 「任务对话」→ `communication` → 控制端沟通接口 | 插件在 `webServer` 注册 `/xieshu/communication/`，页面经同源代理读事件、发消息和提交答复。代理只放行这几条读写，把浏览器的身份一律换成工作台的用户入口再转给独立的控制端接口，由控制端按当前管控模式核对；接口未启动时返回 503 与启动提示。宿主与接口各自运行，卸载插件只关闭路由和导航。[路由注册](../../packages/communication/src/index.mjs) · [HTTP 入口](../../packages/communication/src/http.mjs) · [控制端接口](../../src/control/communication-http.mjs) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`。各插件在装配时登记本页入口，卸载时释放；每次返回 HTML 时读取该宿主当前的入口。各页在自己的前缀下提供共享样式。
 
@@ -72,6 +73,16 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 控制端命令入口为 `npm run project -- flow-plugins enable|disable issue-revision-admission --repository <owner/repo>`、`npm run project -- issue-approve <owner/repo> <Issue 编号> <64 位预览版本> <决定 ID>`、`issue-readback <owner/repo> <Issue 编号>` 和 `issue-diff <owner/repo> <Issue 编号>`。批准需显式传入审阅过的版本；完整参数和输出以 [`bin/project.mjs`](../../bin/project.mjs) 为准。批准同一决定的重试应幂等；相同 ID 绑定不同内容需拒绝，旧决定重试不得覆盖新决定。此定稿批准与开工授权、PR 合并批准分离。
 
+### 任务对话
+
+`@xieshu-v2/communication` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`，在 `/xieshu/communication/` 提供任务对话页面。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile communication` 单独启动或加 `--communication` 与其他独立 profile 组合。宿主为 `xieshu-v2-communication` 配置可选的 `api`，即控制端沟通接口的本机回环地址，默认 `http://127.0.0.1:4330`；启动器取环境变量 `XIESHU_COMMUNICATION_API`。[独立 profile](../../profiles/dsh/communication.json) · [工作台启动器](../../bin/workbench.mjs)
+
+沟通事件、事项绑定与幂等由控制端的 `communication serve` 持有，生命周期独立于 DSH 宿主：宿主停用后，任务主会话仍可经命令行和会话 Hook 往返。页面不读写登记库，也不导入控制端实现，只经 `api/` 下的同源代理接入服务信息、事项对话、线程与事件读取，以及发消息和提交答复。请求须满足本机回环地址、同源 `Origin` 与 `application/json`（不超过 64 KiB）。代理附加工作台的用户入口身份，忽略浏览器发来的身份头；绑定、提问、撤回和确认已读没有代理，由任务主会话经命令行办理。控制端不可达时页面保留，读写都带回启动命令。
+
+页面按仓库列出事项对话，按事件序号展示消息、待答问题、答复与关闭原因。请求和答复的状态取自控制端的投影，依次为待答复、答复已保存、任务主 Agent 已读、已回传结果或已关闭；引用的正式记录显示其当前生效、已被取代或已不存在。页面可见时每 3 秒刷新，重建时间线时保留未提交的草稿，回执不明的提交沿用原操作键。卸载插件关闭路由、撤下「任务对话」导航，不改变控制端的记录。[任务对话插件](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs) · [操作指南](../how-to/operator-communication.md)
+
+会话适配器并入 [`bin/clarification-hook.mjs`](../../bin/clarification-hook.mjs)：任务主会话每次运行时，该脚本在需求澄清之外读回读点之后的用户沟通并确认已读，读点只随实际读到的用户与控制端事件前进。绑定以 Orca 会话 ID（`ORCA_AGENT_SESSION_ID`）为准；当前会话没有承接事项，或控制端未启动时，不注入内容。[会话适配器](../../src/control/communication-hook.mjs)
+
 ### 文档治理
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。预览会列出接入项目缺失的共用规则。已有共用段出现差异时，派工简报附上本次规范，供 agent 核对差异并保留项目细则。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)
@@ -100,14 +111,16 @@ npm ci --ignore-scripts
 npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile flow-plugins --dump-config
+npm run workbench -- --profile communication --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/live-delivery-http.test.mjs
+node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
 node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
 
-仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench`、`xieshu-v2-ci-panorama` 和 `xieshu-v2-flow-plugins`；独立配置 `--profile flow-plugins` 仅包含 `xieshu-v2-webserver` 和 `xieshu-v2-flow-plugins`。宿主测试验证挂载时页面可访问，卸载工作台或流程插件后各自路由与导航消失、记录服务与持久化状态仍可用，重新装配后路由恢复。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。改「工作树 Hook」视图后，用隔离宿主和 Orca 替身按顺序核对：源仓配置未开启时只给显式开启入口；开启后两条可启停规则显示未安装；分别启用、禁用互不影响；整树卸载后两条规则回到未安装，`git config --worktree` 里没有协枢写入的键；刷新回读同一项目、视图与工作树；停宿主再重装仍读回同一登记。客户端文件按请求从磁盘读取，只改页面不需要重启宿主。[宿主与证据测试](../../test/workbench-host.test.mjs) · [流程插件宿主测试](../../test/flow-plugins-host.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)
+仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench`、`xieshu-v2-ci-panorama`、`xieshu-v2-flow-plugins` 和 `xieshu-v2-communication`；独立配置 `--profile flow-plugins` 仅包含 `xieshu-v2-webserver` 和 `xieshu-v2-flow-plugins`，独立配置 `--profile communication` 仅包含 `xieshu-v2-webserver` 和 `xieshu-v2-communication`。宿主测试验证挂载时页面可访问，卸载工作台或流程插件后各自路由与导航消失、记录服务与持久化状态仍可用，重新装配后路由恢复。任务对话的宿主测试另起隔离登记库上的控制端，验证页面只以工作台的用户入口接入、带任务主会话身份的请求被换成用户入口、控制端停掉后读写返回 503，以及卸载后路由消失而控制端记录不变。宿主测试只走 HTTP，不执行页面脚本；页面脚本另在极简页面模型里真实执行，覆盖列出事项、留言、提交答复、状态依次变化、管控停用后只读和回执不明时沿用操作键。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。改「工作树 Hook」视图后，用隔离宿主和 Orca 替身按顺序核对：源仓配置未开启时只给显式开启入口；开启后两条可启停规则显示未安装；分别启用、禁用互不影响；整树卸载后两条规则回到未安装，`git config --worktree` 里没有协枢写入的键；刷新回读同一项目、视图与工作树；停宿主再重装仍读回同一登记。客户端文件按请求从磁盘读取，只改页面不需要重启宿主。[宿主与证据测试](../../test/workbench-host.test.mjs) · [流程插件宿主测试](../../test/flow-plugins-host.test.mjs) · [任务对话宿主测试](../../test/communication-workbench.test.mjs) · [任务对话页面测试](../../test/communication-client.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs)
 
 ## 门禁诊断插件验收
 

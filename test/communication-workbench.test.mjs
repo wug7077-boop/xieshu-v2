@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
+import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as communication from '@xieshu-v2/communication';
+import { communicationService } from '../src/control/communication.mjs';
+import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+
+const mount = '/xieshu/communication/';
+const REPO = 'acme/demo';
+const SESSION = '11111111-1111-4111-8111-111111111111';
+const agent = { role: 'agent', session: SESSION };
+
+test('the task dialog page reaches the control end only as the workbench user entry', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-communication-workbench-'));
+  const statePath = path.join(temp, 'registry.sqlite');
+  const seed = openProjectStore(statePath);
+  seed.put({ profile: { repository: REPO }, state: 'active' });
+  seed.close();
+  const store = openProjectStore(statePath);
+  let listening = await listenCommunication(communicationService(store, { storePath: statePath }), { port: 0 });
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await listening.close();
+    store.close();
+    await rm(temp, { recursive: true, force: true });
+  });
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  const origin = ctx.webServer.getOrigin();
+  assert.equal((await fetch(origin + mount)).status, 404);
+  const config = { api: listening.url };
+  const instance = await ctx.plugin(communication, config);
+
+  const redirect = await fetch(origin + mount.slice(0, -1), { redirect: 'manual' });
+  assert.equal(redirect.status, 308);
+  assert.equal(redirect.headers.get('location'), mount);
+  const html = await (await fetch(origin + mount)).text();
+  assert.match(html, /<h1>任务对话<\/h1>/);
+  assert.match(html, /href="\/xieshu\/communication\/" aria-current="page"/);
+  assert.doesNotMatch(html, /href="\/xieshu\/experiments\//);
+  for (const asset of ['shell.css', 'communication.css', 'communication.js']) {
+    assert.equal((await fetch(origin + mount + asset)).status, 200, asset);
+  }
+  assert.equal((await fetch(origin + mount + 'unknown.js')).status, 404);
+
+  const api = origin + mount + 'api/';
+  const json = { Origin: origin, 'Content-type': 'application/json' };
+  const write = (route, method, body, headers = json) => fetch(api + route, { method, headers, body: JSON.stringify(body) });
+
+  assert.deepEqual(await (await fetch(api + 'service')).json(), {
+    service: 'xieshu-communication', version: 1, channel: 'workbench', repositories: [REPO], store: statePath,
+  });
+  // 绑定、提问与确认已读由任务主会话办理，页面没有通往这些接口的代理。
+  const bind = await write('threads', 'POST', { repository: REPO, issue: 7, session: SESSION });
+  assert.equal(bind.status, 405);
+  assert.equal(bind.headers.get('allow'), 'GET');
+  assert.equal((await write('threads/t/read-position', 'PUT', { sequence: 1 })).status, 404);
+  assert.equal((await write('threads/t/input-requests', 'POST', {})).status, 404);
+  assert.equal((await fetch(api + '../service')).status, 404);
+
+  const direct = communicationClient(listening.url);
+  const { threadId } = await direct.bind({ repository: REPO, issue: 7, session: SESSION });
+  const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
+  assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);
+  assert.equal((await (await fetch(api + 'threads/' + threadId)).json()).requests[0].stage, 'open');
+
+  // 工作台的边界：同源、JSON、限长；控制端的核对结果原样带回。
+  assert.equal((await fetch(api + 'service', { headers: { Origin: 'https://example.invalid' } })).status, 403);
+  const answer = 'threads/' + threadId + '/input-requests/' + asked.request.requestId + '/answer';
+  assert.equal((await write(answer, 'PUT', {}, { Origin: origin, 'Content-type': 'text/plain' })).status, 415);
+  assert.equal((await write(answer, 'PUT', { operationKey: 'big', answer: { option: '甲'.repeat(70_000) } })).status, 413);
+  assert.equal((await write(answer, 'PUT', { operationKey: 'off-list', answer: { option: '不在候选内' } })).status, 400);
+  const answered = await write(answer, 'PUT', { operationKey: 'answer-1', answer: { option: '复用原结果' } });
+  assert.equal(answered.status, 200);
+  assert.equal((await answered.json()).actor.entry, 'workbench');
+  assert.equal((await write(answer, 'PUT', { operationKey: 'answer-2', answer: { option: '重新执行' } })).status, 409);
+
+  // 页面即使带上任务主会话的身份，也只按工作台的用户入口记录。
+  const forged = await write('threads/' + threadId + '/messages', 'POST', { operationKey: 'forged', text: '冒充主 Agent' },
+    { ...json, 'x-xieshu-role': 'agent', 'x-xieshu-session': SESSION });
+  assert.equal(forged.status, 200);
+  assert.equal((await forged.json()).actor.role, 'user');
+  const view = await (await fetch(api + 'threads/' + threadId)).json();
+  assert.deepEqual(view.events.map(event => [event.sequence, event.type, event.actor.role]), [
+    [1, 'input.requested', 'agent'], [2, 'input.resolved', 'user'], [3, 'message.recorded', 'user'],
+  ]);
+  assert.equal(view.requests[0].stage, 'saved');
+
+  // 控制端停掉后页面保留，读写都带回启动提示；宿主与它各自独立。
+  await listening.close();
+  const offline = await fetch(api + 'service');
+  assert.equal(offline.status, 503);
+  assert.match((await offline.json()).error, /communication serve/);
+  assert.equal((await write(answer, 'PUT', { operationKey: 'answer-3', answer: { option: '复用原结果' } })).status, 503);
+
+  await instance.dispose();
+  assert.equal((await fetch(origin + mount)).status, 404);
+  assert.equal((await fetch(api + 'service')).status, 404);
+  // 宿主卸载不触碰控制端的记录。
+  assert.equal(store.communicationEvents(threadId).length, 3);
+});
+
+test('rejects mounting the task dialog page on a non-loopback host or control end', () => {
+  assert.throws(() => communication.apply({ webServer: { host: '0.0.0.0', getOrigin: () => 'http://0.0.0.0:4328' } }, {}),
+    /本机回环地址/);
+  assert.throws(() => communication.apply({ webServer: { host: '127.0.0.1', getOrigin: () => 'http://127.0.0.1:4328' } },
+    { api: 'http://example.com:4330' }), /本机回环地址/);
+});

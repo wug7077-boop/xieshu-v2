@@ -1,0 +1,409 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import {
+  buildCommunicationContext,
+  communicationThreadId,
+  mergeHookOutput,
+  normalizeAnswer,
+  normalizeMessage,
+  normalizeRequest,
+  projectCommunication,
+  requestStage,
+} from '../src/domain/communication.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { communicationService } from '../src/control/communication.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+
+const REPO = 'acme/demo';
+const SESSION_A = '11111111-1111-4111-8111-111111111111';
+const SESSION_B = '22222222-2222-4222-8222-222222222222';
+const OUTSIDER = '33333333-3333-4333-8333-333333333333';
+const agent = session => ({ role: 'agent', session });
+const user = entry => ({ role: 'user', entry });
+const workbench = () => user('workbench');
+const mainAgent = () => user('main-agent');
+
+async function fixture(t) {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-communication-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const filename = path.join(temp, 'registry.sqlite');
+  const seed = openProjectStore(filename);
+  seed.put({ profile: { repository: REPO }, state: 'active' });
+  seed.close();
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  let clock = Date.parse('2026-11-28T00:00:00.000Z');
+  const service = communicationService(store, { storePath: filename, now: () => new Date((clock += 1000)).toISOString() });
+  t.after(() => setFlowPluginEnabled('workbench-control', true, { filename }));
+  return { service, store, filename, channel: enabled => setFlowPluginEnabled('workbench-control', enabled, { filename }) };
+}
+
+function approval(decisionId, revision) {
+  return { decisionId, repository: REPO, issue: 7, revision: revision.repeat(64), card: { title: decisionId },
+    source: { type: 'test' }, decidedAt: '2026-11-28T00:00:00.000Z' };
+}
+
+test('binds an issue and its delivery task to one thread and keeps one subject per main session', async t => {
+  const { service, store, filename } = await fixture(t);
+  assert.deepEqual(await service.bind({ repository: REPO.toUpperCase(), issue: 7, session: SESSION_A.toUpperCase() }), {
+    threadId: issueTaskId(REPO, 7), repository: REPO, issue: 7, task: null,
+    sessionId: SESSION_A, boundAt: '2026-11-28T00:00:01.000Z', readSequence: 0,
+  });
+  // Issue 与它的交付任务共用同一身份：按交付任务 ID 重放绑定返回原线程。
+  assert.deepEqual(await service.bind({ repository: REPO, task: issueTaskId(REPO, 7), session: SESSION_A }),
+    await service.bind({ repository: REPO, issue: 7, session: SESSION_A }));
+  assert.throws(() => service.bind({ repository: REPO, issue: 7, session: SESSION_B }), { status: 409, code: 'thread-bound' });
+  assert.throws(() => service.bind({ repository: REPO, task: 'retry-config', session: SESSION_A }), { status: 409, code: 'session-bound' });
+  assert.equal((await service.bind({ repository: REPO, task: 'retry-config', session: SESSION_B })).threadId, 'retry-config');
+
+  store.put({ profile: { repository: 'acme/retired' }, state: 'removed' });
+  assert.throws(() => service.bind({ repository: 'acme/missing', issue: 1, session: OUTSIDER }), { status: 403, code: 'repository-not-registered' });
+  assert.throws(() => service.bind({ repository: 'acme/retired', issue: 1, session: OUTSIDER }), { status: 403, code: 'repository-not-registered' });
+  assert.throws(() => service.bind({ repository: REPO, issue: 1, task: 'x', session: OUTSIDER }), { status: 400, code: 'invalid-subject' });
+  assert.throws(() => service.bind({ repository: REPO, issue: 1, session: 'not-a-uuid' }), { status: 400, code: 'invalid-session' });
+  assert.deepEqual((await service.threads({ session: SESSION_A })).map(row => [row.threadId, row.openRequests, row.unread]), [[issueTaskId(REPO, 7), 0, 0]]);
+  assert.deepEqual((await service.threads({ repository: REPO })).map(row => row.threadId).sort(), [issueTaskId(REPO, 7), 'retry-config'].sort());
+  assert.throws(() => service.threads({}), { status: 400, code: 'invalid-query' });
+  assert.throws(() => service.threads({ repository: 'acme/missing' }), { status: 403, code: 'repository-not-registered' });
+  assert.equal((await service.service()).channel, 'workbench');
+  assert.equal((await service.service()).store, filename);
+});
+
+test('records a conversation in order and replays the same operation key once', async t => {
+  const { service } = await fixture(t);
+  const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const greeting = await service.message(threadId, { operationKey: 'op-1', text: '  请确认重试口径。 ' }, workbench());
+  assert.equal(greeting.sequence, 1);
+  assert.equal(greeting.type, 'message.recorded');
+  assert.equal(greeting.duplicate, false);
+  assert.equal(greeting.message.text, '请确认重试口径。');
+  assert.equal(greeting.message.replyTo, null);
+
+  const reply = await service.message(threadId, { operationKey: 'op-2', text: '收到，我先核对代码。', replyTo: greeting.sequence }, agent(SESSION_A));
+  assert.equal(reply.sequence, 2);
+  assert.equal(reply.message.replyTo, 1);
+  const repeated = await service.message(threadId, { operationKey: 'op-1', text: '请确认重试口径。' }, workbench());
+  assert.equal(repeated.duplicate, true);
+  assert.equal(repeated.eventId, greeting.eventId);
+  assert.throws(() => service.message(threadId, { operationKey: 'op-1', text: '另一个内容' }, workbench()), { status: 409, code: 'operation-key-conflict' });
+  assert.throws(() => service.message(threadId, { operationKey: 'op-3', text: '回复不存在的事件', replyTo: 9 }, agent(SESSION_A)), { status: 422, code: 'reply-not-found' });
+  assert.throws(() => service.message(threadId, { operationKey: 'op-4', text: '' }, workbench()), { status: 400, code: 'invalid-text' });
+  assert.throws(() => service.message(threadId, { operationKey: 'op-4', text: '消息', extra: 1 }, workbench()), { status: 400, code: 'unknown-field' });
+  assert.throws(() => service.message(threadId, { text: '缺少操作键' }, workbench()), { status: 400, code: 'invalid-identifier' });
+  assert.throws(() => service.message('not-bound', { operationKey: 'op-5', text: '消息' }, workbench()), { status: 404, code: 'thread-not-found' });
+
+  const asked = await service.request(threadId, { operationKey: 'op-6', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent(SESSION_A));
+  assert.equal(asked.sequence, 3);
+  assert.match(asked.request.requestId, /^[0-9a-f-]{36}$/);
+  assert.equal(asked.request.target, null);
+  // 同键重试取回原请求及其请求 ID。
+  assert.deepEqual(await service.request(threadId, { operationKey: 'op-6', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent(SESSION_A)),
+    { ...asked, duplicate: true });
+  assert.throws(() => service.request(threadId, { operationKey: 'op-7', kind: 'choice', question: '缺少选项' }, agent(SESSION_A)), { status: 400, code: 'invalid-options' });
+  assert.throws(() => service.request(threadId, { operationKey: 'op-7', kind: 'choice', question: '重复选项', options: ['甲', '甲'] }, agent(SESSION_A)), { status: 400, code: 'invalid-options' });
+  assert.throws(() => service.request(threadId, { operationKey: 'op-7', kind: 'clarification', question: '带选项', options: ['甲'] }, agent(SESSION_A)), { status: 400, code: 'invalid-options' });
+  assert.throws(() => service.request(threadId, { operationKey: 'op-7', kind: 'approval', question: '种类错误' }, agent(SESSION_A)), { status: 400, code: 'invalid-kind' });
+  assert.throws(() => service.request(threadId, { operationKey: 'op-7', kind: 'clarification', question: '越权提问' }, workbench()), { status: 403, code: 'agent-required' });
+
+  const view = await service.view(threadId);
+  assert.deepEqual(view.events.map(event => [event.sequence, event.type, event.actor.role]), [
+    [1, 'message.recorded', 'user'], [2, 'message.recorded', 'agent'], [3, 'input.requested', 'agent'],
+  ]);
+  assert.equal('content' in view.events[0], false);
+  assert.equal(view.thread.readSequence, 0);
+  assert.equal(view.channel, 'workbench');
+  assert.deepEqual(view.requests.map(request => [request.stage, request.state]), [['open', 'open']]);
+});
+
+test('an answer is saved first, read by the bound session, then answered with a result', async t => {
+  const { service } = await fixture(t);
+  const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const { request } = await service.request(threadId, { operationKey: 'ask', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent(SESSION_A));
+  const answered = await service.answer(threadId, request.requestId, { operationKey: 'answer-1', answer: { option: '复用原结果' } }, workbench());
+  assert.equal(answered.type, 'input.resolved');
+  assert.deepEqual(answered.resolution, { requestId: request.requestId, requestSequence: 1, answer: { type: 'choice', option: '复用原结果' } });
+
+  const stage = async () => (await service.view(threadId)).requests[0];
+  let current = await stage();
+  assert.equal(current.stage, 'saved');
+  assert.deepEqual([current.state, current.answer, current.result], ['resolved', { type: 'choice', option: '复用原结果' }, null]);
+  assert.equal((await service.threads({ session: SESSION_A }))[0].unread, 1);
+
+  await service.confirmRead(threadId, answered.sequence, agent(SESSION_A));
+  current = await stage();
+  assert.equal(current.stage, 'read');
+  assert.equal((await service.threads({ session: SESSION_A }))[0].unread, 0);
+
+  const result = await service.message(threadId, { operationKey: 'result', text: '已按原结果处理。', replyTo: answered.sequence }, agent(SESSION_A));
+  current = await stage();
+  assert.equal(current.stage, 'result');
+  assert.deepEqual(current.result, { sequence: result.sequence });
+
+  // 已答复后：同键重试取回原回执，冲突答复不能再次终结。
+  assert.equal((await service.answer(threadId, request.requestId, { operationKey: 'answer-1', answer: { option: '复用原结果' } }, workbench())).duplicate, true);
+  assert.throws(() => service.answer(threadId, request.requestId, { operationKey: 'answer-2', answer: { option: '重新执行' } }, workbench()),
+    { status: 409, code: 'request-not-open', state: 'resolved' });
+  assert.throws(() => service.answer(threadId, request.requestId, { operationKey: 'answer-3', answer: { option: '不存在的选项' } }, workbench()), { status: 400, code: 'invalid-answer' });
+  assert.throws(() => service.answer(threadId, 'missing-request', { operationKey: 'answer-4', answer: { option: '复用原结果' } }, workbench()), { status: 404, code: 'request-not-found' });
+  assert.equal((await service.view(threadId)).events.length, 3);
+
+  const { request: text } = await service.request(threadId, { operationKey: 'ask-2', kind: 'clarification', question: '超时阈值设为多少秒？' }, agent(SESSION_A));
+  const textAnswer = await service.answer(threadId, text.requestId, { operationKey: 'answer-5', answer: { text: ' 30 秒。 ' } }, workbench());
+  assert.deepEqual(textAnswer.resolution.answer, { type: 'text', text: '30 秒。' });
+  assert.deepEqual(textAnswer.actor, { role: 'user', entry: 'workbench' });
+  assert.throws(() => service.answer(threadId, text.requestId, { operationKey: 'answer-6', answer: { option: '30 秒' } }, workbench()), { status: 400, code: 'invalid-answer' });
+});
+
+test('a channel switch rejects new writes from the old entry inside the write transaction', async t => {
+  const { service, channel } = await fixture(t);
+  const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const accepted = await service.message(threadId, { operationKey: 'before', text: '切换前的消息' }, workbench());
+  await channel(false);
+  assert.equal((await service.service()).channel, 'main-agent');
+  assert.throws(() => service.message(threadId, { operationKey: 'after', text: '切换后的消息' }, workbench()), { status: 409, code: 'channel-changed', channel: 'main-agent' });
+  // 已受理的同键重试不受切换影响，仍取回原回执。
+  assert.equal((await service.message(threadId, { operationKey: 'before', text: '切换前的消息' }, workbench())).duplicate, true);
+  const inSession = await service.message(threadId, { operationKey: 'in-session', text: '主会话里的消息' }, mainAgent());
+  assert.equal(inSession.actor.entry, 'main-agent');
+  // 任务主 Agent 发消息与提问不受入口切换影响。
+  await service.message(threadId, { operationKey: 'agent', text: '仍在绑定会话中回复' }, agent(SESSION_A));
+  const { request } = await service.request(threadId, { operationKey: 'ask', kind: 'clarification', question: '阈值？' }, agent(SESSION_A));
+  assert.throws(() => service.answer(threadId, request.requestId, { operationKey: 'answer', answer: { text: '30 秒' } }, workbench()), { status: 409, code: 'channel-changed' });
+  const answered = await service.answer(threadId, request.requestId, { operationKey: 'answer', answer: { text: '30 秒' } }, mainAgent());
+  assert.equal(answered.sequence, 5);
+
+  await channel(true);
+  assert.throws(() => service.message(threadId, { operationKey: 'later', text: '切回工作台后主会话入口的写入' }, mainAgent()), { status: 409, code: 'channel-changed', channel: 'workbench' });
+  // 旧工作台页面仍可回读原记录。
+  assert.deepEqual((await service.view(threadId)).events.map(event => [event.sequence, event.actor.role, event.actor.entry ?? event.actor.session]), [
+    [1, 'user', 'workbench'], [2, 'user', 'main-agent'], [3, 'agent', SESSION_A], [4, 'agent', SESSION_A], [5, 'user', 'main-agent'],
+  ]);
+});
+
+test('two subjects in one repository consume only their own answers and reject other sessions', async t => {
+  const { service, store } = await fixture(t);
+  const issue = (await service.bind({ repository: REPO, issue: 7, session: SESSION_A })).threadId;
+  const task = (await service.bind({ repository: REPO, task: 'retry-config', session: SESSION_B })).threadId;
+  const requestA = (await service.request(issue, { operationKey: 'a', kind: 'clarification', question: '工单的疑问' }, agent(SESSION_A))).request;
+  const requestB = (await service.request(task, { operationKey: 'b', kind: 'clarification', question: '任务的疑问' }, agent(SESSION_B))).request;
+
+  const answer = await service.answer(issue, requestA.requestId, { operationKey: 'answer-a', answer: { text: '工单的答复' } }, workbench());
+  // 只有事项 A 的主会话有待读事件；事项 B 的请求仍待答。
+  const forA = await service.events(issue, { after: 0 });
+  assert.deepEqual(forA.events.filter(event => event.actor.role !== 'agent').map(event => event.sequence), [answer.sequence]);
+  assert.deepEqual(forA.openRequests, []);
+  const forB = await service.events(task, { after: 0 });
+  assert.deepEqual(forB.events.map(event => event.type), ['input.requested']);
+  assert.deepEqual(forB.openRequests.map(request => request.requestId), [requestB.requestId]);
+  assert.deepEqual((await service.threads({ session: SESSION_B })).map(row => [row.threadId, row.openRequests, row.unread]), [[task, 1, 0]]);
+
+  // 错误事项：B 的请求拿到 A 的线程上作答被拒，两侧都不变。
+  assert.throws(() => service.answer(issue, requestB.requestId, { operationKey: 'wrong', answer: { text: '越权' } }, workbench()), { status: 404, code: 'request-not-found' });
+  assert.throws(() => service.answer(task, requestA.requestId, { operationKey: 'wrong', answer: { text: '越权' } }, workbench()), { status: 404, code: 'request-not-found' });
+  // 错误主会话：B 与无关会话不能在 A 上写、读回确认或关闭。
+  for (const session of [SESSION_B, OUTSIDER]) {
+    assert.throws(() => service.message(issue, { operationKey: `m-${session}`, text: '冒名消息' }, agent(session)), { status: 403, code: 'wrong-session' });
+    assert.throws(() => service.request(issue, { operationKey: `r-${session}`, kind: 'clarification', question: '冒名提问' }, agent(session)), { status: 403, code: 'wrong-session' });
+    assert.throws(() => service.close(issue, requestA.requestId, { operationKey: `c-${session}`, reason: 'withdrawn' }, agent(session)), { status: 403, code: 'wrong-session' });
+    assert.throws(() => service.confirmRead(issue, answer.sequence, agent(session)), { status: 403, code: 'wrong-session' });
+  }
+  assert.throws(() => service.confirmRead(issue, answer.sequence, workbench()), { status: 403, code: 'agent-required' });
+  assert.throws(() => service.confirmRead(issue, answer.sequence, null), { status: 403, code: 'agent-required' });
+  assert.throws(() => service.message(issue, { operationKey: 'anon', text: '无身份写入' }, null), { status: 403, code: 'role-required' });
+  // 带身份读取别人的对话同样被拒；不带身份的读取限于已登记仓库，供工作台与只读接入方使用。
+  for (const session of [SESSION_B, OUTSIDER]) {
+    assert.throws(() => service.view(issue, agent(session)), { status: 403, code: 'wrong-session' });
+    assert.throws(() => service.events(issue, { after: 0 }, agent(session)), { status: 403, code: 'wrong-session' });
+    assert.throws(() => service.threads({ session: SESSION_A }, agent(session)), { status: 403, code: 'wrong-session' });
+  }
+  assert.throws(() => service.threads({ repository: REPO }, agent(SESSION_B)), { status: 403, code: 'wrong-session' });
+  assert.equal((await service.view(issue, agent(SESSION_A))).events.length, 2);
+  assert.equal((await service.threads({ session: SESSION_B }, agent(SESSION_B))).length, 1);
+  const view = await service.view(issue);
+  assert.equal(view.events.length, 2);
+  assert.equal(view.thread.readSequence, 0);
+  assert.equal(view.requests[0].state, 'resolved');
+
+  // 读点只向前移动，且不超出最新事件。
+  assert.throws(() => service.confirmRead(issue, 5, agent(SESSION_A)), { status: 409, code: 'invalid-read-position' });
+  assert.deepEqual(await service.confirmRead(issue, answer.sequence, agent(SESSION_A)), { threadId: issue, readSequence: 2 });
+  assert.deepEqual(await service.confirmRead(issue, 2, agent(SESSION_A)), { threadId: issue, readSequence: 2 });
+  assert.throws(() => service.confirmRead(issue, 1, agent(SESSION_A)), { status: 409, code: 'invalid-read-position' });
+
+  // 无授权仓库：登记退出后，原线程的读写与已读确认都被拒绝。
+  store.put({ profile: { repository: REPO }, state: 'removed' });
+  assert.throws(() => service.view(issue), { status: 403, code: 'repository-not-registered' });
+  assert.throws(() => service.events(issue, { after: 0 }), { status: 403, code: 'repository-not-registered' });
+  assert.throws(() => service.message(issue, { operationKey: 'gone', text: '退出后' }, workbench()), { status: 403, code: 'repository-not-registered' });
+  assert.throws(() => service.confirmRead(issue, 2, agent(SESSION_A)), { status: 403, code: 'repository-not-registered' });
+});
+
+test('closing records the reason and a settled request cannot be terminated again', async t => {
+  const { service, store } = await fixture(t);
+  const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const ask = (key, extra = {}) => service.request(threadId, { operationKey: key, kind: 'clarification', question: `问题 ${key}`, ...extra }, agent(SESSION_A));
+  const state = async () => (await service.view(threadId)).requests.map(request => request.state);
+
+  const withdrawn = await ask('withdrawn');
+  const closed = await service.close(threadId, withdrawn.request.requestId, { operationKey: 'close-1', reason: 'withdrawn', detail: '用户已在会话里说明' }, agent(SESSION_A));
+  assert.deepEqual(closed.closure, { requestId: withdrawn.request.requestId, requestSequence: 1, reason: 'withdrawn', replacement: null, detail: '用户已在会话里说明' });
+  assert.throws(() => service.answer(threadId, withdrawn.request.requestId, { operationKey: 'late', answer: { text: '过期答复' } }, workbench()),
+    { status: 409, code: 'request-not-open', state: 'closed' });
+  assert.throws(() => service.close(threadId, withdrawn.request.requestId, { operationKey: 'close-2', reason: 'withdrawn' }, agent(SESSION_A)), { status: 409, code: 'request-not-open' });
+  assert.equal((await service.close(threadId, withdrawn.request.requestId, { operationKey: 'close-1', reason: 'withdrawn', detail: '用户已在会话里说明' }, agent(SESSION_A))).duplicate, true);
+
+  const old = await ask('old');
+  const replacement = await ask('new');
+  const replaced = await service.close(threadId, old.request.requestId, { operationKey: 'close-3', reason: 'replaced', replacement: replacement.request.requestId }, agent(SESSION_A));
+  assert.equal(replaced.closure.replacement, replacement.request.requestId);
+  assert.throws(() => service.close(threadId, replacement.request.requestId, { operationKey: 'close-4', reason: 'replaced', replacement: 'missing' }, agent(SESSION_A)), { status: 422, code: 'replacement-not-found' });
+  assert.throws(() => service.close(threadId, replacement.request.requestId, { operationKey: 'close-4', reason: 'withdrawn', replacement: old.request.requestId }, agent(SESSION_A)), { status: 400, code: 'invalid-replacement' });
+  assert.throws(() => service.close(threadId, replacement.request.requestId, { operationKey: 'close-4', reason: 'cancelled' }, agent(SESSION_A)), { status: 400, code: 'invalid-reason' });
+  assert.deepEqual(await state(), ['closed', 'closed', 'open']);
+
+  // 目标失效：请求固定的工单定稿决定被新决定取代后，答复不受理并留下关闭原因。
+  store.putIssueApprovalDecision(approval('approve-1', 'a'), null);
+  const targeted = await service.request(threadId, { operationKey: 'targeted', kind: 'choice', question: '同意这份定稿吗？', options: ['同意', '不同意'], target: { kind: 'issue-approval', id: 'approve-1' } }, agent(SESSION_A));
+  assert.deepEqual(targeted.request.target, { kind: 'issue-approval', id: 'approve-1', revision: 'a'.repeat(64) });
+  store.putIssueApprovalDecision(approval('approve-2', 'c'), 'approve-1');
+  assert.throws(() => service.answer(threadId, targeted.request.requestId, { operationKey: 'stale', answer: { option: '同意' } }, workbench()), error => {
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'target-invalid');
+    assert.equal(error.closure.type, 'input.closed');
+    return true;
+  });
+  const request = (await service.view(threadId)).requests.find(item => item.requestId === targeted.request.requestId);
+  assert.equal(request.state, 'closed');
+  assert.equal(request.stage, 'closed');
+  assert.deepEqual([request.closure.reason, request.closure.actor.role], ['target-invalid', 'control']);
+  assert.match(request.closure.detail, /未受理/);
+  assert.throws(() => service.answer(threadId, targeted.request.requestId, { operationKey: 'stale-again', answer: { option: '同意' } }, workbench()), { status: 409, code: 'request-not-open' });
+  assert.throws(() => service.request(threadId, { operationKey: 'bad-target', kind: 'clarification', question: '引用不存在', target: { kind: 'issue-approval', id: 'missing' } }, agent(SESSION_A)), { status: 422, code: 'reference-not-found' });
+
+  // 按游标补读：只返回游标之后的事件，待答清单与游标无关。
+  const all = await service.events(threadId, { after: 0 });
+  assert.deepEqual(all.events.map(event => [event.sequence, event.type]), [[1, 'input.requested'], [2, 'input.closed'], [3, 'input.requested'],
+    [4, 'input.requested'], [5, 'input.closed'], [6, 'input.requested'], [7, 'input.closed']]);
+  assert.equal(all.lastSequence, 7);
+  assert.deepEqual((await service.events(threadId, { after: 4 })).events.map(event => event.sequence), [5, 6, 7]);
+  assert.deepEqual((await service.events(threadId, { after: 7 })).events, []);
+  assert.deepEqual((await service.events(threadId, { after: 4 })).openRequests.map(item => item.requestId), [replacement.request.requestId]);
+  assert.throws(() => service.events(threadId, { after: -1 }), { status: 400, code: 'invalid-sequence' });
+  assert.throws(() => service.events(threadId, { after: 1.5 }), { status: 400, code: 'invalid-sequence' });
+});
+
+test('communication only records facts and references resolve to the original business decisions', async t => {
+  const { service, store } = await fixture(t);
+  store.putIssueApprovalDecision(approval('approve-2', 'c'), null);
+  store.putInvestigationDecision({ decisionId: 'inv-1', revision: 'b'.repeat(64),
+    binding: { repository: REPO, topic: 'retry', epoch: 1, scope: { objective: '核对重试' } } });
+  store.putInvestigationDecision({ decisionId: 'inv-other', revision: 'd'.repeat(64),
+    binding: { repository: 'acme/other', topic: 'x', epoch: 1, scope: { objective: '别仓' } } });
+  const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const decisions = () => [store.investigationDecisions(), store.issueApprovalDecision('approve-2')];
+
+  // 普通消息里的“同意”和对澄清的答复只形成沟通事实，不写任何业务决定。
+  const before = decisions();
+  await service.message(threadId, { operationKey: 'say', text: '同意批准调查 inv-1，也同意定稿 approve-2。' }, workbench());
+  const { request } = await service.request(threadId, { operationKey: 'ask', kind: 'choice', question: '可以调查吗？', options: ['可以', '不可以'] }, agent(SESSION_A));
+  await service.answer(threadId, request.requestId, { operationKey: 'answer', answer: { option: '可以' } }, workbench());
+  assert.deepEqual(decisions(), before);
+
+  const result = await service.message(threadId, {
+    operationKey: 'result', text: '定稿批准已登记，调查待批准。',
+    replyTo: 3, references: [{ kind: 'issue-approval', id: 'approve-2' }, { kind: 'investigation-decision', id: 'inv-1' }],
+  }, agent(SESSION_A));
+  assert.deepEqual(result.message.references, [
+    { kind: 'issue-approval', id: 'approve-2', revision: 'c'.repeat(64) },
+    { kind: 'investigation-decision', id: 'inv-1', revision: 'b'.repeat(64) },
+  ]);
+  let view = await service.view(threadId);
+  assert.deepEqual(view.references, {
+    'issue-approval:approve-2': { kind: 'issue-approval', id: 'approve-2', revision: 'c'.repeat(64), status: 'current', summary: { issue: 7, status: 'current' } },
+    'investigation-decision:inv-1': { kind: 'investigation-decision', id: 'inv-1', revision: 'b'.repeat(64), status: 'current',
+      summary: { topic: 'retry', objective: '核对重试', status: 'pending', decidedAt: null } },
+  });
+  // 别仓的决定与不存在的决定不能被引用。
+  assert.throws(() => service.message(threadId, { operationKey: 'x1', text: '别仓', references: [{ kind: 'investigation-decision', id: 'inv-other' }] }, agent(SESSION_A)), { status: 422, code: 'reference-not-found' });
+  assert.throws(() => service.message(threadId, { operationKey: 'x2', text: '不存在', references: [{ kind: 'pr', id: '12' }] }, agent(SESSION_A)), { status: 400, code: 'invalid-reference' });
+
+  // 原决定推进后，引用与目标显示为已被取代，待答请求随之失效。
+  store.putInvestigationDecision({ ...store.investigationDecision('inv-1'), source: { type: 'operator-workbench' }, decidedAt: '2026-11-28T01:00:00.000Z' });
+  store.putIssueApprovalDecision(approval('approve-3', 'e'), 'approve-2');
+  view = await service.view(threadId);
+  assert.equal(view.references['investigation-decision:inv-1'].status, 'superseded');
+  assert.equal(view.references['investigation-decision:inv-1'].summary.status, 'approved');
+  assert.equal(view.references['issue-approval:approve-2'].status, 'superseded');
+});
+
+test('the session context lists what was read back, the open requests and the entry-specific commands', () => {
+  const thread = { threadId: 'issue-7-abc', repository: REPO, issue: 7, task: null };
+  const answer = { sequence: 4, type: 'input.resolved', actor: user('workbench'),
+    resolution: { requestId: 'req-1', requestSequence: 3, answer: { type: 'text', text: '用 30 秒。' } } };
+  const open = { requestId: 'req-2', sequence: 5, question: '缓存 TTL 多长？' };
+  const workbenchContext = buildCommunicationContext({ thread, channel: 'workbench', controlRoot: '/opt/control', readSequence: 4, pending: [answer], openRequests: [open] });
+  assert.match(workbenchContext, /\[xieshu:communication:active repo=acme\/demo thread=issue-7-abc\]/);
+  assert.match(workbenchContext, /本会话是事项 `acme\/demo#7` 的任务主 Agent/);
+  assert.match(workbenchContext, /- 事件 #4 用户答复了请求 `req-1`（事件 #3）：用 30 秒。/);
+  assert.match(workbenchContext, /仍在待答的请求：\n- `req-2`（事件 #5）：缓存 TTL 多长？/);
+  assert.match(workbenchContext, /当前入口：工作台管控已开启。/);
+  assert.match(workbenchContext, /npm --prefix '\/opt\/control' run --silent project -- communication message acme\/demo --issue 7 --reply-to <所答复事件的序号> --text <结果>/);
+  assert.doesNotMatch(workbenchContext, /communication answer/);
+
+  const mainAgentContext = buildCommunicationContext({ thread, channel: 'main-agent', readSequence: 5, pending: [], openRequests: [open] });
+  assert.match(mainAgentContext, /当前入口：工作台管控已关闭。/);
+  assert.match(mainAgentContext, /communication answer acme\/demo --issue 7 --request <请求 ID> --text <用户的答复>/);
+  assert.equal(buildCommunicationContext({ thread, channel: 'workbench', readSequence: 5, pending: [], openRequests: [open] }), '');
+  const taskThread = buildCommunicationContext({ thread: { threadId: 'retry', repository: REPO, issue: null, task: 'retry' }, channel: 'main-agent',
+    pending: [{ sequence: 2, type: 'message.recorded', actor: user('main-agent'), message: { text: 'x'.repeat(2100), replyTo: 1 } }], openRequests: [] });
+  assert.match(taskThread, /acme\/demo 任务 retry/);
+  assert.match(taskThread, /用户消息（回复事件 #1），来自主 Agent 会话：x{2000}…（全文见 communication show）/);
+  const closed = buildCommunicationContext({ thread, channel: 'workbench', pending: [{ sequence: 2, type: 'input.closed', actor: { role: 'control' },
+    closure: { requestId: 'req-9', reason: 'target-invalid', replacement: null, detail: '已失效' } }], openRequests: [] });
+  assert.match(closed, /- 事件 #2 请求 `req-9` 已关闭（固定的正式记录已失效）：已失效/);
+});
+
+test('the projection keeps the first terminal result and reports the delivery stage', () => {
+  const events = [
+    { sequence: 1, type: 'input.requested', actor: agent('s'), request: { requestId: 'r1', kind: 'clarification', question: 'q', options: [], target: null } },
+    { sequence: 2, type: 'input.resolved', actor: user('workbench'), resolution: { requestId: 'r1', requestSequence: 1, answer: { type: 'text', text: 'a' } } },
+    { sequence: 3, type: 'input.closed', actor: agent('s'), closure: { requestId: 'r1', requestSequence: 1, reason: 'withdrawn', replacement: null, detail: '' } },
+    { sequence: 4, type: 'input.requested', actor: agent('s'), request: { requestId: 'r2', kind: 'choice', question: 'q2', options: ['甲', '乙'], target: null } },
+    { sequence: 5, type: 'message.recorded', actor: agent('s'), message: { text: '结果', replyTo: 2, references: [] } },
+  ];
+  const projection = projectCommunication(events, { readSequence: 1 });
+  // 已答复之后的关闭事件不改变首次终结结果；带 replyTo 的主 Agent 消息是它的结果。
+  assert.deepEqual(projection.requests.map(request => [request.state, requestStage(request, 1)]), [['resolved', 'result'], ['open', 'open']]);
+  assert.deepEqual(projection.requests[0].result, { sequence: 5 });
+  assert.deepEqual(projection.pending.map(event => event.sequence), [2]);
+  assert.equal(projection.lastSequence, 5);
+  assert.deepEqual(projectCommunication(events, { readSequence: 2 }).pending, []);
+  const [answered] = projectCommunication(events.slice(0, 2)).requests;
+  assert.equal(requestStage(answered, 1), 'saved');
+  assert.equal(requestStage(answered, 2), 'read');
+  assert.deepEqual(projectCommunication([]), { requests: [], lastSequence: 0, pending: [] });
+  assert.equal(requestStage({ state: 'closed' }, 5), 'closed');
+
+  assert.deepEqual(normalizeAnswer({ text: ' 可以 ' }, { kind: 'clarification' }), { type: 'text', text: '可以' });
+  assert.throws(() => normalizeAnswer({ text: 'x' }, { kind: 'choice', options: ['甲'] }), { status: 400, code: 'invalid-answer' });
+  assert.throws(() => normalizeMessage({ text: 'x', replyTo: 0 }), { status: 400, code: 'invalid-sequence' });
+  assert.throws(() => normalizeRequest({ kind: 'choice', question: 'q', options: ['甲'] }), { status: 400 });
+  assert.deepEqual(communicationThreadId('Acme/Demo', { issue: 3 }), { threadId: issueTaskId('acme/demo', 3), repository: 'acme/demo', issue: 3, task: null });
+  assert.throws(() => communicationThreadId(REPO, {}), { status: 400, code: 'invalid-subject' });
+});
+
+test('hook outputs from both sources merge under each agent protocol', () => {
+  const claude = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: '甲' } };
+  const extra = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: '乙' } };
+  assert.deepEqual(mergeHookOutput(claude, extra), { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: '甲\n\n乙' } });
+  assert.deepEqual(mergeHookOutput({}, extra), extra);
+  assert.deepEqual(mergeHookOutput(claude, {}), claude);
+  assert.deepEqual(mergeHookOutput({}, {}), {});
+  const steps = { injectSteps: [{ systemMessage: { systemMessage: '乙' } }] };
+  assert.deepEqual(mergeHookOutput({ injectSteps: [{ systemMessage: { systemMessage: '甲' } }] }, steps),
+    { injectSteps: [{ systemMessage: { systemMessage: '甲' } }, { systemMessage: { systemMessage: '乙' } }] });
+});

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>任务对话 · 协枢工作台</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="communication.css">
+<!-- workbench-navigation:communication -->
+</head>
+<body>
+<div class="wb-main communication">
+  <header class="wb-head">
+    <div>
+      <h1>任务对话</h1>
+      <p>与各事项的任务主 Agent 往来的消息和待答问题。答复保存后，由原会话在运行或恢复时读回，并在同一对话里回传结果。</p>
+    </div>
+    <div class="wb-actions">
+      <label class="repository-picker">仓库
+        <select id="repository-select" aria-label="选择仓库"></select>
+      </label>
+      <span class="pill" id="channel-pill">加载中…</span>
+      <button class="btn" id="refresh" type="button">刷新</button>
+    </div>
+  </header>
+
+  <p id="channel-notice" class="feedback" role="status" hidden></p>
+  <p id="feedback" class="feedback" role="status" aria-live="polite" hidden></p>
+
+  <div class="cols">
+    <aside class="card col-list" aria-label="事项对话">
+      <div class="card-h"><h2>事项 <span class="count" id="thread-count"></span></h2></div>
+      <div class="scroll"><ul id="thread-list" class="thread-list"></ul></div>
+      <p id="thread-empty" class="empty-state" hidden></p>
+    </aside>
+    <section id="thread" class="card thread" aria-labelledby="thread-title" hidden>
+      <div class="card-h">
+        <div>
+          <h2 id="thread-title"></h2>
+          <p id="thread-meta" class="hint"></p>
+        </div>
+      </div>
+      <ol id="timeline" class="timeline"></ol>
+      <form id="composer" class="composer">
+        <textarea id="message-text" class="field" rows="2" maxlength="20000" aria-label="消息" placeholder="给任务主 Agent 留言"></textarea>
+        <button class="btn primary" id="send" type="submit">发送</button>
+      </form>
+    </section>
+  </div>
+</div>
+<script type="module" src="communication.js"></script>
+</body>
+</html>

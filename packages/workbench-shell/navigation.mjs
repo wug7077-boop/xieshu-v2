@@ -44,6 +44,11 @@ export const entries = {
     label: '调查审批',
     path: '<path d="M5 3h14v18H5zM8 8h8M8 12h8m-8 5 2 2 4-4"/>',
   },
+  communication: {
+    href: '/xieshu/communication/',
+    label: '任务对话',
+    path: '<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/>',
+  },
   ci: {
     href: '/xieshu/ci/',
     label: 'CI 全景',
