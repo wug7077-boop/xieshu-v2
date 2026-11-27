@@ -109,17 +109,21 @@ function usableSnapshot(value) {
 }
 
 async function observe(fixture) {
-  const { target, gitDir, common, directory, file, pushFile, policyFile, tokenFile, policy, identity, git } = fixture;
-  const entries = await git(target, ['config', '--null', '--worktree', '--get-all', 'core.hooksPath'], { missing: true });
+  const { target, gitDir, common, directory, file, pushFile, policyFile, tokenFile, policy, identity, git, projected } = fixture;
+  const configFile = path.join(gitDir, 'config.worktree');
+  const worktreeConfig = projected ? ['--file', configFile, '--includes'] : ['--worktree'];
+  const entries = await git(target, ['config', '--null', ...worktreeConfig, '--get-all', 'core.hooksPath'], { missing: true });
   const local = entries?.split('\0').slice(0, -1) ?? [];
   const paths = await git(target, ['config', '--null', '--get-all', 'core.hooksPath'], { missing: true });
   const configuredPaths = paths?.split('\0').slice(0, -1) ?? [];
+  if (projected) configuredPaths.push(...local);
   const configured = await git(target, ['config', '--show-scope', '--show-origin', '--get', 'core.hooksPath'], { missing: true });
   const settings = {};
   for (const key of [...Object.values(ruleKeys), ...Object.values(identityKeys), baseShaKey]) {
-    settings[key] = await git(target, ['config', '--worktree', '--get', key], { missing: true });
+    settings[key] = await git(target, ['config', ...worktreeConfig, '--get', key], { missing: true });
   }
-  const hooksPath = await git(target, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
+  const hooksPath = (projected && local.at(-1)) ||
+    await git(target, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
   const commit = await readScript(file);
   const push = await readScript(pushFile);
   const policyInfo = await ifPresent(() => lstat(policyFile));
@@ -169,10 +173,16 @@ async function observe(fixture) {
   return {
     status: {
       worktree: target, check: checkId, intended, effective,
-      configFile: path.join(gitDir, 'config.worktree'),
+      configFile,
       managedHookFile: file, managedPolicyFile: policyFile,
       hooksPath, hooksPathSetting: configured ?? null, existingHooks,
       canEnable: !conflict && !foreign,
+      installation: {
+        conflict: conflict || foreign,
+        managed: local.includes(directory) || Object.values(settings).some(value => value !== undefined) ||
+          commit.kind !== undefined || push.kind !== undefined,
+        current: commit.current && push.current,
+      },
       ...(bound && {pathPolicy: {version: bound.version, taskId: bound.taskId}}),
       identity: owner.workflowId === undefined ? null : owner,
       rules: { [checkId]: { intended, effective }, [pushId]: { intended: pushIntended, effective: pushEffective } },
@@ -271,7 +281,7 @@ function resolveIdentity(identity, policy) {
  * preserve 供派工重入使用：已设置的规则保留操作员切换后的状态。
  */
 export async function precommitGate(action, { target, expectedGitDir, expectedCommon, policy, identity, rules: requested,
-  preserve, baseSha }, git) {
+  preserve, baseSha, assumeWorktreeConfig }, git) {
   if (!actions.has(action)) throw new Error('未知提交前检查操作');
   const toggles = action === 'enable' || action === 'disable';
   const selected = requested ?? (toggles ? [checkId] : []);
@@ -288,7 +298,8 @@ export async function precommitGate(action, { target, expectedGitDir, expectedCo
     throw new Error('目标与已绑定的 Git linked worktree 不符');
   }
   const extension = await git(target, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {missing:true});
-  if (extension !== 'true') {
+  const projected = extension !== 'true' && action === 'status' && assumeWorktreeConfig;
+  if (extension !== 'true' && !projected) {
     if (action !== 'status') throw refusal('worktree-config-disabled', extensionReason);
     const off = { intended: 'uninstalled', effective: 'unavailable' };
     return { worktree: target, check: checkId, ...off, reason: extensionReason,
@@ -304,8 +315,8 @@ export async function precommitGate(action, { target, expectedGitDir, expectedCo
     throw new Error('建树基准须为受管任务的完整 SHA');
   }
   const info = await ifPresent(() => lstat(directory));
-  if (info && !info.isDirectory()) throw new Error('门禁目录已被替换');
-  const location = { target, gitDir, common, directory, file, policy, identity: owner, baseSha, git,
+  if (info && !info.isDirectory()) throw refusal('hook-conflict', '门禁目录已被替换');
+  const location = { target, gitDir, common, directory, file, policy, identity: owner, baseSha, git, projected,
     pushFile: path.join(directory, files[pushId]),
     policyFile: path.join(directory, files.policy),
     tokenFile: path.join(directory, files.token) };

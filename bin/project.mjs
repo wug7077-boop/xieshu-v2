@@ -24,6 +24,7 @@ const usage = `项目管理
   npm run project -- status [owner/repo]
   npm run project -- repositories
   npm run project -- doctor <owner/repo>
+  npm run project -- injection status|plan|apply [<owner/repo> | --user] [--uninstall]
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
   npm run project -- issue-preview <owner/repo> <Issue 编号>
@@ -55,14 +56,14 @@ const usage = `项目管理
   npm run project -- clarification open|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
-  npm run project -- clarification-hooks status|install|uninstall <工作树根目录>
+  npm run project -- clarification-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
-  draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'},
+  draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -103,6 +104,13 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+async function doctor(project, repository, filename) {
+  const report = await project.doctor(repository);
+  const {projectInjection} = await import('../src/control/project-injection.mjs');
+  const injection = await projectInjection('status', {repository, filename, snapshot: report.project.health});
+  return {...report, injection, injectionWarnings: injection.items.filter(item => item.status !== 'pass')};
+}
+
 async function start(filename, project) {
   switch (action + ' ' + (action === 'plan' ? target : '')) {
     case 'plan onboard': {
@@ -131,7 +139,7 @@ async function start(filename, project) {
       return print(project.list(target));
     case 'doctor ':
       if (target) {
-        const report = await project.doctor(target);
+        const report = await doctor(project, target, filename);
         if (report.project.health.checks.some(isReadinessBlocker)) {
           process.exitCode = 1;
         }
@@ -149,7 +157,7 @@ async function start(filename, project) {
         while (!controller.signal.aborted) {
           for (const {project: row} of project.list(target)) {
             if (row.state === 'removed') continue;
-            try { print(await project.doctor(row.profile.repository)); }
+            try { print(await doctor(project, row.profile.repository, filename)); }
             catch (error) { print({repository: row.profile.repository, error: error.message}); }
           }
           await delay(seconds * 1000, undefined, {signal: controller.signal});
@@ -231,17 +239,26 @@ try {
     print(await clarificationApproval(target, third, JSON.parse(await readStdin())));
   }
   else if (action === 'clarification-hooks') {
-    if (positionals.length !== 3 || !['status', 'install', 'uninstall'].includes(target) || !third) {
+    if (positionals.length !== (values.user ? 2 : 3) || !['status', 'install', 'uninstall'].includes(target)) {
       throw new Error(usage);
     }
     const {manageClarificationHooks} = await import('../src/control/clarification-hook.mjs');
     const statePath = process.env.XIESHU_PROJECT_STATE || undefined;
-    print(manageClarificationHooks(target, third, {statePath}));
+    print(manageClarificationHooks(target, third, {statePath, user: values.user, env: process.env}));
   }
   else if (action === 'stop-guard-hooks') {
     if (positionals.length > (values.user ? 2 : 3)) throw new Error(usage);
     const {manageStopGuardHooks} = await import('../src/control/stop-guard-hook.mjs');
-    print(manageStopGuardHooks(target, third ?? process.cwd(), {user: values.user, statePath: process.env.XIESHU_PROJECT_STATE}));
+    print(manageStopGuardHooks(target, third ?? process.cwd(), {
+      user: values.user, statePath: process.env.XIESHU_PROJECT_STATE, env: process.env,
+    }));
+  }
+  else if (action === 'injection') {
+    if (positionals.length !== (values.user ? 2 : 3) || (!values.user && !isValidRepository(third))) throw new Error(usage);
+    const {projectInjection} = await import('../src/control/project-injection.mjs');
+    const result = await projectInjection(target, {repository: third, user: values.user, uninstall: values.uninstall});
+    print(result);
+    if (target === 'apply' && (result.blockers.length || result.results.some(item => item.status === 'failed'))) process.exitCode = 1;
   }
   else if (action === 'flow-plugins') {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {

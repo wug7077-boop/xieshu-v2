@@ -7,11 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { dispatchWorktreeHooks } from '../src/control/project-precommit.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { precommitGate } from '../src/control/precommit-gate.mjs';
+import { manageStopGuardHooks, planStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
 } from '../src/domain/stop-guard-hook.mjs';
@@ -222,6 +224,28 @@ test('CLI silently skips unmanaged trees, disabled plugin, malformed input and u
   assert.equal(cli(f, payload(f, '')).output.decision, 'block');
 });
 
+test('Stop hook quietly skips bound worktrees with removed or missing registrations', t => {
+  const f = fixture(t);
+  f.bind();
+  const assertReadOnlyAllow = () => {
+    const registryBefore = readFileSync(f.filename);
+    const registryTime = statSync(f.filename).mtimeMs;
+    assert.deepEqual(cli(f, payload(f, '未交卷')), { output: {}, stderr: '' });
+    assert.equal(existsSync(path.join(f.gitDir, 'xieshu-stop-guard')), false);
+    assert.deepEqual(readFileSync(f.filename), registryBefore);
+    assert.equal(statSync(f.filename).mtimeMs, registryTime);
+  };
+
+  const store = openProjectStore(f.filename);
+  try { store.put({...store.get(repository), state: 'removed'}); }
+  finally { store.close(); }
+  assertReadOnlyAllow();
+  const database = new DatabaseSync(f.filename);
+  try { database.prepare('DELETE FROM projects WHERE repository=?').run(repository); }
+  finally { database.close(); }
+  assertReadOnlyAllow();
+});
+
 test('counter deduplicates the last blocked state, caps distinct attempts, and clears on completion', t => {
   const f = fixture(t);
   f.bind();
@@ -289,9 +313,8 @@ for (const [agent, configPath] of [
     const f = fixture(t);
     f.bind();
     const config = path.join(f.tree, configPath);
-    mkdirSync(path.dirname(config));
-    const localConfig = readFileSync(path.join(root, configPath), 'utf8');
-    writeFileSync(config, localConfig);
+    manageStopGuardHooks('install', f.tree, { statePath: f.filename, agents: [agent] });
+    const localConfig = readFileSync(config, 'utf8');
     const antigravity = agent === 'antigravity';
     const cwd = path.dirname(config);
     const transcriptPath = path.join(f.dir, 'transcript.json');
@@ -397,7 +420,9 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
     UserPromptSubmit: [{ hooks: [clarification] }] }, customConfig: true };
   const antigravity = { orca: { Stop: [orca] }, 'xieshu-clarification': { PreInvocation: [clarification] } };
   const cli = (...args) => JSON.parse(execFileSync(process.execPath, [projectScript, 'stop-guard-hooks', ...args],
-    { cwd: f.tree, encoding: 'utf8', env: { ...process.env, HOME: home, XIESHU_PROJECT_STATE: f.filename } }));
+    { cwd: f.tree, encoding: 'utf8', env: { ...process.env, HOME: home,
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
+      XIESHU_PROJECT_STATE: f.filename } }));
   for (const [target, scope, agyFile] of [[home, '--user', '.gemini/config/hooks.json'], [f.tree, f.tree, '.agents/hooks.json']]) {
     const files = new Map([['.claude/settings.json', grouped], ['.codex/hooks.json', grouped], [agyFile, antigravity]]);
     for (const [file, config] of files) {
@@ -436,4 +461,20 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
     assert.match(config, /xieshu-stop-guard-hook/);
     assert.ok(!config.includes(root));
   }
+});
+
+test('Stop installer plans and applies only the selected adapter', t => {
+  const f = fixture(t);
+  const options = { statePath: f.filename, controlRoot: root, agents: ['claude'] };
+
+  const plan = planStopGuardHooks('install', f.tree, options);
+  assert.equal(plan.agents.claude.change, 'install');
+  assert.deepEqual(Object.keys(plan.agents), ['claude']);
+  assert.equal(existsSync(path.join(f.tree, '.claude', 'settings.json')), false);
+
+  const applied = manageStopGuardHooks('install', f.tree, options);
+  assert.equal(applied.agents.claude.status, 'pass');
+  assert.deepEqual(Object.keys(applied.agents), ['claude']);
+  assert.equal(existsSync(path.join(f.tree, '.codex', 'hooks.json')), false);
+  assert.equal(existsSync(path.join(f.tree, '.agents', 'hooks.json')), false);
 });

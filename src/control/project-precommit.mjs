@@ -27,19 +27,16 @@ export async function projectPrecommit(registration, action, identity, run = com
   if (action === 'enable' && registration.state !== 'active') {
     throw new Error('项目已暂停，无法启用提交前检查');
   }
-  const {tree, resource} = await writerWorkspace(profile, identity, run);
-  const git = async (cwd, args, {missing = false} = {}) => {
-    try { return (await run('git', args, cwd)).replace(/\n$/, ''); }
-    catch (error) {
-      if (missing && error.code === 1 && !error.stderr) return undefined;
-      throw error;
-    }
-  };
-  return precommitGate(action, {
+  const {options, git} = await projectPrecommitTarget(registration, identity, run, readOperation);
+  return precommitGate(action, {...options, ...(rule && { rules: [rule] })}, git);
+}
+
+export async function projectPrecommitTarget(registration, identity, run, readOperation) {
+  const {tree, resource} = await writerWorkspace(registration.profile, identity, run);
+  return {tree, git: worktreeGit(run), options: {
     target: await realpath(tree.path), expectedGitDir: resource.gitDir,
     policy: worktreePathPolicy(registration, tree, readOperation),
-    ...(rule && { rules: [rule] }),
-  }, git);
+  }};
 }
 
 /** 查询或显式开启源仓的 extensions.worktreeConfig。派工只在该扩展已开启时挂载工作树钩子，从不代为开启。 */

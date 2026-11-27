@@ -237,6 +237,35 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
+### 受管项目注入
+
+从稳定的协枢控制树操作。若已有自定义登记库，在安装时设置同一个绝对 `XIESHU_PROJECT_STATE`。用户级 Hook 和启动器沿用该登记路径。
+
+```sh
+npm run --silent project -- injection status owner/repo
+npm run --silent project -- injection plan owner/repo
+npm run --silent project -- injection apply owner/repo
+```
+
+`status` 回读远端接入与 CI、项目配置和开关、受管工作树 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更和跳过原因。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。CI 和文档治理通过 PR 调整。
+
+默认安装开启源仓的工作树私有配置和三项本地防护开关，复用受管树 Git 钩子安装器，并补齐用户级入口。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook。同名文件或软链发生冲突时，可从清单定位。
+
+在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。三端可显式调用 `xieshu-flow` Skill。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
+
+```sh
+xieshu status
+xieshu doctor
+xieshu injection status
+xieshu clarification open my-topic
+xieshu issue-preview 96
+TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
+```
+
+项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、受管 Git 钩子和 Stop 三项开关，并清理可安全移除的托管项，保留共享底座、Git 私有配置扩展和原工单准入策略。重新注入会恢复三项开关。
+
+全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭三项开关且没有在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
+
 ### 文档治理检查与补齐
 
 用 `npm run workbench -- --profile document-governance` 单独启动治理页面；或用 `npm run workbench -- --project-admin --document-governance` 同时装配试验工作台、项目接入和文档治理。打开 `/xieshu/governance/`，选择已登记的仓库并点击「检查文档」。组合装配时也可从项目详情直接进入。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制。检查前附有协枢的共用治理规范，检查后使用该计划固定的规范，并填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。

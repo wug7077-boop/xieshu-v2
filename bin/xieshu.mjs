@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { command } from '../src/agents/native-orca.mjs';
+import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
+import { parseGitHubRemote } from '../src/domain/clarification-hook.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const usage = `在已登记项目的 Git 工作树中使用协枢
+  xieshu status | doctor
+  xieshu injection status | plan | apply [--uninstall] [--user]
+  xieshu clarification open|inventory|verify|history <主题>
+  xieshu clarification save|preview|record|agree|close <主题> <输入.json|->
+  xieshu clarification dispatch|status <主题> <决定 ID>
+  xieshu issue-preview <工单号>
+  xieshu task <工单号>`;
+const clarificationReads = ['open', 'inventory', 'verify', 'history'];
+const clarificationInputs = ['save', 'preview', 'record', 'agree', 'close'];
+const clarificationDecisions = ['dispatch', 'status'];
+const issueNumber = value => /^[1-9]\d*$/.test(value ?? '') && Number.isSafeInteger(Number(value));
+
+async function registeredFromDirectory() {
+  let origin;
+  try {
+    origin = await command('git', ['remote', 'get-url', 'origin'], process.cwd(), {timeout: 5000});
+  } catch {
+    throw new Error('请在已登记仓库的 Git 工作树内运行，当前目录没有可读的 Git origin');
+  }
+  const repository = parseGitHubRemote(origin);
+  if (!repository) throw new Error('当前 Git origin 须指向 GitHub 仓库');
+  const filename = await projectStorePath();
+  if (!existsSync(filename)) throw new Error('当前仓库尚未登记');
+  const store = openProjectStore(filename, {readOnly: true});
+  try {
+    const registration = store.get(repository);
+    if (!registration) throw new Error('当前仓库尚未登记');
+    if (registration.state === 'removed') throw new Error('当前仓库已退出协枢');
+    return registration.profile.repository;
+  } finally { store.close(); }
+}
+
+function run(script, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(root, 'bin', script), ...args], {
+      cwd: root, stdio: 'inherit',
+    });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => {
+      process.exitCode = code ?? 1;
+      if (signal) reject(new Error('协枢命令收到信号 ' + signal));
+      else resolve(code);
+    });
+  });
+}
+
+async function runTask(repository, issue) {
+  if (!process.env.TEMPORAL_ADDRESS) throw new Error('需要指定 TEMPORAL_ADDRESS');
+  const profile = (await command(process.execPath, [path.join(root, 'bin/project.mjs'), 'profile', repository], root)).trim();
+  if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
+  await run('run-task.mjs', ['--issue', issue, profile]);
+}
+
+async function main([action, ...args]) {
+  if (action === undefined || (['--help', '-h', 'help'].includes(action) && args.length === 0)) {
+    return console.log(usage);
+  }
+  if (action === 'injection') {
+    const [operation, ...flags] = args;
+    if (!['status', 'plan', 'apply'].includes(operation) || new Set(flags).size !== flags.length ||
+        flags.some(flag => !['--user', '--uninstall'].includes(flag)) ||
+        (operation === 'status' && flags.includes('--uninstall'))) throw new Error(usage);
+    const target = flags.includes('--user') ? [] : [await registeredFromDirectory()];
+    return run('project.mjs', [action, operation, ...target, ...flags]);
+  }
+  if (['status', 'doctor'].includes(action) && args.length === 0) {
+    return run('project.mjs', [action, await registeredFromDirectory()]);
+  }
+  if (action === 'issue-preview' && args.length === 1 && issueNumber(args[0])) {
+    return run('project.mjs', [action, await registeredFromDirectory(), args[0]]);
+  }
+  if (action === 'task') {
+    const issue = args[0] === '--issue' && args.length === 2 ? args[1] : args.length === 1 ? args[0] : undefined;
+    if (!issueNumber(issue)) throw new Error(usage);
+    return runTask(await registeredFromDirectory(), issue);
+  }
+  if (action === 'clarification') {
+    const [operation, topic, argument] = args;
+    if (!topic || topic.startsWith('-')) throw new Error(usage);
+    const projectArgs = [action, operation, await registeredFromDirectory(), topic];
+    if (clarificationReads.includes(operation) && args.length === 2) return run('project.mjs', projectArgs);
+    if (clarificationInputs.includes(operation) && args.length === 3) {
+      return run('project.mjs', [...projectArgs, argument === '-' ? argument : path.resolve(argument)]);
+    }
+    if (clarificationDecisions.includes(operation) && args.length === 3 && argument && !argument.startsWith('-')) {
+      return run('project.mjs', [...projectArgs, argument]);
+    }
+  }
+  throw new Error(usage);
+}
+
+try { await main(process.argv.slice(2)); }
+catch (error) {
+  console.error(error.cmd ? '协枢控制端命令执行失败，请核对项目登记' : error.message);
+  process.exitCode = 1;
+}

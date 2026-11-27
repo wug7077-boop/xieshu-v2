@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": xieshu-clarification-hook; if [ -n \"${CLAUDE_PROJECT_DIR-}\" ] && [ -f \"${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs\" ]; then node \"${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs\" --agent claude; elif [ -f ./bin/clarification-hook.mjs ]; then node ./bin/clarification-hook.mjs --agent claude; elif [ -f ../bin/clarification-hook.mjs ]; then node ../bin/clarification-hook.mjs --agent claude; else printf '{}\\n'; fi",
+            "command": ": xieshu-clarification-hook; root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); if [ -z \"$root\" ] && [ -n \"${CLAUDE_PROJECT_DIR-}\" ]; then root=$(git --no-optional-locks -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel 2>/dev/null); fi; if [ -n \"$root\" ] && [ -f \"$root/bin/clarification-hook.mjs\" ]; then node \"$root/bin/clarification-hook.mjs\" --agent claude || printf '%s\\n' '{}'; else printf '%s\\n' '{}'; fi",
             "timeout": 10
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": xieshu-stop-guard-hook; root=\"${CLAUDE_PROJECT_DIR-}\"; if [ -z \"$root\" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n \"$root\" ] && [ -f \"$root/bin/stop-guard-hook.mjs\" ]; then node \"$root/bin/stop-guard-hook.mjs\" --agent claude || printf '%s\\n' '{}'; else printf '%s\\n' '{}'; fi",
+            "command": ": xieshu-stop-guard-hook; root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); if [ -z \"$root\" ] && [ -n \"${CLAUDE_PROJECT_DIR-}\" ]; then root=$(git --no-optional-locks -C \"$CLAUDE_PROJECT_DIR\" rev-parse --show-toplevel 2>/dev/null); fi; if [ -n \"$root\" ] && [ -f \"$root/bin/stop-guard-hook.mjs\" ]; then node \"$root/bin/stop-guard-hook.mjs\" --agent claude || printf '%s\\n' '{}'; else printf '%s\\n' '{}'; fi",
             "timeout": 10
           }
         ]

@@ -58,6 +58,17 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         throw error;
       }
     },
+    async transactionAsync(action) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await action();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     get: repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo))),
     projects: () => db.prepare('SELECT data FROM projects ORDER BY repository').all().map(decode),
     put(project) {

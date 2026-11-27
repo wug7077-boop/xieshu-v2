@@ -15,12 +15,14 @@ try {
     strict: false,
     options: {
       agent: { type: 'string' },
+      scope: { type: 'string' },
     },
   });
   const stdinText = await readStdin();
   const { output } = runClarificationHook({
     stdinText,
     agent: typeof values.agent === 'string' ? values.agent : undefined,
+    scope: values.scope,
   });
   process.stdout.write(JSON.stringify(output ?? {}) + '\n');
 } catch {
