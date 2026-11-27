@@ -2,6 +2,12 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## 需求澄清调查审批 · 4328 本机部署 · 2026-11-27
+
+本机 4328 工作台已切换到发布工作树 `~/.local/state/xieshu/workbench-release/6500c8b368f3`，运行单元为 `xieshu-workbench-4328-6500c8b368f3.service`，部署提交为 `6500c8b368f33e72b8b78d23dd915302c665fbf0`。流程插件、项目接入、文档治理、门禁管理和门禁诊断页面全部返回 200。调查审批页面及脚本返回 200，缺少口令的审批请求返回 403，本仓的需求澄清插件已启用。正式审批口令待操作员初始化。[调查审批](http://127.0.0.1:4328/xieshu/flow-plugins/investigations?repository=wug7077-boop%2Fxieshu-v2) · [操作指南](../how-to/requirement-clarification.md)
+
+部署候选通过 461 项单测及架构检查。隔离工作台以测试口令实点批准，控制端按原决定 ID 回读 `released`。对照轮次 `2026-11-27T13-55-16-215Z-b009df01` 通过，流程试验使用夹具响应。现用工作台核验到页面和口令门禁，未产生正式调查放行或派发。
+
 ## Agent 运行时 Stop 交卷自检钩子（第二步核心闭环）· #92 + #94 · 2026-11-27
 
 本单按 `requirement-clarification` 流程定稿并在受管交付树由 Codex 完成实施，交付 Claude Code、Codex CLI 与 Antigravity 三端 `Stop` 交卷格式与工作树干净度自检闭环，以及用户级与仓级并存自动让位与同状态指纹去重。[澄清草稿](../../.scratch/agent-stop-delivery-guard/spec.md) · [四层设计方案](../../.scratch/agent-stop-delivery-guard/design.md) · [基线核查与实现指标](../../.scratch/agent-stop-delivery-guard/research/baseline-and-metrics.md)
