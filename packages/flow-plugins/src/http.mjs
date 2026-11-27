@@ -43,9 +43,7 @@ export function createHandler(origin, controller, navigation) {
         }
         if (search) return json(400, { error: '调查审批接口不接受查询参数' });
         const body = await readCommand(req, origin);
-        const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1];
-        if (!token) return json(403, { error: '请输入本仓调查审批口令' });
-        return json(200, await controller.investigation(investigation[1], body, token));
+        return json(200, await controller.investigation(investigation[1], body));
       }
       if (route === 'api/plugins') {
         const query = new URLSearchParams(search);

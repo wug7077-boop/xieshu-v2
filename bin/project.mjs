@@ -55,7 +55,6 @@ const usage = `项目管理
   npm run project -- clarification open|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
-  npm run project -- clarification-operator init <owner/repo> <操作员名称>
   npm run project -- clarification-hooks status|install|uninstall <工作树根目录>
   npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]`;
@@ -217,7 +216,7 @@ try {
   }
   else if (action === 'clarification') {
     const {clarification} = await import('../src/control/requirement-clarification.mjs');
-    if (target === 'release') throw new Error('请在工作台「流程插件 → 调查审批」回读并批准调查');
+    if (target === 'release') throw new Error('请在工作台「调查审批」回读并批准调查');
     const argument = positionals[4];
     if (positionals.length !== (['open', 'inventory', 'verify', 'history'].includes(target) ? 4 : 5)) throw new Error(usage);
     let input = argument;
@@ -230,11 +229,6 @@ try {
     if (positionals.length !== 3) throw new Error(usage);
     const {clarificationApproval} = await import('../src/control/requirement-clarification.mjs');
     print(await clarificationApproval(target, third, JSON.parse(await readStdin())));
-  }
-  else if (action === 'clarification-operator') {
-    if (positionals.length !== 4 || target !== 'init') throw new Error(usage);
-    const {initClarificationOperator} = await import('../src/control/clarification-operator.mjs');
-    console.log(await initClarificationOperator(third, fourth));
   }
   else if (action === 'clarification-hooks') {
     if (positionals.length !== 3 || !['status', 'install', 'uninstall'].includes(target) || !third) {

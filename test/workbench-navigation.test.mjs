@@ -21,6 +21,7 @@ const defaultPages = [
   '/xieshu/experiments/',
   '/xieshu/experiments/deliveries',
   '/xieshu/flow-plugins/',
+  '/xieshu/flow-plugins/investigations',
   '/xieshu/ci/',
 ];
 const optionalPages = [
@@ -109,7 +110,7 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await mount('@xieshu-v2/ci-panorama');
 
   await fibers.get('@xieshu-v2/flow-plugins').dispose();
-  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/flow-plugins/'));
+  await assertNavigation(origin, available.filter((page) => !page.startsWith('/xieshu/flow-plugins/')));
   await mount('@xieshu-v2/flow-plugins');
 
   for (const [bundle] of optionalPages.toReversed()) {

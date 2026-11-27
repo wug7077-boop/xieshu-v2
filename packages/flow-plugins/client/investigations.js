@@ -1,138 +1,216 @@
-const repository = new URLSearchParams(location.search).get('repository');
 const byId = id => document.getElementById(id);
-const login = byId('operator-login');
-const password = byId('operator-token');
+const repositoryPicker = byId('review-repository');
+const refresh = byId('refresh-investigations');
 const list = byId('review-list');
+const empty = byId('review-empty');
 const details = byId('review-detail');
-const fields = byId('review-binding');
 const title = byId('review-title');
 const approve = byId('approve-investigation');
 const receipt = byId('review-receipt');
 const feedback = byId('review-feedback');
-let token;
-let current;
-let opening = 0;
+const labels = {pending: '待审批', approved: '已批准', stale: '已失效'};
+let repository = '';
+let filter = 'pending';
 let previews = [];
+let current;
+let loading = 0;
+let opening = 0;
+let approving = false;
 
-byId('review-repository').textContent = repository || '请先在流程插件页选择仓库';
-login.hidden = !repository;
-
-function showFeedback(message, status) {
+function showFeedback(message = '', status) {
   feedback.textContent = message;
   feedback.hidden = !message;
   feedback.className = 'feedback' + (status ? ' is-' + status : '');
 }
 
-async function request(action, data = {}, credential = token) {
-  const response = await fetch('api/investigations/' + action, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + credential},
-    body: JSON.stringify({repository, ...data}),
-  });
+async function checkedJson(response) {
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || '调查审批暂不可用');
   return result;
 }
 
-function bindingRow(label, value) {
-  const term = document.createElement('dt');
-  term.textContent = label;
-  const description = document.createElement('dd');
-  description.textContent = value;
-  fields.append(term, description);
+async function request(action, repo, data = {}) {
+  return checkedJson(await fetch('api/investigations/' + action, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({repository: repo, ...data}),
+  }));
 }
 
-function showReceipt(source, decidedAt) {
-  approve.hidden = Boolean(source);
-  receipt.textContent = source ? `已批准调查 · ${source.operator ?? '原放行记录'} · ${new Date(decidedAt).toLocaleString()}` : '';
+function rowStatus(status) {
+  const badge = document.createElement('span');
+  badge.className = 'pill review-' + status;
+  badge.textContent = labels[status];
+  return badge;
+}
+
+function renderList() {
+  document.querySelectorAll('[data-filter]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
+  });
+  list.replaceChildren();
+  const visible = previews.filter(row => filter === 'all' || row.status === filter);
+  empty.hidden = Boolean(visible.length);
+  empty.textContent = !repository ? '暂无已登记的仓库。' : '没有符合筛选条件的调查。';
+  for (const preview of visible) {
+    const row = list.insertRow();
+    row.insertCell().textContent = preview.objective;
+    row.insertCell().textContent = preview.topic;
+    row.insertCell().append(rowStatus(preview.status));
+    const date = preview.decidedAt ?? preview.createdAt;
+    row.insertCell().textContent = date ? new Date(date).toLocaleString() : '—';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn sm';
+    button.textContent = '回读';
+    button.setAttribute('aria-label', '回读 ' + preview.objective);
+    button.addEventListener('click', () => openPreview(preview.decisionId));
+    row.insertCell().append(button);
+  }
+}
+
+function bindingRows(element, values) {
+  element.replaceChildren();
+  for (const [label, value] of values) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const description = document.createElement('dd');
+    description.textContent = value;
+    element.append(term, description);
+  }
+}
+
+function renderPreview(preview) {
+  const {binding, decisionId, revision, markdown, status, decidedAt, source} = preview;
+  byId('review-state').replaceChildren(rowStatus(status));
+  title.textContent = binding.scope.objective;
+  bindingRows(byId('review-binding'), [
+    ['主题', binding.topic],
+    ['允许范围', binding.scope.permissions.join('\n')],
+    ['待查问题', binding.scope.questions.join('\n')],
+    ['目标工作树', binding.target.path + '\n' + binding.target.identity],
+    ['代码基准', binding.codeBase],
+  ]);
+  bindingRows(byId('review-version'), [
+    ['决定 ID', decisionId],
+    ['预览版本', revision],
+    ['固定草稿', [binding.draft.path, binding.draft.commit, binding.draft.blob].join('\n')],
+    ['目标树 HEAD', binding.target.head],
+    ['调查会话', binding.agent + (binding.runId ? ' · ' + binding.runId : '')],
+  ]);
+  byId('review-draft').textContent = markdown;
+  approve.hidden = status !== 'pending';
+  approve.disabled = approving;
+  receipt.textContent = status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '';
+  if (status === 'approved') {
+    const who = source?.operator ? ' · ' + source.operator : '';
+    receipt.textContent = '已批准于 ' + new Date(decidedAt).toLocaleString() + who;
+  }
+  details.hidden = false;
+}
+
+function clearPreview() {
+  opening++;
+  current = null;
+  details.hidden = true;
 }
 
 async function openPreview(decisionId) {
-  const attempt = ++opening;
-  current = null;
-  details.hidden = true;
+  clearPreview();
+  const attempt = opening;
   showFeedback('正在核对调查预览…');
   try {
-    const preview = await request('review', {decisionId});
+    const preview = await request('review', repository, {decisionId});
     if (attempt !== opening) return;
     current = preview;
-    const {binding, revision, markdown, source, decidedAt} = preview;
-    title.textContent = binding.topic + ' · ' + decisionId;
-    fields.replaceChildren();
-    bindingRow('调查目标', binding.scope.objective);
-    bindingRow('允许的范围', binding.scope.permissions.join('\n'));
-    bindingRow('待查问题', binding.scope.questions.join('\n'));
-    bindingRow('目标工作树', binding.target.path + '\n' + binding.target.identity + '\n' + binding.target.head);
-    bindingRow('代码基准', binding.codeBase);
-    bindingRow('固定草稿', [binding.draft.path, binding.draft.commit, binding.draft.blob].join('\n'));
-    bindingRow('调查会话', binding.agent + (binding.runId ? ' · ' + binding.runId : ''));
-    bindingRow('预览版本', revision);
-    byId('review-draft').textContent = markdown;
-    showReceipt(source, decidedAt);
-    details.hidden = false;
+    const row = previews.find(item => item.decisionId === decisionId);
+    if (row) row.status = preview.status;
+    renderList();
+    renderPreview(preview);
     title.focus();
-    showFeedback('');
+    showFeedback();
   } catch (error) {
     if (attempt === opening) showFeedback(error.message, 'error');
   }
 }
 
-function renderList(previews) {
-  list.replaceChildren();
-  if (previews.length === 0) {
-    list.textContent = '本仓暂无可回读的调查预览。';
-    return;
-  }
-  for (const preview of previews) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'btn review-link';
-    button.textContent = `${preview.approved ? '已批准' : '待批准'} · ${preview.topic} · ${preview.objective}（${preview.decisionId}）`;
-    button.addEventListener('click', () => openPreview(preview.decisionId));
-    list.append(button);
+async function loadQueue() {
+  const attempt = ++loading;
+  clearPreview();
+  previews = [];
+  renderList();
+  if (!repository) return;
+  refresh.disabled = true;
+  showFeedback('正在读取审批清单…');
+  try {
+    const result = await request('list', repository);
+    if (attempt !== loading) return;
+    previews = result.sort((a, b) =>
+      (b.decidedAt ?? b.createdAt ?? '').localeCompare(a.decidedAt ?? a.createdAt ?? ''));
+    renderList();
+    showFeedback();
+  } catch (error) {
+    if (attempt === loading) showFeedback(error.message, 'error');
+  } finally {
+    if (attempt === loading) refresh.disabled = false;
   }
 }
 
-login.addEventListener('submit', async event => {
-  event.preventDefault();
-  const submit = login.querySelector('button');
-  submit.disabled = true;
-  const credential = password.value.trim();
-  password.value = '';
-  try {
-    previews = await request('list', {}, credential);
-    token = credential;
-    renderList(previews);
-    list.hidden = false;
-    login.hidden = true;
-    showFeedback('');
-    if (previews.length === 1) await openPreview(previews[0].decisionId);
-    else list.querySelector('button')?.focus();
-  } catch (error) {
-    showFeedback(error.message, 'error');
-    password.focus();
-  } finally {
-    submit.disabled = false;
-  }
+repositoryPicker.addEventListener('change', () => {
+  repository = repositoryPicker.value;
+  const url = new URL(location.href);
+  url.searchParams.set('repository', repository);
+  history.replaceState(null, '', url);
+  filter = 'pending';
+  loadQueue();
 });
+refresh.addEventListener('click', loadQueue);
+document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
+  filter = button.dataset.filter;
+  clearPreview();
+  showFeedback();
+  renderList();
+}));
 
 approve.addEventListener('click', async () => {
-  if (!current || current.source) return;
-  const preview = current;
+  if (current?.status !== 'pending' || approving) return;
+  const preview = current, repo = repository;
   const {decisionId, revision} = preview;
+  approving = true;
   approve.disabled = true;
   try {
-    const result = await request('approve', {decisionId, revision});
-    preview.source = result.source;
+    const result = await request('approve', repo, {decisionId, revision});
+    if (repo !== repository) return;
+    const row = previews.find(item => item.decisionId === decisionId);
+    if (row) Object.assign(row, {status: 'approved', decidedAt: result.decidedAt});
     if (current === preview) {
-      showReceipt(result.source, result.decidedAt);
-      showFeedback('已批准此版本，可以从主会话派发调查。', 'ok');
+      Object.assign(preview, result, {status: 'approved'});
+      if (filter === 'pending') filter = 'approved';
+      renderPreview(preview);
+      showFeedback('已批准此版本，可由主会话按原决定派发。', 'ok');
     }
-    previews.find(item => item.decisionId === decisionId).approved = true;
-    renderList(previews);
+    renderList();
   } catch (error) {
-    if (current === preview) showFeedback(error.message, 'error');
+    if (current === preview) {
+      clearPreview();
+      showFeedback(error.message + '。可刷新清单并重新回读。', 'error');
+    }
   } finally {
+    approving = false;
     approve.disabled = false;
   }
 });
+
+try {
+  const {repositories} = await checkedJson(await fetch('api/repositories'));
+  const requested = new URLSearchParams(location.search).get('repository');
+  repository = repositories.find(repo => repo === requested) ??
+    repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? repositories[0] ?? '';
+  for (const repo of repositories) repositoryPicker.add(new Option(repo, repo));
+  repositoryPicker.value = repository;
+  repositoryPicker.disabled = !repository;
+  refresh.disabled = !repository;
+  await loadQueue();
+} catch (error) {
+  showFeedback(error.message, 'error');
+}

@@ -2,9 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { configuredAgent } from '../agents/native-orca.mjs';
 import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
-import { draftPath, freezeDraft, pinnedDraft, sha, textVersion, topicGit } from './clarification-files.mjs';
+import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
-import { clarificationOperator } from './clarification-operator.mjs';
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
@@ -60,7 +59,7 @@ export async function previewInvestigation(ctx, input) {
     const revision = textVersion(JSON.stringify(binding));
     const previous = ctx.store.investigationDecision(args.decisionId);
     if (previous && previous.revision !== revision) throw new Error('同一决定 ID 已绑定其他输入，请重新回读并使用新 ID');
-    const proposal = previous ?? {decisionId: args.decisionId, binding, revision};
+    const proposal = previous ?? {decisionId: args.decisionId, binding, revision, createdAt: new Date().toISOString()};
     if (!previous) ctx.store.putInvestigationDecision(proposal);
     return {decisionId: args.decisionId, binding, revision, markdown,
       status: previous?.source ? 'released' : 'awaiting-release'};
@@ -87,35 +86,51 @@ export function checkCurrentBinding(ctx, decision) {
   return record;
 }
 
+function approvalState(ctx, {binding, source}) {
+  if (source) return 'approved';
+  const topic = currentTopic(ctx);
+  if (!topic?.tree || topic.closure || topic.needsClarification || topic.epoch !== binding.epoch) return 'stale';
+  try {
+    const markdown = readTopicFile(topic.tree.path, binding.draft.path);
+    verifyReadable(binding, markdown);
+    return textVersion(markdown) === topic.version &&
+      topicGit(topic.tree.path, ['rev-parse', 'HEAD']).trim() === binding.draft.commit ? 'pending' : 'stale';
+  } catch {
+    return 'stale';
+  }
+}
+
 export function listInvestigationApprovals(ctx) {
-  return ctx.store.investigationDecisions().flatMap(({decisionId, binding, source}) => {
-    if (binding.repository !== ctx.repository) return [];
-    const topic = ctx.store.clarificationTopic(ctx.repository, binding.topic);
-    if (topic?.closure || topic?.epoch !== binding.epoch || (source && topic.activeDecisionId !== decisionId)) return [];
-    return [{decisionId, topic: binding.topic, objective: binding.scope.objective, approved: Boolean(source)}];
-  });
+  return ctx.store.investigationDecisions()
+    .filter(({binding}) => binding.repository === ctx.repository)
+    .map(decision => {
+      const {decisionId, binding, createdAt, decidedAt} = decision;
+      const status = approvalState({...ctx, topic: binding.topic}, decision);
+      return {decisionId, topic: binding.topic, objective: binding.scope.objective, status, createdAt, decidedAt};
+    });
 }
 
 export async function reviewInvestigation(ctx, decisionId) {
   const proposal = decisionFor(ctx, decisionId);
   const {binding, revision} = proposal;
-  if (!proposal.source) await checkDecisionTrees(ctx, proposal);
+  if (approvalState(ctx, proposal) === 'pending') await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
     const current = decisionFor(ctx, decisionId);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
-    if (!current.source) checkCurrentBinding(ctx, current);
+    const status = approvalState(ctx, current);
+    if (status === 'pending') checkCurrentBinding(ctx, current);
     const {draft, topicTree} = binding;
     const markdown = topicGit(topicTree.path, ['cat-file', 'blob', draft.blob]);
     pinnedDraft(topicTree.path, draft.commit, draft.path, markdown);
-    return {decisionId, binding, revision, markdown, source: current.source, decidedAt: current.decidedAt};
+    return {decisionId, binding, revision, status, markdown, source: current.source, decidedAt: current.decidedAt};
   });
 }
 
-export async function approveInvestigation(ctx, proposal, revision, token) {
+export async function approveInvestigation(ctx, proposal, revision) {
   if (proposal.revision !== revision) throw new Error('决定 ID 与回读版本不符，请重新回读');
   if (!proposal.source) await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
-    const source = clarificationOperator(ctx, token);
+    const source = {type: 'operator-workbench'};
     const current = decisionFor(ctx, proposal.decisionId);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     if (current.source) return current;

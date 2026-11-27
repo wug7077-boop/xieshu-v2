@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +9,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inspectClosure } from '../src/control/clarification-evidence.mjs';
 import { topicGit } from '../src/control/clarification-files.mjs';
 import { clarification, clarificationApproval } from '../src/control/requirement-clarification.mjs';
-import { initClarificationOperator } from '../src/control/clarification-operator.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
@@ -60,9 +59,8 @@ async function fixture(t) {
     const store = openProjectStore(filename);
     try { store.put({profile: {repository: name, baseBranch: 'main'}, state: 'active'}); } finally { store.close(); }
     await setFlowPluginEnabled('requirement-clarification', true, {filename, repository: name});
-    const token = await initClarificationOperator(name, 'operator', {filename});
     const target = addTree(repo, 'investigator', '', head);
-    return {repo, target, head, source, token};
+    return {repo, target, head, source};
   }
 
   const first = await addRepo('demo/one');
@@ -113,8 +111,8 @@ async function fixture(t) {
   }
   const call = (action, input, repository = first.repo.name) => clarification(action, repository, 'recover', input, {run, filename, request: state.request});
   const preview = {decisionId: 'release-01', runId, targetIdentity: first.target.identity.key, codeBase: first.head};
-  const review = (action, input, repository = first.repo.name) =>
-    clarificationApproval(action, repository, {token: first.token, ...input}, {run, filename});
+  const review = (action, input = {}, repository = first.repo.name) =>
+    clarificationApproval(action, repository, input, {run, filename});
   const approve = ({decisionId, revision}) => review('approve', {decisionId, revision});
   return {...first, filename, state, trees, run, call, addRepo, preview, review, approve};
 }
@@ -182,20 +180,21 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   await assert.rejects(f.call('dispatch', proposal.decisionId), /可信/);
   const {decisionId, revision} = proposal;
   await assert.rejects(f.call('release', {decisionId, revision}), /有效的澄清操作/);
-  await assert.rejects(f.review('approve', {decisionId, revision, token: undefined}), /口令/);
-  await assert.rejects(f.review('approve', {decisionId, revision, token: randomBytes(32).toString('base64url')}), /口令不匹配/);
+  await assert.rejects(f.review('approve', {decisionId, revision, confirmation: true}), /字段/);
   const other = await f.addRepo('demo/two');
-  await assert.rejects(f.review('review', {decisionId, token: other.token}), /口令不匹配/);
-  await assert.rejects(f.review('approve', {decisionId, revision, token: other.token}, other.repo.name), /找不到本仓/);
+  await assert.rejects(f.review('approve', {decisionId, revision}, other.repo.name), /找不到本仓/);
   await assert.rejects(f.review('approve', {decisionId, revision: '0'.repeat(64)}), /版本不符/);
-  assert.deepEqual(await f.review('list'), [{decisionId, topic: 'recover', objective: draft.investigation.objective, approved: false}]);
+  const [pending] = await f.review('list');
+  assert.deepEqual(pending, {decisionId, topic: 'recover', objective: draft.investigation.objective,
+    status: 'pending', createdAt: pending.createdAt, decidedAt: undefined});
+  assert.ok(Date.parse(pending.createdAt));
   assert.deepEqual(await f.review('review', {decisionId}), {
-    decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, source: undefined, decidedAt: undefined,
+    decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, status: 'pending', source: undefined, decidedAt: undefined,
   });
   const result = await f.approve(proposal);
   assert.deepEqual(await f.approve(proposal), result);
-  assert.deepEqual(result.source, {type: 'operator-workbench', operator: 'operator'});
-  assert.equal((await f.review('list'))[0].approved, true);
+  assert.deepEqual(result.source, {type: 'operator-workbench'});
+  assert.equal((await f.review('list'))[0].status, 'approved');
   assert.equal(f.state.starts, 0);
   assert.equal(shadowDeliveryStep({view: {actionDigest: 'draft', next: {action: 'plan-confirm', state: 'work',
     authorization: 'E'}}, appliedDigest: 'draft', decision: result}).disposition, 'reject');
@@ -209,6 +208,8 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   const stale = await f.call('preview', {...f.preview, decisionId: 'stale-approval'});
   await f.review('review', {decisionId: stale.decisionId});
   await f.call('save', {expectedVersion: prepared.version, draft: {...draft, examples: ['另一种边界']}});
+  assert.equal((await f.review('list')).find(row => row.decisionId === stale.decisionId).status, 'stale');
+  assert.equal((await f.review('review', {decisionId: stale.decisionId})).status, 'stale');
   await assert.rejects(f.approve(stale), /重新回读/);
   await assert.rejects(f.call('dispatch', result.decisionId), /重新回读/);
   await assert.rejects(f.call('preview', f.preview), /其他输入/);

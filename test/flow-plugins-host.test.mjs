@@ -9,7 +9,6 @@ import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import { isFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
-import { initClarificationOperator } from '../src/control/clarification-operator.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -160,7 +159,6 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(reviewPage.status, 200);
   assert.match(await reviewPage.text(), /id="approve-investigation"[^>]*>批准调查/);
   assert.equal((await fetch(origin + mount + 'investigations.js')).status, 200);
-  const token = await initClarificationOperator('acme/demo', 'maintainer', {filename: statePath});
   const decisions = openProjectStore(statePath);
   const decisionId = 'demo-preview';
   const revision = 'a'.repeat(64);
@@ -174,16 +172,13 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     headers: {'Content-Type': 'application/json', Origin: origin, ...headers},
     body: JSON.stringify({repository: 'acme/demo', ...body}),
   });
-  assert.equal((await review('approve', {decisionId, revision})).status, 403);
-  assert.equal((await review('approve', {decisionId, revision}, {
-    Authorization: 'Bearer ' + token, Origin: 'https://example.invalid',
-  })).status, 403);
-  assert.equal((await review('list', {}, {Authorization: 'Bearer ' + 'a'.repeat(43)})).status, 422);
-  const headers = {Authorization: 'Bearer ' + token};
-  assert.deepEqual(await (await review('list', {}, headers)).json(), [
-    {decisionId, topic: 'draft', objective: '核对草稿', approved: false},
+  assert.equal((await review('approve', {decisionId, revision}, {Origin: 'https://example.invalid'})).status, 403);
+  assert.match((await (await fetch(origin + mount + 'investigations')).text()),
+    /href="\/xieshu\/flow-plugins\/investigations" aria-current="page"/);
+  assert.deepEqual(await (await review('list', {})).json(), [
+    {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale'},
   ]);
-  const stale = await review('approve', {decisionId, revision: 'b'.repeat(64)}, headers);
+  const stale = await review('approve', {decisionId, revision: 'b'.repeat(64)});
   assert.equal(stale.status, 422);
   assert.match((await stale.json()).error, /版本不符/);
   assert.equal((await post(

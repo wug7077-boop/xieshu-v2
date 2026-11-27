@@ -28,7 +28,7 @@ export function flowPluginsController(config) {
     ]);
   }
 
-  function investigation(action, body, token) {
+  function investigation(action, body) {
     const fields = action === 'list' ? ['repository'] :
       action === 'review' ? ['repository', 'decisionId'] : ['repository', 'decisionId', 'revision'];
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -43,7 +43,7 @@ export function flowPluginsController(config) {
     if (action === 'approve' && (typeof input.revision !== 'string' || !/^[a-f0-9]{64}$/.test(input.revision))) {
       badRequest('批准调查需要使用已回读的版本');
     }
-    return run(['clarification-review', action, repository], { ...input, token });
+    return run(['clarification-review', action, repository], input);
   }
 
   return {

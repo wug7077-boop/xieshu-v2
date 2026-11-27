@@ -6,31 +6,42 @@
 <title>调查审批 · 协枢工作台</title>
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="flow-plugins.css">
-<!-- workbench-navigation:flow-plugins -->
 </head>
 <body>
+<!-- workbench-navigation:investigations -->
 <main class="wb-main investigation-review">
   <header class="wb-head">
-    <div>
-      <h1>调查审批</h1>
-      <p id="review-repository"></p>
-    </div>
-    <a class="btn" href="./">返回流程插件</a>
+    <div><h1>调查审批</h1><p>按仓库回读调查预览，批准指定版本。</p></div>
   </header>
   <p id="review-feedback" class="feedback" role="status" hidden></p>
-  <form id="operator-login" class="card review-panel">
-    <label for="operator-token">本仓调查审批口令</label>
-    <div class="review-actions">
-      <input id="operator-token" type="password" required maxlength="43" autocomplete="off">
-      <button class="btn" type="submit">查看调查预览</button>
+  <section class="card review-queue" aria-labelledby="queue-title">
+    <div class="card-h">
+      <h2 id="queue-title">审批清单</h2>
+      <div class="review-actions">
+        <label class="repository-picker">仓库 <select id="review-repository"></select></label>
+        <button class="btn" id="refresh-investigations" type="button">刷新</button>
+      </div>
     </div>
-  </form>
-  <section id="review-list" class="card review-panel" aria-label="本仓调查预览" hidden></section>
+    <div class="review-filters" aria-label="按状态筛选">
+      <button class="btn sm" type="button" data-filter="pending" aria-pressed="true">待审批</button>
+      <button class="btn sm" type="button" data-filter="approved" aria-pressed="false">已批准</button>
+      <button class="btn sm" type="button" data-filter="stale" aria-pressed="false">已失效</button>
+      <button class="btn sm" type="button" data-filter="all" aria-pressed="false">全部</button>
+    </div>
+    <div class="review-table-wrapper">
+      <table class="review-table">
+        <thead><tr><th scope="col">调查目标</th><th scope="col">主题</th><th scope="col">状态</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+        <tbody id="review-list"></tbody>
+      </table>
+    </div>
+    <p id="review-empty" class="empty-state" hidden></p>
+  </section>
   <section id="review-detail" class="card review-panel" aria-labelledby="review-title" hidden>
+    <p id="review-state"></p>
     <h2 id="review-title" tabindex="-1"></h2>
     <dl id="review-binding"></dl>
-    <h3>整版草稿</h3>
-    <pre id="review-draft"></pre>
+    <details open><summary>整版草稿</summary><pre id="review-draft"></pre></details>
+    <details><summary>版本绑定</summary><dl id="review-version"></dl></details>
     <div class="review-actions">
       <button class="btn primary" id="approve-investigation" type="button">批准调查</button>
       <span id="review-receipt"></span>

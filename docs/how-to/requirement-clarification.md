@@ -11,13 +11,7 @@ export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
 npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记并启用插件。在可信控制端为该仓初始化审批口令，末尾参数填写将写入批准记录的操作员名称：
-
-```sh
-npm run --silent project -- clarification-operator init "$REPO" maintainer
-```
-
-命令只在初始化时显示口令。由操作员私下保管，在工作台审批页输入，页面打开期间可连续审批。控制端在 SQLite 状态库旁的 `clarification-authorities/<owner>/<repo>.workbench.json` 保存操作员名称和口令摘要。可信控制树、状态库及口令配置须在候选写权限之外，操作员使用自己的浏览器页面。CLI 和工作台使用同一个 `XIESHU_PROJECT_STATE`。如需换发口令，由可信控制端将旧配置移出该路径，再运行初始化。
+目标仓须先登记并启用插件。工作台导航中的「调查审批」按仓展示待审批、已批准及已失效的预览。本机工作台是审批入口。部署时把工作台监听地址限制在回环，并将控制树、登记库及本机工作台的访问权限置于受托操作员的控制范围。能够访问本机审批接口的进程也能请求批准，控制端按版本和工作树绑定核对。
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
@@ -108,7 +102,7 @@ A 准备好整版草稿后，创建 `preview.json`：
 npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 ```
 
-操作员在工作台「流程插件」选择仓库，打开「调查审批」。输入该仓口令并打开对应预览，回读整版草稿、允许的范围、目标工作树和代码基准，然后点「批准调查」。控制端记录操作员、决定 ID、版本和时间。若草稿或绑定已变化，回 A 生成新的预览再审。历史已验签的放行决定仍可按原绑定使用。
+操作员从工作台导航打开「调查审批」，选择仓库，在审批清单点「回读」。核对整版草稿、允许的范围、目标工作树和代码基准，然后点「批准调查」。控制端记录批准来源、决定 ID、版本和时间。若草稿或绑定已变化，回 A 生成新的预览再审。历史已验签的放行决定仍可按原绑定使用。
 
 看到「已批准调查」后，主 Agent 用原决定 ID 派发：
 
