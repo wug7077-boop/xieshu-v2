@@ -269,6 +269,42 @@ test('受管树内直接 git push 被 pre-push 阻断且远端零写入，令牌
   assert.match(blocked(target.path, 'commit', '-m', 'bad').text, /trailing whitespace/);
 });
 
+test('只启用推送阻断时提交前检查按未安装报告，放行令牌缺失时推送阻断按不可用报告', async t => {
+  const { root, target } = await fixture(t);
+  await target.gate('enable', { rules: ['block-direct-push'] });
+  // 两条规则共用 hooksPath：staged-diff 未设置就是未安装，不报配置不一致，与反向只启用 staged-diff 对称。
+  const onlyPush = await target.gate('status');
+  assert.deepEqual([onlyPush.intended, onlyPush.effective, onlyPush.reason], ['uninstalled', 'uninstalled', null]);
+  assert.deepEqual(rules(onlyPush), { 'staged-diff': uninstalled, 'block-direct-push': enabled });
+  await stage(target.path, 'bad', 'bad \n');
+  ok(git(target.path, 'commit', '-m', 'staged-diff is not installed'));
+
+  // 启用中的推送阻断靠令牌放行受控发布：令牌缺失或为空时受控推送同样被拦，如实报告不可用并说明原因。
+  const remote = path.join(root, 'remote.git');
+  ok(git(root, 'init', '--bare', '--quiet', remote));
+  ok(git(target.path, 'remote', 'add', 'origin', remote));
+  const head = ok(git(target.path, 'rev-parse', 'HEAD'));
+  const push = token => gitRunner({ ...smokeGitEnv(), XIESHU_PUSH_TOKEN: token })(
+    target.path, 'push', 'origin', head + ':refs/heads/controlled');
+  const token = path.join(onlyPush.hooksPath, 'push-token');
+  for (const [name, damage] of [['缺失', () => rm(token)], ['为空', () => writeFile(token, ' \n')]]) {
+    await damage();
+    const broken = await target.gate('status');
+    assert.deepEqual(broken.rules['block-direct-push'], { intended: 'enabled', effective: 'unavailable' }, name);
+    assert.match(broken.reason, /push-token.*缺失或为空/);
+    assert.equal(push('0'.repeat(64)).code, 1, name);
+    assert.equal(ok(git(remote, 'for-each-ref', '--format=%(refname)')), '', name);
+  }
+  // 停用后不依赖令牌；再次启用补回令牌，受控推送恢复。
+  await rm(token);
+  const off = await target.gate('disable', { rules: ['block-direct-push'] });
+  assert.deepEqual([rules(off)['block-direct-push'], off.reason], [disabled, null]);
+  const repaired = await target.gate('enable', { rules: ['block-direct-push'] });
+  assert.deepEqual([rules(repaired)['block-direct-push'], repaired.reason], [enabled, null]);
+  assert.equal(push((await readFile(token, 'utf8')).trim()).code, 0);
+  assert.equal(ok(git(remote, 'rev-parse', 'refs/heads/controlled')), head);
+});
+
 test('派工重入保留操作员切换的规则状态，只补上尚未设置的规则', async t => {
   const { target, sibling } = await fixture(t);
   const scope = scopeOf(bindWorktreeScope(repository, task, ['src/sum.mjs']));
