@@ -1,6 +1,6 @@
 # 操作员与主 Agent 的通信事件
 
-本页比较五套公开规范，回答协枢 V2 首轮应记录哪些通信事实，以及怎样验证回复、人工决定和续办都指向原对象。下文的事件名是实施建议，外部协议提供语义参考。
+本页保留调研时对五套公开规范的比较，以及对沟通、人工决定与续办的初步建议。本轮纳入哪些业务结果，以整体评审后的范围为准。[本轮交付边界](../options.md#本轮交付边界)
 
 ## 规范对照
 
@@ -15,7 +15,7 @@
 ## 仓库边界核对
 
 - **远端基线 `ced0f2f20b2dc8a91c4c48d7bcb3c580a90885d9`。** 澄清 Hook 读取会话尾部标记和登记状态来生成提示。A→B 的工作台批准入口另收 `decisionId` 与 `revision`，在事务中复核当时绑定并写入 `operator-workbench` 决定。派发读取已登记的决定来源。聊天内容可以触发澄清提示，调查派发依赖结构化决定。[Hook](https://github.com/wug7077-boop/xieshu-v2/blob/ced0f2f20b2dc8a91c4c48d7bcb3c580a90885d9/src/control/clarification-hook.mjs#L198-L232) · [批准](https://github.com/wug7077-boop/xieshu-v2/blob/ced0f2f20b2dc8a91c4c48d7bcb3c580a90885d9/src/control/investigation-release.mjs#L129-L142) · [派发](https://github.com/wug7077-boop/xieshu-v2/blob/ced0f2f20b2dc8a91c4c48d7bcb3c580a90885d9/src/control/investigation-dispatch.mjs#L53-L64)
-- **本地候选 `754275d0b37d679850631f2262b3d3b1dce25e30`。** 增加默认开启的全局 `workbench-control`。关闭后允许主 Agent 在用户明确确认整版调查后提交同样带 `decisionId` 与 `revision` 的结构化决定。控制端在读前和写入事务中都核对渠道，登记决定来源为 `operator-main-agent` 或 `operator-workbench`。主 Agent 审批入口依赖该本地候选。[渠道设置](../../../src/control/flow-plugins.mjs#L215) · [批准事务](../../../src/control/investigation-release.mjs#L137) · [主 Agent 操作指南](../../../docs/how-to/requirement-clarification.md)
+- **总开关候选 `754275d`，现已在主线。** 增加默认开启的全局 `workbench-control`。关闭后允许主 Agent 在用户明确确认整版调查后提交同样带 `decisionId` 与 `revision` 的结构化决定。控制端在读前和写入事务中都核对渠道，登记决定来源为 `operator-main-agent` 或 `operator-workbench`。[渠道设置](https://github.com/wug7077-boop/xieshu-v2/blob/754275d0b37d679850631f2262b3d3b1dce25e30/src/control/flow-plugins.mjs#L215-L217) · [批准事务](https://github.com/wug7077-boop/xieshu-v2/blob/754275d0b37d679850631f2262b3d3b1dce25e30/src/control/investigation-release.mjs#L137-L153) · [主 Agent 操作指南](https://github.com/wug7077-boop/xieshu-v2/blob/754275d0b37d679850631f2262b3d3b1dce25e30/docs/how-to/requirement-clarification.md#L117-L126)
 - **回读位置。** 建议用会话事件重建消息与待答状态。A→B 决定和派发从现有控制端登记回读。交付 Workflow 的恢复使用 Temporal 历史，工作台按事件号投影历史并关联 Update 的接受与完成。现有离线重放测试覆盖交付 Workflow。[事件投影](https://github.com/wug7077-boop/xieshu-v2/blob/ced0f2f20b2dc8a91c4c48d7bcb3c580a90885d9/packages/experiment-records/src/delivery-event.mjs#L254-L262) · [重放测试](https://github.com/wug7077-boop/xieshu-v2/blob/ced0f2f20b2dc8a91c4c48d7bcb3c580a90885d9/test/replay-history.test.mjs#L14-L20)
 
 ## 协枢首轮建议

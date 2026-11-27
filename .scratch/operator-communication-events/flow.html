@@ -95,6 +95,9 @@
     .chain strong { display: block; font-size: 14px; }
     .chain small { display: block; color: var(--secondary-ink); font-size: 12px; }
     figcaption { padding-top: 9px; color: var(--secondary-ink); font-size: 12px; }
+    .coordination { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-top: 14px; padding: 11px 0 0; border-top: 1px dashed var(--rule); font-size: 13px; }
+    .coordination strong { flex: none; color: var(--ink); }
+    .coordination p { flex: 1 1 300px; color: var(--secondary-ink); }
     @media (max-width: 800px) and (min-width: 641px) {
       .map { --columns: minmax(0, 1fr) 35px minmax(0, 1.1fr) 35px minmax(0, 1fr); }
       .zone { padding: 12px; }
@@ -142,11 +145,11 @@
     <header>
       <div class="mast">
         <div class="brand"><span aria-hidden="true" class="brandmark"></span>协枢 <span aria-hidden="true" class="division">/</span> 沟通事件插件</div>
-        <div class="status">A 阶段 · 设计草稿</div>
+        <div class="status">A 阶段 · 首版范围</div>
       </div>
       <div class="intro">
         <h1>用户与主 Agent 的沟通流程</h1>
-        <p>用户和主 Agent 都能发起沟通。总开关决定用户在哪儿办理，切换入口后仍能接着同一个问题往下走。</p>
+        <p>一个受管任务或 Issue 对应一位任务主 Agent。用户在当前入口回答一次，原问题、已读状态和结果都回到这项工作。</p>
       </div>
     </header>
 
@@ -156,7 +159,7 @@
         <li><div class="actor">用户<i class="track" aria-hidden="true"></i></div><h3>发起对话</h3><p>“这次准备调查什么？”</p></li>
         <li><div class="actor">主 Agent<i class="track" aria-hidden="true"></i></div><h3>提出待答问题</h3><p>“先查消息遗漏，还是重复回复？”</p></li>
         <li><div class="actor">用户<i class="track" aria-hidden="true"></i></div><h3>在当前入口作答</h3><p>“先查重复回复。”答复随原问题保存。</p></li>
-        <li><div class="actor">原主 Agent → 用户</div><h3>回传处理结果</h3><p>原会话接续处理，用户在同一条对话里看到结论。</p></li>
+        <li><div class="actor">任务主 Agent → 用户</div><h3>读回并给出结果</h3><p>原会话运行或恢复时确认已读，用户在同一条对话里看到结论。</p></li>
       </ol>
     </section>
 
@@ -174,27 +177,27 @@
               <div><dt>管控开启</dt><dd>工作台，按仓库进入</dd></div>
               <div><dt>管控关闭</dt><dd>直接在主 Agent 会话办理</dd></div>
             </dl>
-            <p class="optional">两个入口共用一份沟通记录。</p>
+            <p class="optional">关闭管控后，工作台宿主停用也能在主会话办理。</p>
           </section>
           <div class="link"><span>收发</span><i class="exchange" aria-hidden="true"></i></div>
           <section class="zone core">
             <p class="role">统一接入边界 · HTTP / JSON</p>
             <h3>沟通事件插件</h3>
-            <p>用户可见的消息按仓库和会话隔离。答复和结果始终关联原问题。</p>
-            <p class="optional">方案三可扩展到已绑定、尚无工单的原生对话。</p>
+            <p>按项目和事项隔离可见消息、待答与答复。两个工单同时待答，各自回到自己的主对话。</p>
+            <p class="optional">控制端确认“答复已保存”。原主会话单独确认“已读”。</p>
           </section>
           <div class="link"><span>接续</span><i class="exchange" aria-hidden="true"></i></div>
           <section class="zone agent">
             <p class="role">原会话适配器</p>
-            <h3>原主 Agent 会话</h3>
-            <p>沿原任务提问、读回答复、回传结论。</p>
+            <h3>任务主 Agent</h3>
+            <p>同一 Issue 及其交付任务共用一位对话负责人，执行切片向它汇报。</p>
             <dl class="modes">
-              <div><dt>方案一</dt><dd>原会话恢复时读回</dd></div>
-              <div><dt>方案二</dt><dd>答复后自动唤醒，待核实</dd></div>
+              <div><dt>首版</dt><dd>运行或恢复时自行读回</dd></div>
+              <div><dt>离线时</dt><dd>已保存，待主会话读取</dd></div>
             </dl>
           </section>
           <aside class="integrations" aria-label="未来通过 HTTP API 接入的系统">
-            <div class="peer-label"><strong>其他接入方<b class="mobile-direction"> ↔ 沟通 API</b></strong><span>仓库工具提交自身消息 · 只读看板查询进展</span></div>
+            <div class="peer-label"><strong>后续接入<b class="mobile-direction"> ↔ 沟通 API</b></strong><span>仓库工具提交自身消息 · 只读看板查询进展</span></div>
             <span class="peer-wire" aria-hidden="true">↕</span>
           </aside>
         </div>
@@ -210,8 +213,9 @@
             <li><strong>业务回执</strong><small>原流程留存正式决定和执行结果</small></li>
           </ol>
         </section>
-        <figcaption id="boundary-note">例如，用户回“先查重复回复”只会回答这个问题。启动受管调查时，还需由业务审批确认本次调查范围。</figcaption>
+        <figcaption id="boundary-note">例如，用户回“先查重复回复”只会回答这个问题。启动受管调查时，由业务审批确认本次调查范围。</figcaption>
       </figure>
+      <aside class="coordination" aria-label="项目级协调的后续范围"><strong>项目协调 Agent · 后续</strong><p>每个项目预留一位长期负责人，协调未归属事项和跨工单阻塞。首版任务问答直接回到任务主 Agent。空闲会话自动唤醒与原生对话扩展分别评估。</p></aside>
     </section>
   </main>
 </body>
