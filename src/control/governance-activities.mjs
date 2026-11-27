@@ -2,10 +2,17 @@ import { command, check, orca, sourceRepo } from '../agents/native-orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from '../agents/workspace-writer.mjs';
 import { observeBoundCandidate } from '../agents/orca.mjs';
 import { repositoryInfo, refTip } from '../github/project-remote.mjs';
+import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
+import { dispatchWorktreeHooks } from './project-precommit.mjs';
+
+// 治理树不固定路径白名单：只查空白与冲突标记，并提示 .github/workflows/ 等敏感路径。
+const mountGovernanceHooks = (target, task) => dispatchWorktreeHooks({ target, role: 'governance', workflowId: task.id,
+  binding: bindWorktreeScope(task.repository, task.id) });
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
-  writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip } = {}) {
+  writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,
+  mountHooks = mountGovernanceHooks } = {}) {
   const baseRef = task => 'refs/remotes/origin/' + task.baseBranch;
   const marker = task => 'xieshu-governance ' + task.id;
   const git = (tree,...args) => run('git',args,tree.path);
@@ -96,6 +103,8 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
     async launchGovernanceClaude(task,workspace) {
       const target = await bind(task,{...workspace,identity:{key:workspace.identity},branch:'refs/heads/'+workspace.branch,
         baseRef:baseRef(task),comment:marker(task)});
+      // 工作树绑定核对后、执行会话启动前装配工作树钩子；是否挂载由控制端注入的回调决定。
+      await mountHooks(target,task);
       const launch = await writer(target,{workflowId:task.id,sliceId:'governance',operationId:task.planId},task.prompt,run);
       if (launch.status==='confirmed') return {status:'ok',sessionId:launch.holder.sessionId};
       return {status:'pending',reason:launch.reason ?? '正在回读同一工作树上的 Claude 会话。'};

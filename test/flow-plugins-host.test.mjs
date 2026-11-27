@@ -58,7 +58,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const api = origin + mount + 'api/plugins';
   const initial = await (await fetch(api)).json();
   assert.equal(initial.scope, 'global');
-  assert.equal(initial.plugins.length, 3);
+  assert.equal(initial.plugins.length, 4);
   assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
   assert.equal(initial.plugins[0].enabled, true);
   assert.equal(initial.plugins[0].updatedAt, null);
@@ -79,6 +79,10 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(clarification.scope, 'repository:acme/demo');
   assert.equal(clarification.defaultEnabled, false);
   assert.equal(clarification.enabled, false);
+  const hooks = repoPlugins.plugins.find(item => item.id === 'worktree-git-hooks');
+  assert.equal(hooks.scope, 'repository:acme/demo');
+  assert.equal(hooks.defaultEnabled, true);
+  assert.equal(hooks.enabled, true);
 
   const post = (headers, body, suffix = '') =>
     fetch(api + suffix, {
@@ -153,6 +157,23 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     { id: 'issue-revision-admission', enabled: false, repository: 'acme/demo' },
     '?repository=acme%2Fdemo',
   )).status, 400);
+  // 受管工作树 Git 钩子：未登记的仓库不能停用，登记后停用只作用于所选仓库。
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'worktree-git-hooks', enabled: false, repository: 'acme/other' },
+  )).status, 422);
+  assert.equal((await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    { id: 'worktree-git-hooks', enabled: false, repository: 'acme/demo' },
+  )).status, 200);
+  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+    filename: statePath,
+    repository: 'acme/demo',
+  }), false);
+  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+    filename: statePath,
+    repository: 'acme/other',
+  }), true);
   const putRes = await fetch(api, { method: 'PUT', headers: { Origin: origin } });
   assert.equal(putRes.status, 405);
   assert.equal(putRes.headers.get('allow'), 'GET, HEAD, POST');

@@ -41,6 +41,17 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     scope: REPOSITORY_SCOPE,
     defaultEnabled: false,
   }),
+  Object.freeze({
+    id: 'worktree-git-hooks',
+    name: '受管工作树 Git 钩子',
+    stage: '派工 · 建树后启动会话前',
+    mechanism:
+      '协枢控制端工作树装配 · 受管派工确认工作树后、启动执行会话前，由 precommit-gate.mjs 在 linked worktree 的私有配置里写入任务身份并安装 pre-commit 与 pre-push',
+    description:
+      '派工时给受管工作树自动挂载提交前检查（空白与冲突标记、白名单越界直接阻断，敏感路径提示后放行）和直接推送阻断（候选由平台受控发布）。源仓须已开启 extensions.worktreeConfig，且不能与外部 hook 或外部 core.hooksPath 并存；前提不满足时保留原状并告警，派工照常进行，由发布门禁兜底。停用后对新派工立即生效，不影响在途或历史 Run 重放。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: true,
+  }),
 ]);
 
 const catalogById = new Map(FLOW_PLUGIN_CATALOG.map(entry => [entry.id, entry]));
@@ -154,10 +165,11 @@ export async function setFlowPluginEnabled(
   const store = openProjectStore(storePath);
   try {
     const record = store.transaction(() => {
-      if (entry.scope === REPOSITORY_SCOPE && enabled) {
+      // 启停都落到具体仓库：未登记的仓库没有可切换的对象，静默写入会留下无人使用的开关。
+      if (entry.scope === REPOSITORY_SCOPE) {
         const project = store.get(repository);
-        if (!project || (id === 'requirement-clarification' && project.state === 'removed')) {
-          throw new Error('启用仓库级流程插件前，目标仓库必须已登记');
+        if (!project || (enabled && id === 'requirement-clarification' && project.state === 'removed')) {
+          throw new Error((enabled ? '启用' : '停用') + '仓库级流程插件前，目标仓库必须已登记');
         }
       }
       const next = { id: entry.id, scope: resolvedScope, enabled, updatedAt: now() };

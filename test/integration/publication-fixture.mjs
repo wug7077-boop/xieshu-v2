@@ -1,9 +1,11 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ApplicationFailure } from '@temporalio/activity';
+import { precommitGate } from '../../src/control/precommit-gate.mjs';
+import { smokeGit } from '../../src/control/precommit-smoke.mjs';
 
 const execFile = promisify(execFileCallback);
 const activityModule = new URL('../../src/github/activities.mjs', import.meta.url).href;
@@ -176,4 +178,22 @@ export async function createPublicationFixture({
     },
     async cleanup() { await rm(root, { recursive: true, force: true }); },
   };
+}
+
+// 受管工作树：候选分支改由另一棵 linked worktree 检出，按普通工单派工的口径挂载两条规则，发布活动改从这里推送。
+export async function managedWorktree({ env, input, candidateSha }) {
+  // 试验会把这份夹具覆盖到基线快照，基线源码没有 bindWorktreeScope；受管树只在候选侧使用，按需加载。
+  const { bindWorktreeScope } = await import('../../src/domain/path-policy.mjs');
+  const repo = await realpath(env.PILOT_WORKTREE);
+  const tree = path.join(path.dirname(repo), 'managed');
+  const gitDir = path.join(repo, '.git', 'worktrees', 'managed');
+  await git(repo, 'checkout', '--quiet', '--detach', candidateSha);
+  await git(repo, 'config', 'extensions.worktreeConfig', 'true');
+  await git(repo, 'worktree', 'add', '--quiet', tree, env.PILOT_BRANCH);
+  env.PILOT_WORKTREE = tree;
+  const options = { target: tree, expectedGitDir: gitDir, expectedCommon: path.join(repo, '.git'),
+    policy: bindWorktreeScope(input.repository, input.workflowId, ['sum.mjs']),
+    identity: { role: 'delivery', workflowId: input.workflowId }, rules: ['staged-diff', 'block-direct-push'] };
+  await precommitGate('enable', options, smokeGit);
+  return { tree, token: path.join(gitDir, 'xieshu-precommit', 'push-token'), mount: () => precommitGate('enable', options, smokeGit) };
 }

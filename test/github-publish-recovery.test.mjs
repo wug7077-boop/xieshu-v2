@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createPublicationFixture, git } from './integration/publication-fixture.mjs';
+import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
 
 async function setup(t, options) {
   const fixture = await createPublicationFixture(options);
@@ -33,6 +33,19 @@ test('pushes H2 once, then reads only the original PR until its head catches up'
   assert.equal(calls.git.length, 1);
   assert.deepEqual(calls.reads.map(row => row.afterPush), [false, true, true]);
   assert.equal((await git(f.repo, 'ls-remote', 'origin', 'refs/heads/' + f.input.branch)).split('\t')[0], f.candidateSha);
+});
+
+test('受管工作树的返修候选由平台凭令牌放行，推送命令行保持不变', async t => {
+  let managed;
+  const f = await setup(t, { responses: ['previous', 'candidate'],
+    configureTransport: async context => { managed = await managedWorktree(context); } });
+  const refspec = f.candidateSha + ':refs/heads/' + f.input.branch;
+  // 树内直接推送被 pre-push 拒绝，远端保持原候选。
+  await assert.rejects(git(managed.tree, 'push', 'origin', refspec), /不接受直接 git push/);
+  assert.equal(await f.remoteHead(), f.previousSha);
+  assert.deepEqual(await f.invoke('publishCandidate'), { pr: f.pr, head: f.candidateSha });
+  assert.equal(await f.remoteHead(), f.candidateSha);
+  assert.deepEqual((await f.calls()).git, ['push ' + refspec]);
 });
 
 test('a misbound PR, an unknown head, or a closed PR never authorizes a push', async t => {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createPublicationFixture, git } from './integration/publication-fixture.mjs';
+import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
 
 const ghShim = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -62,7 +62,9 @@ async function setup(t, {
   postResponse,
   losePostReply = true,
   rejectPost = false,
+  manage,
 } = {}) {
+  let managed;
   const fixture = await createPublicationFixture({
     workflowId: 'initial-publish-recovery-test',
     remoteAtCandidate, remoteAtPrevious, candidatePath,
@@ -88,10 +90,11 @@ async function setup(t, {
         })),
         writeFile(env.GH_CALLS, ''),
       ]);
+      if (manage) managed = await manage({ root, bin, env, input, candidateSha, pr });
     },
   });
   t.after(fixture.cleanup);
-  return fixture;
+  return manage ? { ...fixture, managed } : fixture;
 }
 
 async function publish(fixture) {
@@ -547,4 +550,20 @@ test('指定 PR 暂时不可读或证据不完整时保留编号，远端缺失�
   assert.equal(offline.status, 'pending');
   assert.equal(offline.reason, 'remote-read-unavailable');
   assert.equal(offline.pr, f.pr);
+});
+
+test('受管工作树的首次推送凭令牌放行；令牌缺失时推送被拒且远端零写入，重新挂载只补令牌', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false, manage: managedWorktree });
+  const ref = 'refs/heads/' + f.input.branch;
+  // 夹具只记录推送的最后一个参数，即候选的 SHA:ref。
+  const refspec = f.candidateSha + ':' + ref;
+  await rm(f.managed.token);
+  await assert.rejects(pushInitial(f), error => error.type === 'InitialPushUncertain');
+  assert.equal(await f.remoteHead().catch(() => null), null);
+  assert.deepEqual((await f.calls()).git, ['push ' + refspec]);
+  const refill = await f.managed.mount();
+  assert.equal(refill.rules['block-direct-push'].effective, 'enabled');
+  assert.deepEqual(await pushInitial(f), { head: f.candidateSha, observedPr: null });
+  assert.equal(await f.remoteHead(), f.candidateSha);
+  assert.deepEqual((await f.calls()).git, ['push ' + refspec, 'push ' + refspec]);
 });

@@ -9,7 +9,7 @@ const sha = /^[a-f0-9]{40}$/;
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
-  displayTitle = issueTitle, enableDisplayName = true,
+  displayTitle = issueTitle, enableDisplayName = true, enableWorktreeHooks = false,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -32,7 +32,7 @@ export async function planIssueWorktree({
     displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)
     ? `#${issue} ${displayTitle.trim()}` : undefined;
   return { writerProtocol: 1, repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
-    ...(displayName && {displayName}),
+    ...(displayName && {displayName}), enableWorktreeHooks: enableWorktreeHooks === true,
     branch: 'xieshu/' + workflowId, baseRef, baseSha, prompt };
 }
 
@@ -100,7 +100,7 @@ async function setIssueDisplayName(plan, tree, run) {
   }
 }
 
-async function prepareClaimedIssueTree(plan, recover, run) {
+async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
   let tree, observedHead;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
@@ -117,6 +117,8 @@ async function prepareClaimedIssueTree(plan, recover, run) {
   const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
   const target = await writerWorkspace(project, tree.identity.key, run);
   checkTree(plan, target.tree);
+  // 控制端注入的回调在执行会话启动前装配工作树钩子；是否挂载由回调决定，这里不读取开关。
+  await mountHooks?.(target);
   const owner = {workflowId: plan.workflowId, sliceId: 'delivery', operationId: plan.operationId};
   const writer = await startWorkspaceWriter(target, owner, plan.prompt, run);
   if (writer.status !== 'confirmed') {
@@ -131,13 +133,13 @@ async function prepareClaimedIssueTree(plan, recover, run) {
 }
 
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
-export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command } = {}) {
+export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, mountHooks } = {}) {
   let observedOperationId = nativeOperationId;
   try {
     const agent = configuredAgent();
     const repo = await sourceRepo(plan.repository, run, plan.repoId);
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run);
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, mountHooks);
     // Persisted plans from before writer claims used one native create-and-launch operation.
     check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run);

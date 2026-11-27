@@ -6,7 +6,7 @@ import { observeSliceReport } from './orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { readWorktreeWriter } from './writer-claims.mjs';
 
-export function sliceActivities({request, project, runId, plans, targets}) {
+export function sliceActivities({request, project, runId, plans, targets, mountHooks}) {
   async function resolve(slice) {
     const execution = activityInfo().workflowExecution;
     const source = request.slices.find(candidate => candidate.id === slice.id);
@@ -52,6 +52,8 @@ export function sliceActivities({request, project, runId, plans, targets}) {
         '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
         '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
           owner.workflowId + '/' + owner.sliceId + ' <完整SHA>。'].join('\n');
+      // 基线核对后、执行会话启动前装配工作树钩子；是否挂载由控制端注入的回调决定，这里不读取开关。
+      await mountHooks?.(target, slice);
       const writer = await startWorkspaceWriter(target, owner, prompt);
       if (writer.status !== 'confirmed') {
         return {status: 'pending', reason: writer.reason ?? writer.status, writerEventId: writer.eventId};
