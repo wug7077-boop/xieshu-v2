@@ -1,6 +1,7 @@
+import { communicationSession } from '../agents/communication-session.mjs';
 import { fileURLToPath } from 'node:url';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { buildCommunicationContext, normalizeSessionId } from '../domain/communication.mjs';
+import { buildCommunicationContext } from '../domain/communication.mjs';
 import { formatHookOutput } from '../domain/clarification-hook.mjs';
 import { communicationClient } from './communication-http.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
@@ -76,10 +77,11 @@ async function archiveNative(client, delivery, eventName, payload, session, agen
 }
 
 export async function runCommunicationHook({agent,eventName,payload = {},env = process.env} = {}) {
-  if (!['SessionStart','UserPromptSubmit','Stop'].includes(eventName) || !env.ORCA_AGENT_SESSION_ID) return {output:{}};
+  if (!['SessionStart','UserPromptSubmit','Stop'].includes(eventName)) return {output:{}};
   let journal;
   try {
-    const session = normalizeSessionId(env.ORCA_AGENT_SESSION_ID);
+    const session = await communicationSession(env);
+    if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
     if (!credential) return {output:{}};
     let turn;

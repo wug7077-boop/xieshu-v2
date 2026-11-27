@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import http from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
+import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient } from '../src/control/communication-http.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -22,6 +23,29 @@ async function command(args, env, input, options = {}) {
   assert.equal((await ended)[0],0,stderr);
   return JSON.parse(stdout);
 }
+
+test('structured UUID or unique native Orca terminal and pane receipts identify the original session',async () => {
+  const env = {ORCA_TERMINAL_HANDLE:'term_abc',ORCA_WORKTREE_ID:'repo-id::/fixture'};
+  assert.equal(await communicationSession({...env,ORCA_AGENT_SESSION_ID:session},() => assert.fail('structured session should not query terminals')),session);
+  assert.equal(await communicationSession({}),null);
+  const terminal = {worktreeId:env.ORCA_WORKTREE_ID,tabId:'t-7',leafId:'p-2'};
+  const row = {kind:'terminal',worktreeId:terminal.worktreeId,paneKey:'t-7:p-2',orcaSessionId:session};
+  const lookup = (detail,agents,truncated=false) => communicationSession(env,async (_bin,args) => {
+    const commands = args.slice(0,-3);
+    if (commands[0] === 'terminal') {
+      assert.deepEqual(commands,['terminal','show','--terminal',env.ORCA_TERMINAL_HANDLE]);
+      return JSON.stringify({ok:true,result:detail});
+    }
+    assert.deepEqual(commands,['agent','list','--worktree','id:'+terminal.worktreeId]);
+    return JSON.stringify({ok:true,result:{agents,truncated}});
+  });
+  assert.equal(await lookup({terminal},[{...row,paneKey:'other:leaf'},row]),session);
+  await assert.rejects(lookup({...terminal,worktreeId:'foreign'},[row]));
+  await assert.rejects(lookup({...terminal,leafId:null},[row]));
+  for (const rows of [[],[row,{...row,orcaSessionId:other}],[{...row,kind:'chat'}],[{...row,worktreeId:'wrong'}],
+    [{...row,paneKey:'t-7:p-3'}],[{...row,orcaSessionId:'invalid'}]]) await assert.rejects(lookup(terminal,rows));
+  await assert.rejects(lookup(terminal,[row],true));
+});
 
 test('trusted CLI bindings, principal-scoped API, installed native hooks, restart and explicit acknowledgement',async t => {
   const home = await mkdtemp(path.join(os.tmpdir(),'communication-native-'));
@@ -117,6 +141,22 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
     assert.equal((await exit)[0],0);
     return JSON.parse(stdout);
   };
+  // Actual terminal runtime shape. Both the installed hook and acknowledgement command use the receipt join.
+  delete native.ORCA_AGENT_SESSION_ID;
+  native.ORCA_TERMINAL_HANDLE = 'term_fixture';
+  native.ORCA_WORKTREE_ID = 'repo-id::' + home;
+  native.ORCA_CLI_COMMAND = path.join(home,'fixture-orca');
+  await writeFile(native.ORCA_CLI_COMMAND,`#!/usr/bin/env node
+const args=process.argv.slice(2);
+const worktreeId=process.env.ORCA_WORKTREE_ID;
+let result;
+if(args[0]==='terminal' && args[1]==='show' && args[3]===process.env.ORCA_TERMINAL_HANDLE)
+  result={terminal:{worktreeId,tabId:'tab',leafId:'leaf'}};
+else if(args[0]==='agent' && args[1]==='list' && args[3]==='id:'+worktreeId)
+  result={agents:[{kind:'terminal',worktreeId,paneKey:'tab:leaf',orcaSessionId:'${session}'}]};
+else process.exit(1);
+console.log(JSON.stringify({ok:true,result}));
+`,{mode:0o700});
   const stage = async () => (await web.view(id)).requests[0].stage;
   for (const event of ['SessionStart','UserPromptSubmit']) {
     const result = await runHook(event,event === 'UserPromptSubmit' ? {prompt:'继续处理'} : {});
@@ -126,6 +166,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   }
   await cli(['ack',repository,'--issue','7','--sequence',String(answer.sequence)],native);
   assert.equal(await stage(),'read');
+  native.ORCA_AGENT_SESSION_ID = session;
   assert.deepEqual(await runHook('Stop'),{});
   await agent.message(id,{operationKey:'result',replyTo:answer.sequence,text:'结论'});
   assert.equal(await stage(),'result');

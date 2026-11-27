@@ -37,7 +37,7 @@
    npm run workbench -- --profile communication --port 44331
    ```
 
-   在获得目标 Orca 主会话实际的 `ORCA_AGENT_SESSION_ID` 后，将其 UUID 赋给 `SESSION`。操作员在已授权仓库办理绑定，并把 Agent 授权到该事项。独立任务以 `--task "$TASK"` 代替 `--issue "$ISSUE"`。授权生效后原会话可在下一次原生 Hook 读回。CLI 的 `--session` 仅供操作员办理绑定和授权。
+   在操作端获得目标 Orca 主会话的实际 UUID 后，将其 UUID 赋给 `SESSION`。操作员在已授权仓库办理绑定，并把 Agent 授权到该事项。独立任务以 `--task "$TASK"` 代替 `--issue "$ISSUE"`。授权生效后原会话可在下一次原生 Hook 读回。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
 
    ```sh
    C bind "$REPO" --issue "$ISSUE" --session "$SESSION"

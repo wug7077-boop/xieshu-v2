@@ -1,3 +1,4 @@
+import { communicationSession } from '../agents/communication-session.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -142,7 +143,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     task: values.task,
   });
   const binding = action === 'bind';
-  const session = binding ? values.session : env.ORCA_AGENT_SESSION_ID;
+  const session = binding ? values.session : await communicationSession(env);
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
   const role = binding ? 'operator' : session ? 'agent' : 'operator';
   const credential = role === 'operator'
