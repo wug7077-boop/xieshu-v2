@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { hookStatus, observeHook } from '../gate-health.mjs';
+import { hookStatus, observeHook, ruleReason } from '../gate-health.mjs';
 import { caseResult, probeFailure } from '../gate-smoke.mjs';
 import { precommitGate } from '../precommit-gate.mjs';
 import { openFixture, precommitSmoke, smokeGit, smokeGitEnv } from '../precommit-smoke.mjs';
@@ -19,7 +19,7 @@ async function health(context) {
   try {
     const {target, status} = await observeHook(context);
     const state = hookStatus({...status.rules[rule], reason: status.reason});
-    return {status: state, detail: status.reason ?? notes[state], observedAt: new Date().toISOString(),
+    return {status: state, detail: ruleReason(status, rule) ?? notes[state], observedAt: new Date().toISOString(),
       evidence: {target, hook: status}};
   } catch (error) {
     return {status: 'error', detail: '只读探针无法核对直接推送阻断：' + error.message, observedAt: new Date().toISOString()};

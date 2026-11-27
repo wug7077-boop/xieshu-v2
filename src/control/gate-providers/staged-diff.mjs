@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { rm, writeFile } from 'node:fs/promises';
-import { hookStatus, observeHook } from '../gate-health.mjs';
+import { hookStatus, observeHook, ruleReason } from '../gate-health.mjs';
 import { attemptCommit, caseResult, probeFailure } from '../gate-smoke.mjs';
 import { precommitGate } from '../precommit-gate.mjs';
 import { openFixture, precommitSmoke, smokeGit } from '../precommit-smoke.mjs';
@@ -12,7 +12,7 @@ const conflict = /leftover conflict marker/;
 async function health(context) {
   try {
     const {target, status} = await observeHook(context);
-    return {status: hookStatus(status), detail: status.reason ?? '已按工作树私有配置核对 hook 状态',
+    return {status: hookStatus(status), detail: ruleReason(status) ?? '已按工作树私有配置核对 hook 状态',
       observedAt: new Date().toISOString(), evidence: {target, hook: status}};
   } catch (error) {
     return {status: 'error', detail: '只读探针无法核对提交前门禁：' + error.message, observedAt: new Date().toISOString()};

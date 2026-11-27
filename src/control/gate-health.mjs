@@ -32,3 +32,12 @@ export function hookStatus(status) {
   }
   return 'uninstalled';
 }
+
+/**
+ * 整棵 Hook 只有一个树级 reason，取最先发现的问题。工作树自身不可启用（冲突或已属其他任务）时它对每条规则都成立；
+ * 否则只归给自身失效的规则，健康的规则不借用另一条规则的原因。
+ */
+export function ruleReason(status, rule) {
+  const current = status.rules?.[rule] ?? status;
+  return current.effective === 'unavailable' || !status.canEnable ? status.reason : undefined;
+}

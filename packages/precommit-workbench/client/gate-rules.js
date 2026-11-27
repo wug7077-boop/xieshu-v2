@@ -215,6 +215,15 @@ export function policyRecord(state) {
 
 /** 所选工作树上一条本地规则的状态；控制端未给出分规则状态时，整棵 Hook 都按 staged-diff 的状态显示。 */
 export const ruleState = (state, rule) => state.hook?.rules?.[rule] ?? state.hook;
+// 树级 reason 是整棵 Hook 最先发现的问题，可能出自另一条规则：规则装了不生效，或因工作树不可启用而未安装时，
+// 才把控制端给出的原因归给这条规则；自身正常的规则只显示自己的状态。
+const brokenRule = (state, rule) => {
+  const current = ruleState(state, rule);
+  return !state.hookError && current && (current.effective === 'unavailable' ||
+    (current.effective === 'uninstalled' && !state.hook.canEnable));
+};
+const worktreeState = (state, rule) => state.hookError ||
+  (brokenRule(state, rule) && state.hook.reason) || hookLabel(ruleState(state, rule)?.effective);
 function localState(state, rule = 'staged-diff', sensitive = false) {
   if (state.hookError) return ['不可用', 'warn'];
   if (!state.hook) return ['待核实'];
@@ -265,7 +274,7 @@ const stagedDiff = {
   source: '工作树 Git 私有配置 config.worktree 与 xieshu-precommit/pre-commit。',
   delivery: localDelivery,
   worktree: state => ({status: chip(localState(state)), facts: [
-    ['工作树状态', state.hook?.reason || state.hookError || hookLabel(state.hook?.effective)],
+    ['工作树状态', worktreeState(state, 'staged-diff')],
     ['配置落盘', [state.hook?.configFile, state.hook?.managedHookFile].filter(Boolean).join('\n') || stagedDiff.source, true],
     ['规则版本', '内置 staged-diff。控制端核对工作树 Hook 脚本内容。'],
     ['执行记录', localHistory, true],
@@ -285,7 +294,7 @@ const sensitiveHint = {
     const snapshot = state.project?.tasks.find(row => row.workflowId === binding?.taskId &&
       row.policy.version === binding?.version)?.policy;
     return {status: chip(localState(state, 'staged-diff', true)), facts: [
-      ['工作树状态', state.hook?.reason || state.hookError || hookLabel(state.hook?.effective)],
+      ['工作树状态', worktreeState(state, 'staged-diff')],
       ['工作树绑定的策略', binding ? binding.taskId + '\n' + binding.version
         : '未读到工作树绑定的敏感路径策略', true],
       ['绑定的项目规则及例外', snapshot ? policyRules(snapshot) : '—', true],
@@ -304,12 +313,8 @@ const blockDirectPush = {
   source: '工作树 Git 私有配置 config.worktree 与 xieshu-precommit/pre-push；放行令牌只保存在同一私有目录。',
   delivery: localDelivery,
   worktree(state) {
-    const current = ruleState(state, 'block-direct-push');
-    // 令牌缺失，或脚本、路径被改动时规则装了也不生效：只有规则本身失效时才显示控制端给出的原因。
-    const broken = !state.hookError && current && (current.effective === 'unavailable' ||
-      (current.effective === 'uninstalled' && !state.hook.canEnable));
     return {status: chip(localState(state, 'block-direct-push')), facts: [
-      ['工作树状态', state.hookError || (broken && state.hook.reason) || hookLabel(current?.effective)],
+      ['工作树状态', worktreeState(state, 'block-direct-push')],
       ['配置落盘', [state.hook?.configFile, state.hook?.hooksPath].filter(Boolean).join('\n') || blockDirectPush.source, true],
       ['放行方式', '平台读取工作树私有的放行令牌后经环境变量放行受控发布；令牌不显示在页面上。', true],
       ['执行记录', localHistory, true],

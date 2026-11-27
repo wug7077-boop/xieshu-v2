@@ -3,7 +3,7 @@ import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { issueTaskId } from '../../domain/issue-task.mjs';
 import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../../domain/path-policy.mjs';
-import { hookStatus, observeHook } from '../gate-health.mjs';
+import { hookStatus, observeHook, ruleReason } from '../gate-health.mjs';
 import { readPublication } from '../gate-publication-evidence.mjs';
 import { attemptCommit, caseResult, probeFailure, publicationFixture, publicationProbe, readLedger } from '../gate-smoke.mjs';
 import { precommitGate } from '../precommit-gate.mjs';
@@ -47,7 +47,7 @@ async function health(context) {
       observedAt: new Date().toISOString(),
       detail: commit === undefined ? publication.detail
         : status.effective === 'enabled' ? '严格白名单已在提交时启用，等待真实执行证据。'
-        : status.reason ?? '已按工作树私有配置核对提交前的路径检查',
+        : ruleReason(status) ?? '已按工作树私有配置核对提交前的路径检查',
       evidence: {target, hook: status, taskId: scope.taskId, mode: scope.mode ?? 'legacy',
         ...(policy && {policyVersion: policy.version, publication})},
     };

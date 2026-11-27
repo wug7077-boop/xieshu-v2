@@ -402,3 +402,31 @@ test('工作树 Hook 只显示所选工作树的三条本地规则', () => {
   assert.deepEqual(quiet.map(entry => entry.status.label), ['未安装', '未安装', '已禁用']);
   assert.equal(factsOf(quiet[2])['工作树状态'], '已禁用');
 });
+
+test('单边故障时卡片只在本规则失效时显示控制端给出的原因', () => {
+  const task = {workflowId: 'issue-17-00991b7f496b1733b7c072a0', issue: 17,
+    policy: {version: ordinary.version, rules: [], exceptions: []}};
+  const selected = {...project, tasks: [task]};
+  const on = {intended: 'enabled', effective: 'enabled'};
+  // 控制端只给一个树级 reason，取整棵 Hook 最先发现的问题；两条规则的实际状态各自独立。
+  const cards = (staged, push, reason, canEnable = true) => worktreeEntries(rules, stateFor({run: null, project: selected,
+    hook: {effective: staged.effective, intended: staged.intended, canEnable, reason,
+      pathPolicy: {taskId: task.workflowId, version: ordinary.version, digest: ordinary.digest},
+      rules: {'staged-diff': staged, 'block-direct-push': push}}}));
+  const shown = entries => Object.fromEntries(entries.map(entry => [entry.rule.id, factsOf(entry)['工作树状态']]));
+  // 暂存差异检查正常启用，推送阻断缺少放行令牌：令牌原因只出现在直接推送阻断的卡片上。
+  const token = 'pre-push 放行令牌（push-token）缺失或为空，受控推送也会被阻断';
+  const pushBroken = cards(on, {intended: 'enabled', effective: 'unavailable'}, token);
+  assert.deepEqual(pushBroken.map(entry => entry.status.label), ['已启用', '已启用', '不可用']);
+  assert.deepEqual(shown(pushBroken), {'staged-diff': '已启用', 'sensitive-hint': '已启用', 'block-direct-push': token});
+  // 暂存差异检查失效，推送阻断正常：不一致的原因只出现在共用 pre-commit 的两张卡片上。
+  const drift = '门禁路径、规则或脚本与安装状态不一致';
+  const stagedBroken = cards({intended: 'enabled', effective: 'unavailable'}, on, drift);
+  assert.deepEqual(stagedBroken.map(entry => entry.status.label), ['不可用', '不可用', '已启用']);
+  assert.deepEqual(shown(stagedBroken), {'staged-diff': drift, 'sensitive-hint': drift, 'block-direct-push': '已启用'});
+  // 因工作树不可启用而未安装的规则同样失效：不能启用的原因对三条规则都成立。
+  const conflict = '检测到已有 hook 或 core.hooksPath，无法接管';
+  const off = {intended: 'uninstalled', effective: 'uninstalled'};
+  assert.deepEqual(shown(cards(off, off, conflict, false)),
+    {'staged-diff': conflict, 'sensitive-hint': conflict, 'block-direct-push': conflict});
+});
