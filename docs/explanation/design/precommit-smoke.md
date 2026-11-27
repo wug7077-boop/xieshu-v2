@@ -6,7 +6,7 @@
 
 - Git 默认共享仓库配置和 hook 目录。`extensions.worktreeConfig` 启用后，`git config --worktree` 才会使用独立的 `config.worktree`。冒烟在新建仓库时开启这个扩展，之后的门禁操作只写目标树的私有配置和 Git 元数据目录。 [git-worktree](https://git-scm.com/docs/git-worktree#_configuration_file)
 - `core.hooksPath` 改变整个 hook 目录。pre-commit 提供迁移模式，运行旧 hook 并在卸载时复原。这个候选遇到现有 `core.hooksPath` 或默认目录里的非样例条目时拒绝启用，保留已有 hook 的执行。可以用 fixture 验证这项拒绝行为。 [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corehooksPath) · [pre-commit 迁移模式](https://pre-commit.com/#running-in-migration-mode)
-- 注册的 `staged-diff` 运行固定的 `git diff --cached --check --no-ext-diff --no-textconv --`，按 Git 的空白与冲突标记规则检查新增内容。Git 将实际提交索引传给 hook。检查退出非零会阻止提交。该门禁运行在客户端，可用 `git commit --no-verify` 跳过。 [git-diff](https://git-scm.com/docs/git-diff) · [githooks](https://git-scm.com/docs/githooks#_pre_commit)
+- 注册的 `staged-diff` 运行固定的 `git diff --cached --check --no-ext-diff --no-textconv --`，按 Git 的空白与冲突标记规则检查新增内容。Git 将实际提交索引传给 hook。检查退出非零会阻止提交。该门禁运行在客户端，可用 `git commit --no-verify` 跳过。本地两条规则都在客户端执行：`git commit --no-verify` 与 `git push --no-verify` 都能跳过本地检查，提交前与推送前只是尽早拦截，平台的发布阻断和合并门禁不依赖它们。 [git-diff](https://git-scm.com/docs/git-diff) · [githooks](https://git-scm.com/docs/githooks#_pre_commit)
 
 Codex 候选 `2a36f8b` 将操作限定在自己创建的 fixture，直接使用 Git 的暂存 diff 检查。Claude 候选 `5b315e9` 验证了工作台操作闭环和显式路径部分提交，其控制器可以接收普通工作树的绝对路径，控制端自行解析 diff 并可动态修改共享扩展。最终候选保留 Codex 的 fixture 和 Git 检查，加入工作台操作及部分提交验证，扩展仍只在新建 fixture 时设置。
 
@@ -53,16 +53,20 @@ node bin/project.mjs precommit-smoke uninstall "$root"
 
 ## 按已登记项目操作工作树
 
-最终优化树把试验用的暂存检查复用到「门禁管理 → 工作树门禁」。选择已验收的项目和 Orca 工作树后，页面回读配置意图、实际状态与不能启用的原因。启用、禁用和卸载都要确认项目和工作树。接入项目暂停后可以查询、禁用或卸载已有检查。
+最终优化树把试验用的检查复用到「门禁管理 → 工作树 Hook」，并扩成同一私有目录里的两条规则：`staged-diff` 管 `pre-commit`，同一脚本按路径快照分级检查，严格白名单下清单外的路径直接阻断提交，一般路径模式只提示敏感路径后放行；`block-direct-push` 管 `pre-push`，拒绝直接推送。选择已验收的项目和 Orca 工作树后，页面回读源仓工作树配置，以及两条规则各自的配置意图、实际状态与不能启用的原因。启用和禁用按规则提交，整树卸载一次移除两条规则的配置、两个脚本、路径快照与推送令牌，都要确认项目和工作树。接入项目暂停后可以查询、禁用或卸载已有检查。
 
-控制端从项目登记读取仓库和基准分支，再使用 Orca 原生 identity 核对本机仓库、分支和 Git 管理目录。门禁只作用于目标 linked worktree。仓库须预先启用 `extensions.worktreeConfig`，遇到已有 hook 或外部 `core.hooksPath` 时停止安装。禁用和再启用只更新工作树私有的检查设置。卸载移除协枢写入的脚本与配置。现有工作台侧栏与 DSH `0.2.2-rc.5` 装配一起验证。
+控制端从项目登记读取仓库和基准分支，再使用 Orca 原生 identity 核对本机仓库、分支和 Git 管理目录。门禁只作用于目标 linked worktree。仓库须预先启用 `extensions.worktreeConfig`：源仓未开启时页面只给显式开启入口（`npm run project -- worktree-config owner/repo on`），派工只在已开启时自动挂载，从不代为开启；遇到已有 hook 或外部 `core.hooksPath` 时停止安装。受管派工在建树后、启动会话前挂载两条规则，开关已在建树计划里固定，前提不满足时保留原状并写结构化告警，由发布门禁兜底。禁用和再启用只更新工作树私有的规则设置。卸载移除协枢写入的脚本、配置、路径快照和令牌。现有工作台侧栏与 DSH `0.2.2-rc.5` 装配一起验证。
+
+推送阻断的放行只认平台：`pre-push` 比对环境变量 `XIESHU_PUSH_TOKEN` 与工作树私有的 `push-token`，平台发布活动读取同一文件后经环境变量放行受控发布，令牌不显示在页面上，兄弟工作树不受影响。规则未启用或未安装时不拦，规则配置非法或令牌缺失时拒绝放行。
 
 ```sh
 npm run project -- precommit-worktree list owner/repo
 npm run project -- precommit-worktree status owner/repo 'wt2:…'
+npm run project -- precommit-worktree enable owner/repo 'wt2:…' block-direct-push
+npm run project -- worktree-config owner/repo on
 ```
 
-验证使用隔离的项目登记和本机 Git 仓库。宿主测试替换 Orca 传输，覆盖跨项目、错绑分支、共享配置未启用、已有 hook、双树隔离和完整启停过程。浏览器通过标准 DSH 启动器完成选择与操作。另用真实 Orca 只读回查本候选树，仓库未启用工作树配置，因此状态为不可用。已接入生产项目的安装、派工时自动应用项目策略和第三方 hook 串接仍待验证。
+验证使用隔离的项目登记和本机 Git 仓库。宿主测试替换 Orca 传输，覆盖跨项目、错绑分支、共享配置未启用、已有 hook、双树隔离、两条规则独立启停与完整启停过程。控制端测试覆盖只启用一条规则时的状态边界、令牌缺失、派工时的自动挂载与重入保留已切换状态。浏览器通过标准 DSH 启动器完成选择与操作；源仓未开启工作树配置时页面只给显式开启入口并报告不可用。已接入生产项目的安装和第三方 hook 串接仍待验证。
 
 ## 插件装配与停用
 
@@ -108,9 +112,9 @@ TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs /tmp/p
 
 ## 门禁管理三视图与真实 Run 证据
 
-门禁管理页把原来的单页规则清单拆成交付检查、项目规则和工作树 Hook 三个视图，选择写在地址里，刷新、前进后退与深链接恢复同一项目、Run 和工作树。三个视图共用页面内单一规则索引，覆盖暂存差异检查、本地敏感路径提示、候选推送前敏感路径、路径范围检查、必需 CI 和合并批准；新规则进入索引后按声明显示，不需要专用页面。
+门禁管理页把原来的单页规则清单拆成交付检查、项目规则和工作树 Hook 三个视图，选择写在地址里，刷新、前进后退与深链接恢复同一项目、Run 和工作树。三个视图共用页面内单一规则索引，覆盖暂存差异检查、本地敏感路径提示、直接推送阻断、候选推送前敏感路径、路径范围检查、必需 CI 和合并批准；新规则进入索引后按声明显示，不需要专用页面。
 
-交付检查用所选 Run 的 Temporal 证据给出当前阶段和第一条阻断或等待，其余规则仍逐条展开。每条规则分别说明项目当前设置、工单开工时固定的策略与范围、所选 Run 的实际路径模式和发布、CI、批准、合并事件；事件链接指向「真实交付」中同一 Run 的确切事件。签收索引缺少执行事件时显示无证据，不把规则标成通过。项目规则平级列出项目级条目，按规则能力显示操作：只有路径白名单复用已验证的编辑表单，敏感路径规则与例外仍由控制端 CLI 管理。工作树 Hook 只作用于所选树；由 Run 跳到原工作树时，用交付记录里的分支和工作树指纹在本项目工作树列表中唯一核对，核对不到或已清理时保持空选。
+交付检查用所选 Run 的 Temporal 证据给出当前阶段和第一条阻断或等待，其余规则仍逐条展开。每条规则分别说明项目当前设置、工单开工时固定的策略与范围、所选 Run 的实际路径模式和发布、CI、批准、合并事件；事件链接指向「真实交付」中同一 Run 的确切事件。签收索引缺少执行事件时显示无证据，不把规则标成通过。项目规则平级列出项目级条目，按规则能力显示操作：只有路径白名单复用已验证的编辑表单，敏感路径规则与例外仍由控制端 CLI 管理。工作树 Hook 只作用于所选树；卡片显示源仓工作树配置（未开启时只给显式开启入口），两条可启停规则各自列出配置意图、实际状态和启用、禁用按钮，底部是刷新状态与整树卸载。由 Run 跳到原工作树时，用交付记录里的分支和工作树指纹在本项目工作树列表中唯一核对，核对不到或已清理时保持空选。
 
 复测：
 
@@ -118,6 +122,9 @@ TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs /tmp/p
 npm test
 npm run check:architecture
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
+node --test test/precommit-workbench-host.test.mjs test/worktree-git-hooks.test.mjs
 ```
 
 `test/fixtures/gate-runs/` 保存三个由 `XIESHU_PATH_POLICY_TRIAL` 场景真实执行得到的 Temporal 历史（普通工单停在等待 CI、严格白名单拒绝、模式引入前的清单拒绝），单测按事件号截断后核对阻断、等待、通过和不适用状态。重新生成方法见该目录的 README。浏览器验收使用一台独立宿主（`--profile observe --precommit --gate-diagnostics`）和真实只读 Temporal，复测了已合并 Run、运行中 Run、项目规则展开、从 Run 跳转原工作树、深链接、跨项目切换、420px 窄屏和规则逐条展开，39 项检查无页面错误。真实记录里 #63、#61、#55 三个 Run 的绑定各唯一匹配一棵工作树，已合并的 #42 工作树已清理，跳转后说明原因并保持空选。另把 `api/precommit-worktree` 的 GET 人为延迟 1.2 秒，验证「查看原工作树 Hook → 立即切项目规则 → 后退两次」后视图与焦点停在交付检查，不会被慢响应拉回 Hook。证据在共享 Git 目录 `issue-63-gate-views-evidence/browser/steps.json` 与 `steps-cleaned.json`。
+
+工作树 Hook 双规则与源仓配置开启入口的浏览器验收使用独立宿主（`--profile precommit --gate-diagnostics --port 4391`）和 Orca 替身：源仓配置未开启时只给显式开启入口；开启后两条规则显示未安装；只启用推送阻断时暂存差异检查保持未安装；分别启用、禁用与再次启用；整树卸载后两条规则回到未安装，`git config --worktree` 没有协枢写入的键；刷新回读同一项目、视图与工作树；诊断页列出四个 provider 与三时机分组，所选树的健康按规则给出意图与实际，直接推送阻断冒烟 4 个用例全部符合预期，只读核对前后登记文件与源仓配置不变；停宿主后重装读回同一登记，全程无页面错误。

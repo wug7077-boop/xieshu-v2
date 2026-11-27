@@ -4,7 +4,7 @@
 
 ## 证据与取舍
 
-`staged-diff` 与敏感路径提示随本地 `git commit` 执行，敏感路径阻断在候选发布前由 Git Activity 执行。[门禁管理](../../../README.md#门禁管理工作台) 提供工作树 Hook 的管理入口。诊断独立装配，两页同宿主时经导航互相进入。
+内置四个 provider：`staged-diff` 与敏感路径提示随本地 `git commit` 执行，敏感路径阻断在候选发布前由 Git Activity 执行；`allowed-paths` 在严格白名单下于提交前与候选推送前两处核对；`block-direct-push` 在候选推送前拒绝直接 `git push`。[门禁管理](../../../README.md#门禁管理工作台) 提供两条可启停本地规则的启停、整树卸载与源仓工作树配置入口。诊断独立装配，两页同宿主时经导航互相进入。
 
 真实状态与隔离冒烟是两类证据，页面、CLI 与测试共用同一份[状态词表](../../../src/control/gate-providers/index.mjs)。
 
@@ -13,12 +13,15 @@
 | 交付 Run 有与工单锁定策略、工作树和候选一致的发布活动 | 发布阶段为 `healthy` 已验证生效 |
 | hook 已启用但没有真实执行记录；尚无匹配的发布活动；原交付 Run 尚不存在 | `pending` 待验证 |
 | hook 已安装但被禁用，或从未安装 | `disabled` 已禁用、`uninstalled` 未安装 |
+| 未启用严格白名单的工单：路径范围检查按本单配置关闭 | `disabled` 且标为不计入总状态 |
 | 仓库未启用 `extensions.worktreeConfig`；工作树不是带路径快照的普通工单；provider 没有对应能力或加载失败 | `unavailable` 不可用 |
-| 已有别的 Hook、配置与实际状态不符，或交付 Run 与登记绑定不一致 | `invalid` 配置失效 |
+| 已有别的 Hook、配置与实际状态不符、推送令牌缺失或为空，或交付 Run 与登记绑定不一致 | `invalid` 配置失效 |
 | 无法解析绑定的 Orca 工作树，或发布历史当前无法读取 | `unknown` 未知 |
 | 探针抛错 | `error` 探针故障 |
 
-敏感路径的本地与发布阶段各自显示状态。提交前 Hook 没有持久的执行记录，启用后停在待验证。发布阶段按原交付 Run 的结果显示是否已验证，本地 Hook 卸载后仍可查看发布记录。[状态判定](../../../src/control/gate-health.mjs)
+两条本地规则共用 Hook 目录，但状态按规则分别给出：只启用推送阻断而未装钩子的树，暂存差异规则是「未安装」而不是不可用；推送令牌缺失或为空时，推送阻断报告配置失效，因为受控发布同样会被拦。按本单配置关闭的 provider（未启用严格白名单的路径范围检查）保留在报告里，但不拉低总状态。
+
+敏感路径的本地与发布阶段各自显示状态。提交前 Hook 没有持久的执行记录，启用后停在待验证。发布阶段按原交付 Run 的结果显示是否已验证，本地 Hook 卸载后仍可查看发布记录。路径范围检查在严格白名单下同样分提交前与候选推送前：提交前按本地 Hook 状态，候选推送前共用原交付 Run 的发布活动；切片与治理工作树没有独立发布 Run，只核对本地 Hook。直接推送阻断只有候选推送前阶段，按规则状态、脚本与放行令牌区分启用、禁用、未安装、失效与不可用。[状态判定](../../../src/control/gate-health.mjs)
 
 ## Provider 注册
 
@@ -53,6 +56,8 @@ export default defineGate({
 |---|---|---|
 | `staged-diff` | 正常暂存放行；行尾空白与冲突标记阻断，HEAD 与暂存区不变；仅未暂存的问题不阻断；兄弟工作树不受影响 | 生产 hook 经 `precommitGate('enable')` 安装到临时 linked worktree，由真实 `git commit` 触发 |
 | `sensitive-path` | 敏感路径提交提示并放行；暂存差异仍阻断；敏感候选和已还原的敏感历史均阻断推送；干净候选推送到隔离裸仓 | 使用生产 Hook，发布在子进程中调用生产 `pushInitialCandidate` |
+| `allowed-paths` | 严格白名单工单与切片：清单内的路径正常提交，清单外的路径在 `git commit` 被阻断且工作树与暂存区不变；清单外的普通改动在候选推送前被阻断，远端零写入 | 生产 Hook 安装到临时 linked worktree，发布在子进程中调用生产 `pushInitialCandidate` |
+| `block-direct-push` | 受管树直接 `git push` 被阻断且远端零写入；错误令牌同样阻断；受控令牌放行；兄弟工作树推送不受影响 | 生产 `pre-push` 经真实 `git push` 触发，推送目标是夹具内的本地裸仓 |
 
 外部调用经过[替身](../../../src/control/gate-smoke-transport.mjs)。探针进程的 PATH 最前是只含 `git`、`gh`、`orca` 三个脚本的目录。
 
@@ -72,7 +77,7 @@ export default defineGate({
 
 ## 已知限制
 
-- 「候选推送前」列出敏感路径门禁和路径范围检查。路径范围检查标为待接入，暂不参与健康结论或隔离冒烟。
+- 「候选推送前」列出敏感路径、路径范围与直接推送阻断。路径范围检查与敏感路径共用原交付 Run 的发布活动：严格白名单工单按 `pushInitialCandidate` 的阻断或放行判定；切片与治理工作树没有独立发布 Run，只核对本地 Hook。
 - 发布执行证据需要宿主或原工单登记提供 Temporal 地址。首版支持普通工单的敏感路径策略。
 - 目录已支持合并前分组，该阶段暂未注册诊断 provider。
 - 发布冒烟只覆盖首次发布。替身只模拟工单读取、空的 PR 列表和一次工作树身份读取，已有 PR、返修与合并不在冒烟范围内。
@@ -90,4 +95,4 @@ node --test test/gate-providers.test.mjs test/gate-health.test.mjs test/gate-pub
 TEMPORAL_CLI=/path/to/temporal node test/integration/gate-publication-history.mjs /tmp/gate-publication-history
 ```
 
-[目录与注册](../../../test/gate-providers.test.mjs)覆盖声明、目录发现与故障 provider。[健康判定](../../../test/gate-health.test.mjs)覆盖工作树与策略绑定。[发布探针](../../../test/gate-publication-probe.test.mjs)核对阻断前零推送、干净候选一次推送和替身约束。[宿主装配](../../../test/gate-diagnostics-host.test.mjs)核对同源 API、健康检查只读、卸载与重装。[真实历史脚本](../../../test/integration/gate-publication-history.mjs)用临时 Temporal 数据库验证原登记关联的子 Run、早期阻断与放行、同 ID 新 Run 和错误绑定，以及卸载和服务不可达后的分阶段状态。
+[目录与注册](../../../test/gate-providers.test.mjs)覆盖声明、目录发现与故障 provider。[健康判定](../../../test/gate-health.test.mjs)覆盖工作树与策略绑定，以及只启用一条规则时的状态边界、令牌缺失与按本单配置关闭的路径范围检查。[发布探针](../../../test/gate-publication-probe.test.mjs)核对阻断前零推送、干净候选一次推送和替身约束。[宿主装配](../../../test/gate-diagnostics-host.test.mjs)核对同源 API、健康检查只读、四个 provider 的目录与冒烟、卸载与重装；浏览器验收另在独立宿主上核对三时机分组、按本单关闭的路径范围检查不计入总状态、规则状态行，以及直接推送阻断冒烟的 4 个用例，只读核对前后登记文件与夹具配置不变。[真实历史脚本](../../../test/integration/gate-publication-history.mjs)用临时 Temporal 数据库验证原登记关联的子 Run、早期阻断与放行、同 ID 新 Run 和错误绑定，以及卸载和服务不可达后的分阶段状态。

@@ -71,6 +71,13 @@ test('precommit smoke compatibility API operates only its own fixture and toggle
   for (const view of ['交付检查', '项目规则', '工作树 Hook']) {
     assert.match(page, new RegExp(`role="tab"[^>]*>${view}</button>`));
   }
+  // 工作树 Hook 视图：两条本地规则各自的启停按钮、整树卸载与源仓工作树配置的开启入口。
+  for (const marker of ['data-precommit-action="enable" data-rule="staged-diff"',
+    'data-precommit-action="disable" data-rule="staged-diff"', 'data-precommit-action="enable" data-rule="block-direct-push"',
+    'data-precommit-action="disable" data-rule="block-direct-push"', 'data-precommit-action="uninstall"',
+    'data-worktree-config="on"', 'id="precommit-source-config"']) {
+    assert.ok(page.includes(marker), marker);
+  }
   assert.equal(await (await fetch(endpoint)).json(), null);
   assert.equal((await post({ action: 'init' }, {})).status, 403);
   assert.equal((await post({ action: 'init' }, { Origin: 'https://example.invalid' })).status, 403);
@@ -443,6 +450,11 @@ console.log(JSON.stringify({ok: true, result}));
   assert.equal((await get({repository: pilot, root: fixture.sibling})).status, 400);
   assert.equal((await post('enable', {confirmed: false})).status, 400);
   assert.equal((await post('enable', {worktree: fixture.sibling})).status, 400);
+  // 请求体只接受显式列出的键：未知字段，以及与动作不符或未知的 rule 都被拒，不调用控制端。
+  for (const overrides of [{rule: 'unknown-rule'}, {rule: null}, {extra: 1}, {path: fixture.target}]) {
+    assert.equal((await post('enable', overrides)).status, 400);
+  }
+  assert.equal((await post('uninstall', {rule: 'staged-diff'})).status, 400);
   assert.equal((await post('enable', {}, 'https://example.invalid')).status, 403);
   assert.equal((await post('enable', {repository: 'example/unregistered'})).status, 422);
   for (const identity of [base.identity.key, foreign.identity.key, mismatched.identity.key]) {
@@ -455,7 +467,26 @@ console.log(JSON.stringify({ok: true, result}));
   assert.match(unsupported.reason, /extensions.worktreeConfig/);
   assert.equal((await post('enable')).status, 422);
   assert.equal(ok(fixture.main, 'config', '--local', '--get', 'extensions.worktreeConfig'), 'false');
-  ok(fixture.main, 'config', '--local', 'extensions.worktreeConfig', 'true');
+  // 源仓工作树配置：读取走只读入口；开启只接受同源 JSON 与显式确认，由受限控制端命令改源仓的本地 Git 配置。
+  const configEndpoint = origin + mount + 'api/worktree-config';
+  const readConfig = async () => (await fetch(configEndpoint + '?repository=' + encodeURIComponent(pilot))).json();
+  const jsonHeaders = {'Content-Type': 'application/json', Origin: origin};
+  const enableConfig = (body, headers = jsonHeaders) => fetch(configEndpoint, {method: 'POST', headers, body: JSON.stringify(body)});
+  assert.deepEqual(await readConfig(), {repository: pilot, sourceRepo: fixture.main, worktreeConfig: false});
+  assert.equal((await fetch(configEndpoint + '?repository=' + encodeURIComponent(pilot) + '&on=1')).status, 400);
+  assert.equal((await fetch(configEndpoint, {method: 'PUT'})).status, 405);
+  assert.equal((await enableConfig({repository: pilot})).status, 400);
+  assert.equal((await enableConfig({repository: pilot, confirmed: true, rule: 'staged-diff'})).status, 400);
+  assert.equal((await enableConfig({repository: pilot, confirmed: false})).status, 400);
+  assert.equal((await enableConfig({repository: pilot, confirmed: true}, {...jsonHeaders, Origin: 'https://example.invalid'})).status, 403);
+  assert.equal((await enableConfig({repository: pilot, confirmed: true}, {...jsonHeaders, 'Content-Type': 'text/plain'})).status, 415);
+  assert.equal((await fetch(configEndpoint + '?on=1', {method: 'POST', headers: jsonHeaders,
+    body: JSON.stringify({repository: pilot, confirmed: true})})).status, 400);
+  assert.equal((await enableConfig({repository: 'example/unregistered', confirmed: true})).status, 422);
+  assert.equal(ok(fixture.main, 'config', '--local', '--get', 'extensions.worktreeConfig'), 'false');
+  const turnedOn = await enableConfig({repository: pilot, confirmed: true});
+  assert.deepEqual(await turnedOn.json(), {repository: pilot, sourceRepo: fixture.main, worktreeConfig: true, changed: true});
+  assert.deepEqual(await readConfig(), {repository: pilot, sourceRepo: fixture.main, worktreeConfig: true});
   const old = path.join(fixture.main, '.git', 'hooks', 'pre-commit');
   await mkdir(path.dirname(old), {recursive:true});
   await writeFile(old, '#!/bin/sh\nexit 41\n', {mode:0o700});
@@ -501,8 +532,41 @@ console.log(JSON.stringify({ok: true, result}));
   ok(fixture.target, 'commit', '-m', 'allow when disabled');
   const reenabled = await change('enable', 'enabled');
   assert.equal(reenabled.hooksPath, enabled.hooksPath);
-  await change('uninstall', 'uninstalled');
+
+  // 两条本地规则各自启停：只切换 block-direct-push 时 staged-diff 保持原状态。
+  const ruleChange = async (action, rule) => {
+    const response = await post(action, rule ? {rule} : {});
+    const report = await response.json();
+    assert.equal(response.status, 200, report?.error);
+    return report;
+  };
+  const states = report => Object.fromEntries(Object.entries(report.rules).map(([id, state]) => [id, state.intended]));
+  assert.deepEqual(states(await ruleChange('enable', 'block-direct-push')), {'staged-diff': 'enabled', 'block-direct-push': 'enabled'});
+  const remote = path.join(temp, 'remote.git');
+  ok(remote.slice(0, -'/remote.git'.length), 'init', '--bare', '--template=', remote);
+  // 源仓的 origin 指向 GitHub 地址；直推冒烟另加一个指向本地裸仓的 remote。
+  ok(fixture.target, 'remote', 'add', 'probe', remote);
+  const push = () => git(fixture.target, 'push', 'probe', 'HEAD:refs/heads/probe');
+  const refs = () => ok(remote, 'for-each-ref', '--format=%(refname)');
+  const refused = push();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /不接受直接 git push/);
+  assert.equal(refs(), '');
+  assert.deepEqual(states(await ruleChange('disable', 'block-direct-push')), {'staged-diff': 'enabled', 'block-direct-push': 'disabled'});
+  assert.equal(push().status, 0);
+  assert.equal(refs(), 'refs/heads/probe');
+  // 整树卸载同时移除两条规则；只启用推送阻断的树上，带空白问题的提交不再被拦。
+  assert.deepEqual(states(await ruleChange('uninstall')), {'staged-diff': 'uninstalled', 'block-direct-push': 'uninstalled'});
   assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
+  assert.deepEqual(states(await ruleChange('enable', 'block-direct-push')),
+    {'staged-diff': 'uninstalled', 'block-direct-push': 'enabled'});
+  await writeFile(path.join(fixture.target, 'bad-only-push.txt'), 'bad \n');
+  ok(fixture.target, 'add', '--', 'bad-only-push.txt');
+  ok(fixture.target, 'commit', '-m', 'staged-diff is not installed');
+  assert.equal(push().status, 1);
+  assert.deepEqual(states(await ruleChange('uninstall')), {'staged-diff': 'uninstalled', 'block-direct-push': 'uninstalled'});
+  assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
+  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
   assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
 });
 

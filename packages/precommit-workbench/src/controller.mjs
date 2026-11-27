@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { deliveryReadback } from './delivery-readback.mjs';
 
 const exec = promisify(execFile);
+const localRules = ['staged-diff', 'block-direct-push'];
 
 export function precommitWorkbench({repository, statePath} = {}, getRecords = () => undefined) {
   if (typeof repository !== 'string' || !path.isAbsolute(repository) ||
@@ -82,13 +83,23 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
     return invoke(['precommit-worktree', 'status', repo, validateWorktreeIdentity(identity)]);
   }
 
+  /** 请求体只接受显式列出的键：不带 rule 的旧请求沿用只切换 staged-diff，未知字段一律拒绝。 */
   function changePrecommitWorktree(body) {
-    if (!body || Object.keys(body).length !== 4 || body.confirmed !== true ||
-        !['enable', 'disable', 'uninstall'].includes(body.action)) {
+    const keys = ['repository', 'identity', 'action', 'confirmed', 'rule'];
+    if (!body || body.confirmed !== true || !['enable', 'disable', 'uninstall'].includes(body.action) ||
+        Object.keys(body).some(key => !keys.includes(key)) ||
+        (body.rule !== undefined && (!['enable', 'disable'].includes(body.action) || !localRules.includes(body.rule)))) {
       badRequest('请确认指定工作树的提交前检查操作');
     }
     return invoke(['precommit-worktree', body.action, validateRepository(body.repository),
-      validateWorktreeIdentity(body.identity)]);
+      validateWorktreeIdentity(body.identity), ...(body.rule !== undefined ? [body.rule] : [])]);
+  }
+
+  function enableWorktreeConfig(body) {
+    if (!body || body.confirmed !== true || Object.keys(body).some(key => !['repository', 'confirmed'].includes(key))) {
+      badRequest('请确认开启源仓的工作树配置');
+    }
+    return invoke(['worktree-config', validateRepository(body.repository), 'on']);
   }
 
   function validateWorktreeIdentity(identity) {
@@ -123,6 +134,8 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
     smoke: body => run(() => precommitSmoke(body)),
     worktree: (repo, identity) => run(() => precommitWorktree(repo, identity)),
     change: body => run(() => changePrecommitWorktree(body)),
+    worktreeConfig: repo => run(() => invoke(['worktree-config', validateRepository(repo)])),
+    enableWorktreeConfig: body => run(() => enableWorktreeConfig(body)),
     allowlist: body => run(() => setPathAllowlist(body)),
     context: repo => run(() => invoke(['gate-context', validateRepository(repo)])),
     deliveries: repo => run(() => delivery.list(validateRepository(repo))),

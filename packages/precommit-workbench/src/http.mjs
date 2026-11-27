@@ -14,6 +14,7 @@ const gateQueries = {
   'api/gate-context': ['context', ['repository']],
   'api/gate-deliveries': ['deliveries', ['repository']],
   'api/gate-run': ['delivery', ['repository', 'workflowId', 'runId']],
+  'api/worktree-config': ['worktreeConfig', ['repository']],
 };
 
 async function readBody(req, limit = 4096) {
@@ -88,6 +89,15 @@ export function createHandler(origin, controller, navigation) {
         if (sameOriginJson()) return;
         const body = await readBody(req);
         return json(200, worktree ? await controller.change(body) : await controller.smoke(body));
+      }
+      if (route === 'api/worktree-config') {
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', 'GET, HEAD, POST');
+          return json(405, {error: '不支持该操作'});
+        }
+        if (search) return json(400, {error: '开启工作树配置不接受查询参数'});
+        if (sameOriginJson()) return;
+        return json(200, await controller.enableWorktreeConfig(await readBody(req)));
       }
       if (route === 'api/gate-allowlist') {
         if (req.method !== 'POST') {

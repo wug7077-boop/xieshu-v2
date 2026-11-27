@@ -90,10 +90,10 @@ const entryOf = (summary, id) => summary.entries.find(entry => entry.rule.id ===
 const factsOf = entry => Object.fromEntries(entry.facts.map(([key, value]) => [key, value]));
 const statusesOf = summary => Object.fromEntries(summary.entries.map(entry => [entry.rule.id, entry.status?.label]));
 
-test('规则目录覆盖六条既有规则，各视图只取自己的作用域', () => {
+test('规则目录覆盖七条既有规则，各视图只取自己的作用域', () => {
   assert.deepEqual(rules.map(rule => [rule.id, rule.stage]), [
-    ['staged-diff', 'commit'], ['sensitive-hint', 'commit'], ['sensitive-path', 'publish'],
-    ['allowed-paths', 'publish'], ['required-ci', 'merge'], ['merge-approval', 'merge'],
+    ['staged-diff', 'commit'], ['sensitive-hint', 'commit'], ['block-direct-push', 'publish'],
+    ['sensitive-path', 'publish'], ['allowed-paths', 'publish'], ['required-ci', 'merge'], ['merge-approval', 'merge'],
   ]);
   assert.deepEqual(Object.values(stages), ['提交前', '候选推送前', '合并前']);
   for (const rule of rules) {
@@ -101,7 +101,9 @@ test('规则目录覆盖六条既有规则，各视图只取自己的作用域',
     assert.ok(['worktree', 'project', 'candidate'].includes(rule.scope), rule.id);
   }
   const worktrees = worktreeEntries(rules, stateFor({run: null}));
-  assert.deepEqual(worktrees.map(entry => entry.rule.id), ['staged-diff', 'sensitive-hint']);
+  assert.deepEqual(worktrees.map(entry => entry.rule.id), ['staged-diff', 'sensitive-hint', 'block-direct-push']);
+  // 直接推送阻断归入候选推送前，三时机表不变。
+  assert.deepEqual(worktrees.map(entry => entry.stage), ['提交前', '提交前', '候选推送前']);
   const projects = projectEntries(rules, stateFor({run: null}));
   assert.deepEqual(projects.map(entry => entry.rule.id), ['sensitive-path', 'allowed-paths', 'required-ci']);
 });
@@ -127,8 +129,8 @@ test('交付检查按真实历史定位当前等待：候选已发布，检查�
   const run = runFrom('ordinary-checking-ci', {until: 194, candidateSha: ordinary.repaired, phase: 'checking-ci'});
   const summary = deliverySummary(rules, stateFor({run}));
   assert.deepEqual(statusesOf(summary), {
-    'staged-diff': '无执行记录', 'sensitive-hint': '无执行记录', 'sensitive-path': '已通过',
-    'allowed-paths': '不适用', 'required-ci': '检查中', 'merge-approval': '待核实',
+    'staged-diff': '无执行记录', 'sensitive-hint': '无执行记录', 'block-direct-push': '无执行记录',
+    'sensitive-path': '已通过', 'allowed-paths': '不适用', 'required-ci': '检查中', 'merge-approval': '待核实',
   });
   assert.equal(summary.kind, 'wait');
   assert.equal(summary.rule.rule.id, 'required-ci');
@@ -364,7 +366,7 @@ test('并行切片沿用收集时冻结的范围', () => {
   assert.equal(statusesOf(summary)['sensitive-path'], '不适用');
 });
 
-test('工作树 Hook 只显示所选工作树的两条规则', () => {
+test('工作树 Hook 只显示所选工作树的三条本地规则', () => {
   const task = {workflowId: 'issue-17-00991b7f496b1733b7c072a0', issue: 17, policy: {
     version: ordinary.version, rules: [{id: 'project.path', path: 'private/*'}],
     exceptions: [{rule: 'project.path', path: 'private/approved.yml', taskId: 'issue-17-00991b7f496b1733b7c072a0'}],
@@ -375,15 +377,28 @@ test('工作树 Hook 只显示所选工作树的两条规则', () => {
     pathPolicy: {taskId: task.workflowId, version: ordinary.version, digest: ordinary.digest}};
   const selected = {...project, tasks: [task]};
   const entries = worktreeEntries(rules, stateFor({run: null, project: selected, hook: enabled}));
-  assert.deepEqual(entries.map(entry => entry.status.label), ['已启用', '已启用']);
+  assert.deepEqual(entries.map(entry => entry.status.label), ['已启用', '已启用', '已启用']);
   assert.match(factsOf(entries[0])['配置落盘'], /config\.worktree/);
   assert.match(factsOf(entries[1])['工作树绑定的策略'], /issue-17-00991b7f496b1733b7c072a0/);
   assert.match(factsOf(entries[1])['绑定的项目规则及例外'], /project\.path · private\/\*[\s\S]*例外 · project\.path/);
   // 工作树没绑定策略或 Hook 状态未知时如实显示。
   const unbound = worktreeEntries(rules, stateFor({run: null, project: selected, hook: {...enabled, pathPolicy: null}}));
-  assert.equal(unbound[1].status.label, '不适用');
+  assert.deepEqual(unbound.map(entry => entry.status.label), ['已启用', '不适用', '已启用']);
   const unknown = worktreeEntries(rules, stateFor({run: null, project: selected, hook: null}));
-  assert.deepEqual(unknown.map(entry => entry.status.label), ['待核实', '待核实']);
+  assert.deepEqual(unknown.map(entry => entry.status.label), ['待核实', '待核实', '待核实']);
   const unavailable = worktreeEntries(rules, stateFor({run: null, project: selected, hook: {effective: 'unavailable', canEnable: false, reason: '控制端不可用'}}));
-  assert.deepEqual(unavailable.map(entry => entry.status.label), ['不可用', '不可用']);
+  assert.deepEqual(unavailable.map(entry => entry.status.label), ['不可用', '不可用', '不可用']);
+  // 两条本地规则各自启停：分规则状态优先于整棵 Hook 的状态。
+  const states = (staged, push) => ({...enabled, effective: staged.effective, intended: staged.intended,
+    hooksPath: '.git/worktrees/target/xieshu-precommit', reason: 'pre-push 放行令牌（push-token）缺失或为空，受控推送也会被阻断',
+    rules: {'staged-diff': staged, 'block-direct-push': push}});
+  const split = hook => worktreeEntries(rules, stateFor({run: null, project: selected, hook}));
+  const broken = split(states({intended: 'uninstalled', effective: 'uninstalled'}, {intended: 'enabled', effective: 'unavailable'}));
+  assert.deepEqual(broken.map(entry => entry.status.label), ['未安装', '未安装', '不可用']);
+  assert.match(factsOf(broken[2])['工作树状态'], /push-token.*缺失或为空/);
+  assert.match(factsOf(broken[2])['配置落盘'], /config\.worktree[\s\S]*xieshu-precommit/);
+  // 规则自身正常时不显示另一条规则的原因。
+  const quiet = split(states({intended: 'uninstalled', effective: 'uninstalled'}, {intended: 'disabled', effective: 'disabled'}));
+  assert.deepEqual(quiet.map(entry => entry.status.label), ['未安装', '未安装', '已禁用']);
+  assert.equal(factsOf(quiet[2])['工作树状态'], '已禁用');
 });
