@@ -2,9 +2,16 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
-## 按约定核实资料交付并办理主题结项 · #85 在 #84 主线上接续 #83 · 候选验收
+## 按约定核实资料交付并办理主题结项 · #85（接续 #81 / #83）· 2026-11-27
 
-本单约定由主 Agent 将方案、完整流程图与验收摘要交付到 `main`。本节是读者入口。合入后须依据实际文档 PR 和目标分支回读结果登记交付，再按本地原件情况登记结项和留树结论。[工单方案](../../.scratch/document-delivery-closure/spec.md) · [详细设计](../../.scratch/document-delivery-closure/research/document-lifecycle-review.md) · [完整双泳道流程图](../../.scratch/document-delivery-closure/flow-diagram.html) · [设计附图](../../.scratch/document-delivery-closure/document-lifecycle-flow.html) · [验收摘要与 #80 回读证据](../../.scratch/document-delivery-closure/acceptance.md)
+本单约定由主 Agent 将方案、完整流程图与验收摘要交付到 `main`。本节是读者入口。[工单方案](../../.scratch/document-delivery-closure/spec.md) · [详细设计](../../.scratch/document-delivery-closure/research/document-lifecycle-review.md) · [完整双泳道流程图](../../.scratch/document-delivery-closure/flow-diagram.html) · [设计附图](../../.scratch/document-delivery-closure/document-lifecycle-flow.html) · [验收摘要与 #80 回读证据](../../.scratch/document-delivery-closure/acceptance.md)
+
+功能与文档随 [PR #86](https://github.com/wug7077-boop/xieshu-v2/pull/86) 合入 `main`（在 `#84` 基线 `1c836a879543c79a0c7f2664ba70dd0d5168e7de` 上整合 `architecture.md` 与 `dsh-plugins.md` 冲突并保留 `#84` 全部三端会话 Hook 实现与测试），候选完整 SHA 为 `3f01db03363b28a3d19136b650eb3e3437188c82`，合并提交为 `3e3112899bbf0a32fca5cce21d6d786c176ac0ab`，[工单 #85](https://github.com/wug7077-boop/xieshu-v2/issues/85) 自动关闭（`COMPLETED`），被接续的 [#81](https://github.com/wug7077-boop/xieshu-v2/issues/81)、[#83](https://github.com/wug7077-boop/xieshu-v2/issues/83) 与 [PR #82](https://github.com/wug7077-boop/xieshu-v2/pull/82) 已关闭归档。[交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45919012834) · [流程试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45919012740)
+
+- **验收与试验**：AC1–AC6 独立验收全部通过（独立定向 45/45、宿主复验 3/3、`e8f22a3` 与 `#84` 双基线旧结项新增 `unique-after-close.log` 留树探针通过、正式架构检查 175 模块 / 590 依赖、全量重跑 424/424）。本地对照轮 `2026-11-27T00-40-22-225Z-ecac0fe9` 与 GitHub 归档 `2026-11-27T00-50-03-686Z-bda8074c` 均为 16/16 场景通过且全部 `same`（本地 Temporal + 夹具适配器；PR #86 合并、托管 CI、`main` 资料回读与主题结项为真实执行）。
+- **原 Run 停点与合并处置**：原 Temporal Run `issue-85-79e460ad11d5e726efa62545`（`01a21a6e-b288-76b1-8a3c-4412b8e8e5b4`）在 `awaiting-approval` 阶段因协调者调用 `approve` 前漏写 `approval.json`，事件 1404 触发合并门禁拒绝（`原始用户决定暂不可用`）、事件 1411 以 `reconciliation-required` 结束且未触发 GitHub 写入。经操作员明确授权，按人工处置落盘 `approval.json`（`decisionId: merge-issue-85-pr-86-3f01db03`）并严格匹配候选完整 SHA 合并 PR #86。
+- **合入后资料核验与主题结项**：对正式主题 `document-delivery-closure` 实际办理 `agree`（`f85ed0dd-9259-4d3b-9f86-7d3d4e3b2b7e`）、`verify` 与 `close`：目标分支组（PR #86 合并至 `main` tip `3e311289`、`docs/other/progress.md` 链接解析）与固定引用组（`refs/heads/xieshu/clarification/document-delivery-closure` @ `691dd707` 两份 finding）全部 `delivered`，`conclusion: "closed"`、`retention.archived: true`、`mustRetainTree: false`。独立验收会话 `3a3227fd`（`msg_48b1e123d065`）通过隔离拷贝 `registry.sqlite` 只读回读及实测 `inspectClosure` 逐项复核通过，独立完整报告存档于 `~/.local/state/xieshu/document-delivery-closure/r-85-independent/report.md`。已通过 `orca worktree rm` 回收物理澄清树 `clarification-document-delivery-closure`（保留远端归档分支）。
+- **工作台部署核验**：本机 4328 工作台已从发布工作树 `~/.local/state/xieshu/workbench-release/3e3112899bbf` 重启上线；`/xieshu/flow-plugins/`、`/xieshu/projects/`、`/xieshu/governance/`、`/xieshu/precommit/` 均返回 200，接口与前端脚本已回读 `#84`+`#86` 新增的 `mechanism`（生效方式）及本仓 `requirement-clarification` 启用状态。
 
 ## 需求澄清与调查放行 · #78 · 2026-11-26
 
