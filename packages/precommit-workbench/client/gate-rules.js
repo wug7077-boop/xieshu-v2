@@ -52,7 +52,6 @@ const hookStates = {
   unavailable: ['不可用', 'warn'], invalid: ['配置无效', 'warn'],
 };
 export const hookLabel = state => hookStates[state]?.[0] ?? '待核实';
-export const hookChip = state => chip(hookStates[state] ?? ['待核实']);
 
 // kind 决定门禁汇总如何取舍：block 是当前阻断，wait 是当前等待，其余不进入首屏。
 const tag = (kind, label, tone) => ({kind, label, tone: tone ?? ''});
@@ -214,13 +213,25 @@ export function policyRecord(state) {
     : mode === 'open' ? '工单开工时固定 · 严格白名单 关闭' : '工单开工时固定 · 模式引入前的登记';
 }
 
-function localState(state, sensitive = false) {
+/** 所选工作树上一条本地规则的状态；控制端未给出分规则状态时，整棵 Hook 都按 staged-diff 的状态显示。 */
+export const ruleState = (state, rule) => state.hook?.rules?.[rule] ?? state.hook;
+// 树级 reason 是整棵 Hook 最先发现的问题，可能出自另一条规则：规则装了不生效，或因工作树不可启用而未安装时，
+// 才把控制端给出的原因归给这条规则；自身正常的规则只显示自己的状态。
+const brokenRule = (state, rule) => {
+  const current = ruleState(state, rule);
+  return !state.hookError && current && (current.effective === 'unavailable' ||
+    (current.effective === 'uninstalled' && !state.hook.canEnable));
+};
+const worktreeState = (state, rule) => state.hookError ||
+  (brokenRule(state, rule) && state.hook.reason) || hookLabel(ruleState(state, rule)?.effective);
+function localState(state, rule = 'staged-diff', sensitive = false) {
   if (state.hookError) return ['不可用', 'warn'];
   if (!state.hook) return ['待核实'];
-  if (state.hook.effective === 'unavailable' || (!state.hook.canEnable && state.hook.reason &&
-      state.hook.effective === 'uninstalled')) return ['不可用', 'warn'];
+  const current = ruleState(state, rule);
+  if (current.effective === 'unavailable' || (!state.hook.canEnable && state.hook.reason &&
+      current.effective === 'uninstalled')) return ['不可用', 'warn'];
   if (sensitive && !state.hook.pathPolicy) return ['不适用'];
-  return hookStates[state.hook.effective] ?? ['待核实'];
+  return hookStates[current.effective] ?? ['待核实'];
 }
 
 /** 工作树级规则的执行不随 Run 保存：交付视图只说明原工作树，当前 Hook 状态到工作树视图查看。 */
@@ -263,7 +274,7 @@ const stagedDiff = {
   source: '工作树 Git 私有配置 config.worktree 与 xieshu-precommit/pre-commit。',
   delivery: localDelivery,
   worktree: state => ({status: chip(localState(state)), facts: [
-    ['工作树状态', state.hook?.reason || state.hookError || hookLabel(state.hook?.effective)],
+    ['工作树状态', worktreeState(state, 'staged-diff')],
     ['配置落盘', [state.hook?.configFile, state.hook?.managedHookFile].filter(Boolean).join('\n') || stagedDiff.source, true],
     ['规则版本', '内置 staged-diff。控制端核对工作树 Hook 脚本内容。'],
     ['执行记录', localHistory, true],
@@ -282,12 +293,30 @@ const sensitiveHint = {
     const binding = state.hook?.pathPolicy;
     const snapshot = state.project?.tasks.find(row => row.workflowId === binding?.taskId &&
       row.policy.version === binding?.version)?.policy;
-    return {status: chip(localState(state, true)), facts: [
-      ['工作树状态', state.hook?.reason || state.hookError || hookLabel(state.hook?.effective)],
+    return {status: chip(localState(state, 'staged-diff', true)), facts: [
+      ['工作树状态', worktreeState(state, 'staged-diff')],
       ['工作树绑定的策略', binding ? binding.taskId + '\n' + binding.version
         : '未读到工作树绑定的敏感路径策略', true],
       ['绑定的项目规则及例外', snapshot ? policyRules(snapshot) : '—', true],
       ['策略落盘', state.hook?.managedPolicyFile || sensitiveHint.source, true],
+      ['执行记录', localHistory, true],
+    ]};
+  },
+};
+
+const blockDirectPush = {
+  id: 'block-direct-push', stage: 'publish', scope: 'worktree',
+  name: 'Block Direct Push · 直接推送阻断', title: '直接推送阻断',
+  purpose: '拒绝在工作树里直接 git push，候选只由平台受控发布。', effect: ['阻断推送', 'bad'],
+  timing: '当前工作树运行 git push 时，早于任何远端写入。',
+  records: 'git push 的标准错误与退出码，没有长期执行记录。',
+  source: '工作树 Git 私有配置 config.worktree 与 xieshu-precommit/pre-push；放行令牌只保存在同一私有目录。',
+  delivery: localDelivery,
+  worktree(state) {
+    return {status: chip(localState(state, 'block-direct-push')), facts: [
+      ['工作树状态', worktreeState(state, 'block-direct-push')],
+      ['配置落盘', [state.hook?.configFile, state.hook?.hooksPath].filter(Boolean).join('\n') || blockDirectPush.source, true],
+      ['放行方式', '平台读取工作树私有的放行令牌后经环境变量放行受控发布；令牌不显示在页面上。', true],
       ['执行记录', localHistory, true],
     ]};
   },
@@ -349,7 +378,7 @@ const allowedPaths = {
   name: 'Allowed Paths · 路径范围检查', title: '路径范围检查',
   purpose: '普通工单默认只按敏感路径核对；严格白名单按工单开工时固定的清单逐文件核对，切片按冻结范围核对。',
   effect: ['阻断发布', 'bad'],
-  timing: '协枢推送候选前核对净变更；本地提交不拦截，候选可先在本地生成。',
+  timing: '协枢推送候选前核对净变更；严格白名单的工作树 Hook 另在本地提交时拦截清单外的改动。',
   records: 'Temporal 历史里发布活动的拒绝事件；拒绝只保留原因，不保存清单外的具体路径。',
   source: '项目登记内的路径白名单。控制端命令 npm run project -- path-allowlist <owner/repo> on|off <清单>。',
   edit: 'allowlist',
@@ -395,7 +424,7 @@ const allowedPaths = {
       : state.projectError || '请选择接入项目，读取当前设置。';
     return {summary: !state.project ? ['待选择项目'] : [(enabled ? '开启' : '关闭') + ' · ' + paths.length + ' 条路径'], facts: [
       ['当前设置', setting, true],
-      ['命中后果', '开启时按工单开工时固定的清单逐文件核对，清单外的改动在候选推送前被拒；关闭时只按敏感路径门禁核对。', true],
+      ['命中后果', '开启时按工单开工时固定的清单逐文件核对，清单外的改动在候选推送前被拒，已挂载工作树 Hook 时本地提交同样被拦；关闭时只按敏感路径门禁核对。', true],
       ['生效范围', pathModesNote, true],
     ]};
   },
@@ -497,7 +526,7 @@ const mergeApproval = {
   },
 };
 
-export const rules = Object.freeze([stagedDiff, sensitiveHint, sensitiveGate, allowedPaths, requiredCi, mergeApproval]);
+export const rules = Object.freeze([stagedDiff, sensitiveHint, blockDirectPush, sensitiveGate, allowedPaths, requiredCi, mergeApproval]);
 
 const key = rule => rule.id + '@' + rule.stage;
 const common = rule => [

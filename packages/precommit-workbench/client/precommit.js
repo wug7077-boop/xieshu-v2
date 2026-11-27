@@ -1,4 +1,4 @@
-import {deliverySummary, hookChip, hookLabel, originalWorktree, originalWorktreeNote, policyRecord, projectEntries, rules,
+import {deliverySummary, hookLabel, originalWorktree, originalWorktreeNote, policyRecord, projectEntries, ruleState, rules,
   stages, worktreeEntries} from './gate-rules.js';
 import {locationOf, readLocation} from './gate-location.js';
 
@@ -14,8 +14,12 @@ const allowlist = {paths: q('#gate-allowlist-paths'), enabled: q('#gate-allowlis
 const nodes = (prefix, keys) => Object.fromEntries(keys.map(key => [key, q('#' + prefix + key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))]));
 const recap = nodes('recap-', ['phase', 'title', 'reason', 'others', 'facts', 'run', 'tree', 'sha', 'pr', 'policy',
   'event', 'jump', 'eventBox', 'eventTitle', 'eventDetail', 'eventNext', 'eventLink']);
-const hookCard = nodes('precommit-', ['tree', 'issue', 'check', 'intended', 'effective']);
-const names = {enable: '启用检查', disable: '禁用检查', uninstall: '卸载检查'};
+const hookCard = nodes('precommit-', ['tree', 'issue', 'sourceConfig', 'stagedDiffIntended', 'stagedDiffEffective',
+  'blockDirectPushIntended', 'blockDirectPushEffective']);
+const configButton = q('[data-worktree-config="on"]');
+const ruleTitles = {'staged-diff': '暂存差异检查', 'block-direct-push': '直接推送阻断'};
+const names = {enable: '启用', disable: '禁用', uninstall: '卸载整树的 Hook'};
+const done = {enable: '已启用', disable: '已禁用', uninstall: '已卸载整树的 Hook'};
 const headings = {projects: '选择项目', trees: '选择工作树', tasks: '选择工单或 Run'};
 // 「真实交付」页装配在本宿主时，证据事件才能点过去；没有装配就只显示事件号，不留空链接。
 const deliveriesPage = Boolean(document.querySelector('.wb-menu a[href="/xieshu/experiments/deliveries"]'));
@@ -187,16 +191,25 @@ function renderRecap({kind, phase, title, reason, rule, event, others}) {
   return rule;
 }
 
-function renderHookCard() {
-  const {hook, hookError} = state;
+/** 卡片与下方规则清单共用同一份工作树投影：两条本地规则各显示配置意图与实际状态。 */
+function renderHookCard(local) {
+  const {hook, hookConfig} = state;
   const selected = (state.trees ?? []).find(row => row.identity === current.identity);
-  const shown = hook && !hookError && !hook.reason ? hookChip(hook.effective) : null;
   hookCard.tree.textContent = selected ? selected.name || selected.branch : '未选择工作树';
   hookCard.issue.textContent = hook ? hook.pathPolicy?.taskId ?? '未绑定工单' : '—';
-  hookCard.check.textContent = hook?.check ?? '—';
-  hookCard.intended.textContent = hook ? hookLabel(hook.intended) : '—';
-  hookCard.effective.textContent = hook ? hookError || hook.reason || hookLabel(hook.effective) : selected ? '待核实' : '待选择';
-  hookCard.effective.dataset.tone = shown && selected ? shown.tone : '';
+  hookCard.sourceConfig.textContent = !current.repository ? '请选择接入项目' : hookConfig
+    ? (hookConfig.worktreeConfig ? '已开启 · ' : '未开启 · ') + hookConfig.sourceRepo +
+      (hookConfig.worktreeConfig ? '' : '\n未开启时工作树装不上 Hook，派工也会跳过自动挂载。')
+    : state.hookConfigError ?? '正在读取…';
+  const cells = {'staged-diff': ['stagedDiffIntended', 'stagedDiffEffective'],
+    'block-direct-push': ['blockDirectPushIntended', 'blockDirectPushEffective']};
+  for (const [id, [intended, effective]] of Object.entries(cells)) {
+    const currentRule = hook && ruleState(state, id);
+    hookCard[intended].textContent = currentRule ? hookLabel(currentRule.intended) : '—';
+    const view = local.find(entry => entry.rule.id === id).status;
+    hookCard[effective].textContent = view.label;
+    hookCard[effective].dataset.tone = selected ? view.tone : '';
+  }
 }
 
 function render() {
@@ -205,6 +218,7 @@ function render() {
   const writable = rows.some(row => row.repository === current.repository && row.state === 'active');
   const configurable = Boolean(state.project);
   const evidence = state.deliveries;
+  const local = worktreeEntries(hookList.map(item => item.rule), state);
   options(repository, headings.projects, rows.map(row => [row.repository, row.repository]), current.repository);
   options(worktree, headings.trees, (trees ?? []).map(row => [row.identity, row.name || row.branch]), current.identity);
   options(task, headings.tasks, [...tasks].map(([key, row]) => [key, taskLabel(row)]), taskKey());
@@ -214,17 +228,22 @@ function render() {
   allowlist.paths.disabled = savingAllowlist || !configurable;
   allowlist.enabled.disabled = savingAllowlist || !configurable;
   allowlist.save.disabled = busy || !configurable;
+  // 两条规则各自启停：已启用的不能再启用，未设置或已停用的不能再停用；两条都未设置时整树无可卸载。
   for (const button of buttons) {
     const action = button.dataset.precommitAction;
+    const rule = hook && ruleState(state, button.dataset.rule);
     button.disabled = busy || !current.identity || (action !== 'status' && (!hook ||
-      (action === 'enable' ? !writable || !hook.canEnable || hook.effective === 'enabled' : hook.intended === 'uninstalled')));
+      (action === 'enable' ? !writable || !hook.canEnable || rule.effective === 'enabled'
+        : action === 'disable' ? !['enabled', 'invalid'].includes(rule.intended)
+        : ['staged-diff', 'block-direct-push'].every(id => ruleState(state, id).intended === 'uninstalled'))));
   }
-  renderHookCard();
+  configButton.disabled = busy || !writable || state.hookConfig?.worktreeConfig !== false;
+  renderHookCard(local);
   const summary = deliverySummary(rules, state);
   const focus = renderRecap(summary);
   summary.entries.forEach((entry, index) => deliveryList[index].paint({...entry, highlighted: entry === focus}));
   projectEntries(projectCatalog, state).forEach((entry, index) => projectList[index].paint(entry));
-  worktreeEntries(hookList.map(item => item.rule), state).forEach((entry, index) => hookList[index].paint(entry));
+  local.forEach((entry, index) => hookList[index].paint(entry));
   notice('precommit-notice', hookError || (current.identity ? state.hookMessage || hook?.reason : state.treeNote), Boolean(hookError));
   notice('task-notice', [state.projectError, state.runNote, evidence?.reason || (evidence?.status === 'missing'
     ? '没有可读取的交付 Run。' : evidence?.status === 'loading' ? '正在查找交付 Run…' : '')].filter(Boolean).join(' '),
@@ -259,7 +278,7 @@ async function loadProject() {
   const scope = projectRequest = new AbortController();
   const selected = current.repository;
   Object.assign(state, {project: null, projectError: null, trees: null, treesError: null, hook: null, hookError: null,
-    hookMessage: '', treeNote: '', task: null, run: null, runNote: '',
+    hookMessage: '', hookConfig: null, hookConfigError: null, treeNote: '', task: null, run: null, runNote: '',
     deliveries: selected ? {status:'loading'} : null});
   tasks = new Map();
   fillAllowlist({enabled: false, paths: []});
@@ -291,6 +310,11 @@ async function loadProject() {
     }),
     read('api/gate-deliveries', (reason, result) => {
       state.deliveries = result ?? {status:'unavailable', reason};
+      render();
+    }),
+    read('api/worktree-config', (reason, result) => {
+      if (reason) state.hookConfigError = '读取失败：' + reason;
+      else state.hookConfig = result;
       render();
     }),
   ]);
@@ -342,12 +366,14 @@ async function loadRun() {
   render();
 }
 
-async function updateHook(action) {
+/** action 为 status 时只读；enable 与 disable 可带 rule 只切换一条本地规则，省略 rule 时沿用只切换暂存差异检查。 */
+async function updateHook(action, rule) {
   const values = {repository: current.repository, identity: current.identity};
   const read = action === 'status';
+  const label = name => name + (rule ? '「' + ruleTitles[rule] + '」' : '');
   if (changing) return;
   if (!read && (!values.identity ||
-      !window.confirm(names[action] + ' · ' + values.repository + ' · ' + worktree.selectedOptions[0].textContent + '？'))) return;
+      !window.confirm(label(names[action]) + ' · ' + values.repository + ' · ' + worktree.selectedOptions[0].textContent + '？'))) return;
 
   hookRequest?.abort();
   const scope = hookRequest = new AbortController();
@@ -360,10 +386,10 @@ async function updateHook(action) {
   const endpoint = 'api/precommit-worktree';
   try {
     const result = await (read ? request(query(endpoint, values), scope.signal)
-      : request(endpoint, scope.signal, {...values, action, confirmed:true}));
+      : request(endpoint, scope.signal, {...values, action, confirmed:true, ...(rule && {rule})}));
     if (scope.signal.aborted) return;
     state.hook = result;
-    state.hookMessage = result.reason || (read ? '' : '操作已完成。');
+    state.hookMessage = result.reason || (read ? '' : label(done[action]) + '。');
   } catch (error) {
     if (scope.signal.aborted) return;
     state.hookError = error.message;
@@ -388,6 +414,25 @@ function jumpToHook() {
   // 没有可核实的工作树时选择不变，不会有后续状态读取触发重绘，这里直接更新提示。
   render();
   return navigation;
+}
+
+/** 开启源仓 extensions.worktreeConfig 须显式确认：只改源仓的本地 Git 配置，不挂载任何工作树 Hook。 */
+async function enableWorktreeConfig() {
+  const selected = current.repository;
+  if (changing || !window.confirm('开启源仓工作树配置 · ' + selected + ' · ' + state.hookConfig?.sourceRepo +
+      '？只改源仓的工作树配置，不挂载工作树 Hook。')) return;
+  changing = true;
+  render();
+  try {
+    state.hookConfig = await request('api/worktree-config', page.signal, {repository: selected, confirmed: true});
+  } catch (error) {
+    // 开启失败时源仓配置没有被改动：原因留在卡片上，刷新页面可重新核对。
+    if (!page.signal.aborted) Object.assign(state, {hookConfig: null, hookConfigError: '开启失败：' + error.message});
+  } finally {
+    changing = false;
+  }
+  // 源仓配置决定 Hook 能否安装：开启后重读所选工作树的状态。
+  await updateHook('status');
 }
 
 /** 保存只改所选项目的白名单开关与清单，不触碰工作树 Hook 和其他项目设置。 */
@@ -451,7 +496,8 @@ for (const tab of tabs) {
     showView(view, true);
   };
 }
-for (const button of buttons) button.onclick = () => void updateHook(button.dataset.precommitAction);
+for (const button of buttons) button.onclick = () => void updateHook(button.dataset.precommitAction, button.dataset.rule);
+configButton.onclick = () => void enableWorktreeConfig();
 allowlist.save.onclick = () => void saveAllowlist();
 recap.event.onclick = () => {
   recap.eventBox.hidden = !recap.eventBox.hidden;

@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { issueTaskId } from '../../domain/issue-task.mjs';
 import { bindPathPolicy, parsePathPolicy } from '../../domain/path-policy.mjs';
-import { hookStatus, observeHook } from '../gate-health.mjs';
+import { hookStatus, observeHook, ruleReason } from '../gate-health.mjs';
 import { readPublication } from '../gate-publication-evidence.mjs';
 import { attemptCommit, caseResult, probeFailure, publicationFixture, publicationProbe, readLedger } from '../gate-smoke.mjs';
 import { precommitGate } from '../precommit-gate.mjs';
@@ -29,7 +29,7 @@ async function health(context) {
       status: aggregate,
       stages: {commit: hook, publish: published},
       observedAt: new Date().toISOString(),
-      detail: status.effective === 'enabled' ? '提交时提示已启用，等待真实执行证据。' : (status.reason ?? '已按私有配置核对 Hook。'),
+      detail: status.effective === 'enabled' ? '提交时提示已启用，等待真实执行证据。' : (ruleReason(status) ?? '已按私有配置核对 Hook。'),
       evidence: {target, hook: status, policyVersion: policy.version, taskId: policy.taskId, publication},
     };
   } catch (error) {

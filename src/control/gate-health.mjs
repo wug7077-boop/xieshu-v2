@@ -21,14 +21,23 @@ export async function observeHook(context, policy) {
   return {target, status};
 }
 
-/** hook 已启用但缺少真实执行记录时停在待验证，不报告为已验证生效。 */
+/** hook 已启用但缺少真实执行记录时停在待验证，不报告为已验证生效；传入单条规则时按该规则的意图与实际状态判定。 */
 export function hookStatus(status) {
   if (status.effective === 'enabled') return 'pending';
   if (status.effective === 'disabled') return 'disabled';
   if (status.effective === 'unavailable') {
     if (status.reason?.includes('已有 hook') || status.reason?.includes('版本') ||
-        (status.intended === 'enabled')) return 'invalid';
+        ['enabled', 'invalid'].includes(status.intended)) return 'invalid';
     return 'unavailable';
   }
   return 'uninstalled';
+}
+
+/**
+ * 整棵 Hook 只有一个树级 reason，取最先发现的问题。工作树自身不可启用（冲突或已属其他任务）时它对每条规则都成立；
+ * 否则只归给自身失效的规则，健康的规则不借用另一条规则的原因。
+ */
+export function ruleReason(status, rule) {
+  const current = status.rules?.[rule] ?? status;
+  return current.effective === 'unavailable' || !status.canEnable ? status.reason : undefined;
 }

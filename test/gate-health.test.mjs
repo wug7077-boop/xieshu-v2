@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { WorkflowNotFoundError } from '@temporalio/client';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
 import { hookStatus } from '../src/control/gate-health.mjs';
+import allowedPaths from '../src/control/gate-providers/allowed-paths.mjs';
+import blockDirectPush from '../src/control/gate-providers/block-direct-push.mjs';
 import { publicationEvidence, readPublication } from '../src/control/gate-publication-evidence.mjs';
+import { overallStatus } from '../src/control/gate-providers/index.mjs';
 import sensitivePath from '../src/control/gate-providers/sensitive-path.mjs';
 import stagedDiff from '../src/control/gate-providers/staged-diff.mjs';
 import { precommitGate } from '../src/control/precommit-gate.mjs';
@@ -106,6 +109,7 @@ test('hook 已启用但没有执行记录时停在待验证，并如实给出不
   assert.equal(hookStatus({effective: 'unavailable', reason: '目标仓库须先启用 extensions.worktreeConfig'}), 'unavailable');
   assert.equal(hookStatus({effective: 'unavailable', reason: '已有 hook', intended: 'enabled'}), 'invalid');
   assert.equal(hookStatus({effective: 'unavailable', intended: 'enabled'}), 'invalid');
+  assert.equal(hookStatus({effective: 'unavailable', intended: 'invalid'}), 'invalid');
 });
 
 test('读不到可核对的发布历史时保留未知或待验证', async () => {
@@ -190,4 +194,139 @@ test('敏感路径门禁分别核对本地提示状态与发布执行证据', as
   assert.equal(removed.status, 'uninstalled');
   assert.deepEqual(removed.stages, {commit: 'uninstalled', publish: 'healthy'});
   assert.equal(removed.evidence.publication.status, 'verified');
+});
+
+test('直接推送阻断按规则、脚本与放行令牌区分五种状态', async t => {
+  const trees = await precommitSmoke('init');
+  t.after(() => rm(trees.root, {recursive: true, force: true}));
+  const {target, expectedCommon} = await openFixture(trees.root);
+  const options = {target, expectedCommon, rules: ['block-direct-push']};
+  const probe = () => blockDirectPush.health({tree: {path: target}, resource: {}, run});
+  const extension = value => run('git', ['config', '--local', 'extensions.worktreeConfig', value], trees.main);
+  // 仓库未启用 extensions.worktreeConfig：hook 装不到链接工作树，是不可用而不是未安装。
+  extension('false');
+  assert.equal((await probe()).status, 'unavailable');
+  extension('true');
+  assert.equal((await probe()).status, 'uninstalled');
+  await precommitGate('enable', options, git);
+  const enabled = await probe();
+  assert.deepEqual([enabled.status, enabled.evidence.hook.rules['block-direct-push']],
+    ['pending', {intended: 'enabled', effective: 'enabled'}]);
+  // 规则值非法时受管脚本拒绝放行，按配置失效报告。
+  git(target, ['config', '--worktree', 'xieshu.blockPush', 'bogus']);
+  assert.equal((await probe()).status, 'invalid');
+  await precommitGate('enable', options, git);
+  // 启用中的规则缺少放行令牌：受控推送同样被拦，不能报告为生效。
+  await writeFile(path.join(enabled.evidence.hook.hooksPath, 'push-token'), ' \n');
+  const broken = await probe();
+  assert.deepEqual([broken.status, broken.evidence.hook.rules['block-direct-push']],
+    ['invalid', {intended: 'enabled', effective: 'unavailable'}]);
+  assert.match(broken.detail, /push-token.*缺失或为空/);
+  // 已禁用的规则不依赖令牌。
+  await precommitGate('disable', options, git);
+  assert.equal((await probe()).status, 'disabled');
+  await precommitGate('uninstall', {target, expectedCommon}, git);
+  assert.equal((await probe()).status, 'uninstalled');
+});
+
+test('路径范围检查只核对严格白名单的本地 Hook，一般路径模式按关闭报告', async t => {
+  const trees = await precommitSmoke('init');
+  t.after(() => rm(trees.root, {recursive: true, force: true}));
+  const {target, expectedCommon} = await openFixture(trees.root);
+  const configured = {rules: policy.rules, exceptions: policy.exceptions};
+  const strict = bindPathPolicy(repository, taskId, configured, {mode: 'strict', paths: ['README.md']});
+  const open = bindPathPolicy(repository, taskId, configured, {mode: 'open'});
+  const context = (bound, worktree = tree) => ({registration: {profile, onboardPlan: 'plan'}, tree: {...worktree, path: target},
+    resource: {}, run, readOperation: () => ({type: 'issueTaskIntake', onboardPlan: 'plan', managed: {pathPolicy: bound}})});
+
+  // 开工时固定为一般路径模式：明确报告关闭，不计入总健康状态。
+  const closed = await allowedPaths.health(context(open));
+  assert.deepEqual([closed.status, closed.inactive, closed.stages], ['disabled', true, {commit: 'disabled', publish: 'disabled'}]);
+  assert.match(closed.detail, /未启用严格白名单/);
+  assert.equal(overallStatus({'staged-diff': {status: 'pending'}, 'allowed-paths': closed}), 'pending');
+  // 既没有登记快照、也不是切片的工作树：没有范围可核对。
+  const outside = await allowedPaths.health(context(policy, {...tree, branch: 'refs/heads/feature/x'}));
+  assert.equal(outside.status, 'unavailable');
+
+  // 严格白名单的普通工单：提交阶段看本地 Hook，发布阶段看原交付 Run。
+  const scoped = context(strict);
+  assert.deepEqual([await allowedPaths.health(scoped)].map(row => [row.status, row.stages]),
+    [['uninstalled', {commit: 'uninstalled', publish: 'unknown'}]]);
+  await precommitGate('enable', {target, expectedCommon, policy: strict}, git);
+  const mounted = await allowedPaths.health(scoped);
+  assert.deepEqual([mounted.status, mounted.stages, mounted.evidence.mode], ['unknown', {commit: 'pending', publish: 'unknown'}, 'strict']);
+  await precommitGate('uninstall', {target, expectedCommon}, git);
+
+  // 模式引入前的登记只在发布前核对路径；发布记录在本地 Hook 卸载后仍可查看。
+  const legacy = await allowedPaths.health({...context(policy), readHistory: readFixture(blocked())});
+  assert.deepEqual([legacy.status, legacy.stages, legacy.evidence.mode], ['healthy', {publish: 'healthy'}, 'legacy']);
+
+  // 切片的允许路径只保存在工作树里：按存量快照核对本地 Hook，没有独立的发布 Run。
+  const cut = context(policy, {...tree, linkedIssue: undefined, branch: 'refs/heads/xieshu/slices-trial'});
+  await precommitGate('enable', {target, expectedCommon, policy: bindWorktreeScope(repository, 'slices-trial/A', ['A.mjs']),
+    identity: {role: 'slice', workflowId: 'slices-trial', sliceId: 'A'}}, git);
+  const sliced = await allowedPaths.health(cut);
+  assert.deepEqual([sliced.status, sliced.stages, sliced.evidence.taskId], ['pending', {commit: 'pending'}, 'slices-trial/A']);
+  await precommitGate('uninstall', {target, expectedCommon}, git);
+  await precommitGate('enable', {target, expectedCommon, policy: bindWorktreeScope(repository, 'governance-1'),
+    identity: {role: 'governance', workflowId: 'governance-1'}}, git);
+  assert.equal((await allowedPaths.health(cut)).inactive, true);
+  await precommitGate('uninstall', {target, expectedCommon}, git);
+});
+
+test('单边故障时健康报告里每条规则只给出自身的原因', async t => {
+  const trees = await precommitSmoke('init');
+  t.after(() => rm(trees.root, {recursive: true, force: true}));
+  const {target, expectedCommon} = await openFixture(trees.root);
+  const strict = bindPathPolicy(repository, taskId, {rules: policy.rules, exceptions: policy.exceptions},
+    {mode: 'strict', paths: ['README.md']});
+  // 四个 provider 读同一棵树：暂存差异、敏感路径提示与路径范围检查随 pre-commit，直接推送阻断随 pre-push。
+  const context = {registration: {profile, onboardPlan: 'plan'}, tree: {...tree, path: target}, resource: {}, run,
+    readOperation: () => ({type: 'issueTaskIntake', onboardPlan: 'plan', managed: {pathPolicy: strict}})};
+  const report = async () => Object.fromEntries(await Promise.all([stagedDiff, sensitivePath, allowedPaths, blockDirectPush]
+    .map(async gate => [gate.id, await gate.health(context)])));
+  const stage = rows => Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, row.stages?.commit ?? row.status]));
+  // 原因只出现在列出的规则上：单边故障时健康规则不借用对方的故障原因。
+  const attributed = (rows, pattern, ids) => {
+    for (const [id, row] of Object.entries(rows)) ids.includes(id)
+      ? assert.match(row.detail, pattern, id) : assert.doesNotMatch(row.detail, pattern, id);
+  };
+  const commit = {'staged-diff': 'pending', 'sensitive-path': 'pending', 'allowed-paths': 'pending'};
+
+  await precommitGate('enable', {target, expectedCommon, policy: strict, rules: ['staged-diff', 'block-direct-push']}, git);
+  const {hooksPath} = (await stagedDiff.health(context)).evidence.hook;
+  // 推送阻断缺少放行令牌：提交前的三项照常待验证，各说各的状态。
+  await writeFile(path.join(hooksPath, 'push-token'), ' \n');
+  const noToken = await report();
+  assert.deepEqual(stage(noToken), {...commit, 'block-direct-push': 'invalid'});
+  attributed(noToken, /push-token.*缺失或为空/, ['block-direct-push']);
+  assert.equal(noToken['staged-diff'].detail, '已按工作树私有配置核对 hook 状态');
+  // 提交前检查被停用而推送阻断仍缺令牌：停用的规则说明自己的状态。
+  await precommitGate('disable', {target, expectedCommon, rules: ['staged-diff']}, git);
+  const disabled = await report();
+  assert.deepEqual(stage(disabled), {'staged-diff': 'disabled', 'sensitive-path': 'disabled', 'allowed-paths': 'disabled',
+    'block-direct-push': 'invalid'});
+  attributed(disabled, /push-token.*缺失或为空/, ['block-direct-push']);
+  assert.equal(disabled['sensitive-path'].detail, '已按私有配置核对 Hook。');
+  // 提交前检查失效而推送阻断正常：不一致的原因归提交前的三项，推送阻断照常待验证。
+  await precommitGate('enable', {target, expectedCommon, policy: strict, rules: ['staged-diff', 'block-direct-push']}, git);
+  git(target, ['config', '--worktree', 'xieshu.stagedDiff', 'bogus']);
+  const drifted = await report();
+  assert.deepEqual(stage(drifted), {'staged-diff': 'invalid', 'sensitive-path': 'invalid', 'allowed-paths': 'invalid',
+    'block-direct-push': 'pending'});
+  attributed(drifted, /门禁路径、规则或脚本与安装状态不一致/, ['staged-diff', 'sensitive-path', 'allowed-paths']);
+  assert.equal(drifted['block-direct-push'].detail, '推送阻断已启用：普通 git push 会被 pre-push 拒绝，等待真实执行证据。');
+  // 源仓另有外部 hook：这是整棵树不可启用的原因，启用的规则照常给出，不算串显。
+  await precommitGate('enable', {target, expectedCommon, policy: strict, rules: ['staged-diff']}, git);
+  await mkdir(path.join(trees.main, '.git', 'hooks'), {recursive: true});
+  await writeFile(path.join(trees.main, '.git', 'hooks', 'commit-msg'), '#!/bin/sh\nexit 1\n', {mode: 0o700});
+  const conflicted = await report();
+  assert.deepEqual(stage(conflicted), {...commit, 'block-direct-push': 'pending'});
+  for (const id of ['staged-diff', 'block-direct-push']) assert.match(conflicted[id].detail, /已有 hook/, id);
+  // 卸载后两条规则都未安装：不能启用的原因对两条规则同样成立。
+  await precommitGate('uninstall', {target, expectedCommon}, git);
+  const uninstalled = await report();
+  assert.deepEqual(stage(uninstalled), {'staged-diff': 'uninstalled', 'sensitive-path': 'uninstalled',
+    'allowed-paths': 'uninstalled', 'block-direct-push': 'uninstalled'});
+  for (const row of Object.values(uninstalled)) assert.match(row.detail, /已有 hook/);
 });

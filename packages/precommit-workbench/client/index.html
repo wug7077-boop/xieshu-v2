@@ -77,7 +77,7 @@
           <div id="project-rules"></div>
         </section>
         <div id="gate-allowlist-editor" hidden>
-          <p class="notice">按接入项目保存，无需选择工作树。每行一个仓库内的精确相对文件路径，可以列出工单要新增的文件。保存后只影响之后登记的新普通工单：候选在推送前核对，本地提交不受影响。</p>
+          <p class="notice">按接入项目保存，无需选择工作树。每行一个仓库内的精确相对文件路径，可以列出工单要新增的文件。保存后只影响之后登记的新普通工单：候选在推送前核对；工作树已挂载 Hook 时，清单外的改动在本地提交时同样被拦。</p>
           <label class="allowlist-editor">路径白名单
             <textarea id="gate-allowlist-paths" rows="10" spellcheck="false" placeholder="src/main.mjs&#10;test/main.test.mjs"></textarea>
           </label>
@@ -97,23 +97,40 @@
           </label>
         </div>
         <article class="card hook-card">
-          <div class="row">
-            <h3>暂存差异检查</h3>
-            <span id="precommit-effective" class="pill"></span>
-          </div>
+          <h3>Hook 状态</h3>
           <dl class="properties">
             <div><dt>工作树</dt><dd id="precommit-tree"></dd></div>
             <div><dt>关联工单</dt><dd id="precommit-issue"></dd></div>
-            <div><dt>注册检查</dt><dd id="precommit-check"></dd></div>
-            <div><dt>配置意图</dt><dd id="precommit-intended"></dd></div>
-            <div><dt>执行时机</dt><dd>当前工作树运行 <code>git commit</code> 时</dd></div>
-            <div><dt>处理方式</dt><dd>暂存差异异常阻断提交，敏感路径命中只提示。</dd></div>
+            <div><dt>源仓工作树配置</dt><dd id="precommit-source-config"></dd></div>
+            <div><dt>执行时机</dt><dd>当前工作树运行 <code>git commit</code> 或 <code>git push</code> 时；两条规则各自启停。</dd></div>
           </dl>
+          <table class="hook-rules">
+            <thead><tr><th scope="col">本地规则</th><th scope="col">配置意图</th><th scope="col">实际状态</th><th scope="col">操作</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">暂存差异检查<code>staged-diff</code></th>
+                <td id="precommit-staged-diff-intended"></td>
+                <td id="precommit-staged-diff-effective" data-tone=""></td>
+                <td class="rule-actions">
+                  <button type="button" class="btn sm" data-precommit-action="enable" data-rule="staged-diff" disabled>启用</button>
+                  <button type="button" class="btn sm" data-precommit-action="disable" data-rule="staged-diff" disabled>禁用</button>
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">直接推送阻断<code>block-direct-push</code></th>
+                <td id="precommit-block-direct-push-intended"></td>
+                <td id="precommit-block-direct-push-effective" data-tone=""></td>
+                <td class="rule-actions">
+                  <button type="button" class="btn sm" data-precommit-action="enable" data-rule="block-direct-push" disabled>启用</button>
+                  <button type="button" class="btn sm" data-precommit-action="disable" data-rule="block-direct-push" disabled>禁用</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
           <div class="actions">
             <button type="button" class="btn" data-precommit-action="status" disabled>刷新状态</button>
-            <button type="button" class="btn" data-precommit-action="enable" disabled>启用检查</button>
-            <button type="button" class="btn" data-precommit-action="disable" disabled>禁用检查</button>
-            <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载检查</button>
+            <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载整树的 Hook</button>
+            <button type="button" class="btn" data-worktree-config="on" id="precommit-worktree-config" disabled>开启源仓工作树配置</button>
           </div>
           <p class="notice" role="status" id="precommit-notice"></p>
         </article>

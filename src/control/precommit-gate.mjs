@@ -135,10 +135,14 @@ async function observe(fixture) {
   const intended = stateOf(settings[ruleKeys[checkId]]);
   const pushIntended = stateOf(settings[ruleKeys[pushId]]);
   const installed = selected && commit.executable;
-  const effective = intended === 'uninstalled' && !selected ? 'uninstalled'
+  // 两条规则共用 hooksPath：规则未设置就是未安装，不因另一条规则启用了该路径而报不一致。
+  const effective = intended === 'uninstalled' ? 'uninstalled'
     : installed && (intended === 'disabled' || policyMatches && commit.kind === (bound ? 'path' : 'diff')) &&
         states.includes(intended) ? intended : 'unavailable';
-  const pushEffective = !states.includes(pushIntended) ? pushIntended : selected && push.executable ? pushIntended : 'unavailable';
+  // 启用中的推送阻断靠令牌放行受控发布：令牌缺失时受控推送同样被拦，不报告为生效。
+  const pushEffective = pushIntended === 'uninstalled' ? 'uninstalled'
+    : states.includes(pushIntended) && selected && push.executable && (pushIntended === 'disabled' || token)
+      ? pushIntended : 'unavailable';
 
   const defaults = await ifPresent(() => readdir(path.join(common, 'hooks'))) ?? [];
   const existingHooks = defaults.filter(name => !name.endsWith('.sample')).sort();
@@ -158,7 +162,9 @@ async function observe(fixture) {
   const reason = conflict ? conflictReason
     : foreign ? `工作树已绑定其他任务（${settings[identityKeys.workflowId] ?? stored?.taskId}），未改动现有钩子`
     : effective === 'unavailable' ? '门禁路径、规则或脚本与安装状态不一致'
-    : pushEffective === 'unavailable' ? 'pre-push 脚本或 hook 路径与安装状态不一致' : null;
+    : pushEffective === 'unavailable' ? pushIntended === 'enabled' && selected && push.executable && !token
+      ? 'pre-push 放行令牌（push-token）缺失或为空，受控推送也会被阻断'
+      : 'pre-push 脚本、hook 路径或规则状态与安装状态不一致' : null;
   return {
     status: {
       worktree: target, check: checkId, intended, effective,
