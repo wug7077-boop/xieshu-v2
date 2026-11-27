@@ -58,7 +58,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const api = origin + mount + 'api/plugins';
   const initial = await (await fetch(api)).json();
   assert.equal(initial.scope, 'global');
-  assert.equal(initial.plugins.length, 4);
+  assert.equal(initial.plugins.length, 5);
   assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
   assert.equal(initial.plugins[0].enabled, true);
   assert.equal(initial.plugins[0].updatedAt, null);
@@ -83,6 +83,9 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(hooks.scope, 'repository:acme/demo');
   assert.equal(hooks.defaultEnabled, true);
   assert.equal(hooks.enabled, true);
+  const stopGuard = repoPlugins.plugins.find(item => item.id === 'agent-stop-guard');
+  assert.equal(stopGuard.scope, 'repository:acme/demo');
+  assert.equal(stopGuard.enabled, true);
 
   const post = (headers, body, suffix = '') =>
     fetch(api + suffix, {

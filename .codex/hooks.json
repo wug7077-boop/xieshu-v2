@@ -10,6 +10,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": xieshu-stop-guard-hook; root=''; if [ -z \"$root\" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n \"$root\" ] && [ -f \"$root/bin/stop-guard-hook.mjs\" ]; then node \"$root/bin/stop-guard-hook.mjs\" --agent codex || printf '%s\\n' '{}'; else printf '%s\\n' '{}'; fi",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

@@ -118,7 +118,7 @@ async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
   const target = await writerWorkspace(project, tree.identity.key, run);
   checkTree(plan, target.tree);
   // 控制端注入的回调在执行会话启动前装配工作树钩子；是否挂载由回调决定，这里不读取开关。
-  await mountHooks?.(target);
+  await mountHooks?.(target, tree.head);
   const owner = {workflowId: plan.workflowId, sliceId: 'delivery', operationId: plan.operationId};
   const writer = await startWorkspaceWriter(target, owner, plan.prompt, run);
   if (writer.status !== 'confirmed') {

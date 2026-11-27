@@ -56,12 +56,13 @@ const usage = `项目管理
   npm run project -- clarification save|preview|release|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
   npm run project -- clarification-hooks status|install|uninstall <工作树根目录>
+  npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]`;
 
 const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
-  draft: {type: 'string'}, repository: {type: 'string'},
+  draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -230,6 +231,11 @@ try {
     const {manageClarificationHooks} = await import('../src/control/clarification-hook.mjs');
     const statePath = process.env.XIESHU_PROJECT_STATE || undefined;
     print(manageClarificationHooks(target, third, {statePath}));
+  }
+  else if (action === 'stop-guard-hooks') {
+    if (positionals.length > (values.user ? 2 : 3)) throw new Error(usage);
+    const {manageStopGuardHooks} = await import('../src/control/stop-guard-hook.mjs');
+    print(manageStopGuardHooks(target, third ?? process.cwd(), {user: values.user, statePath: process.env.XIESHU_PROJECT_STATE}));
   }
   else if (action === 'flow-plugins') {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {

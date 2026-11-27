@@ -103,7 +103,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
     try {
       // 钩子开关已在建树计划里固定；前提不满足时保留原状，由发布门禁兜底。
       const receipt = await prepareIssueWorktree(plan, { ...options,
-        mountHooks: target => dispatchWorktreeHooks({ target, role: 'delivery', workflowId: plan.workflowId,
+        mountHooks: (target, baseSha) => dispatchWorktreeHooks({ target, role: 'delivery', workflowId: plan.workflowId, baseSha,
           binding: pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) },
         { enabled: async () => plan.enableWorktreeHooks === true }) });
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
