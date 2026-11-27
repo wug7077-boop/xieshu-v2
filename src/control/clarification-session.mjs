@@ -55,6 +55,10 @@ export async function resolveTopic(ctx, record, create = false) {
   });
 }
 
+export function closureHistory(topic) {
+  return [...(topic.closureHistory ?? []), ...(topic.closure ? [topic.closure] : [])];
+}
+
 export function sessionView(ctx, record) {
   const relative = draftPath(ctx.topic);
   const markdown = record?.tree ? readTopicFile(record.tree.path, relative) : null;
@@ -65,15 +69,10 @@ export function sessionView(ctx, record) {
     repository: ctx.repository, topic: ctx.topic, tree: record?.tree ?? null, path: relative,
     guide: DEFAULT_GRILLING_GUIDE, draft, markdown, version, openQuestions: extractOpenQuestions(draft),
     needsReview: edited, ...(edited && {recovery: '原树 spec.md 有独立修改。请按 markdown 合并到 draft，带当前 version 保存并整版回读。'}),
-    activeDecisionId: record?.activeDecisionId ?? null, needsClarification: record?.needsClarification ?? false,
+    activeDecisionId: record?.activeDecisionId ?? null, pendingDecisionId: record?.pendingDecisionId ?? null,
+    needsClarification: record?.needsClarification ?? false,
     findings: record?.findings ?? [], closure: record?.closure ?? null,
   };
-}
-
-export async function openClarification(ctx) {
-  const record = currentTopic(ctx);
-  if (record?.tree || record?.creationAttempted) await resolveTopic(ctx, record);
-  return transaction(ctx, () => sessionView(ctx, currentTopic(ctx)));
 }
 
 export async function saveClarification(ctx, input) {
@@ -105,7 +104,7 @@ export async function saveClarification(ctx, input) {
     // A failed acknowledgement can leave the exact intended file on disk before the DB commit.
     if (current.version !== version || diskVersion !== version || !isDeepStrictEqual(current.draft, draft)) {
       ctx.store.putClarificationTopic({...current, draft, version, epoch: current.epoch + 1,
-        activeDecisionId: null, needsClarification: false, closure: null});
+        activeDecisionId: null, needsClarification: false, closureHistory: closureHistory(current), closure: null, lastClose: null});
     }
     return sessionView(ctx, currentTopic(ctx));
   });

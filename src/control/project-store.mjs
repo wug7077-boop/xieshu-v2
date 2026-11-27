@@ -37,6 +37,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       decision_id TEXT NOT NULL, PRIMARY KEY(repository,issue));
     CREATE TABLE IF NOT EXISTS clarification_topics(repository TEXT NOT NULL, topic TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(repository,topic));
+    CREATE TABLE IF NOT EXISTS clarification_agreements(id TEXT PRIMARY KEY, repository TEXT NOT NULL, topic TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS clarification_agreements_topic ON clarification_agreements(repository,topic);
+    CREATE TABLE IF NOT EXISTS clarification_checks(id INTEGER PRIMARY KEY, agreement TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS clarification_checks_agreement ON clarification_checks(agreement,id);
     CREATE TABLE IF NOT EXISTS investigation_decisions(decision_id TEXT PRIMARY KEY, data TEXT NOT NULL);
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
@@ -96,6 +100,28 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     putClarificationTopic(record) {
       db.prepare('INSERT OR REPLACE INTO clarification_topics VALUES(?,?,?)')
         .run(repositoryKey(record.repository), record.topic, JSON.stringify(record));
+    },
+    putAgreement(agreement) {
+      db.prepare('INSERT INTO clarification_agreements VALUES(?,?,?,?)')
+        .run(agreement.id, agreement.repository, agreement.topic, JSON.stringify(agreement));
+    },
+    agreement(id) {
+      return decode(db.prepare('SELECT data FROM clarification_agreements WHERE id=?').get(id));
+    },
+    agreements(repo, topic) {
+      return db.prepare('SELECT data FROM clarification_agreements WHERE repository=? AND topic=? ORDER BY rowid')
+        .all(repo, topic).map(decode);
+    },
+    beginDeliveryCheck(id, startedAt) {
+      return Number(db.prepare('INSERT INTO clarification_checks(agreement,data) VALUES(?,?)')
+        .run(id, JSON.stringify({startedAt})).lastInsertRowid);
+    },
+    finishDeliveryCheck(id, observation) {
+      db.prepare('UPDATE clarification_checks SET data=? WHERE id=?').run(JSON.stringify(observation), id);
+    },
+    deliveryChecks(agreement) {
+      return db.prepare('SELECT id,data FROM clarification_checks WHERE agreement=? ORDER BY id').all(agreement)
+        .map(row => ({id: row.id, ...decode(row)}));
     },
     investigationDecision(id) {
       if (readOnly && !hasTable('investigation_decisions')) return null;
