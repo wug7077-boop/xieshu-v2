@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -82,6 +83,7 @@ test('loads project administration alone and retains both registrations across d
   assert.doesNotMatch(home, /href="\/xieshu\/experiments\/"/);
   assert.equal((await fetch(origin + mount + 'projects.css')).status, 200);
   assert.equal((await fetch(origin + mount + 'projects.js')).status, 200);
+  assert.equal((await fetch(origin + mount + 'injection.js')).status, 200);
   const redirected = await fetch(oldDetail, { redirect: 'manual' });
   assert.equal(redirected.status, 308);
   assert.equal(
@@ -146,6 +148,77 @@ test('loads project administration alone and retains both registrations across d
   for (const url of [list, repositories])
     assert.equal((await fetch(url)).status, 404);
   assert.equal((await fetch(origin + legacy)).status, 200);
+});
+
+test('injection accepts only fixed local commands and preserves blocked or failed CLI receipts', async (t) => {
+  const { ctx, origin, temp } = await host(t);
+  await mkdir(path.join(temp, 'bin'));
+  await writeFile(path.join(temp, 'bin/project.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync('calls', JSON.stringify(args) + '\\n');
+    if (args[1] === 'apply') {
+      console.log(JSON.stringify({args, expired:true, results:[], blockers:[{reasons:['writer claim']}]}));
+      process.exitCode = 1;
+    } else console.log(JSON.stringify({args}));
+  `);
+  await ctx.plugin(projectAdmin, { repository: temp });
+  const endpoint = origin + mount + 'api/projects';
+  const post = (body, headers = {}) => fetch(endpoint, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  const plan = {action: 'injection-plan', scope: 'project', mode: 'uninstall', repository: tunnel};
+  const apply = {...plan, action: 'injection-apply', confirmed: true, planId};
+  for (const [headers, status] of [
+    [{ Origin: 'null' }, 403],
+    [{ Origin: 'http://example.invalid' }, 403],
+    [{ 'Content-Type': 'text/plain' }, 415],
+  ]) assert.equal((await post(apply, headers)).status, status);
+  const wrongHost = await new Promise((resolve, reject) => {
+    const req = httpRequest(endpoint, {
+      method: 'POST', headers: { Host: 'example.invalid', Origin: origin, 'Content-Type': 'application/json' },
+    }, response => { response.resume(); resolve(response.statusCode); });
+    req.on('error', reject);
+    req.end(JSON.stringify(apply));
+  });
+  assert.equal(wrongHost, 403);
+  assert.equal((await fetch(endpoint, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(apply),
+  })).status, 403);
+  const {confirmed, ...unconfirmed} = apply;
+  for (const body of [
+    unconfirmed, {...apply, confirmed: 'true'}, {...apply, scope: 'all'},
+    {...apply, repository: '--user'}, {...apply, mode: '--help'}, {...apply, planId: 'x'},
+    {...apply, scope: 'user'}, {action: 'injection-apply', confirmed: true, scope: 'user', mode: 'uninstall'},
+  ]) assert.equal((await post(body)).status, 400);
+  await assert.rejects(access(path.join(temp, 'calls')), { code: 'ENOENT' });
+
+  const status = {action: 'injection-status', scope: 'project', repository: tunnel};
+  const sharedPlan = {action: 'injection-plan', scope: 'user', mode: 'uninstall'};
+  const commands = [
+    [status, ['injection', 'status', tunnel]],
+    [{action: 'injection-status', scope: 'user'}, ['injection', 'status', '--user']],
+    [plan, ['injection', 'plan', tunnel, '--uninstall']],
+    [sharedPlan, ['injection', 'plan', '--user', '--uninstall']],
+    [apply, ['injection', 'apply', tunnel, '--uninstall', '--plan-id', planId]],
+    [{...sharedPlan, action: 'injection-apply', confirmed: true, planId},
+      ['injection', 'apply', '--user', '--uninstall', '--plan-id', planId]],
+  ];
+  for (const [body, args] of commands) {
+    const response = await post(body);
+    assert.equal(response.status, 200);
+    const receipt = await response.json();
+    assert.deepEqual(receipt.args, args);
+    if (body.action === 'injection-apply') {
+      assert.equal(receipt.expired, true);
+      assert.deepEqual(receipt.results, []);
+      assert.deepEqual(receipt.blockers[0].reasons, ['writer claim']);
+    }
+  }
+  const calls = await readFile(path.join(temp, 'calls'), 'utf8');
+  assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), commands.map(([, args]) => args));
 });
 
 test('serves only repository names without creating a registry, and accepts only same-origin reads', async (t) => {

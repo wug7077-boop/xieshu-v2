@@ -40,6 +40,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 插件通过固定的控制端命令办理接入、巡检、停用和退出。写操作由同源页面提交明确确认及目标仓库，控制端核对仓库和完整计划 ID；验收使用开放 PR 编号和完整 SHA。维护者在 GitHub 审核合并管理 PR。卸载插件关闭路由并等待已接收的控制端命令结束。项目登记、计划回执及在途 Workflow 留在原有来源，重装会读回同一份状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)[管理入口](../../bin/project.mjs)
 
+「协枢注入健康」通过 `POST /xieshu/projects/api/projects` 的 `injection-status`、`injection-plan` 和 `injection-apply` 操作。控制器只允许 `project` 或 `user` 作用域，经 `project-console` 调用可信控制树的 `injection status|plan|apply`。请求须来自本机回环连接，匹配 Host 和同源 Origin，并使用 JSON。执行另需 `confirmed: true` 及预览的完整 `planId`。已接受请求的过期、共享引用拒绝和逐项执行失败从控制端结构化回执读取，页面以 `readback` 刷新。底座入口可在没有选中项目时独立使用。CI 和文档治理保留各自的 PR 流程。[路由](../../packages/project-admin/src/http.mjs) · [固定命令](../../packages/project-admin/src/controller.mjs) · [操作说明](../../README.md#受管项目注入)
+
 ### 门禁管理
 
 可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供门禁管理页面。页面以所选交付 Run 为主对象：顶部选择接入项目，「交付检查」按执行时机列出全部规则并给出当前阶段与第一条阻断或等待，「项目规则」平级展示项目级规则及当前配置，「工作树 Hook」显示源仓工作树配置并列出所选工作树的三条本地规则——暂存差异检查与直接推送阻断各自启停，敏感路径提示随暂存差异检查的 pre-commit 执行。每条规则标注配置归属：项目级按接入项目保存，切换工作树不变；工作树级只作用于所选工作树；当前候选跟随所选 PR 与完整候选 SHA。三个视图由页面内同一份规则索引生成；没有专用证据的规则按声明显示，无证据不标通过，新增规则不需要专用页面。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入和门禁管理通过固定的控制端命令读取同一项目登记。提交前分组通过原确认流程管理 Hook，控制端复核 Orca identity；启用、禁用按规则提交，整树卸载一次移除两条可启停规则的配置、两个 Hook 脚本、路径快照与推送令牌。固定试验页面由独立的诊断插件提供，宿主登记 `gate-diagnostics` 时导航才展示 `/xieshu/gate-diagnostics/`。原有 `api/precommit-smoke` 继续支持兼容调用。

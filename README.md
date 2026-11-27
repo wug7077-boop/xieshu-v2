@@ -239,6 +239,8 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 ### 受管项目注入
 
+在「项目接入」选择已验收的仓库，展开「协枢注入健康」核对项目防护、共享底座与只读接入项。缺失、漂移和冲突进入「需关注」，仓库的接单状态继续单独显示。「一键注入」和「一键卸载」先展示变更、跳过原因及等价 CLI，确认后显示执行回执和回读结果。项目卸载保留共享底座。通过页首「管理本机共享底座」可单独注入或卸载，预览列出仍需底座的仓库与原因。
+
 从稳定的协枢控制树操作。若已有自定义登记库，在安装时设置同一个绝对 `XIESHU_PROJECT_STATE`。用户级 Hook 和启动器沿用该登记路径。
 
 ```sh
@@ -247,7 +249,7 @@ npm run --silent project -- injection plan owner/repo
 npm run --silent project -- injection apply owner/repo
 ```
 
-`status` 回读远端接入与 CI、项目配置和开关、受管工作树 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更和跳过原因。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。CI 和文档治理通过 PR 调整。
+`status` 回读远端接入与 CI、项目配置和开关、受管工作树 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
 
 默认安装开启源仓的工作树私有配置和三项本地防护开关，复用受管树 Git 钩子安装器，并补齐用户级入口。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook。同名文件或软链发生冲突时，可从清单定位。
 

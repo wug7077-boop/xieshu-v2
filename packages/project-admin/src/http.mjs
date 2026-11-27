@@ -1,3 +1,4 @@
+import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
 import { readCommand } from '@xieshu-v2/project-console/http';
 import { readFile } from 'node:fs/promises';
 import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
@@ -15,6 +16,7 @@ export const legacyPaths = [...aliases.keys()];
 const files = new Map([
   ['', ['projects.html', 'text/html']],
   ['projects.js', ['projects.js', 'text/javascript']],
+  ['injection.js', ['injection.js', 'text/javascript']],
   ['projects.css', ['projects.css', 'text/css']],
 ]);
 
@@ -25,6 +27,9 @@ async function handleApi(req, res, origin, controller, json, hasGovernance) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, HEAD, POST');
     return json(405, { error: '不支持该操作' });
+  }
+  if (!isLoopbackHost(req.socket.remoteAddress)) {
+    return json(403, { error: '项目操作需要本机回环连接' });
   }
   const command = await readCommand(req, origin);
   if (command?.action === 'governance-dispatch' && hasGovernance) {
@@ -95,6 +100,10 @@ export function createHandler(origin, controller, navigation = () => ['projects'
       }
       if (route === 'shell.css')
         return send('text/css', await readShellCss());
+      if (pathname === oldPage + '.js') {
+        res.writeHead(308, { location: mount + '/projects.js' + search });
+        return res.end();
+      }
       const asset = files.get(route);
       if (!asset) return json(404, { error: '路径不存在' });
       const text = await readFile(

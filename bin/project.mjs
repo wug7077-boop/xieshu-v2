@@ -24,7 +24,7 @@ const usage = `项目管理
   npm run project -- status [owner/repo]
   npm run project -- repositories
   npm run project -- doctor <owner/repo>
-  npm run project -- injection status|plan|apply [<owner/repo> | --user] [--uninstall]
+  npm run project -- injection status|plan|apply [<owner/repo> | --user] [--uninstall] [--plan-id <仅 apply，确认完整计划 ID>]
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
   npm run project -- issue-preview <owner/repo> <Issue 编号>
@@ -65,6 +65,7 @@ const {positionals, values} = parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
+  'plan-id': {type: 'string'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -259,9 +260,12 @@ try {
   else if (action === 'injection') {
     if (positionals.length !== (values.user ? 2 : 3) || (!values.user && !isValidRepository(third))) throw new Error(usage);
     const {projectInjection} = await import('../src/control/project-injection.mjs');
-    const result = await projectInjection(target, {repository: third, user: values.user, uninstall: values.uninstall});
+    const result = await projectInjection(target, {repository: third, user: values.user, uninstall: values.uninstall,
+      planId: values['plan-id']});
     print(result);
-    if (target === 'apply' && (result.blockers.length || result.results.some(item => item.status === 'failed'))) process.exitCode = 1;
+    if (target === 'apply' && (result.expired || result.blockers.length || result.results.some(item => item.status === 'failed'))) {
+      process.exitCode = 1;
+    }
   }
   else if (action === 'flow-plugins') {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {

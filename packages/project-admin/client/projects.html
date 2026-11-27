@@ -6,7 +6,7 @@
     <title>项目接入 · 协枢</title>
     <link rel="stylesheet" href="shell.css" />
     <link rel="stylesheet" href="projects.css" />
-    <script src="projects.js" defer></script>
+    <script src="projects.js" type="module"></script>
   </head>
   <body>
     <!-- workbench-navigation:projects -->
@@ -17,6 +17,7 @@
           <p>查看接单状态、CI 检查和运行依赖。</p>
         </div>
         <div class="actions">
+          <button type="button" class="btn" id="shared-injection">管理本机共享底座</button>
           <button type="button" class="btn" id="refresh-list">
             <span class="icon" aria-hidden="true">↻</span>刷新列表
           </button>
@@ -116,6 +117,34 @@
               </div>
               <dl class="properties" id="properties"></dl>
               <p class="next-step" id="next-step"></p>
+            </section>
+            <section class="card injection-card" id="injection-card" aria-labelledby="injection-heading" hidden>
+              <header class="card-head">
+                <div class="header-name">
+                  <h3 id="injection-heading">协枢注入健康</h3>
+                  <span class="pill" id="injection-state"></span>
+                </div>
+                <div class="actions">
+                  <button type="button" class="btn" id="refresh-injection">刷新检查</button>
+                  <button type="button" class="btn primary" id="install-injection">一键注入</button>
+                  <button type="button" class="btn" id="uninstall-injection">一键卸载</button>
+                </div>
+              </header>
+              <p class="injection-notice subtle" id="injection-notice" role="status"></p>
+              <div class="injection-groups" id="injection-groups" hidden>
+                <details>
+                  <summary>本项目本地防护 <span class="subtle" id="local-injection-summary"></span></summary>
+                  <ul class="health" id="local-injection-items"></ul>
+                </details>
+                <details>
+                  <summary>本机用户级共享底座 <span class="subtle" id="shared-injection-summary"></span></summary>
+                  <ul class="health" id="shared-injection-items"></ul>
+                </details>
+                <details>
+                  <summary>接入、CI 与文档治理 <span class="subtle">只读</span></summary>
+                  <ul class="health" id="remote-injection-items"></ul>
+                </details>
+              </div>
             </section>
             <div class="detail-grid">
               <div class="stack">
@@ -312,6 +341,18 @@
         id="operator-notice"
       ></p>
     </dialog>
+    <dialog id="injection-dialog" aria-labelledby="injection-dialog-title">
+      <header class="sheet-head">
+        <h2 id="injection-dialog-title" tabindex="-1"></h2>
+        <button type="button" class="btn close" id="close-injection" aria-label="关闭注入操作">×</button>
+      </header>
+      <div class="sheet-body">
+        <p class="injection-target" id="injection-target"></p>
+        <p class="injection-notice subtle" id="injection-dialog-status" role="status"></p>
+        <div id="injection-dialog-content"></div>
+      </div>
+      <footer class="sheet-foot injection-dialog-actions" id="injection-dialog-actions"></footer>
+    </dialog>
     <template id="repo-row">
       <li>
         <button class="repo" type="button" aria-pressed="false">
@@ -320,7 +361,7 @@
             ><strong></strong
             ><small
               ><span class="dot" aria-hidden="true"></span><span></span></small
-          ></span>
+            ><span class="repo-injection" hidden></span></span>
         </button>
       </li>
     </template>

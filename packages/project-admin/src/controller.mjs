@@ -1,8 +1,35 @@
 import { projectCommands, badRequest, validateRepository } from '@xieshu-v2/project-console';
 
+const injectionActions = new Map([
+  ['injection-status', 'status'],
+  ['injection-plan', 'plan'],
+  ['injection-apply', 'apply'],
+]);
+
+function injectionArgs(command, body) {
+  let target;
+  if (body.scope === 'project') target = validateRepository(body.repository);
+  else if (body.scope === 'user' && body.repository === undefined) target = '--user';
+  else badRequest('请选择项目或本机共享底座');
+
+  const args = ['injection', command, target];
+  if (command === 'status') return args;
+  if (!['install', 'uninstall'].includes(body.mode)) badRequest('请选择注入或卸载');
+  if (body.mode === 'uninstall') args.push('--uninstall');
+  if (command === 'apply') {
+    if (body.confirmed !== true) badRequest('请确认注入计划');
+    if (typeof body.planId !== 'string' || !/^[a-f0-9]{64}$/.test(body.planId))
+      badRequest('请先预览并确认完整注入计划 ID');
+    args.push('--plan-id', body.planId);
+  }
+  return args;
+}
+
 export function projectAdmin(config) {
   const { run, dispose } = projectCommands(config);
   function execute(body) {
+    const injection = injectionActions.get(body?.action);
+    if (injection) return run(injectionArgs(injection, body));
     const repo = validateRepository(body?.repository);
     if (body.action === 'doctor') return run(['doctor', repo]);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
