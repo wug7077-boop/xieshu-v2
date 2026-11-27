@@ -37,7 +37,7 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     mechanism:
       '会话 Hook 自动注入 Agent + 控制端受管门禁 · Claude / Codex（UserPromptSubmit）与 Antigravity（PreInvocation）自动读库向主协调会话注入 grilling 指引（自动排除交付与调查 worker 树），A→B 派工由 clarification 控制端门禁核对',
     description:
-      '启用后由会话 Hook 在 Claude、Codex、Antigravity 主协调会话自动感知开关并注入 grilling 指引与在途草稿（排除交付与调查 worker 树），无需手动查开关；整版获准后按固定草稿向受监督的 Orca 调查者派工。',
+      '启用后由会话 Hook 在 Claude、Codex、Antigravity 主协调会话自动感知开关并注入 grilling 指引与在途草稿（排除交付与调查 worker 树）。操作员在工作台批准整版后，可按固定草稿向受监督的 Orca 调查者派工。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: false,
   }),

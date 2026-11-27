@@ -7,6 +7,8 @@ const assets = new Map([
   ['', ['index.html', 'text/html']],
   ['flow-plugins.js', ['flow-plugins.js', 'text/javascript']],
   ['flow-plugins.css', ['flow-plugins.css', 'text/css']],
+  ['investigations', ['investigations.html', 'text/html']],
+  ['investigations.js', ['investigations.js', 'text/javascript']],
 ]);
 
 export function createHandler(origin, controller, navigation) {
@@ -33,6 +35,18 @@ export function createHandler(origin, controller, navigation) {
         return json(404, { error: '路径不存在' });
       }
       const route = pathname.slice(mount.length + 1);
+      const investigation = /^api\/investigations\/(list|review|approve)$/.exec(route);
+      if (investigation) {
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return json(405, { error: '调查审批需要使用 POST' });
+        }
+        if (search) return json(400, { error: '调查审批接口不接受查询参数' });
+        const body = await readCommand(req, origin);
+        const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1];
+        if (!token) return json(403, { error: '请输入本仓调查审批口令' });
+        return json(200, await controller.investigation(investigation[1], body, token));
+      }
       if (route === 'api/plugins') {
         const query = new URLSearchParams(search);
         const repositories = query.getAll('repository');

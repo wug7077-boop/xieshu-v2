@@ -1,14 +1,11 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { configuredAgent } from '../agents/native-orca.mjs';
 import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
 import { draftPath, freezeDraft, pinnedDraft, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
+import { clarificationOperator } from './clarification-operator.mjs';
 
-const purpose = 'xieshu.requirement-clarification.A-to-B.v1';
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
 export function decisionFor(ctx, id) {
@@ -17,11 +14,6 @@ export function decisionFor(ctx, id) {
     throw new Error('找不到本仓本主题的整版决定，请由主 Agent preview 并交操作员放行');
   }
   return row;
-}
-
-function signingText(decision) {
-  return JSON.stringify({purpose, decisionId: decision.decisionId, revision: decision.revision,
-    confirmation: '已回读整版，同意仅按绑定范围调查'});
 }
 
 function verifyReadable(binding, markdown) {
@@ -70,7 +62,7 @@ export async function previewInvestigation(ctx, input) {
     if (previous && previous.revision !== revision) throw new Error('同一决定 ID 已绑定其他输入，请重新回读并使用新 ID');
     const proposal = previous ?? {decisionId: args.decisionId, binding, revision};
     if (!previous) ctx.store.putInvestigationDecision(proposal);
-    return {decisionId: args.decisionId, binding, revision, markdown, signingText: signingText(proposal),
+    return {decisionId: args.decisionId, binding, revision, markdown,
       status: previous?.source ? 'released' : 'awaiting-release'};
   });
 }
@@ -95,40 +87,40 @@ export function checkCurrentBinding(ctx, decision) {
   return record;
 }
 
-// Only the pinned key provisioned on the trusted control host can attest a whole-version release.
-// The project registry, this key directory, and the signing key are outside the candidate's write authority.
-function trustedSignature(ctx, decision, signature) {
-  let key;
-  try {
-    const filename = path.join(path.dirname(ctx.filename), 'clarification-authorities', ctx.repository + '.pub');
-    key = createPublicKey(readFileSync(filename));
-  } catch (cause) {
-    throw new Error('请操作员在控制端配置本仓调查放行公钥后再核对签名', {cause});
-  }
-  if (key.asymmetricKeyType !== 'ed25519' || typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
-      !verify(null, Buffer.from(signingText(decision)), key, Buffer.from(signature, 'base64'))) {
-    throw new Error('缺少本仓受托操作员对本次整版调查的有效签名，请核对 preview 后重新放行');
-  }
-  const fingerprint = createHash('sha256').update(key.export({type: 'spki', format: 'der'})).digest('hex');
-  return {type: 'operator-ed25519', purpose, fingerprint};
+export function listInvestigationApprovals(ctx) {
+  return ctx.store.investigationDecisions().flatMap(({decisionId, binding, source}) => {
+    if (binding.repository !== ctx.repository) return [];
+    const topic = ctx.store.clarificationTopic(ctx.repository, binding.topic);
+    if (topic?.closure || topic?.epoch !== binding.epoch || (source && topic.activeDecisionId !== decisionId)) return [];
+    return [{decisionId, topic: binding.topic, objective: binding.scope.objective, approved: Boolean(source)}];
+  });
 }
 
-export async function releaseInvestigation(ctx, input) {
-  requireFields(input, ['decisionId', 'revision', 'signature']);
-  const proposal = decisionFor(ctx, input.decisionId);
-  if (proposal.revision !== input.revision) throw new Error('决定 ID 与回读版本不符，请重新回读');
-  const source = trustedSignature(ctx, proposal, input.signature);
+export async function reviewInvestigation(ctx, decisionId) {
+  const proposal = decisionFor(ctx, decisionId);
+  const {binding, revision} = proposal;
   if (!proposal.source) await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
-    const current = decisionFor(ctx, input.decisionId);
-    if (current.source) {
-      if (current.signature !== input.signature || !isDeepStrictEqual(source, current.source)) {
-        throw new Error('同一决定 ID 已有不同的放行记录');
-      }
-      return current;
-    }
+    const current = decisionFor(ctx, decisionId);
+    if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
+    if (!current.source) checkCurrentBinding(ctx, current);
+    const {draft, topicTree} = binding;
+    const markdown = topicGit(topicTree.path, ['cat-file', 'blob', draft.blob]);
+    pinnedDraft(topicTree.path, draft.commit, draft.path, markdown);
+    return {decisionId, binding, revision, markdown, source: current.source, decidedAt: current.decidedAt};
+  });
+}
+
+export async function approveInvestigation(ctx, proposal, revision, token) {
+  if (proposal.revision !== revision) throw new Error('决定 ID 与回读版本不符，请重新回读');
+  if (!proposal.source) await checkDecisionTrees(ctx, proposal);
+  return transaction(ctx, () => {
+    const source = clarificationOperator(ctx, token);
+    const current = decisionFor(ctx, proposal.decisionId);
+    if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
+    if (current.source) return current;
     const topic = checkCurrentBinding(ctx, current);
-    const released = {...current, source, signature: input.signature, decidedAt: new Date().toISOString()};
+    const released = {...current, source, decidedAt: new Date().toISOString()};
     ctx.store.putInvestigationDecision(released);
     ctx.store.putClarificationTopic({...topic, activeDecisionId: current.decisionId});
     return released;

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>调查审批 · 协枢工作台</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="flow-plugins.css">
+<!-- workbench-navigation:flow-plugins -->
+</head>
+<body>
+<main class="wb-main investigation-review">
+  <header class="wb-head">
+    <div>
+      <h1>调查审批</h1>
+      <p id="review-repository"></p>
+    </div>
+    <a class="btn" href="./">返回流程插件</a>
+  </header>
+  <p id="review-feedback" class="feedback" role="status" hidden></p>
+  <form id="operator-login" class="card review-panel">
+    <label for="operator-token">本仓调查审批口令</label>
+    <div class="review-actions">
+      <input id="operator-token" type="password" required maxlength="43" autocomplete="off">
+      <button class="btn" type="submit">查看调查预览</button>
+    </div>
+  </form>
+  <section id="review-list" class="card review-panel" aria-label="本仓调查预览" hidden></section>
+  <section id="review-detail" class="card review-panel" aria-labelledby="review-title" hidden>
+    <h2 id="review-title" tabindex="-1"></h2>
+    <dl id="review-binding"></dl>
+    <h3>整版草稿</h3>
+    <pre id="review-draft"></pre>
+    <div class="review-actions">
+      <button class="btn primary" id="approve-investigation" type="button">批准调查</button>
+      <span id="review-receipt"></span>
+    </div>
+  </section>
+</main>
+<script type="module" src="investigations.js"></script>
+</body>
+</html>

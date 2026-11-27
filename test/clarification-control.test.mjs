@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID, generateKeyPairSync, sign } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inspectClosure } from '../src/control/clarification-evidence.mjs';
 import { topicGit } from '../src/control/clarification-files.mjs';
-import { clarification } from '../src/control/requirement-clarification.mjs';
+import { clarification, clarificationApproval } from '../src/control/requirement-clarification.mjs';
+import { initClarificationOperator } from '../src/control/clarification-operator.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
@@ -31,7 +32,6 @@ async function fixture(t) {
   const filename = path.join(root, 'registry.sqlite');
   const repos = [];
   const trees = new Map();
-  const keys = generateKeyPairSync('ed25519');
   const state = {starts: 0, taskVisible: true, journalVisible: true, loseResponse: false,
     workerStartResponse: null, blockReadback: false};
   function addTree(repo, branch, comment, head) {
@@ -60,11 +60,9 @@ async function fixture(t) {
     const store = openProjectStore(filename);
     try { store.put({profile: {repository: name, baseBranch: 'main'}, state: 'active'}); } finally { store.close(); }
     await setFlowPluginEnabled('requirement-clarification', true, {filename, repository: name});
-    const directory = path.join(root, 'clarification-authorities', name.split('/')[0]);
-    mkdirSync(directory, {recursive: true});
-    writeFileSync(path.join(root, 'clarification-authorities', name + '.pub'), keys.publicKey.export({format: 'pem', type: 'spki'}));
+    const token = await initClarificationOperator(name, 'operator', {filename});
     const target = addTree(repo, 'investigator', '', head);
-    return {repo, target, head, source};
+    return {repo, target, head, source, token};
   }
 
   const first = await addRepo('demo/one');
@@ -115,9 +113,10 @@ async function fixture(t) {
   }
   const call = (action, input, repository = first.repo.name) => clarification(action, repository, 'recover', input, {run, filename, request: state.request});
   const preview = {decisionId: 'release-01', runId, targetIdentity: first.target.identity.key, codeBase: first.head};
-  const signed = proposal => ({decisionId: proposal.decisionId, revision: proposal.revision,
-    signature: sign(null, Buffer.from(proposal.signingText), keys.privateKey).toString('base64')});
-  return {...first, filename, state, trees, run, call, addRepo, preview, signed};
+  const review = (action, input, repository = first.repo.name) =>
+    clarificationApproval(action, repository, {token: first.token, ...input}, {run, filename});
+  const approve = ({decisionId, revision}) => review('approve', {decisionId, revision});
+  return {...first, filename, state, trees, run, call, addRepo, preview, review, approve};
 }
 
 test('AC1/2 three saves switch modes, a second session recovers live edits, identical slugs stay in separate repos', async t => {
@@ -165,7 +164,7 @@ test('AC2 an unknown first-save response recovers the reserved tree without a se
   assert.equal(f.trees.size, 2);
 });
 
-test('AC3 signed review is independent of chat, bound to all inputs and distinct from F and merge approval', async t => {
+test('AC3 workbench approval is independent of chat, bound to all inputs and distinct from F and merge approval', async t => {
   const f = await fixture(t);
   const bad = {...draft, items: [{id: 'D1', status: 'open', text: '能否写入？', scopeAffecting: true, kind: 'product'}]};
   const saved = await f.call('save', {expectedVersion: null, draft: bad});
@@ -181,14 +180,23 @@ test('AC3 signed review is independent of chat, bound to all inputs and distinct
   assert.match(proposal.markdown, /用户决定是否保留旧格式/);
   assert.deepEqual(proposal, await f.call('preview', f.preview));
   await assert.rejects(f.call('dispatch', proposal.decisionId), /可信/);
-  await assert.rejects(f.call('release', {decisionId: proposal.decisionId, revision: proposal.revision,
-    source: {role: 'user', text: '对，就按这个查'}}), /字段/);
-  const signed = f.signed(proposal);
-  const attacker = generateKeyPairSync('ed25519').privateKey;
-  await assert.rejects(f.call('release', {...signed, signature: sign(null, Buffer.from(proposal.signingText), attacker).toString('base64')}), /签名/);
-  const result = await f.call('release', signed);
-  assert.deepEqual(await f.call('release', signed), result);
-  assert.equal(result.source.type, 'operator-ed25519');
+  const {decisionId, revision} = proposal;
+  await assert.rejects(f.call('release', {decisionId, revision}), /有效的澄清操作/);
+  await assert.rejects(f.review('approve', {decisionId, revision, token: undefined}), /口令/);
+  await assert.rejects(f.review('approve', {decisionId, revision, token: randomBytes(32).toString('base64url')}), /口令不匹配/);
+  const other = await f.addRepo('demo/two');
+  await assert.rejects(f.review('review', {decisionId, token: other.token}), /口令不匹配/);
+  await assert.rejects(f.review('approve', {decisionId, revision, token: other.token}, other.repo.name), /找不到本仓/);
+  await assert.rejects(f.review('approve', {decisionId, revision: '0'.repeat(64)}), /版本不符/);
+  assert.deepEqual(await f.review('list'), [{decisionId, topic: 'recover', objective: draft.investigation.objective, approved: false}]);
+  assert.deepEqual(await f.review('review', {decisionId}), {
+    decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, source: undefined, decidedAt: undefined,
+  });
+  const result = await f.approve(proposal);
+  assert.deepEqual(await f.approve(proposal), result);
+  assert.deepEqual(result.source, {type: 'operator-workbench', operator: 'operator'});
+  assert.equal((await f.review('list'))[0].approved, true);
+  assert.equal(f.state.starts, 0);
   assert.equal(shadowDeliveryStep({view: {actionDigest: 'draft', next: {action: 'plan-confirm', state: 'work',
     authorization: 'E'}}, appliedDigest: 'draft', decision: result}).disposition, 'reject');
   const store = openProjectStore(f.filename);
@@ -198,17 +206,38 @@ test('AC3 signed review is independent of chat, bound to all inputs and distinct
   } finally { store.close(); }
   assert.equal(candidateMergeGate({repository: 'demo/one', pr: 18, sha: f.head, currentHead: f.head,
     approval: result, check: {status: 'success', sha: f.head}}), 'missing-approval');
+  const stale = await f.call('preview', {...f.preview, decisionId: 'stale-approval'});
+  await f.review('review', {decisionId: stale.decisionId});
   await f.call('save', {expectedVersion: prepared.version, draft: {...draft, examples: ['另一种边界']}});
+  await assert.rejects(f.approve(stale), /重新回读/);
   await assert.rejects(f.call('dispatch', result.decisionId), /重新回读/);
   await assert.rejects(f.call('preview', f.preview), /其他输入/);
   assert.equal(f.state.starts, 0);
+});
+
+test('an existing signed approval still dispatches without its old public key', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const {decisionId} = await f.call('preview', f.preview);
+  const source = {type: 'operator-ed25519', purpose: 'xieshu.requirement-clarification.A-to-B.v1', fingerprint: 'historic'};
+  const store = openProjectStore(f.filename);
+  try {
+    store.transaction(() => {
+      store.putInvestigationDecision({...store.investigationDecision(decisionId), source,
+        signature: 'previously-verified', decidedAt: '2026-11-26T15:51:00Z'});
+      store.putClarificationTopic({...store.clarificationTopic(f.repo.name, 'recover'), activeDecisionId: decisionId});
+    });
+  } finally { store.close(); }
+  assert.deepEqual((await f.review('review', {decisionId})).source, source);
+  assert.equal((await f.call('dispatch', decisionId)).status, 'delivered');
+  assert.equal(f.state.starts, 1);
 });
 
 test('AC3 first send rechecks the target identity, pinned Git objects and on-disk draft', async t => {
   const f = await fixture(t);
   const saved = await f.call('save', {expectedVersion: null, draft});
   const p = await f.call('preview', f.preview);
-  await f.call('release', f.signed(p));
+  await f.approve(p);
   const savedId = f.target.id;
   f.target.isMainWorktree = true;
   await assert.rejects(f.call('dispatch', p.decisionId), /独立的调查工作树/);
@@ -230,7 +259,7 @@ test('AC4 simultaneous retries and a lost response use a single native send; mis
   const f = await fixture(t);
   await f.call('save', {expectedVersion: null, draft});
   const proposal = await f.call('preview', f.preview);
-  await f.call('release', f.signed(proposal));
+  await f.approve(proposal);
   f.state.loseResponse = true;
   f.state.taskVisible = false;
   const send = () => f.call('dispatch', proposal.decisionId);
@@ -281,7 +310,7 @@ test('AC4 persists all native worker-start receipt shapes across a fresh process
     f.state.workerStartResponse = scenario.response;
     await f.call('save', {expectedVersion: null, draft});
     const proposal = await f.call('preview', f.preview);
-    await f.call('release', f.signed(proposal));
+    await f.approve(proposal);
     const response = await f.call('dispatch', proposal.decisionId);
     assert.equal(response.status, 'pending-reconciliation');
     assert.equal(f.state.starts, 1);
@@ -336,7 +365,7 @@ test('AC5 recovery reads same-scope evidence after target removal; a changed bou
   const f = await fixture(t);
   await f.call('save', {expectedVersion: null, draft});
   const p = await f.call('preview', f.preview);
-  await f.call('release', f.signed(p));
+  await f.approve(p);
   const response = await f.call('dispatch', p.decisionId);
   assert.equal(response.status, 'delivered', response.reason);
   const input = {baseline: {decisionId: p.decisionId, dispatchId: response.delivery.dispatchId, reportedSha: f.head},
@@ -362,7 +391,7 @@ test('AC6 disabling the one repository switch blocks both entries including an a
   const f = await fixture(t);
   await f.call('save', {expectedVersion: null, draft});
   const p = await f.call('preview', f.preview);
-  await f.call('release', f.signed(p));
+  await f.approve(p);
   await setFlowPluginEnabled('requirement-clarification', false, {filename: f.filename, repository: f.repo.name});
   await assert.rejects(f.call('open'), /显式启用/);
   await assert.rejects(f.call('dispatch', p.decisionId), /显式启用/);
@@ -373,7 +402,7 @@ async function publicationFixture(t) {
   const f = await fixture(t);
   const saved = await f.call('save', {expectedVersion: null, draft});
   const proposal = await f.call('preview', f.preview);
-  await f.call('release', f.signed(proposal));
+  await f.approve(proposal);
   const {commit, blob} = proposal.binding.draft;
   const group = {owner: '维护者', destination: {kind: 'target-branch', base: 'main', pr: 80, reviewedHead: commit},
     readerPath: 'spec.md', files: [{path: saved.path, targetPath: 'spec.md'}]};

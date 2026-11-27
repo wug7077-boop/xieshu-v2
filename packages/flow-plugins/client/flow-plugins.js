@@ -4,6 +4,7 @@ const summaryEl = document.getElementById('plugin-summary');
 const feedbackEl = document.getElementById('feedback');
 const refreshBtn = document.getElementById('refresh-plugins');
 const repositorySelect = document.getElementById('repository-select');
+const investigationsLink = document.getElementById('investigations-link');
 
 let plugins = [];
 let currentRepository = '';
@@ -137,6 +138,8 @@ function renderCard(plugin) {
 }
 
 function render() {
+  investigationsLink.hidden = !plugins.some(plugin => plugin.id === 'requirement-clarification' && plugin.enabled);
+  investigationsLink.href = 'investigations?repository=' + encodeURIComponent(currentRepository);
   listEl.replaceChildren();
   const scoped = plugins.filter(item => currentRepository ? item.scope.startsWith('repository:') : item.scope === 'global');
   const enabledCount = scoped.filter(item => item.enabled).length;

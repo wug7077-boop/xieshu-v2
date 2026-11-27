@@ -47,7 +47,7 @@ npm run task -- --issue 17 profiles/pilot.json
 
 若维护者需要在开工前固定已审阅的版本，可为已登记仓库启用 `issue-revision-admission`。插件默认关闭。选择试点仓库后，即使其通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
 
-`requirement-clarification` 是另一项默认关闭的仓级插件，用于 A 草稿澄清和经操作员签署的 A→B 只读调查；工作台仅管理开关。草稿、Ed25519 签署、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](docs/how-to/requirement-clarification.md)。既有 A→D/EF/O 流程不变。
+`requirement-clarification` 是另一项默认关闭的仓级插件，用于 A 草稿澄清和经操作员批准的 A→B 只读调查。工作台可按仓启停，并回读整版预览和批准调查。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](docs/how-to/requirement-clarification.md)。既有 A→D/EF/O 流程不变。
 
 ```sh
 npm run project -- flow-plugins enable issue-revision-admission --repository owner/repo

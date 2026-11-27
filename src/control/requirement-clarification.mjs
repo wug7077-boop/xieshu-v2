@@ -1,7 +1,8 @@
 import { isValidRepository } from '../domain/project.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
-import { currentTopic, registeredProject, resolveTopic, saveClarification, sessionView, transaction } from './clarification-session.mjs';
-import { decisionFor, previewInvestigation, releaseInvestigation } from './investigation-release.mjs';
+import { currentTopic, registeredProject, requireFields, resolveTopic, saveClarification, sessionView, transaction } from './clarification-session.mjs';
+import { approveInvestigation, decisionFor, listInvestigationApprovals, previewInvestigation, reviewInvestigation } from './investigation-release.mjs';
+import { clarificationOperator } from './clarification-operator.mjs';
 import { dispatchInvestigation, investigationStatus } from './investigation-dispatch.mjs';
 import { agree, closeClarification, closureResult, inventory, legacyPublication, publicationHistory, verify } from './clarification-publication.mjs';
 import { recordFinding } from './clarification-evidence.mjs';
@@ -43,7 +44,7 @@ async function open(ctx) {
 
 const actions = {open, save: saveClarification, preview: previewInvestigation,
   inventory, agree, verify, history: publicationHistory,
-  release: releaseInvestigation, dispatch: dispatchInvestigation, status: investigationStatus,
+  dispatch: dispatchInvestigation, status: investigationStatus,
   record: recordInvestigation, close: closeClarification};
 
 export async function clarification(action, repository, topic, input, {filename, run, request} = {}) {
@@ -57,5 +58,28 @@ export async function clarification(action, repository, topic, input, {filename,
     const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request};
     if (action !== 'status') registeredProject(ctx);
     return await actions[action](ctx, input);
+  } finally { store.close(); }
+}
+
+export async function clarificationApproval(action, repository, input, {filename, run} = {}) {
+  if (!['list', 'review', 'approve'].includes(action) || !isValidRepository(repository)) {
+    throw new Error('需要有效的调查审批操作与仓库 owner/repo');
+  }
+  requireFields(input, action === 'list' ? ['token'] :
+    action === 'review' ? ['token', 'decisionId'] : ['token', 'decisionId', 'revision']);
+  filename ??= await projectStorePath();
+  const ctx = {repository: repository.toLowerCase(), filename, run};
+  clarificationOperator(ctx, input.token);
+  const store = openProjectStore(filename, {readOnly: action === 'list'});
+  try {
+    ctx.store = store;
+    registeredProject(ctx);
+    if (action === 'list') return listInvestigationApprovals(ctx);
+    const decision = store.investigationDecision(input.decisionId);
+    if (!decision || decision.binding.repository !== ctx.repository) throw new Error('找不到本仓的整版调查预览');
+    ctx.topic = decision.binding.topic;
+    if (action === 'review') return await reviewInvestigation(ctx, input.decisionId);
+    const {decisionId, revision, source, decidedAt} = await approveInvestigation(ctx, decision, input.revision, input.token);
+    return {decisionId, revision, source, decidedAt};
   } finally { store.close(); }
 }

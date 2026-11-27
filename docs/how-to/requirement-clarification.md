@@ -1,6 +1,6 @@
 # 需求澄清：A 与 A→B
 
-本指南介绍 `requirement-clarification`：A 维护需求草稿；经操作员签署整版后，A→B 在独立 Orca 工作树按固定草稿和代码基准做受限只读调查，再将证据交回 A。两者共用一个仓级开关。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
+本指南介绍 `requirement-clarification`：A 维护需求草稿。操作员在工作台批准整版后，A→B 在独立 Orca 工作树按固定草稿和代码基准做受限只读调查，再将证据交回 A。两者共用一个仓级开关。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
 
 ## 启用与权限
 
@@ -11,13 +11,13 @@ export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
 npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记。工作台「流程插件」只管理按仓开关，不编辑草稿、不批准、不签署、不派发。SQLite 状态库和操作员签署私钥须在候选写权限之外。授权公钥允许读取，但只能由可信控制端配置，不能由候选写入者改动。公钥路径为：
+目标仓须先登记并启用插件。在可信控制端为该仓初始化审批口令，末尾参数填写将写入批准记录的操作员名称：
 
-```text
-dirname(XIESHU_PROJECT_STATE)/clarification-authorities/owner/repo.pub
+```sh
+npm run --silent project -- clarification-operator init "$REPO" maintainer
 ```
 
-例如仓库 `acme/service` 对应 `clarification-authorities/acme/service.pub`。按仓库实际部署保护状态目录与私钥权限。
+命令只在初始化时显示口令。由操作员私下保管，在工作台审批页输入，页面打开期间可连续审批。控制端在 SQLite 状态库旁的 `clarification-authorities/<owner>/<repo>.workbench.json` 保存操作员名称和口令摘要。可信控制树、状态库及口令配置须在候选写权限之外，操作员使用自己的浏览器页面。CLI 和工作台使用同一个 `XIESHU_PROJECT_STATE`。如需换发口令，由可信控制端将旧配置移出该路径，再运行初始化。
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
@@ -88,11 +88,11 @@ npm run --silent project -- clarification open "$REPO" "$TOPIC"
 
 `save` 返回新 `version`；后续编辑用最近一次 `save` 返回的版本作 `expectedVersion`。发生版本冲突或遗漏回执时用 `open` 取回当前版本。保存和逐条确认不等于整版调查放行。影响边界的未决项须标明 `product` 或 `fact-dependent`；纯产品取舍留在 A 决定。
 
-## A→B：预览、签署与派发
+## A→B：预览、批准与派发
 
 选择一棵独立于 A 主题树的 Orca 工作树，取得其原生 `identity.key` 和被调查代码的完整 40 位基准 SHA。可使用已有独立 Orca 树；主 Agent 也可按需开临时验证树。B 根据固定草稿和基准只读调查并回报证据。
 
-维护者同意整版后，准备 `preview.json`：
+A 准备好整版草稿后，创建 `preview.json`：
 
 ```json
 {
@@ -102,44 +102,17 @@ npm run --silent project -- clarification open "$REPO" "$TOPIC"
 }
 ```
 
-`runId` 可选；若提供须为现有原生 Run ID。将完整预览输出保存为文件，操作员据此核对整版 Markdown、草稿 commit/path/blob、调查范围、目标树、基准和可选 Run：
+`runId` 可选；若提供须为现有原生 Run ID。主 Agent 登记整版预览：
 
 ```sh
-node bin/project.mjs clarification preview "$REPO" "$TOPIC" preview.json > preview-result.json
+npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 ```
 
-操作员在候选写入权限之外离线保管并使用 Ed25519 私钥。生成密钥及按注册表路径配置公钥的示例：
+操作员在工作台「流程插件」选择仓库，打开「调查审批」。输入该仓口令并打开对应预览，回读整版草稿、允许的范围、目标工作树和代码基准，然后点「批准调查」。控制端记录操作员、决定 ID、版本和时间。若草稿或绑定已变化，回 A 生成新的预览再审。历史已验签的放行决定仍可按原绑定使用。
+
+看到「已批准调查」后，主 Agent 用原决定 ID 派发：
 
 ```sh
-umask 077
-openssl genpkey -algorithm Ed25519 -out /secure/operator/clarification-ed25519.key
-AUTHORITY_DIR="$(dirname "$XIESHU_PROJECT_STATE")/clarification-authorities/owner"
-install -d -m 700 "$AUTHORITY_DIR"
-openssl pkey -in /secure/operator/clarification-ed25519.key -pubout -out "$AUTHORITY_DIR/repo.pub"
-```
-
-签名对象必须是 `preview-result.json` 内 `signingText` 的精确 UTF-8 字节，不加 BOM 或末尾换行。先写入常规文件，再传给 `openssl pkeyutl -rawin` 的 `-in`：
-
-```sh
-jq -jr '.signingText' preview-result.json > signing.txt
-openssl pkeyutl -sign -rawin -inkey /secure/operator/clarification-ed25519.key -in signing.txt \
-  | openssl base64 -A > signature.txt
-```
-
-将预览返回的 `decisionId`、`revision` 和 `signature.txt` 完整 Base64 内容写入 `release.json`：
-
-```json
-{
-  "decisionId": "retry-idempotency-v1",
-  "revision": "<preview 返回的 revision>",
-  "signature": "<signature.txt 的完整 Base64 内容>"
-}
-```
-
-签署并派发：
-
-```sh
-npm run --silent project -- clarification release "$REPO" "$TOPIC" release.json
 npm run --silent project -- clarification dispatch "$REPO" "$TOPIC" retry-idempotency-v1
 ```
 
@@ -174,7 +147,7 @@ B 完成后，`record.json` 的关键字段如下：
 }
 ```
 
-`boundaryImpact` 只能是 `same-scope` 或 `boundary-changed`；`findingId` 可选。`affectedItems` 必须非空，可用字符串或含 `id`、`path`、`title`、`reason` 的对象；`baseline.reportedSha` 必须等于绑定的代码基准。边界变化回到 A 整合证据、修订并保存草稿，再重新 preview 和签署。
+`boundaryImpact` 只能是 `same-scope` 或 `boundary-changed`；`findingId` 可选。`affectedItems` 必须非空，可用字符串或含 `id`、`path`、`title`、`reason` 的对象；`baseline.reportedSha` 必须等于绑定的代码基准。边界变化回到 A 整合证据、修订并保存草稿，再重新 preview 和批准。
 
 ```sh
 npm run --silent project -- clarification record "$REPO" "$TOPIC" record.json

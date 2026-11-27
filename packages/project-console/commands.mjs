@@ -21,9 +21,9 @@ export function projectCommands(config) {
     ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
   });
 
-  async function invoke(args) {
+  async function invoke(args, input) {
     try {
-      const { stdout } = await exec(
+      const execution = exec(
         process.execPath,
         [path.join(repository, 'bin/project.mjs'), ...args],
         {
@@ -33,6 +33,12 @@ export function projectCommands(config) {
           env: env(),
         },
       );
+      if (input !== undefined) {
+        // A command may reject its arguments before consuming stdin.
+        execution.child.stdin.on('error', () => {});
+        execution.child.stdin.end(JSON.stringify(input));
+      }
+      const { stdout } = await execution;
       return JSON.parse(stdout);
     } catch (error) {
       // doctor exits nonzero for a failed check while retaining its structured evidence.
@@ -49,10 +55,10 @@ export function projectCommands(config) {
       throw Object.assign(new Error(message), { status: 422 });
     }
   }
-  function run(args) {
+  function run(args, input) {
     if (!accepting)
       throw Object.assign(new Error('项目管理正在停止'), { status: 503 });
-    const operation = invoke(args);
+    const operation = invoke(args, input);
     active.add(operation);
     return operation.finally(() => active.delete(operation));
   }

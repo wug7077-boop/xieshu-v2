@@ -31,7 +31,7 @@
 
 按仓启用方法见[从已有 Issue 开工](../../README.md#单-pr-自动交付)。双切片遵循项目的通用工单准入策略。PR 合并另按仓库、PR 和完整候选 SHA 批准。
 
-需求中的事实依赖型未知可使用仓级 `requirement-clarification`：A 保存并回读整版草稿，操作员核对 `preview` 后用 Ed25519 私钥签署，A→B 在独立 Orca 树只读调查。可复用现有树，也可按需创建临时树。完整字段、恢复及资料归属见[需求澄清操作指南](../how-to/requirement-clarification.md)。它不替代旧 A→D/EF/O 流程或工单定稿与开工批准。
+需求中的事实依赖型未知可使用仓级 `requirement-clarification`：A 保存并回读整版草稿，操作员在工作台核对 `preview` 并批准调查，A→B 在独立 Orca 树只读调查。可复用现有树，也可按需创建临时树。完整字段、恢复及资料归属见[需求澄清操作指南](../how-to/requirement-clarification.md)。它不替代旧 A→D/EF/O 流程或工单定稿与开工批准。
 
 ### 只读初判提示词
 

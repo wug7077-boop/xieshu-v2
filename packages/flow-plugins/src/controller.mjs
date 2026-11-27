@@ -1,4 +1,4 @@
-import { badRequest, projectCommands } from '@xieshu-v2/project-console';
+import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/project-console';
 
 const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const allowedKeys = new Set(['id', 'enabled', 'repository']);
@@ -28,6 +28,24 @@ export function flowPluginsController(config) {
     ]);
   }
 
+  function investigation(action, body, token) {
+    const fields = action === 'list' ? ['repository'] :
+      action === 'review' ? ['repository', 'decisionId'] : ['repository', 'decisionId', 'revision'];
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).length !== fields.length || fields.some(field => !Object.hasOwn(body, field))) {
+      badRequest('调查审批请求字段不完整或含未知字段');
+    }
+    const { repository, ...input } = body;
+    validateRepository(repository);
+    if (action !== 'list' && (typeof input.decisionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.decisionId))) {
+      badRequest('调查决定 ID 不合法');
+    }
+    if (action === 'approve' && (typeof input.revision !== 'string' || !/^[a-f0-9]{64}$/.test(input.revision))) {
+      badRequest('批准调查需要使用已回读的版本');
+    }
+    return run(['clarification-review', action, repository], { ...input, token });
+  }
+
   return {
     list: repository => run([
       'flow-plugins', 'list',
@@ -35,6 +53,7 @@ export function flowPluginsController(config) {
     ]),
     repositories: () => run(['repositories']),
     toggle,
+    investigation,
     dispose,
   };
 }

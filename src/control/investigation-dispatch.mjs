@@ -55,7 +55,7 @@ export async function investigationStatus(ctx, decisionId) {
 export async function dispatchInvestigation(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (decision.intent) return investigationStatus(ctx, decisionId);
-  if (!decision.source) throw new Error('尚无可信的整版调查放行。请操作员核对 preview 并签署 release');
+  if (!decision.source) throw new Error('尚无可信的整版调查放行。请操作员在工作台核对 preview 并批准调查');
   await checkDecisionTrees(ctx, decision);
   const intent = transaction(ctx, () => {
     const latest = decisionFor(ctx, decisionId);
