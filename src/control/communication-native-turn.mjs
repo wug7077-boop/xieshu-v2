@@ -10,7 +10,8 @@ export function nativeTurnStore(session, env, payload) {
   db.exec(`CREATE TABLE IF NOT EXISTS native_turns (
     position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT, turn TEXT NOT NULL UNIQUE,
     signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER, stopped INTEGER NOT NULL DEFAULT 0
-  )`);
+  );
+  CREATE TABLE IF NOT EXISTS native_stop_wakes(native TEXT, event TEXT, PRIMARY KEY(native,event))`);
   const native = typeof payload.session_id === 'string' ? payload.session_id : '';
   const nativeTurn = payload.turn_id || null;
   const latest = () => db.prepare('SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native);
@@ -36,6 +37,9 @@ export function nativeTurnStore(session, env, payload) {
   }
   return {
     submitted,
+    claimWake(eventId) {
+      return db.prepare('INSERT OR IGNORE INTO native_stop_wakes VALUES(?,?)').run(native,eventId).changes === 1;
+    },
     current() {
       const row = latest();
       return !nativeTurn || row?.native_turn === nativeTurn ? row : null;

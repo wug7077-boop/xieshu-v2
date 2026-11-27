@@ -175,6 +175,16 @@ console.log(JSON.stringify({ok:true,result}));
     assert.match(result.hookSpecificOutput.additionalContext,/communication ack/);
     assert.equal(await stage(),'saved');
   }
+  const internal = {turn_id:'routine',prompt:'──── From: COORDINATOR (status) ────\n例行拼写复核'};
+  const beforeResume = (await web.view(id)).events.length;
+  const context = (await runHook('UserPromptSubmit',internal)).hookSpecificOutput.additionalContext;
+  assert.match(context,/选择「B」/);
+  assert.equal(await stage(),'saved');
+  const stopRoutine = {turn_id:'routine',last_assistant_message:'拼写核对完成'};
+  assert.match((await runHook('Stop',stopRoutine)).reason,/选择「B」/);
+  assert.deepEqual(await runHook('Stop',stopRoutine),{});
+  assert.equal((await web.view(id)).events.length,beforeResume);
+  assert.equal(await stage(),'saved');
   await cli(['ack',repository,'--issue','7','--sequence',String(answer.sequence)],native);
   assert.equal(await stage(),'read');
   native.ORCA_AGENT_SESSION_ID = session;
@@ -202,7 +212,9 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal(view.events.filter(e=>e.message?.text==='已记录该消息').length,1);
   assert.equal(view.events.at(-1).message.replyTo,saved.resolution.sequence);
   // A managed platform turn and its Stop must not become a user message or an answer to a prior turn.
-  for (const prompt of ['──── From: WORKER (worker_done) ────\n投递反馈','=== TASK ===\n控制端派工']) {
+  for (const prompt of ['──── From: WORKER (worker_done) ────\n投递反馈','=== TASK ===\n控制端派工',
+    'You have 1 orchestration message. Run orca orchestration check to read it.',
+    'You have 2 orchestration messages. Run orca orchestration check.']) {
     const before = (await web.view(id)).events.length;
     assert.deepEqual(await runHook('UserPromptSubmit',{prompt,turn_id:'platform'}),{});
     await runHook('Stop',{turn_id:'platform',last_assistant_message:'给协调者的回执'});

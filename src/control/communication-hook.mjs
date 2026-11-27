@@ -89,25 +89,25 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       journal = nativeTurnStore(session,env,payload);
       turn = eventName === 'UserPromptSubmit'
         ? journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '') : journal.current();
-      if (turn && (!turn.human || (eventName === 'Stop' && turn.stopped))) {
-        if (eventName === 'Stop' && !turn.stopped) journal.stopped(turn.turn);
-        return {output:{}};
-      }
     }
     const client = communicationClient(credential.api,{timeout:2000,token:credential.token,session});
     let delivery = await deliverPending(client,session);
     if (!delivery) return {output:{}};
-    if (delivery.channel === 'main-agent' && turn?.human) {
+    if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
       await archiveNative(client,delivery,eventName,payload,session,agent,turn,journal);
       if (eventName === 'UserPromptSubmit') delivery = await deliverPending(client,session);
     }
     if (eventName === 'Stop') {
-      // A single continuation catches answers that arrived during a running workbench turn.
-      // Recording a visible native reply never blocks completion of that turn.
-      if (turn) journal.stopped(turn.turn);
-      const wake = delivery.channel === 'workbench' && delivery.pending.length && !payload.stop_hook_active;
+      if (turn && !turn.stopped) journal.stopped(turn.turn);
+      const lastPending = delivery.pending.at(-1);
+      const crossEntry = delivery.pending.some(e => e.actor.entry === 'workbench');
+      const wake = lastPending && !payload.stop_hook_active &&
+        (delivery.channel === 'workbench' || !turn?.human || crossEntry) && journal.claimWake(lastPending.eventId);
       return {delivery,output:wake ? {decision:'block',reason:delivery.context} : {}};
     }
+    // Provenance governs archiving this prompt. The authenticated recipient may still
+    // consume earlier operator messages whenever existing business work resumes the session.
+    if (turn && !turn.human && !delivery.pending.length) return {delivery,output:{}};
     return {delivery,output:formatHookOutput(agent,eventName,delivery.context)};
   } catch (error) {
     return {output:{},unavailable:true,reason:error.code ?? 'control-end-unavailable'};

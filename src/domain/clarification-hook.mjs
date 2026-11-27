@@ -104,7 +104,8 @@ export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = ''
 }
 
 export function workerPromptExclusion(promptText) {
-  if (/^──── From: .+ ────/m.test(promptText)) {
+  if (/^──── From: .+ ────/m.test(promptText) ||
+      /^\s*You have \d+ orchestration message(?:s|\(s\))?\.\s+Run\b/i.test(promptText)) {
     return 'inter-agent-mail';
   }
   if (/(?:^|\n)=== TASK ===(?:\r?\n|$)/.test(promptText) || /\bXIESHU_CANDIDATE\s+\S+\s+(?:<完整SHA>|[a-f0-9]{40})/.test(promptText)) {
