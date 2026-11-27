@@ -129,7 +129,7 @@ export async function runSlices(args, {issue} = {}) {
       activities: sliceActivities({...configured, runId,
         // 钩子开关不进 Workflow 输入：续办时原请求须与登记逐字相同。
         mountHooks: (target, slice) => dispatchWorktreeHooks({ target, role: 'slice', workflowId,
-          sliceId: slice.id, binding: bindWorktreeScope(configured.request.repository, workflowId + '/' + slice.id,
+          sliceId: slice.id, baseSha: slice.baseSha, binding: bindWorktreeScope(configured.request.repository, workflowId + '/' + slice.id,
             configured.plans.get(slice.id).allowedPaths) }) }),
     });
     const stop = () => worker.shutdown();

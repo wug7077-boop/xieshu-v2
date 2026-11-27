@@ -8,7 +8,7 @@ import { dispatchWorktreeHooks } from './project-precommit.mjs';
 
 // 治理树不固定路径白名单：只查空白与冲突标记，并提示 .github/workflows/ 等敏感路径。
 const mountGovernanceHooks = (target, task) => dispatchWorktreeHooks({ target, role: 'governance', workflowId: task.id,
-  binding: bindWorktreeScope(task.repository, task.id) });
+  baseSha: task.baseSha, binding: bindWorktreeScope(task.repository, task.id) });
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
   writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,

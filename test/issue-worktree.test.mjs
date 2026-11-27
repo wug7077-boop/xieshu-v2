@@ -295,8 +295,9 @@ test('工作树钩子由控制端注入的回调装配：确认新树之后、�
       outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'}}});
     throw new Error('unexpected command ' + args.join(' '));
   };
-  const receipt = await prepareIssueWorktree(plan, {run, mountHooks: async target => {
+  const receipt = await prepareIssueWorktree(plan, {run, mountHooks: async (target, baseSha) => {
     events.push('mountHooks');
+    assert.equal(baseSha, plan.baseSha);
     assert.equal(target.tree.identity.key, 'wt2:local:tree14');
     assert.equal(target.resource.gitDir, gitDir);
     assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);

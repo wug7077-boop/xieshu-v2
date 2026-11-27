@@ -52,6 +52,17 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     scope: REPOSITORY_SCOPE,
     defaultEnabled: true,
   }),
+  Object.freeze({
+    id: 'agent-stop-guard',
+    name: 'Agent 交卷自检',
+    stage: '派工 · Agent 结束回合前',
+    mechanism:
+      'Agent 运行时 Stop Hook · Claude Code、Codex CLI 与 Antigravity 在结束回合前只读核对受管工作树与候选末行，将修复要求反馈给执行会话。',
+    description:
+      '检查工作树干净度、可得的建树基准与候选 ID、SHA。允许执行前提失效时主动报告阻塞，同一会话连续阻断至多两次。仓级停用从下一次 Stop 调用生效。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: true,
+  }),
 ]);
 
 const catalogById = new Map(FLOW_PLUGIN_CATALOG.map(entry => [entry.id, entry]));

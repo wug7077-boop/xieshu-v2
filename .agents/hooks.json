@@ -7,5 +7,14 @@
         "timeout": 10
       }
     ]
+  },
+  "xieshu-stop-guard": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": ": xieshu-stop-guard-hook; root=''; if [ -z \"$root\" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n \"$root\" ] && [ -f \"$root/bin/stop-guard-hook.mjs\" ]; then node \"$root/bin/stop-guard-hook.mjs\" --agent antigravity || printf '%s\\n' '{\"decision\":\"\"}'; else printf '%s\\n' '{\"decision\":\"\"}'; fi",
+        "timeout": 10
+      }
+    ]
   }
 }

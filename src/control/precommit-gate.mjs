@@ -10,6 +10,7 @@ const pushId = 'block-direct-push';
 // 两条规则各自启停：staged-diff 管 pre-commit，block-direct-push 管 pre-push。
 const ruleKeys = {[checkId]: 'xieshu.stagedDiff', [pushId]: 'xieshu.blockPush'};
 const identityKeys = {role: 'xieshu.role', workflowId: 'xieshu.workflowId', sliceId: 'xieshu.sliceId'};
+const baseShaKey = 'xieshu.baseSha';
 const states = ['enabled', 'disabled'];
 const roles = ['delivery', 'slice', 'governance'];
 const files = {[checkId]: 'pre-commit', [pushId]: 'pre-push', policy: 'path-policy.json', token: 'push-token'};
@@ -115,7 +116,7 @@ async function observe(fixture) {
   const configuredPaths = paths?.split('\0').slice(0, -1) ?? [];
   const configured = await git(target, ['config', '--show-scope', '--show-origin', '--get', 'core.hooksPath'], { missing: true });
   const settings = {};
-  for (const key of [...Object.values(ruleKeys), ...Object.values(identityKeys)]) {
+  for (const key of [...Object.values(ruleKeys), ...Object.values(identityKeys), baseShaKey]) {
     settings[key] = await git(target, ['config', '--worktree', '--get', key], { missing: true });
   }
   const hooksPath = await git(target, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
@@ -185,7 +186,7 @@ const identitySettings = identity => [[identityKeys.role, identity.role], [ident
   ...(identity.role === 'slice' ? [[identityKeys.sliceId, identity.sliceId]] : [])];
 
 async function change(fixture, action, requested, preserve) {
-  const { directory, file, pushFile, policyFile, tokenFile, gitDir, target, policy, identity, git } = fixture;
+  const { directory, file, pushFile, policyFile, tokenFile, gitDir, target, policy, identity, baseSha, git } = fixture;
   const lock = path.join(gitDir, 'xieshu-precommit.lock');
   try { await mkdir(lock); }
   catch (error) {
@@ -213,6 +214,7 @@ async function change(fixture, action, requested, preserve) {
       if (!current.push.current || !current.push.executable) await replace(files[pushId], pushFile, pushHook, 0o700);
       if (identity) {
         for (const [key, value] of identitySettings(identity)) await set(key, value);
+        if (baseSha !== undefined && current.settings[baseShaKey] === undefined) await set(baseShaKey, baseSha);
       }
       for (const id of requested) {
         // 派工重入时保留操作员手动切换的状态，只补上尚未设置的规则。
@@ -269,7 +271,7 @@ function resolveIdentity(identity, policy) {
  * preserve 供派工重入使用：已设置的规则保留操作员切换后的状态。
  */
 export async function precommitGate(action, { target, expectedGitDir, expectedCommon, policy, identity, rules: requested,
-  preserve }, git) {
+  preserve, baseSha }, git) {
   if (!actions.has(action)) throw new Error('未知提交前检查操作');
   const toggles = action === 'enable' || action === 'disable';
   const selected = requested ?? (toggles ? [checkId] : []);
@@ -298,9 +300,12 @@ export async function precommitGate(action, { target, expectedGitDir, expectedCo
     throw new Error('无法核对工单路径门禁版本');
   }
   const owner = resolveIdentity(identity, policy);
+  if (baseSha !== undefined && (!owner || typeof baseSha !== 'string' || !/^[a-f0-9]{40}$/.test(baseSha))) {
+    throw new Error('建树基准须为受管任务的完整 SHA');
+  }
   const info = await ifPresent(() => lstat(directory));
   if (info && !info.isDirectory()) throw new Error('门禁目录已被替换');
-  const location = { target, gitDir, common, directory, file, policy, identity: owner, git,
+  const location = { target, gitDir, common, directory, file, policy, identity: owner, baseSha, git,
     pushFile: path.join(directory, files[pushId]),
     policyFile: path.join(directory, files.policy),
     tokenFile: path.join(directory, files.token) };

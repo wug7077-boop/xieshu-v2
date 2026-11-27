@@ -58,7 +58,7 @@ export async function projectWorktreeConfig(registration, enable, run = command)
 }
 
 /** 受管派工的装配入口：开关关闭、前提不满足或身份冲突时保留原状并继续派工，跳过原因以结构化告警写入日志。 */
-export async function dispatchWorktreeHooks({ target, role, workflowId, sliceId, binding }, {
+export async function dispatchWorktreeHooks({ target, role, workflowId, sliceId, baseSha, binding }, {
   enabled = () => isFlowPluginEnabled('worktree-git-hooks', { repository: target.resource.repository }),
   git = worktreeGit(command), warn = console.warn,
 } = {}) {
@@ -72,7 +72,7 @@ export async function dispatchWorktreeHooks({ target, role, workflowId, sliceId,
     if (!await enabled()) return { ...scope, status: 'skipped', reason: 'plugin-disabled' };
     const hook = await precommitGate('enable', {
       target: await realpath(target.tree.path), expectedGitDir: target.resource.gitDir,
-      identity: { role, workflowId, sliceId }, policy: binding,
+      identity: { role, workflowId, sliceId }, baseSha, policy: binding,
       rules: ['staged-diff', 'block-direct-push'], preserve: true,
     }, git);
     return { ...scope, status: 'mounted', hook };

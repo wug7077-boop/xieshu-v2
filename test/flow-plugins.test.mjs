@@ -32,12 +32,13 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
-  assert.equal(listed.plugins.length, 4);
+  assert.equal(listed.plugins.length, 5);
   const mechanisms = Object.fromEntries(listed.plugins.map(item => [item.id, item.mechanism]));
   assert.match(mechanisms['orca-issue-display-name'], /协枢流程内置钩子.*run-issue-task\.mjs/);
   assert.match(mechanisms['issue-revision-admission'], /协枢控制端准入门禁.*project-admission\.mjs/);
   assert.match(mechanisms['requirement-clarification'], /会话 Hook 自动注入 Agent.*Claude.*Codex.*Antigravity/);
   assert.match(mechanisms['worktree-git-hooks'], /协枢控制端工作树装配.*precommit-gate\.mjs/);
+  assert.match(mechanisms['agent-stop-guard'], /Stop Hook.*Claude Code.*Codex CLI.*Antigravity/);
   assert.deepEqual(
     {
       id: listed.plugins[0].id,
