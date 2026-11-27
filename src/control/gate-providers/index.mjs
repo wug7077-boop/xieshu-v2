@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // 执行时机按发生顺序排列。provider 只引用表中的时机，页面按它分组。
 export const timings = Object.freeze({
   commit: '提交前',
+  submit: '交卷前',
   publish: '候选推送前',
   merge: '合并前',
 });

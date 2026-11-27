@@ -478,3 +478,53 @@ test('Stop installer plans and applies only the selected adapter', t => {
   assert.equal(existsSync(path.join(f.tree, '.codex', 'hooks.json')), false);
   assert.equal(existsSync(path.join(f.tree, '.agents', 'hooks.json')), false);
 });
+
+test('交卷前健康只读区分任务绑定、有效安装、插件停用，逐端保留两种作用域', async t => {
+  const {default: provider} = await import('../src/control/gate-providers/agent-stop-guard.mjs');
+  const f = fixture(t);
+  const homeDir = path.join(f.dir, 'home');
+  mkdirSync(homeDir);
+  const options = {statePath: f.filename, homeDir, env: {}};
+  const context = {...options, registration: {profile: {repository}}, tree: {path: f.tree}};
+  const health = () => provider.health(context);
+  const missing = await health();
+  assert.equal(missing.status, 'invalid');
+  assert.equal(missing.evidence.binding.status, 'invalid');
+  assert.deepEqual(readdirSync(homeDir), []);
+  f.bind('slice', 'slice1');
+  const uninstalled = await health();
+  assert.equal(uninstalled.evidence.binding.expectedId, workflowId + '/slice1');
+  assert.equal(uninstalled.status, 'uninstalled');
+  manageStopGuardHooks('install', f.tree, {...options, agents: ['codex']});
+  manageStopGuardHooks('install', f.tree, {...options, user: true, agents: ['claude', 'antigravity']});
+  const installed = await health();
+  assert.equal(installed.status, 'pending');
+  for (const agent of ['codex', 'claude', 'antigravity']) {
+    assert.equal(installed.evidence.hooks.user.agents[agent].status, agent === 'codex' ? 'missing' : 'pass');
+    assert.equal(installed.evidence.hooks.repository.agents[agent].status, agent === 'codex' ? 'pass' : 'missing');
+  }
+  const antigravityConfig = installed.evidence.hooks.repository.agents.antigravity.configPath;
+  mkdirSync(path.dirname(antigravityConfig), {recursive: true});
+  for (const config of ['{malformed', '{"xieshu-stop-guard":{"enabled":false}}']) {
+    writeFileSync(antigravityConfig, config);
+    const fallback = await health();
+    assert.equal(fallback.status, 'pending');
+    assert.match(fallback.detail, /antigravity 用户级已安装/);
+  }
+  f.bind('delivery');
+  const mismatched = await provider.health({...context, tree: {...context.tree, linkedIssue: 17, branch: 'refs/heads/xieshu/wrong'}});
+  assert.equal(mismatched.evidence.binding.status, 'invalid');
+  git(f.tree, 'config', '--worktree', 'xieshu.role', 'unexpected');
+  assert.equal((await health()).status, 'invalid');
+  await setFlowPluginEnabled('agent-stop-guard', false, {filename: f.filename, repository});
+  const files = [f.filename, path.join(f.gitDir, 'config.worktree'),
+    ...Object.values(installed.evidence.hooks).flatMap(({agents}) =>
+      Object.values(agents).filter(row => row.installed).map(row => row.configPath))];
+  const before = files.map(file => readFileSync(file));
+  const disabled = await health();
+  assert.equal(disabled.status, 'disabled');
+  assert.equal(disabled.inactive, true);
+  assert.equal(disabled.evidence.binding.status, 'invalid');
+  assert.deepEqual(files.map(file => readFileSync(file)), before);
+  assert.equal(existsSync(path.join(f.gitDir, 'xieshu-stop-guard')), false);
+});

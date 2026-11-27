@@ -131,6 +131,12 @@
                 </div>
               </header>
               <p class="injection-notice subtle" id="injection-notice" role="status"></p>
+              <details id="stop-guard-panel" class="box">
+                <summary>Agent 交卷自检 · 交卷前</summary>
+                <label>本地工作树 <select id="stop-guard-tree" class="field"></select></label>
+                <button type="button" class="btn" id="refresh-stop-guard">刷新交卷自检</button>
+                <p role="status" class="subtle" id="stop-guard-report"></p>
+              </details>
               <div class="injection-groups" id="injection-groups" hidden>
                 <details>
                   <summary>本项目本地防护 <span class="subtle" id="local-injection-summary"></span></summary>

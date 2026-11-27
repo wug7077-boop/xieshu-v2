@@ -82,12 +82,22 @@ function renderReport(node, report) {
       report.generatedAt ?? '时间未知', report.scope ?? report.note ?? '',
       `总状态：${statusText(catalog?.vocabulary, report.status)}${report.detail ? '：' + report.detail : ''}`);
     for (const [id, row] of Object.entries(report.gates)) {
-      lines.push(`\n${gateName(id)}：${statusText(catalog?.vocabulary, row.status)}${row.inactive ? '（按本单配置关闭，不计入总状态）' : ''}（${row.observedAt ?? '时间未知'}）— ${row.detail ?? ''}`);
+      lines.push(`\n${gateName(id)}：${statusText(catalog?.vocabulary, row.status)}${row.inactive ? '（按当前配置关闭，不计入总状态）' : ''}（${row.observedAt ?? '时间未知'}）— ${row.detail ?? ''}`);
       for (const [stage, status] of Object.entries(row.stages ?? {})) {
         lines.push(`${catalog.timings[stage] ?? stage} · ${statusText(catalog.vocabulary, status)}`);
       }
       const evidence = row.evidence;
       if (!evidence) continue;
+      if (evidence.hooks && evidence.binding) {
+        for (const [scope, installation] of Object.entries(evidence.hooks)) {
+          for (const [agent, hook] of Object.entries(installation.agents ?? {})) {
+            lines.push([scope === 'user' ? '用户级' : '仓级', agent, hook.reason, hook.configPath].join(' · '));
+          }
+        }
+        const binding = evidence.binding;
+        if (binding?.baseSha) lines.push('建树基准 ' + binding.baseSha);
+        continue;
+      }
       const {hook, publication} = evidence;
       if (!hook && !publication) {
         lines.push('来源：' + JSON.stringify(evidence, null, 2));

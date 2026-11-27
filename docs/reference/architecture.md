@@ -107,4 +107,6 @@ V1 保存了已经在交付中使用的规则和对应测试。表中旧仓链�
 
 ## 门禁诊断
 
-门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 的历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖暂存差异、敏感路径、路径范围与直接推送阻断四个门禁；健康按规则分别核对意图与实际，未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，不计入总状态。发布阶段的证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产 hook 与发布入口，外部调用只经过替身。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 的历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖暂存差异、交卷自检、敏感路径、路径范围与直接推送阻断五个门禁；健康按规则分别核对意图与实际，未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，不计入总状态。发布阶段的证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产 hook 与发布入口，外部调用只经过替身。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+
+交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两个作用域的 Hook 安装与当前树的任务身份。诊断、门禁管理和项目接入页共用该判定。隔离探针使用临时用户目录、项目登记和 Git 工作树启动生产 Stop 入口。交卷诊断不持有写入权。
