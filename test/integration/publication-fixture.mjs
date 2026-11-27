@@ -6,7 +6,6 @@ import path from 'node:path';
 import { ApplicationFailure } from '@temporalio/activity';
 import { precommitGate } from '../../src/control/precommit-gate.mjs';
 import { smokeGit } from '../../src/control/precommit-smoke.mjs';
-import { bindWorktreeScope } from '../../src/domain/path-policy.mjs';
 
 const execFile = promisify(execFileCallback);
 const activityModule = new URL('../../src/github/activities.mjs', import.meta.url).href;
@@ -183,6 +182,8 @@ export async function createPublicationFixture({
 
 // 受管工作树：候选分支改由另一棵 linked worktree 检出，按普通工单派工的口径挂载两条规则，发布活动改从这里推送。
 export async function managedWorktree({ env, input, candidateSha }) {
+  // 试验会把这份夹具覆盖到基线快照，基线源码没有 bindWorktreeScope；受管树只在候选侧使用，按需加载。
+  const { bindWorktreeScope } = await import('../../src/domain/path-policy.mjs');
   const repo = await realpath(env.PILOT_WORKTREE);
   const tree = path.join(path.dirname(repo), 'managed');
   const gitDir = path.join(repo, '.git', 'worktrees', 'managed');
