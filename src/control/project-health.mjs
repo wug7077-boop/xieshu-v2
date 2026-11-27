@@ -7,7 +7,8 @@ import { inspectWorkflow, observeProject, workflowMetadata } from '../github/pro
 import { githubStatus, readRepoFile, refTip } from '../github/project-remote.mjs';
 import { projectDigest } from '../domain/project.mjs';
 
-const item = (name, status, detail, evidence) => ({name, status, detail, ...(evidence && {evidence})});
+const item = (name, status, detail, evidence, injectionStatus) =>
+  ({name, status, detail, ...(evidence && {evidence}), ...(injectionStatus && {injectionStatus})});
 const sha = /^[a-f0-9]{40}$/;
 export const isReadinessBlocker = check => check.blocking !== false && check.status !== 'pass';
 
@@ -35,17 +36,19 @@ export async function inspectWiring(project, request = api) {
     return {report: item('项目接入', 'blocked', '仓库身份变化、已停用或已归档', evidence), observed};
   }
   if (!sha.test(baseSha) || !file || workflowBlob && file.sha !== workflowBlob) {
-    return {report: item('项目接入', 'blocked', file ? '目标分支 workflow 内容已变化' : '目标分支缺少登记的 workflow', evidence), observed};
+    return {report: item('项目接入', 'blocked', file ? '目标分支 workflow 内容已变化' : '目标分支缺少登记的 workflow',
+      evidence, file ? 'drifted' : 'missing'), observed};
   }
   const invalid = inspectWorkflow(file.text, profile);
-  if (invalid) return {report: item('项目接入', 'blocked', invalid, evidence), observed};
+  if (invalid) return {report: item('项目接入', 'blocked', invalid, evidence, 'drifted'), observed};
   const [metadata, profileReady] = await Promise.all([
     workflowMetadata(profile, request),
     profileChange ? profileOnBase(profileChange, profile, request) : true,
   ]);
-  if (!profileReady) return {report: item('项目接入', 'blocked', '可信项目清单尚未入库或已变化', evidence), observed};
+  if (!profileReady) return {report: item('项目接入', 'blocked', '可信项目清单尚未入库或已变化', evidence, 'drifted'), observed};
   if (metadata.state !== 'active' || metadata.path !== '.github/workflows/' + profile.workflow) {
-    return {report: item('项目接入', 'blocked', '登记 workflow 未启用或路径不符', evidence), observed};
+    return {report: item('项目接入', 'blocked', '登记 workflow 未启用或路径不符', evidence,
+      metadata.path === evidence.workflowPath ? 'disabled' : 'drifted'), observed};
   }
   return {report: item('项目接入', 'pass', '目标分支、清单和 workflow 一致', evidence), observed};
 }

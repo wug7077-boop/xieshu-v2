@@ -15,9 +15,10 @@ npm run --silent project -- flow-plugins enable requirement-clarification --repo
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
-本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。其他已登记仓库可通过以下命令在目标工作树根目录安装、查看或卸载三端会话 Hook：
+本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](../../README.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。跨仓注入的指引和命令使用可信控制树的绝对路径。
 
 ```sh
+npm run --silent project -- clarification-hooks status --user
 npm run --silent project -- clarification-hooks install /path/to/target-repo
 npm run --silent project -- clarification-hooks status /path/to/target-repo
 npm run --silent project -- clarification-hooks uninstall /path/to/target-repo

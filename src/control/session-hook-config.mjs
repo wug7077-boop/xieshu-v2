@@ -1,0 +1,227 @@
+import { randomUUID } from 'node:crypto';
+import {
+  chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
+
+const repoConfigPaths = {
+  claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
+};
+const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
+
+function isFile(filename) {
+  return Boolean(statSync(filename, { throwIfNoEntry: false })?.isFile());
+}
+
+function hookCommand(agent, { definition, portable, controlRoot, statePath, user }) {
+  const fallback = `printf '%s\\n' ${shellQuote(JSON.stringify(definition.formatFallback?.(agent) ?? {}))}`;
+  const scope = user ? ' --scope user' : '';
+  const invoke = script => `node ${script} --agent ${agent}${scope} || ${fallback}`;
+  const prefix = `: ${definition.tag}; `;
+  if (!portable) {
+    const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
+    const script = shellQuote(path.join(controlRoot, definition.script));
+    return `${prefix}if [ -f ${script} ]; then ${env}${invoke(script)}; else ${fallback}; fi`;
+  }
+  const resolveTop = 'git --no-optional-locks rev-parse --show-toplevel 2>/dev/null';
+  const claudeFallback = agent === 'claude'
+    ? 'if [ -z "$root" ] && [ -n "${CLAUDE_PROJECT_DIR-}" ]; then root=$(git --no-optional-locks -C "$CLAUDE_PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null); fi; '
+    : '';
+  const script = '"$root/' + definition.script + '"';
+  return `${prefix}root=$(${resolveTop}); ${claudeFallback}if [ -n "$root" ] && [ -f ${script} ]; then ${invoke(script)}; else ${fallback}; fi`;
+}
+
+function owned(definition, handler) {
+  return typeof handler?.command === 'string' && handler.command.startsWith(`: ${definition.tag}; `);
+}
+
+function readConfig(target, filename) {
+  let checked = target;
+  const parts = path.relative(target, filename).split(path.sep);
+  for (const [index, part] of parts.entries()) {
+    checked = path.join(checked, part);
+    const entry = lstatSync(checked, { throwIfNoEntry: false });
+    if (!entry) return { config: {}, mode: 0o600, text: null };
+    if (index < parts.length - 1 ? !entry.isDirectory() : !entry.isFile() || entry.nlink !== 1) {
+      throw new TypeError('Hook 配置路径包含软链或其他文件类型：' + checked);
+    }
+  }
+  const text = readFileSync(filename, 'utf8');
+  let config;
+  try {
+    config = text.trim() ? JSON.parse(text) : {};
+  } catch {
+    throw new TypeError('Hook 配置不是有效的 JSON');
+  }
+  if (!isObject(config)) throw new TypeError('Hook 配置文件根元素须为 JSON 对象');
+  return { config, mode: statSync(filename).mode & 0o777, text };
+}
+
+function hookEntries(config, agent, definition) {
+  const antigravity = agent === 'antigravity';
+  const key = antigravity ? definition.antigravityKey : 'hooks';
+  const event = antigravity ? definition.antigravityEvent ?? definition.event : definition.event;
+  const events = Object.hasOwn(config, key) ? config[key] : {};
+  if (!isObject(events)) throw new TypeError('Hook 事件容器须为 JSON 对象');
+  const groups = Object.hasOwn(events, event) ? events[event] : [];
+  if (!Array.isArray(groups)) throw new TypeError('Hook 事件列表须为 JSON 数组');
+  const handlers = antigravity ? groups : groups.flatMap(group => Array.isArray(group?.hooks) ? group.hooks : []);
+  const managed = handlers.filter(handler => owned(definition, handler));
+  const disabled = config.disableAllHooks === true || events.enabled === false;
+  return { antigravity, key, event, events, groups, managed, disabled };
+}
+
+function nextConfig(config, entries, definition, handler) {
+  const { antigravity, key, event, events, groups } = entries;
+  let replacement = handler;
+  const replaceOwned = items => items.flatMap(item => {
+    if (!owned(definition, item)) return [item];
+    if (!replacement) return [];
+    const next = replacement;
+    replacement = undefined;
+    return [next];
+  });
+  const remaining = antigravity ? replaceOwned(groups) : groups.flatMap(group => {
+    if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [group];
+    const hooks = replaceOwned(group.hooks);
+    return hooks.length || Object.keys(group).some(field => field !== 'hooks') ? [{ ...group, hooks }] : [];
+  });
+  if (replacement) remaining.push(antigravity ? replacement : { hooks: [replacement] });
+  const updated = { ...config };
+  const nextEvents = { ...events };
+  if (remaining.length) nextEvents[event] = remaining;
+  else delete nextEvents[event];
+  if (Object.keys(nextEvents).length) updated[key] = nextEvents;
+  else delete updated[key];
+  return updated;
+}
+
+function readAgent(action, target, agent, options) {
+  const { user, portable, definition, controlRoot, env } = options;
+  const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
+  const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
+  const override = user ? { claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME }[agent] : undefined;
+  const configPath = path.isAbsolute(override ?? '')
+    ? path.resolve(override, path.basename(relative)) : path.join(target, relative);
+  const configRoot = configPath.startsWith(target + path.sep) ? target : path.parse(configPath).root;
+  const row = { event, configPath, installed: false, change: 'none' };
+  try {
+    const current = readConfig(configRoot, configPath);
+    const entries = hookEntries(current.config, agent, definition);
+    const command = hookCommand(agent, options);
+    const script = path.join(portable ? target : controlRoot, definition.script);
+    const scriptAvailable = isFile(script);
+    const commands = scriptAvailable ? [command] : [];
+    if (!portable && !user && isFile(path.join(target, definition.script))) {
+      commands.push(hookCommand(agent, { ...options, portable: true }));
+    }
+    row.installed = entries.managed.length > 0;
+    if (entries.disabled) {
+      Object.assign(row, { status: 'disabled', reason: 'Hook 配置已禁用' });
+    } else if (!row.installed) {
+      Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
+    } else if (entries.managed.length !== 1 || entries.managed[0].type !== 'command' ||
+        !commands.includes(entries.managed[0].command) || entries.managed[0].enabled === false) {
+      Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、数量或入口有差异' });
+    } else {
+      Object.assign(row, { status: 'pass', reason: '协枢 Hook 已就绪' });
+    }
+    if (action === 'uninstall' && row.installed) {
+      Object.assign(row, { change: 'remove', reason: '移除协枢 Hook' });
+      return { row, current, configRoot, next: nextConfig(current.config, entries, definition) };
+    }
+    if (action === 'install' && ['missing', 'drifted'].includes(row.status)) {
+      if (!scriptAvailable) {
+        row.reason = '协枢 Hook 入口不可用';
+      } else {
+        Object.assign(row, row.installed
+          ? { change: 'update', reason: '修复现有协枢 Hook' }
+          : { change: 'install', reason: '安装缺失的协枢 Hook' });
+        return { row, current, configRoot, next: nextConfig(current.config, entries, definition, { type: 'command', command, timeout: 10 }) };
+      }
+    }
+    return { row };
+  } catch (error) {
+    return { row: { ...row, status: error instanceof TypeError ? 'conflict' : 'unknown', reason: error.message } };
+  }
+}
+
+function applyAgent({ row, current, configRoot, next }) {
+  const filename = row.configPath;
+  if (readConfig(configRoot, filename).text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
+  if (!Object.keys(next).length) {
+    rmSync(filename);
+    return;
+  }
+  mkdirSync(path.dirname(filename), { recursive: true });
+  const temporary = filename + '.' + randomUUID();
+  try {
+    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    chmodSync(temporary, current.mode);
+    if (readConfig(configRoot, filename).text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
+    renameSync(temporary, filename);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+function sessionHooks(action, targetDir, {
+  user = false, homeDir = homedir(), definition, controlRoot, statePath, agents: selection = SUPPORTED_HOOK_AGENTS, env = {},
+}, apply) {
+  if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
+  if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
+    throw new Error('Hook Agent 范围无效');
+  }
+  const target = realpathSync(user ? homeDir : targetDir);
+  if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
+  if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
+  const portable = !user && !statePath && isFile(path.join(target, definition.script));
+  const options = { user, portable, definition, controlRoot: path.resolve(controlRoot), statePath, env };
+  const agents = Object.fromEntries(selection.map(agent => {
+    const operation = readAgent(action, target, agent, options);
+    const { row } = operation;
+    if (!apply || !operation.next) return [agent, row];
+    try {
+      applyAgent(operation);
+      return [agent, { ...readAgent('status', target, agent, options).row, change: row.change }];
+    } catch (error) {
+      return [agent, { ...row, status: error instanceof TypeError ? 'conflict' : 'unknown', change: 'none', reason: error.message }];
+    }
+  }));
+  return { target, scope: user ? 'user' : 'directory', mode: portable ? 'portable-repo-local' : 'bound-control-root',
+    installed: Object.values(agents).every(row => row.installed), agents };
+}
+
+export function planSessionHooks(action, targetDir, options) {
+  return sessionHooks(action, targetDir, options, false);
+}
+
+export function manageSessionHooks(action, targetDir, options) {
+  return sessionHooks(action, targetDir, options, true);
+}
+
+export function hasActiveRepoSessionHook(top, agent, definition, {
+  controlRoot, statePath, cwd = top, env = process.env,
+}) {
+  try {
+    const filename = path.join(top, repoConfigPaths[agent]);
+    const { config } = readConfig(top, filename);
+    const { managed, disabled } = hookEntries(config, agent, definition);
+    if (disabled || !managed.length) return false;
+
+    const portable = isFile(path.join(top, definition.script));
+    const bound = isFile(path.join(controlRoot, definition.script));
+    const options = { definition, portable: false, controlRoot };
+    const commands = [
+      ...(portable ? [hookCommand(agent, { ...options, portable: true })] : []),
+      ...(bound ? [hookCommand(agent, options), hookCommand(agent, { ...options, statePath })] : []),
+      ...(definition.legacyCommands?.(agent, { portable, controlRoot, statePath, cwd, top, env }) ?? []),
+    ];
+    return managed.some(handler => handler.type === 'command' && handler.enabled !== false && commands.includes(handler.command));
+  } catch {
+    return false;
+  }
+}

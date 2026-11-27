@@ -2,27 +2,36 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
-  renameSync, rmSync, statSync, writeFileSync,
+  renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { parseGitHubRemote, SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
+import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, isStopGuardId, parseStopPayload,
   stopGuardExpectedId, stopGuardLastLine, STOP_BLOCK_LIMIT,
 } from '../domain/stop-guard-hook.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { openProjectStore } from './project-store.mjs';
+import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
 const antigravityKey = 'xieshu-stop-guard';
-const repoConfigPaths = {
-  claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
-};
 const allow = { action: 'allow' };
 const digest = value => createHash('sha256').update(value).digest('hex');
+const stopHookDefinition = {
+  tag,
+  event: 'Stop',
+  antigravityKey,
+  script: 'bin/stop-guard-hook.mjs',
+  formatFallback: agent => formatStopOutput(agent),
+  legacyCommands: (agent, { portable, controlRoot, statePath }) => {
+    const statePaths = [undefined, statePath];
+    return [...new Set(statePaths.map(state => legacyStopGuardCommand(agent, portable, state, controlRoot)))];
+  },
+};
 
 function git(cwd, args, { missing = false } = {}) {
   try {
@@ -88,6 +97,16 @@ function registryPath(location, filename) {
   const common = git(controlRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
   const primary = common && path.join(common, relative);
   return primary && existsSync(primary) ? primary : path.join(location.commonDir, relative);
+}
+
+function hasRegisteredProject(filename, repository) {
+  const store = openProjectStore(filename, { readOnly: true });
+  try {
+    const project = store.get(repository);
+    return Boolean(project && project.state !== 'removed');
+  } finally {
+    store.close();
+  }
 }
 
 function transcriptText(filename, agent) {
@@ -164,15 +183,15 @@ export async function runStopGuardHook({
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
     const location = gitLocation(payload.cwd);
     if (!location) return allow;
-    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent)) return allow;
+    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent, filename)) return allow;
     const binding = readBinding(location);
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return allow;
 
-    const repository = binding.repository ?? parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
-    if (!repository) return allow;
+    const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
+    if (!repository || binding.repository && binding.repository.toLowerCase() !== repository) return allow;
     const registry = registryPath(location, filename);
-    if (!registry || !existsSync(registry) ||
+    if (!registry || !existsSync(registry) || !hasRegisteredProject(registry, repository) ||
         !await isFlowPluginEnabled('agent-stop-guard', { filename: registry, repository })) return allow;
 
     const text = payload.assistantText ?? transcriptText(payload.transcriptPath, agent);
@@ -188,15 +207,14 @@ export async function runStopGuardHook({
 
 const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
-function hookCommand(agent, portable, statePath, user) {
+function legacyStopGuardCommand(agent, portable, statePath, root = controlRoot) {
   const result = shellQuote(JSON.stringify(formatStopOutput(agent)));
   const fallback = `printf '%s\\n' ${result}`;
-  const scope = user ? ' --scope user' : '';
-  const invoke = script => `node ${script} --agent ${agent}${scope} || ${fallback}`;
+  const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
   const prefix = `: ${tag}; `;
   if (!portable) {
     const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
-    const script = shellQuote(path.join(controlRoot, 'bin', 'stop-guard-hook.mjs'));
+    const script = shellQuote(path.join(root, 'bin', 'stop-guard-hook.mjs'));
     return `${prefix}if [ -f ${script} ]; then ${env}${invoke(script)}; else ${fallback}; fi`;
   }
   const script = 'bin/stop-guard-hook.mjs';
@@ -204,79 +222,22 @@ function hookCommand(agent, portable, statePath, user) {
   return `${prefix}root=${projectDir}; if [ -z "$root" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n "$root" ] && [ -f "$root/${script}" ]; then ${invoke('"$root/' + script + '"')}; else ${fallback}; fi`;
 }
 
-const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
-const isManaged = handler => typeof handler?.command === 'string' && handler.command.startsWith(`: ${tag}; `);
-
-function hasManagedStop(stop, antigravity) {
-  return antigravity ? stop.some(isManaged)
-    : stop.some(group => Array.isArray(group?.hooks) && group.hooks.some(isManaged));
-}
-
-function hasActiveRepoStopGuard(top, agent) {
-  try {
-    const config = JSON.parse(readFileSync(path.join(top, repoConfigPaths[agent]), 'utf8'));
-    const antigravity = agent === 'antigravity';
-    const events = config?.[antigravity ? antigravityKey : 'hooks'];
-    return isObject(events) && (!antigravity || events.enabled !== false) &&
-      Array.isArray(events.Stop) && hasManagedStop(events.Stop, antigravity);
-  } catch {
-    return false;
-  }
-}
-
-function updateConfig(config, agent, handler, action) {
-  const antigravity = agent === 'antigravity';
-  const key = antigravity ? antigravityKey : 'hooks';
-  const events = config[key] ?? {};
-  const stop = events.Stop ?? [];
-  if (!isObject(events) || !Array.isArray(stop)) throw new Error('Stop Hook 配置格式不符');
-  const managed = hasManagedStop(stop, antigravity);
-  if (action === 'status' || (action === 'uninstall' && !managed)) return { config, installed: managed };
-
-  const remaining = antigravity ? stop.filter(item => !isManaged(item)) : stop.flatMap(group => {
-    if (!Array.isArray(group?.hooks) || !group.hooks.some(isManaged)) return [group];
-    const hooks = group.hooks.filter(item => !isManaged(item));
-    return hooks.length ? [{ ...group, hooks }] : [];
+export function planStopGuardHooks(action, targetDir, options = {}) {
+  return planSessionHooks(action, targetDir, {
+    ...options,
+    controlRoot: options.controlRoot ?? controlRoot,
+    definition: stopHookDefinition,
   });
-  const next = { ...config };
-  const nextEvents = { ...events };
-  if (action === 'install') remaining.push(antigravity ? handler : { hooks: [handler] });
-  if (remaining.length) nextEvents.Stop = remaining;
-  else delete nextEvents.Stop;
-  if (Object.keys(nextEvents).length) next[key] = nextEvents;
-  else delete next[key];
-  return { config: next, installed: action === 'install' };
 }
 
-export function manageStopGuardHooks(action, targetDir, { user = false, statePath } = {}) {
-  if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
-  const target = realpathSync(user ? homedir() : targetDir);
-  if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
-  if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
-  const portable = !user && !statePath && existsSync(path.join(target, 'bin', 'stop-guard-hook.mjs'));
-  const updates = SUPPORTED_HOOK_AGENTS.map(agent => {
-    const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
-    const configPath = path.join(target, relative);
-    const present = existsSync(configPath);
-    const text = present ? readFileSync(configPath, 'utf8') : '';
-    const config = text.trim() ? JSON.parse(text) : {};
-    if (!isObject(config)) throw new Error('Hook 配置文件根元素须为 JSON 对象：' + configPath);
-    const handler = { type: 'command', command: hookCommand(agent, portable, statePath, user), timeout: 10 };
-    const result = updateConfig(config, agent, handler, action);
-    return { agent, configPath, present, config, result };
+export function manageStopGuardHooks(action, targetDir, options = {}) {
+  return manageSessionHooks(action, targetDir, {
+    ...options,
+    controlRoot: options.controlRoot ?? controlRoot,
+    definition: stopHookDefinition,
   });
-  const agents = {};
-  for (const { agent, configPath, present, config, result } of updates) {
-    if (JSON.stringify(config) !== JSON.stringify(result.config)) {
-      if (Object.keys(result.config).length) {
-        const mode = present ? statSync(configPath).mode & 0o777 : 0o600;
-        mkdirSync(path.dirname(configPath), { recursive: true });
-        replaceJson(configPath, result.config, mode);
-      } else {
-        rmSync(configPath);
-      }
-    }
-    agents[agent] = { event: 'Stop', configPath, installed: result.installed };
-  }
-  return { target, scope: user ? 'user' : 'directory', installed: Object.values(agents).every(row => row.installed), agents };
+}
+
+function hasActiveRepoStopGuard(top, agent, statePath) {
+  return hasActiveRepoSessionHook(top, agent, stopHookDefinition, { controlRoot, statePath });
 }

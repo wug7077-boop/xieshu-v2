@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": ": xieshu-clarification-hook; if [ -f ./bin/clarification-hook.mjs ]; then node ./bin/clarification-hook.mjs --agent antigravity; elif [ -f ../bin/clarification-hook.mjs ]; then node ../bin/clarification-hook.mjs --agent antigravity; else printf '{}\\n'; fi",
+        "command": ": xieshu-clarification-hook; root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); if [ -n \"$root\" ] && [ -f \"$root/bin/clarification-hook.mjs\" ]; then node \"$root/bin/clarification-hook.mjs\" --agent antigravity || printf '%s\\n' '{}'; else printf '%s\\n' '{}'; fi",
         "timeout": 10
       }
     ]
@@ -12,7 +12,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": ": xieshu-stop-guard-hook; root=''; if [ -z \"$root\" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n \"$root\" ] && [ -f \"$root/bin/stop-guard-hook.mjs\" ]; then node \"$root/bin/stop-guard-hook.mjs\" --agent antigravity || printf '%s\\n' '{\"decision\":\"\"}'; else printf '%s\\n' '{\"decision\":\"\"}'; fi",
+        "command": ": xieshu-stop-guard-hook; root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); if [ -n \"$root\" ] && [ -f \"$root/bin/stop-guard-hook.mjs\" ]; then node \"$root/bin/stop-guard-hook.mjs\" --agent antigravity || printf '%s\\n' '{\"decision\":\"\"}'; else printf '%s\\n' '{\"decision\":\"\"}'; fi",
         "timeout": 10
       }
     ]

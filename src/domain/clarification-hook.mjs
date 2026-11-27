@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { DEFAULT_GRILLING_GUIDE } from './clarification-draft.mjs';
 import { isValidRepository } from './project.mjs';
 
@@ -172,7 +173,8 @@ export function formatHookOutput(agent, eventName, text) {
 }
 
 function buildClarificationContext({ repository, signature, controlRoot, currentTopic, openTopics = [] }) {
-  const prefix = controlRoot ? `npm --prefix ${JSON.stringify(controlRoot)} run --silent project --` : 'npm run --silent project --';
+  const prefix = controlRoot ? `npm --prefix '${controlRoot.replaceAll("'", "'\\''")}' run --silent project --` : 'npm run --silent project --';
+  const guidePath = path.join(controlRoot, 'docs/how-to/requirement-clarification.md');
   const topicLines = [];
   if (currentTopic) {
     topicLines.push(`- 当前工作树已绑定未结项主题 \`${currentTopic.topic}\`（标题：${currentTopic.title || currentTopic.topic}${currentTopic.needsClarification ? ' · 调查推翻边界，待回 A 修订' : ''}）。`);
@@ -191,7 +193,7 @@ function buildClarificationContext({ repository, signature, controlRoot, current
     '- 普通代码问答、已知缺陷定位或无需立项的只读讨论直接回答，不强行新建主题草稿。',
     `- 打开/恢复主题草稿：\`${prefix} clarification open ${repository} <主题slug>\``,
     `- 保存主题草稿：\`${prefix} clarification save ${repository} <主题slug> <save.json|->\``,
-    '- 整版经用户明确放行后，按 `docs/how-to/requirement-clarification.md` 办理 `preview -> release -> dispatch`。',
+    `- 整版经用户明确放行后，按 \`${guidePath}\` 办理 \`preview -> release -> dispatch\`。`,
     ...(topicLines.length ? ['', '### 当前仓库在途主题', ...topicLines] : []),
     '',
     DEFAULT_GRILLING_GUIDE,
@@ -223,6 +225,9 @@ export function evaluateClarificationHook({
   if (!repository) {
     return { action: 'skip', reason: 'unmanaged-git-repository', output: {} };
   }
+  if (!projectRegistered) {
+    return { action: 'skip', reason: 'unregistered-repository', output: {} };
+  }
 
   const workerReason = classifyWorkerExclusion({
     env,
@@ -234,9 +239,6 @@ export function evaluateClarificationHook({
   });
   if (workerReason) {
     return { action: 'skip', reason: workerReason, output: {} };
-  }
-  if (!projectRegistered) {
-    return { action: 'skip', reason: 'unregistered-repository', output: {} };
   }
 
   const normalizedRepo = repository.toLowerCase();
