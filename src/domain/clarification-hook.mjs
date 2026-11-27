@@ -103,6 +103,16 @@ export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = ''
   };
 }
 
+export function workerPromptExclusion(promptText) {
+  if (/^──── From: .+ ────/m.test(promptText)) {
+    return 'inter-agent-mail';
+  }
+  if (/(?:^|\n)=== TASK ===(?:\r?\n|$)/.test(promptText) || /\bXIESHU_CANDIDATE\s+\S+\s+(?:<完整SHA>|[a-f0-9]{40})/.test(promptText)) {
+    return 'dispatched-worker-prompt';
+  }
+  return null;
+}
+
 export function classifyWorkerExclusion({
   env = {},
   promptText = '',
@@ -114,12 +124,8 @@ export function classifyWorkerExclusion({
   if (env.ORCA_DISPATCH_ID || env.ORCA_TASK_ID || env.CLAUDE_CODE_SUBAGENT || env.CODEX_SUBAGENT) {
     return 'dispatched-worker-env';
   }
-  if (/^──── From: .+ ────/m.test(promptText)) {
-    return 'inter-agent-mail';
-  }
-  if (/(?:^|\n)=== TASK ===(?:\r?\n|$)/.test(promptText) || /\bXIESHU_CANDIDATE\s+\S+\s+(?:<完整SHA>|[a-f0-9]{40})/.test(promptText)) {
-    return 'dispatched-worker-prompt';
-  }
+  const source = workerPromptExclusion(promptText);
+  if (source) return source;
   if (typeof worktreeComment === 'string' && worktreeComment.startsWith('xieshu-issue-intake ')) {
     return 'delivery-intake-comment';
   }

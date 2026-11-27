@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import http from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -48,7 +49,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
     const {token} = JSON.parse(await readFile(file));
     return {token,client:communicationClient(url,{token,session:sessionId})};
   };
-  const web = (await credential('workbench')).client;
+  const {client:web,token:webToken} = await credential('workbench');
   const {client:agent,token} = await credential('agent',['--issue','7','--session',session],session);
   const {client:sibling} = await credential('agent',['--task','second','--session',other],other);
   const reader = (await credential('reader',['--issue','7'])).client;
@@ -69,6 +70,25 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   await refused(sibling.answer(id,'request',{operationKey:'bad',answer:{text:'x'}},{entry:'main-agent'}));
   await refused(reader.view(b)); await refused(reader.message(id,{operationKey:'bad',text:'x'}));
   await refused(web.confirmRead(id,0)); await refused(source.request(id,{kind:'clarification',question:'x',operationKey:'x'}));
+  // Exercise the independent server directly with a valid machine credential.
+  const raw = (path,method,headers,body) => new Promise((resolve,reject) => {
+    const req = http.request(url + '/v1/' + path,{method,headers:{authorization:'Bearer ' + webToken,...headers}},res => {
+      let text = ''; res.on('data',c => text += c);
+      res.on('end',() => resolve([res.statusCode,JSON.parse(text).code]));
+    });
+    req.on('error',reject); req.end(body);
+  });
+  for (const [path,method,headers,body,status,code] of [
+    ['service','GET',{Host:'elsewhere.invalid'},undefined,403,'host-rejected'],
+    ['service','GET',{Origin:url},undefined,403,'origin-rejected'],
+    ['threads/'+id+'/messages','POST',{'Content-Type':'text/plain'},'{}',415,'json-required'],
+    ['threads/'+id+'/messages','POST',{'Content-Type':'application/json'},'{',400,'invalid-json'],
+    ['threads/'+id+'/messages','POST',{'Content-Type':'application/json'},'x'.repeat(70_000),413,'body-too-large'],
+    ['threads/'+id+'/events?after=-1','GET',{},undefined,400,'invalid-sequence'],
+    ['threads?repository=acme%2Fdemo&extra=1','GET',{},undefined,400,'invalid-query'],
+    ['threads?repository=acme%2Funrelated','GET',{},undefined,403,'scope-denied'],
+    ['threads','POST',{'Content-Type':'application/json'},'{}',403,'scope-denied'],
+  ]) assert.deepEqual(await raw(path,method,headers,body),[status,code],path);
   const message = {operationKey:'1',text:'请核对'};
   const first = await web.message(id,message);
   const notice = await source.message(id,message);
@@ -99,7 +119,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   };
   const stage = async () => (await web.view(id)).requests[0].stage;
   for (const event of ['SessionStart','UserPromptSubmit']) {
-    const result = await runHook(event);
+    const result = await runHook(event,event === 'UserPromptSubmit' ? {prompt:'继续处理'} : {});
     assert.match(result.hookSpecificOutput.additionalContext,/选择「B」/);
     assert.match(result.hookSpecificOutput.additionalContext,/communication ack/);
     assert.equal(await stage(),'saved');
@@ -129,6 +149,23 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   assert.equal(view.events.filter(e=>e.message?.text==='普通消息').length,1);
   assert.equal(view.events.filter(e=>e.message?.text==='已记录该消息').length,1);
   assert.equal(view.events.at(-1).message.replyTo,saved.resolution.sequence);
+  // A managed platform turn and its Stop must not become a user message or an answer to a prior turn.
+  for (const prompt of ['──── From: WORKER (worker_done) ────\n投递反馈','=== TASK ===\n控制端派工']) {
+    const before = (await web.view(id)).events.length;
+    assert.deepEqual(await runHook('UserPromptSubmit',{prompt,turn_id:'platform'}),{});
+    await runHook('Stop',{turn_id:'platform',last_assistant_message:'给协调者的回执'});
+    assert.equal((await web.view(id)).events.length,before);
+  }
+  // Identical texts in distinct real turns survive, each retried prompt / Stop produces one pair.
+  for (const turn of ['repeat-1','repeat-2',null,null]) {
+    const identity = turn ? {turn_id:turn} : {};
+    const before = (await web.view(id)).events.length;
+    for (let i=0;i<2;i++) await runHook('UserPromptSubmit',{...identity,prompt:'同样的消息'});
+    for (let i=0;i<2;i++) await runHook('Stop',{...identity,last_assistant_message:'同样的回复'});
+    const newEvents = (await web.view(id)).events.slice(before);
+    assert.deepEqual(newEvents.map(e=>e.message.text),['同样的消息','同样的回复']);
+    assert.equal(newEvents[1].message.replyTo,newEvents[0].sequence);
+  }
   db.put({state:'removed',profile:{repository}});
   await refused(agent.threads({session})); await refused(agent.view(id));
 });
