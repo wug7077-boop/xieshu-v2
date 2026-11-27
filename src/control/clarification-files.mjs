@@ -33,14 +33,14 @@ function topicFile(root, relative, create) {
   return filename;
 }
 
-export function readTopicFile(root, relative) {
+export function readTopicFile(root, relative, encoding = 'utf8') {
   const filename = topicFile(root, relative, false);
   if (!filename) return null;
   let fd;
   try {
     fd = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     if (!fstatSync(fd).isFile()) throw new Error('主题资料须为普通文件');
-    return readFileSync(fd, 'utf8');
+    return readFileSync(fd, encoding);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;

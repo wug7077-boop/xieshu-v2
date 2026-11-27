@@ -24,6 +24,7 @@
     "@temporalio/worker": "1.26.0",
     "@temporalio/workflow": "1.26.0",
     "@xieshu-v2/experiment-trace": "0.1.0",
+    "marked": "17.0.6",
     "yaml": "2.9.1"
   },
   "devDependencies": {

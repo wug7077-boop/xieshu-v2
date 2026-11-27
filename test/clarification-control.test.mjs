@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inspectClosure } from '../src/control/clarification-evidence.mjs';
 import { topicGit } from '../src/control/clarification-files.mjs';
 import { clarification } from '../src/control/requirement-clarification.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -112,11 +113,11 @@ async function fixture(t) {
       default: throw new Error('Unexpected Orca command ' + args.join(' '));
     }
   }
-  const call = (action, input, repository = first.repo.name) => clarification(action, repository, 'recover', input, {run, filename});
+  const call = (action, input, repository = first.repo.name) => clarification(action, repository, 'recover', input, {run, filename, request: state.request});
   const preview = {decisionId: 'release-01', runId, targetIdentity: first.target.identity.key, codeBase: first.head};
   const signed = proposal => ({decisionId: proposal.decisionId, revision: proposal.revision,
     signature: sign(null, Buffer.from(proposal.signingText), keys.privateKey).toString('base64')});
-  return {...first, filename, state, trees, call, addRepo, preview, signed};
+  return {...first, filename, state, trees, run, call, addRepo, preview, signed};
 }
 
 test('AC1/2 three saves switch modes, a second session recovers live edits, identical slugs stay in separate repos', async t => {
@@ -353,7 +354,8 @@ test('AC5 recovery reads same-scope evidence after target removal; a changed bou
   assert.match(readFileSync(path.join(view.tree.path, finding.path), 'utf8'), /original version/);
   const closure = await f.call('close', {owner: '协调者', destination: '本主题研究目录'});
   assert.equal(closure.mustRetainTree, true);
-  assert.deepEqual((await f.call('open')).closure, closure);
+  assert.deepEqual((await f.call('open')).lastClose, closure);
+  assert.equal((await f.call('open')).closure, null);
 });
 
 test('AC6 disabling the one repository switch blocks both entries including an approved first send', async t => {
@@ -365,4 +367,189 @@ test('AC6 disabling the one repository switch blocks both entries including an a
   await assert.rejects(f.call('open'), /显式启用/);
   await assert.rejects(f.call('dispatch', p.decisionId), /显式启用/);
   assert.equal(f.state.starts, 0);
+});
+
+async function publicationFixture(t) {
+  const f = await fixture(t);
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  const proposal = await f.call('preview', f.preview);
+  await f.call('release', f.signed(proposal));
+  const {commit, blob} = proposal.binding.draft;
+  const group = {owner: '维护者', destination: {kind: 'target-branch', base: 'main', pr: 80, reviewedHead: commit},
+    readerPath: 'spec.md', files: [{path: saved.path, targetPath: 'spec.md'}]};
+  async function register(groups = [group]) {
+    const {manifest, agreementId} = await f.call('inventory');
+    return f.call('agree', {manifest, agreementId, groups});
+  }
+  const agreement = await register();
+  const archiveRef = 'refs/remotes/origin/doc-pr-80';
+  topicGit(saved.tree.path, ['update-ref', archiveRef, commit]);
+  const repo = {full_name: f.repo.name, id: 123};
+  const root = 'f'.repeat(40);
+  const replies = {'': repo,
+    'pulls/80': {number: 80, base: {repo, ref: 'main'}, head: {repo, sha: commit},
+      state: 'open', merged: false, merge_commit_sha: commit},
+    'git/matching-refs/heads/main': [{ref: 'refs/heads/main', object: {type: 'commit', sha: commit}}],
+    ['git/commits/' + commit]: {sha: commit, tree: {sha: root}},
+    ['git/trees/' + root]: {sha: root, truncated: false, tree: [{type: 'blob', mode: '100644', path: 'spec.md', sha: blob}]}};
+  const requests = [];
+  f.state.request = async (repository, endpoint, ...args) => {
+    requests.push({repository, endpoint, args});
+    if (repository !== repo.full_name || args.length || !Object.hasOwn(replies, endpoint)) throw new Error('unexpected request');
+    return replies[endpoint];
+  };
+  const merged = () => Object.assign(replies['pulls/80'], {state: 'closed', merged: true});
+  return {...f, saved, proposal, group, register, agreement, archiveRef, replies, requests, merged};
+}
+
+test('#81 AC2,4,6 PR open blocks close with an archived tree; retry after restart preserves original decision and history', async t => {
+  const f = await publicationFixture(t);
+  const open = await f.call('verify');
+  assert.equal(open.groups[0].status, 'pending-merge');
+  const pending = await f.call('close', {archiveRef: f.archiveRef});
+  assert.equal(pending.conclusion, 'resumable');
+  assert.equal(pending.retention.archived, true);
+  assert.equal(pending.retention.mustRetainTree, true);
+  assert.equal((await f.call('open')).activeDecisionId, f.preview.decisionId);
+  f.merged();
+  // Fresh control process with no workbench. Only the hosted and native reads use fixture responses.
+  const tree = f.trees.get(f.saved.tree.identity);
+  const recovery = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('./fixtures/clarification-recover.mjs', import.meta.url))],
+    {encoding: 'utf8', input: JSON.stringify({action: 'verify', filename: f.filename, repository: f.repo.name, topic: 'recover',
+      remote: f.replies, replies: {'repo list': {repos: [f.repo]}, ['worktree show --worktree identity:' + tree.identity.key]: {worktree: tree}}})}));
+  assert.equal(recovery.result.agreementId, f.agreement.id);
+  assert.equal(recovery.result.groups[0].status, 'delivered');
+  assert.ok(recovery.calls.includes('pulls/80'));
+  const good = recovery.result.id;
+  f.state.request = async () => { throw new Error('offline'); };
+  await f.call('verify');
+  const afterFailure = await f.call('open');
+  assert.equal(afterFailure.publication.delivery.groups[0].status, 'unverified');
+  assert.equal(afterFailure.publication.delivery.groups[0].lastValid.id, good);
+  assert.equal(afterFailure.publication.conclusion, 'resumable');
+  assert.equal(afterFailure.closure, null);
+  const cliHistory = JSON.parse(execFileSync(process.execPath, ['bin/project.mjs', 'clarification', 'history', f.repo.name, 'recover'],
+    {encoding: 'utf8', env: {...process.env, XIESHU_PROJECT_STATE: f.filename}}));
+  assert.deepEqual(cliHistory, await f.call('history'));
+  assert.equal(cliHistory.agreements[0].observations.length, 3);
+  // The remote agreement remains queryable if the native worktree can no longer be recovered.
+  f.state.blockReadback = true;
+  f.state.request = async (_, endpoint) => f.replies[endpoint];
+  const historical = await f.call('verify');
+  assert.equal(historical.groups[0].status, 'delivered');
+  assert.equal(historical.current, false);
+  assert.match(historical.localReason, /主题树待核对/);
+});
+
+test('#81 AC5,6 close rechecks local unique copy; pending dispatch survives publication and blocks closure', async t => {
+  const f = await publicationFixture(t);
+  f.merged();
+  await f.call('verify');
+  f.state.loseResponse = true;
+  f.state.taskVisible = false;
+  assert.equal((await f.call('dispatch', f.preview.decisionId)).status, 'pending-reconciliation');
+  const waiting = await f.call('close', {archiveRef: f.archiveRef});
+  assert.match(waiting.reasons.join(' '), new RegExp(f.preview.decisionId));
+  assert.equal((await f.call('open')).pendingDecisionId, f.preview.decisionId);
+  assert.equal(waiting.conclusion, 'resumable');
+  f.state.taskVisible = true;
+  assert.equal((await f.call('status', f.preview.decisionId)).status, 'delivered');
+  writeFileSync(path.join(f.saved.tree.path, 'raw.log'), 'unique evidence');
+  const closed = await f.call('close', {archiveRef: f.archiveRef});
+  assert.equal(closed.conclusion, 'closed');
+  assert.equal(closed.retention.mustRetainTree, true);
+  assert.equal(closed.retention.dirty[0].path, 'raw.log');
+  assert.deepEqual((await f.call('open')).closure, closed);
+  assert.equal(f.state.starts, 1);
+});
+
+test('#81 AC5 late observations cannot authorize a new draft, same-epoch finding or changed destination', async t => {
+  for (const change of ['draft', 'finding', 'destination']) {
+    const f = await publicationFixture(t);
+    const dispatch = await f.call('dispatch', f.preview.decisionId);
+    await f.call('verify'); // The open PR leaves the topic resumable.
+    await f.call('close', {archiveRef: f.archiveRef});
+    f.merged();
+    const respond = f.state.request;
+    let changed = false;
+    f.state.request = async (...args) => {
+      if (!changed) {
+        changed = true;
+        if (change === 'draft') {
+          await f.call('save', {expectedVersion: f.saved.version, draft: {...draft, title: '修订草稿'}});
+        } else if (change === 'finding') {
+          await f.call('record', {baseline: {decisionId: f.preview.decisionId, dispatchId: dispatch.delivery.dispatchId,
+            reportedSha: f.head}, affectedItems: ['D1'], conclusion: '新回读结果', boundaryImpact: 'same-scope',
+            evidence: {location: '/existing/archive', text: 'original'}});
+        } else {
+          await f.register([{...f.group, destination: {...f.group.destination, pr: 81}}]);
+        }
+      }
+      return respond(...args);
+    };
+    const late = await f.call('verify');
+    assert.equal(late.groups[0].status, 'delivered', change);
+    assert.equal(late.current, false, change);
+    const history = await f.call('history');
+    assert.equal(history.agreements[0].observations.at(-1).id, late.id);
+    assert.equal(history.agreements[0].id, f.agreement.id);
+    const close = await f.call('close', {archiveRef: f.archiveRef});
+    assert.equal(close.conclusion, 'resumable');
+    assert.equal(close.retention.mustRetainTree, true);
+    if (change === 'finding') {
+      const entry = close.delivery.inventory.find(file => file.finding);
+      assert.equal(entry.evidenceLocation, '/existing/archive');
+      await assert.rejects(f.register(), error => error.message.includes(entry.path));
+    }
+  }
+});
+
+test('#83 AC5/6 rechecks a legacy closure, preserves its history and protects unique copies after waiver', async t => {
+  const f = await fixture(t);
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  const tree = saved.tree.path;
+  topicGit(tree, ['add', '--force', '--', saved.path]);
+  topicGit(tree, ['commit', '-m', 'freeze legacy draft']);
+  const input = {destination: '原样自由文本：稍后手工移交', owner: '维护者', archiveRef: 'refs/remotes/origin/archive'};
+  topicGit(tree, ['update-ref', input.archiveRef, 'HEAD']);
+  let legacy;
+  if (process.env.XIESHU_TEST_LEGACY_CHECKOUT) {
+    const module = path.resolve(process.env.XIESHU_TEST_LEGACY_CHECKOUT, 'src/control/requirement-clarification.mjs');
+    const {clarification: oldControl} = await import(pathToFileURL(module));
+    legacy = await oldControl('close', f.repo.name, 'recover', input, {run: f.run, filename: f.filename});
+  } else {
+    // Shallow CI checkouts have no previous executable. Seed the row written by the old close.
+    legacy = inspectClosure(tree, 'recover', input);
+    const db = openProjectStore(f.filename);
+    try {
+      db.putClarificationTopic({...db.clarificationTopic(f.repo.name, 'recover'), closure: legacy, activeDecisionId: null});
+    } finally { db.close(); }
+  }
+  assert.equal(legacy.mustRetainTree, false);
+  assert.deepEqual(legacy.dirty, []);
+  writeFileSync(path.join(tree, 'unique-after-close.log'), '唯一原件');
+  const rechecked = await f.call('close', input);
+  assert.equal(rechecked.conclusion, 'closed');
+  assert.equal(rechecked.delivery.status, 'unverified');
+  assert.equal(rechecked.mustRetainTree, true);
+  assert.equal(rechecked.destination, input.destination);
+  assert.equal(rechecked.archiveRef, input.archiveRef);
+  assert.deepEqual(rechecked.dirty, [{code: '??', path: 'unique-after-close.log'}]);
+  const reopened = await f.call('open');
+  assert.deepEqual(reopened.lastClose, rechecked);
+  assert.deepEqual(reopened.publication.retention.dirty, rechecked.dirty);
+  assert.equal(reopened.publication.status, 'unverified');
+  assert.deepEqual(reopened.closure, legacy);
+  assert.deepEqual((await f.call('history')).closures, [legacy]);
+  await f.call('save', {expectedVersion: saved.version, draft: {...draft, title: '下一版'}});
+  topicGit(tree, ['commit', '-am', 'fixed revision']);
+  const {manifest, agreementId} = await f.call('inventory');
+  await f.call('agree', {manifest, agreementId, groups: [{owner: '维护者',
+    destination: {kind: 'waived', reason: '明确放弃该版交付'}, files: [{path: saved.path}]}]});
+  const waived = await f.call('close', {});
+  assert.equal(waived.conclusion, 'closed-with-waiver');
+  assert.equal(waived.delivery.groups[0].status, 'waived');
+  assert.deepEqual(waived.waivedFiles.map(file => file.path), [saved.path]);
+  assert.equal(waived.retention.mustRetainTree, true);
+  assert.deepEqual((await f.call('history')).closures[0], legacy);
 });
