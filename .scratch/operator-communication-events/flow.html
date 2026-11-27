@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>用户与主 Agent 的沟通流程 · 协枢设计草图</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      --paper: var(--background, #f7f8f4);
+      --panel: var(--card, #ffffff);
+      --ink: var(--foreground, #182d28);
+      --secondary-ink: var(--muted-foreground, #50605a);
+      --rule: var(--border, #c9d2ca);
+      --record: var(--chart-2, #08755b);
+      --session: var(--chart-1, #445d9a);
+      --business: var(--chart-4, #855526);
+      --rail: color-mix(in srgb, var(--ink) 47%, var(--panel));
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--font-sans, Inter), "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.55;
+      -webkit-text-size-adjust: 100%;
+    }
+    main { max-width: 1176px; margin: 0 auto; padding: 26px clamp(16px, 3.2vw, 42px) 34px; }
+    h1, h2, h3, p, ol, dl, figure { margin: 0; }
+    .mast { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+    .brand, .status { display: flex; align-items: center; gap: 9px; }
+    .brand { font-size: 14px; font-weight: 680; }
+    .brand .division { color: var(--rail); font-weight: 400; }
+    .brandmark { width: 16px; height: 16px; position: relative; color: var(--record); }
+    .brandmark::before, .brandmark::after { content: ""; position: absolute; width: 9px; height: 9px; border: 2px solid currentColor; border-radius: 2px; }
+    .brandmark::before { top: 0; left: 0; }
+    .brandmark::after { right: 0; bottom: 0; background: var(--paper); }
+    .status { color: var(--secondary-ink); font-size: 12px; white-space: nowrap; }
+    .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--secondary-ink); }
+    .intro { padding: 23px 0 21px; }
+    h1 { font-size: clamp(27px, 3.6vw, 43px); line-height: 1.22; letter-spacing: -.045em; font-weight: 740; }
+    .intro p { margin-top: 8px; color: var(--secondary-ink); font-size: clamp(14px, 1.5vw, 16px); }
+    h2 { font-size: clamp(18px, 2vw, 22px); letter-spacing: -.025em; line-height: 1.4; }
+    h3 { font-size: 17px; letter-spacing: -.013em; line-height: 1.45; }
+    .journey { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 17px 21px 19px; margin-top: 10px; background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; }
+    .journey li { padding-right: 17px; min-width: 0; }
+    .journey li:last-child { padding-right: 0; }
+    .actor { display: flex; align-items: center; gap: 10px; color: var(--secondary-ink); font-size: 12px; font-weight: 650; white-space: nowrap; }
+    .track { position: relative; flex: 1; margin-right: 1px; border-top: 1px solid var(--rail); }
+    .track::after { content: ""; position: absolute; right: 0; top: -3px; width: 4px; height: 4px; border-top: 1px solid var(--rail); border-right: 1px solid var(--rail); transform: rotate(45deg); }
+    .journey h3 { margin-top: 7px; }
+    .journey p { margin-top: 3px; color: var(--secondary-ink); font-size: 13px; }
+    .architecture { margin-top: 23px; }
+    .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
+    .heading p { color: var(--secondary-ink); font-size: 13px; }
+    .map { --columns: minmax(0, 1fr) 54px minmax(0, 1.15fr) 54px minmax(0, 1fr); }
+    .communication, .crossings { display: grid; grid-template-columns: var(--columns); }
+    .zone { min-width: 0; padding: 16px 17px 14px; background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; }
+    .zone.core { border-color: color-mix(in srgb, var(--record) 72%, var(--rule)); background: color-mix(in srgb, var(--record) 6%, var(--panel)); }
+    .role { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 650; color: var(--secondary-ink); margin-bottom: 5px; }
+    .role::before { content: ""; width: 12px; height: 3px; background: var(--rail); border-radius: 2px; }
+    .core .role::before { background: var(--record); }
+    .agent .role::before { background: var(--session); }
+    .zone h3 { font-size: 20px; margin-bottom: 5px; }
+    .zone > p:not(.role), .authority p { font-size: 13px; color: var(--secondary-ink); }
+    .zone .optional { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--rule); }
+    .modes { display: grid; gap: 5px; margin-top: 7px; }
+    .modes div { display: flex; align-items: baseline; gap: 8px; }
+    .modes dt { flex: none; font-size: 12px; color: var(--secondary-ink); }
+    .modes dd { margin: 0; font-size: 13px; font-weight: 620; }
+    .link { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; color: var(--secondary-ink); font-size: 11px; }
+    .exchange { position: relative; width: 100%; height: 7px; border-top: 1px solid var(--rail); border-bottom: 1px solid var(--rail); }
+    .exchange::before, .exchange::after { content: ""; position: absolute; width: 5px; height: 5px; border-right: 1px solid var(--rail); border-top: 1px solid var(--rail); }
+    .exchange::before { right: 0; top: -3px; transform: rotate(45deg); }
+    .exchange::after { left: 0; bottom: -3px; transform: rotate(225deg); }
+    .cross { display: flex; justify-content: center; position: relative; padding: 9px 0; }
+    .cross.submit { grid-column: 1; }
+    .cross.receipt { grid-column: 3; }
+    .cross::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; border-left: 1.5px solid var(--business); }
+    .cross.receipt::before { border-left: 1.5px dashed var(--record); }
+    .cross::after { content: ""; position: absolute; left: calc(50% - 3px); width: 6px; height: 6px; border-right: 1.5px solid var(--business); border-bottom: 1.5px solid var(--business); }
+    .cross.submit::after { bottom: 1px; transform: rotate(45deg); }
+    .cross.receipt::after { top: 1px; transform: rotate(225deg); border-color: var(--record); }
+    .cross span { z-index: 1; margin: 4px 0; padding: 0 6px; background: var(--paper); color: var(--secondary-ink); font-size: 12px; }
+    .mobile-direction { display: none; }
+    .authority { border: 1.5px dashed color-mix(in srgb, var(--business) 70%, var(--rule)); border-radius: 12px; padding: 13px 18px 15px; background: color-mix(in srgb, var(--business) 5%, var(--panel)); }
+    .authority header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 15px; margin-bottom: 11px; }
+    .authority h3 { font-size: 18px; }
+    .chain { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; gap: 28px; }
+    .chain li { position: relative; padding-right: 8px; }
+    .chain li + li::before { content: "→"; position: absolute; left: -24px; top: 0; color: var(--business); }
+    .chain strong { display: block; font-size: 14px; }
+    .chain small { display: block; color: var(--secondary-ink); font-size: 12px; }
+    figcaption { padding-top: 9px; color: var(--secondary-ink); font-size: 12px; }
+    @media (max-width: 800px) and (min-width: 641px) {
+      .map { --columns: minmax(0, 1fr) 35px minmax(0, 1.1fr) 35px minmax(0, 1fr); }
+      .zone { padding: 12px; }
+      .zone h3 { font-size: 17px; }
+    }
+    @media (max-width: 640px) {
+      main { padding: 15px 14px 20px; }
+      .intro { padding: 18px 0; }
+      .journey { display: block; padding: 11px 14px; }
+      .journey li { display: grid; grid-template-columns: 64px 1fr; column-gap: 12px; position: relative; padding: 9px 0; }
+      .journey .actor { display: block; white-space: normal; grid-column: 1; grid-row: 1 / 3; align-self: start; }
+      .journey li:not(:last-child)::after { content: "↓"; position: absolute; left: 0; top: 29px; color: var(--rail); font-size: 13px; }
+      .journey .track { display: none; }
+      .journey h3, .journey p { grid-column: 2; margin: 0; }
+      .journey h3 { font-size: 16px; }
+      .heading { display: block; }
+      .heading p { margin-top: 3px; }
+      .communication { display: flex; flex-direction: column; }
+      .zone { padding: 12px 15px; }
+      .zone h3 { font-size: 18px; }
+      .link { flex-direction: row; gap: 6px; line-height: 26px; }
+      .exchange { display: none; }
+      .link::before { content: "↕"; font-size: 16px; }
+      .crossings { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+      .cross { justify-content: flex-start; padding: 0; }
+      .cross::before, .cross::after { display: none; }
+      .cross span { margin: 0; padding: 0; background: none; }
+      .mobile-direction { display: inline; margin-right: 6px; color: var(--ink); font-weight: 650; }
+      .authority header { display: block; margin-bottom: 8px; }
+      .chain { grid-template-columns: 1fr; gap: 12px; padding-left: 18px; }
+      .chain li + li::before { content: "↓"; left: -17px; top: -5px; }
+    }
+    @media print {
+      main { padding: 0; max-width: none; }
+      body { background: white; }
+      .zone, .authority, .journey { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="mast">
+        <div class="brand"><span aria-hidden="true" class="brandmark"></span>协枢 <span aria-hidden="true" class="division">/</span> 沟通事件插件</div>
+        <div class="status">A 阶段 · 设计草稿</div>
+      </div>
+      <div class="intro">
+        <h1>用户与主 Agent 的沟通流程</h1>
+        <p>用户和主 Agent 都能发起沟通。总开关决定用户在哪儿办理，切换入口后仍能接着同一个问题往下走。</p>
+      </div>
+    </header>
+
+    <section aria-labelledby="journey-title">
+      <h2 id="journey-title">一次调查怎样往返</h2>
+      <ol class="journey">
+        <li><div class="actor">用户<i class="track" aria-hidden="true"></i></div><h3>发起对话</h3><p>“这次准备调查什么？”</p></li>
+        <li><div class="actor">主 Agent<i class="track" aria-hidden="true"></i></div><h3>提出待答问题</h3><p>“先查消息遗漏，还是重复回复？”</p></li>
+        <li><div class="actor">用户<i class="track" aria-hidden="true"></i></div><h3>在当前入口作答</h3><p>“先查重复回复。”答复随原问题保存。</p></li>
+        <li><div class="actor">原主 Agent → 用户</div><h3>回传处理结果</h3><p>原会话接续处理，用户在同一条对话里看到结论。</p></li>
+      </ol>
+    </section>
+
+    <section class="architecture" aria-labelledby="architecture-title">
+      <div class="heading">
+        <h2 id="architecture-title">架构与权限边界</h2>
+        <p>上层收发消息，下层办理正式业务操作。</p>
+      </div>
+      <figure class="map" aria-labelledby="architecture-title" aria-describedby="boundary-note">
+        <div class="communication">
+          <section class="zone">
+            <p class="role">用户入口</p>
+            <h3>同一时间用一个入口</h3>
+            <dl class="modes">
+              <div><dt>管控开启</dt><dd>工作台，按仓库进入</dd></div>
+              <div><dt>管控关闭</dt><dd>直接在主 Agent 会话办理</dd></div>
+            </dl>
+            <p class="optional">两个入口共用一份沟通记录。</p>
+          </section>
+          <div class="link"><span>收发</span><i class="exchange" aria-hidden="true"></i></div>
+          <section class="zone core">
+            <p class="role">沟通记录</p>
+            <h3>沟通事件插件</h3>
+            <p>用户可见的消息按仓库和会话隔离。答复和结果始终关联原问题。</p>
+            <p class="optional">方案三可扩展到已绑定、尚无工单的原生对话。</p>
+          </section>
+          <div class="link"><span>接续</span><i class="exchange" aria-hidden="true"></i></div>
+          <section class="zone agent">
+            <p class="role">任务上下文</p>
+            <h3>原主 Agent 会话</h3>
+            <p>沿原任务提问、读回答复、回传结论。</p>
+            <dl class="modes">
+              <div><dt>方案一</dt><dd>原会话恢复时读回</dd></div>
+              <div><dt>方案二</dt><dd>答复后自动唤醒，待核实</dd></div>
+            </dl>
+          </section>
+        </div>
+        <div class="crossings">
+          <div class="cross submit"><span><b class="mobile-direction">当前入口 → 业务域</b>用户明确提交业务操作</span></div>
+          <div class="cross receipt"><span><b class="mobile-direction">业务域 → 沟通记录</b>引用已确认的决定和回执</span></div>
+        </div>
+        <section class="authority" aria-labelledby="authority-title">
+          <header><h3 id="authority-title">独立业务域</h3><p>调查批准、派发和合并分别由原有业务流程办理。</p></header>
+          <ol class="chain">
+            <li><strong>业务审批</strong><small>核对权限和本次批准的对象</small></li>
+            <li><strong>受管执行</strong><small>由对应的任务流程推进操作</small></li>
+            <li><strong>业务回执</strong><small>原流程留存正式决定和执行结果</small></li>
+          </ol>
+        </section>
+        <figcaption id="boundary-note">例如，用户回“先查重复回复”只会回答这个问题。启动受管调查时，还需由业务审批确认本次调查范围。</figcaption>
+      </figure>
+    </section>
+  </main>
+</body>
+</html>
