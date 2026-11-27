@@ -41,6 +41,10 @@ const text = value => typeof value === 'string' && value.trim().length > 0 && va
 // 多个时机中取最需处理的一个，已验证生效不抵消其他时机的未安装、失效或未知。
 const severity = ['error', 'unknown', 'invalid', 'unavailable', 'uninstalled', 'disabled', 'pending', 'healthy'];
 export const worstStatus = (...statuses) => statuses.toSorted((a, b) => severity.indexOf(a) - severity.indexOf(b))[0];
+// 总健康状态不含按本单配置关闭的门禁（探针以 inactive 标明）：未启用严格白名单的工单不因此降级。
+export function overallStatus(results) {
+  return worstStatus(...Object.values(results).filter(row => !row.inactive).map(row => row.status)) ?? 'unavailable';
+}
 
 function validateGate(gate) {
   if (!gate || !ID.test(gate.id ?? '')) throw new TypeError('门禁 ID 须为小写字母、数字和连字符');
@@ -62,7 +66,8 @@ function validateGate(gate) {
 
 /**
  * 声明一个门禁。health(context) 只读核对已登记项目的工作树，context 由控制端提供登记、工作树与命令读取器。
- * smoke({standIns}) 在隔离夹具中执行，standIns 是只含替身脚本的目录；探针的返回值不得超出 vocabulary。
+ * 探针的返回值不得超出 vocabulary；按本单配置关闭的门禁报 disabled 并另给 inactive: true，不计入总健康状态。
+ * smoke({standIns}) 在隔离夹具中执行，standIns 是只含替身脚本的目录。
  */
 export function defineGate(declaration) {
   const gate = validateGate(declaration);

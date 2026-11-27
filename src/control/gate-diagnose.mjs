@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises';
 import { command } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { standInDirectory } from './gate-smoke.mjs';
-import { gateCatalogEntry, loadGateProviders, timings, vocabulary, worstStatus } from './gate-providers/index.mjs';
+import { gateCatalogEntry, loadGateProviders, overallStatus, timings, vocabulary } from './gate-providers/index.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { projectPrecommit } from './project-precommit.mjs';
 
@@ -62,7 +62,7 @@ export async function gateHealth(statePath, repository, identity) {
     }
     return {generatedAt, repository, identity, worktree: tree.path,
       scope: '只读读取项目登记、Orca 工作树、Git 与 Temporal 历史',
-      status: worstStatus(...Object.values(results).map(row => row.status)) ?? 'unavailable', gates: results};
+      status: overallStatus(results), gates: results};
   } finally { store.close(); }
 }
 

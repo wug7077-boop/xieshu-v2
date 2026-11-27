@@ -21,13 +21,13 @@ export async function observeHook(context, policy) {
   return {target, status};
 }
 
-/** hook 已启用但缺少真实执行记录时停在待验证，不报告为已验证生效。 */
+/** hook 已启用但缺少真实执行记录时停在待验证，不报告为已验证生效；传入单条规则时按该规则的意图与实际状态判定。 */
 export function hookStatus(status) {
   if (status.effective === 'enabled') return 'pending';
   if (status.effective === 'disabled') return 'disabled';
   if (status.effective === 'unavailable') {
     if (status.reason?.includes('已有 hook') || status.reason?.includes('版本') ||
-        (status.intended === 'enabled')) return 'invalid';
+        ['enabled', 'invalid'].includes(status.intended)) return 'invalid';
     return 'unavailable';
   }
   return 'uninstalled';
