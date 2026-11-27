@@ -1,7 +1,7 @@
 // 门禁管理的唯一规则索引：交付检查列出全部规则，项目规则与工作树 Hook 各取自己作用域的条目。
 // 本模块只按所选对象推导，不碰 DOM；没有专用投影的规则按条目声明显示，不标通过。
 
-export const stages = Object.freeze({commit: '提交前', publish: '候选推送前', merge: '合并前'});
+export const stages = Object.freeze({commit: '提交前', submit: '交卷前', publish: '候选推送前', merge: '合并前'});
 
 const scopes = Object.freeze({
   worktree: ['工作树级', '只作用于所选工作树，不改项目设置'],
@@ -430,6 +430,23 @@ const allowedPaths = {
   },
 };
 
+const stopGuard = {
+  id: 'agent-stop-guard', stage: 'submit', scope: 'worktree',
+  name: 'Agent Stop Guard · Agent 交卷自检', title: 'Agent 交卷自检',
+  purpose: '核对当前工作树绑定、Stop Hook 安装和交卷条件。', effect: ['阻断交卷', 'bad'],
+  timing: 'Agent Stop 时，在回报候选前核对。',
+  records: '项目登记、用户级与仓级 Stop Hook、工作树任务绑定。',
+  source: '门禁诊断 Provider 只读核对所选工作树。',
+  delivery: localDelivery,
+  worktree(state) {
+    const report = state.stopGuard;
+    const row = report?.gates?.['agent-stop-guard'] ?? report;
+    return {status: tag('none', row?.statusLabel ?? (state.stopGuardError ? '读取失败' : '待核对')),
+      facts: [['健康检查', state.stopGuardError ?? row?.detail ?? '请选择本地工作树。', true],
+        ['检查时间', row?.observedAt ?? report?.generatedAt ?? '—']]};
+  },
+};
+
 const requiredCi = {
   id: 'required-ci', stage: 'merge', scope: 'project',
   name: 'Required CI · 必需 CI 检查', title: '必需 CI 检查',
@@ -526,7 +543,7 @@ const mergeApproval = {
   },
 };
 
-export const rules = Object.freeze([stagedDiff, sensitiveHint, blockDirectPush, sensitiveGate, allowedPaths, requiredCi, mergeApproval]);
+export const rules = Object.freeze([stagedDiff, sensitiveHint, stopGuard, blockDirectPush, sensitiveGate, allowedPaths, requiredCi, mergeApproval]);
 
 const key = rule => rule.id + '@' + rule.stage;
 const common = rule => [

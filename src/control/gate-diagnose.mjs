@@ -34,9 +34,9 @@ export async function gateWorktrees(statePath, repository) {
   } finally { store.close(); }
 }
 
-export async function gateHealth(statePath, repository, identity) {
+export async function gateHealth(statePath, repository, identity, id) {
   const generatedAt = new Date().toISOString();
-  const missing = {generatedAt, repository, identity, status: 'unavailable', detail: '项目尚无已验收的登记', gates: {}};
+  const missing = {generatedAt, repository, identity, status: 'unavailable', statusLabel: vocabulary.status.unavailable, detail: '项目尚无已验收的登记', gates: {}};
   if (!statePath || !existsSync(statePath)) return missing;
   const store = openProjectStore(statePath, {readOnly: true});
   try {
@@ -45,24 +45,27 @@ export async function gateHealth(statePath, repository, identity) {
     let tree, resource;
     try { ({tree, resource} = await writerWorkspace(registration.profile, identity, command)); }
     catch (error) {
-      return {generatedAt, repository, identity, status: 'unknown',
+      return {generatedAt, repository, identity, status: 'unknown', statusLabel: vocabulary.status.unknown,
         detail: '无法解析绑定的 Orca 工作树：' + error.message, gates: {}};
     }
-    const context = {registration, tree, identity, resource, run: command,
+    const context = {statePath, registration, tree, identity, resource, run: command,
       readOperation: id => store.operation(repository, id), address: process.env.TEMPORAL_ADDRESS};
     const results = {};
     for (const gate of await loadGateProviders()) {
-      if (gate.status === 'pending') continue;
+      if ((id && gate.id !== id) || gate.status === 'pending') continue;
       try {
         results[gate.id] = gate.health ? await gate.health(context)
           : {status: 'unavailable', detail: gate.reason ?? '该 provider 尚无健康诊断能力'};
       } catch (error) {
         results[gate.id] = {status: 'error', detail: '健康探针故障：' + error.message};
       }
+      const row = results[gate.id];
+      results[gate.id] = {...row, statusLabel: vocabulary.status[row?.status]};
     }
+    const status = results[id]?.status ?? overallStatus(results);
     return {generatedAt, repository, identity, worktree: tree.path,
-      scope: '只读读取项目登记、Orca 工作树、Git 与 Temporal 历史',
-      status: overallStatus(results), gates: results};
+      scope: '只读读取项目登记、Orca 工作树、Hook 配置、Git 与适用的 Temporal 历史',
+      status, statusLabel: vocabulary.status[status], gates: results};
   } finally { store.close(); }
 }
 
@@ -97,6 +100,6 @@ export async function gateDiagnose(action, args = {}) {
   const statePath = args.statePath ?? await projectStorePath({required: false});
   if (action === 'projects') return gateProjects(statePath);
   if (action === 'worktrees') return gateWorktrees(statePath, args.repository);
-  if (action === 'health') return gateHealth(statePath, args.repository, args.identity);
+  if (action === 'health') return gateHealth(statePath, args.repository, args.identity, args.id);
   throw new Error('未知门禁诊断操作');
 }

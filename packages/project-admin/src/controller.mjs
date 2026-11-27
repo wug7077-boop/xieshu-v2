@@ -31,6 +31,14 @@ export function projectAdmin(config) {
     const injection = injectionActions.get(body?.action);
     if (injection) return run(injectionArgs(injection, body));
     const repo = validateRepository(body?.repository);
+    if (body.action === 'stop-guard') {
+      if (Object.keys(body).some(key => !['action', 'repository', 'identity'].includes(key)))
+        badRequest('交卷自检只接受项目与工作树');
+      if (body.identity === undefined) return run(['gate-diagnose', 'worktrees', repo]);
+      if (typeof body.identity !== 'string' || !/^wt2:[a-zA-Z0-9_:-]{1,200}$/.test(body.identity))
+        badRequest('请选择本地 Orca 工作树');
+      return run(['gate-diagnose', 'health', repo, body.identity, 'agent-stop-guard']);
+    }
     if (body.action === 'doctor') return run(['doctor', repo]);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
       if (body.confirmed !== true) badRequest('请确认当前项目操作');

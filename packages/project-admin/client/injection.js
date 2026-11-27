@@ -13,7 +13,7 @@ const labels = {
   'git-hooks': '受管工作树 Git 钩子',
   'requirement-clarification': '需求澄清',
   'worktree-git-hooks': '受管 Git 钩子开关',
-  'agent-stop-guard': 'Agent 交卷自检',
+  'agent-stop-guard': 'Agent 交卷自检开关',
   'document-governance': '文档治理',
   onboarding: '项目接入',
   'github-access': 'GitHub 访问',
@@ -80,6 +80,43 @@ export function injectionPanel({ request, add, badge, onChange }) {
   let sequence = 0;
   let scanVersion = 0;
   let view;
+
+  const stopPanel = q('stop-guard-panel');
+  const stopTree = q('stop-guard-tree');
+  const stopReport = q('stop-guard-report');
+  let stopRevision = 0;
+
+  async function readStopGuard(reloadTrees) {
+    const revision = ++stopRevision;
+    const target = {action: 'stop-guard', repository};
+    const selected = stopTree.value;
+    if (!repository || !stopPanel.open) return;
+    stopReport.textContent = '正在核对…';
+    try {
+      if (reloadTrees) {
+        stopTree.disabled = true;
+        const trees = await request(target);
+        if (revision !== stopRevision) return;
+        stopTree.replaceChildren(new Option(trees.length ? '请选择工作树' : '暂无本地工作树', ''),
+          ...trees.map(tree => new Option(tree.name || tree.branch, tree.identity)));
+        stopTree.value = trees.some(tree => tree.identity === selected) ? selected : '';
+        stopTree.disabled = !trees.length;
+      }
+      if (!stopTree.value) {
+        stopReport.textContent = '';
+        return;
+      }
+      const report = await request({...target, identity: stopTree.value});
+      if (revision !== stopRevision) return;
+      const row = report.gates['agent-stop-guard'] ?? report;
+      stopReport.textContent = [row.statusLabel, row.detail, row.observedAt ?? report.generatedAt].filter(Boolean).join(' · ');
+    } catch (error) {
+      if (revision === stopRevision) stopReport.textContent = '读取失败 · ' + error.message;
+    }
+  }
+  stopPanel.ontoggle = () => void readStopGuard(true);
+  stopTree.onchange = () => void readStopGuard(false);
+  q('refresh-stop-guard').onclick = () => void readStopGuard(true);
 
   function items(list, entries, plan = false) {
     list.replaceChildren();
@@ -327,6 +364,7 @@ export function injectionPanel({ request, add, badge, onChange }) {
         }
       }
       observe(report.readback);
+      if (!target.repository || target.repository === repository) void readStopGuard(true);
       add(content, 'p', '回读 · ' + referenceCount(report.readback.sharedDependencies), 'subtle');
       if (target.repository) add(content, 'p', projectHealth(target.repository)[0], 'subtle');
       else {
@@ -376,7 +414,12 @@ export function injectionPanel({ request, add, badge, onChange }) {
       return ['warn', 'fail'].includes(tone) || label === '项目防护开关已停用' ? label : '';
     },
     render(repo) {
-      repository = repo;
+      if (repository !== repo) {
+        repository = repo;
+        stopTree.replaceChildren();
+        stopReport.textContent = '';
+        void readStopGuard(true);
+      }
       if (view?.target.repository && view.target.repository !== repo && !view.receipt) closeView();
       if (repo && !reports.has(repo)) void readProject(repo);
       else paintProject();

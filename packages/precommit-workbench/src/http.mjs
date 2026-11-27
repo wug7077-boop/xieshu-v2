@@ -13,6 +13,7 @@ const assets = new Map([
 const gateQueries = {
   'api/gate-context': ['context', ['repository']],
   'api/gate-deliveries': ['deliveries', ['repository']],
+  'api/stop-guard': ['stopGuard', ['repository', 'identity']],
   'api/gate-run': ['delivery', ['repository', 'workflowId', 'runId']],
   'api/worktree-config': ['worktreeConfig', ['repository']],
 };

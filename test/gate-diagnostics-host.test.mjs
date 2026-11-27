@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as precommit from '@xieshu-v2/precommit-workbench';
+import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
 import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
 import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
@@ -92,9 +94,16 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
     parsePathPolicy(repository, {rules: [{id: 'project.private', path: 'private/'}]}));
   const statePath = seed(temp, fixture, policy);
   const binary = await orcaStandIn(temp, fixture);
+  const overrides = {HOME: temp, CODEX_HOME: path.join(temp, '.codex'), CLAUDE_CONFIG_DIR: path.join(temp, '.claude')};
+  const inherited = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+  Object.assign(process.env, overrides);
   process.env.ORCA_CLI_COMMAND = binary;
   process.env.XIESHU_GATE_PROVIDER_DIRS = path.join(root, 'test/fixtures/gate-provider');
   t.after(() => {
+    for (const [key, value] of Object.entries(inherited)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     delete process.env.ORCA_CLI_COMMAND;
     delete process.env.XIESHU_GATE_PROVIDER_DIRS;
   });
@@ -110,10 +119,10 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
 
   const catalog = await (await fetch(origin + mount + 'api/catalog')).json();
   const ids = catalog.gates.map(gate => gate.id);
-  assert.deepEqual(ids.toSorted(), ['allowed-paths', 'block-direct-push', 'failing-gate', 'fixture-gate', 'sensitive-path',
+  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'allowed-paths', 'block-direct-push', 'failing-gate', 'fixture-gate', 'sensitive-path',
     'staged-diff']);
   assert.equal(catalog.gates.find(gate => gate.id === 'fixture-gate').status, 'ready');
-  assert.deepEqual(catalog.timings, {commit: '提交前', publish: '候选推送前', merge: '合并前'});
+  assert.deepEqual(catalog.timings, {commit: '提交前', submit: '交卷前', publish: '候选推送前', merge: '合并前'});
   // 门禁管理页的规则索引与诊断目录使用同一组时机名称。
   const management = await readFile(new URL('../packages/precommit-workbench/client/index.html', import.meta.url), 'utf8');
   assert.match(management, /role="tablist"[^>]*aria-label="门禁管理视图"/);
@@ -145,6 +154,24 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(health.gates['block-direct-push'].status, 'uninstalled');
   // 模式引入前的登记只在发布前核对路径：发布历史读不到时为未知。
   assert.deepEqual([health.gates['allowed-paths'].status, health.gates['allowed-paths'].stages], ['unknown', {publish: 'unknown'}]);
+  await ctx.plugin(precommit, config);
+  await ctx.plugin(projectAdmin, config);
+  const managementHealth = await (await fetch(origin + '/xieshu/precommit/api/stop-guard?' +
+    new URLSearchParams({repository, identity}))).json();
+  const projectHealth = await (await fetch(origin + '/xieshu/projects/api/projects', {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin},
+    body: JSON.stringify({action: 'stop-guard', repository, identity}),
+  })).json();
+  for (const report of [managementHealth, projectHealth]) {
+    assert.deepEqual(Object.keys(report.gates), ['agent-stop-guard']);
+    assert.equal(report.identity, identity);
+    const row = report.gates['agent-stop-guard'];
+    const reference = health.gates['agent-stop-guard'];
+    assert.equal(row.statusLabel, reference.statusLabel);
+    assert.deepEqual(row.evidence, reference.evidence);
+    assert.equal(row.detail, reference.detail);
+    assert.equal(row.evidence.hooks.user.agents.codex.status, 'missing');
+  }
   assert.equal(health.gates['fixture-gate'].status, 'pending');
   assert.equal(health.gates['failing-gate'].status, 'error');
   assert.equal(health.gates['sensitive-path'].evidence.publication.status, 'unknown');
@@ -173,6 +200,7 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(all.gates['failing-gate'].verdict, 'error');
   assert.equal(all.gates['allowed-paths'].verdict, 'passed');
   assert.equal(all.gates['block-direct-push'].verdict, 'passed');
+  assert.equal(all.gates['agent-stop-guard'].verdict, 'passed');
   assert.equal((await smokeOne('allowed-paths')).verdict, 'passed');
   assert.equal((await smokeOne('block-direct-push')).gates['block-direct-push'].cases.length, 4);
 
