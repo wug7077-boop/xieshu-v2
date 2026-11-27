@@ -68,8 +68,10 @@ function fixture(t, { extension = true } = {}) {
   };
 }
 
-function cli(f, input, agent = 'codex', filename = f.filename) {
-  const result = spawnSync(process.execPath, [script, '--agent', agent], {
+function cli(f, input, agent = 'codex', { filename = f.filename, scope } = {}) {
+  const args = [script, '--agent', agent];
+  if (scope) args.push('--scope', scope);
+  const result = spawnSync(process.execPath, args, {
     cwd: f.dir, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8',
     env: { ...process.env, XIESHU_PROJECT_STATE: filename }, timeout: 5000,
   });
@@ -186,6 +188,9 @@ test('CLI reads only final assistant transcript content using each runtime proto
   assert.deepEqual(cli(f, { ...antigravity, terminationReason: 'ERROR' }, 'antigravity').output, { decision: '' });
   const continuing = { ...antigravity, continuationActive: true };
   assert.equal(cli(f, continuing, 'antigravity').output.decision, 'continue');
+  writeFileSync(transcript, jsonl({ type: 'PLANNER_RESPONSE', content: 'second attempt without marker' }));
+  assert.equal(cli(f, continuing, 'antigravity').output.decision, 'continue');
+  writeFileSync(transcript, jsonl({ type: 'PLANNER_RESPONSE', content: 'third attempt without marker' }));
   const released = cli(f, continuing, 'antigravity');
   assert.deepEqual(released.output, { decision: '' });
   assert.equal(JSON.parse(released.stderr).event, 'consecutive-block-limit');
@@ -194,7 +199,7 @@ test('CLI reads only final assistant transcript content using each runtime proto
 test('CLI silently skips unmanaged trees, disabled plugin, malformed input and unavailable state', async t => {
   const f = fixture(t);
   f.bind();
-  const silent = (input, agent, filename) => assert.deepEqual(cli(f, input, agent, filename), { output: {}, stderr: '' });
+  const silent = (input, agent, filename) => assert.deepEqual(cli(f, input, agent, { filename }), { output: {}, stderr: '' });
   silent(payload(f, '', { cwd: f.source }));
   silent(payload(f, '', { cwd: f.dir }));
   silent(payload(f, '', { cwd: path.join(f.dir, 'not-a-tree') }));
@@ -217,30 +222,116 @@ test('CLI silently skips unmanaged trees, disabled plugin, malformed input and u
   assert.equal(cli(f, payload(f, '')).output.decision, 'block');
 });
 
-test('counter isolates sessions, allows third and later attempts, and clears after valid completion', t => {
+test('counter deduplicates the last blocked state, caps distinct attempts, and clears on completion', t => {
   const f = fixture(t);
   f.bind();
   const head = f.commit();
-  const attempt = (extra = {}) => cli(f, payload(f, '', extra));
-  assert.deepEqual(attempt({ stop_hook_active: true }).output, {});
+  const attempt = (text = '未交卷', extra = {}) => cli(f, payload(f, text, extra));
+  assert.deepEqual(attempt('', { stop_hook_active: true }).output, {});
   assert.equal(attempt().output.decision, 'block');
   const states = path.join(f.gitDir, 'xieshu-stop-guard');
   const [state] = readdirSync(states);
-  assert.equal(statSync(path.join(states, state)).mode & 0o777, 0o600);
-  assert.equal(attempt({ stop_hook_active: true }).output.decision, 'block');
+  const file = path.join(states, state);
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const first = read();
+  assert.equal(first.count, 1);
+  assert.match(first.fingerprint, /^[a-f0-9]{64}$/);
+  assert.equal(attempt('不同正文\n未交卷\n\n', { stop_hook_active: true }).output.decision, 'block');
+  assert.deepEqual(read(), first);
+  assert.equal(attempt('新的末行').output.decision, 'block');
+  const second = read();
+  assert.equal(second.count, 2);
+  assert.notEqual(second.fingerprint, first.fingerprint);
+  assert.equal(attempt('新的末行').output.decision, 'block');
+  assert.deepEqual(read(), second);
+  const untracked = path.join(f.tree, 'untracked');
+  writeFileSync(untracked, '');
   for (const continuation of [true, false]) {
-    const third = attempt({ stop_hook_active: continuation });
+    const third = attempt('新的末行', { stop_hook_active: continuation });
     assert.deepEqual(third.output, {});
     assert.deepEqual(JSON.parse(third.stderr), {
       hook: 'xieshu-stop-guard-hook', event: 'consecutive-block-limit', expectedId: workflowId, limit: 2,
     });
   }
-  assert.equal(attempt({ session_id: 'another-session' }).output.decision, 'block');
+  rmSync(untracked);
+  assert.equal(attempt('', { session_id: 'another-session' }).output.decision, 'block');
   assert.deepEqual(cli(f, payload(f, candidate(workflowId, head))).output, {});
+  assert.equal(existsSync(file), false);
   assert.equal(attempt().output.decision, 'block');
+  assert.deepEqual(attempt('XIESHU_BLOCKED task-92 工单前提失效').output, {});
+  assert.equal(existsSync(file), false);
   assert.equal(git(f.tree, 'status', '--porcelain=v1'), '');
   assert.equal(git(f.tree, 'rev-parse', 'HEAD'), head);
 });
+
+test('counter upgrades a count-only state and counts changed HEAD with the same status and last line', t => {
+  const f = fixture(t);
+  f.bind();
+  assert.equal(cli(f, payload(f, '')).output.decision, 'block');
+  const states = path.join(f.gitDir, 'xieshu-stop-guard');
+  const file = path.join(states, readdirSync(states)[0]);
+  writeFileSync(file, JSON.stringify({ count: 1 }));
+  assert.equal(cli(f, payload(f, '')).output.decision, 'block');
+  const upgraded = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(upgraded.count, 2);
+  assert.match(upgraded.fingerprint, /^[a-f0-9]{64}$/);
+  f.commit();
+  const third = cli(f, payload(f, ''));
+  assert.deepEqual(third.output, {});
+  assert.equal(JSON.parse(third.stderr).event, 'consecutive-block-limit');
+});
+
+for (const [agent, configPath] of [
+  ['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json'], ['antigravity', '.agents/hooks.json'],
+]) {
+  test(`user Stop scope yields to an active ${agent} repo hook and guards an external worktree`, t => {
+    const f = fixture(t);
+    f.bind();
+    const config = path.join(f.tree, configPath);
+    mkdirSync(path.dirname(config));
+    const localConfig = readFileSync(path.join(root, configPath), 'utf8');
+    writeFileSync(config, localConfig);
+    const antigravity = agent === 'antigravity';
+    const cwd = path.dirname(config);
+    const transcriptPath = path.join(f.dir, 'transcript.json');
+    const run = (text, scope) => {
+      if (antigravity) writeFileSync(transcriptPath, JSON.stringify({ type: 'PLANNER_RESPONSE', content: text }));
+      const input = antigravity ? { workspacePaths: [cwd], conversationId: 'session', transcriptPath }
+        : payload(f, text, { cwd });
+      return cli(f, input, agent, { scope });
+    };
+    const allowed = { output: antigravity ? { decision: '' } : {}, stderr: '' };
+    const blocked = antigravity ? 'continue' : 'block';
+    const states = path.join(f.gitDir, 'xieshu-stop-guard');
+
+    assert.deepEqual(run('', 'user'), allowed);
+    assert.equal(existsSync(states), false);
+    assert.equal(run('', 'directory').output.decision, blocked);
+    const filename = path.join(states, readdirSync(states)[0]);
+    const previous = readFileSync(filename, 'utf8');
+    const mtime = statSync(filename).mtimeMs;
+    assert.deepEqual(run('不同的末行', 'user'), allowed);
+    assert.equal(readFileSync(filename, 'utf8'), previous);
+    assert.equal(statSync(filename).mtimeMs, mtime);
+
+    if (antigravity) {
+      const disabled = JSON.parse(localConfig);
+      disabled['xieshu-stop-guard'].enabled = false;
+      writeFileSync(config, JSON.stringify(disabled));
+      assert.equal(run('', 'user').output.decision, blocked);
+    }
+    writeFileSync(config, '{malformed');
+    assert.equal(run('', 'user').output.decision, blocked);
+    writeFileSync(config, '{}');
+    assert.equal(run('', 'user').output.decision, blocked);
+    rmSync(config);
+    assert.equal(run('', 'user').output.decision, blocked);
+    const head = f.commit();
+    assert.deepEqual(run(candidate(workflowId, head), 'user'), allowed);
+    assert.equal(existsSync(filename), false);
+  });
+}
 
 test('confirmed writer claim is read-only when worktree config is disabled, with P95 below 200 ms', async t => {
   const f = fixture(t, { extension: false });
@@ -274,6 +365,28 @@ test('confirmed writer claim is read-only when worktree config is disabled, with
   }
 });
 
+test('confirmed writer claim is used when worktreeConfig is enabled but the private workflow ID is missing', async t => {
+  const f = fixture(t);
+  const head = f.commit();
+  const config = path.join(f.gitDir, 'config.worktree');
+  const claim = { repository, gitDir: f.gitDir, workspaceIdentity: 'wt2:fixture', workflowId,
+    sliceId: 'delivery', operationId: 'delivery-fixture', scopeDigest: 'b'.repeat(64) };
+  const writer = await openWriterClaims(f.source);
+  t.after(() => writer.close());
+  assert.equal(writer.acquire(claim).status, 'acquired');
+  writer.beginLaunch(claim);
+  assert.equal(writer.confirmLaunch(claim, 'session').status, 'confirmed');
+  for (const configText of [undefined, '[xieshu]\n\trole = delivery\n', '[xieshu]\n\tworkflowId = "bad id"\n']) {
+    if (configText) writeFileSync(config, configText);
+    const result = cli(f, payload(f, ''));
+    assert.equal(result.output.decision, 'block');
+    assert.match(result.output.reason, new RegExp(candidate(workflowId, head)));
+    assert.deepEqual(cli(f, payload(f, candidate(workflowId, head))).output, {});
+    if (configText) assert.equal(readFileSync(config, 'utf8'), configText);
+    else assert.equal(existsSync(config), false);
+  }
+});
+
 test('project CLI installs idempotently in both scopes and preserves pre-existing Orca and clarification hooks', t => {
   const f = fixture(t);
   const home = path.join(f.dir, 'isolated-home');
@@ -295,6 +408,15 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
     assert.equal(cli('status', scope).installed, false);
     assert.equal(cli('install', scope).installed, true);
     const installed = [...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8'));
+    if (scope === '--user') {
+      for (const [index, file] of [...files.keys()].entries()) {
+        assert.match(installed[index], /--scope user/);
+        writeFileSync(path.join(target, file), installed[index].replace(' --scope user', ''));
+      }
+      assert.equal(cli('status', scope).installed, true);
+    } else {
+      for (const config of installed) assert.doesNotMatch(config, /--scope user/);
+    }
     assert.equal(cli('install', scope).installed, true);
     assert.deepEqual([...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8')), installed);
     assert.ok(installed.every(text => text.match(/xieshu-stop-guard-hook/g)?.length === 1));

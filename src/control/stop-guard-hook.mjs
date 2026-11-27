@@ -10,14 +10,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { parseGitHubRemote, SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import {
-  evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
-  stopGuardExpectedId, STOP_BLOCK_LIMIT,
+  evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, isStopGuardId, parseStopPayload,
+  stopGuardExpectedId, stopGuardLastLine, STOP_BLOCK_LIMIT,
 } from '../domain/stop-guard-hook.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
 const antigravityKey = 'xieshu-stop-guard';
+const repoConfigPaths = {
+  claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
+};
 const allow = { action: 'allow' };
 const digest = value => createHash('sha256').update(value).digest('hex');
 
@@ -46,17 +49,19 @@ function gitLocation(cwd) {
 
 function readBinding({ gitDir, commonDir, top }) {
   const worktreeConfig = git(top, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], { missing: true });
-  if (worktreeConfig.trim() === 'true') {
-    const file = path.join(gitDir, 'config.worktree');
-    if (!existsSync(file)) return null;
+  const file = path.join(gitDir, 'config.worktree');
+  if (worktreeConfig.trim() === 'true' && existsSync(file)) {
     const entries = git(top, ['config', '--file', file, '--no-includes', '--null', '--get-regexp',
       '^xieshu\\.(role|workflowid|sliceid|basesha)$'], { missing: true }).split('\0').filter(Boolean);
     const config = Object.fromEntries(entries.map(entry => {
       const separator = entry.indexOf('\n');
       return [entry.slice(0, separator), entry.slice(separator + 1)];
     }));
-    return { role: config['xieshu.role'], workflowId: config['xieshu.workflowid'],
-      sliceId: config['xieshu.sliceid'], baseSha: config['xieshu.basesha'] };
+    const workflowId = config['xieshu.workflowid'];
+    if (isStopGuardId(workflowId)) {
+      return { role: config['xieshu.role'], workflowId,
+        sliceId: config['xieshu.sliceid'], baseSha: config['xieshu.basesha'] };
+    }
   }
 
   const filename = path.join(commonDir, 'xieshu-v2', 'writer-claims.sqlite');
@@ -131,11 +136,14 @@ function updateCounter(gitDir, key, facts, warn) {
   const lock = filename + '.lock';
   const fd = openSync(lock, 'wx', 0o600);
   try {
-    const count = existsSync(filename) ? JSON.parse(readFileSync(filename, 'utf8')).count : 0;
+    const state = existsSync(filename) ? JSON.parse(readFileSync(filename, 'utf8')) : { count: 0 };
+    const { count } = state;
     if (!Number.isInteger(count) || count < 0 || count > STOP_BLOCK_LIMIT) return allow;
-    const decision = evaluateStopGuard({ ...facts, blockedCount: count });
+    const fingerprint = digest(JSON.stringify([facts.head, facts.status, stopGuardLastLine(facts.text)]));
+    const sameBlockedState = fingerprint === state.fingerprint;
+    const decision = evaluateStopGuard({ ...facts, blockedCount: count, sameBlockedState });
     if (decision.action === 'block') {
-      replaceJson(filename, { count: count + 1 }, 0o600);
+      if (!sameBlockedState) replaceJson(filename, { count: count + 1, fingerprint }, 0o600);
     } else if (decision.limitReached) {
       warn(JSON.stringify({ hook: tag, event: 'consecutive-block-limit', expectedId: facts.expectedId, limit: STOP_BLOCK_LIMIT }));
     } else {
@@ -148,12 +156,15 @@ function updateCounter(gitDir, key, facts, warn) {
   }
 }
 
-export async function runStopGuardHook({ stdinText, agent, filename = process.env.XIESHU_PROJECT_STATE, warn = console.warn }) {
+export async function runStopGuardHook({
+  stdinText, agent, scope = 'directory', filename = process.env.XIESHU_PROJECT_STATE, warn = console.warn,
+}) {
   try {
     const payload = parseStopPayload(stdinText, agent);
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
     const location = gitLocation(payload.cwd);
     if (!location) return allow;
+    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent)) return allow;
     const binding = readBinding(location);
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return allow;
@@ -177,10 +188,11 @@ export async function runStopGuardHook({ stdinText, agent, filename = process.en
 
 const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
-function hookCommand(agent, portable, statePath) {
+function hookCommand(agent, portable, statePath, user) {
   const result = shellQuote(JSON.stringify(formatStopOutput(agent)));
   const fallback = `printf '%s\\n' ${result}`;
-  const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
+  const scope = user ? ' --scope user' : '';
+  const invoke = script => `node ${script} --agent ${agent}${scope} || ${fallback}`;
   const prefix = `: ${tag}; `;
   if (!portable) {
     const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
@@ -195,14 +207,30 @@ function hookCommand(agent, portable, statePath) {
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 const isManaged = handler => typeof handler?.command === 'string' && handler.command.startsWith(`: ${tag}; `);
 
+function hasManagedStop(stop, antigravity) {
+  return antigravity ? stop.some(isManaged)
+    : stop.some(group => Array.isArray(group?.hooks) && group.hooks.some(isManaged));
+}
+
+function hasActiveRepoStopGuard(top, agent) {
+  try {
+    const config = JSON.parse(readFileSync(path.join(top, repoConfigPaths[agent]), 'utf8'));
+    const antigravity = agent === 'antigravity';
+    const events = config?.[antigravity ? antigravityKey : 'hooks'];
+    return isObject(events) && (!antigravity || events.enabled !== false) &&
+      Array.isArray(events.Stop) && hasManagedStop(events.Stop, antigravity);
+  } catch {
+    return false;
+  }
+}
+
 function updateConfig(config, agent, handler, action) {
   const antigravity = agent === 'antigravity';
   const key = antigravity ? antigravityKey : 'hooks';
   const events = config[key] ?? {};
   const stop = events.Stop ?? [];
   if (!isObject(events) || !Array.isArray(stop)) throw new Error('Stop Hook 配置格式不符');
-  const managed = antigravity ? stop.some(isManaged)
-    : stop.some(group => Array.isArray(group?.hooks) && group.hooks.some(isManaged));
+  const managed = hasManagedStop(stop, antigravity);
   if (action === 'status' || (action === 'uninstall' && !managed)) return { config, installed: managed };
 
   const remaining = antigravity ? stop.filter(item => !isManaged(item)) : stop.flatMap(group => {
@@ -226,17 +254,14 @@ export function manageStopGuardHooks(action, targetDir, { user = false, statePat
   if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
   if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
   const portable = !user && !statePath && existsSync(path.join(target, 'bin', 'stop-guard-hook.mjs'));
-  const files = {
-    claude: '.claude/settings.json', codex: '.codex/hooks.json',
-    antigravity: user ? '.gemini/config/hooks.json' : '.agents/hooks.json',
-  };
   const updates = SUPPORTED_HOOK_AGENTS.map(agent => {
-    const configPath = path.join(target, files[agent]);
+    const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
+    const configPath = path.join(target, relative);
     const present = existsSync(configPath);
     const text = present ? readFileSync(configPath, 'utf8') : '';
     const config = text.trim() ? JSON.parse(text) : {};
     if (!isObject(config)) throw new Error('Hook 配置文件根元素须为 JSON 对象：' + configPath);
-    const handler = { type: 'command', command: hookCommand(agent, portable, statePath), timeout: 10 };
+    const handler = { type: 'command', command: hookCommand(agent, portable, statePath, user), timeout: 10 };
     const result = updateConfig(config, agent, handler, action);
     return { agent, configPath, present, config, result };
   });
