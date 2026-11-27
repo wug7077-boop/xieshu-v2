@@ -134,6 +134,8 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
     smoke: body => run(() => precommitSmoke(body)),
     worktree: (repo, identity) => run(() => precommitWorktree(repo, identity)),
     change: body => run(() => changePrecommitWorktree(body)),
+    stopGuard: (repo, identity) => run(() => invoke(['gate-diagnose', 'health',
+      validateRepository(repo), validateWorktreeIdentity(identity), 'agent-stop-guard'])),
     worktreeConfig: repo => run(() => invoke(['worktree-config', validateRepository(repo)])),
     enableWorktreeConfig: body => run(() => enableWorktreeConfig(body)),
     allowlist: body => run(() => setPathAllowlist(body)),

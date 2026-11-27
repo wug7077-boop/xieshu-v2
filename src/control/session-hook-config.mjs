@@ -115,6 +115,9 @@ function readAgent(action, target, agent, options) {
     const script = path.join(portable ? target : controlRoot, definition.script);
     const scriptAvailable = isFile(script);
     const commands = scriptAvailable ? [command] : [];
+    if (options.acceptDefaultRegistry && scriptAvailable && !portable) {
+      commands.push(hookCommand(agent, { ...options, statePath: undefined }));
+    }
     if (!portable && !user && isFile(path.join(target, definition.script))) {
       commands.push(hookCommand(agent, { ...options, portable: true }));
     }
@@ -169,7 +172,7 @@ function applyAgent({ row, current, configRoot, next }) {
 }
 
 function sessionHooks(action, targetDir, {
-  user = false, homeDir = homedir(), definition, controlRoot, statePath, agents: selection = SUPPORTED_HOOK_AGENTS, env = {},
+  user = false, homeDir = homedir(), definition, controlRoot, statePath, acceptDefaultRegistry = false, agents: selection = SUPPORTED_HOOK_AGENTS, env = {},
 }, apply) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
   if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
@@ -179,7 +182,7 @@ function sessionHooks(action, targetDir, {
   if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
   if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
   const portable = !user && !statePath && isFile(path.join(target, definition.script));
-  const options = { user, portable, definition, controlRoot: path.resolve(controlRoot), statePath, env };
+  const options = { user, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry, env };
   const agents = Object.fromEntries(selection.map(agent => {
     const operation = readAgent(action, target, agent, options);
     const { row } = operation;

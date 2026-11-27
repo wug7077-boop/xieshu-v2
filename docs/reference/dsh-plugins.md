@@ -124,7 +124,7 @@ node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-r
 
 ## 门禁诊断插件验收
 
-可选的 `@xieshu-v2/gate-diagnostics` bundle 注入本机 `webServer`，在 `/xieshu/gate-diagnostics/` 提供规则目录、真实项目健康和隔离冒烟。用 `--profile gate-diagnostics` 单独启动，或加 `--gate-diagnostics` 与其他页面组合；装配时登记「门禁诊断」导航。宿主为 `xieshu-v2-gate-diagnostics` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与 `temporalAddress` 和交付入口对齐。页面和通用路由不认识具体门禁：加载内置 provider 目录及可信控制端环境变量 `XIESHU_GATE_PROVIDER_DIRS` 列出的目录，新增声明和实现即可接入，加载失败的条目标为不可用。内置目录覆盖暂存差异、敏感路径、路径范围与直接推送阻断四个门禁，目录按提交前、候选推送前、合并前三时机分组；未启用严格白名单的工单在健康里把路径范围检查报告为按本单配置关闭，不计入总状态。停用诊断插件关闭路由、撤下导航并等待已经接收的命令结束；诊断不持有安装状态，卸载不改变工作树。 [诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [独立 profile](../../profiles/dsh/gate-diagnostics.json) · [provider 注册与证据判定](../explanation/design/gate-diagnostics.md)
+可选的 `@xieshu-v2/gate-diagnostics` bundle 注入本机 `webServer`，在 `/xieshu/gate-diagnostics/` 提供规则目录、真实项目健康和隔离冒烟。用 `--profile gate-diagnostics` 单独启动，或加 `--gate-diagnostics` 与其他页面组合；装配时登记「门禁诊断」导航。宿主为 `xieshu-v2-gate-diagnostics` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与 `temporalAddress` 和交付入口对齐。页面和通用路由不认识具体门禁：加载内置 provider 目录及可信控制端环境变量 `XIESHU_GATE_PROVIDER_DIRS` 列出的目录，新增声明和实现即可接入，加载失败的条目标为不可用。内置目录覆盖暂存差异、交卷自检、敏感路径、路径范围与直接推送阻断五个门禁，目录按提交前、交卷前、候选推送前和合并前分组；未启用严格白名单的工单在健康里把路径范围检查报告为按本单配置关闭，不计入总状态。停用诊断插件关闭路由、撤下导航并等待已经接收的命令结束；诊断不持有安装状态，卸载不改变工作树。 [诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [独立 profile](../../profiles/dsh/gate-diagnostics.json) · [provider 注册与证据判定](../explanation/design/gate-diagnostics.md)
 
 ```sh
 npm run workbench -- --profile gate-diagnostics --dump-config
@@ -132,4 +132,6 @@ npm run workbench -- --profile precommit --gate-diagnostics --dump-config
 node --test test/gate-diagnostics-host.test.mjs test/gate-providers.test.mjs test/gate-health.test.mjs test/gate-publication-probe.test.mjs
 ```
 
-两种诊断配置都应列出 `xieshu-v2-gate-diagnostics`。宿主测试验证挂载时页面与只读 API 可访问，目录包含追加目录中的第三个 provider，健康与冒烟前后登记文件和夹具配置不变，卸载后路由消失且在途命令收尾，重新装配后路由恢复。改页面或装配后，在真实浏览器核对独立与组合装配、两页导航、真实健康与隔离冒烟。[诊断宿主测试](../../test/gate-diagnostics-host.test.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+两种诊断配置都应列出 `xieshu-v2-gate-diagnostics`。宿主测试验证挂载时页面与只读 API 可访问，目录包含追加目录中的扩展 provider，健康与冒烟前后登记文件和夹具配置不变，卸载后路由消失且在途命令收尾，重新装配后路由恢复。改页面或装配后，在真实浏览器核对独立与组合装配、两页导航、真实健康与隔离冒烟。[诊断宿主测试](../../test/gate-diagnostics-host.test.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+
+在门禁诊断、门禁管理与项目接入页选取同一仓库和工作树，核对「Agent 交卷自检」的状态与原因。独立诊断页还可选择该规则并执行隔离冒烟。三页均通过可信控制树查询 provider，项目登记和用户级 Hook 路径应与交付使用的环境一致。

@@ -7,6 +7,7 @@ import {
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, isStopGuardId, parseStopPayload,
@@ -91,12 +92,47 @@ function readBinding({ gitDir, commonDir, top }) {
   }
 }
 
+/** 诊断与 Stop 使用同一份私有配置及 confirmed claim 读法。 */
+export function inspectStopGuardBinding(tree, repository) {
+  try {
+    const location = gitLocation(tree.path);
+    if (!location) return { status: 'unavailable', detail: '所选工作树不属于交卷自检范围' };
+    const binding = readBinding(location);
+    const expectedId = binding && stopGuardExpectedId(binding);
+    if (!expectedId) return { status: 'invalid', detail: '缺少有效的工作树任务绑定或已确认的 writer claim' };
+    const origin = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
+    if (origin !== repository.toLowerCase() || binding.repository && binding.repository.toLowerCase() !== origin) {
+      return { status: 'invalid', detail: '工作树 origin、任务绑定与登记仓库不一致' };
+    }
+    const { role, workflowId, sliceId, baseSha } = binding;
+    if (role === 'delivery' && Number.isSafeInteger(tree.linkedIssue) && tree.linkedIssue > 0) {
+      const issueId = issueTaskId(repository, tree.linkedIssue);
+      if (workflowId !== issueId || tree.branch !== 'refs/heads/xieshu/' + issueId) {
+        return { status: 'invalid', expectedId, detail: '任务绑定与所选 Orca 工单或分支不符' };
+      }
+    }
+    if (baseSha && !/^[a-f0-9]{40}$/.test(baseSha)) return { status: 'invalid', detail: '任务绑定的建树基准 SHA 无效' };
+    return { status: 'pass', expectedId, role, workflowId, sliceId, baseSha, detail: '已绑定任务 ' + expectedId };
+  } catch (error) {
+    return { status: 'unknown', detail: '无法读取工作树任务绑定：' + error.message };
+  }
+}
+
 function registryPath(location, filename) {
   if (filename) return path.isAbsolute(filename) ? filename : null;
   const relative = path.join('xieshu-v2', 'projects', 'registry.sqlite');
   const common = git(controlRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
   const primary = common && path.join(common, relative);
   return primary && existsSync(primary) ? primary : path.join(location.commonDir, relative);
+}
+
+export function usesDefaultStopRegistry(cwd, statePath) {
+  try {
+    const commonDir = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
+    return registryPath({commonDir}) === statePath;
+  } catch {
+    return false;
+  }
 }
 
 function hasRegisteredProject(filename, repository) {
@@ -238,6 +274,6 @@ export function manageStopGuardHooks(action, targetDir, options = {}) {
   });
 }
 
-function hasActiveRepoStopGuard(top, agent, statePath) {
+export function hasActiveRepoStopGuard(top, agent, statePath) {
   return hasActiveRepoSessionHook(top, agent, stopHookDefinition, { controlRoot, statePath });
 }

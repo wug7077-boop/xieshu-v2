@@ -51,7 +51,7 @@ const usage = `项目管理
   node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
-  node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity>
+  node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- clarification open|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
@@ -229,8 +229,8 @@ try {
       if (count !== 3) throw new Error(usage);
       print(await gateDiagnose(target, {repository: third}));
     } else if (target === 'health') {
-      if (count !== 4) throw new Error(usage);
-      print(await gateDiagnose(target, {repository: third, identity: fourth}));
+      if (count < 4 || count > 5) throw new Error(usage);
+      print(await gateDiagnose(target, {repository: third, identity: fourth, id: positionals[4]}));
     } else throw new Error(usage);
   }
   else if (action === 'clarification') {

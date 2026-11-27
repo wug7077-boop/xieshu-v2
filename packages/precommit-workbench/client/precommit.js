@@ -278,7 +278,7 @@ async function loadProject() {
   const scope = projectRequest = new AbortController();
   const selected = current.repository;
   Object.assign(state, {project: null, projectError: null, trees: null, treesError: null, hook: null, hookError: null,
-    hookMessage: '', hookConfig: null, hookConfigError: null, treeNote: '', task: null, run: null, runNote: '',
+    stopGuard: null, stopGuardError: null, hookMessage: '', hookConfig: null, hookConfigError: null, treeNote: '', task: null, run: null, runNote: '',
     deliveries: selected ? {status:'loading'} : null});
   tasks = new Map();
   fillAllowlist({enabled: false, paths: []});
@@ -377,12 +377,17 @@ async function updateHook(action, rule) {
 
   hookRequest?.abort();
   const scope = hookRequest = new AbortController();
+  state.stopGuard = null;
+  state.stopGuardError = null;
   state.hook = null;
   state.hookError = null;
   state.hookMessage = values.identity ? '正在读取工作树的检查状态…' : '';
   changing = !read;
   render();
   if (!values.identity) return;
+  const stopGuard = request(query('api/stop-guard', values), scope.signal)
+    .then(report => { if (!scope.signal.aborted) state.stopGuard = report; })
+    .catch(error => { if (!scope.signal.aborted) state.stopGuardError = error.message; });
   const endpoint = 'api/precommit-worktree';
   try {
     const result = await (read ? request(query(endpoint, values), scope.signal)
@@ -395,6 +400,7 @@ async function updateHook(action, rule) {
     state.hookError = error.message;
     state.hookMessage = '';
   } finally {
+    await stopGuard;
     if (hookRequest === scope) {
       changing = false;
       render();
