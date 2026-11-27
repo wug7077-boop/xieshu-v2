@@ -32,7 +32,8 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
-  assert.equal(listed.plugins.length, 5);
+  assert.equal(listed.plugins.length, 6);
+  assert.equal(listed.plugins.find(item => item.id === 'workbench-control')?.enabled, true);
   const mechanisms = Object.fromEntries(listed.plugins.map(item => [item.id, item.mechanism]));
   assert.match(mechanisms['orca-issue-display-name'], /协枢流程内置钩子.*run-issue-task\.mjs/);
   assert.match(mechanisms['issue-revision-admission'], /协枢控制端准入门禁.*project-admission\.mjs/);

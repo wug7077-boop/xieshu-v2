@@ -58,7 +58,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const api = origin + mount + 'api/plugins';
   const initial = await (await fetch(api)).json();
   assert.equal(initial.scope, 'global');
-  assert.equal(initial.plugins.length, 5);
+  assert.equal(initial.plugins.length, 6);
   assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
   assert.equal(initial.plugins[0].enabled, true);
   assert.equal(initial.plugins[0].updatedAt, null);
@@ -181,6 +181,13 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const stale = await review('approve', {decisionId, revision: 'b'.repeat(64)});
   assert.equal(stale.status, 422);
   assert.match((await stale.json()).error, /版本不符/);
+  const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
+  assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: false})).status, 200);
+  const blocked = await review('approve', {decisionId, revision});
+  assert.equal(blocked.status, 422);
+  assert.match((await blocked.json()).error, /主 Agent/);
+  assert.equal((await review('list', {})).status, 200);
+  assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: true})).status, 200);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
     { id: 'issue-revision-admission', enabled: false, repository: 'acme/demo' },

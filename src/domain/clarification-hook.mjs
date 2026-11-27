@@ -172,7 +172,7 @@ export function formatHookOutput(agent, eventName, text) {
   };
 }
 
-function buildClarificationContext({ repository, signature, controlRoot, currentTopic, openTopics = [] }) {
+function buildClarificationContext({ repository, signature, controlRoot, interactionChannel, currentTopic, openTopics = [] }) {
   const prefix = controlRoot ? `npm --prefix '${controlRoot.replaceAll("'", "'\\''")}' run --silent project --` : 'npm run --silent project --';
   const guidePath = path.join(controlRoot, 'docs/how-to/requirement-clarification.md');
   const topicLines = [];
@@ -193,7 +193,10 @@ function buildClarificationContext({ repository, signature, controlRoot, current
     '- 普通代码问答、已知缺陷定位或无需立项的只读讨论直接回答，不强行新建主题草稿。',
     `- 打开/恢复主题草稿：\`${prefix} clarification open ${repository} <主题slug>\``,
     `- 保存主题草稿：\`${prefix} clarification save ${repository} <主题slug> <save.json|->\``,
-    `- 整版经用户明确放行后，按 \`${guidePath}\` 办理 \`preview -> release -> dispatch\`。`,
+    interactionChannel === 'workbench'
+      ? '- 工作台管控已开启。生成 `preview` 后，请用户在工作台「调查审批」回读并批准，再用原决定 ID 派发。'
+      : `- 工作台管控已关闭。在当前会话向用户回读整版 \`preview\`，收到对这一版的明确同意后，用 \`${prefix} clarification approve ${repository} <主题slug> <决定ID> <预览版本>\` 记录批准，再用原决定 ID 派发。调查结果与待用户决定的问题直接在当前会话回复。`,
+    `- 说明见 \`${guidePath}\`。`,
     ...(topicLines.length ? ['', '### 当前仓库在途主题', ...topicLines] : []),
     '',
     DEFAULT_GRILLING_GUIDE,
@@ -210,6 +213,7 @@ export function evaluateClarificationHook({
   isInvestigationTarget = false,
   projectRegistered = false,
   pluginEnabled = false,
+  interactionChannel = 'workbench',
   currentTopic = null,
   openTopics = [],
   lastTranscriptMarker = null,
@@ -262,6 +266,7 @@ export function evaluateClarificationHook({
   const signature = createHash('sha256')
     .update(JSON.stringify([
       normalizedRepo,
+      interactionChannel,
       currentTopic ? { topic: currentTopic.topic, needsClarification: Boolean(currentTopic.needsClarification) } : null,
       normalizedTopics,
     ]))
@@ -281,6 +286,7 @@ export function evaluateClarificationHook({
     repository: normalizedRepo,
     signature,
     controlRoot,
+    interactionChannel,
     currentTopic,
     openTopics: normalizedTopics,
   });

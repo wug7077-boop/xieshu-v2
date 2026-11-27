@@ -19,7 +19,7 @@ import {
   parseHookPayload,
   parseLastTranscriptMarker,
 } from '../domain/clarification-hook.mjs';
-import { isRequirementClarificationEnabled } from './flow-plugins.mjs';
+import { isRequirementClarificationEnabled, operatorInteractionChannel } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
 import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 
@@ -162,6 +162,7 @@ function inspectStoreFacts(storePath, repository, gitFacts, sessionId) {
     return {
       projectRegistered: true,
       pluginEnabled,
+      interactionChannel: operatorInteractionChannel(store),
       isInvestigationTarget,
       currentTopic: matchedCurrent ? {
         topic: matchedCurrent.topic,

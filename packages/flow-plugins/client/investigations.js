@@ -8,6 +8,7 @@ const title = byId('review-title');
 const approve = byId('approve-investigation');
 const receipt = byId('review-receipt');
 const feedback = byId('review-feedback');
+const channelNotice = byId('review-channel');
 const labels = {pending: '待审批', approved: '已批准', stale: '已失效'};
 let repository = '';
 let filter = 'pending';
@@ -81,7 +82,7 @@ function bindingRows(element, values) {
 }
 
 function renderPreview(preview) {
-  const {binding, decisionId, revision, markdown, status, decidedAt, source} = preview;
+  const {binding, decisionId, revision, markdown, status, decidedAt, source, approvalChannel} = preview;
   byId('review-state').replaceChildren(rowStatus(status));
   title.textContent = binding.scope.objective;
   bindingRows(byId('review-binding'), [
@@ -99,7 +100,8 @@ function renderPreview(preview) {
     ['调查会话', binding.agent + (binding.runId ? ' · ' + binding.runId : '')],
   ]);
   byId('review-draft').textContent = markdown;
-  approve.hidden = status !== 'pending';
+  channelNotice.hidden = approvalChannel === 'workbench';
+  approve.hidden = status !== 'pending' || approvalChannel !== 'workbench';
   approve.disabled = approving;
   receipt.textContent = status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '';
   if (status === 'approved') {
@@ -143,8 +145,12 @@ async function loadQueue() {
   refresh.disabled = true;
   showFeedback('正在读取审批清单…');
   try {
-    const result = await request('list', repository);
+    const [result, settings] = await Promise.all([
+      request('list', repository),
+      fetch('api/plugins').then(checkedJson),
+    ]);
     if (attempt !== loading) return;
+    channelNotice.hidden = settings.plugins.some(plugin => plugin.id === 'workbench-control' && plugin.enabled);
     previews = result.sort((a, b) =>
       (b.decidedAt ?? b.createdAt ?? '').localeCompare(a.decidedAt ?? a.createdAt ?? ''));
     renderList();
@@ -173,7 +179,7 @@ document.querySelectorAll('[data-filter]').forEach(button => button.addEventList
 }));
 
 approve.addEventListener('click', async () => {
-  if (current?.status !== 'pending' || approving) return;
+  if (current?.status !== 'pending' || current.approvalChannel !== 'workbench' || approving) return;
   const preview = current, repo = repository;
   const {decisionId, revision} = preview;
   approving = true;

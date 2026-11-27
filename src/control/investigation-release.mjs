@@ -4,6 +4,7 @@ import { configuredAgent } from '../agents/native-orca.mjs';
 import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
+import { operatorInteractionChannel } from './flow-plugins.mjs';
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
@@ -61,7 +62,7 @@ export async function previewInvestigation(ctx, input) {
     if (previous && previous.revision !== revision) throw new Error('同一决定 ID 已绑定其他输入，请重新回读并使用新 ID');
     const proposal = previous ?? {decisionId: args.decisionId, binding, revision, createdAt: new Date().toISOString()};
     if (!previous) ctx.store.putInvestigationDecision(proposal);
-    return {decisionId: args.decisionId, binding, revision, markdown,
+    return {decisionId: args.decisionId, binding, revision, markdown, approvalChannel: operatorInteractionChannel(ctx.store),
       status: previous?.source ? 'released' : 'awaiting-release'};
   });
 }
@@ -122,22 +123,40 @@ export async function reviewInvestigation(ctx, decisionId) {
     const {draft, topicTree} = binding;
     const markdown = topicGit(topicTree.path, ['cat-file', 'blob', draft.blob]);
     pinnedDraft(topicTree.path, draft.commit, draft.path, markdown);
-    return {decisionId, binding, revision, status, markdown, source: current.source, decidedAt: current.decidedAt};
+    return {decisionId, binding, revision, status, markdown, approvalChannel: operatorInteractionChannel(ctx.store),
+      source: current.source, decidedAt: current.decidedAt};
   });
 }
 
-export async function approveInvestigation(ctx, proposal, revision) {
+export function investigationApprovalInstruction(store) {
+  return operatorInteractionChannel(store) === 'workbench'
+    ? '请操作员在工作台「调查审批」回读并批准调查'
+    : '请在主 Agent 会话明确批准整版调查，由主 Agent 记录';
+}
+
+function checkApprovalChannel(store, channel) {
+  if (operatorInteractionChannel(store) !== channel) throw new Error(investigationApprovalInstruction(store));
+}
+
+export async function approveInvestigation(ctx, input, channel) {
+  requireFields(input, ['decisionId', 'revision']);
+  const {decisionId, revision} = input;
+  checkApprovalChannel(ctx.store, channel);
+  const proposal = decisionFor(ctx, decisionId);
   if (proposal.revision !== revision) throw new Error('决定 ID 与回读版本不符，请重新回读');
   if (!proposal.source) await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
-    const source = {type: 'operator-workbench'};
-    const current = decisionFor(ctx, proposal.decisionId);
+    checkApprovalChannel(ctx.store, channel);
+    const current = decisionFor(ctx, decisionId);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
-    if (current.source) return current;
-    const topic = checkCurrentBinding(ctx, current);
-    const released = {...current, source, decidedAt: new Date().toISOString()};
-    ctx.store.putInvestigationDecision(released);
-    ctx.store.putClarificationTopic({...topic, activeDecisionId: current.decisionId});
-    return released;
+    let {source, decidedAt} = current;
+    if (!source) {
+      const topic = checkCurrentBinding(ctx, current);
+      source = {type: 'operator-' + channel};
+      decidedAt = new Date().toISOString();
+      ctx.store.putInvestigationDecision({...current, source, decidedAt});
+      ctx.store.putClarificationTopic({...topic, activeDecisionId: decisionId});
+    }
+    return {decisionId, revision, source, decidedAt};
   });
 }

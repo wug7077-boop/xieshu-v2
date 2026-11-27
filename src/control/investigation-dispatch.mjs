@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
-import { checkCurrentBinding, checkDecisionTrees, decisionFor } from './investigation-release.mjs';
+import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
 
 function freezeIntent(decision) {
@@ -55,7 +55,7 @@ export async function investigationStatus(ctx, decisionId) {
 export async function dispatchInvestigation(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (decision.intent) return investigationStatus(ctx, decisionId);
-  if (!decision.source) throw new Error('尚无可信的整版调查放行。请操作员在工作台核对 preview 并批准调查');
+  if (!decision.source) throw new Error('尚无可信的整版调查放行。' + investigationApprovalInstruction(ctx.store));
   await checkDecisionTrees(ctx, decision);
   const intent = transaction(ctx, () => {
     const latest = decisionFor(ctx, decisionId);

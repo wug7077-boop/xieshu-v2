@@ -5,6 +5,7 @@ import { openProjectStore, projectStorePath, repositoryKey } from './project-sto
 export const GLOBAL_SCOPE = 'global';
 export const REPOSITORY_SCOPE = 'repository';
 export const FLOW_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
+export const WORKBENCH_CONTROL = 'workbench-control';
 
 // Built-in declarative flow plugin catalog. Add new entries here to register additional plugins.
 export const FLOW_PLUGIN_CATALOG = Object.freeze([
@@ -37,7 +38,7 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     mechanism:
       '会话 Hook 自动注入 Agent + 控制端受管门禁 · Claude / Codex（UserPromptSubmit）与 Antigravity（PreInvocation）自动读库向主协调会话注入 grilling 指引（自动排除交付与调查 worker 树），A→B 派工由 clarification 控制端门禁核对',
     description:
-      '启用后由会话 Hook 在 Claude、Codex、Antigravity 主协调会话自动感知开关并注入 grilling 指引与在途草稿（排除交付与调查 worker 树）。操作员在工作台批准整版后，可按固定草稿向受监督的 Orca 调查者派工。',
+      '启用后由会话 Hook 在 Claude、Codex、Antigravity 主协调会话自动感知开关并注入 grilling 指引与在途草稿（排除交付与调查 worker 树）。用户在当前管控入口批准整版后，可按固定草稿向受监督的 Orca 调查者派工。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: false,
   }),
@@ -61,6 +62,15 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     description:
       '检查工作树干净度、可得的建树基准与候选 ID、SHA。允许执行前提失效时主动报告阻塞，同一会话连续阻断至多两次。仓级停用从下一次 Stop 调用生效。',
     scope: REPOSITORY_SCOPE,
+    defaultEnabled: true,
+  }),
+  Object.freeze({
+    id: WORKBENCH_CONTROL,
+    name: '工作台管控',
+    stage: '全局 · 用户操作与回复',
+    mechanism: '控制端按登记库中的全局设置选择工作台或主 Agent 会话。',
+    description: '开启后在工作台处理受管交互。关闭后在主 Agent 会话确认，由主 Agent 记录决定并继续流程。调查审批使用此设置。',
+    scope: GLOBAL_SCOPE,
     defaultEnabled: true,
   }),
 ]);
@@ -200,4 +210,9 @@ export function isIssueRevisionAdmissionEnabled(store, repository) {
 
 export function isRequirementClarificationEnabled(store, repository) {
   return store.flowPlugin('requirement-clarification', repositoryScope(repository))?.enabled === true;
+}
+
+export function operatorInteractionChannel(store) {
+  const enabled = store.flowPlugin(WORKBENCH_CONTROL)?.enabled ?? catalogById.get(WORKBENCH_CONTROL).defaultEnabled;
+  return enabled ? 'workbench' : 'main-agent';
 }

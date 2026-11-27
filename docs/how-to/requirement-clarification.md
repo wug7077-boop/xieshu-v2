@@ -1,6 +1,6 @@
 # 需求澄清：A 与 A→B
 
-本指南介绍 `requirement-clarification`：A 维护需求草稿。操作员在工作台批准整版后，A→B 在独立 Orca 工作树按固定草稿和代码基准做受限只读调查，再将证据交回 A。两者共用一个仓级开关。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
+本指南介绍 `requirement-clarification`：A 维护需求草稿。操作员在当前管控入口批准整版后，A→B 在独立 Orca 工作树按固定草稿和代码基准做受限只读调查，再将证据交回 A。两者共用一个仓级开关。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
 
 ## 启用与权限
 
@@ -11,7 +11,16 @@ export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
 npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记并启用插件。工作台导航中的「调查审批」按仓展示待审批、已批准及已失效的预览。本机工作台是审批入口。部署时把工作台监听地址限制在回环，并将控制树、登记库及本机工作台的访问权限置于受托操作员的控制范围。能够访问本机审批接口的进程也能请求批准，控制端按版本和工作树绑定核对。
+目标仓须先登记并启用插件。全局「工作台管控」默认开启，在工作台「流程插件 → 全局设置」切换。开启时操作员在工作台处理调查审批。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
+
+也可让主 Agent 从可信控制端切换：
+
+```sh
+npm run --silent project -- flow-plugins disable workbench-control
+npm run --silent project -- flow-plugins enable workbench-control
+```
+
+部署时将工作台限制为本机回环地址，控制树、登记库和审批入口由受托操作员控制。工作台管控开启时，能够访问本机审批接口的进程也能请求批准。
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
@@ -103,9 +112,20 @@ A 准备好整版草稿后，创建 `preview.json`：
 npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 ```
 
-操作员从工作台导航打开「调查审批」，选择仓库，在审批清单点「回读」。核对整版草稿、允许的范围、目标工作树和代码基准，然后点「批准调查」。控制端记录批准来源、决定 ID、版本和时间。若草稿或绑定已变化，回 A 生成新的预览再审。历史已验签的放行决定仍可按原绑定使用。
+`preview` 返回 `approvalChannel`。两种渠道按相同的决定 ID 和预览版本记录批准：
 
-看到「已批准调查」后，主 Agent 用原决定 ID 派发：
+- `workbench`。操作员从工作台打开「调查审批」，选择仓库并点「回读」。核对整版草稿、调查范围、目标工作树和代码基准后点「批准调查」。
+- `main-agent`。主 Agent 在当前会话回读整版。用户明确同意这一版后，主 Agent 用以下命令记录，再在当前会话反馈。用户全程可留在主 Agent 会话。
+
+```sh
+npm run --silent project -- clarification approve "$REPO" "$TOPIC" "$DECISION_ID" "$REVISION"
+```
+
+已安装 `xieshu` 启动器时，主 Agent 也可在已登记仓库中运行 `xieshu clarification approve "$TOPIC" "$DECISION_ID" "$REVISION"`。
+
+若草稿或绑定已变化，回 A 生成新的预览再审。已有批准沿用原决定和版本。
+
+确认批准后，主 Agent 用原决定 ID 派发：
 
 ```sh
 npm run --silent project -- clarification dispatch "$REPO" "$TOPIC" retry-idempotency-v1

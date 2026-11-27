@@ -55,6 +55,7 @@ const usage = `项目管理
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- clarification open|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
+  npm run project -- clarification approve <owner/repo> <主题> <决定 ID> <预览版本>
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
   npm run project -- clarification-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
@@ -224,10 +225,12 @@ try {
   }
   else if (action === 'clarification') {
     const {clarification} = await import('../src/control/requirement-clarification.mjs');
-    if (target === 'release') throw new Error('请在工作台「调查审批」回读并批准调查');
+    if (target === 'release') throw new Error('请查看整版 preview 的 approvalChannel，按当前入口批准调查');
     const argument = positionals[4];
-    if (positionals.length !== (['open', 'inventory', 'verify', 'history'].includes(target) ? 4 : 5)) throw new Error(usage);
+    const count = ['open', 'inventory', 'verify', 'history'].includes(target) ? 4 : target === 'approve' ? 6 : 5;
+    if (positionals.length !== count) throw new Error(usage);
     let input = argument;
+    if (target === 'approve') input = {decisionId: argument, revision: positionals[5]};
     if (['save', 'preview', 'record', 'agree', 'close'].includes(target)) {
       input = JSON.parse(argument === '-' ? await readStdin() : await readFile(argument, 'utf8'));
     }

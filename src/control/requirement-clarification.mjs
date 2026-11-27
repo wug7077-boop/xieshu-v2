@@ -42,6 +42,7 @@ async function open(ctx) {
 }
 
 const actions = {open, save: saveClarification, preview: previewInvestigation,
+  approve: (ctx, input) => approveInvestigation(ctx, input, 'main-agent'),
   inventory, agree, verify, history: publicationHistory,
   dispatch: dispatchInvestigation, status: investigationStatus,
   record: recordInvestigation, close: closeClarification};
@@ -77,7 +78,6 @@ export async function clarificationApproval(action, repository, input, {filename
     if (!decision || decision.binding.repository !== ctx.repository) throw new Error('找不到本仓的整版调查预览');
     ctx.topic = decision.binding.topic;
     if (action === 'review') return await reviewInvestigation(ctx, input.decisionId);
-    const {decisionId, revision, source, decidedAt} = await approveInvestigation(ctx, decision, input.revision);
-    return {decisionId, revision, source, decidedAt};
+    return await approveInvestigation(ctx, input, 'workbench');
   } finally { store.close(); }
 }

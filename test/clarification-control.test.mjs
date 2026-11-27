@@ -177,6 +177,7 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   assert.equal(proposal.binding.codeBase, f.head);
   assert.match(proposal.markdown, /用户决定是否保留旧格式/);
   assert.deepEqual(proposal, await f.call('preview', f.preview));
+  assert.equal(proposal.approvalChannel, 'workbench');
   await assert.rejects(f.call('dispatch', proposal.decisionId), /可信/);
   const {decisionId, revision} = proposal;
   await assert.rejects(f.call('release', {decisionId, revision}), /有效的澄清操作/);
@@ -189,7 +190,8 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
     status: 'pending', createdAt: pending.createdAt, decidedAt: undefined});
   assert.ok(Date.parse(pending.createdAt));
   assert.deepEqual(await f.review('review', {decisionId}), {
-    decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, status: 'pending', source: undefined, decidedAt: undefined,
+    decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, status: 'pending',
+    approvalChannel: 'workbench', source: undefined, decidedAt: undefined,
   });
   const result = await f.approve(proposal);
   assert.deepEqual(await f.approve(proposal), result);
@@ -214,6 +216,28 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   await assert.rejects(f.call('dispatch', result.decisionId), /重新回读/);
   await assert.rejects(f.call('preview', f.preview), /其他输入/);
   assert.equal(f.state.starts, 0);
+});
+
+test('global workbench control switches the approval channel for the same pending preview', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const {decisionId, revision} = await f.call('preview', f.preview);
+  const input = {decisionId, revision};
+  await assert.rejects(f.call('approve', input), /工作台/);
+  const toggle = enabled => setFlowPluginEnabled('workbench-control', enabled, {filename: f.filename});
+  await toggle(false);
+  assert.equal((await f.call('preview', f.preview)).revision, revision);
+  assert.equal((await f.review('review', {decisionId})).approvalChannel, 'main-agent');
+  await assert.rejects(f.review('approve', input), /主 Agent/);
+  await assert.rejects(f.call('dispatch', decisionId), /主 Agent/);
+  await assert.rejects(f.call('approve', {...input, revision: '0'.repeat(64)}), /版本不符/);
+  const approval = await f.call('approve', input);
+  assert.deepEqual(approval.source, {type: 'operator-main-agent'});
+  assert.deepEqual(await f.call('approve', input), approval);
+  await toggle(true);
+  assert.deepEqual(await f.review('approve', input), approval);
+  assert.equal((await f.call('dispatch', decisionId)).status, 'delivered');
+  assert.equal(f.state.starts, 1);
 });
 
 test('an existing signed approval still dispatches without its old public key', async t => {

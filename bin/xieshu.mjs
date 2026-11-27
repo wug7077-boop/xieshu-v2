@@ -13,6 +13,7 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu injection status | plan | apply [--uninstall] [--user]
   xieshu clarification open|inventory|verify|history <主题>
   xieshu clarification save|preview|record|agree|close <主题> <输入.json|->
+  xieshu clarification approve <主题> <决定 ID> <预览版本>
   xieshu clarification dispatch|status <主题> <决定 ID>
   xieshu issue-preview <工单号>
   xieshu task <工单号>`;
@@ -86,7 +87,7 @@ async function main([action, ...args]) {
     return runTask(await registeredFromDirectory(), issue);
   }
   if (action === 'clarification') {
-    const [operation, topic, argument] = args;
+    const [operation, topic, argument, revision] = args;
     if (!topic || topic.startsWith('-')) throw new Error(usage);
     const projectArgs = [action, operation, await registeredFromDirectory(), topic];
     if (clarificationReads.includes(operation) && args.length === 2) return run('project.mjs', projectArgs);
@@ -95,6 +96,10 @@ async function main([action, ...args]) {
     }
     if (clarificationDecisions.includes(operation) && args.length === 3 && argument && !argument.startsWith('-')) {
       return run('project.mjs', [...projectArgs, argument]);
+    }
+    if (operation === 'approve' && args.length === 4 && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(argument) &&
+        /^[a-f0-9]{64}$/.test(revision)) {
+      return run('project.mjs', [...projectArgs, argument, revision]);
     }
   }
   throw new Error(usage);

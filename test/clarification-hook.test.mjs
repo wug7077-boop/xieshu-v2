@@ -153,6 +153,14 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.equal(agySecond.decision.reason, 'already-injected');
   assert.deepEqual(agySecond.output, {});
 
+  await setFlowPluginEnabled('workbench-control', false, {filename: statePath});
+  const chatMode = runClarificationHook({
+    stdinText: JSON.stringify({cwd: repoDir, hookEventName: 'PreInvocation', transcriptPath, invocationNum: 3}),
+    filename: statePath,
+  });
+  assert.equal(chatMode.decision.action, 'inject');
+  assert.match(chatMode.output.injectSteps[0].systemMessage.systemMessage, /当前会话.*clarification approve/);
+
   // Hot-disabling emits a one-shot deactivation notice, then stays silent afterwards.
   await setFlowPluginEnabled('requirement-clarification', false, { filename: statePath, repository });
   const deactivated = runClarificationHook({
