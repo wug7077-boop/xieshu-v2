@@ -2,6 +2,14 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## Agent 运行时 Stop 交卷自检钩子（第二步核心闭环）· #92 · 2026-11-27
+
+本单按 `requirement-clarification` 流程定稿并在受管交付树由 Codex 完成实施，交付 Claude Code、Codex CLI 与 Antigravity 三端 `Stop` 交卷格式与工作树干净度自检闭环。[澄清草稿](../../.scratch/agent-stop-delivery-guard/spec.md) · [四层设计方案](../../.scratch/agent-stop-delivery-guard/design.md) · [基线核查与实现指标](../../.scratch/agent-stop-delivery-guard/research/baseline-and-metrics.md)
+
+- **真实交付与合入**：随 [PR #93](https://github.com/wug7077-boop/xieshu-v2/pull/93) 合入 `main`（定稿批准 `approve-issue-92-v1`，候选完整 SHA `8b2b70085b1763fa8732470dda2f426cb1eb5b3d`，合并提交 `26ba8cfef43d5501663601a6637124ea9bf69d83`）。Workflow `issue-92-79e460ad11d5e726efa62545` 在落盘 `.xieshu/tasks/issue-92-79e460ad11d5e726efa62545/approval.json` 并收到操作员合并批准 `approve-issue-92-pr93-8b2b700` 后，一次复核完成合入进入终态 `merged` 并自动关闭 [#92](https://github.com/wug7077-boop/xieshu-v2/issues/92)。[交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45997340620) · [流程试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/45997340800)。
+- **核心能力与独立复测**：新增零 I/O 领域模块 `src/domain/stop-guard-hook.mjs`、控制端采集与双作用域安装器 `src/control/stop-guard-hook.mjs`、薄入口 `bin/stop-guard-hook.mjs`、仓级流程插件 `agent-stop-guard`（默认开启）、派工可选 `xieshu.baseSha` 写入，以及本仓 `.claude/settings.json`、`.codex/hooks.json`、`.agents/hooks.json` 便携 `Stop` 条目。独立复测架构检查（179 模块 / 634 依赖）、5 个核心测试集（38/38 通过，10 次真实 CLI 实测 P95 = `90.7 ms` < 200 ms）与 `governance-local`（`blocked: false`）；隔离工作树与单测覆盖 6 类交卷违规、三角色放行、非受管树 0 误拦、`XIESHU_BLOCKED` 逃生、连续 2 次上限防死循环、三端协议差异（含 Antigravity `workspacePaths[0]`/`transcriptPath`/`decision: "continue"`）及与 Orca `Stop` Hook 无损共存。
+- **4328 实时部署核验**：本机 4328 工作台已从发布工作树 `~/.local/state/xieshu/workbench-release/26ba8cfef43d`（`xieshu-workbench-4328-26ba8cfef43d.service`）重启上线：`/xieshu/precommit/`、`/xieshu/gate-diagnostics/`、`/xieshu/flow-plugins/`、`/xieshu/projects/`、`/xieshu/governance/` 均返回 200；`/xieshu/flow-plugins/api/plugins` 已实时回读 5 个流程插件含 `agent-stop-guard`（`enabled: true`）；`npm run project -- stop-guard-hooks status /home/wuguoqiang/xieshu-v2` 确认本仓三端 `installed: true`（用户级 `--user` 保持未改动，按需显式安装）。
+
 ## 受管工作树 Git 钩子自动挂载与分级门禁 · #87 + #90（接续 #88）· 2026-11-27
 
 本阶段分两步串行交付受管工作树双本地 Hook（`pre-commit` 分级路径检查与暂存差异阻断、`pre-push` 直接推送阻断与平台私有 `push-token` 受控放行）、仓级流程插件 `worktree-git-hooks`、源仓 `extensions.worktreeConfig` 显式开启入口、门禁管理与诊断工作台闭环及文档更新。[设计方案](../../.scratch/worktree-git-hooks/spec.md)
