@@ -4,6 +4,22 @@
 
 工作台管控总开关已在隔离环境验证双入口切换，同一预览可在停用后由主 Agent 记录批准。证据见[总开关冒烟记录](../history/2026-11-28-workbench-control-smoke.md)。
 
+## 受管项目注入与交卷前诊断 · #96、#97、#98 · 2026-11-28
+
+三阶段已通过协枢交付。GitHub 合并提交与原 Workflow 回执一致，#96、#97、#98 及接续单 #100 均已关闭。
+
+| 阶段 | 候选提交 | 合并提交 | 必需检查与流程归档 |
+| --- | --- | --- | --- |
+| #96 统一注入清单、全局 Hook／CLI／Skill 与 Stop 未登记保护 | [`ebaf664`](https://github.com/wug7077-boop/xieshu-v2/commit/ebaf664021ed3bba21e6df710a3473c2484829d2) | [`ced0f2f` · PR #99](https://github.com/wug7077-boop/xieshu-v2/pull/99) | [delivery-checks](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46032027311) · [试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46032027389/artifacts/15215346913) |
+| #97 项目接入页健康检查与安全注入卸载，由 #100 接续 | [`ed1d8ca`](https://github.com/wug7077-boop/xieshu-v2/commit/ed1d8ca6607dc1bc105c5d49fba46113fee3fad9) | [`ae65cbc` · PR #101](https://github.com/wug7077-boop/xieshu-v2/pull/101) | [delivery-checks](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46042652179) · [试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46042652090/artifacts/15221572305) |
+| #98 Stop Guard Provider、交卷前诊断与隔离冒烟 | [`4e84717`](https://github.com/wug7077-boop/xieshu-v2/commit/4e84717c1ea8b583d9bb02b42c70b96ddc1c5b9f) | [`d225c20` · PR #103](https://github.com/wug7077-boop/xieshu-v2/pull/103) | [delivery-checks](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46046774062) · [试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46046774030/artifacts/15223700205) |
+
+#97 原候选因主线前移在首次推送前被门禁拒绝，原 Run `01a21dea-a184-759d-bc6b-adabf895f1cd` 的事件 #2602 记录拒绝。远端当时无该候选的分支和 PR。#100 沿用原补丁，以新基线和完整候选 SHA 复验并交付。
+
+三阶段候选的架构检查及 472、474、476 项单测分别通过。本地流程试验轮次为 `2026-11-27T16-05-56-608Z-ba6786d9`、`2026-11-27T17-23-52-626Z-f30106d4` 和 `2026-11-27T17-55-37-381Z-27ab44a6`，每轮 16 项轨迹一致，外部响应使用夹具。浏览器验收在隔离宿主实际执行项目注入、卸载、writer claim 保护和三个页面的诊断回读，GitHub 与 Orca 查询使用替身。六项交卷冒烟调用生产 Stop 入口，客户端事件由夹具提供。本机证据位于 Git 共享目录的 `xieshu-v2/acceptance/<完整候选 SHA>/`。
+
+本次验收到主线合入与隔离宿主。本机 4328 部署回读为 `6663150eb0d48b40f3a9c5afa9ff9b265f66df08`。
+
 ## 需求澄清调查审批清单 · 4328 本机部署 · 2026-11-27
 
 4328 工作台运行提交 `6663150eb0d48b40f3a9c5afa9ff9b265f66df08`，单元为 `xieshu-workbench-4328-6663150eb0d4.service`。采用原型 C，工作台导航直接进入「调查审批」，可切换已登记仓库并筛选待审批、已批准和已失效。回读在清单下展开整版草稿及版本绑定。此前生成的本仓口令与验证摘要已移除。审批信任范围为可访问本机工作台的进程，跨站请求返回 403。现用工作台读取本仓审批列表及原有入口均成功。[调查审批](http://127.0.0.1:4328/xieshu/flow-plugins/investigations?repository=wug7077-boop%2Fxieshu-v2)
