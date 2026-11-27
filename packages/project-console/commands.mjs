@@ -41,8 +41,10 @@ export function projectCommands(config) {
       const { stdout } = await execution;
       return JSON.parse(stdout);
     } catch (error) {
-      // doctor exits nonzero for a failed check while retaining its structured evidence.
-      if (args[0] === 'doctor' && error.stdout) {
+      // Keep the structured checks or receipt even when the CLI reports a failed operation.
+      const reportsFailure = args[0] === 'doctor' ||
+        (args[0] === 'injection' && args[1] === 'apply' && error.code === 1);
+      if (reportsFailure && error.stdout) {
         try {
           return JSON.parse(error.stdout);
         } catch {

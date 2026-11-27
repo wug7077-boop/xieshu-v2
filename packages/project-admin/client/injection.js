@@ -1,0 +1,385 @@
+const q = (id) => document.getElementById(id);
+const statuses = {
+  pass: ['就绪', 'pass'],
+  missing: ['缺失', 'warn'],
+  drifted: ['已漂移', 'warn'],
+  conflict: ['冲突', 'fail'],
+  disabled: ['已停用', 'neutral'],
+  unknown: ['待核实', 'warn'],
+};
+const changes = { enable: '启用', disable: '停用', install: '安装', update: '更新', remove: '移除', skip: '跳过' };
+const labels = {
+  'worktree-config': 'Git 工作树私有配置',
+  'git-hooks': '受管工作树 Git 钩子',
+  'requirement-clarification': '需求澄清',
+  'worktree-git-hooks': '受管 Git 钩子开关',
+  'agent-stop-guard': 'Agent 交卷自检',
+  'document-governance': '文档治理',
+  onboarding: '项目接入',
+  'github-access': 'GitHub 访问',
+  ci: '项目 CI',
+  'dependency-ci': '项目依赖',
+  cli: '全局 xieshu 命令',
+};
+const protectionSwitches = ['requirement-clarification', 'worktree-git-hooks', 'agent-stop-guard'];
+const agentNames = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const reasons = {
+  'not-installed': '尚未安装',
+  'managed-file-differs': '托管文件内容或权限有变化',
+  'unmanaged-file': '目标位置已有非托管文件或链接',
+  'other-entry-with-same-name': '其他位置已有同名入口',
+  'unmanaged-skill-directory': 'Skill 目录已有非托管内容',
+  'parent-not-directory': '上级路径不是普通目录',
+  'launcher-directory-not-on-path': '启动器目录尚未加入 PATH',
+  installed: '已安装',
+};
+const explain = (reason) => reasons[reason] ?? reason;
+const projectTarget = (repository) => ({ scope: 'project', repository });
+const sharedTarget = { scope: 'user' };
+const isShared = (item) => item.scope === 'user';
+const isRemote = (item) => item.scope === 'remote' || item.id === 'document-governance';
+const needsAttention = (item) => !isRemote(item) && !item.advisory && item.status !== 'pass';
+const referenceCount = ({ count }) => count + ' 个受管项目引用';
+
+function itemLabel(item) {
+  if (item.identity) return labels['git-hooks'] + ' · ' + (item.branch ?? item.identity);
+  const hook = /^(user-)?(clarification|stop)-hook-(claude|codex|antigravity)$/.exec(item.id);
+  if (hook) {
+    const [, user, kind, agent] = hook;
+    return (user ? '' : '仓级兼容 · ') + agentNames[agent] + (kind === 'stop' ? ' Stop Hook' : ' 澄清 Hook');
+  }
+  if (item.id.startsWith('skill-')) return agentNames[item.id.slice(6)] + ' xieshu-flow Skill';
+  return labels[item.id] ?? item.id;
+}
+
+function healthLabel(items) {
+  const notices = items.filter(needsAttention);
+  if (notices.some(item => item.status === 'conflict')) return ['注入存在冲突', 'fail'];
+  if (protectionSwitches.every(id => items.some(item => item.id === id && item.status === 'disabled')))
+    return ['项目防护开关已停用', 'neutral'];
+  const gaps = notices.filter(item => item.status !== 'unknown').length;
+  if (gaps) return ['注入待补齐（' + gaps + ' 项）', 'warn'];
+  if (notices.length) return ['注入有待核实项', 'warn'];
+  return ['注入完整', 'pass'];
+}
+
+export function injectionPanel({ request, add, badge, onChange }) {
+  const card = q('injection-card');
+  const dialog = q('injection-dialog');
+  const dialogTitle = q('injection-dialog-title');
+  const dialogStatus = q('injection-dialog-status');
+  const content = q('injection-dialog-content');
+  const actions = q('injection-dialog-actions');
+  const close = q('close-injection');
+  const refresh = q('refresh-injection');
+  const install = q('install-injection');
+  const uninstall = q('uninstall-injection');
+  const reports = new Map();
+  let repository;
+  let shared;
+  let sequence = 0;
+  let scanVersion = 0;
+  let view;
+
+  function items(list, entries, plan = false) {
+    list.replaceChildren();
+    for (const item of entries) {
+      const row = add(list, 'li', '', 'injection-item');
+      Object.assign(row.dataset, { item: item.id, scope: item.scope, status: item.status });
+      const description = add(row, 'div');
+      add(description, 'strong', itemLabel(item));
+      if (item.reason) add(description, 'p', explain(item.reason));
+      if (plan) add(description, 'p', item.change === 'skip'
+        ? '跳过 · ' + explain(item.skipReason)
+        : changes[item.change] ?? item.change);
+      if (item.key) add(description, 'code', item.key, 'check-meta');
+      if (item.path) add(description, 'code', item.path, 'check-meta');
+      if (item.conflictPath && item.conflictPath !== item.path)
+        add(description, 'code', item.conflictPath, 'check-meta');
+      if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);
+      badge(add(row, 'span'), statuses[item.status] ?? statuses.unknown);
+    }
+  }
+
+  function projectItems(snapshot) {
+    return snapshot.items.filter(item => !isShared(item) && !isRemote(item));
+  }
+
+  function projectHealth(repo) {
+    const record = reports.get(repo);
+    if (record?.error) return ['注入检查失败', 'warn'];
+    if (!record?.snapshot) return ['读取注入状态…', 'neutral'];
+    return healthLabel([...projectItems(record.snapshot), ...shared.items]);
+  }
+
+  function paintProject() {
+    card.hidden = !repository;
+    if (!repository) return;
+    const record = reports.get(repository);
+    const snapshot = record?.snapshot;
+    refresh.disabled = Boolean(record?.loading);
+    install.disabled = uninstall.disabled = !snapshot || Boolean(record.loading);
+    badge(q('injection-state'), projectHealth(repository));
+    q('injection-notice').textContent = record?.error ?? (record?.loading ? '正在读取注入状态…' : '');
+    q('injection-notice').dataset.state = record?.error ? 'error' : '';
+    q('injection-groups').hidden = !snapshot;
+    if (!snapshot) return;
+    const local = projectItems(snapshot);
+    q('local-injection-summary').textContent = local.length + ' 项';
+    q('shared-injection-summary').textContent = referenceCount(shared.dependencies);
+    items(q('local-injection-items'), local);
+    items(q('shared-injection-items'), shared.items);
+    items(q('remote-injection-items'), snapshot.items.filter(isRemote));
+  }
+
+  function observe(snapshot, revision = ++sequence) {
+    if (snapshot.repository) reports.set(snapshot.repository, { snapshot, revision });
+    if (!shared || revision >= shared.revision) {
+      shared = { items: snapshot.items.filter(isShared), dependencies: snapshot.sharedDependencies, revision };
+    }
+    onChange();
+  }
+
+  async function readProject(repo) {
+    const previous = reports.get(repo);
+    if (previous?.loading) return;
+    const pending = { snapshot: previous?.snapshot, loading: true, revision: ++sequence };
+    reports.set(repo, pending);
+    if (repo === repository) paintProject();
+    try {
+      const snapshot = await request({ action: 'injection-status', ...projectTarget(repo) });
+      if (reports.get(repo) === pending) observe(snapshot, pending.revision);
+    } catch (error) {
+      if (reports.get(repo) !== pending) return;
+      reports.set(repo, { error: error.message, revision: pending.revision });
+      onChange();
+    }
+  }
+
+  async function scan(repositories, preferred) {
+    const version = ++scanVersion;
+    const started = sequence;
+    const ordered = repositories.includes(preferred)
+      ? [preferred, ...repositories.filter(repo => repo !== preferred)]
+      : repositories;
+    for (const repo of ordered) {
+      if (scanVersion !== version) return;
+      if (reports.get(repo)?.revision > started) continue;
+      await readProject(repo);
+    }
+  }
+
+  function setNotice(message, error = false) {
+    dialogStatus.textContent = message;
+    dialogStatus.dataset.state = error ? 'error' : '';
+  }
+
+  function button(text, handler, primary = false) {
+    const control = add(actions, 'button', text, 'btn' + (primary ? ' primary' : ''));
+    control.type = 'button';
+    control.onclick = handler;
+    return control;
+  }
+
+  function openView(title, target) {
+    view = { target };
+    close.disabled = false;
+    dialogTitle.textContent = title;
+    q('injection-target').textContent = target.repository ?? '作用域 · 本机用户级共享底座';
+    content.replaceChildren();
+    actions.replaceChildren();
+    setNotice('');
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+    dialogTitle.focus();
+    return view;
+  }
+
+  const current = (pending) => dialog.open && view === pending;
+  const closeView = () => {
+    if (view?.applying) return;
+    view = undefined;
+    dialog.close();
+  };
+  close.onclick = closeView;
+  dialog.oncancel = (event) => {
+    if (view?.applying) event.preventDefault();
+    else view = undefined;
+  };
+
+  function dependencies(parent, projects) {
+    const list = add(parent, 'ul', '', 'injection-dependencies');
+    for (const dependency of projects)
+      add(list, 'li', [dependency.repository, ...dependency.reasons].filter(Boolean).join(' · '));
+  }
+
+  async function showShared() {
+    const pending = openView('本机共享底座', sharedTarget);
+    const revision = ++sequence;
+    setNotice('正在读取底座和共享引用…');
+    const reload = button('刷新检查', showShared);
+    reload.disabled = true;
+    try {
+      const snapshot = await request({ action: 'injection-status', ...sharedTarget });
+      if (!current(pending)) return;
+      observe(snapshot, revision);
+      setNotice(referenceCount(snapshot.sharedDependencies));
+      if (snapshot.sharedDependencies.count) dependencies(content, snapshot.sharedDependencies.projects);
+      items(add(content, 'ul', '', 'health injection-items'), snapshot.items);
+      button('预览卸载底座', () => void preview(sharedTarget, 'uninstall'));
+      button('预览注入底座', () => void preview(sharedTarget, 'install'), true);
+    } catch (error) {
+      if (current(pending)) setNotice(error.message, true);
+    } finally {
+      reload.disabled = false;
+    }
+  }
+
+  function groupedItems(parent, entries) {
+    for (const [heading, filter] of [
+      ['本项目本地防护', item => !isShared(item) && !isRemote(item)],
+      ['本机用户级共享底座', isShared],
+      ['接入、CI 与文档治理', isRemote],
+    ]) {
+      const group = entries.filter(filter);
+      if (!group.length) continue;
+      add(parent, 'h4', heading);
+      items(add(parent, 'ul', '', 'health injection-items'), group, true);
+    }
+  }
+
+  function backToShared(target) {
+    if (target.scope === 'user') button('返回共享底座', showShared);
+  }
+
+  async function preview(target, mode) {
+    if (target.repository && target.repository !== repository) return;
+    const removing = mode === 'uninstall';
+    const sharedScope = target.scope === 'user';
+    const operation = sharedScope ? (removing ? '卸载底座' : '注入底座') : (removing ? '卸载项目防护' : '项目注入');
+    const pending = openView(operation + '预览', target);
+    setNotice('正在生成预览…');
+    backToShared(target);
+    try {
+      const report = await request({ action: 'injection-plan', mode, ...target });
+      if (!current(pending)) return;
+      const proposed = report.items.filter(item => item.change !== 'skip');
+      const conflicts = report.items.filter(item => item.change === 'skip' && item.status === 'conflict');
+      const skipped = report.items.filter(item => item.change === 'skip' && item.status !== 'conflict');
+      const blocked = report.blockers.length > 0;
+      setNotice(blocked ? '当前计划无法执行。' : proposed.length ? proposed.length + ' 项拟变更。' : '没有需要变更的项目。', blocked);
+      if (blocked) dependencies(content, report.blockers);
+      add(content, 'p', referenceCount(report.sharedDependencies)
+        + (!sharedScope && removing ? '。项目卸载保留共享底座。' : '。'), 'subtle');
+      groupedItems(content, proposed);
+      if (conflicts.length) {
+        add(content, 'h3', '冲突（' + conflicts.length + ' 项）');
+        groupedItems(content, conflicts);
+      }
+      if (skipped.length) {
+        const details = add(content, 'details');
+        add(details, 'summary', '跳过项（' + skipped.length + ' 项）');
+        groupedItems(details, skipped);
+      }
+      const args = (sharedScope ? '--user' : target.repository) + (removing ? ' --uninstall' : '');
+      add(content, 'h3', '等价 CLI');
+      add(content, 'pre', 'npm run --silent project -- injection plan ' + args + '\n'
+        + 'npm run --silent project -- injection apply ' + args + ' --plan-id ' + report.planId, 'command');
+      if (blocked) button('重新预览', () => void preview(target, mode));
+      else button('确认' + operation, () => void applyPlan(pending, mode, report.planId), true);
+    } catch (error) {
+      if (!current(pending)) return;
+      setNotice('预览失败 · ' + error.message, true);
+      button('重新预览', () => void preview(target, mode));
+    }
+  }
+
+  async function applyPlan(pending, mode, planId) {
+    const { target } = pending;
+    if (!current(pending) || pending.applying || (target.repository && target.repository !== repository)) return;
+    pending.applying = true;
+    close.disabled = true;
+    actions.replaceChildren();
+    setNotice('正在执行已确认的计划…');
+    pending.receipt = true;
+    try {
+      const report = await request({ action: 'injection-apply', ...target, mode, planId, confirmed: true });
+      dialogTitle.textContent = '注入操作回执';
+      content.replaceChildren();
+      const failed = report.results.filter(item => item.status === 'failed').length;
+      const rejected = report.expired || report.blockers.length > 0;
+      if (rejected) {
+        setNotice(report.expired ? '预览已过期，未执行。请重新预览。' : '控制端已拒绝，未执行。', true);
+        dependencies(content, report.blockers);
+      } else {
+        const applied = report.results.length - failed;
+        setNotice(report.results.length
+          ? '已执行 ' + applied + ' 项' + (failed ? '，失败 ' + failed + ' 项。' : '。')
+          : '无需变更。', Boolean(failed));
+        const list = add(content, 'ul', '', 'health injection-items');
+        for (const result of report.results) {
+          const item = report.items.find(candidate => candidate.id === result.id);
+          const row = add(list, 'li', '', 'injection-item');
+          const description = add(row, 'div');
+          add(description, 'strong', changes[result.change] + ' · ' + itemLabel(item ?? result));
+          if (result.reason) add(description, 'p', explain(result.reason));
+          badge(add(row, 'span'), result.status === 'failed' ? ['失败', 'fail'] : ['已执行', 'pass']);
+        }
+      }
+      observe(report.readback);
+      add(content, 'p', '回读 · ' + referenceCount(report.readback.sharedDependencies), 'subtle');
+      if (target.repository) add(content, 'p', projectHealth(target.repository)[0], 'subtle');
+      else {
+        const details = add(content, 'details');
+        add(details, 'summary', '共享底座回读');
+        items(add(details, 'ul', '', 'health injection-items'), report.readback.items);
+      }
+      if ((rejected || failed) && (!target.repository || target.repository === repository))
+        button('重新预览', () => void preview(target, mode));
+    } catch (error) {
+      dialogTitle.textContent = '注入操作回执';
+      content.replaceChildren();
+      setNotice('未取得执行回执 · ' + error.message, true);
+      if (target.repository) await readProject(target.repository);
+      else {
+        const revision = ++sequence;
+        try {
+          const snapshot = await request({ action: 'injection-status', ...sharedTarget });
+          observe(snapshot, revision);
+          add(content, 'p', '回读 · ' + referenceCount(snapshot.sharedDependencies), 'subtle');
+        } catch (readError) {
+          add(content, 'p', '回读失败 · ' + readError.message, 'subtle');
+        }
+      }
+      if (!target.repository || target.repository === repository)
+        button('重新预览', () => void preview(target, mode));
+    } finally {
+      pending.applying = false;
+      close.disabled = false;
+      backToShared(target);
+      button('关闭', closeView);
+      dialog.scrollTop = 0;
+      dialogTitle.focus();
+    }
+  }
+
+  q('shared-injection').onclick = showShared;
+  refresh.onclick = () => void readProject(repository);
+  install.onclick = () => void preview(projectTarget(repository), 'install');
+  uninstall.onclick = () => void preview(projectTarget(repository), 'uninstall');
+
+  return {
+    scan,
+    observe,
+    attention(repo) {
+      const [label, tone] = projectHealth(repo);
+      return ['warn', 'fail'].includes(tone) || label === '项目防护开关已停用' ? label : '';
+    },
+    render(repo) {
+      repository = repo;
+      if (view?.target.repository && view.target.repository !== repo && !view.receipt) closeView();
+      if (repo && !reports.has(repo)) void readProject(repo);
+      else paintProject();
+    },
+  };
+}

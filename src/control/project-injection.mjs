@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../agents/native-orca.mjs';
@@ -117,6 +118,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
       const item = entry((user ? 'user-' : '') + type.id + '-' + agent, scope, hook.status, hook.reason, {
         path: hook.configPath, event: hook.event,
         repair: user ? '运行 injection plan / apply --user' : '核对仓级配置，缺失时由用户级 Hook 接管',
+        ...(!user && hook.status === 'missing' && {advisory: true}),
       });
       let reason = blocked;
       if (!user && !reason && hook.change !== 'none') {
@@ -161,7 +163,8 @@ function gitHealth(hook, extension) {
 }
 
 async function gitHookItems(project, source, {store, run, uninstall, blocked}) {
-  const unavailable = (reason, repair) => [planned(entry('git-hooks', 'worktree', 'unknown', reason, {repair}), 'skip', repair)];
+  const unavailable = (reason, repair, advisory = false) => [planned(
+    entry('git-hooks', 'worktree', 'unknown', reason, {repair, ...(advisory && {advisory})}), 'skip', repair)];
   if (!source.directory) return unavailable(source.reason, '在 Orca 核对已登记源仓及 Git origin');
   const {repository} = project.profile;
   const readOperation = id => store.operation(repository, id);
@@ -211,7 +214,7 @@ async function gitHookItems(project, source, {store, run, uninstall, blocked}) {
       out.push(planned(entry(key, 'worktree', state, error.message, fields), 'skip', error.message));
     }
   }
-  return out.length ? out : unavailable('当前没有可核对的受管工作树', '新受管工作树由派工入口挂载');
+  return out.length ? out : unavailable('当前没有可核对的受管工作树', '新受管工作树由派工入口挂载', true);
 }
 
 async function governanceItem(directory, readGovernance) {
@@ -228,7 +231,7 @@ async function governanceItem(directory, readGovernance) {
     }
   }
   const repair = '使用 project governance 预览，文档变更走 PR';
-  return planned(entry('document-governance', 'repository', status, reason, {repair}), 'skip', repair);
+  return planned(entry('document-governance', 'repository', status, reason, {advisory: true, repair}), 'skip', repair);
 }
 
 async function projectItems(project, context, source, blocked) {
@@ -287,26 +290,39 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
   items.push(...await sessionHookItems({...context, user: true, blocked: sharedReason}));
   items.push(...globalFiles(settings, uninstall, sharedReason));
-  return {scope: user ? 'user' : 'project', ...(project && {repository: project.profile.repository}), items, blockers, references};
+  return {scope: user ? 'user' : 'project',
+    ...(project && {repository: project.profile.repository, registration: project.onboardPlan}),
+    items, blockers, references};
 }
 
 function present(plan, action, uninstall) {
-  return {
+  const report = {
     scope: plan.scope,
     ...(plan.repository && {repository: plan.repository}),
     sharedDependencies: {count: plan.references.length, projects: plan.references},
     ...((action !== 'status') && {intent: uninstall ? 'uninstall' : 'install', blockers: plan.blockers}),
     items: plan.items.map(({item, change, reason}) => action === 'status' ? item : {...item, change, skipReason: change === 'skip' ? reason : undefined}),
   };
+  if (action !== 'status') {
+    // Changes to remote checks or PR-only governance do not invalidate a local operation.
+    const local = report.items.filter(item => item.scope !== 'remote' && item.id !== 'document-governance');
+    report.planId = createHash('sha256').update(JSON.stringify([
+      report.scope, report.repository, plan.registration, report.intent, report.blockers, local,
+    ])).digest('hex');
+  }
+  return report;
 }
 
 /** The status, planning and mutation paths project the same inventory. */
 export async function projectInjection(action, {
-  repository, user = false, uninstall = false, filename, snapshot, run = command, home,
+  repository, user = false, uninstall = false, planId, filename, snapshot, run = command, home,
   root = controlRoot, env = process.env, health = projectHealth, readWriters = listActiveWriters, readGovernance = readLocalDocumentGovernance,
 } = {}) {
   if (!['status', 'plan', 'apply'].includes(action) || Boolean(repository) === user ||
       action === 'status' && uninstall) throw new Error('请选择一个注入操作和作用域');
+  if (planId !== undefined && (action !== 'apply' || typeof planId !== 'string' || !/^[a-f0-9]{64}$/.test(planId))) {
+    throw new Error('请提供要确认的完整注入计划 ID');
+  }
   filename ??= await projectStorePath();
   const settings = {home, controlRoot: path.resolve(root), filename, env};
   const exists = existsSync(filename);
@@ -325,7 +341,9 @@ export async function projectInjection(action, {
     if (action !== 'apply') return present(await build({...context, observe: action === 'status'}), action, uninstall);
     const result = await store.transactionAsync(async () => {
       const plan = await build(context);
+      const report = present(plan, 'apply', uninstall);
       const results = [];
+      if (planId !== undefined && report.planId !== planId) return {...report, expired: true, results};
       if (!plan.blockers.length) {
         for (const item of plan.items) {
           if (!item.apply) continue;
@@ -339,8 +357,8 @@ export async function projectInjection(action, {
           }
         }
       }
-      return {...present(plan, 'apply', uninstall), results};
+      return {...report, results};
     });
-    return {...result, readback: present(await build({...context, observe: true}), 'status', false)};
+    return {...result, readback: present(await build({...context, uninstall: false, observe: true}), 'status', false)};
   } finally { store?.close(); }
 }

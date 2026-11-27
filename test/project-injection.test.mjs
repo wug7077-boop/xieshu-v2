@@ -86,6 +86,7 @@ test('default injection previews, applies and reads back all layers idempotently
   const before = await readFile(filename);
   const status = await injection('status');
   const plan = await injection('plan');
+  assert.match(plan.planId, /^[a-f0-9]{64}$/);
   assert.deepEqual(await readFile(filename), before, 'status and plan are read-only');
   assert.deepEqual(plan.items.map(({change, skipReason, ...state}) => state), status.items);
   assert.equal(item(status, 'ci').status, 'drifted');
@@ -96,7 +97,12 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(gitHook(plan).change, 'install');
   assert.equal(item(plan, 'clarification-hook-claude').change, 'skip');
   assert.equal(item(plan, 'document-governance').change, 'skip');
-  const applied = await injection('apply');
+  const wrongMode = await injection('apply', {uninstall: true, planId: plan.planId});
+  assert.equal(wrongMode.expired, true);
+  assert.deepEqual(wrongMode.results, []);
+  assert.equal(item(wrongMode.readback, 'worktree-config').status, 'missing');
+  const applied = await injection('apply', {planId: plan.planId});
+  assert.equal(applied.expired, undefined);
   assert.deepEqual(applied.results.filter(row => row.status === 'failed'), []);
   assert.equal(gitHook(applied.readback).status, 'pass');
   assert.equal(item(applied.readback, 'cli').status, 'pass');
@@ -125,8 +131,14 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual(userStatus.sharedDependencies, {count: 0, projects: []});
   assert.deepEqual(uninstalled.readback.sharedDependencies, userStatus.sharedDependencies);
   assert.deepEqual(await readFile(filename), referencesBefore);
-  assert.equal((await injection('plan', {user: true, uninstall: true})).blockers.length, 0);
+  const removal = await injection('plan', {user: true, uninstall: true});
+  assert.equal(removal.blockers.length, 0);
   assert.equal((await injection('apply')).readback.sharedDependencies.count, 1, 'reinject restores reference');
+  const staleRemoval = await injection('apply', {user: true, uninstall: true, planId: removal.planId});
+  assert.equal(staleRemoval.expired, true);
+  assert.deepEqual(staleRemoval.results, []);
+  assert.equal(staleRemoval.blockers[0].repository, repository);
+  assert.equal(item(staleRemoval.readback, 'cli').status, 'pass');
   await injection('apply', {uninstall: true});
   const sharedRemoval = await injection('apply', {user: true, uninstall: true});
   assert.deepEqual(sharedRemoval.blockers, []);
@@ -161,7 +173,14 @@ test('external Git hook paths stay in place and paused dependencies remain prote
   const gitDir = (await git(target, 'rev-parse', '--absolute-git-dir')).trim();
   const claim = {repository, gitDir, workspaceIdentity: tree.identity.key, workflowId: taskId, sliceId: 'delivery',
     operationId: 'writer-fixture', scopeDigest: 'a'.repeat(64)};
+  const removal = await injection('plan', {uninstall: true});
+  assert.deepEqual(removal.blockers, []);
   writer.acquire(claim);
+  const staleRemoval = await injection('apply', {uninstall: true, planId: removal.planId});
+  assert.equal(staleRemoval.expired, true);
+  assert.deepEqual(staleRemoval.results, []);
+  assert.match(staleRemoval.blockers[0].reasons[0], /writer claim/);
+  assert.equal(item(staleRemoval.readback, 'worktree-git-hooks').status, 'pass');
   assert.match((await injection('apply', {uninstall: true})).blockers[0].reasons[0], /writer claim/);
   writer.release(claim);
   await injection('apply', {uninstall: true});
@@ -214,6 +233,12 @@ test('project doctor and injection status expose the same manifest through the c
   };
   const status = await cli('injection', 'status', repository);
   assert.equal(status.code, 0);
+  const plan = await cli('injection', 'plan', repository);
+  const expired = await cli('injection', 'apply', repository, '--uninstall', '--plan-id', plan.result.planId);
+  assert.equal(expired.code, 1);
+  assert.equal(expired.result.expired, true);
+  assert.deepEqual(expired.result.results, []);
+  assert.deepEqual(expired.result.readback, status.result);
   const doctor = await cli('doctor', repository);
   assert.deepEqual(doctor.result.injection, status.result);
   assert.equal(item(doctor.result.injection, 'onboarding').status, 'pass');

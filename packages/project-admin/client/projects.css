@@ -32,6 +32,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 .repo[data-tone='pass'] .dot { color: var(--ok); }
 .repo[data-tone='warn'] .dot { color: var(--wait); }
 .repo[data-tone='fail'] .dot { color: var(--bad); }
+.repo-injection { display: block; margin-top: 2px; color: var(--wait); font-size: 11.5px; }
 .no-results { padding: 8px 12px; color: var(--muted); font-size: 12px; }
 .list-foot { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -117,6 +118,27 @@ dialog::backdrop { background: rgba(20, 44, 33, 0.42); }
 .plan-changes { margin: 12px 0; }
 .plan-changes summary { overflow-wrap: anywhere; }
 #operator-repository { overflow-wrap: anywhere; }
+
+.injection-card { margin-bottom: 14px; }
+.injection-card .header-name { margin-top: 0; }
+.injection-card .injection-notice { padding: 10px 14px; }
+.injection-notice:empty { display: none; }
+.injection-notice[data-state='error'] { color: var(--bad); }
+.injection-groups > details + details { border-top: 1px solid var(--line); }
+.injection-groups > details > summary { padding: 10px 14px; font-size: 13px; font-weight: 650; cursor: pointer; }
+.injection-groups > details[open] > summary { background: var(--soft); }
+.injection-groups summary .subtle { margin-left: 5px; font-weight: 400; }
+.injection-items { margin: 6px 0 12px; }
+.injection-item { overflow-wrap: anywhere; }
+.injection-item .check-meta { display: block; }
+.injection-item .check-meta + .check-meta { margin-top: 2px; }
+.injection-target { font-weight: 650; overflow-wrap: anywhere; }
+.injection-target + p { margin-top: 5px; }
+.injection-dialog-actions { position: sticky; bottom: 0; flex-wrap: wrap; background: var(--surface); }
+#injection-dialog-content h3, #injection-dialog-content summary { margin-top: 14px; font-size: 13px; }
+#injection-dialog-content h4 { margin-top: 10px; color: var(--muted); font-size: 12px; }
+#injection-dialog-content summary { cursor: pointer; font-weight: 650; }
+.injection-dependencies { margin: 6px 0 10px; padding-left: 20px; overflow-wrap: anywhere; }
 
 @media (max-width: 1240px) {
   .layout { grid-template-columns: 220px minmax(0, 1fr); }

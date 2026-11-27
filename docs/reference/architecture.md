@@ -67,7 +67,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 项目管理插件通过只读控制端命令从同一份项目登记取得仓库全名，并以同源 HTTP 接口供交付页筛选任务。交付页将名单与历史交付仓库合并，项目详情和管理操作沿用项目管理 API。流程插件管理由独立 DSH bundle `@xieshu-v2/flow-plugins` 提供，默认随主工作台 profile 装配并支持独立装卸，经受限控制端命令读写同一份共享 SQLite 中的流程插件启停状态，卸载时释放路由与导航且不改变已保存状态。[项目筛选接口](dsh-plugins.md#一个请求怎样走过工作台) · [流程插件装配](dsh-plugins.md#流程插件)
 
-项目注入清单由控制端 `project injection` 与 `project doctor` 共用。清单回读接入、CI、Git 配置、工作树钩子、仓级开关及用户级触发入口。本地告警不进入接入阻断条件。`injection apply` 在项目登记内重核在途任务与作用域，同时核对本机 writer claims，再调用原安装器。共享底座引用随项目开关和占用回读，卸载要求引用归零。全局启动器按当前 Git origin 解析登记，再调用原控制端入口，工单开工仍进入原 Temporal 工作流。派工本身仍只在工作树私有配置已启用时挂载 Git 钩子。 [项目注入清单](../../src/control/project-injection.mjs) · [操作说明](../../README.md#受管项目注入)
+项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单。清单回读接入、CI、Git 配置、工作树钩子、仓级开关及用户级触发入口。本地告警在「需关注」显示，接单状态沿用接入检查。页面提交经显式确认的计划 ID。`injection apply` 在项目登记的写事务中重建本地计划，复核作用域、在途任务、writer claims 与计划 ID，再调用原安装器。变化的计划返回拒绝回执与当前清单，供重新预览。项目卸载只处理该仓；独立的共享底座卸载要求引用归零，引用由项目开关及写入占用决定。全局启动器按当前 Git origin 解析登记，再调用原控制端入口，工单开工仍进入原 Temporal 工作流。派工本身仍只在工作树私有配置已启用时挂载 Git 钩子。 [项目注入清单](../../src/control/project-injection.mjs) · [操作说明](../../README.md#受管项目注入)
 
 ## 模块依赖约束
 

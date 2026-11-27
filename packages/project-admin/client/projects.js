@@ -1,3 +1,5 @@
+import { injectionPanel } from './injection.js';
+
 const q = (selector) => document.querySelector(selector);
 const phases = {
   installing: ['待验证', 'warn'],
@@ -94,12 +96,16 @@ async function request(body, endpoint = 'api/projects') {
 
 const repositoryOf = (row) => row.project.profile.repository;
 const scanEligible = (row) => row.project.state !== 'removed';
+const injectionEligible = (row) => ['active', 'paused'].includes(row.project.state);
 const blocking = (row) =>
   row.project.health?.checks.some(
     (check) => check.blocking !== false && check.status !== 'pass',
   );
 const ready = (row) =>
   row.project.state === 'active' && !row.stale && !blocking(row);
+const injection = injectionPanel({ request, add, badge, onChange: renderList });
+const injectionAlert = (row) => injectionEligible(row) && injection.attention(repositoryOf(row));
+const readyWithInjection = (row) => ready(row) && !injectionAlert(row);
 
 function phase(row) {
   if (row.project.state === 'active') {
@@ -116,8 +122,8 @@ function visibleRows() {
       repositoryOf(row).toLowerCase().includes(query) &&
       (filterMode === 'all' ||
         (filterMode === 'ready'
-          ? ready(row)
-          : scanEligible(row) && !ready(row))),
+          ? readyWithInjection(row)
+          : scanEligible(row) && !readyWithInjection(row))),
   );
 }
 
@@ -167,11 +173,15 @@ function renderList() {
     button.setAttribute('aria-label', repository);
     button.title = repository;
     const [label, tone] = phase(row);
+    const alert = injectionAlert(row);
     button.dataset.tone = tone;
     const [owner, name] = repository.split('/');
     item.querySelector('strong').textContent = name;
     item.querySelector('small span:last-child').textContent =
       label + ' · ' + owner;
+    const localStatus = item.querySelector('.repo-injection');
+    localStatus.hidden = !alert;
+    localStatus.textContent = alert || '';
     button.onclick = (event) => {
       selectRepository(repository);
       renderList();
@@ -183,6 +193,7 @@ function renderList() {
     if (focusedRepo === repository) button.focus({ preventScroll: true });
   }
   if (current) renderDetail(current);
+  injection.render(current && injectionEligible(current) ? repositoryOf(current) : undefined);
 }
 
 function renderHealth(project, stale) {
@@ -502,6 +513,7 @@ async function load() {
     q('#workspace').hidden = false;
     q('#new-project').hidden = false;
     announce('');
+    void injection.scan(rows.filter(injectionEligible).map(repositoryOf), selected);
     return true;
   } catch (error) {
     announce(error.message, 'error');
@@ -539,8 +551,9 @@ async function inspectProjects(repositories) {
         rows = rows.map((row) =>
           repositoryOf(row) === repository ? { ...row, ...next } : row,
         );
-        if (!ready(next)) needsAttention++;
-        renderList();
+        if (injectionEligible(next) && next.injection) injection.observe(next.injection);
+        else renderList();
+        if (!readyWithInjection(next)) needsAttention++;
       } catch {
         failed.push(repository);
       }
