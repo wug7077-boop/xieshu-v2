@@ -14,6 +14,7 @@ import { clarificationDisplayName, governanceDisplayName, initialDisplayName, is
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
+import { defaultGovernanceActivities } from '../src/control/governance-dispatch.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { delegationTreeNaming, namingReasonText, namingView, noteWorktreeBindings, recordNamingResult, recordTreeNaming,
   saveIssueTreeNaming, saveWorktreeName } from '../src/control/worktree-naming.mjs';
@@ -482,6 +483,14 @@ test('文档治理树：新建时按任务用途命名并落库，开关停用�
   assert.equal((await activities({ enableDisplayName: false }).createGovernanceWorkspace(second)).status, 'ok');
   assert.deepEqual([trees[1].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-1').state, store.worktreeName(REPOSITORY, 'wt2:governance-1').reason],
     ['治理-' + second.id.slice(-12), 'skipped', 'plugin-disabled']);
+});
+
+test('治理 Worker 的默认装配：未注入 Activity 时从登记库读命名开关，开关停用后仍可装配', async t => {
+  const { store, filename } = await registry(t);
+  const expected = Object.keys(governanceActivities());
+  assert.deepEqual(Object.keys(defaultGovernanceActivities(store)), expected);
+  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
+  assert.deepEqual(Object.keys(defaultGovernanceActivities(store)), expected);
 });
 
 // 真实的项目 CLI 进程、可执行的 Orca 替身与临时登记库：盘点、补名与续办都在隔离环境里办理。

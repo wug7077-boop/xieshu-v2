@@ -117,7 +117,7 @@ export async function runSlices(args, {issue} = {}) {
     }
     if (existing) await admit();
     // 切片沿用既有工作树：只记绑定，不改显示名；记录失败不影响任务。
-    await noteWorktreeBindings(configured.slices.map(slice => ({ repository: configured.request.repository,
+    await noteWorktreeBindings(configured.request.slices.map(slice => ({ repository: configured.request.repository,
       identity: slice.workspaceIdentity, kind: 'slice', operationKey: slice.operationId, label: `切片 ${slice.id} · ${workflowId}` })));
     console.log(JSON.stringify({workflowId, runId, repository: configured.request.repository, taskQueue,
       ...(issue !== undefined && {issue, issueRevision: configured.request.issueRevision})}));
