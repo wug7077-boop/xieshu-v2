@@ -134,6 +134,27 @@ export function createCommunicationServer(service, { delegations } = {}) {
         return send(200, read ? delegations.read(threadId, actor)
           : await delegations.dispatch(threadId, await readJson(req), actor));
       }
+      if (sub === 'observer' && service.observer && tail === undefined) {
+        onlyQuery(query, []);
+        if (requestId === 'inbox' || requestId === 'resume') {
+          if (grant.role !== 'agent') denied();
+          const actor = actorFor(grant, entry, 'observer');
+          if (requestId === 'inbox' && read) return send(200, service.observer.inbox(binding, actor));
+          if (requestId === 'resume' && method === 'POST') {
+            return send(200, service.observer.resume(binding, await readJson(req), actor));
+          }
+          throw methodNotAllowed(requestId === 'inbox' ? 'GET, HEAD' : 'POST');
+        }
+        if (!['operator', 'workbench'].includes(grant.role)) denied();
+        if (requestId === undefined && read) return send(200, await service.observer.read(binding));
+        if (requestId === 'config' && method === 'PUT') {
+          return send(200, await service.observer.configure(binding, await readJson(req)));
+        }
+        if (requestId === undefined || requestId === 'config') {
+          throw methodNotAllowed(requestId === 'config' ? 'PUT' : 'GET, HEAD');
+        }
+        throw notFound();
+      }
       if (sub === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, []);
@@ -162,7 +183,8 @@ export function createCommunicationServer(service, { delegations } = {}) {
         const sequence = Number(requestId);
         if (!/^[1-9]\d*$/u.test(requestId) || !Number.isSafeInteger(sequence)) throw notFound();
         if (tail === 'receipt') return send(200, service.receiveWorkerReport(threadId, sequence, await readJson(req), actor));
-        if (tail === 'notice') return send(200, service.notifyWorkerReport(threadId, sequence, await readJson(req), actor));
+        if (tail === 'notice') return send(200, service.notifyWorkerReport(threadId, sequence, await readJson(req), actor,
+          {observerReceipt: req.headers['x-xieshu-observer-receipt']}));
         throw notFound();
       }
 
@@ -181,7 +203,8 @@ export function createCommunicationServer(service, { delegations } = {}) {
       if (expected !== method) throw methodNotAllowed(expected);
       const actor = actorFor(grant,entry,action);
       const body = await readJson(req);
-      if (action === 'messages') return send(200, await service.message(threadId, body, actor));
+      if (action === 'messages') return send(200, await service.message(threadId, body, actor,
+        {observerReceipt: req.headers['x-xieshu-observer-receipt']}));
       if (action === 'input-requests') return send(200, await service.request(threadId, body, actor));
       if (action === 'answer') return send(200, await service.answer(threadId, requestId, body, actor));
       if (action === 'close') return send(200, await service.close(threadId, requestId, body, actor));
@@ -222,7 +245,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
   if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(base)) {
     throw new Error(`控制端沟通接口地址须为本机回环地址：${base}`);
   }
-  async function call(method, pathname, { body, actor, query, deadline = timeout } = {}) {
+  async function call(method, pathname, { body, actor, query, observerReceipt, deadline = timeout } = {}) {
     const search = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined)) : '';
     let response;
     try {
@@ -234,6 +257,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
           ...(token && { authorization:'Bearer ' + token }),
           ...(session && { 'x-xieshu-session':session }),
           ...(actor?.entry === 'main-agent' && { 'x-xieshu-entry':'main-agent' }),
+          ...(observerReceipt !== undefined && { 'x-xieshu-observer-receipt': observerReceipt }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
@@ -260,10 +284,13 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     workerReports: (id, delegation) => call('GET', thread(id) + '/worker-reports', {query: {delegation}}),
     collectWorkerReports: (id, body = {}) => call('POST', thread(id) + '/worker-reports', {body}),
     receiveWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/receipt`, {body}),
-    notifyWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/notice`, {body}),
+    notifyWorkerReport: (id, sequence, body, observerReceipt) =>
+      call('POST', thread(id) + `/worker-reports/${sequence}/notice`, {body, observerReceipt}),
     delegations: id => call('GET', thread(id) + '/delegations'),
     delegate: (id, body) => call('POST', thread(id) + '/delegations', { body, deadline: 195_000 }),
-    message: (id, body, actor) => call('POST', thread(id) + '/messages', { body, actor }),
+    observerInbox: id => call('GET', thread(id) + '/observer/inbox'),
+    resumeObservation: (id, operationKey) => call('POST', thread(id) + '/observer/resume', {body: {operationKey}}),
+    message: (id, body, actor, observerReceipt) => call('POST', thread(id) + '/messages', { body, actor, observerReceipt }),
     request: (id, body, actor) => call('POST', thread(id) + '/input-requests', { body, actor }),
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),
     close: (id, requestId, body, actor) => call('POST', thread(id) + `/input-requests/${requestId}/close`, { body, actor }),

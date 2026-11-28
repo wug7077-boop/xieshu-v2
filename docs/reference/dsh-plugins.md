@@ -89,6 +89,14 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 仓级开关 `issue-review` 管理普通工单的候选独立审查，原主会话经已有的委托接口指派和回读。真实交付页从子 Workflow 展示「等待独立审查」阶段。候选选择、原派发及结论由控制端保存，完整正文仅在原主会话的委托回执可见。DSH 宿主、双候选扩展和观察者均可停用，原登记 Run 和控制端沟通接口即可办理单候选独立审查。 [审查开关和操作](../how-to/operator-communication.md#候选独立审查)
 
+### 观察者情报
+
+`@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用工作台导航和任务对话的本机认证代理，仅提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。
+
+控制端沿已绑定会话的唯一 Orca 位置核对仓库与工作树。原会话在同仓项目主树提交草稿时，沿该主树枚举类型。工单工作树须与 Issue 对应。类型列表取自 `orca agent installed --worktree <selector> --json`。本机的只读运行支持 Codex 和 Claude，页面列出 Orca 返回的全部类型并标注当前可用性。缺少工作树、列表为空或读取失败时，页面仍回读已保存配置与历史。恢复和拟交付准备由沟通控制端调用，观察结果只进入原主会话的私有收件和情报页回看。
+
+验收运行 `npm run workbench -- --profile observer --dump-config` 与 `node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs`。隔离测试覆盖两种默认 profile 的入口、装卸、浏览和保存零触发、主树绑定、历史类型保留、两个调用点和无 Worker 工单。 [控制端操作和现场复测](../how-to/operator-communication.md#观察者核对)
+
 ### 文档治理
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。预览会列出接入项目缺失的共用规则。已有共用段出现差异时，派工简报附上本次规范，供 agent 核对差异并保留项目细则。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)

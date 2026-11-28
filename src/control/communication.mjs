@@ -53,7 +53,7 @@ const publicEvent = ({ content, ...event }) => event;
 const openRequestsOf = requests => requests.filter(request => request.state === 'open');
 
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
-export function communicationService(store, { now = () => new Date().toISOString(), storePath, run } = {}) {
+export function communicationService(store, { now = () => new Date().toISOString(), storePath, run, observer } = {}) {
   const channel = () => operatorInteractionChannel(store);
 
   function registered(repository) {
@@ -156,6 +156,11 @@ export function communicationService(store, { now = () => new Date().toISOString
     return event;
   }
 
+  function beforeDelivery(thread, actor, {operationKey, content, proposed, observerReceipt}) {
+    if (!thread.issue) return null;
+    return observer?.beforeDelivery(thread, {operationKey, actor, content, proposed, receiptId: observerReceipt});
+  }
+
   function recordWorkerReport(threadId, delegation, report, mail) {
     const {operationId, scope, owner, assignee, slot, round} = delegation;
     return store.transaction(() => {
@@ -213,6 +218,7 @@ export function communicationService(store, { now = () => new Date().toISOString
   }
 
   return {
+    observer,
     grant: key => store.communicationGrant(key),
     binding: id => threadFor(id),
     service() {
@@ -359,7 +365,7 @@ export function communicationService(store, { now = () => new Date().toISOString
       });
     },
 
-    notifyWorkerReport(threadId, sequence, input, actor) {
+    notifyWorkerReport(threadId, sequence, input, actor, {observerReceipt} = {}) {
       const content = normalizeWorkerNotice(input);
       return store.transaction(() => {
         const thread = threadFor(threadId);
@@ -371,6 +377,10 @@ export function communicationService(store, { now = () => new Date().toISOString
         const type = request ? 'input.requested' : 'message.recorded';
         const repeated = replay(thread, sender, operationKey, type, content);
         if (repeated) return repeated;
+        if (reason === 'issue-ready') {
+          const hold = beforeDelivery(thread, actor, {operationKey, content: [sequence, content], proposed: message, observerReceipt});
+          if (hold) return hold;
+        }
         if (request && store.communicationEvents(threadId).some(event => event.request?.decisionKey === operationKey)) {
           throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
         }
@@ -382,7 +392,7 @@ export function communicationService(store, { now = () => new Date().toISOString
       });
     },
 
-    message(threadId, input, actor) {
+    message(threadId, input, actor, {observerReceipt} = {}) {
       const content = normalizeMessage(input);
       const operationKey = validateOperationKey(input.operationKey);
       return store.transaction(() => {
@@ -405,6 +415,10 @@ export function communicationService(store, { now = () => new Date().toISOString
           if (!draft?.items.some(item => item.id === settled.draftItem)) {
             throw communicationError(422, 'draft-item-not-found', '提议修改的草稿条目不在所选版本');
           }
+        }
+        if (settled.delivery) {
+          const hold = beforeDelivery(thread, actor, {operationKey, content, proposed: settled, observerReceipt});
+          if (hold) return hold;
         }
         return receipt(append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled }));
       });
