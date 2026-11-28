@@ -40,6 +40,33 @@ PR #104 将批准的候选 `c724b43721799351be735d7aeb744f9816823686` 合入 `ma
 
 北京时间 09:25，正式工作台在 4328 加载合并版本，独立沟通接口运行在 4330。浏览器可选择全部 3 个登记仓库，工作台管控已开启，上线时各仓库均有 0 条已绑定对话。10 个工作台页面回读 HTTP 200，原有 5 项流程插件的开关状态一致。原 #23 调查批准的决定时间、来源、绑定和草稿与切换前一致。正式端口验收使用只读操作。[4328 验收记录](https://github.com/wug7077-boop/xieshu-v2/pull/104#issuecomment-7231679526)
 
+## 项目级 Git 钩子 · #124 · 本地候选 · 2026-11-29
+
+本单删除受管工作树 Git 钩子：流程插件 `worktree-git-hooks`、派工时的自动挂载、`precommit-worktree`、`precommit-smoke`、`worktree-config` 三个 CLI 命令，以及按树执行的 `precommit-gate`、`project-precommit`、`precommit-smoke`、`gate-health` 和门禁的 `staged-diff`、`block-direct-push` provider。替代它的是每个已登记项目在源仓 Git 公共目录安装的一套自包含 `pre-commit` 与 `pre-push`，只拦带任务绑定的受管任务树；提交时的 4 类规则与直推阻断不变。本节是本地候选的验收记录：候选尚未发布，真实项目的安装、在途工作树的过渡和 PR 合入另据原交付 Run。[工单 #124](https://github.com/wug7077-boop/xieshu-v2/issues/124) · [设计说明](../explanation/design/precommit-smoke.md)
+
+- **实现**：`src/control/project-git-hooks.mjs` 提供 `git-hooks status|install|uninstall`。安装把两个钩子、检查器 `src/agents/git-hook-check.mjs` 与它依赖的三个领域模块按原目录结构写入 `<源仓公共目录>/xieshu-v2/git-hooks/`，`core.hooksPath` 取该目录的绝对路径，放行令牌 `push-token` 为 `0600`；源仓有外部 hook、外部 `core.hooksPath`，或协枢目录里有非协枢文件时拒绝安装并保留原状。任务绑定只存在 writer claims 库：派工登记 claim 时随首次登记写入角色、建树基准与路径策略，只写一次；钩子与交卷自检按 Git 管理目录的指纹只读查活跃 claim，库忙时等 10 秒，仍忙则拒绝并提示重试。平台发布读源仓公共目录的令牌并经环境变量放行，`git push` 命令行不变。新增仓级流程插件 `project-git-hooks`，默认启用。交卷自检统一读 claim，`issue-delegation` 的角色与零提交拦截的建树基准从 claim 得出。工作树私有目录不再写钩子脚本、令牌、路径快照与 `config.worktree`；交卷自检的阻断计数和集成互斥锁保持原样。
+- **基线与检查**：进树基线 `a2cc539fcec251b25d4c9c7fea94d4112b194f04`。候选全量单测 514 项通过，架构检查 214 个模块、781 条依赖通过。
+- **门禁与注入**：门禁管理页只剩「交付检查」与「项目规则」两个视图，「项目规则」顶部提供刷新状态、安装或恢复、卸载，令牌内容不出现在页面与接口响应。门禁诊断只剩三条规则，分属交卷自检与发布前门禁两个时机。注入健康把项目级钩子列为一条仓级条目，状态取自同一份安装状态：目录缺失、内容与当前版本不符、令牌损坏或 `core.hooksPath` 漂移时报告 `missing` 或 `drifted`，不再有按树「Git 钩子」和「工作树私有配置」条目。
+- **文档**：[README](../../README.md)、[架构](../reference/architecture.md)、[DSH 插件](../reference/dsh-plugins.md)、[项目级 Git 钩子](../explanation/design/precommit-smoke.md)、[门禁诊断](../explanation/design/gate-diagnostics.md) 和[门禁夹具说明](../../test/fixtures/gate-runs/README.md) 六篇同步到新口径；`test/fixtures/gate-runs/` 的三个 V1 历史夹具保留，不重生成。
+
+| 验收项 | 本地结果 | 证据 |
+| --- | --- | --- |
+| AC1 | 安装后源仓公共目录下有自包含的 `pre-commit`、`pre-push` 与检查器，`core.hooksPath` 为该目录的绝对路径；重复安装幂等，令牌沿用并保持 `0600`。源仓有外部 hook 或外部 `core.hooksPath` 时拒绝安装并说明原因，原配置继续生效。卸载后移除 `core.hooksPath`、钩子目录与令牌，writer claims 库保留 | `test/project-git-hooks.test.mjs` 第 1–3、13 个用例；浏览器冒烟第 1–4 步 |
+| AC2 | 受管交付树里，严格白名单清单外的提交和带行尾空白、冲突标记的提交被阻断，HEAD 与暂存区不变；敏感路径提交输出结构化警告后放行；空暂存放行；同仓主检出不受影响。切片树按切片自己的白名单绑定，候选委托树随 claim 带绑定。没有绑定的存量 claim 与已释放的 claim 不受管 | `test/project-git-hooks.test.mjs` 第 4–8、12 个用例；`test/issue-delegation.test.mjs` 的 #124 用例；工单路径试验三场景；切片钩子试验 |
+| AC3 | 受管任务树内直接 `git push` 以非零退出被拒，远端零写入；平台发布读源仓公共目录的令牌经环境变量放行，命令行不变。令牌缺失时受控推送同样被拒且远端零写入，重新安装只补令牌 | `test/project-git-hooks.test.mjs` 第 9 个用例；`test/github-initial-publication.test.mjs`「受管任务树的首次推送凭令牌放行…」 |
+| AC4 | 绑定随首次登记写入且不改写；没有绑定的存量 claim 在同一操作续办时仍不受管；缺角色、建树基准或路径策略的绑定在登记前被拒。候选委托登记的角色、建树基准与严格白名单取自开工时固定的路径门禁，核对委托与审查树的 claim 不带绑定。交卷自检只读 claim，不读 `config.worktree`；无绑定的存量 claim 沿用角色推断并忽略遗留的私有配置 | `test/writer-claims.test.mjs` 后三个用例；`test/issue-delegation.test.mjs` 的 #124 用例；`test/stop-guard-hook.test.mjs`「confirmed writer claim is read-only…」「legacy claim without a binding…」 |
+| AC5 | 删除项在候选树里没有残留的可执行引用；全量单测 514 项通过，架构检查 214 个模块、781 条依赖通过；固定试验轮次 `2026-11-28T18-38-51-322Z-6154a2eb` 两侧通过、16 个场景一致 | `removed-grep.log`、`fulltest.log`、`architecture.log`、试验报告目录 |
+| AC6 | 页面只剩「交付检查」「项目规则」两个视图，「工作树 Hook」视图、提交前检查试验入口与旧接口不再提供；「项目规则」顶部的三个入口经真实浏览器完成安装、刷新与卸载，安装后卡片显示钩子目录与 `core.hooksPath` | `test/precommit-workbench-host.test.mjs` 第 1 个用例；浏览器冒烟 4 步、2 张截图 |
+| AC7 | 注入健康只有一条仓级「项目级 Git 钩子」条目，没有 `worktree-config` 与按树的 `git-hooks:*` 条目；未安装与卸载后报告 `missing`，源仓有外部 `core.hooksPath` 时报告 `conflict`，不改动原配置和外部钩子脚本 | `test/project-injection.test.mjs`；`test/project-git-hooks.test.mjs` 第 3 个用例 |
+| AC8 | 六篇文档同步；固定试验 16 个场景两侧一致。受影响的工单路径试验（普通工单、严格白名单、模式引入前的清单）与双切片试验改写后通过：派工登记的 claim 带角色、建树基准与路径策略，工作树私有目录没有协枢文件，直推被拒且远端零写入，越界与空白问题在本地被阻断，绕过后仍被发布门禁拒绝。V1 的原实例与反例保留在 `test/fixtures/gate-runs/` | 上列文档；`itk-ordinary`、`itk-strict`、`itk-legacy`、`slices-hooks` 四个试验目录 |
+
+- **流程对照**：固定流程对照轮次 `2026-11-28T18-38-51-322Z-6154a2eb`，基线 `a2cc539fcec251b25d4c9c7fea94d4112b194f04`、候选 `626b2a28facb70bbaf23ace26ac1382fd00182fd`，两侧均通过，16 个场景结果一致（`same`）。外部响应来自夹具，Orca 会话、GitHub 读写与建 PR 由测试适配器模拟；提交拦截、直推阻断和发布前门禁是实际执行的规则，没有真实 GitHub 写入。
+- **对照轮次的环境差异**：回放执行器的限时是 240 秒，基线一侧在通过的两轮里分别用了 155 秒和 184 秒。前两轮恰逢其它会话的固定试验与交付 Run 并行（6 核，1 分钟负载均值 17–33）：轮次 `2026-11-28T17-52-33-121Z-09e726da` 的候选侧和轮次 `2026-11-28T18-28-07-673Z-29b0ef75` 的基线侧各有一次回放执行器超时退出，被终止的一侧判为失败，另一侧全部通过。前者 `approved-ci-pending` 没有取到轨迹，其余 15 个场景一致；后者 16 个场景仍然一致。通过的一轮在其它试验结束后启动，基线一侧的回放执行器用了 184 秒，候选一侧 137 秒。
+- **驱动修正**：普通工单路径试验的驱动在基线上就失败：5dcd38c 把夹具的 CI 名改成「Fixture required CI」，断言没有同步。在基线快照上用基线自带的驱动复现了同一处失败，候选按夹具的实际语义修正断言，三个场景在候选上都通过。
+- **开发期间的事故**：发布夹具在进程内调用安装函数时，经会话环境里的真实 Orca CLI 解析源仓，把 `core.hooksPath` 和钩子目录写进了本机试点仓库 `~/xieshu-v2-pilot`。发现后先备份到 `/tmp/xs124-stray-pilot-hooks`，再按备份精确还原，只移除写入的那一个配置值和那个目录，claims 库没有触碰。此后夹具里的 Orca 调用一律改走替身的绝对路径，每次安装都断言钩子目录落在临时夹具内；收尾时核对试点仓库没有 `core.hooksPath`、没有非样例钩子。
+- **交卷时待验收的项目**：真实项目还没有安装项目级钩子。三个项目在 2026-11-28 只停用了旧开关，并卸载了 xieshu-v2 三棵遗留树的钩子。`--no-verify` 可以跳过本地检查，平台阻断仍由发布门禁兜底。源仓有外部 hook 的项目会停在冲突状态，需要操作员处置。
+- **证据位置**：`~/.local/state/xieshu/issue-124/final/` 下的 `fulltest.log`、`architecture.log`、`removed-grep.log`、`itk-ordinary`、`itk-strict`、`itk-legacy`、`slices-hooks` 四个试验目录、`claims-busy.json`、`browser-smoke.json` 与 `browser-1-missing.png`、`browser-2-installed.png`；固定试验报告在源仓 `.git/experiments/` 下以轮次 ID 命名的目录。浏览器冒烟在独立宿主、隔离登记与 Orca 替身上运行，控制端经真实 CLI 在临时 Git 夹具里安装与卸载。
+
 ## 主 Agent 与用户的沟通事件插件 · #102 · 本地候选 · 2026-11-28
 
 本节保存整合前 Claude 候选的历史证据。上述候选使用的按头声明身份、Hook 提前确认方案已在整合分支替换。实地试点和合入状态另据原交付 Run。
