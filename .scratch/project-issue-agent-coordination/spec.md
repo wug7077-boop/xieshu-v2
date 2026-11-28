@@ -31,6 +31,10 @@ Worker 只向本单主 Agent 报告。普通进展和单个候选的交卷状态
 
 例如双候选中 A 已交卷、B 仍在验证，只要没有触发上述条件，就只更新工单进展。若 B 受阻并影响已承诺的日期，由主 Agent 通知用户。同一报告重复投递不会重复通知。
 
+## Reviewer 的完整审查对象
+
+多候选时，主 Agent 先按同一组验收条件比较，再选出或整合出拟交付版本。默认只完整审查拟交付版本。若直接选中 A，Reviewer 的结论绑定 A 的完整 SHA；若由 A、B 整合出 C，则绑定 C 的完整 SHA。候选之间影响取舍的具体差异可以单独核对。换版后，旧结论保留其原 SHA，受影响的部分在新 SHA 上复核。
+
 ## 五条工单与依赖
 
 | 功能切片 | 前置 | 验收边界 |
@@ -38,7 +42,7 @@ Worker 只向本单主 Agent 报告。普通进展和单个候选的交卷状态
 | [#107 主 Agent 与用户沟通](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 可先行 | 用户议定方向，原主 Agent 提交草稿、绑定插件并经当前入口交付。无需先派成员。 |
 | [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 派 Worker 做候选前确认用户所选数量，默认单候选。各候选分别派工，重复办理返回原委托。 |
 | [#111 Worker 报告](https://github.com/wug7077-boop/xieshu-v2/issues/111) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 四种内部报告与产物可追到委托，仅由本单主 Agent 接收。 |
-| [#112 Reviewer 独立审查](https://github.com/wug7077-boop/xieshu-v2/issues/112) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 另一位受托成员独立审查完整候选 SHA，给出可核实的发现或无发现结论。可直接用已有候选验收。 |
+| [#112 Reviewer 独立审查](https://github.com/wug7077-boop/xieshu-v2/issues/112) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 另一位受托成员独立审查拟交付版本，给出绑定完整 SHA 的可核实发现或无发现结论。可直接用已有候选验收。 |
 | [#109 观察者](https://github.com/wug7077-boop/xieshu-v2/issues/109) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 只读工单状态与回执，将异常只交给本单主 Agent。可选装，其他四片均可独立于观察者交付。 |
 
 五项按功能拆单，同一主 Agent 对用户负责。派工完成后，报告和审查可并行。DSH 沿用已有工作台入口，沟通、内部委托、报告、审查意见、观察提示各有独立的验收结果。
