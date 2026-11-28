@@ -28,20 +28,17 @@ export function flowPluginsController(config) {
     ]);
   }
 
+  // 「调查详情」只回读清单和单份预览；批准由任务对话页提交给沟通控制端。
   function investigation(action, body) {
-    const fields = action === 'list' ? ['repository'] :
-      action === 'review' ? ['repository', 'decisionId'] : ['repository', 'decisionId', 'revision'];
+    const fields = action === 'list' ? ['repository'] : ['repository', 'decisionId'];
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
         Object.keys(body).length !== fields.length || fields.some(field => !Object.hasOwn(body, field))) {
-      badRequest('调查审批请求字段不完整或含未知字段');
+      badRequest('调查详情请求字段不完整或含未知字段');
     }
     const { repository, ...input } = body;
     validateRepository(repository);
     if (action !== 'list' && (typeof input.decisionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.decisionId))) {
       badRequest('调查决定 ID 不合法');
-    }
-    if (action === 'approve' && (typeof input.revision !== 'string' || !/^[a-f0-9]{64}$/.test(input.revision))) {
-      badRequest('批准调查需要使用已回读的版本');
     }
     return run(['clarification-review', action, repository], input);
   }

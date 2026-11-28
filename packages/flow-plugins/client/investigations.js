@@ -5,18 +5,18 @@ const list = byId('review-list');
 const empty = byId('review-empty');
 const details = byId('review-detail');
 const title = byId('review-title');
-const approve = byId('approve-investigation');
-const receipt = byId('review-receipt');
+const conversation = byId('review-conversation');
 const feedback = byId('review-feedback');
 const channelNotice = byId('review-channel');
 const labels = {pending: '待审批', approved: '已批准', stale: '已失效'};
+const dispatchLabels = {delivered: '已派发', 'pending-reconciliation': '待核对'};
+const approvalLabels = {'operator-workbench': '工作台', 'operator-main-agent': '任务主 Agent 会话'};
 let repository = '';
 let filter = 'pending';
 let previews = [];
 let current;
 let loading = 0;
 let opening = 0;
-let approving = false;
 
 function showFeedback(message = '', status) {
   feedback.textContent = message;
@@ -26,10 +26,11 @@ function showFeedback(message = '', status) {
 
 async function checkedJson(response) {
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || '调查审批暂不可用');
+  if (!response.ok) throw new Error(result.error || '调查详情暂不可用');
   return result;
 }
 
+// 详情页只回读；批准由任务对话页提交给沟通控制端。
 async function request(action, repo, data = {}) {
   return checkedJson(await fetch('api/investigations/' + action, {
     method: 'POST',
@@ -38,11 +39,25 @@ async function request(action, repo, data = {}) {
   }));
 }
 
+const timeOf = value => new Date(value).toLocaleString();
+
+// 回到所属任务对话；带审批卡序号时直接定位原审批事件。
+const conversationUrl = (repo, threadId, sequence) => '/xieshu/communication/?repository=' + encodeURIComponent(repo) +
+  '&thread=' + encodeURIComponent(threadId) + (sequence ? '#event-' + sequence : '');
+
 function rowStatus(status) {
   const badge = document.createElement('span');
   badge.className = 'pill review-' + status;
   badge.textContent = labels[status];
   return badge;
+}
+
+function link(label, href) {
+  const anchor = document.createElement('a');
+  anchor.className = 'btn sm';
+  anchor.textContent = label;
+  anchor.href = href;
+  return anchor;
 }
 
 function renderList() {
@@ -58,21 +73,25 @@ function renderList() {
     row.insertCell().textContent = preview.objective;
     row.insertCell().textContent = preview.topic;
     row.insertCell().append(rowStatus(preview.status));
+    row.insertCell().textContent = preview.dispatch ? dispatchLabels[preview.dispatch] ?? preview.dispatch : '未派发';
     const date = preview.decidedAt ?? preview.createdAt;
-    row.insertCell().textContent = date ? new Date(date).toLocaleString() : '—';
+    row.insertCell().textContent = date ? timeOf(date) : '—';
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn sm';
     button.textContent = '回读';
     button.setAttribute('aria-label', '回读 ' + preview.objective);
     button.addEventListener('click', () => openPreview(preview.decisionId));
-    row.insertCell().append(button);
+    const actions = row.insertCell();
+    actions.append(button);
+    if (preview.threadId) actions.append(link('任务对话', conversationUrl(repository, preview.threadId)));
   }
 }
 
 function bindingRows(element, values) {
   element.replaceChildren();
   for (const [label, value] of values) {
+    if (!value) continue;
     const term = document.createElement('dt');
     term.textContent = label;
     const description = document.createElement('dd');
@@ -81,8 +100,11 @@ function bindingRows(element, values) {
   }
 }
 
+const lines = values => values.filter(Boolean).join('\n');
+
 function renderPreview(preview) {
   const {binding, decisionId, revision, markdown, status, decidedAt, source, approvalChannel} = preview;
+  const {dispatch, operationKey, receipt, delivery, startError, findings, threadId, previewSequence} = preview;
   byId('review-state').replaceChildren(rowStatus(status));
   title.textContent = binding.scope.objective;
   bindingRows(byId('review-binding'), [
@@ -99,15 +121,25 @@ function renderPreview(preview) {
     ['目标树 HEAD', binding.target.head],
     ['调查会话', binding.agent + (binding.runId ? ' · ' + binding.runId : '')],
   ]);
+  const approver = approvalLabels[source?.type] ?? source?.type;
+  bindingRows(byId('review-receipts'), [
+    ['批准回执', status === 'approved' ? lines(['已批准于 ' + timeOf(decidedAt), approver]) + (previewSequence ? ' · 原审批事件 #' + previewSequence : '')
+      : status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '尚未批准。' + (approvalChannel === 'workbench'
+        ? '请在所属任务对话的审批卡上点「批准调查」。' : '请在任务主 Agent 会话确认。')],
+    ['派发回执', !dispatch ? '' : lines([
+      dispatchLabels[dispatch] ?? dispatch,
+      operationKey && '操作键 ' + operationKey,
+      delivery && 'Run ' + delivery.runId + ' · Task ' + delivery.taskId + ' · Dispatch ' + delivery.dispatchId,
+      receipt?.requestId && '原请求 ' + receipt.requestId,
+      startError,
+    ])],
+    ['调查结果', findings.length ? findings.map(finding => finding.path + (finding.returnToA ? '（边界有变，回到 A）' : '')).join('\n') : '尚无记录'],
+  ]);
   byId('review-draft').textContent = markdown;
   channelNotice.hidden = approvalChannel === 'workbench';
-  approve.hidden = status !== 'pending' || approvalChannel !== 'workbench';
-  approve.disabled = approving;
-  receipt.textContent = status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '';
-  if (status === 'approved') {
-    const who = source?.operator ? ' · ' + source.operator : '';
-    receipt.textContent = '已批准于 ' + new Date(decidedAt).toLocaleString() + who;
-  }
+  // 历史决定仍可回读；只有关联了任务对话的决定能回到原审批事件。
+  conversation.hidden = !threadId;
+  conversation.href = threadId ? conversationUrl(repository, threadId, previewSequence) : '#';
   details.hidden = false;
 }
 
@@ -136,6 +168,9 @@ async function openPreview(decisionId) {
   }
 }
 
+// 从任务对话的审批卡进来时带上 decision：清单读回后直接打开这份决定。
+const requestedDecision = new URLSearchParams(location.search).get('decision');
+
 async function loadQueue() {
   const attempt = ++loading;
   clearPreview();
@@ -143,7 +178,7 @@ async function loadQueue() {
   renderList();
   if (!repository) return;
   refresh.disabled = true;
-  showFeedback('正在读取审批清单…');
+  showFeedback('正在读取调查清单…');
   try {
     const [result, settings] = await Promise.all([
       request('list', repository),
@@ -155,6 +190,14 @@ async function loadQueue() {
       (b.decidedAt ?? b.createdAt ?? '').localeCompare(a.decidedAt ?? a.createdAt ?? ''));
     renderList();
     showFeedback();
+    const target = requestedDecision && previews.find(item => item.decisionId === requestedDecision);
+    if (target) {
+      if (filter !== 'all' && filter !== target.status) {
+        filter = target.status;
+        renderList();
+      }
+      await openPreview(target.decisionId);
+    }
   } catch (error) {
     if (attempt === loading) showFeedback(error.message, 'error');
   } finally {
@@ -166,6 +209,7 @@ repositoryPicker.addEventListener('change', () => {
   repository = repositoryPicker.value;
   const url = new URL(location.href);
   url.searchParams.set('repository', repository);
+  url.searchParams.delete('decision');
   history.replaceState(null, '', url);
   filter = 'pending';
   loadQueue();
@@ -178,38 +222,10 @@ document.querySelectorAll('[data-filter]').forEach(button => button.addEventList
   renderList();
 }));
 
-approve.addEventListener('click', async () => {
-  if (current?.status !== 'pending' || current.approvalChannel !== 'workbench' || approving) return;
-  const preview = current, repo = repository;
-  const {decisionId, revision} = preview;
-  approving = true;
-  approve.disabled = true;
-  try {
-    const result = await request('approve', repo, {decisionId, revision});
-    if (repo !== repository) return;
-    const row = previews.find(item => item.decisionId === decisionId);
-    if (row) Object.assign(row, {status: 'approved', decidedAt: result.decidedAt});
-    if (current === preview) {
-      Object.assign(preview, result, {status: 'approved'});
-      if (filter === 'pending') filter = 'approved';
-      renderPreview(preview);
-      showFeedback('已批准此版本，可由主会话按原决定派发。', 'ok');
-    }
-    renderList();
-  } catch (error) {
-    if (current === preview) {
-      clearPreview();
-      showFeedback(error.message + '。可刷新清单并重新回读。', 'error');
-    }
-  } finally {
-    approving = false;
-    approve.disabled = false;
-  }
-});
-
 try {
   const {repositories} = await checkedJson(await fetch('api/repositories'));
-  const requested = new URLSearchParams(location.search).get('repository');
+  const params = new URLSearchParams(location.search);
+  const requested = params.get('repository');
   repository = repositories.find(repo => repo === requested) ??
     repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? repositories[0] ?? '';
   for (const repo of repositories) repositoryPicker.add(new Option(repo, repo));

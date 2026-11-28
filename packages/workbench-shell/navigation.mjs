@@ -41,7 +41,7 @@ export const entries = {
   },
   investigations: {
     href: '/xieshu/flow-plugins/investigations',
-    label: '调查审批',
+    label: '调查详情',
     path: '<path d="M5 3h14v18H5zM8 8h8M8 12h8m-8 5 2 2 4-4"/>',
   },
   communication: {

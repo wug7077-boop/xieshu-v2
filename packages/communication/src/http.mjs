@@ -11,7 +11,7 @@ const assets = new Map([
   ['communication.js', ['communication.js', 'text/javascript']],
   ['communication.css', ['communication.css', 'text/css']],
 ]);
-// 页面只用到读进展、发消息和提交答复；绑定、提问与撤回由任务主会话经命令行办理。
+// 页面只用到读进展、发消息、提交答复和批准调查；绑定、提问与撤回由任务主会话经命令行办理。
 const routes = [
   ['GET', /^service$/],
   ['GET', /^threads$/],
@@ -19,6 +19,8 @@ const routes = [
   ['GET', /^threads\/[^/]+\/events$/],
   ['POST', /^threads\/[^/]+\/messages$/],
   ['PUT', /^threads\/[^/]+\/input-requests\/[^/]+\/answer$/],
+  // 批准后控制端沿原决定接续派发，按派发的时限等待它的回执。
+  ['POST', /^threads\/[^/]+\/investigation-approvals$/, 195_000],
 ];
 
 export function isControlEnd(api) {
@@ -52,7 +54,7 @@ export function createControlPage(origin, {api = DEFAULT_API, credentialFile = p
   const forward = async (req, res, route, search, json) => {
     const allowed = routes.find(([, pattern]) => pattern.test(route));
     if (!allowed) return json(404, { error: '路径不存在' });
-    const [method] = allowed;
+    const [method, , timeout = 10_000] = allowed;
     if ((req.method === 'HEAD' ? 'GET' : req.method) !== method) {
       res.setHeader('Allow', method);
       return json(405, { error: label + '接口不支持该请求方法' });
@@ -66,7 +68,7 @@ export function createControlPage(origin, {api = DEFAULT_API, credentialFile = p
       if (new URL(boundApi).origin !== control.origin) return json(503,{error:'工作台凭据对应其他控制端'});
       response = await fetch(control.origin + '/v1/' + route + search, {
         method, redirect:'error',
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(timeout),
         headers: { authorization:'Bearer ' + token, ...(write ? { 'content-type': 'application/json' } : {}) },
         body: write ? JSON.stringify(await readJson(req)) : undefined,
       });

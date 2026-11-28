@@ -5,6 +5,12 @@ import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
 import { operatorInteractionChannel } from './flow-plugins.mjs';
+import {
+  investigationState,
+  investigationThread,
+  recordInvestigationApproval,
+  recordInvestigationPreview,
+} from './investigation-events.mjs';
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
@@ -35,7 +41,7 @@ async function resolveTarget(ctx, identity) {
 }
 
 export async function previewInvestigation(ctx, input) {
-  const args = {runId: null, ...input};
+  const {thread: requested, ...args} = {runId: null, ...input};
   requireFields(args, ['decisionId', 'targetIdentity', 'codeBase', 'runId']);
   if (!identifier.test(args.decisionId) || typeof args.decisionId !== 'string' ||
       !sha.test(args.codeBase) || (args.runId !== null && !/^run_[a-zA-Z0-9_-]+$/.test(args.runId))) {
@@ -43,6 +49,11 @@ export async function previewInvestigation(ctx, input) {
   }
   await resolveTopic(ctx, currentTopic(ctx));
   const target = await resolveTarget(ctx, args.targetIdentity);
+  // 工作台管控开启时只在任务对话的审批卡上批准，没有所属对话就无处生成审批卡。
+  const bound = investigationThread(ctx.store, ctx.repository, {thread: requested, session: ctx.session});
+  if (!bound && operatorInteractionChannel(ctx.store) === 'workbench') {
+    throw new Error('工作台管控已开启，调查审批在任务对话的审批卡上办理。请先为当前任务绑定任务对话，再重新 preview');
+  }
   return transaction(ctx, () => {
     const {record, markdown} = reviewedDraft(ctx);
     const scope = validateInvestigationScope(record.draft);
@@ -60,9 +71,18 @@ export async function previewInvestigation(ctx, input) {
     const revision = textVersion(JSON.stringify(binding));
     const previous = ctx.store.investigationDecision(args.decisionId);
     if (previous && previous.revision !== revision) throw new Error('同一决定 ID 已绑定其他输入，请重新回读并使用新 ID');
-    const proposal = previous ?? {decisionId: args.decisionId, binding, revision, createdAt: new Date().toISOString()};
-    if (!previous) ctx.store.putInvestigationDecision(proposal);
+    // 已有对话的决定沿原对话办理；尚未关联的决定在这次回读时关联到所属任务对话。
+    if (bound && previous?.threadId && previous.threadId !== bound.threadId) {
+      throw new Error('该调查已关联其他任务对话，请沿原对话办理');
+    }
+    const proposal = previous ?? {decisionId: args.decisionId, binding, revision, createdAt: new Date().toISOString(),
+      ...(bound && {threadId: bound.threadId})};
+    if (!previous || (!previous.threadId && bound)) ctx.store.putInvestigationDecision(proposal);
+    // 新预览取代主题的旧预览：旧审批卡随之失效，不能再批准。
+    if (!previous?.source) ctx.store.putClarificationTopic({...record, previewDecisionId: args.decisionId});
+    const card = recordInvestigationPreview(ctx.store, proposal);
     return {decisionId: args.decisionId, binding, revision, markdown, approvalChannel: operatorInteractionChannel(ctx.store),
+      threadId: card?.threadId ?? null, previewSequence: card?.sequence ?? null,
       status: previous?.source ? 'released' : 'awaiting-release'};
   });
 }
@@ -87,10 +107,12 @@ export function checkCurrentBinding(ctx, decision) {
   return record;
 }
 
-function approvalState(ctx, {binding, source}) {
-  if (source) return 'approved';
+function approvalState(ctx, decision) {
+  // 登记库里的失效原因先判；再核对主题树上的草稿与固定对象。
+  const state = investigationState(ctx.store, decision);
+  if (state !== 'pending') return state;
+  const {binding} = decision;
   const topic = currentTopic(ctx);
-  if (!topic?.tree || topic.closure || topic.needsClarification || topic.epoch !== binding.epoch) return 'stale';
   try {
     const markdown = readTopicFile(topic.tree.path, binding.draft.path);
     verifyReadable(binding, markdown);
@@ -101,13 +123,17 @@ function approvalState(ctx, {binding, source}) {
   }
 }
 
+// 派发回执只读已落库的事实：有投递证据为已派发，已冻结意图而尚无证据为待核对。
+const dispatchState = decision => decision.delivery ? 'delivered' : decision.intent ? 'pending-reconciliation' : null;
+
 export function listInvestigationApprovals(ctx) {
   return ctx.store.investigationDecisions()
     .filter(({binding}) => binding.repository === ctx.repository)
     .map(decision => {
       const {decisionId, binding, createdAt, decidedAt} = decision;
       const status = approvalState({...ctx, topic: binding.topic}, decision);
-      return {decisionId, topic: binding.topic, objective: binding.scope.objective, status, createdAt, decidedAt};
+      return {decisionId, topic: binding.topic, objective: binding.scope.objective, status, createdAt, decidedAt,
+        threadId: decision.threadId ?? null, dispatch: dispatchState(decision)};
     });
 }
 
@@ -123,14 +149,20 @@ export async function reviewInvestigation(ctx, decisionId) {
     const {draft, topicTree} = binding;
     const markdown = topicGit(topicTree.path, ['cat-file', 'blob', draft.blob]);
     pinnedDraft(topicTree.path, draft.commit, draft.path, markdown);
+    const card = current.threadId && ctx.store.communicationEvents(current.threadId)
+      .find(event => event.investigation?.decisionId === decisionId);
     return {decisionId, binding, revision, status, markdown, approvalChannel: operatorInteractionChannel(ctx.store),
-      source: current.source, decidedAt: current.decidedAt};
+      source: current.source, decidedAt: current.decidedAt, threadId: current.threadId ?? null,
+      previewSequence: card?.sequence ?? null, dispatch: dispatchState(current), operationKey: current.intent?.operationKey,
+      receipt: current.receipt, delivery: current.delivery, ...(current.startError && {startError: current.startError}),
+      findings: (currentTopic(ctx)?.findings ?? [])
+        .filter(entry => entry.decisionId === decisionId).map(({path, evidenceLocation, returnToA}) => ({path, evidenceLocation, returnToA}))};
   });
 }
 
 export function investigationApprovalInstruction(store) {
   return operatorInteractionChannel(store) === 'workbench'
-    ? '请操作员在工作台「调查审批」回读并批准调查'
+    ? '请操作员在工作台「任务对话」的调查审批卡上点「批准调查」'
     : '请在主 Agent 会话明确批准整版调查，由主 Agent 记录';
 }
 
@@ -138,7 +170,7 @@ function checkApprovalChannel(store, channel) {
   if (operatorInteractionChannel(store) !== channel) throw new Error(investigationApprovalInstruction(store));
 }
 
-export async function approveInvestigation(ctx, input, channel) {
+export async function approveInvestigation(ctx, input, channel, actor = {role: 'user', entry: channel}) {
   requireFields(input, ['decisionId', 'revision']);
   const {decisionId, revision} = input;
   checkApprovalChannel(ctx.store, channel);
@@ -147,16 +179,20 @@ export async function approveInvestigation(ctx, input, channel) {
   if (!proposal.source) await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
     checkApprovalChannel(ctx.store, channel);
-    const current = decisionFor(ctx, decisionId);
+    let current = decisionFor(ctx, decisionId);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     let {source, decidedAt} = current;
     if (!source) {
+      if (investigationState(ctx.store, current) !== 'pending') throw new Error('调查预览已失效，请回 A 重新回读整版');
       const topic = checkCurrentBinding(ctx, current);
       source = {type: 'operator-' + channel};
       decidedAt = new Date().toISOString();
-      ctx.store.putInvestigationDecision({...current, source, decidedAt});
+      current = {...current, source, decidedAt};
+      ctx.store.putInvestigationDecision(current);
       ctx.store.putClarificationTopic({...topic, activeDecisionId: decisionId});
     }
+    // 真实批准关联回所属任务对话的审批卡；已批准的重试取回原回执事件。
+    recordInvestigationApproval(ctx.store, current, actor);
     return {decisionId, revision, source, decidedAt};
   });
 }

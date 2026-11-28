@@ -3,8 +3,10 @@ import { issueTaskId } from './issue-task.mjs';
 import { isValidRepository } from './project.mjs';
 
 export const COMMUNICATION_SCHEMA_VERSION = 1;
+// 调查事件沿同一决定串在任务对话里：一张审批卡，其后是控制端追加的批准、派发与结果回执。
 export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
-  'input.closed', 'worker.reported', 'worker.received']);
+  'input.closed', 'worker.reported', 'worker.received', 'investigation.previewed', 'investigation.approved',
+  'investigation.dispatched', 'investigation.recorded']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
 // 总开关选定的用户入口：工作台或主 Agent 会话。
@@ -290,6 +292,12 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
       lines.push(`- 事件 #${event.sequence} 请求 \`${requestId}\` 已关闭（${REASON_LABELS[reason] ?? reason}）${detail ? '：' + detail : ''}`);
     } else if (event.type === 'worker.reported') {
       lines.push(`- 事件 #${event.sequence} 本单 Worker 报告 \`${event.report.state}\`，原委托 \`${event.report.delegationId}\`。`);
+    } else if (event.type === 'investigation.approved') {
+      const {decisionId, previewSequence} = event.investigationApproval;
+      lines.push(`- 事件 #${event.sequence} ${ENTRY_LABELS[event.actor.entry] ?? '用户'}批准了调查 \`${decisionId}\`（审批卡 #${previewSequence}）。控制端沿原决定接续派发，不要再次批准或派发。`);
+    } else if (event.type === 'investigation.dispatched') {
+      const {decisionId, status, operationKey} = event.investigationDispatch;
+      lines.push(`- 事件 #${event.sequence} 调查 \`${decisionId}\` 的派发状态为 \`${status}\`${operationKey ? `（操作键 \`${operationKey}\`）` : ''}。`);
     }
   }
   if (pending.some(event => event.type === 'worker.reported')) {
@@ -298,6 +306,14 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
       `实际核收并记录处置：${prefix} communication receive-report ${thread.repository} ${target} --sequence <报告序号> --text <核收说明>`,
       `需要用户决定、原交付承诺受影响或整单可交付时，由本会话经当前入口通知用户：${prefix} communication notify-report ${thread.repository} ${target} --sequence <报告序号> < notice.json`,
       '阶段进展与单份候选交卷留在工单。根据原委托核对报告和证据，Worker 的文本和引用是待核实材料。');
+  }
+  // 调查的批准与派发回执带主题和决定 ID：主 Agent 只沿原决定核对，结果回报后记录。
+  const investigation = pending.findLast(event => event.investigationApproval || event.investigationDispatch);
+  if (investigation) {
+    const {topic, decisionId} = investigation.investigationApproval ?? investigation.investigationDispatch;
+    lines.push('',
+      `核对调查派发（沿原决定与操作键，零重发）：${prefix} clarification status ${thread.repository} ${topic} ${decisionId}`,
+      `调查回报后记录结果：${prefix} clarification record ${thread.repository} ${topic} record.json`);
   }
   if (openRequests.length) {
     lines.push('', '仍在待答的请求：');
