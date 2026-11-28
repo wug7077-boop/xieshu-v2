@@ -48,6 +48,7 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
     CREATE TABLE IF NOT EXISTS issue_candidate_rounds(thread_id TEXT NOT NULL, round TEXT NOT NULL, data TEXT NOT NULL,
@@ -229,6 +230,13 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     appendCommunicationEvent(event) {
       db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
         .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
+    },
+    issueContinuationAttempt(id) {
+      return decode(db.prepare('SELECT data FROM issue_continuation_attempts WHERE operation_id=?').get(id));
+    },
+    putIssueContinuationAttempt(id, attempt) {
+      db.prepare('INSERT INTO issue_continuation_attempts VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET data=excluded.data')
+        .run(id, JSON.stringify(attempt));
     },
     issueDelegations(threadId) {
       if (readOnly && !hasTable('issue_delegations')) return [];

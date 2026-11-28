@@ -305,6 +305,27 @@ XIESHU_ISSUE_REVIEW_TRIAL=late TEMPORAL_CLI=/path/to/temporal \
 
 待审和恢复走实际工单登记、派工 Update、SQLite 收件和子 Workflow。Orca 与 GitHub 的外部响应使用隔离夹具，Git 操作用临时 bare 仓库。两轮分别覆盖必审换版、CI 期间停用和 CI 期间补约必审。可在 `issue-review.json` 查阅原委托、结论及待审原因，并在 `delivery-history.json` 核对原 PR 的检查和审批阶段。
 
+## 工单主会话自动续办
+
+在可信控制树启动任务 Worker 和沟通接口，再把工单线程与原 Orca 结构化主会话绑定并授予原会话凭据。续办首版按工单登记，使用现有原会话绑定。普通工单沿 `npm run task -- --issue <编号> <项目清单>` 的在办登记接入。只有协调职责的父单在同一仓库登记键上使用 `npm run task -- --coordinate <父单编号> <项目清单>`，登记后等待续办计划。父单在自己的 Worker 上等待指定子 Run，子 Run 可以先结束。
+
+操作端带 `XIESHU_OPERATOR_CREDENTIAL` 登记计划并回读。普通工单可按 `candidate`、`ci-passed` 或 `ci-failed` 登记对当前候选的工作。以下用法将独立验收放在 CI 通过后，任务对话仍可按同一入口触发答复续办。
+
+```sh
+npm run project -- communication continuation-register owner/repo --issue 81 <<'JSON'
+{"steps":[{"id":"review","when":"ci-passed","next":"独立核对本 PR 的当前候选并记录结果"}],"replies":true}
+JSON
+npm run project -- communication continuation owner/repo --issue 81 --role operator
+```
+
+父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。只读核对用 `action: "verify"`。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
+
+`replies` 默认为 `true`。接入时尚未回答的请求和接入后提交的请求可被续办。只验证答复链路可以登记 `{"replies":true}`。工作台管控切换后仍回读已保存的同一答复。
+
+主会话收到唤醒后，按邮件中的命令读 `continuation`，核对本单 Run、待办、原证据和等待原因。逐项用 `continuation-claim --item <待办 ID>` 认领。返回已认领时，按原 `operationKey` 查实际业务回执，再决定是否还有动作待办。处理答复时先按任务对话 `read`，用 `ack --sequence <原答复序号>` 确认已读。随后用 `message --operation-key <认领键> --text <实际结果或具体阻塞>` 回传，处理答复时加 `--reply-to <原答复序号>`。将返回的结果事件序号交给 `continuation-result --item <待办 ID> --operation-key <认领键> --sequence <结果事件序号> --outcome completed|blocked`。投递、认领与业务结果分开回读。
+
+操作端可用 `continuation-mode --mode paused|active|closed` 办理暂停、恢复、结项。会话不可达时保留原绑定，恢复可核对的同一 Orca 会话后继续观察。Worker 重启时沿原命令、项目登记库和 Temporal 地址恢复。投递回执不明时保持原唤醒键供核对，原会话恢复后可沿该待办人工认领。工作台关闭时，已保存的答复仍由 Worker 处理。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
+
 ## 观察者核对
 
 在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex 或 Claude 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `communication serve` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。

@@ -17,8 +17,8 @@ export function configuredAgent() {
   return value;
 }
 
-export async function command(program, args, cwd, { timeout = 90_000 } = {}) {
-  const env = {...process.env};
+export async function command(program, args, cwd, { timeout = 90_000, environment = process.env } = {}) {
+  const env = {...environment};
   if (program === 'git') {
     delete env.GIT_DIR;
     delete env.GIT_COMMON_DIR;
@@ -32,6 +32,7 @@ export async function command(program, args, cwd, { timeout = 90_000 } = {}) {
 function nativeFailure(envelope, args) {
   const detail = envelope?.error;
   const error = new Error(detail?.message || 'Orca 未返回有效回执');
+  if (/^[a-z][a-z0-9_]*$/.test(detail?.code ?? '')) error.nativeCode = detail.code;
   const data = detail?.data;
   const operationId = data?.operationId;
   if (typeof operationId === 'string' && operationId) error.operationId = operationId;
@@ -40,6 +41,9 @@ function nativeFailure(envelope, args) {
     // Transport errors and failed launches expose their original lookup keys in different envelopes.
     const result = envelope?.result;
     recovery.push({requestId: data?.orchestrationRequestId}, result, result?.receipt, result?.mutation);
+  }
+  if (args[0] === 'orchestration' && args[1] === 'send') {
+    recovery.push({requestId: data?.orchestrationRequestId}, envelope?.result?.mutation);
   }
   const receipt = {};
   for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {

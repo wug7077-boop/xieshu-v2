@@ -1,0 +1,326 @@
+// TEMPORAL_CLI=/path/to/temporal node test/integration/issue-continuation.mjs [evidence.json]
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { Client, Connection } from '@temporalio/client';
+import { NativeConnection, Worker, bundleWorkflowCode } from '@temporalio/worker';
+import { communicationService } from '../../src/control/communication.mjs';
+import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
+import { grantAccess, machineCredential } from '../../src/control/communication-access.mjs';
+import { runCommunicationHook } from '../../src/control/communication-hook.mjs';
+import { issueContinuationActivities } from '../../src/control/issue-continuation-activities.mjs';
+import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
+import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
+import { openProjectStore } from '../../src/control/project-store.mjs';
+import { WORKBENCH_CONTROL } from '../../src/control/flow-plugins.mjs';
+import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { projectDigest } from '../../src/domain/project.mjs';
+
+const repository = 'example/continuation-trial';
+const profile = { repository, baseBranch: 'main', workflow: 'check.yml', job: 'test', allowedPaths: ['README.md'] };
+const baseSha = '1'.repeat(40);
+const first = '2'.repeat(40);
+const second = '3'.repeat(40);
+const mergeSha = '4'.repeat(40);
+const pr = 82;
+const root = await mkdtemp(path.join(tmpdir(), 'xieshu-continuation-'));
+const filename = path.join(root, 'registry.sqlite');
+const credentialEnv = { XIESHU_COMMUNICATION_HOME: path.join(root, 'credentials') };
+const workerRuns = new Set();
+const sessions = new Map();
+const sends = [];
+const summary = {};
+let connection, native, listening, store, server;
+const reduceStatus = status => ({ mode: status.mode, registration: status.registration, wakes: status.wakes, items: status.items });
+
+async function until(label, check, timeout = 45_000) {
+  const deadline = Date.now() + timeout;
+  let last;
+  while (Date.now() < deadline) {
+    try { last = await check(); }
+    catch (error) { last = error; }
+    if (last && !(last instanceof Error)) return last;
+    await delay(150);
+  }
+  throw new Error('等待 ' + label + ' 超时', { cause: last instanceof Error ? last : undefined });
+}
+
+function startWorker(worker) {
+  const run = { worker, stopped: worker.run() };
+  workerRuns.add(run);
+  return async () => {
+    worker.shutdown();
+    await run.stopped;
+    workerRuns.delete(run);
+  };
+}
+
+const orca = {
+  async locate(_repository, sessionId, expectedIdentity) {
+    const session = sessions.get(sessionId);
+    if (!session || session.state === 'unavailable' || (expectedIdentity && expectedIdentity !== session.identity)) {
+      return { state: 'unavailable', reason: '原 Orca 结构化会话不可达' };
+    }
+    return { state: session.state, workspaceIdentity: session.identity };
+  },
+  async send(sessionId, mail) {
+    const receipt = { sessionId, subject: mail.subject, messageId: 'msg_' + randomUUID() };
+    sends.push(receipt);
+    if (sessions.get(sessionId).loseReceipt) throw new Error('native response lost after delivery');
+    return receipt;
+  },
+  async receipt(sessionId, mail, attempt) {
+    if (!sessions.get(sessionId).mailVisible) return { messageId: attempt.messageId };
+    const recorded = sends.find(sent => sent.sessionId === sessionId && sent.subject === mail.subject);
+    return recorded ? { messageId: recorded.messageId, observed: true } : {};
+  },
+};
+
+try {
+  const socket = createServer().listen(0, '127.0.0.1');
+  await once(socket, 'listening');
+  const port = socket.address().port;
+  await new Promise(resolve => socket.close(resolve));
+  const address = '127.0.0.1:' + port;
+  server = spawn(process.env.TEMPORAL_CLI ?? 'temporal', ['server', 'start-dev', '--port', String(port), '--headless'], { stdio: 'ignore' });
+  server.on('error', error => console.error(error.message));
+  connection = await until('隔离 Temporal 启动', () => Connection.connect({ address, connectTimeout: '400ms' }));
+  native = await NativeConnection.connect({ address });
+  const client = new Client({ connection });
+  const bundle = workflow => bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL('../../src/engine/' + workflow, import.meta.url)) });
+  const [intakeBundle, deliveryBundle] = await Promise.all([bundle('issue-intake.ts'), bundle('auto-workflow.ts')]);
+  store = openProjectStore(filename);
+  store.put({ profile, state: 'active', onboardPlan: 'continuation-fixture', repositoryId: 81, workflowBlob: baseSha });
+  store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
+  const communication = communicationService(store);
+  listening = await listenCommunication(communication, { port: 0, continuation: issueContinuationClient(store) });
+  const api = listening.url;
+  function credential(role, session, threadId, issue) {
+    grantAccess(store, { role, repository, session, threadId, issue, api, env: credentialEnv });
+    const { token } = machineCredential(role, session, credentialEnv);
+    return communicationClient(api, { token, session });
+  }
+  const operator = credential('operator');
+  const user = credential('workbench');
+  const userActor = { role: 'user', entry: 'workbench' };
+  async function setup(issue, coordinationOnly = false) {
+    const id = issueTaskId(repository, issue);
+    const session = { id: randomUUID(), state: 'busy', identity: 'workspace-' + issue, mailVisible: true };
+    sessions.set(session.id, session);
+    communication.bind({ repository, issue, session: session.id });
+    const agent = credential('agent', session.id, id, issue);
+    const actor = { role: 'agent', session: session.id };
+    const registration = await registerIssueTask(client, { workflowId: id, repository, issue, baseBranch: 'main',
+      profileDigest: projectDigest(profile), ...(coordinationOnly && { coordinationOnly: true }) }, profile,
+    { filename, address, health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }) });
+    const input = { workflowId: id, repository, issue, baseBranch: 'main', branch: 'fake-' + issue,
+      workspaceIdentity: 'fixture-delivery', sessionId: randomUUID(), baseSha };
+    const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue, workflowBundle: intakeBundle,
+      activities: {
+        planIssueWorkspace: async () => ({ operationId: id }),
+        launchIssueWorkspace: async () => ({ status: 'bound', binding: { input, receipt: {} } }),
+        ...issueContinuationActivities({ request: registration.request, runId: registration.runId, client, filename, address, orca }),
+      } });
+    const stop = startWorker(instance);
+    return { id, session, agent, actor, registration, stop };
+  }
+  const work = await setup(81);
+  let candidate, check = 'pending', preReview = true;
+  const writes = [];
+  const deliveryWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + work.id, workflowBundle: deliveryBundle,
+    activities: {
+      readCandidate: async (_input, previous) => candidate && candidate !== previous ? {
+        sha: candidate, reportId: 'report-' + candidate, ...(preReview && { review: { status: 'awaiting-review' } }),
+      } : null,
+      pushInitialCandidate: async (_input, sha) => ({ head: sha }),
+      publishCandidate: async (_input, sha) => ({ pr, head: sha }),
+      inspectCandidate: async (_input, _pr, sha) => ({ status: check, head: sha, checkUrl: 'https://example.test/ci/' + sha }),
+      sendFeedback: async () => ({ messageId: 'msg_repair' }),
+      readIssueReview: async () => null,
+      mergeCandidate: async (input, number, sha) => { writes.push({ number, sha, decision: input.approval }); return { mergeSha }; },
+    },
+  });
+  startWorker(deliveryWorker);
+  const childRunId = await until('原交付子 Run', async () => (await work.registration.handle.query('issueStatus')).childRunId);
+  const child = client.workflow.getHandle(work.id, childRunId);
+  const enroll = (task, body) => operator.changeContinuation(task.id, 'register', body);
+  const mode = (task, state) => operator.changeContinuation(task.id, 'mode', { mode: state });
+  const state = task => operator.continuation(task.id);
+  const waitFor = (task, label, predicate) => until(label, async () => {
+    const current = await state(task);
+    return predicate(current) ? current : null;
+  });
+  const regulate = {
+    steps: [
+      { id: 'accept', when: 'ci-passed', next: '独立验收该 PR 上的候选并返回结果' },
+      { id: 'failed', when: 'ci-failed', next: '核对该候选的 CI 失败证据' },
+    ],
+  };
+  assert.equal((await enroll(work, regulate)).status, 'registered');
+  assert.equal((await enroll(work, regulate)).registration.intakeRunId, work.registration.runId);
+  await assert.rejects(() => work.agent.changeContinuation(work.id, 'mode', { mode: 'closed' }), { status: 403 });
+
+  work.session.state = 'idle';
+  candidate = first;
+  const beforePublication = await until('待独立审查的原候选可回读', async () => {
+    const view = await child.query('continuationEvidence');
+    return view.phase === 'awaiting-review' && view;
+  });
+  assert.equal(beforePublication.sha, first);
+  assert.equal(beforePublication.reportId, 'report-' + first);
+  assert.equal(beforePublication.pr, null);
+  preReview = false;
+  await waitFor(work, '原候选 CI 尚未结束',
+    status => status.items.some(item => item.evidence.sha === first && item.reason?.includes('CI')));
+  assert.deepEqual(sends, []);
+  assert.equal(writes.length, 0);
+
+  const openRequest = (task, key, option) => task.agent.request(task.id, {
+    operationKey: key, kind: 'choice', question: key, options: [option, '暂缓'],
+  }, task.actor);
+  const answer = (task, request, key, option) => user.answer(task.id, request.request.requestId,
+    { operationKey: key, answer: { option } }, userActor);
+
+  const settlement = async (task, item, { outcome = 'completed', text = '已核验原回执' } = {}) => {
+    const claims = await Promise.all([1, 2].map(() => task.agent.changeContinuation(task.id, 'claim', { id: item.id })));
+    assert.deepEqual(claims.map(result => result.status).sort(), ['already-claimed', 'claimed']);
+    const { operationKey, answerSequence } = claims[0].claim;
+    assert.equal(operationKey, claims[1].claim.operationKey);
+    if (answerSequence) await task.agent.confirmRead(task.id, answerSequence, task.actor);
+    const body = { operationKey, text, ...(answerSequence && { replyTo: answerSequence }) };
+    const business = await task.agent.message(task.id, body, task.actor);
+    assert.equal((await task.agent.message(task.id, body, task.actor)).sequence, business.sequence);
+    const finish = { id: item.id, operationKey, sequence: business.sequence, outcome };
+    const settled = await task.agent.changeContinuation(task.id, 'result', finish);
+    assert.equal(settled.status, 'settled');
+    assert.deepEqual(await task.agent.changeContinuation(task.id, 'result', finish), settled);
+    return settled.result;
+  };
+
+  // Pause before a failing check, then replace the failed candidate under the original PR.
+  await mode(work, 'paused');
+  check = 'failed';
+  await until('首候选进入返修', async () => (await child.query('state')).phase === 'awaiting-repair-candidate', 25_000);
+  assert.equal((await state(work)).mode, 'paused');
+  assert.equal(sends.length, 0);
+  check = 'pending';
+  candidate = second;
+  await until('同一 PR 换版', async () => (await child.query('state')).sha === second);
+  work.session.state = 'busy';
+  await mode(work, 'active');
+  await waitFor(work, '原候选换版保留原证据',
+    status => status.items.some(item => item.evidence.sha === first && item.invalid));
+  assert.equal((await work.agent.changeContinuation(work.id, 'claim', { id: 'delivery:failed:' + first })).status, 'blocked');
+
+  const request = await openRequest(work, 'recheck-current', '核对原候选');
+  work.session.loseReceipt = true;
+  work.session.mailVisible = false;
+  work.session.state = 'unavailable';
+  check = 'passed';
+  const answered = await answer(work, request, 'operator-reply', '核对原候选');
+  assert.equal((await answer(work, request, 'operator-reply', '核对原候选')).sequence, answered.sequence);
+  const hook = await runCommunicationHook({ agent: 'codex', eventName: 'Stop',
+    env: { ...credentialEnv, ORCA_AGENT_SESSION_ID: work.session.id }, payload: { session_id: 'isolated-native' } });
+  assert.deepEqual(hook.output, {});
+  assert.equal(hook.delivery.continuationManaged, true);
+  assert.equal(hook.delivery.pending.some(event => event.sequence === answered.sequence), true);
+  await waitFor(work, '回执及 CI 存在但原会话不可达', current =>
+    current.session?.state === 'unavailable' && current.items.filter(item => item.ready).length === 2);
+  assert.equal(sends.length, 0);
+  work.session.state = 'idle';
+  const uncertain = await waitFor(work, '原投递回执不明', current => current.wakes.at(-1)?.status === 'uncertain');
+  const wakeId = uncertain.wakes[0].id;
+  assert.equal(sends.length, 1);
+  assert.equal(uncertain.wakes[0].itemIds.length, 2);
+  assert.equal(writes.length, 0);
+
+  // Replay the same Temporal Run on a fresh Worker before the native receipt becomes visible.
+  await work.stop();
+  const restart = await Worker.create({ connection: native, taskQueue: work.registration.taskQueue, workflowBundle: intakeBundle,
+    activities: issueContinuationActivities({ request: work.registration.request, runId: work.registration.runId, client, filename, address, orca }),
+  });
+  startWorker(restart);
+  const resumed = await waitFor(work, '恢复原登记 Run 和投递请求', current => current.wakes[0]?.id === wakeId);
+  assert.equal(resumed.registration.intakeRunId, work.registration.runId);
+  work.session.state = 'busy';
+  const ready = uncertain.items.filter(item => item.ready);
+  const candidateItem = ready.find(item => item.kind === 'delivery');
+  const replyItem = ready.find(item => item.kind === 'reply');
+  assert.equal(candidateItem.evidence.runId, childRunId);
+  assert.equal(candidateItem.evidence.pr, pr);
+  assert.equal(candidateItem.evidence.sha, second);
+  assert.equal(replyItem.evidence.answer.sequence, answered.sequence);
+  await settlement(work, candidateItem, { outcome: 'blocked', text: '候选验收在隔离复演中确认具体旧版本反例，保持待人工批准' });
+  await settlement(work, replyItem);
+  work.session.mailVisible = true;
+  work.session.state = 'idle';
+  const recovered = await waitFor(work, '原唤醒对账完成', current => current.wakes[0]?.status === 'settled');
+  assert.equal(recovered.wakes[0].id, wakeId);
+  assert.equal(recovered.wakes[0].messageId, sends[0].messageId);
+  assert.equal(sends.length, 1);
+  summary.deliveryAndReply = reduceStatus(recovered);
+
+  const manual = await openRequest(work, 'manual-first', '回读');
+  work.session.state = 'busy';
+  const manualAnswer = await answer(work, manual, 'manual-answer', '回读');
+  await work.agent.confirmRead(work.id, manualAnswer.sequence, work.actor);
+  await work.agent.message(work.id, { operationKey: 'manual-business', text: '手工回合内已完成',
+    replyTo: manualAnswer.sequence }, work.actor);
+  await waitFor(work, '人工结果自动对账', current => current.items.some(item => item.result?.operationKey === 'manual-business'));
+  work.session.state = 'idle';
+  assert.equal(sends.length, 1);
+
+  const parents = [await setup(105, true), await setup(106, true)];
+  const parentPlan = { replies: false, steps: [
+    { id: 'verify', when: 'child-terminal', childIssue: 81, childRunId, phase: 'merged', action: 'verify', next: '核实部署是否已达约定版本' },
+    { id: 'next', when: 'child-terminal', childIssue: 81, childRunId, phase: 'merged', action: 'start-issue', targetIssue: 107, next: '等待开工决定' },
+  ] };
+  parents[0].session.state = 'idle';
+  for (const parent of parents) assert.equal((await enroll(parent, parentPlan)).status, 'registered');
+  await waitFor(parents[0], '先空闲的父单等待子 Run', current => current.items.find(item => item.id === 'child:verify')?.reason?.includes('结束'));
+  const approval = { repository, pr, sha: second, decisionId: 'explicit-current-head' };
+  await assert.rejects(() => child.executeUpdate('approve', { args: [{ ...approval, sha: first }] }));
+  assert.equal(writes.length, 0);
+  assert.deepEqual(await child.executeUpdate('approve', { args: [approval] }), { mergeSha });
+  assert.deepEqual(writes, [{ number: pr, sha: second, decision: approval }]);
+  await work.registration.handle.result();
+  assert.equal((await state(work)).mode, 'closed');
+  await assert.rejects(() => work.agent.changeContinuation(work.id, 'claim', { id: candidateItem.id }), { status: 409 });
+  await waitFor(parents[1], '先结束的子 Run 由忙碌父单保留', current => current.items.some(item => item.id === 'child:verify' && item.ready));
+  assert.equal(sends.filter(entry => entry.sessionId === parents[1].session.id).length, 0);
+  parents[1].session.state = 'idle';
+  summary.parents = [];
+  for (const parent of parents) {
+    const activated = await waitFor(parent, '同一父单主会话接续', current => current.wakes.at(-1)?.status === 'delivered');
+    assert.equal(activated.items.find(item => item.id === 'child:verify').evidence.mergeSha, mergeSha);
+    assert.match(activated.items.find(item => item.id === 'child:next').reason, /独立授权/);
+    assert.equal((await parent.agent.changeContinuation(parent.id, 'claim', { id: 'child:next' })).status, 'blocked');
+    parent.session.state = 'busy';
+    await settlement(parent, activated.items.find(item => item.id === 'child:verify'), { text: '已核对子 Run 的合并回执及部署阻塞' });
+    await mode(parent, 'closed');
+    summary.parents.push(reduceStatus((await parent.registration.handle.result()).continuation));
+  }
+  summary.counts = { wakes: sends.length, mergeWrites: writes.length, unexpectedWrites: 0 };
+  if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(summary, null, 2) + '\n');
+  console.log(JSON.stringify({ status: 'passed', ...summary.counts }));
+} finally {
+  for (const { worker } of workerRuns) worker.shutdown();
+  await Promise.allSettled([...workerRuns].map(run => run.stopped));
+  await listening?.close();
+  store?.close();
+  await native?.close();
+  await connection?.close();
+  if (server?.pid && server.exitCode === null && server.signalCode === null) {
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  }
+  await rm(root, { recursive: true, force: true });
+}

@@ -1,6 +1,7 @@
 import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
+import { issueContinuation } from './issue-continuation';
 
-type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string };
+type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true };
 type Plan = { operationId: string };
 type Bound = {
   input: { workflowId: string; workspaceIdentity: string; branch: string };
@@ -15,7 +16,7 @@ type Activities = {
   delegateIssueWork(binding: Bound['input'], command: Delegation, plan: Plan): Promise<object>;
 };
 type Status = {
-  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'delivering';
+  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'delivering' | 'coordinating';
   workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object; writer?: object;
 };
 const reads = proxyActivities<Activities>({ startToCloseTimeout: '5 minutes', retry: {maximumAttempts: 3} });
@@ -30,6 +31,13 @@ export async function issueTaskIntake(request: Intake) {
   let rechecks = 0;
   setHandler(recheckIssue, () => { rechecks++; });
   setHandler(issueStatus, () => state);
+  if (request.coordinationOnly) {
+    state = { ...state, phase: 'coordinating' };
+    const continuation = issueContinuation();
+    await continuation.run();
+    await condition(allHandlersFinished);
+    return { phase: 'closed', continuation: continuation.status() };
+  }
   let plan: Plan | undefined;
   while (!plan) {
     const checked = rechecks;
@@ -77,10 +85,16 @@ export async function issueTaskIntake(request: Intake) {
   setHandler(delegate, command => acceptingDelegations
     ? writes.delegateIssueWork(input, command, plan)
     : { status: 'blocked', reason: '原工单正在收尾，已停止受理派工' });
+  const continuation = issueContinuation(child.firstExecutionRunId);
+  const watching = continuation.run();
+  let result;
   try {
-    return await child.result();
+    result = await child.result();
   } finally {
     acceptingDelegations = false;
+    continuation.end();
+    await watching;
     await condition(allHandlersFinished);
   }
+  return continuation.enrolled() ? { ...result, continuation: continuation.status() } : result;
 }
