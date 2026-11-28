@@ -9,11 +9,13 @@ import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
 import { REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
+import { WORKER_REPORT_SUBJECT } from '../src/domain/issue-worker-report.mjs';
 import { bindPathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
 
@@ -24,6 +26,7 @@ const profile = {repository: REPOSITORY, baseBranch: 'main', workflow: 'checks.y
   allowedPaths: ['src/main.mjs']};
 const worker = {key: 'fixture-check', kind: 'test', objective: '核对主模块的回归用例', paths: ['src/main.mjs']};
 const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', objective: '完成本单实现'};
+const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
@@ -64,7 +67,7 @@ async function fixture(t) {
     const tree = await createTree({name: threadId, branch, issue, base: baseSha});
     const policy = bindPathPolicy(REPOSITORY, threadId, {rules: [{id: 'project.secret', path: 'secret/'}], exceptions: []},
       {mode: 'strict', paths: profile.allowedPaths});
-    const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest};
+    const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest, issueCard: {acceptance}};
     const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, sessionId: session, workspaceIdentity: tree.identity.key,
       baseSha, pathPolicyDigest: policy.digest};
     contexts.set(threadId + '-intake', {intake, binding, runId: 'temporal-intake-' + issue, enableHooks: false});
@@ -73,8 +76,9 @@ async function fixture(t) {
     communicationService(store).bind({repository: REPOSITORY, issue, session});
   }
 
-  const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, dualCandidate: undefined,
+  const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
     terminal: false, mail: []};
+  const isB = start => start.brief.includes('本轮候选 B。');
   const reply = result => JSON.stringify({ok: true, result});
   const lookup = identity => trees.find(tree => 'identity:' + tree.identity.key === identity);
   function workFor(session) {
@@ -117,13 +121,14 @@ async function fixture(t) {
           sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent,
           ...(state.terminal && {requestId: 'request-' + id, paneKey: 'tab-1:leaf-' + id, assigneeHandle: 'term-' + id})};
         state.starts.push(start);
-        if (state.loseStart) throw new Error('派工已生效但回执丢失');
+        await state.afterStart?.(start);
+        if (state.loseStart || (state.holdB && isB(start))) throw new Error('派工已生效但回执丢失');
         return reply({receipt: {runId: start.runId, taskId: start.taskId, dispatchId: start.dispatchId, requestId: start.requestId}});
       }
       case 'orchestration run-current': return reply({run: {id: 'orca-run-' + option('--from')}});
       case 'orchestration task-list':
         if (state.holdReadback) throw new Error('原 Task 暂不可读');
-        return reply({runId: option('--run'), tasks: state.starts.filter(start => start.runId === option('--run'))
+        return reply({runId: option('--run'), tasks: state.starts.filter(start => start.runId === option('--run') && !(state.holdB && isB(start)))
           .map(start => ({id: start.taskId, run_id: start.runId, dispatch_id: start.dispatchId, spec: start.brief}))});
       case 'orchestration dispatch-show':
         return reply({dispatch: dispatchFor(state.starts.find(start => start.taskId === option('--task')))});
@@ -159,8 +164,7 @@ async function fixture(t) {
     async delegate(reservation, {actor, delegation}) {
       const activityStore = openProjectStore(filename);
       try {
-        return await dispatchIssueDelegation(activityStore, contexts.get(reservation.id), actor, delegation,
-          {run, dualCandidate: state.dualCandidate});
+        return await dispatchIssueDelegation(activityStore, contexts.get(reservation.id), actor, delegation, {run});
       } finally {
         activityStore.close();
       }
@@ -178,7 +182,8 @@ async function fixture(t) {
   const main = await client('agent', {session: MAIN, threadId: id, issue: 1});
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
-  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename};
+  const setDual = enabled => setFlowPluginEnabled('dual-candidate', enabled, {filename, repository: REPOSITORY});
+  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual};
 }
 
 const fails = (promise, code) => assert.rejects(promise, {code});
@@ -266,22 +271,19 @@ test('AC4/AC5: the current entry records the single choice, then a new double de
   assert.equal(f.state.starts.length, 1);
   assert.equal((await f.main.delegations(f.id)).rounds[0].decisions.at(-1).count, 2);
 
-  f.state.dualCandidate = async ({decision, task}, dispatch) => {
-    assert.equal(decision.ref.eventId, reply.eventId);
-    assert.equal(task.scope.baseSha, f.baseSha);
-    assert.equal(task.issue, 1);
-    return Promise.all([dispatch('A'), dispatch('B')]);
-  };
+  await f.setDual(true);
   const doubled = await f.main.delegate(f.id, dual);
-  assert.equal(doubled.status, 'handed-to-extension');
-  assert.equal(doubled.extension[0].operationId, a.operationId);
-  assert.equal(doubled.extension[1].slot, 'B');
-  assert.equal(doubled.extension[1].status, 'assigned');
-  assert.deepEqual((await f.main.delegate(f.id, dual)).extension.map(item => item.operationId),
-    doubled.extension.map(item => item.operationId));
+  assert.equal(doubled.status, 'dual-candidate');
+  assert.equal(doubled.dualCandidate.decision.ref.eventId, reply.eventId);
+  assert.equal(doubled.dualCandidate.baseSha, f.baseSha);
+  assert.equal(doubled.dualCandidate.acceptance, acceptance);
+  assert.equal(doubled.dualCandidate.candidates[0].operationId, a.operationId);
+  assert.deepEqual(doubled.dualCandidate.candidates.map(item => [item.slot, item.status]), [['A', 'assigned'], ['B', 'assigned']]);
+  assert.deepEqual((await f.main.delegate(f.id, dual)).dualCandidate, doubled.dualCandidate);
   assert.equal((await f.main.delegate(f.id, single)).status, 'choice-superseded');
   await fails(f.main.delegate(f.id, {...dual, round: 'r2', key: 'another-implementation'}), 'candidate-choice-reused');
   assert.equal(f.state.starts.length, 2);
+  assert.ok(f.state.starts.every(item => item.brief.includes('> AC1 核对固定基线\n> AC2 回报测试证据')));
   assert.equal(f.state.creates.length, 2);
 });
 
@@ -295,6 +297,120 @@ test('AC4: already confirmed double uses the original user event, with no Worker
   assert.deepEqual((await f.user.view(f.id)).requests, []);
   assert.equal(f.state.creates.length, 0);
   assert.equal(f.state.starts.length, 0);
+  const single = await f.user.message(f.id, {operationKey: 'single-instead', text: '本轮改做单候选'});
+  const assigned = await f.main.delegate(f.id, {...candidate, decision: {count: 1, sequence: single.sequence}});
+  assert.equal(assigned.status, 'assigned');
+  assert.equal(assigned.decision.ref.eventId, single.eventId);
+  assert.equal(f.state.starts.length, 1);
+});
+
+test('#113: 冻结 A/B、停用续办、归集原回执并交回所选版本', async t => {
+  const f = await fixture(t);
+  f.store.putObserverConfig(f.id, {enabled: false});
+  await f.setDual(true);
+  const excess = await f.user.message(f.id, {operationKey: 'three', text: '做三个独立候选'});
+  await fails(f.main.delegate(f.id, {...candidate, decision: {count: 2, sequence: excess.sequence}}), 'unsupported-candidate-count');
+  assert.equal(f.state.starts.length, 0);
+
+  const reply = await f.user.message(f.id, {operationKey: 'double', text: '双候选'});
+  const command = {...candidate, decision: {count: 2, sequence: reply.sequence}};
+  f.state.holdB = true;
+  let duringDispatch;
+  f.state.afterStart = async start => {
+    if (!start.brief.includes('本轮候选 A。')) return;
+    const {rounds: [round]} = await f.main.delegations(f.id);
+    duringDispatch = round.dualCandidate;
+    await f.setDual(false);
+  };
+  try {
+    const started = await f.main.delegate(f.id, command);
+    assert.equal(started.status, 'dual-candidate');
+    assert.deepEqual(started.dualCandidate.candidates.map(item => item.status), ['assigned', 'pending-reconciliation']);
+    assert.equal(duringDispatch.decision.ref.eventId, reply.eventId);
+    assert.deepEqual(duringDispatch.candidates.map(item => item.status), ['reserved', 'not-dispatched']);
+  } finally {
+    f.state.afterStart = undefined;
+  }
+  const current = async () => (await f.main.delegations(f.id)).rounds.find(item => item.round === command.round).dualCandidate;
+  const [a, missedB] = (await current()).candidates;
+  assert.equal(await f.git(a.worktree.path, 'rev-parse', 'HEAD'), f.baseSha);
+  assert.equal(await f.git(missedB.worktree.path, 'rev-parse', 'HEAD'), f.baseSha);
+  assert.notEqual(a.worktree.id, missedB.worktree.id);
+  const nextChoice = await f.user.message(f.id, {operationKey: 'second-round', text: '双候选'});
+  assert.equal((await f.main.delegate(f.id, {...command, key: 'next-round', round: 'r2',
+    decision: {count: 2, sequence: nextChoice.sequence}})).status, 'extension-unavailable');
+  assert.deepEqual((await f.main.delegate(f.id, command)).dualCandidate, await current());
+  assert.equal(f.state.starts.length, 2);
+  f.state.holdB = false;
+  const {dualCandidate: resumed} = await f.main.delegate(f.id, candidate);
+  const b = resumed.candidates[1];
+  assert.equal(b.operationId, missedB.operationId);
+  assert.equal(b.worktree.id, missedB.worktree.id);
+  assert.notEqual(b.assignee.sessionId, a.assignee.sessionId);
+  await f.setDual(true);
+  assert.deepEqual((await f.main.delegate(f.id, command)).dualCandidate, resumed);
+  assert.equal(f.state.creates.length, 2);
+  assert.equal(f.state.starts.length, 2);
+
+  async function commitAt(tree, label) {
+    await mkdir(path.join(tree, 'src'), {recursive: true});
+    await writeFile(path.join(tree, 'src/main.mjs'), `export const value = '${label}';\n`);
+    await f.git(tree, 'add', 'src/main.mjs');
+    await f.git(tree, 'commit', '-m', label);
+    return f.git(tree, 'rev-parse', 'HEAD');
+  }
+  function report(item, sequence, state, note, {sha, artifact} = {}) {
+    const {runId, taskId, dispatchId, sessionId, sender} = item.assignee;
+    const id = 'dual-report-' + sequence;
+    f.state.mail.push({id, sequence, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: sender?.handle ?? 'orca_session_id:' + sessionId, subject: WORKER_REPORT_SUBJECT,
+      type: state === 'done' ? 'worker_done' : 'status',
+      payload: JSON.stringify({taskId, dispatchId, ...(state === 'done' && {outcome: 'succeeded'})}),
+      body: JSON.stringify({key: id, delegationId: item.operationId,
+        report: {sessionId, state, note, outputs: artifact ? [{kind: 'artifact', reference: artifact}] : []},
+        ...(sha && {candidate: `XIESHU_CANDIDATE ${f.id} ${sha}`})})});
+    return f.main.collectWorkerReports(f.id, {messageId: id});
+  }
+  const shaA = await commitAt(a.worktree.path, 'A');
+  const shaB = await commitAt(b.worktree.path, 'B');
+  await report(a, 2, 'done', 'AC1、AC2 通过', {sha: shaA, artifact: 'A-test.log'});
+  await report(a, 1, 'checkpoint', '旧进展晚到');
+  await report(b, 3, 'stuck', '待补 B 的测试');
+  assert.equal((await f.main.collectWorkerReports(f.id, {messageId: 'dual-report-2'})).duplicates, 1);
+  const evidence = (await current()).candidates;
+  assert.deepEqual(evidence.map(item => [item.status, item.unfinished]), [['done', []], ['stuck', ['待补 B 的测试']]]);
+  assert.deepEqual(evidence[0].evidence.map(item => item.state), ['checkpoint', 'done']);
+  assert.equal(evidence[0].sha, shaA);
+  assert.equal(evidence[0].outputs[0].reference, 'A-test.log');
+  const pick = {kind: 'candidate-selection', key: 'pick-a', round: candidate.round, sha: shaA, source: 'A'};
+  await fails(f.other.delegate(f.id, pick), 'scope-denied');
+  await fails(f.main.delegate(f.id, {...pick, sha: shaB}), 'candidate-source-unconfirmed');
+  const picked = await f.main.delegate(f.id, pick);
+  assert.equal(picked.status, 'candidate-selected');
+  assert.equal(picked.selected.sources[0].operationId, a.operationId);
+  assert.equal(picked.selected.sha, shaA);
+  assert.deepEqual((await current()).selected, picked.selected);
+  assert.equal((await f.main.delegate(f.id, command)).dualCandidate.candidates[1].status, 'stuck');
+  assert.equal(f.state.starts.length, 2);
+  await report(b, 4, 'done', 'AC1、AC2 通过', {sha: shaB});
+  const parent = f.trees.find(tree => tree.linkedIssue === 1 && !tree.parentWorktreeId);
+  const shaC = await commitAt(parent.path, 'C');
+  const integrate = {...pick, key: 'integrate', sha: shaC, source: 'C'};
+  await fails(f.main.delegate(f.id, {...integrate, sha: shaB}), 'candidate-selection-outside-ref');
+  const integrated = await f.main.delegate(f.id, integrate);
+  assert.deepEqual(integrated.selected.sources.map(item => [item.slot, item.operationId, item.sha]),
+    [['A', a.operationId, shaA], ['B', b.operationId, shaB]]);
+  assert.deepEqual(await f.main.delegate(f.id, integrate), integrated);
+  assert.equal((await f.main.delegate(f.id, pick)).status, 'selection-superseded');
+  assert.deepEqual((await current()).selected, integrated.selected);
+  assert.equal(f.state.starts.length, 2);
+  const review = await f.main.delegate(f.id, {kind: 'review', key: 'review-selected', sha: integrated.selected.sha,
+    objective: '核对共同验收目标', review: {source: '整合 A、B 为 C'}});
+  assert.equal(review.status, 'assigned');
+  assert.equal(review.scope.baseSha, shaC);
+  assert.equal(review.scope.review.mode, 'full');
+  assert.deepEqual((await f.main.delegations(f.id)).delegations.filter(item => item.scope.kind === 'review')
+    .map(item => item.scope.baseSha), [shaC]);
 });
 
 test('AC6: ordinary work and a Reviewer use the same ownership, path authorization and reconciliation', async t => {
@@ -325,9 +441,10 @@ test('AC6: ordinary work and a Reviewer use the same ownership, path authorizati
 test('#112 AC1–AC4: only the original main session receives the full review of selected A or integrated C', async t => {
   const f = await fixture(t);
   const choice = await f.user.message(f.id, {operationKey: 'choose-two', text: '双候选'});
-  f.state.dualCandidate = async (_context, dispatch) => Promise.all([dispatch('A'), dispatch('B')]);
-  const {extension: [a, b]} = await f.main.delegate(f.id, {...candidate, decision: {count: 2, sequence: choice.sequence}});
-  f.state.dualCandidate = undefined;
+  await f.setDual(true);
+  const {dualCandidate: {candidates: [a, b]}} = await f.main.delegate(f.id,
+    {...candidate, decision: {count: 2, sequence: choice.sequence}});
+  await f.setDual(false);
   const parent = f.trees.find(tree => tree.linkedIssue === 1 && !tree.parentWorktreeId).path;
   const program = compare => [
     'export function average(total, count) {',
@@ -385,7 +502,7 @@ test('#112 AC1–AC4: only the original main session receives the full review of
     f.state.mail.push({id, sequence, run_id: runId, to_handle: 'run:' + runId,
       from_handle: 'orca_session_id:' + (from ?? sessionId), type: 'worker_done', subject,
       payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
-      body: JSON.stringify({delegationId: record.operationId, sessionId, sha: record.scope.baseSha, checks, findings: [], ...body})});
+      body: JSON.stringify({delegationId: record.operationId, sessionId, sha: record.scope?.baseSha, checks, findings: [], ...body})});
     return f.main.collectWorkerReports(f.id, {messageId: id});
   }
   await fails(submit(reviewA, {}, {from: a.assignee.sessionId}), 'report-owner-mismatch');

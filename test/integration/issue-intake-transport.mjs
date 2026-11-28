@@ -13,6 +13,8 @@ const issue = 17;
 const pullFile = path.join(root, 'pull.json');
 const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
 const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
+const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
+const workerRole = dualTrial ? 'candidate' : 'review';
 const reported = existsSync(path.join(root, 'report-candidate'));
 const parent = path.join(root, 'base');
 const checkout = path.join(root, 'issue-tree');
@@ -27,68 +29,77 @@ const git = (cwd, ...args) => execFileSync(process.env.ISSUE_TRIAL_GIT, args, { 
 const load = () => JSON.parse(readFileSync(snapshot, 'utf8'));
 const repo = { id: repoId, kind: 'git', path: parent, projectId: 'github:' + repository, gitRemoteIdentity: { canonicalKey: 'github.com/' + repository, remoteName: 'origin' } };
 const location = { orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: reported ? 'done' : 'working', worktreeId: repoId + '::' + checkout };
-const reviewFile = path.join(root, 'review-workers.json');
-const reviewRun = 'fixture-review-run';
-const reviewWorkers = reviewTrial && existsSync(reviewFile) ? JSON.parse(readFileSync(reviewFile, 'utf8')) : [];
-const reviewWorker = reviewWorkers.find(({tree, assignment}) =>
+const workerFile = path.join(root, workerRole + '-workers.json');
+const workerRun = 'fixture-' + workerRole + '-run';
+const workers = (reviewTrial || dualTrial) && existsSync(workerFile) ? JSON.parse(readFileSync(workerFile, 'utf8')) : [];
+const worker = workers.find(({tree, assignment}) =>
   option('--worktree') === 'identity:' + tree.identity.key || (assignment && args[1] === 'orca_session_id:' + assignment.sessionId));
-const saveReviews = () => writeFileSync(reviewFile, JSON.stringify(reviewWorkers));
+const saveWorkers = () => writeFileSync(workerFile, JSON.stringify(workers));
+const holdReceipt = assignment => dualTrial && assignment?.brief.includes('本轮候选 B。') &&
+  existsSync(path.join(root, 'hold-candidate-b'));
 
-function reviewerResponse() {
+function workerResponse() {
   if (verb === 'worktree' && args[0] === 'create' && option('--parent-worktree')) {
     const {worktree: original} = load();
     const base = option('--base-branch');
     const branch = option('--branch');
     if (option('--parent-worktree') !== 'identity:' + original.identity.key || Number(option('--issue')) !== issue ||
-        !/^[a-f0-9]{40}$/.test(base) || !branch.startsWith('xieshu/worker/')) throw Error('Unexpected review worktree assignment');
+        !/^[a-f0-9]{40}$/.test(base) || !branch.startsWith('xieshu/worker/')) throw Error('Unexpected delegated worktree assignment');
     const id = randomUUID();
-    const target = path.join(root, 'review-' + id);
+    const target = path.join(root, workerRole + '-' + id);
     git(parent, 'worktree', 'add', '-b', branch, target, base);
     const tree = {...original, id: repoId + '::' + target, path: target, branch: 'refs/heads/' + branch, head: base,
       comment: option('--comment'), identity: {key: 'wt2:local:' + id}, parentWorktreeId: original.id};
-    reviewWorkers.push({tree});
-    saveReviews();
-    record({action: 'review-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
+    workers.push({tree});
+    saveWorkers();
+    record({action: workerRole + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
     orca({worktree: tree});
     return true;
   }
-  if (reviewWorker) {
-    const {tree, assignment} = reviewWorker;
-    const reviewer = assignment && {orcaSessionId: assignment.sessionId, agent: assignment.agent, kind: 'chat', worktreeId: tree.id};
+  if (worker) {
+    const {tree, assignment} = worker;
+    const agent = assignment && {orcaSessionId: assignment.sessionId, agent: assignment.agent, kind: 'chat', worktreeId: tree.id};
     switch (verb + ' ' + args[0]) {
       case 'worktree show': orca({worktree: {...tree, head: git(tree.path, 'rev-parse', 'HEAD')}}); return true;
-      case 'agent list': orca({agents: reviewer ? [reviewer] : []}); return true;
-      case 'agent show': orca({...reviewer, places: [reviewer]}); return true;
+      case 'agent list': orca({agents: agent ? [agent] : []}); return true;
+      case 'agent show': orca({...agent, places: [agent]}); return true;
       case 'agent read':
-        orca({...reviewer, entries: [{kind: 'message', role: 'user', text: 'Fixture dispatch\n=== TASK ===\n' + assignment.brief}]});
+        orca({...agent, entries: [{kind: 'message', role: 'user', text: 'Fixture dispatch\n=== TASK ===\n' + assignment.brief}]});
         return true;
       case 'orchestration worker-start': {
-        if (assignment || option('--from') !== 'orca_session_id:' + sessionId) throw Error('Reviewer dispatched twice or from another Issue');
-        const taskId = 'review-task-' + reviewWorkers.length;
-        const dispatchId = 'review-dispatch-' + reviewWorkers.length;
+        if (assignment || option('--from') !== 'orca_session_id:' + sessionId) throw Error('Worker dispatched twice or from another Issue');
+        const taskId = workerRole + '-task-' + workers.length;
+        const dispatchId = workerRole + '-dispatch-' + workers.length;
         const brief = readFileSync(option('--spec-file'), 'utf8');
-        reviewWorker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), sessionId: randomUUID()};
-        saveReviews();
-        record({action: 'review-start', taskId, dispatchId, sha: tree.head, sessionId: reviewWorker.assignment.sessionId});
-        orca({receipt: {runId: reviewRun, taskId, dispatchId}});
+        worker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), sessionId: randomUUID()};
+        saveWorkers();
+        record({action: workerRole + '-start', taskId, dispatchId, sha: tree.head, sessionId: worker.assignment.sessionId});
+        if (holdReceipt(worker.assignment)) {
+          send({ok: false, error: {message: 'Fixture lost the original worker-start receipt'}});
+          process.exitCode = 1;
+        } else orca({receipt: {runId: workerRun, taskId, dispatchId}});
         return true;
       }
     }
   }
   if (verb !== 'orchestration') return false;
   switch (args[0]) {
+    case 'run-current':
+      if (option('--from') !== 'orca_session_id:' + sessionId) throw Error('Unexpected coordinator');
+      orca({run: {id: workerRun}});
+      return true;
     case 'task-list':
-      orca({runId: reviewRun, tasks: reviewWorkers.flatMap(({assignment}) => assignment
-        ? [{id: assignment.taskId, run_id: reviewRun, dispatch_id: assignment.dispatchId, spec: assignment.brief}] : [])});
+      orca({runId: workerRun, tasks: workers.flatMap(({assignment}) => assignment && !holdReceipt(assignment)
+        ? [{id: assignment.taskId, run_id: workerRun, dispatch_id: assignment.dispatchId, spec: assignment.brief}] : [])});
       return true;
     case 'dispatch-show': {
-      const worker = reviewWorkers.find(({assignment}) => assignment?.taskId === option('--task')).assignment;
-      orca({dispatch: {id: worker.dispatchId, run_id: reviewRun, task_id: worker.taskId, assignee_orca_session_id: worker.sessionId}});
+      const assignment = workers.find(({assignment}) => assignment?.taskId === option('--task')).assignment;
+      orca({dispatch: {id: assignment.dispatchId, run_id: workerRun, task_id: assignment.taskId, assignee_orca_session_id: assignment.sessionId}});
       return true;
     }
     case 'inbox': {
-      const file = path.join(root, 'review-inbox.json');
-      if (option('--terminal') !== 'run:' + reviewRun) throw Error('Unexpected review mailbox');
+      const file = path.join(root, workerRole + '-inbox.json');
+      if (option('--terminal') !== 'run:' + workerRun) throw Error('Unexpected worker mailbox');
       orca({messages: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []});
       return true;
     }
@@ -114,8 +125,8 @@ async function launchSession(worktree) {
   return launch;
 }
 
-if (reviewTrial && path.basename(process.argv[1]) === 'orca' && reviewerResponse()) {
-  // Review worktrees and receipts are isolated in this trial's fixture repository.
+if ((reviewTrial || dualTrial) && path.basename(process.argv[1]) === 'orca' && workerResponse()) {
+  // Delegated worktrees and receipts are isolated in this trial's fixture repository.
 } else if (path.basename(process.argv[1]) === 'git') {
   // Preserve the production origin URL for identity checks and send Git transport only to the local bare repo.
   const transports = ['fetch', 'push', 'ls-remote'];
@@ -225,7 +236,7 @@ if (reviewTrial && path.basename(process.argv[1]) === 'orca' && reviewerResponse
   orca(await launchSession(worktree));
 } else if (verb === 'worktree' && args[0] === 'list') {
   record({ action: 'list-trees' });
-  orca({ worktrees: existsSync(snapshot) ? [load().worktree, ...reviewWorkers.map(({tree}) => tree)] : [] });
+  orca({ worktrees: existsSync(snapshot) ? [load().worktree, ...workers.map(({tree}) => tree)] : [] });
 } else if (verb === 'worktree' && args[0] === 'show') {
   const { worktree } = load();
   orca({ worktree: { ...worktree, head: git(checkout, 'rev-parse', 'HEAD') } });

@@ -162,7 +162,34 @@ C delegations "$REPO" --issue "$ISSUE"
 
 制作独立候选时用 `kind: "candidate"` 并给定稳定的 `round`。尚无数量决定时，系统以原主会话身份在当前入口产生一个待答选择，默认项为「单候选（默认）」。主会话直聊时，主 Agent 把返回的选项呈现给用户。答复后用同一请求继续。已有明确用户消息时，带上原事件的 `decision: {count, sequence}` 并可附 `quote` 指出原消息中肯定选定的数量短语。控制端从用户自己写的分句识别本轮决定，略过 Markdown 引用和无关分句。遇到否定、列举或复杂条件而无法确定时，继续用结构化选项。每轮支持 1 或 2。
 
-单候选沿 A 的委托办理。改选须引用新的明确用户事件，或用返回的 `nextChoiceKey` 发起新的选择问题并沿答复续办。双候选决定固定后，扩展可通过相同的委托入口办理 A、B。已有 A 的承办记录仍用于 A；扩展暂不可用时，可回读已保存的双候选决定。
+单候选沿 A 的委托办理。改选须引用新的明确用户事件，或用返回的 `nextChoiceKey` 发起新的选择问题并沿答复续办。
+
+### 双候选轮次
+
+维护者按仓库启用流程插件，默认停用。
+
+```sh
+npm run project -- flow-plugins enable dual-candidate --repository "$REPO"
+```
+
+选双后用原 `delegate` 请求继续。若返回 `extension-unavailable`，主 Agent 向用户说明当前阻塞，启用后沿原决定重试。用户明确改选单候选时，引用新决定办理。已有 A 的轮次改选双候选时，沿用 A 的操作键、工作树和回执，只补 B。两份候选采用同一工作树基准、目标和固定任务卡的验收条件。缺少任务卡验收条件或沿用早期版本发出的 A 时，共同验收目标取原委托的 `objective`。
+
+已开始的轮次用原请求重试，停用开关只影响尚未开始的双候选轮次。派工返回 `status: "dual-candidate"` 和按 A、B 排序的 `dualCandidate.candidates`。已确认的派工沿原委托回读，`pending-reconciliation` 沿原操作核对，`not-dispatched` 表示计划已保存、对应委托尚未开始。原执行端恢复后可用同一请求接续。
+
+```sh
+C collect-reports "$REPO" --issue "$ISSUE"
+C delegations "$REPO" --issue "$ISSUE"
+```
+
+在 `rounds[].dualCandidate` 回读共同基线、验收条件和每份候选的承办、状态、SHA 或产物、报告事件和未完成项。原报告正文可用 `worker-reports` 按操作 ID 和报告序号核对。主 Agent 确认 A 或 B 时提交交卷证据对应的完整 SHA。整合时先在原工作树提交 C，再提交来源 `C`，控制端保存 A、B 各自的原委托与证据引用。换版使用新选择键。
+
+```sh
+C delegate "$REPO" --issue "$ISSUE" <<'JSON'
+{"kind":"candidate-selection","key":"select-c","round":"r1","sha":"<C 的完整 SHA>","source":"C"}
+JSON
+```
+
+`candidate-selected` 的 `selected` 是原工单登记 Run 的选择回执。回读对应轮次也返回该回执。需要 Reviewer 时，用同一 SHA 和验收目标发起一次[完整审查](#候选独立审查)。原主会话把所选提交纳入原工作树，沿既有候选标记回报，发布和批准继续匹配该完整 SHA。
 
 ### 派工查重的上游核对
 
@@ -173,6 +200,13 @@ AO 固定版本 `224d5f4d9ed2765825e65bb32df7b01fdf384a5d` 要求派工前查看
 ```sh
 node --test test/issue-delegation.test.mjs
 XIESHU_ISSUE_DELEGATION_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
+  node test/integration/issue-intake.mjs /path/to/new-evidence-dir
+```
+
+双候选的隔离试验使用相同的 `delegateIssueWork` Activity、CLI 开关、HTTP 收件、SQLite 登记、Git 工作树和本地 Temporal。Orca 派发、Worker 报告、原主会话候选回报和 GitHub 响应使用替身。试验记录两轮的操作与证据，覆盖 B 回执丢失后的停用、控制端重启和重试，以及所选 C 经原交付进入检查阶段。原登记事件号、候选结果与来源在 `dual-candidate.json`，最终交付 SHA 与状态在同一目录的 `report.json`。
+
+```sh
+XIESHU_DUAL_CANDIDATE_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
   node test/integration/issue-intake.mjs /path/to/new-evidence-dir
 ```
 

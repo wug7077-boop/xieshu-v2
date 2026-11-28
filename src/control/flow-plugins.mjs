@@ -7,6 +7,7 @@ export const REPOSITORY_SCOPE = 'repository';
 export const FLOW_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
 export const WORKBENCH_CONTROL = 'workbench-control';
 export const ISSUE_REVIEW = 'issue-review';
+export const DUAL_CANDIDATE = 'dual-candidate';
 
 // Built-in declarative flow plugin catalog. Add new entries here to register additional plugins.
 export const FLOW_PLUGIN_CATALOG = Object.freeze([
@@ -64,6 +65,15 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
       '检查工作树干净度、可得的建树基准与候选 ID、SHA。允许执行前提失效时主动报告阻塞，同一会话连续阻断至多两次。仓级停用从下一次 Stop 调用生效。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: true,
+  }),
+  Object.freeze({
+    id: DUAL_CANDIDATE,
+    name: '双候选流程',
+    stage: '普通工单 · 用户明确选双之后',
+    mechanism: '原工单登记 Run 固定 A、B 计划，复用单笔委托和 Worker 报告回执。',
+    description: '按仓启用。停用后保留尚未接入的双候选决定，已开始的轮次沿原计划和操作键接续。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: false,
   }),
   Object.freeze({
     id: ISSUE_REVIEW,
@@ -224,6 +234,10 @@ export function isRequirementClarificationEnabled(store, repository) {
 
 export function isIssueReviewEnabled(store, repository) {
   return store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository))?.enabled ?? catalogById.get(ISSUE_REVIEW).defaultEnabled;
+}
+
+export function isDualCandidateEnabled(store, repository) {
+  return store.flowPlugin(DUAL_CANDIDATE, repositoryScope(repository))?.enabled ?? catalogById.get(DUAL_CANDIDATE).defaultEnabled;
 }
 
 export function operatorInteractionChannel(store) {
