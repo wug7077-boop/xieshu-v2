@@ -15,12 +15,18 @@
 
 工作台插件承载入口和呈现，按现有权限转交操作。会话身份、业务决定和外部写入沿用现有控制端、Orca 与交付工作流。团队办理基于本单已有授权。遇到超出授权的资源需求，主 Agent 可向用户说明影响，不能以本单名义占用另一单的资源。[既有任务对话](../../docs/how-to/operator-communication.md) · [DSH 插件边界](../../docs/reference/dsh-plugins.md#新能力放在哪里)
 
+## 候选数量由用户决定
+
+当主 Agent 准备派 Worker 制作候选时，经本单当前沟通入口询问用户本轮选择单候选（默认）、双候选或更多候选。选择更多时由用户给出具体数量。用户已经在本轮指令中明确数量时，直接沿该决定办理。需要用户选择而尚未答复时，保留待答；默认项不会自动提交。主 Agent 可以说明比较候选的理由，决定权在用户。
+
+每个获选候选对应可区分的委托。同一委托重试沿原记录办理。想从单候选扩为双候选，或提高已选数量，须先取得用户对新数量的明确决定。此项约定适用于制作独立候选，普通调查、测试和审查沿本单已有派工边界办理。
+
 ## 五条工单与依赖
 
 | 功能切片 | 前置 | 验收边界 |
 | --- | --- | --- |
 | [#107 主 Agent 与用户沟通](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 可先行 | 用户议定方向，原主 Agent 提交草稿、绑定插件并经当前入口交付。无需先派成员。 |
-| [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 在已有授权内派工，能核对委托归属，重复派工返回原委托。 |
+| [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 派 Worker 做候选前确认用户所选数量，默认单候选。各候选分别派工，重复办理返回原委托。 |
 | [#111 Worker 报告](https://github.com/wug7077-boop/xieshu-v2/issues/111) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 四种内部报告与产物可追到委托，仅由本单主 Agent 接收。 |
 | [#112 Reviewer 独立审查](https://github.com/wug7077-boop/xieshu-v2/issues/112) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 另一位受托成员独立审查完整候选 SHA，给出可核实的发现或无发现结论。可直接用已有候选验收。 |
 | [#109 观察者](https://github.com/wug7077-boop/xieshu-v2/issues/109) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 只读工单状态与回执，将异常只交给本单主 Agent。可选装，其他四片均可独立于观察者交付。 |
