@@ -4,6 +4,16 @@
 
 工作台管控总开关已在隔离环境验证双入口切换，同一预览可在停用后由主 Agent 记录批准。证据见[总开关冒烟记录](../history/2026-11-28-workbench-control-smoke.md)。
 
+## 首次发布阻断后的主会话续办 · 验证仓 #28 · 2026-11-29
+
+修复候选 `888f51f0ce42e1eec394b35cbfa279821f619147` 在交付终态保存完整候选 SHA 和原报告编号。原登记保留这项只读待办，沿原 Orca 唤醒、认领和回传流程办理，再收尾。实测使用验证仓专用目标分支、隔离 Temporal 和登记库以及原生 Orca 控制终端。 [验证工单 #28](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/28)
+
+北京时间 04:27:54，交付 Run `01a223d5-2108-7563-8cf6-230572d3b70d` 因 `base-diverged` 结束，未创建 PR。04:28:00，原续办入口向原空闲主会话投递一次，邮件 `msg_2c7b847e76d5`。原主会话核对 Worker 回报、候选 `f65f9897dbf38939468f0f826196848044ac9eee` 和远端基线，把结果写入任务对话事件 2。04:31:26，原登记 Run `01a223d4-cecb-71eb-968d-96673081e219` 在保存 `blocked` 回执后关闭。现场证据归档在 `~/.local/state/xieshu/continuation-terminal-drain/pilot-acceptance.json`。
+
+验证仓 #27 在脱离 Orca 终端的系统服务中运行。交付终态待办得到保留，原生发送因 `no_active_sender_terminal` 未投递。#28 在专用 Orca 控制终端完成同一路径。隔离回归复现旧版提前关闭，修复后通过。#123 的原登记和交付历史共 593 和 22,132 个事件，均可重放。架构检查通过。全量单测 531/533，注入回读和 Stop P95 两项在修复前基线同样失败。 [验证工单 #27](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/27)
+
+标准流程试验复跑 `2026-11-28T20-37-20-954Z-9336d054` 的基线和候选各 16 个场景通过，16 项对照结果一致。GitHub 和 Orca 的试验响应由夹具提供。首轮候选 16 个场景通过，基线执行器超时并留下切片查询超时记录。两轮分别归档在 `~/.local/state/xieshu/continuation-terminal-drain/experiment-retry` 与 `~/.local/state/xieshu/continuation-terminal-drain/experiment`。
+
 ## 主 Agent 与用户的沟通事件插件 · #102 · 合并与 4328 部署 · 2026-11-28
 
 PR #104 将批准的候选 `c724b43721799351be735d7aeb744f9816823686` 合入 `main`。GitHub 和协枢原交付 Run 回读的合并提交均为 `8ffff08a1b53a706541f47352433a74c12213778`。候选全量单测 494/494、架构检查、隔离端到端 88 项断言和两项远端检查通过。固定流程两侧各 16 个场景，结果逐项一致。[合并与部署验收](https://github.com/wug7077-boop/xieshu-v2/pull/104#issuecomment-7231679526) · [主线试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46092991354)
