@@ -35,13 +35,17 @@ export function createHandler(origin, controller, navigation) {
         return json(404, { error: '路径不存在' });
       }
       const route = pathname.slice(mount.length + 1);
-      const investigation = /^api\/investigations\/(list|review|approve)$/.exec(route);
+      // 「调查详情」只读：批准只在任务对话的审批卡上办理，原批准接口明确拒绝。
+      if (route === 'api/investigations/approve') {
+        return json(403, { error: '调查详情只提供查询与回读，请在任务对话的审批卡上批准调查' });
+      }
+      const investigation = /^api\/investigations\/(list|review)$/.exec(route);
       if (investigation) {
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'POST');
-          return json(405, { error: '调查审批需要使用 POST' });
+          return json(405, { error: '调查详情需要使用 POST' });
         }
-        if (search) return json(400, { error: '调查审批接口不接受查询参数' });
+        if (search) return json(400, { error: '调查详情接口不接受查询参数' });
         const body = await readCommand(req, origin);
         return json(200, await controller.investigation(investigation[1], body));
       }

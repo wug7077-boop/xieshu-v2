@@ -188,6 +188,16 @@ export function createCommunicationServer(service, { delegations } = {}) {
         throw notFound();
       }
 
+      // 工作台从任务对话的审批卡批准调查：只有工作台用户入口能提交，控制端核对后接续派发。
+      if (sub === 'investigation-approvals' && requestId === undefined) {
+        if (tail !== undefined) throw notFound();
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        if (grant.role !== 'workbench') denied();
+        onlyQuery(query, []);
+        const body = await readJson(req);
+        return send(200, await service.investigationApproval(threadId, body, actorFor(grant, entry, 'investigation-approval')));
+      }
+
       // 线程内的写操作：messages、input-requests、read-position 在 sub 结束，answer 与 close 再带请求 ID。
       const leaf = { messages: 'POST', 'input-requests': 'POST', 'read-position': 'PUT' };
       const nested = { answer: 'PUT', close: 'POST' };
@@ -294,6 +304,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     request: (id, body, actor) => call('POST', thread(id) + '/input-requests', { body, actor }),
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),
     close: (id, requestId, body, actor) => call('POST', thread(id) + `/input-requests/${requestId}/close`, { body, actor }),
+    approveInvestigation: (id, body) => call('POST', thread(id) + '/investigation-approvals', { body, deadline: 195_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
   };
 }

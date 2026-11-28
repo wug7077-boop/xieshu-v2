@@ -16,6 +16,11 @@ const stages = {open: '待答复', saved: '答复已保存', read: '任务主 Ag
 const reasons = {withdrawn: '任务主 Agent 撤回了请求', replaced: '请求已被新请求替换', 'target-invalid': '请求固定的正式记录已失效'};
 const referenceStates = {current: '当前生效', superseded: '已被取代', missing: '记录已不存在'};
 const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
+const investigationStates = {pending: '待批准', approved: '已批准', stale: '已失效'};
+const dispatchStates = {delivered: '已派发', 'pending-reconciliation': '派发待核对'};
+// 「调查详情」由流程插件提供；宿主只装配任务对话时没有这个入口。
+const detailsPage = document.querySelector('a[href="/xieshu/flow-plugins/investigations"]')
+  ? '/xieshu/flow-plugins/investigations' : '';
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 let service;
@@ -25,11 +30,15 @@ let repository = '';
 let threadId = params.get('thread') ?? '';
 let loading = 0;
 let rendered = '';
+// 带 #event-N 打开时定位一次原审批事件；之后的刷新重建时间线不再抢回滚动位置。
+let anchor = /^#event-(\d+)$/.exec(location.hash ?? '')?.[1];
 // 回执不明的提交保留原操作键：同一内容再次提交仍用这个键，控制端不会重复记录。
 let attempt;
 let proposal;
 let sendingMessage = false;
 const drafts = new Map();
+// 批准沿决定 ID 提交：提交期间同一决定的再次点击不重复发送，回执不明时再点仍回到同一决定。
+const approving = new Set();
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -84,18 +93,102 @@ async function writeApi(pathname, method, content) {
   }
 }
 
+// 引用调查决定的消息和后续问题回到它的审批卡；其余引用只显示状态。
 function referenceLabel(reference, references) {
   const state = references[reference.kind + ':' + reference.id];
   const summary = state?.summary;
   let detail = referenceStates[state?.status] ?? '';
-  if (summary?.topic) detail = (summary.status === 'approved' ? '已批准' : summary.status === 'pending' ? '待批准' : summary.status) + ' · ' + summary.topic;
-  return element('span', 'reference', referenceKinds[reference.kind] + ' ' + reference.id + (detail ? ' · ' + detail : ''));
+  if (summary?.topic) detail = investigationStates[summary.status] + ' · ' + summary.topic;
+  const card = reference.kind === 'investigation-decision' && view?.investigations.find(item => item.decisionId === reference.id);
+  const label = element(card ? 'a' : 'span', 'reference', referenceKinds[reference.kind] + ' ' + reference.id + (detail ? ' · ' + detail : ''));
+  if (card) label.href = '#event-' + card.sequence;
+  return label;
 }
 
 function pointer(sequence, text) {
   const link = element('a', '', text + ' #' + sequence);
   link.href = '#event-' + sequence;
   return link;
+}
+
+const cardPointer = (sequence, text) => sequence == null ? '' : pointer(sequence, text);
+
+function submitButton(label, primary, decisionId, submit) {
+  const button = element('button', primary ? 'btn primary' : 'btn', label);
+  button.type = 'button';
+  button.addEventListener('click', () => {
+    if (!approving.has(decisionId)) submit();
+  });
+  return button;
+}
+
+// 一次提交沿同一决定办理：已批准时重试只核对派发，控制端不会重复派发。
+async function approveInvestigation(event, revision) {
+  const {threadId} = event;
+  const {decisionId} = event.investigation;
+  approving.add(decisionId);
+  showFeedback('正在批准并沿原决定派发调查…');
+  const status = {delivered: ['已批准，调查已沿原决定派发。', 'ok'],
+    'pending-reconciliation': ['已批准，派发待核对。可点「核对派发状态」沿原决定重试，不会重复派发。', 'ok']};
+  try {
+    const result = await checked(await fetch('api/threads/' + threadId + '/investigation-approvals', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({decisionId, revision}),
+    }));
+    const [message, kind] = status[result.dispatch.status] ?? ['已批准，但派发未完成：' + (result.dispatch.reason ?? '原因未说明'), 'error'];
+    showFeedback(message, kind);
+  } catch (error) {
+    showFeedback(error.message + (error.status ? '。可刷新后查看最新进展。' : ' 提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。'), 'error');
+  } finally {
+    approving.delete(decisionId);
+  }
+  await refresh();
+}
+
+// 调查审批卡：固定内容来自预览事件，当前状态、回执和后续问题的序号来自控制端的调查卡投影。
+function renderInvestigation(event, requests) {
+  const {investigation} = event;
+  const {objective, decisionId} = investigation;
+  const card = view.investigations.find(item => item.decisionId === decisionId);
+  const state = card?.status ?? 'pending';
+  const body = element('div', 'investigation');
+  body.append(element('h3', 'investigation-title', '调查审批 · ' + objective));
+  const facts = element('dl', 'investigation-facts');
+  const {path, commit, blob} = investigation.draft;
+  for (const [label, value] of [['主题', investigation.topic], ['允许范围', investigation.permissions.join('\n')],
+    ['待查问题', investigation.questions.join('\n')], ['目标工作树', investigation.target.path + '\n' + investigation.target.identity],
+    ['代码基准', investigation.codeBase], ['决定 ID', decisionId], ['预览版本', card?.revision ?? investigation.revision],
+    ['固定草稿', [path, commit, blob].join('\n')]]) {
+    facts.append(element('dt', '', label), element('dd', '', value));
+  }
+  body.append(facts);
+  const dispatch = card?.dispatches.at(-1) && view.events.find(item => item.sequence === card.dispatches.at(-1))?.investigationDispatch;
+  const approval = card?.approval.at(-1) && view.events.find(item => item.sequence === card.approval.at(-1))?.investigationApproval;
+  body.append(note([
+    element('span', 'pill investigation-' + state, investigationStates[state]),
+    ...(state === 'stale' ? ['草稿、绑定或预览已变化，不能再批准，请回 A 生成新预览。'] : []),
+    ...(approval ? ['批准于 ' + timeOf(approval.decidedAt)] : []),
+    ...(dispatch?.status === 'delivered' ? ['已派发 · Run ' + dispatch.delivery.runId + ' · Task ' + dispatch.delivery.taskId] : []),
+    ...(dispatch?.status === 'pending-reconciliation' ? [dispatchStates[dispatch.status] + '：' + dispatch.reason] : []),
+    ...requests.filter(request => request.target?.kind === 'investigation-decision' && request.target.id === decisionId)
+      .map(request => pointer(request.sequence, request.state === 'open' ? '待答复的后续问题' : '后续问题')),
+  ]));
+  const actions = element('div', 'investigation-actions');
+  const revision = card?.revision ?? investigation.revision;
+  const submit = () => {
+    if (view?.thread.threadId === event.threadId) approveInvestigation(event, revision);
+  };
+  if (state === 'pending' && service?.channel === 'workbench') actions.append(submitButton('批准调查', true, decisionId, submit));
+  else if (state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
+  else if (dispatch?.status !== 'delivered') actions.append(submitButton('核对派发状态', false, decisionId, submit));
+  if (detailsPage) {
+    const details = element('a', 'btn', '调查详情');
+    details.href = detailsPage + '?repository=' + encodeURIComponent(repository) + '&decision=' + encodeURIComponent(decisionId);
+    actions.append(details);
+  }
+  body.append(actions);
+  return body;
 }
 
 // 把若干说明片段排成一行；没有内容时不留空行。
@@ -194,7 +287,7 @@ function deliveryLink({kind, url}) {
 }
 
 function renderEvent(event, requests, references, latestDraftSequence) {
-  const internal = event.type === 'worker.reported' || event.type === 'worker.received';
+  const internal = event.type === 'worker.reported' || event.type === 'worker.received' || event.type === 'investigation.dispatched';
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
   const head = element('div', 'event-h');
@@ -264,6 +357,29 @@ function renderEvent(event, requests, references, latestDraftSequence) {
       '答复了 #' + event.resolution.requestSequence + ' 的请求',
       ...(request.result ? [pointer(request.result.sequence, '处理结果')] : []),
     ]));
+  } else if (event.type === 'investigation.previewed') {
+    item.classList.add('investigation-card');
+    item.append(renderInvestigation(event, requests));
+  } else if (event.type === 'investigation.approved') {
+    const {decisionId, previewSequence} = event.investigationApproval;
+    item.classList.add('investigation-approval');
+    item.append(element('p', 'text', '批准了调查 ' + decisionId));
+    item.append(note([cardPointer(previewSequence, '审批卡')]));
+  } else if (event.type === 'investigation.dispatched') {
+    // 派发回执由控制端写入：待核对与已派发各一条，都回到原审批卡。
+    const {decisionId, status, operationKey, delivery, reason, previewSequence} = event.investigationDispatch;
+    item.classList.add('investigation-dispatch');
+    item.append(element('p', 'text', '调查 ' + decisionId + (status === 'delivered'
+      ? ' 已派发：Run ' + delivery.runId + ' · Task ' + delivery.taskId + ' · Dispatch ' + delivery.dispatchId
+      : ' 派发待核对：' + reason)), note([
+      element('span', 'pill stage-' + (status === 'delivered' ? 'result' : 'open'), dispatchStates[status]),
+      '操作键 ' + operationKey, cardPointer(previewSequence, '审批卡')]));
+  } else if (event.type === 'investigation.recorded') {
+    const {decisionId, conclusion, evidenceLocation, boundaryImpact, previewSequence} = event.investigationRecord;
+    item.classList.add('investigation-finding');
+    item.append(element('p', 'text', '调查结果（' + decisionId + '）：' + conclusion), note([
+      ...(boundaryImpact === 'boundary-changed' ? ['边界有变，回到 A 修订草稿'] : []),
+      '证据 ' + evidenceLocation, cardPointer(previewSequence, '审批卡')]));
   } else {
     item.classList.add('closure');
     const {reason, replacement, detail} = event.closure;
@@ -277,11 +393,13 @@ function renderEvent(event, requests, references, latestDraftSequence) {
 function renderThread() {
   section.hidden = !view;
   if (!view) return;
-  const {thread, events, requests, references} = view;
+  const {thread, events, requests, references, investigations} = view;
   byId('thread-title').textContent = subjectOf(thread);
   byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
     ' · 最近更新 ' + timeOf(thread.updatedAt);
-  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel]);
+  // 调查卡的失效不产生新事件，状态变化时也要重建时间线。
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel,
+    investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1)])]);
   if (signature === rendered) return;
   rendered = signature;
   const focused = document.activeElement?.closest('form[data-request]')?.dataset.request;
@@ -297,6 +415,11 @@ function renderThread() {
     if (textarea) textarea.value = draft;
     else fields.find(radio => radio.value === draft)?.setAttribute('checked', '');
     if (form.dataset.request === focused) fields[0]?.focus();
+  }
+  // 从「调查详情」回到任务对话时定位到原审批事件；首次渲染前目标还不存在。
+  if (anchor) {
+    document.getElementById('event-' + anchor)?.scrollIntoView();
+    anchor = null;
   }
 }
 

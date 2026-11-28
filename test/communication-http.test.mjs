@@ -97,6 +97,9 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   await refused(sibling.answer(id,'request',{operationKey:'bad',answer:{text:'x'}},{entry:'main-agent'}));
   await refused(reader.view(b)); await refused(reader.message(id,{operationKey:'bad',text:'x'}));
   await refused(web.confirmRead(id,0)); await refused(source.request(id,{kind:'clarification',question:'x',operationKey:'x'}));
+  // 只有工作台用户入口能从任务对话批准调查；控制端的拒绝原因原样返回。
+  const approval = {decisionId:'missing',revision:'a'.repeat(64)};
+  for (const denied of [agent,sibling,reader,source]) await refused(denied.approveInvestigation(id,approval));
   // Exercise the independent server directly with a valid machine credential.
   const raw = (path,method,headers,body) => new Promise((resolve,reject) => {
     const req = http.request(url + '/v1/' + path,{method,headers:{authorization:'Bearer ' + webToken,...headers}},res => {
@@ -115,6 +118,10 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
     ['threads?repository=acme%2Fdemo&extra=1','GET',{},undefined,400,'invalid-query'],
     ['threads?repository=acme%2Funrelated','GET',{},undefined,403,'scope-denied'],
     ['threads','POST',{'Content-Type':'application/json'},'{}',403,'scope-denied'],
+    ['threads/'+id+'/investigation-approvals','GET',{},undefined,405,'method-not-allowed'],
+    ['threads/'+id+'/investigation-approvals?extra=1','POST',{'Content-Type':'application/json'},JSON.stringify(approval),400,'invalid-query'],
+    ['threads/'+id+'/investigation-approvals','POST',{'Content-Type':'application/json'},JSON.stringify({...approval,extra:1}),400,'unknown-field'],
+    ['threads/'+id+'/investigation-approvals','POST',{'Content-Type':'application/json'},JSON.stringify(approval),409,'investigation-thread-mismatch'],
   ]) assert.deepEqual(await raw(path,method,headers,body),[status,code],path);
   const message = {operationKey:'1',text:'请核对'};
   const first = await web.message(id,message);
@@ -197,6 +204,7 @@ console.log(JSON.stringify({ok:true,result}));
   db.putFlowPlugin({id:'workbench-control',scope:'global',enabled:false});
   assert.equal((await web.answer(id,q.request.requestId,body)).duplicate,true);
   await refused(web.message(id,{operationKey:'after',text:'旧入口'}),409);
+  await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'channel-changed'});
   await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
   await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
   const stop = {turn_id:'t1',last_assistant_message:'已记录该消息'};

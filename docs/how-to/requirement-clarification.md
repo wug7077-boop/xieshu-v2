@@ -11,7 +11,7 @@ export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
 npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记并启用插件。全局「工作台管控」默认开启，在工作台「流程插件 → 全局设置」切换。开启时操作员在工作台处理调查审批。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
+目标仓须先登记并启用插件。全局「工作台管控」默认开启，在工作台「流程插件 → 全局设置」切换。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，控制端随即沿原决定派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
 
 也可让主 Agent 从可信控制端切换：
 
@@ -114,9 +114,9 @@ A 准备好整版草稿后，创建 `preview.json`：
 npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 ```
 
-`preview` 返回 `approvalChannel`。两种渠道按相同的决定 ID 和预览版本记录批准：
+`preview` 返回 `approvalChannel`、`threadId` 和 `previewSequence`。两种渠道按相同的决定 ID 和预览版本记录批准：
 
-- `workbench`。操作员从工作台打开「调查审批」，选择仓库并点「回读」。核对整版草稿、调查范围、目标工作树和代码基准后点「批准调查」。
+- `workbench`。审批卡进入所属任务的「任务对话」：即当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。会话尚未绑定对话时 `preview` 被拒，先按[任务对话指南](operator-communication.md#走通一次往返)绑定。卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿，操作员核对后直接点「批准调查」；要看整版草稿用卡上的「调查详情」，该页只读。控制端沿原决定接续派发，批准、派发与调查结果的回执都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
 - `main-agent`。主 Agent 在当前会话回读整版。用户明确同意这一版后，主 Agent 用以下命令记录，再在当前会话反馈。用户全程可留在主 Agent 会话。
 
 ```sh
@@ -127,7 +127,7 @@ npm run --silent project -- clarification approve "$REPO" "$TOPIC" "$DECISION_ID
 
 若草稿或绑定已变化，回 A 生成新的预览再审。已有批准沿用原决定和版本。
 
-确认批准后，主 Agent 用原决定 ID 派发：
+`workbench` 渠道在批准时已自动派发，主 Agent 不要再次派发，派发待核对时沿原决定运行 `status`。`main-agent` 渠道确认批准后，主 Agent 用原决定 ID 派发：
 
 ```sh
 npm run --silent project -- clarification dispatch "$REPO" "$TOPIC" retry-idempotency-v1
@@ -143,7 +143,7 @@ CLI 输入格式以 `src/control/requirement-clarification.mjs`、`src/control/i
 npm run --silent project -- clarification status "$REPO" "$TOPIC" retry-idempotency-v1
 ```
 
-如返回 `pending-reconciliation`，保留 `operationKey`，再次用同一决定运行 `status`。控制端以 `worker-start --full` 取得成功回执中的原请求 UUID，也从失败回执保存可用的请求、Run、Task 或 Dispatch ID。跨进程恢复时按原键查询，例如 `orca orchestration request-show --request <UUID> --full`。只有核对冻结简报、目标树和实际投递证据后，状态才转为 `delivered`。
+如返回 `pending-reconciliation`，保留 `operationKey`，再次用同一决定运行 `status`。控制端以 `worker-start --full` 取得成功回执中的原请求 UUID，也从失败回执保存可用的请求、Run、Task 或 Dispatch ID。跨进程恢复时按原键查询，例如 `orca orchestration request-show --request <UUID> --full`。只有核对冻结简报、目标树和实际投递证据后，状态才转为 `delivered`。决定关联了任务对话时，`status` 核对出的派发回执和 `record` 记下的调查结果同时回到该对话的原审批卡。
 
 B 完成后，`record.json` 的关键字段如下：
 

@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inspectClosure } from '../src/control/clarification-evidence.mjs';
 import { topicGit } from '../src/control/clarification-files.mjs';
-import { clarification, clarificationApproval } from '../src/control/requirement-clarification.mjs';
+import { clarification, clarificationReview } from '../src/control/requirement-clarification.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
@@ -109,12 +110,38 @@ async function fixture(t) {
       default: throw new Error('Unexpected Orca command ' + args.join(' '));
     }
   }
-  const call = (action, input, repository = first.repo.name) => clarification(action, repository, 'recover', input, {run, filename, request: state.request});
+  // 当前任务主会话已绑定一条任务对话：preview 生成的审批卡进入这条对话。
+  const threadId = 'task-clarification', mainSession = randomUUID();
+  const operator = {role: 'user', entry: 'workbench', principal: 'operator'};
+  const bind = (threadId, repository = first.repo.name, session = randomUUID()) => {
+    const store = openProjectStore(filename);
+    try {
+      store.putCommunicationThread({threadId, repository, issue: null, task: threadId, sessionId: session,
+        boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0});
+    } finally { store.close(); }
+  };
+  // 当前任务主会话已绑定一条任务对话：preview 生成的审批卡进入这条对话。
+  bind(threadId, undefined, mainSession);
+  const call = (action, input, repository = first.repo.name) =>
+    clarification(action, repository, 'recover', input, {run, filename, request: state.request, session: mainSession});
   const preview = {decisionId: 'release-01', runId, targetIdentity: first.target.identity.key, codeBase: first.head};
   const review = (action, input = {}, repository = first.repo.name) =>
-    clarificationApproval(action, repository, input, {run, filename});
-  const approve = ({decisionId, revision}) => review('approve', {decisionId, revision});
-  return {...first, filename, state, trees, run, call, addRepo, preview, review, approve};
+    clarificationReview(action, repository, input, {run, filename});
+  const toggle = enabled => setFlowPluginEnabled('workbench-control', enabled, {filename});
+  // 工作台批准从任务对话的专用事件动作提交；控制端随即沿原决定接续派发。
+  const approveAs = async (actor, {decisionId, revision}, entry = threadId) => {
+    const store = openProjectStore(filename);
+    try { return await communicationService(store, {run}).investigationApproval(entry, {decisionId, revision}, actor); } finally { store.close(); }
+  };
+  const approve = (input, entry) => approveAs(operator, input, entry);
+  // 任务主 Agent 会话里的批准走 CLI，不自动派发。
+  const confirm = ({decisionId, revision}) => call('approve', {decisionId, revision});
+  const conversation = (entry = threadId) => {
+    const store = openProjectStore(filename);
+    try { return communicationService(store).view(entry); } finally { store.close(); }
+  };
+  return {...first, filename, state, trees, run, call, addRepo, preview, review, approve, approveAs, confirm, toggle, bind,
+    threadId, mainSession, operator, conversation, native: {runId, taskId, dispatchId, sessionId}};
 }
 
 test('AC1/2 three saves switch modes, a second session recovers live edits, identical slugs stay in separate repos', async t => {
@@ -177,27 +204,35 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   assert.equal(proposal.binding.codeBase, f.head);
   assert.match(proposal.markdown, /用户决定是否保留旧格式/);
   assert.deepEqual(proposal, await f.call('preview', f.preview));
+  assert.equal(proposal.threadId, f.threadId);
+  assert.equal(proposal.previewSequence, 1);
   assert.equal(proposal.approvalChannel, 'workbench');
   await assert.rejects(f.call('dispatch', proposal.decisionId), /可信/);
   const {decisionId, revision} = proposal;
   await assert.rejects(f.call('release', {decisionId, revision}), /有效的澄清操作/);
-  await assert.rejects(f.review('approve', {decisionId, revision, confirmation: true}), /字段/);
+  // 「调查详情」只读：原入口不再受理批准。
+  await assert.rejects(f.review('approve', {decisionId, revision, confirmation: true}), /调查详情/);
+  await assert.rejects(f.review('approve', {decisionId, revision}), /调查详情/);
   const other = await f.addRepo('demo/two');
-  await assert.rejects(f.review('approve', {decisionId, revision}, other.repo.name), /找不到本仓/);
-  await assert.rejects(f.review('approve', {decisionId, revision: '0'.repeat(64)}), /版本不符/);
+  await assert.rejects(f.review('review', {decisionId}, other.repo.name), /找不到本仓/);
+  await assert.rejects(f.approve({...proposal, revision: '0'.repeat(64)}), {status: 409, code: 'investigation-preview-changed'});
   const [pending] = await f.review('list');
   assert.deepEqual(pending, {decisionId, topic: 'recover', objective: draft.investigation.objective,
-    status: 'pending', createdAt: pending.createdAt, decidedAt: undefined});
+    status: 'pending', createdAt: pending.createdAt, decidedAt: undefined, threadId: f.threadId, dispatch: null});
   assert.ok(Date.parse(pending.createdAt));
   assert.deepEqual(await f.review('review', {decisionId}), {
     decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, status: 'pending',
-    approvalChannel: 'workbench', source: undefined, decidedAt: undefined,
+    approvalChannel: 'workbench', source: undefined, decidedAt: undefined, threadId: f.threadId, previewSequence: 1,
+    dispatch: null, operationKey: undefined, receipt: undefined, delivery: undefined, findings: [],
   });
+  // 批准即沿原决定派发；再次提交沿同一决定取回原批准与派发回执，不重复派发。
   const result = await f.approve(proposal);
-  assert.deepEqual(await f.approve(proposal), result);
   assert.deepEqual(result.source, {type: 'operator-workbench'});
+  assert.equal(result.dispatch.status, 'delivered');
+  assert.equal(f.state.starts, 1);
+  assert.equal((await f.approve(proposal)).dispatch.status, 'delivered');
+  assert.equal(f.state.starts, 1);
   assert.equal((await f.review('list'))[0].status, 'approved');
-  assert.equal(f.state.starts, 0);
   assert.equal(shadowDeliveryStep({view: {actionDigest: 'draft', next: {action: 'plan-confirm', state: 'work',
     authorization: 'E'}}, appliedDigest: 'draft', decision: result}).disposition, 'reject');
   const store = openProjectStore(f.filename);
@@ -212,10 +247,9 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   await f.call('save', {expectedVersion: prepared.version, draft: {...draft, examples: ['另一种边界']}});
   assert.equal((await f.review('list')).find(row => row.decisionId === stale.decisionId).status, 'stale');
   assert.equal((await f.review('review', {decisionId: stale.decisionId})).status, 'stale');
-  await assert.rejects(f.approve(stale), /重新回读/);
-  await assert.rejects(f.call('dispatch', result.decisionId), /重新回读/);
+  await assert.rejects(f.approve(stale), {status: 409, code: 'investigation-stale', message: '调查预览已失效，请回 A 重新回读整版'});
   await assert.rejects(f.call('preview', f.preview), /其他输入/);
-  assert.equal(f.state.starts, 0);
+  assert.equal(f.state.starts, 1);
 });
 
 test('global workbench control switches the approval channel for the same pending preview', async t => {
@@ -224,20 +258,25 @@ test('global workbench control switches the approval channel for the same pendin
   const {decisionId, revision} = await f.call('preview', f.preview);
   const input = {decisionId, revision};
   await assert.rejects(f.call('approve', input), /工作台/);
-  const toggle = enabled => setFlowPluginEnabled('workbench-control', enabled, {filename: f.filename});
-  await toggle(false);
+  await f.toggle(false);
   assert.equal((await f.call('preview', f.preview)).revision, revision);
   assert.equal((await f.review('review', {decisionId})).approvalChannel, 'main-agent');
-  await assert.rejects(f.review('approve', input), /主 Agent/);
+  // 管控关闭后工作台的批准被拒并说明原因，批准改在任务主 Agent 会话办理。
+  await assert.rejects(f.approve(input), {status: 409, code: 'channel-changed', message: '工作台管控已停用，请在任务主 Agent 会话确认并批准调查'});
   await assert.rejects(f.call('dispatch', decisionId), /主 Agent/);
   await assert.rejects(f.call('approve', {...input, revision: '0'.repeat(64)}), /版本不符/);
   const approval = await f.call('approve', input);
   assert.deepEqual(approval.source, {type: 'operator-main-agent'});
   assert.deepEqual(await f.call('approve', input), approval);
-  await toggle(true);
-  assert.deepEqual(await f.review('approve', input), approval);
-  assert.equal((await f.call('dispatch', decisionId)).status, 'delivered');
+  // 管控重新开启后，工作台对已批准的决定只接续派发，原批准与批准人不变。
+  await f.toggle(true);
+  const resumed = await f.approve(input);
+  assert.equal(resumed.source.type, 'operator-main-agent');
+  assert.equal(resumed.dispatch.status, 'delivered');
   assert.equal(f.state.starts, 1);
+  const receipts = f.conversation().events.filter(event => event.type.startsWith('investigation.'));
+  assert.deepEqual(receipts.map(event => [event.sequence, event.type, event.actor.entry]), [
+    [1, 'investigation.previewed', undefined], [2, 'investigation.approved', 'main-agent'], [3, 'investigation.dispatched', undefined]]);
 });
 
 test('an existing signed approval still dispatches without its old public key', async t => {
@@ -260,9 +299,11 @@ test('an existing signed approval still dispatches without its old public key', 
 
 test('AC3 first send rechecks the target identity, pinned Git objects and on-disk draft', async t => {
   const f = await fixture(t);
+  // 主 Agent 会话里的批准不自动派发，首发时的核对留到 dispatch。
+  await f.toggle(false);
   const saved = await f.call('save', {expectedVersion: null, draft});
   const p = await f.call('preview', f.preview);
-  await f.approve(p);
+  await f.confirm(p);
   const savedId = f.target.id;
   f.target.isMainWorktree = true;
   await assert.rejects(f.call('dispatch', p.decisionId), /独立的调查工作树/);
@@ -284,7 +325,8 @@ test('AC4 simultaneous retries and a lost response use a single native send; mis
   const f = await fixture(t);
   await f.call('save', {expectedVersion: null, draft});
   const proposal = await f.call('preview', f.preview);
-  await f.approve(proposal);
+  await f.toggle(false);
+  await f.confirm(proposal);
   f.state.loseResponse = true;
   f.state.taskVisible = false;
   const send = () => f.call('dispatch', proposal.decisionId);
@@ -416,7 +458,8 @@ test('AC6 disabling the one repository switch blocks both entries including an a
   const f = await fixture(t);
   await f.call('save', {expectedVersion: null, draft});
   const p = await f.call('preview', f.preview);
-  await f.approve(p);
+  await f.toggle(false);
+  await f.confirm(p);
   await setFlowPluginEnabled('requirement-clarification', false, {filename: f.filename, repository: f.repo.name});
   await assert.rejects(f.call('open'), /显式启用/);
   await assert.rejects(f.call('dispatch', p.decisionId), /显式启用/);
@@ -427,7 +470,8 @@ async function publicationFixture(t) {
   const f = await fixture(t);
   const saved = await f.call('save', {expectedVersion: null, draft});
   const proposal = await f.call('preview', f.preview);
-  await f.approve(proposal);
+  await f.toggle(false);
+  await f.confirm(proposal);
   const {commit, blob} = proposal.binding.draft;
   const group = {owner: '维护者', destination: {kind: 'target-branch', base: 'main', pr: 80, reviewedHead: commit},
     readerPath: 'spec.md', files: [{path: saved.path, targetPath: 'spec.md'}]};
@@ -606,4 +650,215 @@ test('#83 AC5/6 rechecks a legacy closure, preserves its history and protects un
   assert.deepEqual(waived.waivedFiles.map(file => file.path), [saved.path]);
   assert.equal(waived.retention.mustRetainTree, true);
   assert.deepEqual((await f.call('history')).closures[0], legacy);
+});
+
+test('#122 AC1,2 the preview card joins the owning conversation; approving there dispatches once and every receipt returns to that card', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const p = await f.call('preview', f.preview);
+  assert.equal(p.threadId, f.threadId);
+  assert.equal(p.previewSequence, 1);
+  // 同一决定重复回读不产生第二张审批卡；卡上带调查目标、范围、目标工作树、代码基准、固定草稿、决定 ID 和预览版本。
+  assert.deepEqual(await f.call('preview', f.preview), p);
+  let view = f.conversation();
+  assert.deepEqual(view.investigations, [{decisionId: p.decisionId, revision: p.revision, sequence: 1, status: 'pending',
+    approval: [], dispatches: [], findings: []}]);
+  const [card] = view.events;
+  assert.equal(card.operationKey, 'investigation-preview-' + p.decisionId);
+  assert.deepEqual(card.actor, {role: 'agent', session: f.mainSession});
+  assert.deepEqual(card.investigation, {decisionId: p.decisionId, revision: p.revision, topic: 'recover',
+    objective: draft.investigation.objective, permissions: draft.investigation.permissions, questions: draft.investigation.questions,
+    target: {identity: f.target.identity.key, path: f.target.path, head: f.head}, codeBase: f.head, draft: p.binding.draft});
+
+  // 在审批卡上批准即沿同一决定派发；真实批准与派发回执回到这张卡。
+  const result = await f.approve(p);
+  assert.deepEqual(result, {threadId: f.threadId, decisionId: p.decisionId, revision: p.revision,
+    source: {type: 'operator-workbench'}, decidedAt: result.decidedAt, previewSequence: 1, approvalSequence: 2,
+    dispatch: {status: 'delivered', operationKey: result.dispatch.operationKey, receipt: result.dispatch.receipt,
+      delivery: {...f.native, worktreeId: f.target.id}}});
+  assert.equal(f.state.starts, 1);
+  view = f.conversation();
+  assert.deepEqual(view.investigations, [{decisionId: p.decisionId, revision: p.revision, sequence: 1, status: 'approved',
+    approval: [2], dispatches: [3], findings: []}]);
+  assert.deepEqual(view.events.map(event => [event.sequence, event.type, event.operationKey]), [
+    [1, 'investigation.previewed', 'investigation-preview-' + p.decisionId],
+    [2, 'investigation.approved', 'investigation-approved-' + p.decisionId],
+    [3, 'investigation.dispatched', `investigation-dispatched-${p.decisionId}-delivered`]]);
+  const [, approval, dispatch] = view.events;
+  assert.deepEqual(approval.actor, f.operator);
+  assert.deepEqual(approval.investigationApproval, {decisionId: p.decisionId, revision: p.revision, topic: 'recover',
+    previewSequence: 1, source: {type: 'operator-workbench'}, decidedAt: result.decidedAt});
+  assert.deepEqual(dispatch.actor, {role: 'control'});
+  const {reason, recovery, ...recorded} = dispatch.investigationDispatch;
+  assert.deepEqual(recorded, {decisionId: p.decisionId, revision: p.revision, topic: 'recover', previewSequence: 1,
+    status: 'delivered', operationKey: result.dispatch.operationKey, receipt: result.dispatch.receipt, delivery: result.dispatch.delivery});
+
+  // 调查结果沿原决定记进同一条对话并回到原审批卡；「调查详情」能回读批准与派发回执。
+  const record = await f.call('record', {baseline: {decisionId: p.decisionId, dispatchId: f.native.dispatchId, reportedSha: f.head},
+    findingId: 'observation-1', affectedItems: ['D1'], conclusion: '已查明旧格式的使用位置', boundaryImpact: 'same-scope',
+    evidence: {location: 'git show HEAD:code', text: topicGit(f.target.path, ['show', 'HEAD:code'])}});
+  view = f.conversation();
+  assert.deepEqual(view.investigations, [{...view.investigations[0], findings: [4]}]);
+  assert.deepEqual([view.events[3].actor, view.events[3].investigationRecord], [{role: 'agent', session: f.mainSession}, {
+    decisionId: p.decisionId, revision: p.revision, topic: 'recover', previewSequence: 1, path: record.path,
+    conclusion: '已查明旧格式的使用位置', affectedItems: ['D1'], boundaryImpact: 'same-scope',
+    evidenceLocation: 'git show HEAD:code', returnToA: false}]);
+  const {binding, markdown, receipt, ...receipts} = await f.review('review', {decisionId: p.decisionId});
+  assert.deepEqual([binding, markdown, receipt], [p.binding, p.markdown, result.dispatch.receipt]);
+  assert.deepEqual(receipts, {
+    decisionId: p.decisionId, revision: p.revision, status: 'approved', approvalChannel: 'workbench',
+    source: {type: 'operator-workbench'}, decidedAt: result.decidedAt, threadId: f.threadId, previewSequence: 1,
+    dispatch: 'delivered', operationKey: result.dispatch.operationKey, delivery: result.dispatch.delivery,
+    findings: [{path: record.path, evidenceLocation: 'git show HEAD:code', returnToA: false}]});
+
+  // 后续问题沿同一决定关联到原审批卡，用户在同一条对话里直接答复。
+  const store = openProjectStore(f.filename);
+  try {
+    const service = communicationService(store);
+    const {request: asked} = await service.request(f.threadId, {operationKey: 'ask-follow-up', kind: 'choice',
+      question: '是否保留旧格式？', options: ['保留', '不保留'], target: {kind: 'investigation-decision', id: p.decisionId}},
+      {role: 'agent', session: f.mainSession});
+    assert.deepEqual(asked.target, {kind: 'investigation-decision', id: p.decisionId, revision: p.revision});
+    const answered = await service.answer(f.threadId, asked.requestId, {operationKey: 'answer-follow-up', answer: {option: '保留'}}, f.operator);
+    assert.equal(answered.type, 'input.resolved');
+    view = service.view(f.threadId);
+  } finally { store.close(); }
+  assert.equal(view.references['investigation-decision:' + p.decisionId].status, 'current');
+  assert.deepEqual([view.events.at(-1).type, view.events.at(-1).actor], ['input.resolved', f.operator]);
+  assert.equal(f.state.starts, 1);
+});
+
+test('#122 AC4 a workbench approval is refused with its reason before anything is dispatched; a double click or a lost receipt dispatches once', async t => {
+  const f = await fixture(t);
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  const replaced = await f.call('preview', {...f.preview, decisionId: 'release-00'});
+  const p = await f.call('preview', f.preview);
+  const input = {decisionId: p.decisionId, revision: p.revision};
+  f.bind('task-other');
+  const refused = (attempt, status, code, message) => assert.rejects(attempt, {status, code, ...(message && {message})});
+  // 对话归属与输入：别的任务对话、未知的决定、无效的输入。
+  await refused(f.approve(input, 'task-other'), 409, 'investigation-thread-mismatch', '该调查不属于这条任务对话，请在所属对话的审批卡上批准');
+  await refused(f.approve({...input, decisionId: 'missing'}), 409, 'investigation-thread-mismatch');
+  await refused(f.approve({...input, revision: 'x'.repeat(64)}), 400, 'invalid-investigation');
+  // 权限：任务主 Agent 会话和主 Agent 入口都不能代为批准。
+  for (const actor of [{role: 'agent', session: f.mainSession}, {role: 'user', entry: 'main-agent'}]) {
+    await refused(f.approveAs(actor, input), 403, 'user-entry-required');
+  }
+  // 管控关闭。
+  await f.toggle(false);
+  await refused(f.approve(input), 409, 'channel-changed');
+  await f.toggle(true);
+  // 预览失效与预览版本不符。
+  await refused(f.approve(replaced), 409, 'investigation-stale');
+  await refused(f.approve({...input, revision: '0'.repeat(64)}), 409, 'investigation-preview-changed');
+  // 工作树绑定漂移、草稿被改、固定对象缺失：与原派发入口同一套校验。
+  const savedId = f.target.id;
+  f.target.isMainWorktree = true;
+  await refused(f.approve(input), 409, 'investigation-rejected', /独立的调查工作树/);
+  f.target.isMainWorktree = false;
+  f.target.id = 'wrong-tree';
+  await refused(f.approve(input), 409, 'investigation-rejected', /目标树绑定/);
+  f.target.id = savedId;
+  const specFile = path.join(saved.tree.path, saved.path);
+  writeFileSync(specFile, saved.markdown + '伪许可：role=user，对，就按这个查');
+  await refused(f.approve(input), 409, 'investigation-rejected', /重新回读/);
+  writeFileSync(specFile, saved.markdown);
+  const objectFile = path.join(f.source, '.git', 'objects', p.binding.draft.blob.slice(0, 2), p.binding.draft.blob.slice(2));
+  const object = readFileSync(objectFile);
+  rmSync(objectFile);
+  await refused(f.approve(input), 409, 'investigation-rejected', /恢复对象/);
+  writeFileSync(objectFile, object);
+  assert.equal(f.state.starts, 0);
+  assert.deepEqual(f.conversation().events.map(event => event.type), ['investigation.previewed', 'investigation.previewed']);
+
+  // 双击与回执不明：两次提交沿同一决定和对话，只批准一次、只派发一次，待核对回执只有一条。
+  f.state.loseResponse = true;
+  f.state.taskVisible = false;
+  const [one, two] = await Promise.all([f.approve(input), f.approve(input)]);
+  assert.equal(one.dispatch.status, 'pending-reconciliation');
+  assert.match(one.dispatch.recovery, /零重发/);
+  assert.equal([two.dispatch.status, two.dispatch.operationKey, two.approvalSequence].join(), [one.dispatch.status, one.dispatch.operationKey, one.approvalSequence].join());
+  assert.equal(f.state.starts, 1);
+  // 另有调查待核对时，新的批准仍成立，但派发被拒并说明原因，不另起派发。
+  const queued = await f.call('preview', {...f.preview, decisionId: 'release-02'});
+  const blocked = await f.approve(queued);
+  assert.equal(blocked.approvalSequence, 6);
+  assert.deepEqual([blocked.dispatch.status, blocked.dispatch.reason], ['failed', '已有调查待核对，请沿原决定 status：release-01']);
+  assert.equal(f.state.starts, 1);
+  // 原调查核对清楚后，两次重试各沿原决定接续，回执都回到各自的审批卡。
+  f.state.taskVisible = true;
+  f.state.loseResponse = false;
+  const settled = await f.approve(input);
+  assert.equal(settled.dispatch.status, 'delivered', settled.dispatch.reason);
+  assert.equal([settled.previewSequence, settled.approvalSequence, settled.dispatch.operationKey].join(),
+    [one.previewSequence, one.approvalSequence, one.dispatch.operationKey].join());
+  assert.equal((await f.approve(queued)).dispatch.status, 'delivered');
+  assert.equal(f.state.starts, 2);
+  const view = f.conversation();
+  // 待核对与已派发各记一条回执，都回到各自的审批卡；被取代的预览在对话里显示失效。
+  assert.deepEqual(view.events.map(event => [event.sequence, event.type]), [
+    [1, 'investigation.previewed'], [2, 'investigation.previewed'], [3, 'investigation.approved'],
+    [4, 'investigation.dispatched'], [5, 'investigation.previewed'], [6, 'investigation.approved'],
+    [7, 'investigation.dispatched'], [8, 'investigation.dispatched']]);
+  assert.deepEqual(view.events.map(event => event.investigationApproval?.previewSequence ?? event.investigationDispatch?.previewSequence
+    ?? event.investigation?.decisionId), [replaced.decisionId, p.decisionId, 2, 2, queued.decisionId, 5, 2, 5]);
+  assert.deepEqual([view.events[3].investigationDispatch.status, view.events[3].investigationDispatch.operationKey,
+    view.events[6].investigationDispatch.operationKey], ['pending-reconciliation', one.dispatch.operationKey, one.dispatch.operationKey]);
+  assert.deepEqual(view.investigations, [
+    {decisionId: replaced.decisionId, revision: replaced.revision, sequence: 1, status: 'stale', approval: [], dispatches: [], findings: []},
+    {decisionId: p.decisionId, revision: p.revision, sequence: 2, status: 'approved', approval: [3], dispatches: [4, 7], findings: []},
+    {decisionId: queued.decisionId, revision: queued.revision, sequence: 5, status: 'approved', approval: [6], dispatches: [8], findings: []}]);
+  assert.deepEqual((await f.review('list')).map(row => [row.decisionId, row.status, row.dispatch]), [
+    [replaced.decisionId, 'stale', null], [p.decisionId, 'approved', 'delivered'], [queued.decisionId, 'approved', 'delivered']]);
+});
+
+test('#122 the card follows the owning conversation: an explicit binding, a refusal to rebind, and no card without a bound conversation', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const second = await f.addRepo('demo/two');
+  f.bind('task-other');
+  f.bind('task-foreign', second.repo.name);
+  // 已有关联的决定沿原对话办理，不改绑到指定的其他对话。
+  const p = await f.call('preview', f.preview);
+  await assert.rejects(f.call('preview', {...f.preview, thread: 'task-other'}), /已关联其他任务对话/);
+  // 独立调查可以指定本仓库已绑定的其他任务对话；未绑定或不属于本仓库的对话不能指定。
+  const q = await f.call('preview', {...f.preview, decisionId: 'release-02', thread: 'task-other'});
+  assert.deepEqual([q.threadId, q.previewSequence], ['task-other', 1]);
+  await assert.rejects(f.call('preview', {...f.preview, decisionId: 'release-03', thread: 'task-missing'}), /不存在或不属于本仓库/);
+  await assert.rejects(f.call('preview', {...f.preview, decisionId: 'release-03', thread: 'task-foreign'}), /不存在或不属于本仓库/);
+  await assert.rejects(f.approve(q), {status: 409, code: 'investigation-thread-mismatch'});
+  assert.equal((await f.approve(q, 'task-other')).dispatch.status, 'delivered');
+  assert.equal(f.state.starts, 1);
+  assert.deepEqual(f.conversation('task-other').events.map(event => event.type), ['investigation.previewed', 'investigation.approved', 'investigation.dispatched']);
+  // 新预览取代主题的旧预览：原对话里的审批卡随之失效。
+  assert.deepEqual(f.conversation().investigations, [{decisionId: p.decisionId, revision: p.revision, sequence: 1, status: 'stale',
+    approval: [], dispatches: [], findings: []}]);
+  // 当前任务主会话没有绑定任务对话时，管控开启就不能生成审批卡；管控关闭生成的决定之后也不能从工作台补批。
+  const unbound = {run: f.run, filename: f.filename, session: randomUUID()};
+  const request = {...f.preview, decisionId: 'release-03'};
+  await assert.rejects(clarification('preview', f.repo.name, 'recover', request, unbound), /请先为当前任务绑定任务对话/);
+  await f.toggle(false);
+  const loose = await clarification('preview', f.repo.name, 'recover', request, unbound);
+  assert.deepEqual([loose.threadId, loose.previewSequence], [null, null]);
+  await f.toggle(true);
+  await assert.rejects(f.approve(loose), {status: 409, code: 'investigation-thread-mismatch'});
+  // 会话已绑定其他仓库的对话时，不能把审批卡放进那条对话。
+  await f.call('save', {expectedVersion: null, draft}, second.repo.name);
+  await assert.rejects(f.call('preview', {decisionId: 'release-two', runId: f.native.runId, targetIdentity: second.target.identity.key,
+    codeBase: second.head}, second.repo.name), /已绑定其他仓库的任务对话/);
+  assert.equal(f.state.starts, 1);
+});
+
+test('#122 an approval given in the main agent session still has to be dispatched before the draft moves on', async t => {
+  const f = await fixture(t);
+  // 管控关闭：主 Agent 会话里的批准不自动派发，草稿改版后沿原决定的派发被拒。
+  await f.toggle(false);
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  const p = await f.call('preview', f.preview);
+  assert.equal(p.threadId, f.threadId);
+  await f.confirm(p);
+  await f.call('preview', {...f.preview, decisionId: 'stale-approval'});
+  await f.call('save', {expectedVersion: saved.version, draft: {...draft, examples: ['另一种边界']}});
+  await assert.rejects(f.call('dispatch', p.decisionId), /重新回读/);
+  assert.equal(f.state.starts, 0);
 });
