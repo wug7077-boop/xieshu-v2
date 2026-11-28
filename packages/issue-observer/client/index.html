@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观察者情报 · 协枢工作台</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="observer.css">
+</head>
+<body>
+<!-- workbench-navigation:observer -->
+<main class="wb-main observer">
+  <header class="wb-head">
+    <div>
+      <h1>观察者情报</h1>
+      <p>配置本单观察者，回看恢复和准备整单交付时的核对。</p>
+    </div>
+    <button class="btn" id="refresh" type="button">刷新</button>
+  </header>
+  <div class="issue-picker">
+    <label>仓库<select id="repository" disabled></select></label>
+    <label>Issue<select id="issue" disabled></select></label>
+    <a id="issue-link" target="_blank" rel="noreferrer" hidden>打开原工单 ↗</a>
+  </div>
+  <p class="feedback" id="feedback" role="status" hidden></p>
+  <div class="observer-grid" id="details" hidden>
+    <section class="card" aria-labelledby="config-title">
+      <div class="card-head">
+        <h2 id="config-title">本单配置</h2>
+        <span class="pill" id="enabled"></span>
+      </div>
+      <p class="selected" id="configured-agent"></p>
+      <form id="config">
+        <label>Orca Agent 类型<select id="agent"></select></label>
+        <p class="availability" id="availability" role="status"></p>
+        <div class="form-actions">
+          <button class="btn primary" id="save" type="submit">启用并保存</button>
+          <button class="btn" id="disable" type="button">停用</button>
+        </div>
+      </form>
+    </section>
+    <section class="card" aria-labelledby="history-title">
+      <div class="card-head">
+        <h2 id="history-title">核对记录</h2>
+        <label class="history-picker" id="history-picker" hidden><span>历史</span><select id="history"></select></label>
+      </div>
+      <p class="empty" id="history-empty"></p>
+      <div id="check" hidden>
+        <div class="check-head">
+          <h3 id="trigger"></h3>
+          <span class="pill" id="check-state"></span>
+        </div>
+        <dl class="check-meta">
+          <div><dt>触发时间</dt><dd id="started"></dd></div>
+          <div><dt id="handler-label">实际承办</dt><dd id="handler"></dd></div>
+          <div id="agent-receipt" hidden><dt>原生会话回执</dt><dd class="mono" id="agent-session"></dd></div>
+        </dl>
+        <p class="conclusion" id="conclusion" hidden></p>
+        <ul class="findings" id="findings" hidden></ul>
+        <section id="evidence-block" hidden>
+          <h3>原始证据</h3>
+          <ol class="evidence" id="evidence"></ol>
+        </section>
+      </div>
+    </section>
+  </div>
+</main>
+<script type="module" src="observer.js"></script>
+</body>
+</html>

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.mjs",
+    "./live-delivery-source": "./src/live-deliveries.mjs",
     "./package.json": "./package.json"
   },
   "files": [

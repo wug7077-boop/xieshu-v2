@@ -1,0 +1,13 @@
+{
+  "name": "xieshu-v2-observer-profile",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@xieshu-v2/issue-observer": "0.1.0"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["@xieshu-v2/issue-observer"]
+    }
+  }
+}

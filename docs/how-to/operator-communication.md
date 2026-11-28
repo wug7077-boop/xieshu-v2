@@ -271,6 +271,25 @@ XIESHU_ISSUE_REVIEW_TRIAL=late TEMPORAL_CLI=/path/to/temporal \
 
 待审和恢复走实际工单登记、派工 Update、SQLite 收件和子 Workflow。Orca 与 GitHub 的外部响应使用隔离夹具，Git 操作用临时 bare 仓库。两轮分别覆盖必审换版、CI 期间停用和 CI 期间补约必审。可在 `issue-review.json` 查阅原委托、结论及待审原因，并在 `delivery-history.json` 核对原 PR 的检查和审批阶段。
 
+## 观察者核对
+
+在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex 或 Claude 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `communication serve` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。
+
+- 原主会话中断后，在 Orca 恢复该会话。现有沟通 Hook 收到 `SessionStart` 的 `source=resume` 时登记核对，给原主会话回读命令。用 `communication observations <owner/repo> --issue <编号>` 查看结论、未结事项和原回执。
+- 原主会话通过 `deliver` 准备发送整单报告时，若已启用观察者，会收到 `observer-review` 和核对 ID。沿同一命令或 `observations` 回读。确认要发送时，对原消息沿用同一操作键，加 `--observer-receipt <核对 ID>`。检查仍在进行时返回原核对。补到新回执时，按更新后的拟交付报告重新准备。已有 Worker 报告的 `notify-report` 也在 `issue-ready` 时走这一步，确认时沿用原报告序号和正文。
+- 枚举失败或所选类型不可用时，记录失败来源和可回读的本单证据。主 Agent 读回后决定是否继续。页面里的「停用」保留选择和历史，之后可以直接沿既有入口交付。
+
+现场复测可在独立 `XIESHU_PROJECT_STATE` 登记库和 `XIESHU_COMMUNICATION_HOME` 凭据目录启动控制端，给工作台和同一 Orca 工单的原主会话分别授权。选择一张从未派 Worker 的 Issue，在草稿已定条目写明部署完成才算交付。保存 Codex 后关闭页面，恢复原会话并回读。切换到 Claude，再关闭页面，准备一条只有合并回执的整单交付。
+
+```sh
+C observations "$REPO" --issue "$ISSUE"
+C deliver "$REPO" --issue "$ISSUE" --operation-key observer-verify --text "准备报告整单交付" \
+  --receipt "merge:$MERGE_RECEIPT_URL"
+C observations "$REPO" --issue "$ISSUE"
+```
+
+核对实际承办类型、合并证据与待核的部署回执。页面历史保留前一轮 Codex 的承办回执。再停用观察者，确认普通办理可继续。准备阶段保留原用户读点和业务回执。
+
 ## 回读与排障
 
 ```sh
@@ -317,6 +336,8 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 派发与回读工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?, review?}`，用 `GET /threads/{thread}/delegations` 回读 |
 | Worker 报告收件与回读 | 原主会话用 `POST /threads/{thread}/worker-reports` 传 `{messageId?}` 补收，获授该事项的读者用 `GET /threads/{thread}/worker-reports?delegation=<操作 ID>` 回读 |
 | Worker 报告核收与通知 | 原主会话用 `POST /threads/{thread}/worker-reports/{sequence}/receipt` 传 `{note}`，用 `POST /threads/{thread}/worker-reports/{sequence}/notice` 创建对应的用户沟通事件 |
+| 观察者配置与历史 | 工作台用 `GET /threads/{thread}/observer` 回读，用 `PUT /threads/{thread}/observer/config` 提交 `{enabled, agentId?}` |
+| 观察者恢复与私有收件 | 原主会话 Hook 用 `POST /threads/{thread}/observer/resume` 提交 `{operationKey}`，原主会话用 `GET /threads/{thread}/observer/inbox` 回读。整单交付确认请求携带 `x-xieshu-observer-receipt` |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |

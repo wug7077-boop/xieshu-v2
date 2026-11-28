@@ -44,7 +44,8 @@ async function readJson(req) {
   }
 }
 
-export function createHandler(origin, { api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL } = {}, navigation = () => []) {
+export function createControlPage(origin, {api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL} = {},
+  navigation, {mount, assets, routes, client, label}) {
   const control = new URL(api);
   const host = new URL(origin).host;
   // 浏览器的身份一律换成工作台的用户入口再转给控制端，由控制端按当前管控模式核对是否受理。
@@ -54,7 +55,7 @@ export function createHandler(origin, { api = DEFAULT_API, credentialFile = proc
     const [method] = allowed;
     if ((req.method === 'HEAD' ? 'GET' : req.method) !== method) {
       res.setHeader('Allow', method);
-      return json(405, { error: '任务对话接口不支持该请求方法' });
+      return json(405, { error: label + '接口不支持该请求方法' });
     }
     const write = method !== 'GET';
     if (write && req.headers.origin !== origin) return json(403,{error:'请从当前工作台操作'});
@@ -111,11 +112,16 @@ export function createHandler(origin, { api = DEFAULT_API, credentialFile = proc
       const asset = assets.get(route);
       if (!asset) return json(404, { error: '路径不存在' });
       const [file, type] = asset;
-      const content = await readFile(new URL('../client/' + file, import.meta.url), 'utf8');
+      const content = await readFile(new URL(file, client), 'utf8');
       return send(200, type, type === 'text/html' ? withNavigation(content, navigation()) : content);
     } catch (error) {
       const status = [400, 403, 413, 415, 503].includes(error.status) ? error.status : 500;
-      return json(status, { error: status === 500 ? '任务对话暂不可用' : error.message });
+      return json(status, { error: status === 500 ? label + '暂不可用' : error.message });
     }
   };
+}
+
+export function createHandler(origin, config, navigation = () => []) {
+  return createControlPage(origin, config, navigation,
+    {mount, assets, routes, client: new URL('../client/', import.meta.url), label: '任务对话'});
 }
