@@ -398,10 +398,12 @@ test('AC4/AC5: quoted, historical, hypothetical and listed quantities cannot aut
     '```\n本轮请做双候选\n```\n\n批准五张定稿',
     '上一轮选择双候选，本轮先完成定稿',
     '上次说过，做双候选',
+    '我之前说过，做双候选',
     '如果模板允许，改成双候选',
     '假设要开工，改为双候选',
     '选项有两种，可以单候选，也可以双候选',
     '举例，做双候选',
+    '这个是示例，做双候选',
   ];
   for (const [index, text] of references.entries()) {
     const reply = await f.user.message(f.id, {operationKey: 'unconfirmed-' + index, text});
