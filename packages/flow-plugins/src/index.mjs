@@ -10,7 +10,7 @@ export function apply(ctx, config) {
   const host = ctx.webServer;
   if (!isLoopbackHost(host.host)) throw new Error('流程插件管理需要本机回环地址');
   const controller = flowPluginsController(config);
-  const navigation = registerNavigation(ctx, 'flow-plugins', 'investigations');
+  const navigation = registerNavigation(ctx, 'flow-plugins', 'investigations', 'worktrees');
   const origin = host.getOrigin();
   const handler = createHandler(origin, controller, navigation);
   ctx.effect(() => controller.dispose);

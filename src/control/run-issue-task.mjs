@@ -22,6 +22,7 @@ import { issueContinuationActivities } from './issue-continuation-activities.mjs
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { communicationService } from './communication.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
+import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -108,11 +109,21 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, storePa
       throw new Error('工作树操作与在途工单绑定不符');
     }
     try {
+      let noted = false;
       // 钩子开关已在建树计划里固定；前提不满足时保留原状，由发布门禁兜底。
       const receipt = await prepareIssueWorktree(plan, { ...options,
         mountHooks: (target, baseSha) => dispatchWorktreeHooks({ target, role: 'delivery', workflowId: plan.workflowId, baseSha,
           binding: pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) },
-        { enabled: async () => plan.enableWorktreeHooks === true }) });
+        { enabled: async () => plan.enableWorktreeHooks === true }),
+        // 命名结果在建树后立即按原工作树身份和操作键落库，供工作台回读与补名续办；记录失败不影响开工。
+        noteNaming: async (tree, naming) => {
+          noted = true;
+          await withNamingStore(store => saveIssueTreeNaming(store, request, plan, {result: {worktree: tree, naming}}));
+        } });
+      // 新建时命名结果已经落库；续办与回读的回执不带命名结果，只按 Orca 现值归入。
+      if (receipt.result.worktree?.identity?.key && !noted) {
+        await withNamingStore(store => saveIssueTreeNaming(store, request, plan, receipt));
+      }
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
       if (projectDigest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
       const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest, request.pathMode);

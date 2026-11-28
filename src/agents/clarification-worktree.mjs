@@ -1,12 +1,14 @@
 import { realpath } from 'node:fs/promises';
 import { check, command, orca, sourceRepo } from './native-orca.mjs';
+import { applyWorktreeDisplayName, observeWorktreeDisplayName } from './worktree-name.mjs';
 import { inspectWorkspace, workspaceBinding } from './workspace-writer.mjs';
+import { clarificationDisplayName, worktreeMarker } from '../domain/worktree-naming.mjs';
 
 /** Only the first save that reserved this marker may create. Recovery looks for that same tree. */
-export async function clarificationTree(project, record, claimCreate, run = command) {
+export async function clarificationTree(project, record, claimCreate, run = command, {enableDisplayName = true, title = null} = {}) {
   const branch = 'xieshu/clarification/' + record.topic;
-  const marker = 'xieshu-clarification ' + record.operationKey;
-  let identity = record.tree?.identity;
+  const marker = worktreeMarker('clarification', record.operationKey);
+  let identity = record.tree?.identity, fresh = false;
   if (!identity) {
     const repo = await sourceRepo(project.repository, run);
     const {result} = await orca(run, ['worktree', 'list', '--repo', 'id:' + repo.id, '--limit', '10000'], repo.path);
@@ -24,13 +26,21 @@ export async function clarificationTree(project, record, claimCreate, run = comm
         '--name', 'clarification-' + record.topic, '--branch', branch, '--base-branch', 'refs/remotes/origin/' + project.baseBranch,
         '--comment', marker, '--no-parent', '--setup', 'skip'], repo.path);
       identity = created.result.worktree?.identity?.key;
+      fresh = true;
     }
   }
   const workspace = await inspectWorkspace(project, identity, run);
   const {repo, tree} = workspace;
   check(tree.branch === 'refs/heads/' + branch && tree.comment === marker && !tree.isMainWorktree &&
     await realpath(tree.path) !== await realpath(repo.path), '主题树身份或分支已变化，请恢复原主题树');
-  return workspaceBinding(workspace);
+  const binding = workspaceBinding(workspace);
+  // 既有树续办沿原校验：只按现值记录，不改名；本次建树才写入显示名。
+  const plannedName = clarificationDisplayName(title ?? record.draft?.title, record.topic);
+  const result = !fresh ? observeWorktreeDisplayName({current: tree.displayName, initialName: 'clarification-' + record.topic, enableDisplayName})
+    : enableDisplayName
+      ? await applyWorktreeDisplayName({identity, name: plannedName, marker, branch: 'refs/heads/' + branch, cwd: repo.path}, {run})
+      : {status: 'skipped', reason: 'plugin-disabled'};
+  return {binding, naming: {plannedName, result}};
 }
 
 export async function investigationTarget(project, identity, run = command) {

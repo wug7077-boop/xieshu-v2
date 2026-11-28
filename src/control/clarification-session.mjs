@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { clarificationTree } from '../agents/clarification-worktree.mjs';
 import { createClarificationDraft, DEFAULT_GRILLING_GUIDE, extractOpenQuestions, formatClarificationDraft } from '../domain/clarification-draft.mjs';
 import { draftPath, readTopicFile, textVersion, writeTopicFile } from './clarification-files.mjs';
-import { isRequirementClarificationEnabled } from './flow-plugins.mjs';
+import { isRequirementClarificationEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { clarificationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 
 export function requireFields(input, fields) {
   if (!input || Array.isArray(input) || typeof input !== 'object' ||
@@ -29,9 +30,9 @@ export function transaction(ctx, action) {
 
 export const currentTopic = ctx => ctx.store.clarificationTopic(ctx.repository, ctx.topic);
 
-export async function resolveTopic(ctx, record, create = false) {
+export async function resolveTopic(ctx, record, create = false, title = null) {
   if (!record) throw new Error('尚无主题草稿，请先从 A 保存并回读');
-  let tree;
+  let tree, naming;
   try {
     const claimCreate = () => transaction(ctx, () => {
       const latest = currentTopic(ctx);
@@ -39,20 +40,24 @@ export async function resolveTopic(ctx, record, create = false) {
       ctx.store.putClarificationTopic({...latest, creationAttempted: true});
       return true;
     });
-    tree = await clarificationTree(registeredProject(ctx), record, create ? claimCreate : null, ctx.run);
+    ({binding: tree, naming} = await clarificationTree(registeredProject(ctx), record, create ? claimCreate : null, ctx.run,
+      {enableDisplayName: isWorktreeDisplayNameEnabled(ctx.store), title}));
   } catch (cause) {
     throw new Error(`主题树待核对（${record.operationKey}）。请找回原树后重新 open：${cause.message}`, {cause});
   }
-  return transaction(ctx, () => {
+  const attached = transaction(ctx, () => {
     const latest = currentTopic(ctx);
     if (latest?.operationKey !== record.operationKey || (latest.tree && !isDeepStrictEqual(latest.tree, tree))) {
       throw new Error('主题树身份已变化，请找回原树后重新 open');
     }
     if (latest.tree) return latest;
-    const attached = {...latest, tree};
-    ctx.store.putClarificationTopic(attached);
-    return attached;
+    const saved = {...latest, tree};
+    ctx.store.putClarificationTopic(saved);
+    return saved;
   });
+  // 主题树的命名结果按原身份和操作键落库：新建时是写入结果，续办时只是现值；记录失败不影响保存。
+  if (naming) await recordTreeNaming(ctx.store, clarificationTreeNaming(record, tree, naming), naming.result);
+  return attached;
 }
 
 export function closureHistory(topic) {
@@ -92,7 +97,7 @@ export async function saveClarification(ctx, input) {
     ctx.store.putClarificationTopic(record);
     return record;
   });
-  await resolveTopic(ctx, record, true);
+  await resolveTopic(ctx, record, true, draft.title);
   return transaction(ctx, () => {
     const current = currentTopic(ctx);
     const relative = draftPath(ctx.topic);

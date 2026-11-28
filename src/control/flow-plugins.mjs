@@ -14,11 +14,11 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
   Object.freeze({
     id: 'orca-issue-display-name',
     name: 'Orca 工作树中文显示名',
-    stage: '工单开工 · 建树阶段',
+    stage: '建树阶段 · 确认新树之后',
     mechanism:
-      '协枢流程内置钩子 · 工单开工建树阶段（run-issue-task.mjs 读取开关写入建树计划，确认新树后经 Orca 适配器设置显示名）',
+      '协枢流程内置钩子 · 建树阶段确认新树之后（run-issue-task.mjs 等四个建树入口读取开关，经 Orca 适配器按原生身份、标记和分支核对后设置显示名，控制端把结果记入登记库）',
     description:
-      '从 GitHub Issue 开工创建 Orca 工作树后，将显示名设置为「#<工单号> <工单标题>」，便于在 Orca 侧边栏识别任务。停用后对新开工的工单立即生效，不再生成或设置显示名，且不影响在途或历史 Run 重放。',
+      '单工单树显示「#<工单号> <工单标题>」，新 Worker 树显示工单与本次委托已确认的角色，澄清树显示主题，文档治理树显示任务。停用后四个入口对新开工的任务跳过命名，不影响在途或历史 Run 重放。用既有树做切片、整合、调查或接续时只记录绑定，不改显示名；命名失败记为待补，在工作台「工作树」回读并续办。',
     scope: GLOBAL_SCOPE,
     defaultEnabled: true,
   }),
@@ -234,6 +234,10 @@ export function isRequirementClarificationEnabled(store, repository) {
 
 export function isIssueReviewEnabled(store, repository) {
   return store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository))?.enabled ?? catalogById.get(ISSUE_REVIEW).defaultEnabled;
+}
+
+export function isWorktreeDisplayNameEnabled(store) {
+  return store.flowPlugin?.('orca-issue-display-name')?.enabled ?? catalogById.get('orca-issue-display-name').defaultEnabled;
 }
 
 export function isDualCandidateEnabled(store, repository) {

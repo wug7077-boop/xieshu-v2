@@ -56,9 +56,19 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS issue_observer_configs(thread_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_observer_checks(thread_id TEXT NOT NULL, trigger TEXT NOT NULL, operation_key TEXT NOT NULL,
       data TEXT NOT NULL, PRIMARY KEY(thread_id,trigger,operation_key));
+    CREATE TABLE IF NOT EXISTS worktree_names(repository TEXT NOT NULL, identity TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(repository,identity));
+    CREATE TABLE IF NOT EXISTS worktree_bindings(repository TEXT NOT NULL, identity TEXT NOT NULL, kind TEXT NOT NULL,
+      operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(repository,identity,kind,operation_key));
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  // 较早的登记库没有工作树表：只读打开时按空表读取，写入时上面已建表。
+  const worktreeRows = (table, repo) => {
+    if (readOnly && !hasTable(table)) return [];
+    return (repo ? db.prepare(`SELECT data FROM ${table} WHERE repository=? ORDER BY rowid`).all(repositoryKey(repo))
+      : db.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all()).map(decode);
+  };
   return {
     close: () => db.close(),
     transaction(action) {
@@ -277,6 +287,20 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       db.prepare(`INSERT INTO issue_observer_checks VALUES(?,?,?,?)
         ON CONFLICT(thread_id,trigger,operation_key) DO UPDATE SET data=excluded.data`)
         .run(check.threadId, check.trigger, check.operationKey, JSON.stringify(check));
+    },
+    worktreeName: (repo, identity) => {
+      if (readOnly && !hasTable('worktree_names')) return null;
+      return decode(db.prepare('SELECT data FROM worktree_names WHERE repository=? AND identity=?').get(repositoryKey(repo), identity));
+    },
+    worktreeNames: repo => worktreeRows('worktree_names', repo),
+    putWorktreeName(record) {
+      db.prepare('INSERT OR REPLACE INTO worktree_names VALUES(?,?,?)')
+        .run(repositoryKey(record.repository), record.identity, JSON.stringify(record));
+    },
+    worktreeBindings: repo => worktreeRows('worktree_bindings', repo),
+    putWorktreeBinding(record) {
+      db.prepare('INSERT OR REPLACE INTO worktree_bindings VALUES(?,?,?,?,?)').run(repositoryKey(record.repository), record.identity,
+        record.kind, record.operationKey, JSON.stringify(record));
     },
   };
 }

@@ -12,6 +12,7 @@ import { clarification, clarificationReview } from '../src/control/requirement-c
 import { communicationService } from '../src/control/communication.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { retryWorktreeName } from '../src/control/worktree-inventory.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
 import { candidateMergeGate, shadowDeliveryStep } from '../src/domain/shadow.mjs';
 
@@ -33,12 +34,12 @@ async function fixture(t) {
   const repos = [];
   const trees = new Map();
   const state = {starts: 0, taskVisible: true, journalVisible: true, loseResponse: false,
-    workerStartResponse: null, blockReadback: false};
-  function addTree(repo, branch, comment, head) {
+    workerStartResponse: null, blockReadback: false, rejectNaming: false};
+  function addTree(repo, branch, comment, head, name = branch) {
     const treePath = path.join(root, 'tree-' + trees.size);
     topicGit(repo.path, ['worktree', 'add', '-b', branch, treePath, head]);
     const tree = {path: treePath, id: repo.id + '::' + treePath, repoId: repo.id,
-      branch: 'refs/heads/' + branch, comment, projectId: 'github:' + repo.name, identity: {key: 'wt2:' + randomUUID()}};
+      branch: 'refs/heads/' + branch, comment, projectId: 'github:' + repo.name, identity: {key: 'wt2:' + randomUUID()}, displayName: name};
     trees.set(tree.identity.key, tree);
     return tree;
   }
@@ -78,11 +79,18 @@ async function fixture(t) {
       case 'worktree list': return envelope({worktrees: [...trees.values()].filter(tree => 'id:' + tree.repoId === value('--repo')), truncated: false});
       case 'worktree create': {
         const repo = repos.find(repo => 'id:' + repo.id === value('--repo'));
-        const tree = addTree(repo, value('--branch'), value('--comment'), value('--base-branch'));
+        const tree = addTree(repo, value('--branch'), value('--comment'), value('--base-branch'), value('--name'));
         if (state.loseTree) throw new Error('建树响应丢失');
         return envelope({worktree: tree});
       }
       case 'worktree show': return envelope({worktree: trees.get(value('--worktree').slice(9))});
+      case 'worktree ps': return envelope({worktrees: [...trees.values()], truncated: false});
+      case 'worktree set': {
+        if (state.rejectNaming) throw new Error('Orca 拒绝修改显示名');
+        const tree = trees.get(value('--worktree').slice(9));
+        tree.displayName = value('--display-name');
+        return envelope({worktree: tree});
+      }
       case 'orchestration worker-start': {
         state.starts++;
         state.brief = readFileSync(value('--spec-file'), 'utf8');
@@ -144,6 +152,12 @@ async function fixture(t) {
     threadId, mainSession, operator, conversation, native: {runId, taskId, dispatchId, sessionId}};
 }
 
+// 协枢树的命名记录：按原工作树身份和操作键落在登记库里。
+function namingRecords(f) {
+  const store = openProjectStore(f.filename, {readOnly: true});
+  try { return store.worktreeNames(f.repo.name); } finally { store.close(); }
+}
+
 test('AC1/2 three saves switch modes, a second session recovers live edits, identical slugs stay in separate repos', async t => {
   const f = await fixture(t);
   writeFileSync(path.join(f.source, 'code'), 'existing edits\n');
@@ -155,8 +169,15 @@ test('AC1/2 three saves switch modes, a second session recovers live edits, iden
   assert.match(fresh.guide, /grilling/);
   let view = await f.call('save', {expectedVersion: fresh.version, draft});
   const firstTree = view.tree;
+  // AC1：新建的主题树用主题标题命名，命名结果按原身份和操作键落库。
+  assert.deepEqual([f.trees.get(firstTree.identity).displayName, namingRecords(f).map(({state, reason, plannedName}) => [state, reason, plannedName])],
+    ['澄清 · 恢复需求草稿', [['confirmed', 'orca-readback', '澄清 · 恢复需求草稿']]]);
   const next = {...draft, items: [{id: 'D1', status: 'confirmed', text: '这条确定：恢复未提交内容'}]};
   view = await f.call('save', {expectedVersion: view.version, draft: next});
+  // AC2：接续既有树时标题变了也不改名，记录沿用原计划名称。
+  view = await f.call('save', {expectedVersion: view.version, draft: {...next, title: '改过的主题标题'}});
+  assert.equal(f.trees.get(firstTree.identity).displayName, '澄清 · 恢复需求草稿');
+  assert.equal(namingRecords(f)[0].plannedName, '澄清 · 恢复需求草稿');
   view = await f.call('save', {expectedVersion: view.version, draft: {...next, recordingMode: 'whole-round'}});
   assert.equal(view.tree.identity, firstTree.identity);
   assert.equal(view.draft.recordingMode, 'whole-round');
@@ -187,6 +208,35 @@ test('AC2 an unknown first-save response recovers the reserved tree without a se
   const result = await f.call('save', {expectedVersion: null, draft});
   assert.match(result.markdown, /恢复需求草稿/);
   assert.equal(f.trees.size, 2);
+  // 找回的既有主题树不改名：按 Orca 现值记为待补，留给补名续办。
+  assert.deepEqual([f.trees.get(result.tree.identity).displayName, namingRecords(f).map(({state, reason, plannedName}) => [state, reason, plannedName])],
+    ['clarification-recover', [['pending', 'not-applied', '澄清 · 恢复需求草稿']]]);
+});
+
+test('#123 AC2/AC5: 命名开关停用时跳过；Orca 拒绝时主题照常保存并记下待补原因，续办只补这一棵树', async t => {
+  const off = await fixture(t);
+  await setFlowPluginEnabled('orca-issue-display-name', false, {filename: off.filename});
+  const skipped = await off.call('save', {expectedVersion: null, draft});
+  assert.deepEqual([off.trees.get(skipped.tree.identity).displayName, namingRecords(off).map(({state, reason}) => [state, reason])],
+    ['clarification-recover', [['skipped', 'plugin-disabled']]]);
+
+  const f = await fixture(t);
+  f.state.rejectNaming = true;
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  assert.match(saved.markdown, /恢复需求草稿/);
+  assert.deepEqual([f.trees.get(saved.tree.identity).displayName, namingRecords(f).map(({state, reason, attempts}) => [state, reason, attempts])],
+    ['clarification-recover', [['pending', 'orca-rejected', 1]]]);
+  // 保存照常推进；Orca 恢复后按原身份续办，先核对现值再写入并回读确认，调查目标树不受影响。
+  assert.equal((await f.call('save', {expectedVersion: saved.version, draft})).tree.identity, saved.tree.identity);
+  f.state.rejectNaming = false;
+  const store = openProjectStore(f.filename);
+  t.after(() => store.close());
+  const retried = await retryWorktreeName(store, saved.tree.identity, {run: f.run});
+  assert.deepEqual([retried.action, retried.state, retried.reason, retried.attempts, f.trees.get(saved.tree.identity).displayName,
+    f.target.displayName, f.trees.size],
+  ['rename', 'confirmed', 'orca-readback', 2, '澄清 · 恢复需求草稿', 'investigator', 2]);
+  assert.deepEqual(await retryWorktreeName(store, saved.tree.identity, {run: f.run}), {action: 'keep', identity: saved.tree.identity,
+    state: 'confirmed', reason: 'already-set', reasonText: 'Orca 显示名已是目标值', plannedName: '澄清 · 恢复需求草稿'});
 });
 
 test('AC3 workbench approval is independent of chat, bound to all inputs and distinct from F and merge approval', async t => {
