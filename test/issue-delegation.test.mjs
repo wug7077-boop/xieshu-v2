@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { command } from '../src/agents/native-orca.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -9,12 +10,13 @@ import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
+import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
-import { REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
+import { REVIEW_REPORT_SUBJECT, REVIEW_WORKSPACE_ROLE } from '../src/domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../src/domain/issue-worker-report.mjs';
 import { bindPathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
@@ -28,7 +30,8 @@ const worker = {key: 'fixture-check', kind: 'test', objective: '核对主模块�
 const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', objective: '完成本单实现'};
 const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
-async function fixture(t) {
+// 钩子开关固定在建树计划里：由原工单登记的 Activity 交给派工入口。
+async function fixture(t, {enableHooks = false} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
   const git = (cwd, ...args) => command('git', args, cwd).then(value => value.trim());
   let listening, store;
@@ -70,7 +73,7 @@ async function fixture(t) {
     const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest, issueCard: {acceptance}};
     const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, sessionId: session, workspaceIdentity: tree.identity.key,
       baseSha, pathPolicyDigest: policy.digest};
-    contexts.set(threadId + '-intake', {intake, binding, runId: 'temporal-intake-' + issue, enableHooks: false});
+    contexts.set(threadId + '-intake', {intake, binding, runId: 'temporal-intake-' + issue, enableHooks});
     store.putOperation(REPOSITORY, {id: threadId + '-intake', workflowId: threadId + '-intake',
       type: 'issueTaskIntake', state: 'reserved', profileDigest, onboardPlan: project.onboardPlan, managed: {pathPolicy: policy}});
     communicationService(store).bind({repository: REPOSITORY, issue, session});
@@ -183,7 +186,7 @@ async function fixture(t) {
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
   const setDual = enabled => setFlowPluginEnabled('dual-candidate', enabled, {filename, repository: REPOSITORY});
-  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual};
+  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run};
 }
 
 const fails = (promise, code) => assert.rejects(promise, {code});
@@ -662,4 +665,48 @@ test('AC4/AC5: quoted, historical, hypothetical and listed quantities cannot aut
   const result = await f.main.delegate(f.id, {...candidate, decision: {count: 1, sequence: explicit.sequence}});
   assert.equal(result.status, 'assigned');
   assert.equal(f.state.starts.length, 1);
+});
+
+test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目级钩子只拦候选树', async t => {
+  const claims = async f => {
+    const db = new DatabaseSync(path.join(f.root, '.git', 'xieshu-v2', 'writer-claims.sqlite'), {readOnly: true});
+    try {
+      return db.prepare(`SELECT o.slice_id AS sliceId, o.phase, o.workflow_id AS workflowId, b.role, b.base_sha AS baseSha,
+        b.path_policy AS pathPolicy FROM writer_operations o LEFT JOIN writer_bindings b ON b.operation_id=o.operation_id
+        ORDER BY o.rowid`).all().map(row => ({...row, pathPolicy: row.pathPolicy && JSON.parse(row.pathPolicy)}));
+    } finally { db.close(); }
+  };
+  const f = await fixture(t, {enableHooks: true});
+  const testWork = await f.main.delegate(f.id, worker);
+  assert.equal(testWork.status, 'assigned');
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review', kind: 'review', objective: '检查指定候选的回归与验收证据', sha, paths: worker.paths});
+  assert.equal(review.status, 'assigned');
+  // 核对委托与审查树不受管：它们的 claim 不带任务绑定。
+  assert.deepEqual((await claims(f)).map(row => row.role), [null, null]);
+  const pending = await f.main.delegate(f.id, candidate);
+  await f.user.answer(f.id, pending.request.requestId, {operationKey: 'one', answer: {option: '单候选（默认）'}});
+  const a = await f.main.delegate(f.id, candidate);
+  assert.equal(a.status, 'assigned');
+  const rows = await claims(f);
+  assert.deepEqual(rows.map(row => [row.sliceId, row.role]),
+    [['issue-delegation', null], [REVIEW_WORKSPACE_ROLE, null], ['issue-delegation', 'delivery']]);
+  // 绑定取自开工时固定的路径门禁，并按委托范围收紧为严格白名单。
+  assert.deepEqual(rows.at(-1).pathPolicy, bindPathPolicy(REPOSITORY, f.id,
+    {rules: [{id: 'project.secret', path: 'secret/'}], exceptions: []}, {mode: 'strict', paths: profile.allowedPaths}));
+  assert.equal(rows.at(-1).baseSha, f.baseSha);
+  assert.equal(rows.at(-1).workflowId, f.id);
+  assert.equal(rows.at(-1).phase, 'confirmed');
+
+  // 源仓装上项目级钩子后只有候选树被拦：范围外的文件提交被拒，审查树照常提交。
+  await projectGitHooks('install', f.project, {run: f.run, enabled: true});
+  for (const tree of [a.worktree, review.worktree]) {
+    await mkdir(path.join(tree.path, 'docs'));
+    await writeFile(path.join(tree.path, 'docs/notes.md'), 'notes\n');
+    await f.git(tree.path, 'add', '--', 'docs/notes.md');
+  }
+  await assert.rejects(f.git(a.worktree.path, 'commit', '-m', 'outside the delegated scope'), /超出该任务的允许范围/);
+  await f.git(review.worktree.path, 'commit', '-m', 'review tree is not managed');
 });

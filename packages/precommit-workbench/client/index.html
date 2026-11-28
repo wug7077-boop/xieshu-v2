@@ -14,7 +14,7 @@
       <header class="wb-head">
         <div>
           <h1>门禁管理</h1>
-          <p>按交付 Run、接入项目和工作树查看全部门禁：何时执行、会拦截什么，以及哪些结果已有证据。</p>
+          <p>按交付 Run 和接入项目查看全部门禁：何时执行、会拦截什么，以及哪些结果已有证据。</p>
         </div>
         <label class="select-field">接入项目
           <select id="precommit-repository" class="field" disabled><option value="">选择项目</option></select>
@@ -25,7 +25,6 @@
       <nav class="gate-tabs" role="tablist" aria-label="门禁管理视图">
         <button type="button" role="tab" id="tab-delivery" data-view="delivery" aria-controls="view-delivery" aria-selected="true">交付检查</button>
         <button type="button" role="tab" id="tab-project" data-view="project" aria-controls="view-project" aria-selected="false" tabindex="-1">项目规则</button>
-        <button type="button" role="tab" id="tab-hook" data-view="hook" aria-controls="view-hook" aria-selected="false" tabindex="-1">工作树 Hook</button>
       </nav>
 
       <section id="view-delivery" role="tabpanel" aria-labelledby="tab-delivery">
@@ -52,7 +51,6 @@
           </dl>
           <div class="recap-actions" id="recap-actions">
             <button type="button" class="btn primary" id="recap-event" aria-expanded="false" aria-controls="recap-event-box"></button>
-            <button type="button" class="btn" id="recap-jump">查看原工作树 Hook</button>
           </div>
           <div class="recap-event" id="recap-event-box" hidden>
             <h4 id="recap-event-title"></h4>
@@ -68,16 +66,31 @@
       </section>
 
       <section id="view-project" role="tabpanel" aria-labelledby="tab-project" hidden>
+        <article class="card hook-card" aria-labelledby="git-hooks-title">
+          <h3 id="git-hooks-title">项目级 Git 钩子</h3>
+          <dl class="properties">
+            <div><dt>源仓</dt><dd id="git-hooks-repo"></dd></div>
+            <div><dt>钩子目录</dt><dd id="git-hooks-path"></dd></div>
+            <div><dt>源仓 core.hooksPath</dt><dd id="git-hooks-setting"></dd></div>
+            <div><dt>执行时机</dt><dd>源仓内任何检出运行 <code>git commit</code> 或 <code>git push</code> 时执行；只拦带任务绑定的受管任务树，其余检出直接放行。</dd></div>
+          </dl>
+          <div class="actions">
+            <button type="button" class="btn" data-git-hooks="status" disabled>刷新状态</button>
+            <button type="button" class="btn" data-git-hooks="install" disabled>安装或恢复</button>
+            <button type="button" class="btn" data-git-hooks="uninstall" disabled>卸载</button>
+          </div>
+          <p class="notice" role="status" id="git-hooks-notice"></p>
+        </article>
         <div class="title-row">
           <h2>项目规则</h2>
-          <span class="pill">用于之后登记的新普通工单</span>
+          <span class="pill">名单与开关用于之后登记的新普通工单</span>
         </div>
         <section class="card rules" aria-label="项目级门禁">
           <div class="rules-head rule-columns"><span>执行时机</span><span>门禁</span><span>当前配置</span></div>
           <div id="project-rules"></div>
         </section>
         <div id="gate-allowlist-editor" hidden>
-          <p class="notice">按接入项目保存，无需选择工作树。每行一个仓库内的精确相对文件路径，可以列出工单要新增的文件。保存后只影响之后登记的新普通工单：候选在推送前核对；工作树已挂载 Hook 时，清单外的改动在本地提交时同样被拦。</p>
+          <p class="notice">按接入项目保存，无需选择工作树。每行一个仓库内的精确相对文件路径，可以列出工单要新增的文件。保存后只影响之后登记的新普通工单：候选在推送前核对；源仓安装了项目级 Git 钩子时，清单外的改动在受管任务树本地提交时同样被拦。</p>
           <label class="allowlist-editor">路径白名单
             <textarea id="gate-allowlist-paths" rows="10" spellcheck="false" placeholder="src/main.mjs&#10;test/main.test.mjs"></textarea>
           </label>
@@ -87,57 +100,6 @@
           </div>
           <p class="notice" role="status" id="gate-allowlist-notice"></p>
         </div>
-      </section>
-
-      <section id="view-hook" role="tabpanel" aria-labelledby="tab-hook" hidden>
-        <div class="title-row">
-          <h2>工作树 Hook</h2>
-          <label class="select-field">本地工作树
-            <select id="precommit-identity" class="field" disabled><option value="">选择工作树</option></select>
-          </label>
-        </div>
-        <article class="card hook-card">
-          <h3>Hook 状态</h3>
-          <dl class="properties">
-            <div><dt>工作树</dt><dd id="precommit-tree"></dd></div>
-            <div><dt>关联工单</dt><dd id="precommit-issue"></dd></div>
-            <div><dt>源仓工作树配置</dt><dd id="precommit-source-config"></dd></div>
-            <div><dt>执行时机</dt><dd>当前工作树运行 <code>git commit</code> 或 <code>git push</code> 时；两条规则各自启停。</dd></div>
-          </dl>
-          <table class="hook-rules">
-            <thead><tr><th scope="col">本地规则</th><th scope="col">配置意图</th><th scope="col">实际状态</th><th scope="col">操作</th></tr></thead>
-            <tbody>
-              <tr>
-                <th scope="row">暂存差异检查<code>staged-diff</code></th>
-                <td id="precommit-staged-diff-intended"></td>
-                <td id="precommit-staged-diff-effective" data-tone=""></td>
-                <td class="rule-actions">
-                  <button type="button" class="btn sm" data-precommit-action="enable" data-rule="staged-diff" disabled>启用</button>
-                  <button type="button" class="btn sm" data-precommit-action="disable" data-rule="staged-diff" disabled>禁用</button>
-                </td>
-              </tr>
-              <tr>
-                <th scope="row">直接推送阻断<code>block-direct-push</code></th>
-                <td id="precommit-block-direct-push-intended"></td>
-                <td id="precommit-block-direct-push-effective" data-tone=""></td>
-                <td class="rule-actions">
-                  <button type="button" class="btn sm" data-precommit-action="enable" data-rule="block-direct-push" disabled>启用</button>
-                  <button type="button" class="btn sm" data-precommit-action="disable" data-rule="block-direct-push" disabled>禁用</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="actions">
-            <button type="button" class="btn" data-precommit-action="status" disabled>刷新状态</button>
-            <button type="button" class="btn" data-precommit-action="uninstall" disabled>卸载整树的 Hook</button>
-            <button type="button" class="btn" data-worktree-config="on" id="precommit-worktree-config" disabled>开启源仓工作树配置</button>
-          </div>
-          <p class="notice" role="status" id="precommit-notice"></p>
-        </article>
-        <section class="card rules" aria-label="工作树级门禁">
-          <div class="rules-head rule-columns"><span>执行时机</span><span>门禁</span><span>工作树状态</span></div>
-          <div id="hook-rules"></div>
-        </section>
       </section>
     </main>
   </body>

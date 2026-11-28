@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { matchesPathPolicyBinding } from '../domain/path-policy.mjs';
 import { command } from './native-orca.mjs';
 
 const active = "('reserved','attempted','confirmed')";
@@ -35,6 +36,18 @@ function ownerOf(claim) {
     sliceId: identifier(claim.sliceId, 'sliceId'),
     operationId: identifier(claim.operationId, 'operationId'),
   };
+}
+
+/** 任务绑定只在首次登记 claim 时随行写入：明确角色、建树基准与该任务的路径策略。 */
+function bindingOf(claim, owner) {
+  if (claim.binding === undefined) return undefined;
+  const { role, baseSha, pathPolicy } = claim.binding ?? {};
+  if (!['delivery', 'slice', 'governance'].includes(role) || typeof baseSha !== 'string' || !/^[a-f0-9]{40}$/.test(baseSha) ||
+      !matchesPathPolicyBinding(pathPolicy, pathPolicy?.repository,
+        role === 'slice' ? owner.workflowId + '/' + owner.sliceId : owner.workflowId, pathPolicy?.digest)) {
+    throw new TypeError('任务绑定须为 delivery、slice 或 governance，并提供建树基准与该任务的路径策略');
+  }
+  return { role, baseSha, pathPolicy: JSON.stringify(pathPolicy) };
 }
 
 function receipt(holder) {
@@ -122,6 +135,10 @@ export async function openWriterClaims(repoPath) {
         repository TEXT NOT NULL, workspace_identity TEXT NOT NULL, git_dir_key TEXT NOT NULL, action TEXT NOT NULL,
         status TEXT NOT NULL, reason TEXT, requester TEXT NOT NULL, holder TEXT
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS writer_bindings (
+        operation_id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('delivery','slice','governance')),
+        base_sha TEXT NOT NULL, path_policy TEXT NOT NULL
+      ) STRICT;
       CREATE INDEX IF NOT EXISTS worktree_writer_history ON writer_events(repository, workspace_identity, event_id);
       CREATE INDEX IF NOT EXISTS git_writer_history ON writer_events(repository, git_dir_key, event_id);
       COMMIT;`);
@@ -136,13 +153,14 @@ export async function openWriterClaims(repoPath) {
   const current = ({gitDirKey, workspaceIdentity}) => activeByGitDir.get(gitDirKey) ?? activeByIdentity.get(workspaceIdentity);
   const insert = db.prepare(`INSERT INTO writer_operations(operation_id,repository,workspace_identity,git_dir_key,workflow_id,slice_id,scope_digest,phase)
     VALUES (?,?,?,?,?,?,?,'waiting')`);
+  const bind = db.prepare('INSERT INTO writer_bindings(operation_id, role, base_sha, path_policy) VALUES (?,?,?,?)');
   const setPhase = db.prepare('UPDATE writer_operations SET phase=? WHERE operation_id=?');
   const setNative = db.prepare('UPDATE writer_operations SET native_operation_id=? WHERE operation_id=?');
   const setSession = db.prepare("UPDATE writer_operations SET session_id=?, phase='confirmed' WHERE operation_id=?");
   const log = db.prepare(`INSERT INTO writer_events(recorded_at,repository,workspace_identity,git_dir_key,action,status,reason,requester,holder)
     VALUES (?,?,?,?,?,?,?,?,?)`);
 
-  function decide(action, resource, owner, value) {
+  function decide(action, resource, owner, value, binding) {
     const { repository, workspaceIdentity, gitDirKey } = resource;
     const { operationId, workflowId, sliceId } = owner;
     const operation = byId.get(operationId);
@@ -155,7 +173,11 @@ export async function openWriterClaims(repoPath) {
       return action === 'release' ? ['already-released', 'operation-released'] : ['stale', 'operation-released'];
     }
     const holder = current(resource);
-    if (action === 'acquire' && !operation) insert.run(operationId, repository, workspaceIdentity, gitDirKey, workflowId, sliceId, value);
+    if (action === 'acquire' && !operation) {
+      insert.run(operationId, repository, workspaceIdentity, gitDirKey, workflowId, sliceId, value);
+      // 已登记的 claim 不补写绑定：没有绑定的 claim 不受项目级钩子管理。
+      if (binding) bind.run(operationId, binding.role, binding.baseSha, binding.pathPolicy);
+    }
     if (holder && holder.operationId !== operationId) {
       return ['busy', holder.workspaceIdentity === workspaceIdentity ? 'worktree-held' : 'physical-worktree-held'];
     }
@@ -192,12 +214,12 @@ export async function openWriterClaims(repoPath) {
     }
   }
 
-  function write(action, claim, value, observed) {
+  function write(action, claim, value, observed, binding) {
     const resource = resourceOf(claim, common);
     const requester = ownerOf(claim);
     db.exec('BEGIN IMMEDIATE');
     try {
-      const [status, reason = null] = observed ?? decide(action, resource, requester, value);
+      const [status, reason = null] = observed ?? decide(action, resource, requester, value, binding);
       const holder = receipt(current(resource));
       const recordedAt = new Date().toISOString();
       const {lastInsertRowid} = log.run(recordedAt, resource.repository, resource.workspaceIdentity, resource.gitDirKey, action,
@@ -218,7 +240,7 @@ export async function openWriterClaims(repoPath) {
       if (typeof claim?.scopeDigest !== 'string' || !/^[a-f0-9]{64}$/.test(claim.scopeDigest)) {
         throw new TypeError('写入权需要首发简报的完整 SHA-256');
       }
-      return write('acquire', claim, claim.scopeDigest);
+      return write('acquire', claim, claim.scopeDigest, undefined, bindingOf(claim, ownerOf(claim)));
     },
     beginLaunch: claim => write('begin-launch', claim),
     rememberNativeOperation: (claim, nativeOperationId) =>

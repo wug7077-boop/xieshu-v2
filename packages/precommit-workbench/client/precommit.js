@@ -1,26 +1,21 @@
-import {deliverySummary, hookLabel, originalWorktree, originalWorktreeNote, policyRecord, projectEntries, ruleState, rules,
-  stages, worktreeEntries} from './gate-rules.js';
+import {deliverySummary, originalWorktreeNote, policyRecord, projectEntries, rules, stages} from './gate-rules.js';
 import {locationOf, readLocation} from './gate-location.js';
 
 const q = selector => document.querySelector(selector);
 const repository = q('#precommit-repository');
-const worktree = q('#precommit-identity');
 const task = q('#gate-task');
 const tabs = [...document.querySelectorAll('[role=tab][data-view]')];
-const buttons = [...document.querySelectorAll('[data-precommit-action]')];
+const hookButtons = [...document.querySelectorAll('[data-git-hooks]')];
 const allowlist = {paths: q('#gate-allowlist-paths'), enabled: q('#gate-allowlist-enabled'),
   save: q('[data-gate-allowlist="save"]')};
 // 页面元素的 id 用连字符：eventBox 对应 #recap-event-box。
 const nodes = (prefix, keys) => Object.fromEntries(keys.map(key => [key, q('#' + prefix + key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))]));
 const recap = nodes('recap-', ['phase', 'title', 'reason', 'others', 'facts', 'run', 'tree', 'sha', 'pr', 'policy',
-  'event', 'jump', 'eventBox', 'eventTitle', 'eventDetail', 'eventNext', 'eventLink']);
-const hookCard = nodes('precommit-', ['tree', 'issue', 'sourceConfig', 'stagedDiffIntended', 'stagedDiffEffective',
-  'blockDirectPushIntended', 'blockDirectPushEffective']);
-const configButton = q('[data-worktree-config="on"]');
-const ruleTitles = {'staged-diff': '暂存差异检查', 'block-direct-push': '直接推送阻断'};
-const names = {enable: '启用', disable: '禁用', uninstall: '卸载整树的 Hook'};
-const done = {enable: '已启用', disable: '已禁用', uninstall: '已卸载整树的 Hook'};
-const headings = {projects: '选择项目', trees: '选择工作树', tasks: '选择工单或 Run'};
+  'event', 'eventBox', 'eventTitle', 'eventDetail', 'eventNext', 'eventLink']);
+const hooksCard = nodes('git-hooks-', ['repo', 'path', 'setting']);
+const hookNames = {status: '刷新状态', install: '安装或恢复项目级 Git 钩子', uninstall: '卸载项目级 Git 钩子'};
+const done = {install: '已安装或恢复项目级 Git 钩子', uninstall: '已卸载项目级 Git 钩子'};
+const headings = {projects: '选择项目', tasks: '选择工单或 Run'};
 // 「真实交付」页装配在本宿主时，证据事件才能点过去；没有装配就只显示事件号，不留空链接。
 const deliveriesPage = Boolean(document.querySelector('.wb-menu a[href="/xieshu/experiments/deliveries"]'));
 const state = {};
@@ -30,7 +25,6 @@ let current = readLocation(location.search);
 let changing = false;
 let savingAllowlist = false;
 let projectRequest;
-let hookRequest;
 let taskRequest;
 const page = new AbortController();
 
@@ -147,7 +141,6 @@ const deliveryList = mountRules('#delivery-rules', rules, (parts, entry) => {
 const projectCatalog = rules.filter(rule => rule.scope === 'project');
 const projectList = mountRules('#project-rules', projectCatalog, (parts, entry) =>
   paintEntry(parts, {status: {label: entry.summary[0], tone: entry.summary[1]}, facts: entry.facts}));
-const hookList = mountRules('#hook-rules', rules.filter(rule => rule.scope === 'worktree'), (parts, entry) => paintEntry(parts, entry));
 // 白名单编辑沿用已验证的表单：整块挪进声明了编辑能力的条目里。
 const editor = q('#gate-allowlist-editor');
 projectList.find(item => item.rule.edit === 'allowlist').body.after(editor);
@@ -164,7 +157,6 @@ function renderRecap({kind, phase, title, reason, rule, event, others}) {
   recap.others.textContent = others.length
     ? '另有阻断：' + others.map(entry => entry.rule.title + '（' + entry.stage + '）').join('、') + '，在下方逐条展开核对。' : '';
   recap.facts.hidden = !available;
-  recap.jump.disabled = !available;
   if (available) {
     recap.run.textContent = (run.issue ? '#' + run.issue + ' · ' : '') + run.workflowId + '\n' + run.runId;
     recap.tree.textContent = originalWorktreeNote(state);
@@ -191,79 +183,58 @@ function renderRecap({kind, phase, title, reason, rule, event, others}) {
   return rule;
 }
 
-/** 卡片与下方规则清单共用同一份工作树投影：两条本地规则各显示配置意图与实际状态。 */
-function renderHookCard(local) {
-  const {hook, hookConfig} = state;
-  const selected = (state.trees ?? []).find(row => row.identity === current.identity);
-  hookCard.tree.textContent = selected ? selected.name || selected.branch : '未选择工作树';
-  hookCard.issue.textContent = hook ? hook.pathPolicy?.taskId ?? '未绑定工单' : '—';
-  hookCard.sourceConfig.textContent = !current.repository ? '请选择接入项目' : hookConfig
-    ? (hookConfig.worktreeConfig ? '已开启 · ' : '未开启 · ') + hookConfig.sourceRepo +
-      (hookConfig.worktreeConfig ? '' : '\n未开启时工作树装不上 Hook，派工也会跳过自动挂载。')
-    : state.hookConfigError ?? '正在读取…';
-  const cells = {'staged-diff': ['stagedDiffIntended', 'stagedDiffEffective'],
-    'block-direct-push': ['blockDirectPushIntended', 'blockDirectPushEffective']};
-  for (const [id, [intended, effective]] of Object.entries(cells)) {
-    const currentRule = hook && ruleState(state, id);
-    hookCard[intended].textContent = currentRule ? hookLabel(currentRule.intended) : '—';
-    const view = local.find(entry => entry.rule.id === id).status;
-    hookCard[effective].textContent = view.label;
-    hookCard[effective].dataset.tone = selected ? view.tone : '';
-  }
+/** 卡片与下方规则清单共用同一份项目级钩子状态；文件清单只在有缺失或不符的文件时列出。 */
+function renderHooks() {
+  const hooks = state.gitHooks;
+  const broken = (hooks?.files ?? []).filter(file => file.status !== 'match').map(file => file.path + ' · ' + file.status);
+  hooksCard.repo.textContent = !current.repository ? '请选择接入项目' : hooks ? hooks.sourceRepo : '—';
+  hooksCard.path.textContent = hooks ? hooks.hooksPath + (broken.length ? '\n' + broken.join('\n') : '') : '—';
+  hooksCard.setting.textContent = hooks ? hooks.hooksPathSetting ?? '未设置' : '—';
 }
 
 function render() {
-  const {hook, hookError, trees} = state;
   const busy = changing || savingAllowlist;
   const writable = rows.some(row => row.repository === current.repository && row.state === 'active');
   const configurable = Boolean(state.project);
   const evidence = state.deliveries;
-  const local = worktreeEntries(hookList.map(item => item.rule), state);
+  const hooks = state.gitHooks;
   options(repository, headings.projects, rows.map(row => [row.repository, row.repository]), current.repository);
-  options(worktree, headings.trees, (trees ?? []).map(row => [row.identity, row.name || row.branch]), current.identity);
   options(task, headings.tasks, [...tasks].map(([key, row]) => [key, taskLabel(row)]), taskKey());
   repository.disabled = busy || !rows.length;
-  worktree.disabled = busy || !trees?.length;
   task.disabled = busy || !tasks.size;
   allowlist.paths.disabled = savingAllowlist || !configurable;
   allowlist.enabled.disabled = savingAllowlist || !configurable;
   allowlist.save.disabled = busy || !configurable;
-  // 两条规则各自启停：已启用的不能再启用，未设置或已停用的不能再停用；两条都未设置时整树无可卸载。
-  for (const button of buttons) {
-    const action = button.dataset.precommitAction;
-    const rule = hook && ruleState(state, button.dataset.rule);
-    button.disabled = busy || !current.identity || (action !== 'status' && (!hook ||
-      (action === 'enable' ? !writable || !hook.canEnable || rule.effective === 'enabled'
-        : action === 'disable' ? !['enabled', 'invalid'].includes(rule.intended)
-        : ['staged-diff', 'block-direct-push'].every(id => ruleState(state, id).intended === 'uninstalled'))));
+  // 安装只在项目可写、钩子未就绪且源仓没有外部 hook 冲突时可用；卸载只在确有协枢写入的钩子时可用。
+  for (const button of hookButtons) {
+    const action = button.dataset.gitHooks;
+    button.disabled = busy || !current.repository || (action !== 'status' && (!hooks ||
+      (action === 'install' ? !writable || ['pass', 'disabled'].includes(hooks.status) || hooks.installation.conflict
+        : !hooks.installation.managed)));
   }
-  configButton.disabled = busy || !writable || state.hookConfig?.worktreeConfig !== false;
-  renderHookCard(local);
+  renderHooks();
   const summary = deliverySummary(rules, state);
   const focus = renderRecap(summary);
   summary.entries.forEach((entry, index) => deliveryList[index].paint({...entry, highlighted: entry === focus}));
   projectEntries(projectCatalog, state).forEach((entry, index) => projectList[index].paint(entry));
-  local.forEach((entry, index) => hookList[index].paint(entry));
-  notice('precommit-notice', hookError || (current.identity ? state.hookMessage || hook?.reason : state.treeNote), Boolean(hookError));
+  notice('git-hooks-notice', state.gitHooksError || state.gitHooksMessage ||
+    (hooks?.status === 'pass' ? '' : hooks?.reason), Boolean(state.gitHooksError));
   notice('task-notice', [state.projectError, state.runNote, evidence?.reason || (evidence?.status === 'missing'
     ? '没有可读取的交付 Run。' : evidence?.status === 'loading' ? '正在查找交付 Run…' : '')].filter(Boolean).join(' '),
     Boolean(state.projectError || evidence?.status === 'unavailable' || state.runNote));
 }
 
-/** 应用一次选择：写入地址；项目变了就整体重读，否则只重读变化的 Run 或工作树。 */
+/** 应用一次选择：写入地址；项目变了就整体重读，否则只重读变化的 Run。 */
 function apply(next, write) {
   const previous = current;
   current = next;
   if (write) history[write + 'State'](null, '', locationOf(next, location.pathname));
   showView(next.view);
   if (next.repository !== previous.repository) return loadProject();
-  return Promise.all([
-    next.workflowId !== previous.workflowId || next.runId !== previous.runId ? loadRun() : null,
-    next.identity !== previous.identity ? updateHook('status') : null,
-  ]);
+  return next.workflowId !== previous.workflowId || next.runId !== previous.runId ? loadRun() : null;
 }
 
-/** 读完项目数据后核对地址里的选择：不属于这个项目的对象不选，也不留在地址里。 */
+/** 读完项目数据后核对地址里的选择：不属于这个项目的 Run 不选，也不留在地址里。 */
 function write(next) {
   current = next;
   history.replaceState(null, '', locationOf(next, location.pathname));
@@ -271,15 +242,12 @@ function write(next) {
 
 async function loadProject() {
   projectRequest?.abort();
-  hookRequest?.abort();
-  hookRequest = null;
   changing = false;
   taskRequest?.abort();
   const scope = projectRequest = new AbortController();
   const selected = current.repository;
-  Object.assign(state, {project: null, projectError: null, trees: null, treesError: null, hook: null, hookError: null,
-    stopGuard: null, stopGuardError: null, hookMessage: '', hookConfig: null, hookConfigError: null, treeNote: '', task: null, run: null, runNote: '',
-    deliveries: selected ? {status:'loading'} : null});
+  Object.assign(state, {project: null, projectError: null, trees: null, treesError: null, gitHooks: null, gitHooksError: null,
+    gitHooksMessage: '', task: null, run: null, runNote: '', deliveries: selected ? {status:'loading'} : null});
   tasks = new Map();
   fillAllowlist({enabled: false, paths: []});
   notice('gate-allowlist-notice', selected ? '' : '请选择接入项目，读取当前的路径白名单。');
@@ -303,7 +271,7 @@ async function loadProject() {
       }
       render();
     }),
-    read('api/precommit-worktree', (reason, result) => {
+    read('api/gate-trees', (reason, result) => {
       if (reason) state.treesError = reason;
       else state.trees = result;
       render();
@@ -312,18 +280,13 @@ async function loadProject() {
       state.deliveries = result ?? {status:'unavailable', reason};
       render();
     }),
-    read('api/worktree-config', (reason, result) => {
-      if (reason) state.hookConfigError = '读取失败：' + reason;
-      else state.hookConfig = result;
+    read('api/git-hooks', (reason, result) => {
+      if (reason) state.gitHooksError = '读取失败：' + reason;
+      else state.gitHooks = result;
       render();
     }),
   ]);
   if (scope.signal.aborted) return;
-  // 列表或 Run 读不到时无法核对，地址里的工作树与 Run 原样保留，不替换成别的对象。
-  if (!state.treesError && !state.trees.some(row => row.identity === current.identity)) {
-    state.treeNote = current.identity ? '链接中的工作树不在本项目的可选工作树中，没有自动选择。' : '';
-    if (current.identity) write({...current, identity: null});
-  }
   const registered = new Map((state.project?.tasks ?? []).map(row => [row.workflowId, row]));
   tasks = new Map([
     ...[...registered].map(([id, row]) => [id, row]),
@@ -342,7 +305,7 @@ async function loadProject() {
     }
   }
   render();
-  await Promise.all([loadRun(), updateHook('status')]);
+  await loadRun();
 }
 
 async function loadRun() {
@@ -366,82 +329,36 @@ async function loadRun() {
   render();
 }
 
-/** action 为 status 时只读；enable 与 disable 可带 rule 只切换一条本地规则，省略 rule 时沿用只切换暂存差异检查。 */
-async function updateHook(action, rule) {
-  const values = {repository: current.repository, identity: current.identity};
-  const read = action === 'status';
-  const label = name => name + (rule ? '「' + ruleTitles[rule] + '」' : '');
-  if (changing) return;
-  if (!read && (!values.identity ||
-      !window.confirm(label(names[action]) + ' · ' + values.repository + ' · ' + worktree.selectedOptions[0].textContent + '？'))) return;
-
-  hookRequest?.abort();
-  const scope = hookRequest = new AbortController();
-  state.stopGuard = null;
-  state.stopGuardError = null;
-  state.hook = null;
-  state.hookError = null;
-  state.hookMessage = values.identity ? '正在读取工作树的检查状态…' : '';
-  changing = !read;
-  render();
-  if (!values.identity) return;
-  const stopGuard = request(query('api/stop-guard', values), scope.signal)
-    .then(report => { if (!scope.signal.aborted) state.stopGuard = report; })
-    .catch(error => { if (!scope.signal.aborted) state.stopGuardError = error.message; });
-  const endpoint = 'api/precommit-worktree';
-  try {
-    const result = await (read ? request(query(endpoint, values), scope.signal)
-      : request(endpoint, scope.signal, {...values, action, confirmed:true, ...(rule && {rule})}));
-    if (scope.signal.aborted) return;
-    state.hook = result;
-    state.hookMessage = result.reason || (read ? '' : label(done[action]) + '。');
-  } catch (error) {
-    if (scope.signal.aborted) return;
-    state.hookError = error.message;
-    state.hookMessage = '';
-  } finally {
-    await stopGuard;
-    if (hookRequest === scope) {
-      changing = false;
-      render();
-      // 操作期间后退或前进换了工作树：补读新选工作树的状态，不把旧结果留给它。
-      if (current.identity !== values.identity) void updateHook('status');
-    }
-  }
-}
-
-/** 由 Run 跳到原工作树：只有证据里的绑定唯一对应本项目的一棵工作树才选中，否则保持空选。 */
-function jumpToHook() {
-  const tree = originalWorktree(state);
-  state.treeNote = tree ? '' : originalWorktreeNote(state);
-  const navigation = apply({...current, view: 'hook', identity: tree?.identity ?? null}, 'push');
-  // 视图与焦点在切换时立即落定；读取 Hook 期间后退或换页后，不再把焦点拉回工作树页。
-  showView('hook', true);
-  // 没有可核实的工作树时选择不变，不会有后续状态读取触发重绘，这里直接更新提示。
-  render();
-  return navigation;
-}
-
-/** 开启源仓 extensions.worktreeConfig 须显式确认：只改源仓的本地 Git 配置，不挂载任何工作树 Hook。 */
-async function enableWorktreeConfig() {
+/** 安装、恢复与卸载只改源仓公共目录，须显式确认；成功与否都以回读的状态为准，原因留在卡片上。 */
+async function changeGitHooks(action) {
   const selected = current.repository;
-  if (changing || !window.confirm('开启源仓工作树配置 · ' + selected + ' · ' + state.hookConfig?.sourceRepo +
-      '？只改源仓的工作树配置，不挂载工作树 Hook。')) return;
+  if (changing || (action !== 'status' && !window.confirm(hookNames[action] + ' · ' + selected +
+      '？只改源仓公共目录中的协枢钩子目录与 core.hooksPath。'))) return;
   changing = true;
   render();
+  let failure;
+  if (action !== 'status') {
+    try { await request('api/git-hooks', page.signal, {repository: selected, action, confirmed: true}); }
+    catch (error) { failure = error.message; }
+  }
   try {
-    state.hookConfig = await request('api/worktree-config', page.signal, {repository: selected, confirmed: true});
+    const result = await request(query('api/git-hooks', {repository: selected}), page.signal);
+    // 操作期间后退或前进换了项目：结果属于原项目，不写给当前选择。
+    if (current.repository !== selected) return;
+    state.gitHooks = result;
+    state.gitHooksError = failure ? '操作失败：' + failure : null;
+    state.gitHooksMessage = failure || !done[action] ? '' : done[action] + '。';
   } catch (error) {
-    // 开启失败时源仓配置没有被改动：原因留在卡片上，刷新页面可重新核对。
-    if (!page.signal.aborted) Object.assign(state, {hookConfig: null, hookConfigError: '开启失败：' + error.message});
+    if (!page.signal.aborted && current.repository === selected) {
+      Object.assign(state, {gitHooks: null, gitHooksError: '读取失败：' + error.message});
+    }
   } finally {
     changing = false;
   }
-  // 源仓配置决定 Hook 能否安装：开启后重读所选工作树的状态。
-  await updateHook('status');
+  render();
 }
 
-/** 保存只改所选项目的白名单开关与清单，不触碰工作树 Hook 和其他项目设置。 */
+/** 保存只改所选项目的白名单开关与清单，不触碰项目级 Git 钩子和其他项目设置。 */
 async function saveAllowlist() {
   const selected = current.repository;
   const enabled = allowlist.enabled.checked;
@@ -483,8 +400,7 @@ async function init() {
   }
 }
 
-repository.onchange = () => void apply({...current, repository: repository.value, workflowId: null, runId: null, identity: null}, 'push');
-worktree.onchange = () => void apply({...current, identity: worktree.value || null}, 'push');
+repository.onchange = () => void apply({...current, repository: repository.value, workflowId: null, runId: null}, 'push');
 task.onchange = () => {
   const row = tasks.get(task.value);
   return apply({...current, workflowId: row?.workflowId ?? null, runId: row?.runId ?? null}, 'push');
@@ -502,20 +418,17 @@ for (const tab of tabs) {
     showView(view, true);
   };
 }
-for (const button of buttons) button.onclick = () => void updateHook(button.dataset.precommitAction, button.dataset.rule);
-configButton.onclick = () => void enableWorktreeConfig();
+for (const button of hookButtons) button.onclick = () => void changeGitHooks(button.dataset.gitHooks);
 allowlist.save.onclick = () => void saveAllowlist();
 recap.event.onclick = () => {
   recap.eventBox.hidden = !recap.eventBox.hidden;
   recap.event.setAttribute('aria-expanded', String(!recap.eventBox.hidden));
 };
-recap.jump.onclick = () => void jumpToHook();
 window.addEventListener('popstate', () => void apply(readLocation(location.search), null));
 
 window.addEventListener('pagehide', () => {
   page.abort();
   projectRequest?.abort();
-  hookRequest?.abort();
   taskRequest?.abort();
 });
 window.addEventListener('pageshow', event => {

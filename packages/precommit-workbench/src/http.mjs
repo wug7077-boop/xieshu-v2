@@ -13,9 +13,9 @@ const assets = new Map([
 const gateQueries = {
   'api/gate-context': ['context', ['repository']],
   'api/gate-deliveries': ['deliveries', ['repository']],
-  'api/stop-guard': ['stopGuard', ['repository', 'identity']],
   'api/gate-run': ['delivery', ['repository', 'workflowId', 'runId']],
-  'api/worktree-config': ['worktreeConfig', ['repository']],
+  'api/gate-trees': ['trees', ['repository']],
+  'api/git-hooks': ['gitHooks', ['repository']],
 };
 
 async function readBody(req, limit = 4096) {
@@ -73,32 +73,14 @@ export function createHandler(origin, controller, navigation) {
         }
         return json(200, await controller[method](...keys.map(key => searchParams.get(key))));
       }
-      if (route === 'api/precommit-worktree' || route === 'api/precommit-smoke') {
-        const worktree = route === 'api/precommit-worktree';
-        if (search && (!read || !worktree || [...searchParams.keys()].some(key => !['repository', 'identity'].includes(key)))) {
-          return json(400, {error: '提交前检查不接受此查询参数'});
-        }
-        if (read) {
-          return json(200, worktree
-            ? await controller.worktree(searchParams.get('repository'), searchParams.get('identity'))
-            : await controller.smoke());
-        }
+      if (route === 'api/git-hooks') {
+        if (search) return json(400, {error: '项目级 Git 钩子操作不接受查询参数'});
         if (req.method !== 'POST') {
-          res.setHeader('Allow', 'GET, HEAD, POST');
-          return json(405, {error: '不支持该操作'});
+          res.setHeader('Allow', 'POST');
+          return json(405, {error: '项目级 Git 钩子操作需要显式写入请求'});
         }
         if (sameOriginJson()) return;
-        const body = await readBody(req);
-        return json(200, worktree ? await controller.change(body) : await controller.smoke(body));
-      }
-      if (route === 'api/worktree-config') {
-        if (req.method !== 'POST') {
-          res.setHeader('Allow', 'GET, HEAD, POST');
-          return json(405, {error: '不支持该操作'});
-        }
-        if (search) return json(400, {error: '开启工作树配置不接受查询参数'});
-        if (sameOriginJson()) return;
-        return json(200, await controller.enableWorktreeConfig(await readBody(req)));
+        return json(200, await controller.changeGitHooks(await readBody(req)));
       }
       if (route === 'api/gate-allowlist') {
         if (req.method !== 'POST') {

@@ -1,6 +1,6 @@
 # 门禁规则的交付 Run 夹具
 
-`test/gate-rules.test.mjs` 用这些文件核对交付检查、项目规则与工作树 Hook 三个视图的条目与首屏汇总。
+`test/gate-rules.test.mjs` 用这些文件核对交付检查与项目规则两个视图的条目与首屏汇总。
 
 三份都是 `test/integration/issue-intake.mjs` 在 `example/intake-trial` 夹具仓库上真实执行后，
 未做修改的 `handle.fetchHistory()` 输出（Temporal JSON 历史）。场景由 `XIESHU_PATH_POLICY_TRIAL`

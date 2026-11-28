@@ -14,7 +14,9 @@ import { registerNavigation, withNavigation } from '@xieshu-v2/workbench-shell';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { admitProjectTask } from '../src/control/project-admission.mjs';
-import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { smokeFixture } from '../src/control/gate-smoke.mjs';
+import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/precommit/';
@@ -43,141 +45,204 @@ function seed(filename) {
   } finally { store.close(); }
 }
 
-test('precommit smoke compatibility API operates only its own fixture and toggles real Git commits', async (t) => {
-  const { ctx, origin, temp } = await host(t);
-  const config = { repository: root, statePath: path.join(temp, 'unused.sqlite') };
-  const instance = await ctx.plugin(precommit, config);
-  const endpoint = origin + mount + 'api/precommit-smoke';
-  const post = (body, headers = { Origin: origin }) => fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-  });
-  const change = async action => {
-    const response = await post({ action });
-    const result = await response.json();
-    assert.equal(response.status, 200, result?.error);
-    return result;
-  };
-  assert.equal((await fetch(origin + projects)).status, 404);
-  assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), []);
-  const page = await (await fetch(origin + mount)).text();
-  assert.match(page, /<h1>门禁管理<\/h1>/);
-  assert.doesNotMatch(page, /提交前检查试验|data-smoke-action/);
-  assert.doesNotMatch(await (await fetch(origin + mount + 'precommit.js')).text(), /api\/precommit-smoke/);
-  assert.match(page, /aria-current="page">.*门禁管理/);
-  assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
-  assert.doesNotMatch(page, /gate-diagnostics/);
-  for (const view of ['交付检查', '项目规则', '工作树 Hook']) {
-    assert.match(page, new RegExp(`role="tab"[^>]*>${view}</button>`));
-  }
-  // 工作树 Hook 视图：两条本地规则各自的启停按钮、整树卸载与源仓工作树配置的开启入口。
-  for (const marker of ['data-precommit-action="enable" data-rule="staged-diff"',
-    'data-precommit-action="disable" data-rule="staged-diff"', 'data-precommit-action="enable" data-rule="block-direct-push"',
-    'data-precommit-action="disable" data-rule="block-direct-push"', 'data-precommit-action="uninstall"',
-    'data-worktree-config="on"', 'id="precommit-source-config"']) {
-    assert.ok(page.includes(marker), marker);
-  }
-  assert.equal(await (await fetch(endpoint)).json(), null);
-  assert.equal((await post({ action: 'init' }, {})).status, 403);
-  assert.equal((await post({ action: 'init' }, { Origin: 'https://example.invalid' })).status, 403);
-  assert.equal((await post({ action: 'enable' })).status, 400);
-  assert.equal((await post({ action: 'init', root: temp })).status, 400);
-  assert.equal((await fetch(endpoint + '?root=' + encodeURIComponent(temp))).status, 400);
-  assert.equal(await (await fetch(endpoint)).json(), null);
+test('门禁管理页经可信控制端在已登记项目的源仓安装项目级 Git 钩子，只拦带任务绑定的受管任务树', async (t) => {
+  const {ctx, origin, temp} = await host(t);
+  const fixture = await smokeFixture();
+  t.after(() => rm(fixture.root, {recursive:true, force:true}));
+  const statePath = path.join(temp, 'managed.sqlite');
+  seed(statePath);
+  const binary = path.join(temp, 'orca-fixture');
+  const repo = {id: 'local-gate', kind: 'git', path: fixture.main,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + pilot}};
+  const tree = {id: 'local-gate::target', repoId: repo.id, projectId: 'github:' + pilot,
+    displayName: '目标树', path: fixture.target, branch: 'refs/heads/target', identity: {key: 'wt2:local:gate-target'}};
+  const base = {...tree, id: 'local-gate::base', path: fixture.main, branch: 'refs/heads/main',
+    identity: {key: 'wt2:local:gate-base'}};
+  const foreign = {...tree, repoId: 'other-repo', id: 'other-repo::foreign',
+    identity: {key: 'wt2:local:gate-foreign'}};
+  await writeFile(binary, `#!/usr/bin/env node
+const [area, action, selector, value] = process.argv.slice(2);
+let result;
+if (area === 'repo' && action === 'list') result = {repos: [${JSON.stringify(repo)}]};
+if (area === 'worktree' && action === 'list' && selector === '--repo' && value === 'id:local-gate')
+  result = {worktrees: ${JSON.stringify([tree, base, foreign])}};
+if (!result) process.exit(1);
+console.log(JSON.stringify({ok: true, result}));
+`, {mode: 0o700});
 
-  const initial = await change('init');
-  const { target, sibling } = initial;
-  const fixtureRoot = path.dirname(target);
-  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
-  assert.deepEqual(await change('init'), initial);
-  assert.deepEqual(await (await fetch(endpoint)).json(), initial);
-  for (const action of ['enable', 'disable', 'uninstall']) {
-    assert.equal((await post({ action, worktree: root })).status, 400);
+  const fixtureEnv = {ORCA_CLI_COMMAND: binary, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'};
+  for (const [key, value] of Object.entries(fixtureEnv)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
   }
-  assert.deepEqual(await (await fetch(endpoint)).json(), initial);
-
-  const gitEnv = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-  };
-  const git = (cwd, ...args) => spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+  const git = (cwd, ...args) => spawnSync('git', args, {cwd, encoding: 'utf8', env: process.env});
   const ok = (cwd, ...args) => {
     const result = git(cwd, ...args);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     return result.stdout.trim();
   };
-  const stage = async (cwd, name, contents) => {
-    await writeFile(path.join(cwd, name), contents);
-    ok(cwd, 'add', '--', name);
+  ok(fixture.main, 'remote', 'add', 'origin', 'https://github.com/' + pilot);
+  const config = {repository: root, statePath};
+  await ctx.plugin(projectAdmin, config);
+  assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
+  const instance = await ctx.plugin(precommit, {...config, projectNavigation:true});
+  assert.match(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
+  assert.match(await (await fetch(origin + mount)).text(), /href="\/xieshu\/projects\/"/);
+  assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), [
+    {repository:tunnel, state:'active'}, {repository:pilot, state:'active'},
+  ]);
+  const list = await (await fetch(origin + mount + 'api/gate-trees?' + new URLSearchParams({repository: pilot}))).json();
+  assert(list.some(item => item.identity === tree.identity.key));
+  // 与真实交付记录的工作树指纹同一算法，页面据此核对原 Run 的工作树。
+  assert.equal(list.find(item => item.identity === tree.identity.key).workspaceFingerprint,
+    createHash('sha256').update(tree.identity.key).digest('hex').slice(0, 12));
+  assert(!list.some(item => [base.identity.key, foreign.identity.key].includes(item.identity)));
+
+  // 页面只剩交付检查与项目规则两个视图：工作树 Hook 视图、提交前检查试验入口与旧接口都不再提供。
+  const page = await (await fetch(origin + mount)).text();
+  assert.match(page, /<h1>门禁管理<\/h1>/);
+  for (const view of ['交付检查', '项目规则']) {
+    assert.match(page, new RegExp(`role="tab"[^>]*>${view}</button>`));
+  }
+  for (const marker of ['data-git-hooks="status"', 'data-git-hooks="install"', 'data-git-hooks="uninstall"',
+    'id="git-hooks-notice"', 'data-gate-allowlist="save"']) {
+    assert.ok(page.includes(marker), marker);
+  }
+  for (const stale of ['工作树 Hook', 'data-precommit-action', 'data-worktree-config', 'data-smoke-action',
+    '提交前检查试验', 'id="precommit-source-config"']) {
+    assert.ok(!page.includes(stale), stale);
+  }
+  assert.match(page, /aria-current="page">.*门禁管理/);
+  assert.doesNotMatch(page, /gate-diagnostics/);
+  assert.doesNotMatch(await (await fetch(origin + mount + 'precommit.js')).text(),
+    /api\/precommit-smoke|api\/precommit-worktree|api\/worktree-config/);
+  for (const route of ['api/precommit-smoke', 'api/precommit-worktree', 'api/worktree-config']) {
+    // 旧接口读取时不存在，写入落到只读入口的统一拒绝。
+    assert.equal((await fetch(origin + mount + route)).status, 404, route);
+    assert.equal((await fetch(origin + mount + route, {method: 'POST', headers: {Origin: origin},
+      body: '{}'})).status, 405, route);
+  }
+
+  // 读取只接受当前选择的项目；安装与卸载改源仓公共目录，只接受同源 JSON 与显式确认。
+  const endpoint = origin + mount + 'api/git-hooks';
+  const jsonHeaders = {'Content-Type': 'application/json', Origin: origin};
+  const read = async () => (await fetch(endpoint + '?' + new URLSearchParams({repository: pilot}))).json();
+  const post = (body, headers = jsonHeaders, query = '') => fetch(endpoint + query, {
+    method: 'POST', headers, body: JSON.stringify(body)});
+  const change = async action => {
+    const response = await post({repository: pilot, action, confirmed: true});
+    const report = await response.json();
+    assert.equal(response.status, 200, report?.error);
+    return report;
   };
-  const blocked = (diagnostic, ...paths) => {
-    const head = ok(target, 'rev-parse', 'HEAD');
-    const index = ok(target, 'write-tree');
-    const result = git(target, 'commit', '-m', 'rejected', ...paths);
-    assert.equal(result.status, 1, result.stderr || result.stdout);
-    assert.match(result.stdout + result.stderr, diagnostic);
-    assert.equal(ok(target, 'rev-parse', 'HEAD'), head);
-    assert.equal(ok(target, 'write-tree'), index);
-  };
-  const expectState = (report, state) =>
-    assert.deepEqual([report.status.check, report.status.intended, report.status.effective],
-      ['staged-diff', state, state]);
+  assert.equal((await fetch(endpoint)).status, 400);
+  assert.equal((await fetch(endpoint + '?' + new URLSearchParams({repository: pilot, identity: tree.identity.key}))).status, 400);
+  assert.equal((await fetch(endpoint, {method: 'PUT', headers: jsonHeaders, body: '{}'})).status, 405);
+  const accepted = {repository: pilot, action: 'install', confirmed: true};
+  assert.equal((await post(accepted, {...jsonHeaders, Origin: undefined})).status, 403);
+  assert.equal((await post(accepted, {...jsonHeaders, Origin: 'https://example.invalid'})).status, 403);
+  assert.equal((await post(accepted, {...jsonHeaders, 'Content-Type': 'text/plain'})).status, 415);
+  assert.equal((await post(accepted, jsonHeaders, '?repository=' + encodeURIComponent(pilot))).status, 400);
+  // 请求体只接受显式列出的键：缺确认、动作不符、未知字段与未登记的项目都被拒，不落到具体操作。
+  for (const [body, status] of [[{repository: pilot, action: 'install'}, 400], [{...accepted, action: 'enable'}, 400],
+    [{...accepted, action: 'status'}, 400], [{...accepted, identity: tree.identity.key}, 400],
+    [{...accepted, worktree: fixture.target}, 400], [{...accepted, rule: 'staged-diff'}, 400],
+    [{...accepted, repository: 'example/unregistered'}, 422], [{...accepted, repository: 'BAD REPO'}, 400]]) {
+    assert.equal((await post(body)).status, status, JSON.stringify(body));
+  }
+  // 被拒绝的请求答复后源仓保持原状。
+  assert.equal(git(fixture.main, 'config', '--get', 'core.hooksPath').status, 1);
 
-  expectState(initial, 'uninstalled');
-  const enabled = await change('enable');
-  expectState(enabled, 'enabled');
-  const installedHook = path.join(enabled.status.hooksPath, 'pre-commit');
-  const hookBefore = await readFile(installedHook, 'utf8');
-  await stage(target, 'part.txt', 'clean\n');
-  await stage(target, 'keep.txt', 'clean\n');
-  await writeFile(path.join(target, 'part.txt'), 'bad unstaged \n');
-  ok(target, 'commit', '-m', 'only unstaged content is bad');
-  assert.equal(ok(target, 'show', 'HEAD:part.txt'), 'clean');
-  assert.equal(await readFile(path.join(target, 'part.txt'), 'utf8'), 'bad unstaged \n');
+  const hooksPath = path.join(fixture.main, '.git', 'xieshu-v2', 'git-hooks');
+  const missing = await read();
+  assert.equal(missing.status, 'missing');
+  assert.equal(missing.sourceRepo, fixture.main);
+  assert.equal(missing.hooksPath, hooksPath);
+  assert.equal(missing.hooksPathSetting, null);
+  assert.equal(missing.enabled, true);
+  const installed = await change('install');
+  assert.equal(installed.status, 'pass');
+  assert.equal(installed.hooksPathSetting, hooksPath);
+  assert.equal(ok(fixture.main, 'config', '--get', 'core.hooksPath'), hooksPath);
+  // 状态只说明令牌是否存在，不把令牌内容交给页面。
+  assert.equal(installed.token, true);
+  const token = (await readFile(path.join(hooksPath, 'push-token'), 'utf8')).trim();
+  assert.ok(token.length >= 32);
+  assert.ok(!JSON.stringify(installed).includes(token));
 
-  await stage(target, 'keep.txt', 'stay staged \n');
-  blocked(/trailing whitespace/);
-  await writeFile(path.join(target, 'part.txt'), 'clean partial\n');
-  ok(target, 'commit', '-m', 'clean explicit path', '--', 'part.txt');
-  assert.equal(ok(target, 'diff', '--cached', '--name-only'), 'keep.txt');
-  await writeFile(path.join(target, 'part.txt'), 'bad partial \n');
-  blocked(/part\.txt:1: trailing whitespace/, '--', 'part.txt');
-
-  const disabled = await change('disable');
-  expectState(disabled, 'disabled');
-  assert.equal(disabled.status.hooksPathSetting, enabled.status.hooksPathSetting);
-  assert.equal(await readFile(installedHook, 'utf8'), hookBefore);
-  ok(target, 'commit', '-m', 'disabled accepts staged whitespace');
-  const reenabled = await change('enable');
-  expectState(reenabled, 'enabled');
-  assert.equal(reenabled.status.hooksPathSetting, enabled.status.hooksPathSetting);
-  await stage(target, 'conflict.txt', '<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> other\n');
-  blocked(/leftover conflict marker/);
-  await stage(sibling, 'bad.txt', 'bad sibling \n');
-  ok(sibling, 'commit', '-m', 'sibling accepts bad staged diff');
-
-  const uninstalled = await change('uninstall');
-  expectState(uninstalled, 'uninstalled');
-  assert.equal(uninstalled.status.hooksPathSetting, null);
-  await assert.rejects(readFile(installedHook), { code: 'ENOENT' });
-  ok(target, 'commit', '-m', 'uninstalled accepts staged conflict marker');
-  await mkdir(uninstalled.status.hooksPath, { recursive: true });
-  const externalHook = path.join(uninstalled.status.hooksPath, 'commit-msg');
-  const externalContents = '#!/bin/sh\necho fixture-existing-hook >&2\nexit 1\n';
-  await writeFile(externalHook, externalContents, { mode: 0o700 });
-  const refused = await post({ action: 'enable' });
-  assert.equal(refused.status, 422);
-  assert.match((await refused.json()).error, /已有 hook/);
-  assert.equal(await readFile(externalHook, 'utf8'), externalContents);
-  blocked(/fixture-existing-hook/, '--allow-empty');
-
+  // 受管任务树：登记带任务绑定的 writer claim 后，提交由源仓里的钩子拦截。
+  const workflowId = issueTaskId(pilot, 55);
+  const claim = {repository: pilot, gitDir: path.join(fixture.main, '.git', 'worktrees', 'target'),
+    workspaceIdentity: tree.identity.key, workflowId, sliceId: 'delivery', operationId: 'host-git-hooks-target',
+    scopeDigest: 'a'.repeat(64), binding: {role: 'delivery', baseSha: ok(fixture.target, 'rev-parse', 'HEAD'),
+      pathPolicy: bindWorktreeScope(pilot, workflowId, ['README.md'])}};
+  const claims = await openWriterClaims(fixture.main);
+  try {
+    assert.equal(claims.acquire(claim).status, 'acquired');
+    assert.equal(claims.beginLaunch(claim).status, 'launch');
+    assert.equal(claims.confirmLaunch(claim, '00000000-0000-4000-8000-000000000055').status, 'confirmed');
+  } finally { claims.close(); }
+  for (const worktree of [fixture.target, fixture.sibling]) {
+    await writeFile(path.join(worktree, 'bad.txt'), 'bad \n');
+    ok(worktree, 'add', '--', 'bad.txt');
+  }
+  // 钩子属于源仓：工作台停止期间照常生效，重新载入后读到同一份安装。
   await instance.dispose();
   assert.equal((await fetch(endpoint)).status, 404);
-  await ctx.plugin(precommit, config);
-  assert.equal(await (await fetch(endpoint)).json(), null);
-  await assert.rejects(readFile(config.statePath), { code: 'ENOENT' });
+  assert.equal((await fetch(origin + mount)).status, 404);
+  assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
+  const blocked = git(fixture.target, 'commit', '-m', 'reject bad staged');
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stdout + blocked.stderr, /超出该任务的允许范围/);
+  assert.match(blocked.stdout + blocked.stderr, /trailing whitespace/);
+  ok(fixture.sibling, 'commit', '-m', 'unmanaged sibling');
+  await ctx.plugin(precommit, {...config, projectNavigation:true});
+  assert.deepEqual(await read(), installed);
+
+  const removed = await change('uninstall');
+  assert.equal(removed.status, 'missing');
+  assert.equal(removed.hooksPathSetting, null);
+  assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
+  await assert.rejects(readFile(path.join(hooksPath, 'pre-commit')), {code: 'ENOENT'});
+  ok(fixture.target, 'commit', '-m', 'uninstalled accepts staged whitespace');
+
+  // 源仓已有外部钩子时如实报告冲突并拒绝接管，外部钩子原样生效。
+  const old = path.join(fixture.main, '.git', 'hooks', 'pre-commit');
+  await mkdir(path.dirname(old), {recursive:true});
+  const externalContents = '#!/bin/sh\necho fixture-existing-hook >&2\nexit 1\n';
+  await writeFile(old, externalContents, {mode:0o700});
+  const conflict = await read();
+  assert.equal(conflict.status, 'conflict');
+  assert.match(conflict.reason, /已有 hook 或 core\.hooksPath/);
+  const refused = await post(accepted);
+  assert.equal(refused.status, 422);
+  assert.match((await refused.json()).error, /已有 hook/);
+  assert.equal(await readFile(old, 'utf8'), externalContents);
+  const external = git(fixture.target, 'commit', '--allow-empty', '-m', 'runs the external hook');
+  assert.equal(external.status, 1);
+  assert.match(external.stderr, /fixture-existing-hook/);
+  await rm(old);
+
+  // 项目白名单与项目级钩子互不影响：保存白名单不改钩子状态，钩子操作不改白名单。
+  const gateAllowlist = async () => (await (await fetch(origin + mount + 'api/gate-context?repository=' +
+    encodeURIComponent(pilot))).json()).pathAllowlist;
+  const allowlist = async (enabled, paths) => {
+    const response = await fetch(origin + mount + 'api/gate-allowlist', {method: 'POST',
+      headers: {Origin: origin, 'Content-Type': 'application/json'},
+      body: JSON.stringify({repository: pilot, enabled, paths, confirmed: true})});
+    assert.equal(response.status, 200, (await response.json())?.error);
+  };
+  const beforeHooks = await read();
+  await allowlist(true, 'README.md\nsrc/new.mjs');
+  assert.deepEqual(await read(), beforeHooks);
+  assert.equal((await change('install')).status, 'pass');
+  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
+  assert.equal((await change('uninstall')).status, 'missing');
+  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
 });
 
 test('gate readback works with optional delivery and diagnostic services on the same host', async t => {
@@ -365,212 +430,7 @@ test('the gate page saves each project’s path allowlist on its own and new tas
   assert.deepEqual((await context(tunnel)).pathAllowlist, {enabled: false, paths: ['docs/guide.md']});
 });
 
-test('precommit workbench binds pre-commit operations to a registered Orca linked worktree', async (t) => {
-  const {ctx, origin, temp} = await host(t);
-  const {precommitSmoke} = await import('../src/control/precommit-smoke.mjs');
-  const fixture = await precommitSmoke('init');
-  t.after(() => rm(fixture.root, {recursive: true, force: true}));
-  const statePath = path.join(temp, 'managed.sqlite');
-  seed(statePath);
-  const binary = path.join(temp, 'orca-fixture');
-  const repo = {id: 'local-gate', kind: 'git', path: fixture.main,
-    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + pilot}};
-  const tree = {id: 'local-gate::target', repoId: repo.id, projectId: 'github:' + pilot,
-    displayName: '目标树', path: fixture.target, branch: 'refs/heads/target', identity: {key: 'wt2:local:gate-target'}};
-  const base = {...tree, id: 'local-gate::base', path: fixture.main, branch: 'refs/heads/main',
-    identity: {key: 'wt2:local:gate-base'}};
-  const foreign = {...tree, repoId: 'other-repo', id: 'other-repo::foreign',
-    identity: {key: 'wt2:local:gate-foreign'}};
-  const mismatched = {...tree, id: 'local-gate::mismatch', path: fixture.sibling,
-    identity: {key: 'wt2:local:gate-mismatch'}};
-  await writeFile(binary, `#!/usr/bin/env node
-const [area, action, selector, value] = process.argv.slice(2);
-const trees = ${JSON.stringify([tree, base, foreign, mismatched])};
-let result;
-if (area === 'repo' && action === 'list') result = {repos: [${JSON.stringify(repo)}]};
-if (area === 'worktree' && action === 'list' && selector === '--repo' && value === 'id:local-gate')
-  result = {worktrees: trees};
-if (area === 'worktree' && action === 'show' && selector === '--worktree')
-  result = {worktree: trees.find(tree => value === 'identity:' + tree.identity.key)};
-if (!result) process.exit(1);
-console.log(JSON.stringify({ok: true, result}));
-`, {mode: 0o700});
-
-  const fixtureEnv = {
-    ORCA_CLI_COMMAND: binary, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-  };
-  for (const [key, value] of Object.entries(fixtureEnv)) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => {
-      if (previous === undefined) delete process.env[key];
-      else process.env[key] = previous;
-    });
-  }
-  const git = (cwd, ...args) => spawnSync('git', args, {cwd, encoding: 'utf8', env: process.env});
-  const ok = (cwd, ...args) => {
-    const result = git(cwd, ...args);
-    assert.equal(result.status, 0, result.stderr || result.stdout);
-    return result.stdout.trim();
-  };
-  ok(fixture.main, 'remote', 'add', 'origin', 'https://github.com/' + pilot);
-  const config = {repository: root, statePath};
-  await ctx.plugin(projectAdmin, config);
-  assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
-  const instance = await ctx.plugin(precommit, {...config, projectNavigation:true});
-  assert.match(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
-  assert.match(await (await fetch(origin + mount)).text(), /href="\/xieshu\/projects\/"/);
-  assert.equal((await fetch(origin + projects + 'api/precommit-worktree')).status, 404);
-  assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), [
-    {repository:tunnel, state:'active'}, {repository:pilot, state:'active'},
-  ]);
-  const endpoint = origin + mount + 'api/precommit-worktree';
-  const query = values => endpoint + '?' + new URLSearchParams(values);
-  const get = values => fetch(query(values));
-  const body = {repository: pilot, identity: tree.identity.key, confirmed: true};
-  const post = (action, overrides, requestOrigin = origin) => fetch(endpoint, {
-    method: 'POST', headers: {'Content-Type': 'application/json', Origin: requestOrigin},
-    body: JSON.stringify({...body, action, ...overrides}),
-  });
-  const change = async (action, state) => {
-    const response = await post(action);
-    const report = await response.json();
-    assert.equal(response.status, 200, report?.error);
-    assert.equal(report.intended, state);
-    assert.equal(report.effective, state);
-    return report;
-  };
-
-  const list = await (await get({repository: pilot})).json();
-  assert(list.some(item => item.identity === tree.identity.key));
-  // 与真实交付记录的工作树指纹同一算法，页面据此核对原 Run 的工作树。
-  assert.equal(list.find(item => item.identity === tree.identity.key).workspaceFingerprint,
-    createHash('sha256').update(tree.identity.key).digest('hex').slice(0, 12));
-  assert(!list.some(item => [base.identity.key, foreign.identity.key].includes(item.identity)));
-  assert.equal((await get({repository: pilot, root: fixture.sibling})).status, 400);
-  assert.equal((await post('enable', {confirmed: false})).status, 400);
-  assert.equal((await post('enable', {worktree: fixture.sibling})).status, 400);
-  // 请求体只接受显式列出的键：未知字段，以及与动作不符或未知的 rule 都被拒，不调用控制端。
-  for (const overrides of [{rule: 'unknown-rule'}, {rule: null}, {extra: 1}, {path: fixture.target}]) {
-    assert.equal((await post('enable', overrides)).status, 400);
-  }
-  assert.equal((await post('uninstall', {rule: 'staged-diff'})).status, 400);
-  assert.equal((await post('enable', {}, 'https://example.invalid')).status, 403);
-  assert.equal((await post('enable', {repository: 'example/unregistered'})).status, 422);
-  for (const identity of [base.identity.key, foreign.identity.key, mismatched.identity.key]) {
-    assert.equal((await post('enable', {identity})).status, 422);
-  }
-
-  ok(fixture.main, 'config', '--local', 'extensions.worktreeConfig', 'false');
-  const unsupported = await (await get({repository: pilot, identity: tree.identity.key})).json();
-  assert.equal(unsupported.effective, 'unavailable');
-  assert.match(unsupported.reason, /extensions.worktreeConfig/);
-  assert.equal((await post('enable')).status, 422);
-  assert.equal(ok(fixture.main, 'config', '--local', '--get', 'extensions.worktreeConfig'), 'false');
-  // 源仓工作树配置：读取走只读入口；开启只接受同源 JSON 与显式确认，由受限控制端命令改源仓的本地 Git 配置。
-  const configEndpoint = origin + mount + 'api/worktree-config';
-  const readConfig = async () => (await fetch(configEndpoint + '?repository=' + encodeURIComponent(pilot))).json();
-  const jsonHeaders = {'Content-Type': 'application/json', Origin: origin};
-  const enableConfig = (body, headers = jsonHeaders) => fetch(configEndpoint, {method: 'POST', headers, body: JSON.stringify(body)});
-  assert.deepEqual(await readConfig(), {repository: pilot, sourceRepo: fixture.main, worktreeConfig: false});
-  assert.equal((await fetch(configEndpoint + '?repository=' + encodeURIComponent(pilot) + '&on=1')).status, 400);
-  assert.equal((await fetch(configEndpoint, {method: 'PUT'})).status, 405);
-  assert.equal((await enableConfig({repository: pilot})).status, 400);
-  assert.equal((await enableConfig({repository: pilot, confirmed: true, rule: 'staged-diff'})).status, 400);
-  assert.equal((await enableConfig({repository: pilot, confirmed: false})).status, 400);
-  assert.equal((await enableConfig({repository: pilot, confirmed: true}, {...jsonHeaders, Origin: 'https://example.invalid'})).status, 403);
-  assert.equal((await enableConfig({repository: pilot, confirmed: true}, {...jsonHeaders, 'Content-Type': 'text/plain'})).status, 415);
-  assert.equal((await fetch(configEndpoint + '?on=1', {method: 'POST', headers: jsonHeaders,
-    body: JSON.stringify({repository: pilot, confirmed: true})})).status, 400);
-  assert.equal((await enableConfig({repository: 'example/unregistered', confirmed: true})).status, 422);
-  assert.equal(ok(fixture.main, 'config', '--local', '--get', 'extensions.worktreeConfig'), 'false');
-  const turnedOn = await enableConfig({repository: pilot, confirmed: true});
-  assert.deepEqual(await turnedOn.json(), {repository: pilot, sourceRepo: fixture.main, worktreeConfig: true, changed: true});
-  assert.deepEqual(await readConfig(), {repository: pilot, sourceRepo: fixture.main, worktreeConfig: true});
-  const old = path.join(fixture.main, '.git', 'hooks', 'pre-commit');
-  await mkdir(path.dirname(old), {recursive:true});
-  await writeFile(old, '#!/bin/sh\nexit 41\n', {mode:0o700});
-  const conflict = await (await get({repository: pilot, identity: tree.identity.key})).json();
-  assert.equal(conflict.canEnable, false);
-  assert.match(conflict.reason, /已有 hook/);
-  assert.equal((await post('enable')).status, 422);
-  assert.equal(await readFile(old, 'utf8'), '#!/bin/sh\nexit 41\n');
-  await rm(old);
-
-  // 项目白名单与工作树 Hook 互不影响：保存白名单不改 Hook 状态，Hook 操作不改白名单。
-  const allowlist = async (enabled, paths) => {
-    const response = await fetch(origin + mount + 'api/gate-allowlist', {method: 'POST',
-      headers: {Origin: origin, 'Content-Type': 'application/json'},
-      body: JSON.stringify({repository: pilot, enabled, paths, confirmed: true})});
-    assert.equal(response.status, 200, (await response.json())?.error);
-  };
-  const gateAllowlist = async () => (await (await fetch(origin + mount + 'api/gate-context?repository=' +
-    encodeURIComponent(pilot))).json()).pathAllowlist;
-  const beforeHook = await (await get({repository: pilot, identity: tree.identity.key})).json();
-  await allowlist(true, 'README.md\nsrc/new.mjs');
-  assert.deepEqual(await (await get({repository: pilot, identity: tree.identity.key})).json(), beforeHook);
-  const enabled = await change('enable', 'enabled');
-  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
-  for (const worktree of [fixture.target, fixture.sibling]) {
-    await writeFile(path.join(worktree, 'bad.txt'), 'bad \n');
-    ok(worktree, 'add', '--', 'bad.txt');
-  }
-  await instance.dispose();
-  assert.equal((await fetch(endpoint)).status, 404);
-  assert.equal((await fetch(origin + mount)).status, 404);
-  assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
-  const blocked = git(fixture.target, 'commit', '-m', 'reject bad staged');
-  assert.equal(blocked.status, 1);
-  assert.match(blocked.stdout + blocked.stderr, /trailing whitespace/);
-  ok(fixture.sibling, 'commit', '-m', 'unmanaged sibling');
-  await ctx.plugin(precommit, {...config, projectNavigation:true});
-  const recovered = await (await get({repository:pilot, identity:tree.identity.key})).json();
-  assert.equal(recovered.effective, 'enabled');
-  assert.equal(recovered.hooksPath, enabled.hooksPath);
-  const disabled = await change('disable', 'disabled');
-  assert.equal(disabled.hooksPath, enabled.hooksPath);
-  ok(fixture.target, 'commit', '-m', 'allow when disabled');
-  const reenabled = await change('enable', 'enabled');
-  assert.equal(reenabled.hooksPath, enabled.hooksPath);
-
-  // 两条本地规则各自启停：只切换 block-direct-push 时 staged-diff 保持原状态。
-  const ruleChange = async (action, rule) => {
-    const response = await post(action, rule ? {rule} : {});
-    const report = await response.json();
-    assert.equal(response.status, 200, report?.error);
-    return report;
-  };
-  const states = report => Object.fromEntries(Object.entries(report.rules).map(([id, state]) => [id, state.intended]));
-  assert.deepEqual(states(await ruleChange('enable', 'block-direct-push')), {'staged-diff': 'enabled', 'block-direct-push': 'enabled'});
-  const remote = path.join(temp, 'remote.git');
-  ok(remote.slice(0, -'/remote.git'.length), 'init', '--bare', '--template=', remote);
-  // 源仓的 origin 指向 GitHub 地址；直推冒烟另加一个指向本地裸仓的 remote。
-  ok(fixture.target, 'remote', 'add', 'probe', remote);
-  const push = () => git(fixture.target, 'push', 'probe', 'HEAD:refs/heads/probe');
-  const refs = () => ok(remote, 'for-each-ref', '--format=%(refname)');
-  const refused = push();
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /不接受直接 git push/);
-  assert.equal(refs(), '');
-  assert.deepEqual(states(await ruleChange('disable', 'block-direct-push')), {'staged-diff': 'enabled', 'block-direct-push': 'disabled'});
-  assert.equal(push().status, 0);
-  assert.equal(refs(), 'refs/heads/probe');
-  // 整树卸载同时移除两条规则；只启用推送阻断的树上，带空白问题的提交不再被拦。
-  assert.deepEqual(states(await ruleChange('uninstall')), {'staged-diff': 'uninstalled', 'block-direct-push': 'uninstalled'});
-  assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
-  assert.deepEqual(states(await ruleChange('enable', 'block-direct-push')),
-    {'staged-diff': 'uninstalled', 'block-direct-push': 'enabled'});
-  await writeFile(path.join(fixture.target, 'bad-only-push.txt'), 'bad \n');
-  ok(fixture.target, 'add', '--', 'bad-only-push.txt');
-  ok(fixture.target, 'commit', '-m', 'staged-diff is not installed');
-  assert.equal(push().status, 1);
-  assert.deepEqual(states(await ruleChange('uninstall')), {'staged-diff': 'uninstalled', 'block-direct-push': 'uninstalled'});
-  assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
-  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
-  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
-});
-
-test('disposal waits for an accepted pre-commit command to finish', async (t) => {
+test('disposal waits for an accepted Git hooks command to finish', async (t) => {
   const {ctx, origin, temp} = await host(t);
   const started = path.join(temp, 'started');
   const release = path.join(temp, 'release');
@@ -580,14 +440,14 @@ import {existsSync, writeFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 writeFileSync(${JSON.stringify(started)}, '');
 while (!existsSync(${JSON.stringify(release)})) await delay(10);
-console.log(JSON.stringify({intended:'enabled', effective:'enabled'}));
+console.log(JSON.stringify({status:'pass'}));
 `);
   const instance = await ctx.plugin(precommit, {repository:temp});
-  const endpoint = origin + mount + 'api/precommit-worktree';
+  const endpoint = origin + mount + 'api/git-hooks';
   const response = fetch(endpoint, {
     method:'POST',
     headers:{Origin:origin, 'Content-Type':'application/json'},
-    body:JSON.stringify({action:'enable', repository:pilot, identity:'wt2:local:wait', confirmed:true}),
+    body:JSON.stringify({action:'install', repository:pilot, confirmed:true}),
   });
   let disposed = false;
   try {
@@ -598,13 +458,13 @@ console.log(JSON.stringify({intended:'enabled', effective:'enabled'}));
     }
     await readFile(started);
     const stopping = instance.dispose().then(() => { disposed = true; });
-    const next = await fetch(endpoint + '?repository=' + encodeURIComponent(pilot));
+    const next = await fetch(endpoint + '?' + new URLSearchParams({repository: pilot}));
     assert([404, 503].includes(next.status));
     assert.equal(disposed, false);
     await writeFile(release, '');
     const accepted = await response;
     assert.equal(accepted.status, 200);
-    assert.deepEqual(await accepted.json(), {intended:'enabled', effective:'enabled'});
+    assert.deepEqual(await accepted.json(), {status:'pass'});
     await stopping;
     assert.equal((await fetch(endpoint)).status, 404);
   } finally {

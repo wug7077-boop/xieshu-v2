@@ -1,11 +1,10 @@
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { command } from '../agents/native-orca.mjs';
+import { command, orca, sourceRepo } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { standInDirectory } from './gate-smoke.mjs';
 import { gateCatalogEntry, loadGateProviders, overallStatus, timings, vocabulary } from './gate-providers/index.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
-import { projectPrecommit } from './project-precommit.mjs';
 
 const accepted = row => row && ['active', 'paused'].includes(row.state);
 
@@ -30,7 +29,14 @@ export async function gateWorktrees(statePath, repository) {
   try {
     const registration = store.get(repository);
     if (!accepted(registration)) return [];
-    return await projectPrecommit(registration, 'list', undefined, command);
+    const {profile} = registration;
+    const repo = await sourceRepo(profile.repository, command);
+    const {result} = await orca(command, ['worktree', 'list', '--repo', 'id:' + repo.id], repo.path);
+    if (!Array.isArray(result.worktrees) || result.truncated) throw new Error('未能完整读取项目工作树');
+    return result.worktrees.filter(tree => tree.repoId === repo.id &&
+      tree.projectId === 'github:' + profile.repository && tree.identity?.key?.startsWith('wt2:') &&
+      tree.branch?.startsWith('refs/heads/') && tree.branch !== 'refs/heads/' + profile.baseBranch)
+      .map(tree => ({identity: tree.identity.key, name: tree.displayName, branch: tree.branch.slice('refs/heads/'.length)}));
   } finally { store.close(); }
 }
 
@@ -64,7 +70,7 @@ export async function gateHealth(statePath, repository, identity, id) {
     }
     const status = results[id]?.status ?? overallStatus(results);
     return {generatedAt, repository, identity, worktree: tree.path,
-      scope: '只读读取项目登记、Orca 工作树、Hook 配置、Git 与适用的 Temporal 历史',
+      scope: '只读读取项目登记、Orca 工作树、交卷自检 Hook 配置、Git 与适用的 Temporal 历史',
       status, statusLabel: vocabulary.status[status], gates: results};
   } finally { store.close(); }
 }

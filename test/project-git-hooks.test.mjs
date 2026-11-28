@@ -1,0 +1,584 @@
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+import { startWorkspaceWriter, writerWorkspace } from '../src/agents/workspace-writer.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { governanceActivities } from '../src/control/governance-activities.mjs';
+import { smokeFixture, smokeGitEnv } from '../src/control/gate-smoke.mjs';
+import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+
+const exec = promisify(execFile);
+const repository = 'acme/demo';
+const task = issueTaskId(repository, 87);
+const release = { id: 'project.release', path: 'release/' };
+const sessionId = '19730531-22be-4b68-9740-61071c7271cc';
+const registration = { state: 'active', profile: { repository } };
+const sources = ['src/agents/git-hook-check.mjs', 'src/domain/path-policy.mjs', 'src/domain/project.mjs',
+  'src/domain/issue-task.mjs'];
+const control = fileURLToPath(new URL('../', import.meta.url));
+// 读取流程插件开关前先隔离项目登记，避免读到控制树自己的登记库。
+let stateRoot;
+before(async () => {
+  stateRoot = await mkdtemp(path.join(await realpath(os.tmpdir()), 'xieshu-project-hooks-state-'));
+  process.env.XIESHU_PROJECT_STATE = path.join(stateRoot, 'registry.sqlite');
+});
+after(() => rm(stateRoot, { recursive: true, force: true }));
+
+function gitRunner(env = smokeGitEnv()) {
+  return (cwd, ...args) => {
+    const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    return { code: result.status, out: result.stdout.trim(), err: result.stderr.trim(), text: result.stdout + result.stderr };
+  };
+}
+const git = gitRunner();
+const ok = result => {
+  assert.equal(result.code, 0, result.text);
+  return result.out;
+};
+const absent = file => assert.rejects(stat(file), { code: 'ENOENT' });
+const firstJson = result => JSON.parse(result.err.split('\n').find(line => line.startsWith('{')));
+const mode = async file => (await stat(file)).mode & 0o777;
+
+/** 源仓主树、目标树与兄弟树；Orca 登记替身把 acme/demo 解析到源仓。 */
+async function fixture(t) {
+  const trees = await smokeFixture();
+  t.after(() => rm(trees.root, { recursive: true, force: true }));
+  const { main } = trees;
+  ok(git(main, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git'));
+  const common = path.join(main, '.git');
+  const repos = [{ id: 'repo-1', kind: 'git', path: main,
+    gitRemoteIdentity: { canonicalKey: 'github.com/' + repository, remoteName: 'origin' } }];
+  const run = async (program, args, cwd) => {
+    if (program === 'git') return (await exec('git', args, { cwd, env: smokeGitEnv() })).stdout;
+    return JSON.stringify({ ok: true, result: { repos } });
+  };
+  const target = { path: trees.target, gitDir: path.join(common, 'worktrees', 'target') };
+  const sibling = { path: trees.sibling, gitDir: path.join(common, 'worktrees', 'sibling') };
+  return { ...trees, common, repos, run, target, sibling,
+    hooks: (action, options) => projectGitHooks(action, registration, { run, ...options }) };
+}
+
+/** 按派工口径登记一棵树的 confirmed claim：带 binding 时随首次登记另写任务绑定。 */
+async function claim(tree, worktree, { workflowId = task, sliceId = 'delivery', binding } = {}) {
+  const claims = await openWriterClaims(tree.main);
+  try {
+    const value = { repository, gitDir: worktree.gitDir, workspaceIdentity: 'wt2:' + path.basename(worktree.path),
+      workflowId, sliceId, operationId: 'hook-' + path.basename(worktree.path), scopeDigest: 'a'.repeat(64),
+      ...(binding && { binding }) };
+    claims.acquire(value);
+    claims.beginLaunch(value);
+    claims.confirmLaunch(value, sessionId);
+    return value;
+  } finally {
+    claims.close();
+  }
+}
+const bindingOf = (pathPolicy, baseSha, role = 'delivery') => ({ role, baseSha, pathPolicy });
+const head = worktree => ok(git(worktree.path, 'rev-parse', 'HEAD'));
+const scope = (allowlist = ['src/sum.mjs']) => bindWorktreeScope(repository, task, allowlist);
+const claimsFile = tree => path.join(tree.common, 'xieshu-v2', 'writer-claims.sqlite');
+
+function bindings(tree) {
+  const db = new DatabaseSync(claimsFile(tree), { readOnly: true });
+  try {
+    return db.prepare('SELECT operation_id AS operationId, role, base_sha AS baseSha FROM writer_bindings ORDER BY operation_id').all()
+      .map(row => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+async function register() {
+  const store = openProjectStore(process.env.XIESHU_PROJECT_STATE);
+  try { store.put(registration); } finally { store.close(); }
+}
+
+async function stage(tree, name, text) {
+  await mkdir(path.dirname(path.join(tree, name)), { recursive: true });
+  await writeFile(path.join(tree, name), text);
+  ok(git(tree, 'add', '--', name));
+}
+
+/** 执行应被阻断的 Git 命令：非零退出，HEAD 与暂存区都不变。 */
+function blocked(tree, ...args) {
+  const before = ok(git(tree, 'rev-parse', 'HEAD'));
+  const index = ok(git(tree, 'write-tree'));
+  const result = git(tree, ...args);
+  assert.equal(result.code, 1, result.text);
+  assert.equal(ok(git(tree, 'rev-parse', 'HEAD')), before);
+  assert.equal(ok(git(tree, 'write-tree')), index);
+  return result;
+}
+
+test('项目级安装把自包含钩子与检查器写入源仓公共目录，hooksPath 为绝对路径', async t => {
+  const { main, target, sibling, common, hooks } = await fixture(t);
+  const configFile = path.join(common, 'config');
+  const before = await readFile(configFile, 'utf8');
+  const missing = await hooks('status');
+  assert.deepEqual([missing.status, missing.hooksPathSetting, missing.installation], ['missing', null,
+    { conflict: false, managed: false, current: false }]);
+  assert.match(missing.reason, /尚未安装/);
+  const installed = await hooks('install');
+  assert.equal(installed.status, 'pass');
+  const directory = path.join(common, 'xieshu-v2', 'git-hooks');
+  assert.equal(installed.hooksPath, directory);
+  assert.equal(installed.hooksPathSetting, directory);
+  // 主检出与所有链接工作树解析到同一个绝对路径；链接工作树不另设 hooksPath。
+  for (const checkout of [main, target.path, sibling.path]) {
+    assert.equal(ok(git(checkout, 'config', '--get', 'core.hooksPath')), directory);
+  }
+  assert.deepEqual(await readdir(path.join(common, 'xieshu-v2')), ['git-hooks']);
+  assert.deepEqual((await readdir(directory)).sort(), ['pre-commit', 'pre-push', 'push-token', 'src']);
+  assert.deepEqual(await Promise.all(['pre-commit', 'pre-push'].map(name => mode(path.join(directory, name)))), [0o700, 0o700]);
+  const token = path.join(directory, 'push-token');
+  assert.match(await readFile(token, 'utf8'), /^[a-f0-9]{64}\n$/);
+  assert.equal(await mode(token), 0o600);
+  // 检查器与它依赖的领域模块按原目录结构逐字节拷入：钩子不引用控制树。
+  for (const name of sources) {
+    assert.equal(await readFile(path.join(directory, name), 'utf8'), await readFile(path.join(control, name), 'utf8'), name);
+    assert.equal(await mode(path.join(directory, name)), 0o600, name);
+  }
+  assert.equal((await readdir(path.join(directory, 'src', 'agents'))).length, 1);
+  assert.deepEqual(await Promise.all(['.', 'src', 'src/agents', 'src/domain'].map(name => mode(path.join(directory, name)))),
+    [0o700, 0o700, 0o700, 0o700]);
+  assert.equal(await mode(path.join(common, 'xieshu-v2')), 0o700);
+  // 共享配置只多出 hooksPath；工作树私有目录、config.worktree 与任务快照都不再写入。
+  const others = text => text.split('\n').filter(line => !line.includes('hooksPath'));
+  assert.deepEqual(others(await readFile(configFile, 'utf8')), others(before));
+  for (const worktree of [target, sibling]) {
+    await absent(path.join(worktree.gitDir, 'xieshu-precommit'));
+    await absent(path.join(worktree.gitDir, 'config.worktree'));
+  }
+  assert.equal(git(main, 'config', '--local', '--get', 'extensions.worktreeConfig').code, 1);
+  // 再次安装幂等：内容回到当前版本，令牌沿用，在途的受控发布不受影响。
+  const secret = await readFile(token, 'utf8');
+  assert.equal((await hooks('install')).status, 'pass');
+  assert.equal(await readFile(token, 'utf8'), secret);
+  // 找不到 node 时钩子拒绝而不是静默放行。
+  const noNode = spawnSync(path.join(directory, 'pre-commit'), ['pre-commit'], { encoding: 'utf8', env: { PATH: '/nonexistent' } });
+  assert.deepEqual([noNode.status, noNode.stderr.split('\n')[0]], [1, '{"status":"blocked","rule":"staged-diff"}']);
+  // 卸载恢复原状：协枢目录、hooksPath 一并移除；重复卸载无副作用。
+  const removed = await hooks('uninstall');
+  assert.equal(removed.status, 'missing');
+  assert.equal(removed.hooksPathSetting, null);
+  assert.equal(git(main, 'config', '--get', 'core.hooksPath').code, 1);
+  await absent(path.join(common, 'xieshu-v2'));
+  assert.equal(await readFile(configFile, 'utf8'), before);
+  assert.equal((await hooks('uninstall')).status, 'missing');
+});
+
+test('源仓已有外部 hook 或外部 hooksPath 时拒绝安装并说明原因，原配置继续生效', async t => {
+  const { main, target, common, hooks } = await fixture(t);
+  const existing = path.join(common, 'hooks', 'commit-msg');
+  const content = '#!/bin/sh\necho fixture-commit-msg >&2\nexit 1\n';
+  const refusal = action => hooks(action).then(() => null, error => error);
+  await mkdir(path.dirname(existing), { recursive: true });
+  await writeFile(existing, content, { mode: 0o700 });
+  const refused = await refusal('install');
+  assert.equal(refused.reason, 'hook-conflict');
+  assert.equal(refused.message, '检测到已有 hook 或 core.hooksPath，无法接管：源仓 .git/hooks 中已有非样例钩子（commit-msg）');
+  assert.equal(await readFile(existing, 'utf8'), content);
+  assert.equal(git(main, 'config', '--get', 'core.hooksPath').code, 1);
+  await absent(path.join(common, 'xieshu-v2'));
+  const status = await hooks('status');
+  assert.deepEqual([status.status, status.existingHooks, status.installation], ['conflict', ['commit-msg'],
+    { conflict: true, managed: false, current: false }]);
+  await stage(target.path, 'clean.txt', 'clean\n');
+  const committed = git(target.path, 'commit', '-m', 'External hook still runs');
+  assert.equal(committed.code, 1);
+  assert.match(committed.err, /fixture-commit-msg/);
+  // 样例钩子不算外部 hook：移走外部 hook 后可以安装。
+  await writeFile(path.join(common, 'hooks', 'pre-commit.sample'), '#!/bin/sh\n', { mode: 0o600 });
+  await rm(existing);
+  assert.deepEqual((await hooks('status')).existingHooks, []);
+  assert.equal((await hooks('install')).status, 'pass');
+  assert.equal((await hooks('uninstall')).status, 'missing');
+
+  ok(git(main, 'config', '--local', 'core.hooksPath', '.fixture-hooks'));
+  const external = await refusal('install');
+  assert.equal(external.reason, 'hook-conflict');
+  assert.equal(external.message, '检测到已有 hook 或 core.hooksPath，无法接管：源仓已配置外部 core.hooksPath（.fixture-hooks）');
+  assert.equal(ok(git(main, 'config', '--get', 'core.hooksPath')), '.fixture-hooks');
+  await absent(path.join(common, 'xieshu-v2'));
+  // hooksPath 被清掉而协枢文件还在：钩子不生效，如实报告为需恢复。
+  ok(git(main, 'config', '--local', '--unset-all', 'core.hooksPath'));
+  assert.equal((await hooks('install')).status, 'pass');
+  ok(git(main, 'config', '--local', '--unset-all', 'core.hooksPath'));
+  const detached = await hooks('status');
+  assert.deepEqual([detached.status, detached.reason, detached.installation.managed], ['drifted',
+    'core.hooksPath 未指向协枢钩子目录，已写入的钩子文件不生效', true]);
+  assert.equal((await hooks('install')).status, 'pass');
+  // 卸载只移除协枢自己的值：源仓另有 hooksPath 时原样保留，协枢文件照常清掉，也不会再装回去。
+  const directory = (await hooks('status')).hooksPath;
+  ok(git(main, 'config', '--local', 'core.hooksPath', '.fixture-hooks'));
+  assert.equal((await hooks('status')).status, 'conflict');
+  assert.equal((await hooks('uninstall')).status, 'conflict');
+  await absent(directory);
+  assert.equal(ok(git(main, 'config', '--get-all', 'core.hooksPath')), '.fixture-hooks');
+  assert.equal((await refusal('install')).reason, 'hook-conflict');
+});
+
+test('状态如实报告目录缺失、内容不符、令牌损坏与 hooksPath 漂移，重新安装恢复', async t => {
+  const { main, hooks } = await fixture(t);
+  await hooks('install');
+  const directory = (await hooks('status')).hooksPath;
+  const token = path.join(directory, 'push-token');
+  const secret = await readFile(token, 'utf8');
+  const state = async () => {
+    const status = await hooks('status');
+    return [status.status, status.reason];
+  };
+  // 推送阻断靠令牌放行受控发布：令牌缺失、为空或权限过宽都要报出。
+  for (const [damage, reason] of [[() => writeFile(token, ' \n'), /令牌（push-token）缺失或为空/],
+    [() => rm(token), /令牌（push-token）缺失或为空/], [() => chmod(token, 0o644), /令牌（push-token）须为 0600/]]) {
+    await damage();
+    const [status, detail] = await state();
+    assert.deepEqual([status, reason.test(detail)], ['drifted', true]);
+    await writeFile(token, secret);
+    await chmod(token, 0o600);
+  }
+  assert.equal((await state())[0], 'pass');
+  // 文件缺失、内容被改或丢了执行位（Git 会忽略不可执行的钩子）：按不符报告并指明文件。
+  const push = path.join(directory, 'pre-push');
+  const file = async name => (await hooks('status')).files.find(entry => entry.path === name);
+  await rm(push);
+  assert.equal((await file('pre-push')).status, 'missing');
+  assert.match((await state())[1], /协枢钩子内容与当前版本不符：pre-push/);
+  await writeFile(push, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  assert.equal((await file('pre-push')).status, 'drifted');
+  await chmod(path.join(directory, 'pre-commit'), 0o600);
+  assert.equal((await file('pre-commit')).status, 'drifted');
+  assert.match((await state())[1], /协枢钩子内容与当前版本不符：pre-commit、pre-push/);
+  assert.equal((await hooks('install')).status, 'pass');
+  assert.notEqual(await readFile(push, 'utf8'), '#!/bin/sh\nexit 0\n');
+  assert.equal(await mode(path.join(directory, 'pre-commit')), 0o700);
+  // 检查器被改动同样报出：钩子目录里的检查器不引用控制树。
+  const checker = path.join(directory, 'src', 'agents', 'git-hook-check.mjs');
+  await writeFile(checker, 'process.exit(0);\n');
+  assert.equal((await file('src/agents/git-hook-check.mjs')).status, 'drifted');
+  assert.equal((await hooks('install')).status, 'pass');
+  assert.equal(await readFile(checker, 'utf8'), await readFile(path.join(control, 'src/agents/git-hook-check.mjs'), 'utf8'));
+  // 整个目录缺失时 Git 静默放行：必须报出，而不是算作未安装。
+  await rm(directory, { recursive: true });
+  assert.deepEqual(await state(), ['drifted', '协枢钩子目录或其中的文件缺失，Git 会静默放行所有提交与推送']);
+  const repaired = await hooks('install');
+  assert.equal(repaired.status, 'pass');
+  assert.notEqual(await readFile(token, 'utf8'), secret);
+  // 目录里出现非协枢文件：不再接管，也不覆盖它；卸载只清协枢文件。
+  const foreign = path.join(directory, 'commit-msg');
+  await writeFile(foreign, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  assert.deepEqual(await state(), ['conflict', '检测到已有 hook 或 core.hooksPath，无法接管：协枢钩子目录中有非协枢文件（commit-msg）']);
+  assert.equal((await hooks('install').then(() => null, error => error)).reason, 'hook-conflict');
+  await hooks('uninstall');
+  assert.equal(await readFile(foreign, 'utf8'), '#!/bin/sh\nexit 0\n');
+  assert.equal(git(main, 'config', '--get', 'core.hooksPath').code, 1);
+});
+
+test('受管交付树按范围与空白分级拦截，同仓其他检出保持原状', async t => {
+  const tree = await fixture(t);
+  const { main, target, sibling, hooks } = tree;
+  const policy = scope();
+  const base = head(target);
+  await hooks('install');
+  await claim(tree, target, { binding: bindingOf(policy, base) });
+  assert.deepEqual(bindings(tree), [{ operationId: 'hook-target', role: 'delivery', baseSha: base }]);
+  ok(git(target.path, 'commit', '--allow-empty', '-m', '空提交放行'));
+  await stage(target.path, 'src/sum.mjs', 'export const sum = 1;\n');
+  ok(git(target.path, 'commit', '-m', '范围内放行'));
+  await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
+  const outside = blocked(target.path, 'commit', '-m', '越界提交');
+  assert.equal(outside.out, '');
+  assert.deepEqual(firstJson(outside), { status: 'blocked', taskId: task, version: policy.version,
+    violations: [], outside: ['src/other.mjs'] });
+  assert.match(outside.err, /超出该任务的允许范围/);
+  assert.match(outside.err, /不要用 --no-verify 绕过/);
+  ok(git(target.path, 'rm', '--cached', '--quiet', '--', 'src/other.mjs'));
+  await rm(path.join(target.path, 'src/other.mjs'));
+  await stage(target.path, 'src/sum.mjs', 'export const sum = 2; \n');
+  assert.match(blocked(target.path, 'commit', '-m', '尾随空白').text, /trailing whitespace/);
+  await stage(target.path, 'src/sum.mjs', '<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> other\n');
+  assert.match(blocked(target.path, 'commit', '-m', '冲突标记').text, /leftover conflict marker/);
+  // 未暂存的问题留在工作区：钩子只看暂存内容。
+  await stage(target.path, 'src/sum.mjs', 'export const sum = 2;\n');
+  await writeFile(path.join(target.path, 'src/sum.mjs'), 'export const sum = 3; \n');
+  ok(git(target.path, 'commit', '-m', '只提交暂存内容'));
+  await writeFile(path.join(target.path, 'src/sum.mjs'), 'export const sum = 2;\n');
+  // 部分提交（显式路径）核对的就是本次要提交的内容：未选中的暂存文件不参与检查，选中的文件有问题照拦。
+  await stage(target.path, 'src/sum.mjs', 'export const sum = 4;\n');
+  await stage(target.path, 'src/other.mjs', 'changed but not selected\n');
+  assert.match(blocked(target.path, 'commit', '-m', 'whole tree includes an outside path').text, /超出该任务的允许范围/);
+  ok(git(target.path, 'commit', '-m', 'clean explicit path', '--', 'src/sum.mjs'));
+  assert.equal(ok(git(target.path, 'diff', '--cached', '--name-only')), 'src/other.mjs');
+  await stage(target.path, 'src/sum.mjs', 'bad partial \n');
+  assert.match(blocked(target.path, 'commit', '-m', 'bad partial', '--', 'src/sum.mjs').text,
+    /src\/sum\.mjs:1: trailing whitespace/);
+  // 显式 --no-verify 才能绕过本地阻断；越界候选在发布前仍被拒绝。
+  await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
+  ok(git(target.path, 'commit', '--no-verify', '-m', '显式绕过'));
+  // 同仓的主检出与没有受管 claim 的兄弟树不受影响。
+  await stage(sibling.path, 'bad', 'bad in sibling \n');
+  ok(git(sibling.path, 'commit', '-m', 'Sibling still accepts bad staged diff'));
+  await stage(main, 'bad', 'bad in main \n');
+  ok(git(main, 'commit', '-m', 'Main still accepts bad staged diff'));
+});
+
+test('敏感路径只输出结构化警告并放行，全历史阻断留给发布前门禁', async t => {
+  const tree = await fixture(t);
+  const { target, hooks } = tree;
+  const policy = bindPathPolicy(repository, task, parsePathPolicy(repository, { rules: [release] }));
+  await hooks('install');
+  await claim(tree, target, { binding: bindingOf(policy, head(target)) });
+  await stage(target.path, 'release/sibling.yml', 'name: sibling\n');
+  const projectRule = git(target.path, 'commit', '-m', 'project rule');
+  assert.equal(projectRule.code, 0, projectRule.text);
+  assert.deepEqual(firstJson(projectRule), { status: 'warning', taskId: task, version: policy.version,
+    violations: [{ path: 'release/sibling.yml', rule: release.id }] });
+  await stage(target.path, '.github/workflows/ci.yml', 'name: ci\n');
+  const platformRule = git(target.path, 'commit', '-m', 'platform rule');
+  assert.equal(platformRule.code, 0, platformRule.text);
+  assert.deepEqual(firstJson(platformRule).violations, [{ path: '.github/workflows/ci.yml', rule: 'platform.github-workflows' }]);
+  // 提示之外另有空白问题时仍然阻断：JSON 保持警告形态，阻断原因跟在后面。
+  await stage(target.path, 'release/bad.yml', 'name: bad \n');
+  const both = blocked(target.path, 'commit', '-m', 'warned and blocked');
+  assert.equal(firstJson(both).status, 'warning');
+  assert.match(both.text, /trailing whitespace/);
+});
+
+test('切片任务按切片自己的白名单绑定：清单外的文件提交被阻断', async t => {
+  const tree = await fixture(t);
+  const { target, hooks } = tree;
+  const slice = task + '/slice-2';
+  const base = head(target);
+  await hooks('install');
+  await claim(tree, target, { sliceId: 'slice-2', binding: bindingOf(bindWorktreeScope(repository, slice, ['src/A.mjs']), base, 'slice') });
+  assert.deepEqual(bindings(tree), [{ operationId: 'hook-target', role: 'slice', baseSha: base }]);
+  await stage(target.path, 'src/A.mjs', 'export const a = 1;\n');
+  ok(git(target.path, 'commit', '-m', 'slice file'));
+  await stage(target.path, 'src/B.mjs', 'export const b = 1;\n');
+  assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'outside slice')).outside, ['src/B.mjs']);
+});
+
+test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async t => {
+  const tree = await fixture(t);
+  const { target, sibling, hooks } = tree;
+  const legacy = await claim(tree, target);
+  assert.deepEqual(bindings(tree), []);
+  // 未写入绑定表的旧 claims 库：其中的工作树都不受管。
+  const db = new DatabaseSync(claimsFile(tree));
+  try { db.exec('DROP TABLE writer_bindings'); } finally { db.close(); }
+  await hooks('install');
+  await stage(target.path, 'bad', 'bad \n');
+  ok(git(target.path, 'commit', '-m', 'Legacy claim without binding stays unmanaged'));
+  await stage(sibling.path, 'bad', 'bad without claim \n');
+  ok(git(sibling.path, 'commit', '-m', 'Checkout without claim stays unmanaged'));
+  // 带绑定的 claim 在释放前受管，释放后不再受管。
+  const active = await claim(tree, sibling, { binding: bindingOf(scope(), head(sibling)) });
+  await stage(sibling.path, 'src/other.mjs', 'export const other = 1;\n');
+  assert.equal(firstJson(blocked(sibling.path, 'commit', '-m', 'outside')).status, 'blocked');
+  // 已登记的 claim 不补写绑定：同一操作再次登记时带上绑定也不生效。
+  const claims = await openWriterClaims(tree.main);
+  try {
+    assert.equal(claims.acquire({ ...legacy, binding: bindingOf(scope(), head(target)) }).status, 'resumed');
+    assert.equal(claims.release(active).status, 'released');
+  } finally {
+    claims.close();
+  }
+  assert.deepEqual(bindings(tree).map(row => row.operationId), ['hook-sibling']);
+  await stage(target.path, 'worse', 'worse \n');
+  ok(git(target.path, 'commit', '-m', 'Registered claim never gains a binding'));
+  ok(git(sibling.path, 'commit', '-m', 'Released claim is no longer managed'));
+});
+
+test('受管任务树的直接推送被拒绝且远端零写入，平台凭令牌放行', async t => {
+  const tree = await fixture(t);
+  const { main, target, sibling, hooks } = tree;
+  const remote = path.join(tree.root, 'remote.git');
+  ok(git(tree.root, 'init', '--bare', '--template=', remote));
+  ok(git(main, 'remote', 'add', 'publish', remote));
+  await hooks('install');
+  await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
+  const token = path.join(tree.common, 'xieshu-v2', 'git-hooks', 'push-token');
+  const push = (checkout, secret) => {
+    const env = smokeGitEnv();
+    if (secret !== undefined) env.XIESHU_PUSH_TOKEN = secret;
+    return gitRunner(env)(checkout, 'push', 'publish', 'HEAD:refs/heads/' + path.basename(checkout));
+  };
+  const refs = () => git(remote, 'for-each-ref', '--format=%(refname) %(objectname)').out;
+  assert.equal(refs(), '');
+  const direct = push(target.path);
+  assert.equal(direct.code, 1, direct.text);
+  assert.deepEqual([firstJson(direct), direct.err.includes('不接受直接 git push'), refs()], [
+    { status: 'blocked', rule: 'block-direct-push' }, true, '']);
+  // 令牌不符或令牌文件缺失时，受控推送同样被拒。
+  const secret = (await readFile(token, 'utf8')).trim();
+  const mismatch = push(target.path, '0'.repeat(64));
+  assert.deepEqual([mismatch.code, firstJson(mismatch), refs()], [1, { status: 'blocked', rule: 'block-direct-push' }, '']);
+  await rm(token);
+  const lost = push(target.path, secret);
+  assert.deepEqual([lost.code, firstJson(lost), refs()], [1, { status: 'blocked', rule: 'block-direct-push' }, '']);
+  assert.equal((await hooks('install')).token, true);
+  // 平台读取 0600 令牌注入环境变量后放行：推送命令行不变。
+  const current = (await readFile(token, 'utf8')).trim();
+  const pushed = push(target.path, current);
+  assert.equal(pushed.code, 0, pushed.text);
+  assert.equal(refs(), 'refs/heads/target ' + head(target));
+  // 其他检出不受影响：没有令牌也能推送。
+  assert.equal(push(sibling.path).code, 0);
+  assert.equal(push(main).code, 0);
+  assert.deepEqual(git(remote, 'for-each-ref', '--format=%(refname)').out.split('\n').sort(), ['refs/heads/main', 'refs/heads/sibling', 'refs/heads/target']);
+});
+
+test('writer claims 库读不到时拒绝并提示重试，短暂占用则等待后放行', async t => {
+  const tree = await fixture(t);
+  const { target, hooks } = tree;
+  await hooks('install');
+  await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
+  const holder = new DatabaseSync(claimsFile(tree));
+  t.after(() => holder.close());
+  // 另一个写入者正占用 claims 库：钩子等待，占用解除后继续核对并放行。
+  await stage(target.path, 'src/sum.mjs', 'export const sum = 1;\n');
+  holder.exec('BEGIN EXCLUSIVE');
+  const waiting = exec('git', ['commit', '-m', 'waits for the claims lock'], { cwd: target.path, env: smokeGitEnv() });
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  holder.exec('COMMIT');
+  assert.match((await waiting).stdout, /waits for the claims lock/);
+  // 库损坏读不到 claim：不放行，提示稍后重试。
+  await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
+  const saved = await readFile(claimsFile(tree));
+  await writeFile(claimsFile(tree), 'not a sqlite database');
+  const refused = blocked(target.path, 'commit', '-m', 'claims unreadable');
+  assert.deepEqual(firstJson(refused), { status: 'blocked', rule: 'staged-diff' });
+  assert.match(refused.err, /无法核对本工作树的 writer claims/);
+  assert.match(refused.err, /请稍后重试/);
+  await writeFile(claimsFile(tree), saved);
+  assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'outside')).outside, ['src/other.mjs']);
+});
+
+test('开关停用或项目暂停时拒绝安装；停用不移除已安装的钩子', async t => {
+  const tree = await fixture(t);
+  const { target, hooks, run } = tree;
+  await register();
+  t.after(() => setFlowPluginEnabled('project-git-hooks', true, { repository }));
+  const toggle = enabled => setFlowPluginEnabled('project-git-hooks', enabled, { repository });
+  await toggle(false);
+  const disabled = await hooks('install').then(() => null, error => error);
+  assert.deepEqual([disabled.reason, disabled.message], ['plugin-disabled', '项目级 Git 钩子开关已停用，请先启用 project-git-hooks']);
+  const status = await hooks('status');
+  assert.deepEqual([status.status, status.enabled, status.reason], ['disabled', false, '项目级 Git 钩子开关已停用']);
+  await toggle(true);
+  const paused = { state: 'paused', profile: { repository } };
+  await assert.rejects(projectGitHooks('install', paused, { run }), /项目已暂停，无法安装项目级 Git 钩子/);
+  assert.equal((await projectGitHooks('status', paused, { run })).status, 'missing');
+  await assert.rejects(projectGitHooks('install', null, { run }), /需要已验收的接入项目/);
+  await assert.rejects(projectGitHooks('enable', registration, { run }), /未知项目级 Git 钩子操作/);
+  // 已安装的钩子在开关停用后继续生效：停用只影响安装与新派工的任务绑定。
+  assert.equal((await hooks('install')).status, 'pass');
+  await toggle(false);
+  const kept = await hooks('status');
+  assert.deepEqual([kept.status, kept.enabled], ['pass', false]);
+  await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
+  await stage(target.path, 'bad', 'bad \n');
+  assert.match(blocked(target.path, 'commit', '-m', 'still guarded').text, /trailing whitespace/);
+  assert.equal((await projectGitHooks('uninstall', paused, { run })).status, 'disabled');
+});
+
+test('派工把任务绑定交给写入者：治理派工带绑定，手工启动的写入者不带', async t => {
+  const tree = await fixture(t);
+  const { main, target, sibling, hooks } = tree;
+  const identity = 'wt2:local:tree87';
+  const base = ok(git(main, 'rev-parse', 'HEAD'));
+  const id = 'governance-' + 'c'.repeat(12);
+  const checkouts = { [identity]: target.path, 'wt2:local:tree88': sibling.path };
+  const run = async (program, args, cwd) => {
+    if (program === 'git') return (await exec('git', args, { cwd, env: smokeGitEnv() })).stdout;
+    // Orca 替身：仓库列表、按 identity 回读工作树、工作树上没有附着会话。
+    const key = args.find(arg => arg.startsWith('identity:'))?.slice('identity:'.length);
+    const directory = key && path.basename(checkouts[key]);
+    const result = args[0] === 'repo' ? { repos: tree.repos } : args[0] === 'worktree'
+      ? { worktree: { id: 'repo-1:' + directory, repoId: 'repo-1', projectId: 'github:' + repository, path: checkouts[key],
+        branch: 'refs/heads/' + directory, baseRef: 'refs/remotes/origin/main', comment: 'xieshu-governance ' + id, identity: { key } } }
+      : { agents: [] };
+    return JSON.stringify({ ok: true, result });
+  };
+  const governance = { id, repository, baseBranch: 'main', baseSha: base, branch: 'target', planId: 'plan-1', prompt: '治理简报' };
+  const owners = [];
+  const writer = async (_target, owner) => {
+    owners.push(owner);
+    return { status: 'confirmed', holder: { sessionId } };
+  };
+  const workspace = { identity, id: 'repo-1:target', path: target.path, branch: 'target' };
+  const launched = await governanceActivities({ run, writer }).launchGovernanceClaude(governance, workspace);
+  assert.deepEqual([launched, owners[0]], [{ status: 'ok', sessionId }, { workflowId: id, sliceId: 'governance', operationId: 'plan-1',
+    binding: { role: 'governance', baseSha: base, pathPolicy: bindWorktreeScope(repository, id) } }]);
+  // 开关停用时治理派工不带绑定：治理树与其他检出一致。
+  await register();
+  t.after(() => setFlowPluginEnabled('project-git-hooks', true, { repository }));
+  await setFlowPluginEnabled('project-git-hooks', false, { repository });
+  await governanceActivities({ run, writer }).launchGovernanceClaude(governance, workspace);
+  assert.equal(owners[1].binding, undefined);
+  await setFlowPluginEnabled('project-git-hooks', true, { repository });
+  // 真实的写入者登记：绑定随 claim 首次写入；手工启动的写入者没有绑定。
+  const project = { repository, baseBranch: 'main' };
+  const launch = async () => sessionId;
+  const governed = await startWorkspaceWriter(await writerWorkspace(project, identity, run), owners[0], governance.prompt, run, { launch });
+  assert.equal(governed.status, 'confirmed');
+  const manual = await startWorkspaceWriter(await writerWorkspace(project, 'wt2:local:tree88', run),
+    { workflowId: task, sliceId: 'delivery', operationId: 'manual' }, '手工简报', run, { launch });
+  assert.equal(manual.status, 'confirmed');
+  await hooks('install');
+  assert.deepEqual(bindings(tree), [{ operationId: 'plan-1', role: 'governance', baseSha: base }]);
+  // 治理树不固定白名单：计划外的干净文档放行，空白与冲突标记照拦，敏感路径只提示。
+  await stage(target.path, 'docs/unplanned.md', '计划外的文档\n');
+  ok(git(target.path, 'commit', '-m', 'unplanned but clean'));
+  await stage(target.path, 'docs/dirty.md', 'dirty \n');
+  assert.match(blocked(target.path, 'commit', '-m', 'trailing whitespace').text, /trailing whitespace/);
+  ok(git(target.path, 'rm', '--cached', '--quiet', '--', 'docs/dirty.md'));
+  await rm(path.join(target.path, 'docs/dirty.md'));
+  await stage(target.path, '.github/workflows/x.yml', 'name: x\n');
+  const warned = git(target.path, 'commit', '-m', 'sensitive');
+  assert.equal(warned.code, 0, warned.text);
+  assert.equal(firstJson(warned).status, 'warning');
+  await stage(sibling.path, 'bad', 'bad \n');
+  ok(git(sibling.path, 'commit', '-m', 'Manual writer tree stays unmanaged'));
+});
+test('控制端 CLI 按仓库查询、安装与卸载项目级 Git 钩子，参数不符时不落到具体操作', async t => {
+  const { main, root } = await fixture(t);
+  await register();
+  const binary = path.join(root, 'orca-fixture');
+  await writeFile(binary, `#!/usr/bin/env node
+const repo = ${JSON.stringify({id: 'repo-1', kind: 'git', path: main,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}})};
+console.log(JSON.stringify(process.argv[2] === 'repo' ? {ok: true, result: {repos: [repo]}} : {ok: false}));
+`, { mode: 0o700 });
+  const cli = (...args) => spawnSync(process.execPath, [control + 'bin/project.mjs', 'git-hooks', ...args], {
+    encoding: 'utf8', env: { ...process.env, ORCA_CLI_COMMAND: binary } });
+  const report = (...args) => {
+    const result = cli(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(report('status', repository).status, 'missing');
+  assert.equal(report('install', repository).status, 'pass');
+  assert.equal(report('status', repository).hooksPathSetting, path.join(main, '.git', 'xieshu-v2', 'git-hooks'));
+  assert.equal(report('uninstall', repository).status, 'missing');
+  assert.equal(git(main, 'config', '--get', 'core.hooksPath').code, 1);
+  // 未知操作、多余参数或无效仓库名只打印用法；未登记的仓库说明原因。两种拒绝都不改动源仓。
+  for (const args of [['enable', repository], ['status'], ['status', repository, 'extra'], ['status', 'not-a-repo']]) {
+    const refused = cli(...args);
+    assert.deepEqual([refused.status, refused.stdout, /git-hooks status\|install\|uninstall/.test(refused.stderr)], [1, '', true],
+      args.join(' '));
+  }
+  const unknown = cli('install', 'acme/unknown');
+  assert.deepEqual([unknown.status, unknown.stdout, unknown.stderr.trim()], [1, '', '需要已验收的接入项目']);
+  await absent(path.join(main, '.git', 'xieshu-v2'));
+});

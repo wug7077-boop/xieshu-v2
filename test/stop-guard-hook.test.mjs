@@ -9,10 +9,9 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
-import { dispatchWorktreeHooks } from '../src/control/project-precommit.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { precommitGate } from '../src/control/precommit-gate.mjs';
 import { manageStopGuardHooks, planStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
@@ -36,7 +35,8 @@ function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
 }
 
-function fixture(t, { extension = true } = {}) {
+/** 交卷自检只读源仓公共目录里的 confirmed claim：默认带任务绑定，bound=false 模拟没有绑定的存量 claim。 */
+function fixture(t) {
   const dir = tempDirectory(t);
   const source = path.join(dir, 'source');
   const tree = path.join(dir, 'tree');
@@ -48,19 +48,42 @@ function fixture(t, { extension = true } = {}) {
   writeFileSync(path.join(source, 'tracked'), 'first\n');
   git(source, 'add', 'tracked');
   git(source, 'commit', '-qm', 'initial');
-  if (extension) git(source, 'config', 'extensions.worktreeConfig', 'true');
   git(source, 'worktree', 'add', '-qb', 'xieshu/' + workflowId, tree);
   const gitDir = git(tree, 'rev-parse', '--absolute-git-dir');
   const baseSha = git(tree, 'rev-parse', 'HEAD');
   const store = openProjectStore(filename);
   store.put({ profile: { repository }, state: 'active' });
   store.close();
+  const resource = { repository, gitDir, workspaceIdentity: 'wt2:fixture' };
+  // 同一棵树上每次登记用新的操作号：已释放的操作不能重新登记。
+  let sequence = 0;
   return {
     dir, source, tree, filename, gitDir, baseSha,
-    bind(role = 'delivery', sliceId) {
-      git(tree, 'config', '--worktree', 'xieshu.role', role);
-      git(tree, 'config', '--worktree', 'xieshu.workflowId', workflowId);
-      if (sliceId) git(tree, 'config', '--worktree', 'xieshu.sliceId', sliceId);
+    async release() {
+      const claims = await openWriterClaims(source);
+      try {
+        const { holder } = claims.inspect(resource);
+        return holder ? claims.release({ ...resource, ...holder }, holder).status : null;
+      } finally {
+        claims.close();
+      }
+    },
+    async bind(role = 'delivery', sliceId, bound = true) {
+      const claims = await openWriterClaims(source);
+      try {
+        // 同一棵树同时只能有一个活跃 claim：换角色先释放上一次登记。
+        const { holder } = claims.inspect(resource);
+        if (holder) claims.release({ ...resource, ...holder }, holder);
+        const value = { ...resource, workflowId, sliceId: sliceId ?? role,
+          operationId: 'stop-guard-' + role + (sliceId ? '-' + sliceId : '') + '-' + ++sequence, scopeDigest: 'b'.repeat(64),
+          ...(bound && { binding: { role, baseSha,
+            pathPolicy: bindWorktreeScope(repository, workflowId + (sliceId ? '/' + sliceId : ''), ['tracked']) } }) };
+        assert.equal(claims.acquire(value).status, 'acquired');
+        claims.beginLaunch(value);
+        claims.confirmLaunch(value, 'session');
+      } finally {
+        claims.close();
+      }
     },
     commit() {
       writeFileSync(path.join(tree, 'tracked'), 'second\n');
@@ -113,10 +136,8 @@ test('pure guard reports every gap, caps path output, and respects precisely for
 
 test('CLI enforces each violation, optional base SHA, and all three worktree roles', async t => {
   const f = fixture(t);
-  const target = { tree: { path: f.tree }, resource: { gitDir: f.gitDir, repository } };
-  const mounted = await dispatchWorktreeHooks({ target, role: 'delivery', workflowId, baseSha: f.baseSha }, { enabled: () => true });
-  assert.equal(mounted.status, 'mounted', mounted.detail);
-  assert.equal(git(f.tree, 'config', '--worktree', '--get', 'xieshu.baseSha'), f.baseSha);
+  await f.bind('delivery');
+  assert.equal(existsSync(path.join(f.gitDir, 'config.worktree')), false);
   const empty = cli(f, payload(f, candidate(workflowId, f.baseSha)));
   assert.equal(empty.output.decision, 'block');
   assert.match(empty.output.reason, /建树基准/);
@@ -137,26 +158,24 @@ test('CLI enforces each violation, optional base SHA, and all three worktree rol
     candidate('wrong-id', head), candidate(workflowId, f.baseSha)].entries()) {
     assert.equal(cli(f, payload(f, text, { session_id: 'violation-' + i })).output.decision, 'block', text);
   }
-  f.bind('governance');
+  await f.bind('governance');
   assert.deepEqual(cli(f, payload(f, valid), 'claude').output, {});
   assert.deepEqual(cli(f, payload(f, ''), 'claude').output.decision, 'block');
-  f.bind('slice', 'docs');
+  await f.bind('slice', 'docs');
   assert.deepEqual(cli(f, payload(f, candidate(workflowId + '/docs', head))).output, {});
 
-  const runGit = (cwd, args, { missing } = {}) => {
-    try { return git(cwd, ...args); }
-    catch (error) {
-      if (!missing || error.status !== 1) throw error;
-    }
-  };
-  await precommitGate('uninstall', { target: f.tree }, runGit);
-  assert.throws(() => git(f.tree, 'config', '--worktree', '--get', 'xieshu.baseSha'), { status: 1 });
+  // 没有任务绑定的存量 claim 沿用原推断：仍按角色核对交卷，只是没有建树基准可查。
+  await f.bind('delivery', undefined, false);
+  assert.deepEqual(cli(f, payload(f, valid)).output, {});
+  // claim 释放后工作树不再受管；工作树私有目录里没有留下任何绑定。
+  assert.equal(await f.release(), 'released');
   assert.deepEqual(cli(f, payload(f, '')).output, {});
+  assert.equal(existsSync(path.join(f.gitDir, 'config.worktree')), false);
 });
 
-test('CLI reads only final assistant transcript content using each runtime protocol', t => {
+test('CLI reads only final assistant transcript content using each runtime protocol', async t => {
   const f = fixture(t);
-  f.bind();
+  await f.bind();
   const valid = candidate(workflowId, f.commit());
   const transcript = path.join(f.dir, 'transcript.jsonl');
   const encoded = JSON.stringify({ cwd: f.tree, session_id: 'transcript-session', transcript_path: transcript });
@@ -200,7 +219,7 @@ test('CLI reads only final assistant transcript content using each runtime proto
 
 test('CLI silently skips unmanaged trees, disabled plugin, malformed input and unavailable state', async t => {
   const f = fixture(t);
-  f.bind();
+  await f.bind();
   const silent = (input, agent, filename) => assert.deepEqual(cli(f, input, agent, { filename }), { output: {}, stderr: '' });
   silent(payload(f, '', { cwd: f.source }));
   silent(payload(f, '', { cwd: f.dir }));
@@ -224,9 +243,9 @@ test('CLI silently skips unmanaged trees, disabled plugin, malformed input and u
   assert.equal(cli(f, payload(f, '')).output.decision, 'block');
 });
 
-test('Stop hook quietly skips bound worktrees with removed or missing registrations', t => {
+test('Stop hook quietly skips bound worktrees with removed or missing registrations', async t => {
   const f = fixture(t);
-  f.bind();
+  await f.bind();
   const assertReadOnlyAllow = () => {
     const registryBefore = readFileSync(f.filename);
     const registryTime = statSync(f.filename).mtimeMs;
@@ -246,9 +265,9 @@ test('Stop hook quietly skips bound worktrees with removed or missing registrati
   assertReadOnlyAllow();
 });
 
-test('counter deduplicates the last blocked state, caps distinct attempts, and clears on completion', t => {
+test('counter deduplicates the last blocked state, caps distinct attempts, and clears on completion', async t => {
   const f = fixture(t);
-  f.bind();
+  await f.bind();
   const head = f.commit();
   const attempt = (text = '未交卷', extra = {}) => cli(f, payload(f, text, extra));
   assert.deepEqual(attempt('', { stop_hook_active: true }).output, {});
@@ -289,9 +308,9 @@ test('counter deduplicates the last blocked state, caps distinct attempts, and c
   assert.equal(git(f.tree, 'rev-parse', 'HEAD'), head);
 });
 
-test('counter upgrades a count-only state and counts changed HEAD with the same status and last line', t => {
+test('counter upgrades a count-only state and counts changed HEAD with the same status and last line', async t => {
   const f = fixture(t);
-  f.bind();
+  await f.bind();
   assert.equal(cli(f, payload(f, '')).output.decision, 'block');
   const states = path.join(f.gitDir, 'xieshu-stop-guard');
   const file = path.join(states, readdirSync(states)[0]);
@@ -309,9 +328,9 @@ test('counter upgrades a count-only state and counts changed HEAD with the same 
 for (const [agent, configPath] of [
   ['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json'], ['antigravity', '.agents/hooks.json'],
 ]) {
-  test(`user Stop scope yields to an active ${agent} repo hook and guards an external worktree`, t => {
+  test(`user Stop scope yields to an active ${agent} repo hook and guards an external worktree`, async t => {
     const f = fixture(t);
-    f.bind();
+    await f.bind();
     const config = path.join(f.tree, configPath);
     manageStopGuardHooks('install', f.tree, { statePath: f.filename, agents: [agent] });
     const localConfig = readFileSync(config, 'utf8');
@@ -356,8 +375,8 @@ for (const [agent, configPath] of [
   });
 }
 
-test('confirmed writer claim is read-only when worktree config is disabled, with P95 below 200 ms', async t => {
-  const f = fixture(t, { extension: false });
+test('confirmed writer claim is read-only without any worktree config, with P95 below 200 ms', async t => {
+  const f = fixture(t);
   const head = f.commit();
   const claimsFile = path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
   const claim = { repository, gitDir: f.gitDir, workspaceIdentity: 'wt2:fixture', workflowId,
@@ -388,9 +407,10 @@ test('confirmed writer claim is read-only when worktree config is disabled, with
   }
 });
 
-test('confirmed writer claim is used when worktreeConfig is enabled but the private workflow ID is missing', async t => {
+test('legacy claim without a binding falls back to the role inference and ignores leftover private config', async t => {
   const f = fixture(t);
   const head = f.commit();
+  // 残留的工作树私有配置不再参与核对：换角色、写坏配置或删掉它，交卷自检都只读 claim。
   const config = path.join(f.gitDir, 'config.worktree');
   const claim = { repository, gitDir: f.gitDir, workspaceIdentity: 'wt2:fixture', workflowId,
     sliceId: 'delivery', operationId: 'delivery-fixture', scopeDigest: 'b'.repeat(64) };
@@ -491,7 +511,7 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   assert.equal(missing.status, 'invalid');
   assert.equal(missing.evidence.binding.status, 'invalid');
   assert.deepEqual(readdirSync(homeDir), []);
-  f.bind('slice', 'slice1');
+  await f.bind('slice', 'slice1');
   const uninstalled = await health();
   assert.equal(uninstalled.evidence.binding.expectedId, workflowId + '/slice1');
   assert.equal(uninstalled.status, 'uninstalled');
@@ -511,13 +531,17 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
     assert.equal(fallback.status, 'pending');
     assert.match(fallback.detail, /antigravity 用户级已安装/);
   }
-  f.bind('delivery');
+  await f.bind('delivery');
   const mismatched = await provider.health({...context, tree: {...context.tree, linkedIssue: 17, branch: 'refs/heads/xieshu/wrong'}});
   assert.equal(mismatched.evidence.binding.status, 'invalid');
-  git(f.tree, 'config', '--worktree', 'xieshu.role', 'unexpected');
-  assert.equal((await health()).status, 'invalid');
+  // 任务绑定里的建树基准损坏：配置失效，不降级成待验证。
+  const database = new DatabaseSync(path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite'));
+  try { database.exec("UPDATE writer_bindings SET base_sha='not-a-sha'"); } finally { database.close(); }
+  const broken = await health();
+  assert.equal(broken.status, 'invalid');
+  assert.match(broken.evidence.binding.detail, /建树基准 SHA 无效/);
   await setFlowPluginEnabled('agent-stop-guard', false, {filename: f.filename, repository});
-  const files = [f.filename, path.join(f.gitDir, 'config.worktree'),
+  const files = [f.filename,
     ...Object.values(installed.evidence.hooks).flatMap(({agents}) =>
       Object.values(agents).filter(row => row.installed).map(row => row.configPath))];
   const before = files.map(file => readFileSync(file));
@@ -527,4 +551,5 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   assert.equal(disabled.evidence.binding.status, 'invalid');
   assert.deepEqual(files.map(file => readFileSync(file)), before);
   assert.equal(existsSync(path.join(f.gitDir, 'xieshu-stop-guard')), false);
+  assert.equal(existsSync(path.join(f.gitDir, 'config.worktree')), false);
 });

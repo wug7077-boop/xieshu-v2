@@ -11,8 +11,7 @@ import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGover
 import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
-import { precommitSmoke } from '../src/control/precommit-smoke.mjs';
-import { projectPrecommit, projectWorktreeConfig } from '../src/control/project-precommit.mjs';
+import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 
@@ -44,11 +43,7 @@ const usage = `项目管理
   npm run project -- profile <owner/repo>
   npm run project -- path-policy <owner/repo> [<policy.json>|off]
   npm run project -- gate-context <owner/repo>
-  npm run project -- precommit-worktree list <owner/repo>
-  npm run project -- precommit-worktree <status|enable|disable|uninstall> <owner/repo> <工作树 identity> [staged-diff|block-direct-push]
-  npm run project -- worktree-config <owner/repo> [on]
-  node bin/project.mjs precommit-smoke init
-  node bin/project.mjs precommit-smoke <status|enable|disable|uninstall> <fixture 绝对路径>
+  npm run project -- git-hooks status|install|uninstall <owner/repo>
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
@@ -215,10 +210,6 @@ try {
     if (result !== undefined) print(result);
   }
   else if (values.help || !action) console.log(usage);
-  else if (action === 'precommit-smoke') {
-    if (fourth !== undefined) throw new Error(usage);
-    print(await precommitSmoke(target, third));
-  }
   else if (action === 'gate-diagnose') {
     const {gateDiagnose} = await import('../src/control/gate-diagnose.mjs');
     const count = positionals.length;
@@ -290,10 +281,6 @@ try {
     if (positionals.length !== 1) throw new Error(usage);
     print((await readRegistrations()).map(row => row.profile.repository));
   }
-  else if (action === 'precommit-worktree' && target === 'projects' && positionals.length === 2) {
-    print((await readRegistrations()).filter(row => ['active', 'paused'].includes(row.state))
-      .map(row => ({repository: row.profile.repository, state: row.state})));
-  }
   else if (action === 'gate-context') {
     if (!isValidRepository(target) || positionals.length !== 2) throw new Error(usage);
     const filename = await projectStorePath();
@@ -301,18 +288,11 @@ try {
     try { print(projectGates(store.get(target), store.operations(target), filename)); }
     finally { store.close(); }
   }
-  else if (action === 'worktree-config') {
-    if (!isValidRepository(target) || positionals.length > 3 || (third !== undefined && third !== 'on')) throw new Error(usage);
-    const store = openProjectStore(await projectStorePath(), {readOnly:true});
-    try { print(await projectWorktreeConfig(store.get(target), third === 'on')); }
+  else if (action === 'git-hooks') {
+    if (!isValidRepository(third) || !['status', 'install', 'uninstall'].includes(target) || positionals.length !== 3) throw new Error(usage);
+    const store = openProjectStore(await projectStorePath(), {readOnly: true});
+    try { print(await projectGitHooks(target, store.get(third))); }
     finally { store.close(); }
-  }
-  else if (action === 'precommit-worktree') {
-    if (!isValidRepository(third) || positionals.length > (target === 'list' ? 3 : 5)) throw new Error(usage);
-    const store = openProjectStore(await projectStorePath(), {readOnly:true});
-    try {
-      print(await projectPrecommit(store.get(third), target, fourth, undefined, id => store.operation(third, id), positionals[4]));
-    } finally { store.close(); }
   }
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);

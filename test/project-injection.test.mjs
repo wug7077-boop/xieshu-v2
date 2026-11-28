@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -16,9 +16,9 @@ const exec = promisify(execFile);
 const repository = 'acme/injection-fixture';
 const issue = 96;
 const taskId = issueTaskId(repository, issue);
-const pluginIds = ['requirement-clarification', 'worktree-git-hooks', 'agent-stop-guard'];
+const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
 const item = (report, id) => report.items.find(row => row.id === id);
-const gitHook = report => report.items.find(row => row.id.startsWith('git-hooks:'));
+const gitHook = report => report.items.find(row => row.id === 'git-hooks');
 const storeScope = 'repository:' + repository;
 
 async function fixture(t) {
@@ -90,23 +90,39 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual(await readFile(filename), before, 'status and plan are read-only');
   assert.deepEqual(plan.items.map(({change, skipReason, ...state}) => state), status.items);
   assert.equal(item(status, 'ci').status, 'drifted');
-  assert.equal(item(status, 'worktree-config').status, 'missing');
+  // 项目级 Git 钩子是一条仓级条目：不再有工作树私有配置，也不按工作树逐条列出。
+  // 插件开关条目排在项目级 Git 钩子之前：同一次 apply 先启用开关，再安装钩子。
+  assert.match(plan.items.map(row => row.id).join(' '), /agent-stop-guard git-hooks user-clarification-hook-claude/);
+  assert.ok(!plan.items.some(row => row.id === 'worktree-config' || row.id.startsWith('git-hooks:')));
+  assert.equal(item(status, 'project-git-hooks').status, 'pass');
+  assert.equal(gitHook(status).scope, 'repository');
+  assert.equal(gitHook(status).status, 'missing');
+  assert.match(gitHook(status).reason, /尚未安装项目级 Git 钩子/);
   assert.equal(item(status, 'requirement-clarification').status, 'disabled');
   assert.equal(item(status, 'skill-codex').status, 'conflict');
-  assert.equal(item(plan, 'worktree-config').change, 'enable');
+  assert.equal(item(plan, 'project-git-hooks').change, 'skip');
   assert.equal(gitHook(plan).change, 'install');
   assert.equal(item(plan, 'clarification-hook-claude').change, 'skip');
   assert.equal(item(plan, 'document-governance').change, 'skip');
   const wrongMode = await injection('apply', {uninstall: true, planId: plan.planId});
   assert.equal(wrongMode.expired, true);
   assert.deepEqual(wrongMode.results, []);
-  assert.equal(item(wrongMode.readback, 'worktree-config').status, 'missing');
+  assert.equal(gitHook(wrongMode.readback).status, 'missing');
   const applied = await injection('apply', {planId: plan.planId});
   assert.equal(applied.expired, undefined);
   assert.deepEqual(applied.results.filter(row => row.status === 'failed'), []);
   assert.equal(gitHook(applied.readback).status, 'pass');
   assert.equal(item(applied.readback, 'cli').status, 'pass');
-  assert.equal(await git(target, 'config', '--worktree', 'xieshu.stagedDiff'), 'enabled\n');
+  assert.equal(gitHook(applied.readback).scope, 'repository');
+  // 安装落在源仓公共目录并以绝对路径生效；工作树私有配置与私有目录都不再写入。
+  const common = (await git(main, 'rev-parse', '--path-format=absolute', '--git-common-dir')).trim();
+  const hooksPath = path.join(common, 'xieshu-v2', 'git-hooks');
+  assert.equal(await git(main, 'config', '--get', 'core.hooksPath'), hooksPath + '\n');
+  assert.equal(await git(target, 'config', '--get', 'core.hooksPath'), hooksPath + '\n');
+  assert.equal(gitHook(applied.readback).path, hooksPath);
+  const targetGitDir = (await git(target, 'rev-parse', '--absolute-git-dir')).trim();
+  await assert.rejects(readFile(path.join(targetGitDir, 'config.worktree')), {code: 'ENOENT'});
+  assert.deepEqual((await readdir(targetGitDir)).filter(name => name.startsWith('xieshu')), []);
   assert.equal(item(applied.readback, 'clarification-hook-claude').status, 'missing');
   assert.equal(item(applied.readback, 'clarification-hook-claude')?.scope, 'repository');
   const appliedSettings = JSON.parse(await readFile(settings, 'utf8'));
@@ -120,7 +136,6 @@ test('default injection previews, applies and reads back all layers idempotently
   const uninstalled = await injection('apply', {uninstall: true});
   assert.deepEqual(uninstalled.results.filter(row => row.status === 'failed'), []);
   assert.equal(gitHook(uninstalled.readback).status, 'missing');
-  assert.equal(item(uninstalled.readback, 'worktree-config').status, 'pass');
   assert.equal(item(uninstalled.readback, 'cli').status, 'pass');
   for (const id of pluginIds) assert.equal(item(uninstalled.readback, id).status, 'disabled');
   assert.equal(f.update(store => store.get(repository)).state, 'active');
@@ -180,7 +195,7 @@ test('external Git hook paths stay in place and paused dependencies remain prote
   assert.equal(staleRemoval.expired, true);
   assert.deepEqual(staleRemoval.results, []);
   assert.match(staleRemoval.blockers[0].reasons[0], /writer claim/);
-  assert.equal(item(staleRemoval.readback, 'worktree-git-hooks').status, 'pass');
+  assert.equal(item(staleRemoval.readback, 'project-git-hooks').status, 'pass');
   assert.match((await injection('apply', {uninstall: true})).blockers[0].reasons[0], /writer claim/);
   writer.release(claim);
   await injection('apply', {uninstall: true});
@@ -242,7 +257,7 @@ test('project doctor and injection status expose the same manifest through the c
   const doctor = await cli('doctor', repository);
   assert.deepEqual(doctor.result.injection, status.result);
   assert.equal(item(doctor.result.injection, 'onboarding').status, 'pass');
-  assert.equal(item(doctor.result.injection, 'worktree-config').status, 'missing');
+  assert.equal(gitHook(doctor.result.injection).status, 'missing');
   assert.ok(doctor.result.injectionWarnings.every(warning => warning.repair));
   assert.deepEqual(doctor.result.project.health.checks
     .filter(check => check.blocking !== false && check.status !== 'pass').map(check => check.name), ['Temporal']);

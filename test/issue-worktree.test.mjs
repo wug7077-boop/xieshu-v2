@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 
 import { planIssueWorktree, prepareIssueWorktree } from '../src/agents/issue-worktree.mjs';
 import { configuredAgent } from '../src/agents/native-orca.mjs';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
 
 const exec = promisify(execFile);
@@ -259,7 +261,7 @@ test('invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery
   assert.equal(state.launches.length, 0);
 });
 
-test('工作树钩子由控制端注入的回调装配：确认新树之后、执行会话启动之前', async t => {
+test('任务绑定由控制端注入的回调给出：随 claim 首次登记写入源仓公共目录，工作树私有目录保持原状', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'issue-worktree-hooks-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = path.join(root, 'repo');
@@ -276,11 +278,11 @@ test('工作树钩子由控制端注入的回调装配：确认新树之后、�
     : (await exec('git', args, {cwd})).stdout;
   const repos = JSON.stringify({ok: true, result: {repos: [{id: repo.id, kind: 'git', path: source,
     gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/acme/demo'}}]}});
-  const plan = await planIssueWorktree({...input, enableWorktreeHooks: true}, {run: (program, args, cwd) =>
+  const plan = await planIssueWorktree({...input, enableGitHooks: true}, {run: (program, args, cwd) =>
     program === 'git' ? git(args, cwd) : repos});
-  assert.equal(plan.enableWorktreeHooks, true);
+  assert.equal(plan.enableGitHooks, true);
   assert.equal((await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos}))
-    .enableWorktreeHooks, false);
+    .enableGitHooks, false);
   let tree;
   const events = [];
   const run = async (program, args, cwd) => {
@@ -304,17 +306,32 @@ test('工作树钩子由控制端注入的回调装配：确认新树之后、�
       outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'}}});
     throw new Error('unexpected command ' + args.join(' '));
   };
-  const receipt = await prepareIssueWorktree(plan, {run, mountHooks: async (target, baseSha) => {
-    events.push('mountHooks');
-    assert.equal(baseSha, plan.baseSha);
-    assert.equal(target.tree.identity.key, 'wt2:local:tree14');
-    assert.equal(target.resource.gitDir, gitDir);
-    assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
+  const policy = bindWorktreeScope(plan.repository, plan.workflowId, ['src/sum.mjs']);
+  const bases = [];
+  const receipt = await prepareIssueWorktree(plan, {run, binding: baseSha => {
+    events.push('binding');
+    bases.push(baseSha);
+    return {role: 'delivery', baseSha, pathPolicy: policy};
   }});
   assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
-  // 装配紧跟在确认新树与工作区之后，先于读取执行会话与启动。
-  assert.ok(events.indexOf('mountHooks') > events.indexOf('worktree'));
-  assert.deepEqual(events.slice(-3), ['mountHooks', 'list', 'launch']);
-  // 执行层自身不装配钩子：回调是空操作时工作树保持原状。
-  assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
+  // 绑定在工作树确认之后、读取执行会话与启动之前给出，基准取原建树的 HEAD。
+  assert.deepEqual(bases, [plan.baseSha]);
+  assert.ok(events.indexOf('binding') > events.indexOf('worktree'));
+  assert.deepEqual(events.slice(-3), ['binding', 'list', 'launch']);
+  // 绑定随 claim 首次登记写入源仓公共目录的 claims 库：项目级钩子与交卷自检都从这里只读。
+  const db = new DatabaseSync(path.join(source, '.git', 'xieshu-v2', 'writer-claims.sqlite'), {readOnly: true});
+  try {
+    const row = db.prepare('SELECT role, base_sha AS baseSha, path_policy AS pathPolicy FROM writer_bindings').get();
+    assert.deepEqual({...row}, {role: 'delivery', baseSha: plan.baseSha, pathPolicy: JSON.stringify(policy)});
+    const claim = db.prepare('SELECT operation_id AS operationId, phase FROM writer_operations').get();
+    assert.deepEqual({...claim}, {operationId: plan.operationId, phase: 'confirmed'});
+  } finally {
+    db.close();
+  }
+  // 工作树私有目录不再写入钩子脚本、任务身份、路径快照或 config.worktree。
+  for (const name of ['xieshu-precommit', 'config.worktree']) {
+    assert.equal(await access(path.join(gitDir, name)).then(() => true, () => false), false, name);
+  }
+  assert.equal(await exec('git', ['config', '--local', '--get', 'extensions.worktreeConfig'], {cwd: source})
+    .then(() => 'enabled', () => 'absent'), 'absent');
 });

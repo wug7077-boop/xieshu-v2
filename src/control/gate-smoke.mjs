@@ -1,32 +1,51 @@
-import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { projectDigest } from '../domain/project.mjs';
-import { smokeGit, smokeGitEnv } from './precommit-smoke.mjs';
 
+const exec = promisify(execFile);
 const probe = fileURLToPath(new URL('./gate-publication-probe.mjs', import.meta.url));
 const transport = new URL('./gate-smoke-transport.mjs', import.meta.url).href;
 
-/** 判断 hook 是否真的按预期阻断一次提交，并核对 HEAD 与暂存树均未改变。 */
-export async function attemptCommit(target, name, contents, diagnostic) {
-  const before = await smokeGit(target, ['rev-parse', 'HEAD']);
-  const index = await smokeGit(target, ['write-tree']);
-  await writeFile(path.join(target, name), contents);
-  await smokeGit(target, ['add', '--', name]);
-  let error;
-  try { await smokeGit(target, ['commit', '-m', 'gate smoke: ' + name]); }
-  catch (caught) { error = caught; }
-  const blocked = Boolean(error) && diagnostic.test(error.message);
-  if (error && !blocked) throw error;
-  // 被拒绝的问题继续留在暂存区会污染后续用例；只重置本用例文件。
-  if (blocked) await smokeGit(target, ['reset', '-q', '--', name]);
-  const after = await smokeGit(target, ['rev-parse', 'HEAD']);
-  if (!error && after === before) throw new Error('Git 未生成预期的提交');
-  const unchanged = after === before &&
-    await smokeGit(target, ['write-tree']) === index;
-  return {blocked, unchanged, detail: error?.message ?? '提交成功'};
+// Keep fixture commands away from ambient Git directories, templates and user config.
+export function smokeGitEnv() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
+  return env;
+}
+
+export async function smokeGit(cwd, args, { missing = false } = {}) {
+  try {
+    const { stdout } = await exec('git', args, { cwd, env: smokeGitEnv() });
+    return stdout.replace(/\n$/, '');
+  } catch (error) {
+    if (missing && error.code === 1 && !error.stderr) return undefined;
+    throw new Error(`Git fixture: ${error.stderr?.trim() || error.message}`);
+  }
+}
+
+/** 临时 Git 仓库加两棵链接工作树（target 与 sibling）的夹具；调用方负责删除 root。 */
+export async function smokeFixture() {
+  const root = await mkdtemp(path.join(await realpath(tmpdir()), 'xieshu-gate-fixture-'));
+  const main = path.join(root, 'main');
+  const target = path.join(root, 'target');
+  const sibling = path.join(root, 'sibling');
+  try {
+    await smokeGit(root, ['init', '--template=', '-b', 'main', main]);
+    await smokeGit(main, ['config', '--local', 'user.name', 'Xieshu Smoke']);
+    await smokeGit(main, ['config', '--local', 'user.email', 'smoke@example.invalid']);
+    await smokeGit(main, ['commit', '--allow-empty', '-m', 'Fixture baseline']);
+    await smokeGit(main, ['worktree', 'add', '-b', 'target', target]);
+    await smokeGit(main, ['worktree', 'add', '-b', 'sibling', sibling]);
+    return { root, main, target, sibling };
+  } catch (error) {
+    await rm(root, { recursive: true });
+    throw error;
+  }
 }
 
 export function caseResult(caseName, expected, passed, detail) {

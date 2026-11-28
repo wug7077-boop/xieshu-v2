@@ -11,7 +11,7 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs';
 import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
-  evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, isStopGuardId, parseStopPayload,
+  evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
   stopGuardExpectedId, stopGuardLastLine, STOP_BLOCK_LIMIT,
 } from '../domain/stop-guard-hook.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
@@ -58,42 +58,30 @@ function gitLocation(cwd) {
   return { gitDir: privateDir, commonDir, top };
 }
 
-function readBinding({ gitDir, commonDir, top }) {
-  const worktreeConfig = git(top, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], { missing: true });
-  const file = path.join(gitDir, 'config.worktree');
-  if (worktreeConfig.trim() === 'true' && existsSync(file)) {
-    const entries = git(top, ['config', '--file', file, '--no-includes', '--null', '--get-regexp',
-      '^xieshu\\.(role|workflowid|sliceid|basesha)$'], { missing: true }).split('\0').filter(Boolean);
-    const config = Object.fromEntries(entries.map(entry => {
-      const separator = entry.indexOf('\n');
-      return [entry.slice(0, separator), entry.slice(separator + 1)];
-    }));
-    const workflowId = config['xieshu.workflowid'];
-    if (isStopGuardId(workflowId)) {
-      return { role: config['xieshu.role'], workflowId,
-        sliceId: config['xieshu.sliceid'], baseSha: config['xieshu.basesha'] };
-    }
-  }
-
+/** 交卷自检的任务绑定只读 confirmed 的 writer claim：有任务绑定时角色与建树基准取自绑定，没有绑定的 claim 沿用原推断。 */
+function readBinding({ gitDir, commonDir }) {
   const filename = path.join(commonDir, 'xieshu-v2', 'writer-claims.sqlite');
   if (!existsSync(filename)) return null;
   const db = new DatabaseSync(filename, { readOnly: true, timeout: 100 });
   try {
     const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId
       FROM writer_operations WHERE git_dir_key=? AND phase='confirmed'`).get(digest(gitDir));
-    if (claim) {
-      // A parallel slice can itself use one of these names.
-      const role = !claim.operationId.startsWith('slice-') && ['delivery', 'governance', REVIEW_WORKSPACE_ROLE].includes(claim.sliceId)
-        ? claim.sliceId : 'slice';
-      return { ...claim, role };
-    }
-    return null;
+    if (!claim) return null;
+    // 尚未被新版本打开过的 claims 库没有绑定表：其中的 claim 不带任务绑定。
+    const bound = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_bindings'").get();
+    const binding = bound && db.prepare('SELECT role, base_sha AS baseSha FROM writer_bindings WHERE operation_id=?')
+      .get(claim.operationId);
+    if (binding) return { ...claim, role: binding.role, baseSha: binding.baseSha };
+    // A parallel slice can itself use one of these names.
+    const role = !claim.operationId.startsWith('slice-') && ['delivery', 'governance', REVIEW_WORKSPACE_ROLE].includes(claim.sliceId)
+      ? claim.sliceId : 'slice';
+    return { ...claim, role };
   } finally {
     db.close();
   }
 }
 
-/** 诊断与 Stop 使用同一份私有配置及 confirmed claim 读法。 */
+/** 诊断与 Stop 使用同一份 confirmed claim 读法。 */
 export function inspectStopGuardBinding(tree, repository) {
   try {
     const location = gitLocation(tree.path);
@@ -107,7 +95,8 @@ export function inspectStopGuardBinding(tree, repository) {
       return { status: 'invalid', detail: '工作树 origin、任务绑定与登记仓库不一致' };
     }
     const { role, workflowId, sliceId, baseSha } = binding;
-    if (role === 'delivery' && Number.isSafeInteger(tree.linkedIssue) && tree.linkedIssue > 0) {
+    // 候选委托树的角色同为 delivery，但分支与 Issue 由委托记录绑定，不按工单主树核对。
+    if (role === 'delivery' && sliceId === 'delivery' && Number.isSafeInteger(tree.linkedIssue) && tree.linkedIssue > 0) {
       const issueId = issueTaskId(repository, tree.linkedIssue);
       if (workflowId !== issueId || tree.branch !== 'refs/heads/xieshu/' + issueId) {
         return { status: 'invalid', expectedId, detail: '任务绑定与所选 Orca 工单或分支不符' };
