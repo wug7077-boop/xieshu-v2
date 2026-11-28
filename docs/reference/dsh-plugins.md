@@ -55,6 +55,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ### 流程插件
 
+`dual-candidate` 默认停用，按仓库在流程插件目录或同名 CLI 命令启停。普通工单的原登记 Activity 在用户明确选双后固定本轮 A、B 计划，接续使用原计划及回执。CLI 的派工、归集和选择回执可独立于 DSH 办理，开关随原目录管理。 [独立试验和操作入口](../how-to/operator-communication.md#双候选轮次)
+
 独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell` 与 `@xieshu-v2/project-console`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面与 `api/plugins` 接口。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。
 
 宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，经固定控制端命令 `flow-plugins enable|disable` 持久化状态。卸载插件会关闭路由、撤下「流程插件」导航并等待在途命令完成，不改变已保存的流程插件启停状态，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
@@ -86,6 +88,16 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 普通工单的候选数量沿任务对话原有的选择请求与答复办理。工作台呈现同一请求，原主会话凭据用于控制端的派工与委托回读。原工单登记 Run 经 Activity 执行派工。双候选流程可在 `runIssueTask` 装配 `dualCandidate(context, delegate)`，通过 `delegate('A')` 或 `delegate('B')` 使用原本单授权和委托记录。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
 
 Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并记入本工单。页面经现有的线程读取接口显示报告、产物、主 Agent 核收与业务交付回执。用户问题和交付通知仍由原主会话经当前沟通入口发出。宿主卸载后，原主会话可继续收件和处置，受权读者可按委托回读。 [Worker 报告操作](../how-to/operator-communication.md#worker-报告与主-agent-核收)
+
+仓级开关 `issue-review` 管理普通工单的候选独立审查，原主会话经已有的委托接口指派和回读。真实交付页从子 Workflow 展示「等待独立审查」阶段。候选选择、原派发及结论由控制端保存，完整正文仅在原主会话的委托回执可见。DSH 宿主、双候选扩展和观察者均可停用，原登记 Run 和控制端沟通接口即可办理单候选独立审查。 [审查开关和操作](../how-to/operator-communication.md#候选独立审查)
+
+### 观察者情报
+
+`@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用工作台导航和任务对话的本机认证代理，仅提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。
+
+控制端沿已绑定会话的唯一 Orca 位置核对仓库与工作树。原会话在同仓项目主树提交草稿时，沿该主树枚举类型。工单工作树须与 Issue 对应。类型列表取自 `orca agent installed --worktree <selector> --json`。本机的只读运行支持 Codex 和 Claude，页面列出 Orca 返回的全部类型并标注当前可用性。缺少工作树、列表为空或读取失败时，页面仍回读已保存配置与历史。恢复和拟交付准备由沟通控制端调用，观察结果只进入原主会话的私有收件和情报页回看。
+
+验收运行 `npm run workbench -- --profile observer --dump-config` 与 `node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs`。隔离测试覆盖两种默认 profile 的入口、装卸、浏览和保存零触发、主树绑定、历史类型保留、两个调用点和无 Worker 工单。 [控制端操作和现场复测](../how-to/operator-communication.md#观察者核对)
 
 ### 文档治理
 

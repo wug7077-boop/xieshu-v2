@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { command, orca } from '../agents/native-orca.mjs';
 import { readOrcaWorkerSender } from '../agents/worker-dispatch.mjs';
 import { communicationError, onlyFields, validateOperationKey } from '../domain/communication.mjs';
+import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
 import { normalizeNativeCompletion, normalizeWorkerReport, WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 
 export function reportDelegations(store, thread) {
@@ -48,6 +49,12 @@ function matchesSender(mail, delegation, sender) {
 }
 
 function decodeReport(mail, payload, delegation) {
+  if (delegation.scope.review || mail.subject === REVIEW_REPORT_SUBJECT) {
+    if (mail.subject !== REVIEW_REPORT_SUBJECT || mail.type !== 'worker_done' || payload.outcome !== 'succeeded') {
+      throw communicationError(422, 'review-conclusion-required', 'Reviewer 交卷须带原委托和候选 SHA 的结构化结论');
+    }
+    return normalizeReviewConclusion(json(mail.body), delegation);
+  }
   if (mail.subject !== WORKER_REPORT_SUBJECT) return normalizeNativeCompletion(mail.body, payload, delegation);
   const report = normalizeWorkerReport(json(mail.body), delegation);
   if (mail.type === 'worker_done' && (report.state !== (payload.outcome === 'succeeded' ? 'done' : 'stuck') ||
@@ -72,7 +79,7 @@ export async function collectIssueWorkerMail(store, thread, input, recordReport,
   let matched = false;
   for (const message of mail.sort((a, b) => a.sequence - b.sequence)) {
     if (messageId && message.id !== messageId) continue;
-    if (message.type !== 'worker_done' && message.subject !== WORKER_REPORT_SUBJECT) continue;
+    if (message.type !== 'worker_done' && ![WORKER_REPORT_SUBJECT, REVIEW_REPORT_SUBJECT].includes(message.subject)) continue;
     const payload = json(message.payload);
     const origins = delegations.filter(({assignee}) => assignee.runId === message.run_id &&
       assignee.taskId === payload?.taskId && assignee.dispatchId === payload?.dispatchId);

@@ -82,7 +82,7 @@ async function json(file, data) {
 }
 
 const trace = () => readFile(path.join(root, 'transport.jsonl'), 'utf8').then(s => s.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)));
-async function checkDelegationEntry(registry, registration, client) {
+async function checkDelegationEntry({registry, registration, client, input, env, project, restart, dualTrial}) {
   const {communicationService} = await import('../../src/control/communication.mjs');
   const {grantAccess} = await import('../../src/control/communication-access.mjs');
   const {communicationClient, listenCommunication} = await import('../../src/control/communication-http.mjs');
@@ -90,13 +90,14 @@ async function checkDelegationEntry(registry, registration, client) {
   const store = openProjectStore(registry);
   let listening;
   try {
-    const service = communicationService(store);
-    const session = '00000000-0000-4000-8000-000000000111';
+    const run = async (_program, args, cwd) => execFileSync(env.ORCA_CLI_COMMAND, args, {cwd, env, encoding: 'utf8'});
+    const service = communicationService(store, {run});
+    const session = input.sessionId;
     const {threadId} = service.bind({repository, issue: 17, session});
     listening = await listenCommunication(service, {port: 0, delegations: issueDelegationClient(store)});
-    const env = {XIESHU_COMMUNICATION_HOME: path.join(root, 'delegation-grants')};
+    const grantEnv = {XIESHU_COMMUNICATION_HOME: path.join(root, 'delegation-grants')};
     async function access(role, scope) {
-      const {file} = grantAccess(store, {role, repository, api: listening.url, env, ...scope});
+      const {file} = grantAccess(store, {role, repository, api: listening.url, env: grantEnv, ...scope});
       const {token} = JSON.parse(await readFile(file, 'utf8'));
       return communicationClient(listening.url, {token, session: scope?.session});
     }
@@ -117,6 +118,281 @@ async function checkDelegationEntry(registry, registration, client) {
     assert.equal(activities.length, 2);
     await json('issue-delegation.json', {registration, statuses: [waiting.status, selection.status],
       decision: selection.decision, activityEventIds: activities.map(event => String(event.eventId)), delegations: 0});
+    if (dualTrial) {
+      store.putObserverConfig(threadId, {enabled: false});
+      return await advanceDualCandidates({agent, user, threadId, command, selection, input, project, restart, registration, client});
+    }
+  } finally {
+    await listening?.close();
+    store.close();
+  }
+}
+
+async function advanceDualCandidates({agent, user, threadId, command, selection, input, project, restart, registration, client}) {
+  const {WORKER_REPORT_SUBJECT} = await import('../../src/domain/issue-worker-report.mjs');
+  let pluginChanges = 0;
+  const switchPlugin = async enabled => {
+    const action = enabled ? 'enable' : 'disable';
+    const result = await project(`dual-${++pluginChanges}-${action}.json`, 'flow-plugins', action, 'dual-candidate', '--repository', repository);
+    assert.equal(result.enabled, enabled);
+  };
+  const prepare = () => agent.delegate(threadId, command);
+  const readRound = async () => (await agent.delegations(threadId)).rounds.find(item => item.round === command.round).dualCandidate;
+  const starts = async () => (await trace()).filter(row => row.action === 'candidate-start');
+  const hold = path.join(root, 'hold-candidate-b');
+  const mailbox = [];
+  async function commit(tree, contents, label) {
+    await writeFile(path.join(tree, 'example.mjs'), contents);
+    await git(tree, 'add', 'example.mjs');
+    await git(tree, 'commit', '-m', label);
+    return git(tree, 'rev-parse', 'HEAD');
+  }
+  async function report(item, state, note, sha) {
+    const {runId, taskId, dispatchId, sessionId} = item.assignee;
+    const sequence = mailbox.length + 1;
+    const id = 'candidate-mail-' + sequence;
+    const done = state === 'done';
+    const native = done && item.slot === 'B';
+    const artifact = sha + ':example.mjs';
+    const marker = 'XIESHU_CANDIDATE ' + threadId + ' ' + sha;
+    mailbox.push({id, sequence, run_id: runId, to_handle: 'run:' + runId, from_handle: 'orca_session_id:' + sessionId,
+      type: done ? 'worker_done' : 'escalation', subject: native ? 'Fixture native completion' : WORKER_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, ...(done && {outcome: 'succeeded'}), ...(native && {reportPath: artifact})}),
+      body: native ? note + '\n' + marker : JSON.stringify({key: id, delegationId: item.operationId,
+        report: {sessionId, state, note, outputs: done ? [{kind: 'artifact', reference: artifact}] : []},
+        ...(done && {candidate: marker})})});
+    await writeFile(path.join(root, 'candidate-inbox.json'), JSON.stringify(mailbox));
+    assert.equal((await agent.collectWorkerReports(threadId, {messageId: id})).received, 1);
+  }
+
+  await writeFile(hold, '');
+  await switchPlugin(true);
+  const started = await prepare();
+  assert.equal(started.status, 'dual-candidate', JSON.stringify(started));
+  const plan = started.dualCandidate;
+  const [a, heldB] = plan.candidates;
+  assert.equal(plan.decision.ref.eventId, selection.decision.ref.eventId);
+  assert.equal(plan.baseSha, input.baseSha);
+  assert.match(plan.acceptance, /AC1: published PR targets the original issue/);
+  assert.deepEqual(plan.candidates.map(item => [item.slot, item.status]), [['A', 'assigned'], ['B', 'pending-reconciliation']]);
+  for (const item of plan.candidates) assert.equal(await git(item.worktree.path, 'rev-parse', 'HEAD'), plan.baseSha);
+  const sourceA = 'export const a = 1;\n';
+  const sourceB = 'export const b = 2;\n';
+  const shaA = await commit(a.worktree.path, sourceA, 'Independent A');
+  await report(a, 'done', 'AC1 核对 A 产物', shaA);
+  const partial = await readRound();
+  assert.deepEqual(partial.candidates.map(item => item.status), ['done', 'pending-reconciliation']);
+
+  await switchPlugin(false);
+  await restart(async () => assert.deepEqual(await readRound(), partial));
+  const {dualCandidate: retry} = await prepare();
+  assert.deepEqual(retry.candidates[0], partial.candidates[0]);
+  assert.equal(retry.candidates[1].status, 'pending-reconciliation');
+  assert.equal(retry.candidates[1].operationId, heldB.operationId);
+  assert.equal((await starts()).length, 2);
+  await rm(hold);
+  const {dualCandidate: recovered} = await prepare();
+  const b = recovered.candidates[1];
+  assert.equal(b.operationId, heldB.operationId);
+  assert.equal(b.worktree.id, heldB.worktree.id);
+  assert.notEqual(b.assignee.sessionId, a.assignee.sessionId);
+  assert.equal(b.status, 'assigned');
+  assert.equal((await starts()).length, 2);
+  await report(b, 'stuck', 'B 缺少运行证据');
+  const blocked = await readRound();
+  assert.deepEqual(blocked.candidates.map(item => item.status), ['done', 'stuck']);
+  assert.deepEqual(blocked.candidates[1].unfinished, ['B 缺少运行证据']);
+  assert.deepEqual((await prepare()).dualCandidate, blocked);
+  const selectionA = {kind: 'candidate-selection', key: 'pick-a', round: command.round, sha: shaA, source: 'A'};
+  const picked = await agent.delegate(threadId, selectionA);
+  assert.equal(picked.status, 'candidate-selected');
+  assert.equal(picked.selected.sources[0].operationId, a.operationId);
+
+  const shaB = await commit(b.worktree.path, sourceB, 'Independent B');
+  await report(b, 'done', 'AC1 核对 B 产物', shaB);
+  const tree = path.join(root, 'issue-tree');
+  const shaC = await commit(tree,
+    (await git(a.worktree.path, 'show', shaA + ':example.mjs')) + '\n' +
+    (await git(b.worktree.path, 'show', shaB + ':example.mjs')) + '\n', 'Integrate A and B');
+  const integrated = await agent.delegate(threadId, {...selectionA, key: 'pick-c', sha: shaC, source: 'C'});
+  assert.equal(integrated.status, 'candidate-selected');
+  assert.deepEqual(integrated.selected.sources.map(item => [item.operationId, item.sha]), [[a.operationId, shaA], [b.operationId, shaB]]);
+  assert.deepEqual((await readRound()).selected, integrated.selected);
+
+  const one = await user.message(threadId, {operationKey: 'single-to-double', text: '本轮选择单候选'});
+  const second = {...command, round: 'amendment', key: 'amendment'};
+  const single = await agent.delegate(threadId, {...second, decision: {count: 1, sequence: one.sequence}});
+  assert.equal(single.status, 'assigned');
+  assert.equal((await starts()).length, 3);
+  await switchPlugin(true);
+  const two = await user.message(threadId, {operationKey: 'amend-to-double', text: '本轮改为双候选'});
+  const amended = await agent.delegate(threadId, {...second, decision: {count: 2, sequence: two.sequence}});
+  assert.equal(amended.status, 'dual-candidate');
+  assert.equal(amended.dualCandidate.candidates[0].operationId, single.operationId);
+  assert.deepEqual(amended.dualCandidate.candidates.map(item => item.status), ['assigned', 'assigned']);
+  const transport = await starts();
+  assert.equal(transport.length, 4);
+  assert.ok(transport.every(item => item.sha === plan.baseSha));
+  assert.equal(new Set(transport.map(item => item.dispatchId)).size, transport.length);
+  assert.deepEqual((await executions(client)).map(run => run.type).sort(), ['autoSinglePr', 'issueTaskIntake']);
+  const history = await client.workflow.getHandle(registration.id, registration.runId).fetchHistory();
+  const activityEventIds = history.events.filter(event =>
+    event.activityTaskScheduledEventAttributes?.activityType?.name === 'delegateIssueWork').map(event => String(event.eventId));
+  await json('dual-candidate.json', {registration, activityEventIds, blockedBeforeEnable: selection,
+    partial, retry, blocked, recovered: b, picked: picked.selected, integrated: await readRound(), amended: amended.dualCandidate, transport});
+  return shaC;
+}
+
+async function checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) {
+  const {communicationService} = await import('../../src/control/communication.mjs');
+  const {grantAccess} = await import('../../src/control/communication-access.mjs');
+  const {communicationClient, listenCommunication} = await import('../../src/control/communication-http.mjs');
+  const {issueDelegationClient} = await import('../../src/control/issue-delegation-client.mjs');
+  const {setFlowPluginEnabled} = await import('../../src/control/flow-plugins.mjs');
+  const {REVIEW_REPORT_SUBJECT} = await import('../../src/domain/issue-review.mjs');
+  const store = openProjectStore(registry);
+  let listening;
+  const setEnabled = enabled => setFlowPluginEnabled('issue-review', enabled, {repository, filename: registry});
+  const steps = [];
+  const noPublication = async () => assert.ok(!(await trace()).some(row => ['git-push', 'create-pr'].includes(row.action)));
+  async function waitReview(label, sha, reason, pr = null) {
+    const state = await until(label, async () => {
+      const status = await handle.query('state');
+      assert.notEqual(status.phase, 'reconciliation-required');
+      return status.review?.sha === sha && status.review.reason === reason && status;
+    }, 20_000);
+    assert.equal(state.review.status, reason ? 'awaiting-review' : 'completed');
+    if (reason) assert.equal(state.phase, 'awaiting-review');
+    assert.equal(state.pr, pr);
+    if (pr === null) await noPublication();
+    else assert.equal(state.sha, sha);
+    steps.push({label, phase: state.phase, pr, ...state.review});
+  }
+  try {
+    const service = communicationService(store, {run: async (_program, args, cwd) =>
+      execFileSync(env.ORCA_CLI_COMMAND, args, {cwd, env, encoding: 'utf8'})});
+    const session = input.sessionId;
+    const {threadId} = service.bind({repository, issue: input.issue, session});
+    listening = await listenCommunication(service, {port: 0, delegations: issueDelegationClient(store)});
+    const {file} = grantAccess(store, {role: 'agent', repository, threadId, issue: input.issue, session, api: listening.url,
+      env: {XIESHU_COMMUNICATION_HOME: path.join(root, 'review-grants')}});
+    const {token} = JSON.parse(await readFile(file, 'utf8'));
+    const agent = communicationClient(listening.url, {token, session});
+    const request = {key: 'review-initial', kind: 'review', sha: advancedHead, objective: '核对 AC1，试验要求 example 取值为 2',
+      review: {required: true, source: '单候选'}};
+    const mailbox = [];
+    async function submit(review, sha, {findings = [], result} = {}) {
+      const {runId, taskId, dispatchId, sessionId} = review.assignee;
+      const id = 'review-mail-' + (mailbox.length + 1);
+      mailbox.push({id, sequence: mailbox.length + 1, run_id: runId, to_handle: 'run:' + runId,
+        from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
+        payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+        body: JSON.stringify({delegationId: review.operationId, sessionId, sha, findings,
+          checks: [{criterion: 'AC1', result, evidence: sha + ':example.mjs'}]})});
+      await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify(mailbox));
+      return agent.collectWorkerReports(threadId, {messageId: id});
+    }
+
+    async function checkPublished(sha, late = false) {
+      await until('same published PR checking CI', async () => {
+        const state = await handle.query('state');
+        return state.phase === 'checking-ci' && state.pr === 37 && state.sha === sha &&
+          (await trace()).some(row => row.action === 'review-ci' && row.sha === sha && row.status === 'pending');
+      }, 20_000);
+      steps.push({label: 'original PR checking CI', phase: 'checking-ci', pr: 37, sha});
+      let assigned;
+      if (late) {
+        assigned = await agent.delegate(threadId, request);
+        assert.equal(assigned.status, 'assigned', JSON.stringify(assigned));
+      } else {
+        await setEnabled(false);
+      }
+      await writeFile(path.join(root, 'review-ci-pass'), sha);
+      await waitReview(late ? 'required during CI' : 'disabled during CI', sha, late ? 'missing-conclusion' : 'disabled', 37);
+      await assert.rejects(handle.executeUpdate('approve', {args: [{repository, pr: 37, sha, decisionId: 'published-pending'}]}));
+      if (late) {
+        assert.equal((await submit(assigned, sha, {result: '核对原 PR 与本 SHA，无发现'})).received, 1);
+      } else {
+        await setEnabled(true);
+      }
+
+      async function waitApproval(label) {
+        const state = await until(label, async () => {
+          const status = await handle.query('state');
+          return status.phase === 'awaiting-approval' && status;
+        }, 20_000);
+        assert.equal(state.pr, 37);
+        assert.equal(state.sha, sha);
+        assert.equal(state.attempt, 1);
+        assert.equal(state.review.status, 'completed');
+        assert.equal(state.review.sha, sha);
+        assert.match(state.checkUrl, /actions\/runs\/42$/);
+        steps.push({label, phase: state.phase, pr: state.pr, ...state.review});
+      }
+      await waitApproval('resumed same PR and CI before approval');
+      await setEnabled(false);
+      await waitReview('disabled while awaiting approval', sha, 'disabled', 37);
+      await setEnabled(true);
+      await waitApproval('approval available after re-enabling review');
+    }
+
+    async function saveReviewEvidence() {
+      const readback = await agent.delegations(threadId);
+      await json('issue-review.json', {steps, selected: readback.review.selectedSha,
+        delegations: readback.delegations.map(({operationId, owner, scope, assignee, reviewReceipt}) =>
+          ({operationId, owner, scope, assignee, reviewReceipt})), deployment: 'not invoked'});
+    }
+    if (reviewTrial === 'late') {
+      await writeFile(path.join(root, 'report-candidate'), '');
+      await checkPublished(advancedHead, true);
+      await saveReviewEvidence();
+      return advancedHead;
+    }
+
+    await setEnabled(false);
+    const disabled = await agent.delegate(threadId, request);
+    assert.equal(disabled.status, 'review-disabled', JSON.stringify(disabled));
+    assert.ok(!(await trace()).some(row => row.action === 'review-start'));
+    await waitReview('required while disabled', advancedHead, 'disabled');
+    await setEnabled(true);
+    const initial = await agent.delegate(threadId, request);
+    assert.equal(initial.status, 'assigned', JSON.stringify(initial));
+    assert.equal(initial.operationId, disabled.operationId);
+    assert.notEqual(initial.assignee.sessionId, session);
+    await waitReview('assigned with no conclusion', advancedHead, 'missing-conclusion');
+    const firstDiff = await git(ref.worktree.path, 'diff', input.baseSha + '...' + advancedHead);
+    assert.match(firstDiff, /^\+export const example = 1;$/mu);
+    assert.equal((await submit(initial, advancedHead, {result: '常量取 1，主 Agent 需确认验收期望',
+      findings: [{path: 'example.mjs', line: 1, trigger: '消费 example 常量时验收期望为 2',
+        impact: '读取到 1', evidence: '固定差异的常量导出', counterevidence: '固定提交不存在覆盖或转换'}]})).received, 1);
+    await waitReview('conclusion alone before main handoff', advancedHead, null);
+
+    await writeFile(path.join(ref.worktree.path, 'example.mjs'), 'export const example = 2;\n');
+    await git(ref.worktree.path, 'add', 'example.mjs');
+    await git(ref.worktree.path, 'commit', '-m', 'Candidate revised after independent review');
+    const sha = await git(ref.worktree.path, 'rev-parse', 'HEAD');
+    await writeFile(path.join(root, 'report-candidate'), '');
+    await waitReview('new handoff SHA with only the old conclusion', sha, 'target-mismatch');
+    const revised = await agent.delegate(threadId, {...request, key: 'review-revised', sha, review: {source: '本单主 Agent 返工'}});
+    assert.equal(revised.status, 'assigned', JSON.stringify(revised));
+    assert.equal(revised.reviewRequired, true);
+    await waitReview('revised candidate without its own conclusion', sha, 'missing-conclusion');
+    await assert.rejects(submit(revised, advancedHead, {result: '错误地引用旧 SHA'}), {code: 'wrong-review-sha'});
+    await assert.rejects(handle.executeUpdate('approve', {args: [{repository, pr: 37, sha, decisionId: 'still-pending'}]}));
+    await setEnabled(false);
+    assert.equal((await submit(revised, sha, {result: '固定提交的常量取 2，无发现'})).received, 1);
+    await waitReview('valid conclusion while review is disabled', sha, 'disabled');
+    const readback = await agent.delegations(threadId);
+    assert.equal(readback.review.selectedSha, sha);
+    assert.equal(readback.review.reason, 'disabled');
+    assert.deepEqual(readback.delegations.map(item => item.reviewReceipt.conclusion.sha), [advancedHead, sha]);
+    assert.deepEqual(readback.delegations[1].reviewReceipt.conclusion.findings, []);
+    assert.ok(readback.delegations.every(item => item.scope.kind === 'review' && !item.slot));
+    assert.deepEqual(readback.rounds, []);
+    await setEnabled(true);
+    await checkPublished(sha);
+    await saveReviewEvidence();
+    return sha;
   } finally {
     await listening?.close();
     store.close();
@@ -147,8 +423,10 @@ async function trial() {
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
   const delegationTrial = process.env.XIESHU_ISSUE_DELEGATION_TRIAL === '1';
+  const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
+  const reviewTrial = process.env.XIESHU_ISSUE_REVIEW_TRIAL;
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
-  const managed = Boolean(pathTrial) || revisionTrial || delegationTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const managed = Boolean(pathTrial) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -272,7 +550,7 @@ async function trial() {
     await writeFile(profile, JSON.stringify({...priorProfile, issueAdmission: 'required'}));
   }
   await rm(path.join(root, 'hold-response'));
-  launch(17, 'restarted.log');
+  const restarted = launch(17, 'restarted.log');
   // A missed heartbeat expires the single-attempt launch after the owning Worker dies.
   const child = await until('the bound single-PR Workflow', async () => (await executions(client)).find(run => run.type === 'autoSinglePr'));
   const handle = client.workflow.getHandle(child.id, child.runId);
@@ -280,7 +558,7 @@ async function trial() {
     try { return await handle.query('state'); } catch { return null; }
   });
   assert.equal(state.phase, 'discovering-candidate');
-  launch(17, 'repeated.log');
+  const repeated = launch(17, 'repeated.log');
   const repeat = await until('the repeated CLI returning the existing binding',
     () => cliBinding('repeated.log', row => row.workflowId === child.id && row.workspace === ref.worktree.identity.key));
   // Wait until the restarted delivery actually observes its session through the real Activity.
@@ -301,14 +579,48 @@ async function trial() {
   const registration = before.find(run => run.id === startEvent.workflowExecutionStartedEventAttributes.parentWorkflowExecution?.workflowId);
   assert.ok(registration, 'The resumed delivery must be a child of the original registration');
   assert.ok(after.some(run => run.id === registration.id && run.runId === registration.runId));
-  if (delegationTrial) await checkDelegationEntry(registry, registration, client);
-  await writeFile(path.join(root, 'report-candidate'), '');
+  async function restart(whileOffline) {
+    await Promise.all([killGroup(restarted), killGroup(repeated)]);
+    await whileOffline();
+    launch(17, 'dual-restarted.log');
+    await until('the original controller resuming after a partial round',
+      () => cliBinding('dual-restarted.log', row => row.workflowId === child.id && row.workspace === input.workspaceIdentity));
+  }
+  const dualSha = (delegationTrial || dualTrial) && await checkDelegationEntry({registry, registration, client, input, env, project, restart, dualTrial});
+  const candidateSha = reviewTrial ? await checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) : dualSha || advancedHead;
+  if (!reviewTrial) await writeFile(path.join(root, 'report-candidate'), '');
+  const expectedPhase = reviewTrial ? 'awaiting-approval' : 'checking-ci';
   const delivered = await until('the original delivery confirming the new PR', async () => {
     const observed = await handle.query('state');
     assert.notEqual(observed.phase, 'reconciliation-required', 'PR binding failed for this real project profile: ' + JSON.stringify(observed));
-    return observed.phase === 'checking-ci' && observed.pr === 37 && observed;
+    return observed.phase === expectedPhase && observed.pr === 37 && observed;
   });
   const history = await handle.fetchHistory();
+  if (reviewTrial) {
+    assert.equal(delivered.review.status, 'completed');
+    assert.equal(delivered.review.sha, candidateSha);
+    const activities = history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType?.name ?? []);
+    assert.equal(activities.filter(name => name === 'pushInitialCandidate').length, 1);
+    assert.equal(activities.filter(name => name === 'publishCandidate').length, 1);
+    assert.equal(activities.filter(name => name === 'mergeCandidate').length, 0);
+    const reads = new Set(history.events.filter(event =>
+      event.activityTaskScheduledEventAttributes?.activityType?.name === 'readIssueReview').map(event => String(event.eventId)));
+    const pending = history.events.find(event => {
+      const completed = event.activityTaskCompletedEventAttributes;
+      return completed && reads.has(String(completed.scheduledEventId)) &&
+        JSON.parse(Buffer.from(completed.result.payloads[0].data).toString())?.status === 'awaiting-review';
+    });
+    assert.ok(pending);
+    const view = createLiveDeliverySource({address});
+    try {
+      const event = await view.event(child.id, String(pending.eventId), child.runId);
+      assert.equal(event.fields.reviewSha, candidateSha);
+      assert.equal(event.fields.reviewStatus, 'awaiting-review');
+      assert.equal(event.fields.reviewReason, reviewTrial === 'late' ? 'missing-conclusion' : 'disabled');
+      assert.equal(event.fields.conclusion, undefined);
+      await json('workbench-review-event.json', event);
+    } finally { await view.close(); }
+  }
   const parentHistory = await client.workflow.getHandle(registration.id, registration.runId).fetchHistory();
   if (checksAdmission) {
     const registrationInput = JSON.parse(Buffer.from(parentHistory.events[0].workflowExecutionStartedEventAttributes.input.payloads[0].data).toString());
@@ -343,8 +655,8 @@ async function trial() {
     assert.equal(ref.worktree.displayName, rejectRename ? child.id : '#17 Verify existing issue binding');
   }
   assert.equal(ledger.filter(row => row.action === 'git-push').length, 1);
-  assert.deepEqual(ledger.filter(row => row.action === 'create-pr'), [{ action: 'create-pr', pr: 37, sha: advancedHead, closes: ['Closes #17'] }]);
-  assert.equal(delivered.sha, advancedHead);
+  assert.deepEqual(ledger.filter(row => row.action === 'create-pr'), [{ action: 'create-pr', pr: 37, sha: candidateSha, closes: ['Closes #17'] }]);
+  assert.equal(delivered.sha, candidateSha);
   const evidence = { status: 'passed', controllerCommit: revision, repository, issue: 17, rejected: denied,
     registration, delivery: child, registrationBeforeInterrupt: before, concurrentRegistrations: attached, duplicateBinding: repeat, phase: state.phase,
     workspaceIdentity: input.workspaceIdentity, branch: input.branch, sessionId: input.sessionId, initialHead, advancedHead,

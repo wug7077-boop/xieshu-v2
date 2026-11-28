@@ -13,6 +13,7 @@ import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationCli
 import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
+import { issueObserver } from './issue-observer.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -35,9 +36,10 @@ const usage = `沟通事件
   npm run project -- communication collect-reports <owner/repo> --issue <编号> [--message-id <原生邮件 ID>]
   npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
   npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
-  npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> < notice.json
+  npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> [--observer-receipt <核对 ID>] < notice.json
+  npm run project -- communication observations <owner/repo> --issue <编号>
   npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
-                                 [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>]
+                                 [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>] [--observer-receipt <核对 ID>]
                                  回执种类为 merge 或 deployment
   npm run project -- communication answer <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> (--text <文本> | --option <选项>)
   npm run project -- communication close <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> --reason withdrawn|replaced|target-invalid
@@ -53,7 +55,7 @@ const options = {
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
   replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' },
   receipt: { type: 'string', multiple: true }, 'decision-key': { type: 'string' },
-  role: { type:'string' }, sequence: { type:'string' },
+  role: { type:'string' }, sequence: { type:'string' }, 'observer-receipt': { type:'string' },
   after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
 };
 
@@ -85,10 +87,13 @@ async function serve(values) {
   const storePath = await projectStorePath();
   const port = values.port === undefined ? DEFAULT_COMMUNICATION_PORT : integer(values.port, '端口', { zero: true });
   const store = openProjectStore(storePath);
+  const observer = issueObserver(store);
   let listening;
   try {
-    listening = await listenCommunication(communicationService(store, { storePath }), { port, delegations: issueDelegationClient(store) });
+    listening = await listenCommunication(communicationService(store, {storePath, observer}),
+      {port, delegations: issueDelegationClient(store)});
   } catch (error) {
+    await observer.close();
     store.close();
     // 端口已占用：同一登记库已有控制端在运行时直接沿用，否则交由操作员处理。
     if (error.code !== 'EADDRINUSE') throw error;
@@ -103,10 +108,12 @@ async function serve(values) {
   }
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  const stop = () => { listening.close().finally(() => store.close()); };
+  const stop = () => { void listening.close(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   await once(listening.server, 'close');
+  await observer.close();
+  store.close();
   process.off('SIGINT', stop);
   process.off('SIGTERM', stop);
   return undefined;
@@ -193,8 +200,11 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
       const sequence = integer(values.sequence, '报告序号（--sequence）');
       return action === 'receive-report'
         ? client.receiveWorkerReport(threadId, sequence, {note: await textOf(values.text, '--text', '核收说明')})
-        : client.notifyWorkerReport(threadId, sequence, JSON.parse(await readStdin()));
+        : client.notifyWorkerReport(threadId, sequence, JSON.parse(await readStdin()), values['observer-receipt']);
     }
+    case 'observations':
+      if (!subject.issue || role !== 'agent') throw new Error('观察提示须由绑定的主会话用 --issue 回读');
+      return client.observerInbox(threadId);
     case 'bind':
       return client.bind({ repository: subject.repository, issue: subject.issue ?? undefined, task: subject.task ?? undefined,
         session: agent().session });
@@ -222,7 +232,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
         replyTo: values['reply-to'] === undefined ? undefined : integer(values['reply-to'], '回复的事件序号'),
         references: (values.reference ?? []).map(parseReference),
         ...(action === 'deliver' ? { delivery: { receipts: (values.receipt ?? []).map(parseDeliveryReceipt) } } : {}),
-      }, agent());
+      }, agent(), action === 'deliver' ? values['observer-receipt'] : undefined);
     case 'ask':
       return client.request(threadId, {
         operationKey: operationKey(),

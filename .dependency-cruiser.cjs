@@ -67,7 +67,7 @@ module.exports = {
       from: { path: '^src/domain/' },
       to: { reachable: true, path: [
         ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication)/',
+        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer)/',
         '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
       ] },
     },
@@ -102,7 +102,7 @@ module.exports = {
       from: { path: '^packages/ci-panorama/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
-        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication)/',
+        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer)/',
         '^bin/(experiment|run-task|delivery)\\.mjs$',
       ] },
     },
@@ -110,7 +110,7 @@ module.exports = {
       name: 'project-tools-use-controller-command',
       severity: 'error',
       comment: '项目管理、文档治理、提交前检查、门禁诊断与流程插件管理使用受限的控制端命令，复用原项目登记和交付规则；任务对话页面只经 HTTP 代理接入独立的控制端沟通接口。',
-      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication)/' },
+      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer)/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },

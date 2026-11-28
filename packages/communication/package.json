@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.mjs",
+    "./control-page": "./src/http.mjs",
     "./package.json": "./package.json"
   },
   "files": [

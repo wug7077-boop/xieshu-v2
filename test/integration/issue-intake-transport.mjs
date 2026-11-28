@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // External responses for the process-level Issue intake trial. Git is real.
+import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -11,6 +12,9 @@ const sessionId = 'fd8653ec-8e39-49bd-94b6-06e13d3b742f';
 const issue = 17;
 const pullFile = path.join(root, 'pull.json');
 const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
+const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
+const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
+const workerRole = dualTrial ? 'candidate' : 'review';
 const reported = existsSync(path.join(root, 'report-candidate'));
 const parent = path.join(root, 'base');
 const checkout = path.join(root, 'issue-tree');
@@ -25,6 +29,83 @@ const git = (cwd, ...args) => execFileSync(process.env.ISSUE_TRIAL_GIT, args, { 
 const load = () => JSON.parse(readFileSync(snapshot, 'utf8'));
 const repo = { id: repoId, kind: 'git', path: parent, projectId: 'github:' + repository, gitRemoteIdentity: { canonicalKey: 'github.com/' + repository, remoteName: 'origin' } };
 const location = { orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: reported ? 'done' : 'working', worktreeId: repoId + '::' + checkout };
+const workerFile = path.join(root, workerRole + '-workers.json');
+const workerRun = 'fixture-' + workerRole + '-run';
+const workers = (reviewTrial || dualTrial) && existsSync(workerFile) ? JSON.parse(readFileSync(workerFile, 'utf8')) : [];
+const worker = workers.find(({tree, assignment}) =>
+  option('--worktree') === 'identity:' + tree.identity.key || (assignment && args[1] === 'orca_session_id:' + assignment.sessionId));
+const saveWorkers = () => writeFileSync(workerFile, JSON.stringify(workers));
+const holdReceipt = assignment => dualTrial && assignment?.brief.includes('本轮候选 B。') &&
+  existsSync(path.join(root, 'hold-candidate-b'));
+
+function workerResponse() {
+  if (verb === 'worktree' && args[0] === 'create' && option('--parent-worktree')) {
+    const {worktree: original} = load();
+    const base = option('--base-branch');
+    const branch = option('--branch');
+    if (option('--parent-worktree') !== 'identity:' + original.identity.key || Number(option('--issue')) !== issue ||
+        !/^[a-f0-9]{40}$/.test(base) || !branch.startsWith('xieshu/worker/')) throw Error('Unexpected delegated worktree assignment');
+    const id = randomUUID();
+    const target = path.join(root, workerRole + '-' + id);
+    git(parent, 'worktree', 'add', '-b', branch, target, base);
+    const tree = {...original, id: repoId + '::' + target, path: target, branch: 'refs/heads/' + branch, head: base,
+      comment: option('--comment'), identity: {key: 'wt2:local:' + id}, parentWorktreeId: original.id};
+    workers.push({tree});
+    saveWorkers();
+    record({action: workerRole + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
+    orca({worktree: tree});
+    return true;
+  }
+  if (worker) {
+    const {tree, assignment} = worker;
+    const agent = assignment && {orcaSessionId: assignment.sessionId, agent: assignment.agent, kind: 'chat', worktreeId: tree.id};
+    switch (verb + ' ' + args[0]) {
+      case 'worktree show': orca({worktree: {...tree, head: git(tree.path, 'rev-parse', 'HEAD')}}); return true;
+      case 'agent list': orca({agents: agent ? [agent] : []}); return true;
+      case 'agent show': orca({...agent, places: [agent]}); return true;
+      case 'agent read':
+        orca({...agent, entries: [{kind: 'message', role: 'user', text: 'Fixture dispatch\n=== TASK ===\n' + assignment.brief}]});
+        return true;
+      case 'orchestration worker-start': {
+        if (assignment || option('--from') !== 'orca_session_id:' + sessionId) throw Error('Worker dispatched twice or from another Issue');
+        const taskId = workerRole + '-task-' + workers.length;
+        const dispatchId = workerRole + '-dispatch-' + workers.length;
+        const brief = readFileSync(option('--spec-file'), 'utf8');
+        worker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), sessionId: randomUUID()};
+        saveWorkers();
+        record({action: workerRole + '-start', taskId, dispatchId, sha: tree.head, sessionId: worker.assignment.sessionId});
+        if (holdReceipt(worker.assignment)) {
+          send({ok: false, error: {message: 'Fixture lost the original worker-start receipt'}});
+          process.exitCode = 1;
+        } else orca({receipt: {runId: workerRun, taskId, dispatchId}});
+        return true;
+      }
+    }
+  }
+  if (verb !== 'orchestration') return false;
+  switch (args[0]) {
+    case 'run-current':
+      if (option('--from') !== 'orca_session_id:' + sessionId) throw Error('Unexpected coordinator');
+      orca({run: {id: workerRun}});
+      return true;
+    case 'task-list':
+      orca({runId: workerRun, tasks: workers.flatMap(({assignment}) => assignment && !holdReceipt(assignment)
+        ? [{id: assignment.taskId, run_id: workerRun, dispatch_id: assignment.dispatchId, spec: assignment.brief}] : [])});
+      return true;
+    case 'dispatch-show': {
+      const assignment = workers.find(({assignment}) => assignment?.taskId === option('--task')).assignment;
+      orca({dispatch: {id: assignment.dispatchId, run_id: workerRun, task_id: assignment.taskId, assignee_orca_session_id: assignment.sessionId}});
+      return true;
+    }
+    case 'inbox': {
+      const file = path.join(root, workerRole + '-inbox.json');
+      if (option('--terminal') !== 'run:' + workerRun) throw Error('Unexpected worker mailbox');
+      orca({messages: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []});
+      return true;
+    }
+    default: return false;
+  }
+}
 
 async function launchSession(worktree) {
   const prompt = option('--prompt');
@@ -44,7 +125,9 @@ async function launchSession(worktree) {
   return launch;
 }
 
-if (path.basename(process.argv[1]) === 'git') {
+if ((reviewTrial || dualTrial) && path.basename(process.argv[1]) === 'orca' && workerResponse()) {
+  // Delegated worktrees and receipts are isolated in this trial's fixture repository.
+} else if (path.basename(process.argv[1]) === 'git') {
   // Preserve the production origin URL for identity checks and send Git transport only to the local bare repo.
   const transports = ['fetch', 'push', 'ls-remote'];
   const url = 'https://github.com/' + repository + '.git';
@@ -91,10 +174,15 @@ if (path.basename(process.argv[1]) === 'git') {
     const sha = query.get('head_sha');
     const review = path.join(root, 'review-rejected');
     const reject = pathTrial && existsSync(review) && readFileSync(review, 'utf8') === sha;
-    send({ workflow_runs: reject ? [{id: 42, name: 'Fixture human review rejection', run_attempt: 1,
+    const ci = path.join(root, 'review-ci-pass');
+    const pass = reviewTrial && existsSync(ci) && readFileSync(ci, 'utf8') === sha;
+    if (reviewTrial) record({action: 'review-ci', sha, status: pass ? 'completed' : 'pending'});
+    send({ workflow_runs: reject || pass ? [{id: 42, name: 'Fixture required CI', run_attempt: 1,
       head_sha: sha, head_repository: {full_name: repository}, head_branch: query.get('branch'), event: 'pull_request',
       pull_requests: [{number: 37, base: {ref: 'main'}}], html_url: 'https://github.com/' + repository + '/actions/runs/42',
-      status: 'completed', conclusion: 'failure'}] : [] });
+      status: 'completed', conclusion: pass ? 'success' : 'failure'}] : [] });
+  } else if (reviewTrial && endpoint === rootEndpoint + '/actions/runs/42/attempts/1/jobs') {
+    send({jobs: [{name: 'candidate-test', head_sha: readFileSync(path.join(root, 'review-ci-pass'), 'utf8'), conclusion: 'success'}]});
   } else if (endpoint?.startsWith(prefix)) {
     const number = Number(endpoint.slice(prefix.length));
     record({ action: 'read-issue', number });
@@ -148,7 +236,7 @@ if (path.basename(process.argv[1]) === 'git') {
   orca(await launchSession(worktree));
 } else if (verb === 'worktree' && args[0] === 'list') {
   record({ action: 'list-trees' });
-  orca({ worktrees: existsSync(snapshot) ? [load().worktree] : [] });
+  orca({ worktrees: existsSync(snapshot) ? [load().worktree, ...workers.map(({tree}) => tree)] : [] });
 } else if (verb === 'worktree' && args[0] === 'show') {
   const { worktree } = load();
   orca({ worktree: { ...worktree, head: git(checkout, 'rev-parse', 'HEAD') } });

@@ -13,6 +13,7 @@ import * as governance from '@xieshu-v2/document-governance';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
+import * as observer from '@xieshu-v2/issue-observer';
 import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import observe from '../profiles/dsh/observe.json' with { type: 'json' };
@@ -25,6 +26,7 @@ const defaultPages = [
   '/xieshu/flow-plugins/investigations',
   '/xieshu/ci/',
   '/xieshu/communication/',
+  '/xieshu/observer/',
 ];
 const optionalPages = [
   ['@xieshu-v2/document-governance', '/xieshu/governance/'],
@@ -54,6 +56,7 @@ async function startHost(t, profile) {
     ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
     ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
     ['@xieshu-v2/experiment-workbench', [workbench]],
+    ['@xieshu-v2/issue-observer', [observer, {}]],
     ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
     ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
   ]);
@@ -119,6 +122,10 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await fibers.get('@xieshu-v2/communication').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/communication/'));
   await mount('@xieshu-v2/communication');
+
+  await fibers.get('@xieshu-v2/issue-observer').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/observer/'));
+  await mount('@xieshu-v2/issue-observer');
 
   for (const [bundle] of optionalPages.toReversed()) {
     await fibers.get(bundle).dispose();

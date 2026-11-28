@@ -407,3 +407,9 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 打开 <http://127.0.0.1:4328/xieshu/communication/>，按仓库选择事项。原主 Agent 沿已有授权提交工单草稿时完成绑定。右栏从首版草稿开始展示版本、已定事项、未决问题和后续沟通。管控开启时可对草稿条目提议修改或在请求卡里答复。提交答复后状态依次变为「答复已保存」「任务主 Agent 已读」「已回传结果」。交付结果可附合并或部署的原始回执。页面可见时每 3 秒刷新，提交结果不明时沿用原操作键重试，不会重复记录。
 
 工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。全局 `workbench-control` 决定用户从工作台还是主会话办理，切换后旧入口的新增提交被控制端拒绝。命令行、接口与排障见[操作指南](docs/how-to/operator-communication.md)，装配与验收见[任务对话插件](docs/reference/dsh-plugins.md#任务对话)。
+
+## 观察者情报
+
+打开 <http://127.0.0.1:4328/xieshu/observer/>，为已绑定原主会话的 Issue 选择观察者。类型和名称来自该会话所在的 Orca 工作树。本机 Codex 和 Claude 可执行只读核对，最近的记录保留当时的承办类型、结论和原回执链接。配置按 Issue 保存在沟通控制端，关闭页面后仍有效。
+
+原主会话在中断后恢复、准备报告整单交付时收到核对回执。负责人可以回读已核事实和缺项，再沿当前入口办理交付。独立页面用 `npm run workbench -- --profile observer` 启动。[配置与复测](docs/how-to/operator-communication.md#观察者核对)

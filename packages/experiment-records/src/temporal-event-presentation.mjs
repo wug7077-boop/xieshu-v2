@@ -53,10 +53,14 @@ const engineEvents = {
 };
 
 function activityResult(fields, recheck, readResult) {
+  if (fields.reviewStatus === 'awaiting-review') return present('待审', '等待该候选的独立审查', SESSION);
   switch (fields.activity) {
     case 'readCandidate':
       if (fields.candidateSha) return present('已取得', '取得候选', SESSION);
       if (readResult) return present('等待中', '本次读取未取得新候选', SESSION);
+      break;
+    case 'readIssueReview':
+      if (fields.reviewStatus === 'completed') return present('已完成', '核对到该候选的独立审查回执', SESSION);
       break;
     case 'pushInitialCandidate':
       if (fields.candidateSha && fields.head === fields.candidateSha)

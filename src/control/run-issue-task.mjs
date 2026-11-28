@@ -88,7 +88,7 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
-function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCandidate) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -136,7 +136,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCan
       try {
         store = openProjectStore(await projectStorePath());
         return await dispatchIssueDelegation(store, {intake: request, binding, runId,
-          enableHooks: plan.enableWorktreeHooks === true}, actor, delegation, {dualCandidate});
+          enableHooks: plan.enableWorktreeHooks === true}, actor, delegation);
       } catch (error) {
         if (error.status === undefined) throw error;
         const {status, ...details} = error;
@@ -150,7 +150,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCan
 }
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
-export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
+export async function runIssueTask(issue, filename) {
   const profilePath = await realpath(filename);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
@@ -173,7 +173,7 @@ export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, dualCandidate),
+      activities: activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
     });
     await worker.runUntil(async () => {
       let recheck = resumed;
@@ -188,7 +188,7 @@ export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
           recheck = false;
         }
         if (childRunId) {
-          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId});
+          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId});
           break;
         }
         await delay(1000);

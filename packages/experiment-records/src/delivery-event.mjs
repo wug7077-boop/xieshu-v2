@@ -80,6 +80,13 @@ function approvalFields(attrs) {
   };
 }
 
+function reviewFields(review) {
+  if (review.status !== 'completed' && review.status !== 'awaiting-review') invalid();
+  if (review.status === 'awaiting-review' && !['disabled', 'target-mismatch', 'missing-conclusion'].includes(review.reason)) invalid();
+  return {reviewSha: match(review.sha, SHA), reviewStatus: review.status,
+    ...(review.status === 'awaiting-review' && {reviewReason: review.reason})};
+}
+
 function activityFields(attrs, schedule, scheduledEventId) {
   const activity = schedule?.activityType?.name;
   const input = payload(schedule?.input);
@@ -88,7 +95,15 @@ function activityFields(attrs, schedule, scheduledEventId) {
   const fields = { activity, scheduledEventId, repository: repo };
   switch (activity) {
     case 'readCandidate':
+      if (result?.review) return {...fields, ...reviewFields(result.review),
+        ...(result.sha !== undefined && {candidateSha: match(result.sha, SHA)})};
       return result === null ? fields : { ...fields, candidateSha: match(result?.sha, SHA) };
+    case 'readIssueReview': {
+      if (result === null) return fields;
+      const review = reviewFields(result);
+      if (review.reviewSha !== match(payload(schedule.input, 1), SHA)) invalid();
+      return {...fields, ...review};
+    }
     case 'pushInitialCandidate':
       return { ...fields, candidateSha: match(payload(schedule.input, 1), SHA), head: match(result?.head, SHA) };
     case 'reconcileInitialPush': {
@@ -312,6 +327,7 @@ function findEvent(events, id) {
 
 const activityNames = {
   readCandidate: '读取原会话候选',
+  readIssueReview: '核对候选独立审查',
   pushInitialCandidate: '首次推送候选分支',
   reconcileInitialPush: '只读核对首次推送',
   publishCandidate: '发布候选 PR',
@@ -569,6 +585,8 @@ function scheduleFields(name, input) {
   const first = payload(input, 1);
   if (name === 'readCandidate') {
     if (typeof first === 'string' && SHA.test(first)) fields.previousSha = first;
+  } else if (name === 'readIssueReview') {
+    fields.reviewSha = match(first, SHA);
   } else if (['publishCandidate', 'pushInitialCandidate', 'reconcileInitialPush', 'reconcileInitialPublication'].includes(name)) {
     fields.candidateSha = match(first, SHA);
   } else if (name === 'reconcileMerge') {
