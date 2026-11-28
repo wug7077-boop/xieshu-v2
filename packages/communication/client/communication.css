@@ -142,6 +142,23 @@
   align-self: flex-start;
 }
 
+.event.worker-progress {
+  align-self: stretch;
+  max-width: none;
+  background: var(--soft);
+}
+
+.worker-evidence {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.worker-evidence summary {
+  cursor: pointer;
+}
+
 .event:target {
   border-color: var(--accent);
 }

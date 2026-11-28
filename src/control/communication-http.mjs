@@ -149,6 +149,22 @@ export function createCommunicationServer(service, { delegations } = {}) {
         onlyQuery(query, ['key']);
         return send(200, service.decision(threadId, query.key, actorFor(grant, undefined, 'read')));
       }
+      if (sub === 'worker-reports') {
+        if (read && requestId === undefined) {
+          onlyQuery(query, ['delegation']);
+          return send(200, service.workerReports(threadId, query.delegation, actorFor(grant, undefined, 'read')));
+        }
+        if (method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
+        if (grant.role !== 'agent') denied();
+        onlyQuery(query, []);
+        const actor = actorFor(grant, entry, 'worker-reports');
+        if (requestId === undefined) return send(200, await service.collectWorkerReports(threadId, await readJson(req), actor));
+        const sequence = Number(requestId);
+        if (!/^[1-9]\d*$/u.test(requestId) || !Number.isSafeInteger(sequence)) throw notFound();
+        if (tail === 'receipt') return send(200, service.receiveWorkerReport(threadId, sequence, await readJson(req), actor));
+        if (tail === 'notice') return send(200, service.notifyWorkerReport(threadId, sequence, await readJson(req), actor));
+        throw notFound();
+      }
 
       // 线程内的写操作：messages、input-requests、read-position 在 sub 结束，answer 与 close 再带请求 ID。
       const leaf = { messages: 'POST', 'input-requests': 'POST', 'read-position': 'PUT' };
@@ -241,6 +257,10 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     events: (id, after, actor) =>
       call('GET', thread(id) + '/events', { query: after === undefined ? undefined : { after }, actor }),
     decision: (id, key) => call('GET', thread(id) + '/decisions', { query: { key } }),
+    workerReports: (id, delegation) => call('GET', thread(id) + '/worker-reports', {query: {delegation}}),
+    collectWorkerReports: (id, body = {}) => call('POST', thread(id) + '/worker-reports', {body}),
+    receiveWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/receipt`, {body}),
+    notifyWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/notice`, {body}),
     delegations: id => call('GET', thread(id) + '/delegations'),
     delegate: (id, body) => call('POST', thread(id) + '/delegations', { body, deadline: 195_000 }),
     message: (id, body, actor) => call('POST', thread(id) + '/messages', { body, actor }),

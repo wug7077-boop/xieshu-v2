@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
+import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { check, command, configuredAgent } from '../agents/native-orca.mjs';
@@ -81,10 +82,16 @@ function frozenBrief(record) {
   ];
   if (scope.kind === 'candidate') {
     details.push(`本轮候选 ${record.slot}。完成后在当前工作树本地提交，回报完整 SHA、测试与验收证据。`);
+    details.push(`最终答复末行写 XIESHU_CANDIDATE ${record.threadId} <完整SHA>。交卷报告的 candidate 字段带同一标记。`);
   } else {
     details.push('仅在此次独立工作树调查、测试或审查，保留原候选和主树，回报基准、发现与证据。');
   }
-  details.push('只向本单主 Agent 交回结果。不要占用其他工作树、另行派工、推送、建 PR 或合并。');
+  details.push(
+    `用原生派发提示中的 Orca send 参数向原委托的 Run 收件箱报告，保留原发送身份、--task-id、--dispatch-id，主题为「${WORKER_REPORT_SUBJECT}」。`,
+    `报文正文是 JSON，例如 {"key":"first-check","delegationId":"${record.operationId}","report":{"sessionId":"<你的 Orca 会话 UUID>","state":"checkpoint","note":"<说明>","outputs":[{"kind":"artifact","reference":"<产物定位>"}]}}。`,
+    '本单报告支持 checkpoint、needs_input、stuck 和 done。同一报告重投沿用原 key。原生完成仍用 worker_done 和对应 outcome。',
+    '只向本单主 Agent 交回结果。不要占用其他工作树、另行派工、推送、建 PR 或合并。',
+  );
   return details.join('\n');
 }
 

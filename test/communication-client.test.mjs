@@ -159,6 +159,29 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(page.node('timeline').textContent, '用户 · 工作台#1' + new Date(AT).toLocaleString('zh-CN', { hour12: false }) + '进展如何？');
 });
 
+test('工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答', async () => {
+  const sha = 'a'.repeat(40);
+  const events = ['done', 'checkpoint'].map((state, index) => ({sequence: index + 1, type: 'worker.reported', at: AT,
+    actor: {role: 'worker', session: `worker-${index}`}, report: {state, note: `候选进展 ${index + 1}`,
+      slot: index === 0 ? 'A' : 'B', delegationId: `delegation-${index}`,
+      source: {messageId: `mail-${index}`, dispatchId: `dispatch-${index}`},
+      outputs: [{kind: 'artifact', reference: `reports/${index}.json`, label: '验证记录'}],
+      ...(index === 0 && {candidate: {sha}}),
+    }}));
+  events.push({sequence: 3, type: 'worker.received', at: AT, actor: agent,
+    reception: {reportSequence: 1, note: '已核对 A 的证据，B 继续实施'}});
+  const summary = thread({lastSequence: 3, openRequests: 0});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench', requests: [], references: {}, events}})],
+  ], {search: `?thread=${THREAD}`});
+  const timeline = page.node('timeline');
+  assert.match(timeline.textContent, /Worker 已交卷.*候选 A.*候选 SHA.*阶段进展.*候选 B.*核收报告.*B 继续实施/s);
+  assert.match(timeline.textContent, /验证记录 · reports\/0\.json/);
+  assert.match(timeline.textContent, /验证记录 · reports\/1\.json/);
+  assert.equal(timeline.querySelectorAll('form[data-request]').length, 0);
+});
+
 test('答复只提交一次，状态依次显示已保存、已读与已回传结果', async () => {
   let stage = 'open';
   let channel = 'workbench';

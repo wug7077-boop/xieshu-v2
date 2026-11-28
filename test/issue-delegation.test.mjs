@@ -331,6 +331,8 @@ test('AC6: a terminal Worker is confirmed by the original durable input and targ
   assert.equal(assigned.status, 'assigned');
   assert.equal(assigned.assignee.sessionId, f.state.starts[0].sessionId);
   assert.equal(assigned.assignee.worktreeId, assigned.worktree.id);
+  assert.deepEqual(assigned.assignee.sender, {handle: f.state.starts[0].assigneeHandle, paneKey: f.state.starts[0].paneKey});
+  assert.match(f.state.starts[0].brief, /协枢 Worker 报告/);
   assert.equal(f.state.starts.length, 1);
 });
 
