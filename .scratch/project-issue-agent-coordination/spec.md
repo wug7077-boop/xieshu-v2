@@ -21,6 +21,20 @@
 
 每个获选候选对应可区分的委托。同一委托重试沿原记录办理。想从单候选扩为双候选，或提高已选数量，须先取得用户对新数量的明确决定。此项约定适用于制作独立候选，普通调查、测试和审查沿本单已有派工边界办理。
 
+## 多候选作为可选流程插件
+
+评估结论是把多候选轮次独立成 [#113 多候选流程插件](https://github.com/wug7077-boop/xieshu-v2/issues/113)。同一目标可以有多个独立答案，用户选择的数量、各候选的进度及证据需要能一起恢复。若由派工、工作台和 Reviewer 各自维护这套状态，遇到重试或部分交卷时容易产生不同的候选清单。独立成插件的代价是多了一轮需要保存和恢复的计划，以及插件不可用时的明确处理。
+
+| 流程接入点 | 输入、输出与决定权 |
+| --- | --- |
+| 用户决定数量 | 原主 Agent 经已有沟通入口取得本轮明确决定。选一个走原派工，选两个及以上进入可选插件。 |
+| 插件组织候选 | 输入本轮归属、数量决定引用、共同基线和验收目标。插件形成独立委托计划，按候选归集状态、产物或 SHA、证据与未完成项。同一接口可被其他具备相同输入和委托能力的流程调用。 |
+| 原流程执行和收回 | 仍由本任务唯一的 Workflow 经原派工与回执入口执行。主 Agent 对照归集结果选择或整合，向后续环节交回一个拟交付版本及来源。Reviewer 默认只完整审查该版本。 |
+
+**启停与恢复。** 插件停用时仍询问用户数量并保留已作的决定。用户选单候选可直接办理；用户选多个则说明能力不可用，本轮保留待办。用户可明确改选单候选，也可在启用插件后沿原决定接续。停用只限制新一轮接入，已开始的轮次沿原计划、授权与操作键续办；原执行能力暂不可用时，保留回执待恢复。遇到部分派发、回执不明或单份受阻，分别回查原委托，不重复派工或自行增减数量。
+
+**基线与验证。** 协枢已有声明式流程能力目录、按仓启停和受管委托。固定双切片要求恰好两个切片并分别限制路径，适用于分工；用户指定三个候选仍须得到三个独立备选。建议复用其工作树隔离和回执核对，在原工作流增加一处可选接入。以用户明确选择一、二、三个候选，部分派发后的中断恢复，以及同一接口在 DSH 未启动时的调用作为验收。已有双切片和旧工作流重放随之回归。尚未实测此扩展。 [流程能力目录](../../src/control/flow-plugins.mjs) · [双切片契约](../../src/domain/slice-plan.mjs) · [流程与工作台边界](../../docs/reference/dsh-plugins.md#新能力放在哪里)
+
 ## 工单进展与主动通知
 
 Worker 只向本单主 Agent 报告。普通进展和单个候选的交卷状态留在对应工单，用户可随时查看。主 Agent 通过本单当前沟通入口主动通知用户的情形有三种。
@@ -54,17 +68,18 @@ Orca 列表为空、读取失败，或先前选定的类型已不可用时，页
 
 **已核实的数据来源。** 本轮实测 `orca agent installed --worktree path:/home/wuguoqiang/xieshu-v2 --json`，返回 `result.agents[]` 中的 `id`、`name` 和 `default`。该工作树当时返回 Claude、Claude Agent Teams、Codex、Antigravity、DeepSeek Harness、ZCode；这份实测清单只作核对依据。运行中的会话由另一条命令 `orca agent list` 查询。本轮已验证候选类型枚举，由所选 Agent 办理真实核对留待 #109 实施验收。
 
-## 五条工单与依赖
+## 六条工单与依赖
 
 | 功能切片 | 前置 | 验收边界 |
 | --- | --- | --- |
 | [#107 主 Agent 与用户沟通](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 可先行 | 用户议定方向，原主 Agent 提交草稿、绑定插件并经当前入口交付。无需先派成员。 |
-| [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 派 Worker 做候选前确认用户所选数量，默认单候选。各候选分别派工，重复办理返回原委托。 |
+| [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 派 Worker 做候选前确认用户所选数量，默认单候选。提供可独立使用的单笔委托和查重能力。多候选轮次由 #113 组织。 |
 | [#111 Worker 报告](https://github.com/wug7077-boop/xieshu-v2/issues/111) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 四种内部报告与产物可追到委托，仅由本单主 Agent 接收。 |
 | [#112 Reviewer 独立审查](https://github.com/wug7077-boop/xieshu-v2/issues/112) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 另一位受托成员独立审查拟交付版本，给出绑定完整 SHA 的可核实发现或无发现结论。可直接用已有候选验收。 |
 | [#109 观察者情报页与可选核对](https://github.com/wug7077-boop/xieshu-v2/issues/109) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 在 4328 从目标工作树的 Orca 列表配置本单观察者 Agent，回看核对证据。启用后只在两个已定时点办理，只向本单主 Agent 报告。 |
+| [#113 多候选流程插件](https://github.com/wug7077-boop/xieshu-v2/issues/113) | [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 仅在用户明确选择多个候选时组织一轮，归集可比较的证据并交回原流程。可脱离 DSH 办理。 |
 
-五项按功能拆单，同一主 Agent 对用户负责。派工完成后，报告和审查可并行。DSH 沿用已有工作台入口，沟通、内部委托、报告、审查意见、观察提示各有独立的验收结果。
+五条成员与功能切片加一条可选流程切片，同一主 Agent 对用户负责。通用派工完成后，成员报告、Reviewer 审查和多候选流程插件可各自验收。DSH 沿用已有工作台入口，沟通、内部委托、报告、审查意见、观察提示各有独立的验收结果。
 
 [#106 项目协调 Agent](https://github.com/wug7077-boop/xieshu-v2/issues/106) 与 [#108 项目长期记忆](https://github.com/wug7077-boop/xieshu-v2/issues/108) 单独保留在后续任务列表。跨 Issue 资源分配、测试和验证排期留给项目协调任务。
 
