@@ -177,7 +177,8 @@ export function communicationService(store, { now = () => new Date().toISOString
       const {runId, taskId, dispatchId, worktreeId} = assignee;
       return receipt(append(thread, 'worker.reported', operationKey, sender, content, {report: {
         ...content, owner, worktreeId, kind: scope.kind, baseSha: scope.baseSha, ...(slot && {slot, round}),
-        source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at},
+        source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at,
+          ...(Number.isSafeInteger(mail.sequence) && {sequence: mail.sequence})},
       }}));
     });
   }

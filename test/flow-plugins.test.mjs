@@ -32,8 +32,9 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
-  assert.equal(listed.plugins.length, 7);
+  assert.equal(listed.plugins.length, 8);
   assert.equal(listed.plugins.find(item => item.id === 'issue-review')?.enabled, true);
+  assert.equal(listed.plugins.find(item => item.id === 'dual-candidate')?.enabled, false);
   assert.equal(listed.plugins.find(item => item.id === 'workbench-control')?.enabled, true);
   const mechanisms = Object.fromEntries(listed.plugins.map(item => [item.id, item.mechanism]));
   assert.match(mechanisms['orca-issue-display-name'], /协枢流程内置钩子.*run-issue-task\.mjs/);
@@ -371,6 +372,7 @@ test('project CLI scopes repository plugins by a valid registered repository and
   const statePath = path.join(dir, 'registry.sqlite');
   const store = openProjectStore(statePath);
   store.put({ profile: { repository: 'acme/one' }, state: 'active' });
+  store.put({ profile: { repository: 'acme/two' }, state: 'active' });
   store.close();
   const env = { ...process.env, XIESHU_PROJECT_STATE: statePath };
   const cli = async (...args) => JSON.parse((await exec(process.execPath, [projectCli, ...args], { cwd: root, env })).stdout);
@@ -382,6 +384,11 @@ test('project CLI scopes repository plugins by a valid registered repository and
   assert.equal(enabled.enabled, true);
   const disabled = await cli('flow-plugins', 'disable', 'issue-revision-admission', '--repository', 'acme/one');
   assert.equal(disabled.enabled, false);
+  const dual = await cli('flow-plugins', 'enable', 'dual-candidate', '--repository', 'acme/one');
+  assert.equal(dual.scope, 'repository:acme/one');
+  assert.equal(dual.enabled, true);
+  const other = await cli('flow-plugins', 'list', '--repository', 'acme/two');
+  assert.equal(other.plugins.find(item => item.id === 'dual-candidate').enabled, false);
 
   await assert.rejects(
     exec(process.execPath, [projectCli, 'flow-plugins', 'disable', 'issue-revision-admission'], { cwd: root, env }),

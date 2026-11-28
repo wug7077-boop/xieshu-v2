@@ -12,6 +12,7 @@ import { observeOrcaWorker, startOrcaWorker } from '../agents/worker-dispatch.mj
 import { startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
+import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
 import { dispatchWorktreeHooks } from './project-precommit.mjs';
 import { worktreeGit } from './gate-health.mjs';
 import { isIssueReviewEnabled } from './flow-plugins.mjs';
@@ -35,8 +36,13 @@ function view(record) {
 export function issueDelegationReadback(store, threadId, actor) {
   const thread = issueDelegationThread(store, threadId, actor);
   const records = store.issueDelegations(threadId);
+  const rounds = store.issueCandidateRounds(threadId);
+  const events = rounds.some(round => round.dualPlan) ? store.communicationEvents(threadId) : [];
   const selected = records.findLast(record => record.scope.review?.mode === 'full' && record.owner.mainSessionId === thread.sessionId);
-  return {thread, delegations: records.map(view), rounds: store.issueCandidateRounds(threadId),
+  return {thread, delegations: records.map(view), rounds: rounds.map(record => {
+    const {dualPlan, selections, ...round} = record;
+    return dualPlan ? {...round, dualCandidate: dualCandidateReadback(record, records, events)} : round;
+  }),
     ...(selected && {review: issueReviewStatus(store, records, selected)})};
 }
 
@@ -83,7 +89,7 @@ function sameWork(left, right) {
 }
 
 function frozenBrief(record, issueCard) {
-  const {scope, owner} = record;
+  const {scope, owner, acceptance} = record;
   const details = [
     `协枢委托 ${record.operationId}｜${record.repository}#${record.issue}｜原工单 ${record.threadId}｜主会话 ${owner.mainSessionId}`,
     `本单受托角色 ${scope.kind}，基准 ${scope.baseSha}。`,
@@ -98,6 +104,8 @@ function frozenBrief(record, issueCard) {
   }
   if (scope.kind === 'candidate') {
     details.push(`本轮候选 ${record.slot}。完成后在当前工作树本地提交，回报完整 SHA、测试与验收证据。`);
+    if (acceptance === scope.objective) details.push('按上述目标逐项回报实际结果、证据与未完成项。');
+    else details.push('本轮共同验收目标，逐项回报实际结果、证据与未完成项：', ...acceptance.split('\n').map(line => '> ' + line));
     details.push(`最终答复末行写 XIESHU_CANDIDATE ${record.threadId} <完整SHA>。交卷报告的 candidate 字段带同一标记。`);
   } else {
     details.push('仅在此次独立工作树调查、测试或审查，保留原候选和主树，回报基准、发现与证据。');
@@ -132,6 +140,18 @@ async function proveCommit(ctx, scope) {
     }
   }
   throw communicationError(403, 'delegation-outside-ref', '指定的完整 SHA 不属于本单原工作树或已确认候选');
+}
+
+async function proveSelectedVersion(ctx, sha, source) {
+  const parent = await ctx.parent();
+  const {tree} = source ? await prepareDelegationTree(ctx.profile, parent, source, null, ctx.run) : parent;
+  try {
+    await ctx.run('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', ctx.binding.baseSha, sha], tree.path);
+    await ctx.run('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', sha, tree.branch], tree.path);
+  } catch (error) {
+    if (error.code !== 1 && error.code !== 128) throw error;
+    throw communicationError(403, 'candidate-selection-outside-ref', '拟交付 SHA 须沿共同基线并归属于所选候选或原工单分支');
+  }
 }
 
 async function fulfillDelegation(ctx, record) {
@@ -241,13 +261,16 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   if (!prior(original, originalReview)) await proveCommit(ctx, scope);
   const record = store.transaction(() => {
     ctx.authorize();
+    let acceptance;
     if (slot) {
       const round = readCandidateRound(store, threadId, request.round);
       const current = round?.decisions.at(-1);
-      if (!current || current.ref.eventId !== selection?.ref.eventId || (slot === 'B' && current.count !== 2) ||
+      if (!current || current.ref.eventId !== selection?.ref.eventId ||
+          (slot === 'B' && (current.count !== 2 || !round.dualPlan?.slots.includes(slot))) ||
           !isDeepStrictEqual(round.scope, scope)) {
         throw communicationError(409, 'candidate-choice-changed', '本轮数量决定已变化，请沿原记录核对');
       }
+      acceptance = round.dualPlan?.acceptance ?? candidateAcceptance(scope, ctx.issueCard);
     } else if (store.issueCandidateRounds(threadId).some(round => round.key === request.key)) {
       throw communicationError(409, 'delegation-conflict', '原委托键已绑定候选轮次，请沿原轮次核对');
     }
@@ -273,7 +296,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
       operationId: randomUUID(), agent: configuredAgent(), status: 'reserved',
       ...(fullReview && {reviewRequired: proposed?.reviewRequired === true || request.review?.required === true}),
-      ...(slot && {round: request.round, slot, decision: selection})};
+      ...(slot && {round: request.round, slot, decision: selection, acceptance})};
     created.brief = frozenBrief(created, ctx.issueCard);
     store.putIssueDelegation(created);
     return created;
@@ -286,16 +309,16 @@ async function delegateOne(ctx, request, scope, slot, selection) {
 }
 
 /** Called from the original issueTaskIntake activity. Input and Run identity come from its own launch receipt. */
-export async function dispatchIssueDelegation(store, {intake, binding, runId, enableHooks}, actor, input, {
-  run = command, dualCandidate,
-} = {}) {
+export async function dispatchIssueDelegation(store, {intake, binding, runId, enableHooks}, actor, input, {run = command} = {}) {
   const authorize = () => currentTask(store, intake.workflowId, actor, intake, binding);
   const {thread, profile, policy} = authorize();
   const request = normalizeIssueDelegation(input);
-  const scope = authorizedScope(request, binding, policy);
   const owner = {mainSessionId: thread.sessionId, runId};
   const ctx = {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
     parent: () => delegationParent(profile, binding, run), actor, communication: communicationService(store)};
+  if (request.kind === 'candidate-selection') return selectDualCandidate(ctx, request,
+    (sha, source) => proveSelectedVersion(ctx, sha, source));
+  const scope = authorizedScope(request, binding, policy);
   if (request.kind !== 'candidate') return delegateOne(ctx, request, scope);
 
   const {record, selection, choice, superseded, nextChoiceKey} = candidateCount(ctx, request, scope);
@@ -305,21 +328,11 @@ export async function dispatchIssueDelegation(store, {intake, binding, runId, en
 
   const selected = {...context, decision: selection};
   if (superseded) {
-    const original = store.issueDelegations(thread.threadId).filter(item => item.round === record.round &&
-      (item.slot === 'A' || selection.count === 2));
-    const delegations = await Promise.all(original.map(item => item.assignee ? view(item) : fulfillDelegation(ctx, item)));
+    const delegations = store.issueDelegations(thread.threadId).filter(item => item.round === record.round &&
+      (item.slot === 'A' || selection.count === 2)).map(view);
     return {...selected, status: 'choice-superseded', delegations};
   }
-  if (selection.count === 1) return {...selected, ...await delegateOne(ctx, request, scope, 'A', selection)};
-  if (!dualCandidate) return {...selected, status: 'extension-unavailable', reason: '本轮已选择双候选，待双候选扩展可用'};
-  const extensionContext = structuredClone({
-    decision: selection,
-    task: {repository: binding.repository, issue: thread.issue, threadId: thread.threadId, owner, round: record.round,
-      key: request.key, scope, issueCard: intake.issueCard},
-  });
-  const result = await dualCandidate(extensionContext, slot => {
-    if (slot !== 'A' && slot !== 'B') throw communicationError(422, 'invalid-candidate-slot', '双候选委托只接受 A 或 B');
-    return delegateOne(ctx, request, scope, slot, selection);
-  });
-  return {...selected, status: 'handed-to-extension', extension: result};
+  if (selection.count === 1) return {...await delegateOne(ctx, request, scope, 'A', selection), ...selected};
+  return {...selected, ...await dispatchDualCandidate(ctx, record.round, selection,
+    (slot, decision) => delegateOne(ctx, request, scope, slot, decision))};
 }

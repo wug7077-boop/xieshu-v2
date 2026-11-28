@@ -82,7 +82,7 @@ async function json(file, data) {
 }
 
 const trace = () => readFile(path.join(root, 'transport.jsonl'), 'utf8').then(s => s.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)));
-async function checkDelegationEntry(registry, registration, client) {
+async function checkDelegationEntry({registry, registration, client, input, env, project, restart, dualTrial}) {
   const {communicationService} = await import('../../src/control/communication.mjs');
   const {grantAccess} = await import('../../src/control/communication-access.mjs');
   const {communicationClient, listenCommunication} = await import('../../src/control/communication-http.mjs');
@@ -90,13 +90,14 @@ async function checkDelegationEntry(registry, registration, client) {
   const store = openProjectStore(registry);
   let listening;
   try {
-    const service = communicationService(store);
-    const session = '00000000-0000-4000-8000-000000000111';
+    const run = async (_program, args, cwd) => execFileSync(env.ORCA_CLI_COMMAND, args, {cwd, env, encoding: 'utf8'});
+    const service = communicationService(store, {run});
+    const session = input.sessionId;
     const {threadId} = service.bind({repository, issue: 17, session});
     listening = await listenCommunication(service, {port: 0, delegations: issueDelegationClient(store)});
-    const env = {XIESHU_COMMUNICATION_HOME: path.join(root, 'delegation-grants')};
+    const grantEnv = {XIESHU_COMMUNICATION_HOME: path.join(root, 'delegation-grants')};
     async function access(role, scope) {
-      const {file} = grantAccess(store, {role, repository, api: listening.url, env, ...scope});
+      const {file} = grantAccess(store, {role, repository, api: listening.url, env: grantEnv, ...scope});
       const {token} = JSON.parse(await readFile(file, 'utf8'));
       return communicationClient(listening.url, {token, session: scope?.session});
     }
@@ -117,10 +118,129 @@ async function checkDelegationEntry(registry, registration, client) {
     assert.equal(activities.length, 2);
     await json('issue-delegation.json', {registration, statuses: [waiting.status, selection.status],
       decision: selection.decision, activityEventIds: activities.map(event => String(event.eventId)), delegations: 0});
+    if (dualTrial) {
+      store.putObserverConfig(threadId, {enabled: false});
+      return await advanceDualCandidates({agent, user, threadId, command, selection, input, project, restart, registration, client});
+    }
   } finally {
     await listening?.close();
     store.close();
   }
+}
+
+async function advanceDualCandidates({agent, user, threadId, command, selection, input, project, restart, registration, client}) {
+  const {WORKER_REPORT_SUBJECT} = await import('../../src/domain/issue-worker-report.mjs');
+  let pluginChanges = 0;
+  const switchPlugin = async enabled => {
+    const action = enabled ? 'enable' : 'disable';
+    const result = await project(`dual-${++pluginChanges}-${action}.json`, 'flow-plugins', action, 'dual-candidate', '--repository', repository);
+    assert.equal(result.enabled, enabled);
+  };
+  const prepare = () => agent.delegate(threadId, command);
+  const readRound = async () => (await agent.delegations(threadId)).rounds.find(item => item.round === command.round).dualCandidate;
+  const starts = async () => (await trace()).filter(row => row.action === 'candidate-start');
+  const hold = path.join(root, 'hold-candidate-b');
+  const mailbox = [];
+  async function commit(tree, contents, label) {
+    await writeFile(path.join(tree, 'example.mjs'), contents);
+    await git(tree, 'add', 'example.mjs');
+    await git(tree, 'commit', '-m', label);
+    return git(tree, 'rev-parse', 'HEAD');
+  }
+  async function report(item, state, note, sha) {
+    const {runId, taskId, dispatchId, sessionId} = item.assignee;
+    const sequence = mailbox.length + 1;
+    const id = 'candidate-mail-' + sequence;
+    const done = state === 'done';
+    const native = done && item.slot === 'B';
+    const artifact = sha + ':example.mjs';
+    const marker = 'XIESHU_CANDIDATE ' + threadId + ' ' + sha;
+    mailbox.push({id, sequence, run_id: runId, to_handle: 'run:' + runId, from_handle: 'orca_session_id:' + sessionId,
+      type: done ? 'worker_done' : 'escalation', subject: native ? 'Fixture native completion' : WORKER_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, ...(done && {outcome: 'succeeded'}), ...(native && {reportPath: artifact})}),
+      body: native ? note + '\n' + marker : JSON.stringify({key: id, delegationId: item.operationId,
+        report: {sessionId, state, note, outputs: done ? [{kind: 'artifact', reference: artifact}] : []},
+        ...(done && {candidate: marker})})});
+    await writeFile(path.join(root, 'candidate-inbox.json'), JSON.stringify(mailbox));
+    assert.equal((await agent.collectWorkerReports(threadId, {messageId: id})).received, 1);
+  }
+
+  await writeFile(hold, '');
+  await switchPlugin(true);
+  const started = await prepare();
+  assert.equal(started.status, 'dual-candidate', JSON.stringify(started));
+  const plan = started.dualCandidate;
+  const [a, heldB] = plan.candidates;
+  assert.equal(plan.decision.ref.eventId, selection.decision.ref.eventId);
+  assert.equal(plan.baseSha, input.baseSha);
+  assert.match(plan.acceptance, /AC1: published PR targets the original issue/);
+  assert.deepEqual(plan.candidates.map(item => [item.slot, item.status]), [['A', 'assigned'], ['B', 'pending-reconciliation']]);
+  for (const item of plan.candidates) assert.equal(await git(item.worktree.path, 'rev-parse', 'HEAD'), plan.baseSha);
+  const sourceA = 'export const a = 1;\n';
+  const sourceB = 'export const b = 2;\n';
+  const shaA = await commit(a.worktree.path, sourceA, 'Independent A');
+  await report(a, 'done', 'AC1 核对 A 产物', shaA);
+  const partial = await readRound();
+  assert.deepEqual(partial.candidates.map(item => item.status), ['done', 'pending-reconciliation']);
+
+  await switchPlugin(false);
+  await restart(async () => assert.deepEqual(await readRound(), partial));
+  const {dualCandidate: retry} = await prepare();
+  assert.deepEqual(retry.candidates[0], partial.candidates[0]);
+  assert.equal(retry.candidates[1].status, 'pending-reconciliation');
+  assert.equal(retry.candidates[1].operationId, heldB.operationId);
+  assert.equal((await starts()).length, 2);
+  await rm(hold);
+  const {dualCandidate: recovered} = await prepare();
+  const b = recovered.candidates[1];
+  assert.equal(b.operationId, heldB.operationId);
+  assert.equal(b.worktree.id, heldB.worktree.id);
+  assert.notEqual(b.assignee.sessionId, a.assignee.sessionId);
+  assert.equal(b.status, 'assigned');
+  assert.equal((await starts()).length, 2);
+  await report(b, 'stuck', 'B 缺少运行证据');
+  const blocked = await readRound();
+  assert.deepEqual(blocked.candidates.map(item => item.status), ['done', 'stuck']);
+  assert.deepEqual(blocked.candidates[1].unfinished, ['B 缺少运行证据']);
+  assert.deepEqual((await prepare()).dualCandidate, blocked);
+  const selectionA = {kind: 'candidate-selection', key: 'pick-a', round: command.round, sha: shaA, source: 'A'};
+  const picked = await agent.delegate(threadId, selectionA);
+  assert.equal(picked.status, 'candidate-selected');
+  assert.equal(picked.selected.sources[0].operationId, a.operationId);
+
+  const shaB = await commit(b.worktree.path, sourceB, 'Independent B');
+  await report(b, 'done', 'AC1 核对 B 产物', shaB);
+  const tree = path.join(root, 'issue-tree');
+  const shaC = await commit(tree,
+    (await git(a.worktree.path, 'show', shaA + ':example.mjs')) + '\n' +
+    (await git(b.worktree.path, 'show', shaB + ':example.mjs')) + '\n', 'Integrate A and B');
+  const integrated = await agent.delegate(threadId, {...selectionA, key: 'pick-c', sha: shaC, source: 'C'});
+  assert.equal(integrated.status, 'candidate-selected');
+  assert.deepEqual(integrated.selected.sources.map(item => [item.operationId, item.sha]), [[a.operationId, shaA], [b.operationId, shaB]]);
+  assert.deepEqual((await readRound()).selected, integrated.selected);
+
+  const one = await user.message(threadId, {operationKey: 'single-to-double', text: '本轮选择单候选'});
+  const second = {...command, round: 'amendment', key: 'amendment'};
+  const single = await agent.delegate(threadId, {...second, decision: {count: 1, sequence: one.sequence}});
+  assert.equal(single.status, 'assigned');
+  assert.equal((await starts()).length, 3);
+  await switchPlugin(true);
+  const two = await user.message(threadId, {operationKey: 'amend-to-double', text: '本轮改为双候选'});
+  const amended = await agent.delegate(threadId, {...second, decision: {count: 2, sequence: two.sequence}});
+  assert.equal(amended.status, 'dual-candidate');
+  assert.equal(amended.dualCandidate.candidates[0].operationId, single.operationId);
+  assert.deepEqual(amended.dualCandidate.candidates.map(item => item.status), ['assigned', 'assigned']);
+  const transport = await starts();
+  assert.equal(transport.length, 4);
+  assert.ok(transport.every(item => item.sha === plan.baseSha));
+  assert.equal(new Set(transport.map(item => item.dispatchId)).size, transport.length);
+  assert.deepEqual((await executions(client)).map(run => run.type).sort(), ['autoSinglePr', 'issueTaskIntake']);
+  const history = await client.workflow.getHandle(registration.id, registration.runId).fetchHistory();
+  const activityEventIds = history.events.filter(event =>
+    event.activityTaskScheduledEventAttributes?.activityType?.name === 'delegateIssueWork').map(event => String(event.eventId));
+  await json('dual-candidate.json', {registration, activityEventIds, blockedBeforeEnable: selection,
+    partial, retry, blocked, recovered: b, picked: picked.selected, integrated: await readRound(), amended: amended.dualCandidate, transport});
+  return shaC;
 }
 
 async function checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) {
@@ -303,9 +423,10 @@ async function trial() {
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
   const delegationTrial = process.env.XIESHU_ISSUE_DELEGATION_TRIAL === '1';
+  const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
   const reviewTrial = process.env.XIESHU_ISSUE_REVIEW_TRIAL;
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
-  const managed = Boolean(pathTrial) || revisionTrial || delegationTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const managed = Boolean(pathTrial) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -429,7 +550,7 @@ async function trial() {
     await writeFile(profile, JSON.stringify({...priorProfile, issueAdmission: 'required'}));
   }
   await rm(path.join(root, 'hold-response'));
-  launch(17, 'restarted.log');
+  const restarted = launch(17, 'restarted.log');
   // A missed heartbeat expires the single-attempt launch after the owning Worker dies.
   const child = await until('the bound single-PR Workflow', async () => (await executions(client)).find(run => run.type === 'autoSinglePr'));
   const handle = client.workflow.getHandle(child.id, child.runId);
@@ -437,7 +558,7 @@ async function trial() {
     try { return await handle.query('state'); } catch { return null; }
   });
   assert.equal(state.phase, 'discovering-candidate');
-  launch(17, 'repeated.log');
+  const repeated = launch(17, 'repeated.log');
   const repeat = await until('the repeated CLI returning the existing binding',
     () => cliBinding('repeated.log', row => row.workflowId === child.id && row.workspace === ref.worktree.identity.key));
   // Wait until the restarted delivery actually observes its session through the real Activity.
@@ -458,8 +579,15 @@ async function trial() {
   const registration = before.find(run => run.id === startEvent.workflowExecutionStartedEventAttributes.parentWorkflowExecution?.workflowId);
   assert.ok(registration, 'The resumed delivery must be a child of the original registration');
   assert.ok(after.some(run => run.id === registration.id && run.runId === registration.runId));
-  if (delegationTrial) await checkDelegationEntry(registry, registration, client);
-  const candidateSha = reviewTrial ? await checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) : advancedHead;
+  async function restart(whileOffline) {
+    await Promise.all([killGroup(restarted), killGroup(repeated)]);
+    await whileOffline();
+    launch(17, 'dual-restarted.log');
+    await until('the original controller resuming after a partial round',
+      () => cliBinding('dual-restarted.log', row => row.workflowId === child.id && row.workspace === input.workspaceIdentity));
+  }
+  const dualSha = (delegationTrial || dualTrial) && await checkDelegationEntry({registry, registration, client, input, env, project, restart, dualTrial});
+  const candidateSha = reviewTrial ? await checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) : dualSha || advancedHead;
   if (!reviewTrial) await writeFile(path.join(root, 'report-candidate'), '');
   const expectedPhase = reviewTrial ? 'awaiting-approval' : 'checking-ci';
   const delivered = await until('the original delivery confirming the new PR', async () => {

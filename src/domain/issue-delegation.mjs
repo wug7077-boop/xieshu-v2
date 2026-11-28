@@ -8,6 +8,13 @@ export const candidateCountRange = '每轮支持单候选（默认）或双候�
 const kinds = ['investigate', 'test', 'candidate', 'review'];
 
 export function normalizeIssueDelegation(input) {
+  if (input?.kind === 'candidate-selection') {
+    const {kind, key, round, sha, source} = onlyFields(input, ['kind', 'key', 'round', 'sha', 'source'], '拟交付版本');
+    if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || !['A', 'B', 'C'].includes(source)) {
+      throw communicationError(400, 'invalid-candidate-selection', '拟交付版本须给出完整 SHA 和来源 A、B 或整合版本 C');
+    }
+    return {kind, key: validateOperationKey(key), round: validateDecisionKey(round), sha, source};
+  }
   onlyFields(input, ['key', 'kind', 'objective', 'paths', 'sha', 'round', 'decision', 'review'], '工单委托');
   const key = validateOperationKey(input.key);
   const {kind, sha} = input;
