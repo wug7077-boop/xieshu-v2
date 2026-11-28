@@ -32,6 +32,15 @@ test('issue tree plans freeze the registered display title independently of the 
   assert.match(disabled.prompt, /Sparse input/);
 });
 
+test('managed launch brief gives the original agent the scoped task conversation commands', async () => {
+  const {run} = fakeHost();
+  const plan = await planIssueWorktree({...input, communicationControlRoot: "/trusted/control's source"}, {run});
+  const prefix = "npm --prefix '/trusted/control'\\''s source' run --silent project -- communication";
+  assert.ok(plan.prompt.includes(prefix + ' show acme/demo --issue 14'));
+  assert.ok(plan.prompt.includes(prefix + ' message acme/demo --issue 14 --operation-key'));
+  assert.doesNotMatch((await planIssueWorktree(input, {run})).prompt, /communication message/);
+});
+
 function fakeHost() {
   const state = { repos: [repo], origin: 'git@github.com:acme/demo.git', trees: [], agents: [],
     history: [], historyAgent: 'claude', creation: base + ' branch: Created from refs/remotes/origin/main', launches: [] };

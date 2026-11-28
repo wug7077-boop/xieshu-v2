@@ -89,6 +89,7 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
     enableDisplayName, enableWorktreeHooks,
+    ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url))}),
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
