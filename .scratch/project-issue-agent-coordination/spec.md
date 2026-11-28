@@ -24,6 +24,15 @@
 
 本次验收只依赖单张 Issue 的会话、已有授权及其回执。项目级调度和长期记忆分别留在 #106、#108，不作为本次开发或验收前置。
 
+## 基线已有与本次增量
+
+- **沿用**单 Issue 主会话、沟通插件与工作台开关、Orca Worker、候选回报、CI 和人工批准。主 Agent 与 Worker 都已有对应执行能力。
+- **调整**草稿提交后的绑定时机、本单派工前查重和已有评审过程。本单主 Agent 接收团队内部问题，再决定是否需要用户作答。
+- **新增**普通 Issue 的委托归属和内部报告收件，以及按需承担的独立 Reviewer 职责。审查者可由另一位现有成员担任，向本单主 Agent 提交对应候选 SHA 的结论。
+- **可选后续**是 #109 的异常报告。已有观察页面可供读取。项目协调者及其长期记忆另行排期。
+
+上述结论逐项列出了协枢基线、AO 来源、无法照搬的规则和待实测部分。[单张 Issue 首期基线与增量](../../docs/explanation/research/project-and-issue-agent-responsibilities.md#单张-issue-首期基线与增量)
+
 ## 指定复用的三项上游材料
 
 核对对象为 Agent Orchestrator 提交 `224d5f4d9ed2765825e65bb32df7b01fdf384a5d`。下表区分已取得的证据与协枢接入时仍须验证的部分。[上游复用调研](../../docs/explanation/research/project-and-issue-agent-responsibilities.md#上游角色材料的复用边界)
@@ -31,7 +40,7 @@
 | 上游材料 | 负责切片及目标 | 当前证据与适用边界 |
 | --- | --- | --- |
 | 派工规则 | 本次由 #107 在工单内采用派工前查重。项目级查重留给后续 #106 | 已核源码。可摘用查重准则。上游默认由项目协调者增派 Worker，要求普通 Worker 避免自行派子代理，这条与协枢的 Issue 带队目标不相容。AO 原生命令依赖其宿主，协枢侧行为待验证。[协调者规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L257-L275) · [Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350) |
-| Worker 报告格式 | 本次由 #107 复用阶段进展 `checkpoint`、待输入 `needs_input`、受阻 `stuck`、已交卷 `done` 及产物引用 | 上游两份报告结构已用 6 个离线样例核对。带状态的报告还有业务校验。协枢内投递和归属仍待验证。`done` 只表达 Worker 自报交卷。[报告结构](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/httpd/apispec/openapi.yaml#L22795-L22818) · [内容校验](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/domain/report.go#L191-L213) |
+| Worker 报告格式 | 本次由 #107 复用阶段进展 `checkpoint`、待输入 `needs_input`、受阻 `stuck`、已交卷 `done` 及产物引用 | 上游两份报告结构已有离线样例，本轮又按固定源码执行了 12 项正反例。带状态的报告还有业务校验。协枢内投递和归属仍待验证。`done` 只表达 Worker 自报交卷。[报告结构](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/httpd/apispec/openapi.yaml#L22795-L22818) · [内容校验](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/domain/report.go#L191-L213) |
 | Reviewer 审查准则 | 本次由 #107 复用对改动位置、触发条件、实际影响与反证的核查。结论归原候选 | 已定位上游准则，尚待协枢的候选审查验证。Reviewer 的判断与维护者批准、观察者巡检各有边界。[审查准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104) |
 
 本次三项材料的核对均落在 #107。上游示例会话名 `project-orchestrator` 在离线核对中未通过协枢会话校验，不能直接用作绑定身份。#109 只读原工单回执。验证不可用或只能部分复用时，在对应子工单记录上游版本与条目、预期、实测或源码证据、影响和可用范围，并在父工单汇总。尚未经协枢场景验证的材料标为待验证。提出替代做法时另记取舍，使维护者能分辨原样复用、适配和替代。[上游许可证](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/LICENSE)
