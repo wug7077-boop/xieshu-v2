@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
+import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
@@ -13,6 +14,8 @@ import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs'
 import { communicationService } from './communication.mjs';
 import { dispatchWorktreeHooks } from './project-precommit.mjs';
 import { worktreeGit } from './gate-health.mjs';
+import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { currentIssueReview, independentReviewer, issueReviewStatus } from './issue-review.mjs';
 
 export function issueDelegationThread(store, threadId, actor) {
   const thread = store.communicationThread(threadId);
@@ -31,7 +34,10 @@ function view(record) {
 
 export function issueDelegationReadback(store, threadId, actor) {
   const thread = issueDelegationThread(store, threadId, actor);
-  return {thread, delegations: store.issueDelegations(threadId).map(view), rounds: store.issueCandidateRounds(threadId)};
+  const records = store.issueDelegations(threadId);
+  const selected = records.findLast(record => record.scope.review?.mode === 'full' && record.owner.mainSessionId === thread.sessionId);
+  return {thread, delegations: records.map(view), rounds: store.issueCandidateRounds(threadId),
+    ...(selected && {review: issueReviewStatus(store, records, selected)})};
 }
 
 function currentTask(store, threadId, actor, intake, binding) {
@@ -64,15 +70,19 @@ function authorizedScope(request, binding, policy) {
     throw communicationError(403, 'delegation-outside-scope', '委托路径超出本单开工时固定的授权',
       {paths: [...new Set([...(outside || []), ...(sensitive || []).map(item => item.path)])]});
   }
-  return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha};
+  const {mode = 'full', source} = request.review ?? {};
+  return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha,
+    ...(request.kind === 'review' && {review: {mode, diffBaseSha: binding.baseSha,
+      ...(binding.sessionId && {executorSessionId: binding.sessionId}), ...(source && {source})}})};
 }
 
 function sameWork(left, right) {
   return left.kind === right.kind && left.baseSha === right.baseSha &&
+    left.review?.mode === right.review?.mode &&
     left.objective.replace(/\s+/gu, ' ') === right.objective.replace(/\s+/gu, ' ');
 }
 
-function frozenBrief(record) {
+function frozenBrief(record, issueCard) {
   const {scope, owner} = record;
   const details = [
     `协枢委托 ${record.operationId}｜${record.repository}#${record.issue}｜原工单 ${record.threadId}｜主会话 ${owner.mainSessionId}`,
@@ -80,6 +90,12 @@ function frozenBrief(record) {
     '目标：' + scope.objective,
     scope.paths ? '授权范围：' + scope.paths.join('、') + '。' : '在本单目标范围内办理。',
   ];
+  if (scope.review) {
+    if (scope.review.source) details.push('拟交付版本来源：' + scope.review.source);
+    if (issueCard?.acceptance) details.push('登记时固定的验收条件：',
+      ...issueCard.acceptance.split('\n').map(line => '> ' + line));
+    return [...details, ...reviewerBrief(record)].join('\n');
+  }
   if (scope.kind === 'candidate') {
     details.push(`本轮候选 ${record.slot}。完成后在当前工作树本地提交，回报完整 SHA、测试与验收证据。`);
     details.push(`最终答复末行写 XIESHU_CANDIDATE ${record.threadId} <完整SHA>。交卷报告的 candidate 字段带同一标记。`);
@@ -119,7 +135,18 @@ async function proveCommit(ctx, scope) {
 }
 
 async function fulfillDelegation(ctx, record) {
-  const {store, authorize, run} = ctx;
+  const {store, run} = ctx;
+  const review = record.scope.review;
+  function authorize() {
+    ctx.authorize();
+    if (review) {
+      check(isIssueReviewEnabled(store, record.repository), '本仓候选审查已停用，沿原委托待审');
+      if (review.mode === 'full') {
+        check(currentIssueReview(store.issueDelegations(record.threadId), record.owner)?.operationId === record.operationId,
+          '主 Agent 已改选拟交付版本');
+      }
+    }
+  }
   const current = () => store.issueDelegations(record.threadId).find(item => item.operationId === record.operationId);
   function save(fields) {
     return store.transaction(() => {
@@ -160,6 +187,8 @@ async function fulfillDelegation(ctx, record) {
     async function observe() {
       try {
         assignee = await observeOrcaWorker(intent, current().receipt, run);
+        if (review) check(independentReviewer(store.issueDelegations(record.threadId), record, assignee.sessionId),
+          'Reviewer 必须是独立于主 Agent 和执行者的会话');
         return assignee.sessionId;
       } catch (error) {
         reason ??= error.message;
@@ -181,7 +210,8 @@ async function fulfillDelegation(ctx, record) {
     }
 
     const writer = await startWorkspaceWriter(target,
-      {workflowId: record.threadId, sliceId: 'issue-delegation', operationId: record.operationId}, intent.brief, run, {launch, reconcile: observe});
+      {workflowId: record.threadId, sliceId: review ? REVIEW_WORKSPACE_ROLE : 'issue-delegation', operationId: record.operationId},
+      intent.brief, run, {launch, reconcile: observe});
     if (writer.status === 'confirmed') {
       if (!assignee) await observe();
       check(writer.holder.sessionId === assignee.sessionId, '原 Orca 承办会话与工作树写入权不一致');
@@ -197,15 +227,18 @@ async function fulfillDelegation(ctx, record) {
 async function delegateOne(ctx, request, scope, slot, selection) {
   const {store, thread, owner} = ctx;
   const {threadId, issue} = thread;
-  function prior() {
-    const records = store.issueDelegations(threadId);
+  const fullReview = scope.review?.mode === 'full';
+  function prior(records, proposed) {
     if (slot) {
       return records.find(item => item.round === request.round && item.slot === slot);
     }
-    return records.find(item => !item.slot && item.key === request.key) ??
-      records.find(item => !item.slot && sameWork(item.scope, scope));
+    return records.find(item => !item.slot && item.key === request.key) ?? (fullReview
+      ? proposed && sameWork(proposed.scope, scope) && proposed
+      : records.find(item => !item.slot && sameWork(item.scope, scope)));
   }
-  if (!prior()) await proveCommit(ctx, scope);
+  const original = store.issueDelegations(threadId);
+  const originalReview = fullReview && currentIssueReview(original, owner);
+  if (!prior(original, originalReview)) await proveCommit(ctx, scope);
   const record = store.transaction(() => {
     ctx.authorize();
     if (slot) {
@@ -218,20 +251,37 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     } else if (store.issueCandidateRounds(threadId).some(round => round.key === request.key)) {
       throw communicationError(409, 'delegation-conflict', '原委托键已绑定候选轮次，请沿原轮次核对');
     }
-    const existing = prior();
+    const records = store.issueDelegations(threadId);
+    const proposed = fullReview && currentIssueReview(records, owner);
+    const existing = prior(records, proposed);
     if (existing) {
-      if (!isDeepStrictEqual(existing.scope, scope) || !isDeepStrictEqual(existing.owner, owner)) {
+      const {review, ...plainScope} = scope;
+      const legacy = review && !existing.scope.review && request.review === undefined;
+      if (!isDeepStrictEqual(existing.scope, legacy ? plainScope : scope) || !isDeepStrictEqual(existing.owner, owner)) {
         throw communicationError(409, 'delegation-conflict', '本单已有同一委托，目标、基准、范围或原 Run 不匹配', {operationId: existing.operationId});
+      }
+      if (request.review?.required && existing === proposed && !existing.reviewRequired) {
+        const required = {...existing, reviewRequired: true};
+        store.putIssueDelegation(required);
+        return required;
       }
       return existing;
     }
+    if (fullReview && proposed?.operationId !== originalReview?.operationId) {
+      throw communicationError(409, 'review-target-changed', '拟交付版本已变化，请回读当前委托再决定');
+    }
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
       operationId: randomUUID(), agent: configuredAgent(), status: 'reserved',
+      ...(fullReview && {reviewRequired: proposed?.reviewRequired === true || request.review?.required === true}),
       ...(slot && {round: request.round, slot, decision: selection})};
-    created.brief = frozenBrief(created);
+    created.brief = frozenBrief(created, ctx.issueCard);
     store.putIssueDelegation(created);
     return created;
   });
+  if (record.scope.review?.mode === 'full' && currentIssueReview(store.issueDelegations(threadId), owner)?.operationId !== record.operationId) {
+    return {...view(record), status: 'review-superseded'};
+  }
+  if (record.scope.review && !isIssueReviewEnabled(store, record.repository)) return {...view(record), status: 'review-disabled'};
   return record.assignee ? view(record) : fulfillDelegation(ctx, record);
 }
 
@@ -244,7 +294,7 @@ export async function dispatchIssueDelegation(store, {intake, binding, runId, en
   const request = normalizeIssueDelegation(input);
   const scope = authorizedScope(request, binding, policy);
   const owner = {mainSessionId: thread.sessionId, runId};
-  const ctx = {store, thread, owner, profile, policy, binding, run, authorize, enableHooks,
+  const ctx = {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
     parent: () => delegationParent(profile, binding, run), actor, communication: communicationService(store)};
   if (request.kind !== 'candidate') return delegateOne(ctx, request, scope);
 

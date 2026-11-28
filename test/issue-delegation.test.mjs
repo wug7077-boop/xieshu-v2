@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -10,8 +10,10 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
+import { REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
 import { bindPathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
 
@@ -45,7 +47,6 @@ async function fixture(t) {
   store = openProjectStore(filename);
   const project = {profile, state: 'active', onboardPlan: 'fixture-enrollment'};
   store.put(project);
-  const communication = communicationService(store);
   const contexts = new Map();
   const trees = [];
   const createTree = async ({name, branch, issue, parent, base, comment}) => {
@@ -64,16 +65,16 @@ async function fixture(t) {
     const policy = bindPathPolicy(REPOSITORY, threadId, {rules: [{id: 'project.secret', path: 'secret/'}], exceptions: []},
       {mode: 'strict', paths: profile.allowedPaths});
     const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest};
-    const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, workspaceIdentity: tree.identity.key,
+    const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, sessionId: session, workspaceIdentity: tree.identity.key,
       baseSha, pathPolicyDigest: policy.digest};
     contexts.set(threadId + '-intake', {intake, binding, runId: 'temporal-intake-' + issue, enableHooks: false});
     store.putOperation(REPOSITORY, {id: threadId + '-intake', workflowId: threadId + '-intake',
       type: 'issueTaskIntake', state: 'reserved', profileDigest, onboardPlan: project.onboardPlan, managed: {pathPolicy: policy}});
-    communication.bind({repository: REPOSITORY, issue, session});
+    communicationService(store).bind({repository: REPOSITORY, issue, session});
   }
 
   const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, dualCandidate: undefined,
-    terminal: false};
+    terminal: false, mail: []};
   const reply = result => JSON.stringify({ok: true, result});
   const lookup = identity => trees.find(tree => 'identity:' + tree.identity.key === identity);
   function workFor(session) {
@@ -126,6 +127,8 @@ async function fixture(t) {
           .map(start => ({id: start.taskId, run_id: start.runId, dispatch_id: start.dispatchId, spec: start.brief}))});
       case 'orchestration dispatch-show':
         return reply({dispatch: dispatchFor(state.starts.find(start => start.taskId === option('--task')))});
+      case 'orchestration inbox':
+        return reply({messages: state.mail.filter(item => 'run:' + item.run_id === option('--terminal'))});
       case 'orchestration request-show': {
         const start = state.starts.find(item => item.requestId === option('--request'));
         return reply({requestId: start.requestId, method: 'orchestration.workerStart', state: 'completed',
@@ -163,7 +166,7 @@ async function fixture(t) {
       }
     },
   });
-  listening = await listenCommunication(communication, {port: 0, delegations});
+  listening = await listenCommunication(communicationService(store, {run}), {port: 0, delegations});
   const env = {XIESHU_COMMUNICATION_HOME: path.join(root, 'grants')};
   const id = communicationThreadId(REPOSITORY, {issue: 1}).threadId;
   const otherId = communicationThreadId(REPOSITORY, {issue: 2}).threadId;
@@ -175,7 +178,7 @@ async function fixture(t) {
   const main = await client('agent', {session: MAIN, threadId: id, issue: 1});
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
-  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project};
+  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename};
 }
 
 const fails = (promise, code) => assert.rejects(promise, {code});
@@ -317,6 +320,128 @@ test('AC6: ordinary work and a Reviewer use the same ownership, path authorizati
   assert.equal(assigned.scope.kind, 'review');
   assert.notEqual(assigned.assignee.sessionId, testWork.assignee.sessionId);
   assert.equal(f.state.starts.length, 2);
+});
+
+test('#112 AC1–AC4: only the original main session receives the full review of selected A or integrated C', async t => {
+  const f = await fixture(t);
+  const choice = await f.user.message(f.id, {operationKey: 'choose-two', text: '双候选'});
+  f.state.dualCandidate = async (_context, dispatch) => Promise.all([dispatch('A'), dispatch('B')]);
+  const {extension: [a, b]} = await f.main.delegate(f.id, {...candidate, decision: {count: 2, sequence: choice.sequence}});
+  f.state.dualCandidate = undefined;
+  const parent = f.trees.find(tree => tree.linkedIssue === 1 && !tree.parentWorktreeId).path;
+  const program = compare => [
+    'export function average(total, count) {',
+    `  if (count ${compare} 0) throw new RangeError('count');`,
+    '  return total / count;',
+    '}',
+  ].join('\n') + '\n';
+  async function version(tree, body, message) {
+    await mkdir(path.join(tree, 'src'), {recursive: true});
+    await writeFile(path.join(tree, 'src/main.mjs'), body);
+    await f.git(tree, 'add', 'src/main.mjs');
+    await f.git(tree, 'commit', '-m', message);
+    return f.git(tree, 'rev-parse', 'HEAD');
+  }
+  const shaA = await version(a.worktree.path, program('<'), 'A');
+  const shaB = await version(b.worktree.path, program('<='), 'B');
+  const requestA = {key: 'review-a', kind: 'review', objective: 'AC1 校验 count 为零与负数的平均值', sha: shaA,
+    review: {required: true, source: '比较后选定 A'}};
+  const reviewA = await f.main.delegate(f.id, requestA);
+  assert.equal(reviewA.status, 'assigned');
+  assert.equal(reviewA.scope.baseSha, shaA);
+  assert.equal(reviewA.scope.review.diffBaseSha, f.baseSha);
+  assert.ok(![MAIN, a.assignee.sessionId, b.assignee.sessionId].includes(reviewA.assignee.sessionId));
+  const brief = f.state.starts.find(start => start.sessionId === reviewA.assignee.sessionId).brief;
+  assert.ok(brief.includes(f.baseSha + '...' + shaA));
+  assert.match(brief, /反证/);
+  assert.deepEqual(await runStopGuardHook({agent: 'codex', filename: f.filename, stdinText: JSON.stringify({
+    cwd: reviewA.worktree.path, hook_event_name: 'Stop', session_id: reviewA.assignee.sessionId, last_assistant_message: '审查已提交',
+  })}), {action: 'allow'});
+  assert.deepEqual((await f.main.delegations(f.id)).review, {
+    operationId: reviewA.operationId, sha: shaA, selectedSha: shaA, required: true, enabled: true,
+    status: 'awaiting-review', reason: 'missing-conclusion',
+  });
+  assert.deepEqual((await f.main.delegations(f.id)).delegations.filter(item => item.scope.kind === 'review')
+    .map(item => item.scope.baseSha), [shaA]);
+
+  const diff = await f.git(parent, 'diff', f.baseSha + '...' + shaA);
+  assert.match(diff, /^\+  return total \/ count;$/mu);
+  async function readAverage(sha) {
+    const contents = await f.git(parent, 'show', sha + ':src/main.mjs');
+    return (await import('data:text/javascript,' + encodeURIComponent(contents))).average;
+  }
+  const average = await readAverage(shaA);
+  assert.equal(average(10, 0), Infinity);
+  assert.throws(() => average(10, -1), RangeError);
+  const finding = {path: 'src/main.mjs', line: 3, side: 'candidate', trigger: 'average(10, 0)',
+    impact: '返回 Infinity', evidence: '读取候选 src/main.mjs 并执行 average(10, 0)',
+    counterevidence: '第 2 行保护只覆盖负数，count 为零仍进入除法'};
+  const dismissed = {suspicion: '负数也进入除法', evidence: '第 2 行在 average(10, -1) 抛出 RangeError'};
+  const checks = [{criterion: 'AC1', result: '零进入除法，负数被拦截', evidence: '按固定提交读回并运行最小示例'}];
+  async function submit(record, body = {}, {from, subject = REVIEW_REPORT_SUBJECT} = {}) {
+    const {runId, taskId, dispatchId, sessionId} = record.assignee;
+    const sequence = f.state.mail.length + 1;
+    const id = 'review-mail-' + sequence;
+    f.state.mail.push({id, sequence, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: 'orca_session_id:' + (from ?? sessionId), type: 'worker_done', subject,
+      payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+      body: JSON.stringify({delegationId: record.operationId, sessionId, sha: record.scope.baseSha, checks, findings: [], ...body})});
+    return f.main.collectWorkerReports(f.id, {messageId: id});
+  }
+  await fails(submit(reviewA, {}, {from: a.assignee.sessionId}), 'report-owner-mismatch');
+  await fails(submit(a, {sha: shaA}), 'review-owner-mismatch');
+  await fails(submit(reviewA, {delegationId: b.operationId}), 'review-owner-mismatch');
+  await fails(submit(reviewA, {sessionId: MAIN}), 'review-owner-mismatch');
+  await fails(submit(reviewA, {sha: shaB}), 'wrong-review-sha');
+  await fails(submit(reviewA, {findings: [{...finding, counterevidence: ''}]}), 'invalid-review-text');
+  await fails(submit(reviewA, {}, {subject: '普通交卷'}), 'review-conclusion-required');
+  assert.equal((await f.main.delegations(f.id)).review.status, 'awaiting-review');
+  assert.equal((await submit(reviewA, {findings: [finding], dismissed: [dismissed]})).received, 1);
+  assert.equal((await submit(reviewA, {findings: [finding], dismissed: [dismissed]})).duplicates, 1);
+  await fails(submit(reviewA), 'review-conclusion-conflict');
+  const readA = await f.main.delegations(f.id);
+  assert.equal(readA.review.status, 'completed');
+  const originalReceipt = readA.delegations.find(item => item.operationId === reviewA.operationId).reviewReceipt;
+  assert.equal(originalReceipt.conclusion.sha, shaA);
+  assert.equal(originalReceipt.conclusion.delegationId, reviewA.operationId);
+  assert.deepEqual(originalReceipt.conclusion.findings, [finding]);
+  assert.deepEqual(originalReceipt.conclusion.dismissed, [dismissed]);
+  assert.equal(originalReceipt.source.dispatchId, reviewA.assignee.dispatchId);
+  await fails(f.user.delegations(f.id), 'scope-denied');
+  const reader = await f.client('reader', {threadId: f.id, issue: 1});
+  await fails(reader.delegations(f.id), 'scope-denied');
+  await fails(f.other.delegations(f.id), 'scope-denied');
+  assert.deepEqual((await reader.workerReports(f.id)).reports, []);
+  assert.ok(!(await f.user.view(f.id)).events.some(event => JSON.stringify(event).includes('Infinity')));
+
+  const focus = await f.main.delegate(f.id, {key: 'compare-b', kind: 'review', objective: '核对 B 的 count 保护',
+    sha: shaB, review: {mode: 'focused'}});
+  const averageB = await readAverage(shaB);
+  assert.throws(() => averageB(10, 0), RangeError);
+  const guarded = [{criterion: 'AC1', result: '零和负数都被拦截', evidence: '固定差异第 2 行与实测 RangeError'}];
+  assert.equal((await submit(focus, {checks: guarded})).received, 1);
+  assert.equal((await f.main.delegations(f.id)).review.selectedSha, shaA);
+
+  const shaC = await version(parent, program('<=') + '// Integrated result\n', 'C integrates A and B');
+  const averageC = await readAverage(shaC);
+  assert.throws(() => averageC(10, 0), RangeError);
+  const reviewC = await f.main.delegate(f.id, {...requestA, key: 'review-c', sha: shaC, review: {source: '整合 A、B 得到 C'}});
+  assert.equal(reviewC.status, 'assigned');
+  const waiting = await f.main.delegations(f.id);
+  assert.equal(waiting.review.selectedSha, shaC);
+  assert.equal(waiting.review.required, true);
+  assert.equal(waiting.review.status, 'awaiting-review');
+  assert.deepEqual(waiting.delegations.filter(item => item.slot).map(item => item.slot).sort(), ['A', 'B']);
+  assert.deepEqual(waiting.delegations.filter(item => item.scope.review?.mode === 'full').map(item => item.scope.baseSha), [shaA, shaC]);
+  assert.equal((await f.main.delegate(f.id, requestA)).status, 'review-superseded');
+  await fails(submit(reviewC, {sha: shaB}), 'wrong-review-sha');
+  assert.equal((await submit(reviewC, {checks: guarded})).received, 1);
+  const completed = await f.main.delegations(f.id);
+  assert.equal(completed.review.status, 'completed');
+  assert.equal(completed.review.selectedSha, shaC);
+  assert.deepEqual(completed.delegations.find(item => item.operationId === reviewC.operationId).reviewReceipt.conclusion.findings, []);
+  assert.deepEqual(completed.delegations.find(item => item.operationId === reviewA.operationId).reviewReceipt, originalReceipt);
+  assert.equal(f.state.starts.length, 5);
 });
 
 test('AC6: a terminal Worker is confirmed by the original durable input and target session', async t => {

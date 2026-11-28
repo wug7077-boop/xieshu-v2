@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   COMMUNICATION_SCHEMA_VERSION,
   communicationError,
@@ -18,6 +19,7 @@ import {
 import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
 import { operatorInteractionChannel } from './flow-plugins.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
+import { independentReviewer } from './issue-review.mjs';
 
 // 正式记录须属于线程所在仓库。调查决定在批准前仍是待办，工单定稿以该工单当前生效的批准决定为准。
 function referenceState(store, repository, reference) {
@@ -175,6 +177,27 @@ export function communicationService(store, { now = () => new Date().toISOString
     });
   }
 
+  function recordReview(threadId, delegation, conclusion, mail) {
+    return store.transaction(() => {
+      const thread = threadFor(threadId);
+      const assignments = reportDelegations(store, thread);
+      const current = assignments.find(record => sameReportAssignment(record, delegation));
+      if (!current || !independentReviewer(assignments, current, conclusion.sessionId)) {
+        throw communicationError(403, 'review-owner-mismatch', 'Reviewer 与原审查委托或独立会话身份不符');
+      }
+      if (current.reviewReceipt) {
+        if (!isDeepStrictEqual(current.reviewReceipt.conclusion, conclusion)) {
+          throw communicationError(409, 'review-conclusion-conflict', '原委托已有结论，请沿该回执核对');
+        }
+        return {duplicate: true};
+      }
+      const {runId, taskId, dispatchId} = current.assignee;
+      store.putIssueDelegation({...current, reviewReceipt: {conclusion,
+        source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at}, receivedAt: now()}});
+      return {duplicate: false};
+    });
+  }
+
   function referenceIndex(repository, events) {
     const index = {};
     for (const event of events) {
@@ -291,11 +314,13 @@ export function communicationService(store, { now = () => new Date().toISOString
       onlyFields(input, ['messageId'], 'Worker 收件');
       if (input.messageId !== undefined) {
         const messageId = validateOperationKey(input.messageId);
-        const existing = store.communicationEvents(threadId).some(event => event.report?.source?.messageId === messageId);
+        const existing = store.communicationEvents(threadId).some(event => event.report?.source?.messageId === messageId) ||
+          store.issueDelegations(threadId).some(record => record.reviewReceipt?.source.messageId === messageId);
         if (existing) return {received: 0, duplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
       }
-      return collectIssueWorkerMail(store, thread, input,
-        (delegation, report, mail) => recordWorkerReport(threadId, delegation, report, mail), run);
+      return collectIssueWorkerMail(store, thread, input, (delegation, report, mail) => delegation.scope.review
+        ? recordReview(threadId, delegation, report, mail)
+        : recordWorkerReport(threadId, delegation, report, mail), run);
     },
 
     workerReports(threadId, delegationId, actor) {

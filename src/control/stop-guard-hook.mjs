@@ -8,6 +8,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { issueTaskId } from '../domain/issue-task.mjs';
+import { REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs';
 import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, isStopGuardId, parseStopPayload,
@@ -81,8 +82,8 @@ function readBinding({ gitDir, commonDir, top }) {
     const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId
       FROM writer_operations WHERE git_dir_key=? AND phase='confirmed'`).get(digest(gitDir));
     if (claim) {
-      // A parallel slice can itself be named delivery or governance.
-      const role = !claim.operationId.startsWith('slice-') && ['delivery', 'governance'].includes(claim.sliceId)
+      // A parallel slice can itself use one of these names.
+      const role = !claim.operationId.startsWith('slice-') && ['delivery', 'governance', REVIEW_WORKSPACE_ROLE].includes(claim.sliceId)
         ? claim.sliceId : 'slice';
       return { ...claim, role };
     }
@@ -98,6 +99,7 @@ export function inspectStopGuardBinding(tree, repository) {
     const location = gitLocation(tree.path);
     if (!location) return { status: 'unavailable', detail: '所选工作树不属于交卷自检范围' };
     const binding = readBinding(location);
+    if (binding?.role === REVIEW_WORKSPACE_ROLE) return { status: 'unavailable', detail: 'Reviewer 工作树沿原委托提交审查结论' };
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return { status: 'invalid', detail: '缺少有效的工作树任务绑定或已确认的 writer claim' };
     const origin = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));

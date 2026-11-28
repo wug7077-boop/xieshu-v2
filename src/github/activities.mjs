@@ -564,7 +564,7 @@ export async function inspectCandidate(input, pr, sha) {
     workflow: context.project.workflow, jobName: context.project.job, pr, sha}, result);
 }
 
-export async function mergeCandidate(input, pr, sha) {
+export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
   const context = await trustedContext(input, sha);
   const approval = input.approval;
   check(validMergeApproval(input, approval) && approval.repository === context.repository &&
@@ -580,6 +580,7 @@ export async function mergeCandidate(input, pr, sha) {
     const gate = candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed });
     if (gate === 'pending-check') throw new MergeCheckPendingBeforeWrite('已批准候选的 CI 尚未完成，合并请求尚未发送');
     check(gate === 'eligible', '当前候选、检查与人工决定未对齐');
+    await beforeWrite?.();
     let merged;
     mergeWriteStarted = true;
     try {
