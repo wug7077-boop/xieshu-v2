@@ -13,16 +13,19 @@
 
 工作台插件承载入口和呈现，按现有权限转交操作。会话身份、业务决定和外部写入沿用现有控制端、Orca 与交付工作流。团队办理基于本单已有授权。遇到超出授权的资源需求，主 Agent 可向用户说明影响，不能以本单名义占用另一单的资源。[既有任务对话](../../docs/how-to/operator-communication.md) · [DSH 插件边界](../../docs/reference/dsh-plugins.md#新能力放在哪里)
 
-## 交付顺序
+## 五条工单与依赖
 
-| 切片 | 本次安排 | 验收边界 |
+| 功能切片 | 前置 | 验收边界 |
 | --- | --- | --- |
-| [#107 工单团队](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 第一步，独立办理一张 Issue，复用现有沟通事件插件 | 从直接讨论、提交草稿、绑定到原会话、经插件收发，再到主 Agent 接收团队成果并对用户交付。无需项目协调者在线或分配名额 |
-| [#109 工单只读观察](https://github.com/wug7077-boop/xieshu-v2/issues/109) | 在 #107 之后单独验收，可按需启用 | 观察者依据本单回执定位异常，将证据只交给本单主 Agent。启停观察入口不改变收发、审批或结项结果 |
-| [#106 项目协调 Agent](https://github.com/wug7077-boop/xieshu-v2/issues/106) | 留作后续独立任务 | 届时再讨论如何观察已登记的主 Agent、掌握项目进度、调配跨 Issue 资源及安排测试验证顺序 |
-| [#108 项目记忆与交接](https://github.com/wug7077-boop/xieshu-v2/issues/108) | 留作后续独立任务 | 届时再讨论协调者如何保存并交接跨工单决定、依据和经验。本次沿用的单张工单记录和回执可独立保存 |
+| [#107 主 Agent 与用户沟通](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 可先行 | 用户议定方向，原主 Agent 提交草稿、绑定插件并经当前入口交付。无需先派成员。 |
+| [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 在已有授权内派工，能核对委托归属，重复派工返回原委托。 |
+| [#111 Worker 报告](https://github.com/wug7077-boop/xieshu-v2/issues/111) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 四种内部报告与产物可追到委托，仅由本单主 Agent 接收。 |
+| [#112 Reviewer 独立审查](https://github.com/wug7077-boop/xieshu-v2/issues/112) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 另一位受托成员独立审查完整候选 SHA，给出可核实的发现或无发现结论。可直接用已有候选验收。 |
+| [#109 观察者](https://github.com/wug7077-boop/xieshu-v2/issues/109) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 只读工单状态与回执，将异常只交给本单主 Agent。可选装，其他四片均可独立于观察者交付。 |
 
-本次验收只依赖单张 Issue 的会话、已有授权及其回执。项目级调度和长期记忆分别留在 #106、#108，不作为本次开发或验收前置。
+五项按功能拆单，同一主 Agent 对用户负责。派工完成后，报告和审查可并行。DSH 沿用已有工作台入口，沟通、内部委托、报告、审查意见、观察提示各有独立的验收结果。
+
+[#106 项目协调 Agent](https://github.com/wug7077-boop/xieshu-v2/issues/106) 与 [#108 项目长期记忆](https://github.com/wug7077-boop/xieshu-v2/issues/108) 单独保留在后续任务列表。跨 Issue 资源分配、测试和验证排期留给项目协调任务。
 
 ## 基线已有与本次增量
 
@@ -39,11 +42,11 @@
 
 | 上游材料 | 负责切片及目标 | 当前证据与适用边界 |
 | --- | --- | --- |
-| 派工规则 | 本次由 #107 在工单内采用派工前查重。项目级查重留给后续 #106 | 已核源码。可摘用查重准则。上游默认由项目协调者增派 Worker，要求普通 Worker 避免自行派子代理，这条与协枢的 Issue 带队目标不相容。AO 原生命令依赖其宿主，协枢侧行为待验证。[协调者规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L257-L275) · [Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350) |
-| Worker 报告格式 | 本次由 #107 复用阶段进展 `checkpoint`、待输入 `needs_input`、受阻 `stuck`、已交卷 `done` 及产物引用 | 上游两份报告结构已有离线样例，本轮又按固定源码执行了 12 项正反例。带状态的报告还有业务校验。协枢内投递和归属仍待验证。`done` 只表达 Worker 自报交卷。[报告结构](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/httpd/apispec/openapi.yaml#L22795-L22818) · [内容校验](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/domain/report.go#L191-L213) |
-| Reviewer 审查准则 | 本次由 #107 复用对改动位置、触发条件、实际影响与反证的核查。结论归原候选 | 已定位上游准则，尚待协枢的候选审查验证。Reviewer 的判断与维护者批准、观察者巡检各有边界。[审查准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104) |
+| 派工规则 | 本次由 #110 在工单内采用派工前查重。项目级查重留给后续 #106 | 已核源码。可摘用查重准则。上游默认由项目协调者增派 Worker，要求普通 Worker 避免自行派子代理，这条与协枢的 Issue 带队目标不相容。AO 原生命令依赖其宿主，协枢侧行为待验证。[协调者规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L257-L275) · [Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350) |
+| Worker 报告格式 | 本次由 #111 复用阶段进展 `checkpoint`、待输入 `needs_input`、受阻 `stuck`、已交卷 `done` 及产物引用 | 上游两份报告结构已有离线样例，本轮又按固定源码执行了 12 项正反例。带状态的报告还有业务校验。协枢内投递和归属仍待验证。`done` 只表达 Worker 自报交卷。[报告结构](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/httpd/apispec/openapi.yaml#L22795-L22818) · [内容校验](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/domain/report.go#L191-L213) |
+| Reviewer 审查准则 | 本次由 #112 复用对改动位置、触发条件、实际影响与反证的核查。结论归原候选 | 已定位上游准则，尚待协枢的候选审查验证。Reviewer 的判断与维护者批准、观察者巡检各有边界。[审查准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104) |
 
-本次三项材料的核对均落在 #107。上游示例会话名 `project-orchestrator` 在离线核对中未通过协枢会话校验，不能直接用作绑定身份。#109 只读原工单回执。验证不可用或只能部分复用时，在对应子工单记录上游版本与条目、预期、实测或源码证据、影响和可用范围，并在父工单汇总。尚未经协枢场景验证的材料标为待验证。提出替代做法时另记取舍，使维护者能分辨原样复用、适配和替代。[上游许可证](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/LICENSE)
+三项上游复用结果分别记入派工、报告和 Reviewer 工单，由 #105 汇总。上游示例会话名 `project-orchestrator` 在离线核对中未通过协枢会话校验，不能直接用作绑定身份。#109 只读原工单回执。验证不可用或只能部分复用时，在对应子工单记录上游版本与条目、预期、实测或源码证据、影响和可用范围，并在父工单汇总。尚未经协枢场景验证的材料标为待验证。提出替代做法时另记取舍，使维护者能分辨原样复用、适配和替代。[上游许可证](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/LICENSE)
 
 ## 本次验收目标
 
