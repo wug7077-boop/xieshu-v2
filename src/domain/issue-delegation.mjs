@@ -1,5 +1,6 @@
 import { marked } from 'marked';
 import { communicationError, onlyFields, validateDecisionKey, validateOperationKey } from './communication.mjs';
+import { normalizeReviewOptions } from './issue-review.mjs';
 import { parsePathAllowlist } from './project.mjs';
 
 export const candidateCountOptions = Object.freeze(['单候选（默认）', '双候选']);
@@ -7,7 +8,14 @@ export const candidateCountRange = '每轮支持单候选（默认）或双候�
 const kinds = ['investigate', 'test', 'candidate', 'review'];
 
 export function normalizeIssueDelegation(input) {
-  onlyFields(input, ['key', 'kind', 'objective', 'paths', 'sha', 'round', 'decision'], '工单委托');
+  if (input?.kind === 'candidate-selection') {
+    const {kind, key, round, sha, source} = onlyFields(input, ['kind', 'key', 'round', 'sha', 'source'], '拟交付版本');
+    if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || !['A', 'B', 'C'].includes(source)) {
+      throw communicationError(400, 'invalid-candidate-selection', '拟交付版本须给出完整 SHA 和来源 A、B 或整合版本 C');
+    }
+    return {kind, key: validateOperationKey(key), round: validateDecisionKey(round), sha, source};
+  }
+  onlyFields(input, ['key', 'kind', 'objective', 'paths', 'sha', 'round', 'decision', 'review'], '工单委托');
   const key = validateOperationKey(input.key);
   const {kind, sha} = input;
   const objective = typeof input.objective === 'string' && input.objective.trim();
@@ -27,6 +35,10 @@ export function normalizeIssueDelegation(input) {
   }
 
   const request = {key, kind, objective, ...(paths && {paths}), ...(sha && {sha})};
+  if (input.review !== undefined) {
+    if (kind !== 'review') throw communicationError(400, 'invalid-review-options', '审查选项只用于审查委托');
+    request.review = normalizeReviewOptions(input.review);
+  }
   if (kind !== 'candidate') {
     if (input.round !== undefined || input.decision !== undefined) {
       throw communicationError(400, 'invalid-candidate-fields', '轮次和候选数量只用于制作独立候选');

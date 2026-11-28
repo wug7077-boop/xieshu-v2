@@ -4,6 +4,24 @@
 
 工作台管控总开关已在隔离环境验证双入口切换，同一预览可在停用后由主 Agent 记录批准。证据见[总开关冒烟记录](../history/2026-11-28-workbench-control-smoke.md)。
 
+## 工单主会话自动续办 · #117 · 合并与试点验收 · 2026-11-29
+
+PR #125 将获批候选 `0ffbf783f4fcdf5cf9b9099baf5d929b8b39d58e` 合入 `main`。协枢原交付 Run 和 GitHub 回读到同一合并提交 `892734a6cecf8f94b0dbee25261bb806a0796d97`。决定 `approve-issue-117-pr125-0ffbf783f4fc` 绑定本仓、PR #125 和完整候选 SHA。北京时间 00:55 合入，#117 随后自动结项。 [PR #125](https://github.com/wug7077-boop/xieshu-v2/pull/125) · [原 Run 接收批准 #9384](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-117-79e460ad11d5e726efa62545&runId=01a222c3-e343-701e-b46f-41c95bedfac6&event=9384) · [合并回执 #9400](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-117-79e460ad11d5e726efa62545&runId=01a222c3-e343-701e-b46f-41c95bedfac6&event=9400)
+
+候选全量单测 525/525、架构检查、隔离续办复演及旧登记 Workflow 重放通过。远端交付检查与流程对照都通过。轮次 `2026-11-28T16-09-11-573Z-369961f2` 的基线和候选各 16 个场景结果一致，外部响应由夹具提供。 [交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46163582812) · [流程试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46163582813/artifacts/15270074613)
+
+真实试点 #123 在隔离控制端使用实际 Orca 会话、Temporal 和 GitHub 只读查询。答复保存后约 27 秒，原会话认领同一待办，随后留下已读和实际办理回执。正式工作台和沟通服务的部署另行取证。 [试点回执与 AC1–AC6](https://github.com/wug7077-boop/xieshu-v2/blob/892734a6cecf8f94b0dbee25261bb806a0796d97/docs/history/issue-117-main-session-continuation.md)
+
+**#117 本单的接续回读。** 交付 Worker 在旧控制端启动。原登记 Run 的历史没有续办登记或投递，生产登记库没有本单的任务对话绑定。Worker 交卷后由原交付 Run 发现候选并发布，协调会话靠主动回读接手。#123 的真实试点验证了答复唤醒。候选和 CI 唤醒仍以隔离复演为证，本单未形成真实 Worker 交卷后唤醒原协调会话的回执。合入版本仍要求先绑定原主会话并登记续办计划。 [续办接入说明](https://github.com/wug7077-boop/xieshu-v2/blob/892734a6cecf8f94b0dbee25261bb806a0796d97/docs/how-to/operator-communication.md#工单主会话自动续办) · [本单首次推送 #3791](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-117-79e460ad11d5e726efa62545&runId=01a222c3-e343-701e-b46f-41c95bedfac6&event=3791)
+
+## 主 Agent 与用户的沟通事件插件 · #102 · 合并与 4328 部署 · 2026-11-28
+
+PR #104 将批准的候选 `c724b43721799351be735d7aeb744f9816823686` 合入 `main`。GitHub 和协枢原交付 Run 回读的合并提交均为 `8ffff08a1b53a706541f47352433a74c12213778`。候选全量单测 494/494、架构检查、隔离端到端 88 项断言和两项远端检查通过。固定流程两侧各 16 个场景，结果逐项一致。[合并与部署验收](https://github.com/wug7077-boop/xieshu-v2/pull/104#issuecomment-7231679526) · [主线试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46092991354)
+
+验证仓 #24 在独立工作台上完成了真实往返。工作台答复保存为事件 13，原工单主会话恢复后确认已读，并以事件 14 回传。同仓独立终端也完成了收发，对照事项保留一条未读事件。产品工单 #102 和验证工单 #24 均已关闭。[验证仓回执](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/24#issuecomment-7228408920)
+
+北京时间 09:25，正式工作台在 4328 加载合并版本，独立沟通接口运行在 4330。浏览器可选择全部 3 个登记仓库，工作台管控已开启，上线时各仓库均有 0 条已绑定对话。10 个工作台页面回读 HTTP 200，原有 5 项流程插件的开关状态一致。原 #23 调查批准的决定时间、来源、绑定和草稿与切换前一致。正式端口验收使用只读操作。[4328 验收记录](https://github.com/wug7077-boop/xieshu-v2/pull/104#issuecomment-7231679526)
+
 ## 主 Agent 与用户的沟通事件插件 · #102 · 本地候选 · 2026-11-28
 
 本节保存整合前 Claude 候选的历史证据。上述候选使用的按头声明身份、Hook 提前确认方案已在整合分支替换。实地试点和合入状态另据原交付 Run。
@@ -25,8 +43,24 @@
 
 - **流程对照**：固定流程对照轮次 `2026-11-27T19-42-57-094Z-77dcb5eb`，基线 `ae65cbcd87ea4e6c739bfe8d29dffb9228fec3bf`、候选 `f8c5bcb89ebb035ca2125e7185fc79ce628877d7`，两侧均通过，16 个场景结果一致（`same`）；外部响应来自夹具。本单新增页面、命令与接口，没有改动交付流程，固定场景也不覆盖任务对话，它的行为由隔离端到端和单测核对。
 - **变异核对**：在候选 `f8c5bcb` 的导出副本上逐项改回 13 处有缺陷的写法（页面脚本 6 处、控制端 2 处、领域投影 2 处、会话适配器 3 处），对应测试全部失败；副本按校验和还原，工作树未改动。
-- **仍需实地验收**：AC1 要求的验证仓真实工单主线；AC2 中原主会话在真实 Agent 会话里恢复后自行读回的往返；本机 4328 工作台部署后的任务对话页，以及在真实登记库上切换全局 `workbench-control`。
+- **独立候选交卷时待验收的项目**包括AC1 要求的验证仓真实工单主线；AC2 中原主会话在真实 Agent 会话里恢复后自行读回的往返；本机 4328 工作台部署后的任务对话页，以及在真实登记库上切换全局 `workbench-control`。
 - **证据位置**：`~/.local/state/xieshu/issue-102-claude/` 下的 `e2e.mjs`、`e2e.log` 与 `evidence/`（9 张页面截图、浏览器唯一一次答复请求、旧入口被拒的返回、沟通前的业务表快照和各阶段回执）。
+
+## 受管项目注入与交卷前诊断 · #96、#97、#98 · 2026-11-28
+
+三阶段已通过协枢交付。GitHub 合并提交与原 Workflow 回执一致，#96、#97、#98 及接续单 #100 均已关闭。
+
+| 阶段 | 候选提交 | 合并提交 | 必需检查与流程归档 |
+| --- | --- | --- | --- |
+| #96 统一注入清单、全局 Hook／CLI／Skill 与 Stop 未登记保护 | [`ebaf664`](https://github.com/wug7077-boop/xieshu-v2/commit/ebaf664021ed3bba21e6df710a3473c2484829d2) | [`ced0f2f` · PR #99](https://github.com/wug7077-boop/xieshu-v2/pull/99) | [delivery-checks](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46032027311) · [试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46032027389/artifacts/15215346913) |
+| #97 项目接入页健康检查与安全注入卸载，由 #100 接续 | [`ed1d8ca`](https://github.com/wug7077-boop/xieshu-v2/commit/ed1d8ca6607dc1bc105c5d49fba46113fee3fad9) | [`ae65cbc` · PR #101](https://github.com/wug7077-boop/xieshu-v2/pull/101) | [delivery-checks](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46042652179) · [试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46042652090/artifacts/15221572305) |
+| #98 Stop Guard Provider、交卷前诊断与隔离冒烟 | [`4e84717`](https://github.com/wug7077-boop/xieshu-v2/commit/4e84717c1ea8b583d9bb02b42c70b96ddc1c5b9f) | [`d225c20` · PR #103](https://github.com/wug7077-boop/xieshu-v2/pull/103) | [delivery-checks](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46046774062) · [试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46046774030/artifacts/15223700205) |
+
+#97 原候选因主线前移在首次推送前被门禁拒绝，原 Run `01a21dea-a184-759d-bc6b-adabf895f1cd` 的事件 #2602 记录拒绝。远端当时无该候选的分支和 PR。#100 沿用原补丁，以新基线和完整候选 SHA 复验并交付。
+
+三阶段候选的架构检查及 472、474、476 项单测分别通过。本地流程试验轮次为 `2026-11-27T16-05-56-608Z-ba6786d9`、`2026-11-27T17-23-52-626Z-f30106d4` 和 `2026-11-27T17-55-37-381Z-27ab44a6`，每轮 16 项轨迹一致，外部响应使用夹具。浏览器验收在隔离宿主实际执行项目注入、卸载、writer claim 保护和三个页面的诊断回读，GitHub 与 Orca 查询使用替身。六项交卷冒烟调用生产 Stop 入口，客户端事件由夹具提供。本机证据位于 Git 共享目录的 `xieshu-v2/acceptance/<完整候选 SHA>/`。
+
+本次验收到主线合入与隔离宿主。本机 4328 部署回读为 `6663150eb0d48b40f3a9c5afa9ff9b265f66df08`。
 
 ## 需求澄清调查审批清单 · 4328 本机部署 · 2026-11-27
 

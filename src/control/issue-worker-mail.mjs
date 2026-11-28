@@ -1,0 +1,121 @@
+import { isDeepStrictEqual } from 'node:util';
+import { command, orca } from '../agents/native-orca.mjs';
+import { readOrcaWorkerSender } from '../agents/worker-dispatch.mjs';
+import { communicationError, onlyFields, validateOperationKey } from '../domain/communication.mjs';
+import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
+import { normalizeNativeCompletion, normalizeWorkerReport, WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
+
+export function reportDelegations(store, thread) {
+  return thread.issue ? store.issueDelegations(thread.threadId).filter(record => {
+    const {assignee, owner, target} = record;
+    return record.threadId === thread.threadId && record.repository.toLowerCase() === thread.repository &&
+      record.issue === thread.issue && owner?.mainSessionId === thread.sessionId &&
+      assignee?.sessionId && assignee.runId && assignee.taskId && assignee.dispatchId && assignee.worktreeId === target?.id;
+  }) : [];
+}
+
+const inboxLimits = [200, 400, 800, 1600, 3200];
+
+async function readInbox(runId, messageId, run) {
+  const mailbox = 'run:' + runId;
+  let window;
+  let previousSize;
+  for (const limit of inboxLimits) {
+    let result;
+    try {
+      ({result} = await orca(run, ['orchestration', 'inbox', '--terminal', mailbox, '--limit', String(limit), '--full']));
+      if (!Array.isArray(result.messages)) throw Error('原生收件箱返回格式不完整');
+    } catch (error) {
+      if (window) return window;
+      throw error;
+    }
+    const {messages, count, truncated} = result;
+    const incomplete = truncated === true || count > messages.length || messages.length >= limit || messages.length === previousSize;
+    window = {mail: messages.filter(mail => mail.run_id === runId && mail.to_handle === mailbox), incomplete};
+    if (!incomplete || window.mail.some(mail => mail.id === messageId) || messages.length === previousSize) return window;
+    previousSize = messages.length;
+  }
+  return window;
+}
+
+function json(value) {
+  try { return JSON.parse(value); }
+  catch { return null; }
+}
+
+function matchesSender(mail, delegation, sender) {
+  if (sender.paneKey && sender.paneKey !== mail.sender_pane_key) return false;
+  return mail.from_handle === (sender.handle ?? 'orca_session_id:' + delegation.assignee.sessionId);
+}
+
+function decodeReport(mail, payload, delegation) {
+  if (delegation.scope.review || mail.subject === REVIEW_REPORT_SUBJECT) {
+    if (mail.subject !== REVIEW_REPORT_SUBJECT || mail.type !== 'worker_done' || payload.outcome !== 'succeeded') {
+      throw communicationError(422, 'review-conclusion-required', 'Reviewer 交卷须带原委托和候选 SHA 的结构化结论');
+    }
+    return normalizeReviewConclusion(json(mail.body), delegation);
+  }
+  if (mail.subject !== WORKER_REPORT_SUBJECT) return normalizeNativeCompletion(mail.body, payload, delegation);
+  const report = normalizeWorkerReport(json(mail.body), delegation);
+  if (mail.type === 'worker_done' && (report.state !== (payload.outcome === 'succeeded' ? 'done' : 'stuck') ||
+      !['succeeded', 'failed'].includes(payload.outcome))) {
+    throw communicationError(422, 'invalid-worker-completion', 'AO 报告与原生完成状态不符');
+  }
+  return report;
+}
+
+export async function collectIssueWorkerMail(store, thread, input, recordReport, run = command) {
+  onlyFields(input, ['messageId'], 'Worker 收件');
+  const messageId = input.messageId === undefined ? null : validateOperationKey(input.messageId);
+  const delegations = reportDelegations(store, thread);
+  const runIds = [...new Set(delegations.map(record => record.assignee.runId))];
+  const inboxes = await Promise.allSettled(runIds.map(runId => readInbox(runId, messageId, run)));
+  const windows = inboxes.flatMap(inbox => inbox.status === 'fulfilled' ? [inbox.value] : []);
+  const unavailable = inboxes.length - windows.length;
+  const incomplete = windows.filter(window => window.incomplete).length;
+  const mail = windows.flatMap(window => window.mail);
+  const senders = new Map();
+  const summary = {received: 0, duplicates: 0, rejected: [], unavailable, incomplete};
+  let matched = false;
+  for (const message of mail.sort((a, b) => a.sequence - b.sequence)) {
+    if (messageId && message.id !== messageId) continue;
+    if (message.type !== 'worker_done' && ![WORKER_REPORT_SUBJECT, REVIEW_REPORT_SUBJECT].includes(message.subject)) continue;
+    const payload = json(message.payload);
+    const origins = delegations.filter(({assignee}) => assignee.runId === message.run_id &&
+      assignee.taskId === payload?.taskId && assignee.dispatchId === payload?.dispatchId);
+    if (origins.length !== 1) continue;
+    const [delegation] = origins;
+    matched = true;
+    try {
+      validateOperationKey(message.id);
+      // The mailbox entry and the frozen assignment are the authority, never the body or a caller-supplied sender.
+      if (!senders.has(delegation.operationId)) {
+        const sender = delegation.assignee.sender ?? await readOrcaWorkerSender(delegation, run).catch(() => null);
+        senders.set(delegation.operationId, sender);
+      }
+      const sender = senders.get(delegation.operationId);
+      if (!sender) throw communicationError(503, 'report-sender-unavailable', '暂未核对原生派发的发送身份');
+      if (!matchesSender(message, delegation, sender)) {
+        throw communicationError(403, 'report-owner-mismatch', '发送成员与原委托不符');
+      }
+      const report = decodeReport(message, payload, delegation);
+      if (recordReport(delegation, report, message).duplicate) summary.duplicates++;
+      else summary.received++;
+    } catch (error) {
+      if (error.status === undefined || messageId) throw error;
+      summary.rejected.push({messageId: message.id, code: error.code});
+    }
+  }
+  if (messageId && !matched) {
+    if (unavailable) throw communicationError(503, 'worker-mail-unavailable', '暂未读全原委托的收件箱，请沿原邮件 ID 回查');
+    if (incomplete) throw communicationError(503, 'worker-mail-incomplete', '原生只读收件窗口未读全，暂无法判断该邮件是否存在');
+    throw communicationError(404, 'worker-report-not-found', '该邮件无本单原委托的投递证据');
+  }
+  return summary;
+}
+
+export function sameReportAssignment(current, original) {
+  return current.operationId === original.operationId && isDeepStrictEqual(current.owner, original.owner) &&
+    isDeepStrictEqual(current.assignee, original.assignee) && isDeepStrictEqual(current.scope, original.scope) &&
+    current.round === original.round && current.slot === original.slot;
+}

@@ -48,10 +48,14 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
     CREATE TABLE IF NOT EXISTS issue_candidate_rounds(thread_id TEXT NOT NULL, round TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,round));
+    CREATE TABLE IF NOT EXISTS issue_observer_configs(thread_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS issue_observer_checks(thread_id TEXT NOT NULL, trigger TEXT NOT NULL, operation_key TEXT NOT NULL,
+      data TEXT NOT NULL, PRIMARY KEY(thread_id,trigger,operation_key));
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
@@ -227,6 +231,13 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
         .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
     },
+    issueContinuationAttempt(id) {
+      return decode(db.prepare('SELECT data FROM issue_continuation_attempts WHERE operation_id=?').get(id));
+    },
+    putIssueContinuationAttempt(id, attempt) {
+      db.prepare('INSERT INTO issue_continuation_attempts VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET data=excluded.data')
+        .run(id, JSON.stringify(attempt));
+    },
     issueDelegations(threadId) {
       if (readOnly && !hasTable('issue_delegations')) return [];
       return db.prepare('SELECT data FROM issue_delegations WHERE thread_id=? ORDER BY rowid').all(threadId).map(decode);
@@ -244,6 +255,28 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       db.prepare(`INSERT INTO issue_candidate_rounds VALUES(?,?,?)
         ON CONFLICT(thread_id,round) DO UPDATE SET data=excluded.data`)
         .run(record.threadId, record.round, JSON.stringify(record));
+    },
+    observerConfig(threadId) {
+      if (readOnly && !hasTable('issue_observer_configs')) return null;
+      return decode(db.prepare('SELECT data FROM issue_observer_configs WHERE thread_id=?').get(threadId));
+    },
+    putObserverConfig(threadId, config) {
+      db.prepare('INSERT OR REPLACE INTO issue_observer_configs VALUES(?,?)').run(threadId, JSON.stringify(config));
+    },
+    observerCheck(threadId, trigger, operationKey) {
+      if (readOnly && !hasTable('issue_observer_checks')) return null;
+      return decode(db.prepare('SELECT data FROM issue_observer_checks WHERE thread_id=? AND trigger=? AND operation_key=?')
+        .get(threadId, trigger, operationKey));
+    },
+    observerChecks(threadId) {
+      if (readOnly && !hasTable('issue_observer_checks')) return [];
+      return db.prepare('SELECT data FROM issue_observer_checks WHERE thread_id=? ORDER BY rowid DESC LIMIT 20')
+        .all(threadId).map(decode);
+    },
+    putObserverCheck(check) {
+      db.prepare(`INSERT INTO issue_observer_checks VALUES(?,?,?,?)
+        ON CONFLICT(thread_id,trigger,operation_key) DO UPDATE SET data=excluded.data`)
+        .run(check.threadId, check.trigger, check.operationKey, JSON.stringify(check));
     },
   };
 }

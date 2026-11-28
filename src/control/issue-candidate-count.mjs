@@ -74,6 +74,9 @@ export function candidateCount({store, communication, thread, actor, authorize, 
           rounds.some(item => item.round !== round && item.decisions.some(decision => decision.ref.eventId === next.ref.eventId))) {
         throw communicationError(409, 'candidate-choice-reused', '候选数量已引用该答复。改变数量或开始新轮次须有新决定');
       }
+      if (record.dualPlan) {
+        throw communicationError(409, 'candidate-round-started', '本轮双候选计划已开始，请沿原决定和委托接续');
+      }
       if (next.count === 1 && store.issueDelegations(threadId).some(item => item.round === round && item.slot === 'B')) {
         throw communicationError(409, 'candidate-b-already-delegated', '本轮 B 已受理，请沿原委托核对');
       }

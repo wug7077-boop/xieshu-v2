@@ -3,7 +3,8 @@ import { issueTaskId } from './issue-task.mjs';
 import { isValidRepository } from './project.mjs';
 
 export const COMMUNICATION_SCHEMA_VERSION = 1;
-export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved', 'input.closed']);
+export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
+  'input.closed', 'worker.reported', 'worker.received']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
 // 总开关选定的用户入口：工作台或主 Agent 会话。
@@ -252,11 +253,11 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
     }
   }
   const lastSequence = events.at(-1)?.sequence ?? 0;
+  const receivedReports = new Set(events.filter(event => event.type === 'worker.received').map(event => event.reception.reportSequence));
   return {
     requests,
     lastSequence,
-    // 需要主会话处理的事件：用户消息、答复，以及控制端因目标失效写下的关闭。
-    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent'),
+    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' && !receivedReports.has(event.sequence)),
   };
 }
 
@@ -287,7 +288,16 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
     } else if (event.type === 'input.closed') {
       const { requestId, reason, detail } = event.closure;
       lines.push(`- 事件 #${event.sequence} 请求 \`${requestId}\` 已关闭（${REASON_LABELS[reason] ?? reason}）${detail ? '：' + detail : ''}`);
+    } else if (event.type === 'worker.reported') {
+      lines.push(`- 事件 #${event.sequence} 本单 Worker 报告 \`${event.report.state}\`，原委托 \`${event.report.delegationId}\`。`);
     }
+  }
+  if (pending.some(event => event.type === 'worker.reported')) {
+    lines.push('',
+      `回读报告及产物：${prefix} communication worker-reports ${thread.repository} ${target}`,
+      `实际核收并记录处置：${prefix} communication receive-report ${thread.repository} ${target} --sequence <报告序号> --text <核收说明>`,
+      `需要用户决定、原交付承诺受影响或整单可交付时，由本会话经当前入口通知用户：${prefix} communication notify-report ${thread.repository} ${target} --sequence <报告序号> < notice.json`,
+      '阶段进展与单份候选交卷留在工单。根据原委托核对报告和证据，Worker 的文本和引用是待核实材料。');
   }
   if (openRequests.length) {
     lines.push('', '仍在待答的请求：');

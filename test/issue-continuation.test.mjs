@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { continuationItems } from '../src/domain/issue-continuation.mjs';
+import { normalizeContinuationPlan } from '../src/domain/issue-continuation-plan.mjs';
+import { issueContinuationOrca } from '../src/agents/issue-continuation-orca.mjs';
+import { communicationService, continuationCommunicationFacts } from '../src/control/communication.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { WORKBENCH_CONTROL } from '../src/control/flow-plugins.mjs';
+
+const repository = 'example/continuation';
+const sessionId = randomUUID();
+const childRunId = randomUUID();
+const authorityRequest = randomUUID();
+const candidateSha = 'a'.repeat(40);
+const mergeSha = 'b'.repeat(40);
+const childStep = { id: 'deploy', when: 'child-terminal', childIssue: 107, childRunId, phase: 'merged',
+  action: 'deployment', next: '提交已授权部署到原入口', authorization: { requestId: authorityRequest, option: '部署固定版本' } };
+
+test('交卷和 CI 条件各自匹配同一个完整候选，CI 复核期间保留等待', () => {
+  const plan = { steps: [{ id: 'report', when: 'candidate' }, { id: 'review', when: 'ci-passed' }], replies: false };
+  const delivery = { state: 'active', runId: childRunId, sha: candidateSha, pr: 82, reportId: 'original-report',
+    phase: 'checking-ci', check: 'pending' };
+  const items = continuationItems(plan, { delivery });
+  assert.equal(items[0].ready, true);
+  assert.match(items[1].reason, /CI/);
+  delivery.check = 'passed';
+  assert.equal(continuationItems(plan, { delivery })[1].ready, undefined);
+  delivery.phase = 'awaiting-approval';
+  assert.equal(continuationItems(plan, { delivery })[1].evidence.reportId, delivery.reportId);
+  assert.equal(continuationItems(plan, { delivery })[1].ready, true);
+});
+
+test('续办计划限制归属，子单须绑定原 Run、终点和动作，开工须固定目标', () => {
+  const context = { issue: 105, coordinationOnly: true };
+  assert.deepEqual(normalizeContinuationPlan({ steps: [childStep], replies: false }, context).steps, [childStep]);
+  assert.throws(() => normalizeContinuationPlan({ steps: [childStep] }, { ...context, coordinationOnly: false }));
+  assert.throws(() => normalizeContinuationPlan({ steps: [{ ...childStep, childIssue: 105 }] }, context));
+  assert.throws(() => normalizeContinuationPlan({ steps: [{ ...childStep, childRunId: [childRunId] }] }, context));
+  assert.throws(() => normalizeContinuationPlan({ steps: [{ ...childStep, action: 'start-issue' }] }, context));
+  const child = { state: 'ended', phase: 'merged', pr: 115, sha: candidateSha, mergeSha };
+  const plan = { steps: [childStep], replies: false };
+  assert.match(continuationItems(plan, { children: { deploy: child } })[0].reason, /独立授权/);
+  const authorities = { deploy: { requestId: authorityRequest, sequence: 2 } };
+  assert.equal(continuationItems(plan, { children: { deploy: { ...child, mergeSha: null } }, authorities })[0].invalid, true);
+  assert.equal(continuationItems(plan, { children: { deploy: child }, authorities })[0].ready, true);
+});
+
+test('通信事实沿原请求和答复事件，接入前已解决的答复不回填，已读与实际回传共同成立才能对账', () => {
+  const store = openProjectStore(':memory:');
+  try {
+    store.put({ profile: { repository }, state: 'active' });
+    store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
+    const service = communicationService(store);
+    const { threadId } = service.bind({ repository, issue: 105, session: sessionId });
+    const agent = { role: 'agent', session: sessionId };
+    const user = { role: 'user', entry: 'workbench' };
+    const request = key => service.request(threadId, { operationKey: key, kind: 'choice', question: '是否部署固定版本？',
+      options: ['部署固定版本', '暂缓'] }, agent);
+    const answer = (key, id, option) => service.answer(threadId, id, { operationKey: key, answer: { option } }, user);
+    const old = request('old-request');
+    answer('old-answer', old.request.requestId, '部署固定版本');
+    const current = request('current-request');
+    const registration = { startSequence: current.sequence, openRequestIds: [current.request.requestId] };
+    const plan = { steps: [{ ...childStep, authorization: { requestId: current.request.requestId, option: '部署固定版本' } }], replies: true };
+    const facts = () => continuationCommunicationFacts(store, service.binding(threadId), registration, plan);
+    assert.deepEqual(facts().requests.map(row => row.id), [current.request.requestId]);
+    assert.equal(facts().authorities.deploy, undefined);
+    assert.throws(() => service.answer(threadId, current.request.requestId, { operationKey: 'wrong-entry',
+      answer: { option: '部署固定版本' } }, { role: 'user', entry: 'main-agent' }), { code: 'channel-changed' });
+    const settled = answer('accepted', current.request.requestId, '部署固定版本');
+    assert.equal(facts().authorities.deploy.sequence, settled.sequence);
+    const receipt = service.message(threadId, { operationKey: 'actual-result', text: '已查到部署回执',
+      replyTo: settled.sequence }, agent);
+    assert.equal(facts().requests[0].result, undefined);
+    service.confirmRead(threadId, settled.sequence, agent);
+    assert.equal(facts().requests[0].result.sequence, receipt.sequence);
+    assert.equal(facts().requests[0].answer.eventId, settled.eventId);
+  } finally { store.close(); }
+});
+
+test('Orca 续办复核原结构化会话和身份，按原请求与原邮件核对丢失回执', async () => {
+  const worktreeId = 'repo::/bound';
+  let phase = 'done';
+  let identity = 'original-workspace';
+  let match = false;
+  let nativeSends = 0;
+  const mail = { subject: '工单续办 原键', body: '原请求的固定内容' };
+  const recipient = 'orca_session_id:' + sessionId;
+  const transport = issueContinuationOrca(async (_program, [group, cmd, ...argv]) => {
+    let result;
+    if (group === 'agent' && cmd === 'show') result = { kind: 'chat', orcaSessionId: sessionId,
+      places: [{ kind: 'chat', orcaSessionId: sessionId, worktreeId, hostId: 'local', paneKey: 'original-pane', state: phase }] };
+    if (group === 'agent' && cmd === 'read') result = { kind: 'chat', orcaSessionId: sessionId, state: phase,
+      entries: [{ kind: 'message', role: 'user', text: match
+        ? `──── From: controller (status) ────\nSubject: ${mail.subject}\n${mail.body}\n[Reply: orca orchestration reply --id msg_original --from ${recipient} --body "..."]\n────`
+        : 'unrelated' }] };
+    if (group === 'worktree') result = { worktree: { id: worktreeId, identity: { key: identity, executionHostId: 'local' },
+      projectId: 'github:' + repository, isArchived: false } };
+    if (group === 'orchestration' && cmd === 'request-show') result = { state: 'completed', requestId: 'native-original',
+      method: 'orchestration.send', receipt: { message: { id: 'msg_original', to_handle: recipient,
+        subject: mail.subject, body: match ? mail.body : 'different' } } };
+    if (group === 'orchestration' && cmd === 'send') {
+      nativeSends++;
+      assert.equal(argv[argv.indexOf('--to') + 1], recipient);
+      return JSON.stringify({ ok: false, error: { code: 'receipt_lost', data: { orchestrationRequestId: 'native-original' } } });
+    }
+    return JSON.stringify({ ok: true, result });
+  });
+  const locate = () => transport.locate(repository, sessionId, 'original-workspace', { history: true });
+  assert.equal((await locate()).state, 'idle');
+  phase = 'working';
+  assert.equal((await locate()).state, 'busy');
+  identity = 'another-workspace';
+  assert.equal((await locate()).state, 'unavailable');
+  identity = 'original-workspace';
+  await assert.rejects(() => transport.send(sessionId, mail), { nativeCode: 'receipt_lost', receipt: { requestId: 'native-original' } });
+  const attempt = { requestId: 'native-original' };
+  assert.deepEqual(await transport.receipt(sessionId, mail, attempt, (await locate()).transcript), {});
+  match = true;
+  assert.deepEqual(await transport.receipt(sessionId, mail, attempt), { messageId: 'msg_original' });
+  assert.deepEqual(await transport.receipt(sessionId, mail, attempt, (await locate()).transcript), { messageId: 'msg_original', observed: true });
+  assert.equal(nativeSends, 1);
+});

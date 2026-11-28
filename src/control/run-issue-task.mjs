@@ -18,6 +18,7 @@ import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { dispatchIssueDelegation } from './issue-delegation.mjs';
+import { issueContinuationActivities } from './issue-continuation-activities.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 async function findRegistration(client, id) {
@@ -40,6 +41,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   if (!handle) {
     const reserved = await reserveIssueIntake(project, binding, options);
     managed = reserved.managed;
+    if (binding.coordinationOnly && !managed) throw new Error('只有已接入项目的工单可以登记父单协调流程');
     try {
       const started = await client.workflow.start('issueTaskIntake', {
         workflowId: id, taskQueue, args: [reserved.request],
@@ -62,7 +64,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     throw new Error('工单已登记为双切片任务，请沿原计划和双切片入口续办');
   }
   if (start?.workflowType?.name !== 'issueTaskIntake' || start.taskQueue?.name !== taskQueue ||
-      !request || !Object.keys(binding).every(key => request[key] === binding[key])) {
+      !request || request.coordinationOnly !== binding.coordinationOnly || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
   if (resumed) managed = await admitProjectTask(project, {id, workflowId: id, type: 'issueTaskIntake'},
@@ -88,7 +90,7 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
-function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCandidate) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -136,7 +138,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCan
       try {
         store = openProjectStore(await projectStorePath());
         return await dispatchIssueDelegation(store, {intake: request, binding, runId,
-          enableHooks: plan.enableWorktreeHooks === true}, actor, delegation, {dualCandidate});
+          enableHooks: plan.enableWorktreeHooks === true}, actor, delegation);
       } catch (error) {
         if (error.status === undefined) throw error;
         const {status, ...details} = error;
@@ -150,20 +152,22 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCan
 }
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
-export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
+export async function runIssueTask(issue, filename, {coordinationOnly = false} = {}) {
   const profilePath = await realpath(filename);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
   const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,
-    profileDigest: projectDigest(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot)};
+    profileDigest: projectDigest(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot),
+    ...(coordinationOnly && {coordinationOnly: true})};
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
   let native;
   try {
     const client = new Client({connection});
     const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project);
+    const store = managed && await projectStorePath();
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
       console.log(JSON.stringify(await handle.result()));
@@ -173,7 +177,8 @@ export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, dualCandidate),
+      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
+        ...issueContinuationActivities({request, runId, client, filename: store, address}) },
     });
     await worker.runUntil(async () => {
       let recheck = resumed;
@@ -188,7 +193,7 @@ export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
           recheck = false;
         }
         if (childRunId) {
-          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId});
+          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId});
           break;
         }
         await delay(1000);

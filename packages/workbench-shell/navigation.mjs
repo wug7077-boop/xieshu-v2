@@ -49,6 +49,11 @@ export const entries = {
     label: '任务对话',
     path: '<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/>',
   },
+  observer: {
+    href: '/xieshu/observer/',
+    label: '观察者情报',
+    path: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+  },
   ci: {
     href: '/xieshu/ci/',
     label: 'CI 全景',

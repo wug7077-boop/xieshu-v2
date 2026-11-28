@@ -90,6 +90,7 @@ const phaseNames = {
   "integration-blocked": "整合待核对",
   "needs-attention": "发布待处理",
   "discovering-candidate": "等待候选",
+  "awaiting-review": "等待独立审查",
   publishing: "发布候选",
   "checking-ci": "等待 CI",
   "awaiting-approval": "等待批准",

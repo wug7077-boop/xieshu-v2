@@ -98,6 +98,22 @@ function sessionIdFrom(dispatch) {
     : undefined;
 }
 
+function dispatchSender(dispatch) {
+  const handle = dispatch.assignee_handle ?? dispatch.assigneeHandle;
+  const paneKey = dispatch.assignee_pane_key ?? dispatch.assigneePaneKey;
+  return {...(handle && {handle}), ...(paneKey && {paneKey})};
+}
+
+// Earlier delegation receipts have no sender snapshot. Re-read only the original dispatch.
+export async function readOrcaWorkerSender({assignee, target, agent}, run = command) {
+  const {result: {dispatch}} = await orca(run, ['orchestration', 'dispatch-show', '--task', assignee.taskId, '--full']);
+  assert(dispatchIdFromDispatch(dispatch) === assignee.dispatchId && runIdFromDispatch(dispatch) === assignee.runId &&
+    taskIdFromDispatch(dispatch) === assignee.taskId, '原 Worker 发送身份的 Run、Task 或 Dispatch 不符');
+  const sessionId = sessionIdFrom(dispatch) ?? await terminalSession({target, agent, allowTerminal: true}, dispatch, run);
+  assert(sessionId?.toLowerCase() === assignee.sessionId.toLowerCase(), '原 Worker 发送会话已变化');
+  return dispatchSender(dispatch);
+}
+
 async function terminalSession(intent, dispatch, run) {
   const pane = dispatch?.assignee_pane_key ?? dispatch?.assigneePaneKey;
   if (!intent.allowTerminal || typeof pane !== 'string') return undefined;
@@ -253,12 +269,14 @@ export async function observeOrcaWorker(intent, receipt = {}, run = command) {
       }
     }
   }
-  if (journalEvidence && boundToTarget) return {runId, taskId, dispatchId, sessionId, worktreeId: intent.target.id};
+  const sender = intent.coordinator ? dispatchSender(dispatch) : undefined;
+  const assignment = {runId, taskId, dispatchId, worktreeId: intent.target.id, ...(sender && {sender})};
+  if (journalEvidence && boundToTarget) return {...assignment, sessionId};
 
   const durableIds = mergeIds(ids, {runId, taskId, dispatchId}, 'task-list/dispatch-show');
   const durableSessionId = await verifyDurableDelivery(intent, durableIds, dispatch, run);
   const confirmedSessionId = sessionId ?? durableSessionId;
   assert(typeof confirmedSessionId === 'string' && sessionIdFormat.test(confirmedSessionId),
     '缺少可核实的原 assignee session ID，待核对');
-  return {runId, taskId, dispatchId, sessionId: confirmedSessionId, worktreeId: intent.target.id};
+  return {...assignment, sessionId: confirmedSessionId};
 }
