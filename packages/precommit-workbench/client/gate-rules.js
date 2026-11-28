@@ -15,6 +15,7 @@ const phaseNames = Object.freeze({
   'awaiting-worktree-plan': '等待核对建树计划',
   launching: '正在创建工单工作树',
   'awaiting-worktree-reconciliation': '等待核对原建树回执',
+  'awaiting-task-conversation': '等待接入任务对话',
   delivering: '已启动交付工作流',
   'collecting-candidates': '收集切片候选',
   'ready-for-integration': '待整合',

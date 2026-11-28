@@ -54,6 +54,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   function pinIntake(reservation, request) {
     const policy = reservation.managed.pathPolicy;
     return {...reservation, intakeRequest: {...request,
+      ...(!request.coordinationOnly && {bindTaskConversation: true}),
       ...(policy && {pathPolicyDigest: policy.digest, pathMode: policy.mode})}};
   }
 

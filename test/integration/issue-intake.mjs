@@ -23,6 +23,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-intake-'));
 const control = fileURLToPath(new URL('../../', import.meta.url));
 const processes = new Set();
 const repository = 'example/intake-trial';
+const blockConversation = process.env.XIESHU_TASK_CONVERSATION_TRIAL === 'blocked';
 let connection;
 let passed = false;
 
@@ -457,6 +458,8 @@ async function trial() {
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
     TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim(),
+    XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
+    XIESHU_COMMUNICATION_API: 'http://127.0.0.1:4330',
     ...(managed && {XIESHU_PROJECT_STATE: registry}) };
   const launch = (issue, log) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile], { cwd: control, env }, log);
   async function project(log, ...args) {
@@ -550,7 +553,22 @@ async function trial() {
     await writeFile(profile, JSON.stringify({...priorProfile, issueAdmission: 'required'}));
   }
   await rm(path.join(root, 'hold-response'));
+  if (blockConversation) await writeFile(env.XIESHU_COMMUNICATION_HOME, 'credential directory is blocked');
   const restarted = launch(17, 'restarted.log');
+  if (blockConversation) {
+    const intake = client.workflow.getHandle(attached[0].registration);
+    const blocked = await until('the task conversation awaiting recovery', async () => {
+      const state = await intake.query('issueStatus').catch(() => null);
+      return state?.phase === 'awaiting-task-conversation' && state;
+    });
+    assert.match(blocked.reason, /EEXIST|ENOTDIR/);
+    assert.equal((await executions(client)).some(run => run.type === 'autoSinglePr'), false);
+    const store = openProjectStore(registry, {readOnly: true});
+    try { assert.equal(store.communicationThread(attached[0].workflowId), null); }
+    finally { store.close(); }
+    await rm(env.XIESHU_COMMUNICATION_HOME);
+    await intake.signal('recheckIssueWorktree');
+  }
   // A missed heartbeat expires the single-attempt launch after the owning Worker dies.
   const child = await until('the bound single-PR Workflow', async () => (await executions(client)).find(run => run.type === 'autoSinglePr'));
   const handle = client.workflow.getHandle(child.id, child.runId);
@@ -574,6 +592,26 @@ async function trial() {
   assert.equal(input.baseSha, initialHead);
   assert.equal(input.workspaceIdentity, ref.worktree.identity.key);
   assert.equal(input.sessionId, ref.launch.outcome.sessionId);
+  if (managed) {
+    const {communicationService} = await import('../../src/control/communication.mjs');
+    const {authenticate, machineCredential} = await import('../../src/control/communication-access.mjs');
+    const store = openProjectStore(registry, {readOnly: true});
+    try {
+      const service = communicationService(store);
+      const [thread] = service.threads({repository});
+      assert.equal(thread.threadId, child.id);
+      assert.equal(thread.sessionId, input.sessionId);
+      const {token} = machineCredential('agent', input.sessionId, env);
+      const grant = authenticate({authorization: 'Bearer ' + token, 'x-xieshu-session': input.sessionId},
+        key => store.communicationGrant(key));
+      assert.deepEqual(grant.scopes, [{repository, threadId: child.id}]);
+      const {events} = service.view(child.id);
+      assert.equal(events.length, 1);
+      assert.equal(events[0].actor.role, 'control');
+      assert.match(events[0].message.text, /任务对话已接入/);
+      await json('task-conversation.json', {thread, event: events[0], recoveredAfterBlocking: blockConversation});
+    } finally { store.close(); }
+  }
   const after = await executions(client);
   assert.equal(after.filter(run => run.type === 'autoSinglePr').length, 1);
   const registration = before.find(run => run.id === startEvent.workflowExecutionStartedEventAttributes.parentWorkflowExecution?.workflowId);

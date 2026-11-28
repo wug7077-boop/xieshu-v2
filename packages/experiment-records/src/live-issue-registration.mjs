@@ -6,9 +6,10 @@ const activities = new Map([
   ['planIssueWorkspace', '核对工单与建树计划'],
   ['launchIssueWorkspace', '创建工单工作树'],
   ['recoverIssueWorkspace', '核对原建树回执'],
+  ['attachIssueConversation', '接入任务对话'],
 ]);
 export const intakePhases = new Set([
-  'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'delivering',
+  'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation', 'delivering',
 ]);
 
 // Resource event numbers are scoped to the repository's SQLite ledger.
@@ -63,7 +64,8 @@ export function registrationEvents(history, input, decode) {
       const fields = { activity: name, scheduledEventId: Number(end.scheduledEventId),
         ...(name !== 'planIssueWorkspace' && writerFields(result)) };
       if (!completed || result?.status === 'pending') {
-        fields.phase = name === 'planIssueWorkspace' ? 'awaiting-worktree-plan' : 'awaiting-worktree-reconciliation';
+        fields.phase = name === 'attachIssueConversation' ? 'awaiting-task-conversation'
+          : name === 'planIssueWorkspace' ? 'awaiting-worktree-plan' : 'awaiting-worktree-reconciliation';
         const reasons = {
           'worktree-held': '该工作树已有写入者，原登记等待核对。',
           'physical-worktree-held': '同一物理工作树已由另一身份持有，原登记等待核对。',
@@ -71,8 +73,8 @@ export function registrationEvents(history, input, decode) {
           'session-location-unavailable': '暂时无法核对会话挂接位置，原登记等待核对。',
           'existing-session-attached': '工作树已有挂接的会话，原登记等待核对。',
         };
-        const why = Object.hasOwn(reasons, fields.writerReason)
-          ? reasons[fields.writerReason] : '本次操作未确认，原登记保留，等待核对。';
+        const why = name === 'attachIssueConversation' ? '任务对话未接入，沿原派发回执续办。'
+          : reasons[fields.writerReason] ?? '本次操作未确认，原登记保留，等待核对。';
         add(event, activities.get(name), '需核对', why, fields, 'completed');
       } else {
         add(event, activities.get(name), '已返回', '登记步骤已返回，当前记录可从原 Run 回读。', fields, 'completed');

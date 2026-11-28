@@ -1,10 +1,10 @@
 import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
 import { issueContinuation } from './issue-continuation';
 
-type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true };
+type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true; bindTaskConversation?: true };
 type Plan = { operationId: string };
 type Bound = {
-  input: { workflowId: string; workspaceIdentity: string; branch: string };
+  input: { workflowId: string; workspaceIdentity: string; branch: string; sessionId: string };
   receipt: object;
 };
 type Observation = { status: 'bound'; binding: Bound } | { status: 'pending'; reason: string; writer?: object; nativeOperationId?: string };
@@ -13,10 +13,11 @@ type Activities = {
   planIssueWorkspace(request: Intake): Promise<Plan>;
   launchIssueWorkspace(plan: Plan): Promise<Observation>;
   recoverIssueWorkspace(plan: Plan, nativeOperationId?: string): Promise<Observation>;
+  attachIssueConversation(input: Pick<Bound['input'], 'workflowId' | 'sessionId'>): Promise<void>;
   delegateIssueWork(binding: Bound['input'], command: Delegation, plan: Plan): Promise<object>;
 };
 type Status = {
-  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'delivering' | 'coordinating';
+  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'awaiting-task-conversation' | 'delivering' | 'coordinating';
   workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object; writer?: object;
 };
 const reads = proxyActivities<Activities>({ startToCloseTimeout: '5 minutes', retry: {maximumAttempts: 3} });
@@ -73,6 +74,20 @@ export async function issueTaskIntake(request: Intake) {
   }
 
   const { input, receipt } = observation.binding;
+  if (request.bindTaskConversation) {
+    for (;;) {
+      const checked = rechecks;
+      try {
+        await reads.attachIssueConversation({workflowId: input.workflowId, sessionId: input.sessionId});
+        break;
+      } catch (error) {
+        const cause = error instanceof Error ? error.cause : undefined;
+        const reason = cause instanceof Error ? cause.message : '任务对话接入未确认';
+        state = { ...state, phase: 'awaiting-task-conversation', reason };
+        await condition(() => rechecks > checked);
+      }
+    }
+  }
   const child = await startChild('autoSinglePr', {
     workflowId: request.workflowId,
     workflowIdReusePolicy: 'REJECT_DUPLICATE',
