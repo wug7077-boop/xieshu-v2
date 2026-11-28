@@ -101,7 +101,7 @@ async function setIssueDisplayName(plan, tree, run) {
   return {tree: naming.status === 'confirmed' ? {...tree, displayName: naming.displayName} : tree, naming};
 }
 
-async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
+async function prepareClaimedIssueTree(plan, recover, run, mountHooks, noteNaming) {
   let tree, observedHead, naming;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
@@ -114,6 +114,8 @@ async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
     observedHead = result.worktree?.head;
     tree = await initialTree(plan, result.worktree, run);
     ({tree, naming} = await setIssueDisplayName(plan, tree, run));
+    // 命名结果在建树后立即交给控制端落库：之后的启动待核对或进程中断都不会丢掉这次尝试。
+    await noteNaming?.(tree, naming);
   }
   const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
   const target = await writerWorkspace(project, tree.identity.key, run);
@@ -134,13 +136,13 @@ async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
 }
 
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
-export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, mountHooks } = {}) {
+export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, mountHooks, noteNaming } = {}) {
   let observedOperationId = nativeOperationId;
   try {
     const agent = configuredAgent();
     const repo = await sourceRepo(plan.repository, run, plan.repoId);
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, mountHooks);
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, mountHooks, noteNaming);
     // Persisted plans from before writer claims used one native create-and-launch operation.
     check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run);

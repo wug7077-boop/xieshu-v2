@@ -247,13 +247,19 @@ test('四个建树入口的命名记录：开工回执、Worker 角色、主题�
   const request = { issueTitle: TITLE };
   const receipt = naming => ({ result: { worktree: { identity: { key: 'wt2:intake' }, id: 'repo-1::/w', path: '/w',
     branch: 'refs/heads/xieshu/' + thread(117), displayName: thread(117) }, naming } });
-  const intake = saveIssueTreeNaming(store, request, plan, receipt({ status: 'pending', reason: 'orca-timeout', attempted: true }));
+  const intake = saveIssueTreeNaming(store, request, plan, receipt({ status: 'pending', reason: 'orca-timeout', attempted: true,
+    detail: 'Orca 显示名操作超时' }));
   assert.deepEqual([intake.state, intake.reason, intake.plannedName, intake.title], ['pending', 'orca-timeout', '#117 ' + TITLE, TITLE]);
-  // 续办与回读不带命名结果：按 Orca 现值推导，不写入。
+  // 续办与回读不带命名结果：按 Orca 现值推导，不写入；仍是初始名称时沿用已记下的待补原因。
   const resumed = saveIssueTreeNaming(store, request, plan, receipt(undefined));
-  assert.deepEqual([resumed.state, resumed.reason, resumed.observedName], ['pending', 'not-applied', thread(117)]);
+  assert.deepEqual([resumed.state, resumed.reason, resumed.observedName, resumed.detail, resumed.attempts],
+    ['pending', 'orca-timeout', thread(117), 'Orca 显示名操作超时', 1]);
   saveIssueTreeNaming(store, request, plan, { result: { worktree: { ...receipt(null).result.worktree, displayName: plan.displayName } } });
   assert.equal(store.worktreeName(REPOSITORY, 'wt2:intake').state, 'confirmed');
+  // 已确认的树后来被改回初始名称：上次不是待补，按现值记为尚未应用。
+  saveIssueTreeNaming(store, request, plan, receipt(undefined));
+  assert.deepEqual([store.worktreeName(REPOSITORY, 'wt2:intake').state, store.worktreeName(REPOSITORY, 'wt2:intake').reason,
+    store.worktreeName(REPOSITORY, 'wt2:intake').detail], ['pending', 'not-applied', null]);
   saveIssueTreeNaming(store, request, plan, { result: { worktree: { ...receipt(null).result.worktree, displayName: '#117 手工命名' } } });
   assert.deepEqual([store.worktreeName(REPOSITORY, 'wt2:intake').state, store.worktreeName(REPOSITORY, 'wt2:intake').reason],
     ['preserved', 'manual-name']);

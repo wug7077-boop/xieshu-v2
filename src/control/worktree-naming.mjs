@@ -52,7 +52,9 @@ export function recordNamingResult(store, base, result, { at = now() } = {}) {
   const current = result.displayName ?? null;
   const outcome = result.status !== 'observed' ? result : !plannedName ? { status: 'pending', reason: 'no-planned-name' }
     : current === plannedName ? { status: 'confirmed', reason: 'already-set' }
-    : !current || current === base.initialName ? { status: 'pending', reason: 'not-applied' }
+    // 回读仍是初始名称：回读不给出新的原因，沿用上次记下的待补原因。
+    : !current || current === base.initialName ? { status: 'pending', reason: previous?.state === 'pending' ? previous.reason : 'not-applied',
+      detail: previous?.state === 'pending' ? previous.detail : null }
     : { status: 'preserved', reason: 'manual-name' };
   const confirmed = outcome.status === 'confirmed';
   return saveWorktreeName(store, { ...base, plannedName,

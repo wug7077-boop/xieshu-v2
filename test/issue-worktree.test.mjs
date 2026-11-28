@@ -271,7 +271,7 @@ async function claimedTree(t, { hooks = false } = {}) {
   const plain = await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos});
   const plan = await planIssueWorktree({...input, ...(hooks && {enableWorktreeHooks: true})}, {run: (program, args, cwd) =>
     program === 'git' ? git(args, cwd) : repos});
-  const state = {rejectSet: false, silentSet: false, failShows: 0};
+  const state = {rejectSet: false, silentSet: false, failShows: 0, failList: false};
   const events = [];
   let tree;
   const run = async (program, args, cwd) => {
@@ -295,7 +295,10 @@ async function claimedTree(t, { hooks = false } = {}) {
       if (!state.silentSet) tree = {...tree, displayName: args[args.indexOf('--display-name') + 1]};
       return JSON.stringify({ok: true, result: {worktree: tree}});
     }
-    if (group === 'agent' && action === 'list') return JSON.stringify({ok: true, result: {agents: []}});
+    if (group === 'agent' && action === 'list') {
+      if (state.failList) throw new Error('Orca 会话列表不可用');
+      return JSON.stringify({ok: true, result: {agents: []}});
+    }
     if (group === 'agent' && action === 'launch') return JSON.stringify({ok: true, result: {worktreeId: tree.id,
       outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'}}});
     throw new Error('unexpected command ' + args.join(' '));
@@ -341,4 +344,16 @@ test('#123 AC5: Orca 拒绝、回读超时或写入后回读不明时显示名�
       assert.match(warn.mock.calls[0].arguments[0], new RegExp(`^\\[${f.plan.workflowId}\\] Orca 工作树显示名待补 ${reason} `));
     });
   }
+});
+
+test('#123 AC5: 命名结果在建树后立即交给控制端落库，早于执行会话启动；启动待核对时这次尝试也不丢', async t => {
+  const f = await claimedTree(t);
+  [f.state.rejectSet, f.state.failList] = [true, true];
+  const warn = t.mock.method(console, 'warn', () => {});
+  const noted = [];
+  await assert.rejects(prepareIssueWorktree(f.plan, {run: f.run, noteNaming: async (tree, naming) => {
+    noted.push([tree.identity.key, naming.status, naming.reason, naming.attempted, f.events.includes('launch')]);
+  }}), /工作树写入权待核对/);
+  assert.deepEqual(noted, [['wt2:local:tree14', 'pending', 'orca-rejected', true, false]]);
+  assert.equal(warn.mock.callCount(), 1);
 });
