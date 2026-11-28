@@ -16,6 +16,8 @@ const stages = {open: '待答复', saved: '答复已保存', read: '任务主 Ag
 const reasons = {withdrawn: '任务主 Agent 撤回了请求', replaced: '请求已被新请求替换', 'target-invalid': '请求固定的正式记录已失效'};
 const referenceStates = {current: '当前生效', superseded: '已被取代', missing: '记录已不存在'};
 const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
+const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
+const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 let service;
 let threads = [];
 let view;
@@ -48,6 +50,7 @@ const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false})
 function whoOf(actor) {
   if (actor.role === 'source') return '登记来源 · ' + actor.principal;
   if (actor.role === 'agent') return '任务主 Agent';
+  if (actor.role === 'worker') return 'Worker 进展';
   return actor.role === 'control' ? '控制端' : actor.entry === 'workbench' ? '用户 · 工作台' : '用户 · 主会话';
 }
 
@@ -191,7 +194,8 @@ function deliveryLink({kind, url}) {
 }
 
 function renderEvent(event, requests, references, latestDraftSequence) {
-  const item = element('li', 'event ' + (event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
+  const internal = event.type === 'worker.reported' || event.type === 'worker.received';
+  const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
   const head = element('div', 'event-h');
   head.append(element('span', 'who', whoOf(event.actor)), element('span', 'seq', '#' + event.sequence),
@@ -199,14 +203,34 @@ function renderEvent(event, requests, references, latestDraftSequence) {
   item.append(head);
   const requestId = (event.request ?? event.resolution ?? event.closure)?.requestId;
   const request = requestId && requests.find(item => item.requestId === requestId);
+  if (event.notice) item.append(note([noticeLabels[event.notice.reason], pointer(event.notice.reportSequence, '原报告')]));
   if (event.type === 'draft.submitted') {
     item.append(renderDraft(event, event.sequence === latestDraftSequence));
+  } else if (event.type === 'worker.reported') {
+    const {state, note: reportNote, delegationId, slot, outputs, candidate, source} = event.report;
+    item.append(note([
+      element('span', 'pill', workerStates[state]),
+      ...(slot ? ['候选 ' + slot] : []),
+      '委托 ' + delegationId,
+      'Worker 会话 ' + event.actor.session,
+    ]), element('p', 'text', reportNote));
+    const evidence = element('details', 'worker-evidence');
+    evidence.append(element('summary', '', '委托回执与产物'), element('p', '', '原生邮件 ' + source.messageId + ' · 派发 ' + source.dispatchId));
+    if (candidate) evidence.append(element('p', '', '候选 SHA ' + candidate.sha));
+    if (outputs.length) {
+      const artifacts = element('ul', 'options');
+      artifacts.append(...outputs.map(output => element('li', '', (output.label ?? output.kind) + ' · ' + output.reference)));
+      evidence.append(artifacts);
+    }
+    item.append(evidence);
+  } else if (event.type === 'worker.received') {
+    item.append(note([pointer(event.reception.reportSequence, '核收报告')]), element('p', 'text', event.reception.note));
   } else if (event.type === 'message.recorded') {
     if (event.message.delivery) item.append(element('h3', 'delivery-title', '交付结果'));
     item.append(element('p', 'text', event.message.text));
     // 没有回复对象也没有引用的普通消息下面不留说明行。
     const links = note([
-      ...(event.message.replyTo === null ? [] : [pointer(event.message.replyTo,
+      ...(event.notice || event.message.replyTo === null ? [] : [pointer(event.message.replyTo,
         event.message.draftItem ? '提议修改条目 ' + event.message.draftItem : '回复')]),
       ...event.message.references.map(reference => referenceLabel(reference, references)),
       ...(event.message.delivery?.receipts ?? []).map(deliveryLink),

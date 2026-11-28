@@ -1,6 +1,6 @@
 import { communicationSession } from '../agents/communication-session.mjs';
 import { fileURLToPath } from 'node:url';
-import { buildCommunicationContext } from '../domain/communication.mjs';
+import { buildCommunicationContext, projectCommunication } from '../domain/communication.mjs';
 import { formatHookOutput } from '../domain/clarification-hook.mjs';
 import { communicationClient } from './communication-http.mjs';
 import { finalText, transcriptReply } from './communication-transcript.mjs';
@@ -13,8 +13,12 @@ export async function deliverPending(client, session, { controlRoot = DEFAULT_CO
   const actor = { role:'agent', session };
   const thread = (await client.threads({session},actor)).threads[0];
   if (!thread || (threadId !== undefined && thread.threadId !== threadId)) return null;
+  if (thread.hasWorkerDelegations) {
+    // A temporary native read failure must not hold up user replies already in the ledger.
+    await client.collectWorkerReports(thread.threadId).catch(() => {});
+  }
   const { events, channel, openRequests } = await client.events(thread.threadId,thread.readSequence,actor);
-  const pending = events.filter(e => e.actor.role !== 'agent');
+  const {pending} = projectCommunication(events, {readSequence: thread.readSequence});
   const context = buildCommunicationContext({thread,channel,controlRoot,pending,openRequests});
   return {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context};
 }

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -183,11 +184,11 @@ function candidateFromFinalEntry(history) {
   const finalEntry = entries[assistantIndex];
   const finalText = typeof finalEntry.text === 'string' ? finalEntry.text.trimEnd() : '';
   const lastLine = finalText.split(/\r?\n/).at(-1)?.trim() ?? '';
-  const candidate = /^XIESHU_CANDIDATE ([^\s]+) ([a-f0-9]{40})$/.exec(lastLine);
+  const candidate = parseCandidateMarker(lastLine);
   if (!candidate) return null;
   return {
-    reportFor: candidate[1], sha: candidate[2],
-    reportId: finalEntry.messageId ?? finalEntry.id ?? `${history.orcaSessionId}#entry:${assistantIndex}:${candidate[2]}`,
+    ...candidate,
+    reportId: finalEntry.messageId ?? finalEntry.id ?? `${history.orcaSessionId}#entry:${assistantIndex}:${candidate.sha}`,
   };
 }
 

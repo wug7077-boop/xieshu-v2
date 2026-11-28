@@ -32,6 +32,10 @@ const usage = `沟通事件
   npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
   npm run project -- communication delegate <owner/repo> --issue <编号> < delegation.json
   npm run project -- communication delegations <owner/repo> --issue <编号>
+  npm run project -- communication collect-reports <owner/repo> --issue <编号> [--message-id <原生邮件 ID>]
+  npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
+  npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
+  npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> < notice.json
   npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
                                  [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>]
                                  回执种类为 merge 或 deployment
@@ -43,6 +47,7 @@ const usage = `沟通事件
 
 const options = {
   help: { type: 'boolean' }, issue: { type: 'string' }, task: { type: 'string' }, session: { type: 'string' },
+  'message-id': {type: 'string'}, delegation: {type: 'string'},
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
@@ -155,7 +160,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     task: values.task,
   });
   const binding = action === 'bind';
-  const reader = action === 'decision' && values.role === 'reader';
+  const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
   const session = binding ? values.session : reader ? undefined : await communicationSession(env);
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
   const role = reader ? 'reader' : !binding && session ? 'agent' : 'operator';
@@ -177,6 +182,19 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     case 'delegations':
       if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');
       return action === 'delegate' ? client.delegate(threadId, JSON.parse(await readStdin())) : client.delegations(threadId);
+    case 'worker-reports':
+      if (!subject.issue) throw new Error('Worker 报告须按 --issue 回读');
+      return client.workerReports(threadId, values.delegation);
+    case 'collect-reports':
+    case 'receive-report':
+    case 'notify-report': {
+      if (!subject.issue || role !== 'agent') throw new Error('Worker 收件、核收和通知须由本单原主会话用 --issue 办理');
+      if (action === 'collect-reports') return client.collectWorkerReports(threadId, {messageId: values['message-id']});
+      const sequence = integer(values.sequence, '报告序号（--sequence）');
+      return action === 'receive-report'
+        ? client.receiveWorkerReport(threadId, sequence, {note: await textOf(values.text, '--text', '核收说明')})
+        : client.notifyWorkerReport(threadId, sequence, JSON.parse(await readStdin()));
+    }
     case 'bind':
       return client.bind({ repository: subject.repository, issue: subject.issue ?? undefined, task: subject.task ?? undefined,
         session: agent().session });

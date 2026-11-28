@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   COMMUNICATION_SCHEMA_VERSION,
   communicationError,
@@ -15,7 +15,9 @@ import {
   validateDecisionKey,
   validateOperationKey,
 } from '../domain/communication.mjs';
+import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
 import { operatorInteractionChannel } from './flow-plugins.mjs';
+import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 
 // 正式记录须属于线程所在仓库。调查决定在批准前仍是待办，工单定稿以该工单当前生效的批准决定为准。
 function referenceState(store, repository, reference) {
@@ -40,6 +42,8 @@ function payloadOf(event) {
   if (event.type === 'message.recorded') return { message: event.message };
   if (event.type === 'input.requested') return { request: event.request };
   if (event.type === 'input.resolved') return { resolution: event.resolution };
+  if (event.type === 'worker.reported') return { report: event.report };
+  if (event.type === 'worker.received') return { reception: event.reception };
   return { closure: event.closure };
 }
 // content 只用于同键重试的内容比对，不随事件返回。
@@ -47,7 +51,7 @@ const publicEvent = ({ content, ...event }) => event;
 const openRequestsOf = requests => requests.filter(request => request.state === 'open');
 
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
-export function communicationService(store, { now = () => new Date().toISOString(), storePath } = {}) {
+export function communicationService(store, { now = () => new Date().toISOString(), storePath, run } = {}) {
   const channel = () => operatorInteractionChannel(store);
 
   function registered(repository) {
@@ -114,7 +118,7 @@ export function communicationService(store, { now = () => new Date().toISOString
 
   function receipt(event, duplicate = false) {
     return { threadId: event.threadId, eventId: event.eventId, sequence: event.sequence, type: event.type, at: event.at,
-      operationKey: event.operationKey, actor: event.actor, duplicate, ...payloadOf(event) };
+      operationKey: event.operationKey, actor: event.actor, duplicate, ...payloadOf(event), ...(event.notice && {notice: event.notice}) };
   }
 
   function append(thread, type, operationKey, actor, content, payload) {
@@ -140,7 +144,35 @@ export function communicationService(store, { now = () => new Date().toISOString
     const events = store.communicationEvents(thread.threadId);
     const { requests, lastSequence, pending } = projectCommunication(events, { readSequence: thread.readSequence });
     return { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt,
-      openRequests: openRequestsOf(requests).length, unread: pending.length };
+      openRequests: openRequestsOf(requests).length, unread: pending.length,
+      ...(reportDelegations(store, thread).length > 0 && {hasWorkerDelegations: true}) };
+  }
+
+  function reportAt(thread, sequence) {
+    const event = store.communicationEvent(thread.threadId, sequence);
+    if (event?.type !== 'worker.reported') throw communicationError(404, 'worker-report-not-found', '报告不属于本工单');
+    return event;
+  }
+
+  function recordWorkerReport(threadId, delegation, report, mail) {
+    const {operationId, scope, owner, assignee, slot, round} = delegation;
+    return store.transaction(() => {
+      const thread = threadFor(threadId);
+      if (!reportDelegations(store, thread).some(record => sameReportAssignment(record, delegation))) {
+        throw communicationError(403, 'report-owner-mismatch', '原委托归属已变化，请核对原回执');
+      }
+      const content = {delegationId: operationId, ...report};
+      const identity = report.key === undefined ? ['native', report] : ['ao', report.key];
+      const operationKey = 'worker-report-' + createHash('sha256').update(JSON.stringify([operationId, identity])).digest('hex');
+      const sender = {role: 'worker', session: assignee.sessionId};
+      const repeated = replay(thread, sender, operationKey, 'worker.reported', content);
+      if (repeated) return repeated;
+      const {runId, taskId, dispatchId, worktreeId} = assignee;
+      return receipt(append(thread, 'worker.reported', operationKey, sender, content, {report: {
+        ...content, owner, worktreeId, kind: scope.kind, baseSha: scope.baseSha, ...(slot && {slot, round}),
+        source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at},
+      }}));
+    });
   }
 
   function referenceIndex(repository, events) {
@@ -250,6 +282,79 @@ export function communicationService(store, { now = () => new Date().toISOString
       return { thread, channel: channel(), decisionKey,
         request: request ? { ...request, stage: requestStage(request, thread.readSequence) } : null,
         reply: answerEvent ? publicEvent(answerEvent) : null };
+    },
+
+    collectWorkerReports(threadId, input, actor) {
+      const thread = threadFor(threadId);
+      agentFor(thread, actor);
+      if (!thread.issue) throw communicationError(404, 'issue-required', '只有普通工单有 Worker 报告');
+      onlyFields(input, ['messageId'], 'Worker 收件');
+      if (input.messageId !== undefined) {
+        const messageId = validateOperationKey(input.messageId);
+        const existing = store.communicationEvents(threadId).some(event => event.report?.source?.messageId === messageId);
+        if (existing) return {received: 0, duplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
+      }
+      return collectIssueWorkerMail(store, thread, input,
+        (delegation, report, mail) => recordWorkerReport(threadId, delegation, report, mail), run);
+    },
+
+    workerReports(threadId, delegationId, actor) {
+      const thread = threadFor(threadId);
+      readAs(thread, actor);
+      if (delegationId !== undefined) validateOperationKey(delegationId);
+      const events = store.communicationEvents(threadId);
+      const receptions = new Map(events.filter(event => event.type === 'worker.received')
+        .map(event => [event.reception.reportSequence, publicEvent(event)]));
+      const notices = new Map();
+      for (const event of events) {
+        if (!event.notice) continue;
+        const related = notices.get(event.notice.reportSequence) ?? [];
+        related.push(publicEvent(event));
+        notices.set(event.notice.reportSequence, related);
+      }
+      const reports = events.filter(event => event.type === 'worker.reported' &&
+        (delegationId === undefined || event.report.delegationId === delegationId)).map(event => ({
+        ...publicEvent(event), received: receptions.get(event.sequence) ?? null, notices: notices.get(event.sequence) ?? [],
+      }));
+      return {threadId, reports};
+    },
+
+    receiveWorkerReport(threadId, sequence, input, actor) {
+      const content = normalizeWorkerReceipt(input);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        const report = reportAt(thread, sequence);
+        const receiver = {role: 'agent', session: thread.sessionId};
+        const operationKey = 'worker-received-' + report.eventId;
+        return replay(thread, receiver, operationKey, 'worker.received', content) ??
+          receipt(append(thread, 'worker.received', operationKey, receiver, content, {
+            reception: {reportSequence: sequence, ...content},
+          }));
+      });
+    },
+
+    notifyWorkerReport(threadId, sequence, input, actor) {
+      const content = normalizeWorkerNotice(input);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        const report = reportAt(thread, sequence);
+        const sender = {role: 'agent', session: thread.sessionId};
+        const {reason, request, message} = content;
+        const operationKey = reason === 'issue-ready' ? 'worker-notice-issue-ready' : `worker-notice-${reason}-${report.eventId}`;
+        const type = request ? 'input.requested' : 'message.recorded';
+        const repeated = replay(thread, sender, operationKey, type, content);
+        if (repeated) return repeated;
+        if (request && store.communicationEvents(threadId).some(event => event.request?.decisionKey === operationKey)) {
+          throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
+        }
+        const notice = {reason, reportSequence: sequence, channel: channel()};
+        const payload = request
+          ? {request: {requestId: randomUUID(), ...request, decisionKey: operationKey}}
+          : {message: {...message, replyTo: sequence}};
+        return receipt(append(thread, type, operationKey, sender, content, {...payload, notice}));
+      });
     },
 
     message(threadId, input, actor) {
