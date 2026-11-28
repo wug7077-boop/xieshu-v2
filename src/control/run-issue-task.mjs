@@ -19,6 +19,7 @@ import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { dispatchIssueDelegation } from './issue-delegation.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
+import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -108,6 +109,10 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
         mountHooks: (target, baseSha) => dispatchWorktreeHooks({ target, role: 'delivery', workflowId: plan.workflowId, baseSha,
           binding: pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) },
         { enabled: async () => plan.enableWorktreeHooks === true }) });
+      // 命名结果按原工作树身份和操作键落库，供工作台回读与补名续办；记录失败不影响开工。
+      if (receipt.result.worktree?.identity?.key) {
+        await withNamingStore(store => saveIssueTreeNaming(store, request, plan, receipt));
+      }
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
       if (projectDigest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
       const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest, request.pathMode);

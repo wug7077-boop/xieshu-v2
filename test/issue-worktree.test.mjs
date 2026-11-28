@@ -250,7 +250,8 @@ test('invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery
   assert.equal(state.launches.length, 0);
 });
 
-test('工作树钩子由控制端注入的回调装配：确认新树之后、执行会话启动之前', async t => {
+// 真实 Git 对象加 Orca 命令替身：显示名的拒绝、回读超时与写入不生效由 state 控制。
+async function claimedTree(t, { hooks = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'issue-worktree-hooks-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = path.join(root, 'repo');
@@ -267,13 +268,12 @@ test('工作树钩子由控制端注入的回调装配：确认新树之后、�
     : (await exec('git', args, {cwd})).stdout;
   const repos = JSON.stringify({ok: true, result: {repos: [{id: repo.id, kind: 'git', path: source,
     gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/acme/demo'}}]}});
-  const plan = await planIssueWorktree({...input, enableWorktreeHooks: true}, {run: (program, args, cwd) =>
+  const plain = await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos});
+  const plan = await planIssueWorktree({...input, ...(hooks && {enableWorktreeHooks: true})}, {run: (program, args, cwd) =>
     program === 'git' ? git(args, cwd) : repos});
-  assert.equal(plan.enableWorktreeHooks, true);
-  assert.equal((await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos}))
-    .enableWorktreeHooks, false);
-  let tree;
+  const state = {rejectSet: false, silentSet: false, failShows: 0};
   const events = [];
+  let tree;
   const run = async (program, args, cwd) => {
     if (program === 'git') return git(args, cwd);
     const [group, action] = args;
@@ -283,11 +283,16 @@ test('工作树钩子由控制端注入的回调装配：确认新树之后、�
       await exec('git', ['worktree', 'add', '--quiet', '-b', plan.branch, treePath, plan.baseRef], {cwd: source});
       tree = {repoId: repo.id, projectId: 'github:' + plan.repository, linkedIssue: plan.issue, id: 'repo-1::' + treePath,
         identity: {key: 'wt2:local:tree14'}, path: treePath, branch: 'refs/heads/' + plan.branch, head: plan.baseSha,
-        baseRef: plan.baseRef, comment: 'xieshu-issue-intake ' + plan.operationId};
+        baseRef: plan.baseRef, comment: 'xieshu-issue-intake ' + plan.operationId, displayName: plan.workflowId};
       return JSON.stringify({ok: true, result: {worktree: tree}});
     }
-    if (group === 'worktree' && ['show', 'set'].includes(action)) {
-      tree = {...tree, ...(action === 'set' && {displayName: args[args.indexOf('--display-name') + 1]})};
+    if (group === 'worktree' && action === 'show') {
+      if (state.failShows-- > 0) throw Object.assign(new Error('Orca 回读超时'), {killed: true});
+      return JSON.stringify({ok: true, result: {worktree: tree}});
+    }
+    if (group === 'worktree' && action === 'set') {
+      if (state.rejectSet) throw new Error('Orca 拒绝修改显示名');
+      if (!state.silentSet) tree = {...tree, displayName: args[args.indexOf('--display-name') + 1]};
       return JSON.stringify({ok: true, result: {worktree: tree}});
     }
     if (group === 'agent' && action === 'list') return JSON.stringify({ok: true, result: {agents: []}});
@@ -295,17 +300,45 @@ test('工作树钩子由控制端注入的回调装配：确认新树之后、�
       outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'}}});
     throw new Error('unexpected command ' + args.join(' '));
   };
-  const receipt = await prepareIssueWorktree(plan, {run, mountHooks: async (target, baseSha) => {
-    events.push('mountHooks');
-    assert.equal(baseSha, plan.baseSha);
+  return {plan, plain, run, state, events, gitDir};
+}
+
+test('工作树钩子由控制端注入的回调装配：确认新树之后、执行会话启动之前', async t => {
+  const f = await claimedTree(t, {hooks: true});
+  assert.deepEqual([f.plan.enableWorktreeHooks, f.plain.enableWorktreeHooks], [true, false]);
+  const receipt = await prepareIssueWorktree(f.plan, {run: f.run, mountHooks: async (target, baseSha) => {
+    f.events.push('mountHooks');
+    assert.equal(baseSha, f.plan.baseSha);
     assert.equal(target.tree.identity.key, 'wt2:local:tree14');
-    assert.equal(target.resource.gitDir, gitDir);
-    assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
+    assert.equal(target.resource.gitDir, f.gitDir);
+    assert.equal(await access(path.join(f.gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
   }});
   assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
   // 装配紧跟在确认新树与工作区之后，先于读取执行会话与启动。
-  assert.ok(events.indexOf('mountHooks') > events.indexOf('worktree'));
-  assert.deepEqual(events.slice(-3), ['mountHooks', 'list', 'launch']);
+  assert.ok(f.events.indexOf('mountHooks') > f.events.indexOf('worktree'));
+  assert.deepEqual(f.events.slice(-3), ['mountHooks', 'list', 'launch']);
   // 执行层自身不装配钩子：回调是空操作时工作树保持原状。
-  assert.equal(await access(path.join(gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
+  assert.equal(await access(path.join(f.gitDir, 'xieshu-precommit')).then(() => true, () => false), false);
+  // AC1：新树按工单原题命名，回执带回 Orca 回读确认的命名结果。
+  assert.deepEqual([receipt.result.naming.status, receipt.result.naming.reason, receipt.result.worktree.displayName],
+    ['confirmed', 'orca-readback', '#14 Sparse input']);
+});
+
+test('#123 AC5: Orca 拒绝、回读超时或写入后回读不明时显示名记为待补，开工照常推进', async t => {
+  // 回读阶段就失败时没有发出写入，attempted 保持空。
+  for (const [flag, value, reason, attempted] of [['rejectSet', true, 'orca-rejected', true],
+    ['failShows', 1, 'orca-timeout', undefined], ['silentSet', true, 'receipt-unconfirmed', true]]) {
+    await t.test(reason, async t => {
+      const f = await claimedTree(t);
+      f.state[flag] = value;
+      const warn = t.mock.method(console, 'warn', () => {});
+      const receipt = await prepareIssueWorktree(f.plan, {run: f.run});
+      assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+      assert.deepEqual([receipt.result.naming.status, receipt.result.naming.reason, receipt.result.naming.attempted, receipt.result.worktree.displayName],
+        ['pending', reason, attempted, f.plan.workflowId]);
+      assert.deepEqual(f.events.slice(-2), ['list', 'launch']);
+      assert.equal(warn.mock.callCount(), 1);
+      assert.match(warn.mock.calls[0].arguments[0], new RegExp(`^\\[${f.plan.workflowId}\\] Orca 工作树显示名待补 ${reason} `));
+    });
+  }
 });

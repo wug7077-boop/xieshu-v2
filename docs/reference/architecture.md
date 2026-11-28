@@ -60,7 +60,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 所有受管仓库的新交付和手动写入权申请在原入口登记；暂停接单与登记共用事务。原登记保留清单摘要、CI 文件版本、Temporal 地址和 Workflow ID，接回时继续使用原绑定。退出前，控制端从 Temporal 读回在途或已收齐待发布的 Run，从仓库写入权数据库检查仍有效的占用。从源码导出的试验和未登记的旧项目沿用原入口。项目就绪与候选 CI 共用按 PR、分支和完整 SHA 找回检查的规则，项目管理调用和定期巡检属于控制端，各交付 Workflow 持有自己的步骤和决定。可单独装卸的 DSH 项目管理插件提供页面和受限命令入口，共用原登记与交付规则。
 
-从 Issue 开工时，流程插件 `orca-issue-display-name`（内置声明式目录，默认启用，全局作用域）控制是否在建树计划中记录基于登记标题的 Orca 显示名。启停状态保存在控制端共享 SQLite 登记中（`flow_plugins` 表），不依赖 DSH 宿主；`run-issue-task.mjs` 在 `planIssueWorkspace` 阶段读取该状态并固定到建树计划中，停用后对新开工工单立即生效且不影响在途或历史 Run 重放。当计划包含 `displayName` 时，Orca 适配器在新树通过身份与基准核对后按原生 identity 尝试设置显示名；命名超时或被拒绝时记录告警并继续派发，回执不明的续办仍按原操作核对。[流程插件目录](../../src/control/flow-plugins.mjs) · [建树适配器](../../src/agents/issue-worktree.mjs)
+协枢工作树的 Orca 显示名由流程插件 `orca-issue-display-name`（内置声明式目录，默认启用，全局作用域）控制，覆盖单工单交付树、Worker 委托树、澄清主题树和文档治理树四个建树入口。启停状态保存在控制端共享 SQLite 登记中（`flow_plugins` 表），不依赖 DSH 宿主；交付 CLI 在 `planIssueWorkspace` 阶段读取该状态并固定到建树计划，停用后四个入口的新建操作都跳过自动命名，不影响在途或历史 Run 重放。名称规则是纯函数：交付树用 `#编号 工单标题`，Worker 树用工单号加本次委托已确认的角色，澄清树用 `澄清 · 主题标题`，治理树用 `文档治理 · 基准分支 · 计划前缀`。新树通过身份与基准核对后，Orca 适配器按原生 identity 先回读现值，至多写入一次，再沿同一身份回读；回读的身份、建树标记或分支与原操作不符时不写入。超时、被拒绝或回读不到目标值都交回待补，不重发。每次结果按「仓库 + 原生身份 + 原操作键」记入登记库的 `worktree_names` 表，状态为已确认、待补、已跳过或保留原名并附原因；记录失败只告警，不阻塞开工或派工。计划名称在首次记录时固定，续办既有树只回读现值并归入原记录，不改名。用既有树做切片或整合时只在 `worktree_bindings` 表记下绑定，调查沿用调查决定中的工作树绑定，显示名不变。控制端 `worktree-inventory` 盘点同一 Orca 环境的全部工作树和目录工作区：协枢树按建树标记、分支形状、登记记录、写者声明和历史父子关系互证，父树已移除时从单树详情回读历史父子关系；其他树、主工作树与目录工作区沿用各自名称，证据不足的标为「来源待确认」。`worktree-name backfill` 默认只试算，加 `--apply` 才写入：只改来源已核实且仍沿用协枢初始名称的协枢树，没有角色证据的 Worker 树只用已核实的类别名，人工命名一律保留。`worktree-name retry <identity>` 按原身份续办一棵树，每次续办先核对 Orca 现值，已生效的回读结果确认完成。[命名规则](../../src/domain/worktree-naming.mjs) · [显示名适配器](../../src/agents/worktree-name.mjs) · [命名与绑定记录](../../src/control/worktree-naming.mjs) · [盘点与补名](../../src/control/worktree-inventory.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) · [建树适配器](../../src/agents/issue-worktree.mjs)
 
 ## DSH 插件装配
 
@@ -70,7 +70,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 工作台通过独立的 `deliveryRecords` 查询真实交付。该服务持有可选的 Temporal 只读连接，并读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。签收记录可在交付 Worker、Temporal 和 Orca 会话结束后回读。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../../README.md#试验可视化工作台)
 
-项目管理插件通过只读控制端命令从同一份项目登记取得仓库全名，并以同源 HTTP 接口供交付页筛选任务。交付页将名单与历史交付仓库合并，项目详情和管理操作沿用项目管理 API。流程插件管理由独立 DSH bundle `@xieshu-v2/flow-plugins` 提供，默认随主工作台 profile 装配并支持独立装卸，经受限控制端命令读写同一份共享 SQLite 中的流程插件启停状态，卸载时释放路由与导航且不改变已保存状态。[项目筛选接口](dsh-plugins.md#一个请求怎样走过工作台) · [流程插件装配](dsh-plugins.md#流程插件)
+项目管理插件通过只读控制端命令从同一份项目登记取得仓库全名，并以同源 HTTP 接口供交付页筛选任务。交付页将名单与历史交付仓库合并，项目详情和管理操作沿用项目管理 API。流程插件管理由独立 DSH bundle `@xieshu-v2/flow-plugins` 提供，默认随主工作台 profile 装配并支持独立装卸，经受限控制端命令读写同一份共享 SQLite 中的流程插件启停状态，卸载时释放路由与导航且不改变已保存状态。同一 bundle 的「工作树」页经只读控制端命令 `worktree-inventory` 盘点 Orca 环境，回读每棵树的显示名、归属、绑定和命名待补原因，不提供改名的写入口。[项目筛选接口](dsh-plugins.md#一个请求怎样走过工作台) · [流程插件装配](dsh-plugins.md#流程插件)
 
 任务对话由独立 DSH bundle `@xieshu-v2/communication` 提供，默认随主工作台 profile 装配并支持独立装卸。页面只经同源代理以工作台的用户入口接入控制端沟通接口（`communication serve`），不导入控制端实现，也不持有事件与绑定；接口、命令行和会话 Hook 在 DSH 宿主未启动时独立运行。[任务对话装配](dsh-plugins.md#任务对话)
 

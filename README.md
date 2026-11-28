@@ -10,7 +10,7 @@
 |---|---|
 | 真实交付 | 哪个任务、工作区和会话产生了这个候选？哪项检查覆盖它？谁批准了哪个 PR 的哪个 SHA？托管端最后确认了什么？ |
 | 产品迭代 | 用同一组场景运行两个已提交的产品版本，模式层、领域层或引擎层的哪一步最先不同？人和 agent 能否从同一记录核对输入、判断、输出与事件号？ |
-| 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于观察在途任务的等待状态，回看会话、候选、批准与合并证据。真实交付由操作员通过交付 CLI 执行。 |
+| 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于观察在途任务的等待状态，回看会话、候选、批准与合并证据。「工作树」用于回读 Orca 工作树的归属、绑定与命名待补状态。真实交付由操作员通过交付 CLI 执行。 |
 
 本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 保留业务规则、反例和既有任务。S12 已覆盖本机同一工作树的写入排他。父任务派发多个切片和 lead 更换按后续阶段分别验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/reference/architecture.md)
 
@@ -41,7 +41,7 @@ npm run task -- --issue 17 profiles/pilot.json
 
 将示例中的 17 替换为该仓库的开放 Issue。控制端核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。CLI 输出登记 ID 和交付任务 ID。保持命令运行以服务本单的 Worker。
 
-新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。设置失败时 CLI 记录告警并继续开工。
+新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](#工作树盘点与补名)。
 
 试点项目可在可信控制端的项目清单增加 `"issueAdmission": "required"`。新登记在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](docs/agents/issue-tracker.md#启用开工检查时的工单写法)。登记事件 #1 保存实际采用的工单版本和独立方案位置，Orca 首发简报引用同一版本。续办沿用原登记。
 
@@ -372,6 +372,23 @@ npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:
 已签收的任务来自当前版本的 `docs/history/*-signoff.json`。同一 Workflow 在列表中占一行，同一 Run 已有归档时优先使用签收证据。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](docs/history/claude-task-signoff.json)
 
 `npm run workbench -- --dump-config` 可核对当前 DSH profile 的组合结果。[插件装配与三层职责](docs/reference/architecture.md#dsh-插件装配)
+
+## 工作树盘点与补名
+
+「工作树」页盘点同一 Orca 环境的工作树与目录工作区，回答每棵树是谁建的、绑定到哪次切片、整合、调查或会话、显示名是否已生效。协枢树按建树标记、分支、登记记录、写者声明和历史父子关系互证；手动创建、外部导入、主工作树和目录工作区沿用各自名称。证据不足的树显示「来源待确认」并保留原名，名称形似工单号或仅关联 Issue 的其他树同样要先核实。
+
+```sh
+npm run workbench                                   # 主工作台，导航含「工作树」
+npm run workbench -- --profile flow-plugins         # 只启动流程插件、调查审批与工作树页
+npm run project -- worktree-inventory               # 只读盘点
+npm run project -- worktree-name backfill           # 存量补名试算，不改 Orca
+npm run project -- worktree-name backfill --apply   # 按试算结果补名并记录
+npm run project -- worktree-name retry <工作树 identity>
+```
+
+打开 <http://127.0.0.1:4328/xieshu/flow-plugins/worktrees>，按「协枢树」「来源待确认」或「命名待补」筛选，展开明细核对原生身份、建树标记与原操作键。页面只回读，不改显示名。
+
+补名只处理来源已核实且仍沿用协枢初始名称的协枢树，人工命名一律保留。父树已移除的 Worker 树按历史父子关系与写者声明核实，没有角色证据时只用「工单 #编号 · Worker」。每次续办先读 Orca 核对现值，已生效的回读结果确认完成；Orca 拒绝、超时或回读不明时记为待补并保留原因，沿原身份再次续办，不重发。`--apply` 和 `retry` 会改 Orca 显示名并写登记库，由操作员确认后执行。[命名规则与记录](docs/reference/architecture.md#项目接入和退出) · [页面装配](docs/reference/dsh-plugins.md#流程插件)
 
 ## 门禁诊断工作台
 
