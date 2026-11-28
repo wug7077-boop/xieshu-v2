@@ -24,6 +24,9 @@ if (args[0] === 'writer' && ['start','status','release'].includes(args[1])) {
 } else if (args[0] === '--slices') {
   const {runSlices} = await import('../src/control/run-slices.mjs');
   await runSlices(args.slice(1));
+} else if (args[0] === '--coordinate') {
+  if (args.length > 3) throw new Error('用法：npm run task -- --coordinate <编号> [项目清单]');
+  await runIssueTask(issueNumber(args[1]), args[2] ?? pilotFile, {coordinationOnly: true});
 } else if (args[0] === '--issue') {
   const issue = issueNumber(args[1]);
   if (args[2] === '--slices') {

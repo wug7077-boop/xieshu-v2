@@ -13,6 +13,7 @@ import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationCli
 import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
+import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { issueObserver } from './issue-observer.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
@@ -38,6 +39,12 @@ const usage = `沟通事件
   npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
   npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> [--observer-receipt <核对 ID>] < notice.json
   npm run project -- communication observations <owner/repo> --issue <编号>
+  npm run project -- communication continuation-register <owner/repo> --issue <编号> < plan.json
+  npm run project -- communication continuation-mode <owner/repo> --issue <编号> --mode active|paused|closed
+  npm run project -- communication continuation <owner/repo> --issue <编号> [--role operator]
+  npm run project -- communication continuation-claim <owner/repo> --issue <编号> --item <待办 ID>
+  npm run project -- communication continuation-result <owner/repo> --issue <编号> --item <待办 ID>
+                                 --operation-key <原认领键> --sequence <办理结果事件序号> --outcome completed|blocked
   npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
                                  [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>] [--observer-receipt <核对 ID>]
                                  回执种类为 merge 或 deployment
@@ -57,6 +64,7 @@ const options = {
   receipt: { type: 'string', multiple: true }, 'decision-key': { type: 'string' },
   role: { type:'string' }, sequence: { type:'string' }, 'observer-receipt': { type:'string' },
   after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
+  mode: { type: 'string' }, item: { type: 'string' }, outcome: { type: 'string' },
 };
 
 function integer(value, label, { zero = false } = {}) {
@@ -91,7 +99,7 @@ async function serve(values) {
   let listening;
   try {
     listening = await listenCommunication(communicationService(store, {storePath, observer}),
-      {port, delegations: issueDelegationClient(store)});
+      {port, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
   } catch (error) {
     await observer.close();
     store.close();
@@ -168,7 +176,9 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
   });
   const binding = action === 'bind';
   const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
-  const session = binding ? values.session : reader ? undefined : await communicationSession(env);
+  const operator = ['continuation-register', 'continuation-mode'].includes(action) ||
+    (action === 'continuation' && values.role === 'operator');
+  const session = binding ? values.session : reader || operator ? undefined : await communicationSession(env);
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
   const role = reader ? 'reader' : !binding && session ? 'agent' : 'operator';
   const credential = role === 'operator'
@@ -185,6 +195,29 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
   const { threadId } = subject;
 
   switch (action) {
+    case 'continuation': {
+      const status = await client.continuation(threadId);
+      if (role !== 'agent') return status;
+      const root = fileURLToPath(new URL('../../', import.meta.url)).replaceAll("'", "'\\''");
+      const prefix = `npm --prefix '${root}' run --silent project -- communication`;
+      const target = `${subject.repository} --issue ${subject.issue}`;
+      return { ...status, instructions: [
+        `${prefix} continuation-claim ${target} --item <待办 ID>`,
+        '已认领项沿原操作键和业务回执核对，勿重复办理。用户答复先 read、ack，回传时以 --reply-to 关联答复事件。',
+        `${prefix} message ${target} --operation-key <原认领键> --text <实际结果或具体阻塞>`,
+        `${prefix} continuation-result ${target} --item <待办 ID> --operation-key <原认领键> --sequence <结果事件序号> --outcome completed|blocked`,
+      ] };
+    }
+    case 'continuation-register':
+      return client.changeContinuation(threadId, 'register', JSON.parse(await readStdin()));
+    case 'continuation-mode':
+      return client.changeContinuation(threadId, 'mode', { mode: required(values.mode, '续办状态') });
+    case 'continuation-claim':
+      return client.changeContinuation(threadId, 'claim', { id: required(values.item, '待办 ID') });
+    case 'continuation-result':
+      return client.changeContinuation(threadId, 'result', { id: required(values.item, '待办 ID'),
+        operationKey: required(values['operation-key'], '原认领键'), sequence: integer(values.sequence, '结果事件序号'),
+        outcome: required(values.outcome, '办理结果') });
     case 'delegate':
     case 'delegations':
       if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');

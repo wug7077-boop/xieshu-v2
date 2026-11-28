@@ -72,6 +72,7 @@ type State = {
 };
 
 const query = defineQuery<State>('state');
+const continuationEvidence = defineQuery('continuationEvidence');
 const recheckIssueReview = defineSignal('recheckIssueReview');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
@@ -157,6 +158,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   const state: State = { phase: 'discovering-candidate', sha: null, pr: null, checkUrl: null, attempt: 0, feedback: null, mergeSha: null };
   let previousSha = input.baseSha;
   let currentReport: string | null = null;
+  let continuationCheck: Inspection['status'] | null = null;
   const blockedCandidates = new Set<string>();
   let approvalUsed = false;
   let publishedReviewWaiting = false;
@@ -164,6 +166,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let readback: Promise<FeedbackReceipt> | undefined;
   let publicationRead: Promise<PublicationRead | InitialPublicationRead | InitialPushRead> | undefined;
   let mergeRead: Promise<MergeRead> | undefined;
+
+  setHandler(continuationEvidence, () => ({
+    phase: state.phase, sha: state.sha, pr: state.pr, reportId: currentReport,
+    check: continuationCheck, checkUrl: state.checkUrl, blockedSha: state.pathGate?.sha,
+  }));
 
   function tracksPublishedReview() {
     return input.issue !== undefined && !input.sliceDelivery && patched('published-issue-review-v1');
@@ -519,6 +526,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         continue;
       }
       currentReport = candidate.reportId;
+      continuationCheck = null;
       state.sha = candidate.sha;
       state.attempt += 1;
       state.feedback = null;
@@ -592,6 +600,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.checkUrl = safeUrl(check.checkUrl);
       if (check.head !== state.sha || check.status === 'stale') { state.phase = 'reconciliation-required'; break; }
       if (!['pending', 'failed', 'passed'].includes(check.status)) { state.phase = 'reconciliation-required'; break; }
+      continuationCheck = check.status;
       if ((await refreshPublishedReview('checking-ci'))?.status === 'awaiting-review') {
         waitForPublishedReview();
         continue;

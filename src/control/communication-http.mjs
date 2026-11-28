@@ -58,7 +58,7 @@ function integerQuery(query, key, { min = 0 } = {}) {
 }
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
-export function createCommunicationServer(service, { delegations } = {}) {
+export function createCommunicationServer(service, { delegations, continuation } = {}) {
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -126,6 +126,16 @@ export function createCommunicationServer(service, { delegations } = {}) {
       if (!grant.scopes.some(s => !s.threadId || s.threadId === threadId)) denied();
       const binding = service.binding(threadId);
       if (!permits(grant,binding.repository,threadId) || (grant.role === 'agent' && binding.sessionId !== grant.session)) denied();
+      if (sub === 'continuation' && tail === undefined && continuation) {
+        onlyQuery(query, []);
+        if (!['operator', 'agent'].includes(grant.role) || entry) denied();
+        const actor = actorFor(grant, undefined, 'read');
+        if (requestId === undefined && read) return send(200, await continuation(binding, 'read', undefined, actor));
+        if (['register', 'mode', 'claim', 'result'].includes(requestId) && method === 'POST') {
+          return send(200, await continuation(binding, requestId, await readJson(req), actor));
+        }
+        throw methodNotAllowed(requestId === undefined ? 'GET, HEAD' : 'POST');
+      }
       if (sub === 'delegations' && requestId === undefined && delegations) {
         if (!read && method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
         if (grant.role !== 'agent') denied();
@@ -224,9 +234,9 @@ export function createCommunicationServer(service, { delegations } = {}) {
   });
 }
 
-export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', delegations } = {}) {
+export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', delegations, continuation } = {}) {
   if (!LOOPBACK_HOSTS.includes(host)) throw new Error('控制端沟通接口只监听本机回环地址');
-  const server = createCommunicationServer(service, { delegations });
+  const server = createCommunicationServer(service, { delegations, continuation });
   server.listen(port, host);
   await once(server, 'listening');
   return {
@@ -288,6 +298,8 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
       call('POST', thread(id) + `/worker-reports/${sequence}/notice`, {body, observerReceipt}),
     delegations: id => call('GET', thread(id) + '/delegations'),
     delegate: (id, body) => call('POST', thread(id) + '/delegations', { body, deadline: 195_000 }),
+    continuation: id => call('GET', thread(id) + '/continuation'),
+    changeContinuation: (id, action, body) => call('POST', thread(id) + '/continuation/' + action, { body, deadline: 50_000 }),
     observerInbox: id => call('GET', thread(id) + '/observer/inbox'),
     resumeObservation: (id, operationKey) => call('POST', thread(id) + '/observer/resume', {body: {operationKey}}),
     message: (id, body, actor, observerReceipt) => call('POST', thread(id) + '/messages', { body, actor, observerReceipt }),

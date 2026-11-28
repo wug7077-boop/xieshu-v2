@@ -34,13 +34,18 @@ export async function deliverPending(client, session, {controlRoot = DEFAULT_CON
     // A temporary native read failure must not hold up user replies already in the ledger.
     await client.collectWorkerReports(thread.threadId).catch(() => {});
   }
-  const { events, channel, openRequests } = await client.events(thread.threadId,thread.readSequence,actor);
+  const { events, channel, openRequests, continuationManaged } = await client.events(thread.threadId,thread.readSequence,actor);
   const {pending} = projectCommunication(events, {readSequence: thread.readSequence});
   const communication = buildCommunicationContext({thread,channel,controlRoot,pending,openRequests});
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
-  const context = [communication, observation && observerContext(thread, observation, controlRoot)].filter(Boolean).join('\n\n');
+  const managed = continuationManaged || Boolean(thread.continuation);
+  const root = "'" + controlRoot.replaceAll("'", "'\\''") + "'";
+  const continuation = managed &&
+    `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${root} run --silent project -- communication continuation ${thread.repository} --issue ${thread.issue}`;
+  const context = [communication, observation && observerContext(thread, observation, controlRoot), continuation].filter(Boolean).join('\n\n');
   return {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context,
+    ...(managed && {continuationManaged: true}),
     ...(observation && {observation})};
 }
 
@@ -118,7 +123,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       if (turn && !turn.stopped && completed) journal.stopped(turn.turn);
       const lastPending = delivery.pending.at(-1);
       const crossEntry = delivery.pending.some(e => e.actor.entry === 'workbench');
-      const wake = lastPending && !payload.stop_hook_active &&
+      const wake = lastPending && !delivery.continuationManaged && !payload.stop_hook_active &&
         (delivery.channel === 'workbench' || !turn?.human || crossEntry) && journal.claimWake(lastPending.eventId);
       return {delivery,output:wake ? {decision:'block',reason:delivery.context} : {}};
     }
