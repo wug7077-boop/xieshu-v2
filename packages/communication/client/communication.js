@@ -181,7 +181,8 @@ function renderInvestigation(event, requests) {
   };
   if (state === 'pending' && service?.channel === 'workbench') actions.append(submitButton('批准调查', true, decisionId, submit));
   else if (state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
-  else if (dispatch?.status !== 'delivered') actions.append(submitButton('核对派发状态', false, decisionId, submit));
+  // 核对派发只对已批准且尚未确认投递的决定开放；失效的预览从未派发。
+  else if (state === 'approved' && dispatch?.status !== 'delivered') actions.append(submitButton('核对派发状态', false, decisionId, submit));
   if (detailsPage) {
     const details = element('a', 'btn', '调查详情');
     details.href = detailsPage + '?repository=' + encodeURIComponent(repository) + '&decision=' + encodeURIComponent(decisionId);

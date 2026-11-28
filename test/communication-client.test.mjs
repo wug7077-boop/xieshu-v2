@@ -410,11 +410,12 @@ test('被拒绝的批准显示控制端给出的原因，失效的预览、管�
   assert.match(page.node('feedback').textContent, /提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。/);
   assert.equal(buttons('批准调查').length, 1);
 
-  // 同一决定换了预览：旧审批卡显示失效，不能再批准。
+  // 同一决定换了预览：旧审批卡显示失效，不能再批准，也没有派发可核对。
   options = { channel: 'workbench', status: 'stale' };
   await page.context.refresh();
   assert.match(card().textContent, /已失效.*不能再批准/s);
   assert.equal(buttons('批准调查').length, 0);
+  assert.equal(buttons('核对派发状态').length, 0);
   assert.match(timeline.textContent, /调查决定 recover-release-01 · 已失效 · recover/s);
 
   // 管控关闭：批准改在任务主 Agent 会话办理。
