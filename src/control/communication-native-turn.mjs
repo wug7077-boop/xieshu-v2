@@ -1,0 +1,102 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { credentialPath, digest } from './communication-access.mjs';
+import { promptBoundary } from './communication-transcript.mjs';
+import { workerPromptExclusion } from '../domain/clarification-hook.mjs';
+
+// A private lifecycle receipt associates Stop with its actual prompt across hook processes.
+// Store only identity, provenance and the accepted event position, never native prompt contents.
+export function nativeTurnStore(session, env, payload) {
+  const db = new DatabaseSync(credentialPath('agent',session,env) + '.turns.sqlite',{timeout:2000});
+  db.exec(`CREATE TABLE IF NOT EXISTS native_turns (
+    position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT, turn TEXT NOT NULL UNIQUE,
+    signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER, stopped INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS native_prompt_boundaries(turn TEXT PRIMARY KEY, file TEXT NOT NULL, floor INTEGER NOT NULL, fresh INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS native_overlapping_turns(turn TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS native_stop_wakes(native TEXT, event TEXT, PRIMARY KEY(native,event))`);
+  const native = typeof payload.session_id === 'string' ? payload.session_id : '';
+  const nativeTurn = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id : null;
+  const latest = () => db.prepare('SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native);
+  function submitted(prompt) {
+    const signature = digest(prompt);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = latest();
+      const supplied = payload.prompt_id || nativeTurn;
+      let external = supplied && digest(JSON.stringify([native,supplied,signature]));
+      const byKey = db.prepare('SELECT * FROM native_turns WHERE turn=?');
+      let row = external ? byKey.get(external)
+        : previous?.native_turn === null && previous.signature === signature && !previous.stopped ? previous : null;
+      if (row && row.native_turn !== nativeTurn) {
+        external = digest(JSON.stringify([native,nativeTurn,supplied,signature]));
+        row = byKey.get(external);
+      }
+      if (!row) {
+        const turn = external || randomUUID();
+        const human = prompt.trim() && !workerPromptExclusion(prompt);
+        db.prepare('INSERT INTO native_turns(native,native_turn,turn,signature,human) VALUES(?,?,?,?,?)')
+          .run(native,nativeTurn,turn,signature,human ? 1 : 0);
+        if (!nativeTurn) {
+          const boundary = promptBoundary(payload);
+          if (boundary) db.prepare('INSERT INTO native_prompt_boundaries VALUES(?,?,?,?)')
+            .run(turn,boundary.file,boundary.floor,!previous || previous.stopped ? 1 : 0);
+        }
+        // 即使具名 Stop 已先行办结，也保留曾交错的事实。
+        db.prepare(`INSERT OR IGNORE INTO native_overlapping_turns
+          SELECT turn FROM native_turns WHERE native=? AND stopped=0 AND EXISTS
+          (SELECT 1 FROM native_turns WHERE native=? AND stopped=0 AND turn<>?)`).run(native,native,turn);
+        row = latest();
+      }
+      db.exec('COMMIT');
+      return row;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  return {
+    submitted,
+    claimWake(eventId) {
+      return db.prepare('INSERT OR IGNORE INTO native_stop_wakes VALUES(?,?)').run(native,eventId).changes === 1;
+    },
+    current() {
+      if (!native || (payload.turn_id != null && !nativeTurn)) return null;
+      if (nativeTurn) {
+        const rows = db.prepare('SELECT * FROM native_turns WHERE native=? AND native_turn=? LIMIT 2').all(native,nativeTurn);
+        return rows.length === 1 ? rows[0] : null;
+      }
+      const row = latest();
+      if (!row || !this.isIsolated(row)) return null;
+      // 原生 Stop 缺少身份时，旧内部 Stop 即使晚到一个完整回合也不能占用新提问。
+      const mixed = db.prepare(`SELECT 1 FROM native_turns JOIN native_overlapping_turns USING(turn)
+        WHERE native=? AND native_turn IS NULL LIMIT 1`).get(native);
+      return mixed ? null : row;
+    },
+    fromTranscript(proof) {
+      const row = latest();
+      if (!native || !row || nativeTurn || row.native_turn || row.signature !== proof.signature) return null;
+      const boundary = db.prepare('SELECT * FROM native_prompt_boundaries WHERE turn=?').get(row.turn);
+      if (boundary?.file !== proof.file || boundary.floor > proof.offset) return null;
+      // 相邻轮次仍在运行时，真人回合需要前一条用户事件已有显式回传的证据。
+      if (row.human && !boundary.fresh) {
+        const previous = db.prepare('SELECT received,human FROM native_turns WHERE native=? AND position<? ORDER BY position DESC LIMIT 1')
+          .get(native,row.position);
+        if (!previous?.human || !previous.received) return null;
+        return {...row,requirePriorReply:previous.received};
+      }
+      return row;
+    },
+    isIsolated(row) {
+      if (latest()?.turn !== row.turn) return false;
+      // 同时核对升级前留下的未办结收据。
+      return !db.prepare(`SELECT 1 FROM native_overlapping_turns WHERE turn=?
+        UNION ALL SELECT 1 FROM native_turns WHERE native=? AND turn<>?
+        AND (stopped=0 OR native_turn=?) LIMIT 1`).get(row.turn,native,row.turn,row.native_turn);
+    },
+    recorded(turn,sequence) {
+      db.prepare('UPDATE native_turns SET received=? WHERE turn=?').run(sequence,turn);
+    },
+    stopped(turn) {
+      db.prepare('UPDATE native_turns SET stopped=1 WHERE turn=?').run(turn);
+    },
+    close: () => db.close(),
+  };
+}

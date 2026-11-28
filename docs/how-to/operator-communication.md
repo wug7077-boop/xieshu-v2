@@ -1,0 +1,168 @@
+# 任务对话 · 操作指南
+
+本页回答：怎样让一张工单或一个独立任务的任务主 Agent 与用户在同一条对话里往返——启动控制端、绑定主会话、在工作台或主会话收发、切换入口、恢复后读回，以及怎样分辨「答复已保存」「任务主 Agent 已读」「已回传结果」。接口与装配见[任务对话插件](../reference/dsh-plugins.md#任务对话)，边界取舍见[接缝约定](../reference/architecture.md#三层怎样协作)。
+
+## 三个位置各自负责什么
+
+| 位置 | 入口 | 负责什么 |
+|---|---|---|
+| 控制端沟通接口 | `npm run project -- communication serve`，独立进程，默认 `http://127.0.0.1:4330` | 按事项保存事件序列，核对绑定、当前入口与幂等，供各入口按游标补读。它与工作台宿主各自运行，宿主停用不影响它 |
+| 任务主会话 | 会话 Hook（[`bin/communication-hook.mjs`](../../bin/communication-hook.mjs)）和 `communication` 命令行 | 发消息、提出或撤回待答问题；运行或恢复时读回答复并确认已读，再回传结果 |
+| 用户 | 工作台「任务对话」页，或任务主会话 | 查看进展、留言、答复待答问题 |
+
+一个事项一条对话（下称线程）。Issue 与它启动的交付任务共用一条线程，独立任务按任务 ID 各自绑定。每条线程只绑定一个任务主会话，一个任务主会话同一时间只承接一个事项的用户对话。普通消息与答复只形成沟通事实；调查批准、派发和合并仍走各自的业务入口，对话里可以引用已经形成的决定。
+
+## 走通一次往返
+
+从可信控制树操作。控制端和本地授权命令使用同一项目登记库（可用 `XIESHU_PROJECT_STATE` 选择）。以下示例中 `$REPO` 是已登记的仓库，`$TARGET_WORKTREE` 是授权的原会话工作树。示例端口可换成本机空闲的回环端口。
+
+1. **安装 Hook 并启动控制端。** 在 Claude 或 Codex 主会话启动前执行安装命令。目标工作树配置只保存 Hook 命令，保留原有澄清与 Stop 检查。原生 Agent 需启用并信任这些 Hook。卸载使用 `uninstall-hooks`。
+
+   ```sh
+   C() { npm run --silent project -- communication "$@"; }
+   C install-hooks "$TARGET_WORKTREE"
+   export XIESHU_COMMUNICATION_API=http://127.0.0.1:44330
+   C serve --port 44330
+   ```
+
+   控制端使用独立进程。在后续操作端终端设置同一 API 地址。凭据默认写入 `~/.config/xieshu/communication`，目录权限 0700、文件权限 0600。可用 `XIESHU_COMMUNICATION_HOME` 指向目标 Git 工作树之外的私有绝对目录。将该目录的路径配置给对应的主会话，或使用默认位置。
+
+2. **授权工作台与绑定主会话。** 在受信任的操作端执行。grant 需要直接访问项目登记库，输出包含凭据路径。操作端保管登记库及 operator.json，DSH 进程只需 workbench.json；每个任务会话只需自己 UUID 对应的文件。不同系统用户部署时只将对应文件交给各自进程并保留私有权限。本地同一系统账户中的进程共享该账户的文件权限。
+
+   ```sh
+   C grant "$REPO" --role operator
+   export XIESHU_OPERATOR_CREDENTIAL="$HOME/.config/xieshu/communication/operator.json"
+   C grant "$REPO" --role workbench
+   export XIESHU_WORKBENCH_CREDENTIAL="$HOME/.config/xieshu/communication/workbench.json"
+   npm run workbench -- --profile communication --port 44331
+   ```
+
+   在操作端获得目标 Orca 主会话的实际 UUID 后，将其 UUID 赋给 `SESSION`。操作员在已授权仓库办理绑定，并把 Agent 授权到该事项。独立任务以 `--task "$TASK"` 代替 `--issue "$ISSUE"`。授权生效后原会话可在下一次原生 Hook 读回。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
+
+   ```sh
+   C bind "$REPO" --issue "$ISSUE" --session "$SESSION"
+   C grant "$REPO" --role agent --issue "$ISSUE" --session "$SESSION"
+   ```
+
+   workbench、reader 和 source 可只授权一个事项，在 grant 时提供 `--issue` 或 `--task`。省略事项则授权该仓库。一个工作台身份可多次获授不同仓库。绑定冲突返回 409。工作台打开 `/xieshu/communication/`，浏览器与聊天均无须输入密钥。
+
+3. **用户留言（可选）。** 打开工作台的「任务对话」，选仓库和事项后发送；主会话里的用户也可以直接作答（见第 7 步）。页面每 3 秒刷新一次可见时的事件。
+
+4. **主会话读回并确认。** SessionStart 和 UserPromptSubmit 读回未读事件。Stop 在工作台入口有未处理沟通时可发起一次续接。确认前中断，下一次运行仍会取回同一条答复。原主会话实际收到后按注入指引执行：
+
+   ```sh
+   npm run project -- communication ack <owner/repo> --issue <工单编号> --sequence <实际已读序号>
+   ```
+
+5. **主会话回复并提问。** 回复用 `--reply-to` 关联原消息；需要用户作答时单独提出待答问题：
+
+   ```sh
+   npm run project -- communication message <owner/repo> --issue <工单编号> --reply-to <事件序号> --text <回复>
+   npm run project -- communication ask <owner/repo> --issue <工单编号> --kind choice --question <问题> --option <选项甲> --option <选项乙>
+   npm run project -- communication ask <owner/repo> --issue <工单编号> --question <澄清问题> --target <种类:ID>
+   ```
+
+   `--kind` 取 `clarification`（自由文本答复）或 `choice`（2 至 12 个候选中选一）。`--target` 把问题固定到一条正式记录（`investigation-decision:<决定 ID>` 或 `issue-approval:<决定 ID>`）；记录在答复前被批准、取代或删除时，请求以「目标已失效」关闭，过期答复不受理。
+
+6. **用户在工作台答复。** 在「任务对话」的请求卡里选择或填写后提交。提交成功只表示**答复已保存**，卡片状态随后依次变为「任务主 Agent 已读」「已回传结果」。
+
+7. **或在主会话答复。** 关闭管控后，UserPromptSubmit 记录用户的可见消息。答复唯一匹配某个待答选择题的完整选项时直接记录到原请求。自由文本由主 Agent 核对实际意图并关联原请求，随后对收到的序号执行 ack。Stop 仅沿本轮已受理的用户输入归档可见回复。会话凭据目录内的私有轮次收据保存来源、操作键与事件序号。Orca 邮件、收件通知、派工信封及其产生的原生回复跳过归档。例行业务唤起原主会话时，适配器仍投递可信线程里此前已保存的用户事件，直到该会话显式确认。不同真实轮次的同文留言与回复分别归档。
+
+   ```sh
+   npm run project -- communication answer <owner/repo> --issue <工单编号> --request <请求 ID> --text <用户的答复>
+   npm run project -- communication answer <owner/repo> --issue <工单编号> --request <请求 ID> --option <选项>
+   ```
+
+   **交错轮次的可见边界。** 同一原生会话里，Stop 的轮次 ID 必须唯一对应一条输入。此时即使后来又收到协调邮件，用户回复仍关联原输入的事件序号。轮次 ID 冲突、或缺少 ID 的真人输入与邮件交错时，主 Agent 可直接用下方命令回传面向用户的结论，用户无需重述。内部回复和无法区分收件人的混合文本不会自动入账。没有 ID 的独立回合照常归档。出现过交错后，Claude 后续独立回合可凭本轮转录起点、原生父消息链及可见答复恢复自动归档；证据缺失时沿用显式回传。
+
+8. **回传结果。** 主会话处理完后关联那条答复回复。涉及正式业务动作时以原业务回执为准，可在回复里用 `--reference <种类:ID>` 带上原决定：
+
+   ```sh
+   npm run project -- communication message <owner/repo> --issue <工单编号> --reply-to <所答复事件的序号> --text <结果>
+   ```
+
+9. **撤回或替换问题（按需）。** 撤回、替换与目标失效都会留下原因，供回看：
+
+   ```sh
+   npm run project -- communication close <owner/repo> --issue <工单编号> --request <请求 ID> --reason withdrawn --detail <说明>
+   npm run project -- communication close <owner/repo> --issue <工单编号> --request <请求 ID> --reason replaced --replacement <新请求 ID>
+   ```
+
+## 怎样读状态
+
+页面上每个请求和答复都带当前状态，含义如下。
+
+| 状态 | 含义 |
+|---|---|
+| 待答复 | 请求仍在等待用户 |
+| 答复已保存 | 控制端已受理答复，任务主 Agent 还没有读到 |
+| 任务主 Agent 已读 | 绑定的原会话明确确认读到这条答复；看板或投递回执不能代写 |
+| 已回传结果 | 主 Agent 关联这条答复回复了处理结果，回复里可附原决定的引用 |
+| 已关闭 | 请求被撤回、替换，或固定的正式记录失效；原因随请求保留 |
+
+左栏的「N 条待主 Agent 读取」是尚未被原会话确认读到的用户沟通数。事件头部的序号是线程内游标。
+
+## 切换答复入口
+
+全局流程插件 `workbench-control` 决定用户从哪里办理，工作台「流程插件」页与命令行共用同一开关：
+
+```sh
+npm run project -- flow-plugins disable workbench-control
+npm run project -- flow-plugins enable workbench-control
+```
+
+- 开启时由工作台办理。关闭后尚未回答的请求沿用原请求 ID，用户改在任务主会话答复，工作台页面变为只读。
+- 切换后的新增写入由控制端按**当前**入口核对：仍停在旧入口的页面或会话提交新内容时收到 409 `channel-changed` 和当前入口说明；此前已受理的同一主体、同一操作键重试仍取回原回执。
+- 关闭管控并停用工作台宿主后，只要控制端还在运行，主会话仍能经命令行收发。
+
+打开或关闭页面本身不切换管控模式。
+
+## 回读与排障
+
+```sh
+npm run project -- communication show <owner/repo> --issue <工单编号>              # 线程、事件、请求状态与引用的原记录
+npm run project -- communication show <owner/repo> --issue <工单编号> --after <游标>  # 只取游标之后的事件和仍在待答的请求
+```
+
+| 返回 | 原因与处理 |
+|---|---|
+| `control-end-unavailable`（503） | 控制端未启动或地址不对。在可信控制树运行 `communication serve`，核对 `XIESHU_COMMUNICATION_API` |
+| `repository-not-registered`（403） | 仓库未登记或已退出，先完成项目接入 |
+| `thread-not-found`（404） | 事项尚未绑定任务主会话，先执行第 2 步 |
+| `thread-bound`、`session-bound`（409） | 绑定冲突。响应里带已有线程，核对归属后再决定是否改绑 |
+| `wrong-session`（403） | 当前会话不是该事项绑定的任务主 Agent。带会话身份的读取、提问、撤回、发消息和确认已读只属于绑定的会话 |
+| `scope-denied`（403） | 机器身份缺少该仓库、事项或操作的授权，核对凭据所属角色、范围和绑定的主会话 |
+| `role-required`（403） | 操作需要对应机器角色。检查控制端授权和原生会话 UUID |
+| `channel-changed`（409） | 提交来自已停用的入口，按提示改到当前入口 |
+| `request-not-open`（409） | 请求已答复或已关闭。同一操作键重试取回原回执；换内容须换新请求 |
+| `target-invalid`（409） | 请求固定的正式记录已变化，请求随之为关闭，答复未受理 |
+| `operation-key-conflict`（409） | 同一操作键用于了不同的内容，换用新的操作键 |
+
+**重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。
+
+**恢复。** 原会话暂时不可用时，答复保留为「已保存」，恢复后由会话 Hook 自动补读。首版不自动唤醒空闲会话，也不承诺离线会话的处理时限。
+
+## 接口一览
+
+各入口使用 `/v1`。写入使用 JSON，正文上限 64 KiB。控制端按机器 Bearer 凭据查找角色与仓库、事项范围；Agent 还须提交与登记相符的 `x-xieshu-session`。主会话代录用户输入时指定 `x-xieshu-entry: main-agent`。服务信息、列表、线程和读点均按接入身份核对。工作台代理从私有文件取机器凭据，浏览器只向同源工作台提交。
+
+| 能力 | 请求 |
+|---|---|
+| 服务与当前入口 | `GET /service` |
+| 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
+| 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
+| 线程全貌 | `GET /threads/{thread}` |
+| 按游标补读 | `GET /threads/{thread}/events?after=<游标>` |
+| 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?}` |
+| 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?}` |
+| 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
+| 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
+| 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |
+
+控制端只监听本机回环地址，并拒绝带 `Origin` 或改写 `Host` 的请求：浏览器只能经工作台页面的同源代理接入，代理一律按工作台的用户入口转发，不转交任务主会话的身份。宿主与控制端各自持有其机器权限。
+
+## 边界
+
+- 首版只记录启用后已绑定事项的新增可见沟通。未绑定事项的原生对话采集、历史回填、空闲会话自动唤醒和项目级协调另行评估。
+- 工具日志、隐藏推理和凭据不进入沟通记录。用户在普通消息里写「同意」不构成批准。
+- 同一主版本内保持既有读写语义；改变语义时使用新的主版本。

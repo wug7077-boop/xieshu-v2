@@ -1,0 +1,360 @@
+const byId = id => document.getElementById(id);
+const repositoryPicker = byId('repository-select');
+const refreshButton = byId('refresh');
+const channelPill = byId('channel-pill');
+const channelNotice = byId('channel-notice');
+const feedback = byId('feedback');
+const list = byId('thread-list');
+const threadEmpty = byId('thread-empty');
+const section = byId('thread');
+const timeline = byId('timeline');
+const messageText = byId('message-text');
+const sendButton = byId('send');
+const params = new URLSearchParams(location.search);
+const stages = {open: '待答复', saved: '答复已保存', read: '任务主 Agent 已读', result: '已回传结果', closed: '已关闭'};
+const reasons = {withdrawn: '任务主 Agent 撤回了请求', replaced: '请求已被新请求替换', 'target-invalid': '请求固定的正式记录已失效'};
+const referenceStates = {current: '当前生效', superseded: '已被取代', missing: '记录已不存在'};
+const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
+let service;
+let threads = [];
+let view;
+let repository = '';
+let threadId = params.get('thread') ?? '';
+let loading = 0;
+let rendered = '';
+// 回执不明的提交保留原操作键：同一内容再次提交仍用这个键，控制端不会重复记录。
+let attempt;
+const drafts = new Map();
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showFeedback(message = '', status) {
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  feedback.className = 'feedback' + (status ? ' is-' + status : '');
+}
+
+const subjectOf = thread => thread.issue === null ? thread.repository + ' 任务 ' + thread.task : thread.repository + '#' + thread.issue;
+const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
+
+function whoOf(actor) {
+  if (actor.role === 'source') return '登记来源 · ' + actor.principal;
+  if (actor.role === 'agent') return '任务主 Agent';
+  return actor.role === 'control' ? '控制端' : actor.entry === 'workbench' ? '用户 · 工作台' : '用户 · 主会话';
+}
+
+const answerText = answer => answer.type === 'choice' ? '选择「' + answer.option + '」' : answer.text;
+
+async function checked(response) {
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(result.error || '任务对话暂不可用'), {status: response.status, code: result.code});
+  return result;
+}
+
+const readApi = async pathname => checked(await fetch('api/' + pathname));
+
+// 同一内容在回执不明后重试时沿用原操作键；控制端给出定论（受理或拒绝）后这次提交就此结束。
+async function writeApi(pathname, method, content) {
+  const fingerprint = JSON.stringify(content);
+  if (attempt?.pathname !== pathname || attempt.fingerprint !== fingerprint) {
+    attempt = {pathname, fingerprint, operationKey: crypto.randomUUID()};
+  }
+  try {
+    const receipt = await checked(await fetch('api/' + pathname, {
+      method,
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({operationKey: attempt.operationKey, ...content}),
+    }));
+    attempt = undefined;
+    return receipt;
+  } catch (error) {
+    if (error.status < 500) attempt = undefined;
+    throw error;
+  }
+}
+
+function referenceLabel(reference, references) {
+  const state = references[reference.kind + ':' + reference.id];
+  const summary = state?.summary;
+  let detail = referenceStates[state?.status] ?? '';
+  if (summary?.topic) detail = (summary.status === 'approved' ? '已批准' : summary.status === 'pending' ? '待批准' : summary.status) + ' · ' + summary.topic;
+  return element('span', 'reference', referenceKinds[reference.kind] + ' ' + reference.id + (detail ? ' · ' + detail : ''));
+}
+
+function pointer(sequence, text) {
+  const link = element('a', '', text + ' #' + sequence);
+  link.href = '#event-' + sequence;
+  return link;
+}
+
+// 把若干说明片段排成一行；没有内容时不留空行。
+function note(pieces) {
+  if (!pieces.length) return null;
+  const line = element('p', 'hint');
+  pieces.forEach((piece, index) => {
+    if (index) line.append(' · ');
+    line.append(piece);
+  });
+  return line;
+}
+
+function answerForm(request) {
+  const form = element('form', 'answer');
+  form.dataset.request = request.requestId;
+  const label = '答复：' + request.question;
+  if (request.kind === 'choice') {
+    const group = element('div', 'choices');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', label);
+    for (const option of request.options) {
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'answer-' + request.requestId;
+      radio.value = option;
+      const label = element('label', 'choice');
+      label.append(radio, document.createTextNode(option));
+      group.append(label);
+    }
+    form.append(group);
+  } else {
+    const textarea = element('textarea', 'field');
+    textarea.rows = 2;
+    textarea.maxLength = 20000;
+    textarea.setAttribute('aria-label', label);
+    form.append(textarea);
+  }
+  const submit = element('button', 'btn primary', '提交答复');
+  submit.type = 'submit';
+  form.append(submit);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    submitAnswer(form, request);
+  });
+  form.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') form.requestSubmit();
+  });
+  return form;
+}
+
+function renderEvent(event, requests, references) {
+  const item = element('li', 'event ' + (event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
+  item.id = 'event-' + event.sequence;
+  const head = element('div', 'event-h');
+  head.append(element('span', 'who', whoOf(event.actor)), element('span', 'seq', '#' + event.sequence),
+    element('time', 'hint', timeOf(event.at)));
+  item.append(head);
+  const request = event.type === 'message.recorded' ? undefined
+    : requests.find(item => item.requestId === (event.request ?? event.resolution ?? event.closure).requestId);
+  if (event.type === 'message.recorded') {
+    item.append(element('p', 'text', event.message.text));
+    // 没有回复对象也没有引用的普通消息下面不留说明行。
+    const links = note([
+      ...(event.message.replyTo === null ? [] : [pointer(event.message.replyTo, '回复')]),
+      ...event.message.references.map(reference => referenceLabel(reference, references)),
+    ]);
+    if (links) item.append(links);
+  } else if (event.type === 'input.requested') {
+    item.classList.add('request');
+    item.append(element('p', 'text', event.request.question));
+    item.append(note([
+      element('span', 'pill stage-' + request.stage, stages[request.stage]),
+      request.kind === 'choice' ? '选择题' : '澄清问题',
+      ...(event.request.target ? [referenceLabel(event.request.target, references)] : []),
+      ...(request.resolution ? [pointer(request.resolution.sequence, '答复')] : []),
+      ...(request.closure ? [pointer(request.closure.sequence, '关闭原因')] : []),
+    ]));
+    if (request.kind === 'choice') {
+      const options = element('ul', 'options');
+      options.append(...request.options.map(option => element('li', '', option)));
+      item.append(options);
+    }
+    if (request.stage === 'open') {
+      // 只有工作台管控开启时才在这里受理答复；入口以控制端当前模式为准。
+      item.append(service?.channel === 'workbench' ? answerForm(request)
+        : element('p', 'hint', '工作台管控已停用，请在任务主 Agent 会话里答复。'));
+    }
+  } else if (event.type === 'input.resolved') {
+    item.classList.add('resolution');
+    item.append(element('p', 'text', answerText(event.resolution.answer)));
+    item.append(note([
+      element('span', 'pill stage-' + request.stage, stages[request.stage]),
+      '答复了 #' + event.resolution.requestSequence + ' 的请求',
+      ...(request.result ? [pointer(request.result.sequence, '处理结果')] : []),
+    ]));
+  } else {
+    item.classList.add('closure');
+    const {reason, replacement, detail} = event.closure;
+    item.append(element('p', 'text', (reasons[reason] ?? reason) + (detail ? '：' + detail : '')));
+    item.append(note(['结束了 #' + event.closure.requestSequence + ' 的请求', ...(replacement ? ['新请求 ' + replacement] : [])]));
+  }
+  return item;
+}
+
+// 只有事件、读点或入口变化时才重建时间线；重建前收起未提交的草稿，重建后放回原处。
+function renderThread() {
+  section.hidden = !view;
+  if (!view) return;
+  const {thread, events, requests, references} = view;
+  byId('thread-title').textContent = subjectOf(thread);
+  byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
+    ' · 最近更新 ' + timeOf(thread.updatedAt);
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel]);
+  if (signature === rendered) return;
+  rendered = signature;
+  const focused = document.activeElement?.closest('form[data-request]')?.dataset.request;
+  for (const form of timeline.querySelectorAll('form[data-request]')) {
+    drafts.set(form.dataset.request, form.querySelector('textarea')?.value ?? form.querySelector('input:checked')?.value ?? '');
+  }
+  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references)));
+  for (const form of timeline.querySelectorAll('form[data-request]')) {
+    const draft = drafts.get(form.dataset.request) ?? '';
+    const textarea = form.querySelector('textarea');
+    const fields = [...form.querySelectorAll('input, textarea')];
+    if (textarea) textarea.value = draft;
+    else fields.find(radio => radio.value === draft)?.setAttribute('checked', '');
+    if (form.dataset.request === focused) fields[0]?.focus();
+  }
+}
+
+function renderService() {
+  const on = service?.channel === 'workbench';
+  channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
+  channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
+  channelNotice.hidden = on;
+  channelNotice.textContent = !service
+    ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
+    : '工作台管控已停用。这里只读，请在任务主 Agent 会话里答复或留言。';
+  lockComposer(false);
+}
+
+// 留言只在管控开启且已选中事项时可用；提交期间保持锁定。
+function lockComposer(busy) {
+  messageText.disabled = sendButton.disabled = busy || service?.channel !== 'workbench' || !threadId;
+}
+
+function renderThreads() {
+  byId('thread-count').textContent = threads.length || '';
+  list.replaceChildren(...threads.map(thread => {
+    const button = element('button', 'thread-item');
+    button.type = 'button';
+    button.setAttribute('aria-current', String(thread.threadId === threadId));
+    button.append(element('span', 'thread-subject', subjectOf(thread)));
+    const state = element('span', 'thread-state');
+    if (thread.openRequests) state.append(element('span', 'pill is-wait', thread.openRequests + ' 项待答'));
+    if (thread.unread) state.append(element('span', 'count', thread.unread + ' 条待主 Agent 读取'));
+    state.append(element('span', 'hint', timeOf(thread.updatedAt)));
+    button.append(state, element('span', 'thread-session', '任务主会话 ' + thread.sessionId));
+    button.addEventListener('click', () => openThread(thread.threadId));
+    const item = element('li');
+    item.append(button);
+    return item;
+  }));
+  threadEmpty.hidden = Boolean(threads.length);
+  threadEmpty.textContent = !repository ? '尚未登记仓库。' : '该仓库的事项尚未绑定任务主会话。';
+}
+
+async function refresh({report = false} = {}) {
+  const current = ++loading;
+  try {
+    const status = await readApi('service');
+    const requested = params.get('repository');
+    if (!status.repositories.includes(repository)) {
+      repository = status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? status.repositories[0] ?? '';
+    }
+    repositoryPicker.replaceChildren(...status.repositories.map(repo => new Option(repo, repo)));
+    repositoryPicker.value = repository;
+    repositoryPicker.disabled = !repository;
+    const listed = repository ? await readApi('threads?repository=' + encodeURIComponent(repository)) : {threads: []};
+    const detail = listed.threads.some(thread => thread.threadId === threadId) ? await readApi('threads/' + threadId) : null;
+    if (current !== loading) return;
+    service = status;
+    threads = listed.threads;
+    view = detail?.thread.threadId === threadId ? detail : null;
+    const url = new URL(location.href);
+    for (const [key, value] of [['repository', repository], ['thread', threadId]]) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.replaceState(null, '', url);
+    renderService();
+    renderThreads();
+    renderThread();
+    if (report) showFeedback();
+  } catch (error) {
+    if (current !== loading) return;
+    if (error.code === 'control-end-unavailable') {
+      service = undefined;
+      renderService();
+    }
+    if (report) showFeedback(error.message, 'error');
+  }
+}
+
+function openThread(id) {
+  drafts.clear();
+  threadId = id;
+  rendered = '';
+  messageText.value = '';
+  refresh({report: true});
+}
+
+async function submitAnswer(form, request) {
+  const textarea = form.querySelector('textarea');
+  const picked = textarea?.value.trim() ?? form.querySelector('input:checked')?.value;
+  if (!picked) return showFeedback(request.kind === 'choice' ? '请先选择一个选项。' : '请先填写答复。', 'error');
+  const fields = [...form.querySelectorAll('button, textarea, input')];
+  for (const field of fields) field.disabled = true;
+  try {
+    const receipt = await writeApi('threads/' + threadId + '/input-requests/' + request.requestId + '/answer', 'PUT',
+      {answer: request.kind === 'choice' ? {option: picked} : {text: picked}});
+    drafts.delete(request.requestId);
+    showFeedback((receipt.duplicate ? '这份答复此前已保存。' : '答复已保存。') + '任务主 Agent 读取后会在这里显示。', 'ok');
+  } catch (error) {
+    // 409 表示这份答复已无法受理：入口、请求状态或固定目标变了，旧草稿不再保留。
+    if (error.status === 409) {
+      drafts.delete(request.requestId);
+      form.remove();
+    }
+    showFeedback(error.message + (error.status ? '。可刷新后查看最新进展。' : ' 提交结果不明，再次提交同一内容不会重复记录。'), 'error');
+  }
+  await refresh();
+  for (const field of fields) field.disabled = false;
+}
+
+byId('composer').addEventListener('submit', async event => {
+  event.preventDefault();
+  const text = messageText.value.trim();
+  if (!text || !threadId) return;
+  lockComposer(true);
+  try {
+    const receipt = await writeApi('threads/' + threadId + '/messages', 'POST', {text});
+    if (messageText.value.trim() === text) messageText.value = '';
+    showFeedback((receipt.duplicate ? '这条消息此前已记录。' : '消息已记录。') + '任务主 Agent 下次运行时读回。', 'ok');
+  } catch (error) {
+    showFeedback(error.message + (error.status ? '' : ' 提交结果不明，再次提交同一内容不会重复记录。'), 'error');
+  }
+  await refresh();
+  lockComposer(false);
+});
+
+repositoryPicker.addEventListener('change', () => {
+  repository = repositoryPicker.value;
+  threadId = '';
+  drafts.clear();
+  rendered = '';
+  messageText.value = '';
+  refresh({report: true});
+});
+refreshButton.addEventListener('click', () => refresh({report: true}));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refresh();
+});
+setInterval(() => {
+  if (document.visibilityState === 'visible') refresh();
+}, 3000);
+refresh({report: true});

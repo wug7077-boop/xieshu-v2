@@ -59,9 +59,13 @@ const usage = `项目管理
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
   npm run project -- clarification-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
-  npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]`;
+  npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]
+  npm run project -- communication serve [--port 4330]
+  npm run project -- communication bind|show|read|message|ask|answer|close <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
 
-const {positionals, values} = parseArgs({allowPositionals: true, options: {
+// 沟通子命令的参数较多，由 communication-cli 自行解析，不扩大通用参数表。
+const communication = process.argv[2] === 'communication';
+const {positionals, values} = communication ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
@@ -205,7 +209,12 @@ async function start(filename, project) {
 }
 
 try {
-  if (values.help || !action) console.log(usage);
+  if (communication) {
+    const {communicationCommand} = await import('../src/control/communication-cli.mjs');
+    const result = await communicationCommand(process.argv.slice(3));
+    if (result !== undefined) print(result);
+  }
+  else if (values.help || !action) console.log(usage);
   else if (action === 'precommit-smoke') {
     if (fourth !== undefined) throw new Error(usage);
     print(await precommitSmoke(target, third));
