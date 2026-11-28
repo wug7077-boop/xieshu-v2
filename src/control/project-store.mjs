@@ -195,6 +195,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       db.prepare('INSERT OR REPLACE INTO communication_threads VALUES(?,?,?,?)')
         .run(thread.threadId, repositoryKey(thread.repository), thread.sessionId, JSON.stringify(thread));
     },
+    communicationEvent(threadId, sequence) {
+      if (readOnly && !hasTable('communication_events')) return null;
+      return decode(db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence=?').get(threadId, sequence));
+    },
     communicationEvents(threadId, after = 0) {
       if (readOnly && !hasTable('communication_events')) return [];
       return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')

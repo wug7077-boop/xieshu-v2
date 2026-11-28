@@ -5,12 +5,14 @@ import {
   communicationThreadId,
   normalizeAnswer,
   normalizeClosure,
+  normalizeIssueDraft,
   normalizeMessage,
   normalizeRequest,
   normalizeSessionId,
   onlyFields,
   projectCommunication,
   requestStage,
+  validateDecisionKey,
   validateOperationKey,
 } from '../domain/communication.mjs';
 import { operatorInteractionChannel } from './flow-plugins.mjs';
@@ -33,9 +35,13 @@ function referenceState(store, repository, reference) {
 }
 
 const actorOf = actor => ({ ...actor });
-const payloadOf = event => (event.type === 'message.recorded' ? { message: event.message }
-  : event.type === 'input.requested' ? { request: event.request }
-  : event.type === 'input.resolved' ? { resolution: event.resolution } : { closure: event.closure });
+function payloadOf(event) {
+  if (event.type === 'draft.submitted') return { draft: event.draft };
+  if (event.type === 'message.recorded') return { message: event.message };
+  if (event.type === 'input.requested') return { request: event.request };
+  if (event.type === 'input.resolved') return { resolution: event.resolution };
+  return { closure: event.closure };
+}
 // content 只用于同键重试的内容比对，不随事件返回。
 const publicEvent = ({ content, ...event }) => event;
 const openRequestsOf = requests => requests.filter(request => request.state === 'open');
@@ -55,6 +61,22 @@ export function communicationService(store, { now = () => new Date().toISOString
     const thread = store.communicationThread(threadId);
     if (!thread) throw communicationError(404, 'thread-not-found', '事项尚未绑定任务主会话');
     registered(thread.repository);
+    return thread;
+  }
+
+  function bindThread(subject, sessionId) {
+    registered(subject.repository);
+    const existing = store.communicationThread(subject.threadId);
+    if (existing) {
+      if (existing.repository !== subject.repository || existing.sessionId !== sessionId) {
+        throw communicationError(409, 'thread-bound', '该事项已绑定其他任务主会话', { threadId: existing.threadId });
+      }
+      return existing;
+    }
+    const other = store.communicationThreadBySession(sessionId);
+    if (other) throw communicationError(409, 'session-bound', '同一任务主会话只承接一个事项', { threadId: other.threadId });
+    const thread = { ...subject, sessionId, boundAt: now(), readSequence: 0 };
+    store.putCommunicationThread(thread);
     return thread;
   }
 
@@ -163,20 +185,36 @@ export function communicationService(store, { now = () => new Date().toISOString
     bind({ repository, issue, task, session }) {
       const subject = communicationThreadId(repository, { issue, task });
       const sessionId = normalizeSessionId(session);
+      return store.transaction(() => bindThread(subject, sessionId));
+    },
+
+    submitDraft(input, actor) {
+      const content = normalizeIssueDraft(input);
+      const operationKey = validateOperationKey(input.operationKey);
+      const subject = communicationThreadId(input.repository, { issue: input.issue });
+      if (actor?.role !== 'agent') throw communicationError(403, 'agent-required', '草稿须由获授该事项的任务主会话提交');
+      const sessionId = normalizeSessionId(actor.session);
       return store.transaction(() => {
-        registered(subject.repository);
-        const existing = store.communicationThread(subject.threadId);
-        if (existing) {
-          if (existing.repository !== subject.repository || existing.sessionId !== sessionId) {
-            throw communicationError(409, 'thread-bound', '该事项已绑定其他任务主会话', { threadId: existing.threadId });
-          }
-          return existing;
+        const thread = bindThread(subject, sessionId);
+        if (thread.issue !== subject.issue) {
+          throw communicationError(409, 'thread-subject-conflict', '已有线程属于独立任务，无法提交工单草稿');
         }
-        const other = store.communicationThreadBySession(sessionId);
-        if (other) throw communicationError(409, 'session-bound', '同一任务主会话只承接一个事项', { threadId: other.threadId });
-        const thread = { ...subject, sessionId, boundAt: now(), readSequence: 0 };
-        store.putCommunicationThread(thread);
-        return thread;
+        const repeated = replay(thread, actor, operationKey, 'draft.submitted', content);
+        if (repeated) return { ...repeated, thread };
+        const events = store.communicationEvents(thread.threadId);
+        const version = events.findLast(event => event.type === 'draft.submitted')?.draft.version ?? null;
+        if (content.expectedVersion !== version) {
+          throw communicationError(409, 'draft-version-changed', '草稿版本已变化，请回读后沿当前版本修订', { version });
+        }
+        if (content.replyTo !== null) {
+          const reply = events.find(event => event.sequence === content.replyTo);
+          if (reply?.actor.role !== 'user') {
+            throw communicationError(422, 'reply-not-found', '草稿修订须关联本事项内已有的用户消息或答复');
+          }
+        }
+        const draft = { version: (version ?? 0) + 1, ...content.draft, replyTo: content.replyTo };
+        const submitted = append(thread, 'draft.submitted', operationKey, actorOf(actor), content, { draft });
+        return { ...receipt(submitted), thread };
       });
     },
 
@@ -202,6 +240,18 @@ export function communicationService(store, { now = () => new Date().toISOString
         channel: channel(), openRequests: openRequestsOf(requests), events: store.communicationEvents(threadId, after).map(publicEvent) };
     },
 
+    decision(threadId, key, actor) {
+      const decisionKey = validateDecisionKey(key);
+      const thread = threadFor(threadId);
+      readAs(thread, actor);
+      const events = store.communicationEvents(threadId);
+      const request = projectCommunication(events).requests.find(item => item.decisionKey === decisionKey);
+      const answerEvent = request?.resolution && events.find(event => event.sequence === request.resolution.sequence);
+      return { thread, channel: channel(), decisionKey,
+        request: request ? { ...request, stage: requestStage(request, thread.readSequence) } : null,
+        reply: answerEvent ? publicEvent(answerEvent) : null };
+    },
+
     message(threadId, input, actor) {
       const content = normalizeMessage(input);
       const operationKey = validateOperationKey(input.operationKey);
@@ -209,12 +259,22 @@ export function communicationService(store, { now = () => new Date().toISOString
         const thread = threadFor(threadId);
         if (actor?.role === 'agent') agentFor(thread, actor);
         else if (!['user','source'].includes(actor?.role)) throw communicationError(403, 'role-required', '发消息须带参与方身份');
+        if (content.delivery) agentFor(thread, actor);
+        if (content.draftItem && actor.role !== 'user') {
+          throw communicationError(403, 'user-entry-required', '草稿修改提议须由当前用户入口提交');
+        }
         const repeated = replay(thread, actor, operationKey, 'message.recorded', content);
         if (repeated) return repeated;
         const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
         if (actor.role === 'user') userEntry(actor);
         if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
           throw communicationError(422, 'reply-not-found', '回复的事件不存在');
+        }
+        if (settled.draftItem) {
+          const draft = settled.replyTo && store.communicationEvent(threadId, settled.replyTo)?.draft;
+          if (!draft?.items.some(item => item.id === settled.draftItem)) {
+            throw communicationError(422, 'draft-item-not-found', '提议修改的草稿条目不在所选版本');
+          }
         }
         return receipt(append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled }));
       });
@@ -228,6 +288,15 @@ export function communicationService(store, { now = () => new Date().toISOString
         agentFor(thread, actor);
         const repeated = replay(thread, actor, operationKey, 'input.requested', content);
         if (repeated) return repeated;
+        if (content.decisionKey) {
+          const original = store.communicationEvents(threadId).find(event => event.request?.decisionKey === content.decisionKey);
+          if (original) {
+            if (JSON.stringify(original.content) !== JSON.stringify(content)) {
+              throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
+            }
+            return receipt(original, true);
+          }
+        }
         const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
         return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
       });

@@ -96,6 +96,16 @@ export function createCommunicationServer(service) {
         return send(200,{ ...info, repositories:repositories.filter(repo => grant.scopes.some(s => s.repository === repo.toLowerCase())),
           ...(grant.role === 'operator' && {store}) });
       }
+      if (resource === 'issue-drafts' && threadId === undefined) {
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        onlyQuery(query, []);
+        if (grant.role !== 'agent') denied();
+        const actor = actorFor(grant, entry, 'submit-draft');
+        const body = onlyFields(await readJson(req), ['repository', 'issue', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
+        const subject = communicationThreadId(body.repository, { issue: body.issue });
+        if (!grant.scopes.some(scope => scope.repository === subject.repository && scope.threadId === subject.threadId)) denied();
+        return send(200, service.submitDraft(body, actor));
+      }
       if (resource !== 'threads') throw notFound();
       if (threadId === undefined) {
         if (read) {
@@ -125,6 +135,11 @@ export function createCommunicationServer(service) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, ['after']);
         return send(200, await service.events(threadId, { after: integerQuery(query, 'after') }, actorFor(grant,undefined,'read')));
+      }
+      if (sub === 'decisions' && requestId === undefined) {
+        if (!read) throw methodNotAllowed('GET, HEAD');
+        onlyQuery(query, ['key']);
+        return send(200, service.decision(threadId, query.key, actorFor(grant, undefined, 'read')));
       }
 
       // 线程内的写操作：messages、input-requests、read-position 在 sub 结束，answer 与 close 再带请求 ID。
@@ -213,9 +228,11 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     service: () => call('GET', '/service'),
     threads: (query, actor) => call('GET', '/threads', { query, actor }),
     bind: body => call('POST', '/threads', { body }),
+    submitDraft: body => call('POST', '/issue-drafts', { body }),
     view: (id, actor) => call('GET', thread(id), { actor }),
     events: (id, after, actor) =>
       call('GET', thread(id) + '/events', { query: after === undefined ? undefined : { after }, actor }),
+    decision: (id, key) => call('GET', thread(id) + '/decisions', { query: { key } }),
     message: (id, body, actor) => call('POST', thread(id) + '/messages', { body, actor }),
     request: (id, body, actor) => call('POST', thread(id) + '/input-requests', { body, actor }),
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),

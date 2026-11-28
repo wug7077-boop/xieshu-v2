@@ -77,11 +77,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `@xieshu-v2/communication` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`，在 `/xieshu/communication/` 提供任务对话页面。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile communication` 单独启动或加 `--communication` 与其他独立 profile 组合。宿主为 `xieshu-v2-communication` 配置可选的 `api`，即控制端沟通接口的本机回环地址，默认 `http://127.0.0.1:4330`；启动器取环境变量 `XIESHU_COMMUNICATION_API`。[独立 profile](../../profiles/dsh/communication.json) · [工作台启动器](../../bin/workbench.mjs)
 
-沟通事件、事项绑定与幂等由控制端的 `communication serve` 持有，生命周期独立于 DSH 宿主：宿主停用后，任务主会话仍可经命令行和会话 Hook 往返。页面不读写登记库，也不导入控制端实现，只经 `api/` 下的同源代理接入服务信息、事项对话、线程与事件读取，以及发消息和提交答复。请求须满足本机回环地址、同源 `Origin` 与 `application/json`（不超过 64 KiB）。代理附加工作台的用户入口身份，忽略浏览器发来的身份头；绑定、提问、撤回和确认已读没有页面代理，分别由操作员和获授的原主会话办理。控制端不可达时页面保留，读写都带回启动命令。
+沟通事件、事项绑定与幂等由控制端的 `communication serve` 持有。宿主停用后，原主会话仍可经命令行和会话 Hook 往返。页面经 `api/` 下的同源代理读取服务信息、事项线程和事件，发送消息、草稿条目修改提议和答复。请求须满足本机回环地址、同源 `Origin` 与 `application/json`（不超过 64 KiB）。代理附加工作台的用户入口身份。提交草稿、提问、撤回和确认已读由获授的原主会话办理，独立任务的绑定由操作端办理。控制端不可达时页面保留，读写都带回启动命令。
 
-页面按仓库列出事项对话，按事件序号展示消息、待答问题、答复与关闭原因。请求和答复的状态取自控制端的投影，依次为待答复、答复已保存、任务主 Agent 已读、已回传结果或已关闭；引用的正式记录显示其当前生效、已被取代或已不存在。页面可见时每 3 秒刷新，重建时间线时保留未提交的草稿，回执不明的提交沿用原操作键。卸载插件关闭路由、撤下「任务对话」导航，不改变控制端的记录。[任务对话插件](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs) · [操作指南](../how-to/operator-communication.md)
+页面按仓库列出事项对话。新工单从首版草稿事件开始，显示版本、已定事项和未决问题。工作台管控开启时，用户可从最新版本的指定条目发起修改提议，形成指向原草稿及条目的消息；原会话提交的修订可链回该消息。请求和答复的状态取自控制端的投影，依次为待答复、答复已保存、任务主 Agent 已读、已回传结果或已关闭。交付消息展示原业务回执的可打开链接。页面可见时每 3 秒刷新，重建时间线时保留未提交的输入，回执不明的提交沿用原操作键。卸载插件关闭路由、撤下「任务对话」导航，记录仍由控制端持有。[任务对话插件](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs) · [操作指南](../how-to/operator-communication.md)
 
-原会话安装独立的沟通 Hook（SessionStart、UserPromptSubmit、Stop）。Hook 取件保留读点，原会话实际收到后显式确认并关联回传。控制端按机器凭据核对仓库、事项及原生会话，工作台代理单独获授用户入口权限。绑定由操作端办理。[接入与取证](../how-to/operator-communication.md)
+原会话安装独立的沟通 Hook（SessionStart、UserPromptSubmit、Stop）。Hook 取件保留读点，原会话实际收到后显式确认并关联回传。控制端按机器凭据核对仓库、事项及原生会话。工作台代理单独获授用户入口权限，扩展可用事项级只读凭据按稳定决定键回读同一原请求和答复。[接入与取证](../how-to/operator-communication.md)
 
 ### 文档治理
 
