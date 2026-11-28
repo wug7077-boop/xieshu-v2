@@ -280,7 +280,7 @@ export function communicationService(store, { now = () => new Date().toISOString
       });
     },
 
-    request(threadId, input, actor) {
+    request(threadId, input, actor, { shouldOpen = () => true } = {}) {
       const content = normalizeRequest(input);
       const operationKey = validateOperationKey(input.operationKey);
       return store.transaction(() => {
@@ -297,6 +297,7 @@ export function communicationService(store, { now = () => new Date().toISOString
             return receipt(original, true);
           }
         }
+        if (!shouldOpen()) return null;
         const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
         return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
       });

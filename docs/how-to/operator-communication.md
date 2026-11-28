@@ -147,6 +147,35 @@ C ask "$REPO" --issue "$ISSUE" --decision-key docs:retry-example --kind choice \
 
 扩展若读到 `request: null`，沿已有内部收件入口把该键和需要核对的情况交给 `thread.sessionId` 指向的原主会话。是否需要用户作答、如何提问由原主 Agent 判断，`ask` 由它在绑定后运行。已有请求时沿原记录继续等待、读取答复或核对关闭原因。相同决定键及内容的提问重试返回同一原请求，内容冲突返回 `decision-key-conflict`。回读中的 `reply` 带原答复事件与提交来源，工作台从同一线程显示该条答复。内部来信和回信留在原内部收件链路。
 
+## 普通工单委托
+
+受管普通工单登记完成工作树绑定后，原主会话可经同一控制端派发并回读委托。它沿用开工时固定的项目、工单与路径授权。委托的 `key` 表示一项工作，重试保留原键和目标。下面的命令将回归测试委托给独立工作树中的 Orca Worker。
+
+```sh
+C delegate "$REPO" --issue "$ISSUE" <<'JSON'
+{"key":"verify-regression","kind":"test","objective":"验证本单的回归场景","paths":["src/main.mjs"]}
+JSON
+C delegations "$REPO" --issue "$ISSUE"
+```
+
+调查用 `investigate`，测试用 `test`，受托审查用 `review` 并附上完整 `sha`。指定的 SHA 须可从原工单工作树或本单已确认承办的候选分支验证。严格白名单内可以进一步指定 `paths`。回读包含原 Run、主会话、受托范围、操作 ID、独立工作树与承办会话。收到 `pending-reconciliation` 时用原键和同一份委托重试，控制端沿该操作核对建树或首发回执。
+
+制作独立候选时用 `kind: "candidate"` 并给定稳定的 `round`。尚无数量决定时，系统以原主会话身份在当前入口产生一个待答选择，默认项为「单候选（默认）」。主会话直聊时，主 Agent 把返回的选项呈现给用户。答复后用同一请求继续。已有明确用户消息时，带上原事件的 `decision: {count, sequence}` 并可附 `quote` 指出原消息中肯定选定的数量短语。控制端从用户自己写的分句识别本轮决定，略过 Markdown 引用和无关分句。遇到否定、列举或复杂条件而无法确定时，继续用结构化选项。每轮支持 1 或 2。
+
+单候选沿 A 的委托办理。改选须引用新的明确用户事件，或用返回的 `nextChoiceKey` 发起新的选择问题并沿答复续办。双候选决定固定后，扩展可通过相同的委托入口办理 A、B。已有 A 的承办记录仍用于 A；扩展暂不可用时，可回读已保存的双候选决定。
+
+### 派工查重的上游核对
+
+AO 固定版本 `224d5f4d9ed2765825e65bb32df7b01fdf384a5d` 要求派工前查看当前承办情况。协枢将这条检查落实在本单登记中，在 Orca 写入前固定委托范围和操作 ID。并发派工、原建树回执丢失和 Worker 启动回执丢失的回归用例均只有一次 Orca 派发。同一 Issue 的主会话继续自行派工。AO 的项目协调者统一增派、项目级盘点与 AO 宿主命令依赖其项目边界，本单的跨 Issue 调配留待 [#106](https://github.com/wug7077-boop/xieshu-v2/issues/106)。[AO 协调者派工规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L247-L275) · [AO Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350)
+
+回归用例运行实际 SQLite、HTTP 与 Git，并模拟 Orca 的外部响应。工单登记集成试验还经过本地 Temporal 验证原 Run 收到派工请求、当前入口保存用户答复，以及双候选扩展缺席时的零委托。证据写入试验目录下的 `issue-delegation.json`。 [单笔委托验收](../../test/issue-delegation.test.mjs) · [工单登记试验](../../test/integration/issue-intake.mjs)
+
+```sh
+node --test test/issue-delegation.test.mjs
+XIESHU_ISSUE_DELEGATION_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
+  node test/integration/issue-intake.mjs /path/to/new-evidence-dir
+```
+
 ## 回读与排障
 
 ```sh
@@ -189,6 +218,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
 | 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>` |
+| 派发与回读工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?}`，用 `GET /threads/{thread}/delegations` 回读 |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |
