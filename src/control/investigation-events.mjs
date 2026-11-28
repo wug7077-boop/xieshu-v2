@@ -29,11 +29,11 @@ export function investigationState(store, decision) {
   return 'pending';
 }
 
-// 对话引用的调查决定是否仍有效：待批准的须是主题的当前预览，已批准的须未被更新的批准取代。
+// 对话引用的调查决定是否仍有效，与审批卡同源：待批准的按登记库里的失效原因判定，已批准的须未被更新的批准取代。
 export function investigationReferable(store, record) {
+  if (!record.source) return investigationState(store, record) === 'pending';
   const topic = store.clarificationTopic(record.binding.repository, record.binding.topic);
-  return record.source ? Boolean(topic) && (!topic.activeDecisionId || topic.activeDecisionId === record.decisionId)
-    : !topic?.previewDecisionId || topic.previewDecisionId === record.decisionId;
+  return Boolean(topic) && (!topic.activeDecisionId || topic.activeDecisionId === record.decisionId);
 }
 
 function append(store, threadId, type, operationKey, actor, payload) {

@@ -303,6 +303,9 @@ test('communication only records facts and references resolve to the original bu
     binding: { repository: REPO, topic: 'retry', epoch: 1, scope: { objective: '核对重试' } } });
   store.putInvestigationDecision({ decisionId: 'inv-other', revision: 'd'.repeat(64),
     binding: { repository: 'acme/other', topic: 'x', epoch: 1, scope: { objective: '别仓' } } });
+  // 待批准的预览挂在有主题树的主题上；引用与审批卡按同一套失效原因判定。
+  const topic = extra => ({ repository: REPO, topic: 'retry', epoch: 1, tree: { path: '/repos/retry', identity: { key: 'wt2:retry' } }, ...extra });
+  store.putClarificationTopic(topic());
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
   const decisions = () => [store.investigationDecisions(), store.issueApprovalDecision('approve-2')];
 
@@ -331,11 +334,15 @@ test('communication only records facts and references resolve to the original bu
   assert.throws(() => service.message(threadId, { operationKey: 'x1', text: '别仓', references: [{ kind: 'investigation-decision', id: 'inv-other' }] }, agent(SESSION_A)), { status: 422, code: 'reference-not-found' });
   assert.throws(() => service.message(threadId, { operationKey: 'x2', text: '不存在', references: [{ kind: 'pr', id: '12' }] }, agent(SESSION_A)), { status: 400, code: 'invalid-reference' });
 
-  // 调查引用跟随主题的当前预览与生效批准：新预览或新批准取代后，旧决定的引用随之失效。
-  const topic = extra => ({ ...store.clarificationTopic(REPO, 'retry'), repository: REPO, topic: 'retry', epoch: 1, ...extra });
+  // 调查引用跟随主题的当前预览与生效批准，与审批卡同源：新预览或新批准取代后，旧决定的引用随之失效。
   const reference = async () => (await service.view(threadId)).references['investigation-decision:inv-1'];
   store.putClarificationTopic(topic({ previewDecisionId: 'inv-1' }));
   assert.equal((await reference()).status, 'current');
+  // 草稿重新保存（纪元前进）、主题结项或需要重新澄清时，待批准的预览同样失效。
+  for (const extra of [{ epoch: 2 }, { closure: { reason: 'done' } }, { needsClarification: true }]) {
+    store.putClarificationTopic(topic({ previewDecisionId: 'inv-1', ...extra }));
+    assert.equal((await reference()).status, 'superseded');
+  }
   store.putClarificationTopic(topic({ previewDecisionId: 'inv-2' }));
   assert.equal((await reference()).status, 'superseded');
   store.putInvestigationDecision({ ...store.investigationDecision('inv-1'), source: { type: 'operator-workbench' }, decidedAt: '2026-11-28T01:00:00.000Z' });
