@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>调查审批 · 协枢工作台</title>
+<title>调查详情 · 协枢工作台</title>
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="flow-plugins.css">
 </head>
@@ -11,13 +11,13 @@
 <!-- workbench-navigation:investigations -->
 <main class="wb-main investigation-review">
   <header class="wb-head">
-    <div><h1>调查审批</h1><p>按仓库回读调查预览，批准指定版本。</p></div>
+    <div><h1>调查详情</h1><p>按仓库与状态回读调查预览、固定草稿和批准及派发回执。批准在任务对话的审批卡上办理。</p></div>
   </header>
-  <p id="review-channel" class="feedback" role="status" hidden>工作台管控已停用。请在主 Agent 会话确认调查。</p>
+  <p id="review-channel" class="feedback" role="status" hidden>工作台管控已停用。调查在任务主 Agent 会话里确认和批准，这里只读。</p>
   <p id="review-feedback" class="feedback" role="status" hidden></p>
   <section class="card review-queue" aria-labelledby="queue-title">
     <div class="card-h">
-      <h2 id="queue-title">审批清单</h2>
+      <h2 id="queue-title">调查清单</h2>
       <div class="review-actions">
         <label class="repository-picker">仓库 <select id="review-repository"></select></label>
         <button class="btn" id="refresh-investigations" type="button">刷新</button>
@@ -31,7 +31,7 @@
     </div>
     <div class="review-table-wrapper">
       <table class="review-table">
-        <thead><tr><th scope="col">调查目标</th><th scope="col">主题</th><th scope="col">状态</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">调查目标</th><th scope="col">主题</th><th scope="col">状态</th><th scope="col">派发</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
         <tbody id="review-list"></tbody>
       </table>
     </div>
@@ -43,10 +43,8 @@
     <dl id="review-binding"></dl>
     <details open><summary>整版草稿</summary><pre id="review-draft"></pre></details>
     <details><summary>版本绑定</summary><dl id="review-version"></dl></details>
-    <div class="review-actions">
-      <button class="btn primary" id="approve-investigation" type="button">批准调查</button>
-      <span id="review-receipt"></span>
-    </div>
+    <details open><summary>批准、派发与结果回执</summary><dl id="review-receipts"></dl></details>
+    <div class="review-actions"><a class="btn" id="review-conversation" href="#" hidden>返回任务对话</a></div>
   </section>
 </main>
 <script type="module" src="investigations.js"></script>

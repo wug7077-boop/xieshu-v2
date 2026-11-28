@@ -5,11 +5,14 @@ import { runInNewContext } from 'node:vm';
 
 // 极简页面模型：只实现任务对话脚本用到的部分，让脚本在 Node 里真实执行一遍。
 // 工作台宿主测试只走 HTTP，页面脚本里的运行期错误要靠这里暴露。
-async function openPage(routes, { search = '' } = {}) {
+// pages 列出宿主导航里已装配的页面入口，对应工作台外壳按已装配插件生成的导航。
+async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
+  const created = [];
   class Element {
     constructor(tag) {
       Object.assign(this, { tag, children: [], attributes: {}, listeners: {}, dataset: {}, className: '', text: '',
-        hidden: false, disabled: false, value: '', parent: null });
+        hidden: false, disabled: false, value: '', parent: null, id: null });
+      created.push(this);
     }
     get textContent() { return this.text + this.children.map(child => (typeof child === 'string' ? child : child.textContent)).join(''); }
     set textContent(value) { this.children = []; this.text = String(value); }
@@ -32,9 +35,12 @@ async function openPage(routes, { search = '' } = {}) {
         const bare = simple.replace(':checked', '');
         const tag = /^[a-z]+/.exec(bare)?.[0];
         const rest = bare.slice(tag?.length ?? 0);
+        const attribute = /^\[([\w-]+)="([^"]*)"\]$/.exec(rest);
         return (!tag || this.tag === tag)
           && (!rest.startsWith('.') || this.className.split(' ').includes(rest.slice(1)))
           && (rest !== '[data-request]' || 'request' in this.dataset)
+          && (!rest.startsWith('#') || this.id === rest.slice(1))
+          && (!attribute || this.attributes[attribute[1]] === attribute[2])
           && (!simple.endsWith(':checked') || this.checked === true);
       });
     }
@@ -55,23 +61,29 @@ async function openPage(routes, { search = '' } = {}) {
     focus() { document.activeElement = this; }
     remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
     requestSubmit() { return this.fire('submit'); }
+    scrollIntoView() { this.scrolled = true; }
   }
   const nodes = new Map();
+  const page = Object.fromEntries(pages.map(href => [href, Object.assign(new Element('a'), { attributes: { href } })]));
   const document = {
     activeElement: null, visibilityState: 'visible', addEventListener() {},
     createElement: tag => new Element(tag),
     createTextNode: text => Object.assign(new Element('#text'), { text }),
     getElementById(id) {
+      const found = created.findLast(node => node.id === id);
+      if (found) return found;
       if (!nodes.has(id)) nodes.set(id, Object.assign(new Element('div'), { id }));
       return nodes.get(id);
     },
+    querySelectorAll: selector => created.concat(Object.values(page)).filter(node => node.matches(selector)),
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
   };
   const calls = [];
   let pending = 0;
   let seed = 0;
   const context = {
     document, URL, URLSearchParams, Option: class { constructor(text, value) { this.text = text; this.value = value; } },
-    location: { search, href: 'http://127.0.0.1/xieshu/communication/' + search },
+    location: { search, hash, href: 'http://127.0.0.1/xieshu/communication/' + search + hash },
     history: { replaceState() {} },
     crypto: { randomUUID: () => `key-${++seed}` },
     setInterval: () => 0,
@@ -121,7 +133,7 @@ function askedView(stage, channel) {
     resolution: resolved ? { sequence: 2, at: AT, actor: user } : null, closure: null, result: stage === 'result' ? { sequence: 3 } : null, stage };
   const { requestId, kind, question, options, target } = request;
   return { thread: thread({ readSequence: { open: 0, saved: 1, read: 2, result: 2 }[stage], lastSequence: stage === 'result' ? 3 : resolved ? 2 : 1, openRequests: resolved ? 0 : 1 }),
-    channel, references: {}, requests: [request], events: [
+    channel, references: {}, investigations: [], requests: [request], events: [
       { sequence: 1, type: 'input.requested', at: AT, actor: agent, request: { requestId, kind, question, options, target } },
       ...(resolved ? [{ sequence: 2, type: 'input.resolved', at: AT, actor: user,
         resolution: { requestId, requestSequence: 1, answer: { type: 'choice', option: '5 次' } } }] : []),
@@ -134,7 +146,7 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   let recorded;
   const page = await openPage([
     service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1, unread: 1 })),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0 }), channel: 'workbench', requests: [], references: {},
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0 }), channel: 'workbench', requests: [], references: {}, investigations: [],
       events: recorded ? [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: recorded.text, replyTo: null, references: [] } }] : [] } })],
     [new RegExp(`^api/threads/${THREAD}/messages$`), body => { recorded = body; return { body: { sequence: 1, duplicate: false } }; }],
   ]);
@@ -173,7 +185,7 @@ test('工单显示两个候选的报告、产物和主 Agent 核收，候选交�
   const summary = thread({lastSequence: 3, openRequests: 0});
   const page = await openPage([
     service(() => ({channel: 'workbench'})), listing(summary),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench', requests: [], references: {}, events}})],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench', requests: [], references: {}, investigations: [], events}})],
   ], {search: `?thread=${THREAD}`});
   const timeline = page.node('timeline');
   assert.match(timeline.textContent, /Worker 已交卷.*候选 A.*候选 SHA.*阶段进展.*候选 B.*核收报告.*B 继续实施/s);
@@ -272,7 +284,7 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   const page = await openPage([
     service(() => ({ channel })), listing(thread()),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1 }),
-      channel, requests: [], references: {}, events: proposal ? revised() : [saved] } })],
+      channel, requests: [], references: {}, investigations: [], events: proposal ? revised() : [saved] } })],
     [/\/messages$/, body => { proposal = body; return { body: { sequence: 2 } }; }],
   ], { search: `?thread=${THREAD}` });
   const timeline = page.node('timeline');
@@ -291,4 +303,124 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   await page.context.refresh();
   assert.equal(timeline.querySelectorAll('button').length, 0);
   assert.equal(page.node('send').disabled, true);
+});
+
+const DECISION = 'recover-release-01';
+const REVISION = 'a'.repeat(64);
+const preview = { sequence: 1, type: 'investigation.previewed', threadId: THREAD, at: AT, actor: agent, investigation: {
+  decisionId: DECISION, revision: REVISION, topic: 'recover', objective: '查明现有草稿查询入口', permissions: ['只读固定提交'],
+  questions: ['旧格式查询的实现位置在哪里？'], target: { identity: 'wt2:tree', path: '/trees/investigator', head: 'b'.repeat(40) },
+  codeBase: 'c'.repeat(40), draft: { path: '.scratch/recover/spec.md', commit: 'd'.repeat(40), blob: 'e'.repeat(40) } } };
+const target = { kind: 'investigation-decision', id: DECISION, revision: REVISION };
+const followUp = { sequence: 2, type: 'input.requested', threadId: THREAD, at: AT, actor: agent,
+  request: { requestId: 'r2', kind: 'choice', question: '旧格式是否保留？', options: ['保留', '不保留'], target } };
+const approval = sequence => ({ sequence, type: 'investigation.approved', threadId: THREAD, at: AT, actor: user, investigationApproval: {
+  decisionId: DECISION, revision: REVISION, topic: 'recover', previewSequence: 1, source: { type: 'operator-workbench' }, decidedAt: AT } });
+const dispatch = (sequence, delivered) => ({ sequence, type: 'investigation.dispatched', threadId: THREAD, at: AT, actor: { role: 'control' },
+  investigationDispatch: { decisionId: DECISION, revision: REVISION, topic: 'recover', previewSequence: 1, status: delivered ? 'delivered' : 'pending-reconciliation',
+    operationKey: 'investigation-uuid', ...(delivered ? { delivery: { runId: 'run_1', taskId: 'task_1', dispatchId: 'ctx_1' } } : { reason: '模拟原生回读不可用' }) } });
+
+// 一张待批准的审批卡带一条指向该决定的后续问题；approve 表示是否已有批准，delivered 表示派发回执是否已核实。
+function investigationView({ channel, status = 'pending', approve = false, delivered = false }) {
+  // 事件只追加：派发从待核对变成已派发会多一条回执，待核对那条仍留在时间线上。
+  const events = [preview, followUp, ...(approve ? [approval(3), dispatch(4, false), ...(delivered ? [dispatch(5, true)] : [])] : [])];
+  return { thread: thread({ lastSequence: events.length, openRequests: 1 }), channel, references: {
+      ['investigation-decision:' + DECISION]: { ...target, status: 'current', summary: { topic: 'recover', objective: '查明现有草稿查询入口', status, decidedAt: null } } },
+    requests: [{ requestId: 'r2', kind: 'choice', question: '旧格式是否保留？', options: ['保留', '不保留'], target, sequence: 2, at: AT,
+      actor: agent, state: 'open', answer: null, resolution: null, closure: null, result: null, stage: 'open' }], events,
+    investigations: [{ decisionId: DECISION, revision: REVISION, sequence: 1, status, approval: approve ? [3] : [],
+      dispatches: approve ? (delivered ? [4, 5] : [4]) : [] }] };
+}
+const details = '/xieshu/flow-plugins/investigations';
+
+test('审批卡直接批准，派发待核对时沿同一决定重试，后续问题回到原审批卡', async () => {
+  const sends = [];
+  // 第一次点击后已有批准但派发待核对；再点一次沿同一决定核对为已派发。
+  const stage = () => sends.length === 0 ? 'pending' : sends.length === 1 ? 'reconcile' : 'delivered';
+  const page = await openPage([
+    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView({ channel: 'workbench', status: stage() === 'pending' ? 'pending' : 'approved',
+      approve: stage() !== 'pending', delivered: stage() === 'delivered' }) })],
+    [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), body => {
+      sends.push(body);
+      return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, source: { type: 'operator-workbench' }, decidedAt: AT,
+        dispatch: { status: stage() === 'reconcile' ? 'pending-reconciliation' : 'delivered' } } };
+    }],
+  ], { search: `?thread=${THREAD}`, hash: '#event-1', pages: [details] });
+  const timeline = page.node('timeline');
+  const card = () => timeline.querySelector('.investigation-card');
+  const buttons = label => timeline.querySelectorAll('button').filter(node => node.textContent === label);
+
+  // 打开带审批卡序号的链接直接定位原审批事件；卡片无需先回读就能批准。
+  assert.equal(timeline.querySelector('#event-1').scrolled, true);
+  assert.equal(timeline.querySelectorAll('.investigation-card').length, 1);
+  // 卡片列出调查目标、范围、问题、目标工作树、代码基准、决定 ID、预览版本与固定草稿。
+  assert.match(card().textContent, /任务主 Agent#1.*调查审批 · 查明现有草稿查询入口主题recover允许范围只读固定提交待查问题旧格式查询的实现位置在哪里？/s);
+  assert.match(card().textContent, /目标工作树\/trees\/investigator\nwt2:tree代码基准c{40}决定 IDrecover-release-01预览版本a{64}固定草稿\.scratch\/recover\/spec\.md\nd{40}\ne{40}待批准/);
+  assert.equal(buttons('批准调查').length, 1);
+  assert.deepEqual(card().querySelectorAll('a').map(node => node.href), [
+    '#event-2', details + '?repository=acme%2Fdemo&decision=' + DECISION]);
+  // 后续问题引用调查决定，点它回到原审批卡。
+  assert.equal(timeline.querySelector('#event-2').querySelector('.reference').href, '#event-1');
+  assert.match(timeline.textContent, /调查决定 recover-release-01 · 待批准 · recover/s);
+
+  await buttons('批准调查')[0].fire('click');
+  await page.settle();
+  // 批准沿决定 ID 和预览版本提交，不带操作键；双击或回执不明后的重试是同一份正文。
+  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
+  assert.match(page.node('feedback').textContent, /已批准，派发待核对。可点「核对派发状态」沿原决定重试/);
+  assert.match(card().textContent, /已批准.*派发待核对：模拟原生回读不可用/s);
+  assert.equal(buttons('批准调查').length, 0);
+  assert.equal(buttons('核对派发状态').length, 1);
+  assert.match(timeline.textContent, /用户 · 工作台#3.*批准了调查 recover-release-01.*审批卡 #1.*控制端#4.*派发待核对：模拟原生回读不可用.*操作键 investigation-uuid/s);
+  // 锚点只定位一次：批准后时间线重建，不再把滚动位置抢回审批卡。
+  assert.equal(timeline.querySelector('#event-1').scrolled, undefined);
+
+  await buttons('核对派发状态')[0].fire('click');
+  await page.settle();
+  assert.deepEqual(sends[1], sends[0]);
+  assert.match(page.node('feedback').textContent, /已批准，调查已沿原决定派发。/);
+  assert.equal(buttons('核对派发状态').length, 0);
+  assert.equal(timeline.querySelectorAll('a').map(node => node.href).includes(details + '?repository=acme%2Fdemo&decision=' + DECISION), true);
+});
+
+test('被拒绝的批准显示控制端给出的原因，失效的预览、管控关闭和未装配详情页时没有批准入口', async () => {
+  let options = { channel: 'workbench' };
+  const replies = [{ status: 409, body: { error: '目标树绑定已改变，请恢复原树或重新回 A 放行', code: 'investigation-rejected' } }];
+  const page = await openPage([
+    service(() => ({ channel: options.channel })), listing(thread({ openRequests: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView(options) })],
+    [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), () => replies.shift()],
+  ], { search: `?thread=${THREAD}` });
+  const timeline = page.node('timeline');
+  const card = () => timeline.querySelector('.investigation-card');
+  const buttons = label => timeline.querySelectorAll('button').filter(node => node.textContent === label);
+
+  // 这个宿主只装配了任务对话，导航里没有「调查详情」，卡片不提供入口。
+  assert.equal(timeline.querySelectorAll('a').some(node => node.textContent === '调查详情'), false);
+  await buttons('批准调查')[0].fire('click');
+  await page.settle();
+  assert.match(page.node('feedback').textContent, /目标树绑定已改变，请恢复原树或重新回 A 放行。可刷新后查看最新进展。/);
+  assert.equal(buttons('批准调查').length, 1);
+
+  // 回执不明：保留原卡片，再次点击沿同一决定核对。
+  replies.push(new Error('连接中断'));
+  await buttons('批准调查')[0].fire('click');
+  await page.settle();
+  assert.match(page.node('feedback').textContent, /提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。/);
+  assert.equal(buttons('批准调查').length, 1);
+
+  // 同一决定换了预览：旧审批卡显示失效，不能再批准，也没有派发可核对。
+  options = { channel: 'workbench', status: 'stale' };
+  await page.context.refresh();
+  assert.match(card().textContent, /已失效.*不能再批准/s);
+  assert.equal(buttons('批准调查').length, 0);
+  assert.equal(buttons('核对派发状态').length, 0);
+  assert.match(timeline.textContent, /调查决定 recover-release-01 · 已失效 · recover/s);
+
+  // 管控关闭：批准改在任务主 Agent 会话办理。
+  options = { channel: 'main-agent' };
+  await page.context.refresh();
+  assert.equal(buttons('批准调查').length, 0);
+  assert.match(card().textContent, /工作台管控已停用，请在任务主 Agent 会话确认并批准。/);
 });

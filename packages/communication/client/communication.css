@@ -290,6 +290,57 @@
   accent-color: var(--accent);
 }
 
+/* 调查审批卡及其回执 */
+.event.investigation-card {
+  max-width: 100%;
+}
+
+.investigation-title {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.investigation-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0 0 8px;
+  font-size: 12.5px;
+}
+
+.investigation-facts dt {
+  color: var(--muted);
+}
+
+.investigation-facts dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.investigation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.investigation-pending {
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+
+.investigation-approved {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.investigation-stale {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
 /* 页脚：给任务主 Agent 留言 */
 .composer {
   display: grid;
@@ -362,5 +413,9 @@ textarea:disabled {
 
   .timeline {
     max-height: none;
+  }
+
+  .investigation-facts {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

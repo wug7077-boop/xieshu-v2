@@ -248,8 +248,8 @@ try {
   }
   else if (action === 'clarification-review') {
     if (positionals.length !== 3) throw new Error(usage);
-    const {clarificationApproval} = await import('../src/control/requirement-clarification.mjs');
-    print(await clarificationApproval(target, third, JSON.parse(await readStdin())));
+    const {clarificationReview} = await import('../src/control/requirement-clarification.mjs');
+    print(await clarificationReview(target, third, JSON.parse(await readStdin())));
   }
   else if (action === 'clarification-hooks') {
     if (positionals.length !== (values.user ? 2 : 3) || !['status', 'install', 'uninstall'].includes(target)) {

@@ -74,7 +74,7 @@ export function actorFor(grant, entry, action) {
     if (entry || action === 'answer') deny();
     return {role:'agent',session:grant.session,principal};
   }
-  if (grant.role === 'workbench' && ['read','messages','answer'].includes(action)) return {role:'user',entry:'workbench',principal};
+  if (grant.role === 'workbench' && ['read','messages','answer','investigation-approval'].includes(action)) return {role:'user',entry:'workbench',principal};
   if (grant.role === 'source' && action === 'messages') return {role:'source',principal};
   if (action === 'read') return {role:grant.role,principal};
   deny();

@@ -8,9 +8,9 @@
 |---|---|---|
 | 控制端沟通接口 | `npm run project -- communication serve`，独立进程，默认 `http://127.0.0.1:4330` | 按事项保存事件序列，核对绑定、当前入口与幂等，供各入口按游标补读。它与工作台宿主各自运行，宿主停用不影响它 |
 | 任务主会话 | 会话 Hook（[`bin/communication-hook.mjs`](../../bin/communication-hook.mjs)）和 `communication` 命令行 | 提交工单草稿、发消息、提出或撤回待答问题、读回答复和交付 |
-| 用户 | 工作台「任务对话」页，或任务主会话 | 查看进展、留言、答复待答问题 |
+| 用户 | 工作台「任务对话」页，或任务主会话 | 查看进展、留言、答复待答问题；管控开启时在审批卡上批准调查 |
 
-一个事项一条对话（下称线程）。Issue 与它启动的交付任务共用一条线程，独立任务按任务 ID 各自绑定。每条线程只绑定一个任务主会话，一个任务主会话同一时间只承接一个事项的用户对话。普通消息与答复只形成沟通事实；调查批准、派发和合并仍走各自的业务入口，对话里可以引用已经形成的决定。
+一个事项一条对话（下称线程）。Issue 与它启动的交付任务共用一条线程，独立任务按任务 ID 各自绑定。每条线程只绑定一个任务主会话，一个任务主会话同一时间只承接一个事项的用户对话。普通消息与答复只形成沟通事实；合并等业务动作和批准仍走各自的业务入口，对话里可以引用已经形成的决定。调查审批是例外，见[调查审批卡](#调查审批卡)。
 
 ## 走通一次往返
 
@@ -79,7 +79,7 @@
    npm run project -- communication ask <owner/repo> --issue <工单编号> --question <澄清问题> --target <种类:ID>
    ```
 
-   `--kind` 取 `clarification`（自由文本答复）或 `choice`（2 至 12 个候选中选一）。`--target` 把问题固定到一条正式记录（`investigation-decision:<决定 ID>` 或 `issue-approval:<决定 ID>`）；记录在答复前被批准、取代或删除时，请求以「目标已失效」关闭，过期答复不受理。
+   `--kind` 取 `clarification`（自由文本答复）或 `choice`（2 至 12 个候选中选一）。`--target` 把问题固定到一条正式记录（`investigation-decision:<决定 ID>` 或 `issue-approval:<决定 ID>`）；记录在答复前失效时，请求以「目标已失效」关闭，过期答复不受理。工单定稿被新的批准取代即失效。调查决定与审批卡的状态同源：待批准的预览被新预览取代，或草稿重新保存、主题结项、需要重新澄清时失效；批准后仍可引用，直到被更新的批准取代。
 
 6. **用户在工作台答复。** 在「任务对话」的请求卡里选择或填写后提交。提交成功只表示**答复已保存**，卡片状态随后依次变为「任务主 Agent 已读」「已回传结果」。
 
@@ -129,11 +129,20 @@ npm run project -- flow-plugins disable workbench-control
 npm run project -- flow-plugins enable workbench-control
 ```
 
-- 开启时由工作台办理。关闭后尚未回答的请求沿用原请求 ID，用户改在任务主会话答复，工作台页面变为只读。
+- 开启时由工作台办理。关闭后尚未回答的请求沿用原请求 ID，用户改在任务主会话答复，工作台页面变为只读；尚未批准的调查也改在任务主会话确认，审批卡变为只读并提示到主 Agent 会话办理。
 - 切换后的新增写入由控制端按**当前**入口核对：仍停在旧入口的页面或会话提交新内容时收到 409 `channel-changed` 和当前入口说明；此前已受理的同一主体、同一操作键重试仍取回原回执。
 - 关闭管控并停用工作台宿主后，只要控制端还在运行，主会话仍能经命令行收发。
 
 打开或关闭页面本身不切换管控模式。
+
+## 调查审批卡
+
+工作台管控开启时，需求澄清的 `preview` 在所属任务的对话里生成一张审批卡（见[需求澄清指南](requirement-clarification.md#ab预览批准与派发)）。当前任务主会话已绑定的对话就是所属对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。会话尚未绑定对话时 `preview` 被拒，先执行「走通一次往返」第 2 步。
+
+- 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。点「批准调查」即提交；要看整版草稿用卡上的「调查详情」，那个页面只读。
+- 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的同一套校验记录批准，随即沿原决定派发。批准、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
+- 双击、刷新或回执不明后再次点击都沿同一决定和对话办理，最多批准一次、派发一次。派发待核对时卡上出现「核对派发状态」；主 Agent 也可沿原决定运行 `clarification status`。
+- 更换预览，或草稿重新保存、主题结项、需要重新澄清后，旧卡显示失效，不能再批准，对它的过期答复不受理。同一决定在所属对话只有一张卡。
 
 ## 供扩展接续用户决定
 
@@ -367,6 +376,10 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `draft-version-changed`（409） | 当前草稿版本已变化，回读后基于当前版本修订 |
 | `decision-key-conflict`（409） | 决定键已有另一条请求，回读并沿原请求办理 |
 | `operation-key-conflict`（409） | 同一操作键用于了不同的内容，换用新的操作键 |
+| `invalid-investigation`（400） | 批准调查的决定 ID 或 64 位预览版本格式无效 |
+| `investigation-thread-mismatch`（409） | 调查不属于这条对话：决定没有关联到它，或没有审批卡。到所属对话的审批卡上办理 |
+| `investigation-stale`、`investigation-preview-changed`（409） | 预览已失效，或决定 ID 与审批卡的预览版本不符。刷新后沿当前审批卡办理；已失效的回 A 重新回读 |
+| `investigation-rejected`（409） | 调查控制端拒绝了这次批准，例如工作树绑定漂移、草稿或固定对象变化、另有调查待核对。原因随响应返回，恢复后沿同一决定重试 |
 | `worker-mail-incomplete`（503） | 原生只读窗口尚不能覆盖目标邮件。已保存的报告可直接从登记库回读 |
 
 **重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。
@@ -383,7 +396,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
-| 线程全貌 | `GET /threads/{thread}` |
+| 线程全貌 | `GET /threads/{thread}`。`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>` |
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
@@ -395,6 +408,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 观察者恢复与私有收件 | 原主会话 Hook 用 `POST /threads/{thread}/observer/resume` 提交 `{operationKey}`，原主会话用 `GET /threads/{thread}/observer/inbox` 回读。整单交付确认请求携带 `x-xieshu-observer-receipt` |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
+| 批准调查 | 工作台用 `POST /threads/{thread}/investigation-approvals` 提交 `{decisionId, revision}`。控制端核对后沿原决定派发并返回批准与派发回执，派发较慢，最长等待 195 秒 |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |
 
 控制端只监听本机回环地址，并拒绝带 `Origin` 或改写 `Host` 的请求：浏览器只能经工作台页面的同源代理接入，代理一律按工作台的用户入口转发，不转交任务主会话的身份。宿主与控制端各自持有其机器权限。

@@ -4,6 +4,7 @@ import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
 import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
+import { recordInvestigationDispatch } from './investigation-events.mjs';
 
 function freezeIntent(decision) {
   const {decisionId, binding: {repository, topic, draft, codeBase, scope, userDecisions, target, agent, runId}} = decision;
@@ -27,7 +28,14 @@ function view(decision, status, extra = {}) {
     brief: intent?.brief, receipt, delivery, ...(decision.startError && {startError: decision.startError}), ...extra};
 }
 
+// 状态回读同时把派发回执记进所属任务对话：待核对与已派发各记一次，重试取回原事件。
 export async function investigationStatus(ctx, decisionId) {
+  const result = await reconcile(ctx, decisionId);
+  recordInvestigationDispatch(ctx.store, decisionFor(ctx, decisionId), result);
+  return result;
+}
+
+async function reconcile(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (!decision.intent) return view(decision, decision.source ? 'released' : 'awaiting-release');
   if (decision.delivery) return view(decision, 'delivered');

@@ -316,6 +316,9 @@ test('communication only records facts and references resolve to the original bu
     binding: { repository: REPO, topic: 'retry', epoch: 1, scope: { objective: '核对重试' } } });
   store.putInvestigationDecision({ decisionId: 'inv-other', revision: 'd'.repeat(64),
     binding: { repository: 'acme/other', topic: 'x', epoch: 1, scope: { objective: '别仓' } } });
+  // 待批准的预览挂在有主题树的主题上；引用与审批卡按同一套失效原因判定。
+  const topic = extra => ({ repository: REPO, topic: 'retry', epoch: 1, tree: { path: '/repos/retry', identity: { key: 'wt2:retry' } }, ...extra });
+  store.putClarificationTopic(topic());
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
   const decisions = () => [store.investigationDecisions(), store.issueApprovalDecision('approve-2')];
 
@@ -344,12 +347,25 @@ test('communication only records facts and references resolve to the original bu
   assert.throws(() => service.message(threadId, { operationKey: 'x1', text: '别仓', references: [{ kind: 'investigation-decision', id: 'inv-other' }] }, agent(SESSION_A)), { status: 422, code: 'reference-not-found' });
   assert.throws(() => service.message(threadId, { operationKey: 'x2', text: '不存在', references: [{ kind: 'pr', id: '12' }] }, agent(SESSION_A)), { status: 400, code: 'invalid-reference' });
 
-  // 原决定推进后，引用与目标显示为已被取代，待答请求随之失效。
+  // 调查引用跟随主题的当前预览与生效批准，与审批卡同源：新预览或新批准取代后，旧决定的引用随之失效。
+  const reference = async () => (await service.view(threadId)).references['investigation-decision:inv-1'];
+  store.putClarificationTopic(topic({ previewDecisionId: 'inv-1' }));
+  assert.equal((await reference()).status, 'current');
+  // 草稿重新保存（纪元前进）、主题结项或需要重新澄清时，待批准的预览同样失效。
+  for (const extra of [{ epoch: 2 }, { closure: { reason: 'done' } }, { needsClarification: true }]) {
+    store.putClarificationTopic(topic({ previewDecisionId: 'inv-1', ...extra }));
+    assert.equal((await reference()).status, 'superseded');
+  }
+  store.putClarificationTopic(topic({ previewDecisionId: 'inv-2' }));
+  assert.equal((await reference()).status, 'superseded');
   store.putInvestigationDecision({ ...store.investigationDecision('inv-1'), source: { type: 'operator-workbench' }, decidedAt: '2026-11-28T01:00:00.000Z' });
+  store.putClarificationTopic(topic({ activeDecisionId: 'inv-1' }));
+  // 已批准的决定是当前生效的批准：后续问题仍可引用它并回到原审批卡。
+  assert.deepEqual([(await reference()).status, (await reference()).summary.status], ['current', 'approved']);
+  store.putClarificationTopic(topic({ activeDecisionId: 'inv-2' }));
   store.putIssueApprovalDecision(approval('approve-3', 'e'), 'approve-2');
   view = await service.view(threadId);
   assert.equal(view.references['investigation-decision:inv-1'].status, 'superseded');
-  assert.equal(view.references['investigation-decision:inv-1'].summary.status, 'approved');
   assert.equal(view.references['issue-approval:approve-2'].status, 'superseded');
 });
 
@@ -378,6 +394,17 @@ test('the session context lists what was read back, the open requests and the en
   const closed = buildCommunicationContext({ thread, channel: 'workbench', pending: [{ sequence: 2, type: 'input.closed', actor: { role: 'control' },
     closure: { requestId: 'req-9', reason: 'target-invalid', replacement: null, detail: '已失效' } }], openRequests: [] });
   assert.match(closed, /- 事件 #2 请求 `req-9` 已关闭（固定的正式记录已失效）：已失效/);
+  // 调查回执沿原决定提示主 Agent：不重复批准或派发，沿原决定核对并记录结果。
+  const investigation = buildCommunicationContext({ thread, channel: 'workbench', controlRoot: '/opt/control', readSequence: 5, openRequests: [], pending: [
+    { sequence: 2, type: 'investigation.approved', actor: user('workbench'),
+      investigationApproval: { decisionId: 'inv-1', previewSequence: 1, topic: 'retry' } },
+    { sequence: 3, type: 'investigation.dispatched', actor: { role: 'control' },
+      investigationDispatch: { decisionId: 'inv-1', topic: 'retry', status: 'pending-reconciliation', operationKey: 'investigation-op-1' } },
+  ] });
+  assert.match(investigation, /- 事件 #2 工作台批准了调查 `inv-1`（审批卡 #1）。控制端沿原决定接续派发，不要再次批准或派发。/);
+  assert.match(investigation, /- 事件 #3 调查 `inv-1` 的派发状态为 `pending-reconciliation`（操作键 `investigation-op-1`）。/);
+  assert.match(investigation, /核对调查派发（沿原决定与操作键，零重发）：npm --prefix '\/opt\/control' run --silent project -- clarification status acme\/demo retry inv-1/);
+  assert.match(investigation, /调查回报后记录结果：npm --prefix '\/opt\/control' run --silent project -- clarification record acme\/demo retry record.json/);
 });
 
 test('the projection keeps the first terminal result and reports the delivery stage', () => {

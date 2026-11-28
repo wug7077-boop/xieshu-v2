@@ -18,18 +18,22 @@ import {
 } from '../domain/communication.mjs';
 import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
 import { operatorInteractionChannel } from './flow-plugins.mjs';
+import { approveInvestigationInThread } from './investigation-approval.mjs';
+import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { independentReviewer } from './issue-review.mjs';
 import { grantAccess } from './communication-access.mjs';
 
-// 正式记录须属于线程所在仓库。调查决定在批准前仍是待办，工单定稿以该工单当前生效的批准决定为准。
+// 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
+// 后续问题沿同一决定关联到原审批卡。工单定稿以该工单当前生效的批准决定为准。
 function referenceState(store, repository, reference) {
   if (reference.kind === 'investigation-decision') {
     const record = store.investigationDecision(reference.id);
     if (!record || record.binding?.repository?.toLowerCase() !== repository) return null;
-    return { revision: record.revision, current: !record.source, summary: {
+    const current = investigationReferable(store, record);
+    return { revision: record.revision, current, summary: {
       topic: record.binding.topic, objective: record.binding.scope?.objective ?? '',
-      status: record.source ? 'approved' : 'pending', decidedAt: record.decidedAt ?? null,
+      status: record.source ? 'approved' : current ? 'pending' : 'stale', decidedAt: record.decidedAt ?? null,
     } };
   }
   const record = store.issueApprovalDecision(reference.id);
@@ -350,7 +354,20 @@ export function communicationService(store, { now = () => new Date().toISOString
       const { requests, lastSequence } = projectCommunication(events, { readSequence: thread.readSequence });
       return { thread: { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
         events: events.map(publicEvent), references: referenceIndex(thread.repository, events),
+        investigations: investigationCards(store, events),
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
+    },
+
+    // 工作台批准调查的唯一写入口：核对当前入口后交给调查控制端的同一套校验，批准即沿原决定接续派发。
+    investigationApproval(threadId, input, actor) {
+      onlyFields(input, ['decisionId', 'revision'], '调查批准');
+      if (actor?.role !== 'user' || actor.entry !== 'workbench') {
+        throw communicationError(403, 'user-entry-required', '调查批准须由工作台用户入口提交');
+      }
+      if (channel() !== 'workbench') {
+        throw communicationError(409, 'channel-changed', '工作台管控已停用，请在任务主 Agent 会话确认并批准调查', { channel: channel() });
+      }
+      return approveInvestigationInThread({store, run}, threadFor(threadId), input, actor);
     },
 
     // 按游标补读：返回游标之后的事件与全部仍在待答的请求。

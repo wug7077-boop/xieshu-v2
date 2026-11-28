@@ -201,7 +201,7 @@ function buildClarificationContext({ repository, signature, controlRoot, interac
     `- 打开/恢复主题草稿：\`${prefix} clarification open ${repository} <主题slug>\``,
     `- 保存主题草稿：\`${prefix} clarification save ${repository} <主题slug> <save.json|->\``,
     interactionChannel === 'workbench'
-      ? '- 工作台管控已开启。生成 `preview` 后，请用户在工作台「调查审批」回读并批准，再用原决定 ID 派发。'
+      ? '- 工作台管控已开启。生成 `preview` 后，审批卡进入所属任务的「任务对话」（本会话须已绑定任务对话）。请用户在工作台「任务对话」的审批卡点「批准调查」，控制端随即沿原决定派发并记录回执；不要在会话里代为批准，也不要再次派发，派发待核对时沿原决定运行 `clarification status`。'
       : `- 工作台管控已关闭。在当前会话向用户回读整版 \`preview\`，收到对这一版的明确同意后，用 \`${prefix} clarification approve ${repository} <主题slug> <决定ID> <预览版本>\` 记录批准，再用原决定 ID 派发。调查结果与待用户决定的问题直接在当前会话回复。`,
     `- 说明见 \`${guidePath}\`。`,
     ...(topicLines.length ? ['', '### 当前仓库在途主题', ...topicLines] : []),
