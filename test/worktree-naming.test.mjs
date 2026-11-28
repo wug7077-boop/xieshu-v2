@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { command } from '../src/agents/native-orca.mjs';
 import { applyWorktreeDisplayName } from '../src/agents/worktree-name.mjs';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { clarificationDisplayName, governanceDisplayName, initialDisplayName, isManualDisplayName, issueDisplayName,
   parseWorktreeMarker, workerCategoryDisplayName, workerDisplayName, workerRole } from '../src/domain/worktree-naming.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
-import { defaultGovernanceActivities } from '../src/control/governance-dispatch.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { delegationTreeNaming, namingReasonText, namingView, noteWorktreeBindings, recordNamingResult, recordTreeNaming,
   saveIssueTreeNaming, saveWorktreeName } from '../src/control/worktree-naming.mjs';
@@ -97,14 +97,17 @@ function environment() {
       worker(110, id('b')),                                               // 父树已移除，写者声明与历史父子关系互证
       worker(112, id('e'), { workspaceLineage: null }),                   // 只有写者声明，审查角色
       worker(113, id('f'), { workspaceLineage: null }),                   // 登记的委托给出候选 A
-      worker(114, id('9'), { workspaceLineage: null }),                   // 只有标记
+      worker(114, id('9')),                                              // 只有标记和历史父子关系
       tree({ identity: 'wt2:codex', name: 'issue-102-integrated', branch: 'xieshu/issue-102-integrated', comment: '' }),
       tree({ identity: 'wt2:linked', name: '#156 切片', branch: 'main', comment: '', issue: 156 }),
       tree({ identity: 'wt2:main', name: 'main', branch: 'main', comment: '', isMainWorktree: true }),
       { worktreeId: 'folder:4506fdb1', displayName: '拉取请求审查', workspaceKind: 'folder-workspace', comment: '', path: '/bots/review' },
       clarification, governance,
       tree({ identity: 'wt2:prepare', name: '临时-演练', branch: 'xieshu-flow-lab-trial', comment: 'xieshu-prepare:' + id('a') })],
-    claims: [{ workspaceIdentity: 'wt2:worker-110', operationId: id('b'), workflowId: thread(110), sliceId: 'issue-delegation', launchState: 'confirmed' },
+    claims: [{ workspaceIdentity: 'wt2:intake', operationId: id('1'), workflowId: thread(117), sliceId: 'delivery', launchState: 'confirmed' },
+      { workspaceIdentity: 'wt2:governance', operationId: id('d').replaceAll('-', '').repeat(2), workflowId: governanceTask,
+        sliceId: 'governance', launchState: 'confirmed' },
+      { workspaceIdentity: 'wt2:worker-110', operationId: id('b'), workflowId: thread(110), sliceId: 'issue-delegation', launchState: 'confirmed' },
       { workspaceIdentity: 'wt2:worker-112', operationId: id('e'), workflowId: thread(112), sliceId: 'issue-review', launchState: 'released' }],
     governanceTask, governance, clarification, worker: (issue, operation, extra) => worker(issue, operation, extra),
   };
@@ -193,9 +196,9 @@ test('AC5 续办：拒绝、超时与回读不明都记为待补，按原身份�
   const world = environment();
   register(store, world);
   const orca = fakeOrca(world.rows);
-  const intake = { repository: REPOSITORY, identity: 'wt2:intake', source: 'intake', operationKey: id('1'),
-    plannedName: '#117 ' + TITLE, marker: 'xieshu-issue-intake ' + id('1'), branch: 'refs/heads/xieshu/' + thread(117) };
   const original = orca.trees.get('wt2:intake');
+  const intake = { repository: REPOSITORY, identity: 'wt2:intake', source: 'intake', operationKey: id('1'),
+    worktreeId: original.id, plannedName: '#117 ' + TITLE, marker: 'xieshu-issue-intake ' + id('1'), branch: original.branch };
   const others = () => [...orca.trees].filter(([key]) => key !== 'wt2:intake').map(([, tree]) => tree.displayName);
   const rest = others();
   original.displayName = thread(117);
@@ -236,6 +239,7 @@ test('AC5 续办：拒绝、超时与回读不明都记为待补，按原身份�
       reasonText: namingReasonText('plugin-disabled'), plannedName: intake.plannedName }, thread(117)]);
   assert.equal(orca.sets(), 4);
   assert.deepEqual(others(), rest);
+  assert.equal((await retryWorktreeName(store, 'wt2:codex', { run: orca.run })).reason, 'not-xieshu-tree');
   await assert.rejects(retryWorktreeName(store, 'wt2:none', { run: orca.run }), /没有这棵工作树/);
   // 同一原生身份不能改绑到别的操作。
   assert.throws(() => saveWorktreeName(store, { ...intake, operationKey: id('2') }), /已绑定另一命名操作/);
@@ -312,7 +316,7 @@ test('盘点：协枢树按标记、登记、写者声明与历史父子关系�
     ['confirmed', 'Worker 审查', '#112 Worker 审查']);
   assert.deepEqual([row('wt2:worker-113').status, row('wt2:worker-113').role, row('wt2:worker-113').slot, row('wt2:worker-113').plannedName],
     ['confirmed', 'Worker 派工 · 候选 A', 'A', '#113 Worker 派工 · 候选 A']);
-  // 只有标记、没有任何佐证的 Worker 树：来源待确认。
+  // 只有标记和父子关系，缺少原委托绑定的 Worker 树：来源待确认。
   assert.deepEqual([row('wt2:worker-114').status, row('wt2:worker-114').note, row('wt2:worker-114').naming.state],
     ['unconfirmed', '建树标记、Worker 分支与父子关系、写者声明或委托登记不能互证', 'not-applicable']);
   // 澄清主题树与文档治理树。
@@ -391,6 +395,40 @@ test('存量补名：只改来源已核实且仍用初始名称的协枢树，�
     { action: 'keep', reason: 'plugin-disabled', plannedName: '工单 #110 · Worker' });
 });
 
+test('存量工单补名需要原生身份与建树操作同时匹配', async t => {
+  const { store } = await registry(t);
+  const world = environment();
+  register(store, world);
+  const original = world.rows[0];
+  for (const mismatch of [
+    { identity: { key: 'wt2:replacement' } },
+    { comment: 'xieshu-issue-intake ' + id('7') },
+  ]) {
+    const item = { ...original, displayName: thread(117), ...mismatch };
+    const orca = fakeOrca([item]);
+    const inventory = await readWorktreeInventory({ store, run: orca.run, claims: async () => world.claims });
+    const [row] = planWorktreeBackfill(inventory).rows;
+    assert.deepEqual([row.action, row.reason], ['keep', 'unverified-source']);
+    assert.equal(orca.sets(), 0);
+  }
+});
+
+test('补名前回读遇到人工改名时保留现值', async t => {
+  const { store } = await registry(t);
+  const world = environment();
+  register(store, world);
+  const orca = fakeOrca(world.rows);
+  const inventory = await readWorktreeInventory({ store, run: orca.run, claims: async () => world.claims });
+  const identity = 'wt2:worker-110';
+  const plan = planWorktreeBackfill(inventory, { identity });
+  assert.equal(plan.rename, 1);
+  orca.trees.get(identity).displayName = '人工重新命名';
+  const [result] = await applyWorktreeBackfill(store, plan, inventory, { run: orca.run });
+  assert.deepEqual([result.action, result.state, result.reason], ['keep', 'preserved', 'manual-name']);
+  assert.equal(orca.trees.get(identity).displayName, '人工重新命名');
+  assert.equal(orca.sets(), 0);
+});
+
 test('写入已生效但回读不明的树：盘点按 Orca 现值显示已确认，补名只更正记录，不再写入', async t => {
   const { store } = await registry(t);
   const world = environment();
@@ -446,7 +484,7 @@ test('文档治理树：新建时按任务用途命名并落库，开关停用�
   const baseSha = (await git(['rev-parse', 'HEAD'], source)).trim();
   await git(['update-ref', 'refs/remotes/origin/main', baseSha], source);
   await git(['remote', 'add', 'origin', 'https://github.com/acme/demo.git'], source);
-  const { store } = await registry(t);
+  const { store, filename } = await registry(t);
   const trees = [];
   const run = async (program, args, cwd) => {
     if (program === 'git') return git(args, cwd);
@@ -471,32 +509,28 @@ test('文档治理树：新建时按任务用途命名并落库，开关停用�
     }
     throw new Error('unexpected Orca command ' + args.join(' '));
   };
-  const activities = extra => governanceActivities({ run, store, repoInfo: async () => ({ id: 'R_gov', full_name: REPOSITORY }),
-    tip: async () => baseSha, ...extra });
+  const activities = governanceActivities({ run, store, repoInfo: async () => ({ id: 'R_gov', full_name: REPOSITORY }),
+    tip: async () => baseSha });
   const task = digit => ({ id: 'governance-' + digit.repeat(56), repository: REPOSITORY, repositoryId: 'R_gov',
     baseBranch: 'main', baseSha, branch: 'xieshu/governance-' + digit.repeat(56), planId: digit.repeat(64) });
   const first = task('1');
-  assert.deepEqual(await activities().createGovernanceWorkspace(first), { status: 'ok',
+  assert.deepEqual(await activities.createGovernanceWorkspace(first), { status: 'ok',
     workspace: { identity: 'wt2:governance-0', id: trees[0].id, path: trees[0].path, branch: first.branch } });
   assert.deepEqual([trees[0].displayName, store.worktreeNames().map(({ state, reason, plannedName, operationKey }) => [state, reason, plannedName, operationKey])],
     ['文档治理 · main · 11111111', [['confirmed', 'orca-readback', '文档治理 · main · 11111111', first.id]]]);
   // 续办既有治理树：沿原校验，只按现值记录，不改名。
   trees[0].displayName = '人工命名';
-  assert.equal((await activities().recoverGovernanceWorkspace(first)).status, 'ok');
+  assert.equal((await activities.recoverGovernanceWorkspace(first)).status, 'ok');
   assert.deepEqual([trees[0].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-0').reason], ['人工命名', 'manual-name']);
   // AC2：开关停用时新建的治理树保留初始名称，记为跳过。
+  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
   const second = task('2');
-  assert.equal((await activities({ enableDisplayName: false }).createGovernanceWorkspace(second)).status, 'ok');
+  assert.equal((await activities.createGovernanceWorkspace(second)).status, 'ok');
   assert.deepEqual([trees[1].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-1').state, store.worktreeName(REPOSITORY, 'wt2:governance-1').reason],
     ['治理-' + second.id.slice(-12), 'skipped', 'plugin-disabled']);
-});
-
-test('治理 Worker 的默认装配：未注入 Activity 时从登记库读命名开关，开关停用后仍可装配', async t => {
-  const { store, filename } = await registry(t);
-  const expected = Object.keys(governanceActivities());
-  assert.deepEqual(Object.keys(defaultGovernanceActivities(store)), expected);
-  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
-  assert.deepEqual(Object.keys(defaultGovernanceActivities(store)), expected);
+  await setFlowPluginEnabled('orca-issue-display-name', true, { filename });
+  assert.equal((await activities.createGovernanceWorkspace(task('3'))).status, 'ok');
+  assert.equal(trees[2].displayName, '文档治理 · main · 33333333');
 });
 
 // 真实的项目 CLI 进程、可执行的 Orca 替身与临时登记库：盘点、补名与续办都在隔离环境里办理。
@@ -510,6 +544,17 @@ test('项目 CLI：盘点只读，补名被拒绝时记下待补原因，按原�
   const source = path.join(dir, 'source');
   await mkdir(source);
   const world = environment();
+  await command('git', ['init', '--quiet', '-b', 'main'], source);
+  const writers = await openWriterClaims(source);
+  try {
+    for (const claim of world.claims.filter(claim => claim.workspaceIdentity !== 'wt2:worker-112')) {
+      const gitDir = path.join(source, '.git', 'worktrees', claim.workspaceIdentity.slice('wt2:'.length));
+      await mkdir(gitDir, { recursive: true });
+      writers.acquire({ ...claim, repository: REPOSITORY, gitDir, scopeDigest: 'a'.repeat(64) });
+    }
+  } finally {
+    writers.close();
+  }
   const seeded = openProjectStore(statePath);
   seeded.put({ profile: { repository: REPOSITORY, baseBranch: 'main' }, state: 'active' });
   register(seeded, world);

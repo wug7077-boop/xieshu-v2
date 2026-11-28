@@ -34,7 +34,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 能力需要由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口。是否拆包取决于是否存在这个独立的装配需求。 |
 | 要向 Orca 或 GitHub 写入，或等待批准、超时和恢复 | 改对应的 Activity、适配器或 Temporal Workflow。一个交付实例只有一个流程决定下一步。插件卸载只结束它在宿主中持有的资源。 |
 
-协枢工作树的显示名由流程插件 `orca-issue-display-name`（默认启用、全局生效）控制，覆盖单工单交付树、Worker 委托树、澄清主题树和文档治理树。四个建树入口都在确认新树后经 Orca 适配器按原生 identity、建树标记和分支核对并设置显示名，控制端把结果按原工作树身份和操作键记入共享登记库；工作台只从登记库与 Orca 回读。停用后新开工的操作跳过自动命名，不影响在途或历史 Run 重放。交付 CLI 仍在 `planIssueWorkspace` 阶段读取流程插件状态并固定到建树计划。[命名规则、待补记录与存量补名](architecture.md#项目接入和退出) · [流程插件目录](../../src/control/flow-plugins.mjs) · [建树适配器](../../src/agents/issue-worktree.mjs)
+协枢工作树的显示名由流程插件 `orca-issue-display-name`（默认启用、全局生效）控制，覆盖单工单交付树、Worker 委托树、澄清主题树和文档治理树。四个建树入口都在确认新树后经 Orca 适配器按原生 identity、建树标记和分支核对并设置显示名，控制端把结果按原工作树身份和操作键记入共享登记库；工作台只从登记库与 Orca 回读。停用后新开工的操作跳过自动命名，不影响在途或历史 Run 重放。交付 CLI 仍在 `planIssueWorkspace` 阶段读取流程插件状态并固定到建树计划。常驻治理 Worker 为每次新建操作读取当前开关。[命名规则、待补记录与存量补名](architecture.md#项目接入和退出) · [流程插件目录](../../src/control/flow-plugins.mjs) · [建树适配器](../../src/agents/issue-worktree.mjs)
 
 工作台页面和 HTTP 路由通过注入的 `ctx.deliveryRecords` 观察真实交付，事件详情调用 `deliveryRecords.event`。固定试验由 `ctx.experimentRecords` 回读归档，运行操作通过可选的 `experimentRunner.start()` 调用，由请求当时的服务装配决定是否开放。批准和发布由交付 CLI 与原 Workflow 处理。PR 的依赖检查（`npm run check:architecture`）常驻拦截工作台或插件导入交付实现的路径、巡航范围内跨包导入其他 workspace 包未由 `package.json#exports` 公开的文件（`workspace-package-exports-only`）以及无法解析的导入边（`no-unresolved-imports`，含包名私有子路径与依赖导出失配），插件的装配和资源释放则由宿主测试验收。[模块依赖约束](architecture.md#模块依赖约束) · [路由实现](../../packages/experiment-workbench/src/http.mjs)
 

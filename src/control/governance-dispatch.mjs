@@ -6,7 +6,6 @@ import { check } from '../agents/native-orca.mjs';
 import { isValidPath, projectDigest } from '../domain/project.mjs';
 import { readDocumentGovernance } from './document-governance.mjs';
 import { governanceActivities } from './governance-activities.mjs';
-import { isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 import { admitProjectTask } from './project-admission.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
@@ -131,11 +130,6 @@ export async function readGovernanceDispatch(repository,planId,{filename,address
   },address);
 }
 
-// 治理 Worker 未注入 Activity 时使用：治理树的命名结果按原工作树身份落库，开关在 Worker 启动时读取。
-export function defaultGovernanceActivities(store) {
-  return governanceActivities({store,enableDisplayName:isWorktreeDisplayNameEnabled(store)});
-}
-
 export async function runGovernanceWorker({filename,activities,address=runtime().address}={}) {
   filename ??= await projectStorePath();
   // 未注入 Activity 时打开登记库：治理树的命名结果按原工作树身份落库。
@@ -144,7 +138,7 @@ export async function runGovernanceWorker({filename,activities,address=runtime()
   const connection = await NativeConnection.connect({address});
   try {
     const worker = await Worker.create({connection,taskQueue:governanceTaskQueue(filename),
-      activities:activities ?? defaultGovernanceActivities(store),
+      activities:activities ?? governanceActivities({store}),
       workflowsPath:fileURLToPath(new URL('../engine/document-governance.ts',import.meta.url))});
     await worker.run();
   } finally {await connection.close(); store?.close();}

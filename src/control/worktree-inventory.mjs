@@ -89,20 +89,28 @@ function parentOf(item, { byWorktreeId }) {
   return { state: 'removed', name: path.split('/').pop(), path, identity: null, threadId: path.split('/').pop() };
 }
 
+function hasOriginalNamingRecord(item, { registry }) {
+  const record = registry.names.get(keyOf(item.repository, item.identity));
+  return record?.source === item.marker.source && record.operationKey === item.marker.key &&
+    record.marker === item.markerText && record.branch === item.branch && record.worktreeId === item.worktreeId;
+}
+
 function intake(item, context) {
   const operationId = item.marker.key, workflowId = threadOf(item.branchName), { linkedIssue: issue } = item;
   const operation = context.registry.operations.get(keyOf(item.repository, workflowId + '-intake'));
   const request = operation?.intakeRequest;
   const registered = request?.workflowId === workflowId && request.issue === issue;
-  const claim = context.claims.find(row => row.workspaceIdentity === item.identity && row.workflowId === workflowId && row.sliceId === 'delivery');
+  const claim = context.claims.find(row => row.workspaceIdentity === item.identity && row.workflowId === workflowId &&
+    row.sliceId === 'delivery' && row.operationId === operationId);
+  const named = hasOriginalNamingRecord(item, context);
   const idMatches = Boolean(item.repository && issue && workflowId === issueTaskId(item.repository, issue));
   const title = request?.issueCard?.title ?? request?.issueTitle ?? item.linkedTitle ?? null;
   return {
-    status: uuid.test(operationId) && idMatches && Boolean(registered || claim) ? 'confirmed' : 'unconfirmed',
+    status: uuid.test(operationId) && idMatches && (named || claim) ? 'confirmed' : 'unconfirmed',
     issue, plannedName: issueDisplayName(issue, title), initialName: workflowId,
     evidence: [['标记', item.markerText], ['分支', item.branchName], ['Issue', issue], ['登记', registered ? workflowId + '-intake' : null],
-      ['写者声明', claim ? `delivery · ${claim.operationId} · ${claim.launchState}` : null]],
-    note: '建树标记、工单分支与登记或写者声明不能互证' };
+      ['命名记录', named ? operationId : null], ['写者声明', claim ? `delivery · ${claim.operationId} · ${claim.launchState}` : null]],
+    note: '缺少匹配原工作树身份和建树操作的命名记录或写者声明' };
 }
 
 function delegation(item, context) {
@@ -115,7 +123,7 @@ function delegation(item, context) {
   const record = context.delegations(threadId).find(row => row.operationId === operationId);
   const recordMatches = record?.target?.identity === item.identity;
   const role = recordMatches ? workerRole(record.scope.kind, record.slot) : claim?.sliceId === 'issue-review' ? workerRole('review') : null;
-  const corroborated = parentMatches || Boolean(claim) || recordMatches;
+  const corroborated = Boolean(claim) || recordMatches || hasOriginalNamingRecord(item, context);
   return {
     status: uuid.test(operationId) && name.at(-37) === '-' && item.branchName === 'xieshu/worker/' + name &&
       Boolean(item.repository && issue && threadId === issueTaskId(item.repository, issue)) && corroborated &&
@@ -131,32 +139,35 @@ function delegation(item, context) {
 }
 
 function clarification(item, context) {
-  const topic = item.branchName.slice('xieshu/clarification/'.length);
+  const prefix = 'xieshu/clarification/';
+  const topic = item.branchName?.startsWith(prefix) ? item.branchName.slice(prefix.length) : null;
   const record = context.topics(item.repository).find(row => row.topic === topic);
   const recordMatches = record?.operationKey === item.marker.key && record?.tree?.identity === item.identity;
-  const claim = context.claims.find(row => row.workspaceIdentity === item.identity);
+  const named = hasOriginalNamingRecord(item, context);
   const title = record?.title ?? record?.draft?.title ?? null;
   return {
-    status: item.branchName === 'xieshu/clarification/' + topic && Boolean(recordMatches || claim) ? 'confirmed' : 'unconfirmed',
-    topic, title, plannedName: clarificationDisplayName(title, topic), initialName: 'clarification-' + topic,
+    status: topic && (recordMatches || named) ? 'confirmed' : 'unconfirmed',
+    topic, title, plannedName: clarificationDisplayName(title, topic), initialName: topic && 'clarification-' + topic,
     evidence: [['标记', item.markerText], ['分支', item.branchName], ['登记', record ? topic + (recordMatches ? '' : '（操作键或工作树身份不同）') : null],
-      ['写者声明', claim ? `${claim.sliceId} · ${claim.operationId} · ${claim.launchState}` : null]],
-    note: '建树标记、主题分支与主题登记或写者声明不能互证' };
+      ['命名记录', named ? item.marker.key : null]],
+    note: '缺少匹配原工作树身份和建树操作的主题登记或命名记录' };
 }
 
 function governance(item, context) {
   const taskId = item.marker.key;
   const operation = context.registry.operations.get(keyOf(item.repository, taskId));
-  const claim = context.claims.find(row => row.workspaceIdentity === item.identity && row.workflowId === taskId);
   const registered = operation?.type === 'documentGovernance';
+  const claim = registered && operation.planId && context.claims.find(row => row.workspaceIdentity === item.identity &&
+    row.workflowId === taskId && row.sliceId === 'governance' && row.operationId === operation.planId);
+  const named = hasOriginalNamingRecord(item, context);
   const { baseBranch } = context.registry.projects.find(row => row.profile.repository.toLowerCase() === item.repository)?.profile ?? {};
   return {
-    status: item.branchName === 'xieshu/' + taskId && Boolean(registered || claim) ? 'confirmed' : 'unconfirmed',
+    status: item.branchName === 'xieshu/' + taskId && (named || claim) ? 'confirmed' : 'unconfirmed',
     planId: registered ? operation.planId : null, plannedName: registered ? governanceDisplayName(baseBranch, operation.planId) : null,
     initialName: initialDisplayName('governance', taskId),
     evidence: [['标记', item.markerText], ['分支', item.branchName], ['登记', registered ? taskId : null],
-      ['写者声明', claim ? `${claim.sliceId} · ${claim.operationId} · ${claim.launchState}` : null]],
-    note: '建树标记、治理分支与治理登记或写者声明不能互证' };
+      ['命名记录', named ? taskId : null], ['写者声明', claim ? `${claim.sliceId} · ${claim.operationId} · ${claim.launchState}` : null]],
+    note: '缺少匹配原工作树身份和建树操作的命名记录或写者声明' };
 }
 
 function external(item) {
@@ -272,15 +283,15 @@ export async function applyWorktreeBackfill(store, plan, inventory, { run = comm
   for (const item of plan.rows.filter(row => row.action !== 'keep')) {
     const row = rows.get(item.identity);
     const previous = store.worktreeName(row.repository, row.identity);
-    if (item.action === 'record' && previous?.state === 'confirmed') continue;
-    const result = item.action === 'record' ? { status: 'confirmed', reason: 'already-set', displayName: item.plannedName }
-      : await applyWorktreeDisplayName({ identity: row.identity, name: item.plannedName, marker: previous?.marker ?? row.marker,
-        branch: previous?.branch ?? row.branch, cwd: row.repoPath }, { run });
+    const result = await applyWorktreeDisplayName({ identity: row.identity, name: item.plannedName, expectedDisplayName: item.displayName,
+      marker: previous?.marker ?? row.marker, branch: previous?.branch ?? row.branch, cwd: row.repoPath }, { run });
+    if (item.action === 'record' && previous?.state === 'confirmed' && result.status === 'confirmed') continue;
     const base = { repository: row.repository, identity: row.identity, source: row.source,
       operationKey: previous?.operationKey ?? row.operationKey, worktreeId: row.worktreeId, path: row.path, branch: row.branch,
       marker: row.marker, issue: row.issue, topic: row.topic, planId: row.planId, role: row.role, slot: row.slot,
-      plannedName: item.plannedName };
-    results.push({ action: item.action, ...namingView(recordNamingResult(store, base, result)) });
+      plannedName: item.plannedName, initialName: row.initialName };
+    const action = item.action === 'rename' && result.status === 'observed' ? 'keep' : item.action;
+    results.push({ action, ...namingView(recordNamingResult(store, base, result)) });
   }
   return results;
 }
@@ -292,6 +303,7 @@ export async function retryWorktreeName(store, identity, { run = command } = {})
   check(row, 'Orca 环境里没有这棵工作树：' + identity);
   const plan = planWorktreeBackfill(inventory, { identity });
   const [result] = await applyWorktreeBackfill(store, plan, inventory, { run });
-  return result ?? { action: 'keep', identity, state: row.naming.state, reason: plan.rows[0].reason,
-    reasonText: plan.rows[0].reasonText, plannedName: plan.rows[0].plannedName };
+  const decision = plan.rows[0] ?? backfillDecision(row, inventory.plugin.enabled);
+  return result ?? { action: 'keep', identity, state: row.naming.state, reason: decision.reason,
+    reasonText: namingReasonText(decision.reason), plannedName: decision.plannedName };
 }

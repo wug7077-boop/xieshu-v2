@@ -10,6 +10,7 @@ import { runInNewContext } from 'node:vm';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as flowPlugins from '@xieshu-v2/flow-plugins';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { isFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -410,7 +411,7 @@ if (!result) process.exit(1);
 console.log(JSON.stringify({ ok: true, result }));
 `, { mode: 0o700 });
 
-  // 登记库：工单登记互证交付树，命名待补（Orca 超时）与切片绑定各一条记录。
+  // 保存交付树原始命名绑定，Worker 的写者声明可和历史父子关系互证。
   const recordedAt = '2026-11-29T00:00:00.000Z';
   const bindingLabel = '切片 S1 · ' + threadId;
   const statePath = path.join(temp, 'registry.sqlite');
@@ -419,10 +420,20 @@ console.log(JSON.stringify({ ok: true, result }));
   registry.putOperation(repository, { id: threadId + '-intake', type: 'issueTaskIntake',
     intakeRequest: { workflowId: threadId, issue: 14, issueTitle: 'Sparse input' } });
   registry.putWorktreeName({ repository, identity: identity.intake, source: 'intake', operationKey: operationId, issue: 14,
+    worktreeId: worktrees[2].worktreeId, branch: worktrees[2].branch, marker: worktrees[2].comment,
     state: 'pending', reason: 'orca-timeout', plannedName: '#14 Sparse input', observedName: threadId, attempts: 1, updatedAt: recordedAt });
   registry.putWorktreeBinding({ repository, identity: identity.intake, kind: 'slice', operationKey: 'slice-op-1',
     label: bindingLabel, recordedAt });
   registry.close();
+  const workerGitDir = path.join(source, '.git', 'worktrees', 'worker');
+  await mkdir(workerGitDir, { recursive: true });
+  const writers = await openWriterClaims(source);
+  try {
+    writers.acquire({ repository, workspaceIdentity: identity.worker, gitDir: workerGitDir, workflowId: threadId,
+      sliceId: 'issue-delegation', operationId: workerOperationId, scopeDigest: 'a'.repeat(64) });
+  } finally {
+    writers.close();
+  }
 
   const inherited = process.env.ORCA_CLI_COMMAND;
   process.env.ORCA_CLI_COMMAND = binary;
@@ -456,7 +467,7 @@ console.log(JSON.stringify({ ok: true, result }));
   assert.deepEqual(intake.bindings, [{ kind: 'slice', operationKey: 'slice-op-1', label: bindingLabel, recordedAt }]);
   assert.deepEqual([intake.naming.state, intake.naming.reason, intake.naming.reasonText, intake.naming.attempts],
     ['pending', 'orca-timeout', 'Orca 显示名操作超时，回执不明', 1]);
-  // 父树已移除的 Worker 树由历史父子关系互证；没有角色证据时只给已核实的类别。
+  // 父树已移除的 Worker 树由历史父子关系和写者声明互证；没有角色证据时只给已核实的类别。
   const worker = row(identity.worker);
   assert.deepEqual([worker.source, worker.status, worker.plannedName, worker.parent.state, worker.parent.path,
     worker.naming.state, worker.naming.reason],
@@ -493,7 +504,7 @@ console.log(JSON.stringify({ ok: true, result }));
   assert.match(intakeDetail, /原操作键5f1d9a3c-2a1e-4a7a-9a2c-6f2f6c9f0a11/);
   assert.match(intakeDetail, /命名记录Orca 显示名操作超时，回执不明 · 已尝试 1 次/);
   assert.deepEqual(rows().slice(1).map(item => item.children.slice(2, 5).map(cell => model.text(cell))), [
-    ['已核实Worker 树', '已移除 · ' + threadId, '—'],
+    ['已核实Worker 树', '已移除 · ' + threadId, 'issue-delegation · ' + workerOperationId + ' · reserved'],
     ['来源待确认其他工作树', '—', '—'],
     ['已核实目录工作区', '—', '—'],
     ['已核实主工作树', '—', '—'],

@@ -8,6 +8,7 @@ import { repositoryInfo, refTip } from '../github/project-remote.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
 import { dispatchWorktreeHooks } from './project-precommit.mjs';
+import { isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 
 // 治理树不固定路径白名单：只查空白与冲突标记，并提示 .github/workflows/ 等敏感路径。
 const mountGovernanceHooks = (target, task) => dispatchWorktreeHooks({ target, role: 'governance', workflowId: task.id,
@@ -15,7 +16,8 @@ const mountGovernanceHooks = (target, task) => dispatchWorktreeHooks({ target, r
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
   writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,
-  mountHooks = mountGovernanceHooks, store = null, enableDisplayName = true } = {}) {
+  mountHooks = mountGovernanceHooks, store = null } = {}) {
+  const isNamingEnabled = () => store ? isWorktreeDisplayNameEnabled(store) : true;
   const baseRef = task => 'refs/remotes/origin/' + task.baseBranch;
   const marker = task => worktreeMarker('governance', task.id);
   const git = (tree,...args) => run('git',args,tree.path);
@@ -45,6 +47,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
 
   return {
     async createGovernanceWorkspace(task) {
+      const enableDisplayName = isNamingEnabled();
       let repo;
       try {
         const [remote,base,source] = await Promise.all([
@@ -80,7 +83,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       if (worktree?.comment!==marker(task)) return {status:'blocked',reason:'同名工作树缺少原操作标记。'};
       // 既有治理树续办沿原校验：只按现值记录，不改名。
       if (store) await recordTreeNaming(store,governanceTreeNaming(task,worktree,{plannedName:governanceDisplayName(task.baseBranch,task.planId)}),
-        observeWorktreeDisplayName({current:worktree.displayName,initialName:'治理-'+task.id.slice(-12),enableDisplayName}));
+        observeWorktreeDisplayName({current:worktree.displayName,initialName:'治理-'+task.id.slice(-12),enableDisplayName:isNamingEnabled()}));
       return prepared(task,worktree);
     },
 

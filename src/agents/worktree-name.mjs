@@ -34,6 +34,7 @@ export async function applyWorktreeDisplayName(target, { run = command, timeout 
   const current = await readWorktreeDisplayName(target, { run, timeout });
   if (current.status !== 'observed') return current;
   if (current.displayName === target.name) return { ...current, status: 'confirmed', reason: 'already-set' };
+  if (target.expectedDisplayName !== undefined && current.displayName !== target.expectedDisplayName) return current;
   try {
     await orca((program, args, cwd) => run(program, args, cwd, { timeout }),
       ['worktree', 'set', '--worktree', 'identity:' + target.identity, '--display-name', target.name], target.cwd);
