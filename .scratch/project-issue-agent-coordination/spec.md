@@ -44,6 +44,16 @@ Worker 只向本单主 Agent 报告。普通进展和单个候选的交卷状态
 
 普通进展和单个候选交卷本身均不触发核对。观察者只向本单主 Agent 提供事实与证据；是否处置、联系用户或结项仍由原办理者按既有规则决定。关闭观察者时工单照常交付。
 
+## 4328 观察者情报页
+
+首版在 4328 增加「观察者情报」页面。用户选定仓库与 Issue，可查看观察者启用状态，为本单选择观察者 Agent，并回看最近一次核对的触发时点、实际承办 Agent、核对结果及原始证据。尚未发生核对时，页面显示当前配置和待核对状态。
+
+Agent 选项按该单绑定的 Orca 工作树从 Orca 动态获取。页面展示 Orca 返回的名称，保存对应的 Agent 类型 ID。维护者可以把本单观察者从 Codex 改为 Claude。保存后重新打开可回读选择，从下一次约定的核对时点生效。打开页面、刷新列表或保存配置，只办理查看和配置，不额外启动 Agent。历史记录保留当时实际承办的 Agent。
+
+Orca 列表为空、读取失败，或先前选定的类型已不可用时，页面分别说明原因并保留已有配置和核对记录。不能以另一种 Agent 静默代办。配置的作用域是当前 Issue，观察者依旧只向本单主 Agent 报告，业务审批与结项沿原流程办理。
+
+**已核实的数据来源。** 本轮实测 `orca agent installed --worktree path:/home/wuguoqiang/xieshu-v2 --json`，返回 `result.agents[]` 中的 `id`、`name` 和 `default`。该工作树当时返回 Claude、Claude Agent Teams、Codex、Antigravity、DeepSeek Harness、ZCode；这份实测清单只作核对依据。运行中的会话由另一条命令 `orca agent list` 查询。本轮已验证候选类型枚举，由所选 Agent 办理真实核对留待 #109 实施验收。
+
 ## 五条工单与依赖
 
 | 功能切片 | 前置 | 验收边界 |
@@ -52,7 +62,7 @@ Worker 只向本单主 Agent 报告。普通进展和单个候选的交卷状态
 | [#110 Worker 派工](https://github.com/wug7077-boop/xieshu-v2/issues/110) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 主 Agent 派 Worker 做候选前确认用户所选数量，默认单候选。各候选分别派工，重复办理返回原委托。 |
 | [#111 Worker 报告](https://github.com/wug7077-boop/xieshu-v2/issues/111) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 四种内部报告与产物可追到委托，仅由本单主 Agent 接收。 |
 | [#112 Reviewer 独立审查](https://github.com/wug7077-boop/xieshu-v2/issues/112) | [#110](https://github.com/wug7077-boop/xieshu-v2/issues/110) | 另一位受托成员独立审查拟交付版本，给出绑定完整 SHA 的可核实发现或无发现结论。可直接用已有候选验收。 |
-| [#109 观察者](https://github.com/wug7077-boop/xieshu-v2/issues/109) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 启用后仅在工单中断恢复、主 Agent 准备报告整单可交付时核对；只向本单主 Agent 报告。其余切片可独立验收。 |
+| [#109 观察者情报页与可选核对](https://github.com/wug7077-boop/xieshu-v2/issues/109) | [#107](https://github.com/wug7077-boop/xieshu-v2/issues/107) | 在 4328 从目标工作树的 Orca 列表配置本单观察者 Agent，回看核对证据。启用后只在两个已定时点办理，只向本单主 Agent 报告。 |
 
 五项按功能拆单，同一主 Agent 对用户负责。派工完成后，报告和审查可并行。DSH 沿用已有工作台入口，沟通、内部委托、报告、审查意见、观察提示各有独立的验收结果。
 
