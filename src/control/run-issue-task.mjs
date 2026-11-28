@@ -188,7 +188,7 @@ export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
           recheck = false;
         }
         if (childRunId) {
-          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId});
+          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId});
           break;
         }
         await delay(1000);

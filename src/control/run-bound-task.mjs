@@ -1,19 +1,22 @@
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Client, Connection, WorkflowIdConflictPolicy, WorkflowIdReusePolicy } from '@temporalio/client';
+import { Client, Connection, WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowNotFoundError } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
+import { ApplicationFailure } from '@temporalio/activity';
 
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
+import { readIssueCandidate, readRequiredIssueReview } from './issue-review.mjs';
+import { projectStorePath } from './project-store.mjs';
 import { taskBinding } from './task-binding.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
 
-export async function runBoundTask({ id, receipt, profilePath, issue, childRunId }) {
+export async function runBoundTask({ id, receipt, profilePath, issue, childRunId, intakeRunId }) {
   const tree = receipt?.result?.worktree;
   const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
   const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
@@ -40,9 +43,25 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
   const connection = await Connection.connect({address});
   try {
     const client = new Client({connection});
+    const orca = await import('../agents/orca.mjs');
+    const github = await import('../github/activities.mjs');
+    const reviewStore = childRunId && managed && intakeRunId ? await projectStorePath() : null;
+    const readIssueReview = (task, sha) => reviewStore
+      ? readRequiredIssueReview(task, sha, {filename: reviewStore, runId: intakeRunId})
+      : null;
     const worker = await Worker.create({connection:native,taskQueue:queue,
       workflowsPath:path.resolve(here,'../engine/auto-workflow.ts'),activities:{
-        ...await import('../github/activities.mjs'), ...await import('../agents/orca.mjs'),
+        ...github, ...orca, readIssueReview,
+        ...(reviewStore && {
+          readCandidate: (task, previousSha) => readIssueCandidate(task, previousSha,
+            {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId}),
+          mergeCandidate: (task, pr, sha) => github.mergeCandidate(task, pr, sha, {beforeWrite: () => {
+            const review = readIssueReview(task, sha);
+            if (review?.status === 'awaiting-review') {
+              throw ApplicationFailure.nonRetryable('当前候选仍待独立审查', 'IssueReviewPendingBeforeMerge', review);
+            }
+          }}),
+        }),
       }});
     const handle = childRunId ? client.workflow.getHandle(id, childRunId) : await client.workflow.start('autoSinglePr',{workflowId:id,taskQueue:queue,args:[input],
       workflowIdConflictPolicy:WorkflowIdConflictPolicy.USE_EXISTING,workflowIdReusePolicy:WorkflowIdReusePolicy.REJECT_DUPLICATE});
@@ -65,7 +84,13 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     const stop = () => worker.shutdown();
     process.once('SIGTERM',stop); process.once('SIGINT',stop);
     try {
-      const result = await worker.runUntil(handle.result(), {promiseCompletionTimeout: '5s'});
+      const result = await worker.runUntil(async () => {
+        if (reviewStore) {
+          try { await handle.signal('recheckIssueReview'); }
+          catch (error) { if (!(error instanceof WorkflowNotFoundError)) throw error; }
+        }
+        return handle.result();
+      }, {promiseCompletionTimeout: '5s'});
       console.log(JSON.stringify(result));
       return result;
     } finally {

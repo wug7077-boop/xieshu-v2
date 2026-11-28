@@ -6,6 +6,7 @@ export const GLOBAL_SCOPE = 'global';
 export const REPOSITORY_SCOPE = 'repository';
 export const FLOW_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
 export const WORKBENCH_CONTROL = 'workbench-control';
+export const ISSUE_REVIEW = 'issue-review';
 
 // Built-in declarative flow plugin catalog. Add new entries here to register additional plugins.
 export const FLOW_PLUGIN_CATALOG = Object.freeze([
@@ -61,6 +62,15 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
       'Agent 运行时 Stop Hook · Claude Code、Codex CLI 与 Antigravity 在结束回合前只读核对受管工作树与候选末行，将修复要求反馈给执行会话。',
     description:
       '检查工作树干净度、可得的建树基准与候选 ID、SHA。允许执行前提失效时主动报告阻塞，同一会话连续阻断至多两次。仓级停用从下一次 Stop 调用生效。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: true,
+  }),
+  Object.freeze({
+    id: ISSUE_REVIEW,
+    name: '候选独立审查',
+    stage: '普通工单 · 拟交付候选',
+    mechanism: '原工单经独立委托派发 Reviewer，交付 Workflow 按候选完整 SHA 核对必审回执。',
+    description: '只在本单主 Agent 指定候选时派发。停用后暂停必审步骤，未约定必审的工单可继续办理。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: true,
   }),
@@ -210,6 +220,10 @@ export function isIssueRevisionAdmissionEnabled(store, repository) {
 
 export function isRequirementClarificationEnabled(store, repository) {
   return store.flowPlugin('requirement-clarification', repositoryScope(repository))?.enabled === true;
+}
+
+export function isIssueReviewEnabled(store, repository) {
+  return store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository))?.enabled ?? catalogById.get(ISSUE_REVIEW).defaultEnabled;
 }
 
 export function operatorInteractionChannel(store) {

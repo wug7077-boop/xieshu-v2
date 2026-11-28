@@ -5,6 +5,7 @@ import {
   allHandlersFinished,
   condition,
   defineQuery,
+  defineSignal,
   defineUpdate,
   patched,
   proxyActivities,
@@ -15,6 +16,7 @@ import {
 type AutoInput = {
   workflowId: string;
   repository: string;
+  issue?: number;
   branch: string;
   baseBranch: string;
   workspaceIdentity: string;
@@ -27,6 +29,9 @@ type AutoInput = {
   pathMode?: 'open' | 'strict';
 };
 type Candidate = { sha: string; reportId: string };
+type Review = { sha: string; selectedSha: string; operationId: string; required: boolean; enabled: boolean;
+  status: 'awaiting-review' | 'completed'; reason: 'disabled' | 'target-mismatch' | 'missing-conclusion' | null };
+type CandidateRead = (Candidate & { review?: Review }) | { review: Review } | null;
 type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
 type PathGate = { sha: string; baseSha: string; version: string; violations: { path: string; rule: string }[] };
 type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate };
@@ -63,16 +68,19 @@ type State = {
   initialPublication?: PendingInitialPublication;
   merge?: PendingMerge;
   approvedCheck?: ApprovedCheck;
+  review?: Review;
 };
 
 const query = defineQuery<State>('state');
+const recheckIssueReview = defineSignal('recheckIssueReview');
 const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
 const reconcilePublication = defineUpdate<PublicationRead | InitialPublicationRead | InitialPushRead, [string]>('reconcilePublication');
 const reconcileMerge = defineUpdate<MergeRead, [string]>('reconcileMerge');
 const readActivities = proxyActivities<{
-  readCandidate(input: AutoInput, previousSha: string): Promise<Candidate | null>;
+  readCandidate(input: AutoInput, previousSha: string): Promise<CandidateRead>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
+  readIssueReview(input: AutoInput, sha: string): Promise<Review | null>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
   reconcileInitialPush(input: AutoInput, sha: string): Promise<InitialPushRead>;
   confirmCreatedPublication(input: AutoInput, sha: string, pr: number): Promise<InitialPublicationRead>;
@@ -100,6 +108,7 @@ const writeActivities = proxyActivities<{
 const CANDIDATE_POLL = '5 seconds';
 const CI_POLL = '10 seconds';
 const SHA = /^[0-9a-f]{40}$/i;
+const REVIEW_PENDING = 'IssueReviewPendingBeforeMerge';
 
 async function recoverableRead<T>(read: () => Promise<T>, poll: Parameters<typeof sleep>[0]): Promise<T> {
   for (;;) {
@@ -150,10 +159,35 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let currentReport: string | null = null;
   const blockedCandidates = new Set<string>();
   let approvalUsed = false;
+  let publishedReviewWaiting = false;
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
   let publicationRead: Promise<PublicationRead | InitialPublicationRead | InitialPushRead> | undefined;
   let mergeRead: Promise<MergeRead> | undefined;
+
+  function tracksPublishedReview() {
+    return input.issue !== undefined && !input.sliceDelivery && patched('published-issue-review-v1');
+  }
+
+  async function refreshPublishedReview(phase: string): Promise<Review | null> {
+    if (!tracksPublishedReview()) return null;
+    const review = await recoverableRead(() => readActivities.readIssueReview(input, state.sha!), CANDIDATE_POLL);
+    // The approval handler may have taken over while the idle poll was in flight.
+    if (state.phase !== phase) return null;
+    if (review) state.review = review;
+    else delete state.review;
+    return review;
+  }
+
+  function waitForPublishedReview() {
+    publishedReviewWaiting = true;
+    state.phase = 'awaiting-review';
+  }
+
+  setHandler(recheckIssueReview, () => {
+    // A resumed pre-patch Run may still be waiting on the unbounded approval condition.
+    if (state.phase === 'awaiting-approval' && tracksPublishedReview()) state.phase = 'checking-ci';
+  });
 
   async function waitForApprovedCi(decision: Approval, check: Inspection): Promise<void> {
     if (!patched('approved-ci-wait-v1')) throw new Error('Final CI readback no longer passes for the approved SHA');
@@ -172,6 +206,10 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     for (;;) {
       const check = await recoverableRead(() => readActivities.inspectCandidate(input, pr, sha), CI_POLL);
       state.checkUrl = safeUrl(check.checkUrl);
+      const review = await refreshPublishedReview('rechecking-for-merge');
+      if (review?.status === 'awaiting-review') {
+        throw ApplicationFailure.nonRetryable('当前候选仍待独立审查', REVIEW_PENDING, review);
+      }
       if (check.status !== 'passed' || check.head !== sha) {
         await waitForApprovedCi(decision, check);
         continue;
@@ -423,6 +461,15 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.phase = 'merged';
       return { mergeSha: result.mergeSha };
     } catch (error) {
+      const cause = error instanceof ActivityFailure ? error.cause : error;
+      if (cause instanceof ApplicationFailure && cause.type === REVIEW_PENDING) {
+        const review = cause.details?.[0] as Review;
+        approvalUsed = false;
+        delete state.approvedCheck;
+        state.review = review;
+        waitForPublishedReview();
+        throw ApplicationFailure.nonRetryable('当前候选仍待独立审查，请完成后重新办理批准', REVIEW_PENDING, review);
+      }
       if (patched('merge-receipt-reconciliation-v1')) {
         if (state.phase === 'merging' && uncertainWrite(error, 'MergeReceiptUncertain')) {
           const { repository, pr, sha, decisionId } = decision;
@@ -447,8 +494,26 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   }});
 
   while (state.phase !== 'merged' && state.phase !== 'reconciliation-required' && state.phase !== 'repair-budget-exhausted') {
-    if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate') {
-      const candidate = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
+    if (state.phase === 'awaiting-review' && publishedReviewWaiting) {
+      const review = await refreshPublishedReview('awaiting-review');
+      if (review?.status === 'awaiting-review') { await sleep(CANDIDATE_POLL); continue; }
+      publishedReviewWaiting = false;
+      state.phase = 'checking-ci';
+    }
+    if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate' || state.phase === 'awaiting-review') {
+      const observed = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
+      // Older Activity results carry only a candidate (or null), so their histories follow the original path.
+      const reviewRead = observed && 'review' in observed ? observed : null;
+      if (reviewRead) {
+        state.review = reviewRead.review;
+        if (reviewRead.review.status === 'awaiting-review') {
+          state.phase = 'awaiting-review';
+          await sleep(CANDIDATE_POLL);
+          continue;
+        }
+      }
+      if (state.phase === 'awaiting-review') state.phase = state.sha === null ? 'discovering-candidate' : 'awaiting-repair-candidate';
+      const candidate = observed && 'reportId' in observed ? observed : null;
       if (!candidate || !SHA.test(candidate.sha) || candidate.sha.toLowerCase() === previousSha.toLowerCase() || !candidate.reportId || candidate.reportId === currentReport || blockedCandidates.has(candidate.sha)) {
         await sleep(CANDIDATE_POLL);
         continue;
@@ -527,6 +592,10 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.checkUrl = safeUrl(check.checkUrl);
       if (check.head !== state.sha || check.status === 'stale') { state.phase = 'reconciliation-required'; break; }
       if (!['pending', 'failed', 'passed'].includes(check.status)) { state.phase = 'reconciliation-required'; break; }
+      if ((await refreshPublishedReview('checking-ci'))?.status === 'awaiting-review') {
+        waitForPublishedReview();
+        continue;
+      }
       if (check.status === 'pending') { await sleep(CI_POLL); continue; }
       if (check.status === 'passed') { state.phase = 'awaiting-approval'; continue; }
       if (state.attempt > maxRepairs) { state.phase = 'repair-budget-exhausted'; break; }
@@ -539,9 +608,17 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       previousSha = feedback.sha;
       state.phase = 'awaiting-repair-candidate';
     }
+    if (state.phase === 'awaiting-approval' && tracksPublishedReview()) {
+      if (!await condition(() => state.phase !== 'awaiting-approval', CANDIDATE_POLL) &&
+          (await refreshPublishedReview('awaiting-approval'))?.status === 'awaiting-review') {
+        waitForPublishedReview();
+      }
+      continue;
+    }
     if (state.phase === 'awaiting-approval' || state.phase === 'rechecking-for-merge' ||
         state.phase === 'merging' || state.phase === 'awaiting-merge-reconciliation') {
-      await condition(() => state.phase === 'merged' || state.phase === 'reconciliation-required');
+      await condition(() => state.phase === 'merged' || state.phase === 'reconciliation-required' ||
+        publishedReviewWaiting || state.phase === 'checking-ci');
     }
   }
   // An approval Update owns the merge work. Do not return while it is still in
