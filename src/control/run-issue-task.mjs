@@ -20,6 +20,8 @@ import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities } from './issue-continuation-activities.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
+import { communicationService } from './communication.mjs';
+import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -87,10 +89,11 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
     enableDisplayName, enableWorktreeHooks,
+    ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url))}),
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
-function activitiesFor(request, project, profilePath, runId, pathPolicy) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy, storePath) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -130,6 +133,19 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
       finally { clearInterval(timer); }
     },
     recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
+    async attachIssueConversation({workflowId, sessionId}) {
+      checkRegistration();
+      if (!request.bindTaskConversation || !storePath || workflowId !== request.workflowId) {
+        throw new Error('任务对话接入与原工单登记不符');
+      }
+      const api = normalizeCommunicationApi(process.env.XIESHU_COMMUNICATION_API || DEFAULT_COMMUNICATION_API);
+      const store = openProjectStore(storePath);
+      try {
+        communicationService(store).bindLaunchedIssue({
+          repository: request.repository, issue: request.issue, session: sessionId, runId,
+        }, {api, env: process.env});
+      } finally { store.close(); }
+    },
     async delegateIssueWork(binding, {actor, delegation}, plan) {
       checkRegistration();
       heartbeat();
@@ -177,20 +193,21 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false} =
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
+      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
         ...issueContinuationActivities({request, runId, client, filename: store, address}) },
     });
     await worker.runUntil(async () => {
-      let recheck = resumed;
+      const rechecked = new Set();
       let last;
       while ((await handle.describe()).status.name === 'RUNNING') {
         const {phase, reason, childRunId, receipt} = await handle.query('issueStatus');
         const summary = JSON.stringify({workflowId, issue, phase, reason, childRunId});
         if (last !== summary) console.log(summary);
         last = summary;
-        if (recheck && (phase === 'awaiting-worktree-reconciliation' || phase === 'awaiting-worktree-plan')) {
+        if (resumed && !rechecked.has(phase) &&
+            ['awaiting-worktree-reconciliation', 'awaiting-worktree-plan', 'awaiting-task-conversation'].includes(phase)) {
           await handle.signal('recheckIssueWorktree');
-          recheck = false;
+          rechecked.add(phase);
         }
         if (childRunId) {
           await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId});

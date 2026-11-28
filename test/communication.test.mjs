@@ -73,6 +73,19 @@ test('binds an issue and its delivery task to one thread and keeps one subject p
   assert.equal((await service.service()).store, filename);
 });
 
+test('launch announcement preserves the existing main session and replays once per intake run', async t => {
+  const { service, filename } = await fixture(t);
+  const { threadId } = service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const launch = { repository: REPO, issue: 7, session: SESSION_B, runId: 'original-run' };
+  const options = { api: 'http://127.0.0.1:4330', env: {XIESHU_COMMUNICATION_HOME: filename} };
+  const first = service.bindLaunchedIssue(launch, options);
+  const repeated = service.bindLaunchedIssue(launch, options);
+  assert.equal(repeated.duplicate, true);
+  assert.equal(repeated.eventId, first.eventId);
+  assert.equal(service.binding(threadId).sessionId, SESSION_A);
+  assert.equal(service.view(threadId).events.length, 1);
+});
+
 test('records a conversation in order and replays the same operation key once', async t => {
   const { service } = await fixture(t);
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });

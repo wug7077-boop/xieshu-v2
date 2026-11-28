@@ -260,11 +260,16 @@ export async function listenCommunication(service, { port = DEFAULT_COMMUNICATIO
 }
 
 // 命令行与会话适配器共用的客户端。参与方身份只发往本机回环地址上的控制端。
-export function communicationClient(api, { timeout = 15_000, token, session } = {}) {
+export function normalizeCommunicationApi(api) {
   const base = String(api).replace(/\/+$/, '');
   if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(base)) {
     throw new Error(`控制端沟通接口地址须为本机回环地址：${base}`);
   }
+  return base;
+}
+
+export function communicationClient(api, { timeout = 15_000, token, session } = {}) {
+  const base = normalizeCommunicationApi(api);
   async function call(method, pathname, { body, actor, query, observerReceipt, deadline = timeout } = {}) {
     const search = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined)) : '';
     let response;

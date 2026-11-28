@@ -14,7 +14,12 @@ export function credentialPath(role, session, env) {
 }
 
 // Only the operator writes grants. A file is private to one machine principal and never contains the registry.
-export function grantAccess(store, { role, repository, threadId, issue, session, api, env }) {
+export function grantAccess(store, { role, repository, threadId, issue, session, api, env }, {inTransaction = false} = {}) {
+  const write = () => writeGrant(store, {role, repository, threadId, issue, session, api, env});
+  return inTransaction ? write() : store.transaction(write);
+}
+
+function writeGrant(store, { role, repository, threadId, issue, session, api, env }) {
   if (!['operator','workbench','agent','reader','source'].includes(role)) throw Error('未知接入角色');
   const project = store.get(repository);
   if (!project || project.state === 'removed') deny();
@@ -39,14 +44,12 @@ export function grantAccess(store, { role, repository, threadId, issue, session,
   const credential = JSON.parse(readFileSync(file,'utf8'));
   if (credential.api !== api || !/^[0-9a-f]{64}$/.test(credential.token)) throw Error('现有凭据绑定不同接口或格式不合法');
   const key = digest(credential.token);
-  store.transaction(() => {
-    const old = store.communicationGrant(key);
-    if (old && (old.role !== role || old.session !== session)) deny();
-    const scopes = old?.scopes ?? [];
-    if (role === 'agent' && scopes.some(s => s.repository !== repository || s.threadId !== threadId)) deny();
-    if (!scopes.some(s => s.repository === repository && s.threadId === threadId)) scopes.push({repository,threadId});
-    store.putCommunicationGrant(key,{ id:old?.id ?? randomBytes(12).toString('hex'),role,session,scopes });
-  });
+  const old = store.communicationGrant(key);
+  if (old && (old.role !== role || old.session !== session)) deny();
+  const scopes = old?.scopes ?? [];
+  if (role === 'agent' && scopes.some(s => s.repository !== repository || s.threadId !== threadId)) deny();
+  if (!scopes.some(s => s.repository === repository && s.threadId === threadId)) scopes.push({repository,threadId});
+  store.putCommunicationGrant(key,{ id:old?.id ?? randomBytes(12).toString('hex'),role,session,scopes });
   return {role,repository,threadId,session,file};
 }
 

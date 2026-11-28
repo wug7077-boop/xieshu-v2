@@ -9,7 +9,7 @@ const sha = /^[a-f0-9]{40}$/;
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
-  displayTitle = issueTitle, enableDisplayName = true, enableWorktreeHooks = false,
+  displayTitle = issueTitle, enableDisplayName = true, enableWorktreeHooks = false, communicationControlRoot,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -17,6 +17,9 @@ export async function planIssueWorktree({
   check(sha.test(baseSha), '缺少 Orca 源仓库的完整基准提交');
   const operationId = randomUUID();
   const issueUrl = `https://github.com/${repository}/issues/${issue}`;
+  const communication = communicationControlRoot &&
+    `npm --prefix '${communicationControlRoot.replaceAll("'", "'\\''")}' run --silent project -- communication`;
+  const thread = `${repository} --issue ${issue}`;
   const prompt = [
     `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
     pathMode === 'strict' ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') +
@@ -25,6 +28,14 @@ export async function planIssueWorktree({
       : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
       : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
     ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
+    ...(communication ? [
+      '在原 Orca 会话使用本工单的凭据收发任务对话事件。先执行以下命令确认线程归属。若启动正在完成授权，稍候沿同一命令核对。',
+      `${communication} show ${thread}`,
+      '确认本会话是绑定的主 Agent 后，把实际开工进展、阻塞和办理结果发到任务对话。每条业务消息使用稳定操作键，结果不明时沿同键重试。',
+      `${communication} message ${thread} --operation-key <本次消息的操作键> --text '<实际进展、阻塞或结果>'`,
+      '需要用户决定时用 communication ask；回传已有事件的办理结果时用 --reply-to 关联原序号。核对返回的事件序号，作为发出记录。',
+      '若线程属于另一主会话，保留原绑定并在当前会话说明。',
+    ] : []),
     '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
     `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
   ].join('\n');

@@ -22,6 +22,7 @@ import { approveInvestigationInThread } from './investigation-approval.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { independentReviewer } from './issue-review.mjs';
+import { grantAccess } from './communication-access.mjs';
 
 // 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
 // 后续问题沿同一决定关联到原审批卡。工单定稿以该工单当前生效的批准决定为准。
@@ -293,6 +294,27 @@ export function communicationService(store, { now = () => new Date().toISOString
       const subject = communicationThreadId(repository, { issue, task });
       const sessionId = normalizeSessionId(session);
       return store.transaction(() => bindThread(subject, sessionId));
+    },
+
+    bindLaunchedIssue({ repository, issue, session, runId }, { api, env }) {
+      const subject = communicationThreadId(repository, { issue });
+      const sessionId = normalizeSessionId(session);
+      const operationKey = validateOperationKey('issue-start:' + runId);
+      const actor = { role: 'control' };
+      return store.transaction(() => {
+        const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId);
+        registered(subject.repository);
+        if (thread.repository !== subject.repository || thread.issue !== issue) {
+          throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
+        }
+        if (thread.sessionId === sessionId) {
+          grantAccess(store, {role: 'agent', repository: subject.repository, threadId: thread.threadId,
+            issue, session: sessionId, api, env}, {inTransaction: true});
+        }
+        const content = normalizeMessage({text: '工单已派发到 Orca，任务对话已接入。'});
+        return replay(thread, actor, operationKey, 'message.recorded', content) ??
+          receipt(append(thread, 'message.recorded', operationKey, actor, content, {message: content}));
+      });
     },
 
     submitDraft(input, actor) {
