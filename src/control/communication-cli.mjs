@@ -15,6 +15,7 @@ import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { issueObserver } from './issue-observer.mjs';
+import { investigationWakes } from './investigation-wake.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -116,10 +117,17 @@ async function serve(values) {
   }
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
+  const wakes = investigationWakes(store, storePath);
+  let waking;
+  const pollWakes = () => { waking = wakes.poll().catch(error => console.error('调查唤醒核对失败', error.message)); };
+  pollWakes();
+  const timer = setInterval(pollWakes, 3500);
   const stop = () => { void listening.close(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   await once(listening.server, 'close');
+  clearInterval(timer);
+  await waking;
   await observer.close();
   store.close();
   process.off('SIGINT', stop);

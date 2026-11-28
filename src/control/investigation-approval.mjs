@@ -1,6 +1,6 @@
 import { communicationError } from '../domain/communication.mjs';
 import { investigationCards } from './investigation-events.mjs';
-import { dispatchInvestigation } from './investigation-dispatch.mjs';
+import { investigationStatus } from './investigation-dispatch.mjs';
 import { approveInvestigation } from './investigation-release.mjs';
 
 // 工作台从任务对话的审批卡批准。先核对对话与决定的绑定，再沿调查控制端的同一套校验落库，
@@ -12,7 +12,7 @@ export async function approveInvestigationInThread({store, run}, thread, {decisi
   }
   const card = investigationCards(store, store.communicationEvents(thread.threadId)).find(item => item.decisionId === decisionId);
   const decision = store.investigationDecision(decisionId);
-  if (!card || !decision || decision.binding.repository !== thread.repository) {
+  if (!card || !decision || decision.threadId !== thread.threadId || decision.binding.repository !== thread.repository) {
     throw communicationError(409, 'investigation-thread-mismatch', '该调查不属于这条任务对话，请在所属对话的审批卡上批准');
   }
   if (card.status === 'stale') throw communicationError(409, 'investigation-stale', '调查预览已失效，请回 A 重新回读整版');
@@ -28,7 +28,7 @@ export async function approveInvestigationInThread({store, run}, thread, {decisi
   }
   let dispatch;
   try {
-    dispatch = await dispatchInvestigation(ctx, decisionId);
+    dispatch = await investigationStatus(ctx, decisionId);
   } catch (error) {
     dispatch = {status: 'failed', reason: error.message};
   }

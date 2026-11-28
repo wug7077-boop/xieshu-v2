@@ -65,9 +65,9 @@ export async function clarification(action, repository, topic, input, {filename,
   filename ??= await projectStorePath();
   const store = openProjectStore(filename);
   try {
-    // 只有 preview 要把审批卡放进当前任务主会话的对话，其余操作沿决定上已关联的对话。
+    // 审批卡及其派工均校验原生会话，可信控制端的 HTTP 请求不声明会话身份。
     const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request,
-      ...(action === 'preview' && {session: session ?? await communicationSession(env)})};
+      ...(['preview', 'dispatch'].includes(action) && {session: session ?? await communicationSession(env)})};
     if (action !== 'status') registeredProject(ctx);
     return await actions[action](ctx, input);
   } finally { store.close(); }
