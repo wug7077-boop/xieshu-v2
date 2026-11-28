@@ -12,6 +12,7 @@
 .review-table th { color: var(--muted); font-size: 12px; }
 .review-table td:first-child { min-width: 180px; }
 .review-table td:nth-child(n+3) { white-space: nowrap; }
+.review-table td:last-child a { margin-left: 8px; }
 .review-pending { background: #fff2d7; color: #805719; }
 .review-approved { background: #e0f1e8; color: #256249; }
 .review-stale { background: #f7e9e6; color: #994a3a; }

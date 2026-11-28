@@ -160,8 +160,14 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   }), false);
   const reviewPage = await fetch(origin + mount + 'investigations?repository=acme%2Fdemo');
   assert.equal(reviewPage.status, 200);
-  assert.match(await reviewPage.text(), /id="approve-investigation"[^>]*>批准调查/);
-  assert.equal((await fetch(origin + mount + 'investigations.js')).status, 200);
+  // 「调查详情」只读：菜单与标题改名，页面和脚本都没有批准控件。
+  const reviewHtml = await reviewPage.text();
+  assert.match(reviewHtml, /<h1>调查详情<\/h1>/);
+  assert.match(reviewHtml, /aria-current="page"><svg[^>]*>.*<\/svg>调查详情<\/a>/);
+  assert.doesNotMatch(reviewHtml, /<button[^>]*>批准调查<\/button>/);
+  const script = await fetch(origin + mount + 'investigations.js');
+  assert.equal(script.status, 200);
+  assert.doesNotMatch(await script.text(), /'approve'/);
   const decisions = openProjectStore(statePath);
   const decisionId = 'demo-preview';
   const revision = 'a'.repeat(64);
@@ -175,21 +181,20 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     headers: {'Content-Type': 'application/json', Origin: origin, ...headers},
     body: JSON.stringify({repository: 'acme/demo', ...body}),
   });
+  // 原批准路由拒绝一切写入，同源请求也不例外；详情接口只提供清单与单份回读。
   assert.equal((await review('approve', {decisionId, revision}, {Origin: 'https://example.invalid'})).status, 403);
-  assert.match((await (await fetch(origin + mount + 'investigations')).text()),
-    /href="\/xieshu\/flow-plugins\/investigations" aria-current="page"/);
+  const refused = await review('approve', {decisionId, revision});
+  assert.equal(refused.status, 403);
+  assert.match((await refused.json()).error, /调查详情只提供查询与回读/);
+  assert.equal((await review('dispatch', {decisionId})).status, 405);
   assert.deepEqual(await (await review('list', {})).json(), [
-    {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale'},
+    {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale', threadId: null, dispatch: null},
   ]);
-  const stale = await review('approve', {decisionId, revision: 'b'.repeat(64)});
-  assert.equal(stale.status, 422);
-  assert.match((await stale.json()).error, /版本不符/);
   const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
   assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: false})).status, 200);
-  const blocked = await review('approve', {decisionId, revision});
-  assert.equal(blocked.status, 422);
-  assert.match((await blocked.json()).error, /主 Agent/);
+  // 管控关闭后详情照常回读，原批准路由照旧拒绝。
   assert.equal((await review('list', {})).status, 200);
+  assert.equal((await review('approve', {decisionId, revision})).status, 403);
   assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: true})).status, 200);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },

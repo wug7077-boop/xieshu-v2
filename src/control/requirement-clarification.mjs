@@ -1,10 +1,18 @@
 import { isValidRepository } from '../domain/project.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, saveClarification, sessionView, transaction } from './clarification-session.mjs';
-import { approveInvestigation, decisionFor, listInvestigationApprovals, previewInvestigation, reviewInvestigation } from './investigation-release.mjs';
+import {
+  approveInvestigation,
+  decisionFor,
+  listInvestigationApprovals,
+  previewInvestigation,
+  reviewInvestigation,
+} from './investigation-release.mjs';
 import { dispatchInvestigation, investigationStatus } from './investigation-dispatch.mjs';
 import { agree, closeClarification, closureResult, inventory, legacyPublication, publicationHistory, verify } from './clarification-publication.mjs';
 import { recordFinding } from './clarification-evidence.mjs';
+import { communicationSession } from '../agents/communication-session.mjs';
+import { recordInvestigationFinding } from './investigation-events.mjs';
 
 async function recordInvestigation(ctx, input) {
   const decision = decisionFor(ctx, input?.baseline?.decisionId ?? '');
@@ -19,6 +27,8 @@ async function recordInvestigation(ctx, input) {
         evidenceLocation: input.evidence.location, returnToA: result.returnToA, userDecisions: decision.binding.userDecisions};
       ctx.store.putClarificationTopic({...topic, findings: [...topic.findings, entry],
         ...(result.returnToA && {epoch: topic.epoch + 1, activeDecisionId: null, needsClarification: true})});
+      // 调查结果沿原决定记进所属任务对话，用户在同一条对话里回看。
+      recordInvestigationFinding(ctx.store, decision, input, result);
     }
     return {...result, decisionId: decision.decisionId, next: result.returnToA ? 'return-to-A' : 'same-scope',
       userDecisions: decision.binding.userDecisions};
@@ -47,7 +57,7 @@ const actions = {open, save: saveClarification, preview: previewInvestigation,
   dispatch: dispatchInvestigation, status: investigationStatus,
   record: recordInvestigation, close: closeClarification};
 
-export async function clarification(action, repository, topic, input, {filename, run, request} = {}) {
+export async function clarification(action, repository, topic, input, {filename, run, request, session, env = process.env} = {}) {
   if (!Object.hasOwn(actions, action) || !isValidRepository(repository) ||
       typeof topic !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(topic)) {
     throw new Error('需要有效的澄清操作、owner/repo 和小写主题 slug');
@@ -55,18 +65,20 @@ export async function clarification(action, repository, topic, input, {filename,
   filename ??= await projectStorePath();
   const store = openProjectStore(filename);
   try {
-    const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request};
+    // 只有 preview 要把审批卡放进当前任务主会话的对话，其余操作沿决定上已关联的对话。
+    const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request,
+      ...(action === 'preview' && {session: session ?? await communicationSession(env)})};
     if (action !== 'status') registeredProject(ctx);
     return await actions[action](ctx, input);
   } finally { store.close(); }
 }
 
-export async function clarificationApproval(action, repository, input, {filename, run} = {}) {
-  if (!['list', 'review', 'approve'].includes(action) || !isValidRepository(repository)) {
-    throw new Error('需要有效的调查审批操作与仓库 owner/repo');
+// 「调查详情」只读：批准只在任务对话的审批卡上办理，这里不再受理 approve。
+export async function clarificationReview(action, repository, input, {filename, run} = {}) {
+  if (!['list', 'review'].includes(action) || !isValidRepository(repository)) {
+    throw new Error('需要有效的调查详情操作（list 或 review）与仓库 owner/repo');
   }
-  requireFields(input, action === 'list' ? [] :
-    action === 'review' ? ['decisionId'] : ['decisionId', 'revision']);
+  requireFields(input, action === 'list' ? [] : ['decisionId']);
   filename ??= await projectStorePath();
   const ctx = {repository: repository.toLowerCase(), filename, run};
   const store = openProjectStore(filename, {readOnly: action === 'list'});
@@ -77,7 +89,6 @@ export async function clarificationApproval(action, repository, input, {filename
     const decision = store.investigationDecision(input.decisionId);
     if (!decision || decision.binding.repository !== ctx.repository) throw new Error('找不到本仓的整版调查预览');
     ctx.topic = decision.binding.topic;
-    if (action === 'review') return await reviewInvestigation(ctx, input.decisionId);
-    return await approveInvestigation(ctx, input, 'workbench');
+    return await reviewInvestigation(ctx, input.decisionId);
   } finally { store.close(); }
 }

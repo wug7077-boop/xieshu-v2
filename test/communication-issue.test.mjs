@@ -110,6 +110,11 @@ test('工单草稿与原主会话经过已授权的两个入口完成修改、�
     await control(true);
     assert.equal((await write('threads/' + id + '/messages', 'POST',
       { operationKey: 'bad-item', text: '建议修改', replyTo: 1, draftItem: 'D3' })).status, 422);
+    // 调查审批卡上的批准经任务对话页面转给控制端：这条对话没有审批卡时带回控制端的拒绝原因。
+    const unlinked = await write('threads/' + id + '/investigation-approvals', 'POST',
+      { decisionId: 'missing', revision: 'a'.repeat(64) });
+    assert.equal(unlinked.status, 409);
+    assert.equal((await unlinked.json()).code, 'investigation-thread-mismatch');
     const proposed = { operationKey: 'proposal', text: '请在默认值旁说明可配置。', replyTo: 1, draftItem: 'D1' };
     const response = await write('threads/' + id + '/messages', 'POST', proposed);
     assert.equal(response.status, 200);
