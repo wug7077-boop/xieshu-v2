@@ -6,10 +6,13 @@ import { grantAccess, machineCredential } from './communication-access.mjs';
 import { manageSessionHooks } from './session-hook-config.mjs';
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
-import { COMMUNICATION_SCHEMA_VERSION, communicationThreadId, normalizeSessionId, parseReference } from '../domain/communication.mjs';
+import {
+  COMMUNICATION_SCHEMA_VERSION, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
+} from '../domain/communication.mjs';
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient, listenCommunication } from './communication-http.mjs';
 import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
+import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -18,12 +21,24 @@ const usage = `沟通事件
   npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N
   npm run project -- communication serve [--port 4330]
   npm run project -- communication bind <owner/repo> (--issue <编号> | --task <任务 ID>) [--session <任务主会话 ID>]
+  npm run project -- communication submit-draft <owner/repo> --issue <编号> [--operation-key <操作键>] < draft.json
+                                 JSON 包含 expectedVersion（首版为 null）、draft 和可选的 replyTo
   npm run project -- communication show <owner/repo> (--issue <编号> | --task <任务 ID>) [--after <游标>]
   npm run project -- communication read <owner/repo> (--issue <编号> | --task <任务 ID>)
   npm run project -- communication message <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <文本> | --text -)
                                  [--reply-to <事件序号>] [--reference <种类:ID>]...
   npm run project -- communication ask <owner/repo> (--issue <编号> | --task <任务 ID>) (--question <文本> | --question -)
-                                 [--kind clarification|choice] [--option <选项>]... [--target <种类:ID>]
+                                 [--kind clarification|choice] [--option <选项>]... [--target <种类:ID>] [--decision-key <决定键>]
+  npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
+  npm run project -- communication delegate <owner/repo> --issue <编号> < delegation.json
+  npm run project -- communication delegations <owner/repo> --issue <编号>
+  npm run project -- communication collect-reports <owner/repo> --issue <编号> [--message-id <原生邮件 ID>]
+  npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
+  npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
+  npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> < notice.json
+  npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
+                                 [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>]
+                                 回执种类为 merge 或 deployment
   npm run project -- communication answer <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> (--text <文本> | --option <选项>)
   npm run project -- communication close <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> --reason withdrawn|replaced|target-invalid
                                  [--replacement <请求 ID>] [--detail <说明>]
@@ -32,10 +47,12 @@ const usage = `沟通事件
 
 const options = {
   help: { type: 'boolean' }, issue: { type: 'string' }, task: { type: 'string' }, session: { type: 'string' },
+  'message-id': {type: 'string'}, delegation: {type: 'string'},
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
   replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' },
+  receipt: { type: 'string', multiple: true }, 'decision-key': { type: 'string' },
   role: { type:'string' }, sequence: { type:'string' },
   after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
 };
@@ -70,7 +87,7 @@ async function serve(values) {
   const store = openProjectStore(storePath);
   let listening;
   try {
-    listening = await listenCommunication(communicationService(store, { storePath }), { port });
+    listening = await listenCommunication(communicationService(store, { storePath }), { port, delegations: issueDelegationClient(store) });
   } catch (error) {
     store.close();
     // 端口已占用：同一登记库已有控制端在运行时直接沿用，否则交由操作员处理。
@@ -135,7 +152,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
         issue:values.issue && integer(values.issue,'工单编号'),task:values.task
       }) : {};
       return grantAccess(store,{role:values.role,repository:repository.toLowerCase(),threadId:subject.threadId,
-        session:values.session,api:api ?? DEFAULT_COMMUNICATION_API,env});
+        issue:subject.issue ?? undefined,session:values.session,api:api ?? DEFAULT_COMMUNICATION_API,env});
     } finally { store.close(); }
   }
   const subject = communicationThreadId(repository, {
@@ -143,9 +160,10 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     task: values.task,
   });
   const binding = action === 'bind';
-  const session = binding ? values.session : await communicationSession(env);
+  const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
+  const session = binding ? values.session : reader ? undefined : await communicationSession(env);
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
-  const role = binding ? 'operator' : session ? 'agent' : 'operator';
+  const role = reader ? 'reader' : !binding && session ? 'agent' : 'operator';
   const credential = role === 'operator'
     ? env.XIESHU_OPERATOR_CREDENTIAL && JSON.parse(readFileSync(env.XIESHU_OPERATOR_CREDENTIAL,'utf8'))
     : machineCredential(role,session,env);
@@ -160,12 +178,36 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
   const { threadId } = subject;
 
   switch (action) {
+    case 'delegate':
+    case 'delegations':
+      if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');
+      return action === 'delegate' ? client.delegate(threadId, JSON.parse(await readStdin())) : client.delegations(threadId);
+    case 'worker-reports':
+      if (!subject.issue) throw new Error('Worker 报告须按 --issue 回读');
+      return client.workerReports(threadId, values.delegation);
+    case 'collect-reports':
+    case 'receive-report':
+    case 'notify-report': {
+      if (!subject.issue || role !== 'agent') throw new Error('Worker 收件、核收和通知须由本单原主会话用 --issue 办理');
+      if (action === 'collect-reports') return client.collectWorkerReports(threadId, {messageId: values['message-id']});
+      const sequence = integer(values.sequence, '报告序号（--sequence）');
+      return action === 'receive-report'
+        ? client.receiveWorkerReport(threadId, sequence, {note: await textOf(values.text, '--text', '核收说明')})
+        : client.notifyWorkerReport(threadId, sequence, JSON.parse(await readStdin()));
+    }
     case 'bind':
       return client.bind({ repository: subject.repository, issue: subject.issue ?? undefined, task: subject.task ?? undefined,
         session: agent().session });
+    case 'submit-draft': {
+      if (!subject.issue || role !== 'agent') throw new Error('草稿须由已授权的工单主会话用 --issue 提交');
+      const input = onlyFields(JSON.parse(await readStdin()), ['expectedVersion', 'draft', 'replyTo'], '草稿提交');
+      return client.submitDraft({ ...input, repository: subject.repository, issue: subject.issue, operationKey: operationKey() });
+    }
     case 'show':
       // 在任务主会话里运行时带上会话身份，控制端据此拒绝读取别的会话承接的对话。
       return values.after === undefined ? client.view(threadId) : client.events(threadId, integer(values.after, '游标', { zero: true }));
+    case 'decision':
+      return client.decision(threadId, required(values['decision-key'], '决定键（--decision-key）'));
     case 'read': {
       const delivery = await deliverPending(client, agent().session, { threadId });
       if (!delivery) throw new Error('该事项未绑定到当前任务主会话');
@@ -173,11 +215,13 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     }
     case 'ack': return client.confirmRead(threadId,integer(values.sequence,'已读序号'),agent());
     case 'message':
+    case 'deliver':
       return client.message(threadId, {
         operationKey: operationKey(),
         text: await textOf(values.text, '--text', '消息'),
         replyTo: values['reply-to'] === undefined ? undefined : integer(values['reply-to'], '回复的事件序号'),
         references: (values.reference ?? []).map(parseReference),
+        ...(action === 'deliver' ? { delivery: { receipts: (values.receipt ?? []).map(parseDeliveryReceipt) } } : {}),
       }, agent());
     case 'ask':
       return client.request(threadId, {
@@ -186,6 +230,7 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
         question: await textOf(values.question, '--question', '问题'),
         options: values.option,
         target: values.target === undefined ? undefined : parseReference(values.target),
+        decisionKey: values['decision-key'],
       }, agent());
     case 'answer': {
       const answer = values.option === undefined ? { text: await textOf(values.text, '--text', '答复') } : { option: values.option.length === 1 ? values.option[0] : values.option };

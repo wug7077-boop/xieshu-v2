@@ -48,6 +48,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(thread_id,operation_id));
+    CREATE TABLE IF NOT EXISTS issue_candidate_rounds(thread_id TEXT NOT NULL, round TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(thread_id,round));
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
@@ -195,6 +199,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       db.prepare('INSERT OR REPLACE INTO communication_threads VALUES(?,?,?,?)')
         .run(thread.threadId, repositoryKey(thread.repository), thread.sessionId, JSON.stringify(thread));
     },
+    communicationEvent(threadId, sequence) {
+      if (readOnly && !hasTable('communication_events')) return null;
+      return decode(db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence=?').get(threadId, sequence));
+    },
     communicationEvents(threadId, after = 0) {
       if (readOnly && !hasTable('communication_events')) return [];
       return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')
@@ -218,6 +226,24 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     appendCommunicationEvent(event) {
       db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
         .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
+    },
+    issueDelegations(threadId) {
+      if (readOnly && !hasTable('issue_delegations')) return [];
+      return db.prepare('SELECT data FROM issue_delegations WHERE thread_id=? ORDER BY rowid').all(threadId).map(decode);
+    },
+    putIssueDelegation(record) {
+      db.prepare(`INSERT INTO issue_delegations VALUES(?,?,?)
+        ON CONFLICT(thread_id,operation_id) DO UPDATE SET data=excluded.data`)
+        .run(record.threadId, record.operationId, JSON.stringify(record));
+    },
+    issueCandidateRounds(threadId) {
+      if (readOnly && !hasTable('issue_candidate_rounds')) return [];
+      return db.prepare('SELECT data FROM issue_candidate_rounds WHERE thread_id=? ORDER BY rowid').all(threadId).map(decode);
+    },
+    putIssueCandidateRound(record) {
+      db.prepare(`INSERT INTO issue_candidate_rounds VALUES(?,?,?)
+        ON CONFLICT(thread_id,round) DO UPDATE SET data=excluded.data`)
+        .run(record.threadId, record.round, JSON.stringify(record));
     },
   };
 }

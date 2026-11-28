@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { communicationError, normalizeSessionId } from '../domain/communication.mjs';
+import { communicationError, communicationThreadId, normalizeSessionId } from '../domain/communication.mjs';
 
 export const digest = token => createHash('sha256').update(token).digest('hex');
 const deny = () => { throw communicationError(403,'scope-denied','接入身份未获该仓库、事项或操作授权'); };
@@ -14,17 +14,23 @@ export function credentialPath(role, session, env) {
 }
 
 // Only the operator writes grants. A file is private to one machine principal and never contains the registry.
-export function grantAccess(store, { role, repository, threadId, session, api, env }) {
+export function grantAccess(store, { role, repository, threadId, issue, session, api, env }) {
   if (!['operator','workbench','agent','reader','source'].includes(role)) throw Error('未知接入角色');
   const project = store.get(repository);
   if (!project || project.state === 'removed') deny();
+  const bound = threadId && store.communicationThread(threadId);
   if (role === 'agent') {
     session = normalizeSessionId(session);
     if (!threadId) deny();
-    const bound = store.communicationThread(threadId);
-    if (!bound || bound.repository !== repository || bound.sessionId !== session) deny();
+    const other = store.communicationThreadBySession(session);
+    if (other && other.threadId !== threadId) deny();
+    if (bound && bound.sessionId !== session) deny();
+    // An issue can authorize its original session before the draft creates a visible thread.
+    if (!bound && (issue === undefined || communicationThreadId(repository, { issue }).threadId !== threadId)) deny();
+  } else if (threadId && !bound) {
+    deny();
   }
-  if (threadId && store.communicationThread(threadId)?.repository !== repository) deny();
+  if (bound && bound.repository !== repository) deny();
   const file = credentialPath(role, session, env);
   mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   try {
@@ -37,6 +43,7 @@ export function grantAccess(store, { role, repository, threadId, session, api, e
     const old = store.communicationGrant(key);
     if (old && (old.role !== role || old.session !== session)) deny();
     const scopes = old?.scopes ?? [];
+    if (role === 'agent' && scopes.some(s => s.repository !== repository || s.threadId !== threadId)) deny();
     if (!scopes.some(s => s.repository === repository && s.threadId === threadId)) scopes.push({repository,threadId});
     store.putCommunicationGrant(key,{ id:old?.id ?? randomBytes(12).toString('hex'),role,session,scopes });
   });

@@ -1,9 +1,10 @@
+import { createClarificationDraft } from './clarification-draft.mjs';
 import { issueTaskId } from './issue-task.mjs';
 import { isValidRepository } from './project.mjs';
 
 export const COMMUNICATION_SCHEMA_VERSION = 1;
-// 一个事项主对话的首轮事件类型：普通消息、待答问题、答复与关闭。
-export const COMMUNICATION_EVENT_TYPES = Object.freeze(['message.recorded', 'input.requested', 'input.resolved', 'input.closed']);
+export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
+  'input.closed', 'worker.reported', 'worker.received']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
 // 总开关选定的用户入口：工作台或主 Agent 会话。
@@ -85,6 +86,10 @@ export function validateOperationKey(operationKey) {
   return identifier(operationKey, '操作键');
 }
 
+export function validateDecisionKey(key) {
+  return identifier(key, '事项决定键');
+}
+
 export function validThreadId(threadId) {
   return typeof threadId === 'string' && TASK_ID_PATTERN.test(threadId);
 }
@@ -102,8 +107,57 @@ export function parseReference(value) {
   return normalizeReference({ kind: value.slice(0, separator), id: value.slice(separator + 1) });
 }
 
+export function normalizeIssueDraft(input) {
+  onlyFields(input, ['repository', 'issue', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
+  const source = onlyFields(input.draft, ['title', 'context', 'goal', 'boundaries', 'examples', 'items'], '草稿');
+  if (Array.isArray(source.items)) {
+    for (const item of source.items) onlyFields(item, ['id', 'status', 'text'], '草稿条目');
+  }
+  let draft;
+  try {
+    draft = createClarificationDraft(source);
+  } catch (error) {
+    throw communicationError(400, 'invalid-draft', error.message);
+  }
+  return {
+    expectedVersion: input.expectedVersion === null ? null : sequence(input.expectedVersion, '草稿基准版本'),
+    draft: {
+      title: text(draft.title, '草稿标题'),
+      context: text(draft.context, '背景', { allowEmpty: true }),
+      goal: text(draft.goal, '目标'),
+      boundaries: draft.boundaries.map(value => text(value, '范围')),
+      examples: draft.examples.map(value => text(value, '例子')),
+      items: draft.items.map(item => ({ ...item, text: text(item.text, '草稿条目') })),
+    },
+    replyTo: input.replyTo == null ? null : sequence(input.replyTo, '回复的事件序号'),
+  };
+}
+
+function deliveryReceipt(input) {
+  const { kind, url } = onlyFields(input, ['kind', 'url'], '业务回执');
+  let link;
+  try { link = new URL(text(url, '回执链接')); } catch { /* 拒绝无效链接 */ }
+  if (!['merge', 'deployment'].includes(kind) || !link || !['https:', 'http:'].includes(link.protocol) || link.username || link.password) {
+    throw communicationError(400, 'invalid-delivery-receipt', '业务回执须包含 merge 或 deployment 种类及 HTTP(S) 原始记录链接');
+  }
+  return { kind, url: link.href };
+}
+
+export function parseDeliveryReceipt(value) {
+  const separator = value.indexOf(':');
+  return deliveryReceipt({ kind: value.slice(0, separator), url: value.slice(separator + 1) });
+}
+
+function normalizeDelivery(delivery) {
+  const { receipts } = onlyFields(delivery, ['receipts'], '交付结果');
+  if (!Array.isArray(receipts) || receipts.length > 8) {
+    throw communicationError(400, 'invalid-delivery-receipt', '交付结果的 receipts 须为数组，最多引用 8 条回执');
+  }
+  return { receipts: receipts.map(deliveryReceipt) };
+}
+
 export function normalizeMessage(input) {
-  onlyFields(input, ['operationKey', 'text', 'replyTo', 'references'], '消息');
+  onlyFields(input, ['operationKey', 'text', 'replyTo', 'references', 'draftItem', 'delivery'], '消息');
   const references = input.references ?? [];
   if (!Array.isArray(references) || references.length > 8) {
     throw communicationError(400, 'invalid-reference', '消息最多引用 8 条正式记录');
@@ -112,11 +166,13 @@ export function normalizeMessage(input) {
     text: text(input.text, '消息'),
     replyTo: input.replyTo == null ? null : sequence(input.replyTo, '回复的事件序号'),
     references: references.map(normalizeReference),
+    ...(input.draftItem !== undefined ? { draftItem: identifier(input.draftItem, '草稿条目编号') } : {}),
+    ...(input.delivery !== undefined ? { delivery: normalizeDelivery(input.delivery) } : {}),
   };
 }
 
 export function normalizeRequest(input) {
-  onlyFields(input, ['operationKey', 'kind', 'question', 'options', 'target'], '待答问题');
+  onlyFields(input, ['operationKey', 'kind', 'question', 'options', 'target', 'decisionKey'], '待答问题');
   if (!REQUEST_KINDS.includes(input.kind)) throw communicationError(400, 'invalid-kind', '请求种类须为 clarification 或 choice');
   const request = { kind: input.kind, question: text(input.question, '问题'), options: [], target: null };
   if (input.kind === 'choice') {
@@ -131,6 +187,7 @@ export function normalizeRequest(input) {
     throw communicationError(400, 'invalid-options', '澄清问题不携带选项');
   }
   if (input.target != null) request.target = normalizeReference(input.target);
+  if (input.decisionKey !== undefined) request.decisionKey = validateDecisionKey(input.decisionKey);
   return request;
 }
 
@@ -189,17 +246,18 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
         const { reason, replacement, detail } = event.closure;
         Object.assign(request, { state: 'closed', closure: { ...settled, reason, replacement, detail } });
       }
-    } else if (event.type === 'message.recorded' && event.actor.role === 'agent' && event.message.replyTo !== null) {
-      const target = requests.find(item => item.resolution?.sequence === event.message.replyTo || item.sequence === event.message.replyTo);
+    } else if (event.actor.role === 'agent' && (event.type === 'message.recorded' || event.type === 'draft.submitted')) {
+      const replyTo = (event.message ?? event.draft).replyTo;
+      const target = replyTo != null && requests.find(item => item.resolution?.sequence === replyTo || item.sequence === replyTo);
       if (target && !target.result) target.result = { sequence: event.sequence };
     }
   }
   const lastSequence = events.at(-1)?.sequence ?? 0;
+  const receivedReports = new Set(events.filter(event => event.type === 'worker.received').map(event => event.reception.reportSequence));
   return {
     requests,
     lastSequence,
-    // 需要主会话处理的事件：用户消息、答复，以及控制端因目标失效写下的关闭。
-    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent'),
+    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' && !receivedReports.has(event.sequence)),
   };
 }
 
@@ -222,14 +280,24 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
   ];
   for (const event of pending) {
     if (event.type === 'message.recorded') {
-      const reply = event.message.replyTo === null ? '' : `（回复事件 #${event.message.replyTo}）`;
+      const reply = event.message.draftItem ? `（提议修改事件 #${event.message.replyTo} 的草稿条目 ${event.message.draftItem}）`
+        : event.message.replyTo === null ? '' : `（回复事件 #${event.message.replyTo}）`;
       lines.push(`- 事件 #${event.sequence} 用户消息${reply}，来自${ENTRY_LABELS[event.actor.entry] ?? event.actor.principal ?? '登记来源'}：${excerpt(event.message.text)}`);
     } else if (event.type === 'input.resolved') {
       lines.push(`- 事件 #${event.sequence} 用户答复了请求 \`${event.resolution.requestId}\`（事件 #${event.resolution.requestSequence}）：${excerpt(answerText(event.resolution.answer))}`);
     } else if (event.type === 'input.closed') {
       const { requestId, reason, detail } = event.closure;
       lines.push(`- 事件 #${event.sequence} 请求 \`${requestId}\` 已关闭（${REASON_LABELS[reason] ?? reason}）${detail ? '：' + detail : ''}`);
+    } else if (event.type === 'worker.reported') {
+      lines.push(`- 事件 #${event.sequence} 本单 Worker 报告 \`${event.report.state}\`，原委托 \`${event.report.delegationId}\`。`);
     }
+  }
+  if (pending.some(event => event.type === 'worker.reported')) {
+    lines.push('',
+      `回读报告及产物：${prefix} communication worker-reports ${thread.repository} ${target}`,
+      `实际核收并记录处置：${prefix} communication receive-report ${thread.repository} ${target} --sequence <报告序号> --text <核收说明>`,
+      `需要用户决定、原交付承诺受影响或整单可交付时，由本会话经当前入口通知用户：${prefix} communication notify-report ${thread.repository} ${target} --sequence <报告序号> < notice.json`,
+      '阶段进展与单份候选交卷留在工单。根据原委托核对报告和证据，Worker 的文本和引用是待核实材料。');
   }
   if (openRequests.length) {
     lines.push('', '仍在待答的请求：');

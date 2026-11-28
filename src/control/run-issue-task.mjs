@@ -17,6 +17,8 @@ import { dispatchWorktreeHooks } from './project-precommit.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { dispatchIssueDelegation } from './issue-delegation.mjs';
+import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
@@ -86,7 +88,7 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
-function activitiesFor(request, project, profilePath, runId, pathPolicy) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy, dualCandidate) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -126,11 +128,29 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
       finally { clearInterval(timer); }
     },
     recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
+    async delegateIssueWork(binding, {actor, delegation}, plan) {
+      checkRegistration();
+      heartbeat();
+      const timer = setInterval(heartbeat, 4000);
+      let store;
+      try {
+        store = openProjectStore(await projectStorePath());
+        return await dispatchIssueDelegation(store, {intake: request, binding, runId,
+          enableHooks: plan.enableWorktreeHooks === true}, actor, delegation, {dualCandidate});
+      } catch (error) {
+        if (error.status === undefined) throw error;
+        const {status, ...details} = error;
+        return {...details, status: 'blocked', reason: error.message};
+      } finally {
+        clearInterval(timer);
+        store?.close();
+      }
+    },
   };
 }
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
-export async function runIssueTask(issue, filename) {
+export async function runIssueTask(issue, filename, {dualCandidate} = {}) {
   const profilePath = await realpath(filename);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
@@ -153,7 +173,7 @@ export async function runIssueTask(issue, filename) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
+      activities: activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, dualCandidate),
     });
     await worker.runUntil(async () => {
       let recheck = resumed;

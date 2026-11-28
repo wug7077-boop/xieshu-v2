@@ -64,6 +64,8 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.equal(bind.headers.get('allow'), 'GET');
   assert.equal((await write('threads/t/read-position', 'PUT', { sequence: 1 })).status, 404);
   assert.equal((await write('threads/t/input-requests', 'POST', {})).status, 404);
+  assert.equal((await write('threads/t/worker-reports', 'POST', {})).status, 404);
+  assert.equal((await write('threads/t/worker-reports/1/notice', 'POST', {})).status, 404);
   assert.equal((await fetch(api + '../service')).status, 404);
 
   const operator = communicationClient(listening.url,{token:JSON.parse(await readFile(scoped('operator').file)).token});

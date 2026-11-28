@@ -58,7 +58,7 @@ function integerQuery(query, key, { min = 0 } = {}) {
 }
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
-export function createCommunicationServer(service) {
+export function createCommunicationServer(service, { delegations } = {}) {
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -96,6 +96,16 @@ export function createCommunicationServer(service) {
         return send(200,{ ...info, repositories:repositories.filter(repo => grant.scopes.some(s => s.repository === repo.toLowerCase())),
           ...(grant.role === 'operator' && {store}) });
       }
+      if (resource === 'issue-drafts' && threadId === undefined) {
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        onlyQuery(query, []);
+        if (grant.role !== 'agent') denied();
+        const actor = actorFor(grant, entry, 'submit-draft');
+        const body = onlyFields(await readJson(req), ['repository', 'issue', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
+        const subject = communicationThreadId(body.repository, { issue: body.issue });
+        if (!grant.scopes.some(scope => scope.repository === subject.repository && scope.threadId === subject.threadId)) denied();
+        return send(200, service.submitDraft(body, actor));
+      }
       if (resource !== 'threads') throw notFound();
       if (threadId === undefined) {
         if (read) {
@@ -116,6 +126,14 @@ export function createCommunicationServer(service) {
       if (!grant.scopes.some(s => !s.threadId || s.threadId === threadId)) denied();
       const binding = service.binding(threadId);
       if (!permits(grant,binding.repository,threadId) || (grant.role === 'agent' && binding.sessionId !== grant.session)) denied();
+      if (sub === 'delegations' && requestId === undefined && delegations) {
+        if (!read && method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
+        if (grant.role !== 'agent') denied();
+        onlyQuery(query, []);
+        const actor = actorFor(grant, entry, 'delegate');
+        return send(200, read ? delegations.read(threadId, actor)
+          : await delegations.dispatch(threadId, await readJson(req), actor));
+      }
       if (sub === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, []);
@@ -125,6 +143,27 @@ export function createCommunicationServer(service) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, ['after']);
         return send(200, await service.events(threadId, { after: integerQuery(query, 'after') }, actorFor(grant,undefined,'read')));
+      }
+      if (sub === 'decisions' && requestId === undefined) {
+        if (!read) throw methodNotAllowed('GET, HEAD');
+        onlyQuery(query, ['key']);
+        return send(200, service.decision(threadId, query.key, actorFor(grant, undefined, 'read')));
+      }
+      if (sub === 'worker-reports') {
+        if (read && requestId === undefined) {
+          onlyQuery(query, ['delegation']);
+          return send(200, service.workerReports(threadId, query.delegation, actorFor(grant, undefined, 'read')));
+        }
+        if (method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
+        if (grant.role !== 'agent') denied();
+        onlyQuery(query, []);
+        const actor = actorFor(grant, entry, 'worker-reports');
+        if (requestId === undefined) return send(200, await service.collectWorkerReports(threadId, await readJson(req), actor));
+        const sequence = Number(requestId);
+        if (!/^[1-9]\d*$/u.test(requestId) || !Number.isSafeInteger(sequence)) throw notFound();
+        if (tail === 'receipt') return send(200, service.receiveWorkerReport(threadId, sequence, await readJson(req), actor));
+        if (tail === 'notice') return send(200, service.notifyWorkerReport(threadId, sequence, await readJson(req), actor));
+        throw notFound();
       }
 
       // 线程内的写操作：messages、input-requests、read-position 在 sub 结束，answer 与 close 再带请求 ID。
@@ -162,9 +201,9 @@ export function createCommunicationServer(service) {
   });
 }
 
-export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1' } = {}) {
+export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', delegations } = {}) {
   if (!LOOPBACK_HOSTS.includes(host)) throw new Error('控制端沟通接口只监听本机回环地址');
-  const server = createCommunicationServer(service);
+  const server = createCommunicationServer(service, { delegations });
   server.listen(port, host);
   await once(server, 'listening');
   return {
@@ -183,13 +222,13 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
   if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(base)) {
     throw new Error(`控制端沟通接口地址须为本机回环地址：${base}`);
   }
-  async function call(method, pathname, { body, actor, query } = {}) {
+  async function call(method, pathname, { body, actor, query, deadline = timeout } = {}) {
     const search = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined)) : '';
     let response;
     try {
       response = await fetch(base + '/v1' + pathname + search, {
         method, redirect:'error',
-        signal: AbortSignal.timeout(timeout),
+        signal: AbortSignal.timeout(deadline),
         headers: {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
           ...(token && { authorization:'Bearer ' + token }),
@@ -213,9 +252,17 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     service: () => call('GET', '/service'),
     threads: (query, actor) => call('GET', '/threads', { query, actor }),
     bind: body => call('POST', '/threads', { body }),
+    submitDraft: body => call('POST', '/issue-drafts', { body }),
     view: (id, actor) => call('GET', thread(id), { actor }),
     events: (id, after, actor) =>
       call('GET', thread(id) + '/events', { query: after === undefined ? undefined : { after }, actor }),
+    decision: (id, key) => call('GET', thread(id) + '/decisions', { query: { key } }),
+    workerReports: (id, delegation) => call('GET', thread(id) + '/worker-reports', {query: {delegation}}),
+    collectWorkerReports: (id, body = {}) => call('POST', thread(id) + '/worker-reports', {body}),
+    receiveWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/receipt`, {body}),
+    notifyWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/notice`, {body}),
+    delegations: id => call('GET', thread(id) + '/delegations'),
+    delegate: (id, body) => call('POST', thread(id) + '/delegations', { body, deadline: 195_000 }),
     message: (id, body, actor) => call('POST', thread(id) + '/messages', { body, actor }),
     request: (id, body, actor) => call('POST', thread(id) + '/input-requests', { body, actor }),
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),

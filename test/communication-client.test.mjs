@@ -159,6 +159,29 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(page.node('timeline').textContent, '用户 · 工作台#1' + new Date(AT).toLocaleString('zh-CN', { hour12: false }) + '进展如何？');
 });
 
+test('工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答', async () => {
+  const sha = 'a'.repeat(40);
+  const events = ['done', 'checkpoint'].map((state, index) => ({sequence: index + 1, type: 'worker.reported', at: AT,
+    actor: {role: 'worker', session: `worker-${index}`}, report: {state, note: `候选进展 ${index + 1}`,
+      slot: index === 0 ? 'A' : 'B', delegationId: `delegation-${index}`,
+      source: {messageId: `mail-${index}`, dispatchId: `dispatch-${index}`},
+      outputs: [{kind: 'artifact', reference: `reports/${index}.json`, label: '验证记录'}],
+      ...(index === 0 && {candidate: {sha}}),
+    }}));
+  events.push({sequence: 3, type: 'worker.received', at: AT, actor: agent,
+    reception: {reportSequence: 1, note: '已核对 A 的证据，B 继续实施'}});
+  const summary = thread({lastSequence: 3, openRequests: 0});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench', requests: [], references: {}, events}})],
+  ], {search: `?thread=${THREAD}`});
+  const timeline = page.node('timeline');
+  assert.match(timeline.textContent, /Worker 已交卷.*候选 A.*候选 SHA.*阶段进展.*候选 B.*核收报告.*B 继续实施/s);
+  assert.match(timeline.textContent, /验证记录 · reports\/0\.json/);
+  assert.match(timeline.textContent, /验证记录 · reports\/1\.json/);
+  assert.equal(timeline.querySelectorAll('form[data-request]').length, 0);
+});
+
 test('答复只提交一次，状态依次显示已保存、已读与已回传结果', async () => {
   let stage = 'open';
   let channel = 'workbench';
@@ -231,4 +254,41 @@ test('回执不明时同一内容沿用原操作键，被拒的答复移除表�
     [{ operationKey: 'key-1', answer: { text: '30 秒' } }, { operationKey: 'key-1', answer: { text: '30 秒' } }]);
   assert.equal(timeline.querySelector('form'), null);
   assert.match(page.node('feedback').textContent, /工作台管控已停用，请在主 Agent 会话答复。可刷新后查看最新进展。/);
+});
+
+test('草稿条目的修改提议保留版本和条目，修订及交付可回到原证据', async () => {
+  let channel = 'workbench';
+  let proposal;
+  const items = [{ id: 'D1', status: 'confirmed', text: '重试三次' }, { id: 'D2', status: 'open', text: '是否提供示例？' }];
+  const draft = { version: 1, title: '重试说明', goal: '明确重试行为', boundaries: [], examples: [], items };
+  const saved = { sequence: 1, type: 'draft.submitted', threadId: THREAD, at: AT, actor: agent, draft };
+  const merge = 'https://github.com/acme/demo/pull/8';
+  const revised = () => [saved, { sequence: 2, type: 'message.recorded', at: AT, actor: user,
+    message: { ...proposal, references: [] } },
+  { ...saved, sequence: 3, draft: { ...draft, version: 2, replyTo: 2,
+    items: [{ ...items[0], text: '默认三次、可配置' }, items[1]] } },
+  { sequence: 4, type: 'message.recorded', at: AT, actor: agent,
+    message: { text: '交付完成', references: [], replyTo: null, delivery: { receipts: [{ kind: 'merge', url: merge }] } } }];
+  const page = await openPage([
+    service(() => ({ channel })), listing(thread()),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1 }),
+      channel, requests: [], references: {}, events: proposal ? revised() : [saved] } })],
+    [/\/messages$/, body => { proposal = body; return { body: { sequence: 2 } }; }],
+  ], { search: `?thread=${THREAD}` });
+  const timeline = page.node('timeline');
+  assert.match(timeline.textContent, /草稿 v1 · 重试说明.*已定事项.*D1.*未决问题.*D2/s);
+  await timeline.querySelector('button').fire('click');
+  assert.match(page.node('draft-proposal-label').textContent, /v1 · 条目 D1/);
+  assert.equal(page.node('message-text'), page.context.document.activeElement);
+  page.node('message-text').value = '请说明可配置';
+  await page.node('composer').fire('submit');
+  assert.deepEqual(proposal, { operationKey: 'key-1', text: '请说明可配置', replyTo: 1, draftItem: 'D1' });
+  assert.equal(page.node('draft-proposal').hidden, true);
+  assert.match(timeline.textContent, /草稿 v1.*提议修改条目 D1.*草稿 v2.*默认三次、可配置.*交付结果/s);
+  assert.deepEqual(timeline.querySelectorAll('a').map(node => node.href), ['#event-1', '#event-2', merge]);
+  assert.equal(timeline.querySelectorAll('button').length, 2);
+  channel = 'main-agent';
+  await page.context.refresh();
+  assert.equal(timeline.querySelectorAll('button').length, 0);
+  assert.equal(page.node('send').disabled, true);
 });

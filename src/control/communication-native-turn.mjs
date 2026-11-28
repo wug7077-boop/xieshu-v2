@@ -94,6 +94,9 @@ export function nativeTurnStore(session, env, payload) {
     recorded(turn,sequence) {
       db.prepare('UPDATE native_turns SET received=? WHERE turn=?').run(sequence,turn);
     },
+    exclude(turn) {
+      db.prepare('UPDATE native_turns SET human=0 WHERE turn=? AND received IS NULL').run(turn);
+    },
     stopped(turn) {
       db.prepare('UPDATE native_turns SET stopped=1 WHERE turn=?').run(turn);
     },

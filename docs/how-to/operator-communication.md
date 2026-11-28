@@ -7,7 +7,7 @@
 | 位置 | 入口 | 负责什么 |
 |---|---|---|
 | 控制端沟通接口 | `npm run project -- communication serve`，独立进程，默认 `http://127.0.0.1:4330` | 按事项保存事件序列，核对绑定、当前入口与幂等，供各入口按游标补读。它与工作台宿主各自运行，宿主停用不影响它 |
-| 任务主会话 | 会话 Hook（[`bin/communication-hook.mjs`](../../bin/communication-hook.mjs)）和 `communication` 命令行 | 发消息、提出或撤回待答问题；运行或恢复时读回答复并确认已读，再回传结果 |
+| 任务主会话 | 会话 Hook（[`bin/communication-hook.mjs`](../../bin/communication-hook.mjs)）和 `communication` 命令行 | 提交工单草稿、发消息、提出或撤回待答问题、读回答复和交付 |
 | 用户 | 工作台「任务对话」页，或任务主会话 | 查看进展、留言、答复待答问题 |
 
 一个事项一条对话（下称线程）。Issue 与它启动的交付任务共用一条线程，独立任务按任务 ID 各自绑定。每条线程只绑定一个任务主会话，一个任务主会话同一时间只承接一个事项的用户对话。普通消息与答复只形成沟通事实；调查批准、派发和合并仍走各自的业务入口，对话里可以引用已经形成的决定。
@@ -27,26 +27,43 @@
 
    控制端使用独立进程。在后续操作端终端设置同一 API 地址。凭据默认写入 `~/.config/xieshu/communication`，目录权限 0700、文件权限 0600。可用 `XIESHU_COMMUNICATION_HOME` 指向目标 Git 工作树之外的私有绝对目录。将该目录的路径配置给对应的主会话，或使用默认位置。
 
-2. **授权工作台与绑定主会话。** 在受信任的操作端执行。grant 需要直接访问项目登记库，输出包含凭据路径。操作端保管登记库及 operator.json，DSH 进程只需 workbench.json；每个任务会话只需自己 UUID 对应的文件。不同系统用户部署时只将对应文件交给各自进程并保留私有权限。本地同一系统账户中的进程共享该账户的文件权限。
+2. **授权工作台与原主会话。** 在受信任的操作端执行。grant 需要直接访问项目登记库，输出包含凭据路径。操作端保管登记库及 operator.json，DSH 进程只需 workbench.json；每个任务会话只需自己 UUID 对应的文件。不同系统用户部署时只将对应文件交给各自进程并保留私有权限。本地同一系统账户中的进程共享该账户的文件权限。
 
    ```sh
    C grant "$REPO" --role operator
    export XIESHU_OPERATOR_CREDENTIAL="$HOME/.config/xieshu/communication/operator.json"
    C grant "$REPO" --role workbench
    export XIESHU_WORKBENCH_CREDENTIAL="$HOME/.config/xieshu/communication/workbench.json"
-   npm run workbench -- --profile communication --port 44331
+   npm run workbench -- --profile communication
    ```
 
-   在操作端获得目标 Orca 主会话的实际 UUID 后，将其 UUID 赋给 `SESSION`。操作员在已授权仓库办理绑定，并把 Agent 授权到该事项。独立任务以 `--task "$TASK"` 代替 `--issue "$ISSUE"`。授权生效后原会话可在下一次原生 Hook 读回。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
+   在操作端获得原 Orca 主会话的实际 UUID 后，将其赋给 `SESSION`。沿现有授权把 Agent 授到这个仓库、Issue 和会话。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
 
    ```sh
-   C bind "$REPO" --issue "$ISSUE" --session "$SESSION"
    C grant "$REPO" --role agent --issue "$ISSUE" --session "$SESSION"
    ```
 
-   workbench、reader 和 source 可只授权一个事项，在 grant 时提供 `--issue` 或 `--task`。省略事项则授权该仓库。一个工作台身份可多次获授不同仓库。绑定冲突返回 409。工作台打开 `/xieshu/communication/`，浏览器与聊天均无须输入密钥。
+   原主 Agent 与用户议定方向后，在原会话提交草稿。控制端在同一事务中绑定 Issue 与该会话并保存首版，用户无需另行确认。提交前的逐轮讨论留在原会话。下例的草稿可另附 `context`、`boundaries`、`examples`，条目 ID 可跨版本沿用。提交时的 `expectedVersion` 首次为 `null`，修订填已读到的当前版本。
 
-3. **用户留言（可选）。** 打开工作台的「任务对话」，选仓库和事项后发送；主会话里的用户也可以直接作答（见第 7 步）。页面每 3 秒刷新一次可见时的事件。
+   ```sh
+   C submit-draft "$REPO" --issue "$ISSUE" --operation-key draft-1 <<'JSON'
+   {
+     "expectedVersion": null,
+     "draft": {
+       "title": "重试说明",
+       "goal": "明确默认重试行为",
+       "items": [
+         {"id": "D1", "status": "confirmed", "text": "默认重试三次"},
+         {"id": "D2", "status": "open", "text": "是否提供命令行示例？"}
+       ]
+     }
+   }
+   JSON
+   ```
+
+   独立任务沿用操作端 `bind "$REPO" --task "$TASK" --session "$SESSION"`，再用相同事项授予 agent 角色。已有线程继续沿原绑定办理。workbench、reader 和 source 可只授权一个已绑定事项，在 grant 时提供 `--issue` 或 `--task`。省略事项则授权该仓库。一个工作台身份可多次获授不同仓库。工作台打开 `/xieshu/communication/`，浏览器与聊天均无须输入密钥。
+
+3. **用户留言或提议修改。** 默认在 4328 的「任务对话」选择仓库和 Issue。页面从已提交的草稿展示版本、已定事项和未决问题。管控开启时可在最新草稿的条目点「提议修改」，留言会带原草稿事件序号及条目 ID。关闭管控后可在原会话直接说明要改的内容。原主 Agent 改完可用 `submit-draft` 提交新版，并在 JSON 中以 `replyTo` 填原用户消息或答复的事件序号。页面和原会话均可沿该序号回读修改依据。
 
 4. **主会话读回并确认。** SessionStart 和 UserPromptSubmit 读回未读事件。Stop 在工作台入口有未处理沟通时可发起一次续接。确认前中断，下一次运行仍会取回同一条答复。原主会话实际收到后按注入指引执行：
 
@@ -75,10 +92,11 @@
 
    **交错轮次的可见边界。** 同一原生会话里，Stop 的轮次 ID 必须唯一对应一条输入。此时即使后来又收到协调邮件，用户回复仍关联原输入的事件序号。轮次 ID 冲突、或缺少 ID 的真人输入与邮件交错时，主 Agent 可直接用下方命令回传面向用户的结论，用户无需重述。内部回复和无法区分收件人的混合文本不会自动入账。没有 ID 的独立回合照常归档。出现过交错后，Claude 后续独立回合可凭本轮转录起点、原生父消息链及可见答复恢复自动归档；证据缺失时沿用显式回传。
 
-8. **回传结果。** 主会话处理完后关联那条答复回复。涉及正式业务动作时以原业务回执为准，可在回复里用 `--reference <种类:ID>` 带上原决定：
+8. **回传结果并交付。** 主会话处理完后关联那条答复回复。回复里可用 `--reference <种类:ID>` 带上原批准决定。整单交付前，原主 Agent 用 `show` 和 `read` 核清仍在待答的问题和未读的用户沟通，核对已完成的业务回执后用 `deliver` 发送结果。涉及合并时可引用「真实交付」对应 Run 的合并回执，涉及部署时可引用该目标环境的发布记录。每条链接都可从同一 Issue 的交付结果打开。
 
    ```sh
    npm run project -- communication message <owner/repo> --issue <工单编号> --reply-to <所答复事件的序号> --text <结果>
+   C deliver "$REPO" --issue "$ISSUE" --operation-key delivery-1 --text "已完成并核对交付结果" --receipt "merge:$MERGE_RECEIPT_URL"
    ```
 
 9. **撤回或替换问题（按需）。** 撤回、替换与目标失效都会留下原因，供回看：
@@ -117,6 +135,100 @@ npm run project -- flow-plugins enable workbench-control
 
 打开或关闭页面本身不切换管控模式。
 
+## 供扩展接续用户决定
+
+扩展用事项级 reader 凭据回读决定。每个要由用户决定的业务事项使用稳定的 `decisionKey`，例如 `docs:retry-example`。同一业务事项跨入口和重试复用原键。
+
+```sh
+C decision "$REPO" --issue "$ISSUE" --decision-key docs:retry-example --role reader
+C ask "$REPO" --issue "$ISSUE" --decision-key docs:retry-example --kind choice \
+  --question "是否提供命令行示例？" --option "提供" --option "省略"
+```
+
+扩展若读到 `request: null`，沿已有内部收件入口把该键和需要核对的情况交给 `thread.sessionId` 指向的原主会话。是否需要用户作答、如何提问由原主 Agent 判断，`ask` 由它在绑定后运行。已有请求时沿原记录继续等待、读取答复或核对关闭原因。相同决定键及内容的提问重试返回同一原请求，内容冲突返回 `decision-key-conflict`。回读中的 `reply` 带原答复事件与提交来源，工作台从同一线程显示该条答复。内部来信和回信留在原内部收件链路。
+
+## 普通工单委托
+
+受管普通工单登记完成工作树绑定后，原主会话可经同一控制端派发并回读委托。它沿用开工时固定的项目、工单与路径授权。委托的 `key` 表示一项工作，重试保留原键和目标。下面的命令将回归测试委托给独立工作树中的 Orca Worker。
+
+```sh
+C delegate "$REPO" --issue "$ISSUE" <<'JSON'
+{"key":"verify-regression","kind":"test","objective":"验证本单的回归场景","paths":["src/main.mjs"]}
+JSON
+C delegations "$REPO" --issue "$ISSUE"
+```
+
+调查用 `investigate`，测试用 `test`，受托审查用 `review` 并附上完整 `sha`。指定的 SHA 须可从原工单工作树或本单已确认承办的候选分支验证。严格白名单内可以进一步指定 `paths`。回读包含原 Run、主会话、受托范围、操作 ID、独立工作树与承办会话。收到 `pending-reconciliation` 时用原键和同一份委托重试，控制端沿该操作核对建树或首发回执。
+
+制作独立候选时用 `kind: "candidate"` 并给定稳定的 `round`。尚无数量决定时，系统以原主会话身份在当前入口产生一个待答选择，默认项为「单候选（默认）」。主会话直聊时，主 Agent 把返回的选项呈现给用户。答复后用同一请求继续。已有明确用户消息时，带上原事件的 `decision: {count, sequence}` 并可附 `quote` 指出原消息中肯定选定的数量短语。控制端从用户自己写的分句识别本轮决定，略过 Markdown 引用和无关分句。遇到否定、列举或复杂条件而无法确定时，继续用结构化选项。每轮支持 1 或 2。
+
+单候选沿 A 的委托办理。改选须引用新的明确用户事件，或用返回的 `nextChoiceKey` 发起新的选择问题并沿答复续办。双候选决定固定后，扩展可通过相同的委托入口办理 A、B。已有 A 的承办记录仍用于 A；扩展暂不可用时，可回读已保存的双候选决定。
+
+### 派工查重的上游核对
+
+AO 固定版本 `224d5f4d9ed2765825e65bb32df7b01fdf384a5d` 要求派工前查看当前承办情况。协枢将这条检查落实在本单登记中，在 Orca 写入前固定委托范围和操作 ID。并发派工、原建树回执丢失和 Worker 启动回执丢失的回归用例均只有一次 Orca 派发。同一 Issue 的主会话继续自行派工。AO 的项目协调者统一增派、项目级盘点与 AO 宿主命令依赖其项目边界，本单的跨 Issue 调配留待 [#106](https://github.com/wug7077-boop/xieshu-v2/issues/106)。[AO 协调者派工规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L247-L275) · [AO Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350)
+
+回归用例运行实际 SQLite、HTTP 与 Git，并模拟 Orca 的外部响应。工单登记集成试验还经过本地 Temporal 验证原 Run 收到派工请求、当前入口保存用户答复，以及双候选扩展缺席时的零委托。证据写入试验目录下的 `issue-delegation.json`。 [单笔委托验收](../../test/issue-delegation.test.mjs) · [工单登记试验](../../test/integration/issue-intake.mjs)
+
+```sh
+node --test test/issue-delegation.test.mjs
+XIESHU_ISSUE_DELEGATION_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
+  node test/integration/issue-intake.mjs /path/to/new-evidence-dir
+```
+
+## Worker 报告与主 Agent 核收
+
+受托 Worker 沿原生派发提示的 `orchestration send` 参数投递。保留该提示里的 `--from`、`--task-id`、`--dispatch-id`，使用原委托的 `run:<Run ID>` 邮箱，设置 `--subject '协枢 Worker 报告'` 和 `--body-file -`。阶段进展用 `status`，需要输入可以用 `question`，受阻可以用 `escalation`。交卷沿用 `worker_done --outcome succeeded`。原生提示与 `ORCA_AGENT_SESSION_ID` 提供 Orca 会话身份，终端会话可从对应工作树的 `agent list` 核对。
+
+```json
+{
+  "key": "verification-checkpoint-1",
+  "delegationId": "<委托操作 ID>",
+  "report": {
+    "sessionId": "<Worker 的 Orca 会话 UUID>",
+    "state": "checkpoint",
+    "note": "已核对首组回归场景，剩余两项待验证。",
+    "outputs": [{"kind":"artifact","reference":"<完整 SHA>:docs/report.md","label":"回归记录"}]
+  }
+}
+```
+
+四种状态分别是 `checkpoint`、`needs_input`、`stuck` 和 `done`，都须有说明。产物引用可选，支持 `artifact`、`pr_created` 和 `pr_reviewed`。请提供能在工作树退出后定位的引用，例如已保存的回执链接、完整提交加文件路径或 Git blob。候选 Worker 在最终答复的末行保留 `XIESHU_CANDIDATE <原工单任务 ID> <完整 SHA>`，并把同一行放入交卷 JSON 的顶层 `candidate`。同一报告以原 `key` 重投，内容变化使用新 `key`。
+
+### 收件、回读和处置
+
+原主会话的沟通 Hook 取件时会补收。控制端只读 Orca 原 Run 邮箱，核对 Run、Task、Dispatch、原派发的发送身份及本单会话，并在同一线程记录报告。已有委托缺少发送身份快照时，按原 Task 回读派发回执。普通 `worker_done` 邮件也可按原回执收件，成功记作 `done`，未完成记作 `stuck`，保留邮件说明及随附的 `reportPath`。收件后，任务对话显示四种状态、候选轮次角色、说明、出处及产物。Worker 报告与主 Agent 的核收各有事件。原业务流程继续核对候选、合并和部署回执。
+
+```sh
+C collect-reports "$REPO" --issue "$ISSUE" --message-id "$ORCA_MESSAGE_ID"
+C worker-reports "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
+C receive-report "$REPO" --issue "$ISSUE" --sequence "$REPORT_SEQUENCE" --text '已核对产物，按原验收项继续验证'
+```
+
+补收回执的 `received` 是新增收件数，`duplicates` 是沿原件的重投数。精确邮件 ID 已收件时直接从登记库回执。当前 Orca 的只读 `inbox` 提供条数上限，未提供邮件 ID 查找及翻页。控制端从 200 条逐级请求至 3200 条。原端停在满窗、扩大读取失败或触及本地上限时，批量补收保留已核对的报告并返回 `incomplete`，精确补收尚未读到目标时返回 `worker-mail-incomplete`。原生接口暂不可达时可沿同一 ID 回查。记录保留在登记库，团队退出后仍可查询核收、产物及相关用户通知。
+
+### 由原主 Agent 通知用户
+
+阶段进展、待输入、受阻和单个候选交卷首先记入工单，由主 Agent 核实影响并决定是否需要联系用户。`notify-report` 将以下三种情况写入已有的用户沟通线程。请把 `--sequence` 指向相关报告。
+
+| `reason` | `notice.json` 的其它字段 | 用户入口事件 |
+| --- | --- | --- |
+| `user-decision` | `question`，有候选项时附 `options` | 原主 Agent 的待答问题，答复沿同一请求记录 |
+| `commitment-at-risk` | `commitment` 和 `impact` | 原主 Agent 说明哪项交付承诺受影响及具体影响 |
+| `issue-ready` | `text` 和 `receipts`，回执含 `kind`（`merge` 或 `deployment`）和 `url` | 原主 Agent 核对整单的交付条件与业务回执后发出交付结果 |
+
+```sh
+C notify-report "$REPO" --issue "$ISSUE" --sequence "$REPORT_SEQUENCE" <<'JSON'
+{"reason":"user-decision","question":"采用哪项验收口径？","options":["沿原口径复验","采用新增样例"]}
+JSON
+```
+
+`notice.channel` 记录首次办理时的当前入口。工作台管控开启时，事件进入「任务对话」。主会话入口生效时，原主 Agent 将首次返回的问题或消息呈现在当前会话供用户办理。重试沿原报告和原因回读同一通知，整单交付在同一工单只记一次。需要把决定交回 Worker 时，主 Agent 沿对应报告的原生邮件办理。双候选扩展可用工单级 `reader` 凭据，分别按 A、B 的操作 ID 执行 `worker-reports --role reader --delegation <ID>`，以返回的事件 ID 和产物引用汇总。回读没有写入，轮次归集和恢复由 [#113](https://github.com/wug7077-boop/xieshu-v2/issues/113) 办理。
+
+### AO 格式和隔离验证
+
+本单适配 AO `224d5f4d9ed2765825e65bb32df7b01fdf384a5d` 的带状态报告与三种产物引用。协枢补充原委托和幂等键，按 Orca 会话与派发身份验证。实际 SQLite、HTTP 和会话 Hook 的隔离验收使用模拟原生邮箱，覆盖四种状态、三种产物、错单、错发送面板、错会话以及重复投递。A 已交卷、B 在验证时用户对话只有工单进展，三种通知均由原主会话另行办理。合并和部署链接使用模拟输入，回执与 Worker 交卷、主 Agent 核收可分别读取。另用 #110 留存的实际原生 `worker_done` 与派发回执做只读回放，补收只写隔离登记库。未启动 AO 宿主。 [报告与收件回归](../../test/issue-worker-report.test.mjs) · [AO 内容校验](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/domain/report.go#L191-L213) · [AO 报告结构](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/httpd/apispec/openapi.yaml#L22795-L22818)
+
 ## 回读与排障
 
 ```sh
@@ -136,7 +248,10 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `channel-changed`（409） | 提交来自已停用的入口，按提示改到当前入口 |
 | `request-not-open`（409） | 请求已答复或已关闭。同一操作键重试取回原回执；换内容须换新请求 |
 | `target-invalid`（409） | 请求固定的正式记录已变化，请求随之为关闭，答复未受理 |
+| `draft-version-changed`（409） | 当前草稿版本已变化，回读后基于当前版本修订 |
+| `decision-key-conflict`（409） | 决定键已有另一条请求，回读并沿原请求办理 |
 | `operation-key-conflict`（409） | 同一操作键用于了不同的内容，换用新的操作键 |
+| `worker-mail-incomplete`（503） | 原生只读窗口尚不能覆盖目标邮件。已保存的报告可直接从登记库回读 |
 
 **重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。
 
@@ -151,10 +266,15 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 服务与当前入口 | `GET /service` |
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
+| 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
 | 线程全貌 | `GET /threads/{thread}` |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>` |
-| 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?}` |
-| 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?}` |
+| 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
+| 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
+| 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>` |
+| 派发与回读工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?}`，用 `GET /threads/{thread}/delegations` 回读 |
+| Worker 报告收件与回读 | 原主会话用 `POST /threads/{thread}/worker-reports` 传 `{messageId?}` 补收，获授该事项的读者用 `GET /threads/{thread}/worker-reports?delegation=<操作 ID>` 回读 |
+| Worker 报告核收与通知 | 原主会话用 `POST /threads/{thread}/worker-reports/{sequence}/receipt` 传 `{note}`，用 `POST /threads/{thread}/worker-reports/{sequence}/notice` 创建对应的用户沟通事件 |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |

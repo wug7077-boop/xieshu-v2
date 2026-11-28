@@ -42,6 +42,10 @@
       </div>
       <ol id="timeline" class="timeline"></ol>
       <form id="composer" class="composer">
+        <div id="draft-proposal" class="draft-proposal" hidden>
+          <span id="draft-proposal-label"></span>
+          <button class="btn" id="cancel-proposal" type="button">取消关联</button>
+        </div>
         <textarea id="message-text" class="field" rows="2" maxlength="20000" aria-label="消息" placeholder="给任务主 Agent 留言"></textarea>
         <button class="btn primary" id="send" type="submit">发送</button>
       </form>

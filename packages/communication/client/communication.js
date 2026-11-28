@@ -10,11 +10,14 @@ const section = byId('thread');
 const timeline = byId('timeline');
 const messageText = byId('message-text');
 const sendButton = byId('send');
+const cancelProposal = byId('cancel-proposal');
 const params = new URLSearchParams(location.search);
 const stages = {open: '待答复', saved: '答复已保存', read: '任务主 Agent 已读', result: '已回传结果', closed: '已关闭'};
 const reasons = {withdrawn: '任务主 Agent 撤回了请求', replaced: '请求已被新请求替换', 'target-invalid': '请求固定的正式记录已失效'};
 const referenceStates = {current: '当前生效', superseded: '已被取代', missing: '记录已不存在'};
 const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
+const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
+const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 let service;
 let threads = [];
 let view;
@@ -24,6 +27,8 @@ let loading = 0;
 let rendered = '';
 // 回执不明的提交保留原操作键：同一内容再次提交仍用这个键，控制端不会重复记录。
 let attempt;
+let proposal;
+let sendingMessage = false;
 const drafts = new Map();
 
 function element(tag, className, text) {
@@ -45,6 +50,7 @@ const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false})
 function whoOf(actor) {
   if (actor.role === 'source') return '登记来源 · ' + actor.principal;
   if (actor.role === 'agent') return '任务主 Agent';
+  if (actor.role === 'worker') return 'Worker 进展';
   return actor.role === 'control' ? '控制端' : actor.entry === 'workbench' ? '用户 · 工作台' : '用户 · 主会话';
 }
 
@@ -141,21 +147,93 @@ function answerForm(request) {
   return form;
 }
 
-function renderEvent(event, requests, references) {
-  const item = element('li', 'event ' + (event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
+function renderDraft(event, current) {
+  const { draft, sequence } = event;
+  const body = element('div', 'draft');
+  body.append(element('h3', '', '草稿 v' + draft.version + ' · ' + draft.title));
+  if (draft.replyTo != null) body.append(note([pointer(draft.replyTo, '回应')]));
+  body.append(element('p', 'text', draft.goal));
+  if (draft.context) body.append(element('p', 'text', draft.context));
+  for (const [title, values] of [['范围', draft.boundaries], ['关键例子', draft.examples]]) {
+    if (!values.length) continue;
+    const items = element('ul', 'draft-list');
+    items.append(...values.map(value => element('li', '', value)));
+    body.append(element('h4', '', title), items);
+  }
+  for (const [title, status] of [['已定事项', 'confirmed'], ['未决问题', 'open']]) {
+    body.append(element('h4', '', title));
+    const items = element('ul', 'draft-list');
+    for (const item of draft.items.filter(row => row.status === status)) {
+      const row = element('li', 'draft-item');
+      row.append(element('span', '', item.id + ' · ' + item.text));
+      if (current && service?.channel === 'workbench') {
+        const change = element('button', 'btn', '提议修改');
+        change.type = 'button';
+        change.setAttribute('aria-label', '提议修改条目 ' + item.id);
+        change.addEventListener('click', () => {
+          if (service?.channel !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId) return;
+          proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
+          renderComposer();
+          messageText.focus();
+        });
+        row.append(change);
+      }
+      items.append(row);
+    }
+    body.append(items.children.length ? items : element('p', 'hint', '暂无'));
+  }
+  return body;
+}
+
+function deliveryLink({kind, url}) {
+  const link = element('a', 'reference', kind === 'merge' ? '合并回执' : '部署回执');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+function renderEvent(event, requests, references, latestDraftSequence) {
+  const internal = event.type === 'worker.reported' || event.type === 'worker.received';
+  const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
   const head = element('div', 'event-h');
   head.append(element('span', 'who', whoOf(event.actor)), element('span', 'seq', '#' + event.sequence),
     element('time', 'hint', timeOf(event.at)));
   item.append(head);
-  const request = event.type === 'message.recorded' ? undefined
-    : requests.find(item => item.requestId === (event.request ?? event.resolution ?? event.closure).requestId);
-  if (event.type === 'message.recorded') {
+  const requestId = (event.request ?? event.resolution ?? event.closure)?.requestId;
+  const request = requestId && requests.find(item => item.requestId === requestId);
+  if (event.notice) item.append(note([noticeLabels[event.notice.reason], pointer(event.notice.reportSequence, '原报告')]));
+  if (event.type === 'draft.submitted') {
+    item.append(renderDraft(event, event.sequence === latestDraftSequence));
+  } else if (event.type === 'worker.reported') {
+    const {state, note: reportNote, delegationId, slot, outputs, candidate, source} = event.report;
+    item.append(note([
+      element('span', 'pill', workerStates[state]),
+      ...(slot ? ['候选 ' + slot] : []),
+      '委托 ' + delegationId,
+      'Worker 会话 ' + event.actor.session,
+    ]), element('p', 'text', reportNote));
+    const evidence = element('details', 'worker-evidence');
+    evidence.append(element('summary', '', '委托回执与产物'), element('p', '', '原生邮件 ' + source.messageId + ' · 派发 ' + source.dispatchId));
+    if (candidate) evidence.append(element('p', '', '候选 SHA ' + candidate.sha));
+    if (outputs.length) {
+      const artifacts = element('ul', 'options');
+      artifacts.append(...outputs.map(output => element('li', '', (output.label ?? output.kind) + ' · ' + output.reference)));
+      evidence.append(artifacts);
+    }
+    item.append(evidence);
+  } else if (event.type === 'worker.received') {
+    item.append(note([pointer(event.reception.reportSequence, '核收报告')]), element('p', 'text', event.reception.note));
+  } else if (event.type === 'message.recorded') {
+    if (event.message.delivery) item.append(element('h3', 'delivery-title', '交付结果'));
     item.append(element('p', 'text', event.message.text));
     // 没有回复对象也没有引用的普通消息下面不留说明行。
     const links = note([
-      ...(event.message.replyTo === null ? [] : [pointer(event.message.replyTo, '回复')]),
+      ...(event.notice || event.message.replyTo === null ? [] : [pointer(event.message.replyTo,
+        event.message.draftItem ? '提议修改条目 ' + event.message.draftItem : '回复')]),
       ...event.message.references.map(reference => referenceLabel(reference, references)),
+      ...(event.message.delivery?.receipts ?? []).map(deliveryLink),
     ]);
     if (links) item.append(links);
   } else if (event.type === 'input.requested') {
@@ -210,7 +288,8 @@ function renderThread() {
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     drafts.set(form.dataset.request, form.querySelector('textarea')?.value ?? form.querySelector('input:checked')?.value ?? '');
   }
-  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references)));
+  const latestDraft = events.findLast(event => event.type === 'draft.submitted');
+  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence)));
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     const draft = drafts.get(form.dataset.request) ?? '';
     const textarea = form.querySelector('textarea');
@@ -229,12 +308,16 @@ function renderService() {
   channelNotice.textContent = !service
     ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
     : '工作台管控已停用。这里只读，请在任务主 Agent 会话里答复或留言。';
-  lockComposer(false);
+  renderComposer();
 }
 
 // 留言只在管控开启且已选中事项时可用；提交期间保持锁定。
-function lockComposer(busy) {
-  messageText.disabled = sendButton.disabled = busy || service?.channel !== 'workbench' || !threadId;
+function renderComposer() {
+  const disabled = sendingMessage || service?.channel !== 'workbench' || view?.thread.threadId !== threadId;
+  messageText.disabled = sendButton.disabled = disabled;
+  cancelProposal.disabled = sendingMessage;
+  byId('draft-proposal').hidden = !proposal;
+  byId('draft-proposal-label').textContent = proposal ? '提议修改草稿 v' + proposal.version + ' · 条目 ' + proposal.draftItem : '';
 }
 
 function renderThreads() {
@@ -272,7 +355,7 @@ async function refresh({report = false} = {}) {
     const listed = repository ? await readApi('threads?repository=' + encodeURIComponent(repository)) : {threads: []};
     const detail = listed.threads.some(thread => thread.threadId === threadId) ? await readApi('threads/' + threadId) : null;
     if (current !== loading) return;
-    service = status;
+    service = detail ? {...status, channel: detail.channel} : status;
     threads = listed.threads;
     view = detail?.thread.threadId === threadId ? detail : null;
     const url = new URL(location.href);
@@ -290,6 +373,7 @@ async function refresh({report = false} = {}) {
     if (error.code === 'control-end-unavailable') {
       service = undefined;
       renderService();
+      renderThread();
     }
     if (report) showFeedback(error.message, 'error');
   }
@@ -300,6 +384,8 @@ function openThread(id) {
   threadId = id;
   rendered = '';
   messageText.value = '';
+  proposal = undefined;
+  renderComposer();
   refresh({report: true});
 }
 
@@ -329,17 +415,30 @@ async function submitAnswer(form, request) {
 byId('composer').addEventListener('submit', async event => {
   event.preventDefault();
   const text = messageText.value.trim();
-  if (!text || !threadId) return;
-  lockComposer(true);
+  if (!text || messageText.disabled) return;
+  const source = threadId;
+  const target = proposal;
+  const content = target ? {text, replyTo: target.replyTo, draftItem: target.draftItem} : {text};
+  sendingMessage = true;
+  renderComposer();
   try {
-    const receipt = await writeApi('threads/' + threadId + '/messages', 'POST', {text});
-    if (messageText.value.trim() === text) messageText.value = '';
+    const receipt = await writeApi('threads/' + source + '/messages', 'POST', content);
+    if (threadId === source && messageText.value.trim() === text && proposal === target) {
+      messageText.value = '';
+      proposal = undefined;
+    }
     showFeedback((receipt.duplicate ? '这条消息此前已记录。' : '消息已记录。') + '任务主 Agent 下次运行时读回。', 'ok');
   } catch (error) {
     showFeedback(error.message + (error.status ? '' : ' 提交结果不明，再次提交同一内容不会重复记录。'), 'error');
   }
   await refresh();
-  lockComposer(false);
+  sendingMessage = false;
+  renderComposer();
+});
+
+cancelProposal.addEventListener('click', () => {
+  proposal = undefined;
+  renderComposer();
 });
 
 repositoryPicker.addEventListener('change', () => {
@@ -348,6 +447,8 @@ repositoryPicker.addEventListener('change', () => {
   drafts.clear();
   rendered = '';
   messageText.value = '';
+  proposal = undefined;
+  renderComposer();
   refresh({report: true});
 });
 refreshButton.addEventListener('click', () => refresh({report: true}));
