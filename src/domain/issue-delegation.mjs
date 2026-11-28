@@ -1,3 +1,4 @@
+import { marked } from 'marked';
 import { communicationError, onlyFields, validateDecisionKey, validateOperationKey } from './communication.mjs';
 import { parsePathAllowlist } from './project.mjs';
 
@@ -54,6 +55,9 @@ const affirmative = new RegExp('^' + topic + select + '\\s*' + quantity + '(?:\\
 const launch = new RegExp('^(?:按依赖串行\\s*)?(?:以|用)\\s*(?:(?:Codex|Claude|Antigravity)\\s*)?' +
   quantity + '\\s*(?:开工|实施|执行)$', 'iu');
 const negative = new RegExp('^' + topic + '(?:不要|不选|不做|不采用|不考虑|不用|取消|放弃)\\s*' + quantity + '$', 'u');
+const hypotheticalOrExample = /^(?:若|如若|假使|备选项|选项)|如果|假如|要是|假设|倘若|除非|只要|是否|例如|比如|举例|可选方案|选项(?:是|有|包括|如下|[:：])|供选择/u;
+const historical = /^(?:在)?(?:上(?:一)?[轮次]|此前|之前|过去|以前|当时|先前|原先|曾经)/u;
+const reportedChoice = /(?:说|提到|提过|提出|讨论|选择?|决定|计划|约定|建议)(?:过|的是|如下)?[:：]?$/u;
 
 function explicitCandidateCount(phrase) {
   if (candidateCountOptions.includes(phrase)) return candidateCountOptions.indexOf(phrase) + 1;
@@ -65,13 +69,21 @@ function explicitCandidateCount(phrase) {
   return Number(amount) || 3;
 }
 
-// Only unambiguous choices in the whole message count. A quoted fragment alone may be a negation or an option.
+// A reference must point to a positive choice in the user's own reply, outside Markdown quotes.
 export function candidateCountFromMessage(text, quote) {
-  if (/[?？]|如果|假如|要是|是否|除非/u.test(text)) return null;
-  const clauses = text.split(/[，,、。！!；;\r\n]+/u).map(clause => clause.trim()).filter(Boolean);
+  const current = marked.lexer(text).filter(token => !['blockquote', 'code', 'html'].includes(token.type))
+    .map(token => token.raw).join('\n');
+  if (/[?？]/u.test(current)) return null;
+  const clauses = current.split(/[，,、。！!；;\r\n]+/u).map(clause => clause.trim()).filter(Boolean);
   const selected = [];
   for (const clause of clauses) {
-    if (negative.test(clause)) continue;
+    if (hypotheticalOrExample.test(clause)) return null;
+    if (historical.test(clause)) {
+      // A reporting lead-in can also put the following clause in the past.
+      if (!countPhrase.test(clause) && reportedChoice.test(clause)) return null;
+      continue;
+    }
+    if (!countPhrase.test(clause) || negative.test(clause)) continue;
     const phrase = affirmative.exec(clause)?.[1] ?? launch.exec(clause)?.[1] ?? (clauses.length === 1 ? clause : null);
     const count = explicitCandidateCount(phrase);
     if (!count) return null;

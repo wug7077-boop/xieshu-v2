@@ -369,3 +369,51 @@ test('AC4/AC5: original message semantics reject negated, listed and excess quan
   assert.equal(nextQuestion.status, 'awaiting-choice');
   assert.equal(f.state.starts.length, 1);
 });
+
+const fullApproval = '批准五张定稿，先 #110，按依赖串行以 Codex 单候选开工';
+const quotedQuestion = '> 协枢按每张卡的具体版本登记开工。对 [这五张定稿卡](review.md)，你批准以下哪一项？PR 合并仍按各自的完整 SHA 单独办理。';
+for (const [format, text] of [
+  ['完整批准原句', fullApproval],
+  ['引用前一问后明确答复', quotedQuestion + '\n\n' + fullApproval],
+]) {
+  test('AC4: ' + format + '经原会话入口沿用单候选，零重复提问', async t => {
+    const f = await fixture(t);
+    f.store.putFlowPlugin({id: 'workbench-control', enabled: false});
+    const reply = await f.main.message(f.id, {operationKey: 'approval', text}, {entry: 'main-agent'});
+    const input = {...candidate, decision: {count: 1, sequence: reply.sequence, quote: '单候选'}};
+    const result = await f.main.delegate(f.id, input);
+    assert.equal(result.status, 'assigned');
+    assert.equal(result.decision.ref.eventId, reply.eventId);
+    assert.equal((await f.main.delegate(f.id, input)).operationId, result.operationId);
+    assert.deepEqual((await f.main.view(f.id)).requests, []);
+    assert.equal(f.state.starts.length, 1);
+  });
+}
+
+test('AC4/AC5: quoted, historical, hypothetical and listed quantities cannot authorize a current dispatch', async t => {
+  const f = await fixture(t);
+  const references = [
+    '> 本轮请做双候选\n> 也可以选单候选。\n\n批准五张定稿，先 #110',
+    '> 引用上轮的答复\n本轮请做双候选',
+    '```\n本轮请做双候选\n```\n\n批准五张定稿',
+    '上一轮选择双候选，本轮先完成定稿',
+    '上次说过，做双候选',
+    '如果模板允许，改成双候选',
+    '假设要开工，改为双候选',
+    '选项有两种，可以单候选，也可以双候选',
+    '举例，做双候选',
+  ];
+  for (const [index, text] of references.entries()) {
+    const reply = await f.user.message(f.id, {operationKey: 'unconfirmed-' + index, text});
+    await fails(f.main.delegate(f.id, {...candidate, decision: {count: 2, sequence: reply.sequence, quote: '双候选'}}),
+      'candidate-choice-unconfirmed');
+  }
+  assert.equal(f.state.starts.length, 0);
+  assert.deepEqual((await f.main.delegations(f.id)).rounds, []);
+
+  const explicit = await f.user.message(f.id, {operationKey: 'current-with-history',
+    text: '> 本轮请做双候选\n\n上一轮试过双候选，本轮只做单候选'});
+  const result = await f.main.delegate(f.id, {...candidate, decision: {count: 1, sequence: explicit.sequence}});
+  assert.equal(result.status, 'assigned');
+  assert.equal(f.state.starts.length, 1);
+});
