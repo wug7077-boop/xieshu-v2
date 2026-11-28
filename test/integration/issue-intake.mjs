@@ -661,6 +661,15 @@ async function trial() {
         [input.workspaceIdentity, rejectRename ? 'pending' : 'confirmed', '#17 Verify existing issue binding', 1]);
       // 续办回读仍是初始名称时沿用原因：被拒绝的记录不被改写成「尚未应用」。
       if (rejectRename) assert.equal(naming.reason, 'orca-rejected');
+      // Worker 树同样落库：这份替身只接受交付树的显示名，Worker 树的命名被拒绝时记下待补原因，派工照常完成；
+      // 记录带工单、父树和已确认的角色、槽位与轮次。
+      const workers = namingStore.worktreeNames(repository).filter(row => row.source === 'delegation');
+      assert.equal(workers.length > 0, Boolean(dualTrial || reviewTrial));
+      for (const row of workers) {
+        assert.deepEqual([row.state, row.reason, row.attempts, row.issue, row.parentId, row.plannedName],
+          ['pending', 'orca-rejected', 1, 17, input.workspaceIdentity, '#17 ' + row.role]);
+        assert.ok(row.slot === null ? row.round === null : row.plannedName.endsWith('候选 ' + row.slot) && row.round);
+      }
     }
   }
   assert.equal(ledger.filter(row => row.action === 'git-push').length, 1);
