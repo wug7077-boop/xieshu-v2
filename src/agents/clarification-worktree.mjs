@@ -1,11 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { check, command, orca, sourceRepo } from './native-orca.mjs';
-import { inspectWorkspace } from './workspace-writer.mjs';
-
-export function workspaceBinding({tree, resource}) {
-  return {repoId: tree.repoId, id: tree.id, identity: tree.identity.key, path: tree.path,
-    gitDir: resource.gitDir, branch: tree.branch};
-}
+import { inspectWorkspace, workspaceBinding } from './workspace-writer.mjs';
 
 /** Only the first save that reserved this marker may create. Recovery looks for that same tree. */
 export async function clarificationTree(project, record, claimCreate, run = command) {

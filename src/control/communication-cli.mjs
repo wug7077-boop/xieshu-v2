@@ -12,6 +12,7 @@ import {
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient, listenCommunication } from './communication-http.mjs';
 import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
+import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -29,6 +30,8 @@ const usage = `沟通事件
   npm run project -- communication ask <owner/repo> (--issue <编号> | --task <任务 ID>) (--question <文本> | --question -)
                                  [--kind clarification|choice] [--option <选项>]... [--target <种类:ID>] [--decision-key <决定键>]
   npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
+  npm run project -- communication delegate <owner/repo> --issue <编号> < delegation.json
+  npm run project -- communication delegations <owner/repo> --issue <编号>
   npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
                                  [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>]
                                  回执种类为 merge 或 deployment
@@ -79,7 +82,7 @@ async function serve(values) {
   const store = openProjectStore(storePath);
   let listening;
   try {
-    listening = await listenCommunication(communicationService(store, { storePath }), { port });
+    listening = await listenCommunication(communicationService(store, { storePath }), { port, delegations: issueDelegationClient(store) });
   } catch (error) {
     store.close();
     // 端口已占用：同一登记库已有控制端在运行时直接沿用，否则交由操作员处理。
@@ -170,6 +173,10 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
   const { threadId } = subject;
 
   switch (action) {
+    case 'delegate':
+    case 'delegations':
+      if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');
+      return action === 'delegate' ? client.delegate(threadId, JSON.parse(await readStdin())) : client.delegations(threadId);
     case 'bind':
       return client.bind({ repository: subject.repository, issue: subject.issue ?? undefined, task: subject.task ?? undefined,
         session: agent().session });

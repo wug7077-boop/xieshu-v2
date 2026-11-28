@@ -33,14 +33,32 @@ export async function writerWorkspace(project, identity, run = command) {
   return target;
 }
 
+export function workspaceBinding({tree, resource}) {
+  return {repoId: tree.repoId, id: tree.id, identity: tree.identity.key, path: tree.path,
+    gitDir: resource.gitDir, branch: tree.branch};
+}
+
 async function attachedSessions(target, run) {
   const { result } = await orca(run, ['agent', 'list', '--worktree', 'identity:' + target.resource.workspaceIdentity], target.repo.path);
   check(Array.isArray(result.agents) && !result.truncated, '未能完整回读工作树的执行会话');
   return result.agents;
 }
 
-export async function startWorkspaceWriter(target, owner, prompt, run = command) {
+function writerLaunch(target, prompt, run) {
   const agent = configuredAgent();
+  return async () => {
+    const { result: launch } = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + target.resource.workspaceIdentity,
+      '--agent', agent, '--surface', 'chat', '--prompt', prompt], target.repo.path);
+    check(launch.worktreeId === target.tree.id && launch.outcome?.kind === 'structured' &&
+      sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '未确认可写会话的原生回执');
+    return launch.outcome.sessionId;
+  };
+}
+
+export async function startWorkspaceWriter(target, owner, prompt, run = command, {
+  launch = writerLaunch(target, prompt, run),
+  reconcile = () => journaledSession(target.tree, target.repo.path, prompt, run),
+} = {}) {
   const claim = {...target.resource, ...owner, scopeDigest: createHash('sha256').update(prompt).digest('hex')};
   const store = await openWriterClaims(target.repo.path);
   try {
@@ -62,7 +80,8 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command)
     const permit = store.beginLaunch(claim);
     if (permit.status === 'reconcile') {
       try {
-        const sessionId = await journaledSession(target.tree, target.repo.path, prompt, run);
+        const sessionId = await reconcile();
+        check(sessionIdFormat.test(sessionId), '未确认原执行会话 ID');
         return {...store.confirmLaunch(claim, sessionId), confirmationSource: 'orca-workspace-session-readback'};
       } catch {
         return store.note(claim, 'start', 'pending', 'launch-receipt-unconfirmed');
@@ -79,11 +98,9 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command)
     }
     if (permit.status !== 'launch') return permit;
     try {
-      const { result: launch } = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + claim.workspaceIdentity,
-        '--agent', agent, '--surface', 'chat', '--prompt', prompt], target.repo.path);
-      check(launch.worktreeId === target.tree.id && launch.outcome?.kind === 'structured' &&
-        sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '未确认可写会话的原生回执');
-      return {...store.confirmLaunch(claim, launch.outcome.sessionId), confirmationSource: 'orca-launch-receipt'};
+      const sessionId = await launch();
+      check(sessionIdFormat.test(sessionId), '未确认原执行会话 ID');
+      return {...store.confirmLaunch(claim, sessionId), confirmationSource: 'orca-launch-receipt'};
     } catch (error) {
       if (error.operationId) store.rememberNativeOperation(claim, error.operationId);
       return store.note(claim, 'start', 'pending', 'launch-receipt-unconfirmed');

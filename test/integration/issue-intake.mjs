@@ -82,6 +82,47 @@ async function json(file, data) {
 }
 
 const trace = () => readFile(path.join(root, 'transport.jsonl'), 'utf8').then(s => s.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)));
+async function checkDelegationEntry(registry, registration, client) {
+  const {communicationService} = await import('../../src/control/communication.mjs');
+  const {grantAccess} = await import('../../src/control/communication-access.mjs');
+  const {communicationClient, listenCommunication} = await import('../../src/control/communication-http.mjs');
+  const {issueDelegationClient} = await import('../../src/control/issue-delegation-client.mjs');
+  const store = openProjectStore(registry);
+  let listening;
+  try {
+    const service = communicationService(store);
+    const session = '00000000-0000-4000-8000-000000000111';
+    const {threadId} = service.bind({repository, issue: 17, session});
+    listening = await listenCommunication(service, {port: 0, delegations: issueDelegationClient(store)});
+    const env = {XIESHU_COMMUNICATION_HOME: path.join(root, 'delegation-grants')};
+    async function access(role, scope) {
+      const {file} = grantAccess(store, {role, repository, api: listening.url, env, ...scope});
+      const {token} = JSON.parse(await readFile(file, 'utf8'));
+      return communicationClient(listening.url, {token, session: scope?.session});
+    }
+    const agent = await access('agent', {threadId, issue: 17, session});
+    const user = await access('workbench');
+    const command = {key: 'candidate', round: 'implementation', kind: 'candidate', objective: 'Implement the fixture task'};
+    const waiting = await agent.delegate(threadId, command);
+    assert.equal(waiting.status, 'awaiting-choice', JSON.stringify(waiting));
+    assert.equal(waiting.defaultCount, 1);
+    const reply = await user.answer(threadId, waiting.request.requestId, {operationKey: 'double', answer: {option: '双候选'}});
+    const selection = await agent.delegate(threadId, command);
+    assert.equal(selection.status, 'extension-unavailable', JSON.stringify(selection));
+    assert.equal(selection.decision.ref.eventId, reply.eventId);
+    assert.deepEqual((await agent.delegations(threadId)).delegations, []);
+    const history = await client.workflow.getHandle(registration.id, registration.runId).fetchHistory();
+    const activities = history.events.filter(event =>
+      event.activityTaskScheduledEventAttributes?.activityType?.name === 'delegateIssueWork');
+    assert.equal(activities.length, 2);
+    await json('issue-delegation.json', {registration, statuses: [waiting.status, selection.status],
+      decision: selection.decision, activityEventIds: activities.map(event => String(event.eventId)), delegations: 0});
+  } finally {
+    await listening?.close();
+    store.close();
+  }
+}
+
 async function trial() {
   const checkout = path.join(root, 'base');
   const bin = path.join(root, 'bin');
@@ -105,8 +146,9 @@ async function trial() {
   await git(checkout, 'update-ref', 'refs/remotes/origin/main', initialHead);
   await git(checkout, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
   const profile = path.join(root, 'project.json');
+  const delegationTrial = process.env.XIESHU_ISSUE_DELEGATION_TRIAL === '1';
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
-  const managed = Boolean(pathTrial) || revisionTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const managed = Boolean(pathTrial) || revisionTrial || delegationTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -259,6 +301,7 @@ async function trial() {
   const registration = before.find(run => run.id === startEvent.workflowExecutionStartedEventAttributes.parentWorkflowExecution?.workflowId);
   assert.ok(registration, 'The resumed delivery must be a child of the original registration');
   assert.ok(after.some(run => run.id === registration.id && run.runId === registration.runId));
+  if (delegationTrial) await checkDelegationEntry(registry, registration, client);
   await writeFile(path.join(root, 'report-candidate'), '');
   const delivered = await until('the original delivery confirming the new PR', async () => {
     const observed = await handle.query('state');

@@ -1,4 +1,4 @@
-import { condition, defineQuery, defineSignal, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
+import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
 
 type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string };
 type Plan = { operationId: string };
@@ -7,10 +7,12 @@ type Bound = {
   receipt: object;
 };
 type Observation = { status: 'bound'; binding: Bound } | { status: 'pending'; reason: string; writer?: object; nativeOperationId?: string };
+type Delegation = { actor: object; delegation: object };
 type Activities = {
   planIssueWorkspace(request: Intake): Promise<Plan>;
   launchIssueWorkspace(plan: Plan): Promise<Observation>;
   recoverIssueWorkspace(plan: Plan, nativeOperationId?: string): Promise<Observation>;
+  delegateIssueWork(binding: Bound['input'], command: Delegation, plan: Plan): Promise<object>;
 };
 type Status = {
   phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'delivering';
@@ -21,6 +23,7 @@ const writes = proxyActivities<Activities>({ startToCloseTimeout: '3 minutes', h
 const issueStatus = defineQuery<Status>('issueStatus');
 
 const recheckIssue = defineSignal('recheckIssueWorktree');
+const delegate = defineUpdate<object, [Delegation]>('delegateIssueWork');
 
 export async function issueTaskIntake(request: Intake) {
   let state: Status = { phase: 'registered', workflowId: request.workflowId, issue: request.issue };
@@ -70,5 +73,14 @@ export async function issueTaskIntake(request: Intake) {
   });
   state = { phase: 'delivering', workflowId: request.workflowId, issue: request.issue,
     operationId: plan.operationId, childRunId: child.firstExecutionRunId, receipt };
-  return await child.result();
+  let acceptingDelegations = true;
+  setHandler(delegate, command => acceptingDelegations
+    ? writes.delegateIssueWork(input, command, plan)
+    : { status: 'blocked', reason: '原工单正在收尾，已停止受理派工' });
+  try {
+    return await child.result();
+  } finally {
+    acceptingDelegations = false;
+    await condition(allHandlersFinished);
+  }
 }

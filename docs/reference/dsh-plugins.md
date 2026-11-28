@@ -83,6 +83,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 原会话安装独立的沟通 Hook（SessionStart、UserPromptSubmit、Stop）。Hook 取件保留读点，原会话实际收到后显式确认并关联回传。控制端按机器凭据核对仓库、事项及原生会话。工作台代理单独获授用户入口权限，扩展可用事项级只读凭据按稳定决定键回读同一原请求和答复。[接入与取证](../how-to/operator-communication.md)
 
+普通工单的候选数量沿任务对话原有的选择请求与答复办理。工作台呈现同一请求，原主会话凭据用于控制端的派工与委托回读。原工单登记 Run 经 Activity 执行派工。双候选流程可在 `runIssueTask` 装配 `dualCandidate(context, delegate)`，通过 `delegate('A')` 或 `delegate('B')` 使用原本单授权和委托记录。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
+
 ### 文档治理
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。预览会列出接入项目缺失的共用规则。已有共用段出现差异时，派工简报附上本次规范，供 agent 核对差异并保留项目细则。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)

@@ -1,0 +1,84 @@
+import { communicationError, onlyFields, validateDecisionKey, validateOperationKey } from './communication.mjs';
+import { parsePathAllowlist } from './project.mjs';
+
+export const candidateCountOptions = Object.freeze(['单候选（默认）', '双候选']);
+export const candidateCountRange = '每轮支持单候选（默认）或双候选，请明确选择 1 或 2。';
+const kinds = ['investigate', 'test', 'candidate', 'review'];
+
+export function normalizeIssueDelegation(input) {
+  onlyFields(input, ['key', 'kind', 'objective', 'paths', 'sha', 'round', 'decision'], '工单委托');
+  const key = validateOperationKey(input.key);
+  const {kind, sha} = input;
+  const objective = typeof input.objective === 'string' && input.objective.trim();
+  if (!kinds.includes(kind) || !objective || objective.length > 6000 ||
+      /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(objective) || objective.split('\n').includes('=== TASK ===')) {
+    throw communicationError(400, 'invalid-delegation', '委托须给出调查、测试、候选或审查种类及明确目标');
+  }
+  let paths;
+  if (input.paths !== undefined) {
+    try { paths = parsePathAllowlist(input.paths); }
+    catch (error) { throw communicationError(400, 'invalid-delegation-paths', error.message); }
+    if (!paths.length) throw communicationError(400, 'invalid-delegation-paths', 'paths 须为非空精确相对路径清单');
+  }
+  if ((sha !== undefined && (kind === 'candidate' || typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha))) ||
+      (kind === 'review' && sha === undefined)) {
+    throw communicationError(400, 'invalid-delegation-sha', '审查须指定完整 SHA，候选沿用原工单基线');
+  }
+
+  const request = {key, kind, objective, ...(paths && {paths}), ...(sha && {sha})};
+  if (kind !== 'candidate') {
+    if (input.round !== undefined || input.decision !== undefined) {
+      throw communicationError(400, 'invalid-candidate-fields', '轮次和候选数量只用于制作独立候选');
+    }
+    return request;
+  }
+  request.round = validateDecisionKey(input.round);
+  if (input.decision !== undefined) {
+    onlyFields(input.decision, ['count', 'sequence', 'quote'], '数量决定');
+    const {count, sequence, quote} = input.decision;
+    if (count !== 1 && count !== 2) throw communicationError(422, 'unsupported-candidate-count', candidateCountRange);
+    if (!Number.isSafeInteger(sequence) || sequence <= 0 ||
+        (quote !== undefined && (typeof quote !== 'string' || quote.length > 80 || quote !== quote.trim() || !quote))) {
+      throw communicationError(400, 'invalid-candidate-reference', '数量决定须引用原用户事件序号，可附原消息里的明确选择');
+    }
+    request.decision = {count, sequence, ...(quote && {quote})};
+  }
+  return request;
+}
+
+const countPhrase = /(?:单候选(?:（默认）)?|双候选|(?:[1-9]\d*|[零一二两三四五六七八九十百千]+)\s*(?:个|份)?\s*(?:独立)?候选)/u;
+const topic = '(?:(?:这一轮|这轮|本轮|本次|我(?:们)?|已|已经|现在|就|明确)\\s*)*';
+const select = '(?:决定(?:改做|改为|采用|选择|做)?|改(?:为|做|成|选|用)|只(?:做|选|要|派)|请(?:做|选|给|用|派|采用)|请求|选择|选|采用|做|用|要|派)';
+const quantity = '(' + countPhrase.source + ')';
+const affirmative = new RegExp('^' + topic + select + '\\s*' + quantity + '(?:\\s*(?:开工|实施|执行|吧))?$', 'u');
+const launch = new RegExp('^(?:按依赖串行\\s*)?(?:以|用)\\s*(?:(?:Codex|Claude|Antigravity)\\s*)?' +
+  quantity + '\\s*(?:开工|实施|执行)$', 'iu');
+const negative = new RegExp('^' + topic + '(?:不要|不选|不做|不采用|不考虑|不用|取消|放弃)\\s*' + quantity + '$', 'u');
+
+function explicitCandidateCount(phrase) {
+  if (candidateCountOptions.includes(phrase)) return candidateCountOptions.indexOf(phrase) + 1;
+  if (phrase === '单候选') return 1;
+  const amount = /^([1-9]\d*|[零一二两三四五六七八九十百千]+)\s*(?:个|份)?\s*(?:独立)?候选$/u.exec(phrase)?.[1];
+  if (amount === undefined || amount === '零') return null;
+  if (amount === '一') return 1;
+  if (amount === '二' || amount === '两') return 2;
+  return Number(amount) || 3;
+}
+
+// Only unambiguous choices in the whole message count. A quoted fragment alone may be a negation or an option.
+export function candidateCountFromMessage(text, quote) {
+  if (/[?？]|如果|假如|要是|是否|除非/u.test(text)) return null;
+  const clauses = text.split(/[，,、。！!；;\r\n]+/u).map(clause => clause.trim()).filter(Boolean);
+  const selected = [];
+  for (const clause of clauses) {
+    if (negative.test(clause)) continue;
+    const phrase = affirmative.exec(clause)?.[1] ?? launch.exec(clause)?.[1] ?? (clauses.length === 1 ? clause : null);
+    const count = explicitCandidateCount(phrase);
+    if (!count) return null;
+    selected.push({phrase, count});
+  }
+  if (!selected.length || selected.some(item => item.count !== selected[0].count)) return null;
+  const {count} = selected[0];
+  if (count > 2 || !quote) return count;
+  return selected.some(item => item.phrase === quote) ? count : null;
+}
