@@ -72,7 +72,12 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     }
     const client = communicationClient(credential.api,{timeout:2000,token:credential.token,session});
     let delivery = await deliverPending(client,session);
-    if (!delivery) return {output:{}};
+    if (!delivery) {
+      // The first submission may bind the issue inside this native turn.
+      if (eventName === 'UserPromptSubmit' && turn?.human) journal.exclude(turn.turn);
+      if (eventName === 'Stop' && turn && !turn.stopped) journal.stopped(turn.turn);
+      return {output:{}};
+    }
     let proof;
     if (eventName === 'Stop' && !turn && payload.turn_id == null && agent === 'claude' && delivery.channel === 'main-agent') {
       proof = transcriptReply(payload);

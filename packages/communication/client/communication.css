@@ -275,8 +275,9 @@
 
 /* 页脚：给任务主 Agent 留言 */
 .composer {
-  display: flex;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
   gap: 10px;
   padding: 12px 16px;
   border-top: 1px solid var(--line);
@@ -284,11 +285,42 @@
 }
 
 .composer textarea.field {
-  flex: 1;
   min-height: 32px;
   padding: 7px 10px;
   line-height: 1.5;
   resize: vertical;
+}
+
+.draft h3,
+.delivery-title {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.draft h4 {
+  margin: 12px 0 4px;
+}
+
+.draft-list {
+  margin: 0;
+  padding-left: 1.3em;
+}
+
+.draft-item {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.draft-item .btn {
+  margin-left: 8px;
+}
+
+.draft-proposal {
+  grid-column: 1 / -1;
+}
+
+.draft-proposal .btn {
+  margin-left: 8px;
 }
 
 button:disabled,
