@@ -132,11 +132,13 @@ try {
     return { id, session, agent, actor, registration, stop };
   }
   const work = await setup(81);
-  let candidate, check = 'pending';
+  let candidate, check = 'pending', preReview = true;
   const writes = [];
   const deliveryWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + work.id, workflowBundle: deliveryBundle,
     activities: {
-      readCandidate: async (_input, previous) => candidate && candidate !== previous ? { sha: candidate, reportId: 'report-' + candidate } : null,
+      readCandidate: async (_input, previous) => candidate && candidate !== previous ? {
+        sha: candidate, reportId: 'report-' + candidate, ...(preReview && { review: { status: 'awaiting-review' } }),
+      } : null,
       pushInitialCandidate: async (_input, sha) => ({ head: sha }),
       publishCandidate: async (_input, sha) => ({ pr, head: sha }),
       inspectCandidate: async (_input, _pr, sha) => ({ status: check, head: sha, checkUrl: 'https://example.test/ci/' + sha }),
@@ -167,6 +169,14 @@ try {
 
   work.session.state = 'idle';
   candidate = first;
+  const beforePublication = await until('待独立审查的原候选可回读', async () => {
+    const view = await child.query('continuationEvidence');
+    return view.phase === 'awaiting-review' && view;
+  });
+  assert.equal(beforePublication.sha, first);
+  assert.equal(beforePublication.reportId, 'report-' + first);
+  assert.equal(beforePublication.pr, null);
+  preReview = false;
   await waitFor(work, '原候选 CI 尚未结束',
     status => status.items.some(item => item.evidence.sha === first && item.reason?.includes('CI')));
   assert.deepEqual(sends, []);
@@ -237,7 +247,8 @@ try {
     activities: issueContinuationActivities({ request: work.registration.request, runId: work.registration.runId, client, filename, address, orca }),
   });
   startWorker(restart);
-  assert.equal((await state(work)).wakes[0].id, wakeId);
+  const resumed = await waitFor(work, '恢复原登记 Run 和投递请求', current => current.wakes[0]?.id === wakeId);
+  assert.equal(resumed.registration.intakeRunId, work.registration.runId);
   work.session.state = 'busy';
   const ready = uncertain.items.filter(item => item.ready);
   const candidateItem = ready.find(item => item.kind === 'delivery');

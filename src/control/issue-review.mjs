@@ -45,5 +45,5 @@ export async function readIssueCandidate(input, previousSha, {readCandidate, fil
   const candidate = await readCandidate(input, previousSha);
   const review = readRequiredIssueReview(input, candidate?.sha, {filename, runId});
   if (!review) return candidate;
-  return review.status === 'completed' && candidate ? {...candidate, review} : {review};
+  return candidate ? {...candidate, review} : {review};
 }
