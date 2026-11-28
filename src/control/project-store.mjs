@@ -42,6 +42,12 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS clarification_checks(id INTEGER PRIMARY KEY, agreement TEXT NOT NULL, data TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS clarification_checks_agreement ON clarification_checks(agreement,id);
     CREATE TABLE IF NOT EXISTS investigation_decisions(decision_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS communication_grants(digest TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS communication_threads(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
+      session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+      operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
+      UNIQUE(thread_id,operation_key));
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
@@ -171,6 +177,47 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         .run(decision.decisionId, repo, decision.issue, JSON.stringify(decision));
       db.prepare('INSERT OR REPLACE INTO issue_approvals VALUES(?,?,?)').run(repo, decision.issue, decision.decisionId);
       return decision;
+    },
+    communicationThread(id) {
+      if (readOnly && !hasTable('communication_threads')) return null;
+      return decode(db.prepare('SELECT data FROM communication_threads WHERE thread_id=?').get(id));
+    },
+    communicationThreadBySession(sessionId) {
+      if (readOnly && !hasTable('communication_threads')) return null;
+      return decode(db.prepare('SELECT data FROM communication_threads WHERE session_id=?').get(sessionId));
+    },
+    communicationThreads(repo) {
+      if (readOnly && !hasTable('communication_threads')) return [];
+      return db.prepare('SELECT data FROM communication_threads WHERE repository=? ORDER BY rowid')
+        .all(repositoryKey(repo)).map(decode);
+    },
+    putCommunicationThread(thread) {
+      db.prepare('INSERT OR REPLACE INTO communication_threads VALUES(?,?,?,?)')
+        .run(thread.threadId, repositoryKey(thread.repository), thread.sessionId, JSON.stringify(thread));
+    },
+    communicationEvents(threadId, after = 0) {
+      if (readOnly && !hasTable('communication_events')) return [];
+      return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')
+        .all(threadId, after).map(decode);
+    },
+    communicationLastSequence(threadId) {
+      if (readOnly && !hasTable('communication_events')) return 0;
+      return Number(db.prepare('SELECT MAX(sequence) AS last FROM communication_events WHERE thread_id=?').get(threadId)?.last ?? 0);
+    },
+    communicationGrant(key) {
+      return decode(db.prepare('SELECT data FROM communication_grants WHERE digest=?').get(key));
+    },
+    putCommunicationGrant(key, grant) {
+      db.prepare('INSERT OR REPLACE INTO communication_grants VALUES(?,?)').run(key, JSON.stringify(grant));
+    },
+    communicationOperation(threadId, operationKey, principal) {
+      if (readOnly && !hasTable('communication_events')) return null;
+      return decode(db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND operation_key=?')
+        .get(threadId, principal ? principal + "/" + operationKey : operationKey));
+    },
+    appendCommunicationEvent(event) {
+      db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
+        .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
     },
   };
 }

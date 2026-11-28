@@ -1,0 +1,270 @@
+import { issueTaskId } from './issue-task.mjs';
+import { isValidRepository } from './project.mjs';
+
+export const COMMUNICATION_SCHEMA_VERSION = 1;
+// 一个事项主对话的首轮事件类型：普通消息、待答问题、答复与关闭。
+export const COMMUNICATION_EVENT_TYPES = Object.freeze(['message.recorded', 'input.requested', 'input.resolved', 'input.closed']);
+export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
+export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
+// 总开关选定的用户入口：工作台或主 Agent 会话。
+export const USER_ENTRIES = Object.freeze(['workbench', 'main-agent']);
+export const REFERENCE_KINDS = Object.freeze(['investigation-decision', 'issue-approval']);
+export const REQUEST_STAGES = Object.freeze(['open', 'saved', 'read', 'result', 'closed']);
+export const SESSION_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const TASK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;
+export const COMMUNICATION_TEXT_LIMIT = 20_000;
+const CONTEXT_EXCERPT = 2000;
+
+const ENTRY_LABELS = { workbench: '工作台', 'main-agent': '主 Agent 会话' };
+const REASON_LABELS = { withdrawn: '主 Agent 撤回', replaced: '已被新请求替换', 'target-invalid': '固定的正式记录已失效' };
+
+export function communicationError(status, code, message, details = {}) {
+  return Object.assign(new Error(message), { status, code, ...details });
+}
+
+function isRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 调用方只提交约定字段，未知字段一律拒绝，避免把意图之外的内容记入事件。
+export function onlyFields(input, fields, label) {
+  if (!isRecord(input)) throw communicationError(400, 'invalid-body', `${label}须为 JSON 对象`);
+  if (Object.keys(input).some(key => !fields.includes(key))) {
+    throw communicationError(400, 'unknown-field', `${label}含未知字段`);
+  }
+  return input;
+}
+
+function text(value, label, { allowEmpty = false } = {}) {
+  if (typeof value !== 'string' || (!allowEmpty && !value.trim()) || value.length > COMMUNICATION_TEXT_LIMIT) {
+    throw communicationError(400, 'invalid-text', `${label}须为不超过 ${COMMUNICATION_TEXT_LIMIT} 字符的文本`);
+  }
+  return value.trim();
+}
+
+function sequence(value, label, { allowZero = false } = {}) {
+  if (!Number.isSafeInteger(value) || value < (allowZero ? 0 : 1)) {
+    throw communicationError(400, 'invalid-sequence', `${label}须为事件序号`);
+  }
+  return value;
+}
+
+function identifier(value, label) {
+  if (typeof value !== 'string' || !IDENTIFIER_PATTERN.test(value)) {
+    throw communicationError(400, 'invalid-identifier', `${label}须为 1 至 128 位字母、数字或 . _ : -`);
+  }
+  return value;
+}
+
+// 事项线程绑定已登记仓库和唯一的任务主会话。Issue 与它的交付任务共用 issueTaskId，独立任务以任务 ID 为线程。
+export function communicationThreadId(repository, { issue, task } = {}) {
+  if (!isValidRepository(repository)) throw communicationError(400, 'invalid-repository', '仓库须为有效的 owner/repo');
+  const owner = repository.toLowerCase();
+  if (Number.isSafeInteger(issue) && issue > 0 && task === undefined) {
+    return { threadId: issueTaskId(owner, issue), repository: owner, issue, task: null };
+  }
+  if (typeof task === 'string' && TASK_ID_PATTERN.test(task) && issue === undefined) {
+    return { threadId: task, repository: owner, issue: null, task };
+  }
+  throw communicationError(400, 'invalid-subject', '事项须指定一个工单编号或一个独立任务 ID');
+}
+
+export function communicationSubject(thread) {
+  return thread.issue === null ? `${thread.repository} 任务 ${thread.task}` : `${thread.repository}#${thread.issue}`;
+}
+
+export function normalizeSessionId(session) {
+  if (typeof session !== 'string' || !SESSION_ID_PATTERN.test(session)) {
+    throw communicationError(400, 'invalid-session', '任务主会话 ID 须为 UUID');
+  }
+  return session.toLowerCase();
+}
+
+export function validateOperationKey(operationKey) {
+  return identifier(operationKey, '操作键');
+}
+
+export function validThreadId(threadId) {
+  return typeof threadId === 'string' && TASK_ID_PATTERN.test(threadId);
+}
+
+export function normalizeReference(reference) {
+  if (!isRecord(reference) || !REFERENCE_KINDS.includes(reference.kind) || Object.keys(reference).some(key => key !== 'kind' && key !== 'id')) {
+    throw communicationError(400, 'invalid-reference', '引用须为 {kind, id}，kind 为 investigation-decision 或 issue-approval');
+  }
+  return { kind: reference.kind, id: identifier(reference.id, '引用 ID') };
+}
+
+// 解析 `kind:id` 形式的命令行引用。
+export function parseReference(value) {
+  const separator = value.indexOf(':');
+  return normalizeReference({ kind: value.slice(0, separator), id: value.slice(separator + 1) });
+}
+
+export function normalizeMessage(input) {
+  onlyFields(input, ['operationKey', 'text', 'replyTo', 'references'], '消息');
+  const references = input.references ?? [];
+  if (!Array.isArray(references) || references.length > 8) {
+    throw communicationError(400, 'invalid-reference', '消息最多引用 8 条正式记录');
+  }
+  return {
+    text: text(input.text, '消息'),
+    replyTo: input.replyTo == null ? null : sequence(input.replyTo, '回复的事件序号'),
+    references: references.map(normalizeReference),
+  };
+}
+
+export function normalizeRequest(input) {
+  onlyFields(input, ['operationKey', 'kind', 'question', 'options', 'target'], '待答问题');
+  if (!REQUEST_KINDS.includes(input.kind)) throw communicationError(400, 'invalid-kind', '请求种类须为 clarification 或 choice');
+  const request = { kind: input.kind, question: text(input.question, '问题'), options: [], target: null };
+  if (input.kind === 'choice') {
+    if (!Array.isArray(input.options) || input.options.length < 2 || input.options.length > 12) {
+      throw communicationError(400, 'invalid-options', '选择题须提供 2 至 12 个选项');
+    }
+    request.options = input.options.map(option => text(option, '选项'));
+    if (new Set(request.options).size !== request.options.length) {
+      throw communicationError(400, 'invalid-options', '选择题的选项不能重复');
+    }
+  } else if (input.options !== undefined && (!Array.isArray(input.options) || input.options.length)) {
+    throw communicationError(400, 'invalid-options', '澄清问题不携带选项');
+  }
+  if (input.target != null) request.target = normalizeReference(input.target);
+  return request;
+}
+
+// 澄清问题答复自由文本，选择题答复须落在该请求的候选内；两者都只受理一次。
+export function normalizeAnswer(answer, request) {
+  if (!isRecord(answer)) throw communicationError(400, 'invalid-answer', '答复须为 JSON 对象');
+  const keys = Object.keys(answer);
+  if (request.kind === 'choice') {
+    if (keys.length !== 1 || keys[0] !== 'option') throw communicationError(400, 'invalid-answer', '选择题答复只接受 option');
+    if (!request.options.includes(answer.option)) throw communicationError(400, 'invalid-answer', '选项不在该请求的候选内');
+    return { type: 'choice', option: answer.option };
+  }
+  if (keys.length !== 1 || keys[0] !== 'text') throw communicationError(400, 'invalid-answer', '澄清答复只接受 text');
+  return { type: 'text', text: text(answer.text, '答复') };
+}
+
+export function normalizeClosure(input) {
+  onlyFields(input, ['operationKey', 'reason', 'replacement', 'detail'], '关闭请求');
+  if (!CLOSE_REASONS.includes(input.reason)) {
+    throw communicationError(400, 'invalid-reason', '关闭原因须为 withdrawn、replaced 或 target-invalid');
+  }
+  const closure = { reason: input.reason, replacement: null, detail: '' };
+  if (input.reason === 'replaced') closure.replacement = identifier(input.replacement, '新请求 ID');
+  else if (input.replacement !== undefined) throw communicationError(400, 'invalid-replacement', '只有替换时携带新请求 ID');
+  if (input.detail !== undefined) closure.detail = text(input.detail, '关闭说明', { allowEmpty: true });
+  return closure;
+}
+
+function answerText(answer) {
+  return answer.type === 'choice' ? `选择「${answer.option}」` : answer.text;
+}
+
+function excerpt(value) {
+  return value.length > CONTEXT_EXCERPT ? value.slice(0, CONTEXT_EXCERPT) + '…（全文见 communication show）' : value;
+}
+
+// 请求状态是事件序列上的投影：一条请求只接受一次终结结果，答复之后带 replyTo 的主 Agent 消息是它的结果。
+export function projectCommunication(events, { readSequence = 0 } = {}) {
+  const requests = [];
+  const byId = new Map();
+  for (const event of events) {
+    if (event.type === 'input.requested') {
+      const { requestId, ...content } = event.request;
+      const request = { requestId, ...content, sequence: event.sequence, at: event.at, actor: event.actor,
+        state: 'open', answer: null, resolution: null, closure: null, result: null };
+      requests.push(request);
+      byId.set(requestId, request);
+    } else if (event.type === 'input.resolved' || event.type === 'input.closed') {
+      const request = byId.get(event.resolution?.requestId ?? event.closure?.requestId);
+      // 领域层不受理序列之外的终结事件，控制端也不会写入；投影保持首次终结结果。
+      if (!request || request.state !== 'open') continue;
+      const settled = { sequence: event.sequence, at: event.at, actor: event.actor };
+      if (event.type === 'input.resolved') {
+        Object.assign(request, { state: 'resolved', answer: event.resolution.answer, resolution: settled });
+      } else {
+        const { reason, replacement, detail } = event.closure;
+        Object.assign(request, { state: 'closed', closure: { ...settled, reason, replacement, detail } });
+      }
+    } else if (event.type === 'message.recorded' && event.actor.role === 'agent' && event.message.replyTo !== null) {
+      const target = requests.find(item => item.resolution?.sequence === event.message.replyTo || item.sequence === event.message.replyTo);
+      if (target && !target.result) target.result = { sequence: event.sequence };
+    }
+  }
+  const lastSequence = events.at(-1)?.sequence ?? 0;
+  return {
+    requests,
+    lastSequence,
+    // 需要主会话处理的事件：用户消息、答复，以及控制端因目标失效写下的关闭。
+    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent'),
+  };
+}
+
+// 用户答复走到哪一步：待答、已保存待读取、主 Agent 已读、已回传结果，或已关闭。
+export function requestStage(request, readSequence) {
+  if (request.state === 'open' || request.state === 'closed') return request.state;
+  if (request.result) return 'result';
+  return request.resolution.sequence <= readSequence ? 'read' : 'saved';
+}
+
+// 会话 Hook 注入的上下文：读回的用户沟通、仍在待答的请求、当前入口与回传命令。
+export function buildCommunicationContext({ thread, channel, controlRoot, pending = [], openRequests = [] }) {
+  if (!pending.length && !(channel === 'main-agent' && openRequests.length)) return '';
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const prefix = controlRoot ? `npm --prefix ${quote(controlRoot)} run --silent project --` : 'npm run --silent project --';
+  const target = thread.issue === null ? `--task ${thread.task}` : `--issue ${thread.issue}`;
+  const lines = [
+    `[xieshu:communication:active repo=${thread.repository} thread=${thread.threadId}]`,
+    `本会话是事项 \`${communicationSubject(thread)}\` 的任务主 Agent，线程 \`${thread.threadId}\`。协枢取回了下方沟通。实际收到后显式确认；中断后可沿原读点重读。`,
+  ];
+  for (const event of pending) {
+    if (event.type === 'message.recorded') {
+      const reply = event.message.replyTo === null ? '' : `（回复事件 #${event.message.replyTo}）`;
+      lines.push(`- 事件 #${event.sequence} 用户消息${reply}，来自${ENTRY_LABELS[event.actor.entry] ?? event.actor.principal ?? '登记来源'}：${excerpt(event.message.text)}`);
+    } else if (event.type === 'input.resolved') {
+      lines.push(`- 事件 #${event.sequence} 用户答复了请求 \`${event.resolution.requestId}\`（事件 #${event.resolution.requestSequence}）：${excerpt(answerText(event.resolution.answer))}`);
+    } else if (event.type === 'input.closed') {
+      const { requestId, reason, detail } = event.closure;
+      lines.push(`- 事件 #${event.sequence} 请求 \`${requestId}\` 已关闭（${REASON_LABELS[reason] ?? reason}）${detail ? '：' + detail : ''}`);
+    }
+  }
+  if (openRequests.length) {
+    lines.push('', '仍在待答的请求：');
+    for (const request of openRequests) {
+      lines.push(`- \`${request.requestId}\`（事件 #${request.sequence}）：${excerpt(request.question)}`);
+    }
+  }
+  lines.push(
+    '',
+    channel === 'workbench'
+      ? '当前入口：工作台管控已开启。用户在工作台「任务对话」答复；请在提问时告知用户，答复保存后由本会话下次运行时自动读回。'
+      : '当前入口：工作台管控已关闭。用户在本会话答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。',
+    ...(pending.length ? [`请先确认实际已读：${prefix} communication ack ${thread.repository} ${target} --sequence ${pending.at(-1).sequence}`] : []),
+    `回传结果：${prefix} communication message ${thread.repository} ${target} --reply-to <所答复事件的序号> --text <结果>`,
+    `回读线程：${prefix} communication show ${thread.repository} ${target}`,
+  );
+  if (channel === 'main-agent') {
+    lines.push('与内部邮件交错时，只把给用户的结论用上方 communication message 命令回传，--reply-to 填所答真人事件的序号。', '自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。', `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
+  }
+  return lines.join('\n');
+}
+
+// 会话 Hook 的两个来源（需求澄清、沟通读回）合并成一份输出，沿用各端既有协议。
+export function mergeHookOutput(first, second) {
+  const empty = value => !value || !Object.keys(value).length;
+  if (empty(second)) return first;
+  if (empty(first)) return second;
+  if (Array.isArray(first.injectSteps) && Array.isArray(second.injectSteps)) {
+    return { injectSteps: [...first.injectSteps, ...second.injectSteps] };
+  }
+  if (first.hookSpecificOutput?.additionalContext && second.hookSpecificOutput?.additionalContext) {
+    return { hookSpecificOutput: {
+      ...first.hookSpecificOutput,
+      additionalContext: `${first.hookSpecificOutput.additionalContext}\n\n${second.hookSpecificOutput.additionalContext}`,
+    } };
+  }
+  return first;
+}

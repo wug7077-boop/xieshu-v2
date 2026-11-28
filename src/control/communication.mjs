@@ -1,0 +1,306 @@
+import { randomUUID } from 'node:crypto';
+import {
+  COMMUNICATION_SCHEMA_VERSION,
+  communicationError,
+  communicationThreadId,
+  normalizeAnswer,
+  normalizeClosure,
+  normalizeMessage,
+  normalizeRequest,
+  normalizeSessionId,
+  onlyFields,
+  projectCommunication,
+  requestStage,
+  validateOperationKey,
+} from '../domain/communication.mjs';
+import { operatorInteractionChannel } from './flow-plugins.mjs';
+
+// 正式记录须属于线程所在仓库。调查决定在批准前仍是待办，工单定稿以该工单当前生效的批准决定为准。
+function referenceState(store, repository, reference) {
+  if (reference.kind === 'investigation-decision') {
+    const record = store.investigationDecision(reference.id);
+    if (!record || record.binding?.repository?.toLowerCase() !== repository) return null;
+    return { revision: record.revision, current: !record.source, summary: {
+      topic: record.binding.topic, objective: record.binding.scope?.objective ?? '',
+      status: record.source ? 'approved' : 'pending', decidedAt: record.decidedAt ?? null,
+    } };
+  }
+  const record = store.issueApprovalDecision(reference.id);
+  if (!record || record.repository !== repository) return null;
+  const active = store.issueApproval(repository, record.issue);
+  const current = Boolean(active && active.decisionId === reference.id && active.revision === record.revision);
+  return { revision: record.revision, current, summary: { issue: record.issue, status: current ? 'current' : 'superseded' } };
+}
+
+const actorOf = actor => ({ ...actor });
+const payloadOf = event => (event.type === 'message.recorded' ? { message: event.message }
+  : event.type === 'input.requested' ? { request: event.request }
+  : event.type === 'input.resolved' ? { resolution: event.resolution } : { closure: event.closure });
+// content 只用于同键重试的内容比对，不随事件返回。
+const publicEvent = ({ content, ...event }) => event;
+const openRequestsOf = requests => requests.filter(request => request.state === 'open');
+
+// 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
+export function communicationService(store, { now = () => new Date().toISOString(), storePath } = {}) {
+  const channel = () => operatorInteractionChannel(store);
+
+  function registered(repository) {
+    const project = store.get(repository);
+    if (!project || project.state === 'removed') {
+      throw communicationError(403, 'repository-not-registered', '仓库未登记或已退出，不能办理沟通');
+    }
+  }
+
+  function threadFor(threadId) {
+    const thread = store.communicationThread(threadId);
+    if (!thread) throw communicationError(404, 'thread-not-found', '事项尚未绑定任务主会话');
+    registered(thread.repository);
+    return thread;
+  }
+
+  function agentFor(thread, actor) {
+    if (actor?.role !== 'agent') throw communicationError(403, 'agent-required', '该操作只能由绑定的任务主会话办理');
+    if (actor.session !== thread.sessionId) {
+      throw communicationError(403, 'wrong-session', '当前会话不是该事项绑定的任务主 Agent');
+    }
+  }
+
+  // HTTP 层先核对机器授权；业务层再次核对任务主会话绑定。
+  function readAs(thread, actor) {
+    if (actor?.role === 'agent') agentFor(thread, actor);
+  }
+
+  // 用户入口在写事务内核对总开关。切换后旧入口的新增写入被拒；已受理的同键重试在此之前取回原回执。
+  function userEntry(actor) {
+    if (actor?.role !== 'user') throw communicationError(403, 'user-entry-required', '该操作须由当前用户入口提交');
+    const current = channel();
+    if (current !== actor.entry) {
+      throw communicationError(409, 'channel-changed', current === 'workbench'
+        ? '工作台管控已开启，请在工作台「任务对话」办理'
+        : '工作台管控已停用，请在主 Agent 会话答复，工作台不再受理新增答复', { channel: current });
+    }
+  }
+
+  function replay(thread, actor, operationKey, type, content) {
+    const stored = store.communicationOperation(thread.threadId, operationKey, actor.principal);
+    if (!stored) return null;
+    if (stored.actor.role !== actor.role || stored.type !== type || JSON.stringify(stored.content, (key,value) => key === 'revision' ? undefined : value) !== JSON.stringify(content)) {
+      throw communicationError(409, 'operation-key-conflict', '操作键已用于不同的内容，请换用新的操作键');
+    }
+    return { ...receipt(stored), duplicate: true };
+  }
+
+  function receipt(event, duplicate = false) {
+    return { threadId: event.threadId, eventId: event.eventId, sequence: event.sequence, type: event.type, at: event.at,
+      operationKey: event.operationKey, actor: event.actor, duplicate, ...payloadOf(event) };
+  }
+
+  function append(thread, type, operationKey, actor, content, payload) {
+    const event = { schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(), threadId: thread.threadId,
+      sequence: store.communicationLastSequence(thread.threadId) + 1, type, at: now(), actor, operationKey, content, ...payload };
+    store.appendCommunicationEvent(event);
+    return event;
+  }
+
+  function requestOf(threadId, requestId) {
+    const request = projectCommunication(store.communicationEvents(threadId)).requests.find(item => item.requestId === requestId);
+    if (!request) throw communicationError(404, 'request-not-found', '请求不属于该事项');
+    return request;
+  }
+
+  function pinned(repository, reference) {
+    const state = referenceState(store, repository, reference);
+    if (!state) throw communicationError(422, 'reference-not-found', '引用的正式记录不存在或不属于该仓库');
+    return { ...reference, revision: state.revision };
+  }
+
+  function summary(thread) {
+    const events = store.communicationEvents(thread.threadId);
+    const { requests, lastSequence, pending } = projectCommunication(events, { readSequence: thread.readSequence });
+    return { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt,
+      openRequests: openRequestsOf(requests).length, unread: pending.length };
+  }
+
+  function referenceIndex(repository, events) {
+    const index = {};
+    for (const event of events) {
+      const references = event.type === 'message.recorded' ? event.message.references
+        : event.type === 'input.requested' && event.request.target ? [event.request.target] : [];
+      for (const reference of references) {
+        const state = referenceState(store, repository, reference);
+        index[`${reference.kind}:${reference.id}`] = { ...reference, summary: state?.summary ?? null,
+          status: !state ? 'missing' : state.current ? 'current' : 'superseded' };
+      }
+    }
+    return index;
+  }
+
+  return {
+    grant: key => store.communicationGrant(key),
+    binding: id => threadFor(id),
+    service() {
+      return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(),
+        repositories: store.projects().filter(project => project.state !== 'removed').map(project => project.profile.repository),
+        ...(storePath ? { store: storePath } : {}) };
+    },
+
+    threads({ repository, session } = {}, actor) {
+      if ((repository === undefined) === (session === undefined)) {
+        throw communicationError(400, 'invalid-query', '线程列表须指定 repository 或 session 之一');
+      }
+      if (actor?.role === 'agent' && session !== actor.session) {
+        throw communicationError(403, 'wrong-session', '任务主会话只能查看自己承接的对话');
+      }
+      if (session !== undefined) {
+        const thread = store.communicationThreadBySession(normalizeSessionId(session));
+        if (thread) registered(thread.repository);
+        return thread ? [summary(thread)] : [];
+      }
+      registered(repository);
+      return store.communicationThreads(repository).map(summary);
+    },
+
+    bind({ repository, issue, task, session }) {
+      const subject = communicationThreadId(repository, { issue, task });
+      const sessionId = normalizeSessionId(session);
+      return store.transaction(() => {
+        registered(subject.repository);
+        const existing = store.communicationThread(subject.threadId);
+        if (existing) {
+          if (existing.repository !== subject.repository || existing.sessionId !== sessionId) {
+            throw communicationError(409, 'thread-bound', '该事项已绑定其他任务主会话', { threadId: existing.threadId });
+          }
+          return existing;
+        }
+        const other = store.communicationThreadBySession(sessionId);
+        if (other) throw communicationError(409, 'session-bound', '同一任务主会话只承接一个事项', { threadId: other.threadId });
+        const thread = { ...subject, sessionId, boundAt: now(), readSequence: 0 };
+        store.putCommunicationThread(thread);
+        return thread;
+      });
+    },
+
+    view(threadId, actor) {
+      const thread = threadFor(threadId);
+      readAs(thread, actor);
+      const events = store.communicationEvents(threadId);
+      const { requests, lastSequence } = projectCommunication(events, { readSequence: thread.readSequence });
+      return { thread: { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
+        events: events.map(publicEvent), references: referenceIndex(thread.repository, events),
+        requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
+    },
+
+    // 按游标补读：返回游标之后的事件与全部仍在待答的请求。
+    events(threadId, { after = 0 } = {}, actor) {
+      const thread = threadFor(threadId);
+      readAs(thread, actor);
+      if (!Number.isSafeInteger(after) || after < 0) {
+        throw communicationError(400, 'invalid-sequence', '游标须为不小于 0 的事件序号');
+      }
+      const { requests } = projectCommunication(store.communicationEvents(threadId));
+      return { threadId, readSequence: thread.readSequence, lastSequence: store.communicationLastSequence(threadId),
+        channel: channel(), openRequests: openRequestsOf(requests), events: store.communicationEvents(threadId, after).map(publicEvent) };
+    },
+
+    message(threadId, input, actor) {
+      const content = normalizeMessage(input);
+      const operationKey = validateOperationKey(input.operationKey);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        if (actor?.role === 'agent') agentFor(thread, actor);
+        else if (!['user','source'].includes(actor?.role)) throw communicationError(403, 'role-required', '发消息须带参与方身份');
+        const repeated = replay(thread, actor, operationKey, 'message.recorded', content);
+        if (repeated) return repeated;
+        const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
+        if (actor.role === 'user') userEntry(actor);
+        if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
+          throw communicationError(422, 'reply-not-found', '回复的事件不存在');
+        }
+        return receipt(append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled }));
+      });
+    },
+
+    request(threadId, input, actor) {
+      const content = normalizeRequest(input);
+      const operationKey = validateOperationKey(input.operationKey);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        const repeated = replay(thread, actor, operationKey, 'input.requested', content);
+        if (repeated) return repeated;
+        const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
+        return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
+      });
+    },
+
+    answer(threadId, requestId, input, actor) {
+      onlyFields(input, ['operationKey', 'answer'], '答复');
+      const operationKey = validateOperationKey(input.operationKey);
+      let rejection;
+      const result = store.transaction(() => {
+        const thread = threadFor(threadId);
+        const request = requestOf(threadId, requestId);
+        const answer = normalizeAnswer(input.answer, request);
+        const content = { requestId, answer };
+        const repeated = replay(thread, actor, operationKey, 'input.resolved', content);
+        if (repeated) return repeated;
+        userEntry(actor);
+        if (request.state !== 'open') {
+          throw communicationError(409, 'request-not-open', request.state === 'resolved'
+            ? '请求已答复，冲突答复不能再次终结请求' : '请求已关闭，过期答复不能终结请求', { state: request.state });
+        }
+        if (request.target) {
+          const state = referenceState(store, thread.repository, request.target);
+          if (!state || !state.current || state.revision !== request.target.revision) {
+            // 固定的正式记录已变化：结束等待并留下原因，这份过期答复不受理。
+            const closure = { requestId, reason: 'target-invalid', replacement: null, detail: '请求固定的正式记录已变化或失效，答复未受理' };
+            const closed = append(thread, 'input.closed', operationKey + '/close', { role: 'control' }, closure,
+              { closure: { requestId, requestSequence: request.sequence, ...closure } });
+            rejection = communicationError(409, 'target-invalid', closure.detail, { closure: publicEvent(closed) });
+            return null;
+          }
+        }
+        return receipt(append(thread, 'input.resolved', operationKey, actorOf(actor), content,
+          { resolution: { requestId, requestSequence: request.sequence, answer } }));
+      });
+      if (rejection) throw rejection;
+      return result;
+    },
+
+    close(threadId, requestId, input, actor) {
+      const closure = normalizeClosure(input);
+      const operationKey = validateOperationKey(input.operationKey);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        const request = requestOf(threadId, requestId);
+        const content = { requestId, ...closure };
+        const repeated = replay(thread, actor, operationKey, 'input.closed', content);
+        if (repeated) return repeated;
+        if (request.state !== 'open') {
+          throw communicationError(409, 'request-not-open', '请求已终结，不能再次关闭', { state: request.state });
+        }
+        if (closure.replacement && !projectCommunication(store.communicationEvents(threadId)).requests
+          .some(item => item.requestId === closure.replacement)) {
+          throw communicationError(422, 'replacement-not-found', '替换的新请求不在该事项的线程内');
+        }
+        return receipt(append(thread, 'input.closed', operationKey, actorOf(actor), content,
+          { closure: { requestId, requestSequence: request.sequence, ...closure } }));
+      });
+    },
+
+    // 只有绑定的任务主会话能确认已读，读点只向前移动。
+    confirmRead(threadId, sequence, actor) {
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        const last = store.communicationLastSequence(threadId);
+        if (!Number.isSafeInteger(sequence) || sequence < thread.readSequence || sequence > last) {
+          throw communicationError(409, 'invalid-read-position', '已读位置须在当前读点与最新事件之间');
+        }
+        if (sequence !== thread.readSequence) store.putCommunicationThread({ ...thread, readSequence: sequence });
+        return { threadId, readSequence: sequence };
+      });
+    },
+  };
+}
