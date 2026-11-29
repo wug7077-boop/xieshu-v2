@@ -292,6 +292,61 @@ test('登记中的工单可查回父 Run；绑定后默认打开唯一的交付�
   }
 });
 
+test('只读验收登记把回读结论列为重点事件：只带任务对话内的事件序号，不带会话标识与操作键', async () => {
+  const repository = 'local/mock';
+  const issue = 25;
+  const id = 'issue-25-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
+  const parentId = id + '-intake';
+  const sessionId = '0f1e2d3c-private-session';
+  const operationKey = 'issue-25:acceptance';
+  const payload = data => ({ payloads: [{ metadata: { encoding: 'anNvbi9wbGFpbg==' }, data: Buffer.from(JSON.stringify(data)).toString('base64') }] });
+  const scheduled = (eventId, name) => ({ eventId: String(eventId), eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED',
+    activityTaskScheduledEventAttributes: { activityType: { name } } });
+  const completed = (eventId, scheduledEventId, result) => ({ eventId: String(eventId), eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED',
+    activityTaskCompletedEventAttributes: { scheduledEventId: String(scheduledEventId), result: payload(result) } });
+  // 第一次回读失败后隔一分钟重读；读到结论前只等观察，读到结论即结案。
+  const history = proto.temporal.api.history.v1.History.fromObject({ events: [
+    { eventId: '1', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', workflowExecutionStartedEventAttributes: {
+      workflowType: { name: 'issueTaskIntake' }, taskQueue: { name: 'xieshu-v2-' + parentId },
+      input: payload({ workflowId: id, repository, issue, baseBranch: 'main', profileDigest: 'a'.repeat(64), acceptance: 'read-only' }) } },
+    scheduled(2, 'readAcceptanceBaseline'), completed(3, 2, { sessionId, sequence: 4 }),
+    scheduled(4, 'readAcceptanceConclusion'),
+    { eventId: '5', eventType: 'EVENT_TYPE_ACTIVITY_TASK_FAILED',
+      activityTaskFailedEventAttributes: { scheduledEventId: '4', failure: { message: 'private failure' } } },
+    scheduled(6, 'readAcceptanceConclusion'), completed(7, 6, null),
+    scheduled(8, 'watchAcceptanceConclusion'), completed(9, 8, true),
+    scheduled(10, 'readAcceptanceConclusion'),
+    completed(11, 10, { sequence: 6, eventId: 'evt-6', at: '2026-11-29T10:00:00Z', operationKey }),
+    { eventId: '12', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', workflowExecutionCompletedEventAttributes:
+      { result: payload({ phase: 'closed', acceptance: { status: 'read-back', sessionId, sequence: 6, eventId: 'evt-6' } }) } },
+  ] });
+  const temporal = createClient(history, history, new Error('Worker offline'));
+  temporal.executions.splice(0, 2, { workflowId: parentId, runId: activeRunId, type: 'issueTaskIntake',
+    taskQueue: 'xieshu-v2-' + parentId, status: { name: 'RUNNING' }, startTime: new Date('2026-11-29T10:00:00Z') });
+  const source = createLiveDeliverySource({
+    address: 'unused-by-test', connectionFactory: fakeConnection, clientFactory: () => temporal,
+  });
+  try {
+    const record = await source.read(id);
+    assert.equal(record.phase, 'read-only-acceptance', 'Worker 离线时按最后一条重点事件判定阶段');
+    assert.equal(record.queryStatus, 'unavailable');
+    assert.deepEqual(record.timeline.filter(row => row.highlighted).map(row => [row.eventId, row.title, row.presentation.status]), [
+      [1, '登记 GitHub 工单', '已记录'],
+      [4, '回读只读验收结论', '已调度'], [5, '回读只读验收结论', '需核对'],
+      [6, '回读只读验收结论', '已调度'], [7, '回读只读验收结论', '等待中'],
+      [10, '回读只读验收结论', '已调度'], [11, '回读只读验收结论', '已收到回执'],
+    ]);
+    assert.match(record.timeline[10].presentation.description, /没有推送，也没有 PR/);
+    assert.deepEqual((await source.event(id, 7)).fields, { activity: 'readAcceptanceConclusion', scheduledEventId: 6, phase: 'read-only-acceptance' });
+    assert.deepEqual((await source.event(id, 11)).fields, { activity: 'readAcceptanceConclusion', scheduledEventId: 10, phase: 'read-only-acceptance', sequence: 6 });
+    for (const exposed of [record, await source.event(id, 3), await source.event(id, 11)])
+      assert.ok(!JSON.stringify(exposed).includes(sessionId) && !JSON.stringify(exposed).includes(operationKey),
+        '会话标识与操作键不出现在登记记录里');
+  } finally {
+    await source.close();
+  }
+});
+
 test('双切片父任务显示原 Run 的独立绑定、拒绝证据与终态', async () => {
   const id = 'parent-slices';
   const repository = 'local/mock';

@@ -33,13 +33,17 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 
 ### 从已有 GitHub Issue 开工
 
-在可信控制树设定 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR` 后，用项目清单指定仓库，用编号选择现有工单。
+在已登记仓库中指定生产 Temporal 地址，用 `xieshu task` 开始指定工单。
 
 ```sh
-npm run task -- --issue 17 profiles/pilot.json
+TEMPORAL_ADDRESS=127.0.0.1:7233 xieshu task 17
 ```
 
-将示例中的 17 替换为该仓库的开放 Issue。控制端核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。CLI 输出登记 ID 和交付任务 ID。保持命令运行以服务本单的 Worker。
+将示例中的 17 替换为该仓库的开放 Issue。Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服务，返回单元名、任务 ID 与状态目录。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。用户服务的日志与工作台分别提供进程和登记回执。退出发起会话后，服务继续轮询。进程异常退出后系统重新拉起，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。[控制进程恢复](docs/reference/architecture.md#工单控制进程)
+
+服务核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。
+
+已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](#工作树盘点与补名)。
 
@@ -59,6 +63,16 @@ npm run project -- issue-readback owner/repo 18
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](docs/agents/issue-tracker.md#修订定稿与首次开工核对)
 
 在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「真实交付」在工单登记后即可列出任务。绑定前可查看登记 Run 的阶段和事件，绑定后默认打开交付子 Run，显示原树分支、指纹及已发布的 PR。同一工单只占一行，切换 Run 可分别核对两段历史。交付 ID 可用于下文的批准和核对命令。
+
+### 只读验收
+
+有些工单只需核对现状、复演验收条件或给出结论，不需要产生候选。用 `--accept read-only` 显式选择只读验收：
+
+```sh
+npm run task -- --issue 25 profiles/pilot.json --accept read-only
+```
+
+登记要求项目已接入并登记任务对话。建树和会话派发完成后，原主会话把逐条验收结论作为一条消息发到任务对话；控制端成功回读到该消息即结案，返回 `phase: "closed"` 与回执事件序号。整个过程不启动交付子 Run，没有推送、没有 PR。派发简报要求只读核对、不修改文件、不提交、不推送，最终回复不写候选标记；只读验收也不受理派工。默认入口（不加 `--accept`）仍是单 PR 交付，仍须等待有效候选。
 
 ### 在已有工作树启动或交接 Claude
 

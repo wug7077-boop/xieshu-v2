@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { command } from '../src/agents/native-orca.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { parseGitHubRemote } from '../src/domain/clarification-hook.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const usage = `在已登记项目的 Git 工作树中使用协枢
@@ -62,7 +63,16 @@ async function runTask(repository, issue) {
   if (!process.env.TEMPORAL_ADDRESS) throw new Error('需要指定 TEMPORAL_ADDRESS');
   const profile = (await command(process.execPath, [path.join(root, 'bin/project.mjs'), 'profile', repository], root)).trim();
   if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
-  await run('run-task.mjs', ['--issue', issue, profile]);
+  if (process.platform !== 'linux') return run('run-task.mjs', ['--issue', issue, profile]);
+  const { startIssueController } = await import('../src/control/issue-controller.mjs');
+  const registry = await projectStorePath();
+  const store = openProjectStore(registry, {readOnly: true});
+  let reservation;
+  try { reservation = store.operation(repository, issueTaskId(repository, Number(issue)) + '-intake'); }
+  finally { store.close(); }
+  console.log(JSON.stringify(await startIssueController({
+    repository, issue: Number(issue), root, profile, registry, reservation,
+  })));
 }
 
 async function main([action, ...args]) {

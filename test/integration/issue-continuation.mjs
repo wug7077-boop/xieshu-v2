@@ -164,8 +164,11 @@ try {
   const work = await setup(81);
   let candidate, check = 'pending', preReview = true;
   const writes = [];
+  // 空闲观察在 Activity 内进行；这里用短等待模拟，随后的一次性读取仍由下面的替身给出。
+  const idle = async () => { await delay(150); return false; };
   const deliveryWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + work.id, workflowBundle: deliveryBundle,
     activities: {
+      watchCandidate: idle, watchCandidateCheck: idle, watchIssueReview: idle,
       readCandidate: async (_input, previous) => candidate && candidate !== previous ? {
         sha: candidate, reportId: 'report-' + candidate, ...(preReview && { review: { status: 'awaiting-review' } }),
       } : null,
@@ -356,6 +359,7 @@ try {
   let reported = false;
   const rejectedWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + rejected.id,
     workflowBundle: deliveryBundle, activities: {
+      watchCandidate: idle,
       readCandidate: async () => reported ? { sha: first, reportId: 'rejected-' + first } : null,
       pushInitialCandidate: async () => { throw new Error('base-diverged'); },
     } });

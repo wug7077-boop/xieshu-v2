@@ -7,9 +7,11 @@ const activities = new Map([
   ['launchIssueWorkspace', '创建工单工作树'],
   ['recoverIssueWorkspace', '核对原建树回执'],
   ['attachIssueConversation', '接入任务对话'],
+  ['readAcceptanceConclusion', '回读只读验收结论'],
 ]);
 export const intakePhases = new Set([
   'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation', 'delivering',
+  'read-only-acceptance',
 ]);
 
 // Resource event numbers are scoped to the repository's SQLite ledger.
@@ -53,7 +55,8 @@ export function registrationEvents(history, input, decode) {
       const name = schedule.activityType.name;
       schedules.set(Number(event.eventId), name);
       add(event, activities.get(name), '已调度', 'Temporal 已将这个步骤加入登记任务的队列。',
-        { activity: name, ...(name === 'launchIssueWorkspace' && { phase: 'launching' }) }, 'scheduled');
+        { activity: name, ...(name === 'launchIssueWorkspace' && { phase: 'launching' }),
+          ...(name === 'readAcceptanceConclusion' && { phase: 'read-only-acceptance' }) }, 'scheduled');
       continue;
     }
     const completed = event.activityTaskCompletedEventAttributes;
@@ -63,6 +66,15 @@ export function registrationEvents(history, input, decode) {
       const result = decode(completed?.result);
       const fields = { activity: name, scheduledEventId: Number(end.scheduledEventId),
         ...(name !== 'planIssueWorkspace' && writerFields(result)) };
+      if (name === 'readAcceptanceConclusion') {
+        // 只读验收的结束回执：只带任务对话内的事件序号，不带会话标识与操作键。
+        const [status, description] = !completed ? ['需核对', '本次回读未完成，登记保留，稍后重新读取。']
+          : result ? ['已收到回执', '原主会话的验收结论已从任务对话回读，只读验收结案；没有推送，也没有 PR。']
+          : ['等待中', '任务对话里还没有原主会话的验收结论，继续等待。'];
+        add(event, activities.get(name), status, description,
+          { ...fields, phase: 'read-only-acceptance', ...(Number.isSafeInteger(result?.sequence) && { sequence: result.sequence }) }, 'completed');
+        continue;
+      }
       if (!completed || result?.status === 'pending') {
         fields.phase = name === 'attachIssueConversation' ? 'awaiting-task-conversation'
           : name === 'planIssueWorkspace' ? 'awaiting-worktree-plan' : 'awaiting-worktree-reconciliation';
