@@ -264,7 +264,7 @@ xieshu issue-preview 96
 TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 ```
 
-项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、项目级 Git 钩子和 Stop 三项开关，并清理可安全移除的托管项与源仓里的项目级钩子，保留共享底座、Git 私有配置扩展和原工单准入策略。重新注入会恢复三项开关。
+项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、项目级 Git 钩子和 Stop 三项开关，并清理可安全移除的托管项与源仓里的项目级钩子，保留共享底座和原工单准入策略。重新注入会恢复三项开关。
 
 全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭三项开关且没有在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
 
@@ -314,7 +314,7 @@ GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建
 
 ## 门禁管理工作台
 
-「门禁管理」按交付 Run 核对全部七条门禁。页面顶部选择接入项目，下面两个视图共用项目、交付 Run 和工作树的地址参数；刷新、前进后退与深链接按这些参数恢复选择。
+「门禁管理」按交付 Run 核对全部七条门禁。页面顶部选择接入项目，下面两个视图共用项目、视图和交付 Run（Workflow 与 Run）的地址参数；刷新、前进后退与深链接按这些参数恢复选择。工作树不写入地址：页面按交付记录里的分支和工作树指纹，在本项目工作树列表里唯一比对原工作树。
 
 - 「交付检查」（默认）：首屏先给出所选 Run 的当前阶段和最先需要处理的门禁，再按提交前、候选推送前、合并前列出全部规则。每条规则用原 Run 的执行证据说明命中路径、候选与基线 SHA、CI 检查名和事件号；证据链接打开「真实交付」中同一 Run 的确切事件。签收记录缺少执行事件时不把任何规则标成通过。
 - 「项目规则」：顶部「项目级 Git 钩子」卡片列出源仓、钩子目录与 `core.hooksPath` 的当前取值，可刷新状态、安装或恢复、卸载。项目级规则平级排列，摘要显示当前配置；展开可核对策略来源、命中处置和已有配置操作。路径白名单沿用已验证的编辑表单，敏感路径规则与例外仍由可信控制端 CLI 管理。
