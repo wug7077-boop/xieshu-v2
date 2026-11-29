@@ -124,13 +124,26 @@ try {
     if (automatic) session.state = 'unavailable';
     const input = { workflowId: id, repository, issue, baseBranch: 'main', branch: 'fake-' + issue,
       workspaceIdentity: 'fixture-delivery', sessionId: randomUUID(), baseSha };
+    const continuation = issueContinuationActivities({ request: registration.request, runId: registration.runId,
+      client, filename, address, orca, env: {...credentialEnv, XIESHU_COMMUNICATION_API: api} });
+    let lostSetupReceipt = false;
     const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue, workflowBundle: intakeBundle,
       activities: {
         planIssueWorkspace: async () => ({ operationId: id }),
         launchIssueWorkspace: async () => ({ status: 'bound', binding: { input, receipt: {} } }),
-        ...issueContinuationActivities({ request: registration.request, runId: registration.runId, client, filename, address, orca,
-          env: {...credentialEnv, XIESHU_COMMUNICATION_API: api} }),
-        ...(!automatic && {attachIssueConversation: async ({ workflowId }) => assert.equal(workflowId, id)}),
+        ...continuation,
+        async attachIssueConversation(binding) {
+          assert.equal(binding.workflowId, id);
+          if (!automatic) return;
+          const attached = await continuation.attachIssueConversation(binding);
+          if (!lostSetupReceipt) {
+            lostSetupReceipt = true;
+            assert.ok(attached.registration);
+            session.state = 'unavailable';
+            throw new Error('Lost the startup receipt after registration was saved');
+          }
+          return attached;
+        },
       } });
     const stop = startWorker(instance);
     return { id, session, agent, actor, registration, stop, deliverySessionId: input.sessionId };
@@ -337,6 +350,9 @@ try {
   rejected.agent = communicationClient(api, {token: agentCredential.token, session: rejected.session.id});
   assert.equal((await state(rejected)).registration.intakeRunId, rejected.registration.runId);
   assert.equal((await state(rejected)).registration.sessionId, rejected.session.id);
+  assert.equal(rejected.session.state, 'unavailable');
+  assert.equal(communication.view(rejected.id).events.length, 1);
+  rejected.session.state = 'busy';
   await waitFor(rejected, '拒绝前仍在等待原候选', current =>
     current.session?.state === 'busy' && current.items.some(item => item.id.endsWith(':pending')));
   reported = true;

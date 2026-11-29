@@ -108,6 +108,14 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       const other = starter && store.communicationThreadBySession(starter.sessionId);
       return {thread, occupied: other && other.threadId !== workflowId};
     });
+    const prior = thread?.continuation;
+    if (prior?.intakeRunId === runId) {
+      const plan = normalizeContinuationPlan(STARTUP_CONTINUATION_PLAN, {issue, coordinationOnly});
+      if (prior.sessionId !== thread.sessionId || prior.planDigest !== signature(plan)) {
+        throw new Error('启动续办回执与原主会话或计划不符');
+      }
+      return {registration: prior, plan};
+    }
     const original = thread?.sessionId ?? (!occupied ? starter?.sessionId : undefined);
     const pinned = original && original === starter?.sessionId ? starter : undefined;
     let owner;
