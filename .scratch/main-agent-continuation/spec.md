@@ -1,5 +1,7 @@
 # 工单主 Agent 自动续办
 
+**方案已结档（2026-11-29）。** 原送审稿和配套材料保留在此。验证仓 #28 的结果和修复提交见[结档记录](../../docs/history/issue-117-main-session-continuation.md#方案结档)。
+
 立项送审稿。本文约定协枢何时应叫醒原主会话接手下一步、何时应继续等待，以及如何证明实际完成了接续。
 
 基准为 `056220d1f00be493a3b9f1e59c2237355436ba52`。单张工单，按同一条原会话接续链路验收。配套 [机制架构图](wake-architecture.html) 和 [Orca 冒烟](research/orca-wake-smoke.md)。
