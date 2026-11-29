@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>协枢 · 主会话唤醒机制</title>
+<style>
+* { box-sizing: border-box }
+html { scroll-behavior: smooth }
+body {
+  margin: 0; background: var(--background,#f5f7fb); color: var(--foreground,#132139);
+  font: 15px/1.65 var(--font-sans,system-ui,sans-serif);
+}
+main { max-width: 1120px; margin: auto; padding: clamp(16px,4vw,48px) }
+header { border-bottom: 1px solid var(--border,#d7dfec); padding: 6px 0 24px }
+h1,h2,h3,p { margin: 0 }
+h1 { font-size: clamp(27px,5vw,47px); letter-spacing: -.04em; line-height: 1.14 }
+h2 { font-size: clamp(20px,3.2vw,28px); line-height: 1.25; margin-bottom: 12px }
+h3 { font-size: 15px; line-height: 1.45 }
+p,.muted { color: var(--muted-foreground,#4c5d74) }
+header p { margin-top: 12px; max-width: 68ch }
+nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px }
+nav a {
+  display: inline-block; padding: 5px 12px; border-radius: 7px; text-decoration: none;
+  background: var(--secondary,#e8edf6); color: var(--secondary-foreground,#162541);
+}
+nav a:hover, summary:hover { background: var(--accent,#dfe9fb); color: var(--accent-foreground,#182641) }
+section { margin-top: 31px; scroll-margin-top: 15px }
+.panel, details {
+  padding: 16px; border: 1px solid var(--border,#d7dfec); border-radius: 12px;
+  background: var(--card,#fff); color: var(--card-foreground,#132139); min-width: 0;
+}
+.panel p { font-size: 14px; margin-top: 4px }
+.accent { border: 2px solid var(--chart-1,#315dca) }
+.flow { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1.2fr) auto minmax(0,1fr); gap: 9px }
+.arrow { align-self: center; text-align: center; font-size: 24px; color: var(--chart-1,#315dca) }
+.down { display: none }
+.stack { display: grid; gap: 8px }
+.notes, .cases { display: grid; gap: 9px; grid-template-columns: repeat(auto-fit,minmax(min(100%,250px),1fr)); margin-top: 10px }
+.note { padding: 10px 12px; background: var(--muted,#ebeff6); border-radius: 8px; font-size: 14px }
+.track { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px }
+.track li {
+  display: grid; grid-template-columns: minmax(100px, .24fr) minmax(0,1fr); gap: 12px;
+  align-items: start; border-left: 3px solid var(--chart-1,#315dca); padding: 9px 12px;
+  background: var(--card,#fff); border-radius: 0 7px 7px 0;
+}
+.track p { font-size: 14px }
+.evidence {
+  display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 4px;
+  color: var(--secondary-foreground,#183861); background: var(--secondary,#e4efff);
+}
+summary { cursor: pointer; border-radius: 5px; font-weight: 650 }
+details p { margin: 8px 0 0; font-size: 14px }
+.case-flow { display: grid; gap: 6px; margin-top: 12px; padding-left: 0; list-style: none }
+.case-flow li { padding: 5px 9px; border-left: 2px solid var(--chart-1,#315dca); background: var(--muted,#eef3fa) }
+footer { margin-top: 24px; border-top: 1px solid var(--border,#d7dfec); padding-top: 12px; font-size: 13px }
+:focus-visible { outline: 2px solid var(--ring,#315dca); outline-offset: 2px }
+@media(max-width:700px) {
+  .flow { grid-template-columns: 1fr; gap: 3px }
+  .arrow .side { display: none }
+  .down { display: inline }
+  .track li { grid-template-columns: 1fr; gap: 3px }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>主会话唤醒机制</h1>
+<p>协枢方案草稿。业务事件汇入同一个续办模块。原 Workflow 持有待办与授权，Orca 定向投递，原主会话留下办理结果。</p>
+<nav aria-label="架构图导航">
+<a href="#modules">模块架构</a><a href="#sequence">唤醒时序</a><a href="#recovery">异常与去重</a><a href="#cases">工单场景</a>
+</nav>
+</header>
+
+<section id="modules" aria-labelledby="modules-title">
+<h2 id="modules-title">模块架构</h2>
+<div class="flow" aria-label="事实汇入、续办判断与投递的方向">
+<article class="panel">
+<h3>事实来源</h3><p>候选交卷、CI 结果、指定子单完成、用户答复、会话变空闲。</p>
+</article>
+<div class="arrow" aria-label="输入事实"><span class="side">→</span><span class="down">↓</span></div>
+<article class="panel accent">
+<h3>原 Workflow · 唯一自动续办入口</h3>
+<p>持有当前事项、待办版本、原会话绑定和授权。统一续办模块核对条件、认领请求、去重与回读。</p>
+</article>
+<div class="arrow" aria-label="调用会话适配器"><span class="side">→</span><span class="down">↓</span></div>
+<div class="stack">
+<article class="panel"><h3>Orca 适配器</h3><p>查询会话、定向投递、沿同一请求查回执。</p></article>
+<article class="panel"><h3>原主会话 → 原 Workflow</h3><p>确认接手，复核授权，把实际办理结果交回原流程。</p></article>
+</div>
+</div>
+<div class="notes" aria-label="接入边界">
+<div class="note"><strong>任务对话 Hook</strong> · 保留保存与补读。已接入工单关闭沟通 Stop 额外续跑。</div>
+<div class="note"><strong>Stop Guard 与 #109</strong> · 分别负责当轮交卷自检、恢复或拟交付时的只读核对。</div>
+</div>
+</section>
+
+<section id="sequence" aria-labelledby="sequence-title">
+<h2 id="sequence-title">正常唤醒时序</h2>
+<ol class="track">
+<li><h3>① 事实到达</h3><p>业务结果到达或主会话变空闲，均请求复查原待办。两种到达顺序走同一入口。</p></li>
+<li><h3>② Workflow 判定</h3><p>条件满足、授权有效、原会话空闲可达时，先登记接续请求。同一原会话已有请求在途时，把后到证据保留下来。</p></li>
+<li><h3>③ Orca 投递</h3><p>定向到绑定的 Orca 会话。消息 ID 是投递回执。 <span class="evidence">空闲 Codex 会话已实测</span></p></li>
+<li><h3>④ 原会话接手</h3><p>同一会话实际开新轮，回读当前待办与证据，再核对授权。 <span class="evidence">同一会话新轮已实测</span></p></li>
+<li><h3>⑤ 办理结果入账</h3><p>由原流程记录验收、授权内后续操作或具体阻塞。新轮启动与业务办理分别取证。</p></li>
+</ol>
+</section>
+
+<section id="recovery" aria-labelledby="recovery-title">
+<h2 id="recovery-title">等待、回执不明与去重</h2>
+<div class="flow">
+<article class="panel"><h3>收到新事实</h3><p>按事项、待办版本和原会话归集。</p></article>
+<div class="arrow" aria-label="统一复查"><span class="side">→</span><span class="down">↓</span></div>
+<article class="panel accent"><h3>走同一复查入口</h3><p>已有请求时沿原请求核对。人工先恢复时检查该会话是否已接手。</p></article>
+<div class="arrow" aria-label="按核对结果办理"><span class="side">→</span><span class="down">↓</span></div>
+<div class="stack">
+<article class="panel"><h3>会话正忙或仍待批准</h3><p>保留待办及明确的解除条件。</p></article>
+<article class="panel"><h3>投递结果不明</h3><p>沿原操作查证。有原生请求 ID 时可核对重放回执。 <span class="evidence">同宿主重放已实测</span></p></article>
+</div>
+</div>
+<div class="notes">
+<div class="note"><strong>重放证据</strong> · Orca 返回原消息 ID 和 <code>replayed: true</code>，输入与回复各一条。</div>
+<div class="note"><strong>仍待验证</strong> · 会话休眠、宿主重启后能否恢复同一个原会话，以及响应丢失时如何找回原请求 ID。</div>
+</div>
+</section>
+
+<section id="cases" aria-labelledby="cases-title">
+<h2 id="cases-title">用真实停点演示</h2>
+<p>以下是方案应如何接续的复演。展开查看每个场景。</p>
+<div class="cases">
+<details open>
+<summary>#81 · 派工后先空闲</summary>
+<ol class="case-flow"><li>主会话结束，保留「候选就绪后独立验收」。</li><li>原 Run 收到候选，CI 达到约定结果。</li><li>叫醒原主会话，验收回执绑定同一候选 SHA。</li></ol>
+</details>
+<details open>
+<summary>#105 · 子 Run 结束后还有工作</summary>
+<ol class="case-flow"><li>父单登记已授权的部署或下一张子单待办。</li><li>子 Run 返回交付回执，父单继续持有待办。</li><li>父单调用同一续办模块，叫回原主会话办理。</li></ol>
+</details>
+<details>
+<summary>答复恰好赶上回合结束</summary>
+<ol class="case-flow"><li>任务对话保存答复，保留已读状态。</li><li>已接入的工单由续办模块独占新轮请求。</li><li>原会话只办理一次答复，留下业务结果。</li></ol>
+</details>
+</div>
+</section>
+<footer><p>实测使用本机隔离工作树和默认结构化 Codex 会话。图中的 Workflow 续办链路仍处于方案阶段。</p></footer>
+</main>
+</body>
+</html>

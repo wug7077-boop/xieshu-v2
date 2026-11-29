@@ -14,6 +14,24 @@
 
 标准流程试验复跑 `2026-11-28T20-37-20-954Z-9336d054` 的基线和候选各 16 个场景通过，16 项对照结果一致。GitHub 和 Orca 的试验响应由夹具提供。首轮候选 16 个场景通过，基线执行器超时并留下切片查询超时记录。两轮分别归档在 `~/.local/state/xieshu/continuation-terminal-drain/experiment-retry` 与 `~/.local/state/xieshu/continuation-terminal-drain/experiment`。
 
+## 工单主会话自动续办 · #117 · 合并与试点验收 · 2026-11-29
+
+PR #125 将获批候选 `0ffbf783f4fcdf5cf9b9099baf5d929b8b39d58e` 合入 `main`。协枢原交付 Run 和 GitHub 回读到同一合并提交 `892734a6cecf8f94b0dbee25261bb806a0796d97`。决定 `approve-issue-117-pr125-0ffbf783f4fc` 绑定本仓、PR #125 和完整候选 SHA。北京时间 00:55 合入，#117 随后自动结项。 [PR #125](https://github.com/wug7077-boop/xieshu-v2/pull/125) · [原 Run 接收批准 #9384](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-117-79e460ad11d5e726efa62545&runId=01a222c3-e343-701e-b46f-41c95bedfac6&event=9384) · [合并回执 #9400](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-117-79e460ad11d5e726efa62545&runId=01a222c3-e343-701e-b46f-41c95bedfac6&event=9400)
+
+候选全量单测 525/525、架构检查、隔离续办复演及旧登记 Workflow 重放通过。远端交付检查与流程对照都通过。轮次 `2026-11-28T16-09-11-573Z-369961f2` 的基线和候选各 16 个场景结果一致，外部响应由夹具提供。 [交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46163582812) · [流程试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46163582813/artifacts/15270074613)
+
+真实试点 #123 在隔离控制端使用实际 Orca 会话、Temporal 和 GitHub 只读查询。答复保存后约 27 秒，原会话认领同一待办，随后留下已读和实际办理回执。正式工作台和沟通服务的部署另行取证。 [试点回执与 AC1–AC6](https://github.com/wug7077-boop/xieshu-v2/blob/892734a6cecf8f94b0dbee25261bb806a0796d97/docs/history/issue-117-main-session-continuation.md)
+
+**#117 本单的接续回读。** 交付 Worker 在旧控制端启动。原登记 Run 的历史没有续办登记或投递，生产登记库没有本单的任务对话绑定。Worker 交卷后由原交付 Run 发现候选并发布，协调会话靠主动回读接手。#123 的真实试点验证了答复唤醒。候选和 CI 唤醒仍以隔离复演为证，本单未形成真实 Worker 交卷后唤醒原协调会话的回执。合入版本仍要求先绑定原主会话并登记续办计划。 [续办接入说明](https://github.com/wug7077-boop/xieshu-v2/blob/892734a6cecf8f94b0dbee25261bb806a0796d97/docs/how-to/operator-communication.md#工单主会话自动续办) · [本单首次推送 #3791](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-117-79e460ad11d5e726efa62545&runId=01a222c3-e343-701e-b46f-41c95bedfac6&event=3791)
+
+### 4330 正式部署与 #123 验收 · 2026-11-29
+
+北京时间 01:11 将 4330 沟通服务切到 #117 合入版 `892734a6cecf`，01:12 将 #123 控制器切到同一版并恢复原交付 Run `01a222c5-7cc3-7596-b4fb-b760dc1a1a0d`。在原登记 Run `01a222c5-45ca-72ae-831b-81cbbb0c0cff` 上绑定发起 #123 的原 Codex 会话，登记候选 SHA 核对待办。4330 在 03:06 短暂切到包含 #117 的后续版本 `4e57609dd8de`，03:14 恢复为 #117 合入版。两次均使用原登记库。
+
+03:51:01，原交付 Run 收到 Worker 候选 `4a8ce7aaabba1a39e2f153cb66386725d289571f`，与工作树 HEAD 一致。推送前门禁发现候选包含开工基线 `a2cc539`、缺少当时远端 `main` 的 `161d359`，返回 `base-diverged`。03:51:04，交付 Run 以 `reconciliation-required` 结束，PR 创建未开始。 [读取候选 #22120](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-123-79e460ad11d5e726efa62545&runId=01a222c5-7cc3-7596-b4fb-b760dc1a1a0d&event=22120) · [推送前门禁 #22128](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=issue-123-79e460ad11d5e726efa62545&runId=01a222c5-7cc3-7596-b4fb-b760dc1a1a0d&event=22128)
+
+原登记 Run 的观察活动读到了该候选和空闲的原主会话。交付 Run 的结束事件先进入登记 Run 历史（#583），收尾撤销观察（#587），观察结果（#589）未落成唤醒待办。登记 Run 最终回执（#593）保存续办为已关闭，投递、认领和办理回执均为空。**本轮完成正式部署与接入，真实候选自动续办验收未通过。**
+
 ## 主 Agent 与用户的沟通事件插件 · #102 · 合并与 4328 部署 · 2026-11-28
 
 PR #104 将批准的候选 `c724b43721799351be735d7aeb744f9816823686` 合入 `main`。GitHub 和协枢原交付 Run 回读的合并提交均为 `8ffff08a1b53a706541f47352433a74c12213778`。候选全量单测 494/494、架构检查、隔离端到端 88 项断言和两项远端检查通过。固定流程两侧各 16 个场景，结果逐项一致。[合并与部署验收](https://github.com/wug7077-boop/xieshu-v2/pull/104#issuecomment-7231679526) · [主线试验归档](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46092991354)
