@@ -40,6 +40,34 @@ PR #104 将批准的候选 `c724b43721799351be735d7aeb744f9816823686` 合入 `ma
 
 北京时间 09:25，正式工作台在 4328 加载合并版本，独立沟通接口运行在 4330。浏览器可选择全部 3 个登记仓库，工作台管控已开启，上线时各仓库均有 0 条已绑定对话。10 个工作台页面回读 HTTP 200，原有 5 项流程插件的开关状态一致。原 #23 调查批准的决定时间、来源、绑定和草稿与切换前一致。正式端口验收使用只读操作。[4328 验收记录](https://github.com/wug7077-boop/xieshu-v2/pull/104#issuecomment-7231679526)
 
+## 项目级 Git 钩子 · #133 · 恢复本地候选 · 2026-11-29
+
+本节记录 #124 项目级 Git 钩子的恢复候选。原候选 `9848ec89d09042dd640212a85be756ff6f0eeba5` 基于 `a2cc539fcec251b25d4c9c7fea94d4112b194f04`，首次发布被推送前门禁以 `base-diverged` 拒绝，交付 Run 与登记 Run 以 `reconciliation-required` 结束，候选没有发布。本单在当前主线上重新接入原候选并复测；目标、范围、方案与 AC1–AC8 沿用 #124，下一节保留原候选的验收记录。本节仍是本地候选的记录，真实项目的安装、在途工作树的过渡和 PR 合入另据原交付 Run。 [工单 #133](https://github.com/wug7077-boop/xieshu-v2/issues/133)
+
+- **接入原候选**：工作树起点 `eb0979a3f4b131315480a5daa0ceeb7e74f77431`，`git cherry-pick a2cc539..9848ec89` 接入 3 个提交：`8bcd9f2192b706c12abf160ffff8e0142bb36ecc`、`95bc176579e16e683619f76f15b64759cf50f925`、`d328f39632d5aee8ed0ea08804f2ba8c483d1fd5`。实际冲突两处，都在参数行：`src/agents/issue-worktree.mjs` 与 `src/control/run-issue-task.mjs` 两侧保留，主线的 `communicationControlRoot` 与原候选的 `enableGitHooks` 同时存在。起草时预计的第三处 `docs/other/progress.md` 自动合并，两侧内容都在。
+- **复核自动合并**：原候选改动 64 个文件，其中 53 个主线没有再改，新候选相对主线的增删行与原候选逐行相同。两侧都改动的 11 个文件里，10 个的增删行与原候选相同，包括 `gate-rules.js` 里主线新增的 `awaiting-task-conversation` 一行；`issue-worktree.mjs` 只差上面那一行冲突结果。两条进度记录提交的补丁与原候选相同。
+- **衔接主线新增代码**：主线在 `a2cc539` 之后于 `src/` 新增 10 个模块，分属工单续办、调查唤醒与原会话邮件，不含 writer claim 的登记、任务绑定或钩子装配。任务对话接入是登记 Run 在原会话回执之后的一步，与钩子开关同在建树计划里固定；受派会话的提示词带任务对话命令，派工登记 claim 时仍按原候选写入任务绑定。删除边界不变，没有恢复树级钩子装配、`config.worktree` 绑定或树私有目录快照。
+- **重取的检查**：在 `d328f39632d5aee8ed0ea08804f2ba8c483d1fd5` 上，全量单测 532 项全部通过，架构检查 224 个模块、827 条依赖通过。会话 PATH 下同一套单测有 1 项未通过：`test/project-injection.test.mjs` 第 1 个用例在临时 home 里回读启动器时，命中本机 PATH 上已安装的真实启动器 `~/.local/bin/xieshu`（`other-entry-with-same-name`）；把该目录移出 PATH 后通过。固定流程对照轮次 `2026-11-29T01-43-32-777Z-e45114a6` 的基线 `eb0979a3f4b131315480a5daa0ceeb7e74f77431` 与候选 `d328f39632d5aee8ed0ea08804f2ba8c483d1fd5` 两侧通过，16 个场景结果一致。
+- **定向试验**：普通工单、严格白名单、模式引入前的清单三个工单路径试验与切片钩子试验在候选上通过，派工登记的 claim 带角色、建树基准与路径策略，工作树私有目录没有协枢文件，直推被拒且远端零写入。主线新增的任务对话阻断恢复试验（`XIESHU_TASK_CONVERSATION_TRIAL=blocked`，与 `XIESHU_ISSUE_ADMISSION_TRIAL=managed` 同用）通过：凭据目录被占时，登记 Run 停在 `awaiting-task-conversation`，不启动交付子流程，也不写线程；解除后沿原登记恢复，线程绑定原主会话。
+- **驱动修正**：任务对话阻断恢复试验首轮只设了 `blocked` 一个变量，项目未登记，预留请求不带任务对话接入，登记 Run 按设计直接进入交付，驱动等待 90 秒后超时。这是驱动的调用方式问题，首轮日志保留，不计为通过。浏览器冒烟首轮因取证脚本把两个钩子脚本当成控制树文件的逐字节拷贝而中断；忙库取证脚本前两次分别因 Git 读不到配置时的失败形态、解除占用后提交了清单外文件而误判。三处都只改了取证脚本，产品代码没有改动。
+- **浏览器冒烟**：独立宿主、隔离登记库与 Orca 替身上，真实浏览器经「项目规则」顶部的入口完成安装、刷新与卸载，22 项断言通过。安装后 `core.hooksPath` 指向夹具源仓公共目录下的钩子目录，检查器闭包与控制树逐字节相同，令牌为 `0600`；同一源仓里带任务绑定的任务树提交被拒，没有绑定的兄弟树照常提交；卸载后源仓配置文件与安装前逐字节相同。门禁管理页只有「交付检查」「项目规则」两个视图，门禁诊断目录只有交卷自检与发布前门禁的三个条目。页面没有报错，也没有失败请求。
+- **忙库与真实仓**：另一个连接占住 claims 库时，受管任务树的提交与推送各在约 10 秒后被拒并提示 `database is locked`，目标裸仓零引用；解除后，范围内的提交放行。本机 `xieshu-v2` 与 `xieshu-v2-pilot` 两个源仓在取证前后都没有 `core.hooksPath`、没有非样例钩子、没有协枢钩子目录。冒烟里的交卷自检健康比对只读读取了本机用户级的 Claude、Codex 与 Antigravity 配置。
+
+| 验收项 | 新候选上的结果 | 证据 |
+| --- | --- | --- |
+| AC1 | 通过。安装后源仓公共目录下有自包含的 `pre-commit`、`pre-push` 与检查器，`core.hooksPath` 为该目录的绝对路径；重复安装幂等，令牌沿用并保持 `0600`；源仓有外部 hook 或外部 `core.hooksPath` 时拒绝安装，原配置继续生效；卸载后移除 `core.hooksPath` 与协枢目录，源仓配置文件与安装前逐字节相同 | `test/project-git-hooks.test.mjs` 第 1–3、12 个用例；浏览器冒烟的安装、刷新与卸载三步 |
+| AC2 | 通过。受管任务树的提交按 4 类规则拦截或告警：阻断时 stderr 先输出 JSON，HEAD 与暂存区不变；空提交放行，敏感路径告警放行；主检出、兄弟树、审查树、澄清树与手工启动的写入者不受管。切片、治理与候选委托按各自的路径策略绑定 | 同一文件第 4–7、11 个用例；`test/issue-delegation.test.mjs` 的 #124 用例；`binding-callers.log`；三个工单路径试验与切片钩子试验 |
+| AC3 | 通过。受管任务树的直接推送以非零退出被拒且远端零写入；平台发布凭 `0600` 令牌放行，命令行不变；令牌缺失时受控推送同样被拒，重新安装只补令牌 | 同一文件第 8 个用例；`test/github-initial-publication.test.mjs`「受管任务树的首次推送凭令牌放行…」 |
+| AC4 | 通过。四个派工入口在首次登记 claim 时写入角色、建树基准与路径策略，之后不改写；无绑定的存量 claim 续办时仍不受管，缺字段的绑定在登记前被拒。交卷自检只读 claim，`issue-delegation` 的角色与零提交拦截的建树基准取自 claim | `test/writer-claims.test.mjs` 后三个用例；`test/issue-delegation.test.mjs` 的 #124 用例；`test/stop-guard-hook.test.mjs`「confirmed writer claim is read-only…」「legacy claim without a binding…」 |
+| AC5 | 通过。删除项没有残留的可执行引用；全量单测 532 项通过（PATH 不含本机真实启动器目录），架构检查 224 个模块、827 条依赖通过，固定试验两侧通过、16 个场景一致 | `removed-grep.log`、`fulltest-pick-1-clean-path.log`、`architecture-1.log`、试验报告目录 |
+| AC6 | 通过。门禁管理页只有「交付检查」「项目规则」两个视图，「项目规则」顶部有刷新、安装与卸载入口；门禁诊断页只覆盖交卷自检与发布前门禁 | `test/precommit-workbench-host.test.mjs` 第 1 个用例、`test/gate-diagnostics-host.test.mjs`；浏览器冒烟与 3 张截图 |
+| AC7 | 通过。注入健康只有一条仓级「项目级 Git 钩子」条目，没有按树条目；目录缺失、内容不符、令牌损坏或 `core.hooksPath` 漂移时报告 `missing` 或 `drifted`，不静默放行 | `test/project-injection.test.mjs`；`test/project-git-hooks.test.mjs` 第 3 个用例 |
+| AC8 | 通过。原候选的六篇文档改动全部保留；固定试验 16 个场景两侧一致，四个定向试验通过，V1 的原实例与反例保留在 `test/fixtures/gate-runs/` | 下一节所列文档；`itk-ordinary`、`itk-strict`、`itk-legacy`、`slices-hooks` 四个试验目录 |
+
+- **流程对照**：固定流程对照轮次 `2026-11-29T01-43-32-777Z-e45114a6`，基线 `eb0979a3f4b131315480a5daa0ceeb7e74f77431`、候选 `d328f39632d5aee8ed0ea08804f2ba8c483d1fd5`，两侧均通过，16 个场景结果一致（`same`）。外部响应来自夹具，Orca 会话、GitHub 读写与建 PR 由测试适配器模拟；提交拦截、直推阻断和发布前门禁是实际执行的规则，没有真实 GitHub 写入。
+- **交卷时待验收的项目**：真实项目还没有安装项目级钩子。本单只在临时 Git 夹具里安装与卸载；真实项目的安装、源仓有外部 hook 时的冲突处置和在途工作树的过渡仍待操作员办理。
+- **证据位置**：`~/.local/state/xieshu/issue-133/pick-d328f39/` 下的 `fulltest-pick-1-clean-path.log`、`fulltest-pick-1.log`（会话 PATH）、`launcher-path-cause.json`、`architecture-1.log`、`removed-grep.log`、`binding-callers.log`、`pick-review.txt`、`experiment-1-summary.txt`、`trials/` 下的五个通过的试验目录与首轮未通过的 `itk-conversation-blocked`、`claims-busy.json`、`browser/run-2/` 里的 `browser-smoke.json` 与 3 张截图；固定试验报告在源仓 `.git/experiments/` 下以轮次 ID 命名的目录。本记录提交只新增这一节，代码树与 `d328f39632d5aee8ed0ea08804f2ba8c483d1fd5` 相同。提交后在新候选上重取的证据归档在 `~/.local/state/xieshu/issue-133/final/`，逐项结果随候选回报。
+
 ## 项目级 Git 钩子 · #124 · 本地候选 · 2026-11-29
 
 本单删除受管工作树 Git 钩子：流程插件 `worktree-git-hooks`、派工时的自动挂载、`precommit-worktree`、`precommit-smoke`、`worktree-config` 三个 CLI 命令，以及按树执行的 `precommit-gate`、`project-precommit`、`precommit-smoke`、`gate-health` 和门禁的 `staged-diff`、`block-direct-push` provider。替代它的是每个已登记项目在源仓 Git 公共目录安装的一套自包含 `pre-commit` 与 `pre-push`，只拦带任务绑定的受管任务树；提交时的 4 类规则与直推阻断不变。本节是本地候选的验收记录：候选尚未发布，真实项目的安装、在途工作树的过渡和 PR 合入另据原交付 Run。[工单 #124](https://github.com/wug7077-boop/xieshu-v2/issues/124) · [设计说明](../explanation/design/precommit-smoke.md)
