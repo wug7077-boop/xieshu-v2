@@ -125,6 +125,8 @@ const watchActivities = proxyActivities<{
 const CANDIDATE_POLL = '5 seconds';
 const CI_POLL = '10 seconds';
 const WATCH_RETRY = '1 minute';
+// 写入前读取受阻时的退避：十秒起每次翻倍，最长三十分钟。
+const READ_RETRY_MAX_SECONDS = 1800;
 const SHA = /^[0-9a-f]{40}$/i;
 const REVIEW_PENDING = 'IssueReviewPendingBeforeMerge';
 
@@ -144,6 +146,12 @@ function uncertainWrite(error: unknown, failureType: string): boolean {
   if (!(error instanceof ActivityFailure)) return false;
   return error.cause instanceof TimeoutFailure ||
     (error.cause instanceof ApplicationFailure && error.cause.type === failureType);
+}
+
+/** 写入前的远端读取没有完成，远端尚无写入，可以沿原工单重试。 */
+function readUnavailable(error: unknown): boolean {
+  return error instanceof ActivityFailure && error.cause instanceof ApplicationFailure &&
+    error.cause.type === 'InitialReadUnavailable';
 }
 
 function blockedPaths(error: unknown, input: AutoInput, sha: string): PathGate | undefined {
@@ -359,22 +367,32 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     const push: InitialPush = { repository, branch, baseBranch, sha, prCreation: 'not-started' };
     state.initialPush = push;
     state.phase = 'pushing-initial-candidate';
-    try {
-      const prepared = await writeActivities.pushInitialCandidate(input, sha);
-      if (prepared.head !== sha || (prepared.observedPr != null &&
-          (!Number.isSafeInteger(prepared.observedPr) || prepared.observedPr < 1))) {
-        throw new Error('Push receipt does not match the initial candidate');
-      }
-      return prepared;
-    } catch (error) {
-      if (blockedPaths(error, input, sha)) throw error;
-      if (!uncertainWrite(error, 'InitialPushUncertain')) {
-        state.phase = 'reconciliation-required';
+    for (let failures = 0; ; failures += 1) {
+      try {
+        const prepared = await writeActivities.pushInitialCandidate(input, sha);
+        if (prepared.head !== sha || (prepared.observedPr != null &&
+            (!Number.isSafeInteger(prepared.observedPr) || prepared.observedPr < 1))) {
+          throw new Error('Push receipt does not match the initial candidate');
+        }
+        return prepared;
+      } catch (error) {
+        if (blockedPaths(error, input, sha)) throw error;
+        if (readUnavailable(error)) {
+          // 远端尚无写入：留在原工单里退避后重试，读取恢复后继续，候选仍只发布一次。
+          state.phase = 'awaiting-remote-read';
+          await sleep(Math.min(10 * 2 ** failures, READ_RETRY_MAX_SECONDS) + ' seconds');
+          state.phase = 'pushing-initial-candidate';
+          continue;
+        }
+        if (!uncertainWrite(error, 'InitialPushUncertain')) {
+          state.phase = 'reconciliation-required';
+          return;
+        }
+        state.phase = 'awaiting-initial-push-reconciliation';
+        await condition(() => state.phase !== 'awaiting-initial-push-reconciliation');
+        if (push.lastRead?.status === 'confirmed') return { head: sha };
         return;
       }
-      state.phase = 'awaiting-initial-push-reconciliation';
-      await condition(() => state.phase !== 'awaiting-initial-push-reconciliation');
-      if (push.lastRead?.status === 'confirmed') return { head: sha };
     }
   }
 

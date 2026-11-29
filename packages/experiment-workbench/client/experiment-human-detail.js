@@ -86,7 +86,7 @@
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
     mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
-    phase: { "ready-for-integration": "待整合", "collecting-candidates": "归集候选", "pushing-initial-candidate": "正在准备首个候选分支", "awaiting-initial-push-reconciliation": "等待核对首次推送", "creating-initial-pr": "发布首个 PR", "confirming-created-pr": "核对已创建的 PR",
+    phase: { "ready-for-integration": "待整合", "collecting-candidates": "归集候选", "pushing-initial-candidate": "正在准备首个候选分支", "awaiting-remote-read": "等待远端读取恢复", "awaiting-initial-push-reconciliation": "等待核对首次推送", "creating-initial-pr": "发布首个 PR", "confirming-created-pr": "核对已创建的 PR",
       "awaiting-initial-publication-reconciliation": "等待找回首个 PR", initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
     state: { done: "已完成" },
     status: { confirmed: "已确认", conflict: "证据冲突", accepted: "已接受", pending: "等待中", passed: "通过", failed: "未通过", stale: "候选已变化" },

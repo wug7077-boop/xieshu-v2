@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
@@ -11,6 +12,7 @@ const env = process.env;
 const endpoint = args.find(value => value.startsWith('repos/'));
 const state = JSON.parse(fs.readFileSync(env.GH_FIXTURE, 'utf8'));
 fs.appendFileSync(env.GH_CALLS, JSON.stringify(args) + '\\n');
+if (state.listUnavailable && endpoint?.includes('/pulls?')) fail('read temporarily unavailable');
 function done(value) { process.stdout.write(JSON.stringify(value)); }
 function fail(message, code=1) { process.stderr.write(message); process.exit(code); }
 if (args.includes('--method') && args[args.indexOf('--method') + 1] === 'POST') {
@@ -348,6 +350,27 @@ exec "$0-fixture" "$@"
   assert.equal(read.status, 'conflict');
   assert.equal(read.reason, 'remote-head-mismatch');
   assert.equal(read.remoteHead, f.input.baseSha);
+  assert.equal((await state(f)).posts, 0);
+});
+
+test('写入前读不到同源 PR 或远端分支时标明读取受阻：远端零写入，恢复后只推送一次', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false,
+    manage: async ({ root, env }) => {
+      env.HOLD_INITIAL_REF_READ = path.join(root, 'hold-ref-read');
+      return env.HOLD_INITIAL_REF_READ;
+    } });
+  const responses = path.join(f.repo, '..', 'responses.json');
+  const listing = unavailable => writeFile(responses, JSON.stringify({ ...JSON.parse(readFileSync(responses, 'utf8')), listUnavailable: unavailable }));
+  await listing(true);
+  await assert.rejects(pushInitial(f), error => error.type === 'InitialReadUnavailable');
+  assert.deepEqual((await f.calls()).git, [], '读不到同源 PR 时不推送');
+  await listing(false);
+  await writeFile(f.managed, '');
+  await assert.rejects(pushInitial(f), error => error.type === 'InitialReadUnavailable');
+  assert.deepEqual((await f.calls()).git, [], '读不到远端分支时不推送');
+  await rm(f.managed);
+  assert.deepEqual(await pushInitial(f), { head: f.candidateSha, observedPr: null });
+  assert.deepEqual((await f.calls()).git, ['push ' + f.candidateSha + ':refs/heads/' + f.input.branch], '恢复后只推送一次');
   assert.equal((await state(f)).posts, 0);
 });
 

@@ -81,7 +81,7 @@ const measuredDecisions = new Set([
   '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执', '原会话未提供匹配的反馈消息',
 ]);
 const phaseNames = new Set([
-  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr', 'awaiting-initial-publication-reconciliation',
+  'pushing-initial-candidate', 'awaiting-remote-read', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr', 'awaiting-initial-publication-reconciliation',
   'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-merge-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
   'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
   'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',

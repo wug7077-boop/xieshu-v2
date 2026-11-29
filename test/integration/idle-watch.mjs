@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { Client, Connection } from '@temporalio/client';
+import { ApplicationFailure } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import proto from '@temporalio/proto';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
@@ -30,11 +31,11 @@ const LIMIT = 50;
 const failures = [];
 
 // 场景里的外部读取：候选在第 candidateOnRead 次读取、且不早于 candidateAfter 之后出现；
-// 第 rejectFrom 次到第 rejectUntil-1 次读取被拒绝。
+// 第 rejectFrom 次到第 rejectUntil-1 次读取被拒绝；首次推送前的 readFailures 次远端读取失败。
 function world({ candidateOnRead = 1, candidateAfter = 0, review = false, reviewDoneAfter = 0, sliceMs = SLICE,
-  rejectFrom = 0, rejectUntil = 0 } = {}) {
-  return { reads: 0, reviewReads: 0, watches: [], watchStarts: 0, pushes: [], publications: [], merges: [],
-    candidateOnRead, candidateAfter, review, reviewDoneAfter, sliceMs, rejectFrom, rejectUntil, lengthAtPush: null };
+  rejectFrom = 0, rejectUntil = 0, readFailures = 0 } = {}) {
+  return { reads: 0, reviewReads: 0, watches: [], watchStarts: 0, pushes: [], publications: [], merges: [], pushAttempts: 0,
+    candidateOnRead, candidateAfter, review, reviewDoneAfter, sliceMs, rejectFrom, rejectUntil, readFailures, lengthAtPush: null };
 }
 function reviewOf(w) {
   return { sha: candidate, selectedSha: candidate, operationId: 'review-1', required: true, enabled: true,
@@ -70,6 +71,10 @@ function productActivities(w, handleRef) {
     readIssueReview: () => readIssueReview(w),
     inspectCandidate: async (_input, _pr, sha) => ({ status: 'passed', head: sha, checkUrl: 'https://ci.example.invalid/check' }),
     async pushInitialCandidate(_input, sha) {
+      w.pushAttempts += 1;
+      if (w.pushAttempts <= w.readFailures) {
+        throw ApplicationFailure.nonRetryable('首次推送前未能读到同源 PR 或远端分支', 'InitialReadUnavailable');
+      }
       w.pushes.push(sha);
       w.lengthAtPush = Number((await handleRef.current.describe()).historyLength);
       return { head: sha, observedPr: null };
@@ -257,6 +262,43 @@ async function main() {
         await worker.stop();
       }
     });
+    // 首次发布前同源 PR 查询或远端分支读取失败 readFailures 次后恢复：留在原 Run 里退避重试。
+    async function initialReadRetries(name, taskQueue, workflowId, readFailures) {
+      const w = world({ readFailures });
+      const handleRef = {};
+      const worker = await startWorker(open, taskQueue, productActivities(w, handleRef));
+      const handle = handleRef.current = await open.client.workflow.start('autoSinglePr',
+        { workflowId, taskQueue, args: [{ ...input, workflowId }] });
+      try {
+        const phases = new Set();
+        await until(async () => {
+          if ((await handle.describe()).status.name !== 'RUNNING') return true;
+          phases.add((await handle.query('state')).phase);
+          return (await handle.query('state')).phase === 'awaiting-approval';
+        }, '读取恢复后进入待批准', 150_000);
+        assert.ok(phases.has('awaiting-remote-read'), '等待期间显示读取受阻');
+        assert.equal((await approve(handle)).phase, 'merged');
+        assert.equal(w.pushAttempts, readFailures + 1);
+        assert.deepEqual([w.pushes, w.publications, w.merges], [[candidate], [candidate], [candidate]], '只推送、发布和合并一次');
+        const history = await historyOf(handle);
+        assert.equal(scheduled(history, 'pushInitialCandidate').length, readFailures + 1);
+        const failed = ended(history, 'EVENT_TYPE_ACTIVITY_TASK_FAILED', 'pushInitialCandidate');
+        assert.equal(failed.length, readFailures);
+        for (const event of failed) {
+          assert.equal(event.activityTaskFailedEventAttributes.failure.applicationFailureInfo.type, 'InitialReadUnavailable');
+        }
+        assert.deepEqual(history.events.filter(event => event.eventType === 'EVENT_TYPE_TIMER_STARTED')
+          .map(event => event.timerStartedEventAttributes.startToFireTimeout.seconds), ['10', '20', '40'].slice(0, readFailures),
+          '每次失败后按十秒起翻倍退避');
+      } finally {
+        await handle.terminate().catch(() => {});
+        await worker.stop();
+      }
+    }
+    await run('首次发布前查询同源 PR 先失败、随后恢复：原 Run 继续且只推送、发布一次', () =>
+      initialReadRetries('initial-read-recovers', 'idle-watch-initial-read-recovers', 'initial-read-recovers', 1));
+    await run('首次发布前读取持续失败：留在原工单的待办里退避重试，恢复后仍只发布一次', () =>
+      initialReadRetries('initial-read-retries', 'idle-watch-initial-read-retries', 'initial-read-retries', 3));
     await run('候选跨夜等待：读取持续进行，历史只按观察段增长', async () => {
       const w = world();
       const handleRef = {};

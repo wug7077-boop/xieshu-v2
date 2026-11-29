@@ -39,7 +39,7 @@ const labels = {
   'activity:watchCandidate':'观察候选变化','activity:watchIssueReview':'观察审查变化','activity:watchCandidateCheck':'观察 CI 变化',
   'ci-check':'检查 CI','feedback-delivery':'投递反馈','feedback-reconciliation':'核对反馈回执',
   'publication-reconciliation':'核对原 PR 的发布结果', 'awaiting-publication-reconciliation':'等待核对返修发布',conflict:'证据冲突',
-  'pushing-initial-candidate':'正在准备首个候选分支', 'initial-push':'首次推送候选分支', 'branch-ready':'候选分支已就绪',
+  'pushing-initial-candidate':'正在准备首个候选分支', 'awaiting-remote-read':'等待远端读取恢复', 'initial-push':'首次推送候选分支', 'branch-ready':'候选分支已就绪',
   'initial-push-reconciliation':'只读核对首次推送', 'initial-push-worker-replay':'重启 Worker 核对首次推送',
   'awaiting-initial-push-reconciliation':'等待核对首次推送', 'creating-initial-pr':'发布首个 PR',
   'initial-publication-reconciliation':'核对首次 PR 创建回执',
