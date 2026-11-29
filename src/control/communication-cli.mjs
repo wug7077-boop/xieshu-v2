@@ -35,6 +35,7 @@ const usage = `沟通事件
   npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
   npm run project -- communication delegate <owner/repo> --issue <编号> < delegation.json
   npm run project -- communication delegations <owner/repo> --issue <编号>
+  npm run project -- communication withdraw-delegation <owner/repo> --issue <编号> --delegation <委托 ID>
   npm run project -- communication collect-reports <owner/repo> --issue <编号> [--message-id <原生邮件 ID>]
   npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
   npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
@@ -230,6 +231,9 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     case 'delegations':
       if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');
       return action === 'delegate' ? client.delegate(threadId, JSON.parse(await readStdin())) : client.delegations(threadId);
+    case 'withdraw-delegation':
+      if (!subject.issue || role !== 'agent') throw new Error('撤回委托须由获授该工单的原主会话用 --issue 办理');
+      return client.delegate(threadId, {action: 'withdraw', delegationId: required(values.delegation, '委托 ID')});
     case 'worker-reports':
       if (!subject.issue) throw new Error('Worker 报告须按 --issue 回读');
       return client.workerReports(threadId, values.delegation);

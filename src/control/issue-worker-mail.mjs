@@ -8,7 +8,8 @@ import { normalizeNativeCompletion, normalizeWorkerReport, WORKER_REPORT_SUBJECT
 export function reportDelegations(store, thread) {
   return thread.issue ? store.issueDelegations(thread.threadId).filter(record => {
     const {assignee, owner, target} = record;
-    return record.threadId === thread.threadId && record.repository.toLowerCase() === thread.repository &&
+    return record.status !== 'withdrawn' && record.threadId === thread.threadId &&
+      record.repository.toLowerCase() === thread.repository &&
       record.issue === thread.issue && owner?.mainSessionId === thread.sessionId &&
       assignee?.sessionId && assignee.runId && assignee.taskId && assignee.dispatchId && assignee.worktreeId === target?.id;
   }) : [];
@@ -50,8 +51,11 @@ function matchesSender(mail, delegation, sender) {
 
 function decodeReport(mail, payload, delegation) {
   if (delegation.scope.review || mail.subject === REVIEW_REPORT_SUBJECT) {
-    if (mail.subject !== REVIEW_REPORT_SUBJECT || mail.type !== 'worker_done' || payload.outcome !== 'succeeded') {
-      throw communicationError(422, 'review-conclusion-required', 'Reviewer 交卷须带原委托和候选 SHA 的结构化结论');
+    // worker_done 结束原派发；原派发已结束后，同一委托仍可用 status 补交修正后的结论。
+    const channel = mail.type === 'worker_done' ? payload?.outcome === 'succeeded' : mail.type === 'status';
+    if (mail.subject !== REVIEW_REPORT_SUBJECT || !channel) {
+      throw communicationError(422, 'review-conclusion-required',
+        'Reviewer 交卷须用 worker_done --outcome succeeded，或在原派发已结束后用同一委托的 status 补交结构化结论');
     }
     return normalizeReviewConclusion(json(mail.body), delegation);
   }
@@ -103,7 +107,10 @@ export async function collectIssueWorkerMail(store, thread, input, recordReport,
       else summary.received++;
     } catch (error) {
       if (error.status === undefined || messageId) throw error;
-      summary.rejected.push({messageId: message.id, code: error.code});
+      summary.rejected.push({messageId: message.id, code: error.code, error: error.message,
+        ...(error.field && {field: error.field}),
+        ...(error.limit !== undefined && {limit: error.limit}),
+        ...(error.actual !== undefined && {actual: error.actual})});
     }
   }
   if (messageId && !matched) {
