@@ -2,10 +2,11 @@ const SESSION = '会话、候选与 PR';
 const CHECK = '检查与批准';
 const MERGE = '合并与终态';
 
-const appearances = {
+export const appearances = {
   '已拒绝': ['⊘', 'danger'], '已恢复': ['↩', 'success'], '已释放': ['↗', 'info'],
   '已接管': ['✓', 'success'], '已保留': ['✓', 'success'],
   '未支持': ['—', 'neutral'], '已登记': ['✓', 'success'],
+  '待审': ['◷', 'waiting'],
   '已记录': ['•', 'neutral'], '已启动': ['▶', 'info'], '已绑定': ['↔', 'success'],
   '已调度': ['◷', 'waiting'], '执行中': ['▶', 'info'], '等待中': ['◷', 'waiting'],
   '已完成': ['✓', 'success'], '已返回': ['↩', 'info'], '已取得': ['✓', 'success'],
@@ -17,7 +18,8 @@ const appearances = {
 };
 
 export function eventStatus(status) {
-  const [icon, tone] = appearances[status];
+  // 未登记的状态仍按原文本呈现，避免单个事件让整个详情读取失败。
+  const [icon, tone] = appearances[status] ?? ['—', 'neutral'];
   return { status, icon, tone };
 }
 

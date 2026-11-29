@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   projectDeliveryEvent,
   temporalEventDetail,
   temporalTimeline,
 } from '../packages/experiment-records/src/delivery-event.mjs';
+import {
+  appearances,
+  eventStatus,
+} from '../packages/experiment-records/src/temporal-event-presentation.mjs';
 
 const candidate = 'a'.repeat(40);
 const merged = 'b'.repeat(40);
@@ -415,4 +420,32 @@ test('only a read-only confirmation of the bound PR and approved head is a merge
   lost.events[2] = { eventId: '22', eventType: 'EVENT_TYPE_ACTIVITY_TASK_FAILED',
     activityTaskFailedEventAttributes: { scheduledEventId: '20', failure: { applicationFailureInfo: { type: 'MergeReceiptUncertain' } } } };
   assert.equal(temporalTimeline(lost, { events: [] }).at(-1).presentation.status, '需核对');
+});
+
+test('an awaiting-review activity result projects a 待审 milestone instead of failing the detail', () => {
+  const review = { sha: candidate, status: 'awaiting-review', reason: 'missing-conclusion' };
+  const history = activity('readCandidate', [], { review });
+  assert.equal(projectDeliveryEvent(history, 22).fields.reviewStatus, 'awaiting-review');
+  assert.deepEqual(temporalTimeline(history, { events: [] }).at(-1).presentation, {
+    status: '待审', icon: '◷', tone: 'waiting',
+    description: '等待该候选的独立审查', group: '会话、候选与 PR',
+  });
+});
+
+test('an unregistered status keeps its own text and falls back to a neutral appearance', () => {
+  assert.deepEqual(eventStatus('未登记状态'), { status: '未登记状态', icon: '—', tone: 'neutral' });
+});
+
+test('every status passed to present() has a registered appearance', () => {
+  const source = readFileSync(
+    new URL('../packages/experiment-records/src/temporal-event-presentation.mjs', import.meta.url),
+    'utf8',
+  );
+  const statuses = new Set([
+    ...[...source.matchAll(/present\('([^']+)'/g)].map((match) => match[1]),
+    ...[...source.matchAll(/^ {2}[A-Z_]+: \['([^']+)'/gm)].map((match) => match[1]),
+  ]);
+  assert.ok(statuses.size >= 15, `只收集到 ${statuses.size} 个状态`);
+  assert.ok(statuses.has('待审'));
+  for (const status of statuses) assert.ok(Object.hasOwn(appearances, status), `缺少外观：${status}`);
 });
