@@ -157,7 +157,7 @@ npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
 
 此命令只回读已绑定会话和原发送操作。`pending` 表示暂时没有可核实的消息回执，原任务继续等待，可在有新证据时再次核对。`confirmed` 返回原消息 ID，任务恢复等待同会话的返修候选。新候选仍需通过 CI，并取得对该 PR 和新 SHA 的批准。旧版本已经以 `reconciliation-required` 结束的执行仍可用 `get` 回看历史。
 
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际执行 Orca 候选读取与反馈发送适配器、GitHub 发布与合并适配器及候选门禁。这十个单 PR 回归使用本地数据模拟外部读写。版本对照还运行 S11 工单入口的进程级试验，场景与取证范围见下文。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
+在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际执行 Orca 候选读取与反馈发送适配器、GitHub 发布与合并适配器及候选门禁。这十个单 PR 回归使用本地数据模拟外部读写。同一入口随后运行工单续办集成试验 `test/integration/issue-continuation.mjs`：工单定稿回执经原会话确认前，工作台留言和答复返回 409；确认后入口切到工作台，续办待办与唤醒沿原登记 Run 办理。版本对照还运行 S11 工单入口的进程级试验，场景与取证范围见下文。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
 
 ## 并行收集两个切片的候选
 

@@ -15,6 +15,8 @@ import { communicationService } from '../../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
 import { grantAccess, machineCredential } from '../../src/control/communication-access.mjs';
 import { runCommunicationHook } from '../../src/control/communication-hook.mjs';
+import { approveIssue } from '../../src/control/issue-approval.mjs';
+import { previewIssue } from '../../src/control/issue-admission.mjs';
 import { issueContinuationActivities } from '../../src/control/issue-continuation-activities.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
@@ -148,6 +150,17 @@ try {
     const stop = startWorker(instance);
     return { id, session, agent, actor, registration, stop, deliverySessionId: input.sessionId };
   }
+  // #141 起，工单的普通沟通在定稿回执经原会话确认后才交给工作台；这里按批准加确认的真实路径定稿。
+  const finalize = async (task, issue) => {
+    const request = async (repo, endpoint) => {
+      assert.equal(repo, repository);
+      assert.equal(endpoint, 'issues/' + issue);
+      return {number: issue, state: 'open', title: '隔离工单', html_url: `https://github.com/${repository}/issues/${issue}`,
+        body: '## 目标\n续办集成试验\n## 范围\n任务对话与续办待办\n## 验收条件\n- AC1: 定稿后在工作台答复'};
+    };
+    const {card} = await previewIssue(repository, issue, {request});
+    return approveIssue(repository, issue, card.revision, 'finalize-' + issue, {filename, request, session: task.session.id});
+  };
   const work = await setup(81);
   let candidate, check = 'pending', preReview = true;
   const writes = [];
@@ -240,6 +253,12 @@ try {
   assert.equal((await work.agent.changeContinuation(work.id, 'claim', { id: 'delivery:failed:' + first })).status, 'blocked');
 
   const request = await openRequest(work, 'recheck-current', '核对原候选');
+  // 定稿回执经原会话确认之前，工作台的新增留言和答复被拒；确认后入口才切到工作台。
+  await assert.rejects(() => user.message(work.id, { operationKey: 'pre-finalize-note', text: '定稿前的工作台留言' }),
+    { status: 409, code: 'channel-changed' });
+  await assert.rejects(() => answer(work, request, 'pre-finalize-answer', '核对原候选'),
+    { status: 409, code: 'channel-changed' });
+  assert.equal((await finalize(work, 81)).conversation.entry, 'workbench');
   work.session.loseReceipt = true;
   work.session.mailVisible = false;
   work.session.state = 'unavailable';
