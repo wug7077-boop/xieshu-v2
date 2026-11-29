@@ -7,9 +7,11 @@ import { governanceTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { repositoryInfo, refTip } from '../github/project-remote.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
-import { isFlowPluginEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isFlowPluginEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 
-const hooksEnabled = task => isFlowPluginEnabled('project-git-hooks', { repository: task.repository });
+// 注入了登记库时读那一份：治理 Worker 的登记库不一定是环境变量指向的默认登记。
+const hooksEnabled = (task, store) => store ? isProjectGitHooksEnabled(store, task.repository)
+  : isFlowPluginEnabled('project-git-hooks', { repository: task.repository });
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
   writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,
@@ -117,7 +119,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       const target = await bind(task,{...workspace,identity:{key:workspace.identity},branch:'refs/heads/'+workspace.branch,
         baseRef:baseRef(task),comment:marker(task)});
       // 治理树不固定路径白名单：开关启用时任务绑定随 claim 首次登记写入，项目级钩子只查空白与冲突标记并提示敏感路径。
-      const binding = await gitHooksEnabled(task) ? {role:'governance',baseSha:task.baseSha,pathPolicy:bindWorktreeScope(task.repository,task.id)} : undefined;
+      const binding = await gitHooksEnabled(task, store) ? {role:'governance',baseSha:task.baseSha,pathPolicy:bindWorktreeScope(task.repository,task.id)} : undefined;
       const launch = await writer(target,{workflowId:task.id,sliceId:'governance',operationId:task.planId,binding},task.prompt,run);
       if (launch.status==='confirmed') return {status:'ok',sessionId:launch.holder.sessionId};
       return {status:'pending',reason:launch.reason ?? '正在回读同一工作树上的 Claude 会话。'};
