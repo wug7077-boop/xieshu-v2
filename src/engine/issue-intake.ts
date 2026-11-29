@@ -1,5 +1,5 @@
 import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, patched, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
-import { issueContinuation } from './issue-continuation';
+import { issueContinuation, type ContinuationSetup } from './issue-continuation';
 
 type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true; bindTaskConversation?: true };
 type Plan = { operationId: string };
@@ -13,7 +13,7 @@ type Activities = {
   planIssueWorkspace(request: Intake): Promise<Plan>;
   launchIssueWorkspace(plan: Plan): Promise<Observation>;
   recoverIssueWorkspace(plan: Plan, nativeOperationId?: string): Promise<Observation>;
-  attachIssueConversation(input: Pick<Bound['input'], 'workflowId' | 'sessionId'>): Promise<void>;
+  attachIssueConversation(input: Pick<Bound['input'], 'workflowId' | 'sessionId'>): Promise<ContinuationSetup | undefined>;
   delegateIssueWork(binding: Bound['input'], command: Delegation, plan: Plan): Promise<object>;
 };
 type Status = {
@@ -74,11 +74,12 @@ export async function issueTaskIntake(request: Intake) {
   }
 
   const { input, receipt } = observation.binding;
+  let startup: ContinuationSetup | undefined;
   if (request.bindTaskConversation) {
     for (;;) {
       const checked = rechecks;
       try {
-        await reads.attachIssueConversation({workflowId: input.workflowId, sessionId: input.sessionId});
+        startup = await reads.attachIssueConversation({workflowId: input.workflowId, sessionId: input.sessionId});
         break;
       } catch (error) {
         const cause = error instanceof Error ? error.cause : undefined;
@@ -95,12 +96,13 @@ export async function issueTaskIntake(request: Intake) {
     args: [input],
   });
   state = { phase: 'delivering', workflowId: request.workflowId, issue: request.issue,
-    operationId: plan.operationId, childRunId: child.firstExecutionRunId, receipt };
+    operationId: plan.operationId, childRunId: child.firstExecutionRunId, receipt,
+    ...(startup?.reason && { reason: startup.reason }) };
   let acceptingDelegations = true;
   setHandler(delegate, command => acceptingDelegations
     ? writes.delegateIssueWork(input, command, plan)
     : { status: 'blocked', reason: '原工单正在收尾，已停止受理派工' });
-  const continuation = issueContinuation(child.firstExecutionRunId);
+  const continuation = issueContinuation(child.firstExecutionRunId, startup);
   const watching = continuation.run();
   let result;
   try {

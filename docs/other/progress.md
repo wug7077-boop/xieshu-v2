@@ -4,6 +4,16 @@
 
 工作台管控总开关已在隔离环境验证双入口切换，同一预览可在停用后由主 Agent 记录批准。证据见[总开关冒烟记录](../history/2026-11-28-workbench-control-smoke.md)。
 
+## 普通开工自动登记候选核对 · 验证仓 #29 · 2026-11-29
+
+北京时间 10:39 已回读正式沟通端 4330 和 `xieshu` 启动器，均运行包含 #132 的 `144d944c1171f7e204e4b043a7b7c1ce09a2dfbe`。
+
+验证候选 `e2a165a2b147b77e7b7f2b31b1bf9b9d562ffe14` 从原 Orca 主会话运行普通 `xieshu task 29`。开工前没有绑定或续办计划。原登记 Run `01a22535-8490-7e5c-acf6-1ed91216eed8` 在事件 19 完成任务对话接入、绑定与默认续办登记，然后在事件 23 启动独立 Worker 的交付子 Run `01a22536-39c7-7938-ad09-7106e1d9ce13`。 [验证工单 #29](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/29)
+
+北京时间 10:52:14，交付子 Run 因测试基线前进结束，PR 创建未开始。10:52:22，原 Orca 入口向原空闲主会话投递了一条续办邮件 `msg_58092934f65c`。主会话认领、核对 Worker 报告及完整候选 SHA `efad7d043197e181dba7d4f50d5d2253db32ad45`，10:54:00 写入任务对话事件 2。原登记在保存该 `blocked` 回执后于 10:54:10 关闭。原始历史、办结回执和 Git bundle 归档在 `~/.local/state/xieshu/standard-start-continuation/pilot`。
+
+候选 `dab5c8219009d54d57e82a2baef1cc89534cbd74` 的隔离回归验证了已固定的原会话暂不可达时等待恢复，以及 SQLite 登记已保存但 Activity 回执丢失时沿原回执继续。隔离回归和架构检查通过，#123 的原登记与交付历史均可重放。本机全量单测 559/561，注入回读和 Stop P95 两项在 `144d944` 基线也失败。日志归档在 `~/.local/state/xieshu/standard-start-continuation`。
+
 ## 首次发布阻断后的主会话续办 · 验证仓 #28 · 2026-11-29
 
 修复候选 `888f51f0ce42e1eec394b35cbfa279821f619147` 在交付终态保存完整候选 SHA 和原报告编号。原登记保留这项只读待办，沿原 Orca 唤醒、认领和回传流程办理，再收尾。实测使用验证仓专用目标分支、隔离 Temporal 和登记库以及原生 Orca 控制终端。 [验证工单 #28](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/28)

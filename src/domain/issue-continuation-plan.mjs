@@ -1,5 +1,11 @@
 import { communicationError, onlyFields, SESSION_ID_PATTERN } from './communication.mjs';
 
+export const STARTUP_CONTINUATION_PLAN = {
+  replies: true,
+  steps: [{id: 'verify-candidate', when: 'candidate',
+    next: '只读核对本工单原交付 Run、Worker 原报告与候选完整 SHA。记录核对结果，或记录阻塞原因和实际发布状态。'}],
+};
+
 const deliveryConditions = ['candidate', 'ci-passed', 'ci-failed'];
 const childPhases = ['merged', 'repair-budget-exhausted', 'reconciliation-required'];
 const childActions = ['verify', 'deployment', 'start-issue'];

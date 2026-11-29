@@ -3,6 +3,7 @@ import { continuationItems } from '../domain/issue-continuation.mjs';
 
 type Plan = { steps: Array<{ id: string; when: string; next: string }>; replies: boolean };
 type Registration = { intakeRunId: string; sessionId: string; workspaceIdentity: string; at: string };
+export type ContinuationSetup = { registration?: Registration; plan?: Plan; reason?: string };
 type Delivery = {
   state: 'active' | 'ended' | 'unavailable'; phase?: string; sha?: string | null;
   pr?: number | null; reportId?: string; runId?: string;
@@ -30,7 +31,7 @@ type Facts = {
   mail?: Mail;
 };
 type Activity = {
-  registerIssueContinuation(input: unknown): Promise<{ registration?: Registration; plan?: Plan; reason?: string }>;
+  registerIssueContinuation(input: unknown): Promise<ContinuationSetup>;
   readIssueContinuation(scope: Scope, wake?: Wake): Promise<Facts>;
   watchIssueContinuation(scope: Scope, prior: Facts, wake?: Wake): Promise<Facts>;
   sendIssueContinuation(scope: Scope, wake: Wake): Promise<Mail & { status: 'deferred' | 'uncertain' | 'delivered'; reason?: string }>;
@@ -50,9 +51,10 @@ const finishItem = defineUpdate<unknown, [Actor, Finish]>('finishIssueContinuati
 const timestamp = () => new Date().toISOString();
 const blocked = (reason: string) => ({ status: 'blocked', reason });
 
-export function issueContinuation(childRunId?: string) {
-  let scope: Scope | undefined;
-  let mode: Mode = 'unregistered';
+export function issueContinuation(childRunId?: string, startup?: ContinuationSetup) {
+  let scope: Scope | undefined = startup?.registration && startup.plan
+    ? { registration: startup.registration, plan: startup.plan, childRunId } : undefined;
+  let mode: Mode = scope ? 'active' : 'unregistered';
   let facts: Facts = {};
   let wake: Wake | undefined;
   let watcher: CancellationScope | undefined;
@@ -65,6 +67,7 @@ export function issueContinuation(childRunId?: string) {
   function status() {
     const phase = ended ? 'closed' : mode;
     const reason = ended ? '原登记办理已结束' : mode === 'closed' ? '续办已结项' : mode === 'paused' ? '续办已暂停' :
+      mode === 'unregistered' ? startup?.reason :
       facts.hold ?? (wake?.status === 'uncertain' ? '原投递回执待核对' : wake?.status === 'delivered' ? '等待原主会话接手' :
         facts.session?.reason ?? (facts.delivery?.phase === 'awaiting-approval' ? '等待当前候选的人工合并批准' : undefined));
     return { mode: phase, reason, registration: scope?.registration, delivery: facts.delivery, session: facts.session,

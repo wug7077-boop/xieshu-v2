@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Context } from '@temporalio/activity';
+import { communicationSession } from '../agents/communication-session.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { projectCommunication } from '../domain/communication.mjs';
 import { continuationItems } from '../domain/issue-continuation.mjs';
-import { normalizeContinuationPlan } from '../domain/issue-continuation-plan.mjs';
+import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../domain/issue-continuation-plan.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
-import { continuationCommunicationFacts } from './communication.mjs';
+import { communicationService, continuationCommunicationFacts } from './communication.mjs';
+import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
 
 const unavailable = { state: 'unavailable' };
@@ -16,7 +18,16 @@ const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const signature = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const observed = receipt => typeof receipt.messageId === 'string' && receipt.messageId.startsWith('msg_');
 
-export function issueContinuationActivities({ request, runId, client, filename, address, orca = issueContinuationOrca() }) {
+export async function resolveIssueContinuationStarter(repository, orca) {
+  const sessionId = await communicationSession().catch(() => undefined);
+  if (!sessionId) return undefined;
+  const target = await orca.locate(repository, sessionId);
+  if (target.state === 'unavailable') return undefined;
+  return { sessionId, workspaceIdentity: target.workspaceIdentity };
+}
+
+export function issueContinuationActivities({ request, runId, client, filename, address,
+  orca = issueContinuationOrca(), env = process.env }) {
   const { repository, issue, workflowId, profileDigest, coordinationOnly } = request;
   const intakeId = workflowId + '-intake';
   const verifiedSources = new Set();
@@ -49,14 +60,15 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     return { project, thread };
   }
 
-  async function registerIssueContinuation(raw) {
+  async function registerIssueContinuation(raw, owner) {
     checkRun();
     const plan = normalizeContinuationPlan(raw, { issue, coordinationOnly });
     const planDigest = signature(plan);
     const initial = withStore(store => lookup(store));
     if (initial.hold) return { reason: initial.hold };
     const { sessionId } = initial.thread;
-    const target = await orca.locate(repository, sessionId, initial.thread.continuation?.workspaceIdentity);
+    if (owner && owner.sessionId !== sessionId) return { reason: '原主会话绑定已变化' };
+    const target = await orca.locate(repository, sessionId, owner?.workspaceIdentity ?? initial.thread.continuation?.workspaceIdentity);
     if (target.state === 'unavailable') return { reason: target.reason };
     return withStore(store => store.transaction(() => {
       const { thread, hold } = lookup(store);
@@ -75,6 +87,55 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       if (!prior) store.putCommunicationThread({ ...thread, continuation: registration });
       return { registration, plan };
     }));
+  }
+
+  async function attachIssueConversation(input) {
+    checkRun();
+    if (!request.bindTaskConversation || !filename || input.workflowId !== workflowId) {
+      throw new Error('任务对话接入与原工单登记不符');
+    }
+    const api = normalizeCommunicationApi(env.XIESHU_COMMUNICATION_API || DEFAULT_COMMUNICATION_API);
+    const bind = coordinatorSession => withStore(store => communicationService(store).bindLaunchedIssue({
+      repository, issue, session: input.sessionId, runId, coordinatorSession,
+    }, {api, env}));
+    if (!request.startupContinuation) {
+      bind();
+      return;
+    }
+    const {starter} = request.startupContinuation;
+    const {thread, occupied} = withStore(store => {
+      const thread = store.communicationThread(workflowId);
+      const other = starter && store.communicationThreadBySession(starter.sessionId);
+      return {thread, occupied: other && other.threadId !== workflowId};
+    });
+    const prior = thread?.continuation;
+    if (prior?.intakeRunId === runId) {
+      const plan = normalizeContinuationPlan(STARTUP_CONTINUATION_PLAN, {issue, coordinationOnly});
+      if (prior.sessionId !== thread.sessionId || prior.planDigest !== signature(plan)) {
+        throw new Error('启动续办回执与原主会话或计划不符');
+      }
+      return {registration: prior, plan};
+    }
+    const original = thread?.sessionId ?? (!occupied ? starter?.sessionId : undefined);
+    const pinned = original && original === starter?.sessionId ? starter : undefined;
+    let owner;
+    let reason = occupied && !thread ? '发起会话已绑定其他事项' : '本工单缺少独立的 Orca 主会话';
+    if (original && original !== input.sessionId) {
+      const target = await orca.locate(repository, original, pinned?.workspaceIdentity ?? thread?.continuation?.workspaceIdentity);
+      if (target.state !== 'unavailable') owner = {sessionId: original, workspaceIdentity: target.workspaceIdentity};
+      else if (pinned) throw new Error(target.reason);
+      else reason = target.reason;
+    }
+    const launch = bind(owner?.sessionId);
+    if (launch.sessionId !== input.sessionId && launch.sessionId !== original) {
+      throw new Error('任务对话已绑定原主会话，等待核对续办身份');
+    }
+    if (!owner || launch.sessionId !== owner.sessionId) {
+      return { reason: '未自动登记续办，' + (owner ? '发起会话已绑定其他事项' : reason) };
+    }
+    const registered = await registerIssueContinuation(STARTUP_CONTINUATION_PLAN, owner);
+    if (!registered.registration) throw new Error(registered.reason);
+    return registered;
   }
 
   async function originalDelivery(workflow, sourceRun, sourceIssue) {
@@ -226,5 +287,6 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     });
   }
 
-  return { registerIssueContinuation, readIssueContinuation, watchIssueContinuation, sendIssueContinuation, readIssueContinuationResult };
+  return { attachIssueConversation, registerIssueContinuation, readIssueContinuation, watchIssueContinuation,
+    sendIssueContinuation, readIssueContinuationResult };
 }

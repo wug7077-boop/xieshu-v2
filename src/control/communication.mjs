@@ -296,24 +296,27 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.transaction(() => bindThread(subject, sessionId));
     },
 
-    bindLaunchedIssue({ repository, issue, session, runId }, { api, env }) {
+    bindLaunchedIssue({ repository, issue, session, runId, coordinatorSession }, { api, env }) {
       const subject = communicationThreadId(repository, { issue });
-      const sessionId = normalizeSessionId(session);
+      const worker = normalizeSessionId(session);
+      const coordinator = coordinatorSession && normalizeSessionId(coordinatorSession);
       const operationKey = validateOperationKey('issue-start:' + runId);
       const actor = { role: 'control' };
       return store.transaction(() => {
+        const sessionId = coordinator && !store.communicationThreadBySession(coordinator) ? coordinator : worker;
         const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId);
         registered(subject.repository);
         if (thread.repository !== subject.repository || thread.issue !== issue) {
           throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
         }
-        if (thread.sessionId === sessionId) {
+        if (thread.sessionId === worker || thread.sessionId === coordinator) {
           grantAccess(store, {role: 'agent', repository: subject.repository, threadId: thread.threadId,
-            issue, session: sessionId, api, env}, {inTransaction: true});
+            issue, session: thread.sessionId, api, env}, {inTransaction: true});
         }
         const content = normalizeMessage({text: '工单已派发到 Orca，任务对话已接入。'});
-        return replay(thread, actor, operationKey, 'message.recorded', content) ??
+        const launch = replay(thread, actor, operationKey, 'message.recorded', content) ??
           receipt(append(thread, 'message.recorded', operationKey, actor, content, {message: content}));
+        return {...launch, sessionId: thread.sessionId};
       });
     },
 
