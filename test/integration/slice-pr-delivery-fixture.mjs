@@ -4,6 +4,7 @@ import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { git } from './publication-fixture.mjs';
+import { openProjectStore } from '../../src/control/project-store.mjs';
 
 const run = promisify(execFile);
 const shaPattern = /^[a-f0-9]{40}$/;
@@ -385,6 +386,14 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
       if (action !== 'push') assert.equal(request[0].pr, child.pr);
       if (action === 'merge-pr') assert.equal(request[0].requestedSha, child.sha);
     }
+  }
+  // 既有树用于整合时只记绑定、不改显示名：用到整合树时它有一条经真实 CLI 路径写入的绑定，拆分交付不使用整合树。
+  // 这份夹具也用于没有绑定记录的旧修订：有读取接口时才断言。
+  const namingStore = openProjectStore(env.XIESHU_PROJECT_STATE, {readOnly: true});
+  if (namingStore.worktreeBindings) {
+    assert.deepEqual(namingStore.worktreeBindings(repository)
+      .filter(({kind}) => kind === 'integration').map(({identity, label}) => [identity, label.startsWith('整合 ')]),
+    mode === 'split' ? [] : [[integration.identity.key, true]]);
   }
   const remoteMain = await git(root, '--git-dir', remote, 'rev-parse','refs/heads/main');
   for (const slice of source.slices) {

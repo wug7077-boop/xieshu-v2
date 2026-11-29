@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作树 · 协枢工作台</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="flow-plugins.css">
+</head>
+<body>
+<!-- workbench-navigation:worktrees -->
+<main class="wb-main worktree-inventory">
+  <header class="wb-head">
+    <div><h1>工作树</h1><p>盘点同一 Orca 环境的工作树与目录工作区：显示名、建树来源、父子关系、绑定与命名状态。</p></div>
+    <div class="worktree-tools">
+      <label class="worktree-search">筛选 <input id="worktree-search" type="search" placeholder="显示名、归属、路径或身份" autocomplete="off"></label>
+      <button class="btn" id="refresh-worktrees" type="button">刷新</button>
+    </div>
+  </header>
+  <p id="worktree-plugin" class="feedback" role="status" hidden></p>
+  <p id="worktree-feedback" class="feedback" role="status" hidden></p>
+  <p id="worktree-summary" class="worktree-summary" role="status" hidden></p>
+  <section class="card" aria-labelledby="worktree-title">
+    <div class="card-h">
+      <h2 id="worktree-title">Orca 工作树</h2>
+      <p class="worktree-hint">命名待补的树按原身份续办：<code>npm run project -- worktree-name backfill --apply</code>；
+        单棵 <code>worktree-name retry &lt;工作树 identity&gt;</code>。盘点与补名都不改人工命名。</p>
+    </div>
+    <div class="review-filters" aria-label="按来源与命名状态筛选">
+      <button class="btn sm" type="button" data-filter="all" aria-pressed="true">全部</button>
+      <button class="btn sm" type="button" data-filter="xieshu" aria-pressed="false">协枢树</button>
+      <button class="btn sm" type="button" data-filter="unconfirmed" aria-pressed="false">来源待确认</button>
+      <button class="btn sm" type="button" data-filter="naming-pending" aria-pressed="false">命名待补</button>
+    </div>
+    <div class="review-table-wrapper">
+      <table class="review-table worktree-table">
+        <thead><tr><th scope="col">显示名</th><th scope="col">归属</th><th scope="col">来源</th><th scope="col">父树</th>
+          <th scope="col">绑定</th><th scope="col">命名</th><th scope="col">明细</th></tr></thead>
+        <tbody id="worktree-list"></tbody>
+      </table>
+    </div>
+    <p id="worktree-empty" class="empty-state" hidden></p>
+  </section>
+</main>
+<script type="module" src="worktrees.js"></script>
+</body>
+</html>

@@ -49,6 +49,7 @@ export function flowPluginsController(config) {
       ...(repository === undefined ? [] : ['--repository', repository]),
     ]),
     repositories: () => run(['repositories']),
+    worktrees: () => run(['worktree-inventory']),
     toggle,
     investigation,
     dispose,

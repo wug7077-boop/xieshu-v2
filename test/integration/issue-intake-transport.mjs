@@ -49,7 +49,7 @@ function workerResponse() {
     const target = path.join(root, workerRole + '-' + id);
     git(parent, 'worktree', 'add', '-b', branch, target, base);
     const tree = {...original, id: repoId + '::' + target, path: target, branch: 'refs/heads/' + branch, head: base,
-      comment: option('--comment'), identity: {key: 'wt2:local:' + id}, parentWorktreeId: original.id};
+      comment: option('--comment'), displayName: option('--name'), identity: {key: 'wt2:local:' + id}, parentWorktreeId: original.id};
     workers.push({tree});
     saveWorkers();
     record({action: workerRole + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});

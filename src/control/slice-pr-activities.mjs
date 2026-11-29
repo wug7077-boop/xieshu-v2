@@ -8,6 +8,7 @@ import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { observeSliceReport, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
 import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
+import { noteWorktreeBindings } from './worktree-naming.mjs';
 
 export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId, managed}) {
   const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration, issue} = request;
@@ -130,7 +131,11 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
       if (!integration || activity.workflowExecution.workflowId !== workflowId || activity.workflowExecution.runId !== runId) {
         throw new Error('整合 Activity 与原发布任务绑定不同');
       }
-      return prepareIntegrationCandidate({project, target: targets.get('combined'), slices,
+      const target = targets.get('combined');
+      // 整合沿用既有工作树：只记绑定，不改显示名；记录失败不影响整合。
+      await noteWorktreeBindings([{ repository: project.repository, identity: target.resource.workspaceIdentity,
+        kind: 'integration', operationKey: integration.operationId, label: `整合 ${workflowId}` }]);
+      return prepareIntegrationCandidate({project, target, slices,
         baseSha: integration.baseSha, operationId: integration.operationId, workflowId});
     },
     async readCandidate(input, previousSha) {

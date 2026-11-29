@@ -9,6 +9,8 @@ const assets = new Map([
   ['flow-plugins.css', ['flow-plugins.css', 'text/css']],
   ['investigations', ['investigations.html', 'text/html']],
   ['investigations.js', ['investigations.js', 'text/javascript']],
+  ['worktrees', ['worktrees.html', 'text/html']],
+  ['worktrees.js', ['worktrees.js', 'text/javascript']],
 ]);
 
 export function createHandler(origin, controller, navigation) {
@@ -75,6 +77,14 @@ export function createHandler(origin, controller, navigation) {
           return json(405, { error: '此入口仅供读取' });
         }
         return json(200, { repositories: await controller.repositories() });
+      }
+      if (route === 'api/worktrees') {
+        if (search) return json(400, { error: '工作树盘点接口不接受查询参数' });
+        if (!read) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return json(405, { error: '此入口仅供读取' });
+        }
+        return json(200, await controller.worktrees());
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');

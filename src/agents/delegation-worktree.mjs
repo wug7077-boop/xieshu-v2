@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { check, command, orca } from './native-orca.mjs';
+import { applyWorktreeDisplayName, observeWorktreeDisplayName } from './worktree-name.mjs';
 import { workspaceBinding, writerWorkspace } from './workspace-writer.mjs';
+import { worktreeMarker, workerDisplayName, workerRole } from '../domain/worktree-naming.mjs';
 
 export async function delegationParent(project, input, run = command) {
   const parent = await writerWorkspace(project, input.workspaceIdentity, run);
@@ -9,16 +11,16 @@ export async function delegationParent(project, input, run = command) {
   return parent;
 }
 
-export async function prepareDelegationTree(project, parent, record, claimCreate, run = command) {
+export async function prepareDelegationTree(project, parent, record, claimCreate, run = command, {enableDisplayName = true} = {}) {
   const {repo} = parent;
   const name = record.threadId + '-' + record.operationId;
   const branch = 'xieshu/worker/' + name;
   const branchRef = 'refs/heads/' + branch;
-  const marker = 'xieshu-issue-delegation ' + name;
+  const marker = worktreeMarker('delegation', name);
   const valid = tree => tree?.repoId === repo.id && tree?.branch === branchRef && tree.comment === marker &&
     tree.linkedIssue === record.issue && tree.parentWorktreeId === parent.tree.id && !tree.isMainWorktree &&
     tree.identity?.key && tree.id === `${repo.id}::${tree.path}`;
-  let identity = record.target?.identity;
+  let identity = record.target?.identity, created = false;
   if (!identity) {
     const {result} = await orca(run, ['worktree', 'list', '--repo', 'id:' + repo.id, '--limit', '10000'], repo.path);
     check(Array.isArray(result.worktrees) && !result.truncated, '原委托工作树清单不完整，待核对');
@@ -36,6 +38,7 @@ export async function prepareDelegationTree(project, parent, record, claimCreate
         '--comment', marker, '--parent-worktree', 'identity:' + parent.tree.identity.key, '--setup', 'skip'], repo.path);
       check(valid(worktree), 'Orca 创建回执与原委托工作树不符');
       identity = worktree.identity.key;
+      created = true;
     }
   }
   const target = await writerWorkspace(project, identity, run);
@@ -45,5 +48,11 @@ export async function prepareDelegationTree(project, parent, record, claimCreate
   const reflog = await run('git', ['reflog', 'show', '--format=%H%x20%gs', branchRef], target.tree.path);
   const creation = reflog.trimEnd().split('\n').at(-1);
   check(creation?.startsWith(record.scope.baseSha + ' branch: Created from '), '工作树创建基准与原委托不符');
-  return target;
+  // 既有树续办沿原校验：只按现值记录，不改名；本次建树才写入显示名。
+  const plannedName = workerDisplayName(record.issue, workerRole(record.scope.kind, record.slot));
+  const result = !created ? observeWorktreeDisplayName({current: target.tree.displayName, initialName: name, enableDisplayName})
+    : enableDisplayName
+      ? await applyWorktreeDisplayName({identity, name: plannedName, marker, branch: branchRef, cwd: repo.path}, {run})
+      : {status: 'skipped', reason: 'plugin-disabled'};
+  return {...target, naming: {plannedName, result}};
 }

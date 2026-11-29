@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { check, command, configuredAgent, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
+import { applyWorktreeDisplayName } from './worktree-name.mjs';
 import { issueCardBrief } from '../domain/issue-card.mjs';
+import { worktreeMarker } from '../domain/worktree-naming.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 
@@ -47,7 +49,7 @@ export async function planIssueWorktree({
     branch: 'xieshu/' + workflowId, baseRef, baseSha, prompt };
 }
 
-const marker = plan => 'xieshu-issue-intake ' + plan.operationId;
+const marker = plan => worktreeMarker('intake', plan.operationId);
 
 function checkTree(plan, tree) {
   check(tree?.repoId === plan.repoId && tree.projectId === 'github:' + plan.repository &&
@@ -96,23 +98,22 @@ async function recoverFromWorkspace(plan, run) {
       observedHead, initialHeadSource: 'git-branch-creation-reflog' } };
 }
 
+// 命名结果随回执交给控制端落库；失败不阻塞开工。
 async function setIssueDisplayName(plan, tree, run) {
-  if (!plan.displayName || tree.displayName === plan.displayName) return tree;
-  try {
-    const boundedRun = (program, args, cwd) => run(program, args, cwd, {timeout: 3000});
-    const {result} = await orca(boundedRun, ['worktree', 'set', '--worktree', 'identity:' + tree.identity.key,
-      '--display-name', plan.displayName], plan.repoPath);
-    check(result.worktree?.identity?.key === tree.identity.key && result.worktree.displayName === plan.displayName,
-      '未确认 Orca 显示名');
-    return {...tree, displayName: result.worktree.displayName};
-  } catch (error) {
-    console.warn(`[${plan.workflowId}] Orca 工作树显示名设置失败 ${JSON.stringify(error?.message ?? String(error))}`);
-    return tree;
+  if (!plan.displayName) return {tree, naming: {status: 'skipped', reason: 'plugin-disabled'}};
+  if (tree.displayName === plan.displayName) {
+    return {tree, naming: {status: 'confirmed', reason: 'already-set', displayName: plan.displayName}};
   }
+  const naming = await applyWorktreeDisplayName({identity: tree.identity.key, name: plan.displayName,
+    marker: marker(plan), branch: tree.branch, cwd: plan.repoPath}, {run});
+  if (naming.status !== 'confirmed') {
+    console.warn(`[${plan.workflowId}] Orca 工作树显示名待补 ${naming.reason} ${JSON.stringify(naming.detail ?? '')}`);
+  }
+  return {tree: naming.status === 'confirmed' ? {...tree, displayName: naming.displayName} : tree, naming};
 }
 
-async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
-  let tree, observedHead;
+async function prepareClaimedIssueTree(plan, recover, run, mountHooks, noteNaming) {
+  let tree, observedHead, naming;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
   } else {
@@ -123,7 +124,9 @@ async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
       '--comment', marker(plan), '--no-parent', '--setup', 'skip'], plan.repoPath);
     observedHead = result.worktree?.head;
     tree = await initialTree(plan, result.worktree, run);
-    tree = await setIssueDisplayName(plan, tree, run);
+    ({tree, naming} = await setIssueDisplayName(plan, tree, run));
+    // 命名结果在建树后立即交给控制端落库：之后的启动待核对或进程中断都不会丢掉这次尝试。
+    await noteNaming?.(tree, naming);
   }
   const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
   const target = await writerWorkspace(project, tree.identity.key, run);
@@ -137,20 +140,20 @@ async function prepareClaimedIssueTree(plan, recover, run, mountHooks) {
   }
   const launch = {worktreeId: tree.id, outcome: {kind: 'structured', sessionId: writer.holder.sessionId},
     prompt: {outcome: 'journaled'}};
-  return {ok: true, result: {worktree: tree, launch}, writer,
+  return {ok: true, result: {worktree: tree, launch, naming}, writer,
     ...((recover || tree.head !== observedHead || tree.head !== plan.baseSha) && {recovery: {
       source: writer.confirmationSource, operationId: plan.operationId, observedHead, plannedHead: plan.baseSha,
       initialHeadSource: 'git-branch-creation-reflog'}})};
 }
 
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
-export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, mountHooks } = {}) {
+export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, mountHooks, noteNaming } = {}) {
   let observedOperationId = nativeOperationId;
   try {
     const agent = configuredAgent();
     const repo = await sourceRepo(plan.repository, run, plan.repoId);
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, mountHooks);
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, mountHooks, noteNaming);
     // Persisted plans from before writer claims used one native create-and-launch operation.
     check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run);

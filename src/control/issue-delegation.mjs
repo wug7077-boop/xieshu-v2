@@ -15,7 +15,8 @@ import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
 import { dispatchWorktreeHooks } from './project-precommit.mjs';
 import { worktreeGit } from './gate-health.mjs';
-import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, independentReviewer, issueReviewStatus } from './issue-review.mjs';
 
 export function issueDelegationThread(store, threadId, actor) {
@@ -191,9 +192,12 @@ async function fulfillDelegation(ctx, record) {
 
   let reason;
   try {
-    const target = await prepareDelegationTree(ctx.profile, await ctx.parent(), record, claimTree, run);
+    const parent = await ctx.parent();
+    const target = await prepareDelegationTree(ctx.profile, parent, record, claimTree, run,
+      {enableDisplayName: ctx.enableDisplayName});
     const bound = workspaceBinding(target);
     save({target: bound});
+    if (target.naming) await recordTreeNaming(ctx.store, delegationTreeNaming(record, parent, target, target.naming), target.naming.result);
     const intent = {operationKey: record.operationId, target: bound, agent: record.agent, brief: record.brief,
       coordinator: 'orca_session_id:' + ctx.thread.sessionId, allowTerminal: true};
     if (record.scope.kind === 'candidate' && !current().receipt) {
@@ -314,7 +318,9 @@ export async function dispatchIssueDelegation(store, {intake, binding, runId, en
   const {thread, profile, policy} = authorize();
   const request = normalizeIssueDelegation(input);
   const owner = {mainSessionId: thread.sessionId, runId};
+  // 显示名开关在本次委托固定：之后的启停只影响新的委托。
   const ctx = {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
+    enableDisplayName: isWorktreeDisplayNameEnabled(store),
     parent: () => delegationParent(profile, binding, run), actor, communication: communicationService(store)};
   if (request.kind === 'candidate-selection') return selectDualCandidate(ctx, request,
     (sha, source) => proveSelectedVersion(ctx, sha, source));

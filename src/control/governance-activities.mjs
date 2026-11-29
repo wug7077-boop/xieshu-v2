@@ -1,10 +1,14 @@
 import { command, check, orca, sourceRepo } from '../agents/native-orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from '../agents/workspace-writer.mjs';
+import { applyWorktreeDisplayName, observeWorktreeDisplayName } from '../agents/worktree-name.mjs';
 import { observeBoundCandidate } from '../agents/orca.mjs';
+import { governanceDisplayName, worktreeMarker } from '../domain/worktree-naming.mjs';
+import { governanceTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { repositoryInfo, refTip } from '../github/project-remote.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
 import { dispatchWorktreeHooks } from './project-precommit.mjs';
+import { isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 
 // 治理树不固定路径白名单：只查空白与冲突标记，并提示 .github/workflows/ 等敏感路径。
 const mountGovernanceHooks = (target, task) => dispatchWorktreeHooks({ target, role: 'governance', workflowId: task.id,
@@ -12,9 +16,10 @@ const mountGovernanceHooks = (target, task) => dispatchWorktreeHooks({ target, r
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
   writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,
-  mountHooks = mountGovernanceHooks } = {}) {
+  mountHooks = mountGovernanceHooks, store = null } = {}) {
+  const isNamingEnabled = () => store ? isWorktreeDisplayNameEnabled(store) : true;
   const baseRef = task => 'refs/remotes/origin/' + task.baseBranch;
-  const marker = task => 'xieshu-governance ' + task.id;
+  const marker = task => worktreeMarker('governance', task.id);
   const git = (tree,...args) => run('git',args,tree.path);
   const paths = output => output.split('\0').filter(Boolean).sort();
   const same = (left,right) => JSON.stringify(left) === JSON.stringify(right);
@@ -42,6 +47,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
 
   return {
     async createGovernanceWorkspace(task) {
+      const enableDisplayName = isNamingEnabled();
       let repo;
       try {
         const [remote,base,source] = await Promise.all([
@@ -56,6 +62,13 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
 
       const {result} = await orca(run,['worktree','create','--repo','id:'+repo.id,'--name','治理-'+task.id.slice(-12),
         '--branch',task.branch,'--base-branch',baseRef(task),'--comment',marker(task),'--no-parent','--setup','skip'],repo.path);
+      // 新治理树命名；有登记库时把结果落库。命名或记录失败都不影响派发。
+      const plannedName = governanceDisplayName(task.baseBranch,task.planId);
+      const naming = {plannedName, result: enableDisplayName
+        ? await applyWorktreeDisplayName({identity:result.worktree.identity.key, name:plannedName, marker:marker(task),
+          branch:'refs/heads/'+task.branch, cwd:repo.path},{run})
+        : {status:'skipped',reason:'plugin-disabled'}};
+      if (store) await recordTreeNaming(store,governanceTreeNaming(task,result.worktree,naming),naming.result);
       return prepared(task,result.worktree);
     },
 
@@ -68,6 +81,9 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       if (found.length!==1 || !found[0].identity?.key) return {status:'blocked',reason:'原治理工作树无法唯一确认。'};
       const {result:{worktree}} = await orca(run,['worktree','show','--worktree','identity:'+found[0].identity.key],repo.path);
       if (worktree?.comment!==marker(task)) return {status:'blocked',reason:'同名工作树缺少原操作标记。'};
+      // 既有治理树续办沿原校验：只按现值记录，不改名。
+      if (store) await recordTreeNaming(store,governanceTreeNaming(task,worktree,{plannedName:governanceDisplayName(task.baseBranch,task.planId)}),
+        observeWorktreeDisplayName({current:worktree.displayName,initialName:'治理-'+task.id.slice(-12),enableDisplayName:isNamingEnabled()}));
       return prepared(task,worktree);
     },
 

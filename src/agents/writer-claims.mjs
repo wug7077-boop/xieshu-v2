@@ -96,6 +96,21 @@ export async function listActiveWriters(repoPath, repository) {
   } finally { db.close(); }
 }
 
+/** 用于归属核对的写者声明，含已释放的会话；数据库不存在时返回空，不创建。 */
+export async function listWriterDeclarations(repoPath, repository) {
+  const file = databasePath(await gitPath(repoPath, '--git-common-dir'));
+  try { await stat(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
+  try {
+    return db.prepare(`SELECT ${columns} FROM writer_operations
+      WHERE repository=? AND phase!='waiting' ORDER BY rowid`).all(repository.toLowerCase());
+  } finally { db.close(); }
+}
+
 /** All checkouts of one trusted Git repository resolve to the same resource-side database. */
 export async function openWriterClaims(repoPath) {
   const common = await gitPath(repoPath, '--git-common-dir');
