@@ -21,6 +21,15 @@ const item = (report, id) => report.items.find(row => row.id === id);
 const gitHook = report => report.items.find(row => row.id === 'git-hooks');
 const storeScope = 'repository:' + repository;
 
+// 在宿主 PATH 上找到某个程序，夹具用自己的 PATH 单独引用它。
+async function locate(program) {
+  for (const directory of (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute)) {
+    const found = await stat(path.join(directory, program)).then(value => value.isFile(), () => false);
+    if (found) return path.join(directory, program);
+  }
+  throw new Error('宿主 PATH 上找不到 ' + program);
+}
+
 async function fixture(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-injection-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -29,7 +38,13 @@ async function fixture(t) {
   const target = path.join(directory, 'target');
   const filename = path.join(directory, 'registry.sqlite');
   await mkdir(home);
-  const env = {HOME: home, PATH: path.join(home, '.local/bin') + path.delimiter + process.env.PATH,
+  // PATH 只放夹具目录和 node、git 的符号链接：宿主 PATH 上有没有同名 xieshu，结果都一样。
+  const tools = path.join(directory, 'tools');
+  await mkdir(tools);
+  for (const program of [process.execPath, await locate('git')]) {
+    await symlink(program, path.join(tools, path.basename(program)));
+  }
+  const env = {HOME: home, PATH: path.join(home, '.local/bin') + path.delimiter + tools,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
   const git = async (cwd, ...args) => (await exec('git', args, {cwd, env})).stdout;
   await git(directory, 'init', '--quiet', '--template=', '-b', 'main', main);
@@ -172,6 +187,26 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(item(sharedRemoval.readback, 'cli').status, 'missing');
   assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), {hooks: {Stop: [{hooks: [custom]}]}, orca: {preserve: true}});
   assert.equal(await readFile(userConflict, 'utf8'), 'user skill');
+});
+
+test('PATH 上的同名 xieshu 是显式冲突：如实报告，不被覆盖，移出 PATH 后可照常安装', async t => {
+  const f = await fixture(t);
+  const foreign = path.join(f.directory, 'foreign/bin');
+  await mkdir(foreign, {recursive: true});
+  const other = path.join(foreign, 'xieshu');
+  const contents = '#!/bin/sh\necho foreign xieshu\n';
+  await writeFile(other, contents, {mode: 0o755});
+  const env = {...f.env, PATH: foreign + path.delimiter + f.env.PATH};
+  const status = await f.injection('status', {env});
+  assert.equal(item(status, 'cli').status, 'conflict');
+  assert.equal(item(status, 'cli').conflictPath, other);
+  const plan = await f.injection('plan', {env});
+  assert.equal(item(plan, 'cli').change, 'skip');
+  const applied = await f.injection('apply', {planId: plan.planId, env});
+  assert.equal(item(applied.readback, 'cli').status, 'conflict');
+  assert.equal(await readFile(other, 'utf8'), contents);
+  assert.equal(item(await f.injection('status'), 'cli').status, 'missing');
+  assert.equal(item(await f.injection('plan'), 'cli').change, 'install');
 });
 
 test('external Git hook paths stay in place and paused dependencies remain protected', async t => {

@@ -9,6 +9,7 @@ import { observeSliceReport, reconcileFeedback, sendFeedback } from '../agents/o
 import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
+import { CANDIDATE_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 
 export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId, managed}) {
   const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration, issue} = request;
@@ -113,7 +114,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
     }];
   }
 
-  return {
+  const activities = {
     ...githubActivitiesFor(async input => {
       const binding = await bindingFor(input);
       if (!binding.allowedPaths) return binding;
@@ -162,4 +163,8 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
       return {sha: binding.candidateSha, reportId: workflowId + ':' + input.workflowId + ':' + binding.candidateSha};
     },
   };
+  // 子 PR 交付等待返修候选时，在 Activity 内观察同一份候选读取。
+  activities.watchCandidate = (input, previousSha, prior) =>
+    watchForChange(() => activities.readCandidate(input, previousSha), prior, {intervalMs: CANDIDATE_INTERVAL_MS});
+  return activities;
 }

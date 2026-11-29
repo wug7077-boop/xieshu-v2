@@ -18,6 +18,7 @@ const terminalActivityTypes = new Set([
 const activityLayers = new Map([
   ['dispatchSlice', 'pattern'], ['readSliceCandidate', 'domain'],
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
+  ['watchCandidate', 'pattern'], ['watchCandidateCheck', 'pattern'], ['watchIssueReview', 'pattern'],
   ['pushInitialCandidate', 'domain'], ['reconcileInitialPush', 'domain'],
   ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
 ]);
@@ -80,7 +81,7 @@ const measuredDecisions = new Set([
   '已发送，模拟回执丢失', '已发送并返回回执', '发送结果待核对', '适配器确认已有回执', '原会话未提供匹配的反馈消息',
 ]);
 const phaseNames = new Set([
-  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr', 'awaiting-initial-publication-reconciliation',
+  'pushing-initial-candidate', 'awaiting-remote-read', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr', 'awaiting-initial-publication-reconciliation',
   'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-merge-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
   'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
   'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',
@@ -270,7 +271,8 @@ function makeRow(event, type, fields = {}) {
 function activityLabel(name) {
   return ({
     pushInitialCandidate: '首次推送候选分支', reconcileInitialPush: '只读核对首次推送',
-    readCandidate: '读取候选', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
+    readCandidate: '读取候选', watchCandidate: '观察候选变化', watchCandidateCheck: '观察 CI 变化',
+    watchIssueReview: '观察审查变化', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
     sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', reconcilePublication: '核对返修发布', mergeCandidate: '合并候选', reconcileMerge: '只读核对合并回执', reconcileInitialPublication: '核对首次 PR 创建回执', confirmCreatedPublication: '按编号只读核对新 PR', unknown: '未知活动',
   })[name] ?? '未知活动';
 }

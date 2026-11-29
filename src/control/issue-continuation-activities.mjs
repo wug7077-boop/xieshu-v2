@@ -8,6 +8,7 @@ import { projectCommunication } from '../domain/communication.mjs';
 import { continuationItems } from '../domain/issue-continuation.mjs';
 import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../domain/issue-continuation-plan.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
+import { CANDIDATE_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 import { communicationService, continuationCommunicationFacts } from './communication.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
@@ -273,6 +274,39 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     return observed(receipt) ? { status: 'delivered', ...receipt } : { status: 'uncertain', ...receipt };
   }
 
+  // 只读验收的结束回执：原主会话在登记之后发出的第一条任务对话消息。
+  async function readAcceptanceBaseline() {
+    checkRun();
+    return withStore(store => {
+      const thread = store?.communicationThread(workflowId);
+      if (!thread?.sessionId) return null;
+      return { sessionId: thread.sessionId, sequence: store.communicationLastSequence(workflowId) };
+    });
+  }
+
+  function acceptanceConclusion(baseline) {
+    return withStore(store => {
+      const thread = store?.communicationThread(workflowId);
+      if (!thread || thread.sessionId !== baseline.sessionId) return null;
+      const event = store.communicationEvents(workflowId).find(candidate =>
+        candidate.sequence > baseline.sequence && candidate.type === 'message.recorded' &&
+        candidate.actor?.role === 'agent' && candidate.actor?.session === baseline.sessionId);
+      return event ? { sequence: event.sequence, eventId: event.eventId ?? null, at: event.at ?? null,
+        operationKey: typeof event.operationKey === 'string' ? event.operationKey : null } : null;
+    });
+  }
+
+  async function readAcceptanceConclusion(baseline) {
+    checkRun();
+    if (!baseline || typeof baseline.sessionId !== 'string' || !Number.isSafeInteger(baseline.sequence)) return null;
+    return acceptanceConclusion(baseline);
+  }
+
+  async function watchAcceptanceConclusion(baseline, prior) {
+    checkRun();
+    return watchForChange(() => acceptanceConclusion(baseline), prior ?? null, { intervalMs: CANDIDATE_INTERVAL_MS });
+  }
+
   async function readIssueContinuationResult(registration, claim, sequence) {
     checkRun();
     return withStore(store => {
@@ -288,5 +322,6 @@ export function issueContinuationActivities({ request, runId, client, filename, 
   }
 
   return { attachIssueConversation, registerIssueContinuation, readIssueContinuation, watchIssueContinuation,
-    sendIssueContinuation, readIssueContinuationResult };
+    sendIssueContinuation, readIssueContinuationResult, readAcceptanceBaseline, readAcceptanceConclusion,
+    watchAcceptanceConclusion };
 }
