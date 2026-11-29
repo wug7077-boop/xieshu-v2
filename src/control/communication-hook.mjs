@@ -34,9 +34,11 @@ export async function deliverPending(client, session, {controlRoot = DEFAULT_CON
     // A temporary native read failure must not hold up user replies already in the ledger.
     await client.collectWorkerReports(thread.threadId).catch(() => {});
   }
-  const { events, channel, openRequests, continuationManaged } = await client.events(thread.threadId,thread.readSequence,actor);
+  const { events, channel: controlChannel, entry, openRequests, continuationManaged } = await client.events(thread.threadId,thread.readSequence,actor);
   const {pending} = projectCommunication(events, {readSequence: thread.readSequence});
-  const communication = buildCommunicationContext({thread,channel,controlRoot,pending,openRequests});
+  // 管控是全局开关；本事项的留言和答复按当前入口受理。较早的控制端不返回入口，按全局入口处理。
+  const channel = entry ?? controlChannel;
+  const communication = buildCommunicationContext({thread,channel,workbenchControl: controlChannel === 'workbench',controlRoot,pending,openRequests});
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);

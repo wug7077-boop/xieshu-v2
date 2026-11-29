@@ -13,6 +13,7 @@ import {
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { communicationSession } from '../agents/communication-session.mjs';
 import {
   evaluateClarificationHook,
   parseGitHubRemote,
@@ -134,7 +135,12 @@ function readTranscriptTail(transcriptPath) {
   }
 }
 
-function inspectStoreFacts(storePath, repository, gitFacts, sessionId) {
+// 主题与调查派发按会话 ID 关联：结构化会话取运行时的 Orca 会话，载荷里的会话兜底。
+function sessionCandidates(...values) {
+  return new Set(values.filter(value => typeof value === 'string' && value.trim()).map(value => value.trim().toLowerCase()));
+}
+
+async function inspectStoreFacts(storePath, repository, gitFacts, sessions, env) {
   if (!storePath || !existsSync(storePath)) return {};
   const store = openProjectStore(storePath, { readOnly: true });
   try {
@@ -142,23 +148,32 @@ function inspectStoreFacts(storePath, repository, gitFacts, sessionId) {
     if (!project || project.state === 'removed') return {};
     const pluginEnabled = isRequirementClarificationEnabled(store, repository);
 
+    const topics = store.clarificationTopics(repository);
+    const openRecords = topics.filter(record => record && !record.closure);
+    // 原生终端会话的载荷不带 Orca 会话 ID：仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
+    if (openRecords.some(record => record.sessionId && !sessions.has(record.sessionId))) {
+      const native = await communicationSession(env).catch(() => undefined);
+      if (native) sessions.add(native);
+    }
+
     const decisions = store.investigationDecisions();
     const isInvestigationTarget = decisions.some(decision => {
       if (decision?.binding?.repository?.toLowerCase() !== repository) return false;
       const target = decision.binding?.targetTree;
       if (target?.path && safeRealpath(target.path) === gitFacts.top) return true;
       if (target?.gitDir && safeRealpath(target.gitDir) === gitFacts.gitDir) return true;
-      if (sessionId && decision.delivery?.sessionId === sessionId) return true;
+      if (decision.delivery?.sessionId && sessions.has(decision.delivery.sessionId)) return true;
       return false;
     });
 
-    const topics = store.clarificationTopics(repository);
-    const openRecords = topics.filter(record => record && !record.closure);
-    const matchedCurrent = openRecords.find(record => (
+    // 显式启动：本会话已启动的主题视作当前主题；主题工作树仍然按树和分支匹配。
+    const treeMatched = openRecords.find(record => (
       (record.tree?.path && safeRealpath(record.tree.path) === gitFacts.top)
       || (record.tree?.gitDir && safeRealpath(record.tree.gitDir) === gitFacts.gitDir)
       || gitFacts.branch === `xieshu/clarification/${record.topic}`
     ));
+    const sessionMatched = openRecords.find(record => record.sessionId && sessions.has(record.sessionId));
+    const matchedCurrent = treeMatched ?? sessionMatched;
     return {
       projectRegistered: true,
       pluginEnabled,
@@ -168,8 +183,9 @@ function inspectStoreFacts(storePath, repository, gitFacts, sessionId) {
         topic: matchedCurrent.topic,
         title: matchedCurrent.draft?.title ?? '',
         needsClarification: Boolean(matchedCurrent.needsClarification),
+        bySession: matchedCurrent === sessionMatched,
       } : null,
-      openTopics: openRecords.map(record => ({
+      openTopics: openRecords.filter(record => !record.sessionId || sessions.has(record.sessionId)).map(record => ({
         topic: record.topic,
         title: record.draft?.title ?? '',
         needsClarification: Boolean(record.needsClarification),
@@ -180,7 +196,7 @@ function inspectStoreFacts(storePath, repository, gitFacts, sessionId) {
   }
 }
 
-export function runClarificationHook({
+export async function runClarificationHook({
   stdinText = '',
   agent,
   scope = 'directory',
@@ -213,7 +229,7 @@ export function runClarificationHook({
     })
     : null;
   const storeFacts = gitFacts && repository
-    ? inspectStoreFacts(storePath, repository, gitFacts, parsed.sessionId)
+    ? await inspectStoreFacts(storePath, repository, gitFacts, sessionCandidates(parsed.sessionId, env.ORCA_AGENT_SESSION_ID), env)
     : {};
   const hasActiveWriterClaim = storeFacts.projectRegistered
     ? hasActiveDeliveryWriterClaim(gitFacts.gitCommonDir, gitFacts.gitDir)

@@ -932,20 +932,60 @@ test('#122 the card follows the owning conversation: an explicit binding, a refu
   // 新预览取代主题的旧预览：原对话里的审批卡随之失效。
   assert.deepEqual(f.conversation().investigations, [{decisionId: p.decisionId, revision: p.revision, sequence: 1, status: 'stale',
     approval: [], dispatches: [], findings: []}]);
-  // 当前任务主会话没有绑定任务对话时，管控开启就不能生成审批卡；管控关闭生成的决定之后也不能从工作台补批。
+  // 当前任务主会话没有绑定任务对话：没有审批卡，调查在主 Agent 会话确认相同的固定版本和范围，不需要固定原 Run。
   const unbound = {run: f.run, filename: f.filename, session: randomUUID()};
-  const request = {...f.preview, decisionId: 'release-03'};
-  await assert.rejects(clarification('preview', f.repo.name, 'recover', request, unbound), /请先为当前任务绑定任务对话/);
-  await f.toggle(false);
-  const loose = await clarification('preview', f.repo.name, 'recover', request, unbound);
-  assert.deepEqual([loose.threadId, loose.previewSequence], [null, null]);
-  await f.toggle(true);
+  const loose = await clarification('preview', f.repo.name, 'recover', {...f.preview, decisionId: 'release-03', runId: null}, unbound);
+  assert.deepEqual([loose.threadId, loose.previewSequence, loose.approvalChannel, loose.markdown], [null, null, 'main-agent', p.markdown]);
+  assert.deepEqual(loose.binding, {...p.binding, runId: null});
+  // 工作台没有这张审批卡，不能代批；主 Agent 会话按原预览版本确认后沿原决定派发一次，重试与回读都不重发。
   await assert.rejects(f.approve(loose), {status: 409, code: 'investigation-thread-mismatch'});
+  const dispatch = () => clarification('dispatch', f.repo.name, 'recover', loose.decisionId, unbound);
+  await assert.rejects(dispatch(), /请在主 Agent 会话明确批准整版调查/);
+  const looseInput = {decisionId: loose.decisionId, revision: loose.revision};
+  await assert.rejects(clarification('approve', f.repo.name, 'recover', {...looseInput, revision: '0'.repeat(64)}, unbound), /版本不符/);
+  const released = await clarification('approve', f.repo.name, 'recover', looseInput, unbound);
+  assert.deepEqual(released.source, {type: 'operator-main-agent'});
+  assert.deepEqual(await clarification('approve', f.repo.name, 'recover', looseInput, unbound), released);
+  assert.equal((await dispatch()).status, 'delivered');
+  assert.equal(f.state.starts, 2);
+  assert.equal((await dispatch()).status, 'delivered');
+  const read = await clarification('status', f.repo.name, 'recover', loose.decisionId, unbound);
+  assert.deepEqual([read.status, read.source.type, f.state.starts], ['delivered', 'operator-main-agent', 2]);
+  assert.equal((await f.review('review', {decisionId: loose.decisionId})).approvalChannel, 'main-agent');
   // 会话已绑定其他仓库的对话时，不能把审批卡放进那条对话。
   await f.call('save', {expectedVersion: null, draft}, second.repo.name);
   await assert.rejects(f.call('preview', {decisionId: 'release-two', runId: f.native.runId, targetIdentity: second.target.identity.key,
     codeBase: second.head}, second.repo.name), /已绑定其他仓库的任务对话/);
-  assert.equal(f.state.starts, 1);
+  assert.equal(f.state.starts, 2);
+});
+
+test('AC1 explicit start associates the session with one open topic, resumes along it and refuses takeover', async t => {
+  const f = await fixture(t);
+  const startAs = (session, topic = 'recover') => clarification('start', f.repo.name, topic, {}, {run: f.run, filename: f.filename, session});
+  const first = await startAs(f.mainSession);
+  assert.deepEqual([first.topic, first.role, first.sessionId, first.resumed, first.tree, first.activeDecisionId],
+    ['recover', '协枢主 Agent · 需求澄清', f.mainSession, false, null, null]);
+  // 恢复沿原主题；一会话只引导一个在途主题。
+  const resumed = await startAs(f.mainSession);
+  assert.deepEqual([resumed.resumed, resumed.topic, resumed.sessionId], [true, 'recover', f.mainSession]);
+  await assert.rejects(startAs(f.mainSession, 'another-topic'), /当前会话已有在途主题 `recover`/);
+  const store = openProjectStore(f.filename);
+  try {
+    store.putClarificationTopic({repository: f.repo.name, topic: 'foreign-topic', sessionId: randomUUID(), closure: null});
+    store.putClarificationTopic({repository: f.repo.name, topic: 'legacy-topic', closure: null});
+    store.putClarificationTopic({repository: f.repo.name, topic: 'closed-topic',
+      closure: {reason: 'done', at: '2026-11-28T00:00:00.000Z'}});
+  } finally { store.close(); }
+  // 已由其他会话启动的主题不接管；结项后的主题先回读结项状态或换新 slug。
+  await assert.rejects(startAs(f.mainSession, 'foreign-topic'), /已由另一任务主会话启动/);
+  await assert.rejects(startAs(f.mainSession, 'closed-topic'), /主题已经结项/);
+  // 未关联会话的旧主题可以被显式启动接管；接管后原会话不能再启动它。
+  const legacy = await startAs(randomUUID(), 'legacy-topic');
+  assert.deepEqual([legacy.topic, legacy.resumed, legacy.sessionId], ['legacy-topic', true, legacy.sessionId]);
+  await assert.rejects(startAs(f.mainSession, 'legacy-topic'), /已由另一任务主会话启动/);
+  // 识别不出当前主 Agent 会话时不启动：没有可以关联的角色。
+  await assert.rejects(clarification('start', f.repo.name, 'fresh-topic', {}, {run: f.run, filename: f.filename, env: {}}),
+    /识别不出当前主 Agent 会话/);
 });
 
 test('#122 an approval given in the main agent session still has to be dispatched before the draft moves on', async t => {

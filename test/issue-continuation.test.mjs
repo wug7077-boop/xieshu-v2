@@ -53,6 +53,9 @@ test('通信事实沿原请求和答复事件，接入前已解决的答复不�
     store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
     const service = communicationService(store);
     const { threadId } = service.bind({ repository, issue: 105, session: sessionId });
+    // 定稿回执经原会话确认后该事项沿全局入口开放，工作台的答复发生在定稿之后。
+    store.putCommunicationThread({ ...store.communicationThread(threadId),
+      finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
     const agent = { role: 'agent', session: sessionId };
     const user = { role: 'user', entry: 'workbench' };
     const request = key => service.request(threadId, { operationKey: key, kind: 'choice', question: '是否部署固定版本？',

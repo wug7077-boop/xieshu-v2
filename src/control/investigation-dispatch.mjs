@@ -68,7 +68,7 @@ async function reconcile(ctx, decisionId) {
 export async function dispatchInvestigation(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (decision.intent) return investigationStatus(ctx, decisionId);
-  if (!decision.source) throw new Error('尚无可信的整版调查放行。' + investigationApprovalInstruction(ctx.store));
+  if (!decision.source) throw new Error('尚无可信的整版调查放行。' + investigationApprovalInstruction(ctx.store, decision));
   if (decision.wake || decision.source.type === 'operator-workbench') {
     const thread = ctx.store.communicationThread(decision.threadId);
     if (!decision.wake || !thread || thread.repository !== ctx.repository || !ctx.session ||

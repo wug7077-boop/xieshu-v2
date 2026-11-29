@@ -47,7 +47,7 @@ npm run task -- --issue 17 profiles/pilot.json
 
 若维护者需要在开工前固定已审阅的版本，可为已登记仓库启用 `issue-revision-admission`。插件默认关闭。选择试点仓库后，即使其通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
 
-`requirement-clarification` 是另一项默认关闭的仓级插件，用于 A 草稿澄清和经操作员批准的 A→B 只读调查。工作台可按仓启停，并回读整版预览和批准调查。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](docs/how-to/requirement-clarification.md)。既有 A→D/EF/O 流程不变。
+`requirement-clarification` 是另一项默认关闭的仓级插件，用于 A 草稿澄清和经操作员批准的 A→B 只读调查。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。工作台可按仓启停，并回读整版预览和批准调查。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](docs/how-to/requirement-clarification.md)。既有 A→D/EF/O 流程不变。
 
 ```sh
 npm run project -- flow-plugins enable issue-revision-admission --repository owner/repo
@@ -259,6 +259,7 @@ npm run --silent project -- injection apply owner/repo
 xieshu status
 xieshu doctor
 xieshu injection status
+xieshu clarification start my-topic
 xieshu clarification open my-topic
 xieshu issue-preview 96
 TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
@@ -424,9 +425,9 @@ npm run workbench                                           # 主工作台，导
 npm run workbench -- --profile communication --port 4329     # 只启动任务对话页
 ```
 
-打开 <http://127.0.0.1:4328/xieshu/communication/>，按仓库选择事项。受管项目的新单工作树工单派发确认后自动接入任务对话，右栏先展示启动事件。原主 Agent 提交首版草稿后，右栏展示版本、已定事项和未决问题。管控开启时可对草稿条目提议修改或在请求卡里答复。提交答复后状态依次变为「答复已保存」「任务主 Agent 已读」「已回传结果」。交付结果可附合并或部署的原始回执。页面可见时每 3 秒刷新，提交结果不明时沿用原操作键重试，不会重复记录。
+打开 <http://127.0.0.1:4328/xieshu/communication/>，按仓库选择事项。受管项目的新单工作树工单派发确认后自动接入任务对话，右栏先展示启动事件。原主 Agent 提交首版草稿后，右栏展示版本、已定事项和未决问题。工单定稿回执经原会话确认之前，留言和答复仍由原会话受理。管控开启时可对草稿条目提议修改或在请求卡里答复。提交答复后状态依次变为「答复已保存」「任务主 Agent 已读」「已回传结果」。交付结果可附合并或部署的原始回执。页面可见时每 3 秒刷新，提交结果不明时沿用原操作键重试，不会重复记录。
 
-工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。全局 `workbench-control` 决定用户从工作台还是主会话办理，切换后旧入口的新增提交被控制端拒绝。命令行、接口与排障见[操作指南](docs/how-to/operator-communication.md)，装配与验收见[任务对话插件](docs/reference/dsh-plugins.md#任务对话)。
+工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。全局 `workbench-control` 决定用户从工作台还是主会话办理，切换后旧入口的新增提交被控制端拒绝。工单在定稿回执经原会话确认或开工接入后按全局管控办理，确认时原会话拿到直达该事项的链接。命令行、接口与排障见[操作指南](docs/how-to/operator-communication.md)，装配与验收见[任务对话插件](docs/reference/dsh-plugins.md#任务对话)。
 
 ## 观察者情报
 

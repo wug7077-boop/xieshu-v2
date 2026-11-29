@@ -346,6 +346,42 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
 }
 const details = '/xieshu/flow-plugins/investigations';
 
+test('工单定稿确认前留言和答复留在任务主 Agent 会话，调查审批卡照常办理；确认后在工作台继续', async () => {
+  // 管控已开启：E 之前本事项的入口仍是原会话，E 回执经原会话确认后才切到工作台。
+  const entry = { current: 'main-agent' };
+  const sends = [];
+  const page = await openPage([
+    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { ...investigationView({ channel: 'workbench', status: sends.length ? 'approved' : 'pending' }), entry: entry.current } })],
+    [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), body => {
+      sends.push(body);
+      return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, source: { type: 'operator-workbench' }, decidedAt: AT, dispatch: { status: 'delivered' } } };
+    }],
+  ], { search: `?thread=${THREAD}` });
+  const timeline = page.node('timeline');
+  const buttons = label => timeline.querySelectorAll('button').filter(node => node.textContent === label);
+  assert.equal(page.node('thread').hidden, false);
+  assert.equal(page.node('channel-notice').hidden, false);
+  assert.match(page.node('channel-notice').textContent, /本事项尚未定稿：留言和答复先由任务主 Agent 会话受理，定稿后在这里继续。调查审批卡照常办理。/);
+  assert.equal(page.node('send').disabled, true);
+  // 待答问题只提示到原会话答复，没有答复表单；审批卡仍可在工作台批准。
+  assert.equal(timeline.querySelectorAll('form.answer').length, 0);
+  assert.match(timeline.textContent, /本事项尚未定稿，请在任务主 Agent 会话里答复。/);
+  assert.equal(buttons('批准调查').length, 1);
+  await buttons('批准调查')[0].fire('click');
+  await page.settle();
+  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
+  assert.match(timeline.textContent, /已批准/s);
+
+  // E 回执经原会话确认后：提示收起，留言与答复表单回到工作台。
+  entry.current = 'workbench';
+  await page.tick();
+  assert.equal(page.node('channel-notice').hidden, true);
+  assert.equal(page.node('send').disabled, false);
+  assert.equal(timeline.querySelectorAll('form.answer').length, 1);
+  assert.doesNotMatch(timeline.textContent, /本事项尚未定稿/);
+});
+
 test('审批卡直接批准，派发待核对时沿同一决定重试，后续问题回到原审批卡', async () => {
   const sends = [];
   // 第一次点击后已有批准但派发待核对；再点一次沿同一决定核对为已派发。

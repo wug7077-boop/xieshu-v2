@@ -69,6 +69,9 @@ async function fixture(t) {
   const first = service.submitDraft({repository, issue, operationKey: 'draft', expectedVersion: null, draft},
     {role: 'agent', session});
   const id = first.threadId;
+  // 定稿回执经原会话确认后该事项沿全局入口开放：写入确认记录，观察者情报与工作台答复发生在 E 之后。
+  store.putCommunicationThread({...store.communicationThread(id),
+    finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
   const other = service.bind({repository, issue: issue + 1, session: otherSession});
   async function grant(role, scope = {}) {
     const {file} = grantAccess(store, {role, repository, api: listening.url, env, ...scope});

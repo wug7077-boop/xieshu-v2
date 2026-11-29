@@ -8,9 +8,11 @@
 |---|---|---|
 | 控制端沟通接口 | `npm run project -- communication serve`，独立进程，默认 `http://127.0.0.1:4330` | 按事项保存事件序列，核对绑定、当前入口与幂等，供各入口按游标补读。它与工作台宿主各自运行，宿主停用不影响它 |
 | 任务主会话 | 会话 Hook（[`bin/communication-hook.mjs`](../../bin/communication-hook.mjs)）和 `communication` 命令行 | 提交工单草稿、发消息、提出或撤回待答问题、读回答复和交付 |
-| 用户 | 工作台「任务对话」页，或任务主会话 | 查看进展、留言、答复待答问题；管控开启时在审批卡上批准调查 |
+| 用户 | 工作台「任务对话」页，或任务主会话 | 查看进展、留言、答复待答问题；管控开启时在审批卡上批准调查。工单在定稿确认或开工接入之前留在任务主会话办理 |
 
 一个事项一条对话（下称线程）。Issue 与它启动的交付任务共用一条线程，独立任务按任务 ID 各自绑定。每条线程只绑定一个任务主会话，一个任务主会话同一时间只承接一个事项的用户对话。普通消息与答复只形成沟通事实；合并等业务动作和批准仍走各自的业务入口，对话里可以引用已经形成的决定。调查审批是例外，见[调查审批卡](#调查审批卡)。
+
+入口分两层。全局管控是总开关，调查审批卡按它启用；每个事项另有自己的当前入口（下称事项入口）。工单线程在定稿回执经原会话确认或开工接入之前，普通留言和答复由原会话受理，见[工单的事项入口](#工单的事项入口)。
 
 ## 走通一次往返
 
@@ -43,7 +45,7 @@
    C grant "$REPO" --role agent --issue "$ISSUE" --session "$SESSION"
    ```
 
-   原主 Agent 与用户议定方向后，在原会话提交草稿。控制端在同一事务中绑定 Issue 与该会话并保存首版，用户无需另行确认。提交前的逐轮讨论留在原会话。下例的草稿可另附 `context`、`boundaries`、`examples`，条目 ID 可跨版本沿用。提交时的 `expectedVersion` 首次为 `null`，修订填已读到的当前版本。
+   原主 Agent 与用户议定方向后，在原会话提交草稿。控制端在同一事务中绑定 Issue 与该会话并保存首版，用户无需另行确认。提交前的逐轮讨论留在原会话；首版提交后到 E 定稿确认之前，用户仍在本会话留言和答复，工作台可以查看线程和办理调查审批卡，但拒绝该事项新增的留言和答复。下例的草稿可另附 `context`、`boundaries`、`examples`，条目 ID 可跨版本沿用。提交时的 `expectedVersion` 首次为 `null`，修订填已读到的当前版本。
 
    ```sh
    C submit-draft "$REPO" --issue "$ISSUE" --operation-key draft-1 <<'JSON'
@@ -63,7 +65,7 @@
 
    独立任务沿用操作端 `bind "$REPO" --task "$TASK" --session "$SESSION"`，再用相同事项授予 agent 角色。已有线程继续沿原绑定办理。workbench、reader 和 source 可只授权一个已绑定事项，在 grant 时提供 `--issue` 或 `--task`。省略事项则授权该仓库。一个工作台身份可多次获授不同仓库。工作台打开 `/xieshu/communication/`，浏览器与聊天均无须输入密钥。
 
-3. **用户留言或提议修改。** 默认在 4328 的「任务对话」选择仓库和 Issue。页面从已提交的草稿展示版本、已定事项和未决问题。管控开启时可在最新草稿的条目点「提议修改」，留言会带原草稿事件序号及条目 ID。关闭管控后可在原会话直接说明要改的内容。原主 Agent 改完可用 `submit-draft` 提交新版，并在 JSON 中以 `replyTo` 填原用户消息或答复的事件序号。页面和原会话均可沿该序号回读修改依据。
+3. **用户留言或提议修改。** 工单定稿确认或开工接入后，默认在 4328 的「任务对话」选择仓库和 Issue；此前的留言在原会话直接说明，页面提示本事项尚未定稿。页面从已提交的草稿展示版本、已定事项和未决问题。管控开启时可在最新草稿的条目点「提议修改」，留言会带原草稿事件序号及条目 ID。关闭管控后可在原会话直接说明要改的内容。原主 Agent 改完可用 `submit-draft` 提交新版，并在 JSON 中以 `replyTo` 填原用户消息或答复的事件序号。页面和原会话均可沿该序号回读修改依据。
 
 4. **主会话读回并确认。** SessionStart 和 UserPromptSubmit 读回未读事件。Stop 在工作台入口有未处理沟通时可发起一次续接。确认前中断，下一次运行仍会取回同一条答复。原主会话实际收到后按注入指引执行：
 
@@ -81,7 +83,7 @@
 
    `--kind` 取 `clarification`（自由文本答复）或 `choice`（2 至 12 个候选中选一）。`--target` 把问题固定到一条正式记录（`investigation-decision:<决定 ID>` 或 `issue-approval:<决定 ID>`）；记录在答复前失效时，请求以「目标已失效」关闭，过期答复不受理。工单定稿被新的批准取代即失效。调查决定与审批卡的状态同源：待批准的预览被新预览取代，或草稿重新保存、主题结项、需要重新澄清时失效；批准后仍可引用，直到被更新的批准取代。
 
-6. **用户在工作台答复。** 在「任务对话」的请求卡里选择或填写后提交。提交成功只表示**答复已保存**，卡片状态随后依次变为「任务主 Agent 已读」「已回传结果」。
+6. **用户在工作台答复。** 事项入口为工作台时，在「任务对话」的请求卡里选择或填写后提交；尚未定稿的工单按第 7 步在原会话答复。提交成功只表示**答复已保存**，卡片状态随后依次变为「任务主 Agent 已读」「已回传结果」。
 
 7. **或在主会话答复。** 关闭管控后，UserPromptSubmit 记录用户的可见消息。答复唯一匹配某个待答选择题的完整选项时直接记录到原请求。自由文本由主 Agent 核对实际意图并关联原请求，随后对收到的序号执行 ack。Stop 仅沿本轮已受理的用户输入归档可见回复。会话凭据目录内的私有轮次收据保存来源、操作键与事件序号。Orca 邮件、收件通知、派工信封及其产生的原生回复跳过归档。例行业务唤起原主会话时，适配器仍投递可信线程里此前已保存的用户事件，直到该会话显式确认。不同真实轮次的同文留言与回复分别归档。
 
@@ -135,9 +137,35 @@ npm run project -- flow-plugins enable workbench-control
 
 打开或关闭页面本身不切换管控模式。
 
+### 工单的事项入口
+
+工单线程的普通留言和答复按本事项的当前入口受理，线程全貌、按游标补读和决定回读同时返回 `channel`（全局管控）与 `entry`（事项入口）。调查审批卡只看 `channel`。
+
+| 工单线程 | `entry` |
+|---|---|
+| 已绑定原主会话，E 定稿回执经原会话确认之前，且尚未开工接入 | `main-agent`。用户在原会话留言和答复；工作台拒绝该事项新增的留言和答复 |
+| E 定稿回执经原会话确认之后，或已开工接入 | 与全局管控一致 |
+
+E 在原会话办理。原主 Agent 用 `issue-preview` 回读整版，用户在本会话确认后运行：
+
+```sh
+npm run project -- issue-preview <owner/repo> <Issue 编号>
+npm run project -- issue-approve <owner/repo> <Issue 编号> <审阅的预览版本> <决定 ID>
+```
+
+已安装启动器时用 `xieshu issue-preview <工单号>` 和 `xieshu issue-approve <工单号> <预览版本> <决定 ID>`。识别出原会话时，命令核对这份回执属于本事项、是当前生效的决定、与审阅的预览版本一致，且线程绑定的是本会话；通过后记下确认，返回 `conversation`：
+
+```json
+{"threadId": "<线程 ID>", "entry": "workbench", "workbench": "http://127.0.0.1:4328/xieshu/communication/?repository=<owner/repo>&thread=<线程 ID>"}
+```
+
+`workbench` 是直达该事项的「任务对话」链接，原会话把它交给用户，之后用户在那里留言和答复，回复仍由原会话读回、确认已读并回传结果。识别不出原会话的命令行批准照常定稿，不涉及任务对话，输出里没有 `conversation`。
+
+以下情形不切换，原会话继续受理：回执已被新的批准取代，审阅版本与决定不一致，或回执属于其他事项。回执不明时沿原决定 ID 重试，同一事项、会话绑定和决定只记一份确认，重试取回首次确认的时间。全局管控关闭时，E 之后仍在原会话答复。
+
 ## 调查审批卡
 
-工作台管控开启时，需求澄清的 `preview` 在所属任务的对话里生成一张审批卡（见[需求澄清指南](requirement-clarification.md#ab预览批准与派发)）。当前任务主会话已绑定的对话就是所属对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。会话尚未绑定对话时 `preview` 被拒，先执行「走通一次往返」第 2 步。
+工作台管控开启、主题已关联对话时，需求澄清的 `preview` 在所属任务的对话里生成一张审批卡（见[需求澄清指南](requirement-clarification.md#ab预览批准与派发)）。当前任务主会话已绑定的对话就是所属对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。主题尚未关联对话的调查没有审批卡：`preview` 返回 `approvalChannel: "main-agent"`，由主 Agent 在当前会话回读整版、用户确认后记录并派发，不需要先绑定对话。
 
 - 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。点「批准调查」即提交；要看整版草稿用卡上的「调查详情」，那个页面只读。
 - 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的校验同时登记批准、绑定会话的待办和操作键。沟通服务自动唤醒原会话，由它在调查预览固定的原生 Run 中派发。批准、等待绑定会话、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
@@ -374,7 +402,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `wrong-session`（403） | 当前会话不是该事项绑定的任务主 Agent。带会话身份的读取、提问、撤回、发消息和确认已读只属于绑定的会话 |
 | `scope-denied`（403） | 机器身份缺少该仓库、事项或操作的授权，核对凭据所属角色、范围和绑定的主会话 |
 | `role-required`（403） | 操作需要对应机器角色。检查控制端授权和原生会话 UUID |
-| `channel-changed`（409） | 提交来自已停用的入口，按提示改到当前入口 |
+| `channel-changed`（409） | 提交来自本事项当前不受理的入口：全局管控已切换，或工单尚未定稿确认、开工接入而仍由原会话受理。按提示改到当前入口 |
 | `request-not-open`（409） | 请求已答复或已关闭。同一操作键重试取回原回执；换内容须换新请求 |
 | `target-invalid`（409） | 请求固定的正式记录已变化，请求随之为关闭，答复未受理 |
 | `draft-version-changed`（409） | 当前草稿版本已变化，回读后基于当前版本修订 |
@@ -400,11 +428,11 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
-| 线程全貌 | `GET /threads/{thread}`。`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
-| 按游标补读 | `GET /threads/{thread}/events?after=<游标>` |
+| 线程全貌 | `GET /threads/{thread}`。`channel` 是全局管控，`entry` 是本事项入口；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
+| 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回 `channel` 与 `entry` |
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
-| 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>` |
+| 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>`，同时返回 `channel` 与 `entry` |
 | 派发与回读工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?, review?}`，用 `GET /threads/{thread}/delegations` 回读 |
 | Worker 报告收件与回读 | 原主会话用 `POST /threads/{thread}/worker-reports` 传 `{messageId?}` 补收，获授该事项的读者用 `GET /threads/{thread}/worker-reports?delegation=<操作 ID>` 回读 |
 | Worker 报告核收与通知 | 原主会话用 `POST /threads/{thread}/worker-reports/{sequence}/receipt` 传 `{note}`，用 `POST /threads/{thread}/worker-reports/{sequence}/notice` 创建对应的用户沟通事件 |

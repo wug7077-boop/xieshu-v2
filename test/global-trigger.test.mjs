@@ -6,6 +6,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { communicationService } from '../src/control/communication.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from '../src/control/global-trigger.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -112,6 +113,13 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   assert.deepEqual(JSON.parse(active.stdout).map(row => row.project.profile.repository), [profile.repository]);
 
   store.putFlowPlugin({id: 'requirement-clarification', scope: 'repository:example/target', enabled: true});
+  // A 显式启动沿启动器入口：识别出运行时的 Orca 会话并关联主题，返回角色与当前主题。
+  const SESSION = '11111111-1111-4111-8111-111111111111';
+  const inSession = (...args) => spawnSync('xieshu', args, {cwd, env: {...env, ORCA_AGENT_SESSION_ID: SESSION}, encoding: 'utf8'});
+  const started = inSession('clarification', 'start', 'test-topic');
+  assert.equal(started.status, 0, started.stderr);
+  const {topic, role, sessionId, resumed} = JSON.parse(started.stdout);
+  assert.deepEqual({topic, role, sessionId, resumed}, {topic: 'test-topic', role: '协枢主 Agent · 需求澄清', sessionId: SESSION, resumed: false});
   const clarified = run('clarification', 'open', 'test-topic');
   assert.equal(clarified.status, 0, clarified.stderr);
   assert.equal(JSON.parse(clarified.stdout).topic, 'test-topic');
@@ -122,6 +130,23 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   const preview = run('issue-preview', '97');
   assert.equal(preview.status, 0, preview.stderr);
   assert.equal(JSON.parse(preview.stdout).issue, 97);
+  // E 沿启动器入口在绑定的原会话里定稿：回执经核对后事项入口切到工作台，返回直达链接；
+  // 识别不出原生会话的命令行回读照常办理，不涉及任务对话。
+  const {threadId} = communicationService(store).bind({repository: 'Example/Target', issue: 97, session: SESSION});
+  const {card: {revision}} = JSON.parse(preview.stdout);
+  const approved = inSession('issue-approve', '97', revision, 'route-approve-97');
+  assert.equal(approved.status, 0, approved.stderr);
+  const receipt = JSON.parse(approved.stdout);
+  assert.equal(receipt.decisionId, 'route-approve-97');
+  const conversation = {threadId, entry: 'workbench',
+    workbench: 'http://127.0.0.1:4328/xieshu/communication/?repository=example%2Ftarget&thread=' + threadId};
+  assert.deepEqual(receipt.conversation, conversation);
+  const readback = inSession('issue-readback', '97');
+  assert.equal(readback.status, 0, readback.stderr);
+  assert.deepEqual([JSON.parse(readback.stdout).revision, JSON.parse(readback.stdout).conversation], [revision, conversation]);
+  const anonymous = run('issue-readback', '97');
+  assert.equal(anonymous.status, 0, anonymous.stderr);
+  assert.equal('conversation' in JSON.parse(anonymous.stdout), false);
 
   const task = run('task', '97');
   assert.equal(task.status, 1);

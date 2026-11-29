@@ -5,11 +5,17 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { approveIssue, assertApprovedIssueCard, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const repo = 'example/target';
 const issue = 17;
+const anyIssue = async (repository, endpoint) => ({number: Number(endpoint.split('/')[1]), state: 'open', title: 'Fixed plan',
+  html_url: `https://github.com/${repository}/issues/${Number(endpoint.split('/')[1])}`,
+  body: '## 目标\nExport\n## 范围\nExporter\n## 验收条件\n- AC1: export keeps title'});
 
 function issueRequest({title = 'Fixed plan', acceptance = 'AC1: export keeps title'} = {}) {
   return async (repository, endpoint) => {
@@ -118,6 +124,68 @@ test('a slow old GitHub observation loses CAS to a newer approval', async t => {
   resume.resolve();
   await assert.rejects(stale, /已有更新的批准决定/);
   assert.equal((await readIssueApproval(repo, issue, {filename})).decisionId, 'fast-new');
+});
+
+test('the issue conversation moves to the workbench only when its bound session confirms the current receipt of that issue', async t => {
+  const filename = await fixture(t);
+  const session = '11111111-1111-4111-8111-111111111111';
+  const outsider = '22222222-2222-4222-8222-222222222222';
+  const threadId = issueTaskId(repo, issue);
+  let clock = 0;
+  const now = () => `2026-11-28T00:00:${String(++clock).padStart(2, '0')}.000Z`;
+  const inStore = (work, options) => {
+    const store = openProjectStore(filename, options);
+    try { return work(store); } finally { store.close(); }
+  };
+  inStore(store => {
+    store.put({profile: {repository: repo}, state: 'active'});
+    store.putCommunicationThread({threadId, repository: repo, issue, task: null, sessionId: session, boundAt: now(), readSequence: 0});
+  });
+  const entry = () => inStore(store => communicationService(store).view(threadId).entry, {readOnly: true});
+  const finalization = () => inStore(store => store.communicationThread(threadId).finalization, {readOnly: true});
+  const workbench = `http://127.0.0.1:4328/xieshu/communication/?repository=example%2Ftarget&thread=${threadId}`;
+  const current = issueRequest();
+  const {card} = await previewIssue(repo, issue, {request: current});
+
+  // 定稿失败和版本漂移没有回执：事项继续由原会话受理。
+  await assert.rejects(approveIssue(repo, issue, card.revision, 'failed', {filename, session, now,
+    request: async () => { throw new Error('remote unavailable'); }}), /remote unavailable/);
+  await assert.rejects(approveIssue(repo, issue, '0'.repeat(64), 'drifted', {filename, request: current, session, now}), /工单版本已变化/);
+  assert.deepEqual([await readIssueApproval(repo, issue, {filename, session}), finalization(), await entry()], [null, undefined, 'main-agent']);
+  // 维护者命令行、别的会话和其他事项的回执都不带原会话的确认。
+  const cli = await approveIssue(repo, issue, card.revision, 'from-cli', {filename, request: current, now});
+  const other = await approveIssue(repo, issue, card.revision, 'other-session', {filename, request: current, session: outsider, now});
+  const foreign = await approveIssue(repo, issue + 1, card.revision, 'another-issue', {filename, request: anyIssue, session, now});
+  for (const receipt of [cli, other, foreign]) assert.equal('conversation' in receipt, false);
+  assert.deepEqual([finalization(), await entry()], [undefined, 'main-agent']);
+  assert.equal('conversation' in await readIssueApproval(repo, issue, {filename}), false);
+  assert.deepEqual((await readIssueApproval(repo, issue, {filename, session})).conversation, {threadId, entry: 'main-agent', workbench: null});
+
+  // 原会话确认本事项当前生效、与审阅版本一致的回执：入口切到工作台并返回直达链接；同键重试取回同一回执和首次确认的时间。
+  const confirmed = await approveIssue(repo, issue, card.revision, 'confirmed', {filename, request: current, session, now});
+  assert.deepEqual(confirmed.conversation, {threadId, entry: 'workbench', workbench});
+  const first = finalization();
+  assert.deepEqual([first.decisionId, first.revision, typeof first.at, await entry()], ['confirmed', card.revision, 'string', 'workbench']);
+  assert.deepEqual(await approveIssue(repo, issue, card.revision, 'confirmed', {filename, session, now,
+    request: async () => { throw new Error('retry must not reread GitHub'); }}), confirmed);
+  assert.equal(finalization().at, first.at);
+  assert.deepEqual((await readIssueApproval(repo, issue, {filename, session})).conversation, confirmed.conversation);
+
+  // 关闭全局管控：回执照样确认，事项仍在原会话答复；重新开启后沿已确认的回执切到工作台。
+  const changed = issueRequest({acceptance: 'AC1: export keeps metadata'});
+  const next = (await previewIssue(repo, issue, {request: changed})).card;
+  await setFlowPluginEnabled('workbench-control', false, {filename});
+  const quiet = await approveIssue(repo, issue, next.revision, 'quiet', {filename, request: changed, session, now});
+  assert.deepEqual(quiet.conversation, {threadId, entry: 'main-agent', workbench: null});
+  assert.deepEqual([await entry(), finalization().decisionId], ['main-agent', 'quiet']);
+  await setFlowPluginEnabled('workbench-control', true, {filename});
+  assert.deepEqual([await entry(), (await readIssueApproval(repo, issue, {filename, session})).conversation], ['workbench', confirmed.conversation]);
+  // 已被新决定取代的旧决定：重试只取回原回执并如实报告事项当前的入口，不改最近确认的记录。
+  const lastConfirmation = finalization();
+  await approveIssue(repo, issue, next.revision, 'maintainer', {filename, request: changed, now});
+  const superseded = await approveIssue(repo, issue, next.revision, 'quiet', {filename, session, now});
+  assert.deepEqual([superseded.decisionId, superseded.conversation, finalization()],
+    ['quiet', {threadId, entry: 'workbench', workbench}, lastConfirmation]);
 });
 
 test('reservation-lock check reports revisions, field-level changes, and recovery commands', async t => {
