@@ -60,7 +60,7 @@ async function fixture(t, {enableHooks = false} = {}) {
     await git(root, 'worktree', 'add', '-b', branch, target, base);
     const worktree = {repoId: repo.id, projectId: 'github:' + REPOSITORY, id: repo.id + '::' + target,
       path: target, branch: 'refs/heads/' + branch, identity: {key: 'wt2:' + name}, linkedIssue: issue,
-      parentWorktreeId: parent, comment, head: base};
+      parentWorktreeId: parent, comment, head: base, displayName: name};
     trees.push(worktree);
     return worktree;
   };
@@ -98,6 +98,11 @@ async function fixture(t, {enableHooks = false} = {}) {
       case 'repo list': return reply({repos: [repo]});
       case 'worktree list': return reply({worktrees: trees});
       case 'worktree show': return reply({worktree: lookup(option('--worktree'))});
+      case 'worktree set': {
+        const worktree = lookup(option('--worktree'));
+        worktree.displayName = option('--display-name');
+        return reply({worktree});
+      }
       case 'worktree create': {
         const parent = lookup(option('--parent-worktree'));
         const worktree = await createTree({name: option('--name'), branch: option('--branch'), base: option('--base-branch'),
@@ -218,6 +223,10 @@ test('AC1/AC2: original Issue owns the delegation and lost tree or dispatch rece
   assert.deepEqual(assigned.scope, {kind: 'test', objective: worker.objective, paths: worker.paths, baseSha: f.baseSha});
   assert.equal((await f.main.delegations(f.id)).delegations.length, 1);
   assert.equal((await f.other.delegations(f.otherId)).delegations.length, 0);
+  // 建树回执丢失后找回的既有树：续办沿原校验不改名，只按 Orca 现值记为待补。
+  const [recovered] = f.store.worktreeNames();
+  assert.deepEqual([f.state.creates[0].displayName, recovered.state, recovered.reason, recovered.plannedName, recovered.operationKey],
+    [f.id + '-' + assigned.operationId, 'pending', 'not-applied', '#1 Worker 测试', f.id + '-' + assigned.operationId]);
   await fails(f.other.delegations(f.id), 'scope-denied');
   await fails(f.other.delegate(f.id, worker), 'scope-denied');
   await fails(f.user.delegate(f.id, worker), 'scope-denied');
@@ -237,6 +246,24 @@ test('AC2/AC3: competing submissions share one operation and scope or target dri
   await fails(f.main.delegate(f.id, {...worker, key: 'other-task'}), 'delegation-not-authorized');
   assert.equal(f.state.starts.length, 1);
   assert.equal(f.state.creates.length, 1);
+  // AC1：新建的 Worker 树显示工单与本次委托的角色，并按原身份和操作键留下命名记录。
+  const key = f.id + '-' + results[0].operationId;
+  assert.deepEqual([f.state.creates[0].displayName, f.state.creates[0].comment], ['#1 Worker 测试', 'xieshu-issue-delegation ' + key]);
+  const [named] = f.store.worktreeNames();
+  assert.deepEqual([named.state, named.reason, named.plannedName, named.operationKey, named.role, named.issue, named.parentId, named.parentName, named.attempts],
+    ['confirmed', 'orca-readback', '#1 Worker 测试', key, 'Worker 测试', 1, f.trees[0].identity.key, f.id, 1]);
+});
+
+test('#123 AC2: 停用命名开关后新建的 Worker 树保留初始名称，续办只按现值记录', async t => {
+  const f = await fixture(t);
+  await setFlowPluginEnabled('orca-issue-display-name', false, {filename: f.filename});
+  const assigned = await f.main.delegate(f.id, worker);
+  assert.equal(assigned.status, 'assigned');
+  assert.equal(f.state.creates[0].displayName, f.id + '-' + assigned.operationId);
+  assert.deepEqual(f.store.worktreeNames().map(({state, reason}) => [state, reason]), [['skipped', 'plugin-disabled']]);
+  assert.equal((await f.main.delegate(f.id, worker)).status, 'assigned');
+  assert.equal(f.state.creates[0].displayName, f.id + '-' + assigned.operationId);
+  assert.deepEqual(f.store.worktreeNames().map(({state, reason}) => [state, reason]), [['skipped', 'plugin-disabled']]);
 });
 
 test('AC4/AC5: the current entry records the single choice, then a new double decision adds only B', async t => {
@@ -288,6 +315,10 @@ test('AC4/AC5: the current entry records the single choice, then a new double de
   assert.equal(f.state.starts.length, 2);
   assert.ok(f.state.starts.every(item => item.brief.includes('> AC1 核对固定基线\n> AC2 回报测试证据')));
   assert.equal(f.state.creates.length, 2);
+  // 候选 A/B 来自登记的委托槽位：新一轮只建 B，A 沿用原树与原显示名。
+  assert.deepEqual(f.state.creates.map(tree => tree.displayName), ['#1 Worker 派工 · 候选 A', '#1 Worker 派工 · 候选 B']);
+  assert.deepEqual(f.store.worktreeNames().map(({state, reason, slot, role}) => [state, reason, slot, role]),
+    [['confirmed', 'orca-readback', 'A', 'Worker 派工 · 候选 A'], ['confirmed', 'orca-readback', 'B', 'Worker 派工 · 候选 B']]);
 });
 
 test('AC4: already confirmed double uses the original user event, with no Worker when the extension is absent', async t => {

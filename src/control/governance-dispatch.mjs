@@ -130,13 +130,16 @@ export async function readGovernanceDispatch(repository,planId,{filename,address
   },address);
 }
 
-export async function runGovernanceWorker({filename,activities=governanceActivities(),address=runtime().address}={}) {
+export async function runGovernanceWorker({filename,activities,address=runtime().address}={}) {
   filename ??= await projectStorePath();
+  // 未注入 Activity 时打开登记库：治理树的命名结果按原工作树身份落库。
+  const store = activities ? null : openProjectStore(filename);
   const {NativeConnection,Worker} = await import('@temporalio/worker');
   const connection = await NativeConnection.connect({address});
   try {
-    const worker = await Worker.create({connection,taskQueue:governanceTaskQueue(filename),activities,
+    const worker = await Worker.create({connection,taskQueue:governanceTaskQueue(filename),
+      activities:activities ?? governanceActivities({store}),
       workflowsPath:fileURLToPath(new URL('../engine/document-governance.ts',import.meta.url))});
     await worker.run();
-  } finally {await connection.close();}
+  } finally {await connection.close(); store?.close();}
 }

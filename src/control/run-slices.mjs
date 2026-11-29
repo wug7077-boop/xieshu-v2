@@ -17,6 +17,7 @@ import { readIssueForIntake } from './issue-admission.mjs';
 import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { readProject } from './read-project.mjs';
+import { noteWorktreeBindings } from './worktree-naming.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -115,6 +116,9 @@ export async function runSlices(args, {issue} = {}) {
       throw new Error('原父任务的计划、项目或工作树绑定不同');
     }
     if (existing) await admit();
+    // 切片沿用既有工作树：只记绑定，不改显示名；记录失败不影响任务。
+    await noteWorktreeBindings(configured.request.slices.map(slice => ({ repository: configured.request.repository,
+      identity: slice.workspaceIdentity, kind: 'slice', operationKey: slice.operationId, label: `切片 ${slice.id} · ${workflowId}` })));
     console.log(JSON.stringify({workflowId, runId, repository: configured.request.repository, taskQueue,
       ...(issue !== undefined && {issue, issueRevision: configured.request.issueRevision})}));
     if ((await handle.describe()).status.name !== 'RUNNING') {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -44,6 +45,9 @@ const usage = `项目管理
   npm run project -- path-policy <owner/repo> [<policy.json>|off]
   npm run project -- gate-context <owner/repo>
   npm run project -- git-hooks status|install|uninstall <owner/repo>
+  npm run project -- worktree-inventory
+  npm run project -- worktree-name backfill [--apply]
+  npm run project -- worktree-name retry <工作树 identity>
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
@@ -64,7 +68,7 @@ const {positionals, values} = communication ? {positionals: [], values: {}} : pa
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
-  'plan-id': {type: 'string'},
+  'plan-id': {type: 'string'}, apply: {type: 'boolean'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -103,6 +107,12 @@ async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks).toString('utf8');
+}
+
+// 盘点与补名都经登记库读取；没有登记库时只盘点 Orca，不新建登记库。
+async function worktreeRegistry({readOnly = true} = {}) {
+  const filename = await projectStorePath();
+  return readOnly ? existsSync(filename) ? openProjectStore(filename, {readOnly: true}) : null : openProjectStore(filename);
 }
 
 async function doctor(project, repository, filename) {
@@ -275,6 +285,30 @@ try {
       print(await listFlowPlugins({ repository: values.repository }));
     } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {
       print(await setFlowPluginEnabled(third, target === 'enable', { repository: values.repository }));
+    } else throw new Error(usage);
+  }
+  else if (action === 'worktree-inventory') {
+    if (positionals.length !== 1 || values.apply) throw new Error(usage);
+    const {readWorktreeInventory} = await import('../src/control/worktree-inventory.mjs');
+    const store = await worktreeRegistry();
+    try { print(await readWorktreeInventory({store})); }
+    // 工作台回读这条消息：Orca 命令失败时不带回命令行细节，只说明读不到 Orca 环境。
+    catch (error) { throw error.cmd ? new Error('读取 Orca 环境失败，请核对 Orca 是否可用') : error; }
+    finally { store?.close(); }
+  }
+  else if (action === 'worktree-name') {
+    const {applyWorktreeBackfill, planWorktreeBackfill, readWorktreeInventory, retryWorktreeName} =
+      await import('../src/control/worktree-inventory.mjs');
+    if (target === 'backfill' && positionals.length === 2) {
+      const store = await worktreeRegistry({readOnly: !values.apply});
+      try {
+        const inventory = await readWorktreeInventory({store});
+        const plan = planWorktreeBackfill(inventory);
+        print(values.apply ? {...plan, results: await applyWorktreeBackfill(store, plan, inventory)} : plan);
+      } finally { store?.close(); }
+    } else if (target === 'retry' && third && positionals.length === 3 && !values.apply) {
+      const store = await worktreeRegistry({readOnly: false});
+      try { print(await retryWorktreeName(store, third)); } finally { store.close(); }
     } else throw new Error(usage);
   }
   else if (action === 'repositories') {

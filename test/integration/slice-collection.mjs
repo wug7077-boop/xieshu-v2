@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
 import { git } from './publication-fixture.mjs';
+import { openProjectStore } from '../../src/control/project-store.mjs';
 
 const output = path.resolve(process.argv[2] ?? 'slice-collection-evidence');
 await mkdir(output);
@@ -203,8 +204,12 @@ async function run() {
   connection = await Connection.connect({address, connectTimeout: '25s'});
   const client = new Client({connection});
   if (qaAddress) assert.deepEqual(await executions(client), [], 'Browser QA must use an empty Temporal dev server');
+  // 试验自带登记库：既有树的绑定经真实 CLI 路径落库，也不会写到操作员的登记库。
+  const registry = path.join(root, 'registry.sqlite');
+  openProjectStore(registry).close();
   const env = {...process.env, TEMPORAL_ADDRESS: address, ORCA_CLI_COMMAND: shim, SLICE_TRIAL_DIR: root,
     ...(issue !== undefined && {PATH: path.join(root, 'issue-bin') + path.delimiter + process.env.PATH}),
+    XIESHU_PROJECT_STATE: registry,
     XIESHU_STATE_DIR: path.join(root, 'state'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'};
   if (hooksTrial) {
     // 源仓先安装项目级 Git 钩子。产品按会话的 ORCA_CLI_COMMAND 解析源仓：
@@ -537,6 +542,13 @@ async function run() {
   const order = Object.values(points).map(Number);
   assert.deepEqual(order, order.toSorted((a, b) => a - b));
   await evidence('history.json', history);
+  // 既有树用于切片时只记绑定、不改显示名：两棵切片树各有一条经真实 CLI 路径写入的绑定。
+  // 这份夹具也用于没有绑定记录的旧修订：有读取接口时才断言。
+  const namingStore = openProjectStore(registry, {readOnly: true});
+  if (namingStore.worktreeBindings) {
+    assert.deepEqual(namingStore.worktreeBindings(repository).map(({identity, kind, label}) => [identity, kind, label]).toSorted(),
+      slices.map((slice, index) => [trees[index].identity.key, 'slice', `切片 ${slice.id} · ${workflowId}`]).toSorted());
+  }
   const report = {...common, status: 'passed', runId, beforeRestart, afterRestart, result, points, launchCounts, executions: workflows,
     ...(hooksTrial && {projectGitHooks: 'installed'})};
   await measureOptionalPublication(report, history);

@@ -432,12 +432,11 @@ async function trial() {
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
   await writeFile(profile, JSON.stringify(profileValue));
+  // 试验自带登记库：显示名的命名结果经真实 CLI 路径落库，也不会写到操作员的登记库。
   const registry = path.join(root, 'managed.sqlite');
-  if (managed) {
-    const store = openProjectStore(registry);
-    try { store.put({profile: profileValue, state: 'active', repositoryId: 17, workflowBlob: 'fixture-ci', onboardPlan: 'fixture-onboard'}); }
-    finally { store.close(); }
-  }
+  const store = openProjectStore(registry);
+  try { if (managed) store.put({profile: profileValue, state: 'active', repositoryId: 17, workflowBlob: 'fixture-ci', onboardPlan: 'fixture-onboard'}); }
+  finally { store.close(); }
   await Promise.all(['gh', 'orca', 'git'].map(async name => {
     const file = path.join(bin, name);
     await copyFile(new URL('./issue-intake-transport.mjs', import.meta.url), file);
@@ -460,7 +459,7 @@ async function trial() {
     TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim(),
     XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
     XIESHU_COMMUNICATION_API: 'http://127.0.0.1:4330',
-    ...(managed && {XIESHU_PROJECT_STATE: registry}) };
+    XIESHU_PROJECT_STATE: registry };
   const launch = (issue, log) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile], { cwd: control, env }, log);
   async function project(log, ...args) {
     const process = start('npm', ['run', '--silent', 'project', '--', ...args], {cwd: control, env}, log);
@@ -691,6 +690,25 @@ async function trial() {
     assert.deepEqual(renames, [{action: 'set-display-name', identity: input.workspaceIdentity,
       displayName: '#17 Verify existing issue binding', rejected: rejectRename}]);
     assert.equal(ref.worktree.displayName, rejectRename ? child.id : '#17 Verify existing issue binding');
+    // 这份夹具也用于不记录命名结果的旧修订：有读取接口时才核对。
+    // 命名结果经真实 CLI 落库：开工那次尝试的结果先记下，之后的续办只回读，尝试次数不随续办增加。
+    const namingStore = openProjectStore(registry, {readOnly: true});
+    if (namingStore.worktreeName) {
+      const naming = namingStore.worktreeName(repository, input.workspaceIdentity);
+      assert.deepEqual([naming?.identity, naming?.state, naming?.plannedName, naming?.attempts],
+        [input.workspaceIdentity, rejectRename ? 'pending' : 'confirmed', '#17 Verify existing issue binding', 1]);
+      // 续办回读仍是初始名称时沿用原因：被拒绝的记录不被改写成「尚未应用」。
+      if (rejectRename) assert.equal(naming.reason, 'orca-rejected');
+      // Worker 树同样落库：这份替身只接受交付树的显示名，Worker 树的命名被拒绝时记下待补原因，派工照常完成；
+      // 记录带工单、父树和已确认的角色、槽位与轮次。
+      const workers = namingStore.worktreeNames(repository).filter(row => row.source === 'delegation');
+      assert.equal(workers.length > 0, Boolean(dualTrial || reviewTrial));
+      for (const row of workers) {
+        assert.deepEqual([row.state, row.reason, row.attempts, row.issue, row.parentId, row.plannedName],
+          ['pending', 'orca-rejected', 1, 17, input.workspaceIdentity, '#17 ' + row.role]);
+        assert.ok(row.slot === null ? row.round === null : row.plannedName.endsWith('候选 ' + row.slot) && row.round);
+      }
+    }
   }
   assert.equal(ledger.filter(row => row.action === 'git-push').length, 1);
   assert.deepEqual(ledger.filter(row => row.action === 'create-pr'), [{ action: 'create-pr', pr: 37, sha: candidateSha, closes: ['Closes #17'] }]);

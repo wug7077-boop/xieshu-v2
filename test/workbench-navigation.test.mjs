@@ -24,6 +24,7 @@ const defaultPages = [
   '/xieshu/experiments/deliveries',
   '/xieshu/flow-plugins/',
   '/xieshu/flow-plugins/investigations',
+  '/xieshu/flow-plugins/worktrees',
   '/xieshu/ci/',
   '/xieshu/communication/',
   '/xieshu/observer/',
