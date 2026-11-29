@@ -1,6 +1,6 @@
 // TEMPORAL_CLI=/path/to/temporal node test/integration/gate-publication-history.mjs <新的证据目录>
 // 用真实的 Temporal 开发服务器核对发布证据的回读：合成 Workflow 调度与生产同名的活动，再经生产的读取器与健康探针回读。
-// 只使用临时数据库、本机回环地址和临时 Git 夹具，不接触真实登记、远程仓库或现有交付 Run。
+// 只使用临时数据库、本机回环地址和登记快照替身，不接触真实登记、远程仓库、Git 仓库或现有交付 Run。
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -19,15 +19,12 @@ import { bindPathPolicy, parsePathPolicy } from '../../src/domain/path-policy.mj
 import { projectDigest } from '../../src/domain/project.mjs';
 import { readPublication } from '../../src/control/gate-publication-evidence.mjs';
 import sensitivePath from '../../src/control/gate-providers/sensitive-path.mjs';
-import { precommitGate } from '../../src/control/precommit-gate.mjs';
-import { openFixture, precommitSmoke, smokeGit } from '../../src/control/precommit-smoke.mjs';
 
 const cli = process.env.TEMPORAL_CLI;
 const output = process.argv[2];
 if (!cli || !output) throw new Error('用法: TEMPORAL_CLI=/path/to/temporal node test/integration/gate-publication-history.mjs <新的证据目录>');
 await mkdir(output, {recursive: true});
 const exec = promisify(execFile);
-const run = async (program, args, cwd) => (await exec(program, args, {cwd})).stdout.replace(/\n$/, '');
 const checks = [];
 const check = (name, detail) => { checks.push({name, detail}); console.log('通过 ' + name + '：' + detail); };
 const began = Date.now();
@@ -102,79 +99,67 @@ try {
   };
   const recorded = event => Date.parse(event.at) >= began;
 
-  const trees = await precommitSmoke('init');
-  try {
-    const {target, expectedCommon} = await openFixture(trees.root);
-    const options = {target, expectedCommon, policy};
-    const context = {
-      registration: {profile, onboardPlan: 'plan'},
-      tree: {...tree, path: target},
-      resource: {}, run, readOperation: () => ({type: 'issueTaskIntake', onboardPlan: 'plan', managed: {pathPolicy: policy}}),
-      address: connectionOptions.address,
-    };
-    const health = async () => sensitivePath.health(context);
-    const notStarted = '原工单登记 Run 尚不存在';
-    // hook 未安装：确定状态不被尚不存在的 Run 覆盖。
-    const uninstalled = await health();
-    assert.equal(uninstalled.status, 'uninstalled');
-    assert.equal(uninstalled.evidence.publication.detail, notStarted);
-    check('hook 未安装时读不到 Run 也呈现未安装', uninstalled.detail);
+  const context = {
+    registration: {profile, onboardPlan: 'plan'},
+    tree,
+    address: connectionOptions.address,
+    // 登记快照的只读替身：普通工单树带开工时固定的路径策略，其他工作树读不到登记。
+    readOperation: () => ({type: 'issueTaskIntake', onboardPlan: 'plan', managed: {pathPolicy: policy}}),
+  };
+  const health = async (overrides) => sensitivePath.health({...context, ...overrides});
+  const notStarted = '原工单登记 Run 尚不存在';
+  // 敏感路径门禁只在发布前执行：原登记 Run 尚不存在时停在待验证，与源仓是否安装 Git 钩子无关。
+  const pending = await health();
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.evidence.publication.detail, notStarted);
+  check('原工单登记 Run 尚不存在时停在待验证', pending.evidence.publication.detail);
 
-    await precommitGate('enable', options, smokeGit);
-    const enabled = await health();
-    assert.equal(enabled.status, 'pending');
-    assert.equal(enabled.evidence.publication.detail, notStarted);
-    check('hook 已启用而原交付 Run 尚不存在时停在待验证', enabled.evidence.publication.detail);
+  // 不是普通工单树的工作树读不到登记时固定的路径策略：诊断不替它给出结论。
+  const otherTree = await health({tree: {...tree, branch: 'refs/heads/xieshu/' + taskId + '/slice-1'}});
+  assert.equal(otherTree.status, 'unavailable');
+  assert.match(otherTree.detail, /不是带路径快照的普通工单工作树/);
+  check('非普通工单树读不到路径策略时呈现不可用', otherTree.detail);
 
-    // 原登记启动唯一绑定的子 Run，先阻断再放行。
-    const blockedSha = 'c'.repeat(40);
-    const passedSha = 'd'.repeat(40);
-    await runToEnd('issueTaskIntake', parentId, {...input, sha: blockedSha, repairedSha: passedSha, mode: 'blocked'});
-    const original = await evidence();
-    assert.equal(original.status, 'verified');
-    assert.deepEqual(original.events.map(({outcome, sha}) => [outcome, sha]), [['blocked', blockedSha], ['passed', passedSha]]);
-    assert.deepEqual(original.events[0].violations, violations);
-    assert.equal(original.events[0].version, policy.version);
-    assert.ok(original.events.every(recorded));
-    const current = await health();
-    assert.equal(current.status, 'pending');
-    assert.deepEqual(current.stages, {commit: 'pending', publish: 'healthy'});
-    const rawHistory = await client.workflow.getHandle(taskId, original.runId).fetchHistory();
-    await save('history-original.json', JSON.parse(historyToJSON(rawHistory)).events);
-    check('同一原交付 Run 保留早期拦截与最终放行，本地仍待验证', original.runId);
+  // 原登记启动唯一绑定的子 Run，先阻断再放行。
+  const blockedSha = 'c'.repeat(40);
+  const passedSha = 'd'.repeat(40);
+  await runToEnd('issueTaskIntake', parentId, {...input, sha: blockedSha, repairedSha: passedSha, mode: 'blocked'});
+  const original = await evidence();
+  assert.equal(original.status, 'verified');
+  assert.deepEqual(original.events.map(({outcome, sha}) => [outcome, sha]), [['blocked', blockedSha], ['passed', passedSha]]);
+  assert.deepEqual(original.events[0].violations, violations);
+  assert.equal(original.events[0].version, policy.version);
+  assert.ok(original.events.every(recorded));
+  const current = await health();
+  assert.equal(current.status, 'healthy');
+  assert.equal(current.evidence.policyVersion, policy.version);
+  assert.equal(current.evidence.taskId, taskId);
+  assert.equal(current.evidence.publication.status, 'verified');
+  assert.deepEqual(current.evidence.publication.events, original.events);
+  const rawHistory = await client.workflow.getHandle(taskId, original.runId).fetchHistory();
+  await save('history-original.json', JSON.parse(historyToJSON(rawHistory)).events);
+  check('同一原交付 Run 保留早期拦截与最终放行，发布前门禁判定为健康', original.runId);
 
-    // 同一 Workflow ID 的无关新 Run 不能覆盖原登记的子 Run。
-    await runToEnd('autoSinglePr', taskId, {...input, sha: 'e'.repeat(40), mode: 'passed'});
-    assert.deepEqual(await evidence(), original);
-    check('同 ID 的新 Run 无法替代原登记绑定的 Run', original.runId);
+  // 同一 Workflow ID 的无关新 Run 不能覆盖原登记绑定的子 Run。
+  await runToEnd('autoSinglePr', taskId, {...input, sha: 'e'.repeat(40), mode: 'passed'});
+  assert.deepEqual(await evidence(), original);
+  check('同 ID 的新 Run 无法替代原登记绑定的 Run', original.runId);
 
-    // Run 启动时固定的摘要与登记快照不同：不能作为当前版本的执行证据。
-    const otherPolicy = bindPathPolicy(repository, taskId, parsePathPolicy(repository, {rules: []}));
-    const other = await evidence({policy: otherPolicy});
-    assert.equal(other.status, 'invalid');
-    assert.deepEqual(other.events, []);
-    assert.equal((await evidence({tree: {...tree, identity: {key: 'wt2:local:other'}}})).status, 'invalid');
-    check('Run 固定的路径门禁摘要与登记快照不同时不计入证据', other.detail);
+  // Run 启动时固定的摘要与登记快照不同：不能作为当前版本的执行证据。
+  const otherPolicy = bindPathPolicy(repository, taskId, parsePathPolicy(repository, {rules: []}));
+  const other = await evidence({policy: otherPolicy});
+  assert.equal(other.status, 'invalid');
+  assert.deepEqual(other.events, []);
+  assert.equal((await evidence({tree: {...tree, identity: {key: 'wt2:local:other'}}})).status, 'invalid');
+  check('Run 固定的路径门禁摘要与登记快照不同时不计入证据', other.detail);
 
-    // 发布证据不能代替安装状态：卸载后同一份历史不再构成已验证生效。
-    await precommitGate('uninstall', options, smokeGit);
-    const removed = await health();
-    assert.equal(removed.status, 'uninstalled');
-    assert.deepEqual(removed.stages, {commit: 'uninstalled', publish: 'healthy'});
-    assert.equal(removed.evidence.publication.status, 'verified');
-    check('卸载 hook 后保留发布证据，但不再构成已验证生效', removed.detail);
-
-    // 连接不上 Temporal：hook 已启用却读不到历史，呈现未知。
-    await precommitGate('enable', options, smokeGit);
-    server.kill('SIGTERM');
-    await stopped;
-    const offline = await health();
-    assert.equal(offline.status, 'unknown');
-    assert.match(offline.evidence.publication.detail, /无法读取原 Temporal 发布证据/);
-    check('连接不上 Temporal 时呈现未知', offline.evidence.publication.detail);
-  } finally {
-    await rm(trees.root, {recursive: true, force: true});
-  }
+  // 连接不上 Temporal：读不到历史，呈现未知而不是健康。
+  server.kill('SIGTERM');
+  await stopped;
+  const offline = await health();
+  assert.equal(offline.status, 'unknown');
+  assert.match(offline.evidence.publication.detail, /无法读取原 Temporal 发布证据/);
+  check('连接不上 Temporal 时呈现未知', offline.evidence.publication.detail);
 } catch (error) {
   state = 'failed';
   checks.push({name: '脚本失败', detail: error.stack ?? String(error)});

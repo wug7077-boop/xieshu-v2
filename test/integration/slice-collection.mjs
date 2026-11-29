@@ -1,6 +1,6 @@
 // TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs <new-evidence-directory>
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
 import { git } from './publication-fixture.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -21,8 +23,8 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-slice-trial-'));
 const repository = 'example/slices-trial';
 const issue = process.env.XIESHU_ISSUE_SLICE_TRIAL === '1' ? 17 : undefined;
 const checksAdmission = issue !== undefined && process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
-// 源仓开启工作树私有配置后，切片派工自动挂载受管工作树钩子。
-const hooksTrial = process.env.XIESHU_WORKTREE_HOOKS_TRIAL === '1';
+// 源仓安装项目级 Git 钩子后，切片派工登记 claim 时写入任务绑定，越界提交由源仓里的钩子阻断。
+const hooksTrial = process.env.XIESHU_PROJECT_HOOKS_TRIAL === '1';
 const planCommit = '1'.repeat(40);
 const planBlob = '2'.repeat(40);
 const planUrl = 'https://github.com/' + repository + '/blob/' + planCommit + '/docs/plan.md';
@@ -37,6 +39,7 @@ const transportFile = path.join(root, 'transport.jsonl');
 const shim = path.join(root, 'orca.mjs');
 const processes = new Set();
 const cli = [];
+const exec = promisify(execFile);
 let connection;
 let passed = false;
 const json = (file, data) => writeFile(file, JSON.stringify(data, null, 2) + '\n');
@@ -103,7 +106,6 @@ async function setup() {
   await git(source, 'init', '-b', 'main');
   await git(source, 'config', 'user.name', 'Slice trial');
   await git(source, 'config', 'user.email', 'trial@example.invalid');
-  if (hooksTrial) await git(source, 'config', 'extensions.worktreeConfig', 'true');
   await git(source, 'commit', '--allow-empty', '-m', 'S13 start');
   const head = await git(source, 'rev-parse', 'HEAD');
   await git(source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
@@ -168,7 +170,7 @@ async function commit(tree, name) {
   await git(tree.path, 'add', '--', name);
   const message = 'S13 candidate ' + tree.sliceId + ' ' + name;
   const outside = name !== tree.sliceId + '.mjs';
-  // 受管切片树上，越界提交先被本地门禁阻断；绕过后仍由候选读取按路径范围拒绝。
+  // 源仓装了项目级钩子时，越界提交先被 pre-commit 阻断；绕过后仍由候选读取按路径范围拒绝。
   if (hooksTrial && outside) await assert.rejects(git(tree.path, 'commit', '-m', message), /提交已阻断/);
   await git(tree.path, 'commit', ...(hooksTrial && outside ? ['--no-verify'] : []), '-m', message);
   return git(tree.path, 'rev-parse', 'HEAD');
@@ -209,6 +211,15 @@ async function run() {
     ...(issue !== undefined && {PATH: path.join(root, 'issue-bin') + path.delimiter + process.env.PATH}),
     XIESHU_PROJECT_STATE: registry,
     XIESHU_STATE_DIR: path.join(root, 'state'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'};
+  if (hooksTrial) {
+    // 源仓先安装项目级 Git 钩子。产品按会话的 ORCA_CLI_COMMAND 解析源仓：
+    // 这里的 Orca 调用一律改走夹具替身的绝对路径，不接触真实 Orca 与真实源仓。
+    const { projectGitHooks } = await import('../../src/control/project-git-hooks.mjs');
+    const run = async (program, args, cwd) => (await exec(program === 'git' ? 'git' : shim, args, {cwd, env})).stdout;
+    const installed = await projectGitHooks('install', {state: 'active', profile: {repository}}, {enabled: true, run});
+    assert.equal(installed.status, 'pass');
+    assert.ok(installed.hooksPath.startsWith(root + path.sep), '钩子须装在试验的临时源仓里：' + installed.hooksPath);
+  }
   const intake = issue === undefined ? ['--slices', workflowId] : ['--issue', String(issue), '--slices'];
   async function invoke(step, input = plan, task = [...intake, input, profile]) {
     const row = {step, worker: step};
@@ -336,18 +347,25 @@ async function run() {
   }
   const [treeA, treeB] = trees;
   if (hooksTrial) {
-    // 两棵切片树写入父任务与切片身份并启用两条规则，快照按各自的允许路径固定。
+    // 两棵切片树的 claim 带任务绑定：切片角色、建树基准与按各自允许路径固定的严格白名单。
+    // 工作树私有配置与私有目录保持原状，钩子、令牌与路径策略只存在于源仓公共目录。
+    const common = await git(treeA.path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+    const claims = new DatabaseSync(path.join(common, 'xieshu-v2', 'writer-claims.sqlite'), {readOnly: true});
+    try {
+      const bound = claims.prepare(`SELECT o.slice_id AS sliceId, b.role, b.base_sha AS baseSha, b.path_policy AS pathPolicy
+        FROM writer_operations o JOIN writer_bindings b ON b.operation_id=o.operation_id
+        WHERE o.phase IN ('reserved','attempted','confirmed') ORDER BY o.slice_id`).all();
+      assert.deepEqual(bound.map(({sliceId, role, baseSha}) => [sliceId, role, baseSha]),
+        slices.map(slice => [slice.id, 'slice', slice.baseSha]));
+      for (const row of bound) {
+        const policy = JSON.parse(row.pathPolicy);
+        assert.deepEqual([policy.taskId, policy.mode, policy.allowlist], [workflowId + '/' + row.sliceId, 'strict', [row.sliceId + '.mjs']]);
+      }
+    } finally { claims.close(); }
     for (const tree of trees) {
-      const setting = key => git(tree.path, 'config', '--worktree', '--get', key);
-      assert.equal(await setting('xieshu.role'), 'slice');
-      assert.equal(await setting('xieshu.workflowId'), workflowId);
-      assert.equal(await setting('xieshu.sliceId'), tree.sliceId);
-      assert.equal(await setting('xieshu.stagedDiff'), 'enabled');
-      assert.equal(await setting('xieshu.blockPush'), 'enabled');
-      const snapshot = JSON.parse(await readFile(path.join(await git(tree.path, 'rev-parse', '--absolute-git-dir'),
-        'xieshu-precommit', 'path-policy.json'), 'utf8'));
-      assert.deepEqual([snapshot.taskId, snapshot.mode, snapshot.allowlist],
-        [workflowId + '/' + tree.sliceId, 'strict', [tree.sliceId + '.mjs']]);
+      const gitDir = await git(tree.path, 'rev-parse', '--absolute-git-dir');
+      await assert.rejects(readFile(path.join(gitDir, 'config.worktree')), {code: 'ENOENT'});
+      await assert.rejects(readFile(path.join(gitDir, 'xieshu-precommit', 'path-policy.json')), {code: 'ENOENT'});
     }
     // 等首轮候选读取结束再提交：越界提交要多跑一次被阻断的 commit，不能让读取跨越 HEAD 变化。
     await waitFor('the first candidate reads', async () => {
@@ -531,7 +549,8 @@ async function run() {
     assert.deepEqual(namingStore.worktreeBindings(repository).map(({identity, kind, label}) => [identity, kind, label]).toSorted(),
       slices.map((slice, index) => [trees[index].identity.key, 'slice', `切片 ${slice.id} · ${workflowId}`]).toSorted());
   }
-  const report = {...common, status: 'passed', runId, beforeRestart, afterRestart, result, points, launchCounts, executions: workflows};
+  const report = {...common, status: 'passed', runId, beforeRestart, afterRestart, result, points, launchCounts, executions: workflows,
+    ...(hooksTrial && {projectGitHooks: 'installed'})};
   await measureOptionalPublication(report, history);
   return report;
 }

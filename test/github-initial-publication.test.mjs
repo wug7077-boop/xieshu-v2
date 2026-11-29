@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
 
@@ -552,7 +552,7 @@ test('指定 PR 暂时不可读或证据不完整时保留编号，远端缺失�
   assert.equal(offline.pr, f.pr);
 });
 
-test('受管工作树的首次推送凭令牌放行；令牌缺失时推送被拒且远端零写入，重新挂载只补令牌', async t => {
+test('受管任务树的首次推送凭令牌放行；令牌缺失时推送被拒且远端零写入，重新安装只补令牌', async t => {
   const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false, manage: managedWorktree });
   const ref = 'refs/heads/' + f.input.branch;
   // 夹具只记录推送的最后一个参数，即候选的 SHA:ref。
@@ -561,8 +561,12 @@ test('受管工作树的首次推送凭令牌放行；令牌缺失时推送被�
   await assert.rejects(pushInitial(f), error => error.type === 'InitialPushUncertain');
   assert.equal(await f.remoteHead().catch(() => null), null);
   assert.deepEqual((await f.calls()).git, ['push ' + refspec]);
+  // 重新安装只补缺失的令牌：源仓公共目录恢复一套自包含钩子，其余文件原样保留。
   const refill = await f.managed.mount();
-  assert.equal(refill.rules['block-direct-push'].effective, 'enabled');
+  assert.equal(refill.status, 'pass');
+  assert.equal(refill.token, true);
+  assert.equal(refill.installation.current, true);
+  assert.equal((await stat(f.managed.token)).mode & 0o777, 0o600);
   assert.deepEqual(await pushInitial(f), { head: f.candidateSha, observedPr: null });
   assert.equal(await f.remoteHead(), f.candidateSha);
   assert.deepEqual((await f.calls()).git, ['push ' + refspec, 'push ' + refspec]);

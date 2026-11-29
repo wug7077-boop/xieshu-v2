@@ -86,7 +86,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 任务对话由独立 DSH bundle `@xieshu-v2/communication` 提供，默认随主工作台 profile 装配并支持独立装卸。页面只经同源代理以工作台的用户入口接入控制端沟通接口（`communication serve`），不导入控制端实现，也不持有事件与绑定；接口、命令行和会话 Hook 在 DSH 宿主未启动时独立运行。[任务对话装配](dsh-plugins.md#任务对话)
 
-项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单。清单回读接入、CI、Git 配置、工作树钩子、仓级开关及用户级触发入口。本地告警在「需关注」显示，接单状态沿用接入检查。页面提交经显式确认的计划 ID。`injection apply` 在项目登记的写事务中重建本地计划，复核作用域、在途任务、writer claims 与计划 ID，再调用原安装器。变化的计划返回拒绝回执与当前清单，供重新预览。项目卸载只处理该仓；独立的共享底座卸载要求引用归零，引用由项目开关及写入占用决定。全局启动器按当前 Git origin 解析登记，再调用原控制端入口，工单开工仍进入原 Temporal 工作流。派工本身仍只在工作树私有配置已启用时挂载 Git 钩子。 [项目注入清单](../../src/control/project-injection.mjs) · [操作说明](../../README.md#受管项目注入)
+项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单。清单回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。本地告警在「需关注」显示，接单状态沿用接入检查。页面提交经显式确认的计划 ID。`injection apply` 在项目登记的写事务中重建本地计划，复核作用域、在途任务、writer claims 与计划 ID，再调用原安装器。变化的计划返回拒绝回执与当前清单，供重新预览。项目卸载只处理该仓；独立的共享底座卸载要求引用归零，引用由项目开关及写入占用决定。全局启动器按当前 Git origin 解析登记，再调用原控制端入口，工单开工仍进入原 Temporal 工作流。派工本身只登记带任务绑定的 writer claim，不安装钩子。 [项目注入清单](../../src/control/project-injection.mjs) · [操作说明](../../README.md#受管项目注入)
 
 观察者由原沟通控制端在两个节点调用。绑定会话的恢复 Hook 以原生恢复边界为操作键。整单交付准备以本次消息的操作键和内容为准。同一键回读已有核对，当时所选类型和承办回执保存在本单独立记录。核对输入来自冻结任务卡或本单草稿、待办、业务回执及原交付 Run 的只读投影。原主会话可在项目主树讨论，原交付 Run 按仓库、Issue、Workflow ID 和 Run ID 引用。观察者只收到这份投影，在专用临时目录使用所选类型的一次性无工具运行。
 
@@ -104,9 +104,9 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 可信清单读取器解析配置和目标工作树的真实路径，并验证二者隔离，再把文件内容交给 `parseProject`。领域规则单独加载时只需要显式数据和确定性计算，如 `projectDigest` 的 SHA-256。[控制端读取器](../../src/control/read-project.mjs) · [领域规则](../../src/domain/project.mjs)
 
-提交前检查试验由项目 CLI 的独立本地分支管理。临时 fixture 在初始化时开启 Git 的 worktree 配置，控制端只为固定目标树设置私有 Hook 路径。已安装的 Hook 在每次提交时读取私有规则状态，并使用 Git 本次提交的索引。已验收项目可用 `precommit-worktree` 按 Orca identity 管理已启用私有配置的 linked worktree。工作树操作复用同样的暂存检查与冲突判断。受管工作树共用一套私有 Hook 目录：`pre-commit` 按 `xieshu.stagedDiff` 与路径快照做分级检查，严格白名单越界在本地提交时阻断，一般路径模式只提示敏感路径后放行；`pre-push` 按 `xieshu.blockPush` 拒绝直接推送，只认平台经环境变量传入的、与工作树私有 `push-token` 一致的值。两条规则各自启停，状态按规则分别给出意图与实际；只启用推送阻断而未装钩子的树，暂存差异规则报告未安装，不会因共用目录误报不可用，令牌缺失或为空时推送阻断报告配置失效。状态里的 `reason` 只有一条，取整棵树最先发现的问题；诊断与页面把它归给自身失效的规则，工作树不可启用时对两条规则都成立，健康的规则不借用另一条规则的原因。源仓须先开启 `extensions.worktreeConfig` 才能挂载 Hook，派工只在已开启时自动挂载，从不代为开启。门禁管理工作台从项目登记回读当前及固定配置，从 Git 回读 Hook 状态，从可选的真实交付记录服务回读发布、CI 和批准证据。提交前试验有独立入口。 [工作树门禁](../../src/control/precommit-gate.mjs) · [派工挂载](../../src/control/project-precommit.mjs) · [冒烟设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins.md#门禁管理)
+项目级 Git 钩子每个项目一套，由仓级流程插件 `project-git-hooks` 控制，控制端在源仓 Git 公共目录安装：自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim，其余检出直接放行。绑定随派工登记 claim 首次写入：单工单与候选委托为 `delivery`，切片为 `slice`，文档治理为 `governance`，连同建树基准与该任务的路径策略；主检出、澄清树、审查树、手动 writer 树与没有绑定的存量 claim 不受管。`pre-commit` 按 Git 本次提交的索引核对：严格白名单下清单外的路径阻断，一般路径模式下敏感路径只提示，行尾空白与冲突标记阻断；`pre-push` 拒绝受管树内的直接推送，只认平台经环境变量传入的、与源仓公共目录 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝本次操作并提示重试。两条规则都在客户端执行，可用 `--no-verify` 跳过，平台的发布阻断与合并门禁不依赖它们。门禁管理工作台从项目登记回读当前及固定配置，从源仓回读钩子状态，从可选的真实交付记录服务回读发布、CI 和批准证据。 [项目级 Git 钩子](../../src/control/project-git-hooks.mjs) · [钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins.md#门禁管理)
 
-Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，并按 Claude Code、Codex CLI 或 Antigravity 的协议给出放行或续办结果。用户级调用从工作树根目录只读检查同一 Agent 的仓级配置。发现启用的受管 Stop 条目时直接放行，把自检交给仓级钩子，并跳过会话计数。控制端优先从 linked worktree 的私有配置读取任务绑定。源仓未启用 `extensions.worktreeConfig`、目标树缺少 `config.worktree` 或文件里没有有效的 `xieshu.workflowId` 时，从共享 Git 目录的 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃的已确认持有者。派工装配 Git 钩子时记录已核实的 `xieshu.baseSha`，整树卸载时一并清理。存量树或只通过写入权识别的树缺少基准时跳过零提交检查。主树、澄清分支、未绑定树、仓级插件停用、登记库缺失和任务状态读取故障均放行。
+Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，并按 Claude Code、Codex CLI 或 Antigravity 的协议给出放行或续办结果。用户级调用从工作树根目录只读检查同一 Agent 的仓级配置。发现启用的受管 Stop 条目时直接放行，把自检交给仓级钩子，并跳过会话计数。控制端从共享 Git 目录的 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃的已确认持有者；有任务绑定的 claim 取绑定里的角色与建树基准，与项目级 Git 钩子读同一份绑定，没有绑定的 claim 沿用按切片 ID 推断的角色。缺少建树基准的存量 claim 跳过零提交检查。主树、澄清分支、未绑定树、仓级插件停用、登记库缺失和任务状态读取故障均放行。
 
 前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中保存连续阻断次数，以及最近一次阻断的 HEAD、Git porcelain 状态和交卷末行的 SHA-256 指纹。相同指纹重复触发时仍返回阻断，沿用原计数。累计两次阻断后，再遇到不同指纹的违规状态时放行并向 stderr 报告结构化告警。合规交卷或报告阻塞会清除计数。来自其他 Stop 钩子的续办若没有本钩子的记录，则直接放行。候选发现仍由原 Workflow 从原会话读取。 [领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装方式](dsh-plugins.md#流程插件)
 
@@ -130,6 +130,6 @@ V1 保存了已经在交付中使用的规则和对应测试。表中旧仓链�
 
 ## 门禁诊断
 
-门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 的历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖暂存差异、交卷自检、敏感路径、路径范围与直接推送阻断五个门禁；健康按规则分别核对意图与实际，未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，不计入总状态。发布阶段的证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产 hook 与发布入口，外部调用只经过替身。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 的历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖交卷自检、敏感路径与路径范围三个门禁；提交前的检查由项目级 Git 钩子执行，诊断不覆盖。未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，不计入总状态。发布阶段的证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产发布入口与 Stop 自检，外部调用只经过替身。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
 
 交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两个作用域的 Hook 安装与当前树的任务身份。诊断、门禁管理和项目接入页共用该判定。隔离探针使用临时用户目录、项目登记和 Git 工作树启动生产 Stop 入口。交卷诊断不持有写入权。

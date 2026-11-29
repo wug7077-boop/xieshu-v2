@@ -262,14 +262,14 @@ function checkRepair(repair, sha) {
     '返修缺少原 PR 或失败候选');
 }
 
-/** 受管工作树的 pre-push 只认令牌：从工作树私有目录读取后经环境变量交给 git，推送命令行保持不变。 */
+/** 受管任务树的 pre-push 只认令牌：从源仓 Git 公共目录读取后经环境变量交给 git，推送命令行保持不变。 */
 async function pushWithToken(git, cwd) {
   let token;
   try {
-    const gitDir = await git('rev-parse', '--absolute-git-dir');
-    token = (await readFile(path.join(gitDir, 'xieshu-precommit', 'push-token'), 'utf8')).trim();
+    const common = await git('rev-parse', '--path-format=absolute', '--git-common-dir');
+    token = (await readFile(path.join(common.trim(), 'xieshu-v2', 'git-hooks', 'push-token'), 'utf8')).trim();
   } catch {
-    // 非受管树没有令牌，按原样推送。
+    // 未安装项目级钩子的仓库没有令牌，按原样推送。
   }
   const env = token ? { ...process.env, XIESHU_PUSH_TOKEN: token } : undefined;
   return (...args) => run('git', args, cwd, { env });

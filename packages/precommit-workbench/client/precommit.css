@@ -8,7 +8,7 @@
 .select-field .field:disabled { color: var(--muted); }
 .title-row { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 12px; }
 
-/* 三个视图 */
+/* 两个视图 */
 .gate-tabs { display: flex; gap: 20px; margin: 4px 0 16px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .gate-tabs [role='tab'] {
   padding: 9px 2px 8px;
@@ -49,7 +49,7 @@
 
 /* 规则条目：表头与每一行共用同一组列 */
 .rules { overflow: hidden; }
-.recap + .rules, .hook-card + .rules { margin-top: 14px; }
+.recap + .rules { margin-top: 14px; }
 .rule-columns { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 10px 14px; }
 .rules-head { border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 650; }
 .rule + .rule { border-top: 1px solid var(--line); }
@@ -88,19 +88,11 @@ a.plain { color: inherit; }
 .allowlist-editor textarea { width: 100%; min-height: 12em; padding: 8px 10px; resize: vertical; color: var(--ink); font: 12px/1.6 var(--mono); }
 #gate-allowlist-editor .check { display: flex; align-items: center; gap: 6px; color: var(--ink); }
 
-/* 工作树 Hook：两条本地规则各自启停 */
+/* 项目规则里的项目级 Git 钩子：安装状态与安装入口 */
 .hook-card { padding: 16px; }
+.hook-card + .title-row { margin-top: 18px; }
 .properties { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; margin-top: 14px; }
-.hook-rules { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 13px; }
-.hook-rules th, .hook-rules td { padding: 8px 10px; border: 1px solid var(--line); text-align: left; vertical-align: middle; }
-.hook-rules thead th { background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 650; }
-.hook-rules tbody th { font-weight: 650; }
-.hook-rules code { margin-left: 6px; color: var(--muted); font: 12px var(--mono); }
-.hook-rules td[data-tone] { width: fit-content; padding: 2px 10px; border: 0; border-radius: 20px; background: var(--neutral-bg); color: var(--neutral); font-weight: 650; white-space: nowrap; }
-.hook-rules td[data-tone='ok'] { background: var(--ok-bg); color: var(--ok); }
-.hook-rules td[data-tone='warn'] { background: var(--wait-bg); color: var(--wait); }
-.hook-rules td[data-tone='bad'] { background: var(--bad-bg); color: var(--bad); }
-.rule-actions { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.properties code { font: 12px var(--mono); }
 
 .notice { margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
 .notice:empty { display: none; }

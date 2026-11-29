@@ -14,7 +14,6 @@ import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktre
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
-import { dispatchWorktreeHooks } from './project-precommit.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
@@ -85,10 +84,10 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   const issueTitle = await readTitle(request.repository, request.issue, {verifyRepository: true});
   const enableDisplayName = await pluginEnabled('orca-issue-display-name');
   // 钩子开关在建树计划里固定：之后的启停只影响新登记的工单。
-  const enableWorktreeHooks = await pluginEnabled('worktree-git-hooks', {repository: request.repository});
+  const enableGitHooks = await pluginEnabled('project-git-hooks', {repository: request.repository});
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
-    enableDisplayName, enableWorktreeHooks,
+    enableDisplayName, enableGitHooks,
     ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url))}),
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
@@ -109,11 +108,10 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
     }
     try {
       let noted = false;
-      // 钩子开关已在建树计划里固定；前提不满足时保留原状，由发布门禁兜底。
+      // 钩子开关已在建树计划里固定：未启用时 claim 不带任务绑定，提交与直推不拦，由发布门禁兜底。
       const receipt = await prepareIssueWorktree(plan, { ...options,
-        mountHooks: (target, baseSha) => dispatchWorktreeHooks({ target, role: 'delivery', workflowId: plan.workflowId, baseSha,
-          binding: pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) },
-        { enabled: async () => plan.enableWorktreeHooks === true }),
+        ...(plan.enableGitHooks && { binding: baseSha => ({ role: 'delivery', baseSha,
+          pathPolicy: pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) }) }),
         // 命名结果在建树后立即按原工作树身份和操作键落库，供工作台回读与补名续办；记录失败不影响开工。
         noteNaming: async (tree, naming) => {
           noted = true;
@@ -151,7 +149,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
       try {
         store = openProjectStore(await projectStorePath());
         return await dispatchIssueDelegation(store, {intake: request, binding, runId,
-          enableHooks: plan.enableWorktreeHooks === true}, actor, delegation);
+          enableHooks: plan.enableGitHooks === true}, actor, delegation);
       } catch (error) {
         if (error.status === undefined) throw error;
         const {status, ...details} = error;

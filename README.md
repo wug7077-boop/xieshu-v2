@@ -249,9 +249,9 @@ npm run --silent project -- injection plan owner/repo
 npm run --silent project -- injection apply owner/repo
 ```
 
-`status` 回读远端接入与 CI、项目配置和开关、受管工作树 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
+`status` 回读远端接入与 CI、项目配置和开关、项目级 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
 
-默认安装开启源仓的工作树私有配置和三项本地防护开关，复用受管树 Git 钩子安装器，并补齐用户级入口。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook。同名文件或软链发生冲突时，可从清单定位。
+默认安装启用澄清、项目级 Git 钩子和 Stop 三项仓级开关，在源仓 Git 公共目录安装项目级 Git 钩子，并补齐用户级入口。项目级钩子每个项目一套 `pre-commit` 与 `pre-push`，只拦带任务绑定的受管任务树。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook；源仓已有外部 hook 或外部 `core.hooksPath` 时不安装项目级钩子，并在清单里说明原因。同名文件或软链发生冲突时，可从清单定位。
 
 在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。三端可显式调用 `xieshu-flow` Skill。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
 
@@ -264,7 +264,7 @@ xieshu issue-preview 96
 TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 ```
 
-项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、受管 Git 钩子和 Stop 三项开关，并清理可安全移除的托管项，保留共享底座、Git 私有配置扩展和原工单准入策略。重新注入会恢复三项开关。
+项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、项目级 Git 钩子和 Stop 三项开关，并清理可安全移除的托管项与源仓里的项目级钩子，保留共享底座、Git 私有配置扩展和原工单准入策略。重新注入会恢复三项开关。
 
 全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭三项开关且没有在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
 
@@ -314,11 +314,10 @@ GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建
 
 ## 门禁管理工作台
 
-「门禁管理」按交付 Run 核对全部七条门禁。页面顶部选择接入项目，下面三个视图共用项目、交付 Run 和工作树的地址参数；刷新、前进后退与深链接按这些参数恢复选择。
+「门禁管理」按交付 Run 核对全部七条门禁。页面顶部选择接入项目，下面两个视图共用项目、交付 Run 和工作树的地址参数；刷新、前进后退与深链接按这些参数恢复选择。
 
 - 「交付检查」（默认）：首屏先给出所选 Run 的当前阶段和最先需要处理的门禁，再按提交前、候选推送前、合并前列出全部规则。每条规则用原 Run 的执行证据说明命中路径、候选与基线 SHA、CI 检查名和事件号；证据链接打开「真实交付」中同一 Run 的确切事件。签收记录缺少执行事件时不把任何规则标成通过。
-- 「项目规则」：项目级规则平级排列，摘要显示当前配置；展开可核对策略来源、命中处置和已有配置操作。路径白名单沿用已验证的编辑表单，敏感路径规则与例外仍由可信控制端 CLI 管理。
-- 「工作树 Hook」：显示源仓工作树配置状态（未开启时只给显式开启入口），列出所选工作树的三条本地规则，其中暂存差异检查与直接推送阻断各自启停，另有刷新和整树卸载。推送阻断启用后，该树的普通 `git push` 由 pre-push 拒绝，候选只由平台读取工作树私有令牌受控发布，兄弟工作树不受影响。两条可启停规则都要求源仓已启用 Git 工作树私有配置；派工只在已开启时自动挂载，不代为开启。由 Run 跳到原工作树时，按原 Run 证据中的分支与工作树指纹在本项目工作树里唯一核对；核对不到或已被清理时保持空选，不自动改用别的工作树。
+- 「项目规则」：顶部「项目级 Git 钩子」卡片列出源仓、钩子目录与 `core.hooksPath` 的当前取值，可刷新状态、安装或恢复、卸载。项目级规则平级排列，摘要显示当前配置；展开可核对策略来源、命中处置和已有配置操作。路径白名单沿用已验证的编辑表单，敏感路径规则与例外仍由可信控制端 CLI 管理。
 
 项目当前设置与已登记工单的固定策略分开显示：编辑白名单只影响之后登记的新工单，已登记 Run 沿用开工时固定的清单与策略。
 
@@ -328,7 +327,11 @@ npm run workbench -- --profile project-admin --precommit
 npm run workbench -- --profile observe --precommit
 ```
 
-独立启动时可核对项目当前设置、登记工单的固定策略和工作树 Hook；观察 profile 提供真实交付回读，可选择具体 Run 核对发布历史、同一 PR 与完整候选 SHA 的 CI、批准与合并。宿主装配门禁诊断插件时，导航显示「门禁诊断」。 [插件装配](docs/reference/dsh-plugins.md#门禁管理) · [冒烟设计与复测](docs/explanation/design/precommit-smoke.md)
+独立启动时可核对项目当前设置、登记工单的固定策略和项目级 Git 钩子；观察 profile 提供真实交付回读，可选择具体 Run 核对发布历史、同一 PR 与完整候选 SHA 的 CI、批准与合并。宿主装配门禁诊断插件时，导航显示「门禁诊断」。
+
+项目级 Git 钩子的安装、状态与卸载也可用 CLI：`npm run project -- git-hooks status|install|uninstall owner/repo`。它只读源仓公共目录里的 writer claims 判断哪些树受管，主检出、澄清树、审查树与手动 writer 树不受影响。
+
+[插件装配](docs/reference/dsh-plugins.md#门禁管理) · [项目级 Git 钩子](docs/explanation/design/precommit-smoke.md)
 
 ## 试验可视化工作台
 

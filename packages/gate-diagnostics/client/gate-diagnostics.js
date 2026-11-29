@@ -3,7 +3,6 @@ const statusText = (vocabulary, key) => vocabulary?.status?.[key] ?? key;
 const verdictText = (vocabulary, key) => vocabulary?.verdict?.[key] ?? key;
 const outcomeText = (vocabulary, key) => vocabulary?.outcome?.[key] ?? key;
 const expectedText = (vocabulary, key) => vocabulary?.expected?.[key] ?? key;
-const ruleStates = {enabled: '已启用', disabled: '已禁用', uninstalled: '未安装', invalid: '配置失效', unavailable: '不可用'};
 
 async function request(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
@@ -83,9 +82,6 @@ function renderReport(node, report) {
       `总状态：${statusText(catalog?.vocabulary, report.status)}${report.detail ? '：' + report.detail : ''}`);
     for (const [id, row] of Object.entries(report.gates)) {
       lines.push(`\n${gateName(id)}：${statusText(catalog?.vocabulary, row.status)}${row.inactive ? '（按当前配置关闭，不计入总状态）' : ''}（${row.observedAt ?? '时间未知'}）— ${row.detail ?? ''}`);
-      for (const [stage, status] of Object.entries(row.stages ?? {})) {
-        lines.push(`${catalog.timings[stage] ?? stage} · ${statusText(catalog.vocabulary, status)}`);
-      }
       const evidence = row.evidence;
       if (!evidence) continue;
       if (evidence.hooks && evidence.binding) {
@@ -98,17 +94,10 @@ function renderReport(node, report) {
         if (binding?.baseSha) lines.push('建树基准 ' + binding.baseSha);
         continue;
       }
-      const {hook, publication} = evidence;
-      if (!hook && !publication) {
+      const {publication} = evidence;
+      if (!publication) {
         lines.push('来源：' + JSON.stringify(evidence, null, 2));
         continue;
-      }
-      if (hook) {
-        lines.push(...[hook.configFile, hook.hooksPath, hook.reason].filter(Boolean));
-        // 两条本地规则共用 Hook 路径：各自的意图与实际状态分开列出。
-        for (const [rule, state] of Object.entries(hook.rules ?? {})) {
-          lines.push(`${rule}：意图 ${ruleStates[state.intended] ?? state.intended} · 实际 ${ruleStates[state.effective] ?? state.effective}`);
-        }
       }
       if (evidence.policyVersion) lines.push('工单固定版本 ' + evidence.policyVersion);
       if (publication) {

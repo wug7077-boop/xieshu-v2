@@ -2,24 +2,22 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { command } from '../agents/native-orca.mjs';
+import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
 import { FLOW_PLUGIN_CATALOG } from './flow-plugins.mjs';
-import { worktreeGit } from './gate-health.mjs';
 import { readLocalDocumentGovernance } from './document-governance.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from './global-trigger.mjs';
 import { manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
 import { manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
-import { precommitGate } from './precommit-gate.mjs';
 import { projectHealth } from './project-health.mjs';
-import { projectPrecommit, projectPrecommitTarget, projectWorktreeConfig } from './project-precommit.mjs';
+import { gitReader, projectGitHooks } from './project-git-hooks.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const projectStates = ['active', 'paused'];
-const pluginIds = ['requirement-clarification', 'worktree-git-hooks', 'agent-stop-guard'];
+const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
 const injectionPlugins = FLOW_PLUGIN_CATALOG.filter(entry => pluginIds.includes(entry.id));
-const gitRules = ['staged-diff', 'block-direct-push'];
+const gitHooksPlugin = FLOW_PLUGIN_CATALOG.find(entry => entry.id === 'project-git-hooks');
 const hookTypes = [
   {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks},
   {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks},
@@ -52,17 +50,13 @@ function remoteItems(snapshot) {
   });
 }
 
+/** 项目级条目只依赖 Orca 源仓目录。 */
 async function projectSource(project, run) {
   if (!projectStates.includes(project.state)) return {status: 'disabled', reason: '项目尚未接入验收或已退出'};
   try {
-    const info = await projectWorktreeConfig(project, false, run);
-    const configured = await worktreeGit(run)(info.sourceRepo,
-      ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {missing: true});
-    return {status: info.worktreeConfig ? 'pass' : configured === undefined ? 'missing' : 'disabled',
-      reason: info.worktreeConfig ? '已启用 Git 工作树私有配置' : '源仓尚未启用 Git 工作树私有配置',
-      directory: info.sourceRepo, enabled: info.worktreeConfig};
+    return {status: 'pass', directory: (await sourceRepo(project.profile.repository, run)).path};
   } catch {
-    return {status: 'unknown', reason: '无法核对 Orca 源仓或 Git 工作树私有配置'};
+    return {status: 'unknown', reason: '无法核对 Orca 源仓'};
   }
 }
 
@@ -151,70 +145,30 @@ function globalFiles(settings, uninstall, blocked) {
   });
 }
 
-function gitHealth(hook, extension) {
-  const rules = Object.values(hook.rules);
-  if (hook.installation.conflict) return 'conflict';
-  if (!hook.installation.managed) return 'missing';
-  if (!extension) return 'disabled';
-  if (rules.every(rule => rule.effective === 'enabled') && hook.installation.current) return 'pass';
-  if (rules.some(rule => rule.effective === 'unavailable' || rule.effective === 'uninstalled') ||
-      !hook.installation.current) return 'drifted';
-  return 'disabled';
-}
-
-async function gitHookItems(project, source, {store, run, uninstall, blocked}) {
-  const unavailable = (reason, repair, advisory = false) => [planned(
-    entry('git-hooks', 'worktree', 'unknown', reason, {repair, ...(advisory && {advisory})}), 'skip', repair)];
-  if (!source.directory) return unavailable(source.reason, '在 Orca 核对已登记源仓及 Git origin');
-  const {repository} = project.profile;
-  const readOperation = id => store.operation(repository, id);
-  const out = [];
-  let list;
-  try {
-    list = await projectPrecommit(project, 'list', undefined, run);
-  } catch {
-    return unavailable('无法完整回读 Orca 工作树', '在 Orca 核对源仓的工作树清单');
+/**
+ * 项目级 Git 钩子是一条仓级条目：状态读自源仓公共目录。它不随工作树 writer claim 或在途任务软阻断，
+ * 只受硬阻断与源仓的外部 hook 冲突约束；enabled 是本次计划之后的插件开关状态。
+ */
+async function gitHookItems(project, source, {store, run, uninstall, blocked, enabled}) {
+  if (!source.directory) return [planned(entry('git-hooks', 'repository', 'unknown', source.reason,
+    {repair: '在 Orca 核对已登记源仓及 Git origin'}), 'skip', source.reason)];
+  let current;
+  try { current = await projectGitHooks('status', project, {run, enabled}); }
+  catch (error) {
+    return [planned(entry('git-hooks', 'repository', 'unknown', error.message,
+      {repair: '核对源仓 .git/hooks 与 core.hooksPath 后重试'}), 'skip', error.message)];
   }
-  for (const row of list.sort((left, right) => left.identity.localeCompare(right.identity))) {
-    const key = 'git-hooks:' + row.identity;
-    const fields = {identity: row.identity, branch: row.branch, repair: '核对工作树占用与 Git 钩子，再运行 injection plan / apply'};
-    try {
-      const {options, git} = await projectPrecommitTarget(project, row.identity, run, readOperation);
-      const current = await precommitGate('status', {...options, assumeWorktreeConfig: true}, git);
-      // 已挂载的工作树以及能从原工单回读策略的树，可以由注入管理。
-      // 其他 Orca 树仍由各自的派工入口装配，避免把直接推送阻断加到普通工作树。
-      if (!current.installation.managed && !options.policy) {
-        if (current.installation.conflict) {
-          out.push(planned(entry(key, 'worktree', 'conflict', current.reason, fields), 'skip', current.reason));
-        }
-        continue;
-      }
-      const status = gitHealth(current, source.enabled);
-      const reason = current.reason ?? {
-        pass: '两条 Git 钩子均已启用', missing: '尚未安装受管 Git 钩子',
-        disabled: '工作树私有配置或部分规则已停用', drifted: '受管 Git 钩子需要恢复',
-      }[status];
-      const item = entry(key, 'worktree', status, reason, {
-        ...fields, path: current.managedHookFile, configPath: current.configFile, rules: current.rules,
-      });
-      const safeguard = blocked ?? (status === 'conflict' ? reason : null);
-      const change = uninstall ? current.installation.managed && source.enabled && 'remove'
-        : status === 'pass' || status === 'conflict' ? null
-          : current.installation.managed ? 'update' : 'install';
-      const skip = safeguard ?? (uninstall && !source.enabled ? '私有配置尚未启用，保留历史钩子' : reason);
-      out.push(change && !safeguard ? planned(item, change, reason, async () => {
-        const latest = await projectPrecommitTarget(project, row.identity, run, readOperation);
-        const next = await precommitGate('status', latest.options, latest.git);
-        if (next.installation?.conflict) throw new Error(next.reason);
-        return precommitGate(uninstall ? 'uninstall' : 'enable',
-          {...latest.options, ...(!uninstall && {rules: gitRules})}, latest.git);
-      }) : planned(item, 'skip', skip));
-    } catch (error) {
-      const state = error.reason === 'hook-conflict' ? 'conflict' : 'unknown';
-      out.push(planned(entry(key, 'worktree', state, error.message, fields), 'skip', error.message));
-    }
-  }
-  return out.length ? out : unavailable('当前没有可核对的受管工作树', '新受管工作树由派工入口挂载', true);
+  const item = entry('git-hooks', 'repository', current.status, current.reason,
+    {path: current.hooksPath, repair: '核对源仓 .git/hooks 与 core.hooksPath 后运行 injection plan / apply'});
+  const safeguard = blocked ?? (current.installation.conflict ? current.reason : null);
+  // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
+  const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' ? null : 'install';
+  return [change && !safeguard ? planned(item, change, current.reason, async () => {
+    const on = pluginEnabled(store, project.profile.repository, gitHooksPlugin);
+    const latest = await projectGitHooks('status', project, {run, enabled: on});
+    if (latest.installation.conflict) throw new Error(latest.reason);
+    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on});
+  }) : planned(item, 'skip', safeguard ?? current.reason)];
 }
 
 async function governanceItem(directory, readGovernance) {
@@ -237,15 +191,8 @@ async function governanceItem(directory, readGovernance) {
 async function projectItems(project, context, source, blocked) {
   const {store, run, uninstall, readGovernance} = context;
   const {repository} = project.profile;
-  const extension = entry('worktree-config', 'repository', source.status, source.reason, {
-    path: source.directory, key: 'extensions.worktreeConfig', repair: '核对源仓后运行 injection plan / apply',
-  });
-  const canEnable = source.directory && !source.enabled && !uninstall && !context.blocked;
-  const items = [canEnable
-    ? planned(extension, 'enable', source.reason, () => projectWorktreeConfig(project, true, run))
-    : planned(extension, 'skip', uninstall ? '保留项目的 Git 工作树私有配置' : context.blocked ?? source.reason)];
-  items.push(...await gitHookItems(project, source, context));
-  items.push(...await sessionHookItems({...context, user: false, directory: source.directory, git: worktreeGit(run), blocked}));
+  const items = [];
+  items.push(...await sessionHookItems({...context, user: false, directory: source.directory, git: gitReader(run), blocked}));
   items.push(await governanceItem(source.directory, readGovernance));
   for (const plugin of injectionPlugins) {
     const enabled = pluginEnabled(store, repository, plugin);
@@ -258,6 +205,10 @@ async function projectItems(project, context, source, blocked) {
         store.putFlowPlugin({id: plugin.id, scope: targetScope(repository), enabled: !uninstall, updatedAt: new Date().toISOString()}))
       : planned(item, 'skip', blocked ?? item.reason));
   }
+  // 开关条目在前：同一次 apply 先启用开关，再安装或恢复项目级钩子。
+  const now = pluginEnabled(store, repository, gitHooksPlugin);
+  const enabled = now === uninstall && !blocked ? !uninstall : now;
+  items.push(...await gitHookItems(project, source, {...context, blocked, enabled}));
   return items;
 }
 

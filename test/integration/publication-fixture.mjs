@@ -4,8 +4,6 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { ApplicationFailure } from '@temporalio/activity';
-import { precommitGate } from '../../src/control/precommit-gate.mjs';
-import { smokeGit } from '../../src/control/precommit-smoke.mjs';
 
 const execFile = promisify(execFileCallback);
 const activityModule = new URL('../../src/github/activities.mjs', import.meta.url).href;
@@ -95,11 +93,16 @@ if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls?')) {
 
 const orcaShim = `#!/usr/bin/env node
 const e = process.env;
-if (process.argv[2] !== 'worktree' || process.argv[3] !== 'show') process.exit(3);
-process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
-  identity: { key: e.PILOT_WORKSPACE_ID }, projectId: 'github:' + e.TEST_REPO,
-  path: e.PILOT_WORKTREE, branch: 'refs/heads/' + e.PILOT_BRANCH
-} } }));
+const args = process.argv.slice(2);
+if (args[0] === 'repo' && args[1] === 'list') {
+  // 项目级 Git 钩子按登记解析源仓；origin 由 git 替身报成生产地址。
+  process.stdout.write(JSON.stringify({ ok: true, result: { repos: [{ id: 'fixture', kind: 'git', path: e.PILOT_SOURCE_REPO,
+    gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/' + e.TEST_REPO } }] } }));
+} else if (args[0] === 'worktree' && args[1] === 'show') {
+  process.stdout.write(JSON.stringify({ ok: true, result: { worktree: {
+    identity: { key: e.PILOT_WORKSPACE_ID }, projectId: 'github:' + e.TEST_REPO,
+    path: e.PILOT_WORKTREE, branch: 'refs/heads/' + e.PILOT_BRANCH } } }));
+} else process.exit(3);
 `;
 
 export async function createPublicationFixture({
@@ -180,20 +183,39 @@ export async function createPublicationFixture({
   };
 }
 
-// 受管工作树：候选分支改由另一棵 linked worktree 检出，按普通工单派工的口径挂载两条规则，发布活动改从这里推送。
-export async function managedWorktree({ env, input, candidateSha }) {
-  // 试验会把这份夹具覆盖到基线快照，基线源码没有 bindWorktreeScope；受管树只在候选侧使用，按需加载。
-  const { bindWorktreeScope } = await import('../../src/domain/path-policy.mjs');
+// 受管任务树：候选分支改由另一棵 linked worktree 检出，按普通工单派工的口径登记带任务绑定的 writer claim，
+// 并在源仓公共目录安装项目级 Git 钩子；发布活动改从这里推送。
+export async function managedWorktree({ bin, env, input, candidateSha }) {
+  // 试验会把这份夹具覆盖到基线快照，基线没有这些模块；受管树只在候选侧使用，按需加载。
+  const [{ projectGitHooks }, { openWriterClaims }, { bindWorktreeScope }] = await Promise.all([
+    import('../../src/control/project-git-hooks.mjs'), import('../../src/agents/writer-claims.mjs'),
+    import('../../src/domain/path-policy.mjs')]);
   const repo = await realpath(env.PILOT_WORKTREE);
   const tree = path.join(path.dirname(repo), 'managed');
   const gitDir = path.join(repo, '.git', 'worktrees', 'managed');
   await git(repo, 'checkout', '--quiet', '--detach', candidateSha);
-  await git(repo, 'config', 'extensions.worktreeConfig', 'true');
   await git(repo, 'worktree', 'add', '--quiet', tree, env.PILOT_BRANCH);
   env.PILOT_WORKTREE = tree;
-  const options = { target: tree, expectedGitDir: gitDir, expectedCommon: path.join(repo, '.git'),
-    policy: bindWorktreeScope(input.repository, input.workflowId, ['sum.mjs']),
-    identity: { role: 'delivery', workflowId: input.workflowId }, rules: ['staged-diff', 'block-direct-push'] };
-  await precommitGate('enable', options, smokeGit);
-  return { tree, token: path.join(gitDir, 'xieshu-precommit', 'push-token'), mount: () => precommitGate('enable', options, smokeGit) };
+  env.PILOT_SOURCE_REPO = repo;
+  const { repository, workflowId } = input;
+  const claim = { repository, gitDir, workspaceIdentity: input.workspaceIdentity, workflowId, sliceId: 'delivery',
+    operationId: 'fixture-managed-tree', scopeDigest: 'a'.repeat(64),
+    binding: { role: 'delivery', baseSha: input.baseSha, pathPolicy: bindWorktreeScope(repository, workflowId, ['sum.mjs']) } };
+  const claims = await openWriterClaims(repo);
+  try {
+    claims.acquire(claim);
+    claims.beginLaunch(claim);
+    claims.confirmLaunch(claim, input.sessionId);
+  } finally { claims.close(); }
+  // 产品按会话的 ORCA_CLI_COMMAND 调用 Orca：这里把 Orca 调用一律改走夹具替身的绝对路径，
+  // 不接触真实 Orca 与真实源仓；Git 调用经 PATH 上的 git 替身。
+  const run = async (program, args, cwd) =>
+    (await execFile(program === 'git' ? 'git' : path.join(bin, 'orca'), args, { cwd, env })).stdout;
+  const install = async () => {
+    const status = await projectGitHooks('install', { state: 'active', profile: { repository } }, { enabled: true, run });
+    if (!status.hooksPath.startsWith(repo + path.sep)) throw new Error('夹具把钩子装到了临时源仓之外：' + status.hooksPath);
+    return status;
+  };
+  await install();
+  return { tree, token: path.join(repo, '.git', 'xieshu-v2', 'git-hooks', 'push-token'), mount: install };
 }

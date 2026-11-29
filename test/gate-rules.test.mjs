@@ -7,7 +7,6 @@ import { runInNewContext } from 'node:vm';
 import { deliveryGateEvidence } from '../packages/experiment-records/src/delivery-gates.mjs';
 import {
   deliverySummary, originalWorktree, originalWorktreeNote, phaseLabel, policyRecord, projectEntries, rules, stages,
-  worktreeEntries,
 } from '../packages/precommit-workbench/client/gate-rules.js';
 
 const repository = 'example/intake-trial';
@@ -78,9 +77,9 @@ function taskPolicy({mode = 'open', version = ordinary.version, digest = ordinar
 }
 
 function stateFor({run, policy = taskPolicy(), project: selected = project, trees = null, treesError = null,
-  hook = null, deliveries = {status: 'available', runs: []}} = {}) {
+  gitHooks, gitHooksError = null, deliveries = {status: 'available', runs: []}} = {}) {
   return {
-    project: selected, trees, treesError, hook,
+    project: selected, trees, treesError, ...(gitHooks !== undefined && {gitHooks}), ...(gitHooksError && {gitHooksError}),
     task: run ? {workflowId: run.workflowId, runId: run.runId, issue: run.issue, policy} : null,
     run, deliveries,
   };
@@ -100,12 +99,15 @@ test('规则目录覆盖交付和交卷前规则，各视图只取自己的作�
     assert.ok(rule.name && rule.purpose && rule.effect[0] && rule.timing && rule.records && rule.source, rule.id);
     assert.ok(['worktree', 'project', 'candidate'].includes(rule.scope), rule.id);
   }
-  const worktrees = worktreeEntries(rules, stateFor({run: null}));
-  assert.deepEqual(worktrees.map(entry => entry.rule.id), ['staged-diff', 'sensitive-hint', 'agent-stop-guard', 'block-direct-push']);
-  // Stop Hook 独立于提交和推送两个 Git Hook 时机。
-  assert.deepEqual(worktrees.map(entry => entry.stage), ['提交前', '提交前', '交卷前', '候选推送前']);
+  // 三条本地规则随项目级安装归入项目规则；只有交卷自检仍按工作树核对。
+  assert.deepEqual(rules.filter(rule => rule.scope === 'worktree').map(rule => rule.id), ['agent-stop-guard']);
+  assert.deepEqual(rules.filter(rule => rule.scope === 'candidate').map(rule => rule.id), ['merge-approval']);
   const projects = projectEntries(rules, stateFor({run: null}));
-  assert.deepEqual(projects.map(entry => entry.rule.id), ['sensitive-path', 'allowed-paths', 'required-ci']);
+  assert.deepEqual(projects.map(entry => entry.rule.id),
+    ['staged-diff', 'sensitive-hint', 'block-direct-push', 'sensitive-path', 'allowed-paths', 'required-ci']);
+  assert.deepEqual(projects.map(entry => entry.stage), ['提交前', '提交前', '候选推送前', '候选推送前', '候选推送前', '合并前']);
+  assert.deepEqual(projects.filter(entry => entry.rule.edit === 'hooks').map(entry => entry.rule.id),
+    ['staged-diff', 'sensitive-hint', 'block-direct-push']);
 });
 
 test('阶段与执行状态词表沿用真实交付页', () => {
@@ -305,7 +307,8 @@ test('项目规则逐条平级显示，编辑能力决定入口，夹具规则�
   const catalog = [...rules, future];
   const states = stateFor({run: runFrom('ordinary-checking-ci', {until: 194, candidateSha: ordinary.repaired, phase: 'checking-ci'})});
   const projects = projectEntries(catalog, states);
-  assert.deepEqual(projects.map(entry => entry.rule.id), ['sensitive-path', 'allowed-paths', 'required-ci', 'future-gate']);
+  assert.deepEqual(projects.map(entry => entry.rule.id),
+    ['staged-diff', 'sensitive-hint', 'block-direct-push', 'sensitive-path', 'allowed-paths', 'required-ci', 'future-gate']);
   for (const entry of projects) {
     const facts = factsOf(entry);
     assert.ok(facts['策略来源'], entry.rule.id);
@@ -325,7 +328,6 @@ test('项目规则逐条平级显示，编辑能力决定入口，夹具规则�
   assert.equal(factsOf(declaredEntry)['命中后果'], '阻断合并。');
   assert.equal(factsOf(declaredEntry)['记录落点'], '待接入的证据来源。');
   assert.equal(entryOf(summary, 'future-gate').events.length, 0);
-  assert.equal(worktreeEntries(catalog, states).some(entry => entry.rule.id === 'future-gate'), false);
   // 项目规则没有工作树或 Run 选择：条目只按项目当前设置与规则声明生成。
   assert.equal(projects.every(entry => entry.facts.every(([, value]) => typeof value === 'string')), true);
 });
@@ -366,69 +368,55 @@ test('并行切片沿用收集时冻结的范围', () => {
   assert.equal(statusesOf(summary)['sensitive-path'], '不适用');
 });
 
-test('工作树 Git Hook 按所选工作树显示提交和推送规则', () => {
-  const task = {workflowId: 'issue-17-00991b7f496b1733b7c072a0', issue: 17, policy: {
-    version: ordinary.version, rules: [{id: 'project.path', path: 'private/*'}],
-    exceptions: [{rule: 'project.path', path: 'private/approved.yml', taskId: 'issue-17-00991b7f496b1733b7c072a0'}],
-  }};
-  const enabled = {effective: 'enabled', intended: 'enabled', canEnable: true, reason: null,
-    check: 'staged-diff, sensitive-paths', configFile: '.git/config.worktree', managedHookFile: '.git/hooks/pre-commit',
-    managedPolicyFile: '.git/xieshu-precommit/path-policy.json',
-    pathPolicy: {taskId: task.workflowId, version: ordinary.version, digest: ordinary.digest}};
-  const selected = {...project, tasks: [task]};
-  const gitRules = rules.filter(rule => rule.id !== 'agent-stop-guard');
-  const entries = worktreeEntries(gitRules, stateFor({run: null, project: selected, hook: enabled}));
-  assert.deepEqual(entries.map(entry => entry.status.label), ['已启用', '已启用', '已启用']);
-  assert.match(factsOf(entries[0])['配置落盘'], /config\.worktree/);
-  assert.match(factsOf(entries[1])['工作树绑定的策略'], /issue-17-00991b7f496b1733b7c072a0/);
-  assert.match(factsOf(entries[1])['绑定的项目规则及例外'], /project\.path · private\/\*[\s\S]*例外 · project\.path/);
-  // 工作树没绑定策略或 Hook 状态未知时如实显示。
-  const unbound = worktreeEntries(gitRules, stateFor({run: null, project: selected, hook: {...enabled, pathPolicy: null}}));
-  assert.deepEqual(unbound.map(entry => entry.status.label), ['已启用', '不适用', '已启用']);
-  const unknown = worktreeEntries(gitRules, stateFor({run: null, project: selected, hook: null}));
-  assert.deepEqual(unknown.map(entry => entry.status.label), ['待核实', '待核实', '待核实']);
-  const unavailable = worktreeEntries(gitRules, stateFor({run: null, project: selected, hook: {effective: 'unavailable', canEnable: false, reason: '控制端不可用'}}));
-  assert.deepEqual(unavailable.map(entry => entry.status.label), ['不可用', '不可用', '不可用']);
-  // 两条本地规则各自启停：分规则状态优先于整棵 Hook 的状态。
-  const states = (staged, push) => ({...enabled, effective: staged.effective, intended: staged.intended,
-    hooksPath: '.git/worktrees/target/xieshu-precommit', reason: 'pre-push 放行令牌（push-token）缺失或为空，受控推送也会被阻断',
-    rules: {'staged-diff': staged, 'block-direct-push': push}});
-  const split = hook => worktreeEntries(gitRules, stateFor({run: null, project: selected, hook}));
-  const broken = split(states({intended: 'uninstalled', effective: 'uninstalled'}, {intended: 'enabled', effective: 'unavailable'}));
-  assert.deepEqual(broken.map(entry => entry.status.label), ['未安装', '未安装', '不可用']);
-  assert.match(factsOf(broken[2])['工作树状态'], /push-token.*缺失或为空/);
-  assert.match(factsOf(broken[2])['配置落盘'], /config\.worktree[\s\S]*xieshu-precommit/);
-  // 规则自身正常时不显示另一条规则的原因。
-  const quiet = split(states({intended: 'uninstalled', effective: 'uninstalled'}, {intended: 'disabled', effective: 'disabled'}));
-  assert.deepEqual(quiet.map(entry => entry.status.label), ['未安装', '未安装', '已禁用']);
-  assert.equal(factsOf(quiet[2])['工作树状态'], '已禁用');
-});
-
-test('单边故障时卡片只在本规则失效时显示控制端给出的原因', () => {
-  const task = {workflowId: 'issue-17-00991b7f496b1733b7c072a0', issue: 17,
-    policy: {version: ordinary.version, rules: [], exceptions: []}};
-  const selected = {...project, tasks: [task]};
-  const on = {intended: 'enabled', effective: 'enabled'};
-  // 控制端只给一个树级 reason，取整棵 Hook 最先发现的问题；两条规则的实际状态各自独立。
-  const gitRules = rules.filter(rule => rule.id !== 'agent-stop-guard');
-  const cards = (staged, push, reason, canEnable = true) => worktreeEntries(gitRules, stateFor({run: null, project: selected,
-    hook: {effective: staged.effective, intended: staged.intended, canEnable, reason,
-      pathPolicy: {taskId: task.workflowId, version: ordinary.version, digest: ordinary.digest},
-      rules: {'staged-diff': staged, 'block-direct-push': push}}}));
-  const shown = entries => Object.fromEntries(entries.map(entry => [entry.rule.id, factsOf(entry)['工作树状态']]));
-  // 暂存差异检查正常启用，推送阻断缺少放行令牌：令牌原因只出现在直接推送阻断的卡片上。
-  const token = 'pre-push 放行令牌（push-token）缺失或为空，受控推送也会被阻断';
-  const pushBroken = cards(on, {intended: 'enabled', effective: 'unavailable'}, token);
-  assert.deepEqual(pushBroken.map(entry => entry.status.label), ['已启用', '已启用', '不可用']);
-  assert.deepEqual(shown(pushBroken), {'staged-diff': '已启用', 'sensitive-hint': '已启用', 'block-direct-push': token});
-  // 暂存差异检查失效，推送阻断正常：不一致的原因只出现在共用 pre-commit 的两张卡片上。
-  const drift = '门禁路径、规则或脚本与安装状态不一致';
-  const stagedBroken = cards({intended: 'enabled', effective: 'unavailable'}, on, drift);
-  assert.deepEqual(stagedBroken.map(entry => entry.status.label), ['不可用', '不可用', '已启用']);
-  assert.deepEqual(shown(stagedBroken), {'staged-diff': drift, 'sensitive-hint': drift, 'block-direct-push': '已启用'});
-  // 因工作树不可启用而未安装的规则同样失效：不能启用的原因对三条规则都成立。
-  const conflict = '检测到已有 hook 或 core.hooksPath，无法接管';
-  const off = {intended: 'uninstalled', effective: 'uninstalled'};
-  assert.deepEqual(shown(cards(off, off, conflict, false)),
-    {'staged-diff': conflict, 'sensitive-hint': conflict, 'block-direct-push': conflict});
+test('项目规则里的三条本地规则共用项目级钩子的安装状态', () => {
+  const local = ['staged-diff', 'sensitive-hint', 'block-direct-push'];
+  const directory = '/sources/demo/.git/xieshu-v2/git-hooks';
+  const installed = {status: 'pass', reason: null, sourceRepo: '/sources/demo', hooksPath: directory, hooksPathSetting: directory,
+    existingHooks: [], files: [{path: 'pre-commit', status: 'match'}]};
+  const cards = (gitHooks, gitHooksError) => Object.fromEntries(projectEntries(rules, stateFor({run: null, gitHooks, gitHooksError}))
+    .filter(entry => local.includes(entry.rule.id)).map(entry => [entry.rule.id, {summary: entry.summary, facts: factsOf(entry)}]));
+  const ready = cards(installed);
+  // 已安装：三条规则同为一个安装，摘要与安装事实都来自控制端对源仓公共目录的核对。
+  for (const id of local) {
+    assert.deepEqual(ready[id].summary, ['已安装', 'ok'], id);
+    assert.equal(ready[id].facts['当前状态'], '已安装');
+    assert.equal(ready[id].facts['钩子目录'], directory);
+    assert.equal(ready[id].facts['执行记录'], '无执行记录。钩子只将检查结果写入本次 Git 命令输出。');
+    assert.match(ready[id].facts['作用范围'], /只拦带任务绑定的受管任务树/);
+    assert.match(ready[id].facts['绑定对象'], /项目级/);
+    assert.match(ready[id].facts['策略来源'], id === 'sensitive-hint' ? /同一套项目级安装.*writer claim 的任务绑定/
+      : /源仓 Git 公共目录 xieshu-v2\/git-hooks/);
+    assert.match(ready[id].facts['已有配置操作'], /在本页「项目级 Git 钩子」卡片安装、恢复或卸载/);
+  }
+  assert.match(ready['staged-diff'].facts['命中后果'], /行尾空白或冲突标记时拒绝提交，HEAD 与暂存区保持原样/);
+  assert.match(ready['sensitive-hint'].facts['命中后果'], /输出 JSON 提示，提交照常完成/);
+  assert.match(ready['block-direct-push'].facts['命中后果'], /直接 git push 被拒绝，远端零写入/);
+  // 未安装、需恢复、冲突与已停用各有摘要；控制端给出的原因原样带到「当前状态」。
+  for (const [status, summary] of [['missing', ['未安装']], ['drifted', ['需恢复', 'warn']],
+    ['conflict', ['冲突', 'warn']], ['disabled', ['已停用']]]) {
+    const reason = {missing: '尚未安装项目级 Git 钩子', drifted: '协枢钩子目录或其中的文件缺失，Git 会静默放行所有提交与推送',
+      conflict: '检测到已有 hook 或 core.hooksPath，无法接管：源仓 .git/hooks 中已有非样例钩子（commit-msg）',
+      disabled: '项目级 Git 钩子开关已停用'}[status];
+    const view = cards({...installed, status, reason});
+    for (const id of local) {
+      assert.deepEqual(view[id].summary, summary, id + ' ' + status);
+      assert.equal(view[id].facts['当前状态'], summary[0] + ' · ' + reason);
+      assert.equal(view[id].facts['钩子目录'], directory);
+    }
+  }
+  // 控制端还没给出状态或读取失败时如实标为待核实、不可用，不沿用上一次的安装事实。
+  assert.deepEqual(cards(undefined)['block-direct-push'].summary, ['待核实']);
+  assert.equal(cards(undefined)['staged-diff'].facts['钩子目录'], '—');
+  assert.equal(cards(undefined)['sensitive-hint'].facts['当前状态'], '待核实');
+  const failed = cards(null, '读取失败：控制端暂不可用');
+  for (const id of local) {
+    assert.deepEqual(failed[id].summary, ['不可用', 'warn']);
+    assert.equal(failed[id].facts['钩子目录'], '—');
+  }
+  // 交付检查不重复安装状态：只说明原工作树，并指向项目规则。
+  const run = runFrom('ordinary-checking-ci', {until: 194, candidateSha: ordinary.repaired, phase: 'checking-ci'});
+  const entry = entryOf(deliverySummary(rules, stateFor({run, gitHooks: installed})), 'staged-diff');
+  assert.equal(entry.status.label, '无执行记录');
+  assert.match(factsOf(entry)['说明'], /当前安装状态在「项目规则」查看/);
+  assert.equal(factsOf(entry)['原工作树'], '正在读取本项目的可选工作树…');
 });

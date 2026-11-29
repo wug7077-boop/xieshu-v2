@@ -6,7 +6,7 @@ import { observeSliceReport } from './orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { readWorktreeWriter } from './writer-claims.mjs';
 
-export function sliceActivities({request, project, runId, plans, targets, mountHooks}) {
+export function sliceActivities({request, project, runId, plans, targets, claimBinding}) {
   async function resolve(slice) {
     const execution = activityInfo().workflowExecution;
     const source = request.slices.find(candidate => candidate.id === slice.id);
@@ -42,7 +42,9 @@ export function sliceActivities({request, project, runId, plans, targets, mountH
       }
 
       const plan = plans.get(slice.id);
-      const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId};
+      // 任务绑定由控制端注入的回调给出，随 claim 首次登记写入；是否绑定由回调决定，这里不读取开关。
+      const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId,
+        binding: await claimBinding?.(slice)};
       const issueContext = request.issue === undefined ? [] : [
         '父工单 https://github.com/' + request.repository + '/issues/' + request.issue + '。',
         '按已确认的切片简报实施，提交以普通引用关联父工单。父工单由操作员整体验收后关闭。',
@@ -52,8 +54,6 @@ export function sliceActivities({request, project, runId, plans, targets, mountH
         '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
         '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
           owner.workflowId + '/' + owner.sliceId + ' <完整SHA>。'].join('\n');
-      // 基线核对后、执行会话启动前装配工作树钩子；是否挂载由控制端注入的回调决定，这里不读取开关。
-      await mountHooks?.(target, slice);
       const writer = await startWorkspaceWriter(target, owner, prompt);
       if (writer.status !== 'confirmed') {
         return {status: 'pending', reason: writer.reason ?? writer.status, writerEventId: writer.eventId};

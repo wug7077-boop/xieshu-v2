@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
@@ -409,7 +410,6 @@ async function trial() {
   await git(checkout, 'config', 'user.email', 'trial@example.invalid');
   const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
   if (pathTrial) {
-    await git(checkout, 'config', 'extensions.worktreeConfig', 'true');
     for (const file of ['database/change.sql', 'database/delete.sql', 'database/move.sql', 'backend/main.mjs',
       'frontend/main.mjs', '.github/workflows/pilot.yml']) {
       await mkdir(path.dirname(path.join(checkout, file)), {recursive: true});
@@ -471,7 +471,7 @@ async function trial() {
 
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
-  if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address});
+  if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address, checkout});
   if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry, address});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
@@ -884,7 +884,7 @@ async function runRevisionTrial({launch, project, client, revision, registry, ad
 }
 
 // ordinary: 已配置敏感规则；strict: 启用严格白名单；legacy: 模式引入前的登记；其余为未启用严格白名单的普通工单。
-async function runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address}) {
+async function runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address, checkout}) {
   const id = issueTaskId(repository, 17);
   const ordinary = pathTrial === 'ordinary';
   const strict = pathTrial === 'strict';
@@ -912,6 +912,10 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     const intake = id + '-intake';
     await admitProjectTask(profileValue, {id: intake, workflowId: intake, type: 'issueTaskIntake'}, {filename: registry, address, legacyIntake: true, health});
   }
+  // 源仓先经控制端入口安装项目级 Git 钩子：派工登记 writer claim 时写入任务绑定，提交与直推由源仓里的钩子拦截。
+  const installed = await project('git-hooks-installed.json', 'git-hooks', 'install', repository);
+  assert.equal(installed.status, 'pass');
+  assert.ok(installed.hooksPath.startsWith(checkout + path.sep), '钩子须装在试验的临时源仓里：' + installed.hooksPath);
   await rm(path.join(root, 'hold-response'));
   const originalWorker = launch(17, 'delivery.log');
   await until('bound ordinary fixture', async () => (await trace()).some(row => row.action === 'tree-and-session-created'));
@@ -962,16 +966,22 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     await json('delivery-history.json', await handle.fetchHistory());
     return json('report.json', report);
   };
-  // 派工自动挂载：受管树写入任务身份、绑定快照与两条规则，树内直接推送被 pre-push 拒绝且远端零写入。
-  const setting = key => git(cwd, 'config', '--worktree', '--get', key);
-  assert.equal(await setting('xieshu.role'), 'delivery');
-  assert.equal(await setting('xieshu.workflowId'), id);
-  assert.equal(await setting('xieshu.stagedDiff'), 'enabled');
-  assert.equal(await setting('xieshu.blockPush'), 'enabled');
-  const snapshot = JSON.parse(await readFile(path.join(await git(cwd, 'rev-parse', '--absolute-git-dir'),
-    'xieshu-precommit', 'path-policy.json'), 'utf8'));
-  assert.equal(snapshot.taskId, id);
-  assert.equal(snapshot.repository, repository);
+  // 派工登记带任务绑定的 claim：交付角色、建树基准与开工时固定的路径策略；树内直接推送被 pre-push 拒绝且远端零写入。
+  // 工作树私有配置与私有目录保持原状，钩子、令牌与路径策略只存在于源仓公共目录。
+  const gitDir = await git(cwd, 'rev-parse', '--absolute-git-dir');
+  await assert.rejects(readFile(path.join(gitDir, 'config.worktree')), {code: 'ENOENT'});
+  await assert.rejects(readFile(path.join(gitDir, 'xieshu-precommit', 'path-policy.json')), {code: 'ENOENT'});
+  const claims = new DatabaseSync(path.join(checkout, '.git', 'xieshu-v2', 'writer-claims.sqlite'), {readOnly: true});
+  let bound;
+  try {
+    [bound] = claims.prepare(`SELECT b.role, b.base_sha AS baseSha, b.path_policy AS pathPolicy FROM writer_operations o
+      JOIN writer_bindings b ON b.operation_id=o.operation_id WHERE o.workflow_id=? AND o.phase IN ('reserved','attempted','confirmed')`).all(id);
+  } finally { claims.close(); }
+  assert.equal(bound.role, 'delivery');
+  assert.equal(bound.baseSha, initialHead);
+  const policy = JSON.parse(bound.pathPolicy);
+  assert.equal(policy.taskId, id);
+  assert.equal(policy.repository, repository);
   await assert.rejects(git(cwd, 'push', path.join(root, 'remote.git'), 'HEAD:' + worktree.branch), /不接受直接 git push/);
   assert.equal(await remoteHead(), '');
   // 本地门禁先阻断越界提交，HEAD 与暂存区保持不变；绕过后仍由发布门禁拒绝。
@@ -987,11 +997,11 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     // 旧 Run 沿原范围复验原结果：清单外改动在本地被阻断，绕过后仍在首次推送前被拒。
     assert.equal(pin, undefined);
     assert.match(prompt, /example.mjs/);
-    assert.equal(snapshot.mode, 'strict');
-    assert.deepEqual(snapshot.allowlist, ['example.mjs']);
+    assert.equal(policy.mode, 'strict');
+    assert.deepEqual(policy.allowlist, ['example.mjs']);
     await change('new.txt', 'outside old allowlist');
     assert.deepEqual(await blockedLocally('-m', 'Outside legacy scope'),
-      {status: 'blocked', taskId: id, version: snapshot.version, violations: [], outside: ['new.txt']});
+      {status: 'blocked', taskId: id, version: policy.version, violations: [], outside: ['new.txt']});
     const sha = await commit('--no-verify', '-m', 'Outside legacy scope');
     await report(sha);
     assert.equal((await handle.result()).phase, 'reconciliation-required');
@@ -1003,7 +1013,7 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
     return finish({status: 'passed', controllerCommit: revision, repository, pathMode: 'legacy', legacyRejected: sha,
       gateEvidence: evidence, delivery: {id, runId: (await handle.describe()).runId}, writes: []});
   }
-  assert.equal(snapshot.digest, pin.digest);
+  assert.equal(policy.digest, pin.digest);
   if (ordinary) assert.equal(pin.version, version);
   assert.doesNotMatch(prompt, /example.mjs/);
   if (strict) {
@@ -1087,9 +1097,10 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   await killGroup(originalWorker);
   launch(17, 'resumed-delivery.log');
   await until('worker attached to the original delivery', () => cliBinding('resumed-delivery.log', row => row.workspace === worktree.identity.key));
-  const hook = await project('hook.json', 'precommit-worktree', 'enable', repository, worktree.identity.key);
-  assert.equal(hook.effective, 'enabled');
-  assert.deepEqual(hook.pathPolicy, {version, taskId: id});
+  // 运行中关闭项目规则不改写已开工的绑定：claim 里的路径策略仍是开工时固定的版本，源仓钩子继续生效。
+  const hook = await project('hook.json', 'git-hooks', 'status', repository);
+  assert.equal(hook.status, 'pass');
+  assert.deepEqual(policy, pin);
 
   await change('staged-diff.txt', 'trailing whitespace \n<<<<<<< HEAD\n=======\n>>>>>>> other');
   await assert.rejects(commit('-m', 'Staged diff must still block'), error => {
@@ -1193,7 +1204,8 @@ async function runPathTrial({pathTrial, launch, project, client, initialHead, re
   assert.ok(feedback[0].body.split('\n').includes('sha: ' + firstBlocked));
   const pathGate = feedback[0].body.split('\n').find(line => line.startsWith('pathGate: '));
   assert.deepEqual(JSON.parse(pathGate.slice('pathGate: '.length)), firstState.pathGate);
-  assert.match(feedback[2].body, /Fixture human review rejection/);
+  // 夹具把人工评审退回映射成一次失败的必需 CI：同一候选只发一条反馈，带 PR 与检查链接。
+  assert.match(feedback[2].body, /GitHub Actions Fixture required CI · attempt 1 · failure/);
   assert.match(feedback[2].body, /^pr: 37$/m);
   const history = await handle.fetchHistory();
   const execution = await handle.describe();

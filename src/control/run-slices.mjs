@@ -15,7 +15,7 @@ import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
-import { dispatchWorktreeHooks } from './project-precommit.mjs';
+import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { readProject } from './read-project.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
 
@@ -131,11 +131,11 @@ export async function runSlices(args, {issue} = {}) {
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/parallel-slices.ts', import.meta.url)),
       activities: sliceActivities({...configured, runId,
-        // 钩子开关不进 Workflow 输入：续办时原请求须与登记逐字相同。
-        mountHooks: (target, slice) => dispatchWorktreeHooks({ target, role: 'slice', workflowId,
-          sliceId: slice.id, baseSha: slice.baseSha, binding: bindWorktreeScope(configured.request.repository, workflowId + '/' + slice.id,
-            configured.plans.get(slice.id).allowedPaths) }) }),
-    });
+        // 钩子开关不进 Workflow 输入：续办时原请求须与登记逐字相同。停用时切片 claim 不带任务绑定。
+        claimBinding: async slice => await isFlowPluginEnabled('project-git-hooks', {repository: configured.request.repository})
+          ? { role: 'slice', baseSha: slice.baseSha,
+            pathPolicy: bindWorktreeScope(configured.request.repository, workflowId + '/' + slice.id,
+              configured.plans.get(slice.id).allowedPaths) } : undefined})});
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);

@@ -13,8 +13,6 @@ import { startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writ
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
-import { dispatchWorktreeHooks } from './project-precommit.mjs';
-import { worktreeGit } from './gate-health.mjs';
 import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, independentReviewer, issueReviewStatus } from './issue-review.mjs';
@@ -200,12 +198,11 @@ async function fulfillDelegation(ctx, record) {
     if (target.naming) await recordTreeNaming(ctx.store, delegationTreeNaming(record, parent, target, target.naming), target.naming.result);
     const intent = {operationKey: record.operationId, target: bound, agent: record.agent, brief: record.brief,
       coordinator: 'orca_session_id:' + ctx.thread.sessionId, allowTerminal: true};
-    if (record.scope.kind === 'candidate' && !current().receipt) {
-      const policy = bindPathPolicy(record.repository, record.threadId, ctx.policy,
-        record.scope.paths ? {mode: 'strict', paths: record.scope.paths} : {mode: 'open'});
-      await dispatchWorktreeHooks({target, role: 'delivery', workflowId: record.threadId, baseSha: record.scope.baseSha, binding: policy},
-        {enabled: () => ctx.enableHooks, git: worktreeGit(run)});
-    }
+    // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
+    const binding = record.scope.kind === 'candidate' && ctx.enableHooks
+      ? {role: 'delivery', baseSha: record.scope.baseSha,
+        pathPolicy: bindPathPolicy(record.repository, record.threadId, ctx.policy,
+          record.scope.paths ? {mode: 'strict', paths: record.scope.paths} : {mode: 'open'})} : undefined;
 
     let assignee;
     async function observe() {
@@ -234,7 +231,7 @@ async function fulfillDelegation(ctx, record) {
     }
 
     const writer = await startWorkspaceWriter(target,
-      {workflowId: record.threadId, sliceId: review ? REVIEW_WORKSPACE_ROLE : 'issue-delegation', operationId: record.operationId},
+      {workflowId: record.threadId, sliceId: review ? REVIEW_WORKSPACE_ROLE : 'issue-delegation', operationId: record.operationId, binding},
       intent.brief, run, {launch, reconcile: observe});
     if (writer.status === 'confirmed') {
       if (!assignee) await observe();

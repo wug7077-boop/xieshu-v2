@@ -1,5 +1,6 @@
 import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { historyToJSON } from '@temporalio/common/proto-utils';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { projectDigest } from '../domain/project.mjs';
 
 const activities = new Set(['pushInitialCandidate', 'publishCandidate']);
@@ -92,6 +93,21 @@ async function readBoundPublication(read, {profile, tree, policy}) {
   if (children.length !== 1 || !run.test(runId ?? '')) return mismatch('原登记缺少唯一可核对的交付 Run');
   return publicationEvidence(await read(workflowId, runId), {policy, runId, parentId, parentRunId,
     scope: {...scope, workspaceIdentity: tree.identity.key, branch: tree.branch.slice('refs/heads/'.length)}});
+}
+
+/** 普通工单工作树在登记时固定的路径门禁快照；其他工作树返回 undefined。 */
+export function worktreePathPolicy(registration, tree, readOperation = () => null) {
+  const {repository} = registration.profile;
+  if (!Number.isSafeInteger(tree.linkedIssue) || tree.linkedIssue <= 0) return undefined;
+  const id = issueTaskId(repository, tree.linkedIssue);
+  if (tree.branch !== 'refs/heads/xieshu/' + id) return undefined;
+  const operation = readOperation(id + '-intake');
+  if (operation?.type !== 'issueTaskIntake' || operation.onboardPlan !== registration.onboardPlan) return undefined;
+  const policy = operation.managed?.pathPolicy;
+  if (policy && (policy.repository !== repository || policy.taskId !== id)) {
+    throw new Error('工作树与原工单路径门禁绑定不符');
+  }
+  return policy;
 }
 
 /** 用原工单登记确认交付 Run，再读取绑定工作树与候选的发布记录。 */

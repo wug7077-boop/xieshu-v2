@@ -5,7 +5,9 @@ import { mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 
 const exec = promisify(execFile);
@@ -14,6 +16,12 @@ const firstTemplate = {
   workflowId: 'issue-3', sliceId: 'A', operationId: 'first-start', scopeDigest: 'a'.repeat(64),
 };
 const secondTemplate = { ...firstTemplate, workflowId: 'issue-4', sliceId: 'B', operationId: 'second-start', scopeDigest: 'b'.repeat(64) };
+const bindings = async source => {
+  const db = new DatabaseSync(path.join(source, '.git', 'xieshu-v2', 'writer-claims.sqlite'), { readOnly: true });
+  try { return db.prepare('SELECT * FROM writer_bindings ORDER BY rowid').all().map(row => ({ ...row })); }
+  finally { db.close(); }
+};
+const head = async source => (await exec('git', ['rev-parse', 'HEAD'], { cwd: source })).stdout.trim();
 
 async function repository(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'writer-claims-'));
@@ -172,4 +180,60 @@ test('two native identities for one physical worktree contend even through a sym
     assert.equal(store.inspect(winner).holder.workspaceIdentity, loser.workspaceIdentity);
     assert.throws(() => store.acquire({...firstTemplate, gitDir: root}), /共享仓库不符/);
   } finally { store.close(); }
+});
+
+test('a task binding is written with the first claim of an operation and is never rewritten', async t => {
+  const {source, sourceGitDir, checkoutGitDir} = await repository(t);
+  const baseSha = await head(source);
+  const taskId = { delivery: 'issue-3', governance: 'issue-3', slice: 'issue-4/B' };
+  const bound = (role, claim = firstTemplate) => ({ gitDir: sourceGitDir, ...claim,
+    binding: { role, baseSha, pathPolicy: bindWorktreeScope('example/issue', taskId[role], ['tracked']) } });
+  const store = await openWriterClaims(source);
+  try {
+    assert.equal(store.acquire(bound('delivery')).status, 'acquired');
+    // 同一操作再次登记时沿用首次的绑定：带的绑定不同也不改写。
+    assert.equal(store.acquire(bound('governance')).status, 'resumed');
+    assert.equal(store.acquire({ ...firstTemplate, gitDir: sourceGitDir }).status, 'resumed');
+    assert.equal(store.acquire(bound('slice', { ...secondTemplate, workspaceIdentity: 'wt2:local:2', gitDir: checkoutGitDir })).status, 'acquired');
+  } finally { store.close(); }
+  assert.deepEqual(await bindings(source), ['delivery', 'slice'].map(role => ({ operation_id: role === 'slice' ? 'second-start' : 'first-start',
+    role, base_sha: baseSha, path_policy: JSON.stringify(bound(role).binding.pathPolicy) })));
+});
+
+test('a claim registered without a binding stays unmanaged when the same operation is resumed with one', async t => {
+  const {source, sourceGitDir} = await repository(t);
+  const legacy = { ...firstTemplate, gitDir: sourceGitDir };
+  const store = await openWriterClaims(source);
+  try {
+    assert.equal(store.acquire(legacy).status, 'acquired');
+    assert.deepEqual(await bindings(source), []);
+    assert.equal(store.acquire({ ...legacy, binding: { role: 'delivery', baseSha: await head(source),
+      pathPolicy: bindWorktreeScope('example/issue', 'issue-3', ['tracked']) } }).status, 'resumed');
+    assert.deepEqual(await bindings(source), []);
+  } finally { store.close(); }
+});
+
+test('a binding that does not name its role, base SHA and the path policy of this task is rejected before the claim is registered', async t => {
+  const {source, sourceGitDir} = await repository(t);
+  const baseSha = await head(source);
+  const policy = bindWorktreeScope('example/issue', 'issue-3', ['tracked']);
+  const binding = { role: 'delivery', baseSha, pathPolicy: policy };
+  const invalid = [
+    { ...binding, role: 'review' },
+    { ...binding, baseSha: 'HEAD' },
+    { ...binding, baseSha: undefined },
+    { role: 'delivery', baseSha },
+    { ...binding, pathPolicy: { ...policy, allowlist: ['other'] } },
+    { ...binding, pathPolicy: bindWorktreeScope('example/issue', 'issue-3/A', ['tracked']) },
+    { ...binding, role: 'slice' },
+    { ...binding, role: 'governance', pathPolicy: bindWorktreeScope('example/issue', 'issue-4', ['tracked']) },
+    null, 'delivery',
+  ];
+  const store = await openWriterClaims(source);
+  try {
+    invalid.forEach((value, index) => assert.throws(() => store.acquire({ ...firstTemplate, gitDir: sourceGitDir,
+      operationId: 'invalid-' + index, binding: value }), /任务绑定须为 delivery、slice 或 governance/));
+    assert.equal(store.inspect({ ...firstTemplate, gitDir: sourceGitDir }).status, 'free');
+  } finally { store.close(); }
+  assert.deepEqual(await bindings(source), []);
 });

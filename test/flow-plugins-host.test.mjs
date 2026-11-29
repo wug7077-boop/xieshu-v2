@@ -83,7 +83,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(clarification.scope, 'repository:acme/demo');
   assert.equal(clarification.defaultEnabled, false);
   assert.equal(clarification.enabled, false);
-  const hooks = repoPlugins.plugins.find(item => item.id === 'worktree-git-hooks');
+  const hooks = repoPlugins.plugins.find(item => item.id === 'project-git-hooks');
   assert.equal(hooks.scope, 'repository:acme/demo');
   assert.equal(hooks.defaultEnabled, true);
   assert.equal(hooks.enabled, true);
@@ -205,20 +205,20 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     { id: 'issue-revision-admission', enabled: false, repository: 'acme/demo' },
     '?repository=acme%2Fdemo',
   )).status, 400);
-  // 受管工作树 Git 钩子：未登记的仓库不能停用，登记后停用只作用于所选仓库。
+  // 项目级 Git 钩子：未登记的仓库不能停用，登记后停用只作用于所选仓库。
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
-    { id: 'worktree-git-hooks', enabled: false, repository: 'acme/other' },
+    { id: 'project-git-hooks', enabled: false, repository: 'acme/other' },
   )).status, 422);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
-    { id: 'worktree-git-hooks', enabled: false, repository: 'acme/demo' },
+    { id: 'project-git-hooks', enabled: false, repository: 'acme/demo' },
   )).status, 200);
-  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+  assert.equal(await isFlowPluginEnabled('project-git-hooks', {
     filename: statePath,
     repository: 'acme/demo',
   }), false);
-  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+  assert.equal(await isFlowPluginEnabled('project-git-hooks', {
     filename: statePath,
     repository: 'acme/other',
   }), true);

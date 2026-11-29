@@ -45,13 +45,13 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     defaultEnabled: false,
   }),
   Object.freeze({
-    id: 'worktree-git-hooks',
-    name: '受管工作树 Git 钩子',
-    stage: '派工 · 建树后启动会话前',
+    id: 'project-git-hooks',
+    name: '项目级 Git 钩子',
+    stage: '派工 · 登记工作树写入权时',
     mechanism:
-      '协枢控制端工作树装配 · 受管派工确认工作树后、启动执行会话前，由 precommit-gate.mjs 在 linked worktree 的私有配置里写入任务身份并安装 pre-commit 与 pre-push',
+      '协枢控制端项目级安装 · project-git-hooks.mjs 在源仓 Git 公共目录安装一套自包含的 pre-commit 与 pre-push（core.hooksPath）；受管派工登记 writer claim 时写入任务绑定，钩子与交卷自检只读本仓 claims',
     description:
-      '派工时给受管工作树自动挂载提交前检查（空白与冲突标记、白名单越界直接阻断，敏感路径提示后放行）和直接推送阻断（候选由平台受控发布）。源仓须已开启 extensions.worktreeConfig，且不能与外部 hook 或外部 core.hooksPath 并存；前提不满足时保留原状并告警，派工照常进行，由发布门禁兜底。停用后对新派工立即生效，不影响在途或历史 Run 重放。',
+      '每个项目一套 Git 钩子，只拦受管任务树：提交前检查（空白与冲突标记、白名单越界直接阻断，敏感路径提示后放行）和直接推送阻断（候选由平台受控发布）。安装不能与源仓的外部 hook 或外部 core.hooksPath 并存；未安装时保留原状并告警，派工照常进行，由发布门禁兜底。停用后对新派工立即生效，不影响在途或历史 Run 重放。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: true,
   }),

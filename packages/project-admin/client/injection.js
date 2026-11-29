@@ -9,10 +9,9 @@ const statuses = {
 };
 const changes = { enable: '启用', disable: '停用', install: '安装', update: '更新', remove: '移除', skip: '跳过' };
 const labels = {
-  'worktree-config': 'Git 工作树私有配置',
-  'git-hooks': '受管工作树 Git 钩子',
+  'git-hooks': '项目级 Git 钩子',
   'requirement-clarification': '需求澄清',
-  'worktree-git-hooks': '受管 Git 钩子开关',
+  'project-git-hooks': '项目级 Git 钩子开关',
   'agent-stop-guard': 'Agent 交卷自检开关',
   'document-governance': '文档治理',
   onboarding: '项目接入',
@@ -21,7 +20,7 @@ const labels = {
   'dependency-ci': '项目依赖',
   cli: '全局 xieshu 命令',
 };
-const protectionSwitches = ['requirement-clarification', 'worktree-git-hooks', 'agent-stop-guard'];
+const protectionSwitches = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
 const agentNames = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const reasons = {
   'not-installed': '尚未安装',
@@ -42,7 +41,6 @@ const needsAttention = (item) => !isRemote(item) && !item.advisory && item.statu
 const referenceCount = ({ count }) => count + ' 个受管项目引用';
 
 function itemLabel(item) {
-  if (item.identity) return labels['git-hooks'] + ' · ' + (item.branch ?? item.identity);
   const hook = /^(user-)?(clarification|stop)-hook-(claude|codex|antigravity)$/.exec(item.id);
   if (hook) {
     const [, user, kind, agent] = hook;

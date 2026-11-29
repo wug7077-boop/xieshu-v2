@@ -40,7 +40,7 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   assert.match(mechanisms['orca-issue-display-name'], /协枢流程内置钩子.*run-issue-task\.mjs/);
   assert.match(mechanisms['issue-revision-admission'], /协枢控制端准入门禁.*project-admission\.mjs/);
   assert.match(mechanisms['requirement-clarification'], /会话 Hook 自动注入 Agent.*Claude.*Codex.*Antigravity/);
-  assert.match(mechanisms['worktree-git-hooks'], /协枢控制端工作树装配.*precommit-gate\.mjs/);
+  assert.match(mechanisms['project-git-hooks'], /协枢控制端项目级安装.*project-git-hooks\.mjs/);
   assert.match(mechanisms['agent-stop-guard'], /Stop Hook.*Claude Code.*Codex CLI.*Antigravity/);
   assert.deepEqual(
     {
@@ -170,29 +170,29 @@ test('requirement clarification is one disabled-by-default repository switch sha
   assert.equal(cardData.enabled, true);
 });
 
-test('受管工作树 Git 钩子按仓库默认开启，启停都要求目标仓库已登记', async t => {
+test('项目级 Git 钩子按仓库默认开启，启停都要求目标仓库已登记', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-plugins-hooks-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const statePath = path.join(dir, 'registry.sqlite');
 
-  const catalogEntry = FLOW_PLUGIN_CATALOG.find(item => item.id === 'worktree-git-hooks');
+  const catalogEntry = FLOW_PLUGIN_CATALOG.find(item => item.id === 'project-git-hooks');
   assert.equal(catalogEntry.scope, 'repository');
   assert.equal(catalogEntry.defaultEnabled, true);
-  assert.match(catalogEntry.mechanism, /协枢控制端工作树装配.*precommit-gate\.mjs/);
-  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+  assert.match(catalogEntry.mechanism, /协枢控制端项目级安装.*project-git-hooks\.mjs/);
+  assert.equal(await isFlowPluginEnabled('project-git-hooks', {
     filename: statePath,
     repository: 'acme/one',
   }), true);
   // 未登记的仓库既不能启用也不能停用：没有可切换的对象。
   await assert.rejects(
-    setFlowPluginEnabled('worktree-git-hooks', true, { filename: statePath, repository: 'acme/one' }),
+    setFlowPluginEnabled('project-git-hooks', true, { filename: statePath, repository: 'acme/one' }),
     /启用仓库级流程插件前，目标仓库必须已登记/,
   );
   await assert.rejects(
-    setFlowPluginEnabled('worktree-git-hooks', false, { filename: statePath, repository: 'acme/one' }),
+    setFlowPluginEnabled('project-git-hooks', false, { filename: statePath, repository: 'acme/one' }),
     /停用仓库级流程插件前，目标仓库必须已登记/,
   );
-  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+  assert.equal(await isFlowPluginEnabled('project-git-hooks', {
     filename: statePath,
     repository: 'acme/one',
   }), true);
@@ -203,19 +203,19 @@ test('受管工作树 Git 钩子按仓库默认开启，启停都要求目标仓
   } finally {
     store.close();
   }
-  const disabled = await setFlowPluginEnabled('worktree-git-hooks', false, {
+  const disabled = await setFlowPluginEnabled('project-git-hooks', false, {
     filename: statePath,
     repository: 'acme/one',
     now: () => '2026-11-26T03:00:00.000Z',
   });
   assert.equal(disabled.enabled, false);
   assert.equal(disabled.scope, 'repository:acme/one');
-  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+  assert.equal(await isFlowPluginEnabled('project-git-hooks', {
     filename: statePath,
     repository: 'ACME/ONE',
   }), false);
   // 停用只作用于所选仓库，其他仓库沿用默认开启。
-  assert.equal(await isFlowPluginEnabled('worktree-git-hooks', {
+  assert.equal(await isFlowPluginEnabled('project-git-hooks', {
     filename: statePath,
     repository: 'acme/two',
   }), true);
@@ -322,19 +322,19 @@ test('resolveIssueWorktreePlan reads live flow plugin state for new runs without
   const thirdPlan = await resolveIssueWorktreePlan(request, project, undefined, deps);
   assert.equal(thirdPlan.displayName, '#14 中文标题');
 
-  // 工作树钩子开关同样固定在建树计划里：按仓库停用后，之后登记的工单不再挂载，先前计划不变。
-  assert.equal(firstPlan.enableWorktreeHooks, true);
+  // 项目级 Git 钩子开关同样固定在建树计划里：按仓库停用后，之后登记的工单不写任务绑定，先前计划不变。
+  assert.equal(firstPlan.enableGitHooks, true);
   const registry = openProjectStore(statePath);
   try {
     registry.put({ profile: { repository: 'acme/demo' }, state: 'active' });
   } finally {
     registry.close();
   }
-  await setFlowPluginEnabled('worktree-git-hooks', false, { filename: statePath, repository: 'acme/demo' });
-  assert.equal((await resolveIssueWorktreePlan(request, project, undefined, deps)).enableWorktreeHooks, false);
-  assert.equal(firstPlan.enableWorktreeHooks, true);
-  await setFlowPluginEnabled('worktree-git-hooks', true, { filename: statePath, repository: 'acme/demo' });
-  assert.equal((await resolveIssueWorktreePlan(request, project, undefined, deps)).enableWorktreeHooks, true);
+  await setFlowPluginEnabled('project-git-hooks', false, { filename: statePath, repository: 'acme/demo' });
+  assert.equal((await resolveIssueWorktreePlan(request, project, undefined, deps)).enableGitHooks, false);
+  assert.equal(firstPlan.enableGitHooks, true);
+  await setFlowPluginEnabled('project-git-hooks', true, { filename: statePath, repository: 'acme/demo' });
+  assert.equal((await resolveIssueWorktreePlan(request, project, undefined, deps)).enableGitHooks, true);
 });
 
 test('project CLI flow-plugins subcommand lists and toggles persisted plugin state', async t => {
