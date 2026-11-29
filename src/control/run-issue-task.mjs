@@ -17,6 +17,7 @@ import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { issueControllerStarter } from './issue-controller.mjs';
 import { dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
@@ -178,13 +179,21 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false} =
   try {
     const client = new Client({connection});
     const orca = issueContinuationOrca();
+    const continuationStarter = issueControllerStarter();
     const options = process.env.XIESHU_MANUAL_CONTINUATION === '1' ? {} : {
-      resolveContinuationStarter: () => resolveIssueContinuationStarter(project.repository, orca),
+      resolveContinuationStarter: () => continuationStarter === undefined
+        ? resolveIssueContinuationStarter(project.repository, orca)
+        : continuationStarter ?? undefined,
     };
     const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project, options);
     const store = managed && await projectStorePath();
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
-    if ((await handle.describe()).status.name !== 'RUNNING') {
+    const engineStatus = (await handle.describe()).status.name;
+    if (engineStatus !== 'RUNNING') {
+      if (continuationStarter !== undefined && ['FAILED', 'CANCELLED', 'TERMINATED', 'TIMED_OUT'].includes(engineStatus)) {
+        console.log(JSON.stringify({workflowId, phase: 'ended', engineStatus, runId}));
+        return;
+      }
       console.log(JSON.stringify(await handle.result()));
       return;
     }

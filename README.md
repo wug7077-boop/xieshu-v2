@@ -33,13 +33,17 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 
 ### 从已有 GitHub Issue 开工
 
-在可信控制树设定 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR` 后，用项目清单指定仓库，用编号选择现有工单。
+在已登记仓库中指定生产 Temporal 地址，用 `xieshu task` 开始指定工单。
 
 ```sh
-npm run task -- --issue 17 profiles/pilot.json
+TEMPORAL_ADDRESS=127.0.0.1:7233 xieshu task 17
 ```
 
-将示例中的 17 替换为该仓库的开放 Issue。控制端核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。CLI 输出登记 ID 和交付任务 ID。保持命令运行以服务本单的 Worker。
+将示例中的 17 替换为该仓库的开放 Issue。Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服务，返回单元名、任务 ID 与状态目录。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。用户服务的日志与工作台分别提供进程和登记回执。退出发起会话后，服务继续轮询。进程异常退出后系统重新拉起，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。[控制进程恢复](docs/reference/architecture.md#工单控制进程)
+
+服务核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。
+
+已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](#工作树盘点与补名)。
 
