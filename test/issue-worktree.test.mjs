@@ -59,6 +59,22 @@ test('launch brief leaves a thread already bound to its main session to that ses
   assert.match(plan.prompt, /请由其或控制端转述/);
 });
 
+test('只读验收的提示同样按任务对话归属分支：本会话将成主会话时发结论，否则写进收尾报告待转述', async () => {
+  const {run} = fakeHost();
+  const owner = '44444444-4444-4444-8444-444444444444';
+  const base = {...input, communicationControlRoot: '/trusted/control', acceptance: 'read-only'};
+  const bound = await planIssueWorktree(base, {run});
+  // 只读核对与只再核对一次的要求并存，结论仍由本会话作为一条消息发出。
+  assert.match(bound.prompt, /再核对一次/);
+  assert.match(bound.prompt, /逐条对照验收条件做只读核对，把结论.*作为一条消息发到任务对话/);
+  assert.match(bound.prompt, /结论发出后即结案/);
+  assert.match(bound.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
+  const relay = await planIssueWorktree({...base, taskConversation: {owner}}, {run});
+  assert.doesNotMatch(relay.prompt, /communication (show|message)/);
+  assert.match(relay.prompt, new RegExp(`原主会话 ${owner} 承接，本结论请由其或控制端转述`));
+  assert.match(relay.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
+});
+
 function fakeHost() {
   const state = { repos: [repo], origin: 'git@github.com:acme/demo.git', trees: [], agents: [],
     history: [], historyAgent: 'claude', creation: base + ' branch: Created from refs/remotes/origin/main', launches: [] };
