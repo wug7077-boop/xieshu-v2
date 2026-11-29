@@ -316,7 +316,9 @@ XIESHU_ISSUE_REVIEW_TRIAL=late TEMPORAL_CLI=/path/to/temporal \
 
 ## 工单主会话自动续办
 
-在可信控制树启动任务 Worker 和沟通接口。受管项目的新单工作树工单会在原派发回执确认后接入任务对话，复用已绑定的主会话，或绑定获派发的会话并授予该工单凭据。接入受阻时，从原登记的「等待接入任务对话」读到原因，排除原因后沿原启动命令和 Temporal 地址续办。 工单派发简报带有可信控制端的沟通命令。绑定的主 Agent 通过 `communication message` 发送真实进展、阻塞和办理结果，通过 `communication ask` 提出待答问题，并核对返回的事件序号。旧登记沿用原主会话绑定和授权。续办计划按工单单独登记。普通工单沿 `npm run task -- --issue <编号> <项目清单>` 的在办登记接入。只有协调职责的父单在同一仓库登记键上使用 `npm run task -- --coordinate <父单编号> <项目清单>`，登记后等待续办计划。父单在自己的 Worker 上等待指定子 Run，子 Run 可以先结束。
+在可信控制树启动任务 Worker 和沟通接口。受管项目用 `xieshu task <工单号>` 普通开工时，原派发回执确认后接入任务对话。控制端复用已绑定的主会话，或为新线程绑定原发起的本仓 Orca 结构化主会话并授予事项凭据。可核对的独立主会话在交付启动前自动登记候选完整 SHA 的只读核对及任务对话答复续办。没有可接续的独立主会话时，新线程仍可绑定获派发的会话，交付状态会注明续办未登记的原因。接入受阻时，从原登记的「等待接入任务对话」读原因，恢复后沿原命令和 Temporal 地址续办。
+
+绑定的主 Agent 用 `communication message` 发送进展、阻塞和结果，用 `communication ask` 提出待答问题，并核对返回的事件序号。需要自定义普通工单计划时，首次开工用 `XIESHU_MANUAL_CONTINUATION=1 xieshu task <工单号>`，随后在原 Run 登记。已登记工单沿用原会话绑定和计划。只有协调职责的父单在同一仓库登记键上使用 `npm run task -- --coordinate <父单编号> <项目清单>`，登记后等待续办计划。父单在自己的 Worker 上等待指定子 Run。
 
 操作端带 `XIESHU_OPERATOR_CREDENTIAL` 登记计划并回读。普通工单可按 `candidate`、`ci-passed` 或 `ci-failed` 登记对当前候选的工作。以下用法将独立验收放在 CI 通过后，任务对话仍可按同一入口触发答复续办。
 

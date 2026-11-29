@@ -11,6 +11,7 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
+import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { dispatchWorktreeHooks } from './project-precommit.mjs';
@@ -18,10 +19,8 @@ import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { dispatchIssueDelegation } from './issue-delegation.mjs';
-import { issueContinuationActivities } from './issue-continuation-activities.mjs';
+import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
-import { communicationService } from './communication.mjs';
-import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
 async function findRegistration(client, id) {
@@ -94,7 +93,7 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
-function activitiesFor(request, project, profilePath, runId, pathPolicy, storePath) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -144,19 +143,6 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, storePa
       finally { clearInterval(timer); }
     },
     recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
-    async attachIssueConversation({workflowId, sessionId}) {
-      checkRegistration();
-      if (!request.bindTaskConversation || !storePath || workflowId !== request.workflowId) {
-        throw new Error('任务对话接入与原工单登记不符');
-      }
-      const api = normalizeCommunicationApi(process.env.XIESHU_COMMUNICATION_API || DEFAULT_COMMUNICATION_API);
-      const store = openProjectStore(storePath);
-      try {
-        communicationService(store).bindLaunchedIssue({
-          repository: request.repository, issue: request.issue, session: sessionId, runId,
-        }, {api, env: process.env});
-      } finally { store.close(); }
-    },
     async delegateIssueWork(binding, {actor, delegation}, plan) {
       checkRegistration();
       heartbeat();
@@ -193,7 +179,11 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false} =
   let native;
   try {
     const client = new Client({connection});
-    const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project);
+    const orca = issueContinuationOrca();
+    const options = process.env.XIESHU_MANUAL_CONTINUATION === '1' ? {} : {
+      resolveContinuationStarter: () => resolveIssueContinuationStarter(project.repository, orca),
+    };
+    const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project, options);
     const store = managed && await projectStorePath();
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     if ((await handle.describe()).status.name !== 'RUNNING') {
@@ -204,8 +194,8 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false} =
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
-        ...issueContinuationActivities({request, runId, client, filename: store, address}) },
+      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
+        ...issueContinuationActivities({request, runId, client, filename: store, address, orca}) },
     });
     await worker.runUntil(async () => {
       const rechecked = new Set();

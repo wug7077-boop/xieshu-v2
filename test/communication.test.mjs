@@ -14,6 +14,7 @@ import {
   requestStage,
 } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { machineCredential } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -84,6 +85,23 @@ test('launch announcement preserves the existing main session and replays once p
   assert.equal(repeated.eventId, first.eventId);
   assert.equal(service.binding(threadId).sessionId, SESSION_A);
   assert.equal(service.view(threadId).events.length, 1);
+});
+
+test('ordinary launch grants the original coordinator and keeps its one-issue scope', async t => {
+  const { service, filename } = await fixture(t);
+  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(filename)};
+  const options = {api: 'http://127.0.0.1:4330', env};
+  const launch = {repository: REPO, issue: 7, session: SESSION_B, coordinatorSession: SESSION_A, runId: 'first'};
+  const first = service.bindLaunchedIssue(launch, options);
+  assert.equal(first.sessionId, SESSION_A);
+  assert.ok(machineCredential('agent', SESSION_A, env));
+  assert.equal(machineCredential('agent', SESSION_B, env), null);
+  const repeated = service.bindLaunchedIssue(launch, options);
+  assert.equal(repeated.eventId, first.eventId);
+  assert.equal(repeated.duplicate, true);
+  const second = service.bindLaunchedIssue({...launch, issue: 8, runId: 'second'}, options);
+  assert.equal(second.sessionId, SESSION_B);
+  assert.equal(service.binding(issueTaskId(REPO, 7)).sessionId, SESSION_A);
 });
 
 test('records a conversation in order and replays the same operation key once', async t => {

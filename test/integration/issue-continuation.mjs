@@ -110,27 +110,30 @@ try {
   const operator = credential('operator');
   const user = credential('workbench');
   const userActor = { role: 'user', entry: 'workbench' };
-  async function setup(issue, coordinationOnly = false) {
+  async function setup(issue, {coordinationOnly = false, automatic = false} = {}) {
     const id = issueTaskId(repository, issue);
     const session = { id: randomUUID(), state: 'busy', identity: 'workspace-' + issue, mailVisible: true };
     sessions.set(session.id, session);
-    communication.bind({ repository, issue, session: session.id });
-    const agent = credential('agent', session.id, id, issue);
+    if (!automatic) communication.bind({ repository, issue, session: session.id });
+    const agent = automatic ? null : credential('agent', session.id, id, issue);
     const actor = { role: 'agent', session: session.id };
     const registration = await registerIssueTask(client, { workflowId: id, repository, issue, baseBranch: 'main',
       profileDigest: projectDigest(profile), ...(coordinationOnly && { coordinationOnly: true }) }, profile,
-    { filename, address, health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }) });
+    { filename, address, health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }),
+      ...(automatic && {resolveContinuationStarter: async () => ({sessionId: session.id, workspaceIdentity: session.identity})}) });
+    if (automatic) session.state = 'unavailable';
     const input = { workflowId: id, repository, issue, baseBranch: 'main', branch: 'fake-' + issue,
       workspaceIdentity: 'fixture-delivery', sessionId: randomUUID(), baseSha };
     const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue, workflowBundle: intakeBundle,
       activities: {
         planIssueWorkspace: async () => ({ operationId: id }),
         launchIssueWorkspace: async () => ({ status: 'bound', binding: { input, receipt: {} } }),
-        attachIssueConversation: async ({ workflowId }) => assert.equal(workflowId, id),
-        ...issueContinuationActivities({ request: registration.request, runId: registration.runId, client, filename, address, orca }),
+        ...issueContinuationActivities({ request: registration.request, runId: registration.runId, client, filename, address, orca,
+          env: {...credentialEnv, XIESHU_COMMUNICATION_API: api} }),
+        ...(!automatic && {attachIssueConversation: async ({ workflowId }) => assert.equal(workflowId, id)}),
       } });
     const stop = startWorker(instance);
-    return { id, session, agent, actor, registration, stop };
+    return { id, session, agent, actor, registration, stop, deliverySessionId: input.sessionId };
   }
   const work = await setup(81);
   let candidate, check = 'pending', preReview = true;
@@ -278,7 +281,7 @@ try {
   work.session.state = 'idle';
   assert.equal(sends.length, 1);
 
-  const parents = [await setup(105, true), await setup(106, true)];
+  const parents = [await setup(105, {coordinationOnly: true}), await setup(106, {coordinationOnly: true})];
   const parentPlan = { replies: false, steps: [
     { id: 'verify', when: 'child-terminal', childIssue: 81, childRunId, phase: 'merged', action: 'verify', next: '核实部署是否已达约定版本' },
     { id: 'next', when: 'child-terminal', childIssue: 81, childRunId, phase: 'merged', action: 'start-issue', targetIssue: 107, next: '等待开工决定' },
@@ -309,7 +312,15 @@ try {
     summary.parents.push(reduceStatus((await parent.registration.handle.result()).continuation));
   }
   // Deliver the report while the coordinator is busy and end the child at the first push gate.
-  const rejected = await setup(82);
+  const rejected = await setup(82, {automatic: true});
+  const attaching = await until('已固定的原主会话暂不可达', async () => {
+    const current = await rejected.registration.handle.query('issueStatus');
+    return current.phase === 'awaiting-task-conversation' ? current : null;
+  });
+  assert.match(attaching.reason, /原 Orca 结构化会话不可达/);
+  assert.equal(attaching.childRunId, undefined);
+  rejected.session.state = 'busy';
+  await rejected.registration.handle.signal('recheckIssueWorktree');
   let reported = false;
   const rejectedWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + rejected.id,
     workflowBundle: deliveryBundle, activities: {
@@ -320,9 +331,12 @@ try {
   const rejectedChildId = await until('拒绝候选对应的原交付 Run', async () =>
     (await rejected.registration.handle.query('issueStatus')).childRunId);
   const rejectedChild = client.workflow.getHandle(rejected.id, rejectedChildId);
-  assert.equal((await enroll(rejected, { replies: false, steps: [
-    { id: 'verify-candidate', when: 'candidate', next: '核对原候选的完整 SHA 并留下办理回执' },
-  ] })).status, 'registered');
+  assert.equal(communication.binding(rejected.id).sessionId, rejected.session.id);
+  const agentCredential = machineCredential('agent', rejected.session.id, credentialEnv);
+  assert.equal(machineCredential('agent', rejected.deliverySessionId, credentialEnv), null);
+  rejected.agent = communicationClient(api, {token: agentCredential.token, session: rejected.session.id});
+  assert.equal((await state(rejected)).registration.intakeRunId, rejected.registration.runId);
+  assert.equal((await state(rejected)).registration.sessionId, rejected.session.id);
   await waitFor(rejected, '拒绝前仍在等待原候选', current =>
     current.session?.state === 'busy' && current.items.some(item => item.id.endsWith(':pending')));
   reported = true;
