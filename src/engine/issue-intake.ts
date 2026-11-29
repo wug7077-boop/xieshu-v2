@@ -1,4 +1,4 @@
-import { ActivityCancellationType, allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, patched, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
+import { ActivityCancellationType, allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, patched, proxyActivities, setHandler, sleep, startChild } from '@temporalio/workflow';
 import { issueContinuation, type ContinuationSetup } from './issue-continuation';
 
 type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true; bindTaskConversation?: true;
@@ -27,6 +27,8 @@ type Status = {
   workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object; writer?: object;
 };
 const reads = proxyActivities<Activities>({ startToCloseTimeout: '5 minutes', retry: {maximumAttempts: 3} });
+// 观察失败（含登记进程中断后已超时的观察）后隔这段时间重新读取，登记不因此结束。
+const ACCEPTANCE_RETRY = '1 minute';
 // 只读验收等待任务对话的回读，观察放在带心跳的 Activity 内，不按轮询次数写历史。
 const acceptanceWatch = proxyActivities<{ watchAcceptanceConclusion(baseline: AcceptanceBaseline,
   prior: AcceptanceConclusion | null): Promise<boolean> }>({
@@ -108,10 +110,14 @@ export async function issueTaskIntake(request: Intake) {
     setHandler(delegate, () => ({ status: 'blocked', reason: '只读验收不受理派工' }));
     const baseline = await reads.readAcceptanceBaseline();
     if (!baseline) return { phase: 'closed', acceptance: { status: 'unbound', reason: '未登记任务对话，无法回读结束回执' } };
-    let conclusion = await reads.readAcceptanceConclusion(baseline);
+    let conclusion: AcceptanceConclusion | null = null;
     while (!conclusion) {
-      await acceptanceWatch.watchAcceptanceConclusion(baseline, conclusion);
-      conclusion = await reads.readAcceptanceConclusion(baseline);
+      try {
+        conclusion = await reads.readAcceptanceConclusion(baseline);
+        if (!conclusion) await acceptanceWatch.watchAcceptanceConclusion(baseline, null);
+      } catch {
+        await sleep(ACCEPTANCE_RETRY);
+      }
     }
     await condition(allHandlersFinished);
     return { phase: 'closed', acceptance: { status: 'read-back', sessionId: baseline.sessionId, ...conclusion } };

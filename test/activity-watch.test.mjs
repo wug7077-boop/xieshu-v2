@@ -40,13 +40,10 @@ test('一段时间内没有变化时按间隔读取并心跳，到期返回没�
   assert.deepEqual(seen, { reads: 11, heartbeats: 11, sleeps: 10 });
 });
 
-test('读取出错不当成变化，恢复后仍能读到候选', async () => {
-  const { seen, watch } = harness(async () => {
-    if (seen.reads < 3) throw new Error('暂时读不到');
-    return candidate;
-  });
+test('读取出错时立即返回，由 Workflow 自己再读一次并记下失败', async () => {
+  const { seen, watch } = harness(async () => { throw new Error('变更路径超出受信任 allowlist'); });
   assert.equal(await watch(null), true);
-  assert.equal(seen.reads, 3);
+  assert.deepEqual(seen, { reads: 1, heartbeats: 1, sleeps: 0 });
 });
 
 test('未传先前值时按空值比较，取消信号中断等待', async () => {

@@ -8,8 +8,9 @@ export const CHECK_INTERVAL_MS = 10_000;
 
 /**
  * 在 Activity 内等到一次读取与其先前值不同。未变化的整段时间只向工作流历史写入一组事件，
- * 不再按轮询次数增长。读取出错时继续等，与工作流原先的一次性读取一样不当成结论。
- * 返回 true 表示读到变化，false 表示这一段时间内没有变化。
+ * 不再按轮询次数增长。读取一旦出错就返回，由 Workflow 自己再读一次：失败照原样记入历史，
+ * 并按原间隔重试，被拒绝的返修候选不会留在观察里无人知晓。
+ * 返回 true 表示读到变化或读不出来，false 表示这一段时间内没有变化。
  */
 export async function watchForChange(read, prior, { intervalMs, sliceMs = WATCH_SLICE_MS,
   heartbeat = () => Context.current().heartbeat(), signal = Context.current().cancellationSignal,
@@ -19,8 +20,8 @@ export async function watchForChange(read, prior, { intervalMs, sliceMs = WATCH_
   for (;;) {
     heartbeat();
     let current;
-    try { current = await read(); } catch { /* 暂时读不到不构成变化 */ }
-    if (current !== undefined && JSON.stringify(current) !== before) return true;
+    try { current = await read(); } catch { return true; }
+    if (JSON.stringify(current) !== before) return true;
     if (now() >= deadline) return false;
     await sleep(intervalMs, undefined, { signal });
   }

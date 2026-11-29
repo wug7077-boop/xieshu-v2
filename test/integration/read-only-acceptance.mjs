@@ -72,6 +72,13 @@ async function historyOf(handle) {
   return proto.temporal.api.history.v1.History.toObject(await handle.fetchHistory(),
     { enums: String, bytes: String, longs: String, json: true });
 }
+// 按被调度的活动名统计失败事件。
+function failuresOf(history, name) {
+  const scheduled = new Map(history.events.filter(event => event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED')
+    .map(event => [String(event.eventId), event.activityTaskScheduledEventAttributes?.activityType?.name]));
+  return history.events.filter(event => event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_FAILED' &&
+    scheduled.get(String(event.activityTaskFailedEventAttributes?.scheduledEventId)) === name);
+}
 async function run(name, fn) {
   try {
     await fn();
@@ -150,6 +157,42 @@ async function main() {
         assert.equal(history.events.filter(event =>
           ['pushInitialCandidate', 'publishCandidate', 'mergeCandidate'].includes(
             event.activityTaskScheduledEventAttributes?.activityType?.name)).length, 0, '没有推送或建 PR 活动');
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    await run('只读验收：观察失败不结束登记，稍后重新读取仍按原回执结案', async () => {
+      const world = { launches: 0, attaches: 0, watches: 0, reads: 0 };
+      // 第三次读取起才出现结论：先由工作流读一次，观察段内再读两次。
+      const conclusion = () => ({ sequence: 9, eventId: 'event-9', at: '2026-11-29T00:00:00.000Z', operationKey: 'issue-27:conclusion' });
+      const request = { workflowId: 'issue-27', repository: 'local/mock', issue: 27, issueTitle: '只读验收续等',
+        baseBranch: 'main', profileDigest: 'd'.repeat(64), bindTaskConversation: true, acceptance: 'read-only' };
+      const binding = { workflowId: 'issue-27', repository: 'local/mock', issue: 27, branch: 'xieshu/issue-27',
+        baseBranch: 'main', workspaceIdentity: 'wt2:test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
+      const activities = {
+        ...intakeMocks(binding, world),
+        async readAcceptanceBaseline() { return { sessionId: 'session-main', sequence: 4 }; },
+        async readAcceptanceConclusion() { world.reads += 1; return world.reads >= 3 ? conclusion() : null; },
+        // 第一次观察像登记进程中断后那样失败，第二次照常观察。
+        async watchAcceptanceConclusion(_baseline, prior) {
+          world.watches += 1;
+          if (world.watches === 1) throw new Error('观察已超时');
+          return watchForChange(() => (world.reads += 1, world.reads >= 3 ? conclusion() : null), prior ?? null,
+            { intervalMs: 100, sliceMs: 500 });
+        },
+      };
+      const taskQueue = 'xieshu-v2-issue-27-intake';
+      const worker = await startWorker(server, taskQueue, intakeWorkflow, activities);
+      const handle = await server.client.workflow.start('issueTaskIntake',
+        { workflowId: 'issue-27-intake', taskQueue, args: [request] });
+      try {
+        const result = await handle.result();
+        assert.deepEqual(result, { phase: 'closed', acceptance: { status: 'read-back', sessionId: 'session-main',
+          sequence: 9, eventId: 'event-9', at: '2026-11-29T00:00:00.000Z', operationKey: 'issue-27:conclusion' } });
+        assert.equal(world.watches, 2, '失败的观察只重新发起一次');
+        const history = await historyOf(handle);
+        assert.equal(failuresOf(history, 'watchAcceptanceConclusion').length, 1, '失败的观察记入历史一次');
       } finally {
         await worker.stop();
       }

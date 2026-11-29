@@ -29,10 +29,12 @@ const HEARTBEAT_TIMEOUT_MS = 25_000;
 const LIMIT = 50;
 const failures = [];
 
-// 场景里的外部读取：候选在第 candidateOnRead 次读取、且不早于 candidateAfter 之后出现。
-function world({ candidateOnRead = 1, candidateAfter = 0, review = false, reviewDoneAfter = 0, sliceMs = SLICE } = {}) {
+// 场景里的外部读取：候选在第 candidateOnRead 次读取、且不早于 candidateAfter 之后出现；
+// 第 rejectFrom 次到第 rejectUntil-1 次读取被拒绝。
+function world({ candidateOnRead = 1, candidateAfter = 0, review = false, reviewDoneAfter = 0, sliceMs = SLICE,
+  rejectFrom = 0, rejectUntil = 0 } = {}) {
   return { reads: 0, reviewReads: 0, watches: [], watchStarts: 0, pushes: [], publications: [], merges: [],
-    candidateOnRead, candidateAfter, review, reviewDoneAfter, sliceMs, lengthAtPush: null };
+    candidateOnRead, candidateAfter, review, reviewDoneAfter, sliceMs, rejectFrom, rejectUntil, lengthAtPush: null };
 }
 function reviewOf(w) {
   return { sha: candidate, selectedSha: candidate, operationId: 'review-1', required: true, enabled: true,
@@ -40,6 +42,7 @@ function reviewOf(w) {
 }
 async function readCandidate(w) {
   w.reads += 1;
+  if (w.reads >= w.rejectFrom && w.reads < w.rejectUntil) throw new Error('变更路径为空、非法或超出受信任 allowlist');
   if (w.reads < w.candidateOnRead || Date.now() < w.candidateAfter) return null;
   return { sha: candidate, reportId: 'report-1' };
 }
@@ -228,6 +231,29 @@ async function main() {
         assert.deepEqual(result, { sha: candidate });
         assert.equal(w.reads, 6);
       } finally {
+        await worker.stop();
+      }
+    });
+    await run('观察内读取被拒绝：失败照原样记入历史，读取恢复后候选仍只被收到一次', async () => {
+      // 第 3 次读取（观察内）和第 4 次读取（Workflow 自己）被拒绝，第 6 次读取起出现候选。
+      const w = world({ candidateOnRead: 6, rejectFrom: 3, rejectUntil: 5 });
+      const handleRef = {};
+      const taskQueue = 'idle-watch-rejected-read';
+      const worker = await startWorker(open, taskQueue, productActivities(w, handleRef));
+      const handle = handleRef.current = await open.client.workflow.start('autoSinglePr',
+        { workflowId: 'rejected-read', taskQueue, args: [{ ...input, workflowId: 'rejected-read' }] });
+      try {
+        await until(() => w.pushes.length > 0, '读取恢复后收到候选并进入首次推送');
+        assert.deepEqual(w.pushes, [candidate]);
+        assert.deepEqual(w.watches, [{ changed: true, reads: 2 }, { changed: true, reads: 1 }], '两次观察都提前返回');
+        assert.equal(w.reads, 7, '首读、观察内一次、被拒绝两次、再读一次、观察内读到、收到后一次决策读取');
+        const history = await historyOf(handle);
+        const rejected = ended(history, 'EVENT_TYPE_ACTIVITY_TASK_FAILED', 'readCandidate');
+        assert.equal(rejected.length, 1, 'Workflow 自己读取时的失败照原样记入历史');
+        assert.ok(rejected[0].activityTaskFailedEventAttributes.failure.message.includes('超出受信任 allowlist'));
+        assert.equal(scheduled(history, 'watchCandidate').length, 2);
+      } finally {
+        await handle.terminate().catch(() => {});
         await worker.stop();
       }
     });
