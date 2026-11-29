@@ -77,6 +77,21 @@ export function communicationSubject(thread) {
   return thread.issue === null ? `${thread.repository} 任务 ${thread.task}` : `${thread.repository}#${thread.issue}`;
 }
 
+// F 开工接入时控制端写入的启动消息按 `issue-start:<Run ID>` 定键。
+const LAUNCH_OPERATION_PREFIX = 'issue-start:';
+
+// 事项当前的用户入口：独立任务和已开工、已定稿的工单沿全局管控；工单在定稿回执经原会话确认之前由原会话受理留言和答复。
+export function communicationEntry(thread, channel, events = []) {
+  const released = thread.issue === null || thread.finalization || events.some(event =>
+    event.type === 'message.recorded' && event.actor.role === 'control' && event.operationKey.startsWith(LAUNCH_OPERATION_PREFIX));
+  return released ? channel : 'main-agent';
+}
+
+// 任务对话页面挂在工作台宿主上，按仓库和线程直达该事项。
+export function workbenchThreadUrl(repository, threadId, origin = 'http://127.0.0.1:4328') {
+  return `${origin}/xieshu/communication/?repository=${encodeURIComponent(repository)}&thread=${encodeURIComponent(threadId)}`;
+}
+
 export function normalizeSessionId(session) {
   if (typeof session !== 'string' || !SESSION_ID_PATTERN.test(session)) {
     throw communicationError(400, 'invalid-session', '任务主会话 ID 须为 UUID');
@@ -271,11 +286,14 @@ export function requestStage(request, readSequence) {
 }
 
 // 会话 Hook 注入的上下文：读回的用户沟通、仍在待答的请求、当前入口与回传命令。
-export function buildCommunicationContext({ thread, channel, controlRoot, pending = [], openRequests = [] }) {
+// channel 是本事项普通留言和答复的当前入口；workbenchControl 表示全局管控开启，调查审批卡仍在工作台办理。
+export function buildCommunicationContext({ thread, channel, workbenchControl = channel === 'workbench', controlRoot, pending = [], openRequests = [] }) {
   if (!pending.length && !(channel === 'main-agent' && openRequests.length)) return '';
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const prefix = controlRoot ? `npm --prefix ${quote(controlRoot)} run --silent project --` : 'npm run --silent project --';
   const target = thread.issue === null ? `--task ${thread.task}` : `--issue ${thread.issue}`;
+  // 工单定稿回执经原会话确认之前，管控虽已开启，普通沟通仍由原会话受理。
+  const beforeFinal = channel === 'main-agent' && workbenchControl;
   const lines = [
     `[xieshu:communication:active repo=${thread.repository} thread=${thread.threadId}]`,
     `本会话是事项 \`${communicationSubject(thread)}\` 的任务主 Agent，线程 \`${thread.threadId}\`。协枢取回了下方沟通。实际收到后显式确认；中断后可沿原读点重读。`,
@@ -325,7 +343,9 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
     '',
     channel === 'workbench'
       ? '当前入口：工作台管控已开启。用户在工作台「任务对话」答复；请在提问时告知用户，答复保存后由本会话下次运行时自动读回。'
-      : '当前入口：工作台管控已关闭。用户在本会话答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。',
+      : beforeFinal
+        ? '当前入口：本事项尚未定稿。用户在本会话留言和答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。调查审批卡在本事项的工作台任务对话里办理。'
+        : '当前入口：工作台管控已关闭。用户在本会话答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。',
     ...(pending.length ? [`请先确认实际已读：${prefix} communication ack ${thread.repository} ${target} --sequence ${pending.at(-1).sequence}`] : []),
     `回传结果：${prefix} communication message ${thread.repository} ${target} --reply-to <所答复事件的序号> --text <结果>`,
     `回读线程：${prefix} communication show ${thread.repository} ${target}`,
@@ -333,6 +353,11 @@ export function buildCommunicationContext({ thread, channel, controlRoot, pendin
   if (channel === 'main-agent') {
     lines.push('与内部邮件交错时，只把给用户的结论用上方 communication message 命令回传，--reply-to 填所答真人事件的序号。', '自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。', `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
   }
+  if (beforeFinal && thread.issue !== null) {
+    // 重试沿同一决定 ID；回执属于本事项、当前生效且与审阅版本一致时才切换入口。
+    lines.push(`定稿后切换到工作台：${prefix} issue-preview ${thread.repository} ${thread.issue} 回读，用户在本会话确认整版后运行 ${prefix} issue-approve ${thread.repository} ${thread.issue} <审阅的预览版本> <决定 ID>。命令核对定稿回执，通过后返回直达本事项的工作台链接。`);
+  }
+  if (channel === 'workbench') lines.push(`工作台入口：${workbenchThreadUrl(thread.repository, thread.threadId)}`);
   return lines.join('\n');
 }
 

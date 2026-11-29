@@ -32,8 +32,8 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
     `Shell 无法找到命令时使用已安装的启动器 ${quote(cli)}。`,
     '',
     '- 巡检用 `xieshu doctor` 或 `xieshu injection status`。检查拟安装或卸载的内容时运行 `xieshu injection plan` 或 `xieshu injection plan --uninstall`。按操作员的授权使用 `apply` 执行对应计划。',
-    '- 需求澄清用 `xieshu clarification open <主题>`，随后按回读的指引办理。',
-    '- 用 `xieshu issue-preview <工单号>` 回读工单及准入结果。操作员明确要求开工时运行 `xieshu task <工单号>`，沿控制端登记的项目配置和 Temporal 地址进入交付。',
+    '- 用户显式进入需求澄清时运行 `xieshu clarification start <主题slug>`：会话显示「协枢主 Agent · 需求澄清」和当前主题，随后按回读的指引从目标、范围、例子和验收条件开始引导；恢复沿原主题继续，普通聊天不另开主题。',
+    '- 用 `xieshu issue-preview <工单号>` 回读工单及准入结果。操作员明确要求开工时运行 `xieshu task <工单号>`，沿控制端登记的项目配置和 Temporal 地址进入交付。E 定稿由操作员在原会话确认整版后运行 `xieshu issue-approve <工单号> <审阅的预览版本> <决定 ID>`。',
     '',
   ].join('\n');
   const skillPath = (...parts) => path.resolve(...parts, 'xieshu-flow', 'SKILL.md');

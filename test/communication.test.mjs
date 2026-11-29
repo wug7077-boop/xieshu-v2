@@ -40,7 +40,10 @@ async function fixture(t) {
   let clock = Date.parse('2026-11-28T00:00:00.000Z');
   const service = communicationService(store, { storePath: filename, now: () => new Date((clock += 1000)).toISOString() });
   t.after(() => setFlowPluginEnabled('workbench-control', true, { filename }));
-  return { service, store, filename, channel: enabled => setFlowPluginEnabled('workbench-control', enabled, { filename }) };
+  // 工单事项在定稿回执经原会话确认之前由原会话受理留言和答复；这里直接写入已确认的回执。
+  const finalized = threadId => store.putCommunicationThread({ ...store.communicationThread(threadId),
+    finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
+  return { service, store, filename, finalized, channel: enabled => setFlowPluginEnabled('workbench-control', enabled, { filename }) };
 }
 
 function approval(decisionId, revision) {
@@ -85,6 +88,8 @@ test('launch announcement preserves the existing main session and replays once p
   assert.equal(repeated.eventId, first.eventId);
   assert.equal(service.binding(threadId).sessionId, SESSION_A);
   assert.equal(service.view(threadId).events.length, 1);
+  // 开工接入的工单立即沿全局入口受理，不等定稿确认。
+  assert.deepEqual([service.view(threadId).channel, service.view(threadId).entry, service.events(threadId, {after: 0}).entry], ['workbench', 'workbench', 'workbench']);
 });
 
 test('ordinary launch grants the original coordinator and keeps its one-issue scope', async t => {
@@ -105,8 +110,9 @@ test('ordinary launch grants the original coordinator and keeps its one-issue sc
 });
 
 test('records a conversation in order and replays the same operation key once', async t => {
-  const { service } = await fixture(t);
+  const { service, finalized } = await fixture(t);
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  finalized(threadId);
   const greeting = await service.message(threadId, { operationKey: 'op-1', text: '  请确认重试口径。 ' }, workbench());
   assert.equal(greeting.sequence, 1);
   assert.equal(greeting.type, 'message.recorded');
@@ -151,8 +157,9 @@ test('records a conversation in order and replays the same operation key once', 
 });
 
 test('an answer is saved first, read by the bound session, then answered with a result', async t => {
-  const { service } = await fixture(t);
+  const { service, finalized } = await fixture(t);
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  finalized(threadId);
   const { request } = await service.request(threadId, { operationKey: 'ask', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent(SESSION_A));
   const answered = await service.answer(threadId, request.requestId, { operationKey: 'answer-1', answer: { option: '复用原结果' } }, workbench());
   assert.equal(answered.type, 'input.resolved');
@@ -190,8 +197,9 @@ test('an answer is saved first, read by the bound session, then answered with a 
 });
 
 test('a channel switch rejects new writes from the old entry inside the write transaction', async t => {
-  const { service, channel } = await fixture(t);
+  const { service, channel, finalized } = await fixture(t);
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  finalized(threadId);
   const accepted = await service.message(threadId, { operationKey: 'before', text: '切换前的消息' }, workbench());
   await channel(false);
   assert.equal((await service.service()).channel, 'main-agent');
@@ -215,10 +223,51 @@ test('a channel switch rejects new writes from the old entry inside the write tr
   ]);
 });
 
+test('until its finalization is confirmed an issue keeps ordinary messages and answers in the main session while cards stay on the workbench', async t => {
+  const { service, channel, finalized } = await fixture(t);
+  const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  const entries = async () => [(await service.view(threadId)).channel, (await service.events(threadId, { after: 0 })).entry,
+    (await service.decision(threadId, 'none')).entry];
+  const { request } = await service.request(threadId, { operationKey: 'ask', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent(SESSION_A));
+  // 管控开启而事项尚未定稿：工作台拒绝新增留言和答复，原会话照常受理。
+  assert.deepEqual(await entries(), ['workbench', 'main-agent', 'main-agent']);
+  assert.throws(() => service.message(threadId, { operationKey: 'note', text: '工作台上的留言' }, workbench()), { status: 409, code: 'channel-changed',
+    channel: 'main-agent', message: '本事项尚未定稿，留言和答复由原任务主 Agent 会话受理，定稿后在这里继续' });
+  assert.throws(() => service.answer(threadId, request.requestId, { operationKey: 'answer', answer: { option: '复用原结果' } }, workbench()), { status: 409, code: 'channel-changed' });
+  const note = await service.message(threadId, { operationKey: 'note', text: '请把范围收窄到重试。' }, mainAgent());
+  const answer = await service.answer(threadId, request.requestId, { operationKey: 'answer', answer: { option: '复用原结果' } }, mainAgent());
+  assert.deepEqual([note.sequence, answer.sequence, answer.actor], [2, 3, { role: 'user', entry: 'main-agent' }]);
+
+  // 关闭管控：定稿前后都在原会话答复，工作台说明管控已停用。
+  await channel(false);
+  assert.deepEqual(await entries(), ['main-agent', 'main-agent', 'main-agent']);
+  assert.throws(() => service.message(threadId, { operationKey: 'off', text: '管控关闭后' }, workbench()), { status: 409, code: 'channel-changed',
+    message: '工作台管控已停用，请在主 Agent 会话答复，工作台不再受理新增答复' });
+  finalized(threadId);
+  assert.deepEqual(await entries(), ['main-agent', 'main-agent', 'main-agent']);
+
+  // 重新开启管控后，经原会话确认的定稿回执把该事项交给工作台；旧入口的新增写入被拒，已受理的同键重试仍取回原回执。
+  await channel(true);
+  assert.deepEqual(await entries(), ['workbench', 'workbench', 'workbench']);
+  assert.equal((await service.message(threadId, { operationKey: 'switched', text: '调查结果请在这里答复。' }, workbench())).actor.entry, 'workbench');
+  const later = (await service.request(threadId, { operationKey: 'ask-2', kind: 'clarification', question: '超时阈值设为多少秒？' }, agent(SESSION_A))).request;
+  assert.throws(() => service.answer(threadId, later.requestId, { operationKey: 'answer-2', answer: { text: '30 秒' } }, mainAgent()), { status: 409, code: 'channel-changed', channel: 'workbench' });
+  assert.equal((await service.answer(threadId, later.requestId, { operationKey: 'answer-2', answer: { text: '30 秒' } }, workbench())).actor.entry, 'workbench');
+  assert.equal((await service.message(threadId, { operationKey: 'note', text: '请把范围收窄到重试。' }, mainAgent())).duplicate, true);
+  assert.throws(() => service.message(threadId, { operationKey: 'back', text: '切到工作台后主会话的新留言' }, mainAgent()), { status: 409, code: 'channel-changed', channel: 'workbench' });
+
+  // 独立任务没有定稿环节，始终沿全局入口。
+  const task = (await service.bind({ repository: REPO, task: 'retry-config', session: SESSION_B })).threadId;
+  assert.equal((await service.view(task)).entry, 'workbench');
+  await channel(false);
+  assert.deepEqual([(await service.view(task)).entry, (await service.view(threadId)).entry], ['main-agent', 'main-agent']);
+});
+
 test('two subjects in one repository consume only their own answers and reject other sessions', async t => {
-  const { service, store } = await fixture(t);
+  const { service, store, finalized } = await fixture(t);
   const issue = (await service.bind({ repository: REPO, issue: 7, session: SESSION_A })).threadId;
   const task = (await service.bind({ repository: REPO, task: 'retry-config', session: SESSION_B })).threadId;
+  finalized(issue);
   const requestA = (await service.request(issue, { operationKey: 'a', kind: 'clarification', question: '工单的疑问' }, agent(SESSION_A))).request;
   const requestB = (await service.request(task, { operationKey: 'b', kind: 'clarification', question: '任务的疑问' }, agent(SESSION_B))).request;
 
@@ -274,8 +323,9 @@ test('two subjects in one repository consume only their own answers and reject o
 });
 
 test('closing records the reason and a settled request cannot be terminated again', async t => {
-  const { service, store } = await fixture(t);
+  const { service, store, finalized } = await fixture(t);
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  finalized(threadId);
   const ask = (key, extra = {}) => service.request(threadId, { operationKey: key, kind: 'clarification', question: `问题 ${key}`, ...extra }, agent(SESSION_A));
   const state = async () => (await service.view(threadId)).requests.map(request => request.state);
 
@@ -328,7 +378,7 @@ test('closing records the reason and a settled request cannot be terminated agai
 });
 
 test('communication only records facts and references resolve to the original business decisions', async t => {
-  const { service, store } = await fixture(t);
+  const { service, store, finalized } = await fixture(t);
   store.putIssueApprovalDecision(approval('approve-2', 'c'), null);
   store.putInvestigationDecision({ decisionId: 'inv-1', revision: 'b'.repeat(64),
     binding: { repository: REPO, topic: 'retry', epoch: 1, scope: { objective: '核对重试' } } });
@@ -338,6 +388,7 @@ test('communication only records facts and references resolve to the original bu
   const topic = extra => ({ repository: REPO, topic: 'retry', epoch: 1, tree: { path: '/repos/retry', identity: { key: 'wt2:retry' } }, ...extra });
   store.putClarificationTopic(topic());
   const { threadId } = await service.bind({ repository: REPO, issue: 7, session: SESSION_A });
+  finalized(threadId);
   const decisions = () => [store.investigationDecisions(), store.issueApprovalDecision('approve-2')];
 
   // 普通消息里的“同意”和对澄清的答复只形成沟通事实，不写任何业务决定。
@@ -400,6 +451,17 @@ test('the session context lists what was read back, the open requests and the en
   assert.match(workbenchContext, /当前入口：工作台管控已开启。/);
   assert.match(workbenchContext, /npm --prefix '\/opt\/control' run --silent project -- communication message acme\/demo --issue 7 --reply-to <所答复事件的序号> --text <结果>/);
   assert.doesNotMatch(workbenchContext, /communication answer/);
+  assert.match(workbenchContext, /工作台入口：http:\/\/127\.0\.0\.1:4328\/xieshu\/communication\/\?repository=acme%2Fdemo&thread=issue-7-abc/);
+
+  // 工单定稿前：管控开启，普通沟通仍由原会话受理；调查审批卡在工作台办理，定稿沿同一决定切换入口。
+  const beforeFinal = buildCommunicationContext({ thread, channel: 'main-agent', workbenchControl: true, controlRoot: '/opt/control', readSequence: 5, pending: [], openRequests: [open] });
+  assert.match(beforeFinal, /当前入口：本事项尚未定稿。用户在本会话留言和答复；.*调查审批卡在本事项的工作台任务对话里办理。/);
+  assert.match(beforeFinal, /communication answer acme\/demo --issue 7 --request <请求 ID> --text <用户的答复>/);
+  assert.match(beforeFinal, /定稿后切换到工作台：npm --prefix '\/opt\/control' run --silent project -- issue-preview acme\/demo 7 回读，用户在本会话确认整版后运行 npm --prefix '\/opt\/control' run --silent project -- issue-approve acme\/demo 7 <审阅的预览版本> <决定 ID>。命令核对定稿回执，通过后返回直达本事项的工作台链接。/);
+  assert.doesNotMatch(beforeFinal, /工作台入口/);
+  // 管控关闭的工单和独立任务没有定稿切换。
+  const task = { threadId: 'retry', repository: REPO, issue: null, task: 'retry' };
+  assert.doesNotMatch(buildCommunicationContext({ thread: task, channel: 'main-agent', workbenchControl: true, pending: [], openRequests: [open] }), /定稿后切换/);
 
   const mainAgentContext = buildCommunicationContext({ thread, channel: 'main-agent', readSequence: 5, pending: [], openRequests: [open] });
   assert.match(mainAgentContext, /当前入口：工作台管控已关闭。/);

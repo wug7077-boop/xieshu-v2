@@ -19,7 +19,7 @@ try {
     },
   });
   const stdinText = await readStdin();
-  const { output } = runClarificationHook({
+  const { output } = await runClarificationHook({
     stdinText,
     agent: typeof values.agent === 'string' ? values.agent : undefined,
     scope: values.scope,

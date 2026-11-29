@@ -122,6 +122,15 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   const preview = run('issue-preview', '97');
   assert.equal(preview.status, 0, preview.stderr);
   assert.equal(JSON.parse(preview.stdout).issue, 97);
+  // E 定稿与回读沿启动器入口：识别不出原生会话时定稿照常办理，不涉及任务对话。
+  const {card: {revision}} = JSON.parse(preview.stdout);
+  const approved = run('issue-approve', '97', revision, 'route-approve-97');
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(JSON.parse(approved.stdout).decisionId, 'route-approve-97');
+  assert.equal('conversation' in JSON.parse(approved.stdout), false);
+  const readback = run('issue-readback', '97');
+  assert.equal(readback.status, 0, readback.stderr);
+  assert.equal(JSON.parse(readback.stdout).revision, revision);
 
   const task = run('task', '97');
   assert.equal(task.status, 1);

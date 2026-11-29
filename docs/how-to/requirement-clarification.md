@@ -35,18 +35,24 @@ npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
 
 Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不创建数据库）：
 
-- 仓库已登记且启用 `requirement-clarification` 时，向主协调会话自动注入 `grilling` 指引、在途未结项主题与 `clarification open/save` 命令，无需人工提醒或模型自行查开关；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
+- A 显式启动：用户在会话里用 `xieshu-flow` 显式进入需求澄清（`clarification start`）后，该会话与主题建立关联，一会话只引导一个在途主题。会话 Hook 只为有当前主题的会话注入引导——本会话启动的主题（结构化会话取运行时会话，原生终端沿 Orca 核对当前会话），或位于主题工作树内的会话——内容含角色行「协枢主 Agent · 需求澄清」、当前主题、`grilling` 指引与 `clarification open/save` 命令。恢复沿原主题继续，普通聊天不另开主题；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
 
 任务对话使用独立的会话 Hook。安装与授权见[任务对话指南](operator-communication.md)。
 
 ## A：保存和回读草稿
 
-CLI 的主题参数是小写 slug。首次打开：
+CLI 的主题参数是小写 slug。用户显式进入需求澄清时，原会话先启动并关联主题，再按回读的会话视图引导：
 
 ```sh
 REPO=owner/repo
 TOPIC=service-timeout
+npm run --silent project -- clarification start "$REPO" "$TOPIC"
+```
+
+`start` 返回 `role`（协枢主 Agent · 需求澄清）、当前主题和 `sessionId`；已安装启动器时用 `xieshu clarification start "$TOPIC"`。对同一主题再次启动即恢复；已由其他会话启动的开放主题不接管，结项后的主题先回读结项状态或换新 slug。随后用 `open` 回读：
+
+```sh
 npm run --silent project -- clarification open "$REPO" "$TOPIC"
 ```
 
@@ -108,7 +114,7 @@ A 准备好整版草稿后，创建 `preview.json`：
 }
 ```
 
-工作台审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。
+已关联任务对话的审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。主题尚未绑定对话的调查走主 Agent 会话渠道，不固定 Run，批准后由主 Agent 派发。
 
 普通工单的 Temporal 登记与原生 Orca Run 各有自己的 ID。首次从工单发起调查时，在绑定的任务会话内执行 `"$ORCA_CLI_COMMAND" orchestration run-current --full --json`。已有 Run 就沿用。如果 `result.run` 为 `null`，由该会话创建自己的首个 Run。
 
@@ -124,10 +130,10 @@ A 准备好整版草稿后，创建 `preview.json`：
 npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 ```
 
-`preview` 返回 `approvalChannel`、`threadId` 和 `previewSequence`。两种渠道按相同的决定 ID 和预览版本记录批准：
+`preview` 返回 `approvalChannel`、`threadId` 和 `previewSequence`。批准入口按该调查自己的对话绑定选择，两种渠道按相同的决定 ID 和预览版本记录批准：
 
-- `workbench`。审批卡进入所属任务的「任务对话」：即当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。会话尚未绑定对话时 `preview` 被拒，先按[任务对话指南](operator-communication.md#走通一次往返)绑定。卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿，操作员核对后直接点「批准调查」；要看整版草稿用卡上的「调查详情」，该页只读。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
-- `main-agent`。主 Agent 在当前会话回读整版。用户明确同意这一版后，主 Agent 用以下命令记录，再在当前会话反馈。用户全程可留在主 Agent 会话。
+- `workbench`。主题已关联任务对话（当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话）且工作台管控开启时，审批卡进入该对话。卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿，操作员核对后直接点「批准调查」；要看整版草稿用卡上的「调查详情」，该页只读。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
+- `main-agent`。主题尚未绑定对话（或管控已停用）时，主 Agent 在当前会话回读整版，固定的版本和范围与预览完全一致。用户明确同意这一版后，主 Agent 用以下命令记录，再在当前会话反馈并用原决定 ID 派发。这条渠道只适用于该主题的调查批准，用户全程可留在主 Agent 会话。
 
 ```sh
 npm run --silent project -- clarification approve "$REPO" "$TOPIC" "$DECISION_ID" "$REVISION"

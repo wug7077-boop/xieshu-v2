@@ -9,6 +9,7 @@ import os from 'node:os';
 import test from 'node:test';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient } from '../src/control/communication-http.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const repository = 'acme/demo';
@@ -59,6 +60,10 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
   db.put({state:'active',profile:{repository:'acme/unrelated'}});
+  // 已确认定稿回执的工单沿全局入口受理：预置绑定与确认记录，随后的 CLI 绑定幂等接续。
+  db.putCommunicationThread({threadId: issueTaskId(repository, 7), repository, issue: 7, task: null,
+    sessionId: session, boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0,
+    finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
   t.after(() => db.close());
   const server = spawn(process.execPath,['bin/project.mjs','communication','serve','--port','0'],{env,stdio:['ignore','pipe','inherit']});
   const ended = once(server,'exit');

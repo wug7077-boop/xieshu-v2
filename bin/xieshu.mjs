@@ -11,13 +11,15 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu status | doctor
   xieshu injection status | plan | apply [--uninstall] [--user]
-  xieshu clarification open|inventory|verify|history <主题>
+  xieshu clarification open|start|inventory|verify|history <主题>
   xieshu clarification save|preview|record|agree|close <主题> <输入.json|->
   xieshu clarification approve <主题> <决定 ID> <预览版本>
   xieshu clarification dispatch|status <主题> <决定 ID>
   xieshu issue-preview <工单号>
+  xieshu issue-approve <工单号> <预览版本> <决定 ID>
+  xieshu issue-readback <工单号>
   xieshu task <工单号>`;
-const clarificationReads = ['open', 'inventory', 'verify', 'history'];
+const clarificationReads = ['open', 'start', 'inventory', 'verify', 'history'];
 const clarificationInputs = ['save', 'preview', 'record', 'agree', 'close'];
 const clarificationDecisions = ['dispatch', 'status'];
 const issueNumber = value => /^[1-9]\d*$/.test(value ?? '') && Number.isSafeInteger(Number(value));
@@ -80,6 +82,13 @@ async function main([action, ...args]) {
   }
   if (action === 'issue-preview' && args.length === 1 && issueNumber(args[0])) {
     return run('project.mjs', [action, await registeredFromDirectory(), args[0]]);
+  }
+  if (action === 'issue-readback' && args.length === 1 && issueNumber(args[0])) {
+    return run('project.mjs', [action, await registeredFromDirectory(), args[0]]);
+  }
+  if (action === 'issue-approve' && args.length === 3 && issueNumber(args[0]) &&
+      /^[a-f0-9]{64}$/.test(args[1]) && args[2]) {
+    return run('project.mjs', [action, await registeredFromDirectory(), args[0], args[1], args[2]]);
   }
   if (action === 'task') {
     const issue = args[0] === '--issue' && args.length === 2 ? args[1] : args.length === 1 ? args[0] : undefined;

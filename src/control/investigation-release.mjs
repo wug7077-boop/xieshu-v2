@@ -52,11 +52,8 @@ export async function previewInvestigation(ctx, input) {
   }
   await resolveTopic(ctx, currentTopic(ctx));
   const target = await resolveTarget(ctx, args.targetIdentity);
-  // 工作台管控开启时只在任务对话的审批卡上批准，没有所属对话就无处生成审批卡。
+  // 所属对话：显式指定，或当前任务主会话已绑定的对话。主题尚未绑定对话时，调查在主 Agent 会话确认相同的固定版本和范围。
   const bound = investigationThread(ctx.store, ctx.repository, {thread: requested, session: ctx.session});
-  if (!bound && operatorInteractionChannel(ctx.store) === 'workbench') {
-    throw new Error('工作台管控已开启，调查审批在任务对话的审批卡上办理。请先为当前任务绑定任务对话，再重新 preview');
-  }
   if (!args.runId && bound && operatorInteractionChannel(ctx.store) === 'workbench') {
     if (ctx.session !== bound.sessionId) throw new Error('请在绑定任务会话中预览或指定调查的原生 Run ID');
     const previous = ctx.store.investigationDecision(args.decisionId);
@@ -90,7 +87,7 @@ export async function previewInvestigation(ctx, input) {
     // 新预览取代主题的旧预览：旧审批卡随之失效，不能再批准。
     if (!previous?.source) ctx.store.putClarificationTopic({...record, previewDecisionId: args.decisionId});
     const card = recordInvestigationPreview(ctx.store, proposal);
-    return {decisionId: args.decisionId, binding, revision, markdown, approvalChannel: operatorInteractionChannel(ctx.store),
+    return {decisionId: args.decisionId, binding, revision, markdown, approvalChannel: investigationApprovalChannel(ctx.store, proposal),
       threadId: card?.threadId ?? null, previewSequence: card?.sequence ?? null,
       status: previous?.source ? 'released' : 'awaiting-release'};
   });
@@ -161,7 +158,7 @@ export async function reviewInvestigation(ctx, decisionId) {
     pinnedDraft(topicTree.path, draft.commit, draft.path, markdown);
     const card = current.threadId && ctx.store.communicationEvents(current.threadId)
       .find(event => event.investigation?.decisionId === decisionId);
-    return {decisionId, binding, revision, status, markdown, approvalChannel: operatorInteractionChannel(ctx.store),
+    return {decisionId, binding, revision, status, markdown, approvalChannel: investigationApprovalChannel(ctx.store, current),
       source: current.source, decidedAt: current.decidedAt, threadId: current.threadId ?? null,
       previewSequence: card?.sequence ?? null, dispatch: dispatchState(current), operationKey: current.intent?.operationKey ?? current.wake?.operationKey,
       receipt: current.receipt, delivery: current.delivery, ...(current.startError && {startError: current.startError}),
@@ -171,26 +168,32 @@ export async function reviewInvestigation(ctx, decisionId) {
   });
 }
 
-export function investigationApprovalInstruction(store) {
-  return operatorInteractionChannel(store) === 'workbench'
+// 调查批准入口按该决定自己的对话绑定选择：已关联任务对话且工作台管控开启时在审批卡上批准，
+// 其余（含主题尚未绑定对话）在主 Agent 会话确认。主 Agent 会话渠道只适用于未关联对话的调查。
+export function investigationApprovalChannel(store, decision) {
+  return decision?.threadId && operatorInteractionChannel(store) === 'workbench' ? 'workbench' : 'main-agent';
+}
+
+export function investigationApprovalInstruction(store, decision) {
+  return investigationApprovalChannel(store, decision) === 'workbench'
     ? '请操作员在工作台「任务对话」的调查审批卡上点「批准调查」'
     : '请在主 Agent 会话明确批准整版调查，由主 Agent 记录';
 }
 
-function checkApprovalChannel(store, channel) {
-  if (operatorInteractionChannel(store) !== channel) throw new Error(investigationApprovalInstruction(store));
+function checkApprovalChannel(store, channel, decision) {
+  if (channel !== investigationApprovalChannel(store, decision)) throw new Error(investigationApprovalInstruction(store, decision));
 }
 
 export async function approveInvestigation(ctx, input, channel, actor = {role: 'user', entry: channel}) {
   requireFields(input, ['decisionId', 'revision']);
   const {decisionId, revision} = input;
-  checkApprovalChannel(ctx.store, channel);
   const proposal = decisionFor(ctx, decisionId);
+  checkApprovalChannel(ctx.store, channel, proposal);
   if (proposal.revision !== revision) throw new Error('决定 ID 与回读版本不符，请重新回读');
   if (!proposal.source) await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
-    checkApprovalChannel(ctx.store, channel);
     let current = decisionFor(ctx, decisionId);
+    checkApprovalChannel(ctx.store, channel, current);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     let {source, decidedAt} = current;
     if (channel === 'workbench' && !current.intent && !current.delivery && !current.binding.runId) {

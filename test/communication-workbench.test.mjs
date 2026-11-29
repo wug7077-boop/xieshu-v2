@@ -70,6 +70,9 @@ test('the task dialog page reaches the control end only as the workbench user en
 
   const operator = communicationClient(listening.url,{token:JSON.parse(await readFile(scoped('operator').file)).token});
   const { threadId } = await operator.bind({ repository: REPO, issue: 7, session: SESSION });
+  // 定稿回执经原会话确认后该事项沿全局入口开放：写入确认记录，页面上的答复与留言发生在 E 之后。
+  store.putCommunicationThread({ ...store.communicationThread(threadId),
+    finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
   const direct = communicationClient(listening.url,{session:SESSION,token:JSON.parse(await readFile(scoped('agent',{threadId,session:SESSION}).file)).token});
   const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
   assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);

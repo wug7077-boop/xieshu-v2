@@ -168,6 +168,9 @@ test('AC1/AC2/AC4 AO reports use original native sender, recipient and delegatio
 
 test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with durable per-delegation readback', async t => {
   const {A, B, id, state, main, user, reader, foreign, store, env, filename, run} = await fixture(t);
+  // 定稿回执经原会话确认后该事项沿全局入口开放：写入确认记录，工作台的答复与通知发生在 E 之后。
+  store.putCommunicationThread({...store.communicationThread(id),
+    finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
   const done = mail(A, 'msg-1', 'done', {candidate: `XIESHU_CANDIDATE ${id} ${sha}`,
     outputs: [{kind: 'artifact', reference: 'reports/a.json'}]});
   state.mail.push(done, mail(B, 'msg-2', 'checkpoint', {outputs: [{kind: 'artifact', reference: 'reports/b.txt'}]}));

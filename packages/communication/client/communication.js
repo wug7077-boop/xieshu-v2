@@ -268,12 +268,12 @@ function renderDraft(event, current) {
     for (const item of draft.items.filter(row => row.status === status)) {
       const row = element('li', 'draft-item');
       row.append(element('span', '', item.id + ' · ' + item.text));
-      if (current && service?.channel === 'workbench') {
+      if (current && service?.entry === 'workbench') {
         const change = element('button', 'btn', '提议修改');
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
         change.addEventListener('click', () => {
-          if (service?.channel !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId) return;
+          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId) return;
           proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
           renderComposer();
           messageText.focus();
@@ -354,9 +354,9 @@ function renderEvent(event, requests, references, latestDraftSequence) {
       item.append(options);
     }
     if (request.stage === 'open') {
-      // 只有工作台管控开启时才在这里受理答复；入口以控制端当前模式为准。
-      item.append(service?.channel === 'workbench' ? answerForm(request)
-        : element('p', 'hint', '工作台管控已停用，请在任务主 Agent 会话里答复。'));
+      // 答复按本事项当前的入口受理；入口以控制端当前返回为准。
+      item.append(service?.entry === 'workbench' ? answerForm(request)
+        : element('p', 'hint', service?.channel === 'workbench' ? '本事项尚未定稿，请在任务主 Agent 会话里答复。' : '工作台管控已停用，请在任务主 Agent 会话里答复。'));
     }
   } else if (event.type === 'input.resolved') {
     item.classList.add('resolution');
@@ -407,7 +407,7 @@ function renderThread() {
   byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
     ' · 最近更新 ' + timeOf(thread.updatedAt);
   // 审批卡失效或等待原因变化时可以没有新事件。
-  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel,
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel, service?.entry,
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
   rendered = signature;
@@ -434,18 +434,22 @@ function renderThread() {
 
 function renderService() {
   const on = service?.channel === 'workbench';
+  // 管控已开启而本事项尚未定稿：留言和答复仍由任务主 Agent 会话受理，调查审批卡照常办理。
+  const beforeFinal = on && service?.entry === 'main-agent';
   channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
   channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
-  channelNotice.hidden = on;
+  channelNotice.hidden = on && !beforeFinal;
   channelNotice.textContent = !service
     ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
-    : '工作台管控已停用。这里只读，请在任务主 Agent 会话里答复或留言。';
+    : beforeFinal
+      ? '本事项尚未定稿：留言和答复先由任务主 Agent 会话受理，定稿后在这里继续。调查审批卡照常办理。'
+      : '工作台管控已停用。这里只读，请在任务主 Agent 会话里答复或留言。';
   renderComposer();
 }
 
-// 留言只在管控开启且已选中事项时可用；提交期间保持锁定。
+// 留言只在本事项由工作台受理且已选中事项时可用；提交期间保持锁定。
 function renderComposer() {
-  const disabled = sendingMessage || service?.channel !== 'workbench' || view?.thread.threadId !== threadId;
+  const disabled = sendingMessage || service?.entry !== 'workbench' || view?.thread.threadId !== threadId;
   messageText.disabled = sendButton.disabled = disabled;
   cancelProposal.disabled = sendingMessage;
   byId('draft-proposal').hidden = !proposal;
@@ -487,7 +491,8 @@ async function refresh({report = false} = {}) {
     const listed = repository ? await readApi('threads?repository=' + encodeURIComponent(repository)) : {threads: []};
     const detail = listed.threads.some(thread => thread.threadId === threadId) ? await readApi('threads/' + threadId) : null;
     if (current !== loading) return;
-    service = detail ? {...status, channel: detail.channel} : status;
+    // 管控是全局开关，审批卡按它启用；本事项的留言和答复按入口受理。较早的控制端只返回管控，按管控处理。
+    service = detail ? {...status, channel: detail.channel, entry: detail.entry ?? detail.channel} : status;
     threads = listed.threads;
     view = detail?.thread.threadId === threadId ? detail : null;
     const url = new URL(location.href);

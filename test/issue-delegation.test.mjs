@@ -77,6 +77,9 @@ async function fixture(t, {enableHooks = false} = {}) {
     store.putOperation(REPOSITORY, {id: threadId + '-intake', workflowId: threadId + '-intake',
       type: 'issueTaskIntake', state: 'reserved', profileDigest, onboardPlan: project.onboardPlan, managed: {pathPolicy: policy}});
     communicationService(store).bind({repository: REPOSITORY, issue, session});
+    // 工单经 E 定稿确认后开工：事项已沿全局入口开放，工作台的用户写入发生在定稿之后。
+    store.putCommunicationThread({...store.communicationThread(threadId),
+      finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
   }
 
   const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,

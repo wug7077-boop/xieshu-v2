@@ -1,7 +1,10 @@
 import { existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { communicationEntry, normalizeSessionId, workbenchThreadUrl } from '../domain/communication.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { previewIssue } from './issue-admission.mjs';
+import { operatorInteractionChannel } from './flow-plugins.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 function validIssue(repository, number) {
@@ -14,44 +17,83 @@ function sameContext(record, repository, issue, revision) {
   return record.repository.toLowerCase() === repository.toLowerCase() && record.issue === issue && record.revision === revision;
 }
 
+// 该工单的任务对话只有绑定到调用会话时才随定稿回执切换；其他会话、维护者命令行和没有对话的工单不涉及对话。
+function conversationOf(store, decision, session) {
+  if (!session) return null;
+  const thread = store.communicationThread(issueTaskId(decision.repository, decision.issue));
+  if (!thread || thread.issue !== decision.issue || thread.sessionId !== session) return null;
+  const entry = communicationEntry(thread, operatorInteractionChannel(store), store.communicationEvents(thread.threadId));
+  return { threadId: thread.threadId, entry, workbench: entry === 'workbench' ? workbenchThreadUrl(thread.repository, thread.threadId) : null };
+}
+
+// E 成功的依据是本事项当前生效、且与审阅版本一致的定稿回执。原会话确认后该事项的普通沟通切换到全局入口；
+// 回执未确认、已被取代或版本不符时不切换，重试沿同一决定 ID 回到这里核对。
+function confirmConversation(storePath, decision, session, now) {
+  if (!session) return null;
+  const store = openProjectStore(storePath);
+  try {
+    store.transaction(() => {
+      const thread = store.communicationThread(issueTaskId(decision.repository, decision.issue));
+      const active = store.issueApproval(decision.repository, decision.issue);
+      // 回执须是本事项当前生效的决定，仓库、工单号和审阅版本一致；同一决定的重试保留首次确认的时间。
+      if (!thread || thread.issue !== decision.issue || thread.sessionId !== session ||
+          active?.decisionId !== decision.decisionId || active.repository !== decision.repository ||
+          active.issue !== decision.issue || active.revision !== decision.revision ||
+          thread.finalization?.decisionId === decision.decisionId) return;
+      store.putCommunicationThread({...thread, finalization: {decisionId: decision.decisionId, revision: decision.revision, at: now()}});
+    });
+    return conversationOf(store, decision, session);
+  } finally { store.close(); }
+}
+
 export async function approveIssue(repository, number, revision, decisionId, {
-  request, filename, now = () => new Date().toISOString(),
+  request, filename, now = () => new Date().toISOString(), session,
 } = {}) {
   validIssue(repository, number);
   if (!/^[a-f0-9]{64}$/.test(revision ?? '') || typeof decisionId !== 'string' || !decisionId.trim()) {
     throw new Error('批准需要预览版本和非空决定 ID');
   }
   decisionId = decisionId.trim();
+  if (session) session = normalizeSessionId(session);
   const storePath = filename ?? await projectStorePath();
   let store = openProjectStore(storePath);
   let expectedDecisionId;
+  let receipt;
   try {
     const previous = store.issueApprovalDecision(decisionId);
     if (previous) {
       if (!sameContext(previous, repository, number, revision)) throw new Error('决定 ID 已用于不同的仓库、工单或版本');
-      return previous;
-    }
-    expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
+      receipt = previous;
+    } else expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
   } finally { store.close(); }
 
-  const preview = await previewIssue(repository, number, {request});
-  if (preview.status !== 'ready') throw new Error('当前工单无法生成定稿卡：' + preview.reason);
-  if (preview.card.revision !== revision) throw new Error('工单版本已变化，请重新预览并定稿');
-  const decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
-    source: {type: 'project-cli', command: 'issue-approve'}, decidedAt: now()};
+  if (!receipt) {
+    const preview = await previewIssue(repository, number, {request});
+    if (preview.status !== 'ready') throw new Error('当前工单无法生成定稿卡：' + preview.reason);
+    if (preview.card.revision !== revision) throw new Error('工单版本已变化，请重新预览并定稿');
+    const decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
+      source: {type: 'project-cli', command: 'issue-approve'}, decidedAt: now()};
 
-  store = openProjectStore(storePath);
-  try {
-    return store.transaction(() => store.putIssueApprovalDecision(decision, expectedDecisionId));
-  } finally { store.close(); }
+    store = openProjectStore(storePath);
+    try {
+      receipt = store.transaction(() => store.putIssueApprovalDecision(decision, expectedDecisionId));
+    } finally { store.close(); }
+  }
+  const conversation = confirmConversation(storePath, receipt, session, now);
+  return conversation ? {...receipt, conversation} : receipt;
 }
 
-export async function readIssueApproval(repository, number, {filename} = {}) {
+export async function readIssueApproval(repository, number, {filename, session} = {}) {
   validIssue(repository, number);
+  if (session) session = normalizeSessionId(session);
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return null;
   const store = openProjectStore(storePath, {readOnly: true});
-  try { return store.issueApproval(repository, number); }
+  try {
+    const approval = store.issueApproval(repository, number);
+    const conversation = approval && conversationOf(store, approval, session);
+    return conversation ? {...approval, conversation} : approval;
+  }
   finally { store.close(); }
 }
 

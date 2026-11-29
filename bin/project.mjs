@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
+import { communicationSession } from '../src/agents/communication-session.mjs';
 import { approveIssue, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
 import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
 import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
@@ -15,6 +16,9 @@ import { openProjectStore, projectStorePath } from '../src/control/project-store
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+
+// 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
+const currentSession = () => communicationSession().catch(() => undefined);
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
@@ -52,7 +56,7 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
   npm run project -- flow-plugins list [--repository <owner/repo>]
-  npm run project -- clarification open|inventory|verify|history <owner/repo> <主题>
+  npm run project -- clarification open|start|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification approve <owner/repo> <主题> <决定 ID> <预览版本>
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
@@ -238,7 +242,7 @@ try {
     const {clarification} = await import('../src/control/requirement-clarification.mjs');
     if (target === 'release') throw new Error('请查看整版 preview 的 approvalChannel，按当前入口批准调查');
     const argument = positionals[4];
-    const count = ['open', 'inventory', 'verify', 'history'].includes(target) ? 4 : target === 'approve' ? 6 : 5;
+    const count = ['open', 'start', 'inventory', 'verify', 'history'].includes(target) ? 4 : target === 'approve' ? 6 : 5;
     if (positionals.length !== count) throw new Error(usage);
     let input = argument;
     if (target === 'approve') input = {decisionId: argument, revision: positionals[5]};
@@ -336,11 +340,11 @@ try {
     if (positionals.length !== 5 || !/^[1-9]\d*$/.test(third ?? '') || !/^[a-f0-9]{64}$/.test(fourth ?? '') || !positionals[4]) {
       throw new Error(usage);
     }
-    print(await approveIssue(target, Number(third), fourth, positionals[4]));
+    print(await approveIssue(target, Number(third), fourth, positionals[4], {session: await currentSession()}));
   }
   else if (action === 'issue-readback') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
-    print(await readIssueApproval(target, Number(third)));
+    print(await readIssueApproval(target, Number(third), {session: await currentSession()}));
   }
   else if (action === 'issue-diff') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);

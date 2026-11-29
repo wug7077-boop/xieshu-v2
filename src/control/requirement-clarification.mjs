@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { isValidRepository } from '../domain/project.mjs';
+import { CLARIFICATION_ROLE } from '../domain/clarification-hook.mjs';
+import { normalizeSessionId } from '../domain/communication.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, saveClarification, sessionView, transaction } from './clarification-session.mjs';
 import {
@@ -51,7 +54,34 @@ async function open(ctx) {
   });
 }
 
-const actions = {open, save: saveClarification, preview: previewInvestigation,
+// 显式启动：把当前主 Agent 会话与主题关联起来（一会话一开放主题），返回角色提示与该主题的会话视图。
+// 会话 Hook 只为有当前主题的会话注入引导；已由其他会话启动的主题不接管，恢复沿原主题。
+function startClarification(ctx) {
+  if (!ctx.session) throw new Error('识别不出当前主 Agent 会话，请在本会话内用 xieshu-flow 显式启动需求澄清');
+  return transaction(ctx, () => {
+    const session = normalizeSessionId(ctx.session);
+    const all = ctx.store.clarificationTopics(ctx.repository);
+    const same = all.find(record => record?.topic === ctx.topic);
+    if (same?.closure) throw new Error('主题已经结项，请先 open 回读结项状态，或换一个新的主题 slug');
+    const openRecords = all.filter(record => record && !record.closure);
+    if (same?.sessionId && same.sessionId !== session) {
+      throw new Error(`主题 \`${ctx.topic}\` 已由另一任务主会话启动，请在原会话继续，或先在原会话结项`);
+    }
+    const others = openRecords.filter(record => record.sessionId === session && record.topic !== ctx.topic);
+    if (others.length) {
+      throw new Error(`当前会话已有在途主题 \`${others[0].topic}\`，一会话只引导一个主题；恢复沿原主题继续，确需另开请先结项`);
+    }
+    if (!same?.sessionId) {
+      ctx.store.putClarificationTopic(same
+        ? {...same, sessionId: session}
+        : {repository: ctx.repository, topic: ctx.topic, operationKey: randomUUID(), tree: null,
+          epoch: 0, version: null, activeDecisionId: null, findings: [], sessionId: session});
+    }
+    return {...sessionView(ctx, currentTopic(ctx)), role: CLARIFICATION_ROLE, sessionId: session, resumed: Boolean(same)};
+  });
+}
+
+const actions = {open, start: startClarification, save: saveClarification, preview: previewInvestigation,
   approve: (ctx, input) => approveInvestigation(ctx, input, 'main-agent'),
   inventory, agree, verify, history: publicationHistory,
   dispatch: dispatchInvestigation, status: investigationStatus,
@@ -67,7 +97,7 @@ export async function clarification(action, repository, topic, input, {filename,
   try {
     // 审批卡及其派工均校验原生会话，可信控制端的 HTTP 请求不声明会话身份。
     const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request,
-      ...(['preview', 'dispatch'].includes(action) && {session: session ?? await communicationSession(env)})};
+      ...(['preview', 'dispatch', 'start'].includes(action) && {session: session ?? await communicationSession(env)})};
     if (action !== 'status') registeredProject(ctx);
     return await actions[action](ctx, input);
   } finally { store.close(); }

@@ -107,6 +107,9 @@ test('工单草稿与原主会话经过已授权的两个入口完成修改、�
   const question = { operationKey: 'clarify-example', decisionKey: 'docs:retry-example', kind: 'choice',
     question: '是否提供命令行示例？', options: ['提供', '省略'] };
   await t.test('AC2 工作台提出对草稿条目的修改，原主会话修订；两个入口各受理一次答复', async () => {
+    // 定稿回执经原会话确认后该事项沿全局入口开放：这里写入确认记录，模拟 E 之后的任务对话。
+    store.putCommunicationThread({...store.communicationThread(id),
+      finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
     await control(true);
     assert.equal((await write('threads/' + id + '/messages', 'POST',
       { operationKey: 'bad-item', text: '建议修改', replyTo: 1, draftItem: 'D3' })).status, 422);

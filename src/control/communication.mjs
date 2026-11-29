@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   COMMUNICATION_SCHEMA_VERSION,
+  communicationEntry,
   communicationError,
   communicationThreadId,
   normalizeAnswer,
@@ -144,15 +145,16 @@ export function communicationService(store, { now = () => new Date().toISOString
     if (actor?.role === 'agent') agentFor(thread, actor);
   }
 
-  // 用户入口在写事务内核对总开关。切换后旧入口的新增写入被拒；已受理的同键重试在此之前取回原回执。
-  function userEntry(actor) {
+  // 用户入口在写事务内核对总开关和本事项是否已切换（工单定稿回执确认或开工接入）。切换后旧入口的新增写入被拒；
+  // 已受理的同键重试在此之前取回原回执。
+  function userEntry(thread, events, actor) {
     if (actor?.role !== 'user') throw communicationError(403, 'user-entry-required', '该操作须由当前用户入口提交');
-    const current = channel();
-    if (current !== actor.entry) {
-      throw communicationError(409, 'channel-changed', current === 'workbench'
-        ? '工作台管控已开启，请在工作台「任务对话」办理'
+    const current = communicationEntry(thread, channel(), events);
+    if (current === actor.entry) return;
+    throw communicationError(409, 'channel-changed', current === 'workbench'
+      ? '工作台管控已开启，请在工作台「任务对话」办理'
+      : channel() === 'workbench' ? '本事项尚未定稿，留言和答复由原任务主 Agent 会话受理，定稿后在这里继续'
         : '工作台管控已停用，请在主 Agent 会话答复，工作台不再受理新增答复', { channel: current });
-    }
   }
 
   function replay(thread, actor, operationKey, type, content) {
@@ -355,7 +357,9 @@ export function communicationService(store, { now = () => new Date().toISOString
       readAs(thread, actor);
       const events = store.communicationEvents(threadId);
       const { requests, lastSequence } = projectCommunication(events, { readSequence: thread.readSequence });
+      // channel 是全局管控（调查审批卡按它启用）；entry 是本事项普通留言和答复的当前入口。
       return { thread: { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
+        entry: communicationEntry(thread, channel(), events),
         events: events.map(publicEvent), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
@@ -382,7 +386,8 @@ export function communicationService(store, { now = () => new Date().toISOString
       }
       const { requests } = projectCommunication(store.communicationEvents(threadId));
       return { threadId, readSequence: thread.readSequence, lastSequence: store.communicationLastSequence(threadId),
-        channel: channel(), openRequests: openRequestsOf(requests), events: store.communicationEvents(threadId, after).map(publicEvent),
+        channel: channel(), entry: communicationEntry(thread, channel(), store.communicationEvents(threadId)),
+        openRequests: openRequestsOf(requests), events: store.communicationEvents(threadId, after).map(publicEvent),
         ...(thread.continuation && { continuationManaged: true }) };
     },
 
@@ -393,7 +398,7 @@ export function communicationService(store, { now = () => new Date().toISOString
       const events = store.communicationEvents(threadId);
       const request = projectCommunication(events).requests.find(item => item.decisionKey === decisionKey);
       const answerEvent = request?.resolution && events.find(event => event.sequence === request.resolution.sequence);
-      return { thread, channel: channel(), decisionKey,
+      return { thread, channel: channel(), entry: communicationEntry(thread, channel(), events), decisionKey,
         request: request ? { ...request, stage: requestStage(request, thread.readSequence) } : null,
         reply: answerEvent ? publicEvent(answerEvent) : null };
     },
@@ -491,7 +496,7 @@ export function communicationService(store, { now = () => new Date().toISOString
         const repeated = replay(thread, actor, operationKey, 'message.recorded', content);
         if (repeated) return repeated;
         const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
-        if (actor.role === 'user') userEntry(actor);
+        if (actor.role === 'user') userEntry(thread, store.communicationEvents(threadId), actor);
         if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
           throw communicationError(422, 'reply-not-found', '回复的事件不存在');
         }
@@ -543,7 +548,7 @@ export function communicationService(store, { now = () => new Date().toISOString
         const content = { requestId, answer };
         const repeated = replay(thread, actor, operationKey, 'input.resolved', content);
         if (repeated) return repeated;
-        userEntry(actor);
+        userEntry(thread, store.communicationEvents(threadId), actor);
         if (request.state !== 'open') {
           throw communicationError(409, 'request-not-open', request.state === 'resolved'
             ? '请求已答复，冲突答复不能再次终结请求' : '请求已关闭，过期答复不能终结请求', { state: request.state });

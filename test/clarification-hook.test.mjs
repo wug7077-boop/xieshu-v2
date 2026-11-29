@@ -13,6 +13,9 @@ import { openProjectStore } from '../src/control/project-store.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hookCli = path.join(root, 'bin/clarification-hook.mjs');
 const projectCli = path.join(root, 'bin/project.mjs');
+// 会话 Hook 只为显式启动的主题注入：这里用固定的 Orca 原生会话 ID 关联。
+const NATIVE = '44444444-4444-4444-8444-444444444444';
+const orcaEnv = extra => ({...process.env, ORCA_AGENT_SESSION_ID: NATIVE, ...extra});
 
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -40,7 +43,7 @@ function setupRepoFixture(t, repository = 'acme/demo') {
 test('hook stays silent without creating SQLite when registry is absent or plugin is disabled', async t => {
   const { repoDir, statePath } = setupRepoFixture(t);
 
-  const missingDb = runClarificationHook({
+  const missingDb = await runClarificationHook({
     stdinText: JSON.stringify({ cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '加一个导出功能' }),
     agent: 'claude',
     filename: statePath,
@@ -57,7 +60,7 @@ test('hook stays silent without creating SQLite when registry is absent or plugi
     store.close();
   }
 
-  const disabled = runClarificationHook({
+  const disabled = await runClarificationHook({
     stdinText: JSON.stringify({ cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '加一个导出功能' }),
     agent: 'codex',
     filename: statePath,
@@ -75,6 +78,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
     store.putClarificationTopic({
       repository,
       topic: 'export-report',
+      sessionId: NATIVE,
       draft: { title: '导出试验报告' },
       needsClarification: true,
       closure: null,
@@ -85,7 +89,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
 
   // 1. Claude UserPromptSubmit wire format.
-  const claudeRes = runClarificationHook({
+  const claudeRes = await runClarificationHook({
     stdinText: JSON.stringify({
       cwd: repoDir,
       hook_event_name: 'UserPromptSubmit',
@@ -93,13 +97,27 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
       prompt: '我想支持导出试验报告',
     }),
     agent: 'claude',
+    env: orcaEnv(),
     filename: statePath,
   });
   assert.equal(claudeRes.decision.action, 'inject');
   assert.equal(claudeRes.output.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
   assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /A 阶段 grilling 会话指引/);
+  assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /协枢主 Agent · 需求澄清 · 主题 export-report/);
+  assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /本会话已显式启动未结项主题 `export-report`/);
   assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /export-report/);
   assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /clarification open acme\/demo/);
+
+  // 没有当前主题的会话保持静默：普通聊天不另开主题。
+  const idle = await runClarificationHook({
+    stdinText: JSON.stringify({ cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '加一个导出功能' }),
+    agent: 'claude',
+    env: orcaEnv({ ORCA_AGENT_SESSION_ID: '55555555-5555-4555-8555-555555555555' }),
+    filename: statePath,
+  });
+  assert.equal(idle.decision.action, 'skip');
+  assert.equal(idle.decision.reason, 'not-started');
+  assert.deepEqual(idle.output, {});
 
   // 2. Codex CLI subprocess wire format.
   const codexStdout = execFileSync(
@@ -107,7 +125,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
     [hookCli, '--agent', 'codex'],
     {
       cwd: root,
-      env: { ...process.env, XIESHU_PROJECT_STATE: statePath },
+      env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }),
       input: JSON.stringify({
         cwd: repoDir,
         hook_event_name: 'UserPromptSubmit',
@@ -121,7 +139,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.match(codexParsed.hookSpecificOutput.additionalContext, /requirement-clarification/);
 
   // 3. Antigravity PreInvocation wire format + transcript deduplication across tool steps.
-  const agyFirst = runClarificationHook({
+  const agyFirst = await runClarificationHook({
     stdinText: JSON.stringify({
       workspacePaths: [repoDir],
       cwd: repoDir,
@@ -130,6 +148,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
       invocationNum: 1,
       lastUserInput: '新做一个批量归档功能',
     }),
+    env: orcaEnv(),
     filename: statePath,
   });
   assert.equal(agyFirst.decision.action, 'inject');
@@ -138,7 +157,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
 
   // Persist injected step into transcript; subsequent tool-loop PreInvocation skips duplicate injection.
   writeFileSync(transcriptPath, JSON.stringify({ step: agyFirst.output }) + '\n');
-  const agySecond = runClarificationHook({
+  const agySecond = await runClarificationHook({
     stdinText: JSON.stringify({
       workspacePaths: [repoDir],
       cwd: repoDir,
@@ -147,6 +166,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
       invocationNum: 2,
       lastUserInput: '新做一个批量归档功能',
     }),
+    env: orcaEnv(),
     filename: statePath,
   });
   assert.equal(agySecond.decision.action, 'skip');
@@ -154,8 +174,9 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.deepEqual(agySecond.output, {});
 
   await setFlowPluginEnabled('workbench-control', false, {filename: statePath});
-  const chatMode = runClarificationHook({
+  const chatMode = await runClarificationHook({
     stdinText: JSON.stringify({cwd: repoDir, hookEventName: 'PreInvocation', transcriptPath, invocationNum: 3}),
+    env: orcaEnv(),
     filename: statePath,
   });
   assert.equal(chatMode.decision.action, 'inject');
@@ -163,13 +184,14 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
 
   // Hot-disabling emits a one-shot deactivation notice, then stays silent afterwards.
   await setFlowPluginEnabled('requirement-clarification', false, { filename: statePath, repository });
-  const deactivated = runClarificationHook({
+  const deactivated = await runClarificationHook({
     stdinText: JSON.stringify({
       cwd: repoDir,
       hookEventName: 'PreInvocation',
       transcriptPath,
       invocationNum: 3,
     }),
+    env: orcaEnv(),
     filename: statePath,
   });
   assert.equal(deactivated.decision.action, 'deactivate');
@@ -177,17 +199,59 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.match(inactiveText, /xieshu:requirement-clarification:inactive/);
 
   writeFileSync(transcriptPath, readFileSync(transcriptPath, 'utf8') + JSON.stringify({ step: deactivated.output }) + '\n');
-  const afterDeactivated = runClarificationHook({
+  const afterDeactivated = await runClarificationHook({
     stdinText: JSON.stringify({
       cwd: repoDir,
       hookEventName: 'PreInvocation',
       transcriptPath,
       invocationNum: 4,
     }),
+    env: orcaEnv(),
     filename: statePath,
   });
   assert.equal(afterDeactivated.decision.action, 'skip');
   assert.deepEqual(afterDeactivated.output, {});
+});
+
+test('原生终端会话沿 Orca 核对当前会话后恢复显式启动的主题，其他终端面板保持静默', async t => {
+  const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+    store.putClarificationTopic({
+      repository,
+      topic: 'export-report',
+      sessionId: NATIVE,
+      draft: { title: '导出试验报告' },
+      closure: null,
+    });
+  } finally {
+    store.close();
+  }
+  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+
+  // 原生终端的载荷只带终端句柄：Orca 替身按句柄给出工作树，再列出该工作树的终端面板会话。
+  const orca = path.join(temp, 'orca');
+  writeFileSync(orca, [
+    '#!/bin/sh',
+    `[ "$1 $2" = 'terminal show' ] && printf '%s\\n' '{"ok":true,"result":{"terminal":{"worktreeId":"repo::tree","tabId":"tab-1","leafId":"leaf-1"}}}' && exit 0`,
+    `[ "$1 $2" = 'agent list' ] && printf '%s\\n' '{"ok":true,"result":{"agents":[{"kind":"terminal","worktreeId":"repo::tree","paneKey":"tab-1:leaf-1","orcaSessionId":"${NATIVE.toUpperCase()}"}],"truncated":false}}' && exit 0`,
+    'exit 1',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const { ORCA_AGENT_SESSION_ID, ...inherited } = process.env;
+  const native = extra => ({ ...inherited, ORCA_CLI_COMMAND: orca, XIESHU_PROJECT_STATE: statePath,
+    ORCA_TERMINAL_HANDLE: 'term_abc', ORCA_WORKTREE_ID: 'repo::tree', ...extra });
+  const run = extra => JSON.parse(execFileSync(process.execPath, [hookCli, '--agent', 'codex'], {
+    cwd: root,
+    env: native(extra),
+    encoding: 'utf8',
+    input: JSON.stringify({ cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '继续梳理导出需求' }),
+  }));
+
+  assert.match(run().hookSpecificOutput.additionalContext, /本会话已显式启动未结项主题 `export-report`/);
+  // 另一个工作树的终端不是启动主题的会话：保持静默。
+  assert.deepEqual(run({ ORCA_WORKTREE_ID: 'repo::other' }), {});
 });
 
 test('hook excludes delivery worker branches, active writer-claim worktrees, smoke/investigation trees, and dispatched workers while allowing topic clarification trees', async t => {
@@ -231,6 +295,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
     store.putClarificationTopic({
       repository,
       topic: 'timeout-retry',
+      sessionId: NATIVE,
       tree: { path: clarificationTree },
       draft: { title: '超时重试澄清' },
       closure: null,
@@ -249,7 +314,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   }
   await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
 
-  const checkDir = (cwd, extra = {}) => runClarificationHook({
+  const checkDir = async (cwd, extra = {}) => await runClarificationHook({
     stdinText: JSON.stringify({
       cwd,
       hook_event_name: 'UserPromptSubmit',
@@ -262,17 +327,17 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   });
 
   // Excluded worker contexts:
-  assert.equal(checkDir(deliveryTree).decision.reason, 'delivery-worker-branch');
-  assert.equal(checkDir(smokeTree).decision.reason, 'detached-worktree');
-  assert.equal(checkDir(writerClaimTree).decision.reason, 'delivery-writer-worktree');
-  assert.equal(checkDir(targetInvestigationTree).decision.reason, 'investigation-worker-worktree');
-  assert.equal(checkDir(repoDir, { sessionId: 'b-worker-session-01' }).decision.reason, 'investigation-worker-worktree');
-  assert.equal(checkDir(repoDir, { env: { ORCA_DISPATCH_ID: 'ctx_123' } }).decision.reason, 'dispatched-worker-env');
-  assert.equal(checkDir(repoDir, { prompt: 'Orca preamble\n=== TASK ===\nRead code' }).decision.reason, 'dispatched-worker-prompt');
-  assert.equal(checkDir(repoDir, { prompt: '──── From: WORKER (worker_done) ────\nDone' }).decision.reason, 'inter-agent-mail');
+  assert.equal((await checkDir(deliveryTree)).decision.reason, 'delivery-worker-branch');
+  assert.equal((await checkDir(smokeTree)).decision.reason, 'detached-worktree');
+  assert.equal((await checkDir(writerClaimTree)).decision.reason, 'delivery-writer-worktree');
+  assert.equal((await checkDir(targetInvestigationTree)).decision.reason, 'investigation-worker-worktree');
+  assert.equal((await checkDir(repoDir, { sessionId: 'b-worker-session-01' })).decision.reason, 'investigation-worker-worktree');
+  assert.equal((await checkDir(repoDir, { env: { ORCA_DISPATCH_ID: 'ctx_123' } })).decision.reason, 'dispatched-worker-env');
+  assert.equal((await checkDir(repoDir, { prompt: 'Orca preamble\n=== TASK ===\nRead code' })).decision.reason, 'dispatched-worker-prompt');
+  assert.equal((await checkDir(repoDir, { prompt: '──── From: WORKER (worker_done) ────\nDone' })).decision.reason, 'inter-agent-mail');
 
   // Allowed A-stage topic clarification worktree:
-  const allowedTopicTree = checkDir(clarificationTree, { prompt: '这条确定：默认只重试幂等请求' });
+  const allowedTopicTree = await checkDir(clarificationTree, { prompt: '这条确定：默认只重试幂等请求' });
   assert.equal(allowedTopicTree.decision.action, 'inject');
   assert.match(allowedTopicTree.output.hookSpecificOutput.additionalContext, /当前工作树已绑定未结项主题 `timeout-retry`/);
 });
@@ -331,6 +396,7 @@ test('three user hook commands cover external repositories and yield only to run
   const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
   const store = openProjectStore(statePath);
   store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+  store.putClarificationTopic({ repository, topic: 'recovery-flow', sessionId: NATIVE, closure: null });
   store.close();
   await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
   const homeDir = path.join(temp, 'home');
@@ -352,7 +418,7 @@ test('three user hook commands cover external repositories and yield only to run
   const run = (command, event) => {
     const input = event === 'PreInvocation' ? { workspacePaths: [cwd], hookEventName: event } : { cwd, hook_event_name: event };
     return JSON.parse(execFileSync('sh', ['-c', command], {
-      cwd, input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, XIESHU_PROJECT_STATE: statePath },
+      cwd, input: JSON.stringify(input), encoding: 'utf8', env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }),
     }));
   };
   const injection = (output, agent) => agent === 'antigravity'
