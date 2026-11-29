@@ -108,7 +108,17 @@ A 准备好整版草稿后，创建 `preview.json`：
 }
 ```
 
-工作台审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。主 Agent 用以下命令登记整版预览。
+工作台审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。
+
+普通工单的 Temporal 登记与原生 Orca Run 各有自己的 ID。首次从工单发起调查时，在绑定的任务会话内执行 `"$ORCA_CLI_COMMAND" orchestration run-current --full --json`。已有 Run 就沿用。如果 `result.run` 为 `null`，由该会话创建自己的首个 Run。
+
+```sh
+"$ORCA_CLI_COMMAND" orchestration run-create --objective "<工单号与调查目的>" --full --json
+```
+
+创建后用 `run-current` 核对绑定。创建回执不明时先核对原请求。预览成功后，批准和派发使用该预览固定的 Run。
+
+主 Agent 用以下命令登记整版预览。
 
 ```sh
 npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
