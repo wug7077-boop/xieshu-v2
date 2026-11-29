@@ -295,6 +295,9 @@ test('盘点：协枢树按标记、登记、写者声明与历史父子关系�
   const world = environment();
   register(store, world);
   store.putWorktreeBinding({ repository: REPOSITORY, identity: 'wt2:codex', kind: 'slice', operationKey: 'slice-1', label: '切片 left · task-1' });
+  // 调查决定把既有树绑定为调查目标：同样只记绑定，不改显示名。
+  store.putInvestigationDecision({ decisionId: 'decision-1', revision: 'r1', createdAt: '2026-11-20T00:00:00.000Z',
+    binding: { repository: REPOSITORY, topic: 'orca-naming', target: { identity: 'wt2:codex' } } });
   const orca = fakeOrca(world.rows);
   const inventory = await readWorktreeInventory({ store, run: orca.run, claims: async () => world.claims });
   const row = identity => inventory.rows.find(item => item.identity === identity);
@@ -332,6 +335,8 @@ test('盘点：协枢树按标记、登记、写者声明与历史父子关系�
   const codex = row('wt2:codex');
   assert.deepEqual([codex.source, codex.status, codex.note, codex.displayName, codex.bindings[0].label],
     ['external', 'unconfirmed', '没有协枢建树标记', 'issue-102-integrated', '切片 left · task-1']);
+  assert.deepEqual(codex.bindings[1], { kind: 'investigation', operationKey: 'decision-1', label: '调查 · orca-naming',
+    recordedAt: '2026-11-20T00:00:00.000Z' });
   assert.equal(row('wt2:linked').note, '没有协枢建树标记；名称形似工单号；仅关联 Issue 156');
   assert.equal(row('wt2:linked').issueUrl, 'https://github.com/acme/demo/issues/156');
   assert.equal(row('wt2:prepare').note, '协枢标记没有对应的建树入口，无法核实来源');
