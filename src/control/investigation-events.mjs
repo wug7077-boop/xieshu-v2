@@ -74,7 +74,7 @@ export function recordInvestigationApproval(store, decision, actor) {
 // released 与 awaiting-release 没有派发动作；待核对与已派发各记一次，后续重试沿原事件回看。
 export function recordInvestigationDispatch(store, decision, result) {
   const thread = linked(store, decision);
-  if (!thread || !['pending-reconciliation', 'delivered'].includes(result.status)) return;
+  if (!thread || !['awaiting-session', 'pending-reconciliation', 'delivered'].includes(result.status)) return;
   const operationKey = `investigation-dispatched-${decision.decisionId}-${result.status}`;
   if (store.communicationOperation(thread.threadId, operationKey)) return;
   const {decisionId, revision, binding} = decision;
@@ -104,6 +104,7 @@ export function investigationCards(store, events) {
     const decision = store.investigationDecision(decisionId);
     return {decisionId, revision: card.investigation.revision, sequence: card.sequence,
       status: decision ? investigationState(store, decision) : 'stale', approval: receipts('investigationApproval'),
-      dispatches: receipts('investigationDispatch'), findings: receipts('investigationRecord')};
+      dispatches: receipts('investigationDispatch'), findings: receipts('investigationRecord'),
+      ...(decision?.wake?.reason && !decision.intent && {waitingReason: decision.wake.reason})};
   });
 }

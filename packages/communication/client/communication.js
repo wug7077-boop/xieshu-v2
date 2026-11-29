@@ -17,7 +17,7 @@ const reasons = {withdrawn: '任务主 Agent 撤回了请求', replaced: '请求
 const referenceStates = {current: '当前生效', superseded: '已被取代', missing: '记录已不存在'};
 const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
 const investigationStates = {pending: '待批准', approved: '已批准', stale: '已失效'};
-const dispatchStates = {delivered: '已派发', 'pending-reconciliation': '派发待核对'};
+const dispatchStates = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '派发待核对'};
 // 「调查详情」由流程插件提供；宿主只装配任务对话时没有这个入口。
 const detailsPage = document.querySelector('a[href="/xieshu/flow-plugins/investigations"]')
   ? '/xieshu/flow-plugins/investigations' : '';
@@ -113,6 +113,11 @@ function pointer(sequence, text) {
 
 const cardPointer = (sequence, text) => sequence == null ? '' : pointer(sequence, text);
 
+function dispatchProgress(status, reason) {
+  const label = status === 'awaiting-session' ? '正在等待绑定的任务会话在原 Run 派发' : dispatchStates[status] ?? status;
+  return [label, reason].filter(Boolean).join('：');
+}
+
 function submitButton(label, primary, decisionId, submit) {
   const button = element('button', primary ? 'btn primary' : 'btn', label);
   button.type = 'button';
@@ -127,8 +132,9 @@ async function approveInvestigation(event, revision) {
   const {threadId} = event;
   const {decisionId} = event.investigation;
   approving.add(decisionId);
-  showFeedback('正在批准并沿原决定派发调查…');
+  showFeedback('正在提交调查批准…');
   const status = {delivered: ['已批准，调查已沿原决定派发。', 'ok'],
+    'awaiting-session': ['调查已批准，派发进度会在审批卡上自动更新。', 'ok'],
     'pending-reconciliation': ['已批准，派发待核对。可点「核对派发状态」沿原决定重试，不会重复派发。', 'ok']};
   try {
     const result = await checked(await fetch('api/threads/' + threadId + '/investigation-approvals', {
@@ -170,7 +176,8 @@ function renderInvestigation(event, requests) {
     ...(state === 'stale' ? ['草稿、绑定或预览已变化，不能再批准，请回 A 生成新预览。'] : []),
     ...(approval ? ['批准于 ' + timeOf(approval.decidedAt)] : []),
     ...(dispatch?.status === 'delivered' ? ['已派发 · Run ' + dispatch.delivery.runId + ' · Task ' + dispatch.delivery.taskId] : []),
-    ...(dispatch?.status === 'pending-reconciliation' ? [dispatchStates[dispatch.status] + '：' + dispatch.reason] : []),
+    ...(dispatch && dispatch.status !== 'delivered' ? [dispatchProgress(dispatch.status,
+      dispatch.status === 'awaiting-session' ? card.waitingReason ?? dispatch.reason : dispatch.reason)] : []),
     ...requests.filter(request => request.target?.kind === 'investigation-decision' && request.target.id === decisionId)
       .map(request => pointer(request.sequence, request.state === 'open' ? '待答复的后续问题' : '后续问题')),
   ]));
@@ -181,8 +188,9 @@ function renderInvestigation(event, requests) {
   };
   if (state === 'pending' && service?.channel === 'workbench') actions.append(submitButton('批准调查', true, decisionId, submit));
   else if (state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
-  // 核对派发只对已批准且尚未确认投递的决定开放；失效的预览从未派发。
-  else if (state === 'approved' && dispatch?.status !== 'delivered') actions.append(submitButton('核对派发状态', false, decisionId, submit));
+  else if (state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
+    actions.append(submitButton('核对派发状态', false, decisionId, submit));
+  }
   if (detailsPage) {
     const details = element('a', 'btn', '调查详情');
     details.href = detailsPage + '?repository=' + encodeURIComponent(repository) + '&decision=' + encodeURIComponent(decisionId);
@@ -367,14 +375,14 @@ function renderEvent(event, requests, references, latestDraftSequence) {
     item.append(element('p', 'text', '批准了调查 ' + decisionId));
     item.append(note([cardPointer(previewSequence, '审批卡')]));
   } else if (event.type === 'investigation.dispatched') {
-    // 派发回执由控制端写入：待核对与已派发各一条，都回到原审批卡。
+    // 各阶段沿自己的事件序号回到原审批卡。
     const {decisionId, status, operationKey, delivery, reason, previewSequence} = event.investigationDispatch;
     item.classList.add('investigation-dispatch');
     item.append(element('p', 'text', '调查 ' + decisionId + (status === 'delivered'
       ? ' 已派发：Run ' + delivery.runId + ' · Task ' + delivery.taskId + ' · Dispatch ' + delivery.dispatchId
-      : ' 派发待核对：' + reason)), note([
-      element('span', 'pill stage-' + (status === 'delivered' ? 'result' : 'open'), dispatchStates[status]),
-      '操作键 ' + operationKey, cardPointer(previewSequence, '审批卡')]));
+      : ' ' + dispatchProgress(status, reason))), note([
+      element('span', 'pill stage-' + (status === 'delivered' ? 'result' : 'open'), dispatchStates[status] ?? status),
+      ...(operationKey ? ['操作键 ' + operationKey] : []), cardPointer(previewSequence, '审批卡')]));
   } else if (event.type === 'investigation.recorded') {
     const {decisionId, conclusion, evidenceLocation, boundaryImpact, previewSequence} = event.investigationRecord;
     item.classList.add('investigation-finding');
@@ -398,9 +406,9 @@ function renderThread() {
   byId('thread-title').textContent = subjectOf(thread);
   byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
     ' · 最近更新 ' + timeOf(thread.updatedAt);
-  // 调查卡的失效不产生新事件，状态变化时也要重建时间线。
+  // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel,
-    investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1)])]);
+    investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
   rendered = signature;
   const focused = document.activeElement?.closest('form[data-request]')?.dataset.request;

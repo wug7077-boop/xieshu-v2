@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
-import { observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
+import { currentInvestigationRun, observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
 import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
 import { recordInvestigationDispatch } from './investigation-events.mjs';
 
 function freezeIntent(decision) {
   const {decisionId, binding: {repository, topic, draft, codeBase, scope, userDecisions, target, agent, runId}} = decision;
-  const operationKey = 'investigation-' + randomUUID();
+  const operationKey = decision.wake?.operationKey ?? 'investigation-' + randomUUID();
   const brief = [
     `B · 限范围调查。仓库 ${repository}，主题 ${topic}，决定 ${decisionId}，操作键 ${operationKey}。`,
     `目标工作树 ${target.identity}。请先用 git rev-parse '${draft.commit}:${draft.path}' 核对 blob ${draft.blob}，`,
@@ -24,19 +24,24 @@ function freezeIntent(decision) {
 
 function view(decision, status, extra = {}) {
   const {decisionId, revision, binding, source, intent, receipt, delivery} = decision;
-  return {decisionId, revision, binding, status, source, decidedAt: decision.decidedAt, operationKey: intent?.operationKey,
+  return {decisionId, revision, binding, status, source, decidedAt: decision.decidedAt, operationKey: intent?.operationKey ?? decision.wake?.operationKey,
     brief: intent?.brief, receipt, delivery, ...(decision.startError && {startError: decision.startError}), ...extra};
 }
 
 // 状态回读同时把派发回执记进所属任务对话：待核对与已派发各记一次，重试取回原事件。
 export async function investigationStatus(ctx, decisionId) {
-  const result = await reconcile(ctx, decisionId);
-  recordInvestigationDispatch(ctx.store, decisionFor(ctx, decisionId), result);
-  return result;
+  const observed = await reconcile(ctx, decisionId);
+  return ctx.store.transaction(() => {
+    const current = decisionFor(ctx, decisionId);
+    const result = current.delivery ? view(current, 'delivered') : observed;
+    recordInvestigationDispatch(ctx.store, current, result);
+    return result;
+  });
 }
 
 async function reconcile(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
+  if (decision.wake && !decision.intent) return view(decision, 'awaiting-session', {reason: decision.wake.reason});
   if (!decision.intent) return view(decision, decision.source ? 'released' : 'awaiting-release');
   if (decision.delivery) return view(decision, 'delivered');
   let delivery;
@@ -64,15 +69,37 @@ export async function dispatchInvestigation(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (decision.intent) return investigationStatus(ctx, decisionId);
   if (!decision.source) throw new Error('尚无可信的整版调查放行。' + investigationApprovalInstruction(ctx.store));
+  if (decision.wake || decision.source.type === 'operator-workbench') {
+    const thread = ctx.store.communicationThread(decision.threadId);
+    if (!decision.wake || !thread || thread.repository !== ctx.repository || !ctx.session ||
+        ctx.session !== thread.sessionId || ctx.session !== decision.wake.sessionId) {
+      throw new Error('只有原批准绑定的任务会话可以在原 Run 领取调查');
+    }
+    try {
+      const runId = await currentInvestigationRun(ctx.run);
+      if (runId !== decision.binding.runId) throw new Error('当前任务会话的原生 Run 与调查预览固定的原 Run 不符');
+    } catch (error) {
+      ctx.store.transaction(() => {
+        const current = decisionFor(ctx, decisionId);
+        if (!current.intent) ctx.store.putInvestigationDecision({...current, wake: {...current.wake, reason: error.message}});
+      });
+      throw error;
+    }
+  }
   await checkDecisionTrees(ctx, decision);
   const intent = transaction(ctx, () => {
     const latest = decisionFor(ctx, decisionId);
     if (latest.intent) return null;
+    if (latest.wake && (latest.wake.sessionId !== ctx.session ||
+        ctx.store.communicationThread(latest.threadId)?.sessionId !== ctx.session || !decision.wake)) {
+      throw new Error('调查所属的任务会话已变化，请核对原会话');
+    }
     const topic = checkCurrentBinding(ctx, latest);
     if (topic.pendingDecisionId) throw new Error('已有调查待核对，请沿原决定 status：' + topic.pendingDecisionId);
     if (topic.activeDecisionId !== decisionId) throw new Error('当前主题的调查决定已变化，请重新回 A 核对');
     const frozen = freezeIntent(latest);
-    ctx.store.putInvestigationDecision({...latest, intent: frozen});
+    ctx.store.putInvestigationDecision({...latest, intent: frozen,
+      ...(latest.wake && {wake: {...latest.wake, claimedAt: new Date().toISOString(), reason: null}})});
     ctx.store.putClarificationTopic({...topic, pendingDecisionId: decisionId});
     return frozen;
   });

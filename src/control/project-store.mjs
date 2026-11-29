@@ -166,6 +166,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       if (readOnly && !hasTable('investigation_decisions')) return [];
       return db.prepare('SELECT data FROM investigation_decisions ORDER BY decision_id').all().map(decode);
     },
+    pendingInvestigationWakes() {
+      return db.prepare(`SELECT data FROM investigation_decisions
+        WHERE json_type(data, '$.wake') = 'object' AND json_extract(data, '$.delivery') IS NULL
+        ORDER BY decision_id`).all().map(decode);
+    },
     putInvestigationDecision(record) {
       db.prepare('INSERT OR REPLACE INTO investigation_decisions VALUES(?,?)').run(record.decisionId, JSON.stringify(record));
     },
