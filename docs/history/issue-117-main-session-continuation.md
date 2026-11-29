@@ -31,3 +31,11 @@
 | AC4 · 等待与授权 | 待 CI、续办暂停、候选换版、关闭均有状态可读。旧 SHA 的批准被拒。原交付 Workflow 只按当前 SHA 的匹配批准执行一次夹具合并。 |
 | AC5 · 并发与恢复 | 答复、CI、空闲和沟通 Stop 共用一次唤醒。丢失发送回执后重建 Worker，保留原键并读回原邮件。并发认领只有一个首次认领，重复结果沿原操作键回读。人工已办理的答复直接对账。 |
 | AC6 · 证据范围 | 真实试点覆盖隔离控制端、Orca 和 GitHub 的实际读取。故障、父单乱序及批准路径由本节隔离复演覆盖。原工作流重放和原派工收尾沿固定实验验收。 |
+
+## 方案结档
+
+2026-11-29 以验证仓 #28 的真实验收作为收尾依据。#117 的方案实现通过 PR #125 合入。随后针对 #123 暴露的提前收尾，修复提交 `888f51f0ce42e1eec394b35cbfa279821f619147` 保留首次发布受阻后的候选核对待办，沿原 Orca 入口续办。修复的测试和验收记录见[实施进度](../other/progress.md)。 [PR #125](https://github.com/wug7077-boop/xieshu-v2/pull/125)
+
+验证仓 #28 复现 `base-diverged` 后，原 Orca 入口实际投递一次。原主会话核对完整候选 SHA 和远端基线，将结果写入任务对话事件 2。登记 Run 收到 `blocked` 办理回执后关闭。真实验收回执保存在本机 `~/.local/state/xieshu/continuation-terminal-drain/pilot-acceptance.json`。 [验证工单 #28](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/28)
+
+[送审稿](../../.scratch/main-agent-continuation/spec.md)及配套架构图、调研继续从原入口查阅，结档前的版本固定在 `fadf31ba9cd32e7afcbc636369d22d1e5b63cdb0`。现行操作见[工单主会话自动续办](../how-to/operator-communication.md#工单主会话自动续办)。
