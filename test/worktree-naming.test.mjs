@@ -605,15 +605,24 @@ if (area === 'worktree' && action === 'set') {
   selected().displayName = name;
   // 写入已生效，但紧随其后的回读失败一次：回执不明。
   if (state.mode === 'unreadable') state.failShow = 1;
+  // 状态只在模拟写入和消费上面的一次性回读故障时落盘；只读命令并发时读到的总是完整状态。
+  writeFileSync(stateFile, JSON.stringify(state));
   result = { worktree: selected() };
 }
 if (!result) process.exit(2);
-writeFileSync(stateFile, JSON.stringify(state));
 console.log(JSON.stringify({ ok: true, result }));
 `, { mode: 0o700 });
   const orca = () => JSON.parse(readFileSync(orcaState, 'utf8'));
   const setMode = async mode => writeFile(orcaState, JSON.stringify({ ...orca(), mode }));
-  await writeFile(orcaState, JSON.stringify({ trees: world.rows, sets: [], mode: 'ok', failShow: 0 }));
+  // 结尾的换行用来发现改写：状态文件只在模拟写入和消费一次性回读故障时落盘。
+  const initial = JSON.stringify({ trees: world.rows, sets: [], mode: 'ok', failShow: 0 }) + '\n';
+  await writeFile(orcaState, initial);
+  // 盘点并行调用 repo list、worktree ps 与单树详情；只读命令不改写状态文件，并发的进程才读不到被截断的空文件。
+  const reads = [['repo', 'list'], ['worktree', 'ps', '--limit', '10000'],
+    ...['wt2:worker-110', 'wt2:worker-114'].map(identity => ['worktree', 'show', '--worktree', 'identity:' + identity])];
+  const replies = await Promise.all(reads.flatMap(args => Array.from({ length: 3 }, () => exec(binary, [...args, '--json', '--environment', 'local']))));
+  assert.ok(replies.every(({ stdout }) => JSON.parse(stdout).ok === true));
+  assert.equal(readFileSync(orcaState, 'utf8'), initial);
 
   const env = { ...process.env, XIESHU_PROJECT_STATE: statePath, ORCA_CLI_COMMAND: binary };
   const cli = async (...args) => JSON.parse((await exec(process.execPath, [path.join(here, 'bin/project.mjs'), ...args], { cwd: here, env })).stdout);
