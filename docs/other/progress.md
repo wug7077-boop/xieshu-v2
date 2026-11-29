@@ -14,6 +14,14 @@
 
 候选 `dab5c8219009d54d57e82a2baef1cc89534cbd74` 的隔离回归验证了已固定的原会话暂不可达时等待恢复，以及 SQLite 登记已保存但 Activity 回执丢失时沿原回执继续。隔离回归和架构检查通过，#123 的原登记与交付历史均可重放。本机全量单测 559/561，注入回读和 Stop P95 两项在 `144d944` 基线也失败。日志归档在 `~/.local/state/xieshu/standard-start-continuation`。
 
+## 任务对话批准调查并在原 Run 派发 · #122、#129 · 2026-11-29
+
+PR #130 首次正式发布时，工作台 4328、沟通服务 4330 与本机调查命令均使用合并提交 `64f5ad6d98b4e5fa5510aee0bb5e5aef4d3cfd95`。沟通服务在发布树中持有专属 Orca 终端，systemd 监管其 Node 主进程。直接从 systemd 启动时缺少发件身份的首次尝试保留原操作键待核对。[PR #130](https://github.com/wug7077-boop/xieshu-v2/pull/130) · [交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46186691051) · [迭代试验](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46186691096)
+
+正式任务对话 `approval-release-130-live` 的第 4 至 8 条事件依次记录预览、单击批准、等待、派发和结果。绑定会话在原 Run `run_113f20a251d1` 启动了唯一任务 `task_a02b15bae40d`，Worker 回报 `README.md` 的「开发与验证」位于第 24 行。重启沟通服务后，历史事件和任务数一致。「调查详情」可回读结果，旧批准接口返回 HTTP 403。[验收记录与本机归档位置](https://github.com/wug7077-boop/xieshu-v2/issues/122#issuecomment-7248494540)
+
+普通工单 #133 在同一任务对话完成了前端实测。该工单最初只有 Temporal 登记，首次预览提示缺少原生 Orca Run。原会话在批准前初始化 `run_a5ed41178baa`，操作员在任务对话第 3 条直接批准一次。第 4 条记录批准，第 5 条等待原会话空闲。约 83 分钟后原会话空闲，4330 自动通知。等待期间 4330 重启，派发键保持一致。第 7 条记录原 Run 派发的唯一 Worker `task_14eb493d6fd0`。原会话把结论写入第 8 条，同一浏览器页面自动显示结果。固定版本 README 中的短句只在第 254 行出现一次。重新打开审批卡和「调查详情」均可回读。验收前后的 Temporal 登记 Run 均为 `01a224f1-d7d7-748d-b2fa-581bcfb54575`。[工单实测与原始证据](https://github.com/wug7077-boop/xieshu-v2/issues/122#issuecomment-7250505825) · [任务对话第 8 条](http://127.0.0.1:4328/xieshu/communication/?repository=wug7077-boop%2Fxieshu-v2&thread=issue-133-79e460ad11d5e726efa62545#event-8)
+
 ## 首次发布阻断后的主会话续办 · 验证仓 #28 · 2026-11-29
 
 修复候选 `888f51f0ce42e1eec394b35cbfa279821f619147` 在交付终态保存完整候选 SHA 和原报告编号。原登记保留这项只读待办，沿原 Orca 唤醒、认领和回传流程办理，再收尾。实测使用验证仓专用目标分支、隔离 Temporal 和登记库以及原生 Orca 控制终端。 [验证工单 #28](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/28)
