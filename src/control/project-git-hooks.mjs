@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
@@ -43,9 +43,10 @@ export const gitReader = run => async (cwd, args, { missing = false } = {}) => {
   }
 };
 
+// 路径缺失，或被普通文件占住（协枢钩子目录被替换）时视同不存在；占位由安装如实拒绝。
 async function ifPresent(read) {
   try { return await read(); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
 }
 
 async function executable(file) {
@@ -102,7 +103,7 @@ async function change(action, git, repoPath, common, directory) {
   await mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
   try { await mkdir(lock, { mode: 0o700 }); }
   catch (error) {
-    if (error.code === 'EEXIST') throw new Error('源仓正在执行另一项项目级 Git 钩子操作');
+    if (error.code === 'EEXIST') throw new Error('源仓正在执行另一项项目级 Git 钩子操作（锁目录 ' + lock + '）');
     throw error;
   }
   const staged = path.join(lock, 'file');
@@ -112,9 +113,9 @@ async function change(action, git, repoPath, common, directory) {
   };
   const remove = async file => {
     try { await unlink(file); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
   };
-  const leftBehind = error => { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; };
+  const leftBehind = error => { if (!['ENOENT', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) throw error; };
   try {
     const before = await observe(git, repoPath, common, directory);
     if (action === 'install') {
@@ -124,8 +125,10 @@ async function change(action, git, repoPath, common, directory) {
       await mkdir(path.join(directory, 'src', 'agents'), { recursive: true, mode: 0o700 });
       await mkdir(path.join(directory, 'src', 'domain'), { recursive: true, mode: 0o700 });
       for (const entry of await manifest()) await replace(entry.name, entry.content, entry.mode);
-      // 令牌只补缺失：在途的受控发布沿用平台读取的同一个令牌。
+      const tokenFile = path.join(directory, token);
+      // 令牌只补缺失、只收紧权限：在途的受控发布沿用平台读取的同一个令牌。
       if (!before.token) await replace(token, randomBytes(32).toString('hex') + '\n', 0o600);
+      else if ((await lstat(tokenFile)).mode & 0o077) await chmod(tokenFile, 0o600);
       await git(repoPath, ['config', '--local', '--replace-all', 'core.hooksPath', directory]);
     } else {
       if (before.configured.includes(directory)) {

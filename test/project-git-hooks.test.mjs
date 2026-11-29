@@ -248,6 +248,13 @@ test('状态如实报告目录缺失、内容不符、令牌损坏与 hooksPath 
     await chmod(token, 0o600);
   }
   assert.equal((await state())[0], 'pass');
+  // 权限过宽时重新安装只收紧权限：令牌内容不变，在途的受控发布沿用同一个令牌。
+  for (const loose of [0o644, 0o640, 0o604]) {
+    await chmod(token, loose);
+    assert.equal((await state())[0], 'drifted');
+    assert.equal((await hooks('install')).status, 'pass');
+    assert.deepEqual([await readFile(token, 'utf8'), await mode(token)], [secret, 0o600]);
+  }
   // 文件缺失、内容被改或丢了执行位（Git 会忽略不可执行的钩子）：按不符报告并指明文件。
   const push = path.join(directory, 'pre-push');
   const file = async name => (await hooks('status')).files.find(entry => entry.path === name);
@@ -282,6 +289,53 @@ test('状态如实报告目录缺失、内容不符、令牌损坏与 hooksPath 
   await hooks('uninstall');
   assert.equal(await readFile(foreign, 'utf8'), '#!/bin/sh\nexit 0\n');
   assert.equal(git(main, 'config', '--get', 'core.hooksPath').code, 1);
+});
+
+test('协枢钩子目录被替换成普通文件：状态照常报告，安装拒绝接管，卸载只收回 hooksPath', async t => {
+  const { main, hooks } = await fixture(t);
+  await hooks('install');
+  const directory = (await hooks('status')).hooksPath;
+  await rm(directory, { recursive: true });
+  await writeFile(directory, 'occupied\n');
+  // 占位后 Git 同样静默放行：状态不因 ENOTDIR 中断，按目录缺失报告。
+  const replaced = await hooks('status');
+  assert.deepEqual([replaced.status, replaced.reason],
+    ['drifted', '协枢钩子目录或其中的文件缺失，Git 会静默放行所有提交与推送']);
+  const refused = await hooks('install').then(() => null, error => error);
+  assert.deepEqual([refused.reason, refused.message], ['hook-conflict', '协枢钩子目录已被替换']);
+  // 卸载只移除协枢自己的 hooksPath，不接管占位的文件；移走它之后可以重新安装。
+  assert.equal((await hooks('uninstall')).status, 'missing');
+  assert.equal(git(main, 'config', '--get', 'core.hooksPath').code, 1);
+  assert.equal(await readFile(directory, 'utf8'), 'occupied\n');
+  assert.equal((await hooks('status')).status, 'missing');
+  await rm(directory);
+  assert.equal((await hooks('install')).status, 'pass');
+});
+
+test('锁目录已存在时拒绝操作并指出锁目录的完整路径，原有的锁保持不动', async t => {
+  const { main, common, hooks } = await fixture(t);
+  const lock = path.join(common, 'xieshu-v2', 'git-hooks.lock');
+  await mkdir(lock, { recursive: true });
+  const refused = await hooks('install').then(() => null, error => error);
+  assert.equal(refused.message, '源仓正在执行另一项项目级 Git 钩子操作（锁目录 ' + lock + '）');
+  assert.deepEqual([(await stat(lock)).isDirectory(), git(main, 'config', '--get', 'core.hooksPath').code], [true, 1]);
+  await rm(lock, { recursive: true });
+  assert.equal((await hooks('install')).status, 'pass');
+});
+
+test('检查器闭包清单内各模块的相对导入都落在清单内：装进源仓的检查器不依赖控制树', async t => {
+  const { hooks } = await fixture(t);
+  await hooks('install');
+  const installed = await hooks('status');
+  // 清单取自已安装目录的文件列表；清单内模块新增清单外的相对导入时，检查器在源仓里会缺模块。
+  const files = installed.files.map(file => file.path).filter(name => name.endsWith('.mjs'));
+  assert.deepEqual([...files].sort(), [...sources].sort());
+  for (const name of files) {
+    const text = await readFile(path.join(installed.hooksPath, name), 'utf8');
+    const imports = [...text.matchAll(/\b(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)]
+      .map(match => path.posix.normalize(path.posix.join(path.posix.dirname(name), match[1])));
+    assert.deepEqual(imports.filter(target => !files.includes(target)), [], name + ' 相对导入了清单外的模块');
+  }
 });
 
 test('受管交付树按范围与空白分级拦截，同仓其他检出保持原状', async t => {
@@ -527,6 +581,18 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   await governanceActivities({ run, writer }).launchGovernanceClaude(governance, workspace);
   assert.equal(owners[1].binding, undefined);
   await setFlowPluginEnabled('project-git-hooks', true, { repository });
+  // 注入了登记库时开关读那一份：治理 Worker 的登记库可以不是环境变量指向的默认登记。
+  const filename = path.join(stateRoot, 'governance.sqlite');
+  const other = openProjectStore(filename);
+  try { other.put(registration); } finally { other.close(); }
+  await setFlowPluginEnabled('project-git-hooks', false, { repository, filename });
+  const injected = openProjectStore(filename, { readOnly: true });
+  t.after(() => injected.close());
+  await governanceActivities({ run, writer, store: injected }).launchGovernanceClaude(governance, workspace);
+  assert.equal(owners.at(-1).binding, undefined);
+  await setFlowPluginEnabled('project-git-hooks', true, { repository, filename });
+  await governanceActivities({ run, writer, store: injected }).launchGovernanceClaude(governance, workspace);
+  assert.deepEqual(owners.at(-1).binding, owners[0].binding);
   // 真实的写入者登记：绑定随 claim 首次写入；手工启动的写入者没有绑定。
   const project = { repository, baseBranch: 'main' };
   const launch = async () => sessionId;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -129,6 +129,17 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual(appliedSettings.hooks.Stop[0].hooks, [custom]);
   assert.deepEqual(appliedSettings.orca, {preserve: true});
   assert.equal(await readFile(userConflict, 'utf8'), 'user skill');
+  // 令牌权限过宽时条目为 drifted：修复计划重新安装，只收紧权限，令牌内容不变。
+  const token = path.join(hooksPath, 'push-token');
+  const secret = await readFile(token, 'utf8');
+  await chmod(token, 0o644);
+  const repair = await injection('plan');
+  assert.deepEqual([gitHook(repair).status, gitHook(repair).change], ['drifted', 'install']);
+  assert.match(gitHook(repair).reason, /令牌（push-token）须为 0600/);
+  const tightened = await injection('apply', {planId: repair.planId});
+  assert.deepEqual(tightened.results, [{id: 'git-hooks', scope: 'repository', change: 'install', status: 'applied'}]);
+  assert.equal(gitHook(tightened.readback).status, 'pass');
+  assert.deepEqual([await readFile(token, 'utf8'), (await stat(token)).mode & 0o777], [secret, 0o600]);
   assert.deepEqual((await injection('apply')).results, []);
   const legacy = manageClarificationHooks('install', main, {statePath: filename});
   assert.equal(legacy.installed, true);
