@@ -140,7 +140,7 @@ npm run project -- flow-plugins enable workbench-control
 工作台管控开启时，需求澄清的 `preview` 在所属任务的对话里生成一张审批卡（见[需求澄清指南](requirement-clarification.md#ab预览批准与派发)）。当前任务主会话已绑定的对话就是所属对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。会话尚未绑定对话时 `preview` 被拒，先执行「走通一次往返」第 2 步。
 
 - 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。点「批准调查」即提交；要看整版草稿用卡上的「调查详情」，那个页面只读。
-- 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的同一套校验记录批准，随即沿原决定派发。批准、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
+- 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的校验同时登记批准、绑定会话的待办和操作键。沟通服务自动唤醒原会话，由它在调查预览固定的原生 Run 中派发。批准、等待绑定会话、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
 - 双击、刷新或回执不明后再次点击都沿同一决定和对话办理，最多批准一次、派发一次。派发待核对时卡上出现「核对派发状态」；主 Agent 也可沿原决定运行 `clarification status`。
 - 更换预览，或草稿重新保存、主题结项、需要重新澄清后，旧卡显示失效，不能再批准，对它的过期答复不受理。同一决定在所属对话只有一张卡。
 
@@ -408,7 +408,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 观察者恢复与私有收件 | 原主会话 Hook 用 `POST /threads/{thread}/observer/resume` 提交 `{operationKey}`，原主会话用 `GET /threads/{thread}/observer/inbox` 回读。整单交付确认请求携带 `x-xieshu-observer-receipt` |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
-| 批准调查 | 工作台用 `POST /threads/{thread}/investigation-approvals` 提交 `{decisionId, revision}`。控制端核对后沿原决定派发并返回批准与派发回执，派发较慢，最长等待 195 秒 |
+| 批准调查 | 工作台用 `POST /threads/{thread}/investigation-approvals` 提交 `{decisionId, revision}`。控制端返回批准回执和当前派发状态。绑定会话在后台领取，工作台自动显示后续回执 |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |
 
 控制端只监听本机回环地址，并拒绝带 `Origin` 或改写 `Host` 的请求：浏览器只能经工作台页面的同源代理接入，代理一律按工作台的用户入口转发，不转交任务主会话的身份。宿主与控制端各自持有其机器权限。

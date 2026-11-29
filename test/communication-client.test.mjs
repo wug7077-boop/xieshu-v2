@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 // 极简页面模型：只实现任务对话脚本用到的部分，让脚本在 Node 里真实执行一遍。
 // 工作台宿主测试只走 HTTP，页面脚本里的运行期错误要靠这里暴露。
 // pages 列出宿主导航里已装配的页面入口，对应工作台外壳按已装配插件生成的导航。
-async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
+async function openPage(routes, { search = '', hash = '', pages = [], investigationDetails = false } = {}) {
   const created = [];
   class Element {
     constructor(tag) {
@@ -26,6 +26,9 @@ async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
       }
     }
     replaceChildren(...children) { this.children = []; this.text = ''; this.append(...children); }
+    add(option) { this.append(option); }
+    insertRow() { const row = new Element('tr'); this.append(row); return row; }
+    insertCell() { const cell = new Element('td'); this.append(cell); return cell; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
     fire(name) { return Promise.all((this.listeners[name] ?? []).map(listener => listener({ preventDefault() {} }))); }
@@ -39,6 +42,7 @@ async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
         return (!tag || this.tag === tag)
           && (!rest.startsWith('.') || this.className.split(' ').includes(rest.slice(1)))
           && (rest !== '[data-request]' || 'request' in this.dataset)
+          && (rest !== '[data-filter]' || 'filter' in this.dataset)
           && (!rest.startsWith('#') || this.id === rest.slice(1))
           && (!attribute || this.attributes[attribute[1]] === attribute[2])
           && (!simple.endsWith(':checked') || this.checked === true);
@@ -79,6 +83,7 @@ async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
   };
   const calls = [];
+  const intervals = [];
   let pending = 0;
   let seed = 0;
   const context = {
@@ -86,7 +91,7 @@ async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
     location: { search, hash, href: 'http://127.0.0.1/xieshu/communication/' + search + hash },
     history: { replaceState() {} },
     crypto: { randomUUID: () => `key-${++seed}` },
-    setInterval: () => 0,
+    setInterval: listener => intervals.push(listener),
     fetch: async (url, { method = 'GET', body } = {}) => {
       pending++;
       // 真实请求隔一个事件循环才返回；脚本之后的处理都在微任务里完成。
@@ -103,13 +108,20 @@ async function openPage(routes, { search = '', hash = '', pages = [] } = {}) {
       }
     },
   };
-  runInNewContext(await readFile(new URL('../packages/communication/client/communication.js', import.meta.url), 'utf8'), context);
+  const script = investigationDetails ? '../packages/flow-plugins/client/investigations.js' : '../packages/communication/client/communication.js';
+  const source = await readFile(new URL(script, import.meta.url), 'utf8');
+  if (investigationDetails) await runInNewContext('(async () => {\n' + source + '\n})()', context);
+  else runInNewContext(source, context);
   // 脚本的刷新与提交都不等待完成：等所有请求及其后续处理跑完再断言。
   const settle = async () => {
     do { await new Promise(resolve => setImmediate(resolve)); } while (pending);
   };
   await settle();
-  return { context, calls, settle, node: id => document.getElementById(id) };
+  const tick = async () => {
+    await Promise.all(intervals.map(listener => listener()));
+    await settle();
+  };
+  return { context, calls, settle, tick, node: id => document.getElementById(id) };
 }
 
 const THREAD = 'issue-7-51b27da18999bff38e618463';
@@ -316,20 +328,21 @@ const followUp = { sequence: 2, type: 'input.requested', threadId: THREAD, at: A
   request: { requestId: 'r2', kind: 'choice', question: '旧格式是否保留？', options: ['保留', '不保留'], target } };
 const approval = sequence => ({ sequence, type: 'investigation.approved', threadId: THREAD, at: AT, actor: user, investigationApproval: {
   decisionId: DECISION, revision: REVISION, topic: 'recover', previewSequence: 1, source: { type: 'operator-workbench' }, decidedAt: AT } });
-const dispatch = (sequence, delivered) => ({ sequence, type: 'investigation.dispatched', threadId: THREAD, at: AT, actor: { role: 'control' },
-  investigationDispatch: { decisionId: DECISION, revision: REVISION, topic: 'recover', previewSequence: 1, status: delivered ? 'delivered' : 'pending-reconciliation',
-    operationKey: 'investigation-uuid', ...(delivered ? { delivery: { runId: 'run_1', taskId: 'task_1', dispatchId: 'ctx_1' } } : { reason: '模拟原生回读不可用' }) } });
+const pendingDispatch = { status: 'pending-reconciliation', operationKey: 'investigation-uuid', reason: '模拟原生回读不可用' };
+const deliveredDispatch = { status: 'delivered', operationKey: 'investigation-uuid', delivery: { runId: 'run_1', taskId: 'task_1', dispatchId: 'ctx_1' } };
+const dispatch = (sequence, receipt) => ({ sequence, type: 'investigation.dispatched', threadId: THREAD, at: AT, actor: { role: 'control' },
+  investigationDispatch: { decisionId: DECISION, revision: REVISION, topic: 'recover', previewSequence: 1, ...receipt } });
 
-// 一张待批准的审批卡带一条指向该决定的后续问题；approve 表示是否已有批准，delivered 表示派发回执是否已核实。
-function investigationView({ channel, status = 'pending', approve = false, delivered = false }) {
-  // 事件只追加：派发从待核对变成已派发会多一条回执，待核对那条仍留在时间线上。
-  const events = [preview, followUp, ...(approve ? [approval(3), dispatch(4, false), ...(delivered ? [dispatch(5, true)] : [])] : [])];
+function investigationView({ channel, status = 'pending', dispatches = [], waitingReason }) {
+  const approved = status === 'approved';
+  const receipts = dispatches.map((receipt, index) => dispatch(4 + index, receipt));
+  const events = [preview, followUp, ...(approved ? [approval(3)] : []), ...receipts];
   return { thread: thread({ lastSequence: events.length, openRequests: 1 }), channel, references: {
       ['investigation-decision:' + DECISION]: { ...target, status: 'current', summary: { topic: 'recover', objective: '查明现有草稿查询入口', status, decidedAt: null } } },
     requests: [{ requestId: 'r2', kind: 'choice', question: '旧格式是否保留？', options: ['保留', '不保留'], target, sequence: 2, at: AT,
       actor: agent, state: 'open', answer: null, resolution: null, closure: null, result: null, stage: 'open' }], events,
-    investigations: [{ decisionId: DECISION, revision: REVISION, sequence: 1, status, approval: approve ? [3] : [],
-      dispatches: approve ? (delivered ? [4, 5] : [4]) : [] }] };
+    investigations: [{ decisionId: DECISION, revision: REVISION, sequence: 1, status, approval: approved ? [3] : [],
+      dispatches: receipts.map(event => event.sequence), waitingReason }] };
 }
 const details = '/xieshu/flow-plugins/investigations';
 
@@ -340,7 +353,7 @@ test('审批卡直接批准，派发待核对时沿同一决定重试，后续�
   const page = await openPage([
     service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView({ channel: 'workbench', status: stage() === 'pending' ? 'pending' : 'approved',
-      approve: stage() !== 'pending', delivered: stage() === 'delivered' }) })],
+      dispatches: [pendingDispatch, deliveredDispatch].slice(0, sends.length) }) })],
     [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), body => {
       sends.push(body);
       return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, source: { type: 'operator-workbench' }, decidedAt: AT,
@@ -382,6 +395,81 @@ test('审批卡直接批准，派发待核对时沿同一决定重试，后续�
   assert.match(page.node('feedback').textContent, /已批准，调查已沿原决定派发。/);
   assert.equal(buttons('核对派发状态').length, 0);
   assert.equal(timeline.querySelectorAll('a').map(node => node.href).includes(details + '?repository=acme%2Fdemo&decision=' + DECISION), true);
+});
+
+test('批准一次后，审批卡自动回读等待原因和原 Run 派发回执', async () => {
+  const dispatches = [];
+  let waitingReason;
+  const routes = [
+    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
+    [new RegExp('^api/threads/' + THREAD + '$'), () => ({ body: investigationView({
+      channel: 'workbench', status: dispatches.length ? 'approved' : 'pending', dispatches, waitingReason,
+    }) })],
+    [new RegExp('^api/threads/' + THREAD + '/investigation-approvals$'), () => {
+      const waiting = { status: 'awaiting-session' };
+      dispatches.push(waiting);
+      return { body: { dispatch: waiting } };
+    }],
+  ];
+  const page = await openPage(routes, { search: '?thread=' + THREAD });
+  const timeline = page.node('timeline');
+  const card = () => timeline.querySelector('.investigation-card');
+  await card().querySelector('button').fire('click');
+  await page.settle();
+  assert.match(page.node('feedback').textContent, /调查已批准.*自动更新/);
+  assert.match(card().textContent, /已批准.*正在等待绑定的任务会话在原 Run 派发/s);
+  assert.equal(card().querySelector('button'), null);
+  assert.doesNotMatch(timeline.textContent, /派发待核对|操作键 undefined|：undefined/);
+
+  waitingReason = '原主会话正在办理其他事项';
+  await page.tick();
+  assert.match(card().textContent, /原主会话正在办理其他事项/);
+  const reopened = await openPage(routes, { search: '?thread=' + THREAD });
+  assert.match(reopened.node('timeline').querySelector('.investigation-card').textContent, /已批准.*原主会话正在办理其他事项/s);
+  assert.ok(reopened.calls.every(call => call.method === 'GET'));
+
+  dispatches.push(deliveredDispatch);
+  waitingReason = undefined;
+  await page.tick();
+  assert.match(card().textContent, /已派发 · Run run_1 · Task task_1/);
+  assert.doesNotMatch(card().textContent, /正在等待|核对派发状态/);
+  assert.match(timeline.textContent, /控制端#4.*等待绑定.*控制端#5.*已派发.*ctx_1/s);
+  assert.deepEqual(page.calls.filter(call => call.method !== 'GET').map(call => call.body), [{ decisionId: DECISION, revision: REVISION }]);
+});
+
+test('调查详情只回读，等待中的清单和原决定在会话派发后自动更新', async () => {
+  let receipt = { status: 'awaiting-session', waitingReason: '原会话正忙', operationKey: 'wake-investigation' };
+  const row = () => ({ decisionId: DECISION, topic: 'recover', objective: preview.investigation.objective,
+    status: 'approved', dispatch: receipt.status, decidedAt: AT, threadId: THREAD });
+  const page = await openPage([
+    [/^api\/repositories$/, () => ({ body: { repositories: ['acme/demo'] } })],
+    [/^api\/plugins$/, () => ({ body: { plugins: [{ id: 'workbench-control', enabled: true }] } })],
+    [/^api\/investigations\/list$/, () => ({ body: [row()] })],
+    [/^api\/investigations\/review$/, () => ({ body: { ...row(), revision: REVISION,
+      binding: { ...preview.investigation, agent: 'claude', scope: preview.investigation }, approvalChannel: 'main-agent',
+      waitingReason: receipt.waitingReason, operationKey: receipt.operationKey, delivery: receipt.delivery, findings: [], markdown: '', previewSequence: 1 } })],
+  ], { search: '?decision=' + DECISION, investigationDetails: true });
+  const readback = page.node('review-receipts');
+  assert.match(page.node('review-list').textContent, /已批准等待绑定会话/);
+  assert.match(readback.textContent, /正在等待绑定的任务会话在原 Run 派发.*原会话正忙.*操作键 wake-investigation/s);
+  assert.match(page.node('review-conversation').href, /#event-1$/);
+  assert.equal(page.node('review-channel').hidden, true);
+  const selected = page.node('review-conversation');
+  selected.focus();
+  receipt.waitingReason = '正在核对原会话';
+  await page.tick();
+  assert.match(readback.textContent, /正在核对原会话/);
+  assert.doesNotMatch(readback.textContent, /原会话正忙/);
+  receipt = deliveredDispatch;
+  await page.tick();
+  assert.match(page.node('review-list').textContent, /已批准已派发/);
+  assert.match(readback.textContent, /已派发.*Run run_1 · Task task_1 · Dispatch ctx_1/s);
+  assert.doesNotMatch(readback.textContent, /正在等待|原会话正忙/);
+  assert.equal(page.context.document.activeElement, selected);
+  const calls = page.calls.length;
+  await page.tick();
+  assert.equal(page.calls.length, calls);
+  assert.ok(page.calls.every(call => ['api/repositories', 'api/plugins', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
 });
 
 test('被拒绝的批准显示控制端给出的原因，失效的预览、管控关闭和未装配详情页时没有批准入口', async () => {

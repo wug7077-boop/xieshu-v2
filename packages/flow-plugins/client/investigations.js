@@ -9,7 +9,7 @@ const conversation = byId('review-conversation');
 const feedback = byId('review-feedback');
 const channelNotice = byId('review-channel');
 const labels = {pending: '待审批', approved: '已批准', stale: '已失效'};
-const dispatchLabels = {delivered: '已派发', 'pending-reconciliation': '待核对'};
+const dispatchLabels = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '待核对'};
 const approvalLabels = {'operator-workbench': '工作台', 'operator-main-agent': '任务主 Agent 会话'};
 let repository = '';
 let filter = 'pending';
@@ -17,6 +17,7 @@ let previews = [];
 let current;
 let loading = 0;
 let opening = 0;
+let polling = false;
 
 function showFeedback(message = '', status) {
   feedback.textContent = message;
@@ -127,7 +128,8 @@ function renderPreview(preview) {
       : status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '尚未批准。' + (approvalChannel === 'workbench'
         ? '请在所属任务对话的审批卡上点「批准调查」。' : '请在任务主 Agent 会话确认。')],
     ['派发回执', !dispatch ? '' : lines([
-      dispatchLabels[dispatch] ?? dispatch,
+      dispatch === 'awaiting-session' ? '正在等待绑定的任务会话在原 Run 派发' : dispatchLabels[dispatch] ?? dispatch,
+      dispatch === 'awaiting-session' && (preview.waitingReason ?? preview.reason),
       operationKey && '操作键 ' + operationKey,
       delivery && 'Run ' + delivery.runId + ' · Task ' + delivery.taskId + ' · Dispatch ' + delivery.dispatchId,
       receipt?.requestId && '原请求 ' + receipt.requestId,
@@ -136,7 +138,7 @@ function renderPreview(preview) {
     ['调查结果', findings.length ? findings.map(finding => finding.path + (finding.returnToA ? '（边界有变，回到 A）' : '')).join('\n') : '尚无记录'],
   ]);
   byId('review-draft').textContent = markdown;
-  channelNotice.hidden = approvalChannel === 'workbench';
+  channelNotice.hidden = status !== 'pending' || approvalChannel === 'workbench';
   // 历史决定仍可回读；只有关联了任务对话的决定能回到原审批事件。
   conversation.hidden = !threadId;
   conversation.href = threadId ? conversationUrl(repository, threadId, previewSequence) : '#';
@@ -158,7 +160,7 @@ async function openPreview(decisionId) {
     if (attempt !== opening) return;
     current = preview;
     const row = previews.find(item => item.decisionId === decisionId);
-    if (row) row.status = preview.status;
+    if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch});
     renderList();
     renderPreview(preview);
     title.focus();
@@ -171,8 +173,41 @@ async function openPreview(decisionId) {
 // 从任务对话的审批卡进来时带上 decision：清单读回后直接打开这份决定。
 const requestedDecision = new URLSearchParams(location.search).get('decision');
 
+function updateQueue(rows) {
+  rows.sort((a, b) => (b.decidedAt ?? b.createdAt ?? '').localeCompare(a.decidedAt ?? a.createdAt ?? ''));
+  if (JSON.stringify(rows) === JSON.stringify(previews)) return;
+  previews = rows;
+  renderList();
+}
+
+async function refreshDispatch() {
+  const selected = current;
+  if (document.visibilityState !== 'visible' || refresh.disabled || polling) return;
+  if (selected?.dispatch !== 'awaiting-session' &&
+      !previews.some(row => row.status === 'pending' || row.dispatch === 'awaiting-session')) return;
+  const attempt = loading;
+  polling = true;
+  try {
+    const rows = await request('list', repository);
+    if (attempt !== loading) return;
+    updateQueue(rows);
+    const row = selected && rows.find(item => item.decisionId === selected.decisionId);
+    if (!row || selected !== current) return;
+    if (row.status === selected.status && row.dispatch === selected.dispatch && row.dispatch !== 'awaiting-session') return;
+    const preview = await request('review', repository, {decisionId: row.decisionId});
+    if (selected !== current) return;
+    current = preview;
+    renderPreview(preview);
+  } catch {
+    // 后台回读失败时保留上次的回执，下次可见时继续回读。
+  } finally {
+    polling = false;
+  }
+}
+
 async function loadQueue() {
   const attempt = ++loading;
+  const decisionToOpen = current?.decisionId ?? requestedDecision;
   clearPreview();
   previews = [];
   renderList();
@@ -186,11 +221,9 @@ async function loadQueue() {
     ]);
     if (attempt !== loading) return;
     channelNotice.hidden = settings.plugins.some(plugin => plugin.id === 'workbench-control' && plugin.enabled);
-    previews = result.sort((a, b) =>
-      (b.decidedAt ?? b.createdAt ?? '').localeCompare(a.decidedAt ?? a.createdAt ?? ''));
-    renderList();
+    updateQueue(result);
     showFeedback();
-    const target = requestedDecision && previews.find(item => item.decisionId === requestedDecision);
+    const target = decisionToOpen && previews.find(item => item.decisionId === decisionToOpen);
     if (target) {
       if (filter !== 'all' && filter !== target.status) {
         filter = target.status;
@@ -215,6 +248,8 @@ repositoryPicker.addEventListener('change', () => {
   loadQueue();
 });
 refresh.addEventListener('click', loadQueue);
+document.addEventListener('visibilitychange', refreshDispatch);
+setInterval(refreshDispatch, 3000);
 document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
   filter = button.dataset.filter;
   clearPreview();
