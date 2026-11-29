@@ -7,7 +7,14 @@ function deliveryItem(step, delivery) {
   const item = { id: `delivery:${step.id}:${candidate ?? 'pending'}`, step, kind: 'delivery',
     evidence: { runId, phase, pr, sha: candidate, reportId, check, checkUrl } };
   if (!delivery || delivery.state === 'unavailable') return { ...item, reason: '等待核对原交付 Run' };
-  if (delivery.state === 'ended') return { ...item, invalid: true, reason: '原交付 Run 已结束' };
+  if (delivery.state === 'ended') {
+    if (phase === 'reconciliation-required' && candidate && pr === null && step.when === 'candidate') {
+      return { ...item, ready: true, step: { ...step,
+        next: '只读核对原交付 Run、Worker 回报的完整 SHA 与首次发布的阻塞，留下办理回执。' },
+        reason: '首次发布待核对' };
+    }
+    return { ...item, invalid: true, reason: '原交付 Run 已结束' };
+  }
   if (!candidate) return { ...item, reason: '等待原候选交卷' };
   if (phase === 'reconciliation-required' || delivery.blockedSha === candidate) {
     return { ...item, invalid: true, reason: '当前候选待核对或已被门禁阻断' };
@@ -43,7 +50,7 @@ export function continuationItems(plan, facts) {
   const steps = plan.steps.map(step => step.when === 'child-terminal'
     ? childItem(step, facts.children?.[step.id], facts.authorities?.[step.id])
     : deliveryItem(step, facts.delivery));
-  if (!plan.replies) return steps;
+  if (!plan.replies || facts.delivery?.state === 'ended') return steps;
   return steps.concat((facts.requests ?? []).map(request => {
     const item = { id: 'reply:' + request.id, kind: 'reply',
       evidence: { requestId: request.id, requestSequence: request.sequence, answer: request.answer } };

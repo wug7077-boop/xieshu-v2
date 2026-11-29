@@ -1,4 +1,4 @@
-import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
+import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, patched, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
 import { issueContinuation } from './issue-continuation';
 
 type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true; bindTaskConversation?: true };
@@ -105,6 +105,10 @@ export async function issueTaskIntake(request: Intake) {
   let result;
   try {
     result = await child.result();
+    acceptingDelegations = false;
+    if (result.reportId && patched('settle-terminal-candidate-continuation-v1')) {
+      await continuation.settleTerminalCandidate(result);
+    }
   } finally {
     acceptingDelegations = false;
     continuation.end();

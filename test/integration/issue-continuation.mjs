@@ -126,6 +126,7 @@ try {
       activities: {
         planIssueWorkspace: async () => ({ operationId: id }),
         launchIssueWorkspace: async () => ({ status: 'bound', binding: { input, receipt: {} } }),
+        attachIssueConversation: async ({ workflowId }) => assert.equal(workflowId, id),
         ...issueContinuationActivities({ request: registration.request, runId: registration.runId, client, filename, address, orca }),
       } });
     const stop = startWorker(instance);
@@ -188,7 +189,7 @@ try {
   const answer = (task, request, key, option) => user.answer(task.id, request.request.requestId,
     { operationKey: key, answer: { option } }, userActor);
 
-  const settlement = async (task, item, { outcome = 'completed', text = '已核验原回执' } = {}) => {
+  const settlement = async (task, item, { outcome = 'completed', text = '已核验原回执', expectClosure = false } = {}) => {
     const claims = await Promise.all([1, 2].map(() => task.agent.changeContinuation(task.id, 'claim', { id: item.id })));
     assert.deepEqual(claims.map(result => result.status).sort(), ['already-claimed', 'claimed']);
     const { operationKey, answerSequence } = claims[0].claim;
@@ -200,7 +201,7 @@ try {
     const finish = { id: item.id, operationKey, sequence: business.sequence, outcome };
     const settled = await task.agent.changeContinuation(task.id, 'result', finish);
     assert.equal(settled.status, 'settled');
-    assert.deepEqual(await task.agent.changeContinuation(task.id, 'result', finish), settled);
+    if (!expectClosure) assert.deepEqual(await task.agent.changeContinuation(task.id, 'result', finish), settled);
     return settled.result;
   };
 
@@ -307,6 +308,56 @@ try {
     await mode(parent, 'closed');
     summary.parents.push(reduceStatus((await parent.registration.handle.result()).continuation));
   }
+  // Deliver the report while the coordinator is busy and end the child at the first push gate.
+  const rejected = await setup(82);
+  let reported = false;
+  const rejectedWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + rejected.id,
+    workflowBundle: deliveryBundle, activities: {
+      readCandidate: async () => reported ? { sha: first, reportId: 'rejected-' + first } : null,
+      pushInitialCandidate: async () => { throw new Error('base-diverged'); },
+    } });
+  startWorker(rejectedWorker);
+  const rejectedChildId = await until('拒绝候选对应的原交付 Run', async () =>
+    (await rejected.registration.handle.query('issueStatus')).childRunId);
+  const rejectedChild = client.workflow.getHandle(rejected.id, rejectedChildId);
+  assert.equal((await enroll(rejected, { replies: false, steps: [
+    { id: 'verify-candidate', when: 'candidate', next: '核对原候选的完整 SHA 并留下办理回执' },
+  ] })).status, 'registered');
+  await waitFor(rejected, '拒绝前仍在等待原候选', current =>
+    current.session?.state === 'busy' && current.items.some(item => item.id.endsWith(':pending')));
+  reported = true;
+  const terminal = await rejectedChild.result({ followRuns: false });
+  assert.equal(terminal.phase, 'reconciliation-required');
+  assert.equal(terminal.sha, first);
+  assert.equal(terminal.pr, null);
+
+  const terminalItemId = 'delivery:verify-candidate:' + first;
+  const draining = await waitFor(rejected, '终点候选进入原续办待办', current =>
+    current.mode === 'closed' || current.items.some(item => item.id === terminalItemId && item.evidence.phase === terminal.phase));
+  assert.equal(draining.mode, 'active', '原登记 Run 必须等终点候选办结后再关闭');
+  assert.deepEqual(draining.wakes, []);
+  assert.equal(draining.delivery.state, 'ended');
+  const terminalItem = draining.items.find(item => item.id === terminalItemId);
+  assert.equal(terminalItem.evidence.runId, rejectedChildId);
+  assert.equal(terminalItem.evidence.reportId, 'rejected-' + first);
+  assert.equal(terminalItem.evidence.pr, null);
+  assert.equal(terminalItem.ready, true);
+  assert.match(terminalItem.step.next, /只读核对/);
+
+  rejected.session.state = 'idle';
+  const awakened = await waitFor(rejected, '交付结束后按原唤醒入口投递', current =>
+    current.wakes.some(item => item.status === 'delivered'));
+  assert.deepEqual(awakened.wakes[0].itemIds, [terminalItemId]);
+  assert.equal(sends.filter(send => send.sessionId === rejected.session.id).length, 1);
+  const acknowledged = await settlement(rejected, terminalItem, {
+    outcome: 'blocked', text: '已在原 Run 核对 ' + first + '，推送前基线门禁拒绝，PR 未创建。', expectClosure: true,
+  });
+  const final = (await rejected.registration.handle.result({ followRuns: false })).continuation;
+  assert.equal(final.mode, 'closed');
+  assert.deepEqual(final.items.find(item => item.id === terminalItemId).result, acknowledged);
+  assert.equal(final.wakes.length, 1);
+  summary.rejectedCandidate = reduceStatus(final);
+
   summary.counts = { wakes: sends.length, mergeWrites: writes.length, unexpectedWrites: 0 };
   if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(summary, null, 2) + '\n');
   console.log(JSON.stringify({ status: 'passed', ...summary.counts }));
