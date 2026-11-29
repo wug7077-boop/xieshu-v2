@@ -6,6 +6,7 @@ import { NativeConnection, Worker } from '@temporalio/worker';
 import { ApplicationFailure } from '@temporalio/activity';
 
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
+import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
@@ -49,12 +50,21 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     const readIssueReview = (task, sha) => reviewStore
       ? readRequiredIssueReview(task, sha, {filename: reviewStore, runId: intakeRunId})
       : null;
+    const readCandidate = (task, previousSha) => reviewStore
+      ? readIssueCandidate(task, previousSha, {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId})
+      : orca.readCandidate(task, previousSha);
     const worker = await Worker.create({connection:native,taskQueue:queue,
       workflowsPath:path.resolve(here,'../engine/auto-workflow.ts'),activities:{
         ...github, ...orca, readIssueReview,
+        // 空闲等待在 Activity 内观察同一组读取；读到的值仍由随后的一次性读取交给 Workflow。
+        watchCandidate: (task, previousSha, prior) => watchForChange(() => readCandidate(task, previousSha), prior,
+          {intervalMs: CANDIDATE_INTERVAL_MS}),
+        watchCandidateCheck: (task, pr, sha, prior) => watchForChange(() => github.inspectCandidate(task, pr, sha), prior,
+          {intervalMs: CHECK_INTERVAL_MS}),
+        watchIssueReview: (task, sha, prior) => watchForChange(() => readIssueReview(task, sha), prior,
+          {intervalMs: CANDIDATE_INTERVAL_MS}),
         ...(reviewStore && {
-          readCandidate: (task, previousSha) => readIssueCandidate(task, previousSha,
-            {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId}),
+          readCandidate,
           mergeCandidate: (task, pr, sha) => github.mergeCandidate(task, pr, sha, {beforeWrite: () => {
             const review = readIssueReview(task, sha);
             if (review?.status === 'awaiting-review') {

@@ -20,6 +20,21 @@ test('replays the sanitized completed single-PR history offline', async () => {
   await Worker.runReplayHistory({ workflowsPath: workflowPath }, typedHistory, replayWorkflowId);
 });
 
+// 改动前录制的旧历史：发现候选、审查待定和待批准都由 Workflow 每五秒读一次。
+// 新代码必须按原路径重放，不能因为换成了观察 Activity 而重放失败。
+for (const [name, file, workflowId] of [
+  ['发现候选、审查待定与待批准的空闲轮询', 'idle-poll-before-watch.json', 'record-idle-poll'],
+  ['返修候选的空闲轮询', 'awaiting-repair-poll-before-watch.json', 'record-awaiting-repair'],
+]) {
+  test(`replays the recorded idle polls before observations existed: ${name}`, async () => {
+    const { events } = JSON.parse(await readFile(path.join(here, 'fixtures', file), 'utf8'));
+    const timers = events.filter(event => event.eventType === 'EVENT_TYPE_TIMER_STARTED');
+    assert.ok(timers.length >= 2, 'fixture must contain the five-second idle polls');
+    const history = proto.temporal.api.history.v1.History.fromObject({ events });
+    await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, workflowId);
+  });
+}
+
 test('replays the ambiguous feedback execution that closed before Workflow readback was available', async () => {
   const file = path.join(here, 'fixtures/feedback-closed-before-reconciliation.json');
   const { events } = JSON.parse(await readFile(file, 'utf8'));

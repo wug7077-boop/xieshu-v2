@@ -69,7 +69,21 @@ function scenario(id) {
   if (!scenarios.has(id)) scenarios.set(id, { candidates: 0, feedback: [], published: [], inspections: 0, observations: {}, recoveryObservations: [], readbackActivityIds: [], transportLedger: new Map() });
   return scenarios.get(id);
 }
+// 空闲等待由 Workflow 的观察 Activity 承担。场景里的一次性读取仍是取证依据，
+// 所以未变化的观察只是一段有界等待；需要真实观察的场景在 watchActivities 里替换。
+const WATCH_SLICE_MS = Number(process.env.XIESHU_LAB_WATCH_SLICE_MS ?? 1000);
+async function idleWatch(input, prior) {
+  const s = scenario(input.workflowId);
+  s.watches = (s.watches ?? 0) + 1;
+  await new Promise(resolve => setTimeout(resolve, WATCH_SLICE_MS));
+  return false;
+}
+const watchActivities = { watchCandidate: idleWatch, watchCandidateCheck: idleWatch, watchIssueReview: idleWatch };
 const activities = {
+  ...watchActivities,
+  watchCandidate: (input, previousSha, prior) => (scenario(input.workflowId).watch ?? watchActivities).watchCandidate(input, previousSha, prior),
+  watchCandidateCheck: (input, pr, sha, prior) => (scenario(input.workflowId).watch ?? watchActivities).watchCandidateCheck(input, pr, sha, prior),
+  watchIssueReview: (input, sha, prior) => (scenario(input.workflowId).watch ?? watchActivities).watchIssueReview(input, sha, prior),
   async readCandidate(input, previousSha) {
     const s = scenario(input.workflowId);
     s.candidates++;
