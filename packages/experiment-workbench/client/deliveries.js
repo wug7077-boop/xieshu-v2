@@ -11,6 +11,7 @@ const fieldNames = {
   operationId: "原派发操作", sliceId: "切片", sliceCount: "切片数",
   sliceReason: "核对原因", reportFingerprint: "回报指纹",
   scheduledEventId: "调度事件",
+  sequence: "任务对话事件序号",
   acceptedEventId: "批准受理事件",
   update: "Update",
   decisionId: "决定编号",
