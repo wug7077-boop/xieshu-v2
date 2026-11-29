@@ -245,17 +245,41 @@ async function fulfillDelegation(ctx, record) {
   return view(save({status: 'pending-reconciliation', reason}));
 }
 
+function withdrawDelegation(ctx, request) {
+  const {store, thread, owner} = ctx;
+  return store.transaction(() => {
+    const record = store.issueDelegations(thread.threadId)
+      .find(item => item.operationId === request.delegationId);
+    if (!record || !isDeepStrictEqual(record.owner, owner)) {
+      throw communicationError(404, 'delegation-not-found', '本单当前主 Run 没有该委托');
+    }
+    if (record.scope.kind !== 'review') {
+      throw communicationError(422, 'delegation-action-unsupported', '只有审查委托支持撤回');
+    }
+    if (record.reviewReceipt) {
+      throw communicationError(409, 'review-conclusion-recorded', '原委托已交回审查结论，无需撤回');
+    }
+    if (record.status === 'withdrawn') return view(record);
+    // 撤回只结束本条审查委托；交付仍按当前必审要求等待新的审查结论。
+    const withdrawn = {...record, status: 'withdrawn', withdrawnAt: new Date().toISOString()};
+    store.putIssueDelegation(withdrawn);
+    return view(withdrawn);
+  });
+}
+
 async function delegateOne(ctx, request, scope, slot, selection) {
   const {store, thread, owner} = ctx;
   const {threadId, issue} = thread;
   const fullReview = scope.review?.mode === 'full';
   function prior(records, proposed) {
+    const active = records.filter(item => item.status !== 'withdrawn');
+    const candidate = proposed && proposed.status !== 'withdrawn' ? proposed : undefined;
     if (slot) {
-      return records.find(item => item.round === request.round && item.slot === slot);
+      return active.find(item => item.round === request.round && item.slot === slot);
     }
-    return records.find(item => !item.slot && item.key === request.key) ?? (fullReview
-      ? proposed && sameWork(proposed.scope, scope) && proposed
-      : records.find(item => !item.slot && sameWork(item.scope, scope)));
+    return active.find(item => !item.slot && item.key === request.key) ?? (fullReview
+      ? candidate && sameWork(candidate.scope, scope) && candidate
+      : active.find(item => !item.slot && sameWork(item.scope, scope)));
   }
   const original = store.issueDelegations(threadId);
   const originalReview = fullReview && currentIssueReview(original, owner);
@@ -319,6 +343,7 @@ export async function dispatchIssueDelegation(store, {intake, binding, runId, en
   const ctx = {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
     enableDisplayName: isWorktreeDisplayNameEnabled(store),
     parent: () => delegationParent(profile, binding, run), actor, communication: communicationService(store)};
+  if (request.action) return withdrawDelegation(ctx, request);
   if (request.kind === 'candidate-selection') return selectDualCandidate(ctx, request,
     (sha, source) => proveSelectedVersion(ctx, sha, source));
   const scope = authorizedScope(request, binding, policy);

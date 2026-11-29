@@ -5,9 +5,17 @@ import { parsePathAllowlist } from './project.mjs';
 
 export const candidateCountOptions = Object.freeze(['单候选（默认）', '双候选']);
 export const candidateCountRange = '每轮支持单候选（默认）或双候选，请明确选择 1 或 2。';
+const delegationActions = ['withdraw'];
 const kinds = ['investigate', 'test', 'candidate', 'review'];
 
 export function normalizeIssueDelegation(input) {
+  if (input?.action !== undefined) {
+    const {action, delegationId} = onlyFields(input, ['action', 'delegationId'], '委托处置');
+    if (!delegationActions.includes(action)) {
+      throw communicationError(400, 'invalid-delegation-action', '委托处置只支持撤回审查委托');
+    }
+    return {action, delegationId: validateOperationKey(delegationId)};
+  }
   if (input?.kind === 'candidate-selection') {
     const {kind, key, round, sha, source} = onlyFields(input, ['kind', 'key', 'round', 'sha', 'source'], '拟交付版本');
     if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || !['A', 'B', 'C'].includes(source)) {

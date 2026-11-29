@@ -2,11 +2,17 @@ import { communicationError, normalizeSessionId, onlyFields } from './communicat
 
 export const REVIEW_REPORT_SUBJECT = '协枢 Reviewer 结论';
 export const REVIEW_WORKSPACE_ROLE = 'issue-review';
+export const REVIEW_CRITERION_LIMIT = 300;
+export const REVIEW_TEXT_LIMIT = 1000;
+export const REVIEW_LIST_LIMIT = 30;
 
-function reviewText(value, label, limit = 1000) {
+function reviewText(value, label, limit = REVIEW_TEXT_LIMIT) {
   if (typeof value !== 'string' || !value.trim() || value.length > limit ||
       /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value)) {
-    throw communicationError(400, 'invalid-review-text', `${label}须为不超过 ${limit} 字符的非空文本`);
+    const actual = typeof value === 'string' ? value.length : null;
+    throw communicationError(400, 'invalid-review-text',
+      `${label}须为不超过 ${limit} 字符的非空文本${actual === null ? '' : `（当前 ${actual} 字符）`}`,
+      {field: label, limit, ...(actual !== null && {actual})});
   }
   return value.trim();
 }
@@ -23,8 +29,9 @@ export function normalizeReviewOptions(input) {
 }
 
 function list(value, label, min, normalize) {
-  if (!Array.isArray(value) || value.length < min || value.length > 30) {
-    throw communicationError(400, 'invalid-review-conclusion', `${label}须为 ${min} 至 30 项的清单`);
+  if (!Array.isArray(value) || value.length < min || value.length > REVIEW_LIST_LIMIT) {
+    throw communicationError(400, 'invalid-review-conclusion',
+      `${label}须为 ${min} 至 ${REVIEW_LIST_LIMIT} 项的清单`, {field: label, limit: REVIEW_LIST_LIMIT, min});
   }
   return value.map(normalize);
 }
@@ -54,7 +61,7 @@ export function normalizeReviewConclusion(input, delegation) {
   return {delegationId, sessionId: delegation.assignee.sessionId, sha,
     checks: list(checks, '逐项核对', 1, item => {
       const {criterion, result, evidence} = onlyFields(item, ['criterion', 'result', 'evidence'], '验收核对');
-      return {criterion: reviewText(criterion, '验收项或审查目标', 300), result: reviewText(result, '实际结果'),
+      return {criterion: reviewText(criterion, '验收项或审查目标', REVIEW_CRITERION_LIMIT), result: reviewText(result, '实际结果'),
         evidence: reviewText(evidence, '核对证据')};
     }),
     findings: list(findings, '审查发现', 0, finding),
@@ -77,6 +84,9 @@ export function reviewerBrief(record) {
     '仅审查，不修改代码或候选，不运行候选中的程序、测试、钩子或安装器。需要复现时引用已有证据，或用独立的最小例子说明触发结果。',
     `沿 Orca 派发提示中的原发送身份、--task-id、--dispatch-id 和 Run 收件箱，用 worker_done --outcome succeeded --subject '${REVIEW_REPORT_SUBJECT}' --body-file - 提交结论。`,
     `JSON 格式为 {"delegationId":"${record.operationId}","sessionId":"<你的 Orca 会话 UUID>","sha":"${sha}","checks":[{"criterion":"AC1","result":"<实际结果>","evidence":"<证据>"}],"findings":[],"dismissed":[]}。`,
+    `字段上限：criterion 不超过 ${REVIEW_CRITERION_LIMIT} 字符；result、evidence、path、trigger、impact、counterevidence、suspicion 等其余文本字段各不超过 ${REVIEW_TEXT_LIMIT} 字符；checks 为 1 至 ${REVIEW_LIST_LIMIT} 项，findings 和 dismissed 各 ${REVIEW_LIST_LIMIT} 项以内。`,
+    '压缩证据：字段只写结论与最短依据，把完整证据放进可回读的出处（完整 SHA、文件与行号、测试名或已有回执路径），不要把长段落塞进字段。',
+    `若主 Agent 转达控制端的字段超限错误（字段名与上限），按该字段压缩修正；原派发已结束时，用同一委托的 status 邮件重投修正后的完整结论（主题仍为「${REVIEW_REPORT_SUBJECT}」，同一委托不另建）。`,
     'findings 每项包含 path、line、trigger、impact、evidence、counterevidence。删除行可附 side: "base"。dismissed 每项包含 suspicion、evidence。',
     '只向本单主 Agent 交卷。发现与无发现都用 succeeded 表示结论已完成。审查结论不代替合并批准。不要另行派工、发布审查评论、推送、建 PR、合并或部署。',
   ];

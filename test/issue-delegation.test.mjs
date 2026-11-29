@@ -598,6 +598,98 @@ test('#112 AC1–AC4: only the original main session receives the full review of
   assert.equal(f.state.starts.length, 5);
 });
 
+test('#145 AC1–AC2: 简报写明字段上限，超限可按字段修正并由同一委托补交结论', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review-145', kind: 'review', objective: '核对 #145 的审查交卷通道', sha});
+  assert.equal(review.status, 'assigned');
+  const brief = f.state.starts.find(start => start.sessionId === review.assignee.sessionId).brief;
+  assert.match(brief, /criterion 不超过 300 字符/u);
+  assert.match(brief, /其余文本字段各不超过 1000 字符/u);
+  assert.match(brief, /checks 为 1 至 30 项/u);
+  assert.match(brief, /status 邮件重投/u);
+
+  const conclusion = {delegationId: review.operationId, sessionId: review.assignee.sessionId, sha,
+    checks: [{criterion: 'AC1', result: '上限内的结论一次通过', evidence: '按固定提交回读'}], findings: [], dismissed: []};
+  function mail(body, {type = 'worker_done', outcome = 'succeeded'} = {}) {
+    const {runId, taskId, dispatchId, sessionId} = review.assignee;
+    const sequence = f.state.mail.length + 1;
+    const id = 'review-145-mail-' + sequence;
+    f.state.mail.push({id, sequence, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: 'orca_session_id:' + sessionId, type, subject: REVIEW_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, ...(type === 'worker_done' && {outcome})}),
+      body: JSON.stringify(body)});
+    return id;
+  }
+
+  const oversized = mail({...conclusion, checks: [{criterion: 'AC1', result: '通过', evidence: '长'.repeat(1618)}]});
+  await assert.rejects(f.main.collectWorkerReports(f.id, {messageId: oversized}),
+    {code: 'invalid-review-text', field: '核对证据', limit: 1000, actual: 1618,
+      message: /核对证据.*不超过 1000 字符.*当前 1618 字符/u});
+  const bulk = await f.main.collectWorkerReports(f.id);
+  assert.deepEqual(bulk.rejected, [{messageId: oversized, code: 'invalid-review-text',
+    error: '核对证据须为不超过 1000 字符的非空文本（当前 1618 字符）', field: '核对证据', limit: 1000, actual: 1618}]);
+  assert.equal((await f.main.delegations(f.id)).review.status, 'awaiting-review');
+
+  // 原派发结束后 worker_done 被上游拒发：同一委托用 status 邮件补交修正后的结论，不新建委托记录。
+  const resubmit = mail(conclusion, {type: 'status'});
+  assert.equal((await f.main.collectWorkerReports(f.id, {messageId: resubmit})).received, 1);
+  const completed = await f.main.delegations(f.id);
+  assert.equal(completed.review.status, 'completed');
+  assert.equal(completed.review.selectedSha, sha);
+  assert.equal(completed.delegations.filter(item => item.scope.kind === 'review').length, 1);
+  const receipt = completed.delegations.find(item => item.operationId === review.operationId).reviewReceipt;
+  assert.equal(receipt.conclusion.delegationId, review.operationId);
+  assert.equal(receipt.conclusion.checks[0].evidence, '按固定提交回读');
+  assert.equal(receipt.source.messageId, resubmit);
+  await fails(f.main.delegate(f.id, {action: 'withdraw', delegationId: review.operationId}), 'review-conclusion-recorded');
+});
+
+test('#145 AC3: 未完成的审查委托可撤回且重复撤回幂等，重新派发沿原请求去重', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const request = {key: 'review-withdraw', kind: 'review', objective: '核对可撤回的审查委托', sha};
+  const first = await f.main.delegate(f.id, request);
+  assert.equal(first.status, 'assigned');
+  const withdrawn = await f.main.delegate(f.id, {action: 'withdraw', delegationId: first.operationId});
+  assert.equal(withdrawn.status, 'withdrawn');
+  assert.equal(withdrawn.operationId, first.operationId);
+  assert.ok(withdrawn.withdrawnAt);
+  assert.equal((await f.main.delegate(f.id, {action: 'withdraw', delegationId: first.operationId})).status, 'withdrawn');
+  const read = await f.main.delegations(f.id);
+  assert.equal(read.delegations.find(item => item.operationId === first.operationId).status, 'withdrawn');
+  // 撤回只结束该委托；交付仍按必审要求等待新的结论。
+  assert.equal(read.review.status, 'awaiting-review');
+  assert.equal(read.review.reason, 'missing-conclusion');
+  await fails(f.main.delegate(f.id, {action: 'withdraw', delegationId: 'missing-delegation'}), 'delegation-not-found');
+  await fails(f.other.delegate(f.id, {action: 'withdraw', delegationId: first.operationId}), 'scope-denied');
+  // 已撤回的委托不再接收晚到的结论。
+  const lateSequence = f.state.mail.length + 1;
+  const lateId = 'review-withdraw-late-' + lateSequence;
+  const {runId, taskId, dispatchId, sessionId} = first.assignee;
+  f.state.mail.push({id: lateId, sequence: lateSequence, run_id: runId, to_handle: 'run:' + runId,
+    from_handle: 'orca_session_id:' + sessionId, type: 'status', subject: REVIEW_REPORT_SUBJECT,
+    payload: JSON.stringify({taskId, dispatchId}),
+    body: JSON.stringify({delegationId: first.operationId, sessionId, sha,
+      checks: [{criterion: 'AC1', result: '晚到结论', evidence: '撤回后重投'}], findings: [], dismissed: []})});
+  await fails(f.main.collectWorkerReports(f.id, {messageId: lateId}), 'worker-report-not-found');
+
+  const redelegated = await f.main.delegate(f.id, request);
+  assert.equal(redelegated.status, 'assigned');
+  assert.notEqual(redelegated.operationId, first.operationId);
+  assert.equal(f.state.starts.length, 2);
+  assert.equal((await f.main.delegate(f.id, request)).operationId, redelegated.operationId);
+  assert.equal(f.state.starts.length, 2);
+
+  const ordinary = await f.main.delegate(f.id, worker);
+  await fails(f.main.delegate(f.id, {action: 'withdraw', delegationId: ordinary.operationId}),
+    'delegation-action-unsupported');
+});
+
 test('AC6: a terminal Worker is confirmed by the original durable input and target session', async t => {
   const f = await fixture(t);
   f.state.terminal = true;

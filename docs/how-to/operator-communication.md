@@ -308,6 +308,7 @@ JSON
 C delegate "$REPO" --issue "$ISSUE" < review.json
 C collect-reports "$REPO" --issue "$ISSUE"
 C delegations "$REPO" --issue "$ISSUE"
+C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 ```
 
 ```json
@@ -325,6 +326,16 @@ C delegations "$REPO" --issue "$ISSUE"
 Reviewer 在独立工作树固定 SHA，按委托简报读出从任务基准到候选的 Git 差异以及该版的调用者、保护条件和测试。缺陷定位在改动行，说明触发条件、实际影响、复现或调用链及反证核对结果。可被保护排除的怀疑写进 `dismissed`，无发现时提交空 `findings` 和逐项 `checks`。这沿用 AO 固定版本的缺陷核对准则，协枢使用 Orca 原派发邮箱收回结论。 [AO Reviewer 准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104)
 
 Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succeeded --subject '协枢 Reviewer 结论' --body-file -`，正文格式见委托简报。原主 Agent 补收后，在 `delegations` 的 `review.selectedSha` 读取拟交付版本，在对应委托的 `reviewReceipt` 读取 Reviewer 会话、原派发、所审 SHA、证据和发现。审查正文只经原主会话的委托接口回读。主 Agent 核对结论后决定返工或按原流程回报候选。必审在停用、缺回执或换版尚未复核时显示 `awaiting-review`。审查完成后仍须由原会话回报候选才能开始发布，随后沿现有 CI 和维护者批准办理。
+
+结论的每个文本字段都有上限：criterion 300 字符，result、evidence、path、trigger、impact、counterevidence、suspicion 各 1000 字符，checks 为 1 至 30 项，findings 和 dismissed 各 30 项以内。委托简报写明全部上限和压缩提示；超限时控制端返回 `invalid-review-text`，带字段名、上限与当前长度，批量收件的 `rejected` 也带同样信息。原派发已结束、`worker_done` 被上游拒发时，Reviewer 可用同一委托的 `status` 邮件（主题仍为「协枢 Reviewer 结论」）补交修正后的完整结论；控制端仍核对原 Run、Task、Dispatch 和会话，结论记在原委托上，不新建委托记录。
+
+审查无法完成时，原主会话可撤回该审查委托：
+
+```sh
+C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
+```
+
+撤回把委托置为 `withdrawn`，重复撤回返回同一状态，已交回结论的委托不能撤回，撤回后也不再接收晚到的结论。交付仍按必审要求等待新的结论；原主会话可沿同一请求重新派发，同一在办委托重复提交返回原记录，不重复派工。
 
 已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。此时补约必审或停用审查，原交付 Run 进入待审并保留 PR 与 SHA。有效结论可用后，原 Run 对同一 PR 复核 CI，再开放人工批准。
 
@@ -413,6 +424,11 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `investigation-stale`、`investigation-preview-changed`（409） | 预览已失效，或决定 ID 与审批卡的预览版本不符。刷新后沿当前审批卡办理；已失效的回 A 重新回读 |
 | `investigation-rejected`（409） | 调查控制端拒绝了这次批准，例如工作树绑定漂移、草稿或固定对象变化、另有调查待核对。原因随响应返回，恢复后沿同一决定重试 |
 | `worker-mail-incomplete`（503） | 原生只读窗口尚不能覆盖目标邮件。已保存的报告可直接从登记库回读 |
+| `invalid-review-text`（400） | 审查结论文本为空或超过字段上限。响应带字段名、上限和当前长度，压缩后沿同一委托重投 |
+| `review-conclusion-required`（422） | 审查交卷须是带原委托和候选 SHA 的结构化结论；原派发结束后可用同一委托的 `status` 补交 |
+| `review-conclusion-recorded`（409） | 原审查委托已有结论，不能再撤回或改交另一版；沿原回执核对 |
+| `delegation-action-unsupported`（422） | 撤回只用于审查委托；其他委托沿原派发办理 |
+| `delegation-not-found`（404） | 该委托不属于本单当前主 Run，回读 `delegations` 核对委托 ID |
 
 **重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。
 
@@ -433,7 +449,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
 | 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>`，同时返回 `channel` 与 `entry` |
-| 派发与回读工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?, review?}`，用 `GET /threads/{thread}/delegations` 回读 |
+| 派发、回读与撤回工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?, review?}`，用 `GET /threads/{thread}/delegations` 回读；撤回未完成的审查委托提交 `{action: "withdraw", delegationId}` |
 | Worker 报告收件与回读 | 原主会话用 `POST /threads/{thread}/worker-reports` 传 `{messageId?}` 补收，获授该事项的读者用 `GET /threads/{thread}/worker-reports?delegation=<操作 ID>` 回读 |
 | Worker 报告核收与通知 | 原主会话用 `POST /threads/{thread}/worker-reports/{sequence}/receipt` 传 `{note}`，用 `POST /threads/{thread}/worker-reports/{sequence}/notice` 创建对应的用户沟通事件 |
 | 观察者配置与历史 | 工作台用 `GET /threads/{thread}/observer` 回读，用 `PUT /threads/{thread}/observer/config` 提交 `{enabled, agentId?}` |
