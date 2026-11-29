@@ -313,3 +313,32 @@ test('历史文件、交付目录和索引的软链接无法绕过目录边界',
   );
   await assert.rejects(catalog.list(), { status: 422 });
 });
+
+test('含待审活动结果的交付仍能完整投影，详情读取不再失败', async (t) => {
+  const { catalog, index, history, archive } = await fixture(t);
+  const review = { sha, status: 'awaiting-review', reason: 'missing-conclusion' };
+  history.events = [history.events[0], {
+    eventId: '2',
+    eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED',
+    activityTaskScheduledEventAttributes: {
+      activityType: { name: 'readCandidate' },
+      input: payload({ repository: repo }),
+    },
+  }, {
+    eventId: '3',
+    eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED',
+    activityTaskCompletedEventAttributes: {
+      scheduledEventId: '2',
+      result: payload({ review }),
+    },
+  }, { ...history.events[1], eventId: '4' }];
+  index.eventCount = 4;
+  index.events = [{ eventId: 4, eventType: completed, phase: 'merged', mergeSha: merge, raw: '/secret' }];
+  await archive('history-final.json', history);
+  const read = await catalog.read(workflowId);
+  const reviewRow = read.timeline.find((row) => row.key === '3');
+  assert.deepEqual(reviewRow.presentation, {
+    status: '待审', icon: '◷', tone: 'waiting',
+    description: '等待该候选的独立审查', group: '会话、候选与 PR',
+  });
+});
