@@ -70,17 +70,20 @@ test('lost start response reuses the reserved input despite a new approval or to
       throw new Error('start receipt unavailable');
     },
   }};
-  const register = reader => registerIssueTask(client, binding, profile, {filename, health, readIssue: reader});
+  const starter = {sessionId: '11111111-1111-4111-8111-111111111111', workspaceIdentity: 'original-workspace'};
+  const register = (reader, resolveContinuationStarter) => registerIssueTask(client, binding, profile,
+    {filename, health, readIssue: reader, resolveContinuationStarter});
   await enable(true);
   const card = await approve('first');
-  await assert.rejects(register(readIssue), /start receipt unavailable/);
+  await assert.rejects(register(readIssue, async () => starter), /start receipt unavailable/);
   assert.deepEqual(starts[0].issueCard, card);
+  assert.deepEqual(starts[0].startupContinuation, {starter});
   assert.deepEqual(store.operation(profile.repository, binding.workflowId + '-intake').intakeRequest, starts[0]);
   observed.title = 'revised';
   await approve('later');
   await enable(false);
   const noRead = () => assert.fail('a reserved operation must not read the Issue again');
-  await assert.rejects(register(noRead), /start receipt unavailable/);
+  await assert.rejects(register(noRead, () => assert.fail('reuse the originally reserved starter')), /start receipt unavailable/);
   assert.deepEqual(starts, [starts[0], starts[0]]);
   await assert.rejects(reserveIssueIntake(profile, {...binding, controllerHost: 'other'}, {filename, readIssue: noRead}), /预留的原项目配置/);
   assert.equal(store.operations(profile.repository).length, 1);

@@ -105,7 +105,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
     let request;
     try {
-      request = intake && await intake('required');
+      request = intake && await intake('required', {newManaged: true});
     } catch (error) {
       if (!revisionEnabled || !error.issueObservation) throw error;
       const approval = store.issueApproval(repository, error.issueObservation.issue);
@@ -156,12 +156,17 @@ export async function admitProjectTask(profile, operation, options) {
 
 /** A managed first start commits the exact Temporal input alongside its operation key.
  * A lost start receipt or a competing starter therefore needs no new GitHub observation. */
-export async function reserveIssueIntake(project, binding, {readIssue = readIssueForIntake, ...options} = {}) {
+export async function reserveIssueIntake(project, binding, {readIssue = readIssueForIntake, resolveContinuationStarter, ...options} = {}) {
   const id = binding.workflowId + '-intake';
   const operation = {id, workflowId: id, type: 'issueTaskIntake'};
-  async function prepare(mode) {
+  async function prepare(mode, {newManaged = false} = {}) {
     const {observed, card} = await readIssue(project, binding.issue, {mode});
-    return {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
+    const request = {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
+    if (newManaged && !binding.coordinationOnly && resolveContinuationStarter) {
+      const starter = await resolveContinuationStarter();
+      request.startupContinuation = starter ? {starter} : {};
+    }
+    return request;
   }
   const reserve = () => reserveProjectTask(project, operation, {...options, intake: prepare});
   let reservation = await reserve();
