@@ -141,7 +141,8 @@ function delegation(item, context) {
 function clarification(item, context) {
   const prefix = 'xieshu/clarification/';
   const topic = item.branchName?.startsWith(prefix) ? item.branchName.slice(prefix.length) : null;
-  const record = context.topics(item.repository).find(row => row.topic === topic);
+  // 仓库没有 GitHub 远端身份时查不到主题登记，这棵树按来源待确认列出。
+  const record = item.repository && context.topics(item.repository).find(row => row.topic === topic);
   const recordMatches = record?.operationKey === item.marker.key && record?.tree?.identity === item.identity;
   const named = hasOriginalNamingRecord(item, context);
   const title = record?.title ?? record?.draft?.title ?? null;

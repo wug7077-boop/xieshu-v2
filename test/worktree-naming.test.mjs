@@ -418,6 +418,23 @@ test('存量工单补名需要原生身份与建树操作同时匹配', async t 
   }
 });
 
+test('盘点：仓库没有 GitHub 远端身份时，带协枢标记的树按来源待确认列出，不让整份盘点失败', async t => {
+  const { store } = await registry(t);
+  const other = { ...repo, gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'gitlab.com/acme/demo' } };
+  const orca = fakeOrca([
+    tree({ identity: 'wt2:topic', name: 'clarification-orca-naming', branch: 'xieshu/clarification/orca-naming',
+      comment: 'xieshu-clarification ' + id('c') }),
+    tree({ identity: 'wt2:intake', name: thread(117), branch: 'xieshu/' + thread(117), comment: 'xieshu-issue-intake ' + id('1'), issue: 117 }),
+  ]);
+  const run = async (program, args, cwd) => args[1] === 'list'
+    ? JSON.stringify({ ok: true, result: { repos: [other] } }) : orca.run(program, args, cwd);
+  const inventory = await readWorktreeInventory({ store, run, claims: async () => [] });
+  assert.deepEqual(inventory.rows.map(row => [row.source, row.status, row.repository, row.attribution]),
+    [['intake', 'unconfirmed', null, '#117 ' + TITLE], ['clarification', 'unconfirmed', null, '澄清 · orca-naming']]);
+  assert.ok(inventory.rows.every(row => row.note && row.naming.state === 'not-applicable'));
+  assert.equal(orca.sets(), 0);
+});
+
 test('补名前回读遇到人工改名时保留现值', async t => {
   const { store } = await registry(t);
   const world = environment();
