@@ -1,7 +1,10 @@
-import { allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, patched, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
+import { ActivityCancellationType, allHandlersFinished, condition, defineQuery, defineSignal, defineUpdate, patched, proxyActivities, setHandler, startChild } from '@temporalio/workflow';
 import { issueContinuation, type ContinuationSetup } from './issue-continuation';
 
-type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true; bindTaskConversation?: true };
+type Intake = { workflowId: string; repository: string; issue: number; issueTitle: string; baseBranch: string; profileDigest: string; coordinationOnly?: true; bindTaskConversation?: true;
+  acceptance?: 'read-only' };
+type AcceptanceBaseline = { sessionId: string; sequence: number };
+type AcceptanceConclusion = { sequence: number; eventId: string | null; at: string | null; operationKey: string | null };
 type Plan = { operationId: string };
 type Bound = {
   input: { workflowId: string; workspaceIdentity: string; branch: string; sessionId: string };
@@ -15,12 +18,21 @@ type Activities = {
   recoverIssueWorkspace(plan: Plan, nativeOperationId?: string): Promise<Observation>;
   attachIssueConversation(input: Pick<Bound['input'], 'workflowId' | 'sessionId'>): Promise<ContinuationSetup | undefined>;
   delegateIssueWork(binding: Bound['input'], command: Delegation, plan: Plan): Promise<object>;
+  readAcceptanceBaseline(): Promise<AcceptanceBaseline | null>;
+  readAcceptanceConclusion(baseline: AcceptanceBaseline): Promise<AcceptanceConclusion | null>;
 };
 type Status = {
-  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'awaiting-task-conversation' | 'delivering' | 'coordinating';
+  phase: 'registered' | 'awaiting-worktree-plan' | 'launching' | 'awaiting-worktree-reconciliation' | 'awaiting-task-conversation' | 'delivering' | 'coordinating'
+    | 'read-only-acceptance';
   workflowId: string; issue: number; operationId?: string; reason?: string; childRunId?: string; receipt?: object; writer?: object;
 };
 const reads = proxyActivities<Activities>({ startToCloseTimeout: '5 minutes', retry: {maximumAttempts: 3} });
+// 只读验收等待任务对话的回读，观察放在带心跳的 Activity 内，不按轮询次数写历史。
+const acceptanceWatch = proxyActivities<{ watchAcceptanceConclusion(baseline: AcceptanceBaseline,
+  prior: AcceptanceConclusion | null): Promise<boolean> }>({
+  scheduleToStartTimeout: '10 seconds', startToCloseTimeout: '12 minutes', heartbeatTimeout: '25 seconds',
+  cancellationType: ActivityCancellationType.TRY_CANCEL, retry: {maximumAttempts: 1},
+});
 const writes = proxyActivities<Activities>({ startToCloseTimeout: '3 minutes', heartbeatTimeout: '25 seconds', retry: {maximumAttempts: 1} });
 const issueStatus = defineQuery<Status>('issueStatus');
 
@@ -88,6 +100,21 @@ export async function issueTaskIntake(request: Intake) {
         await condition(() => rechecks > checked);
       }
     }
+  }
+  if (request.acceptance === 'read-only') {
+    // 只读验收不启动交付子 Run：建树和会话派发完成后，回读任务对话即结案，零推送零 PR。
+    state = { phase: 'read-only-acceptance', workflowId: request.workflowId, issue: request.issue,
+      operationId: plan.operationId, receipt, reason: '只读验收：等待任务对话回读结束回执' };
+    setHandler(delegate, () => ({ status: 'blocked', reason: '只读验收不受理派工' }));
+    const baseline = await reads.readAcceptanceBaseline();
+    if (!baseline) return { phase: 'closed', acceptance: { status: 'unbound', reason: '未登记任务对话，无法回读结束回执' } };
+    let conclusion = await reads.readAcceptanceConclusion(baseline);
+    while (!conclusion) {
+      await acceptanceWatch.watchAcceptanceConclusion(baseline, conclusion);
+      conclusion = await reads.readAcceptanceConclusion(baseline);
+    }
+    await condition(allHandlersFinished);
+    return { phase: 'closed', acceptance: { status: 'read-back', sessionId: baseline.sessionId, ...conclusion } };
   }
   const child = await startChild('autoSinglePr', {
     workflowId: request.workflowId,

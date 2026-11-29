@@ -43,6 +43,9 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     const reserved = await reserveIssueIntake(project, binding, options);
     managed = reserved.managed;
     if (binding.coordinationOnly && !managed) throw new Error('只有已接入项目的工单可以登记父单协调流程');
+    // 只读验收的结束回执来自任务对话，登记前先拒绝无法回读的情形。
+    if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
+    if (binding.acceptance && reserved.request.bindTaskConversation !== true) throw new Error('只读验收需要任务对话接入');
     try {
       const started = await client.workflow.start('issueTaskIntake', {
         workflowId: id, taskQueue, args: [reserved.request],
@@ -163,7 +166,9 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
 }
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
-export async function runIssueTask(issue, filename, {coordinationOnly = false} = {}) {
+export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance} = {}) {
+  if (acceptance !== undefined && acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
+  if (acceptance && coordinationOnly) throw new Error('只读验收不能用于父单协调');
   const profilePath = await realpath(filename);
   const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
@@ -171,7 +176,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false} =
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
   const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,
     profileDigest: projectDigest(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot),
-    ...(coordinationOnly && {coordinationOnly: true})};
+    ...(coordinationOnly && {coordinationOnly: true}), ...(acceptance && {acceptance})};
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
   let native;

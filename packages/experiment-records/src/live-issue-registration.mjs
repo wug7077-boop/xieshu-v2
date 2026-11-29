@@ -10,6 +10,7 @@ const activities = new Map([
 ]);
 export const intakePhases = new Set([
   'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation', 'delivering',
+  'read-only-acceptance',
 ]);
 
 // Resource event numbers are scoped to the repository's SQLite ledger.
