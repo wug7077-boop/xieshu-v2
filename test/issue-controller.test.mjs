@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { issueControllerStarter } from '../src/control/issue-controller.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+
+const source = fileURLToPath(new URL('../', import.meta.url));
+const repository = 'example/supervision';
+const address = '127.0.0.1:1';
+const workflowId = issueTaskId(repository, 42);
+
+function fixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-controller-test-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const launcher = path.join(root, 'bin');
+  const config = path.join(root, 'config');
+  const projectState = path.join(root, 'registry.sqlite');
+  const profile = path.join(root, 'profile.json');
+  const calls = path.join(root, 'systemctl.jsonl');
+  const unit = path.join(config, 'systemd', 'user', 'xieshu-' + workflowId + '.service');
+  const active = path.join(root, 'active');
+  for (const dir of [launcher, config]) mkdirSync(dir);
+  symlinkSync(path.join(source, 'src'), path.join(root, 'src'), 'dir');
+  copyFileSync(path.join(source, 'bin/xieshu.mjs'), path.join(launcher, 'xieshu.mjs'));
+  writeFileSync(path.join(launcher, 'project.mjs'), 'console.log(' + JSON.stringify(profile) + ')');
+  writeFileSync(path.join(launcher, 'run-task.mjs'), "console.error('controller launched inside caller'); process.exit(73);");
+  writeFileSync(profile, '{}');
+  writeFileSync(calls, '');
+  const store = openProjectStore(projectState);
+  store.put({profile: {repository}, state: 'active'});
+  store.close();
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git']);
+  const env = {
+    ...process.env, PATH: launcher + path.delimiter + process.env.PATH,
+    XDG_CONFIG_HOME: config, XIESHU_PROJECT_STATE: projectState, TEMPORAL_ADDRESS: address,
+    XIESHU_MANUAL_CONTINUATION: '1', GH_TOKEN: 'fixture-token-that-must-not-be-persisted',
+  };
+  delete env.XIESHU_STATE_DIR;
+  const manager = `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+if (args.includes('show')) {
+  if (process.env.TEST_SUPERVISOR_UNAVAILABLE) process.exit(1);
+  if (fs.existsSync(${JSON.stringify(active)})) {
+    console.log('LoadState=loaded\\nActiveState=active\\nFragmentPath=' + ${JSON.stringify(unit)});
+  } else {
+    console.log('LoadState=not-found\\nActiveState=inactive\\nSubState=dead\\nFragmentPath=');
+  }
+} else if (args.includes('enable') && args.includes('--now')) {
+  fs.writeFileSync(${JSON.stringify(active)}, '');
+  if (process.env.TEST_SUPERVISOR_LOST_REPLY) process.exit(1);
+} else {
+  console.error('unexpected systemctl operation');
+  process.exit(1);
+}
+`;
+  writeFileSync(path.join(launcher, 'systemctl'), manager, {mode: 0o755});
+  return {
+    run(overrides = {}) {
+      return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), 'task', '42'],
+        {cwd: root, env: {...env, ...overrides}, encoding: 'utf8'});
+    },
+    unit,
+    calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
+    projectState, root,
+  };
+}
+
+const linux = {skip: process.platform !== 'linux'};
+
+test('the worker recovers the original session recorded by its controller', () => {
+  const origin = {sessionId: '00000000-0000-4000-8000-000000000042', workspaceIdentity: 'fixture-worktree'};
+  assert.deepEqual(issueControllerStarter(JSON.stringify(origin)), origin);
+  assert.equal(issueControllerStarter('null'), null);
+  assert.throws(() => issueControllerStarter('{"sessionId":"fake"}'), /原发起会话无效/);
+});
+
+test('registered task installs an independent persistent controller before reaching the worker entry', linux, t => {
+  const f = fixture(t);
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.unit, 'xieshu-' + workflowId + '.service');
+  assert.equal(receipt.workflowId, workflowId);
+  const spec = readFileSync(f.unit, 'utf8');
+  assert.match(spec, /^Restart=on-failure$/m);
+  assert.match(spec, /^WantedBy=default\.target$/m);
+  assert.match(spec, /bin\/issue-task-controller\.mjs/);
+  assert.doesNotMatch(spec, /fixture-token|ORCA_AGENT_SESSION_SPAWN_TOKEN/);
+  assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('the same task retains its first controller configuration and rejects a different Temporal address', linux, t => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  const spec = readFileSync(f.unit, 'utf8');
+  const repeat = f.run({XIESHU_ORCA_AGENT: 'codex'});
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.equal(JSON.parse(repeat.stdout).controller, 'active');
+  assert.equal(readFileSync(f.unit, 'utf8'), spec);
+  const different = f.run({TEMPORAL_ADDRESS: '127.0.0.1:2'});
+  assert.equal(different.status, 1);
+  assert.match(different.stderr, /控制服务.*配置/);
+  assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('the launcher rereads an uncertain start and stops before starting on an unavailable manager', linux, t => {
+  const f = fixture(t);
+  const blocked = f.run({TEST_SUPERVISOR_UNAVAILABLE: '1'});
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /systemd 用户服务管理器/);
+  assert.throws(() => readFileSync(f.unit), {code: 'ENOENT'});
+  const uncertain = f.run({TEST_SUPERVISOR_LOST_REPLY: '1'});
+  assert.equal(uncertain.status, 0, uncertain.stderr);
+  assert.equal(JSON.parse(uncertain.stdout).controller, 'active');
+  assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('a legacy reservation supplies the original state directory for adoption', linux, t => {
+  const f = fixture(t);
+  const store = openProjectStore(f.projectState);
+  const id = workflowId + '-intake';
+  try {
+    store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', address,
+      intakeRequest: {stateRoot: path.join(f.root, 'original-state')}});
+  } finally { store.close(); }
+  const launched = f.run();
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.match(readFileSync(f.unit, 'utf8'), /XIESHU_STATE_DIR=.*original-state/);
+});

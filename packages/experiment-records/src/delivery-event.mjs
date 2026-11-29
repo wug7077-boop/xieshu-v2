@@ -328,6 +328,9 @@ function findEvent(events, id) {
 const activityNames = {
   readCandidate: '读取原会话候选',
   readIssueReview: '核对候选独立审查',
+  watchCandidate: '观察候选变化',
+  watchCandidateCheck: '观察 CI 变化',
+  watchIssueReview: '观察审查变化',
   pushInitialCandidate: '首次推送候选分支',
   reconcileInitialPush: '只读核对首次推送',
   publishCandidate: '发布候选 PR',
@@ -583,7 +586,7 @@ function scheduleFields(name, input) {
     fields.repository = repository(task.repository);
   if (input.payloads.length < 2) return fields;
   const first = payload(input, 1);
-  if (name === 'readCandidate') {
+  if (name === 'readCandidate' || name === 'watchCandidate' || name === 'watchIssueReview') {
     if (typeof first === 'string' && SHA.test(first)) fields.previousSha = first;
   } else if (name === 'readIssueReview') {
     fields.reviewSha = match(first, SHA);

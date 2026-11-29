@@ -125,6 +125,23 @@ test('ordinary issue brief stays the same size as the legacy project list grows 
     'XIESHU_CANDIDATE ' + taskId + ' <完整SHA>']) assert.ok(long.prompt.includes(part));
 });
 
+test('read-only acceptance brief forbids writes and candidate markers', async () => {
+  const input = {repository, workflowId: taskId, issue: 25, baseBranch: 'main', issueTitle: 'Acceptance only',
+    allowedPaths: ['src/app.mjs'], communicationControlRoot: '/opt/xieshu',
+    issueCard: {revision: 'original', goal: 'Verify the acceptance items', acceptance: 'AC1: read-only check'}};
+  const readOnly = await planIssueWorktree({...input, acceptance: 'read-only'}, {run: briefRun});
+  assert.match(readOnly.prompt, /本次是只读验收：只读取与核对，不修改工作树文件、不提交、不推送、不创建 PR。/);
+  assert.match(readOnly.prompt, /这条消息就是结束回执/);
+  assert.match(readOnly.prompt, /不要提交、推送或创建 PR。结论以任务对话消息为准。/);
+  assert.match(readOnly.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
+  assert.doesNotMatch(readOnly.prompt, /XIESHU_CANDIDATE /);
+  assert.ok(readOnly.prompt.includes('AC1: read-only check'));
+  const ordinary = await planIssueWorktree(input, {run: briefRun});
+  assert.match(ordinary.prompt, /完成后运行测试、提交到本地分支。/);
+  assert.ok(ordinary.prompt.includes('XIESHU_CANDIDATE ' + taskId + ' <完整SHA>'));
+  assert.doesNotMatch(ordinary.prompt, /只读验收/);
+});
+
 test('the issue brief lists the pinned allowlist only for a task registered in strict mode', async () => {
   const config = parsePathPolicy(repository, {rules});
   const strict = bindPathPolicy(repository, taskId, config, {mode: 'strict', paths: ['src/new.mjs']});

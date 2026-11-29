@@ -41,6 +41,9 @@ class InitialPublicationUncertain extends Error {}
 
 class InitialPushUncertain extends Error {}
 
+// 写入前的远端读取没有完成，远端尚无写入；由 Workflow 退避后沿原工单重试，用尽后返回待核对。
+class InitialReadUnavailable extends Error {}
+
 class MergeCheckPendingBeforeWrite extends Error {}
 
 class MergeReceiptUncertain extends Error {
@@ -304,11 +307,21 @@ async function existingInitialPull(context, input, sha, observedPr) {
 }
 
 export async function pushInitialCandidate(input, sha) {
-  const context = await publicationContext(input, sha);
+  let context;
+  let observedPr;
+  let remote;
+  try {
+    context = await publicationContext(input, sha);
+    observedPr = await existingInitialPull(context, input, sha, null);
+    remote = await remoteBranchHead(context.git, context.url, 'refs/heads/' + context.branch);
+  } catch (error) {
+    // 写入前的这些步骤只读远端。同源 PR 占用、绑定不符、路径门禁和基线前进是确定结论，
+    // 照原样抛出；其余读取失败时远端尚无写入，由 Workflow 退避后沿原工单重试。
+    if (error.conflictReason || error instanceof ApplicationFailure) throw error;
+    throw new InitialReadUnavailable('首次推送前未能读到目标分支、同源 PR 或远端分支', { cause: error });
+  }
   const { push, url, branch } = context;
   const ref = 'refs/heads/' + branch;
-  const observedPr = await existingInitialPull(context, input, sha, null);
-  const remote = await remoteBranchHead(context.git, url, ref);
   if (remote !== sha) {
     check(remote === null && observedPr === null, '远端分支与首次候选不符');
     try {

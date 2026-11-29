@@ -32,7 +32,7 @@ const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
   'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
-  'pushing-initial-candidate', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr',
+  'pushing-initial-candidate', 'awaiting-remote-read', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr',
   'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-initial-publication-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',
 ]);
 const ACTIVITY_STAGES = Object.freeze({

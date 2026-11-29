@@ -9,29 +9,34 @@ import { worktreeMarker } from '../domain/worktree-naming.mjs';
 const sha = /^[a-f0-9]{40}$/;
 
 // 提示按实际授权分支生成：只有本会话会成为线程绑定的主 Agent 时才要求访问任务对话。
-function conversationBrief({ control, thread, owner }) {
+function conversationBrief({ control, thread, owner, readOnly }) {
   if (!control) return [];
   if (owner) return [
     `本工单的任务对话已绑定原主会话 ${owner}。本会话不是该会话，不会获得沟通授权。`,
     '不要尝试访问任务对话，也不要反复重试；需要用户决定时把问题写进收尾报告。',
-    `把开工进展、阻塞和办理结果写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本报告的进展与结果请由其或控制端转述。`,
+    readOnly
+      ? `把逐条验收结论（每条的实际结果与证据位置）写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本结论请由其或控制端转述到任务对话。`
+      : `把开工进展、阻塞和办理结果写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本报告的进展与结果请由其或控制端转述。`,
     '若线程属于另一主会话，保留原绑定并在收尾报告里说明。',
   ];
   return [
     '在原 Orca 会话使用本工单的凭据收发任务对话事件。先执行以下命令确认线程归属。',
     `${control} show ${thread}`,
     '若返回尚未获得沟通授权，等待约 15 秒后沿同一命令再核对一次；仍不可用就停止重试，把进展、阻塞和结果写进收尾报告，由协调者或控制端转述。',
-    '确认本会话是绑定的主 Agent 后，把实际开工进展、阻塞和办理结果发到任务对话。每条业务消息使用稳定操作键，结果不明时沿同键重试。',
+    readOnly
+      ? '确认本会话是绑定的主 Agent 后，逐条对照验收条件做只读核对，把结论（每条的实际结果与证据位置）作为一条消息发到任务对话。这条消息就是结束回执，发出后无需等待批准。'
+      : '确认本会话是绑定的主 Agent 后，把实际开工进展、阻塞和办理结果发到任务对话。每条业务消息使用稳定操作键，结果不明时沿同键重试。',
     `${control} message ${thread} --operation-key <本次消息的操作键> --text '<实际进展、阻塞或结果>'`,
-    '需要用户决定时用 communication ask；回传已有事件的办理结果时用 --reply-to 关联原序号。核对返回的事件序号，作为发出记录。',
-    '若线程属于另一主会话，保留原绑定并在当前会话说明。',
+    readOnly
+      ? '需要用户决定时用 communication ask；结论发出后即结案。若线程属于另一主会话，保留原绑定并在当前会话说明。'
+      : '需要用户决定时用 communication ask；回传已有事件的办理结果时用 --reply-to 关联原序号。核对返回的事件序号，作为发出记录。\n若线程属于另一主会话，保留原绑定并在当前会话说明。',
   ];
 }
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
-  displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, taskConversation,
+  displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance, taskConversation,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -42,17 +47,23 @@ export async function planIssueWorktree({
   const communication = communicationControlRoot &&
     `npm --prefix '${communicationControlRoot.replaceAll("'", "'\\''")}' run --silent project -- communication`;
   const thread = `${repository} --issue ${issue}`;
+  const readOnly = acceptance === 'read-only';
   const prompt = [
-    `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
+    readOnly
+      ? `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。本次是只读验收：只读取与核对，不修改工作树文件、不提交、不推送、不创建 PR。`
+      : `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
     pathMode === 'strict' ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') +
         '。超出范围的改动会在发布前被拒绝。提交前提示敏感路径，发布门禁会拦截敏感历史。'
       : pathPolicyDigest ? '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。'
       : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
       : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
     ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
-    ...conversationBrief({ control: communication, thread, owner: taskConversation?.owner }),
-    '完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
-    `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`,
+    ...conversationBrief({ control: communication, thread, owner: taskConversation?.owner, readOnly }),
+    ...(readOnly
+      ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',
+        `本次启动标记 ${operationId}。本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。`]
+      : ['完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
+        `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`]),
   ].join('\n');
   const displayName = enableDisplayName && Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
     displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)

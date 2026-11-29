@@ -1,6 +1,8 @@
 import {
+  ActivityCancellationType,
   ActivityFailure,
   ApplicationFailure,
+  CancellationScope,
   TimeoutFailure,
   allHandlersFinished,
   condition,
@@ -107,8 +109,25 @@ const writeActivities = proxyActivities<{
   // A timed-out write has an unknown outcome. Never let Temporal replay it automatically.
   retry: { maximumAttempts: 1 },
 });
+// 空闲等待在带心跳的观察 Activity 内进行。未变化的一段时间只增加一组历史事件，
+// 不随轮询次数增长。调度与心跳超时都不可重试，由 Workflow 重新发起观察。
+const watchActivities = proxyActivities<{
+  watchCandidate(input: AutoInput, previousSha: string, prior: CandidateRead): Promise<boolean>;
+  watchCandidateCheck(input: AutoInput, pr: number, sha: string, prior: Inspection): Promise<boolean>;
+  watchIssueReview(input: AutoInput, sha: string, prior: Review | null): Promise<boolean>;
+}>({
+  scheduleToStartTimeout: '10 seconds', startToCloseTimeout: '12 minutes', heartbeatTimeout: '25 seconds',
+  // Handler 接手后 Workflow 立即继续，不等观察 Activity 回执：取消可能落在尚未开始的
+  // Activity 上，等它会一直挡住后续操作。观察只做读取，遗留的一次观察段不影响结论。
+  cancellationType: ActivityCancellationType.TRY_CANCEL,
+  retry: { maximumAttempts: 1 },
+});
 const CANDIDATE_POLL = '5 seconds';
 const CI_POLL = '10 seconds';
+const WATCH_RETRY = '1 minute';
+// 写入前读取受阻时的退避：十秒起每次翻倍。暂时失败在这三次重试里吸收；
+// 三次仍读不到就按原路径返回待核对，由原工单的只读核对待办办理。
+const READ_RETRY_SECONDS = [10, 20, 40];
 const SHA = /^[0-9a-f]{40}$/i;
 const REVIEW_PENDING = 'IssueReviewPendingBeforeMerge';
 
@@ -128,6 +147,12 @@ function uncertainWrite(error: unknown, failureType: string): boolean {
   if (!(error instanceof ActivityFailure)) return false;
   return error.cause instanceof TimeoutFailure ||
     (error.cause instanceof ApplicationFailure && error.cause.type === failureType);
+}
+
+/** 写入前的远端读取没有完成，远端尚无写入，可以沿原工单重试。 */
+function readUnavailable(error: unknown): boolean {
+  return error instanceof ActivityFailure && error.cause instanceof ApplicationFailure &&
+    error.cause.type === 'InitialReadUnavailable';
 }
 
 function blockedPaths(error: unknown, input: AutoInput, sha: string): PathGate | undefined {
@@ -168,6 +193,29 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let readback: Promise<FeedbackReceipt> | undefined;
   let publicationRead: Promise<PublicationRead | InitialPublicationRead | InitialPushRead> | undefined;
   let mergeRead: Promise<MergeRead> | undefined;
+  let watching: CancellationScope | undefined;
+
+  /** 等待观察 Activity 报告变化；一段时间内没有变化、Handler 接手或观察失败时返回 false。 */
+  async function idleWatch(watch: () => Promise<boolean>): Promise<boolean> {
+    const scope = new CancellationScope();
+    watching = scope;
+    let changed = false;
+    let retry = false;
+    try {
+      changed = (await scope.run(watch)) === true;
+    } catch (error) {
+      // 心跳超时说明原 Worker 已失联一段时间，立即换一个 Worker 重新观察；
+      // 其余失败（含一直没有 Worker 接单的调度超时）隔一段时间再发起。
+      retry = !(error instanceof ActivityFailure && error.cause instanceof TimeoutFailure &&
+        error.cause.timeoutType === 'HEARTBEAT');
+    } finally {
+      if (watching === scope) watching = undefined;
+    }
+    // A lost Worker or an observation that never started is reissued after a bounded wait.
+    if (retry && !scope.consideredCancelled) await sleep(WATCH_RETRY);
+    return changed;
+  }
+  const wake = () => { watching?.cancel(); };
 
   setHandler(continuationEvidence, () => pendingReviewCandidate
     ? { phase: state.phase, sha: pendingReviewCandidate.sha, pr: null, reportId: pendingReviewCandidate.reportId, check: null }
@@ -202,7 +250,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
 
   setHandler(recheckIssueReview, () => {
     // A resumed pre-patch Run may still be waiting on the unbounded approval condition.
-    if (state.phase === 'awaiting-approval' && tracksPublishedReview()) state.phase = 'checking-ci';
+    if (state.phase === 'awaiting-approval' && tracksPublishedReview()) { wake(); state.phase = 'checking-ci'; }
   });
 
   async function waitForApprovedCi(decision: Approval, check: Inspection): Promise<void> {
@@ -214,7 +262,8 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     state.approvedCheck = { repository, pr, sha, decisionId, status, observedHead: check.head, checkUrl: state.checkUrl };
     if (status !== 'pending') throw new Error('Final CI or PR head no longer matches the approved candidate');
     state.phase = 'rechecking-for-merge';
-    await sleep(CI_POLL);
+    if (!patched('approved-ci-watch-v1')) await sleep(CI_POLL);
+    else await idleWatch(() => watchActivities.watchCandidateCheck(input, pr, sha, check));
   }
 
   async function mergeApproved(decision: Approval): Promise<{ mergeSha: string }> {
@@ -319,22 +368,33 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     const push: InitialPush = { repository, branch, baseBranch, sha, prCreation: 'not-started' };
     state.initialPush = push;
     state.phase = 'pushing-initial-candidate';
-    try {
-      const prepared = await writeActivities.pushInitialCandidate(input, sha);
-      if (prepared.head !== sha || (prepared.observedPr != null &&
-          (!Number.isSafeInteger(prepared.observedPr) || prepared.observedPr < 1))) {
-        throw new Error('Push receipt does not match the initial candidate');
-      }
-      return prepared;
-    } catch (error) {
-      if (blockedPaths(error, input, sha)) throw error;
-      if (!uncertainWrite(error, 'InitialPushUncertain')) {
-        state.phase = 'reconciliation-required';
+    for (let failures = 0; ; failures += 1) {
+      try {
+        const prepared = await writeActivities.pushInitialCandidate(input, sha);
+        if (prepared.head !== sha || (prepared.observedPr != null &&
+            (!Number.isSafeInteger(prepared.observedPr) || prepared.observedPr < 1))) {
+          throw new Error('Push receipt does not match the initial candidate');
+        }
+        return prepared;
+      } catch (error) {
+        if (blockedPaths(error, input, sha)) throw error;
+        if (readUnavailable(error) && failures < READ_RETRY_SECONDS.length) {
+          // 远端尚无写入：留在原工单里退避后重试，读取恢复后继续，候选仍只发布一次。
+          state.phase = 'awaiting-remote-read';
+          await sleep(READ_RETRY_SECONDS[failures] + ' seconds');
+          state.phase = 'pushing-initial-candidate';
+          continue;
+        }
+        if (!uncertainWrite(error, 'InitialPushUncertain')) {
+          // 退避用尽仍读不到时远端尚无写入，按原路径返回待核对；候选报告保留，原工单按只读核对待办续办。
+          state.phase = 'reconciliation-required';
+          return;
+        }
+        state.phase = 'awaiting-initial-push-reconciliation';
+        await condition(() => state.phase !== 'awaiting-initial-push-reconciliation');
+        if (push.lastRead?.status === 'confirmed') return { head: sha };
         return;
       }
-      state.phase = 'awaiting-initial-push-reconciliation';
-      await condition(() => state.phase !== 'awaiting-initial-push-reconciliation');
-      if (push.lastRead?.status === 'confirmed') return { head: sha };
     }
   }
 
@@ -470,6 +530,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   }, { validator: requirePendingPublication });
   setHandler(approve, async decision => {
     approvalUsed = true;
+    wake();
     state.phase = 'rechecking-for-merge';
     try {
       const result = await mergeApproved(decision);
@@ -512,7 +573,12 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   while (state.phase !== 'merged' && state.phase !== 'reconciliation-required' && state.phase !== 'repair-budget-exhausted') {
     if (state.phase === 'awaiting-review' && publishedReviewWaiting) {
       const review = await refreshPublishedReview('awaiting-review');
-      if (review?.status === 'awaiting-review') { await sleep(CANDIDATE_POLL); continue; }
+      if (review?.status === 'awaiting-review') {
+        // Histories written before the observation Activity existed keep their original poll.
+        if (!patched('candidate-watch-v1')) await sleep(CANDIDATE_POLL);
+        else await idleWatch(() => watchActivities.watchIssueReview(input, state.sha!, review));
+        continue;
+      }
       publishedReviewWaiting = false;
       state.phase = 'checking-ci';
     }
@@ -526,14 +592,16 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         if (reviewRead.review.status === 'awaiting-review') {
           pendingReviewCandidate = candidate;
           state.phase = 'awaiting-review';
-          await sleep(CANDIDATE_POLL);
+          if (!patched('candidate-watch-v1')) await sleep(CANDIDATE_POLL);
+          else await idleWatch(() => watchActivities.watchCandidate(input, previousSha, observed));
           continue;
         }
       }
       pendingReviewCandidate = null;
       if (state.phase === 'awaiting-review') state.phase = state.sha === null ? 'discovering-candidate' : 'awaiting-repair-candidate';
       if (!candidate) {
-        await sleep(CANDIDATE_POLL);
+        if (!patched('candidate-watch-v1')) await sleep(CANDIDATE_POLL);
+        else await idleWatch(() => watchActivities.watchCandidate(input, previousSha, observed));
         continue;
       }
       currentReport = candidate.reportId;
@@ -616,7 +684,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         waitForPublishedReview();
         continue;
       }
-      if (check.status === 'pending') { await sleep(CI_POLL); continue; }
+      if (check.status === 'pending') {
+        if (!patched('ci-watch-v1')) await sleep(CI_POLL);
+        else await idleWatch(() => watchActivities.watchCandidateCheck(input, state.pr!, state.sha!, check));
+        continue;
+      }
       if (check.status === 'passed') { state.phase = 'awaiting-approval'; continue; }
       if (state.attempt > maxRepairs) { state.phase = 'repair-budget-exhausted'; break; }
       const feedback: Feedback = {
@@ -629,6 +701,15 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.phase = 'awaiting-repair-candidate';
     }
     if (state.phase === 'awaiting-approval' && tracksPublishedReview()) {
+      if (patched('approval-watch-v1')) {
+        // The approval and recheck handlers cancel this observation when they take over.
+        if (await idleWatch(() => watchActivities.watchIssueReview(input, state.sha!, state.review ?? null)) &&
+            state.phase === 'awaiting-approval' &&
+            (await refreshPublishedReview('awaiting-approval'))?.status === 'awaiting-review') {
+          waitForPublishedReview();
+        }
+        continue;
+      }
       if (!await condition(() => state.phase !== 'awaiting-approval', CANDIDATE_POLL) &&
           (await refreshPublishedReview('awaiting-approval'))?.status === 'awaiting-review') {
         waitForPublishedReview();
