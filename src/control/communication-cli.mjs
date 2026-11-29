@@ -192,7 +192,9 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
   const credential = role === 'operator'
     ? env.XIESHU_OPERATOR_CREDENTIAL && JSON.parse(readFileSync(env.XIESHU_OPERATOR_CREDENTIAL,'utf8'))
     : machineCredential(role,session,env);
-  if (!credential) throw Error('当前机器身份尚未获得沟通授权');
+  if (!credential) throw Error(session
+    ? '当前机器身份尚未获得沟通授权。若本会话不是该事项绑定的任务主会话，请勿反复重试：把进展、阻塞和结果写进收尾报告，由协调者（原主会话）或控制端转述。'
+    : '当前机器身份尚未获得沟通授权：请由操作员用 communication grant 办理接入。');
   if (api && api !== credential.api) throw Error('凭据绑定其他控制端');
   const client = communicationClient(credential.api,{token:credential.token, session:!binding && session && normalizeSessionId(session)});
   const operationKey = () => values['operation-key'] ?? randomUUID();

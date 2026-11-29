@@ -40,7 +40,23 @@ test('managed launch brief gives the original agent the scoped task conversation
   const prefix = "npm --prefix '/trusted/control'\\''s source' run --silent project -- communication";
   assert.ok(plan.prompt.includes(prefix + ' show acme/demo --issue 14'));
   assert.ok(plan.prompt.includes(prefix + ' message acme/demo --issue 14 --operation-key'));
+  // 授权可能由启动异步完成：只允许再核对一次，失败后转由协调者或控制端转述。
+  assert.match(plan.prompt, /再核对一次/);
+  assert.match(plan.prompt, /停止重试.*收尾报告.*转述/);
+  assert.doesNotMatch(plan.prompt, /稍候沿同一命令核对/);
   assert.doesNotMatch((await planIssueWorktree(input, {run})).prompt, /communication message/);
+});
+
+test('launch brief leaves a thread already bound to its main session to that session and asks for a relay report', async () => {
+  const {run} = fakeHost();
+  const owner = '44444444-4444-4444-8444-444444444444';
+  const plan = await planIssueWorktree({...input, communicationControlRoot: '/trusted/control', taskConversation: {owner}}, {run});
+  // 不要求 Worker 访问线程，也不留连续重试的提示。
+  assert.doesNotMatch(plan.prompt, /communication (show|message)/);
+  assert.doesNotMatch(plan.prompt, /再核对一次/);
+  assert.match(plan.prompt, new RegExp(`原主会话 ${owner}`));
+  assert.match(plan.prompt, /写进收尾报告/);
+  assert.match(plan.prompt, /请由其或控制端转述/);
 });
 
 function fakeHost() {
