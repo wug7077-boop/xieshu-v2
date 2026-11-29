@@ -333,6 +333,8 @@ npm run project -- communication continuation owner/repo --issue 81 --role opera
 
 主会话收到唤醒后，按邮件中的命令读 `continuation`，核对本单 Run、待办、原证据和等待原因。逐项用 `continuation-claim --item <待办 ID>` 认领。返回已认领时，按原 `operationKey` 查实际业务回执，再决定是否还有动作待办。处理答复时先按任务对话 `read`，用 `ack --sequence <原答复序号>` 确认已读。随后用 `message --operation-key <认领键> --text <实际结果或具体阻塞>` 回传，处理答复时加 `--reply-to <原答复序号>`。将返回的结果事件序号交给 `continuation-result --item <待办 ID> --operation-key <认领键> --sequence <结果事件序号> --outcome completed|blocked`。投递、认领与业务结果分开回读。
 
+若已登记候选核对，首次发布进入待核对且 PR 创建未开始，交付 Run 的终态仍可触发这项待办。原主会话按回读到的完整 SHA 和原 Run 只读核对实际阻塞，以 `blocked` 登记结果。操作端也可明确结项。
+
 操作端可用 `continuation-mode --mode paused|active|closed` 办理暂停、恢复、结项。会话不可达时保留原绑定，恢复可核对的同一 Orca 会话后继续观察。Worker 重启时沿原命令、项目登记库和 Temporal 地址恢复。投递回执不明时保持原唤醒键供核对，原会话恢复后可沿该待办人工认领。工作台关闭时，已保存的答复仍由 Worker 处理。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
 
 ## 观察者核对

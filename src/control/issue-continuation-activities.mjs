@@ -131,7 +131,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
   }
 
   async function readFacts(scope, wake, { locateSession = true } = {}) {
-    const { registration, plan, childRunId } = scope;
+    const { registration, plan, childRunId, terminalDelivery } = scope;
     const local = withStore(store => {
       const { thread, project, hold } = lookup(store, registration);
       if (hold) return { hold };
@@ -149,13 +149,13 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     const { sources, attempt, communication } = local;
     const [target, delivery, children] = await Promise.all([
       locateSession && orca.locate(repository, registration.sessionId, registration.workspaceIdentity, { history: Boolean(attempt && !wake?.observedAt) }),
-      childRunId && deliveryFacts(workflowId, childRunId, issue),
+      terminalDelivery ?? (childRunId && deliveryFacts(workflowId, childRunId, issue)),
       Promise.all(sources.map(async ({ step, id, valid }) =>
         [step.id, valid ? await deliveryFacts(id, step.childRunId, step.childIssue) : unavailable])),
     ]);
     const { transcript, ...session } = target || {};
     const mail = attempt && await orca.receipt(registration.sessionId, attempt.mail, attempt, transcript);
-    if (childRunId && delivery.state !== 'active') {
+    if (childRunId && !terminalDelivery && delivery.state !== 'active') {
       return { hold: delivery.state === 'ended' ? '原交付 Run 已结束' : '等待核对原交付 Run', delivery, session, mail };
     }
     return { ...communication, delivery, children: Object.fromEntries(children), session, mail };

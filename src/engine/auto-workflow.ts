@@ -69,6 +69,7 @@ type State = {
   merge?: PendingMerge;
   approvedCheck?: ApprovedCheck;
   review?: Review;
+  reportId?: string;
 };
 
 const query = defineQuery<State>('state');
@@ -643,5 +644,9 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   // An approval Update owns the merge work. Do not return while it is still in
   // flight, even if it already changed the visible phase to a terminal state.
   await condition(allHandlersFinished);
+  if (state.phase === 'reconciliation-required' && state.initialPush?.prCreation === 'not-started' &&
+      state.pr === null && currentReport && patched('retain-terminal-candidate-report-v1')) {
+    return { ...state, reportId: currentReport };
+  }
   return { ...state };
 }

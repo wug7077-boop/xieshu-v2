@@ -3,7 +3,11 @@ import { continuationItems } from '../domain/issue-continuation.mjs';
 
 type Plan = { steps: Array<{ id: string; when: string; next: string }>; replies: boolean };
 type Registration = { intakeRunId: string; sessionId: string; workspaceIdentity: string; at: string };
-type Scope = { registration: Registration; plan: Plan; childRunId?: string };
+type Delivery = {
+  state: 'active' | 'ended' | 'unavailable'; phase?: string; sha?: string | null;
+  pr?: number | null; reportId?: string; runId?: string;
+};
+type Scope = { registration: Registration; plan: Plan; childRunId?: string; terminalDelivery?: Delivery };
 type Mode = 'unregistered' | 'active' | 'paused' | 'closed';
 type Actor = { role: string; session: string };
 type Evidence = { sequence: number; eventId: string; at: string; operationKey: string };
@@ -22,7 +26,7 @@ type Wake = Mail & {
 };
 type Facts = {
   hold?: string; session?: { state: 'idle' | 'busy' | 'unavailable'; reason?: string };
-  delivery?: { state: 'active' | 'ended' | 'unavailable'; phase?: string; sha?: string };
+  delivery?: Delivery;
   mail?: Mail;
 };
 type Activity = {
@@ -229,5 +233,24 @@ export function issueContinuation(childRunId?: string) {
     }
   }
 
-  return { run, status, enrolled: () => Boolean(scope), end() { ended = true; invalidateWatch(); } };
+  async function settleTerminalCandidate({ phase, sha, pr, reportId }: Pick<Delivery, 'phase' | 'sha' | 'pr' | 'reportId'>) {
+    const delivery: Delivery = { state: 'ended', phase, sha, pr, reportId, runId: childRunId };
+    const pending = await exclusive(() => {
+      if (!scope || mode === 'closed') return [];
+      const eligible: Item[] = continuationItems(scope.plan, { delivery });
+      const ids = eligible.filter(item => item.ready).map(item => item.id);
+      if (ids.length) {
+        scope = { ...scope, terminalDelivery: delivery };
+        invalidateWatch();
+        refresh({ delivery });
+      }
+      return ids;
+    });
+    if (pending.length) {
+      await condition(() => mode === 'closed' || pending.every(id => Boolean(items.get(id)?.result)));
+    }
+  }
+
+  return { run, status, settleTerminalCandidate, enrolled: () => Boolean(scope),
+    end() { ended = true; invalidateWatch(); } };
 }
