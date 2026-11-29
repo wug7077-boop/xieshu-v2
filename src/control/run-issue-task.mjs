@@ -80,10 +80,32 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId, managed};
 }
 
+// 开工提示按实际授权分支生成：线程已绑定原主会话时，交付 Worker 不是该会话，也不该被要求访问任务对话。
+function plannedTaskConversation(request, stateFile) {
+  const starter = request.startupContinuation?.starter?.sessionId;
+  if (!stateFile) return { owner: starter ?? null };
+  let store;
+  try {
+    store = openProjectStore(stateFile, { readOnly: true });
+  } catch {
+    return { owner: starter ?? null };
+  }
+  try {
+    const thread = store.communicationThread(request.workflowId);
+    if (thread) return { owner: thread.sessionId };
+    if (starter && !store.communicationThreadBySession(starter)) return { owner: starter };
+    return { owner: null };
+  } finally {
+    store.close();
+  }
+}
+
 export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   readTitle = openIssueTitle,
   pluginEnabled = isFlowPluginEnabled,
   planWorktree = planIssueWorktree,
+  stateFile,
+  taskConversation,
 } = {}) {
   const issueTitle = await readTitle(request.repository, request.issue, {verifyRepository: true});
   const enableDisplayName = await pluginEnabled('orca-issue-display-name');
@@ -92,11 +114,12 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
     enableDisplayName, enableGitHooks,
-    ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url))}),
+    ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url)),
+      taskConversation: taskConversation ?? plannedTaskConversation(request, stateFile)}),
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
-function activitiesFor(request, project, profilePath, runId, pathPolicy) {
+function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFile) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
     if (execution?.workflowId !== request.workflowId + '-intake' || execution.runId !== runId) {
@@ -136,7 +159,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy) {
   return {
     async planIssueWorkspace() {
       checkRegistration();
-      return resolveIssueWorktreePlan(request, project, pathPolicy);
+      return resolveIssueWorktreePlan(request, project, pathPolicy, {stateFile});
     },
     async launchIssueWorkspace(plan) {
       heartbeat(plan.operationId);
@@ -206,7 +229,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
-      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy),
+      activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
         ...issueContinuationActivities({request, runId, client, filename: store, address, orca}) },
     });
     await worker.runUntil(async () => {

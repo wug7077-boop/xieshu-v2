@@ -40,7 +40,39 @@ test('managed launch brief gives the original agent the scoped task conversation
   const prefix = "npm --prefix '/trusted/control'\\''s source' run --silent project -- communication";
   assert.ok(plan.prompt.includes(prefix + ' show acme/demo --issue 14'));
   assert.ok(plan.prompt.includes(prefix + ' message acme/demo --issue 14 --operation-key'));
+  // 授权可能由启动异步完成：只允许再核对一次，失败后转由协调者或控制端转述。
+  assert.match(plan.prompt, /再核对一次/);
+  assert.match(plan.prompt, /停止重试.*收尾报告.*转述/);
+  assert.doesNotMatch(plan.prompt, /稍候沿同一命令核对/);
   assert.doesNotMatch((await planIssueWorktree(input, {run})).prompt, /communication message/);
+});
+
+test('launch brief leaves a thread already bound to its main session to that session and asks for a relay report', async () => {
+  const {run} = fakeHost();
+  const owner = '44444444-4444-4444-8444-444444444444';
+  const plan = await planIssueWorktree({...input, communicationControlRoot: '/trusted/control', taskConversation: {owner}}, {run});
+  // 不要求 Worker 访问线程，也不留连续重试的提示。
+  assert.doesNotMatch(plan.prompt, /communication (show|message)/);
+  assert.doesNotMatch(plan.prompt, /再核对一次/);
+  assert.match(plan.prompt, new RegExp(`原主会话 ${owner}`));
+  assert.match(plan.prompt, /写进收尾报告/);
+  assert.match(plan.prompt, /请由其或控制端转述/);
+});
+
+test('只读验收的提示同样按任务对话归属分支：本会话将成主会话时发结论，否则写进收尾报告待转述', async () => {
+  const {run} = fakeHost();
+  const owner = '44444444-4444-4444-8444-444444444444';
+  const base = {...input, communicationControlRoot: '/trusted/control', acceptance: 'read-only'};
+  const bound = await planIssueWorktree(base, {run});
+  // 只读核对与只再核对一次的要求并存，结论仍由本会话作为一条消息发出。
+  assert.match(bound.prompt, /再核对一次/);
+  assert.match(bound.prompt, /逐条对照验收条件做只读核对，把结论.*作为一条消息发到任务对话/);
+  assert.match(bound.prompt, /结论发出后即结案/);
+  assert.match(bound.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
+  const relay = await planIssueWorktree({...base, taskConversation: {owner}}, {run});
+  assert.doesNotMatch(relay.prompt, /communication (show|message)/);
+  assert.match(relay.prompt, new RegExp(`原主会话 ${owner} 承接，本结论请由其或控制端转述`));
+  assert.match(relay.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
 });
 
 function fakeHost() {

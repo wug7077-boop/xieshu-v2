@@ -8,10 +8,35 @@ import { worktreeMarker } from '../domain/worktree-naming.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 
+// 提示按实际授权分支生成：只有本会话会成为线程绑定的主 Agent 时才要求访问任务对话。
+function conversationBrief({ control, thread, owner, readOnly }) {
+  if (!control) return [];
+  if (owner) return [
+    `本工单的任务对话已绑定原主会话 ${owner}。本会话不是该会话，不会获得沟通授权。`,
+    '不要尝试访问任务对话，也不要反复重试；需要用户决定时把问题写进收尾报告。',
+    readOnly
+      ? `把逐条验收结论（每条的实际结果与证据位置）写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本结论请由其或控制端转述到任务对话。`
+      : `把开工进展、阻塞和办理结果写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本报告的进展与结果请由其或控制端转述。`,
+    '若线程属于另一主会话，保留原绑定并在收尾报告里说明。',
+  ];
+  return [
+    '在原 Orca 会话使用本工单的凭据收发任务对话事件。先执行以下命令确认线程归属。',
+    `${control} show ${thread}`,
+    '若返回尚未获得沟通授权，等待约 15 秒后沿同一命令再核对一次；仍不可用就停止重试，把进展、阻塞和结果写进收尾报告，由协调者或控制端转述。',
+    readOnly
+      ? '确认本会话是绑定的主 Agent 后，逐条对照验收条件做只读核对，把结论（每条的实际结果与证据位置）作为一条消息发到任务对话。这条消息就是结束回执，发出后无需等待批准。'
+      : '确认本会话是绑定的主 Agent 后，把实际开工进展、阻塞和办理结果发到任务对话。每条业务消息使用稳定操作键，结果不明时沿同键重试。',
+    `${control} message ${thread} --operation-key <本次消息的操作键> --text '<实际进展、阻塞或结果>'`,
+    readOnly
+      ? '需要用户决定时用 communication ask；结论发出后即结案。若线程属于另一主会话，保留原绑定并在当前会话说明。'
+      : '需要用户决定时用 communication ask；回传已有事件的办理结果时用 --reply-to 关联原序号。核对返回的事件序号，作为发出记录。\n若线程属于另一主会话，保留原绑定并在当前会话说明。',
+  ];
+}
+
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
-  displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance,
+  displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance, taskConversation,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -33,17 +58,7 @@ export async function planIssueWorktree({
       : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
       : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
     ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
-    ...(communication ? [
-      '在原 Orca 会话使用本工单的凭据收发任务对话事件。先执行以下命令确认线程归属。若启动正在完成授权，稍候沿同一命令核对。',
-      `${communication} show ${thread}`,
-      readOnly
-        ? '确认本会话是绑定的主 Agent 后，逐条对照验收条件做只读核对，把结论（每条的实际结果与证据位置）作为一条消息发到任务对话。这条消息就是结束回执，发出后无需等待批准。'
-        : '确认本会话是绑定的主 Agent 后，把实际开工进展、阻塞和办理结果发到任务对话。每条业务消息使用稳定操作键，结果不明时沿同键重试。',
-      `${communication} message ${thread} --operation-key <本次消息的操作键> --text '<实际进展、阻塞或结果>'`,
-      readOnly
-        ? '需要用户决定时用 communication ask；结论发出后即结案。若线程属于另一主会话，保留原绑定并在当前会话说明。'
-        : '需要用户决定时用 communication ask；回传已有事件的办理结果时用 --reply-to 关联原序号。核对返回的事件序号，作为发出记录。\n若线程属于另一主会话，保留原绑定并在当前会话说明。',
-    ] : []),
+    ...conversationBrief({ control: communication, thread, owner: taskConversation?.owner, readOnly }),
     ...(readOnly
       ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',
         `本次启动标记 ${operationId}。本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。`]
