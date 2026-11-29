@@ -374,6 +374,21 @@ test('写入前读不到同源 PR 或远端分支时标明读取受阻：远端�
   assert.equal((await state(f)).posts, 0);
 });
 
+test('写入前连目标分支都读不到也标明读取受阻：远端零写入，恢复后只推送一次', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false,
+    manage: async ({ root, env }) => {
+      env.HOLD_INITIAL_FETCH = path.join(root, 'hold-fetch');
+      return env.HOLD_INITIAL_FETCH;
+    } });
+  await writeFile(f.managed, '');
+  await assert.rejects(pushInitial(f), error => error.type === 'InitialReadUnavailable');
+  assert.deepEqual((await f.calls()).git, [], '读不到目标分支时不推送');
+  await rm(f.managed);
+  assert.deepEqual(await pushInitial(f), { head: f.candidateSha, observedPr: null });
+  assert.deepEqual((await f.calls()).git, ['push ' + f.candidateSha + ':refs/heads/' + f.input.branch], '恢复后只推送一次');
+  assert.equal((await state(f)).posts, 0);
+});
+
 test('首次推送核对独立于工作树，缺失或读取失败保持待核对，绑定不符拒绝', async t => {
   const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false });
   const remote = path.join(f.repo, '..', 'remote.git');

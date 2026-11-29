@@ -125,8 +125,9 @@ const watchActivities = proxyActivities<{
 const CANDIDATE_POLL = '5 seconds';
 const CI_POLL = '10 seconds';
 const WATCH_RETRY = '1 minute';
-// 写入前读取受阻时的退避：十秒起每次翻倍，最长三十分钟。
-const READ_RETRY_MAX_SECONDS = 1800;
+// 写入前读取受阻时的退避：十秒起每次翻倍。暂时失败在这三次重试里吸收；
+// 三次仍读不到就按原路径返回待核对，由原工单的只读核对待办办理。
+const READ_RETRY_SECONDS = [10, 20, 40];
 const SHA = /^[0-9a-f]{40}$/i;
 const REVIEW_PENDING = 'IssueReviewPendingBeforeMerge';
 
@@ -377,14 +378,15 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         return prepared;
       } catch (error) {
         if (blockedPaths(error, input, sha)) throw error;
-        if (readUnavailable(error)) {
+        if (readUnavailable(error) && failures < READ_RETRY_SECONDS.length) {
           // 远端尚无写入：留在原工单里退避后重试，读取恢复后继续，候选仍只发布一次。
           state.phase = 'awaiting-remote-read';
-          await sleep(Math.min(10 * 2 ** failures, READ_RETRY_MAX_SECONDS) + ' seconds');
+          await sleep(READ_RETRY_SECONDS[failures] + ' seconds');
           state.phase = 'pushing-initial-candidate';
           continue;
         }
         if (!uncertainWrite(error, 'InitialPushUncertain')) {
+          // 退避用尽仍读不到时远端尚无写入，按原路径返回待核对；候选报告保留，原工单按只读核对待办续办。
           state.phase = 'reconciliation-required';
           return;
         }

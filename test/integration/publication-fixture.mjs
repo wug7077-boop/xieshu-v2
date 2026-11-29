@@ -36,6 +36,10 @@ case "$1" in
   fetch|push)
     if [ "$2" = "$FIXTURE_URL" ]; then
       cmd=$1; shift 2
+      if [ "$cmd" = "fetch" ] && [ -f "$HOLD_INITIAL_FETCH" ]; then
+        echo 'fixture temporarily cannot fetch the target branch' >&2
+        exit 1
+      fi
       if [ "$cmd" = "push" ]; then
         # Product puts its optional lease before the single SHA:ref refspec.
         for argument in "$@"; do refspec="$argument"; done
