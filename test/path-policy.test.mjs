@@ -137,7 +137,8 @@ test('read-only acceptance brief forbids writes and candidate markers', async ()
   assert.doesNotMatch(readOnly.prompt, /XIESHU_CANDIDATE /);
   assert.ok(readOnly.prompt.includes('AC1: read-only check'));
   const ordinary = await planIssueWorktree(input, {run: briefRun});
-  assert.match(ordinary.prompt, /完成后运行测试、提交到本地分支。/);
+  assert.match(ordinary.prompt, /候选交卷须具备验收所需的验证结果和本地提交/);
+  assert.match(ordinary.prompt, /回报的完整 SHA 与工作树 HEAD 一致/);
   assert.ok(ordinary.prompt.includes('XIESHU_CANDIDATE ' + taskId + ' <完整SHA>'));
   assert.doesNotMatch(ordinary.prompt, /只读验收/);
 });
