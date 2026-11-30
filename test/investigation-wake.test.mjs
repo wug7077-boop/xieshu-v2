@@ -27,7 +27,7 @@ async function fixture(t, overrides = {}) {
   store.putClarificationTopic({repository, topic: 'scope', epoch: 1, tree: {path: root, identity: {key: 'wt2:scope'}},
     activeDecisionId: decisionId});
   store.putInvestigationDecision({decisionId, revision, threadId,
-    binding: {repository, topic: 'scope', runId}, source: {type: 'operator-workbench'},
+    binding: {repository, topic: 'scope', runId, ...(overrides.scope && {scope: overrides.scope})}, source: {type: 'operator-workbench'},
     wake: {sessionId, operationKey: 'investigation-operation-1', workspaceIdentity: 'wt2:session', ...overrides.wake}});
   return {store, filename, root};
 }
@@ -56,7 +56,7 @@ function transportState(sessionState = 'busy') {
 }
 
 test('a busy bound session is woken once after becoming idle, including concurrent controller polls', async t => {
-  const {store, filename} = await fixture(t);
+  const {store, filename} = await fixture(t, {scope: {executionMode: 'host-permissions'}});
   const state = transportState('busy');
   const transport = createTransport(state);
   const controllerA = investigationWakes(store, filename, {transport});
@@ -77,6 +77,7 @@ test('a busy bound session is woken once after becoming idle, including concurre
   assert.match(mail.body, new RegExp(repository.replace('/', '\\/')));
   assert.match(mail.body, new RegExp(threadId));
   assert.match(mail.body, new RegExp(decisionId));
+  assert.match(mail.body, /使用宿主权限实跑/);
   assert.match(mail.body, new RegExp(revision));
   assert.match(mail.body, new RegExp(runId));
   assert.match(mail.body, new RegExp(path.join(path.dirname(filename), 'registry.sqlite').replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')));

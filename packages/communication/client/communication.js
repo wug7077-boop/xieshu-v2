@@ -156,13 +156,16 @@ async function approveInvestigation(event, revision) {
 function renderInvestigation(event, requests) {
   const {investigation} = event;
   const {objective, decisionId} = investigation;
+  const hostPermissions = investigation.executionMode === 'host-permissions';
   const card = view.investigations.find(item => item.decisionId === decisionId);
   const state = card?.status ?? 'pending';
   const body = element('div', 'investigation');
   body.append(element('h3', 'investigation-title', '调查审批 · ' + objective));
   const facts = element('dl', 'investigation-facts');
   const {path, commit, blob} = investigation.draft;
-  for (const [label, value] of [['主题', investigation.topic], ['允许范围', investigation.permissions.join('\n')],
+  for (const [label, value] of [['主题', investigation.topic], ['执行方式', hostPermissions ? '宿主权限实跑' : '只读'],
+    ...(investigation.executionNotice ? [['权限说明', investigation.executionNotice]] : []),
+    ['允许范围', investigation.permissions.join('\n')],
     ['待查问题', investigation.questions.join('\n')], ['目标工作树', investigation.target.path + '\n' + investigation.target.identity],
     ['代码基准', investigation.codeBase], ['决定 ID', decisionId], ['预览版本', card?.revision ?? investigation.revision],
     ['固定草稿', [path, commit, blob].join('\n')]]) {
@@ -186,7 +189,9 @@ function renderInvestigation(event, requests) {
   const submit = () => {
     if (view?.thread.threadId === event.threadId) approveInvestigation(event, revision);
   };
-  if (state === 'pending' && service?.channel === 'workbench') actions.append(submitButton('批准调查', true, decisionId, submit));
+  if (state === 'pending' && service?.channel === 'workbench') {
+    actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, decisionId, submit));
+  }
   else if (state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
   else if (state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
     actions.append(submitButton('核对派发状态', false, decisionId, submit));
