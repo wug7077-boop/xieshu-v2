@@ -48,6 +48,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE TABLE IF NOT EXISTS communication_message_wakes(event_id TEXT PRIMARY KEY, done INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS communication_message_wakes_pending ON communication_message_wakes(done);
     CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
@@ -245,6 +247,16 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     appendCommunicationEvent(event) {
       db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
         .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
+    },
+    communicationMessageWake(id) {
+      return decode(db.prepare('SELECT data FROM communication_message_wakes WHERE event_id=?').get(id));
+    },
+    putCommunicationMessageWake(record) {
+      db.prepare('INSERT INTO communication_message_wakes VALUES(?,?,?) ON CONFLICT(event_id) DO UPDATE SET done=excluded.done, data=excluded.data')
+        .run(record.eventId, record.done ? 1 : 0, JSON.stringify(record));
+    },
+    pendingCommunicationMessageWakes() {
+      return db.prepare('SELECT data FROM communication_message_wakes WHERE done=0 ORDER BY rowid').all().map(decode);
     },
     issueContinuationAttempt(id) {
       return decode(db.prepare('SELECT data FROM issue_continuation_attempts WHERE operation_id=?').get(id));
