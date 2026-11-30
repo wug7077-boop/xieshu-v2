@@ -6,6 +6,11 @@ export const REVIEW_CRITERION_LIMIT = 300;
 export const REVIEW_TEXT_LIMIT = 1000;
 export const REVIEW_LIST_LIMIT = 30;
 
+export function isIssueReviewModelId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
+    !/[\s\p{C}]/u.test(value) && !value.startsWith('-');
+}
+
 function reviewText(value, label, limit = REVIEW_TEXT_LIMIT) {
   if (typeof value !== 'string' || !value.trim() || value.length > limit ||
       /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value)) {

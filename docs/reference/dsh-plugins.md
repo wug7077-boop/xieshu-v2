@@ -64,7 +64,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，经固定控制端命令 `flow-plugins enable|disable` 持久化状态。卸载插件会关闭路由、撤下「流程插件」与「工作树」导航并等待在途命令完成，不改变已保存的流程插件启停状态和命名记录，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 
-`issue-review` 按仓默认开启。插件卡片显示固定的 Claude，可选择 Orca 默认模型、Claude 别名或自定义模型 ID。模型设置复用同一写接口，正文为 `{id, repository, model}`，经 `flow-plugins configure issue-review` 记入共享登记。每笔新审查委托固定当时的模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
+`issue-review` 按仓默认开启。插件卡经只读 `api/review-models` 和 `flow-plugins models issue-review` 查询该仓的 Orca Claude 目录。控制端通过随 Orca 安装的运行时客户端读取 `agentSession.modelCatalog`，只回传模型 ID 和标签。Linux 安装默认从 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js` 加载客户端，其他安装位置可在控制端环境中用 `XIESHU_ORCA_RUNTIME_CLIENT` 指定绝对路径。目录暂不可用时卡片显示常用别名，默认模型和自定义 ID 始终可选。
+
+模型设置复用同一写接口，正文为 `{id, repository, model}`，经 `flow-plugins configure issue-review` 记入共享登记。每笔新审查委托固定当时的模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
 
 「工作树」页（`/xieshu/flow-plugins/worktrees`）经固定控制端命令 `worktree-inventory` 只读盘点，不导入控制端实现，也不提供改名或补名的写入口；命名待补的树由操作员用 `npm run project -- worktree-name backfill --apply` 或 `worktree-name retry <工作树 identity>` 办理。页面把证据不足的树显示为「来源待确认」并保留原显示名；名称形似工单号或仅关联 Issue 的树没有协枢建树标记时同样列入待确认。
 

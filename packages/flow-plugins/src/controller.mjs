@@ -59,6 +59,7 @@ export function flowPluginsController(config) {
       'flow-plugins', 'list',
       ...(repository === undefined ? [] : ['--repository', repository]),
     ]),
+    reviewModels: repository => run(['flow-plugins', 'models', 'issue-review', '--repository', validateRepository(repository)]),
     repositories: () => run(['repositories']),
     worktrees: () => run(['worktree-inventory']),
     update,

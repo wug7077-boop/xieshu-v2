@@ -98,6 +98,8 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 项目管理插件通过只读控制端命令从同一份项目登记取得仓库全名，并以同源 HTTP 接口供交付页筛选任务。交付页将名单与历史交付仓库合并，项目详情和管理操作沿用项目管理 API。流程插件管理由独立 DSH bundle `@xieshu-v2/flow-plugins` 提供，默认随主工作台 profile 装配并支持独立装卸，经受限控制端命令读写同一份共享 SQLite 中的流程插件启停状态，卸载时释放路由与导航且不改变已保存状态。同一 bundle 的「工作树」页经只读控制端命令 `worktree-inventory` 盘点 Orca 环境，回读每棵树的显示名、归属、绑定和命名待补原因，不提供改名的写入口。[项目筛选接口](dsh-plugins.md#一个请求怎样走过工作台) · [流程插件装配](dsh-plugins.md#流程插件)
 
+候选独立审查的模型下拉经受限控制端命令读取 Orca 模型目录。控制端核对已登记仓库和 Orca 源仓库，再用其运行时客户端查询该工作树的 Claude 模型 ID 和标签。目录查询独立于工单 Workflow，保存的模型由原登记 Run 在每笔新审查委托登记时固定。
+
 任务对话由独立 DSH bundle `@xieshu-v2/communication` 提供，默认随主工作台 profile 装配并支持独立装卸。页面只经同源代理以工作台的用户入口接入控制端沟通接口（`communication serve`），不导入控制端实现，也不持有事件与绑定；接口、命令行和会话 Hook 在 DSH 宿主未启动时独立运行。[任务对话装配](dsh-plugins.md#任务对话)
 
 项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单。清单回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。本地告警在「需关注」显示，接单状态沿用接入检查。页面提交经显式确认的计划 ID。`injection apply` 在项目登记的写事务中重建本地计划，复核作用域、在途任务、writer claims 与计划 ID，再调用原安装器。变化的计划返回拒绝回执与当前清单，供重新预览。项目卸载只处理该仓；独立的共享底座卸载要求引用归零，引用由项目开关及写入占用决定。全局启动器按当前 Git origin 解析登记，再调用原控制端入口，工单开工仍进入原 Temporal 工作流。派工本身只登记带任务绑定的 writer claim，不安装钩子。 [项目注入清单](../../src/control/project-injection.mjs) · [操作说明](../../README.md#受管项目注入)
