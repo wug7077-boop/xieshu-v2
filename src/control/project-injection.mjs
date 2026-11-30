@@ -38,15 +38,16 @@ function pluginEnabled(store, repository, plugin) {
 }
 
 function remoteItems(snapshot) {
-  return [...remoteChecks].map(([name, id]) => {
+  return [...remoteChecks].flatMap(([name, id]) => {
     const check = snapshot?.checks.find(value => value.name === name);
+    if (id === 'dependency-ci' && check?.status === 'unconfigured') return [];
     const status = check?.injectionStatus ?? {
       pass: 'pass', failed: 'drifted', stale: 'drifted', blocked: 'conflict', unconfigured: 'missing',
     }[check?.status] ?? 'unknown';
-    return entry(id, 'remote', status, check?.detail ?? '当前阶段暂无接入或 CI 证据', {
+    return [entry(id, 'remote', status, check?.detail ?? '当前阶段暂无接入或 CI 证据', {
       evidence: check?.evidence,
       repair: '通过项目接入和 GitHub PR 核对配置与 CI',
-    });
+    })];
   });
 }
 

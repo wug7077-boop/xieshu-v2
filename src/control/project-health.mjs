@@ -106,9 +106,21 @@ async function recentCi(project, request) {
   const {repository, baseBranch, workflow, job} = project.profile;
   const {workflow_runs: runs} = await request(repository, 'actions/workflows/' + encodeURIComponent(workflow) +
     '/runs?event=pull_request&per_page=20');
-  const latest = runs?.find(run => run.event === 'pull_request' && sha.test(run.head_sha) &&
-    run.head_repository?.full_name?.toLowerCase() === repository.toLowerCase() &&
-    run.pull_requests?.some(pull => pull.base.ref === baseBranch));
+  const sameRepo = name => name?.toLowerCase() === repository.toLowerCase();
+  let latest;
+  for (const run of runs ?? []) {
+    if (run.event !== 'pull_request' || !sha.test(run.head_sha) || !sameRepo(run.head_repository?.full_name)) continue;
+    if (run.pull_requests?.length) {
+      if (!run.pull_requests.some(pull => pull.base?.ref === baseBranch)) continue;
+    } else {
+      const pulls = await request(repository, 'commits/' + run.head_sha + '/pulls');
+      const matches = pulls.filter(pull => sameRepo(pull.base?.repo?.full_name) && sameRepo(pull.head?.repo?.full_name) &&
+        pull.head.sha === run.head_sha && pull.head.ref === run.head_branch);
+      if (matches.length !== 1 || matches[0].base.ref !== baseBranch) continue;
+    }
+    latest = run;
+    break;
+  }
   if (!latest) return item('项目 CI', 'unknown', '最近 20 条运行中未找到同仓目标分支的 PR 检查');
   const evidence = {url: latest.html_url, updatedAt: latest.updated_at, sha: latest.head_sha, conclusion: latest.conclusion};
   if (latest.status !== 'completed') return item('项目 CI', 'pending', '最近一条 PR 的 CI 尚未完成', evidence);
