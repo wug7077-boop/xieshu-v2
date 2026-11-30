@@ -100,7 +100,7 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 }
 
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
-export function communicationService(store, { now = () => new Date().toISOString(), storePath, run, observer } = {}) {
+export function communicationService(store, { now = () => new Date().toISOString(), storePath, run, observer, readMerge } = {}) {
   const channel = () => operatorInteractionChannel(store);
 
   function registered(repository) {
@@ -352,6 +352,19 @@ export function communicationService(store, { now = () => new Date().toISOString
       });
     },
 
+    async refreshMergedDelivery(threadId, actor) {
+      const thread = threadFor(threadId);
+      readAs(thread, actor);
+      if (!readMerge || !thread.issue || thread.mergedDelivery) return;
+      const mergedDelivery = await readMerge(store, thread);
+      if (mergedDelivery) store.transaction(() => {
+        const current = threadFor(threadId);
+        if (current.sessionId === thread.sessionId && !current.mergedDelivery) {
+          store.putCommunicationThread({...current, mergedDelivery});
+        }
+      });
+    },
+
     view(threadId, actor) {
       const thread = threadFor(threadId);
       readAs(thread, actor);
@@ -495,6 +508,9 @@ export function communicationService(store, { now = () => new Date().toISOString
         }
         const repeated = replay(thread, actor, operationKey, 'message.recorded', content);
         if (repeated) return repeated;
+        if (actor.role === 'user' && thread.mergedDelivery) {
+          throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
+        }
         const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
         if (actor.role === 'user') userEntry(thread, store.communicationEvents(threadId), actor);
         if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
