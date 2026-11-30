@@ -338,6 +338,7 @@ test('recent candidate failure is visible while incompatible merge configuration
   const repo = {full_name: profile.repository, id: 17, permissions: {push: true}, allow_merge_commit: true};
   const branch = {name: 'main', protected: true};
   let rules = [];
+  let associatedPulls;
   async function request(repository, endpoint) {
     if (!endpoint) return repo;
     if (endpoint === 'branches/main') return branch;
@@ -345,6 +346,11 @@ test('recent candidate failure is visible while incompatible merge configuration
     if (endpoint === 'branches/main/protection') throw request404();
     if (endpoint.startsWith('actions/runs?')) return {workflow_runs: []};
     if (endpoint.startsWith('issues?') || endpoint.startsWith('pulls?')) return [];
+    if (endpoint.startsWith('actions/workflows/ci.yml/runs?') && associatedPulls) {
+      const {workflow_runs} = await f.request(repository, endpoint);
+      return {workflow_runs: [{...workflow_runs[0], pull_requests: []}]};
+    }
+    if (endpoint === 'commits/' + candidate + '/pulls') return associatedPulls;
     if (endpoint === 'actions/runs/223/attempts/2/jobs') {
       return {jobs: [{name: profile.job, head_sha: candidate, conclusion: 'failure'}]};
     }
@@ -356,6 +362,13 @@ test('recent candidate failure is visible while incompatible merge configuration
   const healthy = await inspect();
   assert.equal(healthy.checks.find(check => check.name === '项目 CI').status, 'failed');
   assert.equal(healthy.checks.some(isReadinessBlocker), false);
+  const pull = await f.request(profile.repository, 'pulls/4');
+  associatedPulls = [{...pull, head: {...pull.head, sha}}];
+  assert.equal((await inspect()).checks.find(check => check.name === '项目 CI').status, 'unknown');
+  associatedPulls = [pull];
+  assert.equal((await inspect()).checks.find(check => check.name === '项目 CI').status, 'failed');
+  associatedPulls = [pull, {...pull, number: 5, base: {...pull.base, ref: 'other'}}];
+  assert.equal((await inspect()).checks.find(check => check.name === '项目 CI').status, 'unknown');
   rules = [{type: 'required_linear_history'}];
   const blocked = await inspect();
   assert.match(blocked.checks.find(isReadinessBlocker).detail, /线性历史/);
