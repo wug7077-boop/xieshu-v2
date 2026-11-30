@@ -14,6 +14,7 @@ import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
+import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
 import { investigationWakes } from './investigation-wake.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
@@ -100,7 +101,7 @@ async function serve(values) {
   const observer = issueObserver(store);
   let listening;
   try {
-    listening = await listenCommunication(communicationService(store, {storePath, observer}),
+    listening = await listenCommunication(communicationService(store, {storePath, observer, readMerge: readIssueMerge}),
       {port, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
   } catch (error) {
     await observer.close();

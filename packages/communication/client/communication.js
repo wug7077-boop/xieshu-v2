@@ -273,7 +273,7 @@ function renderDraft(event, current) {
     for (const item of draft.items.filter(row => row.status === status)) {
       const row = element('li', 'draft-item');
       row.append(element('span', '', item.id + ' · ' + item.text));
-      if (current && service?.entry === 'workbench') {
+      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery) {
         const change = element('button', 'btn', '提议修改');
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
@@ -411,8 +411,13 @@ function renderThread() {
   byId('thread-title').textContent = subjectOf(thread);
   byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
     ' · 最近更新 ' + timeOf(thread.updatedAt);
+  if (thread.mergedDelivery) {
+    byId('thread-meta').append(' · 已合并 · ', deliveryLink({
+      kind: 'merge', url: 'https://github.com/' + thread.repository + '/commit/' + thread.mergedDelivery.mergeSha,
+    }));
+  }
   // 审批卡失效或等待原因变化时可以没有新事件。
-  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, service?.channel, service?.entry,
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, thread.mergedDelivery, service?.channel, service?.entry,
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
   rendered = signature;
@@ -441,10 +446,13 @@ function renderService() {
   const on = service?.channel === 'workbench';
   // 管控已开启而本事项尚未定稿：留言和答复仍由任务主 Agent 会话受理，调查审批卡照常办理。
   const beforeFinal = on && service?.entry === 'main-agent';
+  const merged = view?.thread.mergedDelivery;
   channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
   channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
-  channelNotice.hidden = on && !beforeFinal;
-  channelNotice.textContent = !service
+  channelNotice.hidden = !merged && on && !beforeFinal;
+  channelNotice.textContent = merged
+    ? '本事项已合并，历史仍可查看，留言已关闭。'
+    : !service
     ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
     : beforeFinal
       ? '本事项尚未定稿：留言和答复先由任务主 Agent 会话受理，定稿后在这里继续。调查审批卡照常办理。'
@@ -454,7 +462,8 @@ function renderService() {
 
 // 留言只在本事项由工作台受理且已选中事项时可用；提交期间保持锁定。
 function renderComposer() {
-  const disabled = sendingMessage || service?.entry !== 'workbench' || view?.thread.threadId !== threadId;
+  const disabled = sendingMessage || service?.entry !== 'workbench' ||
+    view?.thread.threadId !== threadId || Boolean(view?.thread.mergedDelivery);
   messageText.disabled = sendButton.disabled = disabled;
   cancelProposal.disabled = sendingMessage;
   byId('draft-proposal').hidden = !proposal;

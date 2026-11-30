@@ -168,7 +168,9 @@ export function createCommunicationServer(service, { delegations, continuation }
       if (sub === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, []);
-        return send(200, await service.view(threadId, actorFor(grant,undefined,'read')));
+        const actor = actorFor(grant, undefined, 'read');
+        await service.refreshMergedDelivery?.(threadId, actor);
+        return send(200, await service.view(threadId, actor));
       }
       if (sub === 'events' && requestId === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');
@@ -223,8 +225,11 @@ export function createCommunicationServer(service, { delegations, continuation }
       if (expected !== method) throw methodNotAllowed(expected);
       const actor = actorFor(grant,entry,action);
       const body = await readJson(req);
-      if (action === 'messages') return send(200, await service.message(threadId, body, actor,
-        {observerReceipt: req.headers['x-xieshu-observer-receipt']}));
+      if (action === 'messages') {
+        if (actor.role === 'user') await service.refreshMergedDelivery?.(threadId, actor);
+        return send(200, await service.message(threadId, body, actor,
+          {observerReceipt: req.headers['x-xieshu-observer-receipt']}));
+      }
       if (action === 'input-requests') return send(200, await service.request(threadId, body, actor));
       if (action === 'answer') return send(200, await service.answer(threadId, requestId, body, actor));
       if (action === 'close') return send(200, await service.close(threadId, requestId, body, actor));

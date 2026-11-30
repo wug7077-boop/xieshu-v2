@@ -51,6 +51,31 @@ function approval(decisionId, revision) {
     source: { type: 'test' }, decidedAt: '2026-11-28T00:00:00.000Z' };
 }
 
+test('verified merge closes new user messages and preserves prior receipts and history', async t => {
+  const { service, store, finalized } = await fixture(t);
+  const {threadId} = await service.bind({repository: REPO, issue: 33, session: SESSION_A});
+  finalized(threadId);
+  const old = {operationKey: 'start', text: '请开工'};
+  const first = service.message(threadId, old, workbench());
+  service.message(threadId, {operationKey: 'unverified-result', text: '交付结果',
+    delivery: {receipts: [{kind: 'merge', url: 'https://github.com/acme/demo/commit/' + 'a'.repeat(40)}]}}, agent(SESSION_A));
+  assert.equal(service.view(threadId, workbench()).thread.mergedDelivery, undefined);
+
+  const merged = {pr: 34, sha: 'b'.repeat(40), mergeSha: 'c'.repeat(40)};
+  const verifying = communicationService(store, {readMerge: async () => merged});
+  await verifying.refreshMergedDelivery(threadId, workbench());
+  const reopenedService = communicationService(store);
+  const view = reopenedService.view(threadId, workbench());
+  assert.deepEqual(view.thread.mergedDelivery, merged);
+  assert.equal(view.events.length, 2);
+  assert.throws(() => reopenedService.message(threadId, {operationKey: 'new', text: '新留言'}, workbench()),
+    {status: 409, code: 'delivery-merged'});
+  assert.throws(() => reopenedService.message(threadId, {operationKey: 'another', text: '原会话留言'}, mainAgent()),
+    {status: 409, code: 'delivery-merged'});
+  assert.deepEqual(reopenedService.message(threadId, old, workbench()), {...first, duplicate: true});
+  assert.equal(reopenedService.view(threadId, workbench()).events.length, 2);
+});
+
 test('binds an issue and its delivery task to one thread and keeps one subject per main session', async t => {
   const { service, store, filename } = await fixture(t);
   assert.deepEqual(await service.bind({ repository: REPO.toUpperCase(), issue: 7, session: SESSION_A.toUpperCase() }), {
