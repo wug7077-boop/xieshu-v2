@@ -307,12 +307,16 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return {project: requireProject(repository), outstanding};
   }
 
-  async function verify(repository, pr, sha) {
+  async function verify(repository, pr, sha, {workflowBlob} = {}) {
     const project = requireProject(repository);
     if (!['installing', 'active', 'paused'].includes(project.state)) fail('当前项目阶段不能接入');
-    const {report, observed} = await inspectWiring(project, request);
+    if (workflowBlob !== undefined && (!project.evidence || !/^[a-f0-9]{40}$/.test(workflowBlob))) {
+      fail('重新固定 workflow 需要已验收的项目和目标文件的完整 Git blob SHA');
+    }
+    const expected = workflowBlob === undefined ? project : {...project, workflowBlob};
+    const {report, observed} = await inspectWiring(expected, request);
     if (report.status !== 'pass') fail(report.detail);
-    if (project.workflowChange && observed.file.text !== project.workflowChange.after) fail('目标分支 CI 与已确认的计划不同');
+    if (!project.evidence && project.workflowChange && observed.file.text !== project.workflowChange.after) fail('目标分支 CI 与已确认的计划不同');
     const changes = [project.workflowChange, project.profileChange].filter(change => change?.before === null);
     const receipts = await Promise.all(changes.map(change => readChange(change, project.onboardPlan, request)));
     if (receipts.some(receipt => receipt?.state !== 'merged')) fail('引导 PR 尚未由维护者合入');
@@ -330,7 +334,9 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     }
     return store.transaction(() => {
       const row = requireProject(repository);
-      if (row.onboardPlan !== project.onboardPlan || row.state !== project.state) fail('核对期间项目状态已变化');
+      if (row.onboardPlan !== project.onboardPlan || row.state !== project.state || row.workflowBlob !== project.workflowBlob) {
+        fail('核对期间项目状态或固定的 workflow 已变化');
+      }
       const next = {...row, state: 'active', receipts, evidence: {...evidence, verifiedAt: snapshot.checkedAt}, health: snapshot,
         workflowBlob: observed.file.sha};
       store.put(next);

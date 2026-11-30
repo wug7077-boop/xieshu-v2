@@ -4,12 +4,12 @@
 // The fixture never contacts GitHub. The real local remote provides ref and merge evidence.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
 const fixture = JSON.parse(readFileSync(process.env.SLICE_PR_CONFIG, 'utf8'));
 const { repository, issue, remote, ledger, pullsPath, numbers } = fixture;
-const runsPath = path.join(pullsPath, 'runs.json');
+const runsPath = path.join(pullsPath, 'runs');
 const prefix = 'repos/' + repository + '/';
 const args = process.argv.slice(2);
 const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
@@ -39,11 +39,15 @@ function record(action, pull) {
   Object.assign(details, {action, pr: pull?.number, branch: pull?.head.ref, sha: pull?.head.sha,
     mergeSha: pull?.merge_commit_sha || undefined});
 }
-function readRuns() {
-  try { return JSON.parse(readFileSync(runsPath, 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+function runPath(id) { return path.join(runsPath, String(id) + '.json'); }
+function readRun(id) {
+  try { return JSON.parse(readFileSync(runPath(id), 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
-function saveRuns(runs) { writeJson(runsPath, runs); }
+function saveRun(run) {
+  mkdirSync(runsPath, {recursive:true});
+  writeJson(runPath(run.id), run);
+}
 function testedSnapshot(baseSha, headSha) {
   const tree = git('merge-tree', '--write-tree', baseSha, headSha).split('\n')[0];
   return git('-c','user.name=Fixture GitHub','-c','user.email=fixture@example.invalid',
@@ -55,9 +59,8 @@ function makeAttempt(pull, id, attempt, status = 'success') {
   return {id, attempt, baseSha, testedSha, status, headSha:pull.head.sha};
 }
 function ensureRun(pull) {
-  const runs = readRuns();
   const id = (fixture.failedSha && pull.number === numbers['trial/slice-B'] && pull.head.sha !== fixture.failedSha ? 200 : 100) + pull.number;
-  let run = runs[id];
+  let run = readRun(id);
   if (!run || run.head_sha !== pull.head.sha) {
     const fixed = fixture.failedSha && pull.number === numbers['trial/slice-B'] && pull.head.sha !== fixture.failedSha;
     const initialStatus = pull.head.sha === fixture.failedSha ? 'failure' : 'success';
@@ -68,13 +71,12 @@ function ensureRun(pull) {
         base:{sha:pull.base.sha,ref:pull.base.ref,repo:{full_name:repository}}}],
       status:'completed', conclusion:initialStatus,
       attempts:[makeAttempt(pull,id,1,initialStatus)]};
-    runs[id] = run;
-    saveRuns(runs);
+    saveRun(run);
   }
   return run;
 }
 function runAttempt(id, attempt) {
-  const run = readRuns()[id];
+  const run = readRun(id);
   return run?.attempts.find(row => row.attempt === attempt);
 }
 function publish(output) {
@@ -144,37 +146,37 @@ try {
     }]});
   } else if (method === 'GET' && /^\/actions\/runs\/\d+$/.test(route)) {
     const id = Number(route.split('/')[3]);
-    const run = readRuns()[id];
+    const run = readRun(id);
     assert.ok(run);
     const latest = run.attempts.at(-1);
     publish({...run, run_attempt:latest.attempt, head_sha:latest.headSha,
       status:'completed', conclusion:latest.status});
   } else if (method === 'POST' && /^\/actions\/runs\/\d+\/rerun$/.test(route)) {
     const id = Number(route.split('/')[3]);
-    const runs = readRuns();
-    const run = runs[id];
+    const run = readRun(id);
     assert.ok(run);
     const latest = run.attempts.at(-1);
+    assert.equal(latest.attempt, 1, 'the fixture refuses a duplicate rerun request');
     const pull = readPull(run.pull_requests[0].number);
     assert.ok(pull && pull.head.sha === run.head_sha);
     const next = makeAttempt(pull,id,latest.attempt + 1,'success');
     run.attempts.push(next);
     run.conclusion = next.status;
     run.run_attempt = next.attempt;
-    saveRuns(runs);
+    saveRun(run);
     Object.assign(details,{action:'rerun-check',pr:pull.number,branch:pull.head.ref,sha:pull.head.sha,
       attempt:next.attempt,baseSha:next.baseSha,testedSha:next.testedSha});
     publish({run_id:id,run_attempt:next.attempt});
   } else if (method === 'GET' && /^\/actions\/runs\/\d+\/artifacts$/.test(route)) {
     const id = Number(route.split('/')[3]);
-    const run = readRuns()[id];
+    const run = readRun(id);
     const attempt = runAttempt(id,run?.attempts.at(-1).attempt);
     assert.ok(run && attempt);
     publish({artifacts:[{name:`delivery-verification-${id}-${attempt.attempt}-${attempt.headSha}-${attempt.baseSha}-${attempt.testedSha}`, expired:false}]});
   } else if (method === 'GET' && /^\/actions\/runs\/\d+\/attempts\/\d+\/jobs$/.test(route)) {
     const [, , , idText, , attemptText] = route.split('/');
     const id = Number(idText), attempt = Number(attemptText);
-    const run = readRuns()[id], result = runAttempt(id,attempt);
+    const run = readRun(id), result = runAttempt(id,attempt);
     assert.ok(run && result);
     publish({jobs:[{name:'test', conclusion:result.status, head_sha:result.headSha}]});
   } else if (method === 'GET' && /^\/commits\/[^/]+\/pulls$/.test(route)) {

@@ -11,7 +11,7 @@ export async function exerciseManualVerification(client, address) {
   const input = {repository: 'example/repo', workflowId: 'manual-required-verification',
     branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-fixture'};
   const baseline = {repository: input.repository, pr: 19, runId: 73, attempt: 1, headSha: head, baseSha: first,
-    testedSha: 'c'.repeat(40), headBranch: input.branch, baseBranch: input.baseBranch, workflow: 'ci.yml', jobName: 'test'};
+    testedSha: 'c'.repeat(40), headBranch: input.branch, baseBranch: input.baseBranch, workflow: 'ci.yml', workflowId: 91, jobName: 'test'};
   const approval = {repository: input.repository, pr: 19, sha: head, decisionId: 'manual-decision'};
   const sequence = [];
   const connection = await NativeConnection.connect({address});
@@ -19,7 +19,7 @@ export async function exerciseManualVerification(client, address) {
     const worker = await Worker.create({connection, taskQueue: 'xieshu-v2-pilot',
       workflowsPath: fileURLToPath(new URL('../../src/engine/workflow.ts', import.meta.url)), activities: {
         publishCandidate: (task, sha) => ({pr: 19, head: sha}),
-        inspectCandidate: (task, shaPr, sha) => sha === first ? {status: 'failed', head: first} :
+        inspectCandidate: (_task, _pr, sha) => sha === first ? {status: 'failed', head: first} :
           {status: 'passed', head, verification: baseline},
         requestVerificationRerun(task, decision, pr, sha, verification) {
           assert.equal(task.verifyForMerge, true);

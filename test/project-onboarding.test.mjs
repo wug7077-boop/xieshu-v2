@@ -446,3 +446,24 @@ test('offboarding retains a file edited after the cleanup plan was generated', a
   assert.deepEqual(result.retained, [{repository:profile.repository, path:workflowFile,
     sha:'human-edit', reason:'changed-after-plan'}]);
 });
+
+test('已有项目只在显式核对新 workflow blob 与当前真实 PR 回执后更新登记', async t => {
+  const f = await fixture(t, {workflow: null});
+  const plan = await f.service.planOnboard(profile, {nodeVersion: '24'});
+  await f.service.apply(plan.id);
+  const fresh = 'e'.repeat(40);
+  f.files.set(workflowFile, file('initial-ci', plan.workflowChange.after));
+  for (const receipt of f.pulls.values()) receipt.state = 'merged';
+  await assert.rejects(f.service.verify(profile.repository, 4, candidate, {workflowBlob: fresh}), /已验收的项目/);
+  await f.service.verify(profile.repository, 4, candidate);
+  f.files.set(workflowFile, file(fresh, plan.workflowChange.after + '# approved revision\n'));
+  const verify = blob => f.service.verify(profile.repository, 4, candidate, {workflowBlob: blob});
+  await assert.rejects(verify(undefined), /内容已变化/);
+  await assert.rejects(verify('a'.repeat(40)), /内容已变化/);
+  f.remote.noReceipt = true;
+  await assert.rejects(verify(fresh), /验证回执/);
+  assert.equal(f.store.get(profile.repository).workflowBlob, 'initial-ci');
+  f.remote.noReceipt = false;
+  assert.equal((await verify(fresh)).workflowBlob, fresh);
+  assert.equal((await verify(undefined)).workflowBlob, fresh);
+});

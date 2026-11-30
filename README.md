@@ -41,7 +41,7 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 
 运行摘要和 artifact 记录所测版本、所选套件和结果。重测时 CI 显式检出此刻的 PR 合并快照，保留已批准的候选，允许目标分支在首验后前进。如果目标在重测后再次前进，过期结果会阻止合入，需要按当前版本重新验证。新的真实任务使用此流程，已启动的旧 Run 按登记时的行为续办。按验收项从实际入口取证的要求见[任务卡](docs/agents/task-card.md#候选逐项验收)。
 
-托管端部署时，控制端凭据需有当前仓库 Actions 写权限。已有自定义 CI 的仓库应让指定 job 在测试成功后上传回执，再用一条真实开放 PR 运行 `npm run project -- verify <仓库> <PR> <完整候选 SHA>` 核实并固定新 workflow。回执名称为 `delivery-verification-<run_id>-<run_attempt>-<候选SHA>-<目标SHA>-<实际检出SHA>`，目标与实测 SHA 来自本次实际检出的合并快照。PR 合并快照的两个父提交依次为目标和候选；重跑应显式检出当前 `refs/pull/<PR>/merge` 并执行项目完整测试。协枢生成的 Node 接入模板自带此步骤。[本仓工作流](.github/workflows/check.yml)
+托管端部署时，控制端凭据需有当前仓库 Actions 写权限。已有自定义 CI 的仓库应让指定 job 在测试成功后上传回执，维护者审核并合入 CI 后，从 `doctor` 的接入检查取得目标文件的 `workflowBlob`，用真实开放 PR 运行 `npm run project -- verify <仓库> <PR> <完整候选 SHA> --workflow-blob <已审核的 blob SHA>`。相同版本的 workflow 和该 PR 的回执均通过核对后才会更新登记。首次接入使用原 `verify` 命令。回执名称为 `delivery-verification-<run_id>-<run_attempt>-<候选SHA>-<目标SHA>-<实际检出SHA>`，目标与实测 SHA 来自本次实际检出的合并快照。PR 合并快照的两个父提交依次为目标和候选；重跑应显式检出当前 `refs/pull/<PR>/merge` 并执行项目完整测试。协枢生成的 Node 接入模板自带此步骤。[本仓工作流](.github/workflows/check.yml)
 
 GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后一次回读之后的并发主线更新，目标分支需要把指定检查设为必需，并要求分支更新到最新。使用合并队列的仓库由队列办理合入。[GitHub 分支保护](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) · [GitHub 合并队列](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
 

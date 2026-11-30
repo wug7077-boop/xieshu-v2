@@ -2,7 +2,7 @@ import {ActivityFailure, ApplicationFailure, TimeoutFailure} from '@temporalio/w
 
 export type VerificationIdentity = {
   repository: string; pr: number; runId: number; attempt: number; headSha: string; baseSha: string;
-  headBranch: string; baseBranch: string; workflow: string; jobName: string; testedSha?: string;
+  headBranch: string; baseBranch: string; workflow: string; jobName: string; testedSha: string; workflowId: number;
 };
 export type Inspection = { verification?: VerificationIdentity; status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
 
@@ -17,7 +17,7 @@ export function passedNextAttempt(check: Inspection, baseline: VerificationIdent
   return check.status === 'passed' && check.head === baseline.headSha && !!proof &&
     proof.runId === baseline.runId && proof.attempt === baseline.attempt + 1 &&
     proof.headSha === baseline.headSha && proof.repository === baseline.repository && proof.pr === baseline.pr &&
-    proof.workflow === baseline.workflow && proof.jobName === baseline.jobName &&
+    proof.workflowId === baseline.workflowId && proof.workflow === baseline.workflow && proof.jobName === baseline.jobName &&
     proof.baseBranch === baseline.baseBranch && proof.headBranch === baseline.headBranch &&
-    /^[a-f0-9]{40}$/.test(proof.baseSha);
+    /^[a-f0-9]{40}$/.test(proof.baseSha) && /^[a-f0-9]{40}$/.test(proof.testedSha);
 }

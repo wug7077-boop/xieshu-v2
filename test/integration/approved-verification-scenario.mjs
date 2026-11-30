@@ -52,7 +52,8 @@ export async function createVerificationScenario(workflowId, terminal) {
     headBranch: fixture.input.branch, baseBranch: fixture.input.baseBranch,
     workflow: 'pilot.yml', jobName: 'candidate-test',
   };
-  const state = { fixture, terminal, baseline, requestCalls: [], rerunWrites: [], inspectCalls: [], released: false };
+  const state = { fixture, terminal, baseline, requestCalls: [], rerunWrites: [], inspectCalls: [], released: false,
+    observedRerun: null };
   state.requestVerificationRerun = async (input, approval, pr, sha, verification) => {
     assert.equal(input.verifyForMerge, true);
     assert.deepEqual(approval, fixture.approval);
@@ -76,10 +77,12 @@ export async function createVerificationScenario(workflowId, terminal) {
     if (terminal === 'stale') return { status: 'stale', head: fixture.candidateSha, verification: proof,
       summary: 'target branch advanced before merge' };
     if (terminal === 'uncertain') {
+      state.observedRerun = proof;
       return {status: 'passed', head: fixture.candidateSha,
         verification: {...proof, baseSha: fixture.input.baseSha, testedSha: 'e'.repeat(40)},
         checkUrl: `https://ci.example.invalid/${workflowId}/merge`};
     }
+    if (terminal === 'passed') state.observedRerun = proof;
     return { status: terminal === 'failed' ? 'failed' : 'passed', head: fixture.candidateSha, verification: proof,
       checkUrl: `https://ci.example.invalid/${workflowId}/merge` };
   };
@@ -130,6 +133,10 @@ export async function exerciseVerificationRerun(workflowId, terminal, capture, s
   }
   assert.equal(state.requestCalls.length, 1, 'never resend an uncertain or accepted rerun request');
   assert.deepEqual(state.rerunWrites, [{runId: state.baseline.runId, count: 1}], 'the rerun POST is never sent twice');
+  if (terminal === 'uncertain') {
+    assert.equal(state.observedRerun.runId, state.baseline.runId, 'recover by inspecting the same run');
+    assert.equal(state.observedRerun.attempt, state.baseline.attempt + 1, 'the run has exactly the next attempt');
+  }
   assert.ok(state.inspectCalls.length >= 1);
   for (const call of state.inspectCalls) assert.deepEqual(call.verification, state.baseline);
 }

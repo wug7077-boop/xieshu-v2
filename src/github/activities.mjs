@@ -594,7 +594,8 @@ async function verifyRunBinding(input, context, pr, sha, verification) {
     run.head_repository?.full_name === context.repository && run.head_branch === context.branch &&
     run.event === 'pull_request' && run.workflow_id === verification.workflowId, '验证运行与候选不匹配');
   const pull = await readPull(pr, input, context);
-  check(pull.head.sha === sha && pull.head.ref === verification.headBranch && pull.base.ref === verification.baseBranch,
+  check(pull.state === 'open' && !pull.merged && pull.head.sha === sha &&
+    pull.head.ref === verification.headBranch && pull.base.ref === verification.baseBranch,
     '验证运行对应的 PR 已变化');
   return run;
 }
