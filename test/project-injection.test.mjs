@@ -79,6 +79,7 @@ async function fixture(t) {
   const snapshot = {checks: [
     {name: '项目接入', status: 'pass', detail: 'fixture onboarded'},
     {name: '项目 CI', status: 'failed', detail: 'fixture job failed'},
+    {name: '项目依赖', status: 'unconfigured', detail: 'optional workflow unconfigured'},
   ]};
   const config = {filename, home, run, env, snapshot};
   const injection = (action, {user = false, ...options} = {}) =>
@@ -105,6 +106,7 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual(await readFile(filename), before, 'status and plan are read-only');
   assert.deepEqual(plan.items.map(({change, skipReason, ...state}) => state), status.items);
   assert.equal(item(status, 'ci').status, 'drifted');
+  assert.equal(item(status, 'dependency-ci'), undefined);
   // 项目级 Git 钩子是一条仓级条目：不再有工作树私有配置，也不按工作树逐条列出。
   // 插件开关条目排在项目级 Git 钩子之前：同一次 apply 先启用开关，再安装钩子。
   assert.match(plan.items.map(row => row.id).join(' '), /agent-stop-guard git-hooks user-clarification-hook-claude/);
