@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { HOST_PERMISSIONS_MODE, HOST_PERMISSIONS_NOTICE } from '../domain/clarification-draft.mjs';
 import { COMMUNICATION_SCHEMA_VERSION, validThreadId } from '../domain/communication.mjs';
 
 // 调查决定在任务对话里的事件：preview 生成一张审批卡，批准、派发和结果沿同一决定追加回执。
@@ -53,9 +54,12 @@ export function recordInvestigationPreview(store, decision) {
   if (existing) return existing;
   const {decisionId, revision, binding} = decision;
   const {identity, path, head} = binding.target;
+  const {executionMode, objective, permissions, questions} = binding.scope;
   append(store, thread.threadId, 'investigation.previewed', operationKey, {role: 'agent', session: thread.sessionId}, {investigation: {
-    decisionId, revision, topic: binding.topic, objective: binding.scope.objective, permissions: binding.scope.permissions,
-    questions: binding.scope.questions, target: {identity, path, head}, codeBase: binding.codeBase, draft: binding.draft,
+    decisionId, revision, topic: binding.topic, objective, permissions, questions,
+    ...(executionMode !== undefined && {executionMode}),
+    ...(executionMode === HOST_PERMISSIONS_MODE && {executionNotice: HOST_PERMISSIONS_NOTICE}),
+    target: {identity, path, head}, codeBase: binding.codeBase, draft: binding.draft,
   }});
   return store.communicationOperation(thread.threadId, operationKey);
 }
@@ -64,10 +68,12 @@ export function recordInvestigationApproval(store, decision, actor) {
   const thread = linked(store, decision);
   if (!thread) return;
   const {decisionId, revision, source, decidedAt, binding} = decision;
+  const {executionMode} = binding.scope;
   const events = store.communicationEvents(thread.threadId);
   if (events.some(event => event.investigationApproval?.decisionId === decisionId)) return;
   append(store, thread.threadId, 'investigation.approved', 'investigation-approved-' + decisionId, actor, {investigationApproval: {
     decisionId, revision, topic: binding.topic, previewSequence: previewOf(events, decisionId), source, decidedAt,
+    ...(executionMode !== undefined && {executionMode}),
   }});
 }
 

@@ -2,6 +2,11 @@ const list = value => Array.isArray(value) ? value : [];
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const itemId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+export const HOST_PERMISSIONS_MODE = 'host-permissions';
+export const HOST_PERMISSIONS_NOTICE = '使用 Worker 在当前宿主上的现有权限，可能读写工作树及共享状态、读取宿主凭据、访问本机或外部服务。按本次批准的范围执行。';
+const validInvestigationMode = mode => mode === undefined || mode === 'read-only' || mode === HOST_PERMISSIONS_MODE;
+const invalidInvestigationMode = `investigation.executionMode 必须为 read-only 或 ${HOST_PERMISSIONS_MODE}`;
+
 export const DEFAULT_GRILLING_GUIDE = `## A 阶段 grilling 会话指引
 
 按设计树分轮访谈：把前提已明确的问题放在同一轮，依赖未决答案的问题留到后续轮。每个问题给出建议，并写成用户回答“是”即可接受建议的形式。清晰输入直接整理回读；说法冲突时说明差异与影响，提出区分性追问和建议。用例子与反例核对理解，仓库可查事实由 Agent 查证。
@@ -20,7 +25,7 @@ export const DEFAULT_GRILLING_GUIDE = `## A 阶段 grilling 会话指引
 
 // Draft shape: {title, context, goal, boundaries, examples, items, investigation, recordingMode}.
 // Each item: {id, status, kind, scopeAffecting, text, branches?, userDecision?}.
-// Investigation: {objective, permissions: string[], questions: string[]}.
+// Investigation: {objective, permissions: string[], questions: string[], executionMode?}.
 export function createClarificationDraft(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('草稿必须是对象');
   const string = (value, path, fallback = '') => {
@@ -36,6 +41,8 @@ export function createClarificationDraft(input = {}) {
   if (input.investigation !== undefined && (!input.investigation || typeof input.investigation !== 'object' || Array.isArray(input.investigation))) {
     throw new TypeError('investigation 必须是对象');
   }
+  const executionMode = input.investigation?.executionMode;
+  if (!validInvestigationMode(executionMode)) throw new TypeError(invalidInvestigationMode);
   const items = input.items === undefined ? [] : input.items;
   if (!Array.isArray(items)) throw new TypeError('items 必须是数组');
   const ids = new Set();
@@ -84,6 +91,7 @@ export function createClarificationDraft(input = {}) {
       objective: string(input.investigation?.objective, 'investigation.objective'),
       permissions: strings(input.investigation?.permissions, 'investigation.permissions'),
       questions: strings(input.investigation?.questions, 'investigation.questions'),
+      ...(executionMode !== undefined && {executionMode}),
     },
     recordingMode,
   };
@@ -101,6 +109,7 @@ export function validateInvestigationScope(draft) {
   if (!Array.isArray(draft?.items)) block('items', '澄清条目必须是列表');
 
   const investigation = draft?.investigation;
+  if (!validInvestigationMode(investigation?.executionMode)) block('investigation.executionMode', invalidInvestigationMode);
   if (!text(investigation?.objective)) block('investigation.objective', '调查目标必须明确');
   if (!Array.isArray(investigation?.permissions) || !investigation.permissions.length
     || investigation.permissions.some(permission => !text(permission))) {
@@ -161,6 +170,7 @@ export function extractOpenQuestions(draft) {
 }
 
 export function formatClarificationDraft(draft) {
+  const executionMode = draft?.investigation?.executionMode;
   const lines = [
     '# ' + (draft?.title || '（未命名草稿）'),
     '',
@@ -188,6 +198,8 @@ export function formatClarificationDraft(draft) {
     ]) : ['- （暂无）']),
     '## 调查简报草稿',
     '- 目标：' + (draft?.investigation?.objective || '（待明确）'),
+    ...(executionMode === 'read-only' ? ['- 执行方式为只读。'] : []),
+    ...(executionMode === HOST_PERMISSIONS_MODE ? ['- 执行方式为宿主权限实跑。' + HOST_PERMISSIONS_NOTICE] : []),
     '- 权限：' + (list(draft?.investigation?.permissions).join('；') || '（待明确）'),
     '- 待查问题：',
     ...(list(draft?.investigation?.questions).length ? list(draft.investigation.questions).map(question => '- ' + question) : ['- （待明确）']),

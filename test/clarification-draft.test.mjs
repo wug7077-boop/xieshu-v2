@@ -18,6 +18,18 @@ const investigation = {
 
 const readback = {context: '旧接口迁移场景', goal: '完成旧接口迁移', boundaries: ['仅核对仓库内调用'], examples: ['有调用时由用户决定是否扩大范围']};
 
+test('宿主权限实跑在草稿中显式回读，旧草稿和无效模式不扩大权限', () => {
+  const input = {title: '需求澄清', ...readback, investigation};
+  const legacy = createClarificationDraft(input);
+  assert.deepEqual(legacy.investigation, investigation);
+  const host = createClarificationDraft({...input, investigation: {...investigation, executionMode: 'host-permissions'}});
+  assert.equal(host.investigation.executionMode, 'host-permissions');
+  assert.equal(validateInvestigationScope(host).allowed, true);
+  assert.match(formatClarificationDraft(host), /执行方式为宿主权限实跑.*工作树及共享状态.*凭据.*本机或外部服务/);
+  assert.throws(() => createClarificationDraft({...input, investigation: {...investigation, executionMode: 'other'}}),
+    /investigation\.executionMode/);
+});
+
 test('默认会话指引携带 grilling 的分轮提问、依赖、建议、冲突追问及整版回读规则', () => {
   assert.match(DEFAULT_GRILLING_GUIDE, /设计树分轮/);
   assert.match(DEFAULT_GRILLING_GUIDE, /依赖未决答案/);

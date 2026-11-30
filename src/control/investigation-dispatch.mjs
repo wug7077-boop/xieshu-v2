@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun, observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
+import { HOST_PERMISSIONS_MODE } from '../domain/clarification-draft.mjs';
 import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
 import { recordInvestigationDispatch } from './investigation-events.mjs';
@@ -9,6 +10,9 @@ import { recordInvestigationDispatch } from './investigation-events.mjs';
 function freezeIntent(decision) {
   const {decisionId, binding: {repository, topic, draft, codeBase, scope, userDecisions, target, agent, runId}} = decision;
   const operationKey = decision.wake?.operationKey ?? 'investigation-' + randomUUID();
+  const execution = scope.executionMode === HOST_PERMISSIONS_MODE
+    ? '本次已批准宿主权限实跑。用当前 Worker 已有的权限按获批范围自主运行测试、创建夹具及使用获准服务。需要扩大调查范围或权限时，请回报主 Agent。'
+    : '本次只读。需要写入或另开临时验证树时，请回报主 Agent。';
   const brief = [
     `B · 限范围调查。仓库 ${repository}，主题 ${topic}，决定 ${decisionId}，操作键 ${operationKey}。`,
     `目标工作树 ${target.identity}。请先用 git rev-parse '${draft.commit}:${draft.path}' 核对 blob ${draft.blob}，`,
@@ -17,7 +21,7 @@ function freezeIntent(decision) {
     '待查问题：', ...scope.questions.map(question => '- ' + question),
     '按草稿中的例子、排除项及结果分叉调查。请用原任务回报草稿 commit/path/blob、适用代码基准、证据位置及输出、受影响的条目。',
     ...userDecisions.map(item => `留给用户的决定 ${item.id}：${item.question}`),
-    '本次只读。需要写入或另开临时验证树时，请回报主 Agent。主题资料由主 Agent 写入，产品取舍带回给用户。不办理定稿、开工或合并。',
+    execution + '主题资料由主 Agent 写入，产品取舍带回给用户。不办理定稿、开工或合并。',
   ].join('\n');
   return {operationKey, brief, target, agent, runId};
 }

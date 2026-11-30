@@ -218,6 +218,7 @@ export async function approveInvestigation(ctx, input, channel, actor = {role: '
       ctx.store.putInvestigationDecision({...current, wake});
       recordInvestigationDispatch(ctx.store, current, {status: 'awaiting-session', operationKey: wake.operationKey});
     }
-    return {decisionId, revision, source, decidedAt};
+    const {executionMode} = current.binding.scope;
+    return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
   });
 }

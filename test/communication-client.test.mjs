@@ -346,6 +346,30 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
 }
 const details = '/xieshu/flow-plugins/investigations';
 
+test('宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交', async () => {
+  const body = investigationView({ channel: 'workbench' });
+  body.events[0] = { ...preview, investigation: {
+    ...preview.investigation, executionMode: 'host-permissions', executionNotice: '可能触及共享状态、凭据及外部服务。',
+  } };
+  const sends = [];
+  const page = await openPage([
+    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body })],
+    [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), input => {
+      sends.push(input);
+      return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, dispatch: { status: 'awaiting-session' } } };
+    }],
+  ], { search: `?thread=${THREAD}` });
+  const timeline = page.node('timeline');
+  assert.match(timeline.textContent, /执行方式宿主权限实跑/);
+  assert.match(timeline.textContent, /可能触及共享状态、凭据及外部服务/);
+  const button = timeline.querySelectorAll('button').find(node => node.textContent === '批准宿主权限实跑');
+  assert.ok(button);
+  await button.fire('click');
+  await page.settle();
+  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
+});
+
 test('工单定稿确认前留言和答复留在任务主 Agent 会话，调查审批卡照常办理；确认后在工作台继续', async () => {
   // 管控已开启：E 之前本事项的入口仍是原会话，E 回执经原会话确认后才切到工作台。
   const entry = { current: 'main-agent' };
@@ -404,7 +428,7 @@ test('审批卡直接批准，派发待核对时沿同一决定重试，后续�
   assert.equal(timeline.querySelector('#event-1').scrolled, true);
   assert.equal(timeline.querySelectorAll('.investigation-card').length, 1);
   // 卡片列出调查目标、范围、问题、目标工作树、代码基准、决定 ID、预览版本与固定草稿。
-  assert.match(card().textContent, /任务主 Agent#1.*调查审批 · 查明现有草稿查询入口主题recover允许范围只读固定提交待查问题旧格式查询的实现位置在哪里？/s);
+  assert.match(card().textContent, /任务主 Agent#1.*调查审批 · 查明现有草稿查询入口主题recover执行方式只读允许范围只读固定提交待查问题旧格式查询的实现位置在哪里？/s);
   assert.match(card().textContent, /目标工作树\/trees\/investigator\nwt2:tree代码基准c{40}决定 IDrecover-release-01预览版本a{64}固定草稿\.scratch\/recover\/spec\.md\nd{40}\ne{40}待批准/);
   assert.equal(buttons('批准调查').length, 1);
   assert.deepEqual(card().querySelectorAll('a').map(node => node.href), [

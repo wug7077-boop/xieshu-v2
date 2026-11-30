@@ -409,6 +409,7 @@ test('AC4 simultaneous retries and a lost response use a single native send; mis
   assert.equal(topicGit(f.target.path, ['show', proposal.binding.draft.commit + ':' + proposal.binding.draft.path]), proposal.markdown);
   assert.match(recovered.brief, new RegExp(f.head));
   assert.match(recovered.brief, /旧格式查询的实现位置/);
+  assert.match(recovered.brief, /本次只读/);
   assert.deepEqual(await send(), recovered);
   assert.equal(f.state.starts, 1);
 });
@@ -798,6 +799,48 @@ test('#122 AC1,2 approval wakes the bound session, which dispatches in the origi
   } finally { store.close(); }
   assert.equal(view.references['investigation-decision:' + p.decisionId].status, 'current');
   assert.deepEqual([view.events.at(-1).type, view.events.at(-1).actor], ['input.resolved', f.operator]);
+  assert.equal(f.state.starts, 1);
+});
+
+test('宿主权限实跑绑定整版调查批准，首次派发和回执恢复沿原授权', async t => {
+  const f = await fixture(t);
+  const investigation = {...draft.investigation, permissions: ['仅在固定基准上查证，写入限于试验夹具目录']};
+  const saved = await f.call('save', {expectedVersion: null, draft: {...draft, investigation}});
+  const legacy = await f.call('preview', f.preview);
+  await f.call('save', {expectedVersion: saved.version, draft: {
+    ...draft, investigation: {...investigation, executionMode: 'host-permissions'},
+  }});
+  const p = await f.call('preview', {...f.preview, decisionId: 'release-host'});
+  assert.notEqual(p.revision, legacy.revision);
+  assert.equal(p.binding.scope.executionMode, 'host-permissions');
+  assert.match(p.markdown, /执行方式为宿主权限实跑/);
+  const card = f.conversation().events.at(-1).investigation;
+  assert.equal(card.executionMode, 'host-permissions');
+  assert.match(card.executionNotice, /共享状态.*凭据.*外部服务/);
+  await assert.rejects(f.approve(legacy), /预览已失效/);
+  await assert.rejects(f.approve({...p, revision: legacy.revision}), /预览版本不符/);
+  await assert.rejects(f.call('dispatch', p.decisionId), /尚无可信的整版调查放行/);
+  assert.equal(f.state.starts, 0);
+
+  const approval = await f.approve(p);
+  assert.equal(approval.executionMode, 'host-permissions');
+  const event = f.conversation().events.find(event => event.type === 'investigation.approved');
+  assert.equal(event.investigationApproval.executionMode, 'host-permissions');
+  f.state.loseResponse = true;
+  f.state.taskVisible = false;
+  const pending = await f.call('dispatch', p.decisionId);
+  assert.equal(pending.status, 'pending-reconciliation');
+  assert.equal(pending.operationKey, approval.dispatch.operationKey);
+  assert.match(pending.brief, /本次已批准宿主权限实跑/);
+  assert.match(pending.brief, /写入限于试验夹具目录/);
+  assert.doesNotMatch(pending.brief, /本次只读/);
+
+  f.state.taskVisible = true;
+  const recovered = await f.call('dispatch', p.decisionId);
+  assert.equal(recovered.status, 'delivered', recovered.reason);
+  assert.equal(recovered.delivery.runId, f.native.runId);
+  assert.equal(recovered.operationKey, pending.operationKey);
+  assert.equal(recovered.brief, pending.brief);
   assert.equal(f.state.starts, 1);
 });
 
