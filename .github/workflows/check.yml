@@ -13,19 +13,26 @@ jobs:
       - id: checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.run_attempt > 1 && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - id: prepare
+        if: github.event_name == 'pull_request' && github.run_attempt > 1
+        name: Merge candidate into latest base branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/delivery-verification.mjs prepare
       - run: npm ci --ignore-scripts
       - run: npm run check:architecture
       - run: npm test
       - id: verify
         name: Verify affected delivery paths
         env:
-          CHECKED_OUT_SHA: ${{ steps.checkout.outputs.commit }}
+          CHECKED_OUT_SHA: ${{ steps.prepare.outputs.commit || steps.checkout.outputs.commit }}
+          MERGED_BASE_SHA: ${{ steps.prepare.outputs.base }}
         run: node scripts/delivery-verification.mjs
       - name: Save verification receipt
         uses: actions/upload-artifact@v4

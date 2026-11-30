@@ -107,6 +107,94 @@ test('failed rerun remains failed instead of waiting forever for a receipt', asy
   assert.equal(result.status, 'failed');
 });
 
+test('rerun accepts a local runner merge commit when hydrated base lags behind live branch tip', async () => {
+  const stalePullBase = '1'.repeat(40);
+  const liveBase = '2'.repeat(40);
+  const localTested = '3'.repeat(40);
+  for (const missingError of [
+    Object.assign(new Error('missing'), {stderr: 'gh: Not Found (HTTP 404)'}),
+    Object.assign(new Error('missing'), {stderr: `gh: No commit found for SHA: ${localTested} (HTTP 422)`}),
+  ]) {
+    const baseApi = candidateApi({runAttempt: 2});
+    const request = async (repository, endpoint) => {
+      if (endpoint === 'pulls/9') {
+        return {number: 9, head: {sha: head, ref: 'feature/x', repo: {full_name: 'acme/repo'}},
+          base: {sha: stalePullBase, ref: 'main', repo: {full_name: 'acme/repo'}}};
+      }
+      if (endpoint === 'branches/main') return {commit: {sha: liveBase}};
+      if (endpoint === 'actions/runs/71/artifacts') {
+        return {artifacts: [{name: `delivery-verification-71-2-${head}-${liveBase}-${localTested}`, expired: false}]};
+      }
+      if (endpoint === `commits/${localTested}`) throw missingError;
+      if (endpoint === `commits/${liveBase}`) return {sha: liveBase, parents: [{sha: stalePullBase}]};
+      if (endpoint === `commits/${head}`) return {sha: head, parents: [{sha: stalePullBase}]};
+      return baseApi(repository, endpoint);
+    };
+    const result = await readCandidateCheck(input, {head}, request,
+      {requireVerification: true, runId: 71, expectedAttempt: 2, requireLatestRun: true});
+    assert.equal(result.status, 'passed');
+    assert.equal(result.verification.baseSha, liveBase);
+    assert.equal(result.verification.testedSha, localTested);
+  }
+});
+
+test('rerun rejects stale receipt when receipt baseSha lags behind live branch even if it matches hydrated pull base', async () => {
+  const stalePullBase = '1'.repeat(40);
+  const liveBase = '2'.repeat(40);
+  const localTested = '3'.repeat(40);
+  const baseApi = candidateApi({runAttempt: 2});
+  const request = async (repository, endpoint) => {
+    if (endpoint === 'pulls/9') {
+      return {number: 9, head: {sha: head, ref: 'feature/x', repo: {full_name: 'acme/repo'}},
+        base: {sha: stalePullBase, ref: 'main', repo: {full_name: 'acme/repo'}}};
+    }
+    if (endpoint === 'branches/main') return {commit: {sha: liveBase}};
+    if (endpoint === 'actions/runs/71/artifacts') {
+      return {artifacts: [{name: `delivery-verification-71-2-${head}-${stalePullBase}-${localTested}`, expired: false}]};
+    }
+    return baseApi(repository, endpoint);
+  };
+  const result = await readCandidateCheck(input, {head}, request,
+    {requireVerification: true, runId: 71, expectedAttempt: 2, requireLatestRun: true});
+  assert.equal(result.status, 'stale');
+  assert.equal(result.verification, undefined);
+});
+
+test('attempt 1 still rejects a remote-missing testedSha and attempt > 1 still checks remote parents or missing endpoints', async () => {
+  const notFound = () => Object.assign(new Error('missing'), {stderr: 'gh: Not Found (HTTP 404)'});
+  const liveBase = '2'.repeat(40);
+  const localTested = '3'.repeat(40);
+
+  // attempt === 1 with 404 on commits/<testedSha> must be rejected as stale.
+  const attempt1Api = candidateApi({runAttempt: 1});
+  const attempt1Result = await readCandidateCheck(input, {head}, async (repository, endpoint) => {
+    if (endpoint === `commits/${tested}`) throw notFound();
+    return attempt1Api(repository, endpoint);
+  }, {requireVerification: true, runId: 71, expectedAttempt: 1});
+  assert.equal(attempt1Result.status, 'stale');
+
+  // attempt > 1 with remote-missing testedSha must still fail if commits/<baseSha> is missing remotely.
+  const rerunApi = candidateApi({runAttempt: 2});
+  const missingBaseResult = await readCandidateCheck(input, {head}, async (repository, endpoint) => {
+    if (endpoint === 'branches/main') return {commit: {sha: liveBase}};
+    if (endpoint === 'actions/runs/71/artifacts') {
+      return {artifacts: [{name: `delivery-verification-71-2-${head}-${liveBase}-${localTested}`, expired: false}]};
+    }
+    if (endpoint === `commits/${localTested}` || endpoint === `commits/${liveBase}`) throw notFound();
+    if (endpoint === `commits/${head}`) return {sha: head, parents: []};
+    return rerunApi(repository, endpoint);
+  }, {requireVerification: true, runId: 71, expectedAttempt: 2});
+  assert.equal(missingBaseResult.status, 'stale');
+
+  // attempt > 1 with a transient 500 error on commits/<testedSha> must throw, never pass.
+  await assert.rejects(readCandidateCheck(input, {head}, async (repository, endpoint) => {
+    if (endpoint === `commits/${tested}`) {
+      throw Object.assign(new Error('server error'), {stderr: 'gh: Internal Server Error (HTTP 500)'});
+    }
+    return rerunApi(repository, endpoint);
+  }, {requireVerification: true, runId: 71, expectedAttempt: 2}), /server error/);
+});
+
 test('the historical inspection path still accepts the old minimal pull_requests shape', async () => {
   const legacy = async (_repository, endpoint) => {
     if (endpoint.startsWith('actions/workflows/')) return {workflow_runs: [{id: 71, run_attempt: 2, head_sha: head,
@@ -170,13 +258,15 @@ test('requestVerificationRerun calls the real activity export and sends exactly 
       `const a=process.argv.slice(2), endpoint=a.find(x=>x.startsWith('repos/')), method=a[a.indexOf('--method')+1]||'GET';\n`+
       `if(method==='POST'){fs.appendFileSync(c.callsFile,JSON.stringify({method,endpoint})+'\\n');process.exit(0);}\n`+
       `const data=endpoint===('repos/'+c.repository+'/actions/runs/'+c.run.id)?c.run:\n`+
-      `endpoint===('repos/'+c.repository+'/pulls/'+c.pr)?{number:c.pr,state:'open',merged:false,head:{sha:c.candidateSha,ref:'pilot/rerun-test',repo:{full_name:c.repository}},base:{sha:c.currentBaseSha,ref:'main',repo:{full_name:c.repository}},body:'<!-- xieshu-v2-pilot rerun-test -->'}:\n`+
+      `endpoint===('repos/'+c.repository+'/pulls/'+c.pr)?{number:c.pr,state:'open',merged:false,head:{sha:c.candidateSha,ref:'pilot/rerun-test',repo:{full_name:c.repository}},base:{sha:c.pullBaseSha||c.currentBaseSha,ref:'main',repo:{full_name:c.repository}},body:'<!-- xieshu-v2-pilot rerun-test -->'}:\n`+
       `endpoint===('repos/'+c.repository+'/branches/main')?{commit:{sha:c.currentBaseSha}}:\n`+
       `endpoint.includes('/actions/workflows/pilot.yml/runs?')?{workflow_runs:[c.run]}:\n`+
-      `endpoint.endsWith('/attempts/'+c.run.run_attempt+'/jobs')?{jobs:[{name:'candidate-test',head_sha:c.candidateSha,conclusion:'success'}]}:\n`+
+      `endpoint.endsWith('/attempts/'+c.run.run_attempt+'/jobs')?{jobs:[{name:'candidate-test',head_sha:c.candidateSha,conclusion:c.jobConclusion||'success'}]}:\n`+
       `endpoint.endsWith('/artifacts')?{artifacts:[{name:'delivery-verification-'+c.run.id+'-'+c.run.run_attempt+'-'+c.candidateSha+'-'+(c.artifactBaseSha||c.baseSha)+'-'+(c.artifactTestedSha||c.testedSha),expired:false}]}:\n`+
-      `endpoint.endsWith('/commits/'+c.testedSha)?{sha:c.testedSha,parents:[{sha:c.artifactBaseSha||c.baseSha},{sha:c.candidateSha}]}:null;\n`+
-      `if(data===null){process.stderr.write('unexpected '+endpoint);process.exit(1)}process.stdout.write(JSON.stringify(data));\n`, {mode: 0o755});
+      `endpoint.endsWith('/commits/'+c.testedSha)?(c.testedRemoteMissing?null:{sha:c.testedSha,parents:[{sha:c.artifactBaseSha||c.baseSha},{sha:c.candidateSha}]}):\n`+
+      `endpoint.endsWith('/commits/'+c.currentBaseSha)?{sha:c.currentBaseSha,parents:[{sha:c.baseSha}]}:\n`+
+      `endpoint.endsWith('/commits/'+c.candidateSha)?{sha:c.candidateSha,parents:[{sha:c.baseSha}]}:null;\n`+
+      `if(data===null){process.stderr.write(c.testedRemoteMissing&&endpoint.endsWith('/commits/'+c.testedSha)?'gh: Not Found (HTTP 404)':'unexpected '+endpoint);process.exit(1)}process.stdout.write(JSON.stringify(data));\n`, {mode: 0o755});
     const orca = path.join(binDir, 'orca');
     await writeFile(orca, `#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ok:true,result:{worktree:{identity:{key:${JSON.stringify(workspaceIdentity)}},projectId:'github:${project.repository}',path:${JSON.stringify(repoDir)},branch:'refs/heads/pilot/rerun-test'}}}));\n`, {mode: 0o755});
     process.env.PATH = binDir + path.delimiter + original.PATH;
@@ -196,15 +286,41 @@ test('requestVerificationRerun calls the real activity export and sends exactly 
     const rerunTestedSha = 'd'.repeat(40);
     const rerunConfig = JSON.parse(await readFile(configFile, 'utf8'));
     rerunConfig.run.run_attempt = 2;
+    rerunConfig.pullBaseSha = baseSha;
     rerunConfig.artifactBaseSha = currentBaseSha;
     rerunConfig.artifactTestedSha = rerunTestedSha;
     rerunConfig.testedSha = rerunTestedSha;
+    rerunConfig.testedRemoteMissing = true;
     await writeFile(configFile, JSON.stringify(rerunConfig));
     const rerun = await activity.inspectVerificationRerun(input, 17, candidateSha, verification);
     assert.equal(rerun.status, 'passed');
     assert.equal(rerun.verification.baseSha, currentBaseSha);
     assert.equal(rerun.verification.testedSha, rerunTestedSha);
     assert.deepEqual((await readFile(callsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)), posts);
+
+    // If receipt still references the stale base after branch advanced, inspectVerificationRerun returns stale.
+    await writeFile(configFile, JSON.stringify({...rerunConfig, artifactBaseSha: baseSha}));
+    const staleRerun = await activity.inspectVerificationRerun(input, 17, candidateSha, verification);
+    assert.equal(staleRerun.status, 'stale');
+
+    // If rerun failed, inspectVerificationRerun returns failed.
+    await writeFile(configFile, JSON.stringify({...rerunConfig, run: {...rerunConfig.run, conclusion: 'failure'}}));
+    const failedRerun = await activity.inspectVerificationRerun(input, 17, candidateSha, verification);
+    assert.equal(failedRerun.status, 'failed');
+
+    // mergeCandidate also passes when pulls/17.base.sha lags behind branches/main and rerun testedSha is local-only (404),
+    // and rejects if branches/main advances again right before the merge write.
+    await writeFile(configFile, JSON.stringify(rerunConfig));
+    const mergeInput = {...input, verifyForMerge: true, approval, verification};
+    await assert.rejects(
+      activity.mergeCandidate(mergeInput, 17, candidateSha, {
+        beforeWrite: async () => {
+          const advanced = 'e'.repeat(40);
+          await writeFile(configFile, JSON.stringify({...rerunConfig, currentBaseSha: advanced}));
+        },
+      }),
+      error => error?.type === 'MergeVerificationChangedBeforeWrite' && error?.details?.[0]?.status === 'stale',
+    );
   } finally {
     if (original.PATH === undefined) delete process.env.PATH; else process.env.PATH = original.PATH;
     if (original.ORCA_CLI_COMMAND === undefined) delete process.env.ORCA_CLI_COMMAND;

@@ -58,7 +58,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 ### 合并前重测
 
-新交付绑定在启动输入中固定 `verifyForMerge`。工作流保存当前候选的 Actions run 与 attempt。批准后只请求一次同一 run 的下一轮完整验证。请求回执不明时，观察活动按原 run 与预期 attempt 回读。工作流查询 `state.verification` 区分候选首验与合并前重测。GitHub 适配器核对仓库、PR、分支、指定 job、候选、目标分支当前版本与受测合并提交的父提交，再进入原批准合并入口。托管端的严格分支保护负责读写之间的并发更新。[触发、回执和项目接入](../../README.md#交付验证)
+新交付绑定在启动输入中固定 `verifyForMerge`。工作流保存当前候选的 Actions run 与 attempt。批准后只请求一次同一 run 的下一轮完整验证。请求回执不明时，观察活动按原 run 与预期 attempt 回读。工作流查询 `state.verification` 区分候选首验与合并前重测。重测（`run_attempt > 1`）时，CI 在 runner 内显式拉取远端最新目标分支和已批准的固定候选提交做本地合并（冲突直接失败）并执行完整检查，不依赖可能滞后的 `refs/pull/<PR>/merge`。GitHub 适配器核对仓库、PR、分支、指定 job、候选及目标分支实时提交（`GET branches/<base>`），不再因滞后的 `pulls/<pr>.base.sha` 误判；首次验证（`attempt === 1`）及远端存在的 `testedSha` 均严格校验远端双父合并提交 `(baseSha, sha)`，重测（`attempt > 1`）在 runner 本地生成的合并提交不在远端时，须在 run、attempt、必需 job、唯一回执及远端目标/候选提交均匹配时才放行，再进入原批准合并入口。托管端的严格分支保护负责读写之间的并发更新。[触发、回执和项目接入](../../README.md#交付验证)
 
 ### 工单控制进程
 
