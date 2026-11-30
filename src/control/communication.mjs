@@ -504,7 +504,12 @@ export function communicationService(store, { now = () => new Date().toISOString
           const hold = beforeDelivery(thread, actor, {operationKey, content, proposed: settled, observerReceipt});
           if (hold) return hold;
         }
-        return receipt(append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled }));
+        const recorded = append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled });
+        if (thread.issue && actor.role === 'user' && actor.entry === 'workbench') {
+          store.putCommunicationMessageWake({eventId: recorded.eventId, threadId, sequence: recorded.sequence,
+            repository: thread.repository, issue: thread.issue, sessionId: thread.sessionId});
+        }
+        return receipt(recorded);
       });
     },
 

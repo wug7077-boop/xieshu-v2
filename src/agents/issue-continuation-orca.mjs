@@ -4,17 +4,18 @@ import { findOrcaStatusMessage } from './orca-mail.mjs';
 const address = sessionId => 'orca_session_id:' + sessionId;
 const lost = { state: 'unavailable', reason: '原 Orca 结构化会话不可达或身份无法确认' };
 
-function controllerCommand(program, args, cwd, options) {
-  const environment = { ...process.env };
-  // The Worker is the sender. Its launcher can be a chat with no mail identity.
-  for (const key of ['ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION', 'ORCA_TERMINAL_HANDLE']) {
-    delete environment[key];
+export function issueContinuationOrca(run = command, { fromTerminal = false } = {}) {
+  function invoke(program, args, cwd, options) {
+    const environment = { ...process.env };
+    // A Worker must not inherit its launcher's identity. The communication
+    // service starts in a dedicated Orca terminal and sends from that terminal.
+    for (const key of ['ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION']) {
+      delete environment[key];
+    }
+    if (!fromTerminal) delete environment.ORCA_TERMINAL_HANDLE;
+    return run(program, args, cwd, { ...options, environment });
   }
-  return command(program, args, cwd, { ...options, environment });
-}
-
-export function issueContinuationOrca(run = controllerCommand) {
-  const read = args => orca((program, argv, cwd) => run(program, argv, cwd, { timeout: 5000 }), args);
+  const read = args => orca((program, argv, cwd) => invoke(program, argv, cwd, { timeout: 5000 }), args);
 
   async function locate(repository, sessionId, expectedIdentity, { history = false } = {}) {
     try {
@@ -43,7 +44,7 @@ export function issueContinuationOrca(run = controllerCommand) {
   }
 
   async function send(sessionId, mail) {
-    const { result } = await orca(run, ['orchestration', 'send', '--to', address(sessionId), '--type', 'status',
+    const { result } = await orca(invoke, ['orchestration', 'send', '--to', address(sessionId), '--type', 'status',
       '--subject', mail.subject, '--body', mail.body, '--full']);
     return { messageId: result.message?.id ?? result.messageId ?? result.outcome?.message?.id,
       requestId: result.mutation?.requestId ?? result.requestId };

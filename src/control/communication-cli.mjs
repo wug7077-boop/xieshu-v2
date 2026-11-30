@@ -17,6 +17,7 @@ import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
 import { investigationWakes } from './investigation-wake.mjs';
+import { communicationMessageWakes } from './communication-message-wake.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -99,9 +100,10 @@ async function serve(values) {
   const port = values.port === undefined ? DEFAULT_COMMUNICATION_PORT : integer(values.port, '端口', { zero: true });
   const store = openProjectStore(storePath);
   const observer = issueObserver(store);
+  const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
   let listening;
   try {
-    listening = await listenCommunication(communicationService(store, {storePath, observer, readMerge: readIssueMerge}),
+    listening = await listenCommunication(service,
       {port, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
   } catch (error) {
     await observer.close();
@@ -120,8 +122,14 @@ async function serve(values) {
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
   const wakes = investigationWakes(store, storePath);
+  const messages = communicationMessageWakes(store, storePath, {api: listening.url, refreshMergedDelivery: service.refreshMergedDelivery});
   let waking;
-  const pollWakes = () => { waking = wakes.poll().catch(error => console.error('调查唤醒核对失败', error.message)); };
+  const pollWakes = () => {
+    waking = Promise.all([
+      wakes.poll().catch(error => console.error('调查唤醒核对失败', error.message)),
+      messages.poll().catch(error => console.error('留言唤醒核对失败', error.message)),
+    ]);
+  };
   pollWakes();
   const timer = setInterval(pollWakes, 3500);
   const stop = () => { void listening.close(); };
