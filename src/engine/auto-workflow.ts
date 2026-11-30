@@ -14,6 +14,7 @@ import {
   setHandler,
   sleep,
 } from '@temporalio/workflow';
+import {passedNextAttempt, uncertainWrite, type Inspection, type VerificationIdentity} from './verification.js';
 
 type AutoInput = {
   workflowId: string;
@@ -27,6 +28,7 @@ type AutoInput = {
   sliceDelivery?: { mode: 'split' | 'combined' };
   baseSha: string;
   maxRepairs?: number;
+  verifyForMerge?: true;
   pathPolicyDigest?: string;
   pathMode?: 'open' | 'strict';
 };
@@ -34,7 +36,6 @@ type Candidate = { sha: string; reportId: string };
 type Review = { sha: string; selectedSha: string; operationId: string; required: boolean; enabled: boolean;
   status: 'awaiting-review' | 'completed'; reason: 'disabled' | 'target-mismatch' | 'missing-conclusion' | null };
 type CandidateRead = (Candidate & { review?: Review }) | { review: Review } | null;
-type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
 type PathGate = { sha: string; baseSha: string; version: string; violations: { path: string; rule: string }[] };
 type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate };
 type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
@@ -70,6 +71,8 @@ type State = {
   initialPublication?: PendingInitialPublication;
   merge?: PendingMerge;
   approvedCheck?: ApprovedCheck;
+  verification?: { stage: 'candidate' | 'premerge'; status: Inspection['status']; identity?: VerificationIdentity;
+    checkUrl: string | null; summary?: string; expectedAttempt?: number };
   review?: Review;
   reportId?: string;
 };
@@ -84,6 +87,7 @@ const reconcileMerge = defineUpdate<MergeRead, [string]>('reconcileMerge');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<CandidateRead>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
+  inspectVerificationRerun(input: AutoInput, pr: number, sha: string, verification: VerificationIdentity): Promise<Inspection>;
   readIssueReview(input: AutoInput, sha: string): Promise<Review | null>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
   reconcileInitialPush(input: AutoInput, sha: string): Promise<InitialPushRead>;
@@ -101,7 +105,8 @@ const writeActivities = proxyActivities<{
   pushInitialCandidate(input: AutoInput, sha: string): Promise<PreparedPush>;
   publishCandidate(input: AutoInput, sha: string, repair?: Repair, prepared?: PreparedPush & { recordCreatedPr?: true }): Promise<PublishedCandidate>;
   sendFeedback(input: AutoInput, feedback: Feedback): Promise<{ messageId: string }>;
-  mergeCandidate(input: AutoInput & { approval: Approval }, pr: number, sha: string): Promise<{ mergeSha: string }>;
+  requestVerificationRerun(input: AutoInput, approval: Approval, pr: number, sha: string, verification: VerificationIdentity): Promise<unknown>;
+  mergeCandidate(input: AutoInput & { approval: Approval; verification?: VerificationIdentity }, pr: number, sha: string): Promise<{ mergeSha: string }>;
 }>({
   // Inherit the workflow's unique queue. Without a schedule-to-start timeout,
   // writes stay queued while a worker is temporarily offline.
@@ -114,6 +119,7 @@ const writeActivities = proxyActivities<{
 const watchActivities = proxyActivities<{
   watchCandidate(input: AutoInput, previousSha: string, prior: CandidateRead): Promise<boolean>;
   watchCandidateCheck(input: AutoInput, pr: number, sha: string, prior: Inspection): Promise<boolean>;
+  watchVerificationRerun(input: AutoInput, pr: number, sha: string, verification: VerificationIdentity, prior: Inspection): Promise<boolean>;
   watchIssueReview(input: AutoInput, sha: string, prior: Review | null): Promise<boolean>;
 }>({
   scheduleToStartTimeout: '10 seconds', startToCloseTimeout: '12 minutes', heartbeatTimeout: '25 seconds',
@@ -141,12 +147,6 @@ async function recoverableRead<T>(read: () => Promise<T>, poll: Parameters<typeo
       await sleep(poll);
     }
   }
-}
-
-function uncertainWrite(error: unknown, failureType: string): boolean {
-  if (!(error instanceof ActivityFailure)) return false;
-  return error.cause instanceof TimeoutFailure ||
-    (error.cause instanceof ApplicationFailure && error.cause.type === failureType);
 }
 
 /** 写入前的远端读取没有完成，远端尚无写入，可以沿原工单重试。 */
@@ -266,7 +266,69 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     else await idleWatch(() => watchActivities.watchCandidateCheck(input, pr, sha, check));
   }
 
+  function recordVerification(stage: 'candidate' | 'premerge', check: Inspection, identity?: VerificationIdentity) {
+    state.checkUrl = safeUrl(check.checkUrl) ?? state.checkUrl;
+    state.verification = { stage, status: check.status, identity: check.verification ?? identity,
+      ...(stage === 'premerge' && identity && {expectedAttempt: identity.attempt + 1}),
+      checkUrl: state.checkUrl, summary: check.summary };
+  }
+
+  async function verifiedMerge(decision: Approval): Promise<{ mergeSha: string }> {
+    const { pr, sha } = decision;
+    const baseline = state.verification?.identity;
+    if (!baseline || baseline.repository !== decision.repository || baseline.pr !== pr || baseline.headSha !== sha) {
+      throw new Error('原候选验证回执与批准不符');
+    }
+    const reviewBeforeRerun = await refreshPublishedReview('rechecking-for-merge');
+    if (reviewBeforeRerun?.status === 'awaiting-review') {
+      throw ApplicationFailure.nonRetryable('当前候选仍待独立审查', REVIEW_PENDING, reviewBeforeRerun);
+    }
+    recordVerification('premerge', {status: 'pending', head: sha, summary: '已批准，等待新的完整验证'}, baseline);
+    try {
+      await writeActivities.requestVerificationRerun(input, decision, pr, sha, baseline);
+    } catch (error) {
+      if (!uncertainWrite(error, 'VerificationRerunUncertain')) {
+        recordVerification('premerge', {status: 'failed', head: sha, summary: '重测请求未获准，请核对批准、版本及 Actions 写权限'}, baseline);
+        throw error;
+      }
+      // The request may already have reached GitHub. Observe only this run's next attempt.
+      state.verification!.summary = '重测请求回执待核对，正在回读同一运行';
+    }
+    for (;;) {
+      const check = await recoverableRead(() => readActivities.inspectVerificationRerun(input, pr, sha, baseline), CI_POLL);
+      recordVerification('premerge', check, baseline);
+      if (check.head === sha && check.status === 'pending') {
+        await idleWatch(() => watchActivities.watchVerificationRerun(input, pr, sha, baseline, check));
+        continue;
+      }
+      if (!passedNextAttempt(check, baseline)) {
+        if (check.status !== 'failed') recordVerification('premerge', {...check, status: 'stale'}, baseline);
+        throw new Error(check.summary ?? '合并前重测未取得匹配的通过回执');
+      }
+      const review = await refreshPublishedReview('rechecking-for-merge');
+      if (review?.status === 'awaiting-review') {
+        throw ApplicationFailure.nonRetryable('当前候选仍待独立审查', REVIEW_PENDING, review);
+      }
+      state.phase = 'merging';
+      try {
+        return await writeActivities.mergeCandidate({...input, approval: decision, verification: baseline}, pr, sha);
+      } catch (error) {
+        if (error instanceof ActivityFailure && error.cause instanceof ApplicationFailure &&
+            error.cause.type === 'MergeVerificationChangedBeforeWrite') {
+          const check = error.cause.details[0] as Inspection;
+          recordVerification('premerge', {...check, summary: error.cause.message}, baseline);
+          throw error;
+        }
+        if (!(error instanceof ActivityFailure && error.cause instanceof ApplicationFailure &&
+              error.cause.type === 'MergeCheckPendingBeforeWrite')) throw error;
+        state.phase = 'rechecking-for-merge';
+        await sleep(CI_POLL);
+      }
+    }
+  }
+
   async function mergeApproved(decision: Approval): Promise<{ mergeSha: string }> {
+    if (input.verifyForMerge) return verifiedMerge(decision);
     const { pr, sha } = decision;
     for (;;) {
       const check = await recoverableRead(() => readActivities.inspectCandidate(input, pr, sha), CI_POLL);
@@ -381,7 +443,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         if (readUnavailable(error) && failures < READ_RETRY_SECONDS.length) {
           // 远端尚无写入：留在原工单里退避后重试，读取恢复后继续，候选仍只发布一次。
           state.phase = 'awaiting-remote-read';
-          await sleep(READ_RETRY_SECONDS[failures] + ' seconds');
+          await sleep(READ_RETRY_SECONDS[failures] * 1000);
           state.phase = 'pushing-initial-candidate';
           continue;
         }
@@ -608,6 +670,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       continuationCheck = null;
       state.sha = candidate.sha;
       state.attempt += 1;
+      delete state.verification;
       state.feedback = null;
       state.checkUrl = null;
       state.phase = 'publishing';
@@ -677,6 +740,15 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     if (state.phase === 'checking-ci') {
       const check = await recoverableRead(() => readActivities.inspectCandidate(input, state.pr!, state.sha!), CI_POLL);
       state.checkUrl = safeUrl(check.checkUrl);
+      if (input.verifyForMerge) {
+        recordVerification('candidate', check);
+        if (check.status === 'passed' && (!check.verification || check.verification.headSha !== state.sha ||
+            check.verification.repository !== input.repository || check.verification.pr !== state.pr)) {
+          recordVerification('candidate', {...check, status: 'stale', summary: '缺少与当前候选匹配的验证回执'});
+          state.phase = 'reconciliation-required';
+          break;
+        }
+      }
       if (check.head !== state.sha || check.status === 'stale') { state.phase = 'reconciliation-required'; break; }
       if (!['pending', 'failed', 'passed'].includes(check.status)) { state.phase = 'reconciliation-required'; break; }
       continuationCheck = check.status;

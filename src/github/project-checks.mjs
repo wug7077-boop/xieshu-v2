@@ -40,7 +40,7 @@ export function inspectWorkflow(text, project) {
   return null;
 }
 
-export async function proveCandidate(project, number, sha, request = api) {
+export async function proveCandidate(project, number, sha, request = api, options = {}) {
   if (!Number.isSafeInteger(number) || number < 1 || !/^[a-f0-9]{40}$/.test(sha)) throw new Error('需要有效 PR 编号及完整候选 SHA');
   const pull = await request(project.repository, 'pulls/' + number);
   const matches = pull.number === number && pull.state === 'open' && pull.base?.ref === project.baseBranch &&
@@ -50,7 +50,7 @@ export async function proveCandidate(project, number, sha, request = api) {
   if (!matches) return {status: 'stale', pr: number, sha};
   const candidateWorkflow = await readRepoFile(project.repository, workflowPath(project), sha, request);
   const check = await readCandidateCheck({repository: pull.head.repo.full_name, branch: pull.head.ref, base: project.baseBranch,
-    workflow: project.workflow, jobName: project.job, pr: number, sha}, {head: sha, checkUrl: null}, request);
+    workflow: project.workflow, jobName: project.job, pr: number, sha}, {head: sha, checkUrl: null}, request, options);
   return {...check, pr: number, sha, prUrl: pull.html_url, workflowBlob: candidateWorkflow?.sha ?? null};
 }
 

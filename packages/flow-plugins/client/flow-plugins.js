@@ -78,7 +78,10 @@ function renderCard(plugin) {
   const statusPill = document.createElement('span');
   const needsRepository = plugin.scope === 'repository';
   statusPill.className = 'pill';
-  if (needsRepository) {
+  if (plugin.mandatory) {
+    statusPill.classList.add('is-enabled');
+    statusPill.textContent = '常驻启用';
+  } else if (needsRepository) {
     statusPill.textContent = '按仓库配置';
   } else {
     statusPill.classList.add(plugin.enabled ? 'is-enabled' : 'is-disabled');
@@ -103,8 +106,10 @@ function renderCard(plugin) {
   addMetaRow(meta, '适用阶段', plugin.stage);
   if (plugin.mechanism) addMetaRow(meta, '生效方式', plugin.mechanism);
   addMetaRow(meta, '生效范围', formatScope(plugin.scope));
-  addMetaRow(meta, '默认状态', plugin.defaultEnabled ? '默认启用' : '默认停用');
-  if (!needsRepository) addMetaRow(meta, '最近变更时间', formatTime(plugin.updatedAt));
+  if (!plugin.mandatory) {
+    addMetaRow(meta, '默认状态', plugin.defaultEnabled ? '默认启用' : '默认停用');
+    if (!needsRepository) addMetaRow(meta, '最近变更时间', formatTime(plugin.updatedAt));
+  }
 
   body.append(desc, meta);
 
@@ -115,7 +120,9 @@ function renderCard(plugin) {
   hint.className = 'plugin-hint';
   const repositoryPlugin = plugin.scope.startsWith('repository:') || plugin.scope === 'repository';
   const canToggle = repositoryPlugin ? Boolean(currentRepository) : !currentRepository;
-  hint.textContent = !canToggle
+  hint.textContent = plugin.mandatory
+    ? currentRepository ? '候选更新时验证，合并前重新测试目标分支与候选合成的版本' : '选择仓库查看候选验证和合并前重测记录'
+    : !canToggle
     ? repositoryPlugin ? '请选择已登记仓库后查看或切换此插件' : '请在“全局设置”切换此插件'
     : plugin.enabled
       ? plugin.id === 'requirement-clarification'
@@ -123,16 +130,23 @@ function renderCard(plugin) {
         : '流程进入适用阶段时由协枢自动生效'
       : '当前范围已停用';
 
-  const button = document.createElement('button');
-  const busy = pending.has(pluginKey(plugin));
-  button.type = 'button';
-  button.className = plugin.enabled ? 'btn stop' : 'btn primary';
-  button.disabled = busy || !canToggle;
-  button.textContent = busy ? '切换中…' : !canToggle ? '不可在此范围切换' : plugin.enabled ? '停止' : '启动';
-  if (canToggle) button.addEventListener('click', () => togglePlugin(plugin));
-
   footer.append(hint);
-  if (canToggle) footer.append(button);
+  if (plugin.mandatory && currentRepository) {
+    const evidenceLink = document.createElement('a');
+    evidenceLink.className = 'btn';
+    evidenceLink.href = '/xieshu/experiments/deliveries?repo=' + encodeURIComponent(currentRepository);
+    evidenceLink.textContent = '查看本仓验证记录';
+    footer.append(evidenceLink);
+  } else if (canToggle && !plugin.mandatory) {
+    const button = document.createElement('button');
+    const busy = pending.has(pluginKey(plugin));
+    button.type = 'button';
+    button.className = plugin.enabled ? 'btn stop' : 'btn primary';
+    button.disabled = busy;
+    button.textContent = busy ? '切换中…' : plugin.enabled ? '停止' : '启动';
+    button.addEventListener('click', () => togglePlugin(plugin));
+    footer.append(button);
+  }
   card.append(head, body, footer);
   return card;
 }

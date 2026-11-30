@@ -100,7 +100,8 @@ function eventSummary(row) {
     eventId: row.eventId,
     eventType: checked(row.eventType, EVENT_TYPE, 'eventType'),
   };
-  for (const key of ['scheduledEventId', 'acceptedEventId', 'pr', 'issue']) {
+  for (const key of ['scheduledEventId', 'acceptedEventId', 'pr', 'issue',
+    'verificationRunId', 'verificationAttempt', 'expectedAttempt']) {
     if (row[key] !== undefined) {
       if (!positive(row[key])) throw problem(422, '签收事件字段无效：' + key);
       fields[key] = row[key];
@@ -109,6 +110,7 @@ function eventSummary(row) {
   for (const key of [
     'workflowType',
     'activity',
+    'verificationStage',
     'status',
     'update',
     'decisionId',
@@ -116,7 +118,7 @@ function eventSummary(row) {
   ]) {
     if (row[key] !== undefined) fields[key] = checked(row[key], NAME, key);
   }
-  for (const key of ['head', 'candidateSha', 'mergeSha']) {
+  for (const key of ['head', 'candidateSha', 'mergeSha', 'baseSha', 'testedSha']) {
     if (row[key] !== undefined) fields[key] = checked(row[key], SHA, key);
   }
   return fields;

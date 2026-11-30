@@ -67,7 +67,7 @@ async function main(argv) {
       const handle = await client.workflow.start('singlePrWorkflow', {
         workflowId,
         taskQueue: queue,
-        args: [input],
+        args: [{...input, verifyForMerge: true}],
         workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
       });
       return { workflowId: handle.workflowId, firstExecutionRunId: handle.firstExecutionRunId, started: true };

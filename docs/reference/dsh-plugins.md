@@ -56,6 +56,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ### 流程插件
 
+「交付验证」卡片在所有仓库显示为常驻启用。候选更新、批准后的完整重测和合并队列检查由交付 Workflow 与托管 CI 推进。选中仓库后可从卡片进入「真实交付」，核对该次运行的检查证据。控制端对停用请求返回错误。[触发与证据](../../README.md#交付验证)
+
 `dual-candidate` 默认停用，按仓库在流程插件目录或同名 CLI 命令启停。普通工单的原登记 Activity 在用户明确选双后固定本轮 A、B 计划，接续使用原计划及回执。CLI 的派工、归集和选择回执可独立于 DSH 办理，开关随原目录管理。 [独立试验和操作入口](../how-to/operator-communication.md#双候选轮次)
 
 独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell` 与 `@xieshu-v2/project-console`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面、`api/plugins` 接口和「工作树」盘点页。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。

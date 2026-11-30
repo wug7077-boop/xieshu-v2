@@ -1,15 +1,35 @@
 name: Xieshu v2 checks
-on: pull_request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
 permissions:
   contents: read
 jobs:
   delivery-checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.run_attempt > 1 && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts
       - run: npm run check:architecture
       - run: npm test
+      - id: verify
+        name: Verify affected delivery paths
+        env:
+          CHECKED_OUT_SHA: ${{ steps.checkout.outputs.commit }}
+        run: node scripts/delivery-verification.mjs
+      - name: Save verification receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.verify.outputs.artifact }}
+          path: ${{ runner.temp }}/delivery-verification.json
+          if-no-files-found: error

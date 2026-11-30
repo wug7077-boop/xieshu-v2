@@ -9,7 +9,7 @@ import { observeSliceReport, reconcileFeedback, sendFeedback } from '../agents/o
 import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
-import { CANDIDATE_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
+import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 
 export function slicePrActivities({request, targets, project, approvalRoot, client, handle, runId, managed}) {
   const {workflowId, sourceWorkflowId, sourceRunId, slices, deliveries, integration, issue} = request;
@@ -41,7 +41,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
     const activity = activityInfo();
     const delivery = byWorkflow.get(activity.workflowExecution.workflowId);
     if (!delivery || activity.workflowType !== 'autoSinglePr') throw new Error('Activity 不属于已登记的子 PR 交付');
-    const {approval, ...wire} = input;
+    const {approval, verification, ...wire} = input;
     const candidateSha = delivery.sha ?? await integratedSha();
     if (!isDeepStrictEqual(wire, {...delivery.input, candidateSha})) {
       throw new Error('子 PR 的切片来源、候选或工作树已变化');
@@ -118,7 +118,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
     ...githubActivitiesFor(async input => {
       const binding = await bindingFor(input);
       if (!binding.allowedPaths) return binding;
-      const {approval, ...wire} = input;
+      const {approval, verification, ...wire} = input;
       return {...binding, repairSha: await acceptedRepair(wire, binding.candidateSha)};
     }),
     async sendFeedback(input, feedback) {
@@ -166,5 +166,9 @@ export function slicePrActivities({request, targets, project, approvalRoot, clie
   // 子 PR 交付等待返修候选时，在 Activity 内观察同一份候选读取。
   activities.watchCandidate = (input, previousSha, prior) =>
     watchForChange(() => activities.readCandidate(input, previousSha), prior, {intervalMs: CANDIDATE_INTERVAL_MS});
+  activities.watchCandidateCheck = (input, pr, sha, prior) =>
+    watchForChange(() => activities.inspectCandidate(input, pr, sha), prior, {intervalMs: CHECK_INTERVAL_MS});
+  activities.watchVerificationRerun = (input, pr, sha, baseline, prior) =>
+    watchForChange(() => activities.inspectVerificationRerun(input, pr, sha, baseline), prior, {intervalMs: CHECK_INTERVAL_MS});
   return activities;
 }

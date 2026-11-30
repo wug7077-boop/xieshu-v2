@@ -10,19 +10,21 @@ import {
   setHandler,
   sleep,
 } from '@temporalio/workflow';
+import {passedNextAttempt, uncertainWrite, type Inspection, type VerificationIdentity} from './verification.js';
 
 export type StartInput = {
   repository: string;
   branch: string;
   baseBranch: string;
   workspaceIdentity: string;
+  verifyForMerge?: true;
   workflowId: string;
 };
 
 type CandidateEvent = { id: 'H1' | 'H2'; sha: string };
 type CiEvent = { id: string; sha: string };
 type Approval = { repository: string; pr: unknown; sha: string; decisionId: string };
-type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null };
+
 
 export type PilotState = {
   phase: string;
@@ -40,6 +42,7 @@ export type PilotState = {
   inspections: number;
   pollCount: number;
   mergeSha: string | null;
+  verification?: {stage: 'candidate' | 'premerge'; status: Inspection['status']; identity?: VerificationIdentity; summary?: string};
   failedActivity: string | null;
   reconciliationRequired: boolean;
 };
@@ -57,6 +60,12 @@ const activities = proxyActivities<{
   startToCloseTimeout: '2 minutes',
   retry: { initialInterval: '1 second', backoffCoefficient: 2, maximumInterval: '10 seconds', maximumAttempts: 3 },
 });
+
+const verifiedActivities = proxyActivities<{
+  requestVerificationRerun(input: StartInput, approval: Approval, pr: unknown, sha: string, baseline: VerificationIdentity): Promise<unknown>;
+  inspectVerificationRerun(input: StartInput, pr: unknown, sha: string, baseline: VerificationIdentity): Promise<Inspection>;
+  mergeCandidate(input: StartInput & {approval: Approval; verification: VerificationIdentity}, pr: unknown, sha: string): Promise<{mergeSha: string}>;
+}>({startToCloseTimeout: '2 minutes', retry: {maximumAttempts: 1}});
 
 const POLL_INTERVAL = '30 seconds';
 const MAX_TIMER_POLLS = 5;
@@ -157,7 +166,25 @@ export async function singlePrWorkflow(input: StartInput): Promise<PilotState> {
     try {
       const result = await CancellationScope.cancellable(async () => {
         activeMergeScope = CancellationScope.current();
-        return activities.mergeCandidate({ ...input, approval }, state.pr, state.sha!);
+        if (!input.verifyForMerge) return activities.mergeCandidate({ ...input, approval }, state.pr, state.sha!);
+        const baseline = state.verification?.identity;
+        if (!baseline || baseline.headSha !== approval.sha || baseline.pr !== approval.pr ||
+            baseline.repository !== approval.repository) throw new Error('缺少当前候选的验证证据');
+        state.verification = {stage: 'premerge', status: 'pending', identity: baseline};
+        try {
+          await verifiedActivities.requestVerificationRerun(input, approval, baseline.pr, approval.sha, baseline);
+        } catch (error) {
+          if (!uncertainWrite(error, 'VerificationRerunUncertain')) throw error;
+          state.verification.summary = '等待同一重测请求的回执';
+        }
+        for (;;) {
+          const check = await verifiedActivities.inspectVerificationRerun(input, baseline.pr, approval.sha, baseline);
+          state.verification = {stage: 'premerge', status: check.status, identity: check.verification ?? baseline, summary: check.summary};
+          if (check.checkUrl) state.checkUrl = safeCheckUrl(check.checkUrl);
+          if (check.status === 'pending' && check.head === approval.sha) { await sleep(POLL_INTERVAL); continue; }
+          if (!passedNextAttempt(check, baseline) || approvalInvalidated) throw new Error('合并前重测未通过');
+          return verifiedActivities.mergeCandidate({...input, approval, verification: baseline}, baseline.pr, approval.sha);
+        }
       });
       if (approvalInvalidated || state.sha !== approval.sha || state.phase !== 'merging') {
         state.reconciliationRequired = true;
@@ -198,6 +225,7 @@ export async function singlePrWorkflow(input: StartInput): Promise<PilotState> {
     state.candidateId = candidate.id;
     state.sha = candidate.sha;
     state.ci = null;
+    delete state.verification;
     state.checkUrl = null;
     state.pollCount = 0;
     state.reconciliationRequired = false;
@@ -258,6 +286,17 @@ export async function singlePrWorkflow(input: StartInput): Promise<PilotState> {
       try {
         const verdict = await activities.inspectCandidate(input, state.pr, state.sha!);
         state.inspections += 1;
+        if (input.verifyForMerge) {
+          state.verification = {stage: 'candidate', status: verdict.status, identity: verdict.verification, summary: verdict.summary};
+          if (verdict.status === 'passed' && (!verdict.verification || verdict.verification.headSha !== state.sha ||
+              verdict.verification.repository !== input.repository || verdict.verification.pr !== state.pr)) {
+            state.verification.status = 'stale';
+            state.phase = 'reconciliation-required';
+            state.reconciliationRequired = true;
+            terminal = true;
+            break;
+          }
+        }
         state.ci = verdict.status;
         state.checkUrl = safeCheckUrl(verdict.checkUrl);
         if (verdict.head && verdict.head.toLowerCase() !== state.sha!.toLowerCase()) {

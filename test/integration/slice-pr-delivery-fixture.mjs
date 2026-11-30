@@ -20,7 +20,7 @@ const firstLine = text => {
 };
 const countWrites = records => ({
   push: records.filter(row => row.action === 'push').length,
-  post: records.filter(row => row.method === 'POST').length,
+  post: records.filter(row => row.method === 'POST' && row.action !== 'rerun-check').length,
   put: records.filter(row => row.method === 'PUT').length,
 });
 
@@ -367,6 +367,22 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   assert.ok(requests.every(row => row.ok), 'Unsuccessful fixture transport. See ' + transport.ledger);
   const writeCounts = countWrites(requests);
   assert.deepEqual(writeCounts, {push:expectedCount, post:expectedCount, put:expectedCount});
+  const verificationReruns = requests.filter(row => row.action === 'rerun-check');
+  const targetSupportsVerification = (await readFile(
+    new URL('../../src/control/run-slice-pr-delivery.mjs', import.meta.url), 'utf8')).includes('verifyForMerge');
+  // The iteration driver measures the unmodified parent revision as well as this candidate.
+  assert.equal(verificationReruns.length, targetSupportsVerification ? expectedCount : 0);
+  let verifiedBase = baseSha;
+  for (const row of requests) {
+    if (row.action === 'rerun-check') {
+      assert.equal(row.baseSha, verifiedBase, 'each merge verification must use the target tip current at rerun time');
+      assert.match(row.testedSha, shaPattern);
+      assert.equal(row.attempt, 2);
+    } else if (row.action === 'merge-pr') {
+      assert.equal(row.baseSha, verifiedBase, 'merge must use the base tested by the matching rerun');
+      verifiedBase = row.mergeSha;
+    }
+  }
   if (issue !== undefined) {
     const {createLiveDeliverySource} = await import('../../packages/experiment-records/src/live-deliveries.mjs');
     const view = createLiveDeliverySource({address: env.TEMPORAL_ADDRESS});
@@ -405,7 +421,8 @@ export async function measureSlicePrDelivery({output, mode, root, profile, trees
   const all = await executions(client);
   assert.equal(all.length, expectedCount + 2);
   await persist({...common, status:'passed', workflowId, runId, deliveries, wrongApproval:wrongApprovals[0], wrongApprovals,
-    writeCounts, integration:integrationEvidence, result, remoteMain,
+    writeCounts, verificationReruns: verificationReruns.map(({pr, attempt, baseSha, testedSha}) => ({pr, attempt, baseSha, testedSha})),
+    integration:integrationEvidence, result, remoteMain,
     points:{started:eventId(started), ended:eventId(ended), sourceCompleted:source.completedEventId,
       childStarts, ...(prepared && {prepared})},
   }, history, childHistories);

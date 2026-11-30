@@ -29,10 +29,24 @@ test('flow plugin catalog defaults to enabled without creating a SQLite file on 
   const statePath = path.join(dir, 'registry.sqlite');
 
   assert.equal(FLOW_PLUGIN_CATALOG.some(item => item.id === 'orca-issue-display-name'), true);
+  assert.equal(FLOW_PLUGIN_CATALOG.some(item => item.id === 'delivery-verification'), true);
   assert.equal(await isFlowPluginEnabled('orca-issue-display-name', { filename: statePath }), true);
   const listed = await listFlowPlugins({ filename: statePath });
   assert.equal(listed.scope, GLOBAL_SCOPE);
-  assert.equal(listed.plugins.length, 8);
+  assert.equal(listed.plugins.length, 9);
+  const verification = listed.plugins.find(item => item.id === 'delivery-verification');
+  assert.equal(verification.enabled, true);
+  assert.equal(verification.mandatory, true);
+  assert.equal(verification.scope, 'repository');
+  assert.match(verification.description, /每次修订后.*合并前/);
+  await assert.rejects(setFlowPluginEnabled('delivery-verification', false, {
+    filename: statePath,
+    repository: 'acme/demo',
+  }), /始终启用，不能停用/);
+  assert.equal(await isFlowPluginEnabled('delivery-verification', {
+    filename: statePath,
+    repository: 'acme/demo',
+  }), true);
   assert.equal(listed.plugins.find(item => item.id === 'issue-review')?.enabled, true);
   assert.equal(listed.plugins.find(item => item.id === 'dual-candidate')?.enabled, false);
   assert.equal(listed.plugins.find(item => item.id === 'workbench-control')?.enabled, true);

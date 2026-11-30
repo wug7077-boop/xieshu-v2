@@ -61,6 +61,8 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
           {intervalMs: CANDIDATE_INTERVAL_MS}),
         watchCandidateCheck: (task, pr, sha, prior) => watchForChange(() => github.inspectCandidate(task, pr, sha), prior,
           {intervalMs: CHECK_INTERVAL_MS}),
+        watchVerificationRerun: (task, pr, sha, verification, prior) =>
+          watchForChange(() => github.inspectVerificationRerun(task, pr, sha, verification), prior, {intervalMs: CHECK_INTERVAL_MS}),
         watchIssueReview: (task, sha, prior) => watchForChange(() => readIssueReview(task, sha), prior,
           {intervalMs: CANDIDATE_INTERVAL_MS}),
         ...(reviewStore && {
@@ -83,6 +85,8 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     const original = payload && JSON.parse(Buffer.from(payload).toString());
     // Pre-profile pilot runs can only resume with the original trusted pilot configuration.
     const expected = {...input};
+    // Runs started before mandatory verification retain their original Activity sequence.
+    if (original && !Object.hasOwn(original, 'verifyForMerge')) delete expected.verifyForMerge;
     if (original && !Object.hasOwn(original, 'profileDigest') &&
         projectDigest(await readProject(pilotFile, {worktreePath:tree.path})) === input.profileDigest) {
       delete expected.profileDigest;

@@ -279,6 +279,29 @@ function deliveryData() {
   };
 }
 
+test('真实交付页分别链接候选和合并前测试的具体轮次，并区分请求与已执行的 SHA', async () => {
+  const source = deliveryData();
+  const read = source.read;
+  const sha = 'd'.repeat(40), base = 'c'.repeat(40);
+  const log = 'https://github.com/' + pilot + '/actions/runs/42';
+  const candidate = {eventId: 1, status: 'passed', runId: 42, attempt: 3, baseSha: base, testedSha: sha, checkUrl: log + '/attempts/3'};
+  let premerge = {eventId: 2, status: 'requested', runId: 42, expectedAttempt: 4};
+  source.read = async id => ({...await read(id), gateEvidence: {verification: {candidate, premerge}}});
+  const facts = async () => (await openPage(source, registered(pilot))).document.getElementById('candidate-facts');
+  let list = await facts();
+  assert.match(list.textContent, /候选验证通过/);
+  assert.match(list.textContent, /合并前重测已请求，等待结果/);
+  assert.doesNotMatch(list.textContent, /合并前重测实际被测 SHA/);
+  premerge = {...candidate, eventId: 2, attempt: 4, checkUrl: log + '/attempts/4'};
+  list = await facts();
+  assert.match(list.textContent, new RegExp('合并前重测实际被测 SHA' + sha));
+  assert.match(list.textContent, new RegExp('合并前重测基线 SHA' + base));
+  const links = list.querySelectorAll('a').filter(item => item.textContent.includes('运行 #'));
+  assert.deepEqual(links.map(item => [item.textContent, item.href]), [
+    ['运行 #42 · 第 3 轮', log + '/attempts/3'], ['运行 #42 · 第 4 轮', log + '/attempts/4'],
+  ]);
+});
+
 test('真实交付页按接入项目筛选任务，链接、刷新和前进后退保留项目', async () => {
   const page = await openPage(deliveryData(), registered(pilot, tunnel, product));
   const { byId, project, params, options, tasks, select, go } = view(page);

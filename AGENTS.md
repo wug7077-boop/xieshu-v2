@@ -16,7 +16,7 @@
 | 真实交付 | `npm run task`、`npm run delivery`、`npm run project` |
 
 `npm run test:integration` 和 `npm run experiment` 需要 Temporal CLI，可用 `TEMPORAL_CLI` 指定。
-PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm ci --ignore-scripts`、`npm run check:architecture`、`npm test`。
+PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选择集成回归。批准后重测与合并队列均执行完整集成回归。[触发与证据](README.md#交付验证)
 
 ## 外部参考
 
@@ -54,7 +54,7 @@ PR 检查 `delivery-checks`（`.github/workflows/check.yml`）依次运行 `npm 
 - 推送和创建 PR 由平台办理，被派发的会话不自行推送。
 
 ### 验证与文档
-- 改流程行为后运行 `npm test`、`npm run test:integration` 和 `npm run experiment`；PR 检查 `delivery-checks` 不运行集成回归，未提交的改动先提交为本地候选。
+- 改流程行为后运行 `npm test`、`npm run test:integration` 和 `npm run experiment`。跑试验前先把改动提交为本地候选。
 - 试验报告写明受影响的场景、预期与实际差异，以及对应的轮次或事件。
 - 报告中区分真实交付、实际执行的规则和模拟的外部响应。
 - PR 合入、部署完成和目标环境验收分别取证。

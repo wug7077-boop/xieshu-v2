@@ -26,7 +26,7 @@ const slicesRunner = 'test/integration/slice-collection.mjs';
 const slicesScenario = 'parallel-slice-collection';
 const slicePrRunner = 'test/integration/slice-pr-delivery.mjs';
 const fixtures = [slicePrRunner, 'test/integration/slice-pr-delivery-fixture.mjs', 'test/integration/slice-pr-delivery-gh.cjs',
-  slicesRunner, 'test/integration/slice-collection-transport.mjs', writerRunner, 'test/integration/writer-contention-transport.mjs', issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs',
+  slicesRunner, 'test/integration/slice-collection-transport.mjs', writerRunner, 'test/integration/writer-contention-transport.mjs', issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs', 'test/integration/approved-verification-scenario.mjs', 'test/integration/approved-verification-gh.cjs',
   'test/integration/initial-publication-gh.cjs', 'test/integration/initial-push-scenario.mjs',
   'test/integration/initial-publication-scenario.mjs', 'test/integration/initial-publication-fixture.mjs', 'test/integration/known-pr-scenario.mjs'];
 const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', issueScenario, writerScenario, slicesScenario, ...Object.keys(slicePrScenarios)];
