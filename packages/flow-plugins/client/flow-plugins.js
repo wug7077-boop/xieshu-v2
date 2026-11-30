@@ -10,6 +10,7 @@ let plugins = [];
 let currentRepository = '';
 let listRequestId = 0;
 let repositoryViewId = 0;
+let reviewModelCatalog = Promise.resolve(null);
 const pending = new Set();
 
 function pluginKey(plugin) {
@@ -62,31 +63,28 @@ function reviewModelForm(plugin, busy) {
   const form = document.createElement('form');
   form.className = 'plugin-model-form';
 
+  // Model IDs cannot start with a hyphen, so this form value cannot collide with an Orca model.
+  const customChoice = '-custom';
   const configured = plugin.settings.model ?? '';
-  const presets = [
-    ['', 'Orca 默认模型'],
-    ['sonnet', 'Sonnet'],
-    ['opus', 'Opus'],
-    ['haiku', 'Haiku'],
-  ];
+  const presets = [{ id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku' }];
   const label = document.createElement('label');
   label.textContent = '审查模型';
   const select = document.createElement('select');
-  for (const [value, name] of [...presets, ['custom', '自定义模型 ID']]) {
+  const addOption = (value, text) => {
     const option = document.createElement('option');
     option.value = value;
-    option.textContent = name;
+    option.textContent = text;
     select.append(option);
-  }
-  select.value = presets.some(([value]) => value === configured) ? configured : 'custom';
-  select.disabled = busy;
+  };
+  addOption('', '正在读取 Orca 模型…');
+  select.disabled = true;
   label.append(select);
 
   const customLabel = document.createElement('label');
   customLabel.textContent = '模型 ID';
   const input = document.createElement('input');
   input.type = 'text';
-  input.value = select.value === 'custom' ? configured : '';
+  input.value = configured;
   input.required = true;
   input.pattern = '\\s*\\S+\\s*';
   input.maxLength = 128;
@@ -95,7 +93,7 @@ function reviewModelForm(plugin, busy) {
   customLabel.append(input);
 
   function updateCustomModel() {
-    const custom = select.value === 'custom';
+    const custom = select.value === customChoice;
     customLabel.hidden = !custom;
     input.disabled = busy || !custom;
   }
@@ -105,13 +103,31 @@ function reviewModelForm(plugin, busy) {
   const save = document.createElement('button');
   save.type = 'submit';
   save.className = 'btn primary';
-  save.disabled = busy;
+  save.disabled = true;
   save.textContent = '保存模型';
-  form.append(label, customLabel, save);
+  const catalogStatus = document.createElement('small');
+  catalogStatus.className = 'plugin-model-status';
+  catalogStatus.hidden = true;
+  catalogStatus.textContent = 'Orca 目录暂不可用，显示常用选项。';
+  form.append(label, customLabel, save, catalogStatus);
+  reviewModelCatalog.then(models => {
+    const choices = models ?? presets;
+    select.replaceChildren();
+    addOption('', 'Orca 默认模型');
+    for (const { id, label: name } of choices) {
+      addOption(id, models && name !== id ? `${name} (${id})` : name);
+    }
+    addOption(customChoice, '自定义模型 ID');
+    select.value = configured === '' || choices.some(({ id }) => id === configured) ? configured : customChoice;
+    select.disabled = busy;
+    save.disabled = busy;
+    catalogStatus.hidden = models !== null;
+    updateCustomModel();
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    const model = select.value === 'custom' ? input.value.trim() : select.value;
-    updatePlugin(plugin, {model});
+    const model = select.value === customChoice ? input.value.trim() : select.value;
+    return updatePlugin(plugin, {model});
   });
   return form;
 }
@@ -229,9 +245,21 @@ function render() {
   }
 }
 
+async function loadReviewModelCatalog(repository) {
+  try {
+    const response = await fetch(`api/review-models?repository=${encodeURIComponent(repository)}`, { cache: 'no-store' });
+    const data = await response.json();
+    if (response.ok && data.source === 'orca' && Array.isArray(data.models) && data.models.length) return data.models;
+  } catch {
+    // 目录读不到时仍可用默认、自定义与常用模型。
+  }
+  return null;
+}
+
 async function loadPlugins({ silent = false } = {}) {
   const requestId = ++listRequestId;
   const requestedRepository = currentRepository;
+  reviewModelCatalog = requestedRepository ? loadReviewModelCatalog(requestedRepository) : Promise.resolve(null);
   refreshBtn.disabled = true;
   if (!silent) showFeedback('');
   try {
@@ -312,7 +340,7 @@ repositorySelect.addEventListener('change', () => {
   plugins = [];
   render();
   showFeedback('');
-  loadPlugins();
+  return loadPlugins();
 });
 refreshBtn.addEventListener('click', () => loadPlugins());
 loadRepositories().then(() => loadPlugins());

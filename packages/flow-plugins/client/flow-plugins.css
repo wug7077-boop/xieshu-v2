@@ -154,6 +154,11 @@
   display: none;
 }
 
+.plugin-model-status {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
 .plugin-model-form :is(input, select) {
   width: 100%;
   min-width: 0;

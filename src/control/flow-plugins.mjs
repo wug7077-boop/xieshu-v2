@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs';
+import { readOrcaClaudeModels } from '../agents/orca-model-catalog.mjs';
+import { isIssueReviewModelId } from '../domain/issue-review.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
@@ -251,13 +253,27 @@ export async function setFlowPluginEnabled(
   }
 }
 
+export async function listIssueReviewModels({ filename, repository } = {}) {
+  repositoryScope(repository);
+  const statePath = filename ?? await projectStorePath();
+  if (!existsSync(statePath)) throw new Error('读取候选审查模型前，目标仓库必须已登记');
+  const store = openProjectStore(statePath, { readOnly: true });
+  try {
+    const registration = store.get(repository);
+    if (!registration || registration.state === 'removed') throw new Error('读取候选审查模型前，目标仓库必须已登记');
+  } finally {
+    store.close();
+  }
+  return readOrcaClaudeModels(repository);
+}
+
 export async function setIssueReviewModel(
   model,
   { filename, repository, now = () => new Date().toISOString() } = {},
 ) {
   const scope = repositoryScope(repository);
   const value = typeof model === 'string' ? model.trim() : model;
-  if (value !== '' && (typeof value !== 'string' || value.length > 128 || /[\s\p{C}]/u.test(value) || value.startsWith('-'))) {
+  if (value !== '' && !isIssueReviewModelId(value)) {
     throw new Error('Claude 模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
   }
   const entry = catalogById.get(ISSUE_REVIEW);

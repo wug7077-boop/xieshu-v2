@@ -78,6 +78,17 @@ export function createHandler(origin, controller, navigation) {
         }
         return json(200, { repositories: await controller.repositories() });
       }
+      if (route === 'api/review-models') {
+        if (!read) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return json(405, { error: '此入口仅供读取' });
+        }
+        const entries = [...new URLSearchParams(search)];
+        if (entries.length !== 1 || entries[0][0] !== 'repository' || !entries[0][1]) {
+          return json(400, { error: '模型目录接口需要一个 repository 参数' });
+        }
+        return json(200, await controller.reviewModels(entries[0][1]));
+      }
       if (route === 'api/worktrees') {
         if (search) return json(400, { error: '工作树盘点接口不接受查询参数' });
         if (!read) {

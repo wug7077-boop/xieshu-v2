@@ -98,14 +98,17 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const verification = repoPlugins.plugins.find(item => item.id === 'delivery-verification');
   assert.equal(verification.enabled, true);
   assert.equal(verification.mandatory, true);
-  const cardModel = worktreePage(url => fetch(origin + mount + url));
+  assert.equal((await fetch(origin + mount + 'api/review-models')).status, 400);
+  const cardModel = worktreePage(url => url.startsWith('api/review-models?')
+    ? Promise.resolve(Response.json({ source: 'unavailable', models: [] }))
+    : fetch(origin + mount + url));
   await runInNewContext(await (await fetch(origin + mount + 'flow-plugins.js')).text(), cardModel);
   const card = () => cardModel.byId.get('plugin-list').children.find(item => item.dataset.pluginId === verification.id);
   const footer = () => card().children.at(-1);
   assert.equal(footer().children.length, 1);
   const select = cardModel.byId.get('repository-select');
   select.value = 'acme/demo';
-  select.listeners.change[0]();
+  await select.listeners.change[0]();
   await t.waitFor(() => assert.ok(footer().children.some(node => node.href)));
   const [, evidenceLink] = footer().children;
   assert.equal(evidenceLink.textContent, '查看本仓验证记录');
@@ -422,10 +425,18 @@ test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默
   await setIssueReviewModel(customModel, { filename: statePath, repository: customRepository });
   await ctx.plugin(flowPlugins, { repository: root, statePath });
 
-  const page = worktreePage((url, options) => fetch(origin + mount + url, {
-    ...options,
-    headers: { ...options?.headers, Origin: origin },
-  }));
+  const catalogModel = { id: 'group/routing[1m]', label: 'Orca 路由模型' };
+  const page = worktreePage((url, options) => {
+    if (url.startsWith('api/review-models?')) {
+      return Promise.resolve(Response.json(url.endsWith('acme%2Fother')
+        ? { source: 'orca', models: [catalogModel] }
+        : { source: 'unavailable', models: [] }));
+    }
+    return fetch(origin + mount + url, {
+      ...options,
+      headers: { ...options?.headers, Origin: origin },
+    });
+  });
   const script = await (await fetch(origin + mount + 'flow-plugins.js')).text();
   await runInNewContext(script, page);
   const form = () => page.byId.get('plugin-list').children
@@ -436,34 +447,41 @@ test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默
   const repositorySelect = page.byId.get('repository-select');
   async function showRepository(repository) {
     repositorySelect.value = repository;
-    repositorySelect.listeners.change[0]();
-    await t.waitFor(() => assert.ok(form()));
+    await repositorySelect.listeners.change[0]();
+    await t.waitFor(() => assert.equal(select().disabled, false));
   }
   async function saveSelection(value, message) {
     select().value = value;
     select().listeners.change[0]();
-    form().listeners.submit[0]({ preventDefault() {} });
-    await t.waitFor(() => assert.equal(page.byId.get('feedback').textContent, message));
+    await form().listeners.submit[0]({ preventDefault() {} });
+    await t.waitFor(() => {
+      assert.equal(page.byId.get('feedback').textContent, message);
+      assert.equal(select().disabled, false);
+    });
   }
 
   await showRepository(presetRepository);
-  assert.deepEqual(select().children.map(option => option.value), ['', 'sonnet', 'opus', 'haiku', 'custom']);
+  assert.deepEqual(select().children.map(option => option.value), ['', 'sonnet', 'opus', 'haiku', '-custom']);
   assert.equal(select().value, '');
   assert.equal(customLabel().hidden, true);
   await saveSelection('opus', '审查模型已保存（opus）。');
   assert.equal(select().value, 'opus');
 
   await showRepository(customRepository);
-  assert.equal(select().value, 'custom');
+  assert.deepEqual(select().children.map(option => option.value), ['', catalogModel.id, '-custom']);
+  assert.equal(select().children[1].textContent, `${catalogModel.label} (${catalogModel.id})`);
+  assert.equal(select().value, '-custom');
   assert.equal(customLabel().hidden, false);
   assert.equal(customLabel().children[0].value, customModel);
   const updatedModel = 'gateway/claude-review-v3';
   customLabel().children[0].value = updatedModel;
-  await saveSelection('custom', `审查模型已保存（${updatedModel}）。`);
+  await saveSelection('-custom', `审查模型已保存（${updatedModel}）。`);
   assert.equal(customLabel().children[0].value, updatedModel);
   await saveSelection('', '审查模型已保存（Orca 默认模型）。');
   assert.equal(select().value, '');
   assert.equal(customLabel().hidden, true);
+  await saveSelection(catalogModel.id, `审查模型已保存（${catalogModel.id}）。`);
+  assert.equal(select().value, catalogModel.id);
 
   await showRepository(presetRepository);
   assert.equal(select().value, 'opus');
