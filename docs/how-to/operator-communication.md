@@ -304,7 +304,7 @@ JSON
 
 受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 自动派发独立 Claude。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
 
-在「流程插件」选中仓库，打开「候选独立审查」填写模型 ID 并保存。留空使用 Orca 的 Claude 默认模型。模型在每笔委托登记时固定，修改后用于新派审。也可用下列命令保存。
+在「流程插件」选中仓库，在「候选独立审查」选择 Orca 默认模型、Sonnet、Opus 或 Haiku，再保存。选择「自定义模型 ID」可以指定完整模型 ID，也会回显已保存的自定义 ID。模型在每笔委托登记时固定，修改后用于新派审。也可用下列命令保存。
 
 ```sh
 npm run project -- flow-plugins configure issue-review --repository owner/repo --model sonnet
