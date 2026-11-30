@@ -409,6 +409,8 @@ async function trial() {
   await git(checkout, 'config', 'user.name', 'Issue trial');
   await git(checkout, 'config', 'user.email', 'trial@example.invalid');
   const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
+  const evidenceMode = process.env.XIESHU_ISSUE_EVIDENCE_TRIAL;
+  const evidenceFixture = evidenceMode && await import('./issue-evidence.mjs');
   if (pathTrial) {
     for (const file of ['database/change.sql', 'database/delete.sql', 'database/move.sql', 'backend/main.mjs',
       'frontend/main.mjs', '.github/workflows/pilot.yml']) {
@@ -416,6 +418,10 @@ async function trial() {
       await writeFile(path.join(checkout, file), file + '\n');
     }
     await git(checkout, 'add', '--all');
+  }
+  if (evidenceFixture) {
+    await writeFile(path.join(checkout, 'example.mjs'), evidenceFixture.initialEvidenceSource);
+    await git(checkout, 'add', 'example.mjs');
   }
   await git(checkout, 'commit', '--allow-empty', '-m', 'Starting commit');
   const initialHead = await git(checkout, 'rev-parse', 'HEAD');
@@ -427,7 +433,7 @@ async function trial() {
   const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
   const reviewTrial = process.env.XIESHU_ISSUE_REVIEW_TRIAL;
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
-  const managed = Boolean(pathTrial) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const managed = Boolean(pathTrial || evidenceFixture) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -459,7 +465,8 @@ async function trial() {
     TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim(),
     XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
     XIESHU_COMMUNICATION_API: 'http://127.0.0.1:4330',
-    XIESHU_PROJECT_STATE: registry };
+    XIESHU_PROJECT_STATE: registry,
+    ...(evidenceFixture && {XIESHU_MANUAL_CONTINUATION: '1', XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1'}) };
   const launch = (issue, log) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile], { cwd: control, env }, log);
   async function project(log, ...args) {
     const process = start('npm', ['run', '--silent', 'project', '--', ...args], {cwd: control, env}, log);
@@ -473,6 +480,8 @@ async function trial() {
   assert.match(revision, /^[a-f0-9]{40}$/);
   if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address, checkout});
   if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry, address});
+  if (evidenceFixture) return evidenceFixture.runIssueEvidenceTrial({mode: evidenceMode, output, root, repository, initialHead,
+    revision, launch, project, client, until, trace, json});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
   assert.notEqual(empty.exitCode, 0);

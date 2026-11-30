@@ -34,6 +34,22 @@ test('issue tree plans freeze the registered display title independently of the 
   assert.match(disabled.prompt, /Sparse input/);
 });
 
+test('candidate launch brief carries the pinned basis, evidence requirements and stop marker', async () => {
+  const {run} = fakeHost();
+  const issueCard = {revision: 'a'.repeat(64), goal: '保持原有输出', scope: '修复求和',
+    acceptance: '- AC1: 保留舍入误差', document: {url: `https://github.com/acme/demo/blob/${next}/spec.md`}};
+  const {prompt} = await planIssueWorktree({...input, issueCard}, {run});
+  for (const part of [
+    `工单版本 ${issueCard.revision}`, issueCard.document.url, issueCard.goal, issueCard.scope, issueCard.acceptance,
+    `登记基准 ${base}`, '自行安排探索、实现、复现和验证的顺序', '可以先试实现再取证',
+    '登记基准上的原反例', '同一输入在候选上的结果及相关回归', '版本、夹具和环境', '纯新增能力',
+    '| AC 编号 | 候选完整 SHA | 实际结果 | 证据 |', '评审从平台按同一 SHA 回读 PR 和 CI 证据',
+    '原 Run、原工作树和本会话', '可复现输入、复核命令与实际结果、冲突条目和待决定的行为',
+    `XIESHU_BLOCKED ${input.workflowId} <具体原因>`, `XIESHU_CANDIDATE ${input.workflowId} <完整SHA>`,
+  ]) assert.ok(prompt.includes(part), part);
+  assert.doesNotMatch(prompt, /先运行.*测试|完成后运行测试/);
+});
+
 test('managed launch brief gives the original agent the scoped task conversation commands', async () => {
   const {run} = fakeHost();
   const plan = await planIssueWorktree({...input, communicationControlRoot: "/trusted/control's source"}, {run});
@@ -69,6 +85,7 @@ test('只读验收的提示同样按任务对话归属分支：本会话将成�
   assert.match(bound.prompt, /逐条对照验收条件做只读核对，把结论.*作为一条消息发到任务对话/);
   assert.match(bound.prompt, /结论发出后即结案/);
   assert.match(bound.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
+  assert.doesNotMatch(bound.prompt, /XIESHU_BLOCKED|候选完整 SHA/);
   const relay = await planIssueWorktree({...base, taskConversation: {owner}}, {run});
   assert.doesNotMatch(relay.prompt, /communication (show|message)/);
   assert.match(relay.prompt, new RegExp(`原主会话 ${owner} 承接，本结论请由其或控制端转述`));

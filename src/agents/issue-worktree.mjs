@@ -33,6 +33,20 @@ function conversationBrief({ control, thread, owner, readOnly }) {
   ];
 }
 
+function issueDeliveryBrief(workflowId, baseSha) {
+  return [
+    '登记基准 ' + baseSha + '。如建树时基线快进，另记实际建树起点。',
+    '自行安排探索、实现、复现和验证的顺序，可以先试实现再取证。',
+    '修复交卷时，关联登记基准上的原反例、同一输入在候选上的结果及相关回归。原反例与记载有差异时，先核对版本、夹具和环境，记录差异及受影响的验收项。纯新增能力提供对应验收项的行为证据。',
+    '逐项回报以下四列。结果和证据对应同一候选完整 SHA，发布后由评审从平台按同一 SHA 回读 PR 和 CI 证据。',
+    '| AC 编号 | 候选完整 SHA | 实际结果 | 证据 |',
+    '仍可满足已定稿的契约和验收条件时，沿原 Run、原工作树和本会话返修，可以更换实现。换版后在新 SHA 上重核受影响的验收项，旧 SHA 的行标为作废。',
+    '即使已收到返修反馈，若可复现证据表明必须变更已定稿的目标、范围、对外契约或验收条件，停止回报候选。在本会话写明登记基准、可复现输入、复核命令与实际结果、冲突条目和待决定的行为，由主 Agent 沿原定稿入口提请维护者重审。',
+    `停报时使用以下格式作为最终回复的裸文本末行：\nXIESHU_BLOCKED ${workflowId} <具体原因>`,
+    '进入待批准后，若只缺证据，在原 SHA 上补齐。需改代码或冻结依据时，停止回报新候选，由操作员沿既有写入权收口、重审和续办规则办理。',
+  ];
+}
+
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
@@ -62,8 +76,9 @@ export async function planIssueWorktree({
     ...(readOnly
       ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',
         `本次启动标记 ${operationId}。本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。`]
-      : ['完成后运行测试、提交到本地分支。推送、创建 PR 和合并由协枢办理。若有返修，请在本会话继续。',
-        `本次启动标记 ${operationId}。最终回复末行写 XIESHU_CANDIDATE ${workflowId} <完整SHA>。`]),
+      : [...issueDeliveryBrief(workflowId, baseSha),
+        '候选交卷须具备验收所需的验证结果和本地提交，回报的完整 SHA 与工作树 HEAD 一致。推送、创建 PR 和合并由协枢办理。',
+        `本次启动标记 ${operationId}。交付候选时将 XIESHU_CANDIDATE ${workflowId} <完整SHA> 作为最终回复的裸文本末行。`]),
   ].join('\n');
   const displayName = enableDisplayName && Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
     displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)
