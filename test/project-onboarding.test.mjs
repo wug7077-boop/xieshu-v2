@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { parse as parseYaml } from 'yaml';
 import { admitProjectTask, projectIssueMode } from '../src/control/project-admission.mjs';
 import { inspectWiring, isReadinessBlocker, projectHealth } from '../src/control/project-health.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
@@ -466,4 +469,148 @@ test('已有项目只在显式核对新 workflow blob 与当前真实 PR 回执�
   f.remote.noReceipt = false;
   assert.equal((await verify(fresh)).workflowBlob, fresh);
   assert.equal((await verify(undefined)).workflowBlob, fresh);
+});
+
+test('Node 接入引导模板在重测时显式合并远端最新目标分支且不依赖 refs/pull/<PR>/merge', async t => {
+  const f = await fixture(t, {workflow: null});
+  const plan = await f.service.planOnboard(profile, {nodeVersion: '24'});
+  const yamlText = plan.workflowChange.after;
+  assert.equal(inspectWorkflow(yamlText, profile), null);
+  assert.doesNotMatch(yamlText, /refs\/pull\//);
+  const parsed = parseYaml(yamlText);
+  const steps = parsed.jobs.required.steps;
+  const prepareStep = steps.find(step => step.id === 'prepare');
+  const verifyStep = steps.find(step => step.id === 'verify');
+  assert.ok(prepareStep && verifyStep);
+  assert.match(prepareStep.if, /github\.event_name == 'pull_request' && github\.run_attempt > 1/);
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-template-rerun-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const remoteDir = path.join(root, 'remote.git');
+  const seedDir = path.join(root, 'seed');
+  const workDir = path.join(root, 'work');
+  const gitIn = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args],
+    {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+
+  gitIn(root, 'init', '--bare', remoteDir);
+  gitIn(remoteDir, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
+  gitIn(root, 'clone', remoteDir, seedDir);
+  gitIn(seedDir, 'checkout', '-b', 'main');
+  writeFileSync(path.join(seedDir, 'shared.txt'), 'base-v0\n');
+  writeFileSync(path.join(seedDir, 'lib.mjs'), 'export const n = 1;\n');
+  gitIn(seedDir, 'add', '.');
+  gitIn(seedDir, 'commit', '-m', 'base0');
+  const base0 = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', 'main');
+
+  gitIn(seedDir, 'checkout', '-b', 'feat', base0);
+  writeFileSync(path.join(seedDir, 'shared.txt'), 'candidate-change\n');
+  writeFileSync(path.join(seedDir, 'check.mjs'), 'import { n } from "./lib.mjs";\nif (n !== 1) process.exit(1);\n');
+  gitIn(seedDir, 'add', '.');
+  gitIn(seedDir, 'commit', '-m', 'candidate');
+  const headSha = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', 'feat');
+
+  gitIn(seedDir, 'checkout', '--detach', base0);
+  gitIn(seedDir, 'merge', '--no-ff', headSha, '-m', 'initial snapshot');
+  const merged0 = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', `${merged0}:refs/pull/4/merge`);
+
+  // Advance main cleanly.
+  gitIn(seedDir, 'checkout', 'main');
+  writeFileSync(path.join(seedDir, 'extra.txt'), 'advanced\n');
+  gitIn(seedDir, 'add', 'extra.txt');
+  gitIn(seedDir, 'commit', '-m', 'base1');
+  const base1 = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', 'main');
+
+  gitIn(root, 'clone', remoteDir, workDir);
+  gitIn(workDir, 'fetch', 'origin', 'refs/pull/4/merge');
+  gitIn(workDir, 'checkout', '--detach', merged0);
+
+  // Attempt 1 keeps existing checkout + verify semantics (no prepare step).
+  const attempt1Out = path.join(root, 'attempt1.out');
+  execFileSync('bash', ['-c', verifyStep.run], {
+    cwd: workDir,
+    env: {
+      ...process.env,
+      GITHUB_REPOSITORY: profile.repository,
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_RUN_ID: '88',
+      GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_SHA: merged0,
+      TESTED_SHA: merged0,
+      HEAD_SHA: headSha,
+      BASE_SHA: base0,
+      RUNNER_TEMP: root,
+      GITHUB_OUTPUT: attempt1Out,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.equal(readFileSync(attempt1Out, 'utf8'),
+    `artifact=delivery-verification-88-1-${headSha}-${base0}-${merged0}\n`);
+
+  // Attempt 2: prepare merges latest main (base1) + headSha, test passes, verify records receipt.
+  const prepareOut = path.join(root, 'prepare.out');
+  const verifyOut = path.join(root, 'verify.out');
+  execFileSync('bash', ['-c', prepareStep.run], {
+    cwd: workDir,
+    env: {...process.env, BASE_REF: 'main', HEAD_SHA: headSha, GITHUB_OUTPUT: prepareOut},
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const out = Object.fromEntries(readFileSync(prepareOut, 'utf8').trim().split('\n').map(line => line.split('=')));
+  assert.equal(out.base, base1);
+  assert.equal(gitIn(workDir, 'show', '-s', '--format=%P', 'HEAD'), `${base1} ${headSha}`);
+  execFileSync(process.execPath, [path.join(workDir, 'check.mjs')], {cwd: workDir});
+  execFileSync('bash', ['-c', verifyStep.run], {
+    cwd: workDir,
+    env: {
+      ...process.env,
+      GITHUB_REPOSITORY: profile.repository,
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_RUN_ID: '88',
+      GITHUB_RUN_ATTEMPT: '2',
+      GITHUB_SHA: merged0,
+      TESTED_SHA: out.commit,
+      HEAD_SHA: headSha,
+      BASE_SHA: out.base,
+      RUNNER_TEMP: root,
+      GITHUB_OUTPUT: verifyOut,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const receipt = JSON.parse(readFileSync(path.join(root, 'delivery-verification.json'), 'utf8'));
+  assert.deepEqual([receipt.headSha, receipt.baseSha, receipt.testedSha, receipt.status],
+    [headSha, base1, out.commit, 'passed']);
+  assert.equal(readFileSync(verifyOut, 'utf8'),
+    `artifact=delivery-verification-88-2-${headSha}-${base1}-${out.commit}\n`);
+
+  // Incompatible non-conflicting change on main fails check.mjs on merged tree.
+  gitIn(seedDir, 'checkout', 'main');
+  writeFileSync(path.join(seedDir, 'lib.mjs'), 'export const n = 2;\n');
+  gitIn(seedDir, 'commit', '-am', 'break check');
+  gitIn(seedDir, 'push', 'origin', 'main');
+  gitIn(workDir, 'checkout', '--detach', merged0);
+  writeFileSync(prepareOut, '');
+  execFileSync('bash', ['-c', prepareStep.run], {
+    cwd: workDir,
+    env: {...process.env, BASE_REF: 'main', HEAD_SHA: headSha, GITHUB_OUTPUT: prepareOut},
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.throws(() => execFileSync(process.execPath, [path.join(workDir, 'check.mjs')], {cwd: workDir}));
+
+  // Conflicting change on main causes prepare step to fail directly.
+  gitIn(seedDir, 'checkout', 'main');
+  writeFileSync(path.join(seedDir, 'shared.txt'), 'conflict-on-base\n');
+  gitIn(seedDir, 'commit', '-am', 'conflict');
+  gitIn(seedDir, 'push', 'origin', 'main');
+  gitIn(workDir, 'checkout', '--detach', merged0);
+  const conflictOut = path.join(root, 'conflict.out');
+  assert.throws(() => execFileSync('bash', ['-c', prepareStep.run], {
+    cwd: workDir,
+    env: {...process.env, BASE_REF: 'main', HEAD_SHA: headSha, GITHUB_OUTPUT: conflictOut},
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }));
+  assert.equal(existsSync(conflictOut), false);
 });

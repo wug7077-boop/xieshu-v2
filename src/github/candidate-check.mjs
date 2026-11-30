@@ -1,5 +1,13 @@
 import { api } from './api.mjs';
 
+const hex = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+function isRemoteCommitMissing(error) {
+  if (error?.status === 404) return true;
+  const text = `${error?.stderr ?? ''} ${error?.message ?? ''}`;
+  return /\bHTTP\s+404\b/i.test(text) || (/\bHTTP\s+422\b/i.test(text) && /No commit found for SHA/i.test(text));
+}
+
 function verificationFromArtifacts(artifacts, run, sha) {
   const prefix = `delivery-verification-${run.id}-${run.run_attempt}-${sha}-`;
   const matches = artifacts.filter(item => item.name?.startsWith(prefix) && item.expired !== true);
@@ -83,22 +91,52 @@ export async function readCandidateCheck({repository, branch, base, workflow, jo
       hydrated.base?.ref !== base || hydrated.head?.repo?.full_name !== repository ||
       hydrated.base?.repo?.full_name !== repository) return {...result, status: 'stale',
     summary: 'PR 或源/目标分支已变化，请更新分支后重新验证。'};
-  if (frozenBaseSha === undefined) {
+  let expectedBaseSha = frozenBaseSha;
+  if (expectedBaseSha === undefined) {
     const currentBase = await request(repository, `branches/${encodeURIComponent(base)}`);
-    if (currentBase?.commit?.sha !== hydrated.base?.sha) return {...result, status: 'stale',
-      summary: '目标分支在验证期间已前进，请基于当前版本重新验证。'};
+    expectedBaseSha = currentBase?.commit?.sha;
+    if (!hex(expectedBaseSha)) {
+      return {...result, status: 'stale', summary: '无法确认目标分支当前提交，请更新分支后重新验证。'};
+    }
+  } else if (!hex(expectedBaseSha)) {
+    return {...result, status: 'stale', summary: '无法确认冻结的验证基线，请更新分支后重新验证。'};
   }
   const artifacts = await runArtifacts(repository, latest.id, request);
   const receipt = verificationFromArtifacts(artifacts, latest, sha);
-  const expectedBaseSha = frozenBaseSha ?? hydrated.base.sha;
   if (!receipt || receipt.baseSha !== expectedBaseSha) {
     return {...result, status: 'stale',
       summary: '成功 CI 缺少与验证基线匹配的凭据，请更新候选分支后重新验证。'};
   }
-  const tested = await request(repository, `commits/${receipt.testedSha}`);
-  if (tested?.sha !== receipt.testedSha || tested.parents?.length !== 2 ||
-      tested.parents[0]?.sha !== receipt.baseSha || tested.parents[1]?.sha !== sha) {
-    return {...result, status: 'stale', summary: 'CI 验证凭据与实际合并快照不匹配，请更新分支后重新验证。'};
+  let tested;
+  try {
+    tested = await request(repository, `commits/${receipt.testedSha}`);
+  } catch (error) {
+    if (!isRemoteCommitMissing(error)) throw error;
+    tested = null;
+  }
+  if (tested !== null) {
+    if (tested?.sha !== receipt.testedSha || tested.parents?.length !== 2 ||
+        tested.parents[0]?.sha !== receipt.baseSha || tested.parents[1]?.sha !== sha) {
+      return {...result, status: 'stale', summary: 'CI 验证凭据与实际合并快照不匹配，请更新分支后重新验证。'};
+    }
+  } else {
+    if (latest.run_attempt <= 1 || receipt.testedSha === receipt.baseSha || receipt.testedSha === sha) {
+      return {...result, status: 'stale', summary: 'CI 验证凭据与实际合并快照不匹配，请更新分支后重新验证。'};
+    }
+    let baseCommit;
+    let headCommit;
+    try {
+      [baseCommit, headCommit] = await Promise.all([
+        request(repository, `commits/${receipt.baseSha}`),
+        request(repository, `commits/${sha}`),
+      ]);
+    } catch (error) {
+      if (!isRemoteCommitMissing(error)) throw error;
+      return {...result, status: 'stale', summary: 'CI 验证凭据引用的目标或候选提交在远端不存在，请更新分支后重新验证。'};
+    }
+    if (baseCommit?.sha !== receipt.baseSha || headCommit?.sha !== sha) {
+      return {...result, status: 'stale', summary: 'CI 验证凭据引用的目标或候选提交与远端不符，请更新分支后重新验证。'};
+    }
   }
   const verification = {repository, pr, runId: latest.id, attempt: latest.run_attempt, headSha: sha,
     headBranch: branch, baseBranch: base, workflow, jobName, baseSha: receipt.baseSha,
