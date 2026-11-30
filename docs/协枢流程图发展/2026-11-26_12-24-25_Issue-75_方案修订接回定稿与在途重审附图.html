@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>协枢 · 方案修订与 Issue 更新提案</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(14px,3vw,34px);font:15px/1.6 var(--font-sans,system-ui),sans-serif;color:var(--foreground,#192b3a);background:var(--background,#fafbf9)}
+main{max-width:980px;margin:auto}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,4vw,34px);letter-spacing:-.035em}h2{font-size:18px;margin:20px 0 8px}h3{font-size:16px}
+.sub,small{color:var(--muted-foreground,#546372)}.sub{margin:4px 0 16px}
+.row,.routes{display:grid;gap:20px}.row{grid-template-columns:repeat(4,minmax(0,1fr))}
+.box,.route,.detail{border:1px solid var(--border,#c8d0d6);border-radius:9px;background:var(--card,#fff);color:var(--card-foreground,#192b3a)}
+.box{position:relative;padding:12px;border-top:4px solid var(--chart-1,#4384ae)}
+.box:not(:last-child):after{content:'→';position:absolute;left:calc(100% + 2px);top:35%;color:var(--muted-foreground,#546372)}
+.box b,.box span,.route span,.route b{display:block}.box span,.route span{font-size:13px;margin-top:3px}
+.entry{margin:12px 0 0;padding:8px 12px;border-left:3px dashed var(--chart-3,#a56713);background:var(--muted,#eef3f6)}
+.routes{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.route{font:inherit;cursor:pointer;text-align:left;padding:12px}
+.route[aria-pressed=true]{border:2px solid var(--chart-3,#98601f);padding:11px;background:var(--accent,#f5ead9);color:var(--accent-foreground,#3e2e23)}
+.route:focus-visible{outline:3px solid var(--ring,#1384b4);outline-offset:2px}
+.detail{margin-top:12px;padding:14px 16px}
+ol{list-style:none;padding:0;margin:12px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
+li{position:relative;border-top:2px solid var(--chart-3,#98601f);padding-top:7px}li small{display:block;line-height:1.5}li+li:before{content:'→';position:absolute;left:-17px;top:4px}
+.out{padding-top:10px;border-top:1px solid var(--border,#c8d0d6)}
+@media(max-width:660px){.row,ol{grid-template-columns:1fr;gap:17px}.box:not(:last-child):after{content:'↓';left:14px;top:100%;line-height:17px}.routes{grid-template-columns:1fr;gap:6px}.route{padding:8px 12px}.route[aria-pressed=true]{padding:7px 11px}li+li:before{content:'↓';left:0;top:-21px}li{padding-left:5px}}
+@media print{.detail[hidden]{display:block}.routes{display:none}}
+</style>
+<main>
+<h1>方案修订如何接回交付流程</h1>
+<p class="sub">讨论稿 · 沿用 A–Q 的节点与三处批准点。选择修订发生的时点，查看 Issue 写到哪里、交付从哪里继续。</p>
+<h2>现行交付主线</h2>
+<div class="row">
+<div class="box"><b>A–E　调查与定稿</b><span>B 初判，C1 查证或 C2 冒烟；D 汇总，E 由维护者定稿。</span></div>
+<div class="box"><b>F　确认开工</b><span>操作员确认，平台固定本轮 Issue 和方案快照。</span></div>
+<div class="box"><b>G–J　实现与验收</b><span>绑定正式树、实现、逐项验收；L 未通过回 H，通过后 J 回报候选。</span></div>
+<div class="box"><b>K–Q　发布与合并</b><span>M 核对；W 补证、N 返修；O 批准候选，P 复核，Q 记回执。</span></div>
+</div>
+<p class="entry"><b>↓ 进入修订</b>　E 要求修改、E 后 F 前出现新要求，或开工后 H 至 O 前发现已定前提失效（R）。已进入合并操作时，先沿原操作核实回执。</p>
+<h2>修订提案 · 由主 Agent 协调</h2>
+<div class="routes" role="group" aria-label="选择修订时点">
+<button class="route" type="button" aria-pressed="true" aria-controls="draft" data-target="draft"><b>还在起草</b><span>改草稿 → 交 E 定稿</span></button>
+<button class="route" type="button" aria-pressed="false" aria-controls="published" data-target="published"><b>已发 Issue，尚未登记</b><span>更新原 Issue → 回到 F</span></button>
+<button class="route" type="button" aria-pressed="false" aria-controls="running" data-target="running"><b>已登记，要求发生变化</b><span>R 重审 → 新执行工单 → F</span></button>
+</div>
+<section class="detail" id="draft"><h3>草稿 → E → 首次发布</h3><ol>
+<li><b>提出差异</b><small>主 Agent 列出旧要求、新要求和受影响的 AC。</small></li>
+<li><b>复用 B、C、D</b><small>已有依据继续用；假设变化才补查，必要时开 C2。</small></li>
+<li><b>E 确认新版</b><small>维护者看修订差异和新版验收条件；要求再改就回草稿。</small></li>
+<li><b>发布并回读</b><small>短方案入 Issue 正文；长方案先固定提交，再回读正文和 AC。</small></li></ol>
+<p class="out"><b>交回 F</b>　把工单号与定稿版本交给操作员，等待确认开工。</p></section>
+<section class="detail" id="published" hidden><h3>已发布 → 修订原 Issue → F</h3><ol>
+<li><b>读原版本</b><small>记录 Issue 当前版本、旧方案链接和受影响的 AC。</small></li>
+<li><b>确认差异</b><small>主 Agent 按需补查，维护者在 E 确认新范围与验收条件。</small></li>
+<li><b>更新原 Issue</b><small>写前重读；有并发修改先核对。保留 AC 编号，更新正文与固定方案链接。</small></li>
+<li><b>回读并交接</b><small>核对 issue-preview 的实际 AC；评论简记变更理由，交付获批版本。</small></li></ol>
+<p class="out"><b>交回 F</b>　建议登记时再比较获批版本与待派版本；出现差异先展示变化，再决定是否开工。</p></section>
+<section class="detail" id="running" hidden><h3>在途 R → 重审 → 承接工单</h3><ol>
+<li><b>暂停旧交付</b><small>报告失效前提，停报新候选、暂缓批准；核实在途写入与回执。</small></li>
+<li><b>重审受影响项</b><small>复用 B–E，核对旧 Run、旧 AC 与新要求，由维护者确认差异。</small></li>
+<li><b>建立承接工单</b><small>新 Issue 写完整验收条件，双方链接旧 Run、PR 和新旧 AC 对应关系。</small></li>
+<li><b>确认写入权收口</b><small>主 Agent 核实旧任务已停止写入。开工授权和新工单快照就绪后交 F。</small></li></ol>
+<p class="out"><b>新任务从 F 开始</b>　旧 Run 沿用原快照。若已合入，则保留 Q 回执，把变更作为后续需求从 A 开始。</p></section>
+<p class="entry"><b>原验收条件仍成立</b>　继续 H 修实现、N 回原树返修，或 W 为同一 SHA 补证据。等待批准时若必须改代码，按现行 R 重审。</p>
+</main>
+<script>
+const buttons = document.querySelectorAll('[data-target]');
+for (const button of buttons) {
+  button.addEventListener('click', () => {
+    for (const option of buttons) {
+      const selected = option === button;
+      option.setAttribute('aria-pressed', String(selected));
+      document.getElementById(option.dataset.target).hidden = !selected;
+    }
+  });
+}
+</script>
+</html>
