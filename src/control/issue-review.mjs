@@ -1,9 +1,20 @@
+import { isDeepStrictEqual } from 'node:util';
+import { communicationError } from '../domain/communication.mjs';
 import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { openProjectStore } from './project-store.mjs';
 
+function ownsReview(record, owner) {
+  return record.scope.review?.mode === 'full' &&
+    record.owner.runId === owner.runId && record.owner.mainSessionId === owner.mainSessionId;
+}
+
 export function currentIssueReview(delegations, owner) {
-  return delegations.findLast(record => record.scope.review?.mode === 'full' &&
-    record.owner.runId === owner.runId && record.owner.mainSessionId === owner.mainSessionId);
+  return delegations.findLast(record => ownsReview(record, owner));
+}
+
+export function deliveryIssueReview(delegations, owner, sha) {
+  return delegations.findLast(record => record.deliveryReview && record.scope.baseSha === sha && ownsReview(record, owner));
 }
 
 export function independentReviewer(delegations, review, sessionId) {
@@ -27,13 +38,23 @@ export function issueReviewStatus(store, delegations, review, candidateSha = rev
     status: reason ? 'awaiting-review' : 'completed', reason};
 }
 
-export function readRequiredIssueReview(input, sha, {filename, runId}) {
+export function readRequiredIssueReview(input, sha, {filename, runId, automatic = false}) {
   const store = openProjectStore(filename, {readOnly: true});
   try {
     const thread = store.communicationThread(input.workflowId);
-    if (!thread || thread.issue !== input.issue || thread.repository !== input.repository.toLowerCase()) return null;
-    const records = store.issueDelegations(input.workflowId);
-    const review = currentIssueReview(records, {runId, mainSessionId: thread.sessionId});
+    const owner = thread && thread.issue === input.issue && thread.repository === input.repository.toLowerCase()
+      ? {runId, mainSessionId: thread.sessionId} : null;
+    const records = owner ? store.issueDelegations(input.workflowId) : [];
+    const delivery = owner && sha ? deliveryIssueReview(records, owner, sha) : null;
+    if (automatic && sha) {
+      if (delivery && delivery.status !== 'withdrawn') {
+        return {...issueReviewStatus(store, records, delivery, sha), automatic: true, assigned: Boolean(delivery.assignee)};
+      }
+      const enabled = isIssueReviewEnabled(store, input.repository);
+      return {automatic: true, required: true, enabled, status: 'awaiting-review',
+        reason: enabled ? 'missing-conclusion' : 'disabled', sha, selectedSha: sha, operationId: null, assigned: false};
+    }
+    const review = delivery ?? (owner && currentIssueReview(records.filter(record => !record.deliveryReview), owner));
     return review?.reviewRequired ? issueReviewStatus(store, records, review, sha) : null;
   } finally {
     store.close();
@@ -41,9 +62,44 @@ export function readRequiredIssueReview(input, sha, {filename, runId}) {
 }
 
 /** Preserve the existing Activity result for ordinary discovery without a required review. */
-export async function readIssueCandidate(input, previousSha, {readCandidate, filename, runId}) {
+export async function readIssueCandidate(input, previousSha, {readCandidate, filename, runId, automatic}) {
   const candidate = await readCandidate(input, previousSha);
-  const review = readRequiredIssueReview(input, candidate?.sha, {filename, runId});
+  const review = readRequiredIssueReview(input, candidate?.sha, {filename, runId, automatic});
   if (!review) return candidate;
   return candidate ? {...candidate, review} : {review};
+}
+
+export function recordIssueReview(store, threadId, delegation, conclusion, mail, now = () => new Date().toISOString()) {
+  return store.transaction(() => {
+    const thread = store.communicationThread(threadId);
+    const assignments = thread ? reportDelegations(store, thread) : [];
+    const current = assignments.find(record => sameReportAssignment(record, delegation));
+    if (!current || !independentReviewer(assignments, current, conclusion.sessionId)) {
+      throw communicationError(403, 'review-owner-mismatch', 'Reviewer 与原审查委托或独立会话身份不符');
+    }
+    if (current.reviewReceipt) {
+      if (!isDeepStrictEqual(current.reviewReceipt.conclusion, conclusion)) {
+        throw communicationError(409, 'review-conclusion-conflict', '原委托已有结论，请沿该回执核对');
+      }
+      return {duplicate: true};
+    }
+    const {runId, taskId, dispatchId} = current.assignee;
+    store.putIssueDelegation({...current, reviewReceipt: {conclusion,
+      source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at}, receivedAt: now()}});
+    return {duplicate: false};
+  });
+}
+
+export async function hasDeliveryReviewMail(filename, threadId, operationId) {
+  const store = openProjectStore(filename, {readOnly: true});
+  try {
+    const thread = store.communicationThread(threadId);
+    if (!thread) return false;
+    const records = store.issueDelegations(threadId);
+    const result = await collectIssueWorkerMail(store, thread, {}, (record, conclusion) =>
+      ({duplicate: !independentReviewer(records, record, conclusion.sessionId)}), {operationId});
+    return result.received > 0;
+  } finally {
+    store.close();
+  }
 }

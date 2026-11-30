@@ -31,7 +31,8 @@ type AutoInput = {
   pathMode?: 'open' | 'strict';
 };
 type Candidate = { sha: string; reportId: string };
-type Review = { sha: string; selectedSha: string; operationId: string; required: boolean; enabled: boolean;
+type Review = { sha: string; selectedSha: string; operationId: string | null; required: boolean; enabled: boolean;
+  automatic?: true; assigned?: boolean;
   status: 'awaiting-review' | 'completed'; reason: 'disabled' | 'target-mismatch' | 'missing-conclusion' | null };
 type CandidateRead = (Candidate & { review?: Review }) | { review: Review } | null;
 type Inspection = { status: 'pending' | 'failed' | 'passed' | 'stale'; head: string; checkUrl?: string | null; summary?: string };
@@ -109,6 +110,9 @@ const writeActivities = proxyActivities<{
   // A timed-out write has an unknown outcome. Never let Temporal replay it automatically.
   retry: { maximumAttempts: 1 },
 });
+const reviewActivities = proxyActivities<{
+  advanceIssueReview(input: AutoInput, candidate: Candidate): Promise<unknown>;
+}>({ startToCloseTimeout: '4 minutes', retry: { maximumAttempts: 1 } });
 // 空闲等待在带心跳的观察 Activity 内进行。未变化的一段时间只增加一组历史事件，
 // 不随轮询次数增长。调度与心跳超时都不可重试，由 Workflow 重新发起观察。
 const watchActivities = proxyActivities<{
@@ -592,6 +596,15 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         if (reviewRead.review.status === 'awaiting-review') {
           pendingReviewCandidate = candidate;
           state.phase = 'awaiting-review';
+          if (candidate && reviewRead.review.automatic && reviewRead.review.enabled && patched('auto-dispatch-issue-review-v1')) {
+            try {
+              await reviewActivities.advanceIssueReview(input, {sha: candidate.sha, reportId: candidate.reportId});
+            } catch {
+              // The intake Run reconciles retries against the original SHA and delegation key.
+              await sleep(CANDIDATE_POLL);
+              continue;
+            }
+          }
           if (!patched('candidate-watch-v1')) await sleep(CANDIDATE_POLL);
           else await idleWatch(() => watchActivities.watchCandidate(input, previousSha, observed));
           continue;

@@ -8,14 +8,16 @@ import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitiveP
 import { projectDigest } from '../domain/project.mjs';
 import { check, command, configuredAgent } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
+import { readCandidate } from '../agents/orca.mjs';
 import { observeOrcaWorker, startOrcaWorker } from '../agents/worker-dispatch.mjs';
 import { startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
-import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled, issueReviewSettings } from './flow-plugins.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
-import { currentIssueReview, independentReviewer, issueReviewStatus } from './issue-review.mjs';
+import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
+import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
 
 export function issueDelegationThread(store, threadId, actor) {
   const thread = store.communicationThread(threadId);
@@ -156,21 +158,23 @@ async function proveSelectedVersion(ctx, sha, source) {
 async function fulfillDelegation(ctx, record) {
   const {store, run} = ctx;
   const review = record.scope.review;
+  const current = () => store.issueDelegations(record.threadId).find(item => item.operationId === record.operationId);
   function authorize() {
     ctx.authorize();
     if (review) {
       check(isIssueReviewEnabled(store, record.repository), '本仓候选审查已停用，沿原委托待审');
-      if (review.mode === 'full') {
+      const latest = current();
+      check(latest.status !== 'withdrawn', '原审查委托已撤回');
+      if (review.mode === 'full' && !latest.deliveryReview) {
         check(currentIssueReview(store.issueDelegations(record.threadId), record.owner)?.operationId === record.operationId,
           '主 Agent 已改选拟交付版本');
       }
     }
   }
-  const current = () => store.issueDelegations(record.threadId).find(item => item.operationId === record.operationId);
   function save(fields) {
     return store.transaction(() => {
       const latest = current();
-      if (latest.assignee) return latest;
+      if (latest.assignee || latest.status === 'withdrawn') return latest;
       check(!fields.target || !latest.target || isDeepStrictEqual(fields.target, latest.target),
         '原委托工作树身份已变化');
       const saved = {...latest, ...fields};
@@ -196,7 +200,7 @@ async function fulfillDelegation(ctx, record) {
     const bound = workspaceBinding(target);
     save({target: bound});
     if (target.naming) await recordTreeNaming(ctx.store, delegationTreeNaming(record, parent, target, target.naming), target.naming.result);
-    const intent = {operationKey: record.operationId, target: bound, agent: record.agent, brief: record.brief,
+    const intent = {operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, brief: record.brief,
       coordinator: 'orca_session_id:' + ctx.thread.sessionId, allowTerminal: true};
     // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
     const binding = record.scope.kind === 'candidate' && ctx.enableHooks
@@ -221,6 +225,7 @@ async function fulfillDelegation(ctx, record) {
         authorize();
         const head = await run('git', ['rev-parse', '--verify', 'HEAD'], bound.path);
         check(head.trim() === record.scope.baseSha, '派工前委托工作树的 HEAD 已改变');
+        authorize();
         const receipt = await startOrcaWorker(intent, run);
         save({receipt});
       } catch (error) {
@@ -271,7 +276,17 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   const {store, thread, owner} = ctx;
   const {threadId, issue} = thread;
   const fullReview = scope.review?.mode === 'full';
+  const deliveryReview = ctx.deliveryReview === true;
   function prior(records, proposed) {
+    if (deliveryReview) {
+      const pinned = deliveryIssueReview(records, owner, scope.baseSha);
+      if (pinned && pinned.status !== 'withdrawn') return pinned;
+      if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' && proposed.agent === 'claude' &&
+          proposed.scope.review.diffBaseSha === scope.review.diffBaseSha && isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
+        return proposed;
+      }
+      return null;
+    }
     const active = records.filter(item => item.status !== 'withdrawn');
     const candidate = proposed && proposed.status !== 'withdrawn' ? proposed : undefined;
     if (slot) {
@@ -296,13 +311,19 @@ async function delegateOne(ctx, request, scope, slot, selection) {
         throw communicationError(409, 'candidate-choice-changed', '本轮数量决定已变化，请沿原记录核对');
       }
       acceptance = round.dualPlan?.acceptance ?? candidateAcceptance(scope, ctx.issueCard);
-    } else if (store.issueCandidateRounds(threadId).some(round => round.key === request.key)) {
+    } else if (!deliveryReview && store.issueCandidateRounds(threadId).some(round => round.key === request.key)) {
       throw communicationError(409, 'delegation-conflict', '原委托键已绑定候选轮次，请沿原轮次核对');
     }
     const records = store.issueDelegations(threadId);
     const proposed = fullReview && currentIssueReview(records, owner);
     const existing = prior(records, proposed);
     if (existing) {
+      if (deliveryReview) {
+        if (existing.deliveryReview) return existing;
+        const pinned = {...existing, deliveryReview: true, reviewRequired: true};
+        store.putIssueDelegation(pinned);
+        return pinned;
+      }
       const {review, ...plainScope} = scope;
       const legacy = review && !existing.scope.review && request.review === undefined;
       if (!isDeepStrictEqual(existing.scope, legacy ? plainScope : scope) || !isDeepStrictEqual(existing.owner, owner)) {
@@ -315,34 +336,42 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       }
       return existing;
     }
-    if (fullReview && proposed?.operationId !== originalReview?.operationId) {
+    if (fullReview && !deliveryReview && proposed?.operationId !== originalReview?.operationId) {
       throw communicationError(409, 'review-target-changed', '拟交付版本已变化，请回读当前委托再决定');
     }
+    const assigneeSettings = scope.review ? issueReviewSettings(store, ctx.binding.repository) : {agent: configuredAgent()};
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
-      operationId: randomUUID(), agent: configuredAgent(), status: 'reserved',
+      operationId: randomUUID(), ...assigneeSettings, status: 'reserved',
+      ...(deliveryReview && {deliveryReview: true}),
       ...(fullReview && {reviewRequired: proposed?.reviewRequired === true || request.review?.required === true}),
       ...(slot && {round: request.round, slot, decision: selection, acceptance})};
     created.brief = frozenBrief(created, ctx.issueCard);
     store.putIssueDelegation(created);
     return created;
   });
-  if (record.scope.review?.mode === 'full' && currentIssueReview(store.issueDelegations(threadId), owner)?.operationId !== record.operationId) {
+  if (record.scope.review?.mode === 'full' && !deliveryReview &&
+      currentIssueReview(store.issueDelegations(threadId), owner)?.operationId !== record.operationId) {
     return {...view(record), status: 'review-superseded'};
   }
   if (record.scope.review && !isIssueReviewEnabled(store, record.repository)) return {...view(record), status: 'review-disabled'};
   return record.assignee ? view(record) : fulfillDelegation(ctx, record);
 }
 
-/** Called from the original issueTaskIntake activity. Input and Run identity come from its own launch receipt. */
-export async function dispatchIssueDelegation(store, {intake, binding, runId, enableHooks}, actor, input, {run = command} = {}) {
+function delegationContext(store, {intake, binding, runId, enableHooks}, actor, run) {
   const authorize = () => currentTask(store, intake.workflowId, actor, intake, binding);
   const {thread, profile, policy} = authorize();
-  const request = normalizeIssueDelegation(input);
   const owner = {mainSessionId: thread.sessionId, runId};
   // 显示名开关在本次委托固定：之后的启停只影响新的委托。
-  const ctx = {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
-    enableDisplayName: isWorktreeDisplayNameEnabled(store),
-    parent: () => delegationParent(profile, binding, run), actor, communication: communicationService(store)};
+  let parent;
+  return {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
+    enableDisplayName: isWorktreeDisplayNameEnabled(store), parent: () => parent ??= delegationParent(profile, binding, run)};
+}
+
+/** Called from the original issueTaskIntake activity. Input and Run identity come from its own launch receipt. */
+export async function dispatchIssueDelegation(store, registration, actor, input, {run = command} = {}) {
+  const ctx = {...delegationContext(store, registration, actor, run), actor, communication: communicationService(store)};
+  const {thread, owner, binding, policy} = ctx;
+  const request = normalizeIssueDelegation(input);
   if (request.action) return withdrawDelegation(ctx, request);
   if (request.kind === 'candidate-selection') return selectDualCandidate(ctx, request,
     (sha, source) => proveSelectedVersion(ctx, sha, source));
@@ -363,4 +392,25 @@ export async function dispatchIssueDelegation(store, {intake, binding, runId, en
   if (selection.count === 1) return {...await delegateOne(ctx, request, scope, 'A', selection), ...selected};
   return {...selected, ...await dispatchDualCandidate(ctx, record.round, selection,
     (slot, decision) => delegateOne(ctx, request, scope, slot, decision))};
+}
+
+/** The intake Activity accepts a SHA only after reading the bound delivery session's handoff. */
+export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate} = {}) {
+  const {binding} = registration;
+  const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
+  const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true};
+  if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
+  const observed = await observe(binding, undefined, (await ctx.parent()).tree.path);
+  if (!observed || observed.sha !== candidate?.sha || observed.reportId !== candidate.reportId) {
+    return {status: 'candidate-changed'};
+  }
+  const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
+    objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
+    review: {required: true, source: '交付会话已交卷'}});
+  const record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy));
+  if (record.status === 'assigned' && !record.reviewReceipt) {
+    await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
+      recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {run, operationId: record.operationId});
+  }
+  return {status: record.status};
 }

@@ -9,9 +9,9 @@ import { communicationService } from '../src/control/communication.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
-import { dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
+import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setFlowPluginEnabled, setIssueReviewModel } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
@@ -125,11 +125,12 @@ async function fixture(t, {enableHooks = false} = {}) {
         const brief = await readFile(option('--spec-file'), 'utf8');
         const coordinator = option('--from');
         const agent = option('--agent');
+        const model = args.includes('--model') ? option('--model') : null;
         assert.equal(cwd, worktree.path);
         assert.equal(coordinator, 'orca_session_id:' + (worktree.linkedIssue === 1 ? MAIN : OTHER));
         const id = state.starts.length + 11;
         const start = {runId: 'orca-run-' + coordinator, taskId: 'task-' + id, dispatchId: 'dispatch-' + id,
-          sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent,
+          sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent, model,
           ...(state.terminal && {requestId: 'request-' + id, paneKey: 'tab-1:leaf-' + id, assigneeHandle: 'term-' + id})};
         state.starts.push(start);
         await state.afterStart?.(start);
@@ -194,10 +195,57 @@ async function fixture(t, {enableHooks = false} = {}) {
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
   const setDual = enabled => setFlowPluginEnabled('dual-candidate', enabled, {filename, repository: REPOSITORY});
-  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run};
+  return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run,
+    registration: contexts.get(id + '-intake')};
 }
 
 const fails = (promise, code) => assert.rejects(promise, {code});
+
+test('delivery review reconciles the original dispatch with its frozen Claude model', async t => {
+  const f = await fixture(t);
+  const previousAgent = process.env.XIESHU_ORCA_AGENT;
+  process.env.XIESHU_ORCA_AGENT = 'codex';
+  t.after(() => {
+    if (previousAgent === undefined) delete process.env.XIESHU_ORCA_AGENT;
+    else process.env.XIESHU_ORCA_AGENT = previousAgent;
+  });
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'delivery handoff');
+  const candidate = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'first'};
+  const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, f.registration, reported,
+    {run: f.run, observe: async () => observed});
+  const settings = {filename: f.filename, repository: REPOSITORY};
+  await setIssueReviewModel('sonnet', settings);
+
+  assert.equal((await advance({...candidate, reportId: 'old'})).status, 'candidate-changed');
+  assert.equal(f.state.creates.length, 0);
+  f.state.loseStart = true;
+  f.state.holdReadback = true;
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  const [reserved] = f.store.issueDelegations(f.id);
+  assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model], [true, 'claude', 'sonnet']);
+  await setIssueReviewModel('opus', settings);
+  f.state.loseStart = false;
+  f.state.holdReadback = false;
+  assert.equal((await advance()).status, 'assigned');
+  assert.equal(f.store.issueDelegations(f.id)[0].operationId, reserved.operationId);
+  assert.deepEqual(f.state.starts.map(start => [start.agent, start.model]), [['claude', 'sonnet']]);
+
+  await f.main.delegate(f.id, worker);
+  const focused = await f.main.delegate(f.id, {key: 'focused-model', kind: 'review', sha: candidate.sha,
+    objective: '核对局部差异', review: {mode: 'focused'}});
+  assert.equal(focused.status, 'assigned');
+  assert.deepEqual(f.state.starts.slice(1).map(start => [start.agent, start.model]), [['codex', null], ['claude', 'opus']]);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'next delivery handoff');
+  const next = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'next'};
+  const early = await f.main.delegate(f.id, {key: 'early-full-review', kind: 'review', sha: next.sha, objective: '提前核对完整差异'});
+  assert.equal(early.status, 'assigned');
+  assert.equal((await advance(next, next)).status, 'assigned');
+  const pinned = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === next.sha);
+  assert.equal(pinned.operationId, early.operationId);
+  assert.equal(f.state.starts.length, 4);
+});
 
 test('AC1/AC2: original Issue owns the delegation and lost tree or dispatch receipts never create parallel work', async t => {
   const f = await fixture(t);
