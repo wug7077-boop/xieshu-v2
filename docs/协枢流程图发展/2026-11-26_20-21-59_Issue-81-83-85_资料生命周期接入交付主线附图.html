@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文档生命周期如何接入协枢</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  --line: var(--border, #ced6de);
+  --ink: var(--foreground, #19293a);
+  --faint: var(--muted-foreground, #4c5f70);
+  --live: var(--chart-1, #336ca4);
+  --plan: var(--chart-2, #167969);
+  margin: 0; padding: 16px; color: var(--ink); background: var(--background, #fff);
+  font: 15px/1.55 var(--font-sans, "Source Sans 3", "PingFang SC", "Microsoft YaHei", sans-serif);
+}
+main { max-width: 960px; margin: auto; }
+header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1 { font-size: clamp(20px, 3.1vw, 28px); letter-spacing: -.025em; }
+h2 { font-size: 17px; }
+h3 { font-size: 15px; }
+code { font: .89em var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--faint); }
+.key { display: inline-flex; align-items: center; gap: 5px; }
+.key::before { content: ""; width: 19px; border-top: 2px solid var(--live); }
+.key.plan::before { border-top: 2px dashed var(--plan); }
+.route { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px; }
+.node { position: relative; border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px; background: var(--background, #fff); }
+.node p, .note { font-size: 13px; color: var(--faint); }
+.route > .node + .node::before { content: "→"; position: absolute; left: -23px; top: 50%; transform: translateY(-50%); color: var(--faint); font-size: 18px; }
+.mainline { margin-top: 16px; }
+.mainline .node { border-top: 3px solid var(--live); }
+.feed { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px; color: var(--faint); font-size: 13px; }
+.feed b { font-size: 20px; }
+.plugin { border: 1px solid var(--live); border-radius: var(--radius, 10px); padding: 14px; background: var(--card, #f6f9fc); color: var(--card-foreground, #19293a); }
+.plugin-head { display: flex; gap: 4px 12px; align-items: baseline; flex-wrap: wrap; }
+.plugin-head code { color: var(--faint); }
+.current { margin: 10px 0 12px; padding-left: 10px; border-left: 3px solid var(--live); font-size: 14px; }
+.proposal { border: 2px dashed var(--plan); padding: 12px; border-radius: 8px; background: var(--background, #fff); }
+.proposal h2 { margin-bottom: 9px; }
+.proposal .node { background: var(--muted, #f3f7f6); }
+.demo { margin-top: 15px; border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; }
+.bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+select { font: inherit; font-size: 14px; padding: 5px 8px; max-width: 100%; color: var(--foreground, #19293a); background: var(--background, white); border: 1px solid var(--input, #a4b6c1); border-radius: 5px; }
+select:focus-visible { outline: 2px solid var(--ring, #2463a3); outline-offset: 2px; }
+.outputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 11px 0 7px; gap: 12px; }
+.outputs div { border-left: 3px solid var(--plan); padding-left: 9px; }
+dt { font-size: 12px; color: var(--faint); }
+dd { font-size: 15px; font-weight: 650; }
+@media (max-width: 590px) {
+  body { padding: 10px; }
+  .plugin, .demo, .proposal { padding: 10px; }
+  .route { grid-template-columns: 1fr; gap: 16px; }
+  .route > .node + .node::before { content: "↓"; left: 50%; top: -16px; line-height: 15px; transform: none; }
+  .outputs { gap: 6px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>文档生命周期如何接入协枢</h1>
+    <div class="legend" aria-label="图例"><span class="key">现行流程</span><span class="key plan">联合设计 · 待实施</span></div>
+  </header>
+  <section class="route mainline" aria-label="现行交付主线">
+    <div class="node"><h3>A · 澄清与保存</h3><p>主 Agent 把草稿写在独立主题树。放行 B 时固定草稿版本和代码基准。</p></div>
+    <div class="node"><h3>B–D · 调查与写回</h3><p>调查结论回到同一主题，附原始证据入口。简单需求可由 A 直达 D。</p></div>
+    <div class="node"><h3>E–Q · 正式交付</h3><p>E 定稿，F 核对开工，G–J 实施验收，K–Q 办理 PR、批准、合并及回执。</p></div>
+  </section>
+  <div class="feed"><b aria-hidden="true">↓</b>主题资料及其发布回执进入结项；单纯归档的草稿可直接办理</div>
+  <section class="plugin" aria-labelledby="plugin-title">
+    <div class="plugin-head"><h2 id="plugin-title">需求澄清与调查放行插件 · 主题结项</h2><code>requirement-clarification</code></div>
+    <p class="current"><strong>现行</strong>　主 Agent 人工回读远端。<code>clarification close</code> 检查本地工作树和归档引用，记录结项与留树判断。</p>
+    <section class="proposal" aria-labelledby="plan-title">
+      <h2 id="plan-title">拟接入同一插件 · 复用现有开关</h2>
+      <div class="route">
+        <div class="node"><h3>约定文档去向</h3><p>按材料记录负责人、固定版本、目的地和读者入口。原始日志可留在树外归档。</p></div>
+        <div class="node"><h3>独立核对发布</h3><p>控制端只读原 PR 和目标分支，检查文件与入口；固定引用按 ref、提交和 blob 回读。</p></div>
+        <div class="node"><h3>扩展 <code>close</code></h3><p>汇总同一版凭据和本地事实，分别给出交付、结项和留树判断。可回收后另行办理删除。</p></div>
+      </div>
+    </section>
+  </section>
+  <section class="demo" aria-labelledby="demo-title">
+    <div class="bar"><h2 id="demo-title"><label for="case">按设计推演结项结果</label></h2>
+      <select id="case">
+        <option value="open">#80 · PR 开放时</option>
+        <option value="merged">#80 · 合入后，假设本地干净</option>
+        <option value="unique">已交付，本地还有唯一原件</option>
+        <option value="offline">远端暂时不可读</option>
+        <option value="ref">仅约定固定引用归档</option>
+        <option value="revised">交付之后又修订草稿</option>
+      </select>
+    </div>
+    <div aria-live="polite" aria-atomic="true">
+      <dl class="outputs">
+        <div><dt>文档交付</dt><dd id="publication">待合入</dd></div>
+        <div><dt>主题结项</dt><dd id="closure">保持可续办</dd></div>
+        <div><dt>物理工作树</dt><dd id="retention">保留原树</dd></div>
+      </dl>
+      <p class="note" id="reason">#80 当时已有分支副本，main 尚无方案。主 Agent 沿原 PR 等待并核对，原树承接返修。</p>
+    </div>
+  </section>
+</main>
+<script>
+const scenarios = {
+  open: ["待合入", "保持可续办", "保留原树", "#80 当时已有分支副本，main 尚无方案。主 Agent 沿原 PR 等待并核对，原树承接返修。"],
+  merged: ["该版已交付", "可以结项", "可回收", "#80 合入后已回读七个匹配文件。此处假设读者入口有效、本地干净且唯一原件均已妥善保存。"],
+  unique: ["该版已交付", "可以结项", "必须留树", "方案和入口均已核实。原始证据仍只有树中这一份，先由负责人安置并核实，再决定回收。"],
+  offline: ["当前待核对", "暂缓新结项", "保留原树", "保留上次成功凭据及核对时间。连接恢复后沿原 PR 或固定引用继续核对。"],
+  ref: ["固定版本已归档", "可以结项", "可回收", "本项只承诺固定引用。远端 ref、提交、blob 均已核实，本地也没有唯一原件。"],
+  revised: ["新版待核对", "新版可续办", "保留原树", "上一版的交付记录仍可查。新稿的文件或去向发生变化后，需要取得对应版本的凭据。"]
+};
+const picker = document.getElementById("case");
+const outputs = ["publication", "closure", "retention", "reason"].map(id => document.getElementById(id));
+picker.addEventListener("change", () => {
+  scenarios[picker.value].forEach((value, index) => { outputs[index].textContent = value; });
+});
+</script>
+</body>
+</html>
