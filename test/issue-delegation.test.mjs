@@ -24,6 +24,7 @@ import { projectDigest } from '../src/domain/project.mjs';
 const REPOSITORY = 'org/example';
 const MAIN = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
+const CONTROLLER_CALLER = '00000000-0000-4000-8000-000000000003';
 const profile = {repository: REPOSITORY, baseBranch: 'main', workflow: 'checks.yml', job: 'checks',
   allowedPaths: ['src/main.mjs']};
 const worker = {key: 'fixture-check', kind: 'test', objective: '核对主模块的回归用例', paths: ['src/main.mjs']};
@@ -127,7 +128,9 @@ async function fixture(t, {enableHooks = false} = {}) {
         const agent = option('--agent');
         const model = args.includes('--model') ? option('--model') : null;
         assert.equal(cwd, worktree.path);
-        assert.equal(coordinator, 'orca_session_id:' + (worktree.linkedIssue === 1 ? MAIN : OTHER));
+        const expectedCaller = state.controllerCaller && brief.includes('拟交付版本来源：交付会话已交卷')
+          ? state.controllerCaller : worktree.linkedIssue === 1 ? MAIN : OTHER;
+        assert.equal(coordinator, 'orca_session_id:' + expectedCaller, 'Orca only accepts the actual controller caller');
         const id = state.starts.length + 11;
         const start = {runId: 'orca-run-' + coordinator, taskId: 'task-' + id, dispatchId: 'dispatch-' + id,
           sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent, model,
@@ -212,7 +215,9 @@ test('delivery review reconciles the original dispatch with its frozen Claude mo
   const parent = f.trees.find(tree => tree.linkedIssue === 1);
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'delivery handoff');
   const candidate = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'first'};
-  const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, f.registration, reported,
+  f.state.controllerCaller = CONTROLLER_CALLER;
+  const registration = {...f.registration, orcaCallerSessionId: CONTROLLER_CALLER};
+  const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, registration, reported,
     {run: f.run, observe: async () => observed});
   const settings = {filename: f.filename, repository: REPOSITORY};
   await setIssueReviewModel('sonnet', settings);
@@ -222,8 +227,10 @@ test('delivery review reconciles the original dispatch with its frozen Claude mo
   f.state.loseStart = true;
   f.state.holdReadback = true;
   assert.equal((await advance()).status, 'pending-reconciliation');
+  assert.equal(f.state.starts[0]?.runId, 'orca-run-orca_session_id:' + CONTROLLER_CALLER);
   const [reserved] = f.store.issueDelegations(f.id);
-  assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model], [true, 'claude', 'sonnet']);
+  assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model, reserved.coordinatorSessionId],
+    [true, 'claude', 'sonnet', CONTROLLER_CALLER]);
   await setIssueReviewModel('opus', settings);
   f.state.loseStart = false;
   f.state.holdReadback = false;

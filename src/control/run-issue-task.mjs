@@ -176,7 +176,8 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       try {
         store = openProjectStore(await projectStorePath());
         const registration = {intake: request, binding, runId, enableHooks: plan.enableGitHooks === true};
-        if (candidateReview) return await advanceDeliveryCandidateReview(store, registration, candidateReview);
+        if (candidateReview) return await advanceDeliveryCandidateReview(store,
+          {...registration, orcaCallerSessionId: process.env.ORCA_AGENT_SESSION_ID}, candidateReview);
         return await dispatchIssueDelegation(store, registration, actor, delegation);
       } catch (error) {
         if (error.status === undefined) throw error;

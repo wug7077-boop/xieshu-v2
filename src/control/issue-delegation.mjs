@@ -6,7 +6,7 @@ import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs
 import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
-import { check, command, configuredAgent } from '../agents/native-orca.mjs';
+import { check, command, configuredAgent, sessionIdFormat } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
 import { observeOrcaWorker, startOrcaWorker } from '../agents/worker-dispatch.mjs';
@@ -201,7 +201,7 @@ async function fulfillDelegation(ctx, record) {
     save({target: bound});
     if (target.naming) await recordTreeNaming(ctx.store, delegationTreeNaming(record, parent, target, target.naming), target.naming.result);
     const intent = {operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, brief: record.brief,
-      coordinator: 'orca_session_id:' + ctx.thread.sessionId, allowTerminal: true};
+      coordinator: 'orca_session_id:' + (record.coordinatorSessionId ?? ctx.thread.sessionId), allowTerminal: true};
     // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
     const binding = record.scope.kind === 'candidate' && ctx.enableHooks
       ? {role: 'delivery', baseSha: record.scope.baseSha,
@@ -342,7 +342,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     const assigneeSettings = scope.review ? issueReviewSettings(store, ctx.binding.repository) : {agent: configuredAgent()};
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
       operationId: randomUUID(), ...assigneeSettings, status: 'reserved',
-      ...(deliveryReview && {deliveryReview: true}),
+      ...(deliveryReview && {deliveryReview: true, coordinatorSessionId: ctx.coordinatorSessionId}),
       ...(fullReview && {reviewRequired: proposed?.reviewRequired === true || request.review?.required === true}),
       ...(slot && {round: request.round, slot, decision: selection, acceptance})};
     created.brief = frozenBrief(created, ctx.issueCard);
@@ -396,9 +396,11 @@ export async function dispatchIssueDelegation(store, registration, actor, input,
 
 /** The intake Activity accepts a SHA only after reading the bound delivery session's handoff. */
 export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate} = {}) {
-  const {binding} = registration;
+  const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
-  const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true};
+  // Orca verifies the inherited caller identity independently of the Issue conversation owner.
+  const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId : actor.session;
+  const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId};
   if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
   const observed = await observe(binding, undefined, (await ctx.parent()).tree.path);
   if (!observed || observed.sha !== candidate?.sha || observed.reportId !== candidate.reportId) {

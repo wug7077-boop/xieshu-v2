@@ -346,6 +346,8 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
     await setEnabled(true);
     const initial = await waitAssigned(advancedHead);
     assert.deepEqual([initial.agent, initial.model, initial.deliveryReview], ['claude', 'sonnet', true]);
+    assert.equal(initial.coordinatorSessionId, env.ORCA_AGENT_SESSION_ID);
+    assert.notEqual(initial.coordinatorSessionId, session);
     assert.notEqual(initial.assignee.sessionId, session);
     await waitReview('assigned with no conclusion', advancedHead, 'missing-conclusion');
     const firstDiff = await git(ref.worktree.path, 'diff', input.baseSha + '...' + advancedHead);
@@ -450,6 +452,7 @@ async function trial() {
   connection = await Connection.connect({ address, connectTimeout: '30s' });
   const client = new Client({ connection });
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
+    ORCA_AGENT_SESSION_ID: reviewTrial ? '00000000-0000-4000-8000-000000000043' : '',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
     TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim(),
     XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
