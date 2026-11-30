@@ -355,7 +355,11 @@ function renderRecord() {
   else if (record.evidenceSource !== "live")
     addFact(delivery, "GitHub 回读", "本机缺少 GitHub 合并回读");
   byId("archive-source").textContent =
-    record.registration
+    record.historyUnavailable
+      ? (eventCount != null
+        ? `Temporal 确认此 Run 已终止，共 ${eventCount} 个事件。完整历史暂不可读。`
+        : "Temporal 确认此 Run 已终止。完整历史暂不可读。")
+      : record.registration
       ? `登记 Run 共 ${eventCount} 个 Temporal 事件，其中 ${events.length} 条为工单与工作树重点事件。`
       : record.evidenceSource === "live"
       ? `在线读取的 Temporal 历史，共 ${eventCount ?? record.timeline.length} 个事件。`
@@ -718,7 +722,8 @@ async function renderSelection(openDetails = false, reveal = true) {
   byId("copy-status").textContent = "";
   if (!row) {
     const missing = key != null;
-    if (missing) notice.textContent = "此任务没有可回看的对应事件。";
+    if (record.historyUnavailable) notice.textContent = "完整历史暂不可读，请刷新后重试。";
+    else if (missing) notice.textContent = "此任务没有可回看的对应事件。";
     // 分组折叠时没有可见行链接属正常，按数据与筛选判断是否有可回看事件。
     else if (!record.timeline.some((row) => matchesFilters(row, filters)))
       notice.textContent = record.timeline.length
@@ -727,7 +732,7 @@ async function renderSelection(openDetails = false, reveal = true) {
     byId("event-heading").textContent = "";
     byId("detail-state").replaceChildren();
     byId("event-description").textContent = "";
-    panel.textContent = missing
+    panel.textContent = missing || record.historyUnavailable
       ? notice.textContent
       : "从轨迹中选择事件，查看对应证据。";
     showPane("events");

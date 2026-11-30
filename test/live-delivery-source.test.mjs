@@ -113,6 +113,38 @@ test('reads a selected Run from its bound history without exposing session ident
   }
 });
 
+test('a terminated Run keeps its exact status when full history is unavailable', async () => {
+  const temporal = createClient(await makeHistory(true, 25), await makeHistory(false));
+  const execution = temporal.executions[0];
+  const getHandle = temporal.workflow.getHandle;
+  temporal.workflow.getHandle = (...args) => ({
+    ...getHandle(...args),
+    async fetchHistory() { throw new Error('deadline exceeded'); },
+  });
+  const source = createLiveDeliverySource({
+    address: 'unused-by-test',
+    connectionFactory: fakeConnection,
+    clientFactory: () => temporal,
+  });
+  try {
+    await assert.rejects(source.read(workflowId, activeRunId), { status: 503 });
+    execution.status.name = 'TERMINATED';
+    execution.historyLength = 51202;
+    const record = await source.read(workflowId, activeRunId);
+    assert.equal(record.runId, activeRunId);
+    assert.equal(record.issue, 25);
+    assert.equal(record.status, 'TERMINATED');
+    assert.equal(record.historyUnavailable, true);
+    assert.equal(record.eventCount, 51202);
+    assert.deepEqual(record.timeline, []);
+    assert.equal(record.pr, null);
+    assert.equal(record.mergeSha, undefined);
+    await assert.rejects(source.event(workflowId, 1, activeRunId), { status: 503 });
+  } finally {
+    await source.close();
+  }
+});
+
 test('所选 Run 回读启动时固定的路径模式和策略摘要，引入前启动的 Run 核实为 null', async () => {
   for (const [pathMode, expected] of [[undefined, null], ['open', 'open'], ['strict', 'strict']]) {
     const temporal = createClient(await makeHistory(true, 78, pathMode), await makeHistory(false));

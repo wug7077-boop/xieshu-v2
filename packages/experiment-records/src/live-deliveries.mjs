@@ -170,7 +170,7 @@ export function createLiveDeliverySource({
             const history = JSON.parse(historyToJSON(response.history));
             const id = info.type === 'issueTaskIntake' ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
             const input = inputFor(info, history, id);
-            if (input) rows.push({ ...info, deliveryId: id, repository: input.repository, issue: input.issue ?? input.sliceDelivery?.issue,
+            if (input) rows.push({ ...info, input, deliveryId: id, repository: input.repository, issue: input.issue ?? input.sliceDelivery?.issue,
               mode: input.mode ?? input.sliceDelivery?.mode });
           } catch (error) {
             if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
@@ -202,13 +202,20 @@ export function createLiveDeliverySource({
     return { selected, rows };
   }
 
-  async function load(id, requestedRunId, { queryState = true } = {}) {
+  async function load(id, requestedRunId, { queryState = true, allowTerminalSummary = false } = {}) {
     const { selected, rows } = await chosenRun(id, requestedRunId);
     const handle = client.workflow.getHandle(selected.workflowId, selected.runId);
-    const [description, rawHistory] = await rpc(() => Promise.all([
-      handle.describe(),
-      handle.fetchHistory(),
-    ]));
+    const description = await rpc(() => handle.describe());
+    let rawHistory;
+    try {
+      rawHistory = await rpc(() => handle.fetchHistory());
+    } catch (error) {
+      // The start event has already validated the selected Run. Describe independently confirms its terminal status.
+      if (!allowTerminalSummary || error.status !== 503 || description.status.name !== 'TERMINATED' ||
+          description.runId !== selected.runId || description.workflowId !== selected.workflowId ||
+          description.type !== selected.type || description.taskQueue !== selected.taskQueue) throw error;
+      return { selected, rows, description, input: selected.input, queryStatus: 'terminal' };
+    }
     const history = JSON.parse(historyToJSON(rawHistory));
     const input = inputFor(description, history, id);
     if (!input) throw problem(404, '没有此交付');
@@ -248,7 +255,15 @@ export function createLiveDeliverySource({
 
     async read(workflowIdValue, runId) {
       const id = workflowId(workflowIdValue);
-      const { selected, rows, description, history, input, state, queryStatus } = await load(id, runId);
+      const { selected, rows, description, history, input, state, queryStatus } =
+        await load(id, runId, { allowTerminalSummary: true });
+      if (!history) {
+        return { workflowId: id, ...runSummary({ ...selected, status: description.status }),
+          runs: rows.map(runSummary), repository: input.repository, targetBranch: input.baseBranch,
+          ...(selected.issue !== undefined && { issue: selected.issue }),
+          phase: null, queryStatus, evidenceSource: 'live', historyUnavailable: true,
+          eventCount: description.historyLength, events: [], timeline: [], binding: null, pr: null };
+      }
       if (selected.type === 'issueTaskIntake') {
         const timeline = registrationEvents(history, input, decode);
         const last = timeline.findLast(row => row.fields.phase);
