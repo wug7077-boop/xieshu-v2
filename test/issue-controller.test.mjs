@@ -42,6 +42,7 @@ function fixture(t) {
     XIESHU_MANUAL_CONTINUATION: '1', GH_TOKEN: 'fixture-token-that-must-not-be-persisted',
   };
   delete env.XIESHU_STATE_DIR;
+  delete env.ORCA_AGENT_SESSION_ID;
   const manager = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -95,6 +96,28 @@ test('registered task installs an independent persistent controller before reach
   assert.match(spec, /bin\/issue-task-controller\.mjs/);
   assert.doesNotMatch(spec, /fixture-token|ORCA_AGENT_SESSION_SPAWN_TOKEN/);
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('the service retains the original Orca chat identity even in manual continuation mode', linux, t => {
+  const f = fixture(t);
+  const original = '00000000-0000-4000-8000-000000000042';
+  const other = '00000000-0000-4000-8000-000000000043';
+  const launched = f.run({ORCA_AGENT_SESSION_ID: original, ORCA_AGENT_SESSION_SPAWN_TOKEN: 'fixture-spawn-token'});
+  assert.equal(launched.status, 0, launched.stderr);
+  const spec = readFileSync(f.unit, 'utf8');
+  assert.ok(spec.includes('Environment="ORCA_AGENT_SESSION_ID=' + original + '"'));
+  assert.ok(spec.includes('Environment="XIESHU_ISSUE_CONTROLLER_STARTER=null"'));
+  assert.doesNotMatch(spec, /fixture-spawn-token/);
+  const resumed = f.run({ORCA_AGENT_SESSION_ID: other});
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(readFileSync(f.unit, 'utf8'), spec);
+});
+
+test('the service omits malformed Orca chat identity', linux, t => {
+  const f = fixture(t);
+  const result = f.run({ORCA_AGENT_SESSION_ID: 'invalid'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(readFileSync(f.unit, 'utf8'), /ORCA_AGENT_SESSION_ID/);
 });
 
 test('the same task retains its first controller configuration and rejects a different Temporal address', linux, t => {

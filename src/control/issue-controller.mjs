@@ -125,8 +125,11 @@ export async function startIssueController({repository, issue, root, profile, re
   if (running.has(state)) return receipt(state);
   if (!await ownedFile(filename, owner)) {
     const starter = env.XIESHU_MANUAL_CONTINUATION === '1' ? null : await locateStarter(repository);
+    const callerSession = env.ORCA_AGENT_SESSION_ID;
     const settings = {
       ...Object.fromEntries(forwardedSettings.filter(key => env[key] !== undefined).map(key => [key, env[key]])),
+      // Orca 以调用环境识别聊天会话。审核派发沿用首次启动者身份，即使自动续办未启用。
+      ...(sessionIdFormat.test(callerSession ?? '') && {ORCA_AGENT_SESSION_ID: callerSession}),
       TEMPORAL_ADDRESS: address, XIESHU_PROJECT_STATE: registry, XIESHU_STATE_DIR: stateRoot,
       XIESHU_ISSUE_CONTROLLER_STARTER: JSON.stringify(starter ?? null),
     };
