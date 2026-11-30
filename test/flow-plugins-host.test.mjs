@@ -12,7 +12,7 @@ import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { isFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { isFlowPluginEnabled, setIssueReviewModel } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -404,6 +404,70 @@ function worktreePage(fetch) {
   const text = node => [node.textContent ?? '', ...node.children.map(text)].join('');
   return { document, fetch, byId, filters, text };
 }
+
+test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默认', async t => {
+  const { temp, ctx, origin } = await host(t);
+  const statePath = path.join(temp, 'registry.sqlite');
+  const presetRepository = 'acme/demo';
+  const customRepository = 'acme/other';
+  const customModel = 'gateway/claude-review-v2';
+  const registry = openProjectStore(statePath);
+  try {
+    for (const repository of [presetRepository, customRepository]) {
+      registry.put({ profile: { repository }, state: 'active' });
+    }
+  } finally {
+    registry.close();
+  }
+  await setIssueReviewModel(customModel, { filename: statePath, repository: customRepository });
+  await ctx.plugin(flowPlugins, { repository: root, statePath });
+
+  const page = worktreePage((url, options) => fetch(origin + mount + url, {
+    ...options,
+    headers: { ...options?.headers, Origin: origin },
+  }));
+  const script = await (await fetch(origin + mount + 'flow-plugins.js')).text();
+  await runInNewContext(script, page);
+  const form = () => page.byId.get('plugin-list').children
+    .find(card => card.dataset.pluginId === 'issue-review').children[1].children
+    .find(node => node.className === 'plugin-model-form');
+  const select = () => form().children[0].children[0];
+  const customLabel = () => form().children[1];
+  const repositorySelect = page.byId.get('repository-select');
+  async function showRepository(repository) {
+    repositorySelect.value = repository;
+    repositorySelect.listeners.change[0]();
+    await t.waitFor(() => assert.ok(form()));
+  }
+  async function saveSelection(value, message) {
+    select().value = value;
+    select().listeners.change[0]();
+    form().listeners.submit[0]({ preventDefault() {} });
+    await t.waitFor(() => assert.equal(page.byId.get('feedback').textContent, message));
+  }
+
+  await showRepository(presetRepository);
+  assert.deepEqual(select().children.map(option => option.value), ['', 'sonnet', 'opus', 'haiku', 'custom']);
+  assert.equal(select().value, '');
+  assert.equal(customLabel().hidden, true);
+  await saveSelection('opus', '审查模型已保存（opus）。');
+  assert.equal(select().value, 'opus');
+
+  await showRepository(customRepository);
+  assert.equal(select().value, 'custom');
+  assert.equal(customLabel().hidden, false);
+  assert.equal(customLabel().children[0].value, customModel);
+  const updatedModel = 'gateway/claude-review-v3';
+  customLabel().children[0].value = updatedModel;
+  await saveSelection('custom', `审查模型已保存（${updatedModel}）。`);
+  assert.equal(customLabel().children[0].value, updatedModel);
+  await saveSelection('', '审查模型已保存（Orca 默认模型）。');
+  assert.equal(select().value, '');
+  assert.equal(customLabel().hidden, true);
+
+  await showRepository(presetRepository);
+  assert.equal(select().value, 'opus');
+});
 
 test('工作树页经控制端盘点 Orca 环境，回读归属、绑定与命名待补原因', async t => {
   const { temp, ctx, origin } = await host(t);

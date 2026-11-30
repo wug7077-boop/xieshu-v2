@@ -150,7 +150,11 @@
   font-size: 12px;
 }
 
-.plugin-model-form input {
+.plugin-model-form label[hidden] {
+  display: none;
+}
+
+.plugin-model-form :is(input, select) {
   width: 100%;
   min-width: 0;
   padding: 7px 10px;

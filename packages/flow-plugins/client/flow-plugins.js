@@ -62,27 +62,56 @@ function reviewModelForm(plugin, busy) {
   const form = document.createElement('form');
   form.className = 'plugin-model-form';
 
+  const configured = plugin.settings.model ?? '';
+  const presets = [
+    ['', 'Orca 默认模型'],
+    ['sonnet', 'Sonnet'],
+    ['opus', 'Opus'],
+    ['haiku', 'Haiku'],
+  ];
   const label = document.createElement('label');
-  label.textContent = '模型 ID';
+  label.textContent = '审查模型';
+  const select = document.createElement('select');
+  for (const [value, name] of [...presets, ['custom', '自定义模型 ID']]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = name;
+    select.append(option);
+  }
+  select.value = presets.some(([value]) => value === configured) ? configured : 'custom';
+  select.disabled = busy;
+  label.append(select);
+
+  const customLabel = document.createElement('label');
+  customLabel.textContent = '模型 ID';
   const input = document.createElement('input');
   input.type = 'text';
-  input.value = plugin.settings.model ?? '';
-  input.placeholder = '留空使用 Orca 默认模型';
+  input.value = select.value === 'custom' ? configured : '';
+  input.required = true;
+  input.pattern = '\\s*\\S+\\s*';
   input.maxLength = 128;
   input.autocomplete = 'off';
   input.spellcheck = false;
-  input.disabled = busy;
-  label.append(input);
+  customLabel.append(input);
+
+  function updateCustomModel() {
+    const custom = select.value === 'custom';
+    customLabel.hidden = !custom;
+    input.disabled = busy || !custom;
+  }
+  select.addEventListener('change', updateCustomModel);
+  updateCustomModel();
 
   const save = document.createElement('button');
   save.type = 'submit';
   save.className = 'btn primary';
   save.disabled = busy;
   save.textContent = '保存模型';
-  form.append(label, save);
+  form.append(label, customLabel, save);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    updatePlugin(plugin, {model: input.value.trim()});
+    const model = select.value === 'custom' ? input.value.trim() : select.value;
+    updatePlugin(plugin, {model});
   });
   return form;
 }
