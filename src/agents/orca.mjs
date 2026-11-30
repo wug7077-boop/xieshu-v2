@@ -194,8 +194,8 @@ function candidateFromFinalEntry(history) {
 }
 
 /** Read a newly completed candidate from the currently bound Orca chat and its Git worktree. */
-export async function readCandidate(input, previousSha) {
-  const target = await verifyTarget(input);
+export async function readCandidate(input, previousSha, worktreePath) {
+  const target = await verifyTarget(input, worktreePath);
   if (!target.places.some(place => place.worktreeId === target.worktree.id && place.state === 'done')) return null;
   const candidate = candidateFromFinalEntry(target.history);
   if (!candidate || candidate.reportFor !== input.workflowId || candidate.sha === previousSha || candidate.sha !== target.actualHead ||

@@ -226,7 +226,7 @@ C delegate "$REPO" --issue "$ISSUE" <<'JSON'
 JSON
 ```
 
-`candidate-selected` 的 `selected` 是原工单登记 Run 的选择回执。回读对应轮次也返回该回执。需要 Reviewer 时，用同一 SHA 和验收目标发起一次[完整审查](#候选独立审查)。原主会话把所选提交纳入原工作树，沿既有候选标记回报，发布和批准继续匹配该完整 SHA。
+`candidate-selected` 的 `selected` 是原工单登记 Run 的选择回执。回读对应轮次也返回该回执。原主会话把所选提交纳入原工作树，沿既有候选标记回报。协枢按实际交卷的完整 SHA [自动派审](#候选独立审查)，发布和批准继续匹配该 SHA。
 
 ### 派工查重的上游核对
 
@@ -302,7 +302,15 @@ JSON
 
 ## 候选独立审查
 
-原主 Agent 确定拟交付版本后，用同一工单委托入口提交 `kind: "review"`、完整候选 `sha` 和验收目标。目标可引用已有的逐项验收记录。双候选先由主 Agent 比较。选定 A 就提交 A 的 SHA，整合得出 C 就提交 C 的 SHA。都使用同一条审查委托命令，`review.source` 可记录选择或整合的来源。只核对影响取舍的具体差异时显式使用 `review: {"mode":"focused"}`。
+受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 自动派发独立 Claude。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
+
+在「流程插件」选中仓库，打开「候选独立审查」填写模型 ID 并保存。留空使用 Orca 的 Claude 默认模型。模型在每笔委托登记时固定，修改后用于新派审。也可用下列命令保存。
+
+```sh
+npm run project -- flow-plugins configure issue-review --repository owner/repo --model sonnet
+```
+
+原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整 Claude 审查的 SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
 
 ```sh
 C delegate "$REPO" --issue "$ISSUE" < review.json
@@ -321,11 +329,11 @@ C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 }
 ```
 
-选项省略时发起完整审查。已约定必审时传入 `review.required: true`，该要求沿本单后续 SHA 保留。仓级 `issue-review` 开关停用时仍记录选择和必审要求，派工回执为 `review-disabled`。重新启用后用原 `key` 继续。更换拟交付版本时提交新 SHA 和新 `key`。旧结论仍保存在原委托，旧键重投返回 `review-superseded`。定向核对的结论仅供比较。
+手动委托省略选项时发起完整审查，也可用 `review.required: true` 记录明确约定的必审要求。暂停派审时手动入口返回 `review-disabled`，重启后沿原 `key` 继续。手动改选 SHA 时使用新 `key`，旧结论留在原委托，旧键重投返回 `review-superseded`。
 
 Reviewer 在独立工作树固定 SHA，按委托简报读出从任务基准到候选的 Git 差异以及该版的调用者、保护条件和测试。缺陷定位在改动行，说明触发条件、实际影响、复现或调用链及反证核对结果。可被保护排除的怀疑写进 `dismissed`，无发现时提交空 `findings` 和逐项 `checks`。这沿用 AO 固定版本的缺陷核对准则，协枢使用 Orca 原派发邮箱收回结论。 [AO Reviewer 准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104)
 
-Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succeeded --subject '协枢 Reviewer 结论' --body-file -`，正文格式见委托简报。原主 Agent 补收后，在 `delegations` 的 `review.selectedSha` 读取拟交付版本，在对应委托的 `reviewReceipt` 读取 Reviewer 会话、原派发、所审 SHA、证据和发现。审查正文只经原主会话的委托接口回读。主 Agent 核对结论后决定返工或按原流程回报候选。必审在停用、缺回执或换版尚未复核时显示 `awaiting-review`。审查完成后仍须由原会话回报候选才能开始发布，随后沿现有 CI 和维护者批准办理。
+Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succeeded --subject '协枢 Reviewer 结论' --body-file -`，正文格式见委托简报。控制端自动核收交付候选的结论。原主 Agent 可经 `delegations` 在对应委托的 `reviewReceipt` 读取 Reviewer 会话、原派发、所审 SHA、证据和发现。审查正文仅原主会话可回读。交付工作流收到同 SHA 的有效结论后继续发布，随后办理 CI 和维护者批准。
 
 结论的每个文本字段都有上限：criterion 300 字符，result、evidence、path、trigger、impact、counterevidence、suspicion 各 1000 字符，checks 为 1 至 30 项，findings 和 dismissed 各 30 项以内。委托简报写明全部上限和压缩提示；超限时控制端返回 `invalid-review-text`，带字段名、上限与当前长度，批量收件的 `rejected` 也带同样信息。原派发已结束、`worker_done` 被上游拒发时，Reviewer 可用同一委托的 `status` 邮件（主题仍为「协枢 Reviewer 结论」）补交修正后的完整结论；控制端仍核对原 Run、Task、Dispatch 和会话，结论记在原委托上，不新建委托记录。
 
@@ -335,23 +343,21 @@ Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succee
 C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 ```
 
-撤回把委托置为 `withdrawn`，重复撤回返回同一状态，已交回结论的委托不能撤回，撤回后也不再接收晚到的结论。交付仍按必审要求等待新的结论；原主会话可沿同一请求重新派发，同一在办委托重复提交返回原记录，不重复派工。
+撤回把未完成的委托置为 `withdrawn` 并拒收该委托晚到的结论。交卷的 SHA 仍有效且派审已开启时，工作流自动发出新委托。如果原派发无法完成，先修正模型等配置，再撤回原委托。普通在途委托的重试继续核对原派发回执。
 
-已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。此时补约必审或停用审查，原交付 Run 进入待审并保留 PR 与 SHA。有效结论可用后，原 Run 对同一 PR 复核 CI，再开放人工批准。
+已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。暂停派审时，当前必审候选进入待审并保留 PR 与 SHA。恢复后，原 Run 对同一 PR 复核 CI，再开放人工批准。
 
 ### 隔离验收
 
 本仓历史样例的父版、缺陷版和修复版分别保留 1、0、1 条首轮答复。缺陷版在同一会话的两轮 Stop 倒序到达时只核对最后一条轮次收据，晚到的首轮 Stop 因轮次不一致而失去匹配。三版对同轮、同文重投均只存一条提问，原有查重可排除重复提问的怀疑。 [缺陷版定位](https://github.com/wug7077-boop/xieshu-v2/blob/ac5a659ac10949cef756349358bb14b88fc62bc4/src/control/communication-native-turn.mjs#L22-L41) · [修复版定位](https://github.com/wug7077-boop/xieshu-v2/blob/c724b43721799351be735d7aeb744f9816823686/src/control/communication-native-turn.mjs#L60)
 
 ```sh
-node --test --test-name-pattern '#112' test/issue-delegation.test.mjs
+node --test test/issue-delegation.test.mjs test/flow-plugins-host.test.mjs
 XIESHU_ISSUE_REVIEW_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
   node test/integration/issue-intake.mjs /path/to/new-evidence-dir
-XIESHU_ISSUE_REVIEW_TRIAL=late TEMPORAL_CLI=/path/to/temporal \
-  node test/integration/issue-intake.mjs /path/to/new-late-review-evidence-dir
 ```
 
-待审和恢复走实际工单登记、派工 Update、SQLite 收件和子 Workflow。Orca 与 GitHub 的外部响应使用隔离夹具，Git 操作用临时 bare 仓库。两轮分别覆盖必审换版、CI 期间停用和 CI 期间补约必审。可在 `issue-review.json` 查阅原委托、结论及待审原因，并在 `delivery-history.json` 核对原 PR 的检查和审批阶段。
+试验运行实际工单登记、派工 Update、SQLite 收件和交付子 Workflow。Orca 和 GitHub 使用隔离夹具，Git 发布到临时 bare 仓库。试验核对两次交卷各自使用的模型、旧结论未放行新 SHA、新结论自动核收后仅发布一次，以及 CI 和待批准期间的暂停与恢复。在 `issue-review.json` 查看原委托、结论和待审原因，在 `delivery-history.json` 查看 PR 检查及审批事件。
 
 ## 工单主会话自动续办
 

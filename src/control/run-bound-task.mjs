@@ -10,14 +10,14 @@ import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './acti
 import { projectDigest } from '../domain/project.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
-import { readIssueCandidate, readRequiredIssueReview } from './issue-review.mjs';
+import { hasDeliveryReviewMail, readIssueCandidate, readRequiredIssueReview } from './issue-review.mjs';
 import { projectStorePath } from './project-store.mjs';
 import { taskBinding } from './task-binding.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
 
-export async function runBoundTask({ id, receipt, profilePath, issue, childRunId, intakeRunId }) {
+export async function runBoundTask({ id, receipt, profilePath, issue, childRunId, intakeRunId, automaticReview = false }) {
   const tree = receipt?.result?.worktree;
   const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
   const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
@@ -47,24 +47,42 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     const orca = await import('../agents/orca.mjs');
     const github = await import('../github/activities.mjs');
     const reviewStore = childRunId && managed && intakeRunId ? await projectStorePath() : null;
+    const intake = reviewStore && automaticReview ? client.workflow.getHandle(id + '-intake', intakeRunId) : null;
     const readIssueReview = (task, sha) => reviewStore
       ? readRequiredIssueReview(task, sha, {filename: reviewStore, runId: intakeRunId})
       : null;
     const readCandidate = (task, previousSha) => reviewStore
-      ? readIssueCandidate(task, previousSha, {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId})
+      ? readIssueCandidate(task, previousSha, {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId,
+        automatic: Boolean(intake)})
       : orca.readCandidate(task, previousSha);
+    function watchCandidate(task, previousSha, prior) {
+      const review = prior?.review;
+      const watchingReview = review?.automatic && review.enabled && review.status === 'awaiting-review';
+      return watchForChange(async () => {
+        const current = await readCandidate(task, previousSha);
+        if (watchingReview && review.assigned && current?.review?.operationId === review.operationId &&
+            current.review.enabled && current.review.status === 'awaiting-review' &&
+            await hasDeliveryReviewMail(reviewStore, task.workflowId, review.operationId)) {
+          return {...current, reviewMailReady: true};
+        }
+        return current;
+      }, prior, {intervalMs: CANDIDATE_INTERVAL_MS, ...(watchingReview && !review.assigned && {sliceMs: 15_000})});
+    }
     const worker = await Worker.create({connection:native,taskQueue:queue,
       workflowsPath:path.resolve(here,'../engine/auto-workflow.ts'),activities:{
         ...github, ...orca, readIssueReview,
         // 空闲等待在 Activity 内观察同一组读取；读到的值仍由随后的一次性读取交给 Workflow。
-        watchCandidate: (task, previousSha, prior) => watchForChange(() => readCandidate(task, previousSha), prior,
-          {intervalMs: CANDIDATE_INTERVAL_MS}),
+        watchCandidate,
         watchCandidateCheck: (task, pr, sha, prior) => watchForChange(() => github.inspectCandidate(task, pr, sha), prior,
           {intervalMs: CHECK_INTERVAL_MS}),
         watchVerificationRerun: (task, pr, sha, verification, prior) =>
           watchForChange(() => github.inspectVerificationRerun(task, pr, sha, verification), prior, {intervalMs: CHECK_INTERVAL_MS}),
         watchIssueReview: (task, sha, prior) => watchForChange(() => readIssueReview(task, sha), prior,
           {intervalMs: CANDIDATE_INTERVAL_MS}),
+        ...(intake && {
+          advanceIssueReview: (_task, candidateReview) => connection.withDeadline(Date.now() + 185_000, () =>
+            intake.executeUpdate('delegateIssueWork', {args: [{candidateReview}]})),
+        }),
         ...(reviewStore && {
           readCandidate,
           mergeCandidate: (task, pr, sha) => github.mergeCandidate(task, pr, sha, {beforeWrite: () => {

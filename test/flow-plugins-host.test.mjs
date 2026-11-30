@@ -121,6 +121,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(verificationToggle.status, 400);
   assert.match((await verificationToggle.json()).error, /始终启用/);
   assert.equal(await isFlowPluginEnabled('delivery-verification', { filename: statePath, repository: 'acme/demo' }), true);
+  assert.deepEqual(repoPlugins.plugins.find(item => item.id === 'issue-review').settings, {agent: 'claude', model: null});
 
   const post = (headers, body, suffix = '') =>
     fetch(api + suffix, {
@@ -223,6 +224,19 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale', threadId: null, dispatch: null},
   ]);
   const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
+  const settings = {id: 'issue-review', repository: 'acme/demo'};
+  assert.equal((await post(toggleHeaders, {...settings, model: 'two words'})).status, 422);
+  assert.equal((await post(toggleHeaders, {...settings, model: 'sonnet', agent: 'codex'})).status, 400);
+  await post(toggleHeaders, {...settings, enabled: false});
+  const savedModel = await post(toggleHeaders, {...settings, model: ' sonnet '});
+  assert.equal(savedModel.status, 200);
+  assert.deepEqual((await savedModel.json()).settings, {agent: 'claude', model: 'sonnet'});
+  const enabledReview = await (await post(toggleHeaders, {...settings, enabled: true})).json();
+  assert.deepEqual([enabledReview.enabled, enabledReview.settings.model], [true, 'sonnet']);
+  const savedReview = (await (await fetch(api + '?repository=acme%2Fdemo')).json()).plugins.find(item => item.id === settings.id);
+  assert.deepEqual(savedReview.settings, {agent: 'claude', model: 'sonnet'});
+  const defaultModel = await (await post(toggleHeaders, {...settings, model: ''})).json();
+  assert.deepEqual(defaultModel.settings, {agent: 'claude', model: null});
   assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: false})).status, 200);
   // 管控关闭后详情照常回读，原批准路由照旧拒绝。
   assert.equal((await review('list', {})).status, 200);

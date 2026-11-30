@@ -80,8 +80,8 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     id: ISSUE_REVIEW,
     name: '候选独立审查',
     stage: '普通工单 · 拟交付候选',
-    mechanism: '原工单经独立委托派发 Reviewer，交付 Workflow 按候选完整 SHA 核对必审回执。',
-    description: '只在本单主 Agent 指定候选时派发。停用后暂停必审步骤，未约定必审的工单可继续办理。',
+    mechanism: '交付会话交卷后，原工单登记 Run 自动派发独立 Claude 并收取结论。',
+    description: '受管普通工单的每个交付 SHA 都须完成审查才可发布。暂停派审期间，候选继续等待。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: true,
   }),
@@ -136,6 +136,10 @@ function pluginScope(entry, repository) {
     : GLOBAL_SCOPE;
 }
 
+function reviewSettings(stored) {
+  return { agent: 'claude', model: stored?.model ?? null };
+}
+
 function projectPluginState(entry, stored, scope) {
   return {
     id: entry.id,
@@ -148,6 +152,7 @@ function projectPluginState(entry, stored, scope) {
     enabled: entry.mandatory ? true : stored ? Boolean(stored.enabled) : entry.defaultEnabled,
     mandatory: entry.mandatory === true,
     updatedAt: stored?.updatedAt ?? null,
+    ...(entry.id === ISSUE_REVIEW && { settings: reviewSettings(stored) }),
   };
 }
 
@@ -236,11 +241,36 @@ export async function setFlowPluginEnabled(
           throw new Error((enabled ? '启用' : '停用') + '仓库级流程插件前，目标仓库必须已登记');
         }
       }
-      const next = { id: entry.id, scope: resolvedScope, enabled, updatedAt: now() };
+      const next = { ...store.flowPlugin(entry.id, resolvedScope), id: entry.id, scope: resolvedScope, enabled, updatedAt: now() };
       store.putFlowPlugin(next);
       return next;
     });
     return projectPluginState(entry, record, resolvedScope);
+  } finally {
+    store.close();
+  }
+}
+
+export async function setIssueReviewModel(
+  model,
+  { filename, repository, now = () => new Date().toISOString() } = {},
+) {
+  const scope = repositoryScope(repository);
+  const value = typeof model === 'string' ? model.trim() : model;
+  if (value !== '' && (typeof value !== 'string' || value.length > 128 || /[\s\p{C}]/u.test(value) || value.startsWith('-'))) {
+    throw new Error('Claude 模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
+  }
+  const entry = catalogById.get(ISSUE_REVIEW);
+  const store = openProjectStore(filename ?? await projectStorePath());
+  try {
+    const record = store.transaction(() => {
+      if (!store.get(repository)) throw new Error('设置候选审查前，目标仓库必须已登记');
+      const stored = store.flowPlugin(entry.id, scope);
+      const next = { id: entry.id, scope, enabled: stored?.enabled ?? entry.defaultEnabled, model: value || null, updatedAt: now() };
+      store.putFlowPlugin(next);
+      return next;
+    });
+    return projectPluginState(entry, record, scope);
   } finally {
     store.close();
   }
@@ -257,6 +287,10 @@ export function isRequirementClarificationEnabled(store, repository) {
 
 export function isIssueReviewEnabled(store, repository) {
   return store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository))?.enabled ?? catalogById.get(ISSUE_REVIEW).defaultEnabled;
+}
+
+export function issueReviewSettings(store, repository) {
+  return reviewSettings(store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository)));
 }
 
 export function isWorktreeDisplayNameEnabled(store) {

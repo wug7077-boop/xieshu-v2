@@ -2,12 +2,12 @@ import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/proj
 
 const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const mandatoryPluginIds = new Set(['delivery-verification']);
-const allowedKeys = new Set(['id', 'enabled', 'repository']);
+const allowedKeys = new Set(['id', 'enabled', 'repository', 'model']);
 
 export function flowPluginsController(config) {
   const { run, dispose } = projectCommands(config);
 
-  function toggle(body) {
+  function update(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       badRequest('流程插件请求格式错误');
     }
@@ -16,6 +16,13 @@ export function flowPluginsController(config) {
     }
     if (typeof body.id !== 'string' || !pluginIdPattern.test(body.id)) {
       badRequest('流程插件 ID 不合法');
+    }
+    if (Object.hasOwn(body, 'model')) {
+      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') || typeof body.model !== 'string') {
+        badRequest('模型设置仅适用于候选独立审查，请单独提交模型 ID');
+      }
+      const repository = validateRepository(body.repository);
+      return run(['flow-plugins', 'configure', body.id, '--repository', repository, '--model=' + body.model]);
     }
     if (typeof body.enabled !== 'boolean') {
       badRequest('启停状态须为布尔值');
@@ -54,7 +61,7 @@ export function flowPluginsController(config) {
     ]),
     repositories: () => run(['repositories']),
     worktrees: () => run(['worktree-inventory']),
-    toggle,
+    update,
     investigation,
     dispose,
   };

@@ -54,6 +54,7 @@ export async function startOrcaWorker(intent, run = command) {
     if (intent.runId) args.push('--run', intent.runId);
     if (intent.coordinator) args.push('--from', intent.coordinator);
     args.push('--worktree', `identity:${intent.target.identity}`, '--agent', intent.agent, '--full');
+    if (intent.model) args.push('--model', intent.model);
     const {result} = await orca(run, args, intent.target.path);
     const ids = nativeIds(result, result.receipt, result.mutation, {
       runId: result.run?.id,

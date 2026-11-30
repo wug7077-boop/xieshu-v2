@@ -245,16 +245,17 @@ async function advanceDualCandidates({agent, user, threadId, command, selection,
   return shaC;
 }
 
-async function checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) {
+async function checkReviewEntry({registry, handle, input, advancedHead, ref, env}) {
   const {communicationService} = await import('../../src/control/communication.mjs');
   const {grantAccess} = await import('../../src/control/communication-access.mjs');
   const {communicationClient, listenCommunication} = await import('../../src/control/communication-http.mjs');
   const {issueDelegationClient} = await import('../../src/control/issue-delegation-client.mjs');
-  const {setFlowPluginEnabled} = await import('../../src/control/flow-plugins.mjs');
+  const {setFlowPluginEnabled, setIssueReviewModel} = await import('../../src/control/flow-plugins.mjs');
   const {REVIEW_REPORT_SUBJECT} = await import('../../src/domain/issue-review.mjs');
   const store = openProjectStore(registry);
   let listening;
   const setEnabled = enabled => setFlowPluginEnabled('issue-review', enabled, {repository, filename: registry});
+  const setModel = model => setIssueReviewModel(model, {repository, filename: registry});
   const steps = [];
   const noPublication = async () => assert.ok(!(await trace()).some(row => ['git-push', 'create-pr'].includes(row.action)));
   async function waitReview(label, sha, reason, pr = null) {
@@ -262,7 +263,7 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
       const status = await handle.query('state');
       assert.notEqual(status.phase, 'reconciliation-required');
       return status.review?.sha === sha && status.review.reason === reason && status;
-    }, 20_000);
+    });
     assert.equal(state.review.status, reason ? 'awaiting-review' : 'completed');
     if (reason) assert.equal(state.phase, 'awaiting-review');
     assert.equal(state.pr, pr);
@@ -280,10 +281,12 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
       env: {XIESHU_COMMUNICATION_HOME: path.join(root, 'review-grants')}});
     const {token} = JSON.parse(await readFile(file, 'utf8'));
     const agent = communicationClient(listening.url, {token, session});
-    const request = {key: 'review-initial', kind: 'review', sha: advancedHead, objective: '核对 AC1，试验要求 example 取值为 2',
-      review: {required: true, source: '单候选'}};
+    const waitAssigned = sha => until('automatically dispatched Claude for ' + sha, async () => {
+      const readback = await agent.delegations(threadId);
+      return readback.delegations.find(record => record.scope.baseSha === sha && record.assignee);
+    });
     const mailbox = [];
-    async function submit(review, sha, {findings = [], result} = {}) {
+    async function sendConclusion(review, sha, {findings = [], result}) {
       const {runId, taskId, dispatchId, sessionId} = review.assignee;
       const id = 'review-mail-' + (mailbox.length + 1);
       mailbox.push({id, sequence: mailbox.length + 1, run_id: runId, to_handle: 'run:' + runId,
@@ -292,37 +295,28 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
         body: JSON.stringify({delegationId: review.operationId, sessionId, sha, findings,
           checks: [{criterion: 'AC1', result, evidence: sha + ':example.mjs'}]})});
       await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify(mailbox));
-      return agent.collectWorkerReports(threadId, {messageId: id});
+      return id;
     }
 
-    async function checkPublished(sha, late = false) {
+    async function checkPublished(sha) {
       await until('same published PR checking CI', async () => {
         const state = await handle.query('state');
+        assert.notEqual(state.phase, 'reconciliation-required', JSON.stringify(state));
         return state.phase === 'checking-ci' && state.pr === 37 && state.sha === sha &&
           (await trace()).some(row => row.action === 'review-ci' && row.sha === sha && row.status === 'pending');
-      }, 20_000);
+      });
       steps.push({label: 'original PR checking CI', phase: 'checking-ci', pr: 37, sha});
-      let assigned;
-      if (late) {
-        assigned = await agent.delegate(threadId, request);
-        assert.equal(assigned.status, 'assigned', JSON.stringify(assigned));
-      } else {
-        await setEnabled(false);
-      }
+      await setEnabled(false);
       await writeFile(path.join(root, 'review-ci-pass'), sha);
-      await waitReview(late ? 'required during CI' : 'disabled during CI', sha, late ? 'missing-conclusion' : 'disabled', 37);
+      await waitReview('disabled during CI', sha, 'disabled', 37);
       await assert.rejects(handle.executeUpdate('approve', {args: [{repository, pr: 37, sha, decisionId: 'published-pending'}]}));
-      if (late) {
-        assert.equal((await submit(assigned, sha, {result: '核对原 PR 与本 SHA，无发现'})).received, 1);
-      } else {
-        await setEnabled(true);
-      }
+      await setEnabled(true);
 
       async function waitApproval(label) {
         const state = await until(label, async () => {
           const status = await handle.query('state');
           return status.phase === 'awaiting-approval' && status;
-        }, 20_000);
+        });
         assert.equal(state.pr, 37);
         assert.equal(state.sha, sha);
         assert.equal(state.attempt, 1);
@@ -344,55 +338,50 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
         delegations: readback.delegations.map(({operationId, owner, scope, assignee, reviewReceipt}) =>
           ({operationId, owner, scope, assignee, reviewReceipt})), deployment: 'not invoked'});
     }
-    if (reviewTrial === 'late') {
-      await writeFile(path.join(root, 'report-candidate'), '');
-      await checkPublished(advancedHead, true);
-      await saveReviewEvidence();
-      return advancedHead;
-    }
-
     await setEnabled(false);
-    const disabled = await agent.delegate(threadId, request);
-    assert.equal(disabled.status, 'review-disabled', JSON.stringify(disabled));
+    await setModel('sonnet');
+    await writeFile(path.join(root, 'report-candidate'), '');
+    await waitReview('first candidate waiting while dispatch is paused', advancedHead, 'disabled');
     assert.ok(!(await trace()).some(row => row.action === 'review-start'));
-    await waitReview('required while disabled', advancedHead, 'disabled');
     await setEnabled(true);
-    const initial = await agent.delegate(threadId, request);
-    assert.equal(initial.status, 'assigned', JSON.stringify(initial));
-    assert.equal(initial.operationId, disabled.operationId);
+    const initial = await waitAssigned(advancedHead);
+    assert.deepEqual([initial.agent, initial.model, initial.deliveryReview], ['claude', 'sonnet', true]);
     assert.notEqual(initial.assignee.sessionId, session);
     await waitReview('assigned with no conclusion', advancedHead, 'missing-conclusion');
     const firstDiff = await git(ref.worktree.path, 'diff', input.baseSha + '...' + advancedHead);
     assert.match(firstDiff, /^\+export const example = 1;$/mu);
-    assert.equal((await submit(initial, advancedHead, {result: '常量取 1，主 Agent 需确认验收期望',
-      findings: [{path: 'example.mjs', line: 1, trigger: '消费 example 常量时验收期望为 2',
-        impact: '读取到 1', evidence: '固定差异的常量导出', counterevidence: '固定提交不存在覆盖或转换'}]})).received, 1);
-    await waitReview('conclusion alone before main handoff', advancedHead, null);
 
+    await setModel('opus');
     await writeFile(path.join(ref.worktree.path, 'example.mjs'), 'export const example = 2;\n');
     await git(ref.worktree.path, 'add', 'example.mjs');
     await git(ref.worktree.path, 'commit', '-m', 'Candidate revised after independent review');
     const sha = await git(ref.worktree.path, 'rev-parse', 'HEAD');
     await writeFile(path.join(root, 'report-candidate'), '');
-    await waitReview('new handoff SHA with only the old conclusion', sha, 'target-mismatch');
-    const revised = await agent.delegate(threadId, {...request, key: 'review-revised', sha, review: {source: '本单主 Agent 返工'}});
-    assert.equal(revised.status, 'assigned', JSON.stringify(revised));
+    const revised = await waitAssigned(sha);
+    assert.deepEqual([revised.agent, revised.model, revised.deliveryReview], ['claude', 'opus', true]);
     assert.equal(revised.reviewRequired, true);
-    await waitReview('revised candidate without its own conclusion', sha, 'missing-conclusion');
-    await assert.rejects(submit(revised, advancedHead, {result: '错误地引用旧 SHA'}), {code: 'wrong-review-sha'});
+    const oldMail = await sendConclusion(initial, advancedHead, {result: '常量取 1，主 Agent 需确认验收期望',
+      findings: [{path: 'example.mjs', line: 1, trigger: '消费 example 常量时验收期望为 2',
+        impact: '读取到 1', evidence: '固定差异的常量导出', counterevidence: '固定提交不存在覆盖或转换'}]});
+    assert.equal((await agent.collectWorkerReports(threadId, {messageId: oldMail})).received, 1);
+    const wrongMail = await sendConclusion(revised, advancedHead, {result: '错误地引用旧 SHA'});
+    await assert.rejects(agent.collectWorkerReports(threadId, {messageId: wrongMail}), {code: 'wrong-review-sha'});
+    await waitReview('old conclusion cannot authorize the revised candidate', sha, 'missing-conclusion');
     await assert.rejects(handle.executeUpdate('approve', {args: [{repository, pr: 37, sha, decisionId: 'still-pending'}]}));
     await setEnabled(false);
-    assert.equal((await submit(revised, sha, {result: '固定提交的常量取 2，无发现'})).received, 1);
+    await sendConclusion(revised, sha, {result: '固定提交的常量取 2，无发现'});
     await waitReview('valid conclusion while review is disabled', sha, 'disabled');
+    await setEnabled(true);
+    await checkPublished(sha);
     const readback = await agent.delegations(threadId);
     assert.equal(readback.review.selectedSha, sha);
-    assert.equal(readback.review.reason, 'disabled');
+    assert.equal(readback.review.status, 'completed');
     assert.deepEqual(readback.delegations.map(item => item.reviewReceipt.conclusion.sha), [advancedHead, sha]);
     assert.deepEqual(readback.delegations[1].reviewReceipt.conclusion.findings, []);
     assert.ok(readback.delegations.every(item => item.scope.kind === 'review' && !item.slot));
     assert.deepEqual(readback.rounds, []);
-    await setEnabled(true);
-    await checkPublished(sha);
+    const starts = (await trace()).filter(row => row.action === 'review-start');
+    assert.deepEqual(starts.map(row => [row.sha, row.agent, row.model]), [[advancedHead, 'claude', 'sonnet'], [sha, 'claude', 'opus']]);
     await saveReviewEvidence();
     return sha;
   } finally {
@@ -431,7 +420,7 @@ async function trial() {
   const profile = path.join(root, 'project.json');
   const delegationTrial = process.env.XIESHU_ISSUE_DELEGATION_TRIAL === '1';
   const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
-  const reviewTrial = process.env.XIESHU_ISSUE_REVIEW_TRIAL;
+  const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
   const managed = Boolean(pathTrial || evidenceFixture) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
@@ -633,7 +622,7 @@ async function trial() {
       () => cliBinding('dual-restarted.log', row => row.workflowId === child.id && row.workspace === input.workspaceIdentity));
   }
   const dualSha = (delegationTrial || dualTrial) && await checkDelegationEntry({registry, registration, client, input, env, project, restart, dualTrial});
-  const candidateSha = reviewTrial ? await checkReviewEntry({registry, handle, input, advancedHead, ref, env, reviewTrial}) : dualSha || advancedHead;
+  const candidateSha = reviewTrial ? await checkReviewEntry({registry, handle, input, advancedHead, ref, env}) : dualSha || advancedHead;
   if (!reviewTrial) await writeFile(path.join(root, 'report-candidate'), '');
   const expectedPhase = reviewTrial ? 'awaiting-approval' : 'checking-ci';
   const delivered = await until('the original delivery confirming the new PR', async () => {
@@ -659,10 +648,14 @@ async function trial() {
     assert.ok(pending);
     const view = createLiveDeliverySource({address});
     try {
+      const activated = history.events.find(event =>
+        event.activityTaskScheduledEventAttributes?.activityType?.name === 'advanceIssueReview');
+      const dispatch = await view.event(child.id, String(activated.eventId), child.runId);
+      assert.equal(dispatch.fields.reviewSha, advancedHead);
       const event = await view.event(child.id, String(pending.eventId), child.runId);
       assert.equal(event.fields.reviewSha, candidateSha);
       assert.equal(event.fields.reviewStatus, 'awaiting-review');
-      assert.equal(event.fields.reviewReason, reviewTrial === 'late' ? 'missing-conclusion' : 'disabled');
+      assert.equal(event.fields.reviewReason, 'disabled');
       assert.equal(event.fields.conclusion, undefined);
       await json('workbench-review-event.json', event);
     } finally { await view.close(); }
@@ -711,7 +704,7 @@ async function trial() {
       // Worker 树同样落库：这份替身只接受交付树的显示名，Worker 树的命名被拒绝时记下待补原因，派工照常完成；
       // 记录带工单、父树和已确认的角色、槽位与轮次。
       const workers = namingStore.worktreeNames(repository).filter(row => row.source === 'delegation');
-      assert.equal(workers.length > 0, Boolean(dualTrial || reviewTrial));
+      assert.equal(workers.length > 0, Boolean(dualTrial || ledger.some(row => row.action === 'review-start')));
       for (const row of workers) {
         assert.deepEqual([row.state, row.reason, row.attempts, row.issue, row.parentId, row.plannedName],
           ['pending', 'orca-rejected', 1, 17, input.workspaceIdentity, '#17 ' + row.role]);

@@ -11,7 +11,7 @@ type Bound = {
   receipt: object;
 };
 type Observation = { status: 'bound'; binding: Bound } | { status: 'pending'; reason: string; writer?: object; nativeOperationId?: string };
-type Delegation = { actor: object; delegation: object };
+type Delegation = { actor: object; delegation: object } | { candidateReview: { sha: string; reportId: string } };
 type Activities = {
   planIssueWorkspace(request: Intake): Promise<Plan>;
   launchIssueWorkspace(plan: Plan): Promise<Observation>;
