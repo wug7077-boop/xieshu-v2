@@ -62,6 +62,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，经固定控制端命令 `flow-plugins enable|disable` 持久化状态。卸载插件会关闭路由、撤下「流程插件」与「工作树」导航并等待在途命令完成，不改变已保存的流程插件启停状态和命名记录，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 
+`issue-review` 按仓默认开启。插件卡片显示固定的 Claude 并保存可选模型 ID。模型设置复用同一写接口，正文为 `{id, repository, model}`，经 `flow-plugins configure issue-review` 记入共享登记。每笔新审查委托固定当时的模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
+
 「工作树」页（`/xieshu/flow-plugins/worktrees`）经固定控制端命令 `worktree-inventory` 只读盘点，不导入控制端实现，也不提供改名或补名的写入口；命名待补的树由操作员用 `npm run project -- worktree-name backfill --apply` 或 `worktree-name retry <工作树 identity>` 办理。页面把证据不足的树显示为「来源待确认」并保留原显示名；名称形似工单号或仅关联 Issue 的树没有协枢建树标记时同样列入待确认。
 
 `issue-revision-admission` 是仓库级流程插件，由首次单树登记的控制端逻辑消费；DSH 页面只管理插件状态，不持有定稿决定或决定其是否匹配。维护者批准指定任务卡版本后，可信控制端保存按仓库、Issue、版本与 `decisionId` 绑定的决定，并提供回读。登记预留提交前再次核对批准、当前卡片和插件状态；拒绝时返回差异及定稿记录，不能创建登记预留、Workflow、Orca 工作树或会话。`issue-policy` 的项目通用格式校验与本插件互相独立；双切片继续沿原策略。旧 Run 续办不读取新批准，沿原任务卡快照恢复。
@@ -102,7 +104,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并记入本工单。页面经现有的线程读取接口显示报告、产物、主 Agent 核收与业务交付回执。用户问题和交付通知仍由原主会话经当前沟通入口发出。宿主卸载后，原主会话可继续收件和处置，受权读者可按委托回读。 [Worker 报告操作](../how-to/operator-communication.md#worker-报告与主-agent-核收)
 
-仓级开关 `issue-review` 管理普通工单的候选独立审查，原主会话经已有的委托接口指派和回读。真实交付页从子 Workflow 展示「等待独立审查」阶段。候选选择、原派发及结论由控制端保存，完整正文仅在原主会话的委托回执可见。DSH 宿主、双候选扩展和观察者均可停用，原登记 Run 和控制端沟通接口即可办理单候选独立审查。 [审查开关和操作](../how-to/operator-communication.md#候选独立审查)
+受管普通工单的交付候选由原登记 Run 自动派发独立审查，并从原 Orca 派发邮箱核收结论。真实交付页从子 Workflow 展示「等待独立审查」阶段。候选、派发及结论由控制端保存，审查正文仅在原主会话的委托回执可见。交付 Worker 独立于 DSH 宿主运行。 [审查设置和操作](../how-to/operator-communication.md#候选独立审查)
 
 ### 观察者情报
 

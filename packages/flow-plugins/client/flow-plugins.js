@@ -58,6 +58,35 @@ function addMetaRow(dl, label, value) {
   dl.append(dt, dd);
 }
 
+function reviewModelForm(plugin, busy) {
+  const form = document.createElement('form');
+  form.className = 'plugin-model-form';
+
+  const label = document.createElement('label');
+  label.textContent = '模型 ID';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = plugin.settings.model ?? '';
+  input.placeholder = '留空使用 Orca 默认模型';
+  input.maxLength = 128;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.disabled = busy;
+  label.append(input);
+
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'btn primary';
+  save.disabled = busy;
+  save.textContent = '保存模型';
+  form.append(label, save);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    updatePlugin(plugin, {model: input.value.trim()});
+  });
+  return form;
+}
+
 function renderCard(plugin) {
   const card = document.createElement('article');
   card.className = 'card plugin-card';
@@ -77,6 +106,8 @@ function renderCard(plugin) {
 
   const statusPill = document.createElement('span');
   const needsRepository = plugin.scope === 'repository';
+  const isReview = plugin.id === 'issue-review';
+  const busy = pending.has(pluginKey(plugin));
   statusPill.className = 'pill';
   if (needsRepository) {
     statusPill.textContent = '按仓库配置';
@@ -86,7 +117,7 @@ function renderCard(plugin) {
     dot.className = 'dot';
     dot.setAttribute('aria-hidden', 'true');
     const scopeLabel = currentRepository && plugin.scope === 'global' ? '全局' : '';
-    statusPill.append(dot, document.createTextNode(scopeLabel + (plugin.enabled ? '已启用' : '已停用')));
+    statusPill.append(dot, document.createTextNode(scopeLabel + (plugin.enabled ? '已启用' : isReview ? '已暂停' : '已停用')));
   }
 
   head.append(titleWrap, statusPill);
@@ -104,9 +135,11 @@ function renderCard(plugin) {
   if (plugin.mechanism) addMetaRow(meta, '生效方式', plugin.mechanism);
   addMetaRow(meta, '生效范围', formatScope(plugin.scope));
   addMetaRow(meta, '默认状态', plugin.defaultEnabled ? '默认启用' : '默认停用');
+  if (plugin.settings?.agent === 'claude') addMetaRow(meta, '审查 Agent', 'Claude');
   if (!needsRepository) addMetaRow(meta, '最近变更时间', formatTime(plugin.updatedAt));
 
   body.append(desc, meta);
+  if (plugin.settings && plugin.scope.startsWith('repository:')) body.append(reviewModelForm(plugin, busy));
 
   const footer = document.createElement('div');
   footer.className = 'plugin-footer';
@@ -117,6 +150,8 @@ function renderCard(plugin) {
   const canToggle = repositoryPlugin ? Boolean(currentRepository) : !currentRepository;
   hint.textContent = !canToggle
     ? repositoryPlugin ? '请选择已登记仓库后查看或切换此插件' : '请在“全局设置”切换此插件'
+    : isReview
+      ? '模型设置用于新派审'
     : plugin.enabled
       ? plugin.id === 'requirement-clarification'
         ? '会话 Hook 自动感知并注入 Agent（排除 worker 树）'
@@ -124,12 +159,13 @@ function renderCard(plugin) {
       : '当前范围已停用';
 
   const button = document.createElement('button');
-  const busy = pending.has(pluginKey(plugin));
   button.type = 'button';
   button.className = plugin.enabled ? 'btn stop' : 'btn primary';
   button.disabled = busy || !canToggle;
-  button.textContent = busy ? '切换中…' : !canToggle ? '不可在此范围切换' : plugin.enabled ? '停止' : '启动';
-  if (canToggle) button.addEventListener('click', () => togglePlugin(plugin));
+  button.textContent = busy ? '处理中…' : isReview
+    ? plugin.enabled ? '暂停派审' : '恢复派审'
+    : plugin.enabled ? '停止' : '启动';
+  if (canToggle) button.addEventListener('click', () => updatePlugin(plugin, {enabled: !plugin.enabled}));
 
   footer.append(hint);
   if (canToggle) footer.append(button);
@@ -172,14 +208,14 @@ async function loadPlugins({ silent = false } = {}) {
   }
 }
 
-async function togglePlugin(plugin) {
-  const nextEnabled = !plugin.enabled;
+async function updatePlugin(plugin, change) {
   const viewRepository = currentRepository;
   const viewId = repositoryViewId;
   const repository = plugin.scope.startsWith('repository:')
     ? plugin.scope.slice('repository:'.length)
     : undefined;
   const key = pluginKey(plugin);
+  if (pending.has(key)) return;
   pending.add(key);
   render();
   showFeedback('');
@@ -189,19 +225,21 @@ async function togglePlugin(plugin) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: plugin.id,
-        enabled: nextEnabled,
+        ...change,
         ...(repository && { repository }),
       }),
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || '更新流程插件状态失败');
+    if (!response.ok) throw new Error(data.error || '更新流程插件失败');
     if (viewId === repositoryViewId && viewRepository === currentRepository) {
       plugins = plugins.map(item => (item.id === data.id && item.scope === plugin.scope ? data : item));
-      showFeedback(`已${data.enabled ? '启用' : '停用'}「${data.name}」。`, 'ok');
+      showFeedback(Object.hasOwn(change, 'model')
+        ? `审查模型已保存（${data.settings.model ?? 'Orca 默认模型'}）。`
+        : `已${data.enabled ? '启用' : '停用'}「${data.name}」。`);
     }
   } catch (error) {
     if (viewId === repositoryViewId && viewRepository === currentRepository) {
-      showFeedback(error.message || '更新流程插件状态失败', 'error');
+      showFeedback(error.message || '更新流程插件失败', 'error');
     }
   } finally {
     pending.delete(key);

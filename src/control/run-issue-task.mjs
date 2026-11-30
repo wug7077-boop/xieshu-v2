@@ -18,7 +18,7 @@ import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { issueControllerStarter } from './issue-controller.mjs';
-import { dispatchIssueDelegation } from './issue-delegation.mjs';
+import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
@@ -168,15 +168,16 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       finally { clearInterval(timer); }
     },
     recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
-    async delegateIssueWork(binding, {actor, delegation}, plan) {
+    async delegateIssueWork(binding, {actor, delegation, candidateReview}, plan) {
       checkRegistration();
       heartbeat();
       const timer = setInterval(heartbeat, 4000);
       let store;
       try {
         store = openProjectStore(await projectStorePath());
-        return await dispatchIssueDelegation(store, {intake: request, binding, runId,
-          enableHooks: plan.enableGitHooks === true}, actor, delegation);
+        const registration = {intake: request, binding, runId, enableHooks: plan.enableGitHooks === true};
+        if (candidateReview) return await advanceDeliveryCandidateReview(store, registration, candidateReview);
+        return await dispatchIssueDelegation(store, registration, actor, delegation);
       } catch (error) {
         if (error.status === undefined) throw error;
         const {status, ...details} = error;
@@ -246,7 +247,8 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
           rechecked.add(phase);
         }
         if (childRunId) {
-          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId});
+          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId,
+            automaticReview: request.bindTaskConversation === true});
           break;
         }
         await delay(1000);

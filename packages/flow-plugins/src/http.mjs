@@ -62,13 +62,13 @@ export function createHandler(origin, controller, navigation) {
           return json(400, { error: '仓库须为 owner/repo' });
         }
         if (read) return json(200, await controller.list(repository));
-        if (search) return json(400, { error: '切换插件时请在请求正文指定 repository' });
+        if (search) return json(400, { error: '更新插件时请在请求正文指定 repository' });
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'GET, HEAD, POST');
           return json(405, { error: '不支持该操作' });
         }
         const body = await readCommand(req, origin);
-        return json(200, await controller.toggle(body));
+        return json(200, await controller.update(body));
       }
       if (route === 'api/repositories') {
         if (search) return json(400, { error: '仓库列表接口不接受查询参数' });

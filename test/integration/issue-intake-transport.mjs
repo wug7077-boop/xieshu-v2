@@ -34,9 +34,9 @@ const git = (cwd, ...args) => execFileSync(process.env.ISSUE_TRIAL_GIT, args, { 
 const load = () => JSON.parse(readFileSync(snapshot, 'utf8'));
 const repo = { id: repoId, kind: 'git', path: parent, projectId: 'github:' + repository, gitRemoteIdentity: { canonicalKey: 'github.com/' + repository, remoteName: 'origin' } };
 const location = { orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: reported ? 'done' : 'working', worktreeId: repoId + '::' + checkout };
-const workerFile = path.join(root, workerRole + '-workers.json');
-const workerRun = 'fixture-' + workerRole + '-run';
-const workers = (reviewTrial || dualTrial) && existsSync(workerFile) ? JSON.parse(readFileSync(workerFile, 'utf8')) : [];
+const workerFile = path.join(root, 'workers.json');
+const workerRun = 'fixture-issue-run';
+const workers = existsSync(workerFile) ? JSON.parse(readFileSync(workerFile, 'utf8')) : [];
 const worker = workers.find(({tree, assignment}) =>
   option('--worktree') === 'identity:' + tree.identity.key || (assignment && args[1] === 'orca_session_id:' + assignment.sessionId));
 const saveWorkers = () => writeFileSync(workerFile, JSON.stringify(workers));
@@ -51,13 +51,14 @@ function workerResponse() {
     if (option('--parent-worktree') !== 'identity:' + original.identity.key || Number(option('--issue')) !== issue ||
         !/^[a-f0-9]{40}$/.test(base) || !branch.startsWith('xieshu/worker/')) throw Error('Unexpected delegated worktree assignment');
     const id = randomUUID();
-    const target = path.join(root, workerRole + '-' + id);
+    const role = reported ? 'review' : workerRole;
+    const target = path.join(root, role + '-' + id);
     git(parent, 'worktree', 'add', '-b', branch, target, base);
     const tree = {...original, id: repoId + '::' + target, path: target, branch: 'refs/heads/' + branch, head: base,
       comment: option('--comment'), displayName: option('--name'), identity: {key: 'wt2:local:' + id}, parentWorktreeId: original.id};
-    workers.push({tree});
+    workers.push({tree, role});
     saveWorkers();
-    record({action: workerRole + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
+    record({action: role + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
     orca({worktree: tree});
     return true;
   }
@@ -73,12 +74,14 @@ function workerResponse() {
         return true;
       case 'orchestration worker-start': {
         if (assignment || option('--from') !== 'orca_session_id:' + sessionId) throw Error('Worker dispatched twice or from another Issue');
-        const taskId = workerRole + '-task-' + workers.length;
-        const dispatchId = workerRole + '-dispatch-' + workers.length;
         const brief = readFileSync(option('--spec-file'), 'utf8');
-        worker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), sessionId: randomUUID()};
+        const role = brief.includes('本单受托角色 review，') ? 'review' : worker.role;
+        const taskId = role + '-task-' + workers.length;
+        const dispatchId = role + '-dispatch-' + workers.length;
+        worker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), model: option('--model'), sessionId: randomUUID()};
         saveWorkers();
-        record({action: workerRole + '-start', taskId, dispatchId, sha: tree.head, sessionId: worker.assignment.sessionId});
+        record({action: role + '-start', taskId, dispatchId, sha: tree.head, sessionId: worker.assignment.sessionId,
+          ...(role === 'review' && {agent: worker.assignment.agent, model: worker.assignment.model ?? null})});
         if (holdReceipt(worker.assignment)) {
           send({ok: false, error: {message: 'Fixture lost the original worker-start receipt'}});
           process.exitCode = 1;
@@ -103,9 +106,27 @@ function workerResponse() {
       return true;
     }
     case 'inbox': {
-      const file = path.join(root, workerRole + '-inbox.json');
       if (option('--terminal') !== 'run:' + workerRun) throw Error('Unexpected worker mailbox');
-      orca({messages: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []});
+      const messages = ['candidate', 'review'].flatMap(role => {
+        const file = path.join(root, role + '-inbox.json');
+        return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+      });
+      // Other managed scenarios exercise their own gates. Simulate a valid Claude review for their handoffs.
+      if (!reviewTrial) {
+        for (const {tree, assignment} of workers) {
+          if (!assignment?.taskId.startsWith('review-')) continue;
+          const {sessionId, taskId, dispatchId, brief} = assignment;
+          const delegationId = /^协枢委托 ([a-f0-9-]+)｜/u.exec(brief)[1];
+          const sha = tree.head;
+          messages.push({id: 'fixture-' + dispatchId, sequence: messages.length + 1, run_id: workerRun,
+            to_handle: 'run:' + workerRun, from_handle: 'orca_session_id:' + sessionId,
+            type: 'worker_done', subject: '协枢 Reviewer 结论',
+            payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+            body: JSON.stringify({delegationId, sessionId, sha, findings: [],
+              checks: [{criterion: 'AC1', result: '夹具审查完成', evidence: sha}]})});
+        }
+      }
+      orca({messages});
       return true;
     }
     default: return false;
@@ -130,7 +151,7 @@ async function launchSession(worktree) {
   return launch;
 }
 
-if ((reviewTrial || dualTrial) && path.basename(process.argv[1]) === 'orca' && workerResponse()) {
+if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
   // Delegated worktrees and receipts are isolated in this trial's fixture repository.
 } else if (path.basename(process.argv[1]) === 'git') {
   // Preserve the production origin URL for identity checks and send Git transport only to the local bare repo.
@@ -266,7 +287,7 @@ if ((reviewTrial || dualTrial) && path.basename(process.argv[1]) === 'orca' && w
     entries.push(...evidenceReplies.slice(1));
   } else if (reported) {
     const sha = pathTrial ? readFileSync(path.join(root, 'report-candidate'), 'utf8') : git(checkout, 'rev-parse', 'HEAD');
-    entries.push({ kind: 'message', role: 'assistant', messageId: pathTrial ? 'candidate-' + sha : 'candidate',
+    entries.push({ kind: 'message', role: 'assistant', messageId: pathTrial || reviewTrial ? 'candidate-' + sha : 'candidate',
       text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + sha });
   }
   if (pathTrial) {

@@ -134,6 +134,33 @@
   overflow-wrap: anywhere;
 }
 
+.plugin-model-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.plugin-model-form label {
+  display: grid;
+  flex: 1 1 180px;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plugin-model-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
 .plugin-footer {
   display: flex;
   align-items: center;
