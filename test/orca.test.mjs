@@ -24,7 +24,7 @@ function git(args, cwd = tree) {
 }
 
 function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done = true,
-  bound = true, sessions = [sessionId], reportedMessage = null } = {}) {
+  bound = true, sessions = [sessionId], reportedMessage = null, earlierEntries = [] } = {}) {
   return async (exe, args, options) => {
     if (exe === 'git') {
       if (args[0] === 'remote') return { stdout: 'git@github.com:wug7077-boop/xieshu-v2-pilot.git\n' };
@@ -43,7 +43,7 @@ function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done
     } });
     if (args[0] === 'agent' && args[1] === 'read') return JSON.stringify({ ok: true, result: {
       orcaSessionId: sessionId, state: done ? 'done' : 'working',
-      entries: [{ kind: 'message', role: 'assistant', text: finalText, messageId: null },
+      entries: [...earlierEntries, { kind: 'message', role: 'assistant', text: finalText, messageId: null },
         ...(reportedMessage ? [{ kind: 'message', role: 'user', text: reportedMessage, messageId: 'msg_recovered' }] : [])],
     } });
     throw new Error(`unexpected Orca command: ${args.join(' ')}`);
@@ -95,6 +95,14 @@ test('uses only the final answer last line and returns null for missing, repeate
   assert.equal(await readCandidate(input(cliFixture({ finalText: `XIESHU_CANDIDATE ${workflowId} ${head}` })), head), null);
   assert.equal(await readCandidate(input(cliFixture({ done: false }))), null);
   assert.equal(await readCandidate(input(cliFixture({ finalText: `XIESHU_CANDIDATE ${workflowId} ${'f'.repeat(40)}` }))), null);
+});
+
+test('a stop report in the bound session supplies no candidate even with an earlier matching HEAD', async () => {
+  const result = await readCandidate(input(cliFixture({
+    earlierEntries: [{kind: 'message', role: 'assistant', text: `XIESHU_CANDIDATE ${workflowId} ${head}`}],
+    finalText: `AC1 和 AC2 对同一输入要求不同输出。\nXIESHU_BLOCKED ${workflowId} AC1 与 AC2 冲突`,
+  })));
+  assert.equal(result, null);
 });
 
 test('rejects a non-unique or unbound session and repository or branch mismatch', async () => {

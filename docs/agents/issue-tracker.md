@@ -123,7 +123,7 @@
 
 操作员用[现有 Issue 开工入口](../../README.md#从已有-github-issue-开工)选择工单。Orca 任务卡引用工单号或链接，记录执行范围和会话。工单状态由 GitHub 持有，交付状态和合并回执从对应 Workflow 与 PR 回读。
 
-Issue 定稿前的按需查证与候选逐项验收在 [#65 单工作树试点](https://github.com/wug7077-boop/xieshu-v2/issues/65) 验证。目标路径与通过条件见[流程清单](../reference/product-flows.md#待开发的流程产品债)。
+正式单工作树的实施者可自行安排复现、实现和验证，按同一候选完整 SHA 回报逐项证据。定稿依据互相冲突时，主 Agent 按原定稿入口带证据重审。见[单工作树任务卡约定](task-card.md)和[#65 单工作树试点](https://github.com/wug7077-boop/xieshu-v2/issues/65)。
 
 ### 启用开工检查时的工单写法
 
