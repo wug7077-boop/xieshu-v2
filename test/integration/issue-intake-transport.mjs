@@ -18,6 +18,7 @@ const evidenceReplies = evidenceTrial && existsSync(repliesFile) ? JSON.parse(re
 const evidenceCiFile = path.join(root, 'evidence-ci.json');
 const evidenceCi = evidenceTrial && existsSync(evidenceCiFile) ? JSON.parse(readFileSync(evidenceCiFile, 'utf8')) : {};
 const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
+const reviewerCoordinator = reviewTrial ? process.env.ORCA_AGENT_SESSION_ID : sessionId;
 const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
 const workerRole = dualTrial ? 'candidate' : 'review';
 const reported = evidenceReplies.length > 0 || existsSync(path.join(root, 'report-candidate'));
@@ -73,9 +74,12 @@ function workerResponse() {
         orca({...agent, entries: [{kind: 'message', role: 'user', text: 'Fixture dispatch\n=== TASK ===\n' + assignment.brief}]});
         return true;
       case 'orchestration worker-start': {
-        if (assignment || option('--from') !== 'orca_session_id:' + sessionId) throw Error('Worker dispatched twice or from another Issue');
         const brief = readFileSync(option('--spec-file'), 'utf8');
         const role = brief.includes('本单受托角色 review，') ? 'review' : worker.role;
+        const coordinator = role === 'review' ? reviewerCoordinator : sessionId;
+        if (assignment || option('--from') !== 'orca_session_id:' + coordinator) {
+          throw Error('Worker dispatched twice or from a session other than the actual caller');
+        }
         const taskId = role + '-task-' + workers.length;
         const dispatchId = role + '-dispatch-' + workers.length;
         worker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), model: option('--model'), sessionId: randomUUID()};
@@ -93,7 +97,9 @@ function workerResponse() {
   if (verb !== 'orchestration') return false;
   switch (args[0]) {
     case 'run-current':
-      if (option('--from') !== 'orca_session_id:' + sessionId) throw Error('Unexpected coordinator');
+      if (![sessionId, reviewerCoordinator].some(session => option('--from') === 'orca_session_id:' + session)) {
+        throw Error('Unexpected coordinator');
+      }
       orca({run: {id: workerRun}});
       return true;
     case 'task-list':
