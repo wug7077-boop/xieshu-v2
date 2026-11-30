@@ -19,6 +19,8 @@ function workflowTemplate(profile, nodeVersion) {
     'on:',
     '  pull_request:',
     '    branches: [' + JSON.stringify(profile.baseBranch) + ']',
+    '  merge_group:',
+    '    types: [checks_requested]',
     'permissions:',
     '  contents: read',
     'jobs:',
@@ -26,12 +28,44 @@ function workflowTemplate(profile, nodeVersion) {
     '    name: ' + JSON.stringify(profile.job),
     '    runs-on: ubuntu-latest',
     '    steps:',
-    '      - uses: actions/checkout@v4',
+    '      - id: checkout',
+    '        uses: actions/checkout@v4',
+    '        with:',
+    "          ref: ${{ github.event_name == 'pull_request' && github.run_attempt > 1 && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}",
+    '          fetch-depth: 0',
+    '          persist-credentials: false',
     '      - uses: actions/setup-node@v4',
     '        with:',
     '          node-version: ' + JSON.stringify(nodeVersion),
     '      - run: npm ci --ignore-scripts',
     '      - run: npm test',
+    '      - name: Record tested revision',
+    '        id: verify',
+    '        env:',
+    '          TESTED_SHA: ${{ steps.checkout.outputs.commit }}',
+    '          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}',
+    '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
+    '        run: |',
+    '          set -eu',
+    '          test "$(git rev-parse HEAD)" = "$TESTED_SHA"',
+    '          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then',
+    '            BASE_SHA=$(git rev-parse HEAD^1)',
+    '          else',
+    '            test "$TESTED_SHA" = "$GITHUB_SHA"',
+    '          fi',
+    '          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then',
+    '            test "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA"',
+    '          else',
+    '            test "$HEAD_SHA" = "$GITHUB_SHA"',
+    '            git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"',
+    '          fi',
+    '          jq -n --arg repo "$GITHUB_REPOSITORY" --arg event "$GITHUB_EVENT_NAME" --arg run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" --arg head "$HEAD_SHA" --arg base "$BASE_SHA" --arg tested "$TESTED_SHA" \'{repository:$repo,event:$event,runId:$run,attempt:$attempt,headSha:$head,baseSha:$base,testedSha:$tested,mode:"full",reason:"项目完整测试",suites:["npm test"],status:"passed"}\' > "$RUNNER_TEMP/delivery-verification.json"',
+    '          echo "artifact=delivery-verification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$HEAD_SHA-$BASE_SHA-$TESTED_SHA" >> "$GITHUB_OUTPUT"',
+    '      - uses: actions/upload-artifact@v4',
+    '        with:',
+    '          name: ${{ steps.verify.outputs.artifact }}',
+    '          path: ${{ runner.temp }}/delivery-verification.json',
+    '          if-no-files-found: error',
     '',
   ].join('\n');
 }
@@ -273,18 +307,22 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return {project: requireProject(repository), outstanding};
   }
 
-  async function verify(repository, pr, sha) {
+  async function verify(repository, pr, sha, {workflowBlob} = {}) {
     const project = requireProject(repository);
     if (!['installing', 'active', 'paused'].includes(project.state)) fail('当前项目阶段不能接入');
-    const {report, observed} = await inspectWiring(project, request);
+    if (workflowBlob !== undefined && (!project.evidence || !/^[a-f0-9]{40}$/.test(workflowBlob))) {
+      fail('重新固定 workflow 需要已验收的项目和目标文件的完整 Git blob SHA');
+    }
+    const expected = workflowBlob === undefined ? project : {...project, workflowBlob};
+    const {report, observed} = await inspectWiring(expected, request);
     if (report.status !== 'pass') fail(report.detail);
-    if (project.workflowChange && observed.file.text !== project.workflowChange.after) fail('目标分支 CI 与已确认的计划不同');
+    if (!project.evidence && project.workflowChange && observed.file.text !== project.workflowChange.after) fail('目标分支 CI 与已确认的计划不同');
     const changes = [project.workflowChange, project.profileChange].filter(change => change?.before === null);
     const receipts = await Promise.all(changes.map(change => readChange(change, project.onboardPlan, request)));
     if (receipts.some(receipt => receipt?.state !== 'merged')) fail('引导 PR 尚未由维护者合入');
-    const evidence = await proveCandidate(project.profile, pr, sha, request);
+    const evidence = await proveCandidate(project.profile, pr, sha, request, {requireVerification: true});
     if (evidence.status !== 'passed' || evidence.workflowBlob !== observed.file.sha) {
-      fail('接入 PR 还没有对应完整 SHA 的指定 job 成功证据，或该 PR 使用了不同版本的 workflow');
+      fail('接入 PR 需要对应完整 SHA 的成功 job、当前基线的交付验证回执，以及与目标分支相同的 workflow');
     }
     const snapshot = await health({...project, workflowBlob: observed.file.sha}, {request});
     if (snapshot.checks.some(isReadinessBlocker)) {
@@ -296,7 +334,9 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     }
     return store.transaction(() => {
       const row = requireProject(repository);
-      if (row.onboardPlan !== project.onboardPlan || row.state !== project.state) fail('核对期间项目状态已变化');
+      if (row.onboardPlan !== project.onboardPlan || row.state !== project.state || row.workflowBlob !== project.workflowBlob) {
+        fail('核对期间项目状态或固定的 workflow 已变化');
+      }
       const next = {...row, state: 'active', receipts, evidence: {...evidence, verifiedAt: snapshot.checkedAt}, health: snapshot,
         workflowBlob: observed.file.sha};
       store.put(next);

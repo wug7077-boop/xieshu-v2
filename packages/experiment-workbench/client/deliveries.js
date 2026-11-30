@@ -29,6 +29,8 @@ const fieldNames = {
   mergeSha: "合并 SHA",
   pr: "PR",
   checkUrl: "CI 检查",
+  verificationStage: "验证阶段", verificationRunId: "GitHub 运行号", verificationAttempt: "实际执行轮次", expectedAttempt: "请求的轮次",
+  testedSha: "实际被测 SHA", verificationLog: "本轮验证日志",
   phase: "当前状态",
   status: "检查结果",
   attempt: "尝试次数",
@@ -233,6 +235,24 @@ function workflowLink(workflowId, runId, label = workflowId) {
   return link;
 }
 
+const checkStatus = {passed: "通过", pending: "等待结果", failed: "失败", stale: "已失效",
+  requested: "已请求，等待结果", uncertain: "请求回执待核对"};
+
+function addVerification(list, stage, receipt) {
+  if (!receipt) return;
+  addFact(list, stage, factWithEvent(checkStatus[receipt.status] || receipt.status, receipt.eventId));
+  if (receipt.runId) {
+    let run = "运行 #" + receipt.runId;
+    if (receipt.attempt) run += " · 第 " + receipt.attempt + " 轮";
+    else if (receipt.expectedAttempt) run += " · 请求第 " + receipt.expectedAttempt + " 轮";
+    addFact(list, stage + "运行", githubLink(receipt.checkUrl, run) || run);
+  } else {
+    addFact(list, stage + "日志", githubLink(receipt.checkUrl, "查看 GitHub Actions"));
+  }
+  addFact(list, stage + "实际被测 SHA", receipt.testedSha);
+  addFact(list, stage + "基线 SHA", receipt.baseSha);
+}
+
 const publicationMode = {split: "分开发布", combined: "合成发布"};
 
 function renderRecord() {
@@ -342,13 +362,15 @@ function renderRecord() {
     githubLink(pr, "PR #" + String(pr).split("/").at(-1)),
   );
   addFact(delivery, "候选 SHA", factWithEvent(candidateSha, evidence.candidate));
-  addFact(
-    delivery,
-    "候选检查",
-    factWithEvent(githubLink(ci, requiredJob || "查看 GitHub Actions"), evidence.ci),
-  );
-  if (record.ciStatus)
-    addFact(delivery, "CI 状态", factWithEvent({ passed: "通过", pending: "等待中", failed: "失败", stale: "候选已变化" }[record.ciStatus] || record.ciStatus, evidence.ci));
+  const verification = record.gateEvidence?.verification;
+  if (verification?.candidate) {
+    addVerification(delivery, "候选验证", verification.candidate);
+  } else {
+    addFact(delivery, "候选检查", factWithEvent(githubLink(ci, requiredJob || "查看 GitHub Actions"), evidence.ci));
+    if (record.ciStatus)
+      addFact(delivery, "CI 状态", factWithEvent(checkStatus[record.ciStatus] || record.ciStatus, evidence.ci));
+  }
+  addVerification(delivery, "合并前重测", verification?.premerge);
   addFact(delivery, "合并 SHA", factWithEvent(mergeSha, evidence.merge));
   if (githubReadback?.merged)
     addFact(delivery, "GitHub 回读", factWithEvent(["已合并", githubReadback.mergedAt].filter(Boolean).join(" · "), evidence.merge));
@@ -637,7 +659,8 @@ function revealRow(link) {
 }
 
 function factValue(key, value, filters) {
-  if (key === "checkUrl" || key === "url" || key === "ci")
+  if (key === "verificationStage" && value === "candidate") return "候选验证";
+  if (key === "checkUrl" || key === "verificationLog" || key === "url" || key === "ci")
     return githubLink(value) || String(value ?? "未记录");
   if (/^(?:[a-zA-Z]+EventId|eventId)$/.test(key)) {
     const target = record.timeline.find(

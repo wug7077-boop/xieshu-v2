@@ -24,7 +24,7 @@ const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
                                                  [--dependency-workflow <file.yml>]
   npm run project -- apply <完整计划 ID> [--repository <owner/repo>]
-  npm run project -- verify <owner/repo> <PR 编号> <完整 SHA>
+  npm run project -- verify <owner/repo> <PR 编号> <完整 SHA> [--workflow-blob <已审核的文件 blob SHA>]
   npm run project -- status [owner/repo]
   npm run project -- repositories
   npm run project -- doctor <owner/repo>
@@ -73,7 +73,7 @@ const {positionals, values} = communication ? {positionals: [], values: {}} : pa
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
-  'plan-id': {type: 'string'}, apply: {type: 'boolean'}, model: {type: 'string'},
+  'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'}, model: {type: 'string'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -147,7 +147,7 @@ async function start(filename, project) {
       break;
     case 'verify ':
       if (target && third && fourth && /^[1-9]\d*$/.test(third)) {
-        const result = await project.verify(target, Number(third), fourth);
+        const result = await project.verify(target, Number(third), fourth, {workflowBlob: values['workflow-blob']});
         return print({...result, profilePath: await materializeProfile(filename, result)});
       }
       break;

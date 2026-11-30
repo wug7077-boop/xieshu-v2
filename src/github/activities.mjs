@@ -574,7 +574,84 @@ export async function inspectCandidate(input, pr, sha) {
     }
   }
   return readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
-    workflow: context.project.workflow, jobName: context.project.job, pr, sha}, result);
+    workflow: context.project.workflow, jobName: context.project.job, pr, sha}, result, api,
+    {requireVerification: input.verifyForMerge === true});
+}
+
+function validVerification(verification, context, pr, sha) {
+  return verification?.repository === context.repository && verification.pr === pr &&
+    verification.headSha === sha && verification.headBranch === context.branch &&
+    verification.baseBranch === context.base && verification.workflow === context.project.workflow &&
+    verification.jobName === context.project.job && Number.isSafeInteger(verification.runId) &&
+    verification.runId > 0 && Number.isSafeInteger(verification.attempt) && verification.attempt > 0 &&
+    hex(verification.baseSha) && hex(verification.testedSha) && Number.isSafeInteger(verification.workflowId);
+}
+
+async function verifyRunBinding(input, context, pr, sha, verification) {
+  check(validVerification(verification, context, pr, sha), '候选验证身份不完整或绑定不匹配');
+  const run = await api(context.repository, `actions/runs/${verification.runId}`);
+  check(run?.id === verification.runId && run.head_sha === sha &&
+    run.head_repository?.full_name === context.repository && run.head_branch === context.branch &&
+    run.event === 'pull_request' && run.workflow_id === verification.workflowId, '验证运行与候选不匹配');
+  const pull = await readPull(pr, input, context);
+  check(pull.state === 'open' && !pull.merged && pull.head.sha === sha &&
+    pull.head.ref === verification.headBranch && pull.base.ref === verification.baseBranch,
+    '验证运行对应的 PR 已变化');
+  return run;
+}
+
+export async function requestVerificationRerun(input, approval, pr, sha, verification) {
+  const context = await trustedContext(input, sha);
+  check(validMergeApproval(input, approval) && approval.repository === context.repository &&
+    approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
+  const approvalEvidence = await persistedMergeApproval(input, approval);
+  check(approvalEvidence === 'confirmed', '原始用户决定未确认');
+  const initialRun = await verifyRunBinding(input, context, pr, sha, verification);
+  check(initialRun.run_attempt === verification.attempt, '验证运行尝试已变化，禁止重复重测');
+  const baseline = await readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
+    workflow: context.project.workflow, jobName: context.project.job, pr, sha},
+  {head: sha, checkUrl: initialRun.html_url}, api,
+  {requireVerification: true, runId: verification.runId, expectedAttempt: verification.attempt, requireLatestRun: true,
+    frozenBaseSha: verification.baseSha});
+  check(baseline.status === 'passed' && baseline.verification?.baseSha === verification.baseSha &&
+    baseline.verification?.testedSha === verification.testedSha, '初次验证凭据已失效，不能请求重测');
+  try {
+    await run('gh', ['api', '--hostname', 'github.com',
+      `repos/${context.repository}/actions/runs/${verification.runId}/rerun`, '--method', 'POST']);
+  } catch (error) {
+    if (!definitiveWriteRejection(error)) {
+      throw ApplicationFailure.create({message: 'GitHub 重测请求回执不明，不得重复提交',
+        type: 'VerificationRerunUncertain', nonRetryable: true, cause: error});
+    }
+    throw error;
+  }
+  return {status: 'requested', runId: verification.runId, previousAttempt: verification.attempt,
+    expectedAttempt: verification.attempt + 1};
+}
+
+export async function inspectVerificationRerun(input, pr, sha, verification) {
+  const context = await trustedContext(input, sha);
+  try {
+    const run = await verifyRunBinding(input, context, pr, sha, verification);
+    if (run.run_attempt < verification.attempt + 1) return {status: 'pending', head: sha};
+    if (run.run_attempt !== verification.attempt + 1) return {status: 'stale', head: sha,
+      summary: '重测运行已出现额外尝试，请重新确认候选并发起新的合并前验证。'};
+    const result = await readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
+      workflow: context.project.workflow, jobName: context.project.job, pr, sha},
+    {head: sha, checkUrl: run.html_url}, api,
+    {requireVerification: true, runId: verification.runId, expectedAttempt: verification.attempt + 1,
+      requireLatestRun: true});
+    if (result.status === 'passed' && (result.verification?.runId !== verification.runId ||
+        result.verification?.attempt !== run.run_attempt)) {
+      return {status: 'stale', head: sha, checkUrl: run.html_url,
+        summary: '重测凭据与已批准的候选基线不一致，请更新分支后重新验证。'};
+    }
+    return result;
+  } catch (error) {
+    if (error?.conflictReason) return {status: 'stale', head: sha,
+      summary: 'PR、候选或目标基线已变化，请更新分支后重新验证。'};
+    return {status: 'pending', head: sha};
+  }
 }
 
 export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
@@ -592,8 +669,24 @@ export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
     const observed = await inspectCandidate(input, pr, sha);
     const gate = candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed });
     if (gate === 'pending-check') throw new MergeCheckPendingBeforeWrite('已批准候选的 CI 尚未完成，合并请求尚未发送');
-    check(gate === 'eligible', '当前候选、检查与人工决定未对齐');
+    if (input.verifyForMerge) {
+      const baseline = input.verification;
+      const proof = observed.verification;
+      if (gate !== 'eligible' || !validVerification(baseline, context, pr, sha) ||
+          !proof || proof.runId !== baseline.runId || proof.attempt !== baseline.attempt + 1 ||
+          proof.workflowId !== baseline.workflowId) {
+        throw ApplicationFailure.nonRetryable(observed.summary ?? '合并前验证与批准的运行或轮次不符',
+          'MergeVerificationChangedBeforeWrite', {status: observed.status === 'failed' ? 'failed' : 'stale', head: observed.head});
+      }
+    } else check(gate === 'eligible', '当前候选、检查与人工决定未对齐');
     await beforeWrite?.();
+    if (input.verifyForMerge) {
+      const target = await api(context.repository, `branches/${encodeURIComponent(context.base)}`);
+      if (target?.commit?.sha !== observed.verification.baseSha) {
+        throw ApplicationFailure.nonRetryable('目标分支在重测后前进，请在当前目标上重新验证',
+          'MergeVerificationChangedBeforeWrite', {status: 'stale', head: sha});
+      }
+    }
     let merged;
     mergeWriteStarted = true;
     try {
@@ -708,7 +801,8 @@ export async function verifyLocalRepair(input, binding, sha, previousSha) {
 /** Install a local capability on Activity input. Temporal payloads cannot supply this symbol. */
 export function githubActivitiesFor(resolve) {
   const activities = {pushInitialCandidate, reconcileInitialPush, publishCandidate, confirmCreatedPublication,
-    reconcileInitialPublication, reconcilePublication, inspectCandidate, mergeCandidate, reconcileMerge};
+    reconcileInitialPublication, reconcilePublication, inspectCandidate, requestVerificationRerun,
+    inspectVerificationRerun, mergeCandidate, reconcileMerge};
   return Object.fromEntries(Object.entries(activities).map(([name, activity]) => [
     name, async (input, ...args) => activity({...input, [localDelivery]: await resolve(input)}, ...args),
   ]));

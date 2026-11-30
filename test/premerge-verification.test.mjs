@@ -1,0 +1,214 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {execFile as execFileCallback} from 'node:child_process';
+import {promisify} from 'node:util';
+import {readCandidateCheck} from '../src/github/candidate-check.mjs';
+import {githubActivitiesFor} from '../src/github/activities.mjs';
+import {parseProject, projectDigest} from '../src/domain/project.mjs';
+
+const execFile = promisify(execFileCallback);
+
+const head = 'a'.repeat(40);
+const base = 'b'.repeat(40);
+const tested = 'c'.repeat(40);
+
+function candidateApi({runId = 71, runAttempt = 2, baseSha = base, listedPulls = true, parentHead = head,
+  status = 'completed', conclusion = 'success', extraRun = false} = {}) {
+  const run = {id: runId, workflow_id: 13, run_attempt: runAttempt, head_sha: head,
+    head_repository: {full_name: 'acme/repo'}, head_branch: 'feature/x', event: 'pull_request',
+    status, conclusion, html_url: `https://github.com/acme/repo/actions/runs/${runId}`,
+    pull_requests: listedPulls ? [{number: 9, head: {sha: head, ref: 'feature/x'},
+      base: {ref: 'main', repo: {id: 1, name: 'repo', url: 'https://api.github.com/repos/acme/repo'}}}] : []};
+  return async (_repository, endpoint) => {
+    if (endpoint.startsWith('actions/workflows/')) return {workflow_runs: extraRun ? [run,
+      {...run, id: runId + 1, html_url: `https://github.com/acme/repo/actions/runs/${runId + 1}`}] : [run]};
+    if (endpoint === `commits/${head}/pulls`) return [{number: 9, head: {sha: head, ref: 'feature/x'},
+      base: {ref: 'main', repo: {url: 'https://api.github.com/repos/acme/repo'}}}];
+    if (endpoint === `actions/runs/${runId}/attempts/${runAttempt}/jobs`) return {jobs: [{name: 'delivery-checks', head_sha: head, conclusion: 'success'}]};
+    if (endpoint === 'pulls/9') return {number: 9, head: {sha: head, ref: 'feature/x', repo: {full_name: 'acme/repo'}},
+      base: {sha: baseSha, ref: 'main', repo: {full_name: 'acme/repo'}}};
+    if (endpoint === 'branches/main') return {commit: {sha: baseSha}};
+    if (endpoint === `actions/runs/${runId}/artifacts`) return {artifacts: [{
+      name: `delivery-verification-${runId}-${runAttempt}-${head}-${base}-${tested}`, expired: false,
+    }]};
+    if (endpoint === `commits/${tested}`) return {sha: tested, parents: [{sha: base}, {sha: parentHead}]};
+    throw new Error(`Unexpected API request ${endpoint}`);
+  };
+}
+
+const input = {repository: 'acme/repo', branch: 'feature/x', base: 'main', workflow: 'check.yml',
+  jobName: 'delivery-checks', pr: 9, sha: head};
+
+test('managed candidate inspection binds the receipt to current PR base and merge snapshot', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi(), {requireVerification: true});
+  assert.equal(result.status, 'passed');
+  assert.deepEqual(result.verification, {repository: 'acme/repo', pr: 9, runId: 71, attempt: 2,
+    headSha: head, headBranch: 'feature/x', baseBranch: 'main', workflow: 'check.yml',
+    jobName: 'delivery-checks', baseSha: base, testedSha: tested, workflowId: 13});
+});
+
+test('managed candidate inspection rejects an artifact based on an older target commit', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi({baseSha: 'd'.repeat(40)}), {requireVerification: true});
+  assert.equal(result.status, 'stale');
+  assert.equal(result.verification, undefined);
+});
+
+test('baseline recovery can prove its frozen base after the target branch advances', async () => {
+  const currentBaseSha = 'd'.repeat(40);
+  const previousRequest = candidateApi();
+  const request = async (repository, endpoint) => {
+    if (endpoint === 'pulls/9') return {number: 9,
+      head: {sha: head, ref: 'feature/x', repo: {full_name: 'acme/repo'}},
+      base: {sha: currentBaseSha, ref: 'main', repo: {full_name: 'acme/repo'}}};
+    if (endpoint === 'branches/main') return {commit: {sha: currentBaseSha}};
+    return previousRequest(repository, endpoint);
+  };
+  const result = await readCandidateCheck(input, {head}, request,
+    {requireVerification: true, runId: 71, expectedAttempt: 2, frozenBaseSha: base});
+  assert.equal(result.status, 'passed');
+  assert.equal(result.verification.baseSha, base);
+});
+
+test('empty run pull request metadata uses the commit association fallback and still verifies the PR', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi({listedPulls: false}), {requireVerification: true});
+  assert.equal(result.status, 'passed');
+});
+
+test('managed candidate inspection rejects a merge snapshot with different parents', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi({parentHead: 'd'.repeat(40)}), {requireVerification: true});
+  assert.equal(result.status, 'stale');
+});
+
+test('the compatibility path can inspect existing successful CI without a verification artifact', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi(), {requireVerification: false});
+  assert.equal(result.status, 'passed');
+  assert.equal(result.verification, undefined);
+});
+
+test('rerun inspection rejects an attempt other than the single authorized next attempt', async () => {
+  const request = candidateApi({runAttempt: 3});
+  const result = await readCandidateCheck(input, {head}, request,
+    {requireVerification: true, runId: 71, expectedAttempt: 2});
+  assert.equal(result.status, 'stale');
+});
+
+test('rerun inspection rejects a newer run id than the approved baseline', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi({extraRun: true}),
+    {requireVerification: true, runId: 71, expectedAttempt: 2, requireLatestRun: true});
+  assert.equal(result.status, 'stale');
+});
+
+test('failed rerun remains failed instead of waiting forever for a receipt', async () => {
+  const result = await readCandidateCheck(input, {head}, candidateApi({conclusion: 'failure'}),
+    {requireVerification: true, runId: 71, expectedAttempt: 2});
+  assert.equal(result.status, 'failed');
+});
+
+test('the historical inspection path still accepts the old minimal pull_requests shape', async () => {
+  const legacy = async (_repository, endpoint) => {
+    if (endpoint.startsWith('actions/workflows/')) return {workflow_runs: [{id: 71, run_attempt: 2, head_sha: head,
+      head_repository: {full_name: 'acme/repo'}, head_branch: 'feature/x', event: 'pull_request',
+      status: 'completed', conclusion: 'success', pull_requests: [{number: 9, base: {ref: 'main'}}]}]};
+    if (endpoint === 'actions/runs/71/attempts/2/jobs') return {jobs: [{name: 'delivery-checks', head_sha: head, conclusion: 'success'}]};
+    throw new Error(`Unexpected legacy API request ${endpoint}`);
+  };
+  const result = await readCandidateCheck(input, {head}, legacy);
+  assert.equal(result.status, 'passed');
+});
+
+test('requestVerificationRerun calls the real activity export and sends exactly one gh POST', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'verification-rerun-'));
+  const original = {PATH: process.env.PATH, ORCA_CLI_COMMAND: process.env.ORCA_CLI_COMMAND};
+  try {
+    const repoDir = path.join(root, 'repo');
+    const binDir = path.join(root, 'bin');
+    await mkdir(repoDir);
+    await mkdir(binDir);
+    const git = async (...args) => (await execFile('git', args, {cwd: repoDir,
+      env: {...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com',
+        GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.com'}})).stdout.trim();
+    await git('init', '-q', '-b', 'main');
+    await writeFile(path.join(repoDir, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
+    await git('add', 'sum.mjs');
+    await git('commit', '-qm', 'base');
+    const baseSha = await git('rev-parse', 'HEAD');
+    await git('checkout', '-qb', 'pilot/rerun-test');
+    await writeFile(path.join(repoDir, 'sum.mjs'), 'export const sum = (a, b) => a + b + 0;\n');
+    await git('commit', '-qam', 'candidate');
+    const candidateSha = await git('rev-parse', 'HEAD');
+    await git('checkout', 'main');
+    await writeFile(path.join(repoDir, 'sum.mjs'), 'export const sum = (a, b) => a + b + 1;\n');
+    await git('commit', '-qam', 'target advanced');
+    const currentBaseSha = await git('rev-parse', 'HEAD');
+    await git('checkout', 'pilot/rerun-test');
+    await git('remote', 'add', 'origin', 'https://github.com/wug7077-boop/xieshu-v2-pilot.git');
+
+    const workflowId = 'rerun-test';
+    const workspaceIdentity = 'wt2:fixture:rerun';
+    const sessionId = '00000000-0000-4000-8000-000000000051';
+    const project = parseProject({repository: 'wug7077-boop/xieshu-v2-pilot', baseBranch: 'main', workflow: 'pilot.yml',
+      job: 'candidate-test', allowedPaths: ['sum.mjs', 'test/sum.test.mjs', 'test/sum-all.test.mjs', 'test/sumAll.test.mjs']});
+    const approval = {repository: project.repository, pr: 17, sha: candidateSha, decisionId: 'rerun-test-approval'};
+    const approvalFile = path.join(root, 'approval.json');
+    await writeFile(approvalFile, JSON.stringify({action: 'merge', workflowId, ...approval, source: 'test'}));
+    const callsFile = path.join(root, 'gh-posts.jsonl');
+    const configFile = path.join(root, 'gh-config.json');
+    const testedSha = 'c'.repeat(40);
+    const runId = 123;
+    const run = {id: runId, workflow_id: 15, run_attempt: 1, head_sha: candidateSha,
+      head_repository: {full_name: project.repository}, head_branch: 'pilot/rerun-test', event: 'pull_request',
+      status: 'completed', conclusion: 'success', html_url: 'https://github.com/example/run/123',
+      pull_requests: [{number: 17, head: {sha: candidateSha, ref: 'pilot/rerun-test'},
+        base: {sha: baseSha, ref: 'main', repo: {full_name: project.repository}}}]};
+    await writeFile(configFile, JSON.stringify({repository: project.repository, pr: 17, candidateSha, baseSha, currentBaseSha,
+      testedSha, run, callsFile}));
+    await writeFile(path.join(binDir, 'gh'), `#!/usr/bin/env node\nconst fs=require('node:fs');\n`+
+      `const c=JSON.parse(fs.readFileSync(${JSON.stringify(configFile)},'utf8'));\n`+
+      `const a=process.argv.slice(2), endpoint=a.find(x=>x.startsWith('repos/')), method=a[a.indexOf('--method')+1]||'GET';\n`+
+      `if(method==='POST'){fs.appendFileSync(c.callsFile,JSON.stringify({method,endpoint})+'\\n');process.exit(0);}\n`+
+      `const data=endpoint===('repos/'+c.repository+'/actions/runs/'+c.run.id)?c.run:\n`+
+      `endpoint===('repos/'+c.repository+'/pulls/'+c.pr)?{number:c.pr,state:'open',merged:false,head:{sha:c.candidateSha,ref:'pilot/rerun-test',repo:{full_name:c.repository}},base:{sha:c.currentBaseSha,ref:'main',repo:{full_name:c.repository}},body:'<!-- xieshu-v2-pilot rerun-test -->'}:\n`+
+      `endpoint===('repos/'+c.repository+'/branches/main')?{commit:{sha:c.currentBaseSha}}:\n`+
+      `endpoint.includes('/actions/workflows/pilot.yml/runs?')?{workflow_runs:[c.run]}:\n`+
+      `endpoint.endsWith('/attempts/'+c.run.run_attempt+'/jobs')?{jobs:[{name:'candidate-test',head_sha:c.candidateSha,conclusion:'success'}]}:\n`+
+      `endpoint.endsWith('/artifacts')?{artifacts:[{name:'delivery-verification-'+c.run.id+'-'+c.run.run_attempt+'-'+c.candidateSha+'-'+(c.artifactBaseSha||c.baseSha)+'-'+(c.artifactTestedSha||c.testedSha),expired:false}]}:\n`+
+      `endpoint.endsWith('/commits/'+c.testedSha)?{sha:c.testedSha,parents:[{sha:c.artifactBaseSha||c.baseSha},{sha:c.candidateSha}]}:null;\n`+
+      `if(data===null){process.stderr.write('unexpected '+endpoint);process.exit(1)}process.stdout.write(JSON.stringify(data));\n`, {mode: 0o755});
+    const orca = path.join(binDir, 'orca');
+    await writeFile(orca, `#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ok:true,result:{worktree:{identity:{key:${JSON.stringify(workspaceIdentity)}},projectId:'github:${project.repository}',path:${JSON.stringify(repoDir)},branch:'refs/heads/pilot/rerun-test'}}}));\n`, {mode: 0o755});
+    process.env.PATH = binDir + path.delimiter + original.PATH;
+    process.env.ORCA_CLI_COMMAND = orca;
+    const input = {repository: project.repository, baseBranch: 'main', branch: 'pilot/rerun-test',
+      workflowId, workspaceIdentity, sessionId};
+    const activity = githubActivitiesFor(async () => ({project, workflowId, workspaceIdentity, branch: input.branch,
+      sessionId, candidateSha, worktreePath: repoDir, approvalFile}));
+    const verification = {repository: project.repository, pr: 17, runId, attempt: 1, headSha: candidateSha,
+      headBranch: input.branch, baseBranch: 'main', workflow: 'pilot.yml', jobName: 'candidate-test',
+      baseSha, testedSha, workflowId: run.workflow_id};
+    const result = await activity.requestVerificationRerun(input, approval, 17, candidateSha, verification);
+    assert.deepEqual(result, {status: 'requested', runId, previousAttempt: 1, expectedAttempt: 2});
+    const posts = (await readFile(callsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    assert.deepEqual(posts, [{method: 'POST', endpoint: `repos/${project.repository}/actions/runs/${runId}/rerun`}]);
+
+    const rerunTestedSha = 'd'.repeat(40);
+    const rerunConfig = JSON.parse(await readFile(configFile, 'utf8'));
+    rerunConfig.run.run_attempt = 2;
+    rerunConfig.artifactBaseSha = currentBaseSha;
+    rerunConfig.artifactTestedSha = rerunTestedSha;
+    rerunConfig.testedSha = rerunTestedSha;
+    await writeFile(configFile, JSON.stringify(rerunConfig));
+    const rerun = await activity.inspectVerificationRerun(input, 17, candidateSha, verification);
+    assert.equal(rerun.status, 'passed');
+    assert.equal(rerun.verification.baseSha, currentBaseSha);
+    assert.equal(rerun.verification.testedSha, rerunTestedSha);
+    assert.deepEqual((await readFile(callsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)), posts);
+  } finally {
+    if (original.PATH === undefined) delete process.env.PATH; else process.env.PATH = original.PATH;
+    if (original.ORCA_CLI_COMMAND === undefined) delete process.env.ORCA_CLI_COMMAND;
+    else process.env.ORCA_CLI_COMMAND = original.ORCA_CLI_COMMAND;
+    await rm(root, {recursive: true, force: true});
+  }
+});

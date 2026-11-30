@@ -18,9 +18,10 @@ const terminalActivityTypes = new Set([
 const activityLayers = new Map([
   ['dispatchSlice', 'pattern'], ['readSliceCandidate', 'domain'],
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
-  ['watchCandidate', 'pattern'], ['watchCandidateCheck', 'pattern'], ['watchIssueReview', 'pattern'],
+  ['watchCandidate', 'pattern'], ['watchCandidateCheck', 'pattern'], ['watchVerificationRerun', 'pattern'], ['watchIssueReview', 'pattern'],
   ['pushInitialCandidate', 'domain'], ['reconcileInitialPush', 'domain'],
-  ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
+  ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'],
+  ['requestVerificationRerun', 'domain'], ['inspectVerificationRerun', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
 ]);
 
 export function historyEventLayer(type, activity) {
@@ -272,6 +273,7 @@ function activityLabel(name) {
   return ({
     pushInitialCandidate: '首次推送候选分支', reconcileInitialPush: '只读核对首次推送',
     readCandidate: '读取候选', watchCandidate: '观察候选变化', watchCandidateCheck: '观察 CI 变化',
+    watchVerificationRerun: '等待重测结果', requestVerificationRerun: '请求合并前重测', inspectVerificationRerun: '读取合并前重测结果',
     watchIssueReview: '观察审查变化', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
     sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', reconcilePublication: '核对返修发布', mergeCandidate: '合并候选', reconcileMerge: '只读核对合并回执', reconcileInitialPublication: '核对首次 PR 创建回执', confirmCreatedPublication: '按编号只读核对新 PR', unknown: '未知活动',
   })[name] ?? '未知活动';

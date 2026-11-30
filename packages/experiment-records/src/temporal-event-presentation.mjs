@@ -89,13 +89,20 @@ function activityResult(fields, recheck, readResult) {
       if (fields.status === 'conflict') return present('需核对', '原 PR 编号对应的详情与任务绑定冲突', SESSION);
       if (fields.status === 'pending') return present('需核对', '原 PR 编号已保存，详情尚未完整读回', SESSION);
       break;
+    case 'requestVerificationRerun':
+      if (fields.status === 'requested') return present('已触发', '已请求第 ' + fields.expectedAttempt + ' 轮合并前重测', CHECK);
+      break;
+    case 'inspectVerificationRerun':
     case 'inspectCandidate': {
-      const stage = recheck ? '合并前复核' : 'CI';
+      const stage = fields.activity === 'inspectVerificationRerun' ? '合并前重测' :
+        (fields.verificationAttempt || fields.verificationStage === 'candidate') ? '候选验证' : recheck ? '合并前复核' : 'CI';
       switch (fields.status) {
         case 'passed':
+          if (fields.verificationStage === 'candidate' && !fields.verificationAttempt)
+            return present('需核对', '候选验证缺少本轮回执', CHECK);
           if (fields.candidateSha && fields.head !== fields.candidateSha)
             return present('需核对', stage + '读回的 head 与候选不符', CHECK);
-          return present('已通过', recheck ? stage : 'CI 通过', CHECK);
+          return present('已通过', stage === '合并前复核' ? stage : stage === 'CI' ? 'CI 通过' : stage + '通过', CHECK);
         case 'failed': return present('已失败', stage + '未通过', CHECK);
         case 'pending': return present('待定', stage + '仍在等待检查结果', CHECK);
         case 'stale': return present('已过期', stage + '对应的候选已变化', CHECK);
@@ -148,7 +155,12 @@ export function describeTemporalEvents(index, indexOnly) {
           return present('已接受', '工作流接受合并批准请求', CHECK);
         }
         break;
+      case 'ACTIVITY_TASK_TIMED_OUT':
       case 'ACTIVITY_TASK_FAILED':
+        if (fields.activity === 'requestVerificationRerun') {
+          if (fields.status === 'uncertain') return present('需核对', '合并前重测请求的回执待核对', CHECK);
+          if (fields.status === 'failed') return present('已失败', '合并前重测请求失败', CHECK);
+        }
         if (fields.pushUncertain) return present('需核对', 'Worker 未取得首次推送回执', SESSION);
         if (fields.receiptUncertain) return present('需核对', 'Worker 未取得可靠的合并回执', MERGE);
         break;

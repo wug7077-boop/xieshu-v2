@@ -14,6 +14,7 @@ export function taskBinding(receipt, project, id, issue, pathPolicyDigest, pathM
     throw new Error('Orca 仓库或分支与操作员提供的项目清单不符');
   }
   return {
+    verifyForMerge: true,
     workflowId:id,repository:project.repository,baseBranch:project.baseBranch,profileDigest:projectDigest(project),
     ...(issue ? {issue} : {}),
     ...(pathPolicyDigest && {pathPolicyDigest}),

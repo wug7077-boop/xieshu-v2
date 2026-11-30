@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { deliveryGateEvidence } from '../packages/experiment-records/src/delivery-gates.mjs';
 import {
   projectDeliveryEvent,
   temporalEventDetail,
@@ -162,6 +163,63 @@ test('candidate and CI evidence retains the actual activity output and only link
       undefined,
     );
   }
+});
+
+test('真实交付把候选、已批准的重测请求和下一轮实际回执绑定到同一 PR 与 SHA', () => {
+  const runId = 42;
+  const log = 'https://github.com/' + repo + '/actions/runs/42';
+  const baseline = {repository: repo, pr: 4, headSha: candidate, headBranch: input.branch, baseBranch: input.baseBranch,
+    runId, attempt: 3, baseSha: input.baseSha, testedSha: 'd'.repeat(40)};
+  const result = {head: candidate, status: 'passed', checkUrl: log, verification: baseline};
+  const history = activity('inspectCandidate', [4, candidate], result);
+  history.events.push({eventId: '23', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+    workflowExecutionUpdateAcceptedEventAttributes: {acceptedRequest: {input: {name: 'approve', args: payloads(approval)}}}});
+  function append(name, args, outcome) {
+    const [, schedule, completion] = activity(name, args, outcome).events;
+    const id = Number(history.events.at(-1).eventId) + 1;
+    schedule.eventId = String(id);
+    completion.eventId = String(id + 1);
+    completion.activityTaskCompletedEventAttributes.scheduledEventId = String(id);
+    history.events.push(schedule, completion);
+    return id + 1;
+  }
+  const scope = {repository: repo, candidateSha: candidate, pr: 'https://github.com/' + repo + '/pull/4'};
+  const verification = () => deliveryGateEvidence(history, scope).verification;
+  assert.deepEqual(verification().candidate, {eventId: 22, status: 'passed', runId, attempt: 3,
+    baseSha: input.baseSha, testedSha: baseline.testedSha, checkUrl: log + '/attempts/3'});
+  const requestArgs = [approval, 4, candidate, baseline];
+  const accepted = {status: 'requested', runId, previousAttempt: 3, expectedAttempt: 4};
+  const requestId = append('requestVerificationRerun', requestArgs, accepted);
+  assert.deepEqual(verification().premerge, {eventId: requestId, status: 'requested', runId, expectedAttempt: 4, checkUrl: null});
+  const requested = temporalTimeline(history, {events: []}).at(-1);
+  assert.equal(requested.presentation.status, '已触发');
+  assert.equal(requested.layer, 'domain');
+
+  const read = [4, candidate, baseline];
+  const pending = append('inspectVerificationRerun', read, {status: 'pending', head: candidate, checkUrl: log.replace('42','41')});
+  assert.deepEqual(verification().premerge, {eventId: pending, status: 'pending', runId, expectedAttempt: 4, checkUrl: null});
+  const failed = append('inspectVerificationRerun', read, {status: 'failed', head: candidate, checkUrl: log});
+  assert.deepEqual(verification().premerge, {eventId: failed, status: 'failed', runId, expectedAttempt: 4, checkUrl: log});
+  const advancedBase = 'e'.repeat(40);
+  const finalId = append('inspectVerificationRerun', read, {...result,
+    verification: {...baseline, attempt: 4, baseSha: advancedBase, testedSha: merged}});
+  assert.deepEqual(verification().premerge, {eventId: finalId, status: 'passed', runId, attempt: 4,
+    baseSha: advancedBase, testedSha: merged, checkUrl: log + '/attempts/4'});
+  assert.equal(temporalTimeline(history, {events: []}).at(-1).presentation.description, '合并前重测通过');
+  for (const mismatch of [{attempt: 3}, {pr: 3}, {headSha: merged}, {baseSha: 'broken'}, {testedSha: 'broken'}, {runId: 11}]) {
+    const bad = activity('inspectVerificationRerun', read, {...result, verification: {...baseline, attempt: 4, ...mismatch}});
+    assert.throws(() => projectDeliveryEvent(bad, 22), {status: 422});
+  }
+  const wrongPR = activity('requestVerificationRerun', [{...approval, pr: 3}, 4, candidate, baseline], accepted);
+  assert.throws(() => projectDeliveryEvent(wrongPR, 22), {status: 422});
+  const missingReceipt = activity('inspectVerificationRerun', read, {status: 'passed', head: candidate});
+  assert.throws(() => projectDeliveryEvent(missingReceipt, 22), {status: 422});
+  const unconfirmed = activity('requestVerificationRerun', requestArgs, accepted);
+  unconfirmed.events[2] = {eventId: '22', eventType: 'EVENT_TYPE_ACTIVITY_TASK_FAILED',
+    activityTaskFailedEventAttributes: {scheduledEventId: '20', failure: {applicationFailureInfo: {type: 'VerificationRerunUncertain'}}}};
+  assert.equal(temporalTimeline(unconfirmed, {events: []}).at(-1).presentation.status, '需核对');
+  assert.equal(verification().candidate.attempt, 3);
+  assert.equal(deliveryGateEvidence(history, {...scope, candidateSha: merged}).verification, undefined);
 });
 
 test('real event projection distinguishes unknown evidence from malformed or unrelated activity data', () => {

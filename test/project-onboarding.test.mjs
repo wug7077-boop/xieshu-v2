@@ -17,6 +17,7 @@ const profile = {
 };
 const sha = 'a'.repeat(40);
 const candidate = 'b'.repeat(40);
+const tested = 'd'.repeat(40);
 const workflowFile = '.github/workflows/ci.yml';
 const originalWorkflow = 'on: pull_request\njobs:\n  test:\n    name: required job\n';
 const health = {checkedAt: new Date().toISOString(), checks: [{name: '项目接入', status: 'pass'}]};
@@ -45,14 +46,20 @@ async function fixture(t, {workflow = originalWorkflow} = {}) {
       if (files.has(key)) return files.get(key);
       throw request404();
     }
+    if (endpoint === 'branches/main') return {commit: {sha}};
+    if (endpoint === 'commits/' + tested) return {sha: tested, parents: [{sha}, {sha: candidate}]};
+    if (endpoint.startsWith('actions/runs/223/artifacts')) return {artifacts: remote.noReceipt ? [] : [{
+      id: 456, expired: false, workflow_run: {id: 223, head_sha: candidate},
+      name: ['delivery-verification', 223, 2, candidate, sha, tested].join('-'),
+    }]};
     if (endpoint === 'actions/workflows/ci.yml') return {state: 'active', path: workflowFile};
     if (endpoint.startsWith('actions/workflows/ci.yml/runs?')) return {workflow_runs: [{
-      id: 223, run_attempt: 2, head_sha: remote.observedRun, head_repository: {full_name: repo}, head_branch: 'probe',
-      event: 'pull_request', pull_requests: [{number: 4, base: {ref: 'main'}}],
+      id: 223, workflow_id: 91, run_attempt: 2, head_sha: remote.observedRun, head_repository: {full_name: repo}, head_branch: 'probe',
+      event: 'pull_request', pull_requests: [{number: 4, base: {ref: 'main', sha}, head: {ref: 'probe', sha: candidate}}],
       status: 'completed', conclusion: 'success', html_url: 'https://github.com/example/target/actions/runs/223',
     }]};
     if (endpoint === 'actions/runs/223/attempts/2/jobs') return {jobs: [{name: remote.job, head_sha: candidate, conclusion: 'success'}]};
-    if (endpoint === 'pulls/4') return {number: 4, state: 'open', base: {ref: 'main', repo: {full_name: repo}},
+    if (endpoint === 'pulls/4') return {number: 4, state: 'open', base: {ref: 'main', sha, repo: {full_name: repo}},
       head: {sha: remote.pullHead, ref: 'probe', repo: {full_name: repo}}};
     throw new Error('unexpected endpoint: ' + endpoint);
   }
@@ -209,6 +216,8 @@ test('install and cleanup collect separate target and control PRs while retainin
   const plan = await service.planOnboard(profile, {nodeVersion: '24', control: {repository: 'example/control', branch: 'main'}});
   assert.equal(plan.workflowChange.before, null);
   assert.match(plan.workflowChange.after, /npm ci --ignore-scripts/);
+  assert.match(plan.workflowChange.after, /merge_group:/);
+  assert.match(plan.workflowChange.after, /delivery-verification-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT/);
   const staged = await service.apply(plan.id);
   const waiting = await inspectWiring(staged, f.request);
   assert.equal(waiting.report.status, 'blocked');
@@ -220,6 +229,9 @@ test('install and cleanup collect separate target and control PRs while retainin
   files.set(plan.profileChange.path, file('profile-installed', plan.profileChange.after));
   await assert.rejects(service.verify(profile.repository, 4, candidate), /引导 PR/);
   for (const receipt of pulls.values()) receipt.state = 'merged';
+  f.remote.noReceipt = true;
+  await assert.rejects(service.verify(profile.repository, 4, candidate), /交付验证回执/);
+  f.remote.noReceipt = false;
   assert.equal((await service.verify(profile.repository, 4, candidate)).state, 'active');
 
   await service.pause(profile.repository);
@@ -433,4 +445,25 @@ test('offboarding retains a file edited after the cleanup plan was generated', a
   assert.equal(writes.length, 1);
   assert.deepEqual(result.retained, [{repository:profile.repository, path:workflowFile,
     sha:'human-edit', reason:'changed-after-plan'}]);
+});
+
+test('已有项目只在显式核对新 workflow blob 与当前真实 PR 回执后更新登记', async t => {
+  const f = await fixture(t, {workflow: null});
+  const plan = await f.service.planOnboard(profile, {nodeVersion: '24'});
+  await f.service.apply(plan.id);
+  const fresh = 'e'.repeat(40);
+  f.files.set(workflowFile, file('initial-ci', plan.workflowChange.after));
+  for (const receipt of f.pulls.values()) receipt.state = 'merged';
+  await assert.rejects(f.service.verify(profile.repository, 4, candidate, {workflowBlob: fresh}), /已验收的项目/);
+  await f.service.verify(profile.repository, 4, candidate);
+  f.files.set(workflowFile, file(fresh, plan.workflowChange.after + '# approved revision\n'));
+  const verify = blob => f.service.verify(profile.repository, 4, candidate, {workflowBlob: blob});
+  await assert.rejects(verify(undefined), /内容已变化/);
+  await assert.rejects(verify('a'.repeat(40)), /内容已变化/);
+  f.remote.noReceipt = true;
+  await assert.rejects(verify(fresh), /验证回执/);
+  assert.equal(f.store.get(profile.repository).workflowBlob, 'initial-ci');
+  f.remote.noReceipt = false;
+  assert.equal((await verify(fresh)).workflowBlob, fresh);
+  assert.equal((await verify(undefined)).workflowBlob, fresh);
 });

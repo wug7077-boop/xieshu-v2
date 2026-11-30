@@ -32,7 +32,7 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
   const workflowId = 'slice-pr-' + digest([sourceWorkflowId, sourceRunId]).slice(0, 32);
   const makeInput = (suffix, workspaceIdentity, branch, baseSha, sessionId, candidateSources, maxRepairs = 0) => ({
     workflowId: workflowId + '-' + suffix, repository: project.repository, baseBranch: project.baseBranch,
-    workspaceIdentity, branch, baseSha, profileDigest, maxRepairs, ...(sessionId && {sessionId}),
+    verifyForMerge: true, workspaceIdentity, branch, baseSha, profileDigest, maxRepairs, ...(sessionId && {sessionId}),
     sliceDelivery: {mode, sourceWorkflowId, sourceRunId, slices: candidateSources.map(({id, sha}) => ({id, sha})),
       ...(issue !== undefined && {issue})},
   });
@@ -128,8 +128,13 @@ export async function runSlicePrDelivery(args) {
     const handle = client.workflow.getHandle(workflowId, runId);
     const {events} = await handle.fetchHistory();
     const start = events[0]?.workflowExecutionStartedEventAttributes;
+    const original = start && decodePayload(start.input);
+    // Compare and serve legacy children with the exact bindings stored at their start.
+    if (original?.deliveries?.every(delivery => delivery.input && !Object.hasOwn(delivery.input, 'verifyForMerge'))) {
+      for (const delivery of configured.request.deliveries) delete delivery.input.verifyForMerge;
+    }
     if (start?.workflowType?.name !== 'slicePrDelivery' || start.taskQueue?.name !== taskQueue ||
-        !isDeepStrictEqual(decodePayload(start.input), configured.request)) {
+        !isDeepStrictEqual(original, configured.request)) {
       throw new Error('原发布任务的模式、候选、配置或工作树绑定不同');
     }
     console.log(JSON.stringify({workflowId, runId, sourceWorkflowId, sourceRunId, repository: configured.request.repository, mode,

@@ -1,4 +1,4 @@
-import { projectDeliveryEvent } from './delivery-event.mjs';
+import { projectDeliveryEvent, verificationLogUrl } from './delivery-event.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const hash = /^[a-f0-9]{64}$/;
@@ -81,7 +81,8 @@ function businessRows(history, start) {
   const events = new Map(history.events.map(event => [Number(event.eventId), event]));
   return history.events.flatMap(event => {
     if (!['EVENT_TYPE_ACTIVITY_TASK_COMPLETED', 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
-      'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED'].includes(event.eventType)) return [];
+      'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED', 'EVENT_TYPE_ACTIVITY_TASK_FAILED',
+      'EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT'].includes(event.eventType)) return [];
     try {
       const {eventId, eventType, fields} = projectDeliveryEvent(history, event.eventId);
       if (fields.repository !== start?.repository) return [];
@@ -105,6 +106,21 @@ function businessRows(history, start) {
   });
 }
 
+function verificationSummary(row, repository) {
+  if (!row) return null;
+  const {eventId, status, verificationRunId, verificationAttempt, expectedAttempt, baseSha, testedSha} = row;
+  const stale = row.head && row.head !== row.candidateSha;
+  const complete = Number.isSafeInteger(verificationRunId) && Number.isSafeInteger(verificationAttempt) &&
+    sha.test(baseSha) && sha.test(testedSha);
+  const missingReceipt = status === 'passed' && !complete;
+  const log = complete ? verificationLogUrl(repository, verificationRunId, verificationAttempt) : row.checkUrl;
+  return {eventId, status: stale || missingReceipt ? 'stale' : status,
+    ...(verificationRunId && {runId: verificationRunId}),
+    ...(complete && {attempt: verificationAttempt, baseSha, testedSha}),
+    ...(expectedAttempt && !verificationAttempt && {expectedAttempt}),
+    checkUrl: log ?? null};
+}
+
 export function deliveryGateEvidence(history, scope) {
   const {repository, candidateSha, pr, mergeSha} = scope;
   const number = typeof pr === 'string' && pr.startsWith('https://github.com/' + repository + '/pull/')
@@ -125,6 +141,12 @@ export function deliveryGateEvidence(history, scope) {
   const approval = rows.findLast(row => forPull(row) && row.update === 'approve' && row.decisionId &&
     row.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED' &&
     (history || row.decisionId === scope.decisionId));
+  const candidateCheck = ci?.verificationRunId || ci?.verificationStage === 'candidate' ? ci : null;
+  const rerun = rows.findLast(row => forPull(row) && row.verificationRunId && row.expectedAttempt && approval && row.scheduledEventId > approval.eventId &&
+    (!ci || row.scheduledEventId > ci.eventId) && (!row.decisionId || row.decisionId === approval.decisionId) &&
+    ['requestVerificationRerun', 'inspectVerificationRerun'].includes(row.activity) &&
+    (!ci?.verificationRunId || (row.verificationRunId === ci.verificationRunId &&
+      row.expectedAttempt === ci.verificationAttempt + 1)));
   const merged = rows.findLast(row => forPull(row) && sha.test(mergeSha) && row.mergeSha === mergeSha &&
     (row.activity === 'mergeCandidate' || (row.activity === 'reconcileMerge' && row.status === 'confirmed') ||
       (approval && row.update === 'approve' && row.acceptedEventId === approval.eventId)) &&
@@ -138,6 +160,9 @@ export function deliveryGateEvidence(history, scope) {
     publication: publication ? {eventId: publication.eventId, activity: publication.activity} : null,
     ci: ci ? {eventId: ci.eventId, status: ci.head === candidateSha ? ci.status : 'stale',
       checkUrl: ci.checkUrl ?? scope.ci ?? null} : null,
+    ...(candidateCheck || rerun ? {verification: {
+      candidate: verificationSummary(candidateCheck, repository), premerge: verificationSummary(rerun, repository),
+    }} : {}),
     approval: approval ? {eventId: approval.eventId, decisionId: approval.decisionId} : null,
     merge: merged ? {eventId: merged.eventId, sha: mergeSha} : null,
   };

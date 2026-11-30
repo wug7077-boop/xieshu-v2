@@ -55,6 +55,8 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
       const js = await res.text();
       assert.match(js, /生效方式/);
       assert.match(js, /plugin\.mechanism/);
+      assert.match(js, /常驻启用/);
+      assert.match(js, /查看本仓验证记录/);
     }
   }
 
@@ -62,7 +64,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const api = origin + mount + 'api/plugins';
   const initial = await (await fetch(api)).json();
   assert.equal(initial.scope, 'global');
-  assert.equal(initial.plugins.length, 8);
+  assert.equal(initial.plugins.length, 9);
   assert.equal(initial.plugins[0].id, 'orca-issue-display-name');
   assert.equal(initial.plugins[0].enabled, true);
   assert.equal(initial.plugins[0].updatedAt, null);
@@ -93,6 +95,32 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const dual = repoPlugins.plugins.find(item => item.id === 'dual-candidate');
   assert.equal(dual.scope, 'repository:acme/demo');
   assert.equal(dual.enabled, false);
+  const verification = repoPlugins.plugins.find(item => item.id === 'delivery-verification');
+  assert.equal(verification.enabled, true);
+  assert.equal(verification.mandatory, true);
+  const cardModel = worktreePage(url => fetch(origin + mount + url));
+  await runInNewContext(await (await fetch(origin + mount + 'flow-plugins.js')).text(), cardModel);
+  const card = () => cardModel.byId.get('plugin-list').children.find(item => item.dataset.pluginId === verification.id);
+  const footer = () => card().children.at(-1);
+  assert.equal(footer().children.length, 1);
+  const select = cardModel.byId.get('repository-select');
+  select.value = 'acme/demo';
+  select.listeners.change[0]();
+  await t.waitFor(() => assert.ok(footer().children.some(node => node.href)));
+  const [, evidenceLink] = footer().children;
+  assert.equal(evidenceLink.textContent, '查看本仓验证记录');
+  const target = new URL(evidenceLink.href, origin);
+  assert.equal(target.pathname, '/xieshu/experiments/deliveries');
+  assert.deepEqual(Object.fromEntries(target.searchParams), {repo: 'acme/demo'});
+  assert.equal(cardModel.text(card()).includes('停止'), false);
+  const verificationToggle = await fetch(api, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'delivery-verification', enabled: false, repository: 'acme/demo' }),
+  });
+  assert.equal(verificationToggle.status, 400);
+  assert.match((await verificationToggle.json()).error, /始终启用/);
+  assert.equal(await isFlowPluginEnabled('delivery-verification', { filename: statePath, repository: 'acme/demo' }), true);
   assert.deepEqual(repoPlugins.plugins.find(item => item.id === 'issue-review').settings, {agent: 'claude', model: null});
 
   const post = (headers, body, suffix = '') =>
@@ -350,6 +378,7 @@ function worktreePage(fetch) {
   const element = () => {
     const node = { children: [], dataset: {}, attributes: {}, listeners: {}, value: '' };
     return Object.assign(node, {
+      classList: { add(name) { node.className = [node.className, name].filter(Boolean).join(' '); } },
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren() { this.children = []; },
       insertRow() { const row = element(); this.children.push(row); return row; },
@@ -369,6 +398,7 @@ function worktreePage(fetch) {
       return byId.get(id);
     },
     createElement: element,
+    createTextNode: textContent => ({textContent, children: []}),
     querySelectorAll: selector => (selector === '[data-filter]' ? filters : []),
   };
   const text = node => [node.textContent ?? '', ...node.children.map(text)].join('');

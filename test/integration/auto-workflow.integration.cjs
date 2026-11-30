@@ -22,6 +22,7 @@ const mergeScenario = 'merge-receipt-lost';
 const mergeTrial = import('./merge-scenario.mjs');
 const approvedCiScenario = 'approved-ci-pending';
 const approvedCiTrial = import('./approved-ci-scenario.mjs');
+const approvedVerificationTrial = import('./approved-verification-scenario.mjs');
 const initialPublicationTrial = import('./initial-publication-scenario.mjs');
 const initialPublicationScenario = 'create-pr-receipt-lost';
 const initialPushScenario = 'initial-push-receipt-lost';
@@ -78,7 +79,8 @@ async function idleWatch(input, prior) {
   await new Promise(resolve => setTimeout(resolve, WATCH_SLICE_MS));
   return false;
 }
-const watchActivities = { watchCandidate: idleWatch, watchCandidateCheck: idleWatch, watchIssueReview: idleWatch };
+const watchActivities = { watchCandidate: idleWatch, watchCandidateCheck: idleWatch, watchIssueReview: idleWatch,
+  watchVerificationRerun: async (...args) => scenario(args[0].workflowId).verificationScenario.watchVerificationRerun(...args) };
 const activities = {
   ...watchActivities,
   watchCandidate: (input, previousSha, prior) => (scenario(input.workflowId).watch ?? watchActivities).watchCandidate(input, previousSha, prior),
@@ -118,6 +120,8 @@ const activities = {
   async inspectCandidate(input, pr, candidateSha) {
     const s = scenario(input.workflowId);
     s.inspections++;
+    if (s.verificationScenario) return { status: 'passed', head: candidateSha,
+      checkUrl: `https://ci.example.invalid/${input.workflowId}/initial`, verification: s.verificationScenario.baseline };
     if (s.mergeFixture && input.workflowId !== mergeScenario)
       return (await approvedCiTrial).inspectApproved(s, activityInfo().activityId, input, pr, candidateSha);
     if (s.initialFixture) {
@@ -134,6 +138,12 @@ const activities = {
       (input.workflowId === 'publish-ambiguous' && candidateSha === sha.ambiguous) || input.workflowId === 'publish-duplicate';
     const status = failed ? 'failed' : 'passed';
     return { status, head: candidateSha, checkUrl: `https://ci.example.invalid/${input.workflowId}/${candidateSha}`, summary: 'local mock verdict' };
+  },
+  async requestVerificationRerun(input, approval, pr, candidateSha, verification) {
+    return scenario(input.workflowId).verificationScenario.requestVerificationRerun(input, approval, pr, candidateSha, verification);
+  },
+  async inspectVerificationRerun(input, pr, candidateSha, verification) {
+    return scenario(input.workflowId).verificationScenario.inspectVerificationRerun(input, pr, candidateSha, verification);
   },
   async pushInitialCandidate(input, candidateSha) {
     const s = scenario(input.workflowId);
@@ -238,6 +248,10 @@ const activities = {
     return (await mergeTrial).measureMerge(scenario(input.workflowId), activityInfo().activityId, 'reconcileMerge', input, approval);
   },
   async mergeCandidate(args, pr, candidateSha) {
+    if (scenario(args.workflowId).verificationScenario) {
+      scenario(args.workflowId).verificationScenario.mergeVerification = args.verification;
+      return (await approvedCiTrial).mergeApproved(scenario(args.workflowId), activityInfo().activityId, args, pr, candidateSha);
+    }
     if (args.workflowId === initialPublicationScenario) {
       const s = scenario(args.workflowId);
       s.currentActivityId = activityInfo().activityId;
@@ -268,8 +282,9 @@ async function startWorker(id, identity = `fixture-${id}-first`) {
   };
 }
 function input(id) {
-  const fixture = scenario(id).fixture ?? scenario(id).mergeFixture ?? scenario(id).initialFixture;
-  if (fixture) return { ...fixture.input, maxRepairs: 1 };
+  const s = scenario(id);
+  const fixture = s.fixture ?? s.mergeFixture ?? s.initialFixture ?? s.verificationScenario?.fixture;
+  if (fixture) return { ...fixture.input, maxRepairs: 1, ...(s.verificationScenario && { verifyForMerge: true }) };
   return { workflowId: id, repository: 'local/mock', branch: 'topic', baseBranch: 'main', workspaceIdentity: 'local-test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
 }
 async function startWorkflow(id) {
@@ -905,6 +920,31 @@ async function main() {
       await (await approvedCiTrial).exerciseApprovedCi(id, terminal, capture, scenario(id), { startWorker, startWorkflow, waitFor, historyJson });
     });
   }
+  for (const [id, terminal] of [
+    ['approved-verification-rerun', 'passed'],
+    ['approved-verification-rerun-failed', 'failed'],
+    ['approved-verification-rerun-stale-base', 'stale'],
+    ['approved-verification-rerun-uncertain', 'uncertain'],
+  ]) {
+    await run(id, 'required merge verification reruns once and gates merge: ' + terminal, async capture => {
+      const s = scenario(id);
+      const workflowSource = await fs.readFile(workflowPath, 'utf8');
+      if (!workflowSource.includes('verifyForMerge') || !workflowSource.includes('requestVerificationRerun')) {
+        s.unavailable = '当前 workflow 基线不支持合并前验证重跑';
+        return;
+      }
+      s.verificationScenario = await (await approvedVerificationTrial).createVerificationScenario(id, terminal);
+      s.mergeFixture = s.verificationScenario.fixture;
+      try {
+        await (await approvedVerificationTrial).exerciseVerificationRerun(id, terminal, capture, s.verificationScenario,
+          { startWorker, startWorkflow, waitFor });
+      } finally {
+        await s.verificationScenario.fixture.cleanup();
+      }
+    });
+  }
+  if (!captureDir) await run('manual-required-verification', 'manual PR delivery also reruns before merge', async () =>
+    (await import('./manual-verification.mjs')).exerciseManualVerification(client, temporalAddress));
   if (failures.length) {
     console.error(`FAIL ${failures.length} integration scenario(s): ${failures.map(x => x.scenario).join(', ')}`);
     process.exitCode = 1;
@@ -924,5 +964,6 @@ main().catch(error => {
   }
   await scenarios.get(publicationScenario)?.fixture?.cleanup();
   await scenarios.get(mergeScenario)?.mergeFixture?.cleanup();
+  for (const s of scenarios.values()) await s.verificationScenario?.fixture?.cleanup();
   if (scratch) await fs.rm(scratch, { recursive: true, force: true });
 });

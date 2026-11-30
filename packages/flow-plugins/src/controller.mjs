@@ -1,6 +1,7 @@
 import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/project-console';
 
 const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
+const mandatoryPluginIds = new Set(['delivery-verification']);
 const allowedKeys = new Set(['id', 'enabled', 'repository', 'model']);
 
 export function flowPluginsController(config) {
@@ -25,6 +26,9 @@ export function flowPluginsController(config) {
     }
     if (typeof body.enabled !== 'boolean') {
       badRequest('启停状态须为布尔值');
+    }
+    if (mandatoryPluginIds.has(body.id) && !body.enabled) {
+      badRequest('交付验证始终启用，不能停用');
     }
     if (body.repository !== undefined && (typeof body.repository !== 'string' || !body.repository)) {
       badRequest('仓库须为 owner/repo');

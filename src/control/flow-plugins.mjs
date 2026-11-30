@@ -8,6 +8,7 @@ export const FLOW_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
 export const WORKBENCH_CONTROL = 'workbench-control';
 export const ISSUE_REVIEW = 'issue-review';
 export const DUAL_CANDIDATE = 'dual-candidate';
+export const DELIVERY_VERIFICATION = 'delivery-verification';
 
 // Built-in declarative flow plugin catalog. Add new entries here to register additional plugins.
 export const FLOW_PLUGIN_CATALOG = Object.freeze([
@@ -85,6 +86,16 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     defaultEnabled: true,
   }),
   Object.freeze({
+    id: DELIVERY_VERIFICATION,
+    name: '交付验证',
+    stage: '候选发布、更新、批准后与合并队列',
+    mechanism: 'PR 首次发布或更新时按影响选测，批准后对合并快照完整重测。启用合并队列时，再测队列里的组合提交。',
+    description: '候选首次发布及每次修订后重跑适用检查。合并前核对重测使用的目标分支版本，重测后主线再次前进须重新验证。检查清单、候选 SHA 与运行证据在「真实交付」按工单回读。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: true,
+    mandatory: true,
+  }),
+  Object.freeze({
     id: WORKBENCH_CONTROL,
     name: '工作台管控',
     stage: '全局 · 用户操作与回复',
@@ -138,7 +149,8 @@ function projectPluginState(entry, stored, scope) {
     description: entry.description,
     scope,
     defaultEnabled: entry.defaultEnabled,
-    enabled: stored ? Boolean(stored.enabled) : entry.defaultEnabled,
+    enabled: entry.mandatory ? true : stored ? Boolean(stored.enabled) : entry.defaultEnabled,
+    mandatory: entry.mandatory === true,
     updatedAt: stored?.updatedAt ?? null,
     ...(entry.id === ISSUE_REVIEW && { settings: reviewSettings(stored) }),
   };
@@ -150,6 +162,10 @@ export function flowPluginCatalog() {
 
 export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE, repository } = {}) {
   const entry = resolveEntry(id);
+  if (entry.mandatory) {
+    if (entry.scope === REPOSITORY_SCOPE) repositoryScope(repository);
+    return true;
+  }
   const resolvedScope = entry.scope === REPOSITORY_SCOPE
     ? repositoryScope(repository)
     : validateScope(scope);
@@ -197,6 +213,16 @@ export async function setFlowPluginEnabled(
   { filename, scope = GLOBAL_SCOPE, repository, now = () => new Date().toISOString() } = {},
 ) {
   const entry = resolveEntry(id);
+  if (typeof enabled !== 'boolean') {
+    throw new Error('流程插件启停状态须为布尔值');
+  }
+  if (entry.mandatory) {
+    const resolvedScope = entry.scope === REPOSITORY_SCOPE
+      ? repositoryScope(repository)
+      : validateScope(scope);
+    if (enabled) return projectPluginState(entry, undefined, resolvedScope);
+    throw new Error(`流程插件「${entry.name}」始终启用，不能停用`);
+  }
   if (entry.scope === GLOBAL_SCOPE && repository !== undefined) {
     throw new Error('全局流程插件不能带仓库参数切换');
   }
@@ -204,9 +230,6 @@ export async function setFlowPluginEnabled(
     ? repositoryScope(repository)
     : GLOBAL_SCOPE;
   if (entry.scope === GLOBAL_SCOPE) validateScope(scope);
-  if (typeof enabled !== 'boolean') {
-    throw new Error('流程插件启停状态须为布尔值');
-  }
   const storePath = filename ?? await projectStorePath();
   const store = openProjectStore(storePath);
   try {

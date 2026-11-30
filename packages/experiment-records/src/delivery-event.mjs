@@ -36,7 +36,11 @@ function fingerprint(value) {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
 }
 
-function ciLink(value, repo) {
+export function verificationLogUrl(repository, runId, attempt) {
+  return 'https://github.com/' + repository + '/actions/runs/' + runId + '/attempts/' + attempt;
+}
+
+function ciLink(value, repo, runId, attempt) {
   if (!value || typeof value !== 'string') return {};
   const prefix = 'https://github.com/' + repo + '/actions/runs/';
   if (
@@ -44,6 +48,7 @@ function ciLink(value, repo) {
     !/^[1-9]\d*(?:\/attempts\/[1-9]\d*)?$/.test(value.slice(prefix.length))
   )
     return {};
+  if (runId && value !== prefix + runId && value !== verificationLogUrl(repo, runId, attempt)) return {};
   return { checkUrl: value };
 }
 
@@ -85,6 +90,29 @@ function reviewFields(review) {
   if (review.status === 'awaiting-review' && !['disabled', 'target-mismatch', 'missing-conclusion'].includes(review.reason)) invalid();
   return {reviewSha: match(review.sha, SHA), reviewStatus: review.status,
     ...(review.status === 'awaiting-review' && {reviewReason: review.reason})};
+}
+
+function verificationIdentity(proof, input, pr, sha) {
+  if (proof?.repository !== input.repository || proof.pr !== pr || proof.headSha !== sha ||
+      proof.headBranch !== input.branch || proof.baseBranch !== input.baseBranch) invalid();
+  return {verificationRunId: integer(proof.runId), verificationAttempt: integer(proof.attempt),
+    baseSha: match(proof.baseSha, SHA), testedSha: match(proof.testedSha, SHA)};
+}
+
+function rerunTarget(schedule) {
+  const requesting = schedule.activityType.name === 'requestVerificationRerun';
+  const input = payload(schedule.input);
+  const pr = integer(payload(schedule.input, requesting ? 2 : 1));
+  const candidateSha = match(payload(schedule.input, requesting ? 3 : 2), SHA);
+  const baseline = verificationIdentity(payload(schedule.input, requesting ? 4 : 3), input, pr, candidateSha);
+  const target = {pr, candidateSha, verificationRunId: baseline.verificationRunId,
+    expectedAttempt: integer(baseline.verificationAttempt + 1)};
+  if (requesting) {
+    const decision = payload(schedule.input, 1);
+    if (decision?.repository !== input.repository || decision.pr !== pr || decision.sha !== candidateSha) invalid();
+    target.decisionId = match(decision.decisionId, ID);
+  }
+  return {target, baseline};
 }
 
 function activityFields(attrs, schedule, scheduledEventId) {
@@ -143,16 +171,32 @@ function activityFields(attrs, schedule, scheduledEventId) {
         branch: match(input.branch, BRANCH),
       };
     }
+    case 'requestVerificationRerun': {
+      const {target, baseline} = rerunTarget(schedule);
+      if (result?.status !== 'requested' || result.runId !== target.verificationRunId ||
+          result.previousAttempt !== baseline.verificationAttempt || result.expectedAttempt !== target.expectedAttempt) invalid();
+      return {...fields, ...target, status: 'requested'};
+    }
     case 'inspectCandidate':
-      if (!['pending', 'passed', 'failed', 'stale'].includes(result?.status)) invalid();
-      return {
-        ...fields,
-        pr: integer(payload(schedule.input, 1)),
-        candidateSha: match(payload(schedule.input, 2), SHA),
-        head: match(result.head, SHA),
-        status: result.status,
-        ...ciLink(result.checkUrl, repo),
-      };
+    case 'inspectVerificationRerun': {
+      const pr = integer(payload(schedule.input, 1));
+      const candidateSha = match(payload(schedule.input, 2), SHA);
+      const head = match(result?.head, SHA);
+      const status = result.status;
+      if (!['pending', 'passed', 'failed', 'stale'].includes(status)) invalid();
+      const rerun = activity === 'inspectVerificationRerun' ? rerunTarget(schedule) : null;
+      const inspection = {...fields, pr, candidateSha, head, status, ...rerun?.target,
+        ...(activity === 'inspectCandidate' && input.verifyForMerge && {verificationStage: 'candidate'})};
+      if (!result.verification) {
+        if (status === 'passed' && rerun) invalid();
+        return {...inspection, ...ciLink(result.checkUrl, repo, rerun?.target.verificationRunId, rerun?.target.expectedAttempt)};
+      }
+      const proof = verificationIdentity(result.verification, input, pr, candidateSha);
+      if (head !== candidateSha || (rerun && (proof.verificationRunId !== rerun.target.verificationRunId ||
+          proof.verificationAttempt !== rerun.target.expectedAttempt))) invalid();
+      return {...inspection, ...proof, ...ciLink(result.checkUrl, repo, proof.verificationRunId, proof.verificationAttempt),
+        verificationLog: verificationLogUrl(repo, proof.verificationRunId, proof.verificationAttempt)};
+    }
     case 'reconcileInitialPublication': {
       const candidateSha = match(payload(schedule.input, 1), SHA);
       const status = result?.status;
@@ -268,6 +312,19 @@ function projectBusinessEvent(event, lookup) {
       );
       break;
     }
+    case 'EVENT_TYPE_ACTIVITY_TASK_FAILED':
+    case 'EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT': {
+      const attrs = attributes(event);
+      const scheduled = previous(attrs.scheduledEventId, SCHEDULE);
+      const schedule = scheduled.activityTaskScheduledEventAttributes;
+      if (schedule.activityType?.name !== 'requestVerificationRerun') invalid();
+      const uncertain = attrs.failure?.applicationFailureInfo?.type === 'VerificationRerunUncertain' ||
+        event.eventType === 'EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT';
+      fields = {activity: 'requestVerificationRerun', repository: repository(payload(schedule.input).repository),
+        scheduledEventId: Number(scheduled.eventId), ...rerunTarget(schedule).target,
+        status: uncertain ? 'uncertain' : 'failed'};
+      break;
+    }
     case ACCEPT:
       fields = approvalFields(event.workflowExecutionUpdateAcceptedEventAttributes);
       break;
@@ -338,6 +395,9 @@ const activityNames = {
   reconcileInitialPush: '只读核对首次推送',
   publishCandidate: '发布候选 PR',
   inspectCandidate: '检查候选 CI',
+  requestVerificationRerun: '请求合并前重测',
+  inspectVerificationRerun: '读取合并前重测结果',
+  watchVerificationRerun: '等待合并前重测结果',
   mergeCandidate: '合并候选 PR',
   reconcileMerge: '只读核对合并回执',
   reconcileInitialPublication: '只读找回首次 PR',
@@ -443,7 +503,7 @@ function publicCheckUrlFact(event, lookup, fields) {
     const attrs = event.activityTaskCompletedEventAttributes;
     const scheduled = lookup.get(Number(attrs?.scheduledEventId));
     const schedule = scheduled?.activityTaskScheduledEventAttributes;
-    if (schedule?.activityType?.name !== 'inspectCandidate') return;
+    if (!['inspectCandidate', 'inspectVerificationRerun'].includes(schedule?.activityType?.name)) return;
     const result = payload(attrs.result);
     if (typeof result?.checkUrl === 'string' && result.checkUrl.length > 0)
       fields.checkUrlPresent = true;
@@ -520,7 +580,7 @@ export function temporalTimeline(history, index) {
     const attrs = attributes(event);
     const activity = activityName(event, attrs, byId);
     let fields;
-    if (businessEvents.has(event.eventType)) {
+    if (businessEvents.has(event.eventType) || isRerunFailure(event, activity)) {
       try {
         fields = projectBusinessEvent(event, byId).fields;
       } catch (error) {
@@ -572,6 +632,11 @@ const failureKinds = [
   'activityFailureInfo',
   'childWorkflowExecutionFailureInfo',
 ];
+function isRerunFailure(event, activity) {
+  return activity === 'requestVerificationRerun' &&
+    ['EVENT_TYPE_ACTIVITY_TASK_FAILED', 'EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT'].includes(event.eventType);
+}
+
 const businessEvents = new Set([
   START,
   ACCEPT,
@@ -597,6 +662,8 @@ function scheduleFields(name, input) {
     fields.reviewSha = match(first?.sha, SHA);
   } else if (['publishCandidate', 'pushInitialCandidate', 'reconcileInitialPush', 'reconcileInitialPublication'].includes(name)) {
     fields.candidateSha = match(first, SHA);
+  } else if (name === 'requestVerificationRerun' || name === 'inspectVerificationRerun') {
+    Object.assign(fields, rerunTarget({activityType: {name}, input}).target);
   } else if (name === 'reconcileMerge') {
     fields.pr = integer(first?.pr);
     fields.candidateSha = match(first?.sha, SHA);
@@ -667,7 +734,7 @@ function temporalEventFields(event, lookup, strictBusinessFields) {
   const attrs = attributes(event);
   const activity = activityName(event, attrs, lookup);
   const fields = technicalFields(event, attrs, activity);
-  if (event.eventType === SCHEDULE || businessEvents.has(event.eventType)) {
+  if (event.eventType === SCHEDULE || businessEvents.has(event.eventType) || isRerunFailure(event, activity)) {
     try {
       const business =
         event.eventType === SCHEDULE

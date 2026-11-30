@@ -29,6 +29,22 @@ Node.js 24。运行 `npm ci --ignore-scripts` 和 `npm test`。领域规则位�
 
 首版基线源自 [旧仓固定提交](https://github.com/wug7077-boop/dsh-xieshu/commit/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595)。试点候选审批后由 GitHub 按完整 SHA 合并。[试点 PR](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/1)
 
+### 交付验证
+
+「流程插件 → 交付验证」对新建的普通、分拆和合成 PR 交付常驻启用。通过 `delivery start` 新建的手动试点也执行同一合并前重测。按仓进入「查看本仓验证记录」可追到原任务和检查运行。
+
+| 何时 | 协枢产品仓实际执行 | 通过条件 |
+| --- | --- | --- |
+| PR 创建、恢复或候选更新 | 在候选与目标分支的合并快照上跑架构检查、全量单测；说明文档可跳过集成，已映射的局部路径跑对应集成，其他改动跑完整集成 | 指定 job 成功，回执对应当前候选、目标分支和实际检出的提交 |
+| 操作员批准合并 | 请求 GitHub 重新执行同一 Actions run。新一轮即使只改文档也跑完整集成 | 等到原 run 的下一次 attempt 通过，合并前再次回读版本、批准和结果 |
+| 仓库使用 GitHub 合并队列 | 收到 `merge_group` 后对队列实际组合提交跑全量单测和完整集成 | GitHub 按队列的必需检查办理合入 |
+
+运行摘要和 artifact 记录所测版本、所选套件和结果。重测时 CI 显式检出此刻的 PR 合并快照，保留已批准的候选，允许目标分支在首验后前进。如果目标在重测后再次前进，过期结果会阻止合入，需要按当前版本重新验证。新的真实任务使用此流程，已启动的旧 Run 按登记时的行为续办。按验收项从实际入口取证的要求见[任务卡](docs/agents/task-card.md#候选逐项验收)。
+
+托管端部署时，控制端凭据需有当前仓库 Actions 写权限。已有自定义 CI 的仓库应让指定 job 在测试成功后上传回执，维护者审核并合入 CI 后，从 `doctor` 的接入检查取得目标文件的 `workflowBlob`，用真实开放 PR 运行 `npm run project -- verify <仓库> <PR> <完整候选 SHA> --workflow-blob <已审核的 blob SHA>`。相同版本的 workflow 和该 PR 的回执均通过核对后才会更新登记。首次接入使用原 `verify` 命令。回执名称为 `delivery-verification-<run_id>-<run_attempt>-<候选SHA>-<目标SHA>-<实际检出SHA>`，目标与实测 SHA 来自本次实际检出的合并快照。PR 合并快照的两个父提交依次为目标和候选；重跑应显式检出当前 `refs/pull/<PR>/merge` 并执行项目完整测试。协枢生成的 Node 接入模板自带此步骤。[本仓工作流](.github/workflows/check.yml)
+
+GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后一次回读之后的并发主线更新，目标分支需要把指定检查设为必需，并要求分支更新到最新。使用合并队列的仓库由队列办理合入。[GitHub 分支保护](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) · [GitHub 合并队列](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+
 ## 单 PR 自动交付
 
 ### 从已有 GitHub Issue 开工
@@ -139,7 +155,7 @@ npm run delivery -- reconcile-publication <任务ID> <修复候选完整SHA>
 
 `npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
 
-批准后的最终 CI 复核若读到同一 PR、同一 SHA 的检查仍是 `pending`，原 Run 保持 `rechecking-for-merge`。用 `get` 查看 `approvedCheck` 中的决定 ID、绑定的 PR 和 SHA、读到的 head 与检查链接。Worker 重启后沿用已接受的决定；CI 转绿后重新执行写入前检查。CI 明确失败或 head 改变，原批准停止在 `reconciliation-required`。新候选须重新核对并取得对应批准。
+旧 Run 的批准后最终 CI 复核若读到同一 PR、同一 SHA 的检查仍是 `pending`，原 Run 保持 `rechecking-for-merge`。用 `get` 查看 `approvedCheck` 中的决定 ID、绑定的 PR 和 SHA、读到的 head 与检查链接。Worker 重启后沿用已接受的决定；CI 转绿后重新执行写入前检查。CI 明确失败或 head 改变，原批准停止在 `reconciliation-required`。新候选须重新核对并取得对应批准。
 
 当 `get` 显示 `awaiting-merge-reconciliation`，合并写入的结果尚待核实。已接受的批准请求继续等待。操作员可在另一终端查看 `state.merge` 中的仓库、目标分支、PR、完整候选 SHA 和决定 ID，再从当前 Worker 或重启后的 Worker 核对原 Run。
 

@@ -59,16 +59,19 @@ function controlActivities(w) {
   return { readCandidate: async () => { w.reads += 1; return w.reads >= 6 ? candidate : null; } };
 }
 function productActivities(w, handleRef) {
-  const watch = (read, prior) => {
+  const watch = (read, prior, kind) => {
     const reads = w.reads + w.reviewReads;
     w.watchStarts += 1;
     return watchForChange(read, prior, { intervalMs: INTERVAL, sliceMs: w.sliceMs })
-      .then(changed => { w.watches.push({ changed, reads: w.reads + w.reviewReads - reads }); return changed; });
+      .then(changed => {
+        w.watches.push({ changed, reads: w.reads + w.reviewReads - reads, ...(kind && { kind }) });
+        return changed;
+      });
   };
   return {
     watchCandidate: (_input, _previousSha, prior) => watch(() => readCandidate(w), prior),
     watchCandidateCheck: (_input, _pr, _sha, prior) => watch(async () => ({ status: 'passed', head: candidate }), prior),
-    watchIssueReview: (_input, _sha, prior) => watch(() => readIssueReview(w), prior),
+    watchIssueReview: (_input, _sha, prior) => watch(() => readIssueReview(w), prior, 'review'),
     readCandidate: () => readCandidate(w),
     readIssueReview: () => readIssueReview(w),
     inspectCandidate: async (_input, _pr, sha) => ({ status: 'passed', head: sha, checkUrl: 'https://ci.example.invalid/check' }),
@@ -341,14 +344,16 @@ async function main() {
       }
     });
     await run('候选跨夜等待：读取持续进行，历史只按观察段增长', async () => {
-      const w = world();
+      const w = world({candidateAfter: Infinity});
       const handleRef = {};
       const taskQueue = 'idle-watch-overnight-candidate';
       const worker = await startWorker(open, taskQueue, productActivities(w, handleRef));
-      w.candidateAfter = Date.now() + 3_200;
       const handle = handleRef.current = await open.client.workflow.start('autoSinglePr',
         { workflowId: 'overnight-candidate', taskQueue, args: [{ ...input, workflowId: 'overnight-candidate' }] });
       try {
+        await until(() => w.watches.filter(entry => !entry.changed).length >= 2 && w.reads >= 18,
+          '候选尚未出现且已跨多个观察段');
+        w.candidateAfter = 0;
         await until(() => w.pushes.length > 0, '收到候选并进入首次推送');
         const slices = w.watches.filter(entry => !entry.changed).length;
         assert.ok(slices >= 2 && slices <= 6, `没有变化的观察段数为 ${slices}`);
@@ -361,21 +366,21 @@ async function main() {
       }
     });
     await run('审查跨夜等待：审查结论在多个观察段之后才被读到', async () => {
-      const w = world({ review: true });
+      const w = world({ review: true, reviewDoneAfter: Infinity });
       const handleRef = {};
       const taskQueue = 'idle-watch-overnight-review';
       const worker = await startWorker(open, taskQueue, productActivities(w, handleRef));
-      w.reviewDoneAfter = Date.now() + 3_000;
       const handle = handleRef.current = await open.client.workflow.start('autoSinglePr',
         { workflowId: 'overnight-review', taskQueue, args: [{ ...input, workflowId: 'overnight-review', issue: 7 }] });
       try {
+        const unchangedReviewWatches = () => w.watches.filter(entry => entry.kind === 'review' && !entry.changed).length;
+        await until(() => unchangedReviewWatches() >= 2 && w.reviewReads >= 12, '审查结论未变化且已跨多个观察段');
+        w.reviewDoneAfter = 0;
         await until(async () => (await handle.query('state')).phase === 'awaiting-approval', '审查完成后进入待批准');
         const state = await handle.query('state');
         assert.equal(state.sha, candidate);
         assert.equal(state.review.status, 'completed');
-        const slices = w.watches.filter(entry => !entry.changed).length;
-        assert.ok(slices >= 2 && slices <= 8, `没有变化的观察段数为 ${slices}`);
-        assert.ok(w.reviewReads >= 12, `共读取审查 ${w.reviewReads} 次`);
+        const slices = unchangedReviewWatches();
         const length = Number((await handle.describe()).historyLength);
         assert.ok(length < 6 * w.reviewReads, `读取审查 ${w.reviewReads} 次后历史为 ${length} 个事件`);
         assert.ok(length <= 100 + 12 * slices, `${slices} 个观察段后历史为 ${length} 个事件`);
