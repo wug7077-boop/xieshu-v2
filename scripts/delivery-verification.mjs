@@ -30,7 +30,49 @@ export function selectIntegration(event, attempt, files) {
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trimEnd();
 
-function verificationInput(event, payload, eventSha, testedSha, attempt) {
+const hex = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+
+function gitAuthArgs(env) {
+  if (!env.GITHUB_TOKEN) return [];
+  const server = (env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '');
+  const auth = Buffer.from(`x-access-token:${env.GITHUB_TOKEN}`, 'utf8').toString('base64');
+  return ['-c', `http.${server}/.extraheader=AUTHORIZATION: basic ${auth}`];
+}
+
+export function prepareRerunMerge(env) {
+  const event = env.GITHUB_EVENT_NAME;
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT);
+  if (event !== 'pull_request' || !Number.isSafeInteger(attempt) || attempt <= 1) {
+    throw new Error('仅在 pull_request 重测（run_attempt > 1）时执行本地合并');
+  }
+  const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+  const baseRef = payload.pull_request?.base?.ref;
+  const headSha = payload.pull_request?.head?.sha;
+  if (typeof baseRef !== 'string' || !baseRef.length || !hex(headSha)) {
+    throw new Error('缺少重测所需的目标分支或候选 SHA');
+  }
+  git('check-ref-format', 'refs/heads/' + baseRef);
+  const authArgs = gitAuthArgs(env);
+  git(...authArgs, 'fetch', '--no-tags', 'origin', 'refs/heads/' + baseRef);
+  const baseSha = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+  git(...authArgs, 'fetch', '--no-tags', 'origin', headSha);
+  git('rev-parse', '--verify', headSha + '^{commit}');
+  git('checkout', '--detach', baseSha);
+  git('-c', 'user.name=xieshu-ci', '-c', 'user.email=xieshu-ci@users.noreply.github.com',
+    '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null',
+    'merge', '--no-ff', '--no-edit', '-m', 'Xieshu rerun verification merge', headSha);
+  const testedSha = git('rev-parse', 'HEAD');
+  const parents = git('show', '-s', '--format=%P', testedSha).split(' ');
+  if (parents.length !== 2 || parents[0] !== baseSha || parents[1] !== headSha) {
+    throw new Error('重测本地合并结果与最新目标分支或批准的候选版本不符');
+  }
+  if (env.GITHUB_OUTPUT) {
+    appendFileSync(env.GITHUB_OUTPUT, `base=${baseSha}\ncommit=${testedSha}\n`);
+  }
+  return { baseSha, headSha, testedSha };
+}
+
+function verificationInput(event, payload, eventSha, testedSha, attempt, mergedBaseSha = '') {
   let headSha, baseSha;
   if (event === 'pull_request') {
     headSha = payload.pull_request?.head?.sha;
@@ -39,7 +81,7 @@ function verificationInput(event, payload, eventSha, testedSha, attempt) {
     headSha = payload.merge_group?.head_sha;
     baseSha = payload.merge_group?.base_sha;
   } else throw new Error('不支持的验证事件 ' + event);
-  if (![headSha, baseSha, eventSha, testedSha].every(value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value))) {
+  if (![headSha, baseSha, eventSha, testedSha].every(hex)) {
     throw new Error('缺少验证所需的完整 SHA');
   }
   const freshPull = event === 'pull_request' && attempt > 1;
@@ -51,7 +93,12 @@ function verificationInput(event, payload, eventSha, testedSha, attempt) {
     if (parents.length !== 2 || parents[1] !== headSha || (!freshPull && parents[0] !== baseSha)) {
       throw new Error('PR 合并快照与目标分支或批准的候选版本不符');
     }
-    // A rerun explicitly checks out the current pull merge ref. The approval still binds the original head.
+    if (freshPull && mergedBaseSha) {
+      if (!hex(mergedBaseSha) || parents[0] !== mergedBaseSha) {
+        throw new Error('PR 重测合并快照与最新目标分支不符');
+      }
+    }
+    // A rerun merges the pinned candidate onto the latest remote target branch in the runner.
     baseSha = parents[0];
   } else {
     if (headSha !== testedSha) throw new Error('合并队列版本与检出不符');
@@ -71,7 +118,7 @@ function verify(env) {
   const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const attempt = Number(env.GITHUB_RUN_ATTEMPT);
   if (!Number.isSafeInteger(attempt) || attempt < 1 || !/^\d+$/.test(env.GITHUB_RUN_ID ?? '')) throw new Error('缺少 Actions 运行标识');
-  const versions = verificationInput(event, payload, env.GITHUB_SHA, env.CHECKED_OUT_SHA, attempt);
+  const versions = verificationInput(event, payload, env.GITHUB_SHA, env.CHECKED_OUT_SHA, attempt, env.MERGED_BASE_SHA);
   // Treat renames as delete + add, so moving product code under docs cannot mask its original path.
   const files = git('diff', '--no-renames', '--name-only', '-z', versions.baseSha, versions.testedSha).split('\0').filter(Boolean);
   const selection = selectIntegration(event, attempt, files);
@@ -93,4 +140,8 @@ function verify(env) {
   appendFileSync(env.GITHUB_STEP_SUMMARY, '\n本轮所选检查全部通过。\n');
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) verify(process.env);
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  if (process.argv[2] === 'prepare') prepareRerunMerge(process.env);
+  else if (process.argv[2] === undefined) verify(process.env);
+  else throw new Error('不支持的验证子命令 ' + process.argv[2]);
+}
