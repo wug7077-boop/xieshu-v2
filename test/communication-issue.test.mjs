@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as workbench from '@xieshu-v2/communication';
@@ -21,6 +23,8 @@ const issue = 107;
 const session = '11111111-1111-4111-8111-111111111111';
 const otherSession = '22222222-2222-4222-8222-222222222222';
 const id = issueTaskId(repository, issue);
+const exec = promisify(execFile);
+const launcher = fileURLToPath(new URL('../bin/xieshu.mjs', import.meta.url));
 const draft = {
   title: '重试说明',
   goal: '明确客户端的重试行为。',
@@ -92,6 +96,14 @@ test('工单草稿与原主会话经过已授权的两个入口完成修改、�
     const first = await main('submit-draft', ['--operation-key', 'draft-1'], { expectedVersion: null, draft });
     assert.deepEqual([first.threadId, first.thread.repository, first.thread.issue, first.thread.sessionId, first.draft.version],
       [id, repository, issue, session, 1]);
+    await exec('git', ['init', '-q', temp]);
+    await exec('git', ['-C', temp, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git']);
+    const local = (args, overrides = {}) => exec(process.execPath, [launcher, 'communication', ...args],
+      {cwd: temp, env: {...env, ...overrides}});
+    assert.equal(JSON.parse((await local(['show', String(issue)])).stdout).thread.threadId, id);
+    assert.equal(JSON.parse((await local(['read', String(issue)])).stdout).threadId, id);
+    await assert.rejects(local(['show', String(issue), '--issue=108']), {stderr: /工单与会话由 xieshu/});
+    await assert.rejects(local(['show', String(issue)], {ORCA_AGENT_SESSION_ID: otherSession}), {code: 1});
     await hook('Stop', 'private-2', { last_assistant_message: '本轮先前的私人内容。' });
     await hook('UserPromptSubmit', 'private-2', { prompt: '方向议定，请提交草稿。' });
     const repeated = await direct.submitDraft({ ...initial, repository: 'Acme/Demo' });

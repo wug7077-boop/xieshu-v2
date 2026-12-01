@@ -49,13 +49,15 @@ GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后�
 
 ### 从已有 GitHub Issue 开工
 
-在已登记仓库中指定生产 Temporal 地址，用 `xieshu task` 开始指定工单。
+操作员可在控制仓为已登记项目保存本机控制端使用的 Temporal 地址。
 
 ```sh
-TEMPORAL_ADDRESS=127.0.0.1:7233 xieshu task 17
+npm run project -- temporal-address owner/repo 127.0.0.1:7233
 ```
 
-将示例中的 17 替换为该仓库的开放 Issue。Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服务，返回单元名、任务 ID 与状态目录。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。用户服务的日志与工作台分别提供进程和登记回执。退出发起会话后，服务继续轮询。进程异常退出后系统重新拉起，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。[控制进程恢复](docs/reference/architecture.md#工单控制进程)
+省略地址即可回读配置，使用 `off` 可清除配置。在目标仓库运行 `xieshu task 17` 开始指定开放工单。首次开工可用环境变量 `TEMPORAL_ADDRESS` 为本次运行指定地址，已登记工单沿用原地址。
+
+Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服务，回执包含单元名、任务 ID、状态目录、Temporal 地址和批准文件路径。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。用户服务的日志与工作台分别提供进程和登记回执。退出发起会话后，服务继续轮询。进程异常退出后系统重新拉起，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。[控制进程恢复](docs/reference/architecture.md#工单控制进程)
 
 服务核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。
 
@@ -153,7 +155,7 @@ npm run delivery -- reconcile-publication <任务ID> <修复候选完整SHA>
 
 `pending` 表示证据仍不完整，原 Run 继续等待，可以再次核对。只有原 PR 和远端分支都能确认修复 SHA，且候选仍符合项目约束时，才返回 `confirmed`，继续检查 CI 并等待对这个新 SHA 的批准。若核对发现 PR 已关闭、分支消失、第三个 SHA 或绑定冲突，流程以 `reconciliation-required` 转人工处置。若目标分支已经前进，确认前会重新核对当前基线和允许的变更范围。本地缺少基线对象时可按完整 SHA 读取对象，工作树及分支引用保持原位。可从核对结果和对应的 Activity 事件查看观测值。
 
-`npm run delivery -- get <任务 ID>` 读取状态。收到对仓库、PR、完整 SHA 的明确决定后，在操作员目录 `$XIESHU_STATE_DIR/<任务 ID>/approval.json` 保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个命令与启动器使用同一 `TEMPORAL_ADDRESS`。
+`npm run delivery -- get <任务 ID>` 读取状态。受管工单可从目标仓运行 `xieshu approval-path <工单号>`，回读原登记在控制端使用的批准文件绝对路径。独立交付使用 `$XIESHU_STATE_DIR/<任务 ID>/approval.json`。收到对仓库、PR、完整 SHA 的明确决定后，在对应文件保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个交付命令使用开工回执中同一 `TEMPORAL_ADDRESS`。
 
 旧 Run 的批准后最终 CI 复核若读到同一 PR、同一 SHA 的检查仍是 `pending`，原 Run 保持 `rechecking-for-merge`。用 `get` 查看 `approvedCheck` 中的决定 ID、绑定的 PR 和 SHA、读到的 head 与检查链接。Worker 重启后沿用已接受的决定；CI 转绿后重新执行写入前检查。CI 明确失败或 head 改变，原批准停止在 `reconciliation-required`。新候选须重新核对并取得对应批准。
 

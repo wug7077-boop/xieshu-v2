@@ -146,7 +146,7 @@ async function serve(values) {
 }
 
 // 沟通命令行是控制端 HTTP 接口的客户端；serve 启动该接口，其余子命令经同一版本接口收发。
-export async function communicationCommand(argv, { env = process.env } = {}) {
+export async function communicationCommand(argv, { env = process.env, issue } = {}) {
   let positionals;
   let values;
   try {
@@ -165,6 +165,12 @@ export async function communicationCommand(argv, { env = process.env } = {}) {
     return serve(values);
   }
   if (!repository || positionals.length !== 2) throw new Error(usage);
+  if (issue !== undefined) {
+    if (values.issue !== undefined || values.task !== undefined || values.session !== undefined) {
+      throw new Error('工单与会话由 xieshu 入口和当前 Orca 会话确定');
+    }
+    values.issue = issue;
+  }
 
   if (['install-hooks','uninstall-hooks'].includes(action)) {
     const results = ['SessionStart','UserPromptSubmit','Stop'].map(event => manageSessionHooks(

@@ -64,8 +64,8 @@ if (args.includes('show')) {
 `;
   writeFileSync(path.join(launcher, 'systemctl'), manager, {mode: 0o755});
   return {
-    run(overrides = {}) {
-      return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), 'task', '42'],
+    run(overrides = {}, args = ['task', '42']) {
+      return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), ...args],
         {cwd: root, env: {...env, ...overrides}, encoding: 'utf8'});
     },
     unit,
@@ -157,4 +157,48 @@ test('a legacy reservation supplies the original state directory for adoption', 
   const launched = f.run();
   assert.equal(launched.status, 0, launched.stderr);
   assert.match(readFileSync(f.unit, 'utf8'), /XIESHU_STATE_DIR=.*original-state/);
+});
+
+test('task uses the registered Temporal default, and a reserved task uses its original address and approval path', linux, t => {
+  const f = fixture(t);
+  const noOverride = {TEMPORAL_ADDRESS: ''};
+  const missing = f.run(noOverride);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /project -- temporal-address example\/supervision/);
+  assert.deepEqual(f.calls(), []);
+
+  const configure = (...args) => spawnSync(process.execPath,
+    [path.join(source, 'bin/project.mjs'), 'temporal-address', repository, ...args],
+    {env: {...process.env, XIESHU_PROJECT_STATE: f.projectState}, encoding: 'utf8'});
+  const roundTrip = configure(address);
+  assert.equal(roundTrip.status, 0, roundTrip.stderr);
+  assert.equal(JSON.parse(configure().stdout).temporalAddress, address);
+  assert.equal(configure('https://example.org:7233').status, 1);
+  assert.equal(JSON.parse(configure().stdout).temporalAddress, address);
+
+  const started = f.run(noOverride);
+  assert.equal(started.status, 0, started.stderr);
+  const receipt = JSON.parse(started.stdout);
+  assert.equal(receipt.temporalAddress, address);
+  assert.equal(receipt.approvalFile, path.join(receipt.stateRoot, workflowId, 'approval.json'));
+  assert.match(readFileSync(f.unit, 'utf8'), /TEMPORAL_ADDRESS=127\.0\.0\.1:1"/);
+
+  const id = workflowId + '-intake';
+  const store = openProjectStore(f.projectState);
+  try {
+    store.putOperation(repository, {id, workflowId: id, repository, type: 'issueTaskIntake', address,
+      intakeRequest: {workflowId, issue: 42, stateRoot: receipt.stateRoot}});
+  } finally { store.close(); }
+  assert.equal(configure('127.0.0.1:2').status, 0);
+  const resumed = f.run(noOverride);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(JSON.parse(resumed.stdout).temporalAddress, address);
+  const pathReceipt = f.run({XIESHU_STATE_DIR: '/unrelated'}, ['approval-path', '42']);
+  assert.equal(pathReceipt.status, 0, pathReceipt.stderr);
+  assert.equal(pathReceipt.stdout.trim(), receipt.approvalFile);
+  assert.equal(f.run(noOverride, ['approval-path', '43']).status, 1);
+  const rejected = f.run({TEMPORAL_ADDRESS: '127.0.0.1:2'});
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /原登记的 Temporal 地址/);
+  assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
 });
