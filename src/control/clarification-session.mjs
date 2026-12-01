@@ -70,13 +70,17 @@ export function sessionView(ctx, record) {
   const version = textVersion(markdown);
   const draft = record?.draft ?? createClarificationDraft({title: ctx.topic});
   const edited = version !== (record?.version ?? null);
+  const findings = record?.findings ?? [];
+  const answered = new Set(edited ? [] : findings.filter(finding => finding.answeredDraftVersion === version)
+    .flatMap(finding => finding.answeredQuestions ?? []));
+  const openQuestions = extractOpenQuestions(draft).filter(question => question.source !== 'investigation' || !answered.has(question.id));
   return {
     repository: ctx.repository, topic: ctx.topic, tree: record?.tree ?? null, path: relative,
-    guide: DEFAULT_GRILLING_GUIDE, draft, markdown, version, openQuestions: extractOpenQuestions(draft),
+    guide: DEFAULT_GRILLING_GUIDE, draft, markdown, version, openQuestions,
     needsReview: edited, ...(edited && {recovery: '原树 spec.md 有独立修改。请按 markdown 合并到 draft，带当前 version 保存并整版回读。'}),
     activeDecisionId: record?.activeDecisionId ?? null, pendingDecisionId: record?.pendingDecisionId ?? null,
     needsClarification: record?.needsClarification ?? false,
-    findings: record?.findings ?? [], closure: record?.closure ?? null,
+    findings, closure: record?.closure ?? null,
   };
 }
 

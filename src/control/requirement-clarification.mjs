@@ -27,7 +27,8 @@ async function recordInvestigation(ctx, input) {
     const result = recordFinding(topic.tree.path, ctx.topic, decision, decision.delivery, input);
     if (!topic.findings.some(entry => entry.path === result.path)) {
       const entry = {path: result.path, decisionId: decision.decisionId, codeBase: decision.binding.codeBase,
-        evidenceLocation: input.evidence.location, returnToA: result.returnToA, userDecisions: decision.binding.userDecisions};
+        evidenceLocation: input.evidence.location, returnToA: result.returnToA, userDecisions: decision.binding.userDecisions,
+        ...(result.answeredQuestions && {answeredQuestions: result.answeredQuestions, answeredDraftVersion: result.answeredDraftVersion})};
       ctx.store.putClarificationTopic({...topic, findings: [...topic.findings, entry],
         ...(result.returnToA && {epoch: topic.epoch + 1, activeDecisionId: null, needsClarification: true})});
       // 调查结果沿原决定记进所属任务对话，用户在同一条对话里回看。

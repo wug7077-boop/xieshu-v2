@@ -150,6 +150,12 @@ export function validateInvestigationScope(draft) {
   return {allowed: blockers.length === 0, blockers};
 }
 
+export function investigationQuestions(scope) {
+  return list(scope?.questions).filter(text).map((question, index) => ({
+    id: `I${index + 1}`, text: question, source: 'investigation',
+  }));
+}
+
 export function extractOpenQuestions(draft) {
   return [
     ...list(draft?.items).filter(item => item.status === 'open').map(item => ({
@@ -161,11 +167,7 @@ export function extractOpenQuestions(draft) {
       ...(item.userDecision !== undefined ? {userDecision: item.userDecision} : {}),
       source: 'item',
     })),
-    ...list(draft?.investigation?.questions).filter(text).map((question, index) => ({
-      id: `I${index + 1}`,
-      text: question,
-      source: 'investigation',
-    })),
+    ...investigationQuestions(draft?.investigation),
   ];
 }
 

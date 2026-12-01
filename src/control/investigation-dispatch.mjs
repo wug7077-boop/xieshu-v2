@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun, observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
-import { HOST_PERMISSIONS_MODE } from '../domain/clarification-draft.mjs';
+import { HOST_PERMISSIONS_MODE, investigationQuestions } from '../domain/clarification-draft.mjs';
 import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
 import { recordInvestigationDispatch } from './investigation-events.mjs';
@@ -18,8 +18,8 @@ function freezeIntent(decision) {
     `目标工作树 ${target.identity}。请先用 git rev-parse '${draft.commit}:${draft.path}' 核对 blob ${draft.blob}，`,
     `再用 git show '${draft.commit}:${draft.path}' 阅读整版草稿。被调查代码的独立基准为 ${codeBase}，按此提交查证。`,
     '调查目标：' + scope.objective, '允许的范围：', ...scope.permissions.map(permission => '- ' + permission),
-    '待查问题：', ...scope.questions.map(question => '- ' + question),
-    '按草稿中的例子、排除项及结果分叉调查。请用原任务回报草稿 commit/path/blob、适用代码基准、证据位置及输出、受影响的条目。',
+    '待查问题：', ...investigationQuestions(scope).map(({id, text}) => `- ${id} ${text}`),
+    '按草稿中的例子、排除项及结果分叉调查。请用原任务回报草稿 commit/path/blob、适用代码基准、证据位置及输出、受影响的条目和已经回答的调查问题编号。',
     ...userDecisions.map(item => `留给用户的决定 ${item.id}：${item.question}`),
     execution + '主题资料由主 Agent 写入，产品取舍带回给用户。不办理定稿、开工或合并。',
   ].join('\n');
