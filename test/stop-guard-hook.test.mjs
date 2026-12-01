@@ -97,15 +97,19 @@ function fixture(t) {
   };
 }
 
-function cli(f, input, agent = 'codex', { filename = f.filename, scope } = {}) {
-  const args = [script, '--agent', agent];
-  if (scope) args.push('--scope', scope);
-  const result = spawnSync(process.execPath, args, {
+function invoke(f, input, program, args, env) {
+  const result = spawnSync(program, args, {
     cwd: f.dir, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8',
-    env: { ...process.env, XIESHU_PROJECT_STATE: filename }, timeout: 5000,
+    env: { ...process.env, ...env }, timeout: 5000,
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   return { output: JSON.parse(result.stdout), stderr: result.stderr };
+}
+
+function cli(f, input, agent = 'codex', { filename = f.filename, scope } = {}) {
+  const args = [script, '--agent', agent];
+  if (scope) args.push('--scope', scope);
+  return invoke(f, input, process.execPath, args, { XIESHU_PROJECT_STATE: filename });
 }
 
 function payload(f, text, opts = {}) {
@@ -356,34 +360,58 @@ test('counter upgrades a count-only state and counts changed HEAD with the same 
 for (const [agent, configPath] of [
   ['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json'], ['antigravity', '.agents/hooks.json'],
 ]) {
-  test(`user Stop scope yields to an active ${agent} repo hook and guards an external worktree`, async t => {
+  test(`user Stop scope checks whether the ${agent} repo hook can guard the worktree`, async t => {
     const f = fixture(t);
     await f.bind();
     const config = path.join(f.tree, configPath);
     manageStopGuardHooks('install', f.tree, { statePath: f.filename, agents: [agent] });
     const localConfig = readFileSync(config, 'utf8');
     const antigravity = agent === 'antigravity';
+    const home = path.join(f.dir, 'home');
+    mkdirSync(home);
+    const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude') };
+    const user = manageStopGuardHooks('install', undefined, {user: true, homeDir: home, statePath: f.filename, agents: [agent], env});
+    const userConfig = JSON.parse(readFileSync(user.agents[agent].configPath, 'utf8'));
+    const hook = antigravity ? userConfig['xieshu-stop-guard'].Stop[0] : userConfig.hooks.Stop[0].hooks[0];
+    assert.ok(hook.command.includes(path.join(home, '.local/bin/xieshu-hook')));
+    assert.ok(hook.command.includes(` stop-guard --agent ${agent} --scope user`));
     const cwd = path.dirname(config);
     const transcriptPath = path.join(f.dir, 'transcript.json');
     const run = (text, scope) => {
       if (antigravity) writeFileSync(transcriptPath, JSON.stringify({ type: 'PLANNER_RESPONSE', content: text }));
       const input = antigravity ? { workspacePaths: [cwd], conversationId: 'session', transcriptPath }
         : payload(f, text, { cwd });
+      if (scope === 'user') return invoke(f, input, '/bin/sh', ['-c', hook.command], env);
       return cli(f, input, agent, { scope });
     };
     const allowed = { output: antigravity ? { decision: '' } : {}, stderr: '' };
     const blocked = antigravity ? 'continue' : 'block';
     const states = path.join(f.gitDir, 'xieshu-stop-guard');
 
-    assert.deepEqual(run('', 'user'), allowed);
-    assert.equal(existsSync(states), false);
+    if (agent === 'codex') {
+      const toml = path.join(env.CODEX_HOME, 'config.toml');
+      manageStopGuardHooks('install', f.source, { statePath: f.filename, agents: [agent] });
+      const file = path.join(f.source, configPath);
+      const project = `[projects.${JSON.stringify(f.source)}]\ntrust_level = "trusted"\n`;
+      const disabled = `[hooks.state.${JSON.stringify(file + ':stop:0:0')}]\nenabled = false\n`;
+      for (const [reason, trust] of [['仓级 Hook 尚未授权', project], ['仓级 Hook 已禁用', project + disabled]]) {
+        writeFileSync(toml, trust);
+        assert.equal(run('', 'user').output.decision, blocked, reason + '时由用户级检查交卷');
+        assert.equal(readFileSync(toml, 'utf8'), trust);
+      }
+    } else {
+      assert.deepEqual(run('', 'user'), allowed);
+      assert.equal(existsSync(states), false);
+    }
     assert.equal(run('', 'directory').output.decision, blocked);
     const filename = path.join(states, readdirSync(states)[0]);
-    const previous = readFileSync(filename, 'utf8');
-    const mtime = statSync(filename).mtimeMs;
-    assert.deepEqual(run('不同的末行', 'user'), allowed);
-    assert.equal(readFileSync(filename, 'utf8'), previous);
-    assert.equal(statSync(filename).mtimeMs, mtime);
+    if (agent !== 'codex') {
+      const previous = readFileSync(filename, 'utf8');
+      const mtime = statSync(filename).mtimeMs;
+      assert.deepEqual(run('不同的末行', 'user'), allowed);
+      assert.equal(readFileSync(filename, 'utf8'), previous);
+      assert.equal(statSync(filename).mtimeMs, mtime);
+    }
 
     if (antigravity) {
       const disabled = JSON.parse(localConfig);

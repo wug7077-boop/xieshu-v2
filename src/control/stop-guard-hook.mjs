@@ -24,6 +24,7 @@ const antigravityKey = 'xieshu-stop-guard';
 const allow = { action: 'allow' };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const stopHookDefinition = {
+  key: 'stop-guard',
   tag,
   event: 'Stop',
   antigravityKey,

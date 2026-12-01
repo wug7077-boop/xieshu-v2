@@ -403,7 +403,8 @@ test('three user hook commands cover external repositories and yield only to run
   const cwd = path.join(repoDir, 'deep', 'child', 'dir');
   mkdirSync(homeDir);
   mkdirSync(cwd, { recursive: true });
-  const user = { user: true, homeDir, statePath };
+  const env = { HOME: homeDir, CODEX_HOME: path.join(homeDir, '.codex'), CLAUDE_CONFIG_DIR: path.join(homeDir, '.claude') };
+  const user = { user: true, homeDir, statePath, env };
   const before = planClarificationHooks('install', undefined, user);
   assert.ok(Object.values(before.agents).every(row => row.status === 'missing' && row.change === 'install'));
   assert.ok(Object.values(before.agents).every(row => !existsSync(row.configPath)));
@@ -418,7 +419,7 @@ test('three user hook commands cover external repositories and yield only to run
   const run = (command, event) => {
     const input = event === 'PreInvocation' ? { workspacePaths: [cwd], hookEventName: event } : { cwd, hook_event_name: event };
     return JSON.parse(execFileSync('sh', ['-c', command], {
-      cwd, input: JSON.stringify(input), encoding: 'utf8', env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }),
+      cwd, input: JSON.stringify(input), encoding: 'utf8', env: orcaEnv({ ...env, XIESHU_PROJECT_STATE: statePath }),
     }));
   };
   const injection = (output, agent) => agent === 'antigravity'
@@ -427,6 +428,8 @@ test('three user hook commands cover external repositories and yield only to run
     agent, managedCommand(agent, configPath, event),
   ]));
   for (const [agent, { event }] of Object.entries(installed.agents)) {
+    assert.ok(userCommands[agent].includes(path.join(homeDir, '.local/bin/xieshu-hook')));
+    assert.ok(userCommands[agent].includes(` clarification --agent ${agent} --scope user`));
     const context = injection(run(userCommands[agent], event), agent);
     assert.ok(context.includes(path.join(root, 'docs/how-to/requirement-clarification.md')));
     assert.ok(context.includes(`npm --prefix '${path.resolve(root)}' run --silent project --`));
@@ -447,7 +450,19 @@ test('three user hook commands cover external repositories and yield only to run
     const { event } = installed.agents[agent];
     const localCommand = managedCommand(agent, configPath, event);
     assert.match(injection(run(localCommand, event), agent), /requirement-clarification/);
-    assert.deepEqual(run(userCommands[agent], event), {});
+    if (agent === 'codex') {
+      const toml = path.join(env.CODEX_HOME, 'config.toml');
+      const project = `[projects.${JSON.stringify(repoDir)}]\ntrust_level = "trusted"\n`;
+      const disabled = `[hooks.state.${JSON.stringify(configPath + ':user_prompt_submit:0:0')}]\nenabled = false\n`;
+      for (const [reason, state] of [['仓级 Hook 尚未授权', project], ['仓级 Hook 已禁用', project + disabled]]) {
+        writeFileSync(toml, state);
+        const context = run(userCommands[agent], event).hookSpecificOutput?.additionalContext ?? '';
+        assert.match(context, /requirement-clarification/, reason + '时由用户级注入主题');
+        assert.equal(readFileSync(toml, 'utf8'), state);
+      }
+    } else {
+      assert.deepEqual(run(userCommands[agent], event), {});
+    }
 
     const handler = agent === 'antigravity'
       ? config['xieshu-clarification'][event][0] : config.hooks[event][0].hooks[0];

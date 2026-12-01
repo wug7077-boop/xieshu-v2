@@ -9,6 +9,8 @@ import { readLocalDocumentGovernance } from './document-governance.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from './global-trigger.mjs';
 import { manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
 import { manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
+import { manageCommunicationHooks, planCommunicationHooks } from './communication-hook.mjs';
+import { codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
 import { projectHealth } from './project-health.mjs';
 import { gitReader, projectGitHooks } from './project-git-hooks.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
@@ -22,6 +24,7 @@ const hookTypes = [
   {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks},
   {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks},
 ];
+const communicationHooks = {id: 'communication-hook', plan: planCommunicationHooks, apply: manageCommunicationHooks};
 const remoteChecks = new Map([
   ['项目接入', 'onboarding'],
   ['GitHub 访问', 'github-access'],
@@ -94,6 +97,18 @@ function includeUserFiles({user, uninstall}) {
   return user || !uninstall;
 }
 
+function codexTrustItem(records, configPath) {
+  const issues = records.filter(record => record.status !== 'trusted');
+  const status = {untrusted: 'missing', disabled: 'disabled', modified: 'drifted', unknown: 'unknown'};
+  const descriptions = {untrusted: '缺少信任记录', disabled: '已禁用', modified: '定义变化后需要重新授权', unknown: '无法核实信任状态'};
+  const reason = issues.length
+    ? 'Codex 用户级 Hook：' + [...new Set(issues.map(issue => descriptions[issue.status]))].join('、')
+    : 'Codex 已信任已安装的协枢用户级 Hook';
+  const repair = '请在 Codex 的 /hooks 中核对并允许相应的用户级 Hook';
+  return planned(entry('user-codex-hook-trust', 'user', issues.length ? status[issues[0].status] : 'pass',
+    reason, {path: configPath, repair, records}), 'skip', '授权由 Codex 用户办理');
+}
+
 async function sessionHookItems({user, directory, settings, uninstall, blocked, git}) {
   const scope = user ? 'user' : 'repository';
   if (!user && !directory) return hookTypes.map(({id}) => planned(
@@ -103,34 +118,46 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   const common = !user && await git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const usesPortableRegistry = common && path.join(common, 'xieshu-v2', 'projects', 'registry.sqlite') === settings.filename;
   const results = [];
-  for (const type of hookTypes) {
-    const options = {
-      user, homeDir: settings.home, controlRoot: settings.controlRoot,
-      statePath: usesPortableRegistry ? undefined : settings.filename, env: settings.env,
-    };
-    const {agents, mode: hookMode} = type.plan(mode, directory, options);
-    for (const [agent, hook] of Object.entries(agents)) {
-      const item = entry((user ? 'user-' : '') + type.id + '-' + agent, scope, hook.status, hook.reason, {
-        path: hook.configPath, event: hook.event,
-        repair: user ? '运行 injection plan / apply --user' : '核对仓级配置，缺失时由用户级 Hook 接管',
-        ...(!user && hook.status === 'missing' && {advisory: true}),
-      });
-      let reason = blocked;
-      if (!user && !reason && hook.change !== 'none') {
-        const tracked = await git(directory, ['ls-files', '--', path.relative(directory, hook.configPath)]);
-        if (tracked) reason = '配置由 Git 跟踪，请经 PR 调整';
-        else if (!uninstall && (!hook.installed || hookMode === 'bound-control-root')) {
-          reason = '使用用户级 Hook，保留仓内便携配置';
+  const configPath = user && codexTrustConfigPath(settings.home, settings.env);
+  const options = {
+    user, homeDir: settings.home, controlRoot: settings.controlRoot,
+    statePath: usesPortableRegistry ? undefined : settings.filename, env: settings.env,
+    trustConfig: user ? readCodexHookTrust(configPath) : undefined,
+  };
+  const records = [];
+  for (const type of user ? [...hookTypes, communicationHooks] : hookTypes) {
+    const report = type.plan(mode, directory, options);
+    const reports = type === communicationHooks ? report : [report];
+    for (const {agents, mode: hookMode} of reports) {
+      for (const [agent, hook] of Object.entries(agents)) {
+        const suffix = type === communicationHooks ? '-' + hook.event.toLowerCase() : '';
+        const id = (user ? 'user-' : '') + type.id + '-' + agent + suffix;
+        for (const record of hook.trust ?? []) records.push({id, event: hook.event, ...record});
+        const item = entry(id, scope, hook.status, hook.reason, {
+          path: hook.configPath, event: hook.event,
+          repair: user ? '运行 injection plan / apply --user' : '核对仓级配置，缺失时由用户级 Hook 接管',
+          ...(!user && hook.status === 'missing' && {advisory: true}),
+        });
+        let reason = blocked;
+        if (!user && !reason && hook.change !== 'none') {
+          const tracked = await git(directory, ['ls-files', '--', path.relative(directory, hook.configPath)]);
+          if (tracked) reason = '配置由 Git 跟踪，请经 PR 调整';
+          else if (!uninstall && (!hook.installed || hookMode === 'bound-control-root')) {
+            reason = '使用用户级 Hook，保留仓内便携配置';
+          }
         }
+        if (hook.change === 'none' || reason) {
+          results.push(planned(item, 'skip', reason ?? hook.reason));
+          continue;
+        }
+        results.push(planned(item, hook.change, hook.reason, () => {
+          const result = type.apply(mode, directory, {...options, agents: [agent], event: hook.event});
+          return (type === communicationHooks ? result[0] : result).agents[agent];
+        }));
       }
-      if (hook.change === 'none' || reason) {
-        results.push(planned(item, 'skip', reason ?? hook.reason));
-        continue;
-      }
-      results.push(planned(item, hook.change, hook.reason,
-        () => type.apply(mode, directory, {...options, agents: [agent]}).agents[agent]));
     }
   }
+  if (records.length) results.push(codexTrustItem(records, configPath));
   return results;
 }
 
@@ -240,8 +267,13 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
-  items.push(...await sessionHookItems({...context, user: true, blocked: sharedReason}));
-  items.push(...globalFiles(settings, uninstall, sharedReason));
+  const files = globalFiles(settings, uninstall, sharedReason);
+  const launcher = files.find(({item}) => item.id === 'hook-launcher').item;
+  const hookBlocker = !uninstall && ['unknown', 'conflict'].includes(launcher.status)
+    ? '用户级 Hook 启动器不可用：' + launcher.reason : sharedReason;
+  const hooks = await sessionHookItems({...context, user: true, blocked: hookBlocker});
+  // Publish the launcher before the commands that call it; uninstall in reverse order.
+  items.push(...(uninstall ? [...hooks, ...files] : [...files, ...hooks]));
   return {scope: user ? 'user' : 'project',
     ...(project && {repository: project.profile.repository, registration: project.onboardPlan}),
     items, blockers, references};
@@ -257,7 +289,8 @@ function present(plan, action, uninstall) {
   };
   if (action !== 'status') {
     // Changes to remote checks or PR-only governance do not invalidate a local operation.
-    const local = report.items.filter(item => item.scope !== 'remote' && item.id !== 'document-governance');
+    const local = report.items.filter(item => item.scope !== 'remote' &&
+      item.id !== 'document-governance' && item.id !== 'user-codex-hook-trust');
     report.planId = createHash('sha256').update(JSON.stringify([
       report.scope, report.repository, plan.registration, report.intent, report.blockers, local,
     ])).digest('hex');
