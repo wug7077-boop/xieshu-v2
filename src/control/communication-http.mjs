@@ -305,7 +305,7 @@ function requestControl(url, options, body) {
 export function communicationClient(api, { timeout = 15_000, token, session } = {}) {
   const base = normalizeCommunicationApi(api);
   async function call(method, pathname, { body, actor, query, observerReceipt, deadline = timeout } = {}) {
-    const parameters = query && new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined));
+    const parameters = query && new URLSearchParams(Object.entries(query).filter(([, value]) => value != null));
     const search = parameters?.size ? '?' + parameters : '';
     let response;
     try {

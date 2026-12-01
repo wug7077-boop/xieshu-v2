@@ -10,6 +10,7 @@ import test from 'node:test';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
+import { runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationError } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -176,6 +177,82 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
     const runnable = await sample('block');
     t.diagnostic(`两组各 30 次原生 Stop（含 Node 启动）。放行 P95 ${parked.toFixed(1)} ms，阻断 P95 ${runnable.toFixed(1)} ms`);
     assert.ok(Math.max(parked, runnable) < 200, 'Stop P95 应低于 200 ms');
+  }
+});
+
+test('workbench native turns finish and keep the Stop guard active', async t => {
+  for (const {agent, subject} of [
+    {agent: 'codex', subject: {task: 'workbench-native'}},
+    {agent: 'claude', subject: {issue: 7}},
+  ]) {
+    await t.test(agent, async t => {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'communication-workbench-turn-'));
+      const db = openProjectStore(path.join(home, 'registry.sqlite'));
+      const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+      db.put({state: 'active', profile: {repository}});
+      const service = communicationService(db);
+      const {threadId} = service.bind({repository, ...subject, session});
+      if (subject.issue) db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+      const listening = await listenCommunication(service, {port: 0});
+      let journal;
+      t.after(async () => {
+        journal?.close();
+        await listening.close();
+        db.close();
+        await rm(home, {recursive: true, force: true});
+      });
+      const scope = {repository, threadId, api: listening.url, env};
+      const {file} = grantAccess(db, {role: 'agent', session, ...scope});
+      grantAccess(db, {role: 'workbench', ...scope});
+      const workbench = communicationClient(listening.url, {token: machineCredential('workbench', undefined, env).token});
+      const client = communicationClient(listening.url, {session, token: machineCredential('agent', session, env).token});
+      const reads = [];
+      listening.server.prependListener('request', (req, res) => {
+        if (req.url.startsWith('/v1/active-thread')) res.once('finish', () => reads.push([req.url, res.statusCode]));
+      });
+      const hook = (eventName, payload) => runCommunicationHook({agent, eventName, env,
+        payload: {session_id: 'workbench-native', cwd: home, ...payload}});
+      const turns = () => journal.prepare('SELECT native_turn, human, received, stopped FROM native_turns ORDER BY position')
+        .all().map(row => ({...row}));
+      const sequences = [];
+      for (const index of [1, 2, 3]) {
+        const turnId = agent === 'codex' ? 'turn-' + index : null;
+        const identity = turnId ? {turn_id: turnId} : {};
+        const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
+        sequences.push(sequence);
+        const submit = await hook('UserPromptSubmit', {...identity, prompt: '真人输入 ' + index});
+        assert.equal(submit.delivery?.channel, 'workbench');
+        journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
+        const row = {native_turn: turnId, human: 1, received: null, stopped: 0};
+        assert.deepEqual(turns().at(-1), row);
+
+        const stop = await hook('Stop', {...identity, last_assistant_message: '原生回复 ' + index});
+        assert.deepEqual(reads.splice(0), [['/v1/active-thread', 200]], stop.reason);
+        assert.equal(stop.unavailable, undefined);
+        assert.equal(stop.delivery.driveState.state, 'RUNNABLE');
+        assert.deepEqual(turns().at(-1), {...row, stopped: 1});
+        assert.equal(journal.prepare('SELECT count(*) AS count FROM native_overlapping_turns').get().count, 0);
+        if (index < 3) {
+          assert.equal(stop.output.decision, 'block');
+          assert.match(stop.output.reason, new RegExp(`communication ack.*--sequence ${sequence}(?:\\D|$)`));
+          assert.equal(stop.output.systemMessage, undefined);
+        } else {
+          assert.equal(stop.output.decision, undefined);
+          assert.match(stop.output.systemMessage, /已在「任务对话」/);
+        }
+      }
+      assert.equal(turns().length, 3);
+      const {events} = await workbench.view(threadId);
+      assert.deepEqual(events.map(event => event.type), [
+        'message.recorded', 'message.recorded', 'message.recorded', 'agent.stopped',
+      ]);
+      assert.equal(events.at(-1).stoppage.reason, 'block-limit');
+      assert.deepEqual(events.at(-1).stoppage.pending.map(item => item.sequence), sequences);
+
+      // Other callers may pass optional sequence fields explicitly.
+      assert.equal((await client.activeThread({replyTo: null, priorReplyTo: undefined})).stop.entry, 'workbench');
+      assert.deepEqual(reads, [['/v1/active-thread', 200]]);
+    });
   }
 });
 

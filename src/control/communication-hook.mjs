@@ -181,7 +181,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         try { proof = transcriptReply(payload); } catch { /* Still check for actionable work. */ }
         if (proof) turn = journal.fromTranscript(proof);
       }
-      const nativeReply = eventName === 'Stop' && turn?.human && !turn.stopped;
+      const nativeReply = eventName === 'Stop' && turn?.human && !turn.stopped && turn.received != null;
       const {stop} = await client.activeThread(nativeReply ? {replyTo: turn.received, priorReplyTo: turn.requirePriorReply} : {});
       if (!stop) {
         if (turn && !turn.stopped) journal.stopped(turn.turn);
