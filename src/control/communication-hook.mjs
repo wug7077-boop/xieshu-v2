@@ -9,7 +9,6 @@ import { communicationClient } from './communication-http.mjs';
 import { finalText, transcriptReply } from './communication-transcript.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
 import { machineCredential } from './communication-access.mjs';
-import { isConfirmedDeliveryWorker } from './stop-guard-hook.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -168,7 +167,6 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
     if (!credential) return {output:{}};
-    if (stopping && isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
     connected = true;
     let turn;
     if (eventName !== 'SessionStart') {
@@ -188,6 +186,10 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       if (!stop) {
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
+      }
+      if (payload.cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
+        const {isConfirmedDeliveryWorker} = await import('./stop-guard-hook.mjs');
+        if (isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
       }
       if (nativeReply && stop.entry === 'main-agent') {
         const archived = await archiveNativeReply(client, stop, payload, agent, turn, journal, proof).catch(() => null);

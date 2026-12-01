@@ -158,17 +158,24 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
     [{native: 'drive-native', event: 'old-event'}]);
 
   if (process.env.XIESHU_TEST_STOP_P95 === '1') {
-    const durations = [];
-    traffic.length = 0;
-    for (let index = 0; index < 30; index++) {
-      const started = performance.now();
-      assert.deepEqual(await fire(), {});
-      durations.push(performance.now() - started);
+    async function sample(expected) {
+      const durations = [];
+      traffic.length = 0;
+      for (let index = 0; index < 30; index++) {
+        const started = performance.now();
+        const stop = await fire();
+        durations.push(performance.now() - started);
+        assert.equal(stop.decision, expected);
+        if (expected === undefined) assert.deepEqual(stop, {});
+      }
+      assert.deepEqual(traffic, Array(30).fill('GET /v1/active-thread'));
+      return durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1];
     }
-    const p95 = durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1];
-    assert.deepEqual(traffic, Array(30).fill('GET /v1/active-thread'));
-    t.diagnostic(`30 次原生 Stop 入口调用（含 Node 子进程启动），P95 ${p95.toFixed(1)} ms`);
-    assert.ok(p95 < 200, `Stop P95 ${p95.toFixed(1)} ms`);
+    const parked = await sample(undefined);
+    await add('隔离延迟测试待办');
+    const runnable = await sample('block');
+    t.diagnostic(`两组各 30 次原生 Stop（含 Node 启动）。放行 P95 ${parked.toFixed(1)} ms，阻断 P95 ${runnable.toFixed(1)} ms`);
+    assert.ok(Math.max(parked, runnable) < 200, 'Stop P95 应低于 200 ms');
   }
 });
 
