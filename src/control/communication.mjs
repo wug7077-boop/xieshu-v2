@@ -193,7 +193,7 @@ export function communicationService(store, { now = () => new Date().toISOString
     const events = store.communicationEvents(thread.threadId);
     const { requests, lastSequence, pending } = projectCommunication(events, { readSequence: thread.readSequence });
     return { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt,
-      openRequests: openRequestsOf(requests).length, unread: pending.length,
+      openRequests: openRequestsOf(requests).length, unread: pending.filter(event => event.actor.role !== 'control').length,
       ...(reportDelegations(store, thread).length > 0 && {hasWorkerDelegations: true}) };
   }
 

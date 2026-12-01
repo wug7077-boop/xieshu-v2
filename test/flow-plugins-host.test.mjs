@@ -224,7 +224,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.match((await refused.json()).error, /调查详情只提供查询与回读/);
   assert.equal((await review('dispatch', {decisionId})).status, 405);
   assert.deepEqual(await (await review('list', {})).json(), [
-    {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale', threadId: null, dispatch: null},
+    {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale', threadId: null, dispatch: null, findingsCount: 0},
   ]);
   const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
   const settings = {id: 'issue-review', repository: 'acme/demo'};

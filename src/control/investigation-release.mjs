@@ -133,14 +133,19 @@ function approvalState(ctx, decision) {
 const dispatchState = decision => decision.delivery ? 'delivered' : decision.intent ? 'pending-reconciliation' :
   decision.wake ? 'awaiting-session' : null;
 
+function findingsFor(ctx, decisionId) {
+  return (currentTopic(ctx)?.findings ?? []).filter(entry => entry.decisionId === decisionId);
+}
+
 export function listInvestigationApprovals(ctx) {
   return ctx.store.investigationDecisions()
     .filter(({binding}) => binding.repository === ctx.repository)
     .map(decision => {
       const {decisionId, binding, createdAt, decidedAt} = decision;
-      const status = approvalState({...ctx, topic: binding.topic}, decision);
+      const topic = {...ctx, topic: binding.topic};
+      const status = approvalState(topic, decision);
       return {decisionId, topic: binding.topic, objective: binding.scope.objective, status, createdAt, decidedAt,
-        threadId: decision.threadId ?? null, dispatch: dispatchState(decision)};
+        threadId: decision.threadId ?? null, dispatch: dispatchState(decision), findingsCount: findingsFor(topic, decisionId).length};
     });
 }
 
@@ -163,8 +168,7 @@ export async function reviewInvestigation(ctx, decisionId) {
       previewSequence: card?.sequence ?? null, dispatch: dispatchState(current), operationKey: current.intent?.operationKey ?? current.wake?.operationKey,
       receipt: current.receipt, delivery: current.delivery, ...(current.startError && {startError: current.startError}),
       ...(current.wake?.reason && !current.intent && {waitingReason: current.wake.reason}),
-      findings: (currentTopic(ctx)?.findings ?? [])
-        .filter(entry => entry.decisionId === decisionId).map(({path, evidenceLocation, returnToA}) => ({path, evidenceLocation, returnToA}))};
+      findings: findingsFor(ctx, decisionId).map(({path, evidenceLocation, returnToA}) => ({path, evidenceLocation, returnToA}))};
   });
 }
 

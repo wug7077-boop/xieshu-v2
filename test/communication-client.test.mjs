@@ -156,9 +156,10 @@ function askedView(stage, channel) {
 
 test('页面列出已绑定的事项，留言按工作台用户入口记录并出现在时间线上', async () => {
   let recorded;
+  let readSequence = 0;
   const page = await openPage([
     service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1, unread: 1 })),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0 }), channel: 'workbench', requests: [], references: {}, investigations: [],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0, readSequence }), channel: 'workbench', requests: [], references: {}, investigations: [],
       events: recorded ? [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: recorded.text, replyTo: null, references: [] } }] : [] } })],
     [new RegExp(`^api/threads/${THREAD}/messages$`), body => { recorded = body; return { body: { sequence: 1, duplicate: false } }; }],
   ]);
@@ -180,7 +181,12 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.deepEqual(recorded, { operationKey: 'key-1', text: '进展如何？' });
   assert.equal(page.node('message-text').value, '');
   assert.match(page.node('feedback').textContent, /消息已记录/);
-  assert.equal(page.node('timeline').textContent, '用户 · 工作台#1' + new Date(AT).toLocaleString('zh-CN', { hour12: false }) + '进展如何？');
+  assert.match(page.node('timeline').textContent, /用户 · 工作台#1.*进展如何？/s);
+  const messageStatus = () => page.node('event-1').querySelector('.pill')?.textContent;
+  assert.equal(messageStatus(), '待主 Agent 读取');
+  readSequence = 1;
+  await page.tick();
+  assert.equal(messageStatus(), '任务主 Agent 已读');
 });
 
 test('工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答', async () => {
@@ -497,17 +503,18 @@ test('批准一次后，审批卡自动回读等待原因和原 Run 派发回执
   assert.deepEqual(page.calls.filter(call => call.method !== 'GET').map(call => call.body), [{ decisionId: DECISION, revision: REVISION }]);
 });
 
-test('调查详情只回读，等待中的清单和原决定在会话派发后自动更新', async () => {
+test('调查详情只回读，清单沿同一决定更新原派发回执和调查记录', async () => {
   let receipt = { status: 'awaiting-session', waitingReason: '原会话正忙', operationKey: 'wake-investigation' };
+  let findings = [];
   const row = () => ({ decisionId: DECISION, topic: 'recover', objective: preview.investigation.objective,
-    status: 'approved', dispatch: receipt.status, decidedAt: AT, threadId: THREAD });
+    status: 'approved', dispatch: receipt.status, findingsCount: findings.length, decidedAt: AT, threadId: THREAD });
   const page = await openPage([
     [/^api\/repositories$/, () => ({ body: { repositories: ['acme/demo'] } })],
     [/^api\/plugins$/, () => ({ body: { plugins: [{ id: 'workbench-control', enabled: true }] } })],
     [/^api\/investigations\/list$/, () => ({ body: [row()] })],
     [/^api\/investigations\/review$/, () => ({ body: { ...row(), revision: REVISION,
       binding: { ...preview.investigation, agent: 'claude', scope: preview.investigation }, approvalChannel: 'main-agent',
-      waitingReason: receipt.waitingReason, operationKey: receipt.operationKey, delivery: receipt.delivery, findings: [], markdown: '', previewSequence: 1 } })],
+      waitingReason: receipt.waitingReason, operationKey: receipt.operationKey, delivery: receipt.delivery, findings, markdown: '', previewSequence: 1 } })],
   ], { search: '?decision=' + DECISION, investigationDetails: true });
   const readback = page.node('review-receipts');
   assert.match(page.node('review-list').textContent, /已批准等待绑定会话/);
@@ -526,10 +533,30 @@ test('调查详情只回读，等待中的清单和原决定在会话派发后�
   assert.match(readback.textContent, /已派发.*Run run_1 · Task task_1 · Dispatch ctx_1/s);
   assert.doesNotMatch(readback.textContent, /正在等待|原会话正忙/);
   assert.equal(page.context.document.activeElement, selected);
+  findings = [{path: 'findings/retry.md', returnToA: false}];
+  await page.tick();
+  assert.match(page.node('review-list').textContent, /已批准已记录/);
+  assert.match(readback.textContent, /已派发.*Run run_1 · Task task_1 · Dispatch ctx_1.*findings\/retry\.md/s);
   const calls = page.calls.length;
   await page.tick();
   assert.equal(page.calls.length, calls);
   assert.ok(page.calls.every(call => ['api/repositories', 'api/plugins', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
+});
+
+test('工作台管控开启时，未绑定对话的调查只提示去主会话批准', async () => {
+  const row = {decisionId: DECISION, topic: 'recover', objective: preview.investigation.objective,
+    status: 'pending', threadId: null};
+  for (const enabled of [true, false]) {
+    const page = await openPage([
+      [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
+      [/^api\/plugins$/, () => ({body: {plugins: [{id: 'workbench-control', enabled}]}})],
+      [/^api\/investigations\/list$/, () => ({body: [row]})],
+      [/^api\/investigations\/review$/, () => ({body: {...row, revision: REVISION, markdown: '', findings: [],
+        binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'main-agent'}})],
+    ], {search: '?decision=' + DECISION, investigationDetails: true});
+    assert.equal(page.node('review-channel').hidden, enabled);
+    assert.match(page.node('review-receipts').textContent, /请在任务主 Agent 会话确认/);
+  }
 });
 
 test('被拒绝的批准显示控制端给出的原因，失效的预览、管控关闭和未装配详情页时没有批准入口', async () => {

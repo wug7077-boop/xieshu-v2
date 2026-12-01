@@ -113,6 +113,12 @@ test('launch announcement preserves the existing main session and replays once p
   assert.equal(repeated.eventId, first.eventId);
   assert.equal(service.binding(threadId).sessionId, SESSION_A);
   assert.equal(service.view(threadId).events.length, 1);
+  assert.equal(service.threads({session: SESSION_A})[0].unread, 0);
+  const message = service.message(threadId, {operationKey: 'question', text: '请回报进度'}, workbench());
+  assert.equal(service.threads({session: SESSION_A})[0].unread, 1);
+  assert.deepEqual(service.events(threadId, {after: 0}).events.map(event => event.actor.role), ['control', 'user']);
+  service.confirmRead(threadId, message.sequence, agent(SESSION_A));
+  assert.equal(service.threads({session: SESSION_A})[0].unread, 0);
   // 开工接入的工单立即沿全局入口受理，不等定稿确认。
   assert.deepEqual([service.view(threadId).channel, service.view(threadId).entry, service.events(threadId, {after: 0}).entry], ['workbench', 'workbench', 'workbench']);
 });
