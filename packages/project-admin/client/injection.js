@@ -19,9 +19,19 @@ const labels = {
   ci: '项目 CI',
   'dependency-ci': '项目依赖',
   cli: '全局 xieshu 命令',
+  'hook-launcher': '用户级 Hook 启动器',
+  'user-codex-hook-trust': 'Codex 用户级 Hook 授权',
 };
 const protectionSwitches = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
 const agentNames = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const communicationEvents = {
+  sessionstart: '会话开始',
+  userpromptsubmit: '提交用户提示词',
+  stop: '停止响应',
+  sessionend: '会话结束',
+  stopfailure: '停止失败',
+  interrupt: '中断',
+};
 const reasons = {
   'not-installed': '尚未安装',
   'managed-file-differs': '托管文件内容或权限有变化',
@@ -40,11 +50,16 @@ const isRemote = (item) => item.scope === 'remote' || item.id === 'document-gove
 const needsAttention = (item) => !isRemote(item) && !item.advisory && item.status !== 'pass';
 const referenceCount = ({ count }) => count + ' 个受管项目引用';
 
-function itemLabel(item) {
+export function itemLabel(item) {
   const hook = /^(user-)?(clarification|stop)-hook-(claude|codex|antigravity)$/.exec(item.id);
   if (hook) {
     const [, user, kind, agent] = hook;
     return (user ? '' : '仓级兼容 · ') + agentNames[agent] + (kind === 'stop' ? ' Stop Hook' : ' 澄清 Hook');
+  }
+  const communication = /^user-communication-hook-(claude|codex)-([a-z]+)$/.exec(item.id);
+  if (communication) {
+    const [, agent, event] = communication;
+    return agentNames[agent] + ' 任务通信 · ' + (communicationEvents[event] ?? item.event ?? event);
   }
   if (item.id.startsWith('skill-')) return agentNames[item.id.slice(6)] + ' xieshu-flow Skill';
   return labels[item.id] ?? item.id;

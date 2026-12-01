@@ -12,7 +12,23 @@ import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as governancePlugin from '@xieshu-v2/document-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
+import { itemLabel } from '../packages/project-admin/client/injection.js';
 import { openProjectStore } from '../src/control/project-store.mjs';
+
+test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权和通信事件名称', () => {
+  assert.equal(itemLabel({id: 'hook-launcher'}), '用户级 Hook 启动器');
+  assert.equal(itemLabel({id: 'user-codex-hook-trust'}), 'Codex 用户级 Hook 授权');
+  const events = [
+    ['sessionstart', '会话开始'], ['userpromptsubmit', '提交用户提示词'],
+    ['stop', '停止响应'], ['sessionend', '会话结束'],
+  ];
+  for (const [agent, terminalEvent] of [['Claude', ['stopfailure', '停止失败']], ['Codex', ['interrupt', '中断']]]) {
+    for (const [event, label] of [...events, terminalEvent]) {
+      const id = 'user-communication-hook-' + agent.toLowerCase() + '-' + event;
+      assert.equal(itemLabel({id}), agent + ' 任务通信 · ' + label);
+    }
+  }
+});
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/projects/';
