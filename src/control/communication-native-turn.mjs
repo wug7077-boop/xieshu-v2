@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { credentialPath, digest } from './communication-access.mjs';
 import { promptBoundary } from './communication-transcript.mjs';
 import { workerPromptExclusion } from '../domain/clarification-hook.mjs';
+import { STOP_BLOCK_LIMIT } from '../domain/stop-guard-hook.mjs';
 
 // A private lifecycle receipt associates Stop with its actual prompt across hook processes.
 // Store only identity, provenance and the accepted event position, never native prompt contents.
@@ -14,7 +15,9 @@ export function nativeTurnStore(session, env, payload) {
   );
   CREATE TABLE IF NOT EXISTS native_prompt_boundaries(turn TEXT PRIMARY KEY, file TEXT NOT NULL, floor INTEGER NOT NULL, fresh INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS native_overlapping_turns(turn TEXT PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS native_stop_wakes(native TEXT, event TEXT, PRIMARY KEY(native,event))`);
+  CREATE TABLE IF NOT EXISTS native_drive_blocks (
+    native_session TEXT NOT NULL, thread_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(native_session,thread_id)
+  )`);
   const native = typeof payload.session_id === 'string' ? payload.session_id : '';
   const nativeTurn = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id : null;
   const latest = () => db.prepare('SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native);
@@ -52,11 +55,52 @@ export function nativeTurnStore(session, env, payload) {
       return row;
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
+
+  const clearDrive = threadId => db.prepare('DELETE FROM native_drive_blocks WHERE native_session=? AND thread_id=?').run(native, threadId);
+  function stopAttempt(threadId, {driveState, lastSequence, agentStopped}, {reason, turn} = {}) {
+    if (driveState.state !== 'RUNNABLE') {
+      clearDrive(threadId);
+      return {};
+    }
+    if (agentStopped) return {reported: agentStopped.sequence};
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare('SELECT data FROM native_drive_blocks WHERE native_session=? AND thread_id=?').get(native, threadId);
+      let state = row && JSON.parse(row.data);
+      const {fingerprint} = driveState;
+      const pending = driveState.pending.map(item => item.id);
+      const owed = new Set(pending);
+      // Keep an unconfirmed write intact until the server answers on its original key.
+      if (!state || (!state.report && state.pending.some(id => !owed.has(id)))) {
+        state = {key: digest(JSON.stringify([session, native, threadId, fingerprint, lastSequence])),
+          count: 0, seen: [], pending};
+      }
+      const turnKey = nativeTurn ?? turn ?? null;
+      const distinct = !state.seen.includes(fingerprint);
+      // The runtime flag is shared by all Stop hooks. It counts a repeated state only if this hook
+      // previously blocked the same native turn. Duplicate delivery of the original Stop is free.
+      const ownContinuation = payload.stop_hook_active === true && state.count > 0 && state.turn === turnKey;
+      if (reason || (state.count >= STOP_BLOCK_LIMIT && (state.seen.length >= STOP_BLOCK_LIMIT || distinct || ownContinuation))) {
+        state.report ??= {operationKey: 'agent-stop-' + state.key, fingerprint, reason: reason ?? 'block-limit'};
+      } else if (distinct || ownContinuation) {
+        state.count++;
+        if (distinct) state.seen.push(fingerprint);
+      }
+      state.pending = pending;
+      state.turn = turnKey;
+      db.prepare(`INSERT INTO native_drive_blocks VALUES(?,?,?) ON CONFLICT(native_session,thread_id)
+        DO UPDATE SET data=excluded.data`).run(native, threadId, JSON.stringify(state));
+      db.exec('COMMIT');
+      return {block: !state.report, report: state.report};
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   return {
     submitted,
-    claimWake(eventId) {
-      return db.prepare('INSERT OR IGNORE INTO native_stop_wakes VALUES(?,?)').run(native,eventId).changes === 1;
-    },
+    stopAttempt,
+    clearDrive,
     current() {
       if (!native || (payload.turn_id != null && !nativeTurn)) return null;
       if (nativeTurn) {

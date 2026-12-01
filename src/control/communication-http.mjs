@@ -106,6 +106,16 @@ export function createCommunicationServer(service, { delegations, continuation }
         if (!grant.scopes.some(scope => scope.repository === subject.repository && scope.threadId === subject.threadId)) denied();
         return send(200, service.submitDraft(body, actor));
       }
+      if (resource === 'active-thread' && threadId === undefined) {
+        if (!read) throw methodNotAllowed('GET, HEAD');
+        if (grant.role !== 'agent' || entry) denied();
+        onlyQuery(query, ['replyTo', 'priorReplyTo']);
+        const replyTo = query.replyTo === undefined ? undefined : integerQuery(query, 'replyTo', {min: 1});
+        const priorReplyTo = query.priorReplyTo === undefined ? undefined : integerQuery(query, 'priorReplyTo', {min: 1});
+        const stop = service.stopContext(grant.session, {replyTo, priorReplyTo}, actorFor(grant, undefined, 'read'));
+        if (stop && !permits(grant, stop.thread.repository, stop.thread.threadId)) denied();
+        return send(200, {stop});
+      }
       if (resource !== 'threads') throw notFound();
       if (threadId === undefined) {
         if (read) {
@@ -210,8 +220,8 @@ export function createCommunicationServer(service, { delegations, continuation }
         return send(200, await service.investigationApproval(threadId, body, actorFor(grant, entry, 'investigation-approval')));
       }
 
-      // 线程内的写操作：messages、input-requests、read-position 在 sub 结束，answer 与 close 再带请求 ID。
-      const leaf = { messages: 'POST', 'input-requests': 'POST', 'read-position': 'PUT' };
+      // 线程内的写操作，answer 与 close 另带请求 ID。
+      const leaf = { messages: 'POST', 'input-requests': 'POST', 'read-position': 'PUT', pause: 'POST', 'agent-stops': 'POST' };
       const nested = { answer: 'PUT', close: 'POST' };
       let action;
       if (requestId === undefined) {
@@ -223,13 +233,17 @@ export function createCommunicationServer(service, { delegations, continuation }
       }
       const expected = requestId === undefined ? leaf[action] : nested[action];
       if (expected !== method) throw methodNotAllowed(expected);
+      onlyQuery(query, action === 'messages' ? ['drive'] : []);
       const actor = actorFor(grant,entry,action);
       const body = await readJson(req);
       if (action === 'messages') {
+        if (query.drive && (query.drive !== '1' || actor.role !== 'agent')) denied();
         if (actor.role === 'user') await service.refreshMergedDelivery?.(threadId, actor);
-        return send(200, await service.message(threadId, body, actor,
-          {observerReceipt: req.headers['x-xieshu-observer-receipt']}));
+        const result = await service.message(threadId, body, actor, {observerReceipt: req.headers['x-xieshu-observer-receipt']});
+        return send(200, query.drive ? {...result, ...service.drive(threadId, actor)} : result);
       }
+      if (action === 'pause') return send(200, service.pause(threadId, body, actor));
+      if (action === 'agent-stops') return send(200, service.reportStop(threadId, body, actor));
       if (action === 'input-requests') return send(200, await service.request(threadId, body, actor));
       if (action === 'answer') return send(200, await service.answer(threadId, requestId, body, actor));
       if (action === 'close') return send(200, await service.close(threadId, requestId, body, actor));
@@ -276,7 +290,8 @@ export function normalizeCommunicationApi(api) {
 export function communicationClient(api, { timeout = 15_000, token, session } = {}) {
   const base = normalizeCommunicationApi(api);
   async function call(method, pathname, { body, actor, query, observerReceipt, deadline = timeout } = {}) {
-    const search = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined)) : '';
+    const parameters = query && new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined));
+    const search = parameters?.size ? '?' + parameters : '';
     let response;
     try {
       response = await fetch(base + '/v1' + pathname + search, {
@@ -310,6 +325,9 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     view: (id, actor) => call('GET', thread(id), { actor }),
     events: (id, after, actor) =>
       call('GET', thread(id) + '/events', { query: after === undefined ? undefined : { after }, actor }),
+    activeThread: (query = {}) => call('GET', '/active-thread', {query}),
+    pause: (id, body) => call('POST', thread(id) + '/pause', {body}),
+    reportStop: (id, body) => call('POST', thread(id) + '/agent-stops', {body}),
     decision: (id, key) => call('GET', thread(id) + '/decisions', { query: { key } }),
     workerReports: (id, delegation) => call('GET', thread(id) + '/worker-reports', {query: {delegation}}),
     collectWorkerReports: (id, body = {}) => call('POST', thread(id) + '/worker-reports', {body}),
@@ -323,6 +341,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     observerInbox: id => call('GET', thread(id) + '/observer/inbox'),
     resumeObservation: (id, operationKey) => call('POST', thread(id) + '/observer/resume', {body: {operationKey}}),
     message: (id, body, actor, observerReceipt) => call('POST', thread(id) + '/messages', { body, actor, observerReceipt }),
+    archiveNativeReply: (id, body) => call('POST', thread(id) + '/messages', {body, query: {drive: 1}}),
     request: (id, body, actor) => call('POST', thread(id) + '/input-requests', { body, actor }),
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),
     close: (id, requestId, body, actor) => call('POST', thread(id) + `/input-requests/${requestId}/close`, { body, actor }),

@@ -45,6 +45,7 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS communication_grants(digest TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_threads(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
       session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS thread_drive_snapshots(thread_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
@@ -219,6 +220,15 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     putCommunicationThread(thread) {
       db.prepare('INSERT OR REPLACE INTO communication_threads VALUES(?,?,?,?)')
         .run(thread.threadId, repositoryKey(thread.repository), thread.sessionId, JSON.stringify(thread));
+    },
+    threadDriveSnapshot(threadId) {
+      if (readOnly && !hasTable('thread_drive_snapshots')) return null;
+      const row = db.prepare('SELECT data, updated_at FROM thread_drive_snapshots WHERE thread_id=?').get(threadId);
+      return row ? {...decode(row), observedAt: row.updated_at} : null;
+    },
+    putThreadDriveSnapshot(threadId, {observedAt = 0, ...data}) {
+      db.prepare(`INSERT INTO thread_drive_snapshots VALUES(?,?,?) ON CONFLICT(thread_id) DO UPDATE SET
+        data=excluded.data, updated_at=excluded.updated_at`).run(threadId, JSON.stringify(data), observedAt);
     },
     communicationEvent(threadId, sequence) {
       if (readOnly && !hasTable('communication_events')) return null;

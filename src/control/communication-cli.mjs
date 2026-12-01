@@ -32,6 +32,7 @@ const usage = `沟通事件
   npm run project -- communication read <owner/repo> (--issue <编号> | --task <任务 ID>)
   npm run project -- communication message <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <文本> | --text -)
                                  [--reply-to <事件序号>] [--reference <种类:ID>]...
+  npm run project -- communication pause <owner/repo> (--issue <编号> | --task ID) --reason <阻塞原因>
   npm run project -- communication ask <owner/repo> (--issue <编号> | --task <任务 ID>) (--question <文本> | --question -)
                                  [--kind clarification|choice] [--option <选项>]... [--target <种类:ID>] [--decision-key <决定键>]
   npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
@@ -173,10 +174,16 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   }
 
   if (['install-hooks','uninstall-hooks'].includes(action)) {
-    const results = ['SessionStart','UserPromptSubmit','Stop'].map(event => manageSessionHooks(
+    const hooks = [
+      ...['SessionStart', 'UserPromptSubmit', 'Stop'].map(event => ({event, agents: ['claude', 'codex']})),
+      {event: 'SessionEnd', agents: ['claude', 'codex'], timeout: 3},
+      {event: 'Interrupt', agents: ['codex'], timeout: 3},
+      {event: 'StopFailure', agents: ['claude'], timeout: 3},
+    ];
+    const results = hooks.map(({event, agents, timeout}) => manageSessionHooks(
       action === 'install-hooks' ? 'install' : 'uninstall',repository,{
-        controlRoot:fileURLToPath(new URL('../../',import.meta.url)),agents:['claude','codex'],
-        definition:{tag:'xieshu-communication-' + event.toLowerCase(), event, script:'bin/communication-hook.mjs'}
+        controlRoot:fileURLToPath(new URL('../../',import.meta.url)), agents,
+        definition:{tag:'xieshu-communication-' + event.toLowerCase(), event, timeout, script:'bin/communication-hook.mjs'}
       }));
     if (results.some(r => Object.values(r.agents).some(a => ['unknown','conflict','disabled'].includes(a.status)))) {
       throw Error('Hook 装配失败：' + JSON.stringify(results));
@@ -286,6 +293,9 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
       return delivery;
     }
     case 'ack': return client.confirmRead(threadId,integer(values.sequence,'已读序号'),agent());
+    case 'pause':
+      agent();
+      return client.pause(threadId, {operationKey: operationKey(), reason: await textOf(values.reason, '--reason', '阻塞原因')});
     case 'message':
     case 'deliver':
       return client.message(threadId, {

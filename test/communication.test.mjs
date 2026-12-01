@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -16,6 +17,7 @@ import {
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { machineCredential } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
+import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -45,6 +47,23 @@ async function fixture(t) {
     finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
   return { service, store, filename, finalized, channel: enabled => setFlowPluginEnabled('workbench-control', enabled, { filename }) };
 }
+
+test('readonly threads tolerate legacy registries and project confirmed independent merges without Temporal', async t => {
+  const {service, filename} = await fixture(t);
+  const {threadId} = service.bind({repository: REPO, task: 'independent', session: SESSION_A});
+  const legacy = new DatabaseSync(filename);
+  legacy.exec('DROP TABLE thread_drive_snapshots');
+  legacy.close();
+  const readOnly = openProjectStore(filename, {readOnly: true});
+  t.after(() => readOnly.close());
+  const reader = communicationService(readOnly);
+  assert.equal(reader.events(threadId).driveState.waiting.kind, 'idle');
+  const result = {phase: 'merged', pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)};
+  recordDriveTerminal(filename, {repository: REPO, threadId}, result);
+  assert.equal(reader.events(threadId).driveState.state, 'TERMINAL');
+  assert.equal(reader.view(threadId).thread.mergedDelivery.mergeSha, result.mergeSha);
+  assert.equal(reader.threads({session: SESSION_A})[0].driveState.phase, 'merged');
+});
 
 function approval(decisionId, revision) {
   return { decisionId, repository: REPO, issue: 7, revision: revision.repeat(64), card: { title: decisionId },

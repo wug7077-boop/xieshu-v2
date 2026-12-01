@@ -202,6 +202,12 @@ try {
   assert.equal((await enroll(work, regulate)).status, 'registered');
   assert.equal((await enroll(work, regulate)).registration.intakeRunId, work.registration.runId);
   await assert.rejects(() => work.agent.changeContinuation(work.id, 'mode', { mode: 'closed' }), { status: 403 });
+  const drive = async task => (await task.agent.events(task.id)).driveState;
+  const stop = (task, options = {}) => runCommunicationHook({agent: 'codex', eventName: 'Stop',
+    env: { ...credentialEnv, ORCA_AGENT_SESSION_ID: task.session.id }, payload: {session_id: 'isolated-native', ...options}});
+  await until('任务对话等待交付 Worker', async () => (await drive(work)).phase === 'discovering-candidate');
+  assert.equal((await drive(work)).state, 'WAITING_EXTERNAL');
+  assert.deepEqual((await stop(work)).output, {});
 
   work.session.state = 'idle';
   candidate = first;
@@ -212,9 +218,14 @@ try {
   assert.equal(beforePublication.sha, first);
   assert.equal(beforePublication.reportId, 'report-' + first);
   assert.equal(beforePublication.pr, null);
+  await until('任务对话等待独立审查', async () => (await drive(work)).phase === 'awaiting-review');
+  assert.match((await drive(work)).reason, /独立 Claude 审查/);
+  assert.deepEqual((await stop(work)).output, {});
   preReview = false;
   await waitFor(work, '原候选 CI 尚未结束',
     status => status.items.some(item => item.evidence.sha === first && item.reason?.includes('CI')));
+  await until('任务对话等待 CI', async () => (await drive(work)).phase === 'checking-ci');
+  assert.deepEqual((await stop(work)).output, {});
   assert.deepEqual(sends, []);
   assert.equal(writes.length, 0);
 
@@ -229,6 +240,7 @@ try {
     assert.deepEqual(claims.map(result => result.status).sort(), ['already-claimed', 'claimed']);
     const { operationKey, answerSequence } = claims[0].claim;
     assert.equal(operationKey, claims[1].claim.operationKey);
+    assert.equal((await drive(task)).pending.find(pending => pending.itemId === item.id)?.claim?.operationKey, operationKey);
     if (answerSequence) await task.agent.confirmRead(task.id, answerSequence, task.actor);
     const body = { operationKey, text, ...(answerSequence && { replyTo: answerSequence }) };
     const business = await task.agent.message(task.id, body, task.actor);
@@ -236,6 +248,7 @@ try {
     const finish = { id: item.id, operationKey, sequence: business.sequence, outcome };
     const settled = await task.agent.changeContinuation(task.id, 'result', finish);
     assert.equal(settled.status, 'settled');
+    assert.equal((await drive(task)).pending.some(pending => pending.itemId === item.id), false);
     if (!expectClosure) assert.deepEqual(await task.agent.changeContinuation(task.id, 'result', finish), settled);
     return settled.result;
   };
@@ -268,9 +281,9 @@ try {
   check = 'passed';
   const answered = await answer(work, request, 'operator-reply', '核对原候选');
   assert.equal((await answer(work, request, 'operator-reply', '核对原候选')).sequence, answered.sequence);
-  const hook = await runCommunicationHook({ agent: 'codex', eventName: 'Stop',
-    env: { ...credentialEnv, ORCA_AGENT_SESSION_ID: work.session.id }, payload: { session_id: 'isolated-native' } });
-  assert.deepEqual(hook.output, {});
+  const hook = await stop(work);
+  assert.equal(hook.output.decision, 'block');
+  assert.match(hook.output.reason, new RegExp(`communication ack.*--sequence ${answered.sequence}(?:\\D|$)`));
   assert.equal(hook.delivery.continuationManaged, true);
   assert.equal(hook.delivery.pending.some(event => event.sequence === answered.sequence), true);
   await waitFor(work, '回执及 CI 存在但原会话不可达', current =>
@@ -301,6 +314,8 @@ try {
   assert.equal(replyItem.evidence.answer.sequence, answered.sequence);
   await settlement(work, candidateItem, { outcome: 'blocked', text: '候选验收在隔离复演中确认具体旧版本反例，保持待人工批准' });
   await settlement(work, replyItem);
+  assert.match((await drive(work)).reason, /人工合并批准/);
+  assert.deepEqual((await stop(work)).output, {});
   work.session.mailVisible = true;
   work.session.state = 'idle';
   const recovered = await waitFor(work, '原唤醒对账完成', current => current.wakes[0]?.status === 'settled');
@@ -415,6 +430,8 @@ try {
   summary.rejectedCandidate = reduceStatus(final);
 
   summary.counts = { wakes: sends.length, mergeWrites: writes.length, unexpectedWrites: 0 };
+  summary.mainAgentStop = {continuationManaged: hook.delivery.continuationManaged, sequence: answered.sequence,
+    decision: hook.output.decision, intakeRunId: work.registration.runId, childRunId};
   if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(summary, null, 2) + '\n');
   console.log(JSON.stringify({ status: 'passed', ...summary.counts }));
 } finally {

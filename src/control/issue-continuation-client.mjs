@@ -1,6 +1,7 @@
 import { Client, Connection } from '@temporalio/client';
 import { communicationError, onlyFields, validateOperationKey } from '../domain/communication.mjs';
 import { normalizeContinuationPlan } from '../domain/issue-continuation-plan.mjs';
+import { recordDriveContinuation } from './communication-drive.mjs';
 
 async function onIntake(reservation, binding, action, body, actor) {
   const connection = await Connection.connect({ address: reservation.address, connectTimeout: '3s' });
@@ -66,7 +67,9 @@ export function issueContinuationClient(store, { open = onIntake } = {}) {
       throw communicationError(409, 'continuation-not-registered', '本事项缺少原普通工单或父单协调登记');
     }
     try {
-      return await open(reservation, binding, action, body, actor);
+      const response = await open(reservation, binding, action, body, actor);
+      if (action !== 'read') recordDriveContinuation(store, binding, action, body, response);
+      return response;
     } catch (error) {
       if (error.status !== undefined) throw error;
       throw communicationError(503, 'continuation-run-unavailable', '原登记 Run 暂不可达，请按同一续办操作回读');

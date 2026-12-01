@@ -189,6 +189,38 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(messageStatus(), '任务主 Agent 已读');
 });
 
+test('任务对话高亮异常停止，展示待办与恢复后的消息和当前状态', async () => {
+  let driveState = {state: 'RUNNABLE', reason: '有待办'};
+  let agentStopped = {sequence: 1, reason: 'block-limit', at: AT};
+  const events = [{type: 'agent.stopped', sequence: 1, at: AT, actor: {role: 'control'},
+    stoppage: {phase: 'checking-ci', reason: 'block-limit', pending: [{reason: '处理用户留言 #7'}], lastSummary: '前一轮已经回报'}}];
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})),
+    [/^api\/threads\?/, () => ({body: {threads: [thread({agentStopped})]}})],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread({lastSequence: events.length}), channel: 'workbench',
+      requests: [], references: {}, investigations: [], events, driveState, agentStopped}})],
+  ]);
+  const item = () => page.node('thread-list').querySelectorAll('button')[0];
+  assert.match(item().className, /has-stopped-agent/);
+  await item().fire('click');
+  await page.settle();
+  assert.match(page.node('thread-drive').textContent, /异常已停止.*连续阻断达到上限/);
+  assert.match(page.node('timeline').textContent, /主 Agent 异常已停止.*checking-ci.*处理用户留言 #7.*前一轮已经回报/);
+  assert.equal(page.node('thread-drive').querySelector('a').href, '#event-1');
+
+  agentStopped = null;
+  driveState = {state: 'WAITING_HUMAN', reason: '环境等用户确认'};
+  events.push({type: 'agent.paused', sequence: 2, at: AT, actor: agent, pause: {reason: driveState.reason}});
+  await page.tick();
+  assert.doesNotMatch(item().className, /has-stopped-agent/);
+  assert.match(page.node('thread-drive').textContent, /待用户交接.*环境等用户确认/);
+  assert.match(page.node('timeline').textContent, /异常已停止.*主 Agent 申报阻塞环境等用户确认/);
+
+  driveState = {state: 'WAITING_EXTERNAL', reason: '等待当前候选的 CI'};
+  await page.tick();
+  assert.match(page.node('thread-drive').textContent, /等待外部.*等待当前候选的 CI/);
+});
+
 test('工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答', async () => {
   const sha = 'a'.repeat(40);
   const events = ['done', 'checkpoint'].map((state, index) => ({sequence: index + 1, type: 'worker.reported', at: AT,

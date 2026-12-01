@@ -185,6 +185,10 @@ test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with
   assert.deepEqual(before.requests, []);
   const a = before.events[0].sequence;
   await main.confirmRead(id, before.thread.lastSequence);
+  const stopped = await runCommunicationHook({agent: 'codex', eventName: 'Stop', env: hookEnv,
+    payload: {session_id: 'native-main', turn_id: 'native-report'}});
+  assert.equal(stopped.output.decision, 'block');
+  assert.match(stopped.output.reason, new RegExp(`communication receive-report.*--sequence ${a}`));
   assert.equal((await main.workerReports(id, A.operationId)).reports[0].received, null);
   await assert.rejects(user.receiveWorkerReport(id, a, {note: '工作台用户不能核收'}), {status: 403});
   const received = await main.receiveWorkerReport(id, a, {note: '已核 A 的 SHA，B 继续验证'});

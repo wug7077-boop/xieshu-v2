@@ -143,7 +143,8 @@ function readAgent(action, target, agent, options) {
         Object.assign(row, row.installed
           ? { change: 'update', reason: '修复现有协枢 Hook' }
           : { change: 'install', reason: '安装缺失的协枢 Hook' });
-        return { row, current, configRoot, next: nextConfig(current.config, entries, definition, { type: 'command', command, timeout: 10 }) };
+        return { row, current, configRoot, next: nextConfig(current.config, entries, definition,
+          { type: 'command', command, timeout: definition.timeout ?? 10 }) };
       }
     }
     return { row };

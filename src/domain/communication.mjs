@@ -1,12 +1,13 @@
 import { createClarificationDraft } from './clarification-draft.mjs';
 import { issueTaskId } from './issue-task.mjs';
 import { isValidRepository } from './project.mjs';
+import { AGENT_STOP_REASONS } from './main-agent-drive.mjs';
 
 export const COMMUNICATION_SCHEMA_VERSION = 1;
 // 调查事件沿同一决定串在任务对话里：一张审批卡，其后是控制端追加的批准、派发与结果回执。
 export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
   'input.closed', 'worker.reported', 'worker.received', 'investigation.previewed', 'investigation.approved',
-  'investigation.dispatched', 'investigation.recorded']);
+  'investigation.dispatched', 'investigation.recorded', 'agent.paused', 'agent.stopped']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
 // 总开关选定的用户入口：工作台或主 Agent 会话。
@@ -233,6 +234,19 @@ export function normalizeClosure(input) {
   return closure;
 }
 
+export function normalizeAgentPause(input) {
+  onlyFields(input, ['operationKey', 'reason'], '主 Agent 阻塞申报');
+  return {reason: text(input.reason, '阻塞原因')};
+}
+
+export function normalizeAgentStop(input) {
+  const {fingerprint, reason} = onlyFields(input, ['operationKey', 'fingerprint', 'reason'], '主 Agent 停止报告');
+  if (!AGENT_STOP_REASONS.includes(reason) || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+    throw communicationError(400, 'invalid-agent-stop', '停止报告须带当前推进状态指纹与停止原因');
+  }
+  return {fingerprint, reason};
+}
+
 function answerText(answer) {
   return answer.type === 'choice' ? `选择「${answer.option}」` : answer.text;
 }
@@ -274,7 +288,8 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
   return {
     requests,
     lastSequence,
-    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' && !receivedReports.has(event.sequence)),
+    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' &&
+      event.type !== 'agent.stopped' && !receivedReports.has(event.sequence)),
   };
 }
 

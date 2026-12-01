@@ -384,6 +384,27 @@ npm run project -- communication continuation owner/repo --issue 81 --role opera
 
 操作端可用 `continuation-mode --mode paused|active|closed` 办理暂停、恢复、结项。会话不可达时保留原绑定，恢复可核对的同一 Orca 会话后继续观察。Worker 重启时沿原命令、项目登记库和 Temporal 地址恢复。投递回执不明时保持原唤醒键供核对，原会话恢复后可沿该待办人工认领。工作台关闭时，已保存的答复仍由 Worker 处理。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
 
+## 主 Agent 停靠与异常报告
+
+开工后的原主会话在 Stop 时回读本地推进态。有待办时，本轮继续并看到事件序号、待办 ID 和办理命令。例如用 `communication ack` 确认实际回读、用 `receive-report` 核收原报告、用 `continuation-claim` 领办，或沿原认领键登记结果。已有续办登记的线程也执行这一检查。等用户答复、审批、定稿、合并批准，或等 Worker、独立审查、调查、CI 时，会话可以停靠。空闲和已结束的事项也会放行。
+
+原主会话确实需要用户解除阻塞时，可以用绑定的事项发出申报。阻塞原因会出现在任务对话和线程头部。用户下一次留言或答复后自动恢复推进。操作员另用 `continuation-mode` 控制原 Run 的异步续办。
+
+```sh
+npm run project -- communication pause owner/repo --issue 81 --reason '等待用户提供验收环境'
+npm run project -- communication show owner/repo --issue 81 --after 0
+```
+
+两次不同待办指纹被阻断后，若第三次 Stop 仍有待办，退出前会在 4330 保存一条异常停止报告。同一回合由本 Hook 拉起且持续无推进时也有两次阻断的上限。运行时发来的 SessionEnd、Interrupt 或 StopFailure 若仍有待办，会直接保存报告。工作台的异常卡会保留未办项、阶段、停止原因和最近已回传摘要。处理原待办或申报阻塞后，历史卡仍可回读，线程显示当前状态。停止报告按原操作键核对回执。原生运行时未发出任何钩子事件时，Hook 缺少当时的退出证据。
+
+| 旧机制 | 处置 |
+| --- | --- |
+| 续办登记后 Stop 让位（#117 AC5） | 已删除。`continuationManaged` 供接手时回读指引，Stop 由推进态守门。 |
+| `native_stop_wakes` 和 `claimWake(eventId)` | 新安装只创建推进阻断表，已删除旧表的创建和写入。旧 SQLite 库原表原样保留，可以直接升级。 |
+| `delivery.pending.at(-1)` 与 `crossEntry` 的 Stop 文案 | 已删除。纠偏命令由推进态的待办类型、序号和原业务键生成。 |
+
+安装或更新 Hook 用 `communication install-hooks <工作树>`。可在独立登记库中通过 `test/communication-http.test.mjs` 回读实际 Stop、暂停和异常回执，观察任务对话页的头部与时间线，另用 `test/integration/issue-continuation.mjs` 从固定工单 Run 启动原 Worker 核对续办。 [控制端与状态投影](../reference/architecture.md#主-agent-的合法交接点)
+
 ## 观察者核对
 
 在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex 或 Claude 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `communication serve` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。
@@ -451,7 +472,9 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
 | 线程全貌 | `GET /threads/{thread}`。`channel` 是全局管控，`entry` 是本事项入口；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
-| 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回 `channel` 与 `entry` |
+| 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口和 `driveState` |
+| 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
+| 申报与汇报停止 | 原主会话用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`，控制端按当前投影写入报告 |
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
 | 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>`，同时返回 `channel` 与 `entry` |
