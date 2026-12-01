@@ -276,7 +276,7 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   await assert.rejects(f.approve({...proposal, revision: '0'.repeat(64)}), {status: 409, code: 'investigation-preview-changed'});
   const [pending] = await f.review('list');
   assert.deepEqual(pending, {decisionId, topic: 'recover', objective: draft.investigation.objective,
-    status: 'pending', createdAt: pending.createdAt, decidedAt: undefined, threadId: f.threadId, dispatch: null});
+    status: 'pending', createdAt: pending.createdAt, decidedAt: undefined, threadId: f.threadId, dispatch: null, findingsCount: 0});
   assert.ok(Date.parse(pending.createdAt));
   assert.deepEqual(await f.review('review', {decisionId}), {
     decisionId, revision, binding: proposal.binding, markdown: proposal.markdown, status: 'pending',
@@ -766,6 +766,7 @@ test('#122 AC1,2 approval wakes the bound session, which dispatches in the origi
   const {reason, recovery, ...recorded} = dispatch.investigationDispatch;
   assert.deepEqual(recorded, {decisionId: p.decisionId, revision: p.revision, topic: 'recover', previewSequence: 1,
     status: 'delivered', operationKey: result.dispatch.operationKey, receipt: delivered.receipt, delivery: delivered.delivery});
+  assert.equal((await f.review('list')).find(row => row.decisionId === p.decisionId).findingsCount, 0);
 
   // 调查结果沿原决定记进同一条对话并回到原审批卡；「调查详情」能回读批准与派发回执。
   const record = await f.call('record', {baseline: {decisionId: p.decisionId, dispatchId: f.native.dispatchId, reportedSha: f.head},
@@ -784,6 +785,8 @@ test('#122 AC1,2 approval wakes the bound session, which dispatches in the origi
     source: {type: 'operator-workbench'}, decidedAt: result.decidedAt, threadId: f.threadId, previewSequence: 1,
     dispatch: 'delivered', operationKey: result.dispatch.operationKey, delivery: delivered.delivery,
     findings: [{path: record.path, evidenceLocation: 'git show HEAD:code', returnToA: false}]});
+  const row = (await f.review('list')).find(item => item.decisionId === p.decisionId);
+  assert.deepEqual([row.dispatch, row.findingsCount], ['delivered', 1]);
 
   // 后续问题沿同一决定关联到原审批卡，用户在同一条对话里直接答复。
   const store = openProjectStore(f.filename);

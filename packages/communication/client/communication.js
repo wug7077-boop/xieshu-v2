@@ -300,7 +300,7 @@ function deliveryLink({kind, url}) {
   return link;
 }
 
-function renderEvent(event, requests, references, latestDraftSequence) {
+function renderEvent(event, requests, references, latestDraftSequence, readSequence) {
   const internal = event.type === 'worker.reported' || event.type === 'worker.received' || event.type === 'investigation.dispatched';
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
@@ -333,6 +333,11 @@ function renderEvent(event, requests, references, latestDraftSequence) {
   } else if (event.type === 'worker.received') {
     item.append(note([pointer(event.reception.reportSequence, '核收报告')]), element('p', 'text', event.reception.note));
   } else if (event.type === 'message.recorded') {
+    if (event.actor.role === 'user') {
+      const read = event.sequence <= readSequence;
+      head.append(element('span', 'pill ' + (read ? 'stage-read' : 'stage-saved'),
+        read ? stages.read : '待主 Agent 读取'));
+    }
     if (event.message.delivery) item.append(element('h3', 'delivery-title', '交付结果'));
     item.append(element('p', 'text', event.message.text));
     // 没有回复对象也没有引用的普通消息下面不留说明行。
@@ -426,7 +431,7 @@ function renderThread() {
     drafts.set(form.dataset.request, form.querySelector('textarea')?.value ?? form.querySelector('input:checked')?.value ?? '');
   }
   const latestDraft = events.findLast(event => event.type === 'draft.submitted');
-  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence)));
+  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence)));
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     const draft = drafts.get(form.dataset.request) ?? '';
     const textarea = form.querySelector('textarea');

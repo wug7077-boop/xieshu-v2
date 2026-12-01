@@ -74,7 +74,7 @@ function renderList() {
     row.insertCell().textContent = preview.objective;
     row.insertCell().textContent = preview.topic;
     row.insertCell().append(rowStatus(preview.status));
-    row.insertCell().textContent = preview.dispatch ? dispatchLabels[preview.dispatch] ?? preview.dispatch : '未派发';
+    row.insertCell().textContent = preview.findingsCount > 0 ? '已记录' : dispatchLabels[preview.dispatch] ?? preview.dispatch ?? '未派发';
     const date = preview.decidedAt ?? preview.createdAt;
     row.insertCell().textContent = date ? timeOf(date) : '—';
     const button = document.createElement('button');
@@ -138,7 +138,6 @@ function renderPreview(preview) {
     ['调查结果', findings.length ? findings.map(finding => finding.path + (finding.returnToA ? '（边界有变，回到 A）' : '')).join('\n') : '尚无记录'],
   ]);
   byId('review-draft').textContent = markdown;
-  channelNotice.hidden = status !== 'pending' || approvalChannel === 'workbench';
   // 历史决定仍可回读；只有关联了任务对话的决定能回到原审批事件。
   conversation.hidden = !threadId;
   conversation.href = threadId ? conversationUrl(repository, threadId, previewSequence) : '#';
@@ -160,7 +159,7 @@ async function openPreview(decisionId) {
     if (attempt !== opening) return;
     current = preview;
     const row = previews.find(item => item.decisionId === decisionId);
-    if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch});
+    if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch, findingsCount: preview.findings.length});
     renderList();
     renderPreview(preview);
     title.focus();
@@ -180,10 +179,11 @@ function updateQueue(rows) {
   renderList();
 }
 
-async function refreshDispatch() {
+async function refreshProgress() {
   const selected = current;
   if (document.visibilityState !== 'visible' || refresh.disabled || polling) return;
-  if (selected?.dispatch !== 'awaiting-session' &&
+  const awaitingFindings = selected?.dispatch === 'delivered' && selected.findings.length === 0;
+  if (!awaitingFindings && selected?.dispatch !== 'awaiting-session' &&
       !previews.some(row => row.status === 'pending' || row.dispatch === 'awaiting-session')) return;
   const attempt = loading;
   polling = true;
@@ -193,7 +193,8 @@ async function refreshDispatch() {
     updateQueue(rows);
     const row = selected && rows.find(item => item.decisionId === selected.decisionId);
     if (!row || selected !== current) return;
-    if (row.status === selected.status && row.dispatch === selected.dispatch && row.dispatch !== 'awaiting-session') return;
+    if (row.status === selected.status && row.dispatch === selected.dispatch && row.dispatch !== 'awaiting-session' &&
+        (row.findingsCount ?? 0) === selected.findings.length) return;
     const preview = await request('review', repository, {decisionId: row.decisionId});
     if (selected !== current) return;
     current = preview;
@@ -220,7 +221,7 @@ async function loadQueue() {
       fetch('api/plugins').then(checkedJson),
     ]);
     if (attempt !== loading) return;
-    channelNotice.hidden = settings.plugins.some(plugin => plugin.id === 'workbench-control' && plugin.enabled);
+    channelNotice.hidden = settings.plugins.find(plugin => plugin.id === 'workbench-control')?.enabled !== false;
     updateQueue(result);
     showFeedback();
     const target = decisionToOpen && previews.find(item => item.decisionId === decisionToOpen);
@@ -248,8 +249,8 @@ repositoryPicker.addEventListener('change', () => {
   loadQueue();
 });
 refresh.addEventListener('click', loadQueue);
-document.addEventListener('visibilitychange', refreshDispatch);
-setInterval(refreshDispatch, 3000);
+document.addEventListener('visibilitychange', refreshProgress);
+setInterval(refreshProgress, 3000);
 document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
   filter = button.dataset.filter;
   clearPreview();
