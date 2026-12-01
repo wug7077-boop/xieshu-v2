@@ -164,14 +164,17 @@ try {
   const work = await setup(81);
   let candidate, check = 'pending', preReview = true;
   const writes = [];
+  const review = sha => ({sha, selectedSha: sha, operationId: 'continuation-review', required: true, enabled: true,
+    status: preReview ? 'awaiting-review' : 'completed', reason: preReview ? 'missing-conclusion' : null});
   // 空闲观察在 Activity 内进行；这里用短等待模拟，随后的一次性读取仍由下面的替身给出。
   const idle = async () => { await delay(150); return false; };
   const deliveryWorker = await Worker.create({ connection: native, taskQueue: 'xieshu-v2-' + work.id, workflowBundle: deliveryBundle,
     activities: {
-      watchCandidate: idle, watchCandidateCheck: idle, watchIssueReview: idle,
+      watchCandidate: idle, watchCandidateCheck: idle, watchIssueReview: idle, watchPrePublishReview: idle,
       readCandidate: async (_input, previous) => candidate && candidate !== previous ? {
-        sha: candidate, reportId: 'report-' + candidate, ...(preReview && { review: { status: 'awaiting-review' } }),
+        sha: candidate, reportId: 'report-' + candidate, ...(preReview && {review: review(candidate)}),
       } : null,
+      readPrePublishReview: async (_input, sha) => ({head: candidate, review: review(sha)}),
       pushInitialCandidate: async (_input, sha) => ({ head: sha }),
       publishCandidate: async (_input, sha) => ({ pr, head: sha }),
       inspectCandidate: async (_input, _pr, sha) => ({ status: check, head: sha, checkUrl: 'https://example.test/ci/' + sha }),

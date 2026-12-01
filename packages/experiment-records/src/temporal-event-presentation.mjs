@@ -61,7 +61,9 @@ function activityResult(fields, recheck, readResult) {
       if (fields.candidateSha) return present('已取得', '取得候选', SESSION);
       if (readResult) return present('等待中', '本次读取未取得新候选', SESSION);
       break;
+    case 'readPrePublishReview':
     case 'readIssueReview':
+      if (fields.head && fields.head !== fields.reviewSha) return present('已过期', '本地 HEAD 已变化，重新发现候选', SESSION);
       if (fields.reviewStatus === 'completed') return present('已完成', '核对到该候选的独立审查回执', SESSION);
       break;
     case 'pushInitialCandidate':

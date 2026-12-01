@@ -91,6 +91,29 @@ function adapterObservations() {
 
 const environment = { mode: 'local-mock', domain: 'fixture', engine: 'Temporal' };
 
+test('pre-publish review reads and watches belong to the appropriate report layers', () => {
+  const candidate = sha('a');
+  const snapshot = {head: candidate, review: {sha: candidate, status: 'completed'}};
+  const events = [];
+  activity(events, {scheduled: 1, started: 2, completed: 3, name: 'readPrePublishReview',
+    input: payloadArgs({}, candidate), result: snapshot});
+  activity(events, {scheduled: 4, started: 5, completed: 6, name: 'watchPrePublishReview',
+    input: payloadArgs({}, candidate, snapshot), result: true});
+  const {rows} = projectLayerTrace({history: {events}, environment});
+  assert.deepEqual(rows.map(({layer, title}) => [layer, title]), [
+    ['engine', '核对发布前审查与 HEAD已调度'],
+    ['engine', '核对发布前审查与 HEAD已启动'],
+    ['domain', '核对发布前审查与 HEAD结果'],
+    ['engine', '观察发布前审查与 HEAD已调度'],
+    ['engine', '观察发布前审查与 HEAD已启动'],
+    ['pattern', '观察发布前审查与 HEAD结果'],
+  ]);
+  assert.equal(rows[2].input.candidateSha, candidate);
+  assert.deepEqual(rows[2].output, {head: candidate, headMatches: true, status: 'completed'});
+  assert.equal(rows[5].input.candidateSha, candidate);
+  assert.deepEqual(rows[5].output, {recheck: true});
+});
+
 test('projects every Temporal event in numeric order with linked business facts and technical task rows', () => {
   const history = historyFixture();
   const trace = projectLayerTrace({ history, state: { phase: 'merged' }, environment, scenario: 'PRIVATE-SCENARIO' });

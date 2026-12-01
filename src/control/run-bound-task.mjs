@@ -6,6 +6,7 @@ import { NativeConnection, Worker } from '@temporalio/worker';
 import { ApplicationFailure } from '@temporalio/activity';
 
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
+import { command } from '../agents/native-orca.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 import { projectDigest } from '../domain/project.mjs';
 import { taskApprovalFile } from '../domain/issue-task.mjs';
@@ -50,9 +51,10 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     const github = await import('../github/activities.mjs');
     const reviewStore = childRunId && managed && intakeRunId ? await projectStorePath() : null;
     const intake = reviewStore && automaticReview ? client.workflow.getHandle(id + '-intake', intakeRunId) : null;
-    const readIssueReview = (task, sha) => reviewStore
-      ? readRequiredIssueReview(task, sha, {filename: reviewStore, runId: intakeRunId})
+    const readReview = (task, sha, automatic = false) => reviewStore
+      ? readRequiredIssueReview(task, sha, {filename: reviewStore, runId: intakeRunId, automatic})
       : null;
+    const readIssueReview = (task, sha) => readReview(task, sha);
     const readCandidate = (task, previousSha) => reviewStore
       ? readIssueCandidate(task, previousSha, {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId,
         automatic: Boolean(intake)})
@@ -70,9 +72,17 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
         return current;
       }, prior, {intervalMs: CANDIDATE_INTERVAL_MS, ...(watchingReview && !review.assigned && {sliceMs: 15_000})});
     }
+    async function readPrePublishReview(task, sha) {
+      const head = (await command('git', ['rev-parse', 'HEAD'], tree.path)).trim();
+      if (head !== sha) return {head, review: null};
+      const review = readReview(task, sha, Boolean(intake));
+      const mailReady = review?.automatic && review.enabled && review.status === 'awaiting-review' &&
+        review.assigned && await hasDeliveryReviewMail(reviewStore, task.workflowId, review.operationId);
+      return {head, review, ...(mailReady && {mailReady: true})};
+    }
     const worker = await Worker.create({connection:native,taskQueue:queue,
       workflowsPath:path.resolve(here,'../engine/auto-workflow.ts'),activities:{
-        ...github, ...orca, readIssueReview,
+        ...github, ...orca, readIssueReview, readPrePublishReview,
         // 空闲等待在 Activity 内观察同一组读取；读到的值仍由随后的一次性读取交给 Workflow。
         watchCandidate,
         watchCandidateCheck: (task, pr, sha, prior) => watchForChange(() => github.inspectCandidate(task, pr, sha), prior,
@@ -81,6 +91,9 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
           watchForChange(() => github.inspectVerificationRerun(task, pr, sha, verification), prior, {intervalMs: CHECK_INTERVAL_MS}),
         watchIssueReview: (task, sha, prior) => watchForChange(() => readIssueReview(task, sha), prior,
           {intervalMs: CANDIDATE_INTERVAL_MS}),
+        watchPrePublishReview: (task, sha, prior) => watchForChange(() => readPrePublishReview(task, sha), prior,
+          {intervalMs: CANDIDATE_INTERVAL_MS,
+            ...(prior.review?.automatic && prior.review.enabled && !prior.review.assigned && {sliceMs: 15_000})}),
         ...(intake && {
           advanceIssueReview: (_task, candidateReview) => connection.withDeadline(Date.now() + 185_000, () =>
             intake.executeUpdate('delegateIssueWork', {args: [{candidateReview}]})),

@@ -37,6 +37,7 @@ type Review = { sha: string; selectedSha: string; operationId: string | null; re
   automatic?: true; assigned?: boolean;
   status: 'awaiting-review' | 'completed'; reason: 'disabled' | 'target-mismatch' | 'missing-conclusion' | null };
 type CandidateRead = (Candidate & { review?: Review }) | { review: Review } | null;
+type PrePublishReview = { head: string; review: Review | null; mailReady?: true };
 type PathGate = { sha: string; baseSha: string; version: string; violations: { path: string; rule: string }[] };
 type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate };
 type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
@@ -90,6 +91,7 @@ const readActivities = proxyActivities<{
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
   inspectVerificationRerun(input: AutoInput, pr: number, sha: string, verification: VerificationIdentity): Promise<Inspection>;
   readIssueReview(input: AutoInput, sha: string): Promise<Review | null>;
+  readPrePublishReview(input: AutoInput, sha: string): Promise<PrePublishReview>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
   reconcileInitialPush(input: AutoInput, sha: string): Promise<InitialPushRead>;
   confirmCreatedPublication(input: AutoInput, sha: string, pr: number): Promise<InitialPublicationRead>;
@@ -125,6 +127,7 @@ const watchActivities = proxyActivities<{
   watchCandidateCheck(input: AutoInput, pr: number, sha: string, prior: Inspection): Promise<boolean>;
   watchVerificationRerun(input: AutoInput, pr: number, sha: string, verification: VerificationIdentity, prior: Inspection): Promise<boolean>;
   watchIssueReview(input: AutoInput, sha: string, prior: Review | null): Promise<boolean>;
+  watchPrePublishReview(input: AutoInput, sha: string, prior: PrePublishReview): Promise<boolean>;
 }>({
   scheduleToStartTimeout: '10 seconds', startToCloseTimeout: '12 minutes', heartbeatTimeout: '25 seconds',
   // Handler 接手后 Workflow 立即继续，不等观察 Activity 回执：取消可能落在尚未开始的
@@ -250,6 +253,24 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   function waitForPublishedReview() {
     publishedReviewWaiting = true;
     state.phase = 'awaiting-review';
+  }
+
+  function rediscoverCandidate() {
+    pendingReviewCandidate = null;
+    delete state.review;
+    state.phase = state.sha === null ? 'discovering-candidate' : 'awaiting-repair-candidate';
+  }
+
+  async function advanceReview({sha, reportId}: Candidate): Promise<'returned' | 'candidate-changed' | 'retry'> {
+    try {
+      const result = await reviewActivities.advanceIssueReview(input, {sha, reportId});
+      return result && typeof result === 'object' && 'status' in result && result.status === 'candidate-changed'
+        ? 'candidate-changed' : 'returned';
+    } catch {
+      // The intake Run reconciles retries against the original SHA and delegation key.
+      await sleep(CANDIDATE_POLL);
+      return 'retry';
+    }
   }
 
   setHandler(recheckIssueReview, () => {
@@ -649,7 +670,36 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       state.phase = 'checking-ci';
     }
     if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate' || state.phase === 'awaiting-review') {
-      const observed = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
+      let observed: CandidateRead;
+      if (state.phase === 'awaiting-review' && pendingReviewCandidate && patched('pre-publish-review-read-v1')) {
+        const locked = pendingReviewCandidate;
+        const snapshot = await recoverableRead(() => readActivities.readPrePublishReview(input, locked.sha), CANDIDATE_POLL);
+        if (snapshot.head !== locked.sha) {
+          rediscoverCandidate();
+          continue;
+        }
+        const {review} = snapshot;
+        if (review?.status === 'completed' && review.sha === locked.sha && review.selectedSha === locked.sha) {
+          observed = {...locked, review};
+        } else {
+          if (review?.status === 'awaiting-review') {
+            state.review = review;
+            if (review.automatic && review.enabled && (!review.assigned || snapshot.mailReady)) {
+              const outcome = await advanceReview(locked);
+              if (outcome === 'retry') continue;
+              // Histories that already observed this result retain their next watch command.
+              if (outcome === 'candidate-changed' && patched('pre-publish-review-candidate-changed-v1')) {
+                rediscoverCandidate();
+                continue;
+              }
+            }
+          }
+          await idleWatch(() => watchActivities.watchPrePublishReview(input, locked.sha, snapshot));
+          continue;
+        }
+      } else {
+        observed = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
+      }
       const candidate = newCandidate(observed);
       // Older Activity results carry only a candidate (or null), so their histories follow the original path.
       const reviewRead = observed && 'review' in observed ? observed : null;
@@ -658,15 +708,10 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         if (reviewRead.review.status === 'awaiting-review') {
           pendingReviewCandidate = candidate;
           state.phase = 'awaiting-review';
-          if (candidate && reviewRead.review.automatic && reviewRead.review.enabled && patched('auto-dispatch-issue-review-v1')) {
-            try {
-              await reviewActivities.advanceIssueReview(input, {sha: candidate.sha, reportId: candidate.reportId});
-            } catch {
-              // The intake Run reconciles retries against the original SHA and delegation key.
-              await sleep(CANDIDATE_POLL);
-              continue;
-            }
-          }
+          // Old histories keep their original candidate discovery and watching commands.
+          if (candidate && patched('pre-publish-review-read-v1')) continue;
+          if (candidate && reviewRead.review.automatic && reviewRead.review.enabled && patched('auto-dispatch-issue-review-v1') &&
+              await advanceReview(candidate) === 'retry') continue;
           if (!patched('candidate-watch-v1')) await sleep(CANDIDATE_POLL);
           else await idleWatch(() => watchActivities.watchCandidate(input, previousSha, observed));
           continue;

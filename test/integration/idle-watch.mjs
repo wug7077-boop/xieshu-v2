@@ -365,6 +365,91 @@ async function main() {
         await worker.stop();
       }
     });
+    await run('发布前待审期间关闭交付面板，按锁定的候选发布', async () => {
+      const w = world();
+      const handleRef = {};
+      const workflowId = 'review-panel-closed';
+      const taskQueue = 'idle-watch-' + workflowId;
+      const waiting = {sha: candidate, selectedSha: candidate, operationId: 'review-1', required: true, enabled: true,
+        status: 'awaiting-review', reason: 'missing-conclusion'};
+      let review = waiting;
+      let panelClosed = false;
+      const readPrePublishReview = async () => ({head: candidate, review});
+      const activities = {
+        ...productActivities(w, handleRef),
+        async readCandidate() {
+          w.reads++;
+          if (panelClosed) throw new Error('Orca target session is not unique and bound to the requested worktree');
+          return {sha: candidate, reportId: 'report-1', review};
+        },
+        readIssueReview: async () => review,
+        readPrePublishReview,
+        watchPrePublishReview: (_input, _sha, prior) =>
+          watchForChange(readPrePublishReview, prior, {intervalMs: INTERVAL, sliceMs: SLICE}),
+      };
+      const worker = await startWorker(open, taskQueue, activities);
+      const handle = handleRef.current = await open.client.workflow.start('autoSinglePr',
+        {workflowId, taskQueue, args: [{...input, workflowId, issue: 17}]});
+      try {
+        await until(async () => (await handle.query('state')).phase === 'awaiting-review', '候选锁定后待审');
+        assert.equal((await handle.query('continuationEvidence')).reportId, 'report-1');
+        assert.deepEqual(w.pushes, []);
+        panelClosed = true;
+        review = {...waiting, status: 'completed', reason: null};
+        await until(async () => (await handle.query('state')).phase === 'awaiting-approval', '审查完成后创建 PR', 10_000);
+        assert.deepEqual(w.pushes, [candidate]);
+        assert.deepEqual(w.publications, [candidate]);
+        assert.equal(w.reads, 1);
+      } finally {
+        await handle.terminate().catch(() => {});
+        await worker.stop();
+      }
+    });
+    await run('发布前派审发现同一 SHA 的报告已换版，重新发现并派审', async () => {
+      const w = world();
+      const handleRef = {};
+      const workflowId = 'review-report-changed';
+      const taskQueue = 'idle-watch-' + workflowId;
+      const advances = [];
+      let reportId = 'report-1';
+      let review = {sha: candidate, selectedSha: candidate, operationId: 'review-1', required: true, enabled: true,
+        automatic: true, assigned: false, status: 'awaiting-review', reason: 'missing-conclusion'};
+      const readPrePublishReview = async () => ({head: candidate, review});
+      const worker = await startWorker(open, taskQueue, {
+        ...productActivities(w, handleRef),
+        async readCandidate() {
+          w.reads++;
+          return {sha: candidate, reportId, review};
+        },
+        async advanceIssueReview(_input, requested) {
+          advances.push(requested);
+          reportId = 'report-2';
+          if (requested.reportId !== reportId) return {status: 'candidate-changed'};
+          review = {...review, operationId: 'review-2', assigned: true};
+          return {status: 'assigned'};
+        },
+        readIssueReview: async () => review,
+        readPrePublishReview,
+        watchPrePublishReview: (_input, _sha, prior) =>
+          watchForChange(readPrePublishReview, prior, {intervalMs: INTERVAL, sliceMs: SLICE}),
+      });
+      const handle = handleRef.current = await open.client.workflow.start('autoSinglePr',
+        {workflowId, taskQueue, args: [{...input, workflowId, issue: 17}]});
+      try {
+        await until(() => advances.some(entry => entry.reportId === 'report-2'), 'HEAD 未变时以新报告重新派审', 5_000);
+        assert.deepEqual(advances, [{sha: candidate, reportId: 'report-1'}, {sha: candidate, reportId: 'report-2'}]);
+        assert.equal(w.reads, 2);
+        assert.equal((await handle.query('continuationEvidence')).reportId, 'report-2');
+        assert.deepEqual(w.pushes, []);
+        review = {...review, status: 'completed', reason: null};
+        await until(async () => (await handle.query('state')).phase === 'awaiting-approval', '换版报告的审查完成后创建 PR');
+        assert.deepEqual(w.pushes, [candidate]);
+        assert.deepEqual(w.publications, [candidate]);
+      } finally {
+        await handle.terminate().catch(() => {});
+        await worker.stop();
+      }
+    });
     await run('审查跨夜等待：审查结论在多个观察段之后才被读到', async () => {
       const w = world({ review: true, reviewDoneAfter: Infinity });
       const handleRef = {};

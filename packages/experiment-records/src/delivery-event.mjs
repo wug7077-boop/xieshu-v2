@@ -132,6 +132,16 @@ function activityFields(attrs, schedule, scheduledEventId) {
       if (review.reviewSha !== match(payload(schedule.input, 1), SHA)) invalid();
       return {...fields, ...review};
     }
+    case 'readPrePublishReview': {
+      const reviewSha = match(payload(schedule.input, 1), SHA);
+      const head = match(result?.head, SHA);
+      if (result.review === null) return {...fields, reviewSha, head};
+      if (head !== reviewSha || result.review?.sha !== reviewSha) invalid();
+      return {...fields, head, ...reviewFields(result.review)};
+    }
+    case 'watchPrePublishReview':
+      if (typeof result !== 'boolean') invalid();
+      return {...fields, reviewSha: match(payload(schedule.input, 1), SHA), recheck: result};
     case 'advanceIssueReview':
       return {...fields, reviewSha: match(payload(schedule.input, 1)?.sha, SHA)};
     case 'pushInitialCandidate':
@@ -387,10 +397,12 @@ function findEvent(events, id) {
 const activityNames = {
   readCandidate: '读取原会话候选',
   readIssueReview: '核对候选独立审查',
+  readPrePublishReview: '核对发布前审查与 HEAD',
   advanceIssueReview: '派发或核收候选审查',
   watchCandidate: '观察候选变化',
   watchCandidateCheck: '观察 CI 变化',
   watchIssueReview: '观察审查变化',
+  watchPrePublishReview: '观察发布前审查与 HEAD',
   pushInitialCandidate: '首次推送候选分支',
   reconcileInitialPush: '只读核对首次推送',
   publishCandidate: '发布候选 PR',
@@ -656,7 +668,7 @@ function scheduleFields(name, input) {
   const first = payload(input, 1);
   if (name === 'readCandidate' || name === 'watchCandidate' || name === 'watchIssueReview') {
     if (typeof first === 'string' && SHA.test(first)) fields.previousSha = first;
-  } else if (name === 'readIssueReview') {
+  } else if (['readIssueReview', 'readPrePublishReview', 'watchPrePublishReview'].includes(name)) {
     fields.reviewSha = match(first, SHA);
   } else if (name === 'advanceIssueReview') {
     fields.reviewSha = match(first?.sha, SHA);

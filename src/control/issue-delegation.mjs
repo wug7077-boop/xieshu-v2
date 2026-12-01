@@ -394,7 +394,7 @@ export async function dispatchIssueDelegation(store, registration, actor, input,
     (slot, decision) => delegateOne(ctx, request, scope, slot, decision))};
 }
 
-/** The intake Activity accepts a SHA only after reading the bound delivery session's handoff. */
+/** Verify new review assignments against the delivery handoff and collect mail for an existing assignment. */
 export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate} = {}) {
   const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
@@ -402,14 +402,17 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
   const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId : actor.session;
   const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId};
   if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
-  const observed = await observe(binding, undefined, (await ctx.parent()).tree.path);
-  if (!observed || observed.sha !== candidate?.sha || observed.reportId !== candidate.reportId) {
-    return {status: 'candidate-changed'};
+  let record = deliveryIssueReview(store.issueDelegations(ctx.thread.threadId), ctx.owner, candidate?.sha);
+  if (record?.status !== 'assigned' || !record.assignee) {
+    const observed = await observe(binding, undefined, (await ctx.parent()).tree.path);
+    if (!observed || observed.sha !== candidate?.sha || observed.reportId !== candidate.reportId) {
+      return {status: 'candidate-changed'};
+    }
+    const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
+      objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
+      review: {required: true, source: '交付会话已交卷'}});
+    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy));
   }
-  const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
-    objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
-    review: {required: true, source: '交付会话已交卷'}});
-  const record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy));
   if (record.status === 'assigned' && !record.reviewReceipt) {
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
       recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {run, operationId: record.operationId});

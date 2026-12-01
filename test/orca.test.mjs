@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
-import { readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
+import { observeBoundCandidate, readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
 
 const workflowId = 'pilot-workflow';
 const sessionId = '00000000-0000-4000-8000-000000000011';
@@ -24,7 +24,8 @@ function git(args, cwd = tree) {
 }
 
 function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done = true,
-  bound = true, sessions = [sessionId], reportedMessage = null, earlierEntries = [] } = {}) {
+  bound = true, sessions = [sessionId], reportedMessage = null, earlierEntries = [], closed = false,
+  truncated = false, listWorktreeId = 'repo-id::/tmp/pilot', historySessionId = sessionId } = {}) {
   return async (exe, args, options) => {
     if (exe === 'git') {
       if (args[0] === 'remote') return { stdout: 'git@github.com:wug7077-boop/xieshu-v2-pilot.git\n' };
@@ -34,15 +35,15 @@ function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done
       id: 'repo-id::/tmp/pilot', identity: { key: identity }, repoId: 'repo-id',
       projectId, path: tree, branch: `refs/heads/${branch}`, head,
     } } });
-    if (args[0] === 'agent' && args[1] === 'list') return JSON.stringify({ ok: true, result: { agents: sessions.map(id => ({
-      orcaSessionId: id, worktreeId: 'repo-id::/tmp/pilot', state: done ? 'done' : 'working',
+    if (args[0] === 'agent' && args[1] === 'list') return JSON.stringify({ ok: true, result: { truncated, agents: sessions.map(id => ({
+      orcaSessionId: id, worktreeId: listWorktreeId, state: done ? 'done' : 'working',
     })) } });
     if (args[0] === 'agent' && args[1] === 'show') return JSON.stringify({ ok: true, result: {
       orcaSessionId: sessionId,
-      places: [{ worktreeId: bound ? 'repo-id::/tmp/pilot' : 'other-worktree', state: done ? 'done' : 'working' }],
+      places: closed ? [] : [{ worktreeId: bound ? 'repo-id::/tmp/pilot' : 'other-worktree', state: done ? 'done' : 'working' }],
     } });
     if (args[0] === 'agent' && args[1] === 'read') return JSON.stringify({ ok: true, result: {
-      orcaSessionId: sessionId, state: done ? 'done' : 'working',
+      orcaSessionId: historySessionId, state: done ? 'done' : 'working',
       entries: [...earlierEntries, { kind: 'message', role: 'assistant', text: finalText, messageId: null },
         ...(reportedMessage ? [{ kind: 'message', role: 'user', text: reportedMessage, messageId: 'msg_recovered' }] : [])],
     } });
@@ -86,6 +87,82 @@ test('reads the last line of the final completed assistant answer and accepts re
     finalText: `已通过验证并提交。\n\nXIESHU_CANDIDATE ${workflowId} ${head}`,
   })));
   assert.deepEqual(result, { sha: head, reportId: `${sessionId}#entry:0:${head}` });
+});
+
+function closedPanel(options = {}) {
+  return cliFixture({ closed: true, sessions: [], ...options });
+}
+
+async function recordWriter(t, claimOverrides = {}, { phase = 'confirmed', writerSessionId = sessionId } = {}) {
+  const store = await openWriterClaims(tree);
+  t.after(() => store.close());
+  const claim = { repository, workspaceIdentity: identity, workflowId, gitDir: git(['rev-parse', '--absolute-git-dir']),
+    sliceId: 'delivery', operationId: 'closed-panel-launch', scopeDigest: 'a'.repeat(64), ...claimOverrides };
+  assert.equal(store.acquire(claim).status, 'acquired');
+  assert.equal(store.beginLaunch(claim).status, 'launch');
+  if (phase === 'attempted') return;
+  assert.equal(store.confirmLaunch(claim, writerSessionId).status, 'confirmed');
+  if (phase === 'released') assert.equal(store.release(claim).status, 'released');
+}
+
+test('reads the completed candidate from a closed panel with a confirmed writer claim', async t => {
+  await recordWriter(t);
+  const target = input(closedPanel());
+  const reportId = `${sessionId}#entry:0:${head}`;
+  assert.deepEqual(await readCandidate(target), {sha: head, reportId});
+  assert.deepEqual(await observeBoundCandidate(target), {done: true, head, report: {reportFor: workflowId, sha: head, reportId}});
+  assert.equal(await readCandidate(target, head), null);
+  assert.equal(await readCandidate(input(closedPanel({finalText: `XIESHU_CANDIDATE ${workflowId} ${'f'.repeat(40)}`}))), null);
+});
+
+test('rejects a closed panel without a matching confirmed writer claim', async t => {
+  for (const [label, overrides, writer] of [
+    ['no database'],
+    ['another session', {}, {writerSessionId: '00000000-0000-4000-8000-000000000099'}],
+    ['another Workflow', {workflowId: 'other-workflow'}],
+    ['another workspace identity', {workspaceIdentity: 'wt2:local:other'}],
+    ['another repository', {repository: 'somewhere/else'}],
+    ['another Git worktree', {}],
+    ['attempted claim', {}, {phase: 'attempted'}],
+    ['released claim', {}, {phase: 'released'}],
+  ]) {
+    await t.test(label, async t => {
+      if (label === 'another Git worktree') {
+        const other = path.join(root, 'other');
+        git(['worktree', 'add', '-b', 'other', other]);
+        overrides.gitDir = git(['rev-parse', '--absolute-git-dir'], other);
+      }
+      if (overrides) await recordWriter(t, overrides, writer);
+      const target = input(closedPanel());
+      await assert.rejects(readCandidate(target), /confirmed writer claim/);
+      await assert.rejects(observeBoundCandidate(target), /confirmed writer claim/);
+      if (!overrides) await assert.rejects(readdir(path.join(tree, '.git', 'xieshu-v2')), {code: 'ENOENT'});
+    });
+  }
+});
+
+test('checks history and rejects competing or inconsistent active sessions even with a confirmed claim', async t => {
+  await recordWriter(t);
+  await assert.rejects(readCandidate(input(closedPanel({done: false}))), /completed history/);
+  await assert.rejects(readCandidate(input(closedPanel({historySessionId: 'wrong-session'}))), /not bound/);
+  for (const options of [
+    {sessions: ['other-session']},
+    {sessions: [sessionId, 'other-session']},
+    {truncated: true},
+    {sessions: [sessionId], listWorktreeId: 'other-worktree'},
+  ]) {
+    await assert.rejects(readCandidate(input(closedPanel(options))), /not unique/);
+  }
+  const working = input(cliFixture({done: false}));
+  assert.equal(await readCandidate(working), null);
+  assert.deepEqual(await observeBoundCandidate(working), {done: false, head, report: null});
+});
+
+test('a closed panel with a confirmed writer claim is still unavailable for feedback', async t => {
+  await recordWriter(t);
+  const receiptDir = path.join(root, 'receipts');
+  await assert.rejects(sendFeedback(input(closedPanel()), {key: 'closed', sha: head}, {receiptDir}), /not unique/);
+  await assert.rejects(readdir(receiptDir), {code: 'ENOENT'});
 });
 
 test('uses only the final answer last line and returns null for missing, repeated, unfinished, or stale candidates', async () => {
