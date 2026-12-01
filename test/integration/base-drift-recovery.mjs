@@ -314,7 +314,15 @@ async function main() {
 
       const makeActivities = () => ({
         readCandidate: async () => current,
-        watchCandidate: (_in, _prev, prior) => watchForChange(async () => current, prior, { intervalMs: 80, sliceMs: 600 }),
+        watchCandidate: async (_in, _prev, prior) => {
+          try {
+            return await watchForChange(async () => current, prior, { intervalMs: 80, sliceMs: 600 });
+          } catch (error) {
+            // Worker 优雅重启会中止进行中的观察休眠；按本段无变化收尾，避免在测试里触发 1 分钟 WATCH_RETRY 退避。
+            if (error?.name === 'AbortError') return false;
+            throw error;
+          }
+        },
         watchCandidateCheck: (_in, _pr, sha, prior) => watchForChange(async () => ({ status: 'passed', head: sha }), prior, { intervalMs: 80, sliceMs: 600 }),
         watchIssueReview: async () => false,
         readIssueReview: async () => null,
