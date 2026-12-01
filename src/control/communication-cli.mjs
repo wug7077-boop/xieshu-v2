@@ -3,14 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { grantAccess, machineCredential } from './communication-access.mjs';
-import { manageSessionHooks } from './session-hook-config.mjs';
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import {
   COMMUNICATION_SCHEMA_VERSION, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
 } from '../domain/communication.mjs';
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient, listenCommunication } from './communication-http.mjs';
-import { deliverPending } from './communication-hook.mjs';
+import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
@@ -174,17 +173,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   }
 
   if (['install-hooks','uninstall-hooks'].includes(action)) {
-    const hooks = [
-      ...['SessionStart', 'UserPromptSubmit', 'Stop'].map(event => ({event, agents: ['claude', 'codex']})),
-      {event: 'SessionEnd', agents: ['claude', 'codex'], timeout: 3},
-      {event: 'Interrupt', agents: ['codex'], timeout: 3},
-      {event: 'StopFailure', agents: ['claude'], timeout: 3},
-    ];
-    const results = hooks.map(({event, agents, timeout}) => manageSessionHooks(
-      action === 'install-hooks' ? 'install' : 'uninstall',repository,{
-        controlRoot:fileURLToPath(new URL('../../',import.meta.url)), agents,
-        definition:{tag:'xieshu-communication-' + event.toLowerCase(), event, timeout, script:'bin/communication-hook.mjs'}
-      }));
+    const results = manageCommunicationHooks(action === 'install-hooks' ? 'install' : 'uninstall', repository);
     if (results.some(r => Object.values(r.agents).some(a => ['unknown','conflict','disabled'].includes(a.status)))) {
       throw Error('Hook 装配失败：' + JSON.stringify(results));
     }

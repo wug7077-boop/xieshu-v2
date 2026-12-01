@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
-  lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync,
+  closeSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -8,16 +9,28 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cliMarker = '# Managed by Xieshu: cli';
+const hookLauncherMarker = '# Managed by Xieshu: hook-launcher';
 const skillMarker = '<!-- Managed by Xieshu: xieshu-flow -->';
 const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 
+export function hookLauncherPath(home = homedir()) {
+  return path.resolve(home, '.local/bin/xieshu-hook');
+}
+
 function definitions({home = homedir(), controlRoot = root, filename, env = process.env} = {}) {
   const cli = path.resolve(home, '.local/bin/xieshu');
+  const state = filename ? [`export XIESHU_PROJECT_STATE=${quote(filename)}`] : [];
   const launcher = [
-    '#!/bin/sh', cliMarker,
-    ...(filename ? [`export XIESHU_PROJECT_STATE=${quote(filename)}`] : []),
+    '#!/bin/sh', cliMarker, ...state,
     `exec ${quote(process.execPath)} ${quote(path.resolve(controlRoot, 'bin/xieshu.mjs'))} "$@"`,
     '',
+  ].join('\n');
+  const hookLauncher = [
+    '#!/bin/sh', hookLauncherMarker, ...state,
+    'case "$1" in',
+    ...['clarification', 'stop-guard', 'communication'].map(name =>
+      `  ${name}) shift; exec ${quote(process.execPath)} ${quote(path.resolve(controlRoot, 'bin', name + '-hook.mjs'))} "$@" ;;`),
+    '  *) exit 64 ;;', 'esac', '',
   ].join('\n');
   const skill = [
     '---',
@@ -44,6 +57,8 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
     {id: 'cli', path: cli, contents: launcher, marker: cliMarker, mode: 0o755,
       alternatives: (env.PATH ?? '').split(path.delimiter).filter(directory => path.isAbsolute(directory))
         .map(directory => path.resolve(directory, 'xieshu'))},
+    {id: 'hook-launcher', path: hookLauncherPath(home), contents: hookLauncher,
+      marker: hookLauncherMarker, mode: 0o755},
     {id: 'skill-claude', path: skillPath(claudeHome, 'skills')},
     {id: 'skill-codex', path: skillPath(home, '.agents/skills'), alternatives: [skillPath(codexHome, 'skills')]},
     {id: 'skill-antigravity', path: skillPath(home, '.gemini/config/skills'), alternatives: [
@@ -62,7 +77,7 @@ function lstat(filename) {
   }
 }
 
-function inspect(spec, home) {
+function inspect(spec, home, stagedName) {
   const entry = {id: spec.id, scope: 'user', path: spec.path, managed: false};
   const result = (status, reason, fields) => ({...entry, status, reason, ...fields});
   try {
@@ -77,7 +92,8 @@ function inspect(spec, home) {
     const stat = lstat(spec.path);
     if (stat && (!stat.isFile() || stat.nlink !== 1)) return result('conflict', 'unmanaged-file');
     const contents = stat && readFileSync(spec.path, 'utf8');
-    const markerLine = spec.id === 'cli' ? 1 : 4;
+    const skill = spec.id.startsWith('skill-');
+    const markerLine = skill ? 4 : 1;
     if (stat && contents.split('\n', markerLine + 1)[markerLine] !== spec.marker) {
       return result('conflict', 'unmanaged-file');
     }
@@ -89,11 +105,12 @@ function inspect(spec, home) {
     });
     if (conflictPath) return result('conflict', 'other-entry-with-same-name', {conflictPath});
     const parent = path.dirname(spec.path);
-    if (!stat && spec.id !== 'cli' && lstat(parent) && readdirSync(parent).length) {
+    if (!stat && skill && lstat(parent) && readdirSync(parent).some(name => name !== stagedName)) {
       return result('conflict', 'unmanaged-skill-directory');
     }
     if (!stat) return result('missing', 'not-installed');
-    if (contents !== spec.contents || (spec.id === 'cli' && !(stat.mode & 0o100))) {
+    const wrongMode = spec.id === 'hook-launcher' ? (stat.mode & 0o7777) !== spec.mode : !skill && !(stat.mode & 0o100);
+    if (contents !== spec.contents || wrongMode) {
       return result('drifted', 'managed-file-differs');
     }
     if (spec.id === 'cli' && !spec.alternatives.includes(spec.path)) return result('disabled', 'launcher-directory-not-on-path');
@@ -113,30 +130,31 @@ export function applyGlobalTrigger(id, action, options = {}) {
   const spec = definitions({...options, home}).find(candidate => candidate.id === id);
   if (!spec || !['install', 'uninstall'].includes(action)) throw new Error('无效的用户级启动入口操作');
 
-  let before = inspect(spec, home);
+  const before = inspect(spec, home);
   if (action === 'uninstall') {
     if (!before.managed || before.status === 'unknown') return {...before, changed: false};
     unlinkSync(spec.path);
   } else if (before.status === 'missing' || before.status === 'drifted') {
     mkdirSync(path.dirname(spec.path), {recursive: true, mode: 0o700});
-    before = inspect(spec, home);
-    if (before.status === 'missing') {
-      try { writeFileSync(spec.path, spec.contents, {flag: 'wx', mode: spec.mode}); }
-      catch (error) {
-        if (error.code === 'EEXIST') return {...inspect(spec, home), changed: false};
-        throw error;
-      }
-    } else if (before.status === 'drifted') {
-      const temporary = spec.path + '.' + randomUUID();
-      writeFileSync(temporary, spec.contents, {flag: 'wx', mode: spec.mode});
+    const temporary = spec.path + '.' + randomUUID();
+    const fd = openSync(temporary, 'wx', spec.mode);
+    try {
       try {
-        const current = inspect(spec, home);
-        if (current.status !== 'drifted') return {...current, changed: false};
+        writeFileSync(fd, spec.contents);
+        if (id === 'hook-launcher') fchmodSync(fd, spec.mode);
+      } finally { closeSync(fd); }
+      const current = inspect(spec, home, path.basename(temporary));
+      if (current.status === 'missing') {
+        // Publish the finished file without replacing an entry created after inspection.
+        try { linkSync(temporary, spec.path); }
+        catch (error) {
+          if (error.code === 'EEXIST') return {...inspect(spec, home), changed: false};
+          throw error;
+        }
+      } else if (current.status === 'drifted') {
         renameSync(temporary, spec.path);
-      } finally {
-        if (lstat(temporary)) unlinkSync(temporary);
-      }
-    } else return {...before, changed: false};
+      } else return {...current, changed: false};
+    } finally { rmSync(temporary, {force: true}); }
   } else return {...before, changed: false};
   return {...inspect(spec, home), changed: true};
 }

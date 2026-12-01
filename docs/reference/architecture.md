@@ -116,6 +116,10 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单。清单回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。本地告警在「需关注」显示，接单状态沿用接入检查。页面提交经显式确认的计划 ID。`injection apply` 在项目登记的写事务中重建本地计划，复核作用域、在途任务、writer claims 与计划 ID，再调用原安装器。变化的计划返回拒绝回执与当前清单，供重新预览。项目卸载只处理该仓；独立的共享底座卸载要求引用归零，引用由项目开关及写入占用决定。全局启动器按当前 Git origin 解析登记，再调用原控制端入口，工单开工仍进入原 Temporal 工作流。派工本身只登记带任务绑定的 writer claim，不安装钩子。 [项目注入清单](../../src/control/project-injection.mjs) · [操作说明](../../README.md#受管项目注入)
 
+用户级澄清、交卷自检和任务通信共享固定的 `~/.local/bin/xieshu-hook`。共享底座先安装该文件，再登记受管命令。启动器绑定控制树和登记库，用 POSIX `exec` 将原参数和标准输入交给选定的 Node 脚本。换发布目录只更新 CLI 与 Hook 启动器，三端配置沿用已审阅的命令。Codex 的授权检查按配置文件路径、事件、组序号及处理器序号定位 `[hooks.state]`，只读比较实际命令定义。 [启动器](../../src/control/global-trigger.mjs) · [Codex 授权诊断](../../src/control/codex-hook-trust.mjs)
+
+任务通信在写入本地轮次或访问控制端前，按 `payload.cwd` 核对当前 Agent 和事件。已启用的仓级受管命令可执行时，用户级调用返回 `{}`。Codex 0.172.0 的 linked worktree 存在项目配置层时，从主检出目录取仓级 Hook 定义；项目和对应处理器均已获信任才会让位。其余情况由用户级通信 Hook 沿原凭据和线程办理。 [通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
+
 观察者由原沟通控制端在两个节点调用。绑定会话的恢复 Hook 以原生恢复边界为操作键。整单交付准备以本次消息的操作键和内容为准。同一键回读已有核对，当时所选类型和承办回执保存在本单独立记录。核对输入来自冻结任务卡或本单草稿、待办、业务回执及原交付 Run 的只读投影。原主会话可在项目主树讨论，原交付 Run 按仓库、Issue、Workflow ID 和 Run ID 引用。观察者只收到这份投影，在专用临时目录使用所选类型的一次性无工具运行。
 
 核对结果保存在观察者记录，原主会话经私有入口取回。整单报告由绑定会话核读后沿原命令发送，原 Workflow 持有审批、发布和合并权。DSH 独立情报页提供本单配置和历史回读，宿主卸载后恢复 Hook 与原交付准备入口仍可用。 [观察者控制端](../../src/control/issue-observer.mjs) · [情报页装配](dsh-plugins.md#观察者情报)

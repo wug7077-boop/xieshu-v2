@@ -9,10 +9,68 @@ import { communicationClient } from './communication-http.mjs';
 import { finalText, transcriptReply } from './communication-transcript.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
 import { machineCredential } from './communication-access.mjs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const endingReasons = {SessionEnd: 'native-exit', Interrupt: 'interrupted', StopFailure: 'api-error'};
+
+const bothAgents = ['claude', 'codex'];
+const communicationEvents = [
+  {event: 'SessionStart', agents: bothAgents}, {event: 'UserPromptSubmit', agents: bothAgents},
+  {event: 'Stop', agents: bothAgents}, {event: 'SessionEnd', agents: bothAgents, timeout: 3},
+  {event: 'Interrupt', agents: ['codex'], timeout: 3}, {event: 'StopFailure', agents: ['claude'], timeout: 3},
+];
+const communicationDefinition = ({event, timeout = 10}) => ({
+  key: 'communication',
+  tag: `xieshu-communication-${event.toLowerCase()}`,
+  event,
+  timeout,
+  script: 'bin/communication-hook.mjs',
+});
+
+export function planCommunicationHooks(action, targetDir, options = {}) {
+  return manageCommunication(action, targetDir, options, planSessionHooks);
+}
+
+export function manageCommunicationHooks(action, targetDir, options = {}) {
+  return manageCommunication(action, targetDir, options, manageSessionHooks);
+}
+
+function manageCommunication(action, targetDir, options, operate) {
+  return communicationEvents.flatMap(spec => {
+    if (options.event && spec.event !== options.event) return [];
+    const agents = spec.agents.filter(agent => !options.agents || options.agents.includes(agent));
+    return agents.length ? [operate(action, targetDir, {
+      controlRoot: DEFAULT_CONTROL_ROOT, ...options, agents, definition: communicationDefinition(spec),
+    })] : [];
+  });
+}
+
+export function hasActiveRepoCommunicationHook(top, agent, eventName, options = {}) {
+  const spec = communicationEvents.find(spec => spec.event === eventName && spec.agents.includes(agent));
+  if (!spec) return false;
+  const {env = process.env, payload = {}} = options;
+  const acceptPosition = ({group: {matcher}}) => {
+    const matchField = {SessionStart: 'source', SessionEnd: 'reason', StopFailure: 'error'}[eventName];
+    return !matcher || matcher === '*' || matcher === '.*' || !matchField ||
+      (typeof payload[matchField] === 'string' && new RegExp(matcher).test(payload[matchField]));
+  };
+  return hasActiveRepoSessionHook(top, agent, communicationDefinition(spec), {
+    controlRoot: DEFAULT_CONTROL_ROOT, statePath: env.XIESHU_PROJECT_STATE, ...options,
+    acceptPreviousRelease: true, acceptPosition,
+  });
+}
+
+function repoRoot(cwd) {
+  try {
+    return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], {
+      cwd, encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trimEnd();
+  } catch { return null; }
+}
 
 async function nativeResumeKey(payload) {
   if (payload.source !== 'resume' || typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
@@ -157,7 +215,7 @@ async function guardStop(client, delivery, eventName, journal, turn) {
   }
 }
 
-export async function runCommunicationHook({agent,eventName,payload = {},env = process.env} = {}) {
+export async function runCommunicationHook({agent,eventName,payload = {},env = process.env,scope = 'directory'} = {}) {
   const stopping = eventName === 'Stop' || Object.hasOwn(endingReasons, eventName);
   if (!stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
   let journal;
@@ -167,6 +225,10 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
     if (!credential) return {output:{}};
+    if (scope === 'user' && typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd)) {
+      const top = repoRoot(payload.cwd);
+      if (top && hasActiveRepoCommunicationHook(top, agent, eventName, {cwd: payload.cwd, env, payload})) return {output:{}};
+    }
     connected = true;
     let turn;
     if (eventName !== 'SessionStart') {

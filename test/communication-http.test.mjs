@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
@@ -19,8 +19,8 @@ import { openProjectStore } from '../src/control/project-store.mjs';
 const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
-async function command(args, env, input, options = {}) {
-  const p = spawn(process.execPath,args,{env,stdio:['pipe','pipe','pipe'],...options});
+async function command(args, env, input, {program = process.execPath, ...options} = {}) {
+  const p = spawn(program,args,{env,stdio:['pipe','pipe','pipe'],...options});
   let stdout = '',stderr = '';
   p.stdout.on('data',c => stdout += c);
   p.stderr.on('data',c => stderr += c);
@@ -32,10 +32,34 @@ async function command(args, env, input, options = {}) {
 
 test('Stop gates SQLite work, reports distinct and interrupted stops once, and parks after pause', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-drive-'));
-  const db = openProjectStore(path.join(home, 'registry.sqlite'));
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const filename = path.join(home, 'registry.sqlite');
+  const tools = path.join(home, 'tools');
+  await mkdir(tools);
+  await symlink(process.execPath, path.join(tools, 'node'));
+  const env = {HOME: home, PATH: [path.join(home, '.local/bin'), tools, '/usr/bin', '/bin'].join(path.delimiter),
+    XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename, ORCA_AGENT_SESSION_ID: session};
+  const source = path.join(home, 'source');
+  const tree = path.join(home, 'worker');
+  const cwd = path.join(tree, 'nested');
+  const git = (...args) => execFileSync('git', args, {env});
+  git('init', '--quiet', '--template=', '-b', 'main', source);
+  git('-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('-C', source, 'worktree', 'add', '--quiet', '-b', 'worker', tree);
+  await mkdir(cwd);
+  await command(['bin/xieshu.mjs', 'injection', 'apply', '--user'], env);
+  const readHooks = async file => JSON.parse(await readFile(file, 'utf8')).hooks;
+  const userHooks = {claude: await readHooks(path.join(home, '.claude/settings.json')),
+    codex: await readHooks(path.join(home, '.codex/hooks.json'))};
+  const communicationCommand = (hooks, event) => {
+    const handler = hooks[event]?.flatMap(group => group.hooks)
+      .find(handler => handler.command.startsWith(`: xieshu-communication-${event.toLowerCase()}; `));
+    assert.ok(handler, `缺少 ${event} 通信 Hook`);
+    return handler.command;
+  };
+  assert.match(communicationCommand(userHooks.codex, 'Stop'), /xieshu-hook/);
+  const db = openProjectStore(filename);
   db.put({state: 'active', profile: {repository}});
-  const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
-  delete env.XIESHU_COMMUNICATION_API;
   let mergeReads = 0;
   const service = communicationService(db, {readMerge: () => { mergeReads++; return null; }});
   const {threadId} = service.bind({repository, issue: 7, session});
@@ -51,7 +75,7 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
     return receipt;
   };
   const listening = await listenCommunication(service, {port: 0});
-  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  t.after(async () => { await listening.close(); db.close(); });
   const client = (role, identity) => {
     grantAccess(db, {role, repository, threadId, session: identity, api: listening.url, env});
     const {token, api} = machineCredential(role, identity, env);
@@ -66,9 +90,9 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   const inputs = [];
   const traffic = [];
   listening.server.on('request', req => traffic.push(`${req.method} ${req.url}`));
-  const fire = (event = 'Stop', extra = {}, agentType = 'codex', identity = session) => command(
-    ['bin/communication-hook.mjs', '--agent', agentType], {...env, ORCA_AGENT_SESSION_ID: identity},
-    JSON.stringify({hook_event_name: event, session_id: 'drive-native', cwd: home, ...extra}));
+  const fire = (event = 'Stop', extra = {}, agentType = 'codex', identity = session, hooks = userHooks[agentType]) =>
+    command(['-c', communicationCommand(hooks, event)], {...env, ORCA_AGENT_SESSION_ID: identity},
+      JSON.stringify({hook_event_name: event, session_id: 'drive-native', cwd, ...extra}), {program: '/bin/sh', cwd});
   const add = async text => {
     const event = await user.message(threadId, {operationKey: `message-${inputs.length}`, text});
     inputs.push(event.sequence);
@@ -93,6 +117,36 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(one.reason, new RegExp(`communication ack.*--sequence ${first}`));
   assert.deepEqual(traffic, ['GET /v1/active-thread']);
   assert.equal(mergeReads, previousMergeReads);
+  await command(['bin/project.mjs', 'communication', 'install-hooks', tree], env);
+  const claudePath = path.join(tree, '.claude/settings.json');
+  const repoHooks = await readHooks(claudePath);
+  traffic.length = 0;
+  assert.deepEqual(await fire('Stop', {}, 'claude'), {});
+  assert.deepEqual(traffic, [], '仓级 Claude Stop 已启用，用户级在访问控制端前让位');
+  assert.equal((await fire('Stop', {}, 'claude', session, repoHooks)).decision, 'block');
+  assert.deepEqual(traffic, ['GET /v1/active-thread'], '两级 Hook 只查询一次');
+  await command(['bin/project.mjs', 'communication', 'install-hooks', source], env);
+  assert.equal((await fire()).decision, 'block', 'Codex 新树尚未允许仓级 Hook，用户级继续守门');
+  await command(['bin/project.mjs', 'communication', 'uninstall-hooks', source], env);
+  const oldRelease = path.join(home, "previous release's files");
+  await symlink(path.resolve('.'), oldRelease);
+  await command(['--preserve-symlinks', '--preserve-symlinks-main', path.join(oldRelease, 'bin/project.mjs'),
+    'communication', 'install-hooks', tree], env);
+  const oldHooks = await readHooks(claudePath);
+  assert.match(communicationCommand(oldHooks, 'Stop'), /previous release/);
+  assert.deepEqual(await fire('Stop', {}, 'claude'), {}, '旧发布入口仍可运行');
+  assert.equal((await fire('Stop', {}, 'claude', session, oldHooks)).decision, 'block');
+  await rm(oldRelease);
+  assert.equal((await fire('Stop', {}, 'claude')).decision, 'block', '旧发布入口已移除时由用户级接管');
+  const saveStop = async groups => writeFile(claudePath, JSON.stringify({hooks: {...repoHooks, Stop: groups}}));
+  await saveStop([]);
+  assert.equal((await fire('Stop', {}, 'claude')).decision, 'block', '其他事件和其他 Agent 的 Stop 不能接管');
+  const handler = repoHooks.Stop[0].hooks[0];
+  for (const override of [{enabled: false}, {command: ': xieshu-communication-stop; missing-script'}]) {
+    await saveStop([{hooks: [{...handler, ...override}]}]);
+    assert.equal((await fire('Stop', {}, 'claude')).decision, 'block', '禁用或命令失效的仓级 Hook 不能接管');
+  }
+  await command(['bin/project.mjs', 'communication', 'uninstall-hooks', tree], env);
   assert.equal((await fire()).decision, 'block', '同一非续跑 Stop 的重放保留纠偏且不消耗第二次');
   const second = await add('工作台新留言改变待办指纹');
   assert.match((await fire()).reason, new RegExp(`communication ack.*--sequence ${second}`));
@@ -175,9 +229,19 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
     const parked = await sample(undefined);
     await add('隔离延迟测试待办');
     const runnable = await sample('block');
-    t.diagnostic(`两组各 30 次原生 Stop（含 Node 启动）。放行 P95 ${parked.toFixed(1)} ms，阻断 P95 ${runnable.toFixed(1)} ms`);
+    t.diagnostic(`两组各 30 次用户级 xieshu-hook communication Stop（含冷启动与回环 HTTP）。放行 P95 ${parked.toFixed(1)} ms，阻断 P95 ${runnable.toFixed(1)} ms`);
     assert.ok(Math.max(parked, runnable) < 200, 'Stop P95 应低于 200 ms');
   }
+
+  await agent.confirmRead(threadId, (await events()).lastSequence);
+  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+  const start = (await view()).events.length;
+  const turn_id = 'user-hook-turn';
+  await fire('UserPromptSubmit', {turn_id, prompt: '核对用户级归档'});
+  await fire('Stop', {turn_id, last_assistant_message: '已从该工作树回传'});
+  const archived = (await view()).events.slice(start);
+  assert.deepEqual(archived.map(event => event.message?.text), ['核对用户级归档', '已从该工作树回传']);
+  assert.equal(archived[1].message.replyTo, archived[0].sequence);
 });
 
 test('workbench native turns finish and keep the Stop guard active', async t => {

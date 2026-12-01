@@ -80,11 +80,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `agent-stop-guard` 是默认启用的仓级流程插件。工作台及 `npm run project -- flow-plugins enable|disable agent-stop-guard --repository <owner/repo>` 管理开关，下一次实际执行自检时会只读同一登记库。协枢仓已内置三端便携配置。其他受管仓可从稳定的协枢控制树运行 `npm run project -- stop-guard-hooks install --user`，一次安装到 `~/.claude/settings.json`、`~/.codex/hooks.json` 和 `~/.gemini/config/hooks.json`，无需修改业务仓。用户级安装生成带 `--scope user` 的命令，重复安装会原位升级受管条目。
 
-将 `--user` 换成工作树根路径，可安装到该树的 `.claude/settings.json`、`.codex/hooks.json` 和 `.agents/hooks.json`。用户级钩子在工作树根目录发现同一 Agent 已启用且带 `: xieshu-stop-guard-hook;` 标记的仓级 Stop 时自动让位。仓级配置缺失、无法解析、没有该条目，或 Antigravity 的 `xieshu-stop-guard.enabled` 为 `false` 时，由用户级钩子执行自检。旧命令省略作用域时沿用仓级执行方式，同一会话的重复阻断按状态指纹去重。
+将 `--user` 换成工作树根路径，可安装到该树的 `.claude/settings.json`、`.codex/hooks.json` 和 `.agents/hooks.json`。用户级自检仅在同一 Agent 的仓级 Stop 已启用、带 `: xieshu-stop-guard-hook;` 标记且命令可执行时让位。Codex 还要求项目和对应的 Hook 处理器均已获信任；在 linked worktree 中按 Codex 生效的项目配置层核对。仓级配置缺失、无法解析、对应条目未获信任，或 Antigravity 的 `xieshu-stop-guard.enabled` 为 `false` 时，由用户级钩子执行自检。旧命令省略作用域时沿用仓级执行方式，同一会话的重复阻断按状态指纹去重。
 
 同一作用域可用 `status` 回读安装状态、用 `uninstall` 移除自检条目。两种安装均保留 Orca 的 Stop 状态上报和澄清钩子。若交付 CLI 使用自定义 `XIESHU_PROJECT_STATE`，在安装时传入同一绝对路径。未登记及已退出的仓库直接放行。运行时自检与 DSH 宿主生命周期独立。 [自检入口](../../bin/stop-guard-hook.mjs) · [隔离工作树验收](../../test/stop-guard-hook.test.mjs)
 
-控制端 `project doctor` 使用统一注入清单提供非阻断告警。注入计划和执行由 `project injection` 管理，包含两类用户级会话 Hook、启动器和三端 Skill。工作台的流程开关和 CLI 共用同一登记，用户级入口的装卸由控制端处理。 [注入操作说明](../../README.md#受管项目注入)
+控制端 `project injection` 管理澄清、交卷自检和任务通信三类用户级 Hook、两个启动器及三端 Skill。三类 Hook 都经 `~/.local/bin/xieshu-hook` 调用当前发布。任务通信覆盖 Claude 和 Codex，独立的 `communication install-hooks <工作树>` 继续管理仓级通信配置。用户级通信 Hook 按 Agent 和事件核对仓级配置。对应仓级 Hook 活跃时，用户级调用静默返回 `{}`。对 Codex，项目和对应处理器还须均已获信任，否则由用户级 Hook 办理。`project doctor` 和注入健康清单均展示 Codex 授权告警，记录区分具体事件、组和处理器序号。操作员在 Codex 的 `/hooks` 完成授权。工作台的流程开关和 CLI 共用同一登记。 [注入操作说明](../../README.md#受管项目注入) · [任务通信安装与授权](../how-to/operator-communication.md#走通一次往返)
 
 控制端命令入口为 `npm run project -- flow-plugins enable|disable issue-revision-admission --repository <owner/repo>`、`npm run project -- issue-approve <owner/repo> <Issue 编号> <64 位预览版本> <决定 ID>`、`issue-readback <owner/repo> <Issue 编号>` 和 `issue-diff <owner/repo> <Issue 编号>`。批准需显式传入审阅过的版本；完整参数和输出以 [`bin/project.mjs`](../../bin/project.mjs) 为准。在绑定的原会话里运行时，`issue-approve` 核对回执属于本事项、当前生效且与审阅版本一致后，把该事项的任务对话入口切换到工作台并返回直达链接，见[工单的事项入口](../how-to/operator-communication.md#工单的事项入口)。批准同一决定的重试应幂等；相同 ID 绑定不同内容需拒绝，旧决定重试不得覆盖新决定。此定稿批准与开工授权、PR 合并批准分离。
 

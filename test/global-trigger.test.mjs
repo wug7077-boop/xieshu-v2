@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { communicationService } from '../src/control/communication.mjs';
-import { applyGlobalTrigger, globalTriggerItems } from '../src/control/global-trigger.mjs';
+import { applyGlobalTrigger, globalTriggerItems, hookLauncherPath } from '../src/control/global-trigger.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 function fixture(t) {
@@ -30,13 +30,13 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
   const options = fixture(t);
   const entries = globalTriggerItems(options);
   assert.deepEqual(entries.map(({id, status}) => [id, status]), [
-    ['cli', 'missing'], ['skill-claude', 'missing'], ['skill-codex', 'missing'], ['skill-antigravity', 'missing'],
+    ['cli', 'missing'], ['hook-launcher', 'missing'], ['skill-claude', 'missing'], ['skill-codex', 'missing'], ['skill-antigravity', 'missing'],
   ]);
   assert.deepEqual(entries.map(entry => path.relative(options.home, entry.path)), [
-    '.local/bin/xieshu', '.claude/skills/xieshu-flow/SKILL.md', '.agents/skills/xieshu-flow/SKILL.md',
+    '.local/bin/xieshu', '.local/bin/xieshu-hook', '.claude/skills/xieshu-flow/SKILL.md', '.agents/skills/xieshu-flow/SKILL.md',
     '.gemini/config/skills/xieshu-flow/SKILL.md',
   ]);
-  assert.deepEqual(entries.map(entry => existsSync(path.dirname(entry.path))), [false, false, false, false]);
+  assert.ok(entries.every(entry => !existsSync(path.dirname(entry.path))));
   for (const entry of entries) {
     assert.deepEqual([applyGlobalTrigger(entry.id, 'install', options).changed, status(options, entry.id).status], [true, 'pass']);
     assert.equal(applyGlobalTrigger(entry.id, 'install', options).changed, false);
@@ -50,7 +50,7 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
   assert.equal(applyGlobalTrigger('cli', 'install', options).status, 'pass');
   assert.equal(status({...options, env: {...options.env, PATH: '/usr/bin:/bin'}}, 'cli').status, 'disabled');
 
-  const unrelatedFile = path.join(path.dirname(entries[1].path), 'user-notes.md');
+  const unrelatedFile = path.join(path.dirname(status(options, 'skill-claude').path), 'user-notes.md');
   writeFileSync(unrelatedFile, 'private notes');
   for (const entry of entries) {
     assert.equal(applyGlobalTrigger(entry.id, 'uninstall', options).changed, true);
@@ -58,6 +58,81 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
     assert.equal(applyGlobalTrigger(entry.id, 'uninstall', options).changed, false);
   }
   assert.equal(readFileSync(unrelatedFile, 'utf8'), 'private notes');
+});
+
+test('hook launcher execs only its three packaged scripts, preserving PID, stdin, arguments and registry across releases', t => {
+  const options = fixture(t);
+  const launcher = hookLauncherPath(options.home);
+  const names = ['clarification', 'stop-guard', 'communication'];
+  const args = ['--agent', 'codex', '--scope', 'user', "literal ' argument", ''];
+  const input = '{"cwd":"/work tree"}';
+  const env = {HOME: options.home, PATH: '', XIESHU_PROJECT_STATE: 'inherited'};
+  const run = (...argv) => spawnSync(launcher, argv, {env, input, encoding: 'utf8'});
+  for (const [index, release] of ['first', 'second'].entries()) {
+    const controlRoot = path.join(options.root, release);
+    const filename = path.join(options.root, release + " 'registry");
+    const settings = {...options, controlRoot, filename};
+    mkdirSync(path.join(controlRoot, 'bin'), {recursive: true});
+    for (const name of names) {
+      writeFileSync(path.join(controlRoot, 'bin', name + '-hook.mjs'),
+        "import {readFileSync} from 'node:fs';\n" +
+        "console.log(JSON.stringify({script: process.argv[1], pid: process.pid, args: process.argv.slice(2), " +
+        "state: process.env.XIESHU_PROJECT_STATE, input: readFileSync(0, 'utf8')}));\n");
+    }
+    assert.equal(status(settings, 'hook-launcher').status, index === 0 ? 'missing' : 'drifted');
+    const previousMask = process.umask(0o077);
+    try {
+      assert.equal(applyGlobalTrigger('hook-launcher', 'install', settings).status, 'pass');
+    } finally { process.umask(previousMask); }
+    assert.equal(statSync(launcher).mode & 0o7777, 0o755);
+    assert.equal(statSync(launcher).nlink, 1);
+    for (const name of names) {
+      const child = run(name, ...args);
+      assert.equal(child.status, 0, child.stderr);
+      assert.deepEqual(JSON.parse(child.stdout), {
+        script: path.join(controlRoot, 'bin', name + '-hook.mjs'), pid: child.pid, args, state: filename, input,
+      });
+    }
+    assert.equal(applyGlobalTrigger('hook-launcher', 'install', settings).changed, false);
+    chmodSync(launcher, 0o700);
+    assert.equal(status(settings, 'hook-launcher').status, 'drifted');
+    assert.equal(applyGlobalTrigger('hook-launcher', 'install', settings).status, 'pass');
+  }
+  for (const argv of [[], ['../bin/xieshu'], [process.execPath]]) {
+    assert.equal(run(...argv).status, 64);
+  }
+  const inherited = {...options, controlRoot: path.join(options.root, 'second'), filename: undefined};
+  assert.equal(applyGlobalTrigger('hook-launcher', 'install', inherited).status, 'pass');
+  assert.equal(JSON.parse(run('communication').stdout).state, 'inherited');
+  assert.equal(applyGlobalTrigger('hook-launcher', 'uninstall', inherited).status, 'missing');
+});
+
+test('hook launcher preserves unmanaged files, symlinks and multiply linked managed files', t => {
+  const options = fixture(t);
+  const launcher = hookLauncherPath(options.home);
+  const other = path.join(options.root, 'other');
+  mkdirSync(path.dirname(launcher), {recursive: true});
+  const conflict = () => {
+    for (const action of ['install', 'uninstall']) {
+      const {status, changed} = applyGlobalTrigger('hook-launcher', action, options);
+      assert.deepEqual([status, changed], ['conflict', false]);
+    }
+  };
+  writeFileSync(other, 'owned by user');
+  symlinkSync(other, launcher);
+  conflict();
+  assert.equal(readFileSync(launcher, 'utf8'), 'owned by user');
+  rmSync(launcher);
+  writeFileSync(launcher, 'custom program', {mode: 0o755});
+  conflict();
+  assert.equal(readFileSync(launcher, 'utf8'), 'custom program');
+  rmSync(launcher);
+  assert.equal(applyGlobalTrigger('hook-launcher', 'install', options).status, 'pass');
+  const before = readFileSync(launcher);
+  linkSync(launcher, path.join(options.root, 'another-name'));
+  conflict();
+  assert.equal(statSync(launcher).nlink, 2);
+  assert.deepEqual(readFileSync(launcher), before);
 });
 
 test('AC3 conflicting named files and symlinks are visible and preserved', t => {

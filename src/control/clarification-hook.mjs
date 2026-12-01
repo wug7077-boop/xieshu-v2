@@ -27,6 +27,7 @@ import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from '
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const TRANSCRIPT_TAIL_BYTES = 262_144;
 const definition = {
+  key: 'clarification',
   tag: 'xieshu-clarification-hook',
   event: 'UserPromptSubmit',
   antigravityEvent: 'PreInvocation',

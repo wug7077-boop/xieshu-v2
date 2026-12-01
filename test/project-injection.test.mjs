@@ -91,6 +91,11 @@ test('default injection previews, applies and reads back all layers idempotently
   const f = await fixture(t);
   const {target, main, injection, home, filename, git} = f;
   const custom = {type: 'command', command: 'echo user-owned'};
+  const repoHooks = path.join(main, '.codex/hooks.json');
+  const tracked = JSON.stringify({hooks: {Stop: [{hooks: [custom]}]}});
+  await mkdir(path.dirname(repoHooks));
+  await writeFile(repoHooks, tracked);
+  await git(main, 'add', '.codex/hooks.json');
   const settings = path.join(home, '.claude/settings.json');
   await mkdir(path.dirname(settings));
   await writeFile(settings, JSON.stringify({hooks: {Stop: [{hooks: [custom]}]}, orca: {preserve: true}}));
@@ -109,7 +114,8 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(item(status, 'dependency-ci'), undefined);
   // 项目级 Git 钩子是一条仓级条目：不再有工作树私有配置，也不按工作树逐条列出。
   // 插件开关条目排在项目级 Git 钩子之前：同一次 apply 先启用开关，再安装钩子。
-  assert.match(plan.items.map(row => row.id).join(' '), /agent-stop-guard git-hooks user-clarification-hook-claude/);
+  const ids = plan.items.map(row => row.id);
+  for (const plugin of pluginIds) assert.ok(ids.includes(plugin) && ids.indexOf(plugin) < ids.indexOf('git-hooks'));
   assert.ok(!plan.items.some(row => row.id === 'worktree-config' || row.id.startsWith('git-hooks:')));
   assert.equal(item(status, 'project-git-hooks').status, 'pass');
   assert.equal(gitHook(status).scope, 'repository');
@@ -142,6 +148,8 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual((await readdir(targetGitDir)).filter(name => name.startsWith('xieshu')), []);
   assert.equal(item(applied.readback, 'clarification-hook-claude').status, 'missing');
   assert.equal(item(applied.readback, 'clarification-hook-claude')?.scope, 'repository');
+  assert.equal(await readFile(repoHooks, 'utf8'), tracked);
+  await assert.rejects(readFile(path.join(target, '.codex/hooks.json')), {code: 'ENOENT'});
   const appliedSettings = JSON.parse(await readFile(settings, 'utf8'));
   assert.deepEqual(appliedSettings.hooks.Stop[0].hooks, [custom]);
   assert.deepEqual(appliedSettings.orca, {preserve: true});
@@ -160,7 +168,10 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual((await injection('apply')).results, []);
   const legacy = manageClarificationHooks('install', main, {statePath: filename});
   assert.equal(legacy.installed, true);
-  assert.equal((await injection('apply', {user: true, uninstall: true})).blockers[0].repository, repository);
+  const blocked = await injection('apply', {user: true, uninstall: true});
+  assert.equal(blocked.blockers[0].repository, repository);
+  assert.deepEqual(blocked.results, []);
+  assert.equal(item(blocked.readback, 'hook-launcher').status, 'pass');
   const uninstalled = await injection('apply', {uninstall: true});
   assert.deepEqual(uninstalled.results.filter(row => row.status === 'failed'), []);
   assert.equal(gitHook(uninstalled.readback).status, 'missing');
@@ -187,8 +198,111 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.deepEqual(sharedRemoval.blockers, []);
   assert.deepEqual(sharedRemoval.results.filter(row => row.status === 'failed'), []);
   assert.equal(item(sharedRemoval.readback, 'cli').status, 'missing');
+  assert.equal(item(sharedRemoval.readback, 'hook-launcher').status, 'missing');
   assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), {hooks: {Stop: [{hooks: [custom]}]}, orca: {preserve: true}});
   assert.equal(await readFile(userConflict, 'utf8'), 'user skill');
+});
+
+test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {
+  const f = await fixture(t);
+  const roots = [path.join(f.directory, 'release-A'), path.join(f.directory, 'release-B')];
+  for (const root of roots) {
+    await mkdir(root);
+    await symlink(new URL('../bin/', import.meta.url), path.join(root, 'bin'));
+  }
+  const [codex, claude, gemini] = ['.codex/hooks.json', '.claude/settings.json', '.gemini/config/hooks.json']
+    .map(file => path.join(f.home, file));
+  const readConfigs = () => Promise.all([codex, claude, gemini].map(file => readFile(file)));
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const oldScript = path.join(roots[0], 'bin/clarification-hook.mjs');
+  const fallback = "printf '%s\\n' '{}'";
+  const legacy = {type: 'command', timeout: 10, command: `: xieshu-clarification-hook; if [ -f '${oldScript}' ]; then ` +
+    `XIESHU_PROJECT_STATE='${f.filename}' node '${oldScript}' --agent codex --scope user || ${fallback}; else ${fallback}; fi`};
+  const custom = {type: 'command', command: 'echo user-owned'};
+  await mkdir(path.dirname(codex));
+  await writeFile(codex, JSON.stringify({hooks: {UserPromptSubmit: [{hooks: [custom, legacy]}]}, keep: true}));
+  const first = {user: true, root: roots[0]};
+  const plan = await f.injection('plan', first);
+  assert.equal(item(plan, 'user-clarification-hook-codex').status, 'drifted');
+  assert.equal(item(plan, 'user-clarification-hook-codex').change, 'update');
+  assert.equal(plan.items.filter(row => row.id.startsWith('user-communication-hook-') && row.change === 'install').length, 10);
+  const installed = await f.injection('apply', {...first, planId: plan.planId});
+  assert.ok(installed.results.every(row => row.status === 'applied'));
+  assert.equal((await stat(launcher)).mode & 0o777, 0o755);
+  const original = await readConfigs();
+  const [codexConfig, claudeConfig, geminiConfig] = original.map(bytes => JSON.parse(bytes));
+  for (const contents of original) {
+    assert.ok(!contents.includes(roots[0]));
+    assert.ok(!contents.includes(f.filename));
+  }
+  function check(handler, key, agent, timeout) {
+    assert.equal(handler.type, 'command');
+    assert.ok(handler.command.includes(launcher), handler.command);
+    assert.ok(handler.command.includes(` ${key} --agent ${agent} --scope user`), handler.command);
+    assert.equal(handler.timeout, timeout);
+  }
+  const common = {SessionStart: ['communication'], UserPromptSubmit: ['clarification', 'communication'],
+    Stop: ['stop-guard', 'communication'], SessionEnd: ['communication']};
+  for (const [agent, config, ending] of [['codex', codexConfig, 'Interrupt'], ['claude', claudeConfig, 'StopFailure']]) {
+    const expected = {...common, [ending]: ['communication']};
+    assert.deepEqual(Object.keys(config.hooks).sort(), Object.keys(expected).sort());
+    for (const [event, keys] of Object.entries(expected)) {
+      const handlers = config.hooks[event].flatMap(group => group.hooks).filter(h => h.command !== custom.command);
+      assert.equal(handlers.length, keys.length);
+      for (const key of keys) {
+        const handler = handlers.find(h => h.command.includes(` ${key} --agent `));
+        assert.ok(handler, `${agent} ${event} ${key}`);
+        check(handler, key, agent, [ending, 'SessionEnd'].includes(event) ? 3 : 10);
+      }
+    }
+  }
+  assert.deepEqual(Object.keys(geminiConfig).sort(), ['xieshu-clarification', 'xieshu-stop-guard']);
+  check(geminiConfig['xieshu-clarification'].PreInvocation[0], 'clarification', 'antigravity', 10);
+  check(geminiConfig['xieshu-stop-guard'].Stop[0], 'stop-guard', 'antigravity', 10);
+
+  const second = {user: true, root: roots[1], filename: path.join(f.directory, 'next-registry.sqlite')};
+  const updated = await f.injection('apply', second);
+  assert.deepEqual(updated.results.map(({id, change, status}) => [id, change, status]).sort(),
+    [['cli', 'update', 'applied'], ['hook-launcher', 'update', 'applied']]);
+  assert.deepEqual(await readConfigs(), original);
+  for (const id of ['cli', 'hook-launcher']) {
+    const text = await readFile(item(updated.readback, id).path, 'utf8');
+    assert.ok(text.includes(roots[1]) && text.includes(second.filename));
+  }
+  assert.deepEqual((await f.injection('apply', second)).results, []);
+
+  const end = codexConfig.hooks.SessionEnd[0].hooks[0];
+  end.timeout = 10;
+  await writeFile(codex, JSON.stringify(codexConfig));
+  const repair = await f.injection('plan', second);
+  assert.equal(item(repair, 'user-communication-hook-codex-sessionend').status, 'drifted');
+  assert.equal((await f.injection('apply', {...second, planId: repair.planId})).results.length, 1);
+  assert.deepEqual(await readConfigs(), original);
+  const removed = await f.injection('apply', {...second, uninstall: true});
+  assert.ok(removed.results.every(row => row.status === 'applied'));
+  assert.equal(removed.results.filter(row => row.id.startsWith('user-communication-hook-') && row.change === 'remove').length, 10);
+  assert.deepEqual(JSON.parse(await readFile(codex)), {hooks: {UserPromptSubmit: [{hooks: [custom]}]}, keep: true});
+  for (const file of [claude, gemini, launcher]) await assert.rejects(readFile(file), {code: 'ENOENT'});
+});
+
+test('用户级启动器与已有文件冲突时保留三端 Hook 配置', async t => {
+  const f = await fixture(t);
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  await mkdir(path.dirname(launcher), {recursive: true});
+  await writeFile(launcher, 'user executable', {mode: 0o755});
+  const codex = path.join(f.home, '.codex/hooks.json');
+  await mkdir(path.dirname(codex));
+  const untouched = '{"hooks":{},"keep":true}\n';
+  await writeFile(codex, untouched);
+  const plan = await f.injection('plan', {user: true});
+  assert.equal(item(plan, 'hook-launcher').status, 'conflict');
+  assert.equal(item(plan, 'user-communication-hook-codex-stop').change, 'skip');
+  await f.injection('apply', {user: true, planId: plan.planId});
+  assert.equal(await readFile(launcher, 'utf8'), 'user executable');
+  assert.equal(await readFile(codex, 'utf8'), untouched);
+  for (const file of ['.claude/settings.json', '.gemini/config/hooks.json']) {
+    await assert.rejects(readFile(path.join(f.home, file)), {code: 'ENOENT'});
+  }
 });
 
 test('PATH 上的同名 xieshu 是显式冲突：如实报告，不被覆盖，移出 PATH 后可照常安装', async t => {
@@ -284,16 +398,44 @@ test('project doctor and injection status expose the same manifest through the c
     'const result = process.argv.includes("repo") ? ' + JSON.stringify({repos: [repo]}) +
     ' : process.argv.includes("list") ? ' + JSON.stringify({worktrees: [f.tree]}) +
     ' : ' + JSON.stringify({worktree: f.tree}) + ';\nconsole.log(JSON.stringify({ok: true, result}));\n', {mode: 0o700});
-  const env = {...f.env, PATH: fakeBin + path.delimiter + f.env.PATH, XIESHU_PROJECT_STATE: f.filename,
+  const codexHome = path.join(f.directory, 'codex-profile');
+  const env = {...f.env, CODEX_HOME: codexHome, PATH: fakeBin + path.delimiter + f.env.PATH, XIESHU_PROJECT_STATE: f.filename,
     ORCA_CLI_COMMAND: path.join(fakeBin, 'orca')};
-  const cli = async (...args) => {
+  const command = async (program, args, cwd) => {
     try {
-      const {stdout} = await exec(process.execPath, ['bin/project.mjs', ...args], {env});
+      const {stdout} = await exec(program, args, {env, cwd});
       return {code: 0, result: JSON.parse(stdout)};
     } catch (error) {
       return {code: error.code, result: JSON.parse(error.stdout)};
     }
   };
+  const cli = (...args) => command(process.execPath, ['bin/project.mjs', ...args]);
+  const xieshu = (...args) => command(path.join(f.home, '.local/bin/xieshu'), args, f.target);
+  await mkdir(codexHome);
+  const hooks = path.join(codexHome, 'hooks.json');
+  const config = path.join(codexHome, 'config.toml');
+  const other = {type: 'command', command: 'echo other'};
+  const old = {type: 'command', command: ': xieshu-stop-guard-hook; older entry'};
+  await writeFile(hooks, JSON.stringify({hooks: {Stop: [{hooks: [other]}, {hooks: [other, old]}]}}));
+  const toml = [
+    '[hooks.state]', `[hooks.state."${hooks}:stop:0:0"]`, 'enabled = false',
+    `[hooks.state."${hooks}:stop:1:1"]`, 'enabled = false',
+    `[hooks.state."${hooks}:stop:2:0"]`, 'trusted_hash = "obsolete-fixture"',
+    `[hooks.state."${f.main}/.codex/hooks.json:session_start:0:0"]`, 'enabled = false', '',
+  ].join('\n');
+  await writeFile(config, toml);
+  assert.equal((await cli('injection', 'apply', '--user')).code, 0);
+  const shared = await xieshu('injection', 'status', '--user');
+  const trust = item(shared.result, 'user-codex-hook-trust');
+  assert.equal(trust.path, config);
+  assert.match(trust.repair, /Codex.*\/hooks.*允许/);
+  assert.match(trust.reason, /缺少信任记录/);
+  assert.match(trust.reason, /已禁用/);
+  assert.match(trust.reason, /重新授权/);
+  assert.equal(trust.records.length, 7);
+  assert.deepEqual(trust.records.filter(row => row.event === 'Stop').map(row => [row.groupIndex, row.handlerIndex, row.status]),
+    [[1, 1, 'disabled'], [2, 0, 'modified']]);
+  assert.equal(trust.records.find(row => row.event === 'SessionStart').status, 'untrusted');
   const status = await cli('injection', 'status', repository);
   assert.equal(status.code, 0);
   const plan = await cli('injection', 'plan', repository);
@@ -302,11 +444,13 @@ test('project doctor and injection status expose the same manifest through the c
   assert.equal(expired.result.expired, true);
   assert.deepEqual(expired.result.results, []);
   assert.deepEqual(expired.result.readback, status.result);
-  const doctor = await cli('doctor', repository);
+  const doctor = await xieshu('doctor');
   assert.deepEqual(doctor.result.injection, status.result);
   assert.equal(item(doctor.result.injection, 'onboarding').status, 'pass');
   assert.equal(gitHook(doctor.result.injection).status, 'missing');
   assert.ok(doctor.result.injectionWarnings.every(warning => warning.repair));
+  assert.deepEqual(doctor.result.injectionWarnings.find(warning => warning.id === trust.id), trust);
+  assert.equal(await readFile(config, 'utf8'), toml);
   assert.deepEqual(doctor.result.project.health.checks
     .filter(check => check.blocking !== false && check.status !== 'pass').map(check => check.name), ['Temporal']);
   assert.equal(doctor.code, 1, 'the existing Temporal check is the sole blocker');
