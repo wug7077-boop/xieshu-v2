@@ -174,6 +174,7 @@ B 完成后，`record.json` 的关键字段如下：
   },
   "conclusion": "当前服务按幂等键返回第一次请求结果。",
   "affectedItems": ["D1"],
+  "answeredQuestions": ["I1"],
   "boundaryImpact": "same-scope",
   "evidence": {
     "location": "src/idempotency.mjs:42 与 test/idempotency.test.mjs:18",
@@ -183,6 +184,8 @@ B 完成后，`record.json` 的关键字段如下：
 ```
 
 `boundaryImpact` 只能是 `same-scope` 或 `boundary-changed`；`findingId` 可选。`affectedItems` 必须非空，可用字符串或含 `id`、`path`、`title`、`reason` 的对象；`baseline.reportedSha` 必须等于绑定的代码基准。边界变化回到 A 整合证据、修订并保存草稿，再重新 preview 和批准。
+
+`answeredQuestions` 可选，只填写本条证据已经回答的调查问题编号。这些编号与本次冻结草稿的待查问题对应，可在 `open` 或调查简报查看。同版回读和结项后，已回答的问题从 `openQuestions` 移出，调查记录保留问题和证据。用户的产品取舍继续按草稿的确认状态显示。修订后的草稿重新按该版的证据判断。
 
 ```sh
 npm run --silent project -- clarification record "$REPO" "$TOPIC" record.json

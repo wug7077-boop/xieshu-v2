@@ -707,6 +707,51 @@ test('F26 a new verification or a local commit during close invalidates the earl
   assert.equal(moved.retention.mustRetainTree, true);
 });
 
+test('F15 recorded answers clear only the named investigation questions on the frozen draft, through closure', async t => {
+  const f = await fixture(t);
+  const versionedDraft = {...draft, investigation: {...draft.investigation,
+    questions: [draft.investigation.questions[0], '旧格式有没有回归测试？']}};
+  const saved = await f.call('save', {expectedVersion: null, draft: versionedDraft});
+  const proposal = await f.call('preview', f.preview);
+  await f.approve(proposal);
+  const dispatch = await f.call('dispatch', proposal.decisionId);
+  const input = {baseline: {decisionId: proposal.decisionId, dispatchId: dispatch.delivery.dispatchId, reportedSha: f.head},
+    affectedItems: ['D1'], conclusion: '已定位旧格式入口', boundaryImpact: 'same-scope',
+    evidence: {location: 'git show HEAD:code', text: '旧格式读取位置已确认'}};
+  const readQuestions = async () => (await f.call('open')).openQuestions.map(({id}) => id);
+  assert.deepEqual(await readQuestions(), ['D1', 'I1', 'I2']);
+  for (const answeredQuestions of [['D1'], ['I9'], ['I1', 'I1']]) {
+    await assert.rejects(f.call('record', {...input, answeredQuestions}), /answeredQuestions/);
+  }
+  await f.call('record', {...input, findingId: 'legacy-note'});
+  assert.deepEqual(await readQuestions(), ['D1', 'I1', 'I2']);
+  const evidence = {...input, answeredQuestions: ['I1']};
+  const recorded = await f.call('record', evidence);
+  assert.deepEqual(recorded.answeredQuestions, ['I1']);
+  assert.equal(recorded.answeredDraftVersion, saved.version);
+  assert.ok(readFileSync(path.join(saved.tree.path, recorded.path), 'utf8')
+    .includes('I1 ' + JSON.stringify(versionedDraft.investigation.questions[0])));
+  assert.equal((await f.call('record', evidence)).idempotent, true);
+  await assert.rejects(f.call('record', {...input, answeredQuestions: ['I2']}), /拒绝覆盖/);
+  assert.deepEqual(await readQuestions(), ['D1', 'I2']);
+
+  const tree = saved.tree.path;
+  const open = await f.call('open');
+  topicGit(tree, ['add', '--force', '--', ...open.findings.map(finding => finding.path)]);
+  topicGit(tree, ['commit', '-m', 'archive findings']);
+  const {inventory, manifest, agreementId} = await f.call('inventory');
+  await f.call('agree', {manifest, agreementId, groups: [{owner: '维护者',
+    destination: {kind: 'waived', reason: '验收夹具仅留在本地'}, files: inventory.map(({path}) => ({path}))}]});
+  assert.equal((await f.call('close', {})).conclusion, 'closed-with-waiver');
+  assert.deepEqual(await readQuestions(), ['D1', 'I2']);
+
+  const revised = {...versionedDraft, investigation: {...versionedDraft.investigation,
+    questions: [...versionedDraft.investigation.questions].reverse()}};
+  await f.call('save', {expectedVersion: saved.version, draft: revised});
+  await f.call('record', {...input, findingId: 'late-answer', answeredQuestions: ['I1']});
+  assert.deepEqual(await readQuestions(), ['D1', 'I1', 'I2']);
+});
+
 test('#81 AC2,4,6 PR open blocks close with an archived tree; retry after restart preserves original decision and history', async t => {
   const f = await publicationFixture(t);
   const open = await f.call('verify');

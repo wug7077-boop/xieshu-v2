@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 import {realpathSync, statSync} from 'node:fs';
 import path from 'node:path';
-import {readTopicFile, topicGit, writeTopicFile} from './clarification-files.mjs';
+import {investigationQuestions} from '../domain/clarification-draft.mjs';
+import {readTopicFile, textVersion, topicGit, writeTopicFile} from './clarification-files.mjs';
 
 const SAFE_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SAFE_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
@@ -50,6 +51,15 @@ function validatedAffectedItems(items) {
   });
 }
 
+function validatedAnsweredQuestions(ids, scope) {
+  if (ids === undefined) return [];
+  const questions = new Map(investigationQuestions(scope).map(question => [question.id, question]));
+  if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some(id => !questions.has(id))) {
+    throw new TypeError('answeredQuestions 必须列出原调查中不重复的问题编号，例如 I1');
+  }
+  return ids.map(id => questions.get(id));
+}
+
 function validateEvidenceInput(decision, dispatch, input) {
   if (!decision || typeof decision !== 'object' || !decision.binding || typeof decision.binding !== 'object') {
     throw new TypeError('decision 及其 binding 必须提供');
@@ -72,6 +82,7 @@ function validateEvidenceInput(decision, dispatch, input) {
   }
   if (baseline.reportedSha !== decision.binding.codeBase) throw new Error('input.baseline.reportedSha 必须匹配 decision.binding.codeBase');
   const affectedItems = validatedAffectedItems(input.affectedItems);
+  const answeredQuestions = validatedAnsweredQuestions(input.answeredQuestions, decision.binding.scope);
   requiredText(input.conclusion, 'input.conclusion');
   const impact = input.boundaryImpact;
   if (impact !== 'same-scope' && impact !== 'boundary-changed') throw new TypeError("input.boundaryImpact 必须是 'same-scope' 或 'boundary-changed'");
@@ -81,7 +92,7 @@ function validateEvidenceInput(decision, dispatch, input) {
   requiredText(evidence.location, 'input.evidence.location');
   const findingId = input.findingId === undefined ? 'initial' : requiredText(input.findingId, 'input.findingId');
   if (!SAFE_FINDING_ID.test(findingId)) throw new TypeError('input.findingId 格式无效');
-  return {decisionId, runId, taskId, dispatchId, findingId, affectedItems, returnToA: impact === 'boundary-changed'};
+  return {decisionId, runId, taskId, dispatchId, findingId, affectedItems, answeredQuestions, returnToA: impact === 'boundary-changed'};
 }
 
 function safeTree(treePath) {
@@ -99,6 +110,13 @@ export function recordFinding(treePath, topic, decision, dispatch, input) {
   const ids = validateEvidenceInput(decision, dispatch, input);
   if (decision.binding.topic !== topic) throw new Error('decision.binding.topic 与 topic 不匹配');
 
+  const answered = {};
+  if (ids.answeredQuestions.length) {
+    const {blob} = decision.binding.draft;
+    if (!/^[0-9a-f]{40}$/.test(blob)) throw new TypeError('缺少调查固定草稿的 blob');
+    answered.answeredDraftVersion = textVersion(topicGit(root, ['cat-file', 'blob', blob]));
+    answered.answeredQuestions = ids.answeredQuestions.map(question => question.id);
+  }
   const key = createHash('sha256').update(JSON.stringify([ids.decisionId, ids.dispatchId, ids.findingId])).digest('hex');
   const relative = `.scratch/${slug}/research/finding-${ids.findingId}-${key}.md`;
   const binding = {
@@ -130,6 +148,8 @@ export function recordFinding(treePath, topic, decision, dispatch, input) {
     '',
     ...ids.affectedItems.map(item => `- ${json(item)}`),
     '',
+    ...(ids.answeredQuestions.length ? ['## 已回答的调查问题', '',
+      ...ids.answeredQuestions.map(({id, text}) => `- ${id} ${json(text)}`), ''] : []),
     '## 原始证据',
     '',
     `来源：${json(input.evidence.location)}`,
@@ -142,10 +162,10 @@ export function recordFinding(treePath, topic, decision, dispatch, input) {
   const existing = readTopicFile(root, relative);
   if (existing !== null) {
     if (existing !== text) throw new Error('同一决定与派工键已存在不同内容，拒绝覆盖');
-    return {path: relative, returnToA: ids.returnToA, idempotent: true};
+    return {path: relative, returnToA: ids.returnToA, idempotent: true, ...answered};
   }
   writeTopicFile(root, relative, text);
-  return {path: relative, returnToA: ids.returnToA, idempotent: false};
+  return {path: relative, returnToA: ids.returnToA, idempotent: false, ...answered};
 }
 
 function git(tree, args) {
