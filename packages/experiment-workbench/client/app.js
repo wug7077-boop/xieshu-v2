@@ -68,6 +68,7 @@ const labels = {
   "awaiting-initial-push-reconciliation": "等待核对首次推送",
   "pushing-initial-candidate": "正在准备首个候选分支",
   "awaiting-remote-read": "等待远端读取恢复",
+  "awaiting-base-sync": "等待同步最新主线",
   "creating-initial-pr": "发布首个 PR",
   "branch-ready": "候选分支已就绪",
   "resumed-same-run": "同一 Run 已恢复",

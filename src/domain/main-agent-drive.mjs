@@ -5,6 +5,7 @@ export const AGENT_STOP_REASONS = Object.freeze(['block-limit', 'native-exit', '
 const deliveryWaits = {
   'discovering-candidate': '等待交付 Worker 提交候选',
   'awaiting-repair-candidate': '等待交付 Worker 提交返修候选',
+  'awaiting-base-sync': '等待交付 Worker 同步最新主线并提交候选',
   'awaiting-review': '等待独立 Claude 审查',
   'checking-ci': '等待当前候选的 CI',
   'rechecking-for-merge': '等待合并前 CI 复核',

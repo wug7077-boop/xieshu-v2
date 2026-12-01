@@ -12,6 +12,13 @@ const execFileAsync = promisify(execFile);
 const SHA = /^[a-f0-9]{40}$/;
 const SESSION = /^[0-9a-f-]{36}$/i;
 
+// 在创建发送意图、发起外部投递前就已确定原绑定会话/面板不可达或失去写权（零消息发出）。
+class FeedbackTargetUnavailable extends Error {}
+
+function unavailableTarget(message) {
+  return Object.assign(new Error(message), { targetUnavailable: true });
+}
+
 function cliPath() {
   return process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca');
 }
@@ -61,16 +68,21 @@ function operationId(workflowId, key) {
 }
 
 function messageBody(input, receipt, runtime) {
+  const prePublish = (receipt.pathGate || receipt.baseDrift) && receipt.pr == null;
+  const prompt = receipt.baseDrift
+    ? '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：'
+    : '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：';
   return [
     `workflowId: ${input.workflowId}`,
     `key: ${receipt.key}`,
     `sha: ${receipt.sha}`,
-    ...(receipt.pathGate && receipt.pr == null ? [] : [`pr: ${receipt.pr ?? ''}`]),
+    ...(prePublish ? [] : [`pr: ${receipt.pr ?? ''}`]),
     ...(receipt.pathGate ? [`pathGate: ${JSON.stringify(receipt.pathGate)}`] : []),
+    ...(receipt.baseDrift ? [`baseDrift: ${JSON.stringify(receipt.baseDrift)}`] : []),
     `checkUrl: ${receipt.checkUrl ?? ''}`,
     `summary: ${receipt.summary ?? ''}`,
     '',
-    '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：',
+    prompt,
     ...(runtime.instructions ?? []),
     `XIESHU_CANDIDATE ${runtime.candidateFor ?? input.workflowId} <完整SHA>`,
     '不要推送远端，也不要自行创建 PR。',
@@ -155,7 +167,7 @@ async function verifyTarget(input, localPath, { allowClosedCandidate = false } =
   const {agents: listed = [], truncated} = parseJson(listText, 'orca agent list');
   if (truncated || !Array.isArray(listed) || listed.length > 1 || (!allowClosedCandidate && listed.length !== 1) ||
       listed.some(agent => agent.orcaSessionId !== sessionId || agent.worktreeId !== worktree.id)) {
-    throw new Error('Orca target session is not unique and bound to the requested worktree');
+    throw unavailableTarget('Orca target session is not unique and bound to the requested worktree');
   }
 
   const session = `orca_session_id:${sessionId}`;
@@ -167,7 +179,7 @@ async function verifyTarget(input, localPath, { allowClosedCandidate = false } =
   const history = parseJson(readText, 'orca agent read');
   const places = shown.places ?? [];
   if (shown.orcaSessionId !== sessionId || history.orcaSessionId !== sessionId || !Array.isArray(places)) {
-    throw new Error('Orca session is not bound to the requested worktree identity');
+    throw unavailableTarget('Orca session is not bound to the requested worktree identity');
   }
   if (allowClosedCandidate && places.length === 0) {
     const {resource, operation} = await readWorktreeWriter(worktreePath, {repository: requestedRepository, workspaceIdentity});
@@ -177,7 +189,7 @@ async function verifyTarget(input, localPath, { allowClosedCandidate = false } =
       throw new Error('Orca session without a panel requires a matching confirmed writer claim and completed history');
     }
   } else if (listed.length !== 1 || places.length === 0 || places.some(place => place.worktreeId !== worktree.id)) {
-    throw new Error('Orca session is not bound to the requested worktree identity');
+    throw unavailableTarget('Orca session is not bound to the requested worktree identity');
   }
   return { worktree, history, places, actualHead, session };
 }
@@ -276,13 +288,27 @@ export async function reconcileFeedback(input, receipt, runtime = {}) {
 
 /** Send exactly once from the process that reserved the attempt; later callers may only read it back. */
 export async function sendFeedback(input, receipt, runtime = {}) {
-  const target = await verifyTarget(input, runtime.worktreePath);
-  const operation = feedbackOperation(input, receipt, runtime);
-  const checkWriter = runtime.checkWriter ?? (() => checkFeedbackWriter(target.worktree.path, input));
+  const validated = validateInput(input, runtime.worktreePath);
+  const operation = feedbackOperation(validated, receipt, runtime);
   let record = await readIntent(input, operation);
+  let target;
+  try {
+    target = await verifyTarget(input, runtime.worktreePath);
+  } catch (error) {
+    if (!record && error?.targetUnavailable) {
+      throw new FeedbackTargetUnavailable(error.message, { cause: error });
+    }
+    throw error;
+  }
+  const checkWriter = runtime.checkWriter ?? (() => checkFeedbackWriter(target.worktree.path, input));
   let reserved = false;
   if (!record || (record.state === 'pending' && !record.attemptedAt)) {
-    await checkWriter();
+    try {
+      await checkWriter();
+    } catch (error) {
+      if (!record) throw new FeedbackTargetUnavailable(error.message, { cause: error });
+      throw error;
+    }
   }
   if (!record) {
     const now = new Date().toISOString();
