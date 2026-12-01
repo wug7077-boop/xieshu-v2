@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
+import { projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { approveIssue, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
 import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
@@ -46,6 +47,7 @@ const usage = `项目管理
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>
+  npm run project -- temporal-address <owner/repo> [<主机:端口>|off]
   npm run project -- path-policy <owner/repo> [<policy.json>|off]
   npm run project -- gate-context <owner/repo>
   npm run project -- git-hooks status|install|uninstall <owner/repo>
@@ -338,6 +340,14 @@ try {
     if (!isValidRepository(third) || !['status', 'install', 'uninstall'].includes(target) || positionals.length !== 3) throw new Error(usage);
     const store = openProjectStore(await projectStorePath(), {readOnly: true});
     try { print(await projectGitHooks(target, store.get(third))); }
+    finally { store.close(); }
+  }
+  else if (action === 'temporal-address') {
+    if (!isValidRepository(target) || positionals.length > 3) throw new Error(usage);
+    const filename = await projectStorePath();
+    if (!existsSync(filename)) throw new Error('项目尚未登记');
+    const store = openProjectStore(filename, {readOnly: third === undefined});
+    try { print({repository: target, temporalAddress: projectTemporalAddress(store, target, third)}); }
     finally { store.close(); }
   }
   else if (action === 'issue-preview') {

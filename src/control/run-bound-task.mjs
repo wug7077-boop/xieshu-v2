@@ -8,6 +8,7 @@ import { ApplicationFailure } from '@temporalio/activity';
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 import { projectDigest } from '../domain/project.mjs';
+import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
 import { hasDeliveryReviewMail, readIssueCandidate, readRequiredIssueReview } from './issue-review.mjs';
@@ -23,7 +24,8 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
   const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
   const input = taskBinding(receipt, project, id, issue, managed?.pathPolicy?.digest, managed?.pathPolicy?.mode);
   const writerBinding = await bindDeliveryWriter(tree.path, input, receipt);
-  const dir = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks',id);
+  const approvalFile = taskApprovalFile(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks', id);
+  const dir = path.dirname(approvalFile);
   await mkdir(dir, {recursive:true,mode:0o700});
   const relative = path.relative(await realpath(tree.path), await realpath(dir));
   if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
@@ -36,7 +38,7 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     XIESHU_WRITER_BINDING:JSON.stringify(writerBinding),
     XIESHU_PROJECT_SNAPSHOT:JSON.stringify(project),
     PILOT_WORKFLOW_ID:id,PILOT_BRANCH:input.branch,PILOT_WORKTREE:tree.path,PILOT_WORKSPACE_ID:input.workspaceIdentity,
-    PILOT_SESSION_ID:input.sessionId,PILOT_APPROVAL_FILE:path.join(dir,'approval.json'),V2_RECEIPT_DIR:path.join(dir,'feedback'),
+    PILOT_SESSION_ID:input.sessionId,PILOT_APPROVAL_FILE:approvalFile,V2_RECEIPT_DIR:path.join(dir,'feedback'),
   });
   const address = process.env.TEMPORAL_ADDRESS;
   const queue = 'xieshu-v2-' + id;

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { command, sessionIdFormat } from '../agents/native-orca.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
-import { issueTaskId } from '../domain/issue-task.mjs';
+import { issueTaskId, taskApprovalFile } from '../domain/issue-task.mjs';
 import { resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 
 const forwardedSettings = [
@@ -104,7 +104,9 @@ export async function startIssueController({repository, issue, root, profile, re
   const identity = digest(JSON.stringify([workflowId, registry, address, stateRoot]));
   const owner = '# Managed by Xieshu: ' + identity;
   const ctl = args => run('systemctl', ['--user', ...args], root, {environment: env, timeout: 30_000});
-  const receipt = controller => ({repository, issue, workflowId, unit, controller, stateRoot});
+  const receipt = controller => ({repository, issue, workflowId, unit, controller, stateRoot, temporalAddress: address,
+    approvalFile: reservation?.intakeRequest?.acceptance || reservation?.intakeRequest?.coordinationOnly
+      ? null : taskApprovalFile(stateRoot, workflowId)});
 
   async function observe() {
     let stdout;

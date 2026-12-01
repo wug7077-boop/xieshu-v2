@@ -64,6 +64,8 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 Linux 的受管单工单入口 `xieshu task` 读取项目清单和可核对的 Orca 发起会话。systemd 用户管理器按稳定的工单 ID 启用独立服务，再由该服务登记和轮询。单元固定 Temporal 地址、共享登记库、状态目录及启动时的可信控制端。既有登记沿原状态目录办理。重复开工和启动回执不明时核对同一单元的来源、配置和运行状态。
 
+Temporal 默认地址保存在本机项目登记中，供首次开工读取。环境变量可为新工单指定单次地址，既有登记继续使用它固定的地址。启动回执和 `xieshu approval-path` 使用同一批准文件路径规则，后者只按工单原登记的状态目录回读。
+
 用户服务随用户管理器启动，进程异常退出后由 systemd 重启。每次启动沿工单的原登记接回同一组 Run，并复用已有操作键。登记正常返回终态后取消单元的自动启用。通过 `systemctl --user status <单元名>` 和 `journalctl --user -u <单元名>` 回读宿主进程，通过真实交付记录核对 Workflow 与候选进展。自动启动取证以用户管理器已启动且 Temporal 可达为前提。[调研与来源](../explanation/research/issue-controller-supervision.md)
 
 ### 工单主会话自动续办

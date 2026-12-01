@@ -4,9 +4,9 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../src/agents/native-orca.mjs';
+import { issueTaskLocation, projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { parseGitHubRemote } from '../src/domain/clarification-hook.mjs';
-import { issueTaskId } from '../src/domain/issue-task.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const usage = `在已登记项目的 Git 工作树中使用协枢
@@ -19,10 +19,13 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu issue-preview <工单号>
   xieshu issue-approve <工单号> <预览版本> <决定 ID>
   xieshu issue-readback <工单号>
+  xieshu communication show|read|ack|message|ask|answer|close|submit-draft|decision <工单号> [参数]
+  xieshu approval-path <工单号>
   xieshu task <工单号>`;
 const clarificationReads = ['open', 'start', 'inventory', 'verify', 'history'];
 const clarificationInputs = ['save', 'preview', 'record', 'agree', 'close'];
 const clarificationDecisions = ['dispatch', 'status'];
+const communicationActions = ['show', 'read', 'ack', 'message', 'ask', 'answer', 'close', 'submit-draft', 'decision'];
 const issueNumber = value => /^[1-9]\d*$/.test(value ?? '') && Number.isSafeInteger(Number(value));
 
 async function registeredFromDirectory() {
@@ -45,10 +48,10 @@ async function registeredFromDirectory() {
   } finally { store.close(); }
 }
 
-function run(script, args) {
+function run(script, args, env = process.env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(root, 'bin', script), ...args], {
-      cwd: root, stdio: 'inherit',
+      cwd: root, stdio: 'inherit', env,
     });
     child.once('error', reject);
     child.once('exit', (code, signal) => {
@@ -60,18 +63,28 @@ function run(script, args) {
 }
 
 async function runTask(repository, issue) {
-  if (!process.env.TEMPORAL_ADDRESS) throw new Error('需要指定 TEMPORAL_ADDRESS');
-  const profile = (await command(process.execPath, [path.join(root, 'bin/project.mjs'), 'profile', repository], root)).trim();
-  if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
-  if (process.platform !== 'linux') return run('run-task.mjs', ['--issue', issue, profile]);
-  const { startIssueController } = await import('../src/control/issue-controller.mjs');
   const registry = await projectStorePath();
   const store = openProjectStore(registry, {readOnly: true});
-  let reservation;
-  try { reservation = store.operation(repository, issueTaskId(repository, Number(issue)) + '-intake'); }
-  finally { store.close(); }
+  let reservation, address;
+  try {
+    ({reservation} = issueTaskLocation(store, repository, Number(issue)));
+    const override = process.env.TEMPORAL_ADDRESS;
+    if (override && reservation?.address && override !== reservation.address) {
+      throw new Error('工单控制服务须使用原登记的 Temporal 地址：' + reservation.address);
+    }
+    address = reservation?.address || override || projectTemporalAddress(store, repository);
+  } finally { store.close(); }
+  if (!address) {
+    throw new Error('未配置项目的 Temporal 地址，请由操作员运行 npm run project -- temporal-address ' +
+      repository + ' <主机:端口>，或为本次开工设置 TEMPORAL_ADDRESS');
+  }
+  const env = {...process.env, TEMPORAL_ADDRESS: address};
+  const profile = (await command(process.execPath, [path.join(root, 'bin/project.mjs'), 'profile', repository], root)).trim();
+  if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
+  if (process.platform !== 'linux') return run('run-task.mjs', ['--issue', issue, profile], env);
+  const { startIssueController } = await import('../src/control/issue-controller.mjs');
   console.log(JSON.stringify(await startIssueController({
-    repository, issue: Number(issue), root, profile, registry, reservation,
+    repository, issue: Number(issue), root, profile, registry, reservation, env,
   })));
 }
 
@@ -99,6 +112,26 @@ async function main([action, ...args]) {
   if (action === 'issue-approve' && args.length === 3 && issueNumber(args[0]) &&
       /^[a-f0-9]{64}$/.test(args[1]) && args[2]) {
     return run('project.mjs', [action, await registeredFromDirectory(), args[0], args[1], args[2]]);
+  }
+  if (action === 'communication') {
+    const [operation, issue, ...flags] = args;
+    if (operation === '--help' && args.length === 1) return run('project.mjs', [action, operation]);
+    if (!communicationActions.includes(operation) || !issueNumber(issue)) throw new Error(usage);
+    const repository = await registeredFromDirectory();
+    const { communicationCommand } = await import('../src/control/communication-cli.mjs');
+    const result = await communicationCommand([operation, repository, ...flags], {issue});
+    if (result !== undefined) console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (action === 'approval-path' && args.length === 1 && issueNumber(args[0])) {
+    const repository = await registeredFromDirectory();
+    const store = openProjectStore(await projectStorePath(), {readOnly: true});
+    try {
+      const {approvalFile} = issueTaskLocation(store, repository, Number(args[0]));
+      if (!approvalFile) throw new Error('该工单没有可核实的交付批准文件路径，请核对原开工登记');
+      console.log(approvalFile);
+    } finally { store.close(); }
+    return;
   }
   if (action === 'task') {
     const issue = args[0] === '--issue' && args.length === 2 ? args[1] : args.length === 1 ? args[0] : undefined;
