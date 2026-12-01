@@ -20,6 +20,7 @@ import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { issueControllerStarter } from './issue-controller.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
+import { recordDriveTerminal } from './communication-drive.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
@@ -217,14 +218,19 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     };
     const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project, options);
     const store = managed && await projectStorePath();
+    const rememberTerminal = result => recordDriveTerminal(store,
+      {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     const engineStatus = (await handle.describe()).status.name;
     if (engineStatus !== 'RUNNING') {
+      if (['CANCELLED', 'TERMINATED'].includes(engineStatus)) rememberTerminal({phase: 'cancelled'});
       if (continuationStarter !== undefined && ['FAILED', 'CANCELLED', 'TERMINATED', 'TIMED_OUT'].includes(engineStatus)) {
         console.log(JSON.stringify({workflowId, phase: 'ended', engineStatus, runId}));
         return;
       }
-      console.log(JSON.stringify(await handle.result()));
+      const result = await handle.result();
+      rememberTerminal(result);
+      console.log(JSON.stringify(result));
       return;
     }
     native = await NativeConnection.connect({address});
@@ -234,7 +240,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
         ...issueContinuationActivities({request, runId, client, filename: store, address, orca}) },
     });
-    await worker.runUntil(async () => {
+    const result = await worker.runUntil(async () => {
       const rechecked = new Set();
       let last;
       while ((await handle.describe()).status.name === 'RUNNING') {
@@ -256,6 +262,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       }
       return handle.result();
     }, {promiseCompletionTimeout: '5s'});
+    rememberTerminal(result);
   } finally {
     if (native) await native.close();
     await connection.close();

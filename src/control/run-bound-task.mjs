@@ -15,6 +15,7 @@ import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
 import { hasDeliveryReviewMail, readIssueCandidate, readRequiredIssueReview } from './issue-review.mjs';
 import { projectStorePath } from './project-store.mjs';
 import { taskBinding } from './task-binding.mjs';
+import { recordDriveTerminal } from './communication-drive.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
@@ -138,6 +139,9 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
         }
         return handle.result();
       }, {promiseCompletionTimeout: '5s'});
+      if (pin && result.phase === 'merged') {
+        recordDriveTerminal(reviewStore ?? await projectStorePath(), {threadId: id, repository: project.repository, issue, intakeRunId}, result);
+      }
       console.log(JSON.stringify(result));
       return result;
     } finally {

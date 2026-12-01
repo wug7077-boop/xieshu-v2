@@ -1095,6 +1095,7 @@ test('#122 AC4 approval wakes one bound session; wrong callers or Runs cannot di
   writeFileSync(objectFile, object);
   assert.equal(f.state.starts, 0);
   assert.deepEqual(f.conversation().events.map(event => event.type), ['investigation.previewed', 'investigation.previewed']);
+  assert.equal(f.conversation().driveState.waiting.kind, 'investigation-approval');
 
   // 双击只创建一个唤醒键和一条等待事件，不由控制端代替原会话启动 Worker。
   f.state.loseResponse = true;
@@ -1107,6 +1108,7 @@ test('#122 AC4 approval wakes one bound session; wrong callers or Runs cannot di
     'investigation.previewed', 'investigation.previewed', 'investigation.approved', 'investigation.dispatched']);
   assert.equal(f.conversation().events[3].investigationDispatch.status, 'awaiting-session');
   assert.equal(f.conversation().events[3].investigationDispatch.operationKey, one.dispatch.operationKey);
+  assert.equal(f.conversation().driveState.pending[0].status, 'approved');
 
   // 只有预览所绑定的会话能领取唤醒；同一 Run 之外也不能发出首条 Worker 写入。
   await assert.rejects(f.callAs('dispatch', p.decisionId, randomUUID()), /只有原批准绑定的任务会话/);
@@ -1120,6 +1122,7 @@ test('#122 AC4 approval wakes one bound session; wrong callers or Runs cannot di
   assert.equal(sent.status, 'pending-reconciliation');
   assert.match(sent.recovery, /零重发/);
   assert.equal(sent.operationKey, one.dispatch.operationKey);
+  assert.equal(f.conversation().driveState.pending[0].status, 'reconciling');
   assert.equal(f.state.starts, 1);
   assert.equal((await f.call('dispatch', p.decisionId)).status, 'pending-reconciliation');
   assert.equal(f.state.starts, 1);
@@ -1131,6 +1134,8 @@ test('#122 AC4 approval wakes one bound session; wrong callers or Runs cannot di
   assert.equal(settled.operationKey, one.dispatch.operationKey);
   assert.equal(f.state.starts, 1);
   const view = f.conversation();
+  assert.equal(view.driveState.state, 'WAITING_EXTERNAL');
+  assert.equal(view.driveState.waiting.id, p.decisionId);
   // 等待领取、待核对和派发完成均沿原审批卡追加，两个预览归属正确。
   assert.deepEqual(view.events.map(event => [event.sequence, event.type]), [
     [1, 'investigation.previewed'], [2, 'investigation.previewed'], [3, 'investigation.approved'],

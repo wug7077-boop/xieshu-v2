@@ -23,6 +23,8 @@ const detailsPage = document.querySelector('a[href="/xieshu/flow-plugins/investi
   ? '/xieshu/flow-plugins/investigations' : '';
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
+const driveLabels = {RUNNABLE: '推进中', WAITING_EXTERNAL: '等待外部', WAITING_HUMAN: '待用户交接', TERMINAL: '已结束'};
+const stopReasons = {'block-limit': '连续阻断达到上限', 'native-exit': '主会话退出', interrupted: '原生回合中断', 'api-error': '原生 API 调用失败'};
 let service;
 let threads = [];
 let view;
@@ -30,6 +32,7 @@ let repository = '';
 let threadId = params.get('thread') ?? '';
 let loading = 0;
 let rendered = '';
+let renderedDrive = '';
 // 带 #event-N 打开时定位一次原审批事件；之后的刷新重建时间线不再抢回滚动位置。
 let anchor = /^#event-(\d+)$/.exec(location.hash ?? '')?.[1];
 // 回执不明的提交保留原操作键：同一内容再次提交仍用这个键，控制端不会重复记录。
@@ -313,6 +316,16 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   if (event.notice) item.append(note([noticeLabels[event.notice.reason], pointer(event.notice.reportSequence, '原报告')]));
   if (event.type === 'draft.submitted') {
     item.append(renderDraft(event, event.sequence === latestDraftSequence));
+  } else if (event.type === 'agent.stopped') {
+    const {reason, phase, pending, lastSummary} = event.stoppage;
+    item.classList.add('agent-stopped');
+    const list = element('ul', 'options');
+    list.append(...pending.map(task => element('li', '', task.reason)));
+    item.append(element('h3', 'delivery-title', '主 Agent 异常已停止'),
+      element('p', 'text', `${stopReasons[reason] ?? reason} · ${phase === 'task-conversation' ? '任务对话' : phase}`), list);
+    if (lastSummary) item.append(element('p', 'text', '最后回传摘要 · ' + lastSummary));
+  } else if (event.type === 'agent.paused') {
+    item.append(element('h3', 'delivery-title', '主 Agent 申报阻塞'), element('p', 'text', event.pause.reason));
   } else if (event.type === 'worker.reported') {
     const {state, note: reportNote, delegationId, slot, outputs, candidate, source} = event.report;
     item.append(note([
@@ -399,7 +412,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     item.append(element('p', 'text', '调查结果（' + decisionId + '）：' + conclusion), note([
       ...(boundaryImpact === 'boundary-changed' ? ['边界有变，回到 A 修订草稿'] : []),
       '证据 ' + evidenceLocation, cardPointer(previewSequence, '审批卡')]));
-  } else {
+  } else if (event.type === 'input.closed') {
     item.classList.add('closure');
     const {reason, replacement, detail} = event.closure;
     item.append(element('p', 'text', (reasons[reason] ?? reason) + (detail ? '：' + detail : '')));
@@ -412,7 +425,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
 function renderThread() {
   section.hidden = !view;
   if (!view) return;
-  const {thread, events, requests, references, investigations} = view;
+  const {thread, events, requests, references, investigations, driveState, agentStopped} = view;
   byId('thread-title').textContent = subjectOf(thread);
   byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
     ' · 最近更新 ' + timeOf(thread.updatedAt);
@@ -420,6 +433,20 @@ function renderThread() {
     byId('thread-meta').append(' · 已合并 · ', deliveryLink({
       kind: 'merge', url: 'https://github.com/' + thread.repository + '/commit/' + thread.mergedDelivery.mergeSha,
     }));
+  }
+  const drive = byId('thread-drive');
+  const driveLabel = driveLabels[driveState?.state];
+  const driveSignature = JSON.stringify([thread.threadId, driveLabel, driveState?.reason, agentStopped]);
+  if (driveSignature !== renderedDrive) {
+    renderedDrive = driveSignature;
+    drive.hidden = !driveLabel;
+    drive.replaceChildren();
+    if (driveLabel) {
+      const tone = agentStopped ? 'is-stopped' : driveState.state.startsWith('WAITING') ? 'is-wait' : 'is-enabled';
+      drive.append(element('span', 'pill ' + tone, agentStopped ? '异常已停止' : driveLabel),
+        agentStopped ? pointer(agentStopped.sequence, stopReasons[agentStopped.reason] ?? '停止报告')
+          : element('span', 'hint', driveState.reason));
+    }
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, thread.mergedDelivery, service?.channel, service?.entry,
@@ -478,11 +505,12 @@ function renderComposer() {
 function renderThreads() {
   byId('thread-count').textContent = threads.length || '';
   list.replaceChildren(...threads.map(thread => {
-    const button = element('button', 'thread-item');
+    const button = element('button', 'thread-item' + (thread.agentStopped ? ' has-stopped-agent' : ''));
     button.type = 'button';
     button.setAttribute('aria-current', String(thread.threadId === threadId));
     button.append(element('span', 'thread-subject', subjectOf(thread)));
     const state = element('span', 'thread-state');
+    if (thread.agentStopped) state.append(element('span', 'pill is-stopped', '异常已停止'));
     if (thread.openRequests) state.append(element('span', 'pill is-wait', thread.openRequests + ' 项待答'));
     if (thread.unread) state.append(element('span', 'count', thread.unread + ' 条待主 Agent 读取'));
     state.append(element('span', 'hint', timeOf(thread.updatedAt)));

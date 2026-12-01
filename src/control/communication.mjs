@@ -4,6 +4,8 @@ import {
   communicationEntry,
   communicationError,
   communicationThreadId,
+  normalizeAgentPause,
+  normalizeAgentStop,
   normalizeAnswer,
   normalizeClosure,
   normalizeIssueDraft,
@@ -23,6 +25,7 @@ import { investigationCards, investigationReferable } from './investigation-even
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess } from './communication-access.mjs';
+import { communicationDrive } from './communication-drive.mjs';
 
 // 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
 // 后续问题沿同一决定关联到原审批卡。工单定稿以该工单当前生效的批准决定为准。
@@ -51,6 +54,8 @@ function payloadOf(event) {
   if (event.type === 'input.resolved') return { resolution: event.resolution };
   if (event.type === 'worker.reported') return { report: event.report };
   if (event.type === 'worker.received') return { reception: event.reception };
+  if (event.type === 'agent.paused') return { pause: event.pause };
+  if (event.type === 'agent.stopped') return { stoppage: event.stoppage };
   return { closure: event.closure };
 }
 // content 只用于同键重试的内容比对，不随事件返回。
@@ -189,12 +194,20 @@ export function communicationService(store, { now = () => new Date().toISOString
     return { ...reference, revision: state.revision };
   }
 
-  function summary(thread) {
+  function readThread(thread) {
     const events = store.communicationEvents(thread.threadId);
     const { requests, lastSequence, pending } = projectCommunication(events, { readSequence: thread.readSequence });
+    const delegations = reportDelegations(store, thread);
+    const {agentStopped, ...driveState} = communicationDrive(store, {thread, events, requests, delegations, now: Date.parse(now())});
+    return {events, requests, lastSequence, pending, delegations, driveState, agentStopped};
+  }
+
+  function summary(thread) {
+    const {events, requests, lastSequence, pending, delegations, driveState, agentStopped} = readThread(thread);
     return { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt,
       openRequests: openRequestsOf(requests).length, unread: pending.filter(event => event.actor.role !== 'control').length,
-      ...(reportDelegations(store, thread).length > 0 && {hasWorkerDelegations: true}) };
+      driveState, agentStopped,
+      ...(delegations.length > 0 && {hasWorkerDelegations: true}) };
   }
 
   function reportAt(thread, sequence) {
@@ -346,13 +359,13 @@ export function communicationService(store, { now = () => new Date().toISOString
     view(threadId, actor) {
       const thread = threadFor(threadId);
       readAs(thread, actor);
-      const events = store.communicationEvents(threadId);
-      const { requests, lastSequence } = projectCommunication(events, { readSequence: thread.readSequence });
+      const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
       // channel 是全局管控（调查审批卡按它启用）；entry 是本事项普通留言和答复的当前入口。
       return { thread: { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
         entry: communicationEntry(thread, channel(), events),
         events: events.map(publicEvent), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
+        driveState, agentStopped,
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
     },
 
@@ -375,11 +388,66 @@ export function communicationService(store, { now = () => new Date().toISOString
       if (!Number.isSafeInteger(after) || after < 0) {
         throw communicationError(400, 'invalid-sequence', '游标须为不小于 0 的事件序号');
       }
-      const { requests } = projectCommunication(store.communicationEvents(threadId));
-      return { threadId, readSequence: thread.readSequence, lastSequence: store.communicationLastSequence(threadId),
-        channel: channel(), entry: communicationEntry(thread, channel(), store.communicationEvents(threadId)),
-        openRequests: openRequestsOf(requests), events: store.communicationEvents(threadId, after).map(publicEvent),
+      const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
+      return { threadId, readSequence: thread.readSequence, lastSequence,
+        channel: channel(), entry: communicationEntry(thread, channel(), events), driveState, agentStopped,
+        openRequests: openRequestsOf(requests), events: events.filter(event => event.sequence > after).map(publicEvent),
         ...(thread.continuation && { continuationManaged: true }) };
+    },
+
+    stopContext(session, {replyTo, priorReplyTo}, actor) {
+      const thread = store.communicationThreadBySession(normalizeSessionId(session));
+      if (!thread) return null;
+      registered(thread.repository);
+      agentFor(thread, actor);
+      const {events, requests, lastSequence, pending, driveState, agentStopped} = readThread(thread);
+      const controlChannel = channel();
+      const ownReplies = replyTo && events.filter(event => event.message && event.actor.role === 'agent' &&
+        event.actor.session === session);
+      return {thread, lastSequence, channel: controlChannel, entry: communicationEntry(thread, controlChannel, events),
+        openRequests: openRequestsOf(requests), pending: pending.map(publicEvent), driveState, agentStopped,
+        ...(ownReplies && {replies: ownReplies.filter(event => event.message.replyTo === replyTo).map(event => event.message.text),
+          priorReply: !priorReplyTo || ownReplies.some(event => event.sequence < replyTo && event.message.replyTo === priorReplyTo)}),
+        ...(thread.continuation && {continuationManaged: true})};
+    },
+
+    drive(threadId, actor) {
+      const thread = threadFor(threadId);
+      agentFor(thread, actor);
+      const {driveState, agentStopped, lastSequence} = readThread(thread);
+      return {driveState, agentStopped, lastSequence};
+    },
+
+    pause(threadId, input, actor) {
+      const pause = normalizeAgentPause(input);
+      const operationKey = validateOperationKey(input.operationKey);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        return replay(thread, actor, operationKey, 'agent.paused', pause) ??
+          receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause}));
+      });
+    },
+
+    reportStop(threadId, input, actor) {
+      const content = normalizeAgentStop(input);
+      const operationKey = validateOperationKey(input.operationKey);
+      return store.transaction(() => {
+        const thread = threadFor(threadId);
+        agentFor(thread, actor);
+        const system = {...actor, role: 'control'};
+        const repeated = replay(thread, system, operationKey, 'agent.stopped', content);
+        if (repeated) return repeated;
+        const {events, driveState, agentStopped} = readThread(thread);
+        if (agentStopped) return receipt(events.find(event => event.sequence === agentStopped.sequence), true);
+        if (driveState.state !== 'RUNNABLE' || driveState.fingerprint !== content.fingerprint) {
+          throw communicationError(409, 'drive-state-changed', '主 Agent 推进状态已变化', {driveState});
+        }
+        const lastPublicMessage = events.findLast(event => event.actor.role === 'agent' && event.actor.session === thread.sessionId && event.message);
+        const stoppage = {reason: content.reason, phase: driveState.phase, pending: driveState.pending,
+          lastSummary: lastPublicMessage?.message.text.slice(0, 500) ?? ''};
+        return receipt(append(thread, 'agent.stopped', operationKey, system, content, {stoppage}));
+      });
     },
 
     decision(threadId, key, actor) {

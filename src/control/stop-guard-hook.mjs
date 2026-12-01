@@ -64,7 +64,7 @@ function readBinding({ gitDir, commonDir }) {
   if (!existsSync(filename)) return null;
   const db = new DatabaseSync(filename, { readOnly: true, timeout: 100 });
   try {
-    const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId
+    const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId, session_id AS sessionId
       FROM writer_operations WHERE git_dir_key=? AND phase='confirmed'`).get(digest(gitDir));
     if (!claim) return null;
     // 尚未被新版本打开过的 claims 库没有绑定表：其中的 claim 不带任务绑定。
@@ -78,6 +78,17 @@ function readBinding({ gitDir, commonDir }) {
     return { ...claim, role };
   } finally {
     db.close();
+  }
+}
+
+export function isConfirmedDeliveryWorker(cwd, sessionId) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
+  try {
+    const location = gitLocation(cwd);
+    const binding = location && readBinding(location);
+    return binding?.role === 'delivery' && binding.sessionId?.toLowerCase() === sessionId;
+  } catch {
+    return false;
   }
 }
 
