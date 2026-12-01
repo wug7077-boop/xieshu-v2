@@ -36,6 +36,7 @@ npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
 Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不创建数据库）：
 
 - A 显式启动：用户在会话里用 `xieshu-flow` 显式进入需求澄清（`clarification start`）后，该会话与主题建立关联，一会话只引导一个在途主题。会话 Hook 只为有当前主题的会话注入引导——本会话启动的主题（结构化会话取运行时会话，原生终端沿 Orca 核对当前会话），或位于主题工作树内的会话——内容含角色行「协枢主 Agent · 需求澄清」、当前主题、`grilling` 指引与 `clarification open/save` 命令。恢复沿原主题继续，普通聊天不另开主题；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
+- 主题状态提醒：主题已启动而尚未保存草稿时提醒执行 `save`；主题树 `.scratch/<主题>/` 下有未提交或未跟踪的资料（含被 `.gitignore` 忽略的文件）时提醒提交；草稿已提交且主题目录干净时给出收口指引——定稿内容同步进仓库活文档，过程草稿和调查记录留在主题目录作为冻结的过程快照，再经 `inventory`、`agree`、`close` 结项。是否已保存草稿、是否有未提交资料纳入去重指纹，状态变化时才重新注入；检查只读主题树，读不到时按没有未提交资料处理。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
 
 任务对话使用独立的会话 Hook。安装与授权见[任务对话指南](operator-communication.md)。
@@ -97,6 +98,8 @@ npm run --silent project -- clarification open "$REPO" "$TOPIC"
 npm run --silent project -- clarification save "$REPO" "$TOPIC" save.json
 npm run --silent project -- clarification open "$REPO" "$TOPIC"
 ```
+
+`save` 写盘后在主题树单独提交 `.scratch/<主题>/spec.md`：提交只含这一个文件，不夹带主题树暂存区的其他文件；磁盘内容与 `HEAD` 相同（含相同内容的重入）时不产生提交，仓库忽略 `.scratch` 时同样提交。`preview` 固定草稿时复用这个提交。
 
 `save` 返回新 `version`；后续编辑用最近一次 `save` 返回的版本作 `expectedVersion`。发生版本冲突或遗漏回执时用 `open` 取回当前版本。保存和逐条确认不等于整版调查放行。影响边界的未决项须标明 `product` 或 `fact-dependent`；纯产品取舍留在 A 决定。
 
@@ -192,11 +195,11 @@ npm run --silent project -- clarification record "$REPO" "$TOPIC" record.json
 npm run --silent project -- clarification open "$REPO" "$TOPIC"
 ```
 
-`record` 将调查事实写入 A 主题树 `.scratch/<topic>/research/`；草稿在 `.scratch/<topic>/spec.md`。A 是主题资料唯一协调写入者，B 只回报事实。`open` 按原操作标记找回主题树；若原树暂不可用，保留状态并找回原树后重试，不会静默替换。树外原始证据留在原归档，finding 的 `evidence.location` 随盘点回读。
+`record` 将调查事实写入 A 主题树 `.scratch/<topic>/research/`，并在主题树单独提交这一份 finding（只含该文件，相同输入重入不产生提交）；草稿在 `.scratch/<topic>/spec.md`。A 是主题资料唯一协调写入者，B 只回报事实。`open` 按原操作标记找回主题树；若原树暂不可用，保留状态并找回原树后重试，不会静默替换。树外原始证据留在原归档，finding 的 `evidence.location` 随盘点回读。
 
 ## 登记资料约定并核实交付
 
-主 Agent 在主题树提交拟交付的资料，然后在可信控制树运行下列命令。工作台可停机，所有控制进程使用同一个状态库。
+草稿和 finding 已由 `save`、`record` 各自提交。主 Agent 手工补充的其他资料仍在主题树单独提交，然后在可信控制树运行下列命令。工作台可停机，所有控制进程使用同一个状态库。
 
 ```sh
 node bin/project.mjs clarification inventory "$REPO" "$TOPIC" > inventory.json

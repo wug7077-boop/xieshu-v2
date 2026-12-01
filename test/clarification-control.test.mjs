@@ -735,10 +735,6 @@ test('F15 recorded answers clear only the named investigation questions on the f
   await assert.rejects(f.call('record', {...input, answeredQuestions: ['I2']}), /拒绝覆盖/);
   assert.deepEqual(await readQuestions(), ['D1', 'I2']);
 
-  const tree = saved.tree.path;
-  const open = await f.call('open');
-  topicGit(tree, ['add', '--force', '--', ...open.findings.map(finding => finding.path)]);
-  topicGit(tree, ['commit', '-m', 'archive findings']);
   const {inventory, manifest, agreementId} = await f.call('inventory');
   await f.call('agree', {manifest, agreementId, groups: [{owner: '维护者',
     destination: {kind: 'waived', reason: '验收夹具仅留在本地'}, files: inventory.map(({path}) => ({path}))}]});
@@ -861,8 +857,6 @@ test('#83 AC5/6 rechecks a legacy closure, preserves its history and protects un
   const f = await fixture(t);
   const saved = await f.call('save', {expectedVersion: null, draft});
   const tree = saved.tree.path;
-  topicGit(tree, ['add', '--force', '--', saved.path]);
-  topicGit(tree, ['commit', '-m', 'freeze legacy draft']);
   const input = {destination: '原样自由文本：稍后手工移交', owner: '维护者', archiveRef: 'refs/remotes/origin/archive'};
   topicGit(tree, ['update-ref', input.archiveRef, 'HEAD']);
   let legacy;
@@ -895,7 +889,6 @@ test('#83 AC5/6 rechecks a legacy closure, preserves its history and protects un
   assert.deepEqual(reopened.closure, legacy);
   assert.deepEqual((await f.call('history')).closures, [legacy]);
   await f.call('save', {expectedVersion: saved.version, draft: {...draft, title: '下一版'}});
-  topicGit(tree, ['commit', '-am', 'fixed revision']);
   const {manifest, agreementId} = await f.call('inventory');
   await f.call('agree', {manifest, agreementId, groups: [{owner: '维护者',
     destination: {kind: 'waived', reason: '明确放弃该版交付'}, files: [{path: saved.path}]}]});
@@ -1236,4 +1229,73 @@ test('#122 an approval given in the main agent session still has to be dispatche
   await f.call('save', {expectedVersion: saved.version, draft: {...draft, examples: ['另一种边界']}});
   await assert.rejects(f.call('dispatch', p.decisionId), /重新回读/);
   assert.equal(f.state.starts, 0);
+});
+
+test('#180 AC1 save 把草稿单独提交到主题树：不夹带暂存区的其他文件，相同内容重入不产生提交，preview 复用该提交', async t => {
+  // 分别在不忽略与忽略 .scratch 的仓库核对：后者靠 add --force 只提交这一个文件。
+  for (const ignored of [false, true]) {
+    const f = await fixture(t);
+    if (ignored) writeFileSync(path.join(f.source, '.git', 'info', 'exclude'), '.scratch/\n');
+    const commits = tree => topicGit(tree, ['rev-list', '--count', f.head + '..HEAD']).trim();
+    const changed = tree => topicGit(tree, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']).trim().split('\n');
+    const saved = await f.call('save', {expectedVersion: null, draft});
+    const tree = saved.tree.path;
+    assert.deepEqual([commits(tree), changed(tree)], ['1', [saved.path]], ignored);
+    const first = topicGit(tree, ['rev-parse', 'HEAD']).trim();
+    // 相同内容重入：不产生空提交。
+    await f.call('save', {expectedVersion: saved.version, draft});
+    assert.equal(topicGit(tree, ['rev-parse', 'HEAD']).trim(), first, ignored);
+    // 协调者在主题树暂存了其他文件：改版保存只提交草稿，暂存内容原样保留。
+    writeFileSync(path.join(tree, 'staged-by-coordinator'), 'other work\n');
+    topicGit(tree, ['add', 'staged-by-coordinator']);
+    const revised = await f.call('save', {expectedVersion: saved.version, draft: {...draft, title: '改过的主题标题'}});
+    assert.deepEqual([commits(tree), changed(tree), topicGit(tree, ['status', '--porcelain']).trim()],
+      ['2', [saved.path], 'A  staged-by-coordinator'], ignored);
+    // preview 复核同一草稿时复用 save 的提交与 blob，不再产生提交。
+    const {binding} = await f.call('preview', f.preview);
+    assert.deepEqual([binding.draft.commit, binding.draft.blob, commits(tree)],
+      [topicGit(tree, ['rev-parse', 'HEAD']).trim(), topicGit(tree, ['hash-object', '--no-filters', '--', saved.path]).trim(), '2'], ignored);
+    // 旧版只落盘不提交的遗留（HEAD 里没有草稿）：相同内容重入时补上这一个文件的提交。
+    topicGit(tree, ['reset', '--soft', f.head]);
+    await f.call('save', {expectedVersion: revised.version, draft: {...draft, title: '改过的主题标题'}});
+    assert.deepEqual([commits(tree), changed(tree), topicGit(tree, ['status', '--porcelain']).trim()],
+      ['1', [saved.path], 'A  staged-by-coordinator'], ignored);
+  }
+});
+
+test('#180 AC2 record 把每条 finding 单独提交到主题树：连续记录互不夹带，回读沿原冻结草稿', async t => {
+  const f = await fixture(t);
+  const saved = await f.call('save', {expectedVersion: null, draft});
+  const tree = saved.tree.path;
+  const head = () => topicGit(tree, ['rev-parse', 'HEAD']).trim();
+  const state = () => [topicGit(tree, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']).trim(),
+    topicGit(tree, ['rev-list', '--count', f.head + '..HEAD']).trim(), topicGit(tree, ['status', '--porcelain']).trim()];
+  const p = await f.call('preview', f.preview);
+  await f.approve(p);
+  const response = await f.call('dispatch', p.decisionId);
+  assert.equal(response.status, 'delivered', response.reason);
+  const input = {baseline: {decisionId: p.decisionId, dispatchId: response.delivery.dispatchId, reportedSha: f.head},
+    findingId: 'observation-1', affectedItems: ['D1'], conclusion: '已查明旧格式的使用位置',
+    boundaryImpact: 'same-scope', evidence: {location: 'git show HEAD:code', text: topicGit(f.target.path, ['show', 'HEAD:code'])}};
+  // 协调者在主题树暂存了其他文件：finding 的提交不夹带它。
+  writeFileSync(path.join(tree, 'staged-by-coordinator'), 'other work\n');
+  topicGit(tree, ['add', 'staged-by-coordinator']);
+  const one = await f.call('record', input);
+  const first = head();
+  assert.deepEqual(state(), [one.path, '2', 'A  staged-by-coordinator']);
+  // 相同输入重入：幂等回读，不产生新提交。
+  assert.equal((await f.call('record', input)).idempotent, true);
+  assert.equal(head(), first);
+  // 同一决定的第二条 finding：单独一个提交。
+  const two = await f.call('record', {...input, findingId: 'counterexample', boundaryImpact: 'boundary-changed'});
+  assert.equal(two.next, 'return-to-A');
+  assert.deepEqual(state(), [two.path, '3', 'A  staged-by-coordinator']);
+  // 「调查详情」回读原冻结草稿：固定提交与 blob 不随 finding 的提交移动。
+  const review = await f.review('review', {decisionId: p.decisionId});
+  assert.deepEqual([review.status, review.markdown, review.binding.draft, review.findings.map(finding => finding.path)],
+    ['approved', saved.markdown, p.binding.draft, [one.path, two.path]]);
+  // 盘点直接拿到每份资料的来源提交，工作树内容与提交一致。
+  const {inventory} = await f.call('inventory');
+  assert.deepEqual(inventory.map(({path, commit, blobSha, workingBlobSha}) => [path, commit, blobSha === workingBlobSha]),
+    [[two.path, head(), true], [one.path, first, true], [saved.path, p.binding.draft.commit, true]]);
 });
