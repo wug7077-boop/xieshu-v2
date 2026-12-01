@@ -169,7 +169,8 @@ function safeArchiveRef(tree, value) {
 }
 
 /** Read Git closure evidence; this function never removes or changes a worktree. */
-export function inspectClosure(treePath, topic, {owner, destination, archiveRef} = {}) {
+export function inspectClosure(treePath, topic, {owner, destination, archiveRef} = {},
+  {archiveCheckId, verifiedArchives = [], archiveUnavailableReason} = {}) {
   const root = safeTree(treePath);
   const slug = safeSegment(topic, 'topic');
   const ownerName = requiredText(owner, 'owner');
@@ -189,7 +190,8 @@ export function inspectClosure(treePath, topic, {owner, destination, archiveRef}
 
   let archived = false;
   let archiveSha = null;
-  let archiveReason = '未提供独立固定归档/远端引用';
+  let archiveReason = archiveUnavailableReason ?? '未提供独立固定归档/远端引用';
+  let observedRef = null;
   if (fixedRef) {
     const refResult = git(root, ['rev-parse', '--verify', `${fixedRef}^{commit}`]);
     if (refResult.status !== 0) archiveReason = `归档引用不可读：${fixedRef}`;
@@ -198,14 +200,22 @@ export function inspectClosure(treePath, topic, {owner, destination, archiveRef}
       const currentRef = git(root, ['symbolic-ref', '--quiet', 'HEAD']);
       if (currentRef.status === 0 && currentRef.stdout.trim() === fixedRef) {
         archiveReason = `归档引用与当前工作分支相同，不能证明独立收录：${fixedRef}`;
-      } else if (refResult.stdout.trim() === head) {
+      } else if (archiveSha === head) {
         archived = true;
         archiveReason = `HEAD 由归档引用直接固定：${fixedRef}`;
       } else {
-        const ancestor = git(root, ['merge-base', '--is-ancestor', head, fixedRef]);
+        const ancestor = git(root, ['merge-base', '--is-ancestor', head, archiveSha]);
         archived = ancestor.status === 0;
         archiveReason = archived ? `HEAD 是归档引用 ${fixedRef} 的祖先` : `归档引用 ${fixedRef} 不包含 HEAD`;
       }
+    }
+  } else {
+    for (const {ref, tip, provenHead} of verifiedArchives) {
+      observedRef = ref;
+      archiveSha = tip;
+      archived = head === tip || head === provenHead;
+      if (archived) break;
+      archiveReason = `无法证明远端归档引用 ${ref} 包含 HEAD`;
     }
   }
 
@@ -222,8 +232,9 @@ export function inspectClosure(treePath, topic, {owner, destination, archiveRef}
     dirty,
     ignored: ignoredFiles,
     hidden,
-    archiveRef: fixedRef,
+    archiveRef: fixedRef ?? observedRef,
     archiveSha,
+    ...(archiveCheckId == null ? {} : {archiveCheckId}),
     archived,
     mustRetainTree: reasons.length > 0,
     reasons,

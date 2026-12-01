@@ -229,8 +229,10 @@ node bin/project.mjs clarification close "$REPO" "$TOPIC" close.json
 node bin/project.mjs clarification history "$REPO" "$TOPIC"
 ```
 
-结构化约定的 `close.json` 可写 `{}`。要判断是否可回收，可填 `{"archiveRef":"refs/remotes/origin/主题归档分支"}`，让控制端额外核对本地独立引用是否收录主题 HEAD。远端发布由 `verify` 沿登记的原仓与 PR/ref 只读观察；维护者取得新回执或关心入口是否仍有效时，再次运行同一命令。断线或权限不足会得到 `unverified`，最近一次成功核对在 `open` 的 `publication.delivery.groups[].lastValid`。状态库保留每次观察的约定、原始来源、目标 tip 和逐项结果；并发改版后需重新盘点、登记和核对。未完成的核对也可跨进程重试。
+结构化约定的 `close.json` 可写 `{}`。控制端沿当前 `verify` 的同仓目标分支或固定引用，只读确认远端仍指向核对过的提交，并核对远端提交历史是否包含主题 HEAD。本地尚未同步到远端提交也可以判断。回执的 `retention` 记录归档引用 `archiveRef`、提交 `archiveSha` 和对应的核对编号 `archiveCheckId`。引用有变化或读不到时保留工作树，可重新 `verify` 后再判断。Squash 合并后如果无法证明归档包含原提交，也保留工作树。另有独立归档时，可填写 `{"archiveRef":"refs/remotes/origin/主题归档分支"}` 以核对该本地引用。结项只给出判断，物理回收另行办理。
 
-`open` 的 `closure` 为已办理的结项记录；`publication` 汇总当前清单与最近观察。检查 `delivery.groups[].items` 查看逐项匹配或失败原因，检查 `conclusion` 判断可续办、可结项或已结项，检查 `retention.mustRetainTree` 与 `retention.reasons` 判断物理树是否须保留。PR 开放、凭据不足或原调查待核对时，`close` 返回 `resumable`。沿原决定运行 `status` 查询调查投递，继续 `record` 证据。资料交付完成后，即使本地尚有唯一原件，也可办理结项并保留工作树。
+远端发布由 `verify` 沿登记的原仓与 PR/ref 只读观察；维护者取得新回执或关心入口是否仍有效时，再次运行同一命令。断线或权限不足会得到 `unverified`，最近一次成功核对在 `open` 的 `publication.delivery.groups[].lastValid`。状态库保留每次观察的约定、原始来源、目标 tip 和逐项结果；并发改版后需重新盘点、登记和核对。未完成的核对也可跨进程重试。
+
+`open` 的 `closure` 为已办理的结项记录；`publication` 汇总当前清单与最近观察，结合最近结项的归档凭据重查本地状态。检查 `delivery.groups[].items` 查看逐项匹配或失败原因，检查 `conclusion` 判断可续办、可结项或已结项，检查 `retention.mustRetainTree` 与 `retention.reasons` 判断物理树是否须保留。PR 开放、交付凭据不足或原调查待核对时，`close` 返回 `resumable`。沿原决定运行 `status` 查询调查投递，继续 `record` 证据。资料交付完成后，即使本地尚有唯一原件，也可办理结项并保留工作树。
 
 旧版 `owner`、自由文本 `destination` 和可选 `archiveRef` 仍可回读。已有旧结项时，再次 `close` 会沿原归档引用重查工作树。可从 `open.publication.retention.dirty` 读取当前未跟踪的文件，从 `open.closure` 读取当时的判断。自由文本的远端交付状态为 `unverified`。历史结项保留原文，修订或重新登记后可经 `history.closures` 查阅。对尚无结构化约定的主题，新提交的自由文本保存在 `open.lastClose`，交付待补凭据。正式办理结果见[里程碑进度页](../other/progress.md)。本次用例、#80 的实际合并与文件回读见[验收摘要](../../.scratch/document-delivery-closure/acceptance.md)。

@@ -565,6 +565,148 @@ async function publicationFixture(t) {
   return {...f, saved, proposal, group, register, agreement, archiveRef, replies, requests, merged};
 }
 
+test('F26 close infers an independent archive from a verified target branch or an annotated tag', async t => {
+  for (const kind of ['target-branch', 'fixed-ref']) {
+    const f = await publicationFixture(t);
+    const tree = f.saved.tree.path;
+    const head = topicGit(tree, ['rev-parse', 'HEAD']).trim();
+    assert.notEqual(topicGit(tree, ['rev-parse', 'refs/heads/main']).trim(), head);
+    const ref = kind === 'target-branch' ? 'refs/heads/main' : 'refs/tags/closure';
+    let tip = head;
+    const object = 'a'.repeat(40);
+    if (kind === 'target-branch') {
+      const hosted = path.join(path.dirname(tree), 'hosted');
+      topicGit(tree, ['clone', '--no-hardlinks', f.source, hosted]);
+      tip = topicGit(hosted, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit-tree',
+        head + '^{tree}', '-p', head, '-m', 'later change on main']).trim();
+      assert.throws(() => topicGit(tree, ['cat-file', '-t', tip]));
+      f.merged();
+      f.replies['git/matching-refs/heads/main'][0].object.sha = tip;
+      f.replies['compare/' + head + '...' + tip + '?per_page=1'] = {
+        base_commit: {sha: head}, merge_base_commit: {sha: head}, status: 'ahead'};
+      f.replies['git/commits/' + tip] = {...f.replies['git/commits/' + head], sha: tip};
+    } else {
+      await f.register([{...f.group, destination: {kind, ref, commit: tip}}]);
+      f.replies['git/matching-refs/tags/closure'] = [{ref, object: {type: 'tag', sha: object}}];
+      f.replies['git/tags/' + object] = {sha: object, object: {type: 'commit', sha: tip}};
+    }
+    const check = await f.call('verify');
+    assert.equal(check.groups[0].status, 'delivered', kind);
+    const start = f.requests.length;
+    const closed = await f.call('close', {});
+    assert.equal(closed.conclusion, 'closed', kind);
+    assert.equal(closed.retention.mustRetainTree, false, kind);
+    assert.equal(closed.retention.archiveRef, ref);
+    assert.equal(closed.retention.archiveSha, tip);
+    assert.equal(closed.retention.archiveCheckId, check.id);
+    assert.deepEqual(f.requests.slice(start).map(({endpoint}) => endpoint), ['', 'git/matching-refs/' + ref.slice(5),
+      ...(kind === 'fixed-ref' ? ['git/tags/' + object] : ['compare/' + head + '...' + tip + '?per_page=1'])]);
+    assert.deepEqual((await f.call('open')).publication.retention, closed.retention);
+    assert.deepEqual((await f.call('history')).closures, [closed]);
+    assert.equal(topicGit(tree, ['rev-parse', 'HEAD']).trim(), head);
+  }
+});
+
+test('F26 preserves the topic when the squash merge omitted its commit or the verified ref becomes unavailable', async t => {
+  const f = await publicationFixture(t);
+  f.merged();
+  const tree = f.saved.tree.path;
+  const head = f.proposal.binding.draft.commit;
+  const squash = topicGit(tree, ['commit-tree', 'HEAD^{tree}', '-p', f.head, '-m', 'squash documentation']).trim();
+  f.replies['pulls/80'].merge_commit_sha = squash;
+  const refs = f.replies['git/matching-refs/heads/main'];
+  refs[0].object.sha = squash;
+  f.replies['git/commits/' + squash] = {...f.replies['git/commits/' + head], sha: squash};
+  f.replies['compare/' + head + '...' + squash + '?per_page=1'] = {
+    base_commit: {sha: head}, merge_base_commit: {sha: f.head}, status: 'diverged'};
+  assert.equal((await f.call('verify')).groups[0].status, 'delivered');
+  const closed = await f.call('close', {});
+  assert.equal(closed.conclusion, 'closed');
+  assert.equal(closed.retention.mustRetainTree, true);
+  assert.equal(closed.retention.archiveSha, squash);
+  assert.match(closed.retention.reasons.join(' '), /无法证明远端归档引用 .* 包含 HEAD/);
+
+  // Even an independently readable local tracking ref does not replace the hosted evidence.
+  assert.equal(topicGit(tree, ['rev-parse', f.archiveRef]).trim(), head);
+  refs[0].object.sha = head;
+  for (const remote of ['changed', 'missing', 'offline', 'different-repository']) {
+    if (remote === 'missing') refs.length = 0;
+    const respond = f.state.request;
+    if (remote === 'offline') f.state.request = async () => { throw new Error('offline'); };
+    if (remote === 'different-repository') {
+      refs.push({ref: 'refs/heads/main', object: {type: 'commit', sha: squash}});
+      f.replies[''].id = 456;
+    }
+    const retried = await f.call('close', {});
+    f.state.request = respond;
+    assert.equal(retried.conclusion, 'closed', remote);
+    assert.equal(retried.retention.mustRetainTree, true, remote);
+    assert.equal(retried.retention.archiveSha, null, remote);
+    assert.match(retried.retention.reasons.join(' '), /远端归档引用已变化或不可读/, remote);
+  }
+  const explicit = await f.call('close', {archiveRef: f.archiveRef});
+  assert.equal(explicit.retention.mustRetainTree, false);
+  assert.equal(explicit.retention.archiveRef, f.archiveRef);
+});
+
+test('F26 archive evidence does not authorize removing dirty, ignored or hidden copies', async t => {
+  const f = await publicationFixture(t);
+  f.merged();
+  await f.call('verify');
+  const tree = f.saved.tree.path;
+  const exclude = path.join(path.dirname(tree), 'ignore');
+  writeFileSync(exclude, 'ignored.log\n');
+  topicGit(tree, ['config', 'core.excludesFile', exclude]);
+  writeFileSync(path.join(tree, 'ignored.log'), 'only copy');
+  writeFileSync(path.join(tree, 'untracked.log'), 'only copy');
+  writeFileSync(path.join(tree, 'code'), 'modified original');
+  const dirty = await f.call('close', {});
+  assert.equal(dirty.retention.archived, true);
+  assert.equal(dirty.retention.mustRetainTree, true);
+  assert.deepEqual(dirty.retention.dirty.map(({path}) => path), ['code', 'untracked.log']);
+  assert.deepEqual(dirty.retention.ignored.map(({path}) => path), ['ignored.log']);
+  topicGit(tree, ['update-index', '--assume-unchanged', 'code']);
+  rmSync(path.join(tree, 'ignored.log'));
+  rmSync(path.join(tree, 'untracked.log'));
+  const hidden = await f.call('close', {});
+  assert.equal(hidden.retention.mustRetainTree, true);
+  assert.deepEqual(hidden.retention.dirty, []);
+  assert.deepEqual(hidden.retention.hidden, ['code']);
+  assert.equal(readFileSync(path.join(tree, 'code'), 'utf8'), 'modified original');
+});
+
+test('F26 a new verification or a local commit during close invalidates the earlier archive proof', async t => {
+  const f = await publicationFixture(t);
+  f.merged();
+  const earlier = await f.call('verify');
+  const respond = f.state.request;
+  let latest;
+  f.state.request = async (...args) => {
+    f.state.request = respond;
+    latest = await f.call('verify');
+    return respond(...args);
+  };
+  const closed = await f.call('close', {});
+  assert.equal(closed.conclusion, 'closed');
+  assert.equal(closed.retention.mustRetainTree, true);
+  assert.match(closed.retention.reasons.join(' '), /交付凭据已变化/);
+  assert.notEqual(latest.id, earlier.id);
+  const retried = await f.call('close', {});
+  assert.equal(retried.retention.archiveCheckId, latest.id);
+  assert.equal(retried.retention.mustRetainTree, false);
+
+  const tree = f.saved.tree.path;
+  f.state.request = async (...args) => {
+    f.state.request = respond;
+    topicGit(tree, ['commit', '--allow-empty', '-m', 'new local commit']);
+    return respond(...args);
+  };
+  const moved = await f.call('close', {});
+  assert.equal(moved.conclusion, 'closed');
+  assert.notEqual(moved.retention.head, retried.retention.head);
+  assert.equal(moved.retention.mustRetainTree, true);
+});
+
 test('#81 AC2,4,6 PR open blocks close with an archived tree; retry after restart preserves original decision and history', async t => {
   const f = await publicationFixture(t);
   const open = await f.call('verify');
@@ -611,8 +753,11 @@ test('#81 AC5,6 close rechecks local unique copy; pending dispatch survives publ
   f.state.loseResponse = true;
   f.state.taskVisible = false;
   assert.equal((await f.call('dispatch', f.preview.decisionId)).status, 'pending-reconciliation');
-  const waiting = await f.call('close', {archiveRef: f.archiveRef});
+  const requests = f.requests.length;
+  const waiting = await f.call('close', {});
+  assert.equal(f.requests.length, requests);
   assert.match(waiting.reasons.join(' '), new RegExp(f.preview.decisionId));
+  assert.equal(waiting.retention.mustRetainTree, true);
   assert.equal((await f.call('open')).pendingDecisionId, f.preview.decisionId);
   assert.equal(waiting.conclusion, 'resumable');
   f.state.taskVisible = true;

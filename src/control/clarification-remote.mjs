@@ -44,8 +44,7 @@ async function readPull(read, repository, destination, observation) {
   observation.mergeSha = pull.merge_commit_sha;
 }
 
-async function readTip(read, destination, observation) {
-  const ref = destination.kind === 'fixed-ref' ? destination.ref : 'refs/heads/' + destination.base;
+async function readCommitRef(read, ref, observation) {
   observation.ref = ref;
   const refs = await read('git/matching-refs/' + encodePath(ref.slice('refs/'.length)));
   requireFact(Array.isArray(refs) && refs.every(row => typeof row?.ref === 'string'));
@@ -64,17 +63,51 @@ async function readTip(read, destination, observation) {
   }
   requireFact(object?.type === 'commit' && sha.test(object.sha));
   observation.tip = object.sha;
+}
+
+async function readTip(read, destination, observation) {
+  const ref = destination.kind === 'fixed-ref' ? destination.ref : 'refs/heads/' + destination.base;
+  await readCommitRef(read, ref, observation);
+  const {tip} = observation;
   if (destination.kind === 'fixed-ref') {
-    match(object.sha, destination.commit, 'fixed-ref-commit-changed');
-  } else if (observation.mergeSha !== object.sha) {
+    match(tip, destination.commit, 'fixed-ref-commit-changed');
+  } else {
     // Squash/rebase can rewrite the reviewed commit. Compare the PR merge result.
-    const comparison = await read('compare/' + observation.mergeSha + '...' + object.sha + '?per_page=1');
-    requireFact(comparison?.base_commit?.sha === observation.mergeSha &&
-      sha.test(comparison?.merge_base_commit?.sha) && ['ahead', 'behind', 'diverged'].includes(comparison.status));
-    if (comparison.status !== 'ahead' || comparison.merge_base_commit.sha !== observation.mergeSha) {
+    if (!(await containsCommit(read, tip, observation.mergeSha))) {
       throw new ObservationIssue('blocked', 'merge-not-reachable');
     }
   }
+}
+
+async function containsCommit(read, tip, commit) {
+  if (tip === commit) return true;
+  requireFact(sha.test(commit));
+  const comparison = await read('compare/' + commit + '...' + tip + '?per_page=1');
+  requireFact(comparison?.base_commit?.sha === commit &&
+    sha.test(comparison?.merge_base_commit?.sha) && ['ahead', 'behind', 'diverged'].includes(comparison.status));
+  return comparison.status === 'ahead' && comparison.merge_base_commit.sha === commit;
+}
+
+async function readRepository(read, repository, repositoryId) {
+  const repo = await read('');
+  match(repo?.full_name?.toLowerCase(), repository.toLowerCase(), 'repository-mismatch');
+  if (repositoryId != null) match(repo?.id, repositoryId, 'repository-id-mismatch');
+  return repo;
+}
+
+export async function recheckArchiveRef(repository, {repositoryId, ref, tip}, head, request = api) {
+  const read = endpoint => request(repository, endpoint);
+  try {
+    await readRepository(read, repository, repositoryId);
+    const observation = {};
+    await readCommitRef(read, ref, observation);
+    match(observation.tip, tip, 'archive-ref-commit-changed');
+  } catch {
+    return null;
+  }
+  // The hosted tip may not be in the topic's local object database yet.
+  const containsHead = await containsCommit(read, tip, head).catch(() => false);
+  return {ref, tip, provenHead: containsHead ? head : null};
 }
 
 async function snapshotFiles(read, tip) {
@@ -176,9 +209,7 @@ export async function observeDeliveryGroup(repository, group, {request = api, re
   const observation = {repository, destination, readerPath: group.readerPath, items: []};
   try {
     requireFact(group.files.length > 0 && ['target-branch', 'fixed-ref'].includes(destination.kind));
-    const repo = await read('');
-    match(repo?.full_name?.toLowerCase(), repository.toLowerCase(), 'repository-mismatch');
-    if (repositoryId != null) match(repo?.id, repositoryId, 'repository-id-mismatch');
+    const repo = await readRepository(read, repository, repositoryId);
     observation.repositoryId = repo.id;
     if (destination.kind === 'target-branch') await readPull(read, repository, destination, observation);
     await readTip(read, destination, observation);
