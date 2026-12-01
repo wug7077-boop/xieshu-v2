@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { api } from '../github/api.mjs';
 import { inspectClosure } from './clarification-evidence.mjs';
-import { draftPath, readTopicFile, textVersion } from './clarification-files.mjs';
+import { draftPath, readTopicFile, textVersion, topicGit } from './clarification-files.mjs';
 import { collectInventory, normalizeAgreement } from './clarification-inventory.mjs';
-import { observeDeliveryGroup } from './clarification-remote.mjs';
+import { observeDeliveryGroup, recheckArchiveRef } from './clarification-remote.mjs';
 import { closureHistory, currentTopic, requireFields, resolveTopic, transaction } from './clarification-session.mjs';
+
+const ARCHIVE_UNAVAILABLE = '远端归档引用已变化或不可读，请重新 verify 核对';
 
 // The agreement binds the observed draft, the registered findings (including same-epoch additions)
 // and the actual files. A commit to an unrelated directory does not change their contents.
@@ -118,14 +120,49 @@ function deliveryResult(ctx, topic) {
     lastCheck: latest ? {id: latest.id, startedAt: latest.startedAt, observedAt: latest.observedAt ?? null} : null};
 }
 
-export function closureResult(ctx, topic, archiveRef) {
+function deliveryReady(delivery) {
+  return delivery.matches && delivery.groups.every(group => ['delivered', 'waived'].includes(group.status));
+}
+
+async function observeClosureArchive(ctx, treePath) {
+  const delivery = transaction(ctx, () => {
+    const topic = currentTopic(ctx);
+    if (topic.agreementId && !topic.pendingDecisionId) return deliveryResult(ctx, topic);
+    return null;
+  });
+  if (!delivery || !deliveryReady(delivery)) return {};
+  const refs = new Map();
+  for (const {status, repository, repositoryId, ref, tip} of delivery.groups) {
+    if (status === 'delivered' && repository === ctx.repository && Number.isSafeInteger(repositoryId) && ref && tip) {
+      refs.set(ref, {repositoryId, ref, tip});
+    }
+  }
+  if (!refs.size) return {archiveUnavailableReason: '当前交付凭据没有可用于归档的同仓引用'};
+  const head = topicGit(treePath, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  const observations = await Promise.all([...refs.values()].map(ref => recheckArchiveRef(ctx.repository, ref, head, ctx.request)));
+  return {archiveCheckId: delivery.lastCheck.id, verifiedArchives: observations.filter(Boolean),
+    archiveUnavailableReason: ARCHIVE_UNAVAILABLE};
+}
+
+function previousArchive(topic) {
+  const retention = topic.lastClose?.retention;
+  if (retention?.archiveCheckId == null) return {archiveRef: retention?.archiveRef};
+  return {archiveCheckId: retention.archiveCheckId,
+    verifiedArchives: retention.archiveSha ? [{ref: retention.archiveRef, tip: retention.archiveSha,
+      provenHead: retention.archived ? retention.head : null}] : [],
+    archiveUnavailableReason: ARCHIVE_UNAVAILABLE};
+}
+
+export function closureResult(ctx, topic, archive = previousArchive(topic)) {
   const delivery = deliveryResult(ctx, topic);
-  const ready = delivery.matches && delivery.groups.every(g => ['delivered', 'waived'].includes(g.status));
   const reasons = [];
-  if (!ready) reasons.push('当前资料约定尚未核实');
+  if (!deliveryReady(delivery)) reasons.push('当前资料约定尚未核实');
   if (topic.pendingDecisionId) reasons.push('调查派工待核对：' + topic.pendingDecisionId);
+  if (archive.archiveCheckId != null && (!delivery.matches || archive.archiveCheckId !== delivery.lastCheck?.id)) {
+    archive = {archiveUnavailableReason: '交付凭据已变化，请按当前凭据重新 close'};
+  }
   const local = inspectClosure(topic.tree.path, ctx.topic, {owner: delivery.groups[0].owner,
-    destination: delivery.agreementId, archiveRef});
+    destination: delivery.agreementId, archiveRef: archive.archiveRef}, archive);
   const waivedFiles = delivery.groups.filter(group => group.status === 'waived').flatMap(group => group.files);
   return {delivery, waivedFiles, conclusion: reasons.length ? 'resumable' : waivedFiles.length ? 'closed-with-waiver' : 'closed',
     reasons, retention: {...local, mustRetainTree: local.mustRetainTree || reasons.length > 0, reasons: [...local.reasons, ...reasons]}};
@@ -140,8 +177,15 @@ export function legacyPublication(ctx, topic) {
     retention: inspectClosure(topic.tree.path, ctx.topic, topic.closure)};
 }
 
-export function closeClarification(ctx, input) {
-  return withTopic(ctx, topic => {
+export async function closeClarification(ctx, input) {
+  const bound = await resolveTopic(ctx, currentTopic(ctx));
+  const inferArchive = input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).length === 0;
+  const archive = inferArchive ? await observeClosureArchive(ctx, bound.tree.path) : {archiveRef: input?.archiveRef};
+  return transaction(ctx, () => {
+    const topic = currentTopic(ctx);
+    if (topic?.operationKey !== bound.operationKey || !isDeepStrictEqual(topic.tree, bound.tree)) {
+      throw new Error('主题树身份已变化，请找回原树后重新 open');
+    }
     if (!topic.agreementId) {
       if (topic.closure) {
         const {retention, conclusion, status, reason} = legacyPublication(ctx, topic);
@@ -159,7 +203,7 @@ export function closeClarification(ctx, input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'archiveRef')) {
       throw new Error('结构化约定的 close 仅接受可选 archiveRef');
     }
-    const result = closureResult(ctx, topic, input.archiveRef);
+    const result = closureResult(ctx, topic, archive);
     const {conclusion} = result;
     if (conclusion === 'resumable') {
       ctx.store.putClarificationTopic({...topic, closureHistory: closureHistory(topic), closure: null, lastClose: result});

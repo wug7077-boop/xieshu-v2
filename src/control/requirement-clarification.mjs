@@ -47,8 +47,7 @@ async function open(ctx) {
     if (!topic) return view;
     if (!topic.agreementId) return {...view, lastClose: topic.lastClose ?? null,
       publication: legacyPublication(ctx, topic)};
-    const archiveRef = topic.lastClose?.retention?.archiveRef;
-    const publication = closureResult(ctx, topic, archiveRef);
+    const publication = closureResult(ctx, topic);
     if (publication.conclusion !== 'resumable' && !topic.closure) publication.conclusion = 'ready-to-close';
     return {...view, publication};
   });
