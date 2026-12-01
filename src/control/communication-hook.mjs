@@ -11,6 +11,8 @@ import { nativeTurnStore } from './communication-native-turn.mjs';
 import { machineCredential } from './communication-access.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const endingReasons = {SessionEnd: 'native-exit', Interrupt: 'interrupted', StopFailure: 'api-error'};
 
 async function nativeResumeKey(payload) {
   if (payload.source !== 'resume' || typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
@@ -21,9 +23,12 @@ async function nativeResumeKey(payload) {
 }
 
 function observerContext(thread, check, controlRoot) {
-  const root = "'" + controlRoot.replaceAll("'", "'\\''") + "'";
-  const read = `npm --prefix ${root} run --silent project -- communication observations ${thread.repository} --issue ${thread.issue}`;
+  const read = `npm --prefix ${shell(controlRoot)} run --silent project -- communication observations ${thread.repository} --issue ${thread.issue}`;
   return `[xieshu:observer:private] 工单恢复核对 ${check.id}。只供本单主 Agent 核对及处置。回读结论、未结事项和原回执：${read}`;
+}
+
+function continuationContext(thread, controlRoot) {
+  return `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${shell(controlRoot)} run --silent project -- communication continuation ${thread.repository} --issue ${thread.issue}`;
 }
 
 export async function deliverPending(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey} = {}) {
@@ -42,60 +47,127 @@ export async function deliverPending(client, session, {controlRoot = DEFAULT_CON
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);
-  const root = "'" + controlRoot.replaceAll("'", "'\\''") + "'";
-  const continuation = managed &&
-    `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${root} run --silent project -- communication continuation ${thread.repository} --issue ${thread.issue}`;
-  const context = [communication, observation && observerContext(thread, observation, controlRoot), continuation].filter(Boolean).join('\n\n');
+  const context = [communication, observation && observerContext(thread, observation, controlRoot),
+    managed && continuationContext(thread, controlRoot)].filter(Boolean).join('\n\n');
   return {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context,
     ...(managed && {continuationManaged: true}),
     ...(observation && {observation})};
 }
 
-async function archiveNative(client, delivery, eventName, payload, session, agent, turn, journal, proof) {
+async function archiveNativePrompt(client, delivery, payload, session, turn, journal) {
+  if (typeof payload.prompt !== 'string' || !payload.prompt.trim() || turn.received) return;
   const id = delivery.threadId;
-  const view = await client.view(id);
+  const {events} = await client.events(id, 0);
   const user = { role:'user',entry:'main-agent' };
-  if (eventName === 'UserPromptSubmit' && typeof payload.prompt === 'string' && payload.prompt.trim()) {
-    const text = payload.prompt.trim();
-    if (turn.received) return;
-    const operationKey = 'native-user-' + turn.turn;
-    const existing = view.events.find(e => e.operationKey === operationKey && e.actor.session === session);
-    if (existing) {
-      journal.recorded(turn.turn,existing.sequence);
-      return;
-    }
-    const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
-    const receipt = matches.length === 1
-      ? await client.answer(id,matches[0].requestId,{operationKey,answer:{option:text}},user)
-      : await client.message(id,{operationKey,text},user);
-    journal.recorded(turn.turn,receipt.sequence);
+  const text = payload.prompt.trim();
+  const operationKey = 'native-user-' + turn.turn;
+  const existing = events.find(e => e.operationKey === operationKey && e.actor.session === session);
+  if (existing) {
+    journal.recorded(turn.turn, existing.sequence);
+    return;
   }
-  if (eventName === 'Stop') {
-    if (!turn.received) return false;
-    const owner = proof ? journal.fromTranscript(proof) : journal.current();
-    if (owner?.turn !== turn.turn) return false;
-    if (owner.requirePriorReply && !view.events.some(e => e.actor.role === 'agent' && e.actor.session === session &&
-        e.sequence < turn.received && e.message?.replyTo === owner.requirePriorReply)) return false;
-    const text = proof?.text ?? finalText(payload,agent,journal.isIsolated(turn));
-    if (!text) return false;
-    const replyTo = turn.received;
-    const alreadySent = view.events.some(e => e.actor.role === 'agent' && e.actor.session === session &&
-      e.message?.replyTo === replyTo && e.message.text === text);
-    if (!alreadySent) {
-      await client.message(id,{operationKey:'native-assistant-' + turn.turn,text,replyTo},{role:'agent',session});
+  const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
+  const receipt = matches.length === 1
+    ? await client.answer(id, matches[0].requestId, {operationKey, answer:{option:text}}, user)
+    : await client.message(id, {operationKey, text}, user);
+  journal.recorded(turn.turn, receipt.sequence);
+}
+
+async function archiveNativeReply(client, delivery, payload, agent, turn, journal, proof) {
+  if (!turn.received || !delivery.priorReply) return null;
+  const owner = proof ? journal.fromTranscript(proof) : journal.current();
+  if (owner?.turn !== turn.turn) return null;
+  const text = proof?.text ?? finalText(payload, agent, journal.isIsolated(turn));
+  if (!text) return null;
+  return delivery.replies.includes(text) ? {} : client.archiveNativeReply(delivery.thread.threadId,
+    {operationKey:'native-assistant-' + turn.turn, text, replyTo:turn.received});
+}
+
+function stopInstructions(delivery) {
+  const {thread, driveState} = delivery;
+  const prefix = `npm --prefix ${shell(DEFAULT_CONTROL_ROOT)} run --silent project --`;
+  const target = `${thread.repository} ${thread.issue === null ? `--task ${thread.task}` : `--issue ${thread.issue}`}`;
+  const communication = (action, args = '') => `${prefix} communication ${action} ${target}${args}`;
+  const lines = ['协枢仍有本轮应办理的事项。继续推进到合法交接点。'];
+  if (delivery.continuationManaged) lines.push(continuationContext(thread, DEFAULT_CONTROL_ROOT));
+  const input = driveState.pending.filter(item => ['user-message', 'user-answer'].includes(item.kind));
+  if (input.length) lines.push(`先回读用户沟通：${communication('read')}`);
+  for (const item of driveState.pending) {
+    lines.push(`- ${item.reason}`);
+    if (item.kind === 'user-message' || item.kind === 'user-answer') {
+      lines.push(`  实际读到后确认：${communication('ack', ` --sequence ${item.sequence}`)}`,
+        `  办理后回传：${communication('message', ` --reply-to ${item.sequence} --text <实际结果>`)}`);
+    } else if (item.kind === 'worker-report') {
+      lines.push(`  ${communication('worker-reports', ` --delegation ${shell(item.delegationId)}`)}`,
+        `  ${communication('receive-report', ` --sequence ${item.sequence} --text <核收说明>`)}`);
+    } else if (item.kind === 'investigation') {
+      const action = item.status === 'approved' ? 'dispatch' : 'status';
+      lines.push(`  ${prefix} clarification ${action} ${thread.repository} ${shell(item.topic)} ${shell(item.decisionId)}`);
+    } else if (item.kind === 'continuation') {
+      const args = ` --item ${shell(item.itemId)}`;
+      if (item.next) lines.push(`  ${item.next}`);
+      if (item.claim) {
+        const key = shell(item.claim.operationKey);
+        lines.push('  沿原认领键核对业务回执和结果事件。回执不明时保持原键。',
+          `  ${communication('continuation-result', `${args} --operation-key ${key} --sequence <结果事件序号> --outcome completed|blocked`)}`);
+      } else lines.push(`  ${communication('continuation-claim', args)}`);
     }
-    return true;
+  }
+  const pending = delivery.pending.filter(event => input.some(item => item.sequence === event.sequence));
+  const context = buildCommunicationContext({thread, channel: delivery.entry, workbenchControl: delivery.channel === 'workbench',
+    controlRoot: DEFAULT_CONTROL_ROOT, pending});
+  if (context) lines.push(context);
+  lines.push(`遇到须由用户解除的阻塞时，说明原因：${communication('pause', ' --reason <具体原因>')}`);
+  return lines.join('\n');
+}
+
+const stoppedNotice = sequence => `协枢已在「任务对话」的事件 #${sequence} 汇报本次异常停止，待办仍可从原任务继续办理。`;
+
+async function guardStop(client, delivery, eventName, journal, turn) {
+  const {threadId} = delivery.thread;
+  const snapshot = {...delivery, threadId, readSequence: delivery.thread.readSequence, channel: delivery.entry};
+  const reason = endingReasons[eventName];
+  const action = journal.stopAttempt(threadId, delivery, {reason, turn: turn?.turn});
+  if (action.reported) {
+    journal.clearDrive(threadId);
+    return {delivery: snapshot, output: {systemMessage: stoppedNotice(action.reported)}};
+  }
+  if (action.block) return {delivery: snapshot, output: {decision:'block', reason:stopInstructions(delivery)}};
+  if (!action.report) return {delivery: snapshot, output:{}};
+  try {
+    const receipt = await client.reportStop(threadId, action.report);
+    if (receipt.type !== 'agent.stopped' || !receipt.sequence) throw new Error('停止报告回执不明');
+    journal.clearDrive(threadId);
+    const systemMessage = stoppedNotice(receipt.sequence);
+    const ids = new Set(delivery.driveState.pending.map(item => item.id));
+    if (!reason && !receipt.stoppage.pending.every(item => ids.has(item.id))) {
+      return {delivery: snapshot, output: {decision:'block', reason:stopInstructions(delivery), systemMessage}};
+    }
+    return {delivery: snapshot, output:{systemMessage}};
+  } catch (error) {
+    if (error.code === 'drive-state-changed') {
+      journal.clearDrive(threadId);
+      const changed = {...delivery, driveState: error.driveState, pending: []};
+      return {delivery: {...snapshot, driveState: error.driveState}, output: !reason && changed.driveState.state === 'RUNNABLE'
+        ? {decision:'block', reason:stopInstructions(changed)} : {}};
+    }
+    const systemMessage = '协枢尚未确认停止报告的写入回执，已保留原操作键。';
+    return {delivery: snapshot, unavailable:true, reason:error.code ?? 'stop-report-unavailable', output: reason ? {systemMessage}
+      : {decision:'block', reason:systemMessage + '\n' + stopInstructions(delivery), systemMessage}};
   }
 }
 
 export async function runCommunicationHook({agent,eventName,payload = {},env = process.env} = {}) {
-  if (!['SessionStart','UserPromptSubmit','Stop'].includes(eventName)) return {output:{}};
+  const stopping = eventName === 'Stop' || Object.hasOwn(endingReasons, eventName);
+  if (!stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
   let journal;
+  let connected = false;
   try {
     const session = await communicationSession(env);
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
     if (!credential) return {output:{}};
+    connected = true;
     let turn;
     if (eventName !== 'SessionStart') {
       journal = nativeTurnStore(session,env,payload);
@@ -103,37 +175,50 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         ? journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '') : journal.current();
     }
     const client = communicationClient(credential.api,{timeout:2000,token:credential.token,session});
+    if (stopping) {
+      let proof;
+      if (eventName === 'Stop' && !turn && payload.turn_id == null && agent === 'claude') {
+        try { proof = transcriptReply(payload); } catch { /* Still check for actionable work. */ }
+        if (proof) turn = journal.fromTranscript(proof);
+      }
+      const nativeReply = eventName === 'Stop' && turn?.human && !turn.stopped && turn.received != null;
+      const {stop} = await client.activeThread(nativeReply ? {replyTo: turn.received, priorReplyTo: turn.requirePriorReply} : {});
+      if (!stop) {
+        if (turn && !turn.stopped) journal.stopped(turn.turn);
+        return {output:{}};
+      }
+      if (payload.cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
+        const {isConfirmedDeliveryWorker} = await import('./stop-guard-hook.mjs');
+        if (isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
+      }
+      if (nativeReply && stop.entry === 'main-agent') {
+        const archived = await archiveNativeReply(client, stop, payload, agent, turn, journal, proof).catch(() => null);
+        if (archived) {
+          if (archived.driveState) Object.assign(stop, {driveState: archived.driveState, agentStopped: archived.agentStopped,
+            lastSequence: archived.lastSequence});
+          journal.stopped(turn.turn);
+        }
+      } else if (turn && !turn.stopped) journal.stopped(turn.turn);
+      return await guardStop(client, stop, eventName, journal, turn);
+    }
     const resumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload) : undefined;
     let delivery = await deliverPending(client,session,{resumeKey});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
       if (eventName === 'UserPromptSubmit' && turn?.human) journal.exclude(turn.turn);
-      if (eventName === 'Stop' && turn && !turn.stopped) journal.stopped(turn.turn);
       return {output:{}};
     }
-    let proof;
-    if (eventName === 'Stop' && !turn && payload.turn_id == null && agent === 'claude' && delivery.channel === 'main-agent') {
-      proof = transcriptReply(payload);
-      if (proof) turn = journal.fromTranscript(proof);
-    }
-    let completed = true;
     if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
-      completed = await archiveNative(client,delivery,eventName,payload,session,agent,turn,journal,proof);
-      if (eventName === 'UserPromptSubmit') delivery = await deliverPending(client,session);
-    }
-    if (eventName === 'Stop') {
-      if (turn && !turn.stopped && completed) journal.stopped(turn.turn);
-      const lastPending = delivery.pending.at(-1);
-      const crossEntry = delivery.pending.some(e => e.actor.entry === 'workbench');
-      const wake = lastPending && !delivery.continuationManaged && !payload.stop_hook_active &&
-        (delivery.channel === 'workbench' || !turn?.human || crossEntry) && journal.claimWake(lastPending.eventId);
-      return {delivery,output:wake ? {decision:'block',reason:delivery.context} : {}};
+      await archiveNativePrompt(client, delivery, payload, session, turn, journal);
+      delivery = await deliverPending(client, session);
     }
     // Provenance governs archiving this prompt. The authenticated recipient may still
     // consume earlier operator messages whenever existing business work resumes the session.
     if (turn && !turn.human && !delivery.pending.length) return {delivery,output:{}};
     return {delivery,output:formatHookOutput(agent,eventName,delivery.context)};
   } catch (error) {
-    return {output:{},unavailable:true,reason:error.code ?? 'control-end-unavailable'};
+    const output = stopping && connected && ![401, 403].includes(error.status)
+      ? {systemMessage:'协枢未能核对本线程的停止状态，请检查本机沟通控制端。'} : {};
+    return {output,unavailable:true,reason:error.code ?? 'control-end-unavailable'};
   } finally { journal?.close(); }
 }

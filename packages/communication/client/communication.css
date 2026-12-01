@@ -56,6 +56,11 @@
   color: var(--wait);
 }
 
+.pill.is-stopped {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
 /* 左栏：事项列表 */
 .thread-list {
   display: flex;
@@ -85,6 +90,10 @@
   background: var(--accent-soft);
 }
 
+.thread-item.has-stopped-agent {
+  box-shadow: inset 3px 0 var(--bad);
+}
+
 .thread-subject {
   color: var(--ink);
   font-size: 13px;
@@ -111,6 +120,15 @@
 /* 右栏：一条主对话的时间线 */
 .thread {
   overflow: hidden;
+}
+
+.thread-drive:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  font-size: 12px;
 }
 
 .timeline {
@@ -146,6 +164,13 @@
   align-self: stretch;
   max-width: none;
   background: var(--soft);
+}
+
+.event.agent-stopped {
+  align-self: stretch;
+  max-width: none;
+  border-color: var(--bad);
+  background: var(--bad-bg);
 }
 
 .worker-evidence {

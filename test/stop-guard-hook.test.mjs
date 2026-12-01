@@ -13,6 +13,10 @@ import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { manageStopGuardHooks, planStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
+import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
+import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
 } from '../src/domain/stop-guard-hook.mjs';
@@ -68,7 +72,7 @@ function fixture(t) {
         claims.close();
       }
     },
-    async bind(role = 'delivery', sliceId, bound = true) {
+    async bind(role = 'delivery', sliceId, bound = true, writerSession = 'session') {
       const claims = await openWriterClaims(source);
       try {
         // 同一棵树同时只能有一个活跃 claim：换角色先释放上一次登记。
@@ -80,7 +84,7 @@ function fixture(t) {
             pathPolicy: bindWorktreeScope(repository, workflowId + (sliceId ? '/' + sliceId : ''), ['tracked']) } }) };
         assert.equal(claims.acquire(value).status, 'acquired');
         claims.beginLaunch(value);
-        claims.confirmLaunch(value, 'session');
+        claims.confirmLaunch(value, writerSession);
       } finally {
         claims.close();
       }
@@ -107,6 +111,30 @@ function cli(f, input, agent = 'codex', { filename = f.filename, scope } = {}) {
 function payload(f, text, opts = {}) {
   return { cwd: f.tree, session_id: 'session', last_assistant_message: text, ...opts };
 }
+
+test('a confirmed delivery writer keeps candidate Stop checks even with a runnable conversation grant', async t => {
+  const f = fixture(t);
+  const session = '735780ee-95dc-4c2c-8e07-20bb38153d9f';
+  await f.bind('delivery', undefined, true, session);
+  const store = openProjectStore(f.filename);
+  const service = communicationService(store);
+  const {threadId} = service.bind({repository, task: workflowId, session});
+  service.message(threadId, {operationKey: 'user-note', text: '交付任务留言'}, {role: 'user', entry: 'workbench'});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); store.close(); });
+  const env = {ORCA_AGENT_SESSION_ID: session, XIESHU_COMMUNICATION_HOME: f.dir};
+  grantAccess(store, {role: 'agent', repository, threadId, session, api: listening.url, env});
+  const {api, token} = machineCredential('agent', session, env);
+  const reader = communicationClient(api, {token, session});
+  assert.equal((await reader.events(threadId)).driveState.state, 'RUNNABLE');
+  const input = payload(f, '交付 Worker 尚未交卷');
+  assert.equal(cli(f, input).output.decision, 'block');
+  assert.deepEqual((await runCommunicationHook({agent: 'codex', eventName: 'Stop', payload: input, env})).output, {});
+  const head = f.commit();
+  assert.deepEqual(cli(f, payload(f, candidate(workflowId, head))).output, {});
+  await f.release();
+  assert.equal((await runCommunicationHook({agent: 'codex', eventName: 'Stop', payload: input, env})).output.decision, 'block');
+});
 
 test('pure guard reports every gap, caps path output, and respects precisely formatted final lines', () => {
   const head = 'a'.repeat(40);

@@ -104,9 +104,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 工作台受理普通工单留言时，在同一写事务中登记唤醒待办。独立沟通控制端向绑定的空闲原会话发送事件序号，已读或已合并的事项跳过。同一事件按原投递记录核对回执，控制端重启后继续核对。结构化答复沿工单续办处理。
 
-原会话安装独立的沟通 Hook（SessionStart、UserPromptSubmit、Stop）。Hook 取件保留读点，原会话实际收到后显式确认并关联回传。控制端按机器凭据核对仓库、事项及原生会话。工作台代理单独获授用户入口权限，扩展可用事项级只读凭据按稳定决定键回读同一原请求和答复。[接入与取证](../how-to/operator-communication.md)
+原会话安装独立的沟通 Hook。SessionStart 和 UserPromptSubmit 取件并保留读点，原会话实际收到后显式确认并关联回传。Stop 从同一 4330 控制端的本地只读投影取得推进态。Claude Code 和 Codex 的 SessionEnd、Claude Code 的 StopFailure 和 Codex 的 Interrupt 接续记录原生退出或中断。控制端按机器凭据核对仓库、事项及原生会话。工作台代理单独获授用户入口权限，扩展可用事项级只读凭据按稳定决定键回读同一原请求和答复。[接入与取证](../how-to/operator-communication.md) · [Claude Code Hooks](https://code.claude.com/docs/en/hooks) · [Codex Hooks](https://developers.openai.com/codex/hooks)
 
-已登记自动续办的工单继续使用这些保存、取件和已读能力。沟通 Stop 从同一线程读取续办接入标识，并让位于原登记 Workflow 的 Orca 唤醒入口。续办控制命令通过独立沟通接口鉴权，工作台代理继续沿当前用户入口提交答复。装配时让 Worker、沟通控制端与 Hook 使用支持续办的控制树版本。工作台宿主生命周期与续办 Worker 独立。 [续办操作与取证](../how-to/operator-communication.md#工单主会话自动续办)
+已登记自动续办的工单同样按 `driveState` 守门。待办在会话内触发 Stop 纠偏，停靠后的投递由原登记 Workflow 办理。任务对话头部展示当前推进态及等待原因，异常停止时列表高亮并可从头部定位到时间线中的 `agent.stopped` 事件。`agent.paused` 卡保留主 Agent 向用户申报的原因。续办控制命令通过独立沟通接口鉴权，工作台代理沿当前用户入口提交答复。装配时让 Worker、沟通控制端与 Hook 使用同一候选版本，并在原工作树重跑 `communication install-hooks` 接入原生结束事件。工作台宿主生命周期与续办 Worker 独立。 [停靠与告警](../how-to/operator-communication.md#主-agent-停靠与异常报告)
 
 受管项目普通开工时，可信控制端在启动交付子 Run 前为可核对的独立主会话登记默认候选 SHA 核对，工作台沿同一任务对话查看绑定和启动事件。首次发布待核对的候选可在交付 Run 结束后由原主会话办理。沟通接口继续向原主会话提供只读核对待办和办理回执，直到原登记结项。
 

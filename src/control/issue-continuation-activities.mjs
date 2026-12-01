@@ -10,6 +10,7 @@ import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../domain/
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { CANDIDATE_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 import { communicationService, continuationCommunicationFacts } from './communication.mjs';
+import { recordDriveObservation } from './communication-drive.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
 
@@ -194,8 +195,9 @@ export function issueContinuationActivities({ request, runId, client, filename, 
 
   async function readFacts(scope, wake, { locateSession = true } = {}) {
     const { registration, plan, childRunId, terminalDelivery } = scope;
+    const observedAt = Date.now();
     const local = withStore(store => {
-      const { thread, project, hold } = lookup(store, registration);
+      const { project, hold } = lookup(store, registration);
       if (hold) return { hold };
       const sources = plan.steps.filter(step => step.when === 'child-terminal').map(step => {
         const id = issueTaskId(repository, step.childIssue);
@@ -204,23 +206,31 @@ export function issueContinuationActivities({ request, runId, client, filename, 
           op.onboardPlan === project.onboardPlan && op.address === address && op.state === 'reserved';
         return { step, id, valid };
       });
-      return { communication: continuationCommunicationFacts(store, thread, registration, plan), sources,
+      return { sources, revision: store.threadDriveSnapshot(workflowId)?.revision ?? 0,
         attempt: wake && store.issueContinuationAttempt(wake.id) };
     });
     if (local.hold) return { hold: local.hold };
-    const { sources, attempt, communication } = local;
-    const [target, delivery, children] = await Promise.all([
+    const { sources, attempt, revision } = local;
+    const [target, delivery, childEntries, status] = await Promise.all([
       locateSession && orca.locate(repository, registration.sessionId, registration.workspaceIdentity, { history: Boolean(attempt && !wake?.observedAt) }),
       terminalDelivery ?? (childRunId && deliveryFacts(workflowId, childRunId, issue)),
       Promise.all(sources.map(async ({ step, id, valid }) =>
         [step.id, valid ? await deliveryFacts(id, step.childRunId, step.childIssue) : unavailable])),
+      client.connection.withDeadline(Date.now() + 2000,
+        () => client.workflow.getHandle(intakeId, runId).query('issueContinuation')).catch(() => null),
     ]);
     const { transcript, ...session } = target || {};
     const mail = attempt && await orca.receipt(registration.sessionId, attempt.mail, attempt, transcript);
-    if (childRunId && !terminalDelivery && delivery.state !== 'active') {
-      return { hold: delivery.state === 'ended' ? '原交付 Run 已结束' : '等待核对原交付 Run', delivery, session, mail };
-    }
-    return { ...communication, delivery, children: Object.fromEntries(children), session, mail };
+    return withStore(store => store.transaction(() => {
+      const {thread, hold} = lookup(store, registration);
+      if (hold) return {hold};
+      const facts = childRunId && !terminalDelivery && delivery.state !== 'active'
+        ? {hold: delivery.state === 'ended' ? '原交付 Run 已结束' : '等待核对原交付 Run', delivery, session, mail}
+        : {...continuationCommunicationFacts(store, thread, registration, plan), delivery,
+          children: Object.fromEntries(childEntries), session, mail};
+      recordDriveObservation(store, thread, {registration, plan, facts, status, revision, observedAt});
+      return facts;
+    }));
   }
 
   async function readIssueContinuation(scope, wake) {

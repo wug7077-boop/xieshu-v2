@@ -8,7 +8,11 @@ import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
 import { communicationSession } from '../src/agents/communication-session.mjs';
-import { communicationClient } from '../src/control/communication-http.mjs';
+import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
+import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
+import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { communicationService } from '../src/control/communication.mjs';
+import { communicationError } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -25,6 +29,232 @@ async function command(args, env, input, options = {}) {
   assert.equal((await ended)[0],0,stderr);
   return JSON.parse(stdout);
 }
+
+test('Stop gates SQLite work, reports distinct and interrupted stops once, and parks after pause', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-drive-'));
+  const db = openProjectStore(path.join(home, 'registry.sqlite'));
+  db.put({state: 'active', profile: {repository}});
+  const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+  delete env.XIESHU_COMMUNICATION_API;
+  let mergeReads = 0;
+  const service = communicationService(db, {readMerge: () => { mergeReads++; return null; }});
+  const {threadId} = service.bind({repository, issue: 7, session});
+  db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+  const report = service.reportStop;
+  let loseReceipt = false;
+  service.reportStop = (...args) => {
+    const receipt = report(...args);
+    if (loseReceipt) {
+      loseReceipt = false;
+      throw communicationError(503, 'fixture-lost-receipt', '模拟提交后回执丢失');
+    }
+    return receipt;
+  };
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const client = (role, identity) => {
+    grantAccess(db, {role, repository, threadId, session: identity, api: listening.url, env});
+    const {token, api} = machineCredential(role, identity, env);
+    return communicationClient(api, {token, session: identity});
+  };
+  const agent = client('agent', session);
+  const user = client('workbench');
+  const legacy = new DatabaseSync(path.join(home, session + '.json.turns.sqlite'));
+  legacy.exec(`CREATE TABLE native_stop_wakes(native TEXT, event TEXT, PRIMARY KEY(native,event));
+    INSERT INTO native_stop_wakes VALUES('drive-native','old-event')`);
+  t.after(() => legacy.close());
+  const inputs = [];
+  const traffic = [];
+  listening.server.on('request', req => traffic.push(`${req.method} ${req.url}`));
+  const fire = (event = 'Stop', extra = {}, agentType = 'codex', identity = session) => command(
+    ['bin/communication-hook.mjs', '--agent', agentType], {...env, ORCA_AGENT_SESSION_ID: identity},
+    JSON.stringify({hook_event_name: event, session_id: 'drive-native', cwd: home, ...extra}));
+  const add = async text => {
+    const event = await user.message(threadId, {operationKey: `message-${inputs.length}`, text});
+    inputs.push(event.sequence);
+    return event.sequence;
+  };
+  const view = () => agent.view(threadId);
+  const events = () => agent.events(threadId);
+  await agent.message(threadId, {operationKey: 'latest-result', text: '已回传上一阶段的真实结果'});
+  await refusedRoles();
+
+  async function refusedRoles() {
+    await assert.rejects(user.activeThread(), {status: 403});
+    await assert.rejects(user.pause(threadId, {operationKey: 'bad', reason: '越权'}), {status: 403});
+    await assert.rejects(user.reportStop(threadId, {}), {status: 403});
+  }
+
+  const first = await add('工作台留言一');
+  traffic.length = 0;
+  const previousMergeReads = mergeReads;
+  const one = await fire();
+  assert.equal(one.decision, 'block');
+  assert.match(one.reason, new RegExp(`communication ack.*--sequence ${first}`));
+  assert.deepEqual(traffic, ['GET /v1/active-thread']);
+  assert.equal(mergeReads, previousMergeReads);
+  assert.equal((await fire()).decision, 'block', '同一非续跑 Stop 的重放保留纠偏且不消耗第二次');
+  const second = await add('工作台新留言改变待办指纹');
+  assert.match((await fire()).reason, new RegExp(`communication ack.*--sequence ${second}`));
+  const fingerprint = (await events()).driveState.fingerprint;
+  assert.match((await fire()).systemMessage, /已在「任务对话」/);
+  assert.match((await fire('SessionEnd', {reason: 'other'})).systemMessage, /已在「任务对话」/);
+  let recorded = (await view()).events.filter(event => event.type === 'agent.stopped');
+  assert.equal(recorded.length, 1);
+  const [stopped] = recorded;
+  assert.equal(stopped.actor.role, 'control');
+  assert.deepEqual(stopped.stoppage.pending.map(item => item.sequence), inputs);
+  assert.equal(stopped.stoppage.phase, 'task-conversation');
+  assert.equal(stopped.stoppage.reason, 'block-limit');
+  assert.equal(stopped.stoppage.lastSummary, '已回传上一阶段的真实结果');
+  const key = {operationKey: stopped.operationKey, fingerprint, reason: 'block-limit'};
+  assert.equal((await agent.reportStop(threadId, key)).eventId, stopped.eventId);
+  await assert.rejects(agent.reportStop(threadId, {...key, reason: 'interrupted'}), {code: 'operation-key-conflict'});
+  assert.equal((await user.threads({repository})).threads[0].agentStopped.sequence, stopped.sequence);
+  assert.equal((await events()).agentStopped.sequence, stopped.sequence);
+
+  const pause = await command(['bin/project.mjs', 'communication', 'pause', repository, '--issue', '7',
+    '--operation-key', 'pause-test', '--reason', '需要用户提供验收环境'], env);
+  assert.equal(pause.type, 'agent.paused');
+  assert.equal((await agent.pause(threadId, {operationKey: 'pause-test', reason: '需要用户提供验收环境'})).duplicate, true);
+  assert.equal((await view()).driveState.reason, '需要用户提供验收环境');
+  assert.equal((await events()).driveState.state, 'WAITING_HUMAN');
+  assert.equal((await user.threads({repository})).threads[0].agentStopped, null);
+  await assert.rejects(agent.reportStop(threadId, {...key, operationKey: 'outdated-stop'}), {code: 'drive-state-changed'});
+  assert.deepEqual(await fire('SessionEnd'), {});
+  assert.deepEqual(await fire(), {});
+
+  await add('验收环境已就绪');
+  assert.equal((await events()).driveState.state, 'RUNNABLE');
+  assert.deepEqual(await fire('Stop', {}, 'codex', other), {});
+  loseReceipt = true;
+  const missed = await fire('Interrupt', {turn_id: 'interrupted'});
+  assert.match(missed.systemMessage, /尚未确认.*原操作键/);
+  assert.match((await fire('Interrupt', {turn_id: 'interrupted'})).systemMessage, /已在「任务对话」/);
+  recorded = (await view()).events.filter(event => event.type === 'agent.stopped');
+  assert.deepEqual(recorded.map(event => event.stoppage.reason), ['block-limit', 'interrupted']);
+
+  await agent.confirmRead(threadId, inputs.at(-1));
+  assert.deepEqual(await fire(), {});
+  const prompt = await agent.request(threadId, {kind: 'clarification', operationKey: 'ask', question: '给出具体回执'});
+  await agent.pause(threadId, {operationKey: 'wait-answer', reason: '等待验收回执'});
+  await user.answer(threadId, prompt.request.requestId, {operationKey: 'resume-answer', answer: {text: '回执已到'}});
+  assert.equal((await events()).driveState.state, 'RUNNABLE');
+  assert.match((await fire('StopFailure', {error: 'server_error'}, 'claude')).systemMessage, /已在「任务对话」/);
+  assert.equal((await view()).events.at(-1).stoppage.reason, 'api-error');
+  await agent.confirmRead(threadId, (await events()).lastSequence);
+  assert.equal((await events()).driveState.waiting.kind, 'idle');
+
+  const completed = await add('正在办理的留言');
+  await add('保持待办的留言');
+  assert.equal((await fire('Stop', {turn_id: 'first-turn'})).decision, 'block');
+  await agent.confirmRead(threadId, completed);
+  const resumedTurn = {turn_id: 'same-turn', stop_hook_active: true};
+  assert.equal((await fire('Stop', resumedTurn)).decision, 'block', '有待办被消费后计数清零');
+  assert.equal((await fire('Stop', resumedTurn)).decision, 'block');
+  assert.match((await fire('Stop', resumedTurn)).systemMessage, /已在「任务对话」/);
+  assert.equal((await view()).events.at(-1).stoppage.reason, 'block-limit');
+  await agent.confirmRead(threadId, (await events()).lastSequence);
+  assert.deepEqual(legacy.prepare('SELECT native, event FROM native_stop_wakes').all().map(row => ({...row})),
+    [{native: 'drive-native', event: 'old-event'}]);
+
+  if (process.env.XIESHU_TEST_STOP_P95 === '1') {
+    async function sample(expected) {
+      const durations = [];
+      traffic.length = 0;
+      for (let index = 0; index < 30; index++) {
+        const started = performance.now();
+        const stop = await fire();
+        durations.push(performance.now() - started);
+        assert.equal(stop.decision, expected);
+        if (expected === undefined) assert.deepEqual(stop, {});
+      }
+      assert.deepEqual(traffic, Array(30).fill('GET /v1/active-thread'));
+      return durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1];
+    }
+    const parked = await sample(undefined);
+    await add('隔离延迟测试待办');
+    const runnable = await sample('block');
+    t.diagnostic(`两组各 30 次原生 Stop（含 Node 启动）。放行 P95 ${parked.toFixed(1)} ms，阻断 P95 ${runnable.toFixed(1)} ms`);
+    assert.ok(Math.max(parked, runnable) < 200, 'Stop P95 应低于 200 ms');
+  }
+});
+
+test('workbench native turns finish and keep the Stop guard active', async t => {
+  for (const {agent, subject} of [
+    {agent: 'codex', subject: {task: 'workbench-native'}},
+    {agent: 'claude', subject: {issue: 7}},
+  ]) {
+    await t.test(agent, async t => {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'communication-workbench-turn-'));
+      const db = openProjectStore(path.join(home, 'registry.sqlite'));
+      const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+      db.put({state: 'active', profile: {repository}});
+      const service = communicationService(db);
+      const {threadId} = service.bind({repository, ...subject, session});
+      if (subject.issue) db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+      const listening = await listenCommunication(service, {port: 0});
+      let journal;
+      t.after(async () => {
+        journal?.close();
+        await listening.close();
+        db.close();
+        await rm(home, {recursive: true, force: true});
+      });
+      const scope = {repository, threadId, api: listening.url, env};
+      const {file} = grantAccess(db, {role: 'agent', session, ...scope});
+      grantAccess(db, {role: 'workbench', ...scope});
+      const workbench = communicationClient(listening.url, {token: machineCredential('workbench', undefined, env).token});
+      const client = communicationClient(listening.url, {session, token: machineCredential('agent', session, env).token});
+      const reads = [];
+      listening.server.prependListener('request', (req, res) => {
+        if (req.url.startsWith('/v1/active-thread')) res.once('finish', () => reads.push([req.url, res.statusCode]));
+      });
+      const hook = (eventName, payload) => runCommunicationHook({agent, eventName, env,
+        payload: {session_id: 'workbench-native', cwd: home, ...payload}});
+      const turns = () => journal.prepare('SELECT native_turn, human, received, stopped FROM native_turns ORDER BY position')
+        .all().map(row => ({...row}));
+      const sequences = [];
+      for (const index of [1, 2, 3]) {
+        const turnId = agent === 'codex' ? 'turn-' + index : null;
+        const identity = turnId ? {turn_id: turnId} : {};
+        const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
+        sequences.push(sequence);
+        const submit = await hook('UserPromptSubmit', {...identity, prompt: '真人输入 ' + index});
+        assert.equal(submit.delivery?.channel, 'workbench');
+        journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
+        const row = {native_turn: turnId, human: 1, received: null, stopped: 0};
+        assert.deepEqual(turns().at(-1), row);
+
+        const stop = await hook('Stop', {...identity, last_assistant_message: '原生回复 ' + index});
+        assert.deepEqual(reads.splice(0), [['/v1/active-thread', 200]], stop.reason);
+        assert.equal(stop.unavailable, undefined);
+        assert.equal(stop.delivery.driveState.state, 'RUNNABLE');
+        assert.deepEqual(turns().at(-1), {...row, stopped: 1});
+        assert.equal(journal.prepare('SELECT count(*) AS count FROM native_overlapping_turns').get().count, 0);
+        if (index < 3) {
+          assert.equal(stop.output.decision, 'block');
+          assert.match(stop.output.reason, new RegExp(`communication ack.*--sequence ${sequence}(?:\\D|$)`));
+          assert.equal(stop.output.systemMessage, undefined);
+        } else {
+          assert.equal(stop.output.decision, undefined);
+          assert.match(stop.output.systemMessage, /已在「任务对话」/);
+        }
+      }
+      assert.equal(turns().length, 3);
+      const {events} = await workbench.view(threadId);
+      assert.deepEqual(events.map(event => event.type), [
+        'message.recorded', 'message.recorded', 'message.recorded', 'agent.stopped',
+      ]);
+      assert.equal(events.at(-1).stoppage.reason, 'block-limit');
+      assert.deepEqual(events.at(-1).stoppage.pending.map(item => item.sequence), sequences);
+
+      // Other callers may pass optional sequence fields explicitly.
+      assert.equal((await client.activeThread({replyTo: null, priorReplyTo: undefined})).stop.entry, 'workbench');
+      assert.deepEqual(reads, [['/v1/active-thread', 200]]);
+    });
+  }
+});
 
 test('structured UUID or unique native Orca terminal and pane receipts identify the original session',async () => {
   const env = {ORCA_TERMINAL_HANDLE:'term_abc',ORCA_WORKTREE_ID:'repo-id::/fixture'};
@@ -157,6 +387,9 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   delete native.XIESHU_COMMUNICATION_API;
   delete native.XIESHU_OPERATOR_CREDENTIAL;
   const claudeHooks = JSON.parse(await readFile(path.join(home,'.claude/settings.json'))).hooks;
+  assert.equal(hooks.SessionEnd[0].hooks[0].timeout, 3);
+  assert.equal(hooks.Interrupt[0].hooks[0].timeout, 3);
+  assert.ok(claudeHooks.SessionEnd && claudeHooks.StopFailure);
   const runHook = async (event,payload={},installed=hooks) => {
     const script = installed[event][0].hooks[0].command;
     const child = spawn('sh',['-c',script],{cwd:home,env:native,stdio:['pipe','pipe','inherit']});
@@ -196,7 +429,8 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal(await stage(),'saved');
   const stopRoutine = {turn_id:'routine',last_assistant_message:'拼写核对完成'};
   assert.match((await runHook('Stop',stopRoutine)).reason,/选择「B」/);
-  assert.deepEqual(await runHook('Stop',stopRoutine),{});
+  // 重放同一 Stop 仍提醒回读，既不增加不同指纹计数，也不把平台回执写进任务对话。
+  assert.equal((await runHook('Stop',stopRoutine)).decision,'block');
   assert.equal((await web.view(id)).events.length,beforeResume);
   assert.equal(await stage(),'saved');
   await cli(['ack',repository,'--issue','7','--sequence',String(answer.sequence)],native);
@@ -294,6 +528,8 @@ console.log(JSON.stringify({ok:true,result}));
   await stopTurn('conflict','same','无法分辨收件人');
   await stopTurn('conflict','same','无法分辨收件人');
   assert.deepEqual((await web.view(id)).events.slice(conflict).map(e=>e.message.text),['用户提问']);
+  // 回读上一个反例中未归属的真人提问，后续转录用例只留下本轮输入。
+  await agent.confirmRead(id, (await web.view(id)).thread.lastSequence);
   for (const session_id of ['resume','legacy-resume','reverse-resume']) {
     const transcript_path = path.join(home,session_id+'.jsonl');
     await writeFile(transcript_path,'');
