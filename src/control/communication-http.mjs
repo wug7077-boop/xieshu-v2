@@ -1,6 +1,6 @@
 import { authenticate, actorFor, permits } from './communication-access.mjs';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import {
   communicationThreadId,
   communicationError,
@@ -287,6 +287,21 @@ export function normalizeCommunicationApi(api) {
   return base;
 }
 
+// This client is loopback-only. Use the built-in HTTP transport so each short-lived native hook
+// can start, read the local projection and exit without loading the Fetch implementation.
+function requestControl(url, options, body) {
+  return new Promise((resolve, reject) => {
+    const outgoing = request(url, options, incoming => {
+      const chunks = [];
+      incoming.on('data', chunk => chunks.push(chunk));
+      incoming.once('error', reject);
+      incoming.once('end', () => resolve({status: incoming.statusCode, text: Buffer.concat(chunks).toString('utf8')}));
+    });
+    outgoing.once('error', reject);
+    outgoing.end(body);
+  });
+}
+
 export function communicationClient(api, { timeout = 15_000, token, session } = {}) {
   const base = normalizeCommunicationApi(api);
   async function call(method, pathname, { body, actor, query, observerReceipt, deadline = timeout } = {}) {
@@ -294,8 +309,8 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     const search = parameters?.size ? '?' + parameters : '';
     let response;
     try {
-      response = await fetch(base + '/v1' + pathname + search, {
-        method, redirect:'error',
+      response = await requestControl(base + '/v1' + pathname + search, {
+        method,
         signal: AbortSignal.timeout(deadline),
         headers: {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -304,14 +319,15 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
           ...(actor?.entry === 'main-agent' && { 'x-xieshu-entry':'main-agent' }),
           ...(observerReceipt !== undefined && { 'x-xieshu-observer-receipt': observerReceipt }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
+      }, body === undefined ? undefined : JSON.stringify(body));
     } catch {
       throw communicationError(503, 'control-end-unavailable',
         `控制端沟通接口未启动或不可达（${base}）。请在可信控制树运行：npm run project -- communication serve`);
     }
-    const { error, code, ...details } = await response.json().catch(() => ({}));
-    if (!response.ok) {
+    let json;
+    try { json = JSON.parse(response.text); } catch { /* A transport error may have no JSON body. */ }
+    const { error, code, ...details } = json ?? {};
+    if (response.status < 200 || response.status >= 300) {
       throw communicationError(response.status, code ?? 'request-failed', error ?? '沟通接口请求失败', details);
     }
     return details;
