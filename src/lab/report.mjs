@@ -37,6 +37,7 @@ const labels = {
   same:'轨迹一致', changed:'轨迹有变化', incomparable:'证据不足',
   base:'对照版', candidate:'候选版', 'candidate-read':'读取候选','candidate-publish':'发布候选',
   'activity:watchCandidate':'观察候选变化','activity:watchIssueReview':'观察审查变化','activity:watchCandidateCheck':'观察 CI 变化',
+  'activity:readPrePublishReview':'核对发布前审查与 HEAD','activity:watchPrePublishReview':'观察发布前审查与 HEAD',
   'ci-check':'检查 CI','feedback-delivery':'投递反馈','feedback-reconciliation':'核对反馈回执',
   'publication-reconciliation':'核对原 PR 的发布结果', 'awaiting-publication-reconciliation':'等待核对返修发布',conflict:'证据冲突',
   'pushing-initial-candidate':'正在准备首个候选分支', 'awaiting-remote-read':'等待远端读取恢复', 'initial-push':'首次推送候选分支', 'branch-ready':'候选分支已就绪',

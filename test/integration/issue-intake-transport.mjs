@@ -22,6 +22,7 @@ const reviewerCoordinator = reviewTrial ? process.env.ORCA_AGENT_SESSION_ID : se
 const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
 const workerRole = dualTrial ? 'candidate' : 'review';
 const reported = evidenceReplies.length > 0 || existsSync(path.join(root, 'report-candidate'));
+const deliveryPanelClosed = reviewTrial && existsSync(path.join(root, 'delivery-panel-closed'));
 const parent = path.join(root, 'base');
 const checkout = path.join(root, 'issue-tree');
 const ledger = path.join(root, 'transport.jsonl');
@@ -289,11 +290,14 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
   const { worktree } = load();
   orca({ worktree: { ...worktree, head: git(checkout, 'rev-parse', 'HEAD') } });
 } else if (verb === 'agent' && args[0] === 'list') {
-  orca({ agents: load().launch ? [location] : [] });
+  if (deliveryPanelClosed) record({action: 'closed-delivery-panel', command: 'list'});
+  orca({ agents: !deliveryPanelClosed && load().launch ? [location] : [] });
 } else if (verb === 'agent' && args[0] === 'show') {
-  orca({ orcaSessionId: sessionId, kind: 'chat', places: [location] });
+  if (deliveryPanelClosed) record({action: 'closed-delivery-panel', command: 'show'});
+  orca({ orcaSessionId: sessionId, kind: 'chat', places: deliveryPanelClosed ? [] : [location] });
 } else if (verb === 'agent' && args[0] === 'read') {
   const { prompt } = load();
+  if (deliveryPanelClosed) record({action: 'closed-delivery-panel', command: 'read'});
   record({ action: 'read-session', sessionId, ...(evidenceTrial && {lastReply: evidenceReplies.at(-1)?.messageId}) });
   const entries = [{ kind: 'message', role: 'user', messageId: 'original-issue-brief', text: prompt }];
   if (evidenceTrial) {

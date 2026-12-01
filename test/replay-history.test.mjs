@@ -43,3 +43,16 @@ test('replays the ambiguous feedback execution that closed before Workflow readb
   const history = proto.temporal.api.history.v1.History.fromObject({ events });
   await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'publish-ambiguous');
 });
+
+test('replays the pre-publish review that watched after candidate-changed', async () => {
+  const file = path.join(here, 'fixtures/pre-publish-review-before-candidate-rediscovery.json');
+  const { events } = JSON.parse(await readFile(file, 'utf8'));
+  const advance = events.find(event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'advanceIssueReview');
+  const completion = events.find(event => event.activityTaskCompletedEventAttributes?.scheduledEventId === advance.eventId);
+  const result = completion.activityTaskCompletedEventAttributes.result.payloads[0];
+  assert.deepEqual(JSON.parse(Buffer.from(result.data, 'base64')), {status: 'candidate-changed'});
+  assert.ok(events.slice(events.indexOf(completion) + 1).some(event =>
+    event.activityTaskScheduledEventAttributes?.activityType?.name === 'watchPrePublishReview'));
+  const history = proto.temporal.api.history.v1.History.fromObject({ events });
+  await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'review-report-changed');
+});

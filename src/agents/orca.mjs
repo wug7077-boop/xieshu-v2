@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
+import { readWorktreeWriter } from './writer-claims.mjs';
 
 const execFileAsync = promisify(execFile);
 const SHA = /^[a-f0-9]{40}$/;
@@ -109,8 +110,8 @@ function validateInput(input, worktreePath = process.env.PILOT_WORKTREE) {
 }
 
 /** Recheck native workspace, Git checkout, remote repository, branch, and unique session binding. */
-async function verifyTarget(input, localPath) {
-  const { workspaceIdentity, sessionId, repository, branch, worktreePath } = validateInput(input, localPath);
+async function verifyTarget(input, localPath, { allowClosedCandidate = false } = {}) {
+  const { workflowId, workspaceIdentity, sessionId, repository, branch, worktreePath } = validateInput(input, localPath);
   const cli = cliPath();
   const identity = `identity:${workspaceIdentity}`;
   const worktreeText = await run(input, cli, ['worktree', 'show', '--worktree', identity, '--json']);
@@ -152,9 +153,8 @@ async function verifyTarget(input, localPath) {
   const listText = await run(input, cli,
     ['agent', 'list', '--worktree', identity, '--json']);
   const {agents: listed = [], truncated} = parseJson(listText, 'orca agent list');
-  const matchingSessions = listed.filter(agent => agent.orcaSessionId === sessionId);
-  if (truncated || listed.length !== 1 || matchingSessions.length !== 1 ||
-      matchingSessions[0]?.worktreeId !== worktree.id) {
+  if (truncated || !Array.isArray(listed) || listed.length > 1 || (!allowClosedCandidate && listed.length !== 1) ||
+      listed.some(agent => agent.orcaSessionId !== sessionId || agent.worktreeId !== worktree.id)) {
     throw new Error('Orca target session is not unique and bound to the requested worktree');
   }
 
@@ -166,9 +166,17 @@ async function verifyTarget(input, localPath) {
   const shown = parseJson(showText, 'orca agent show');
   const history = parseJson(readText, 'orca agent read');
   const places = shown.places ?? [];
-  if (shown.orcaSessionId !== sessionId ||
-      !places.some(place => place.worktreeId === worktree.id) ||
-      history.orcaSessionId !== sessionId) {
+  if (shown.orcaSessionId !== sessionId || history.orcaSessionId !== sessionId || !Array.isArray(places)) {
+    throw new Error('Orca session is not bound to the requested worktree identity');
+  }
+  if (allowClosedCandidate && places.length === 0) {
+    const {resource, operation} = await readWorktreeWriter(worktreePath, {repository: requestedRepository, workspaceIdentity});
+    const expected = {...resource, workflowId, sessionId};
+    if (history.state !== 'done' || operation?.launchState !== 'confirmed' ||
+        Object.entries(expected).some(([field, value]) => operation[field] !== value)) {
+      throw new Error('Orca session without a panel requires a matching confirmed writer claim and completed history');
+    }
+  } else if (listed.length !== 1 || places.length === 0 || places.some(place => place.worktreeId !== worktree.id)) {
     throw new Error('Orca session is not bound to the requested worktree identity');
   }
   return { worktree, history, places, actualHead, session };
@@ -193,10 +201,10 @@ function candidateFromFinalEntry(history) {
   };
 }
 
-/** Read a newly completed candidate from the currently bound Orca chat and its Git worktree. */
+/** Read a newly completed candidate from the bound Orca history and its Git worktree. */
 export async function readCandidate(input, previousSha, worktreePath) {
-  const target = await verifyTarget(input, worktreePath);
-  if (!target.places.some(place => place.worktreeId === target.worktree.id && place.state === 'done')) return null;
+  const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
+  if (target.places.some(place => place.state !== 'done')) return null;
   const candidate = candidateFromFinalEntry(target.history);
   if (!candidate || candidate.reportFor !== input.workflowId || candidate.sha === previousSha || candidate.sha !== target.actualHead ||
       target.worktree.head !== candidate.sha) return null;
@@ -210,8 +218,8 @@ export async function observeSliceReport(input, worktreePath) {
 }
 
 export async function observeBoundCandidate(input, worktreePath) {
-  const target = await verifyTarget(input, worktreePath);
-  const done = target.places.length === 1 && target.places[0].state === 'done' && target.history.state === 'done';
+  const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
+  const done = target.places.length <= 1 && target.places.every(place => place.state === 'done') && target.history.state === 'done';
   return {done,head:target.actualHead,report:done ? candidateFromFinalEntry(target.history) : null};
 }
 

@@ -68,6 +68,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 模型设置复用同一写接口，正文为 `{id, repository, model}`，经 `flow-plugins configure issue-review` 记入共享登记。每笔新审查委托固定当时的模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
 
+交付 Workflow 锁定候选后，从共享登记只读核对该 SHA 的审查结论，并检查本地 Git HEAD。插件卡的暂停与恢复仍作用于该待审候选。已派审的结论可在交付会话面板关闭后收取。参见[发布前审查与候选读取](architecture.md#三层怎样协作)。
+
 「工作树」页（`/xieshu/flow-plugins/worktrees`）经固定控制端命令 `worktree-inventory` 只读盘点，不导入控制端实现，也不提供改名或补名的写入口；命名待补的树由操作员用 `npm run project -- worktree-name backfill --apply` 或 `worktree-name retry <工作树 identity>` 办理。页面把证据不足的树显示为「来源待确认」并保留原显示名；名称形似工单号或仅关联 Issue 的树没有协枢建树标记时同样列入待确认。
 
 `issue-revision-admission` 是仓库级流程插件，由首次单树登记的控制端逻辑消费；DSH 页面只管理插件状态，不持有定稿决定或决定其是否匹配。维护者批准指定任务卡版本后，可信控制端保存按仓库、Issue、版本与 `decisionId` 绑定的决定，并提供回读。登记预留提交前再次核对批准、当前卡片和插件状态；拒绝时返回差异及定稿记录，不能创建登记预留、Workflow、Orca 工作树或会话。`issue-policy` 的项目通用格式校验与本插件互相独立；双切片继续沿原策略。旧 Run 续办不读取新批准，沿原任务卡快照恢复。

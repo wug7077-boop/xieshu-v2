@@ -490,6 +490,31 @@ test('an awaiting-review activity result projects a 待审 milestone instead of 
   });
 });
 
+test('pre-publish review reads and watches have labels, layers and readable event details', () => {
+  const snapshot = {head: candidate, review: {sha: candidate, status: 'awaiting-review', reason: 'missing-conclusion'}};
+  for (const [name, label, layer, args, result, expected] of [
+    ['readPrePublishReview', '核对发布前审查与 HEAD', 'domain', [candidate], snapshot,
+      {head: candidate, reviewStatus: 'awaiting-review', reviewReason: 'missing-conclusion'}],
+    ['watchPrePublishReview', '观察发布前审查与 HEAD', 'pattern', [candidate, snapshot], true, {recheck: true}],
+  ]) {
+    const history = activity(name, args, result);
+    const index = {events: [{eventId: 20}, {eventId: 22}]};
+    const [, scheduled, completed] = temporalTimeline(history, index);
+    assert.deepEqual([scheduled.layer, scheduled.activityLabel, completed.layer, completed.activityLabel],
+      ['engine', label, layer, label]);
+    assert.match(completed.title, new RegExp(label, 'u'));
+    assert.equal(temporalEventDetail(history, index, 20).fields.reviewSha, candidate);
+    assert.deepEqual(projectDeliveryEvent(history, 22).fields, {
+      activity: name, scheduledEventId: 20, repository: repo, reviewSha: candidate, ...expected,
+    });
+  }
+  const drift = activity('readPrePublishReview', [candidate], {head: merged, review: null});
+  assert.deepEqual(projectDeliveryEvent(drift, 22).fields, {
+    activity: 'readPrePublishReview', scheduledEventId: 20, repository: repo, reviewSha: candidate, head: merged,
+  });
+  assert.equal(temporalTimeline(drift, {events: []}).at(-1).presentation.status, '已过期');
+});
+
 test('an unregistered status keeps its own text and falls back to a neutral appearance', () => {
   assert.deepEqual(eventStatus('未登记状态'), { status: '未登记状态', icon: '—', tone: 'neutral' });
 });

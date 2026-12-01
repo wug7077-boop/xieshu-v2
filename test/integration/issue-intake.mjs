@@ -373,8 +373,19 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
     await setEnabled(false);
     await sendConclusion(revised, sha, {result: '固定提交的常量取 2，无发现'});
     await waitReview('valid conclusion while review is disabled', sha, 'disabled');
+    const locked = await handle.query('continuationEvidence');
+    assert.deepEqual([locked.phase, locked.sha, locked.reportId], ['awaiting-review', sha, 'candidate-' + sha]);
+    await json('review-before-panel-close.json', {locked, history: await handle.fetchHistory()});
+    await writeFile(path.join(root, 'delivery-panel-closed'), '');
     await setEnabled(true);
-    await checkPublished(sha);
+    try {
+      await checkPublished(sha);
+    } finally {
+      await json('review-after-panel-close.json', {state: await handle.query('state'), history: await handle.fetchHistory(),
+        transport: (await trace()).filter(row => ['closed-delivery-panel', 'git-push', 'create-pr'].includes(row.action))});
+    }
+    assert.deepEqual((await trace()).filter(row => row.action === 'closed-delivery-panel'), [],
+      'a locked candidate must not be read from the delivery panel before publication');
     const readback = await agent.delegations(threadId);
     assert.equal(readback.review.selectedSha, sha);
     assert.equal(readback.review.status, 'completed');
