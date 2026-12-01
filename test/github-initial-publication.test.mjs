@@ -28,7 +28,9 @@ if (args.includes('--method') && args[args.indexOf('--method') + 1] === 'POST') 
 } else if (endpoint?.includes('/pulls?')) {
   if (args.includes('--paginate') && args.includes('--slurp')) done(state.created ? state.pages : state.beforePages);
   else done(state.beforeCreate);
-} else if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls/') && Number.isSafeInteger(Number(endpoint.split('/').at(-1))) && Number(endpoint.split('/').at(-1)) > 0) {
+} else if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/issues/') && Number.isSafeInteger(Number(endpoint.split('/').at(-1)))) {
+  done({ number: Number(endpoint.split('/').at(-1)), state: 'open', title: '受管单工单标题' });
+} else if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls/') && Number.isSafeInteger(Number(endpoint.split('/').at(-1))) && Number.isSafeInteger(Number(endpoint.split('/').at(-1))) && Number(endpoint.split('/').at(-1)) > 0) {
   const number = Number(endpoint.split('/').at(-1));
   state.details += 1;
   state.detailReads.push(number);
@@ -608,4 +610,134 @@ test('受管任务树的首次推送凭令牌放行；令牌缺失时推送被�
   assert.deepEqual(await pushInitial(f), { head: f.candidateSha, observedPr: null });
   assert.equal(await f.remoteHead(), f.candidateSha);
   assert.deepEqual((await f.calls()).git, ['push ' + refspec, 'push ' + refspec]);
+});
+
+async function advanceRemoteMain(fixture, filename = 'upstream.txt', body = 'upstream\n') {
+  const remote = path.join(fixture.repo, '..', 'remote.git');
+  const peer = path.join(fixture.repo, '..', 'peer-' + Math.random().toString(36).slice(2, 8));
+  await git(path.dirname(peer), 'clone', remote, peer);
+  await git(peer, 'config', 'user.name', 'Upstream');
+  await git(peer, 'config', 'user.email', 'upstream@example.invalid');
+  await git(peer, 'checkout', 'main');
+  await writeFile(path.join(peer, filename), body);
+  await git(peer, 'add', filename);
+  await git(peer, 'commit', '-m', 'advance main ' + filename);
+  const newMain = await git(peer, 'rev-parse', 'HEAD');
+  await git(peer, 'push', 'origin', 'main');
+  return { newMain, peer };
+}
+
+test('受管单工单首次推送前主线快进且远端零写入时返回 BaseBranchDiverged，同步后可推送一次', async t => {
+  const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+  const issueInput = { ...f.input, issue: 173 };
+  const { newMain } = await advanceRemoteMain(f, 'main-move.txt', 'moved\n');
+
+  await assert.rejects(
+    f.invoke('pushInitialCandidate', issueInput, f.candidateSha),
+    error => error.type === 'BaseBranchDiverged' &&
+      error.details?.[0]?.sha === f.candidateSha &&
+      error.details?.[0]?.baseSha === f.input.baseSha &&
+      error.details?.[0]?.remoteBaseSha === newMain &&
+      error.details?.[0]?.baseBranch === 'main'
+  );
+  assert.equal(await f.remoteHead().catch(() => null), null);
+  assert.deepEqual((await f.calls()).git, []);
+  assert.equal((await state(f)).posts, 0);
+
+  // 原工作树同步最新 main 后生成新候选 H1，再次推送成功且远端只写一次。
+  await git(f.repo, 'fetch', path.join(f.repo, '..', 'remote.git'), 'refs/heads/main');
+  await git(f.repo, 'merge', '--no-edit', 'FETCH_HEAD');
+  const syncedSha = await git(f.repo, 'rev-parse', 'HEAD');
+  assert.deepEqual(await f.invoke('pushInitialCandidate', issueInput, syncedSha), { head: syncedSha, observedPr: null });
+  assert.equal(await f.remoteHead(), syncedSha);
+  assert.equal((await f.calls()).git.length, 1);
+});
+
+test('主线前移时若远端已有分支、已有同源 PR、列表读取失败、目标历史改写或非单工单，均不返回 BaseBranchDiverged', async t => {
+  await t.test('目标分支历史改写（B0 非 B1 祖先）转人工核对', async t => {
+    const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+    const remote = path.join(f.repo, '..', 'remote.git');
+    const peer = path.join(f.repo, '..', 'peer-rewrite');
+    await git(path.dirname(peer), 'clone', remote, peer);
+    await git(peer, 'config', 'user.name', 'Rewriter');
+    await git(peer, 'config', 'user.email', 'rewriter@example.invalid');
+    await git(peer, 'checkout', '--orphan', 'rewritten');
+    await writeFile(path.join(peer, 'rewritten.txt'), 'new root\n');
+    await git(peer, 'add', 'rewritten.txt');
+    await git(peer, 'commit', '-m', 'rewritten history');
+    await git(peer, 'push', '--force', 'origin', 'HEAD:refs/heads/main');
+
+    await assert.rejects(
+      f.invoke('pushInitialCandidate', { ...f.input, issue: 173 }, f.candidateSha),
+      error => error.type !== 'BaseBranchDiverged' && error.type !== 'InitialReadUnavailable'
+    );
+    assert.deepEqual((await f.calls()).git, []);
+  });
+
+  await t.test('远端候选分支已存在时拒绝换候选恢复', async t => {
+    const f = await setup(t, { remoteAtPrevious: true, remoteAtCandidate: false, losePostReply: false });
+    await advanceRemoteMain(f, 'remote-exists.txt', 'x\n');
+    await assert.rejects(
+      f.invoke('pushInitialCandidate', { ...f.input, issue: 173 }, f.candidateSha),
+      error => error.type !== 'BaseBranchDiverged' && error.type !== 'InitialReadUnavailable'
+    );
+    assert.deepEqual((await f.calls()).git, []);
+  });
+
+  await t.test('远端已有同源 PR 时拒绝换候选恢复', async t => {
+    const f = await setup(t, {
+      remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false,
+      beforePages: (input, sha, pr) => [[boundPull(input, sha, pr)]],
+    });
+    await advanceRemoteMain(f, 'pr-exists.txt', 'x\n');
+    await assert.rejects(
+      f.invoke('pushInitialCandidate', { ...f.input, issue: 173 }, f.candidateSha),
+      error => error.type !== 'BaseBranchDiverged' && error.type !== 'InitialReadUnavailable'
+    );
+    assert.deepEqual((await f.calls()).git, []);
+  });
+
+  await t.test('同源 PR 列表读取失败时归为 InitialReadUnavailable 而非 BaseBranchDiverged', async t => {
+    const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+    await advanceRemoteMain(f, 'list-fail.txt', 'x\n');
+    const storage = await state(f);
+    storage.listUnavailable = true;
+    await writeFile(path.join(f.repo, '..', 'responses.json'), JSON.stringify(storage));
+
+    await assert.rejects(
+      f.invoke('pushInitialCandidate', { ...f.input, issue: 173 }, f.candidateSha),
+      error => error.type === 'InitialReadUnavailable'
+    );
+    assert.deepEqual((await f.calls()).git, []);
+  });
+
+  await t.test('无 Issue 的独立任务与双切片不返回 BaseBranchDiverged', async t => {
+    const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+    await advanceRemoteMain(f, 'no-issue.txt', 'x\n');
+    await assert.rejects(
+      f.invoke('pushInitialCandidate', f.input, f.candidateSha),
+      error => error.type !== 'BaseBranchDiverged' && error.type !== 'InitialReadUnavailable'
+    );
+    await assert.rejects(
+      f.invoke('pushInitialCandidate', { ...f.input, issue: 173, sliceDelivery: { mode: 'split' } }, f.candidateSha),
+      error => error.type !== 'BaseBranchDiverged' && error.type !== 'InitialReadUnavailable'
+    );
+    assert.deepEqual((await f.calls()).git, []);
+  });
+
+  await t.test('首次推送成功后、建 PR 前主线前移走既有核对，不返回 BaseBranchDiverged', async t => {
+    const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+    const issueInput = { ...f.input, issue: 173 };
+    const prepared = await f.invoke('pushInitialCandidate', issueInput, f.candidateSha);
+    assert.equal(prepared.head, f.candidateSha);
+    assert.equal(await f.remoteHead(), f.candidateSha);
+
+    await advanceRemoteMain(f, 'after-push.txt', 'x\n');
+    await assert.rejects(
+      f.invoke('publishCandidate', issueInput, f.candidateSha, null, { ...prepared, recordCreatedPr: true }),
+      error => error.type !== 'BaseBranchDiverged' && error.type !== 'InitialReadUnavailable'
+    );
+    assert.equal((await state(f)).posts, 0);
+    assert.equal(await f.remoteHead(), f.candidateSha);
+  });
 });

@@ -165,7 +165,9 @@ export async function createPublicationFixture({
   const script = `import * as activities from ${JSON.stringify(activityModule)};
     const [method, ...args] = JSON.parse(process.argv[1]);
     try { console.log(JSON.stringify({ result: await activities[method](...args) })); }
-    catch (error) { console.log(JSON.stringify({ error: error.message, type: error.type ?? error.constructor.name })); }`;
+    catch (error) { console.log(JSON.stringify({ error: error.message, type: error.type ?? error.constructor.name,
+      ...(Array.isArray(error.details) ? { details: error.details } : {}),
+      ...(error.nonRetryable ? { nonRetryable: true } : {}) })); }`;
   async function lines(file) { return (await readFile(file, 'utf8')).split('\n').filter(Boolean); }
   return {
     repo, input, previousSha, candidateSha, pr,
@@ -176,7 +178,13 @@ export async function createPublicationFixture({
         ['--input-type=module', '-e', script, JSON.stringify([activity, ...args])],
         { cwd: env.TEST_ACTIVITY_CWD || repo, env, timeout: 20_000 });
       const reply = JSON.parse(stdout);
-      if (Object.hasOwn(reply, 'error')) throw ApplicationFailure.create({ message: reply.error, type: reply.type });
+      if (Object.hasOwn(reply, 'error')) {
+        throw ApplicationFailure.create({
+          message: reply.error, type: reply.type,
+          ...(reply.details ? { details: reply.details } : {}),
+          ...(reply.nonRetryable ? { nonRetryable: true } : {}),
+        });
+      }
       return reply.result;
     },
     async calls() {

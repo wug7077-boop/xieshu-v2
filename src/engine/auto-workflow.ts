@@ -39,7 +39,25 @@ type Review = { sha: string; selectedSha: string; operationId: string | null; re
 type CandidateRead = (Candidate & { review?: Review }) | { review: Review } | null;
 type PrePublishReview = { head: string; review: Review | null; mailReady?: true };
 type PathGate = { sha: string; baseSha: string; version: string; violations: { path: string; rule: string }[] };
-type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate };
+type BaseDrift = {
+  sha: string;
+  baseSha: string;
+  remoteBaseSha: string;
+  baseBranch: string;
+  round: number;
+  reason?: string;
+  stoppedBy?: string;
+};
+type BaseSyncRecord = {
+  sha: string;
+  reportId: string | null;
+  baseSha: string;
+  remoteBaseSha: string;
+  baseBranch: string;
+  round: number;
+};
+type StopBaseSync = { reason?: string; operator?: string };
+type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate; baseDrift?: BaseDrift };
 type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
 type Repair = { pr: number; previousSha: string };
 type PublicationRead = { status: 'pending' | 'confirmed' | 'conflict'; pr: number; head: string | null; remoteHead: string | null; reason?: string };
@@ -68,6 +86,8 @@ type State = {
   phase: string; sha: string | null; pr: number | null; checkUrl: string | null;
   attempt: number; feedback: string | null; mergeSha: string | null;
   pathGate?: PathGate;
+  baseDrift?: BaseDrift;
+  baseSyncHistory?: BaseSyncRecord[];
   publication?: PendingPublication;
   initialPush?: InitialPush;
   initialPublication?: PendingInitialPublication;
@@ -86,6 +106,7 @@ const approve = defineUpdate<{ mergeSha: string }, [Approval]>('approve');
 const reconcileFeedback = defineUpdate<FeedbackReceipt, [string]>('reconcileFeedback');
 const reconcilePublication = defineUpdate<PublicationRead | InitialPublicationRead | InitialPushRead, [string]>('reconcilePublication');
 const reconcileMerge = defineUpdate<MergeRead, [string]>('reconcileMerge');
+const stopBaseSync = defineUpdate<{ stopped: true; phase: string; sha: string | null; reportId: string | null }, [StopBaseSync?]>('stopBaseSync');
 const readActivities = proxyActivities<{
   readCandidate(input: AutoInput, previousSha: string): Promise<CandidateRead>;
   inspectCandidate(input: AutoInput, pr: number, sha: string): Promise<Inspection>;
@@ -171,6 +192,21 @@ function blockedPaths(error: unknown, input: AutoInput, sha: string): PathGate |
       details.violations.every(entry => typeof entry?.path === 'string' && typeof entry.rule === 'string')) return details;
 }
 
+function baseBranchDiverged(error: unknown, input: AutoInput, sha: string): Omit<BaseDrift, 'round'> | undefined {
+  if (input.issue === undefined || input.sliceDelivery || !(error instanceof ActivityFailure) ||
+      !(error.cause instanceof ApplicationFailure) || error.cause.type !== 'BaseBranchDiverged') return;
+  const details = error.cause.details?.[0] as { sha?: string; baseSha?: string; remoteBaseSha?: string; baseBranch?: string } | undefined;
+  if (details?.sha === sha && SHA.test(details.baseSha ?? '') && SHA.test(details.remoteBaseSha ?? '') &&
+      details.baseBranch === input.baseBranch) {
+    return { sha, baseSha: details.baseSha!, remoteBaseSha: details.remoteBaseSha!, baseBranch: details.baseBranch };
+  }
+}
+
+function feedbackTargetUnavailable(error: unknown): boolean {
+  return error instanceof ActivityFailure && error.cause instanceof ApplicationFailure &&
+    error.cause.type === 'FeedbackTargetUnavailable';
+}
+
 function validInput(x: AutoInput): boolean {
   return !!x && [x.workflowId, x.repository, x.branch, x.baseBranch, x.workspaceIdentity].every(v => typeof v === 'string' && !!v.trim()) &&
     ((typeof x.sessionId === 'string' && !!x.sessionId.trim()) ||
@@ -195,6 +231,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   let continuationCheck: Inspection['status'] | null = null;
   const blockedCandidates = new Set<string>();
   let approvalUsed = false;
+  let baseSyncStopped = false;
   let publishedReviewWaiting = false;
   let pendingFeedback: Feedback | undefined;
   let readback: Promise<FeedbackReceipt> | undefined;
@@ -258,7 +295,8 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   function rediscoverCandidate() {
     pendingReviewCandidate = null;
     delete state.review;
-    state.phase = state.sha === null ? 'discovering-candidate' : 'awaiting-repair-candidate';
+    state.phase = state.sha === null ? 'discovering-candidate'
+      : state.pr === null && state.baseDrift ? 'awaiting-base-sync' : 'awaiting-repair-candidate';
   }
 
   async function advanceReview({sha, reportId}: Candidate): Promise<'returned' | 'candidate-changed' | 'retry'> {
@@ -465,6 +503,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         return prepared;
       } catch (error) {
         if (blockedPaths(error, input, sha)) throw error;
+        if (baseBranchDiverged(error, input, sha) && patched('initial-base-drift-recovery-v1')) throw error;
         if (readUnavailable(error) && failures < READ_RETRY_SECONDS.length) {
           // 远端尚无写入：留在原工单里退避后重试，读取恢复后继续，候选仍只发布一次。
           state.phase = 'awaiting-remote-read';
@@ -578,12 +617,16 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
     return { status: 'pending' };
   }
 
-  async function deliverFeedback(feedback: Feedback): Promise<boolean> {
+  async function deliverFeedback(feedback: Feedback, { failOnUnavailableTarget = false } = {}): Promise<boolean> {
     state.phase = 'sending-feedback';
     try {
       const sent = await writeActivities.sendFeedback(input, feedback);
       state.feedback = sent.messageId;
-    } catch {
+    } catch (error) {
+      if (failOnUnavailableTarget && feedbackTargetUnavailable(error) && patched('feedback-target-unavailable-v1')) {
+        state.phase = 'reconciliation-required';
+        return false;
+      }
       if (!patched('feedback-reconciliation-v1')) {
         state.phase = 'reconciliation-required';
         return false;
@@ -597,6 +640,25 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   }
 
   setHandler(query, () => ({ ...state }));
+  setHandler(stopBaseSync, (request?: StopBaseSync) => {
+    baseSyncStopped = true;
+    wake();
+    if (state.baseDrift) {
+      state.baseDrift = {
+        ...state.baseDrift,
+        reason: request?.reason?.trim() || 'operator-stopped',
+        ...(request?.operator?.trim() && { stoppedBy: request.operator.trim() }),
+      };
+    }
+    state.phase = 'reconciliation-required';
+    return { stopped: true as const, phase: state.phase, sha: state.sha, reportId: currentReport };
+  }, {
+    validator: () => {
+      if (state.phase !== 'awaiting-base-sync' || baseSyncStopped) {
+        throw ApplicationFailure.nonRetryable('当前不在等待主线同步阶段，无法停止等待', 'InvalidStopBaseSync');
+      }
+    },
+  });
   setHandler(reconcileMerge, sha => {
     const pending = requirePendingMerge(sha);
     mergeRead ??= checkMerge(pending).finally(() => { mergeRead = undefined; });
@@ -669,7 +731,8 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       publishedReviewWaiting = false;
       state.phase = 'checking-ci';
     }
-    if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate' || state.phase === 'awaiting-review') {
+    if (state.phase === 'discovering-candidate' || state.phase === 'awaiting-repair-candidate' ||
+        state.phase === 'awaiting-base-sync' || state.phase === 'awaiting-review') {
       let observed: CandidateRead;
       if (state.phase === 'awaiting-review' && pendingReviewCandidate && patched('pre-publish-review-read-v1')) {
         const locked = pendingReviewCandidate;
@@ -700,10 +763,11 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       } else {
         observed = await recoverableRead(() => readActivities.readCandidate(input, previousSha), CANDIDATE_POLL);
       }
+      if (baseSyncStopped || state.phase === 'reconciliation-required') break;
       const candidate = newCandidate(observed);
       // Older Activity results carry only a candidate (or null), so their histories follow the original path.
       const reviewRead = observed && 'review' in observed ? observed : null;
-      if (reviewRead) {
+      if (reviewRead && (candidate || state.phase !== 'awaiting-base-sync')) {
         state.review = reviewRead.review;
         if (reviewRead.review.status === 'awaiting-review') {
           pendingReviewCandidate = candidate;
@@ -718,7 +782,10 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         }
       }
       pendingReviewCandidate = null;
-      if (state.phase === 'awaiting-review') state.phase = state.sha === null ? 'discovering-candidate' : 'awaiting-repair-candidate';
+      if (state.phase === 'awaiting-review') {
+        state.phase = state.sha === null ? 'discovering-candidate'
+          : state.pr === null && state.baseDrift ? 'awaiting-base-sync' : 'awaiting-repair-candidate';
+      }
       if (!candidate) {
         if (!patched('candidate-watch-v1')) await sleep(CANDIDATE_POLL);
         else await idleWatch(() => watchActivities.watchCandidate(input, previousSha, observed));
@@ -778,6 +845,30 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
           delete state.initialPush;
           state.attempt -= 1;
           state.phase = 'awaiting-repair-candidate';
+          continue;
+        }
+        const drifted = !prepared && state.pr === null ? baseBranchDiverged(error, input, candidate.sha) : undefined;
+        if (drifted && patched('initial-base-drift-recovery-v1')) {
+          const round = (state.baseSyncHistory?.length ?? 0) + 1;
+          const record: BaseDrift = { ...drifted, round, reason: 'base-diverged' };
+          state.baseDrift = record;
+          state.baseSyncHistory = [...(state.baseSyncHistory ?? []), {
+            sha: drifted.sha, reportId: currentReport, baseSha: drifted.baseSha,
+            remoteBaseSha: drifted.remoteBaseSha, baseBranch: drifted.baseBranch, round,
+          }];
+          blockedCandidates.add(drifted.sha);
+          const feedback: Feedback = {
+            key: `${input.workflowId}:${drifted.sha}:base-drift:${drifted.remoteBaseSha}`,
+            sha: drifted.sha, checkUrl: null, baseDrift: record,
+            summary: `首次推送前目标分支 ${drifted.baseBranch} 已前移至 ${drifted.remoteBaseSha}（远端零写入）。请在当前工作树同步最新目标分支、处理冲突并重新验证后回报新的完整 SHA。`,
+          };
+          if (!await deliverFeedback(feedback, { failOnUnavailableTarget: true })) {
+            state.baseDrift = { ...record, reason: 'feedback-target-unavailable' };
+            break;
+          }
+          delete state.initialPush;
+          state.attempt -= 1;
+          state.phase = 'awaiting-base-sync';
           continue;
         }
         if (state.pr === null && uncertainWrite(error, 'InitialPublicationUncertain') && patched('initial-publication-reconciliation-v1')) {
@@ -855,8 +946,9 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
   // An approval Update owns the merge work. Do not return while it is still in
   // flight, even if it already changed the visible phase to a terminal state.
   await condition(allHandlersFinished);
-  if (state.phase === 'reconciliation-required' && state.initialPush?.prCreation === 'not-started' &&
-      state.pr === null && currentReport && patched('retain-terminal-candidate-report-v1')) {
+  if (state.phase === 'reconciliation-required' && state.pr === null && currentReport &&
+      (state.initialPush?.prCreation === 'not-started' || Boolean(state.baseDrift)) &&
+      patched('retain-terminal-candidate-report-v1')) {
     return { ...state, reportId: currentReport };
   }
   return { ...state };

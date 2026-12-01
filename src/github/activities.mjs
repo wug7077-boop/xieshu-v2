@@ -53,11 +53,18 @@ class MergeReceiptUncertain extends Error {
   }
 }
 
-async function requireAncestor(git, ancestor, sha, reason) {
+async function isAncestor(git, ancestor, descendant) {
   try {
-    await git('merge-base', '--is-ancestor', ancestor, sha);
+    await git('merge-base', '--is-ancestor', ancestor, descendant);
+    return true;
   } catch (error) {
-    if (error.code !== 1) throw error;
+    if (error.code === 1) return false;
+    throw error;
+  }
+}
+
+async function requireAncestor(git, ancestor, sha, reason) {
+  if (!await isAncestor(git, ancestor, sha)) {
     check(false, '候选不属于已绑定的基线或失败候选', reason);
   }
 }
@@ -278,13 +285,49 @@ async function pushWithToken(git, cwd) {
   return (...args) => run('git', args, cwd, { env });
 }
 
-async function publicationContext(input, sha) {
+async function verifyPrePushBaseDrift(context, input, sha, baseHead, issue) {
+  const { git, pathPolicy, repository, base, url, branch } = context;
+  check(hex(baseHead), '无法核实目标分支的基线');
+  const readGit = pathPolicy ? (...args) => git('--no-replace-objects', ...args) : git;
+  if (await isAncestor(readGit, baseHead, sha)) return;
+  if (input.baseSha) {
+    check(hex(input.baseSha), '初始基线不是完整 SHA');
+    await requireAncestor(readGit, input.baseSha, sha);
+    if (!await isAncestor(readGit, input.baseSha, baseHead)) {
+      check(false, '目标分支历史已改写，不再包含开工基线', 'base-rewritten');
+    }
+  }
+  if (issue === null || input.sliceDelivery || !hex(input.baseSha)) {
+    check(false, '候选不属于已绑定的基线或失败候选', 'base-diverged');
+  }
+  const pulls = await listPulls(repository, initialPublicationQuery(context));
+  if (!Array.isArray(pulls)) {
+    throw new Error('首次推送前未能完整读取同源 PR 列表');
+  }
+  if (pulls.length > 0) {
+    check(false, '远端已存在同源 PR，不能走主线前移换候选恢复', 'remote-pr-exists');
+  }
+  const remote = await remoteBranchHead(git, url, 'refs/heads/' + branch);
+  if (remote !== null) {
+    check(false, '远端候选分支已存在，不能走主线前移换候选恢复', 'remote-branch-exists');
+  }
+  throw ApplicationFailure.nonRetryable('首次推送前目标分支已前移，远端尚无写入', 'BaseBranchDiverged', {
+    sha,
+    baseSha: input.baseSha,
+    remoteBaseSha: baseHead,
+    baseBranch: base,
+  });
+}
+
+async function publicationContext(input, sha, { allowBaseDrift = false } = {}) {
   const context = await trustedContext(input, sha);
   const { repository, base, url, git } = context;
   const issue = validateIssue(input.issue);
   check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
   await git('fetch', url, `refs/heads/${base}`);
-  await verifyCandidateScope(context, input, sha, await git('rev-parse', 'FETCH_HEAD'));
+  const baseHead = await git('rev-parse', 'FETCH_HEAD');
+  if (allowBaseDrift) await verifyPrePushBaseDrift(context, input, sha, baseHead, issue);
+  await verifyCandidateScope(context, input, sha, baseHead);
   const title = issue === null ? '协枢单 PR 交付 · ' + input.workflowId : await openIssueTitle(repository, issue);
   return { ...context, title, issue, push: await pushWithToken(git, context.cwd) };
 }
@@ -311,7 +354,7 @@ export async function pushInitialCandidate(input, sha) {
   let observedPr;
   let remote;
   try {
-    context = await publicationContext(input, sha);
+    context = await publicationContext(input, sha, { allowBaseDrift: true });
     observedPr = await existingInitialPull(context, input, sha, null);
     remote = await remoteBranchHead(context.git, context.url, 'refs/heads/' + context.branch);
   } catch (error) {

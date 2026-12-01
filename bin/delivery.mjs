@@ -14,7 +14,7 @@ const reconciliationUpdates = new Map([
 ]);
 
 function usage() {
-  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | reconcile-feedback|reconcile-publication|reconcile-merge <workflowId> <full-candidate-sha>');
+  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | stop-base-sync <workflowId> [reason] | reconcile-feedback|reconcile-publication|reconcile-merge <workflowId> <full-candidate-sha>');
 }
 
 function parseJson(text, label) {
@@ -104,6 +104,16 @@ async function main(argv) {
       if (run.status.name !== 'RUNNING') throw new Error('此 Workflow 已关闭，无法提交核对');
       const handle = client.workflow.getHandle(workflowId, run.runId);
       return { workflowId, result: await handle.executeUpdate(reconciliationUpdates.get(command), { args: [sha] }) };
+    });
+  }
+  if (command === 'stop-base-sync' && (args.length === 1 || args.length === 2)) {
+    const [workflowId, reason] = args;
+    return withClient(async (client) => {
+      const current = client.workflow.getHandle(workflowId);
+      const run = await current.describe();
+      if (run.status.name !== 'RUNNING') throw new Error('此 Workflow 已关闭，无法停止主线同步等待');
+      const handle = client.workflow.getHandle(workflowId, run.runId);
+      return { workflowId, result: await handle.executeUpdate('stopBaseSync', { args: [reason ? { reason } : {}] }) };
     });
   }
   if (command === 'approve' && args.length === 2) {

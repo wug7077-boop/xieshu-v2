@@ -24,6 +24,7 @@ function deliveryItem(step, delivery) {
   }
   if (step.when === 'candidate') {
     if (phase === 'awaiting-repair-candidate') return { ...item, reason: '等待返修交卷' };
+    if (phase === 'awaiting-base-sync') return { ...item, reason: '等待同步最新主线后交卷' };
     return { ...item, ready: true };
   }
   const passed = check === 'passed' && ['awaiting-approval', 'awaiting-review'].includes(phase);

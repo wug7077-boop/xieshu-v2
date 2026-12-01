@@ -515,3 +515,59 @@ test('feedback checks the active writer at send time after a legacy startup, rel
   assert.deepEqual(await sendFeedback(target, feedback), {messageId: 'msg_managed'});
   assert.equal(sends, 1);
 });
+
+test('base-drift feedback omits pr, includes drift metadata, and classifies closed panel before intent as FeedbackTargetUnavailable', async () => {
+  const dir = path.join(root, 'base-drift-receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  let sentBody = '';
+  const fixture = cliFixture();
+  const baseDrift = {
+    sha: head, baseSha: '1'.repeat(40), remoteBaseSha: '2'.repeat(40), baseBranch: 'main', round: 1, reason: 'base-diverged',
+  };
+  const feedback = {
+    key: 'drift-1', sha: head, checkUrl: null, baseDrift, summary: '首次推送前目标分支已前移',
+  };
+  const okTarget = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sentBody = args[args.indexOf('--body') + 1];
+      return JSON.stringify({ result: { message: { id: 'msg_drift_1' } } });
+    }
+    return fixture(exe, args, options);
+  });
+  assert.deepEqual(await sendFeedback(okTarget, feedback), { messageId: 'msg_drift_1' });
+  assert.doesNotMatch(sentBody, /^pr:/m);
+  assert.match(sentBody, /baseDrift:/);
+  assert.match(sentBody, /XIESHU_BLOCKED/);
+
+  // 面板关闭（agents: []）且尚无发送意图时明确返回 FeedbackTargetUnavailable，且不落意图文件。
+  const closedDir = path.join(root, 'closed-panel-receipts');
+  process.env.V2_RECEIPT_DIR = closedDir;
+  let closedSends = 0;
+  const closedTarget = input(async (exe, args, options) => {
+    if (args[0] === 'agent' && args[1] === 'list') return JSON.stringify({ result: { agents: [] } });
+    if (args[0] === 'orchestration') { closedSends++; return JSON.stringify({ result: { message: { id: 'unexpected' } } }); }
+    return fixture(exe, args, options);
+  });
+  await assert.rejects(
+    sendFeedback(closedTarget, { ...feedback, key: 'drift-closed' }),
+    error => error.constructor.name === 'FeedbackTargetUnavailable'
+  );
+  assert.equal(closedSends, 0);
+  await assert.rejects(readdir(closedDir), { code: 'ENOENT' });
+
+  // 若此前已创建待核对意图（发送后回执丢失），即使面板随后关闭也不误判为 FeedbackTargetUnavailable。
+  let lostOnce = false;
+  const lostThenClosed = input(async (exe, args, options) => {
+    if (lostOnce && args[0] === 'agent' && args[1] === 'list') return JSON.stringify({ result: { agents: [] } });
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      lostOnce = true;
+      throw new Error('response lost');
+    }
+    return fixture(exe, args, options);
+  });
+  await assert.rejects(sendFeedback(lostThenClosed, { ...feedback, key: 'drift-lost-then-closed' }), /response lost/);
+  await assert.rejects(
+    sendFeedback(lostThenClosed, { ...feedback, key: 'drift-lost-then-closed' }),
+    error => error.constructor.name !== 'FeedbackTargetUnavailable'
+  );
+});

@@ -7,7 +7,8 @@ const continuation = 'test/integration/issue-continuation.mjs';
 const idleWatch = 'test/integration/idle-watch.mjs';
 const readOnly = 'test/integration/read-only-acceptance.mjs';
 const singlePr = 'test/integration/auto-workflow.integration.cjs';
-const suites = new Set([singlePr, idleWatch, readOnly, continuation]);
+const baseDrift = 'test/integration/base-drift-recovery.mjs';
+const suites = new Set([singlePr, idleWatch, readOnly, continuation, baseDrift]);
 
 export function selectIntegration(event, attempt, files) {
   const full = reason => ({ mode: 'full', reason, suites: ['npm run test:integration'] });
