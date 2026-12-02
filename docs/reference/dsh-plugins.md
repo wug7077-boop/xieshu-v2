@@ -44,6 +44,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 「协枢注入健康」通过 `POST /xieshu/projects/api/projects` 的 `injection-status`、`injection-plan` 和 `injection-apply` 操作。控制器只允许 `project` 或 `user` 作用域，经 `project-console` 调用可信控制树的 `injection status|plan|apply`。请求须来自本机回环连接，匹配 Host 和同源 Origin，并使用 JSON。执行另需 `confirmed: true` 及预览的完整 `planId`。已接受请求的过期、共享引用拒绝和逐项执行失败从控制端结构化回执读取，页面以 `readback` 刷新。底座入口可在没有选中项目时独立使用。CI 和文档治理保留各自的 PR 流程。[路由](../../packages/project-admin/src/http.mjs) · [固定命令](../../packages/project-admin/src/controller.mjs) · [操作说明](../../README.md#受管项目注入)
 
+健康清单为已配置的会话 Hook 显示运行时状态。Codex 仓级和用户级分别显示就绪、待信任、待重新信任、停用或待核实。Claude Code 和 Antigravity 的会话 Hook 显示配置已就绪且运行时待核实。授权状态由控制端只读回读，页面使用现有安装和卸载计划办理配置变更。 [页面清单](../../packages/project-admin/client/injection.js)
+
 ### 门禁管理
 
 可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供门禁管理页面。页面以所选交付 Run 为主对象：顶部选择接入项目，「交付检查」按执行时机列出全部规则并给出当前阶段与第一条阻断或等待，「项目规则」平级展示项目级规则及当前配置，该视图顶部的「项目级 Git 钩子」卡片显示源仓、钩子目录与 `core.hooksPath` 的当前取值，并提供刷新状态、安装或恢复、卸载。每条规则标注配置归属：项目级按接入项目保存与安装，切换交付 Run 不变；工作树级在 Agent 结束回合时按所在工作树核对，不改项目设置；当前候选跟随当前 PR 与完整候选 SHA。两个视图由页面内同一份规则索引生成；没有专用证据的规则按声明显示，无证据不标通过，新增规则不需要专用页面。profile 可独立装配，也可通过 `--precommit` 加到现有工作台。项目接入和门禁管理通过固定的控制端命令读取同一项目登记。项目级 Git 钩子的安装与卸载经原确认流程办理，只改源仓 Git 公共目录。诊断页面由独立的诊断插件提供，宿主登记 `gate-diagnostics` 时导航才展示 `/xieshu/gate-diagnostics/`。

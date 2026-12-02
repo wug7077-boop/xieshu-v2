@@ -7,6 +7,10 @@ const statuses = {
   disabled: ['已停用', 'neutral'],
   unknown: ['待核实', 'warn'],
 };
+const hookStatuses = {
+  untrusted: ['待信任', 'warn'],
+  modified: ['待重新信任', 'warn'],
+};
 const changes = { enable: '启用', disable: '停用', install: '安装', update: '更新', remove: '移除', skip: '跳过' };
 const labels = {
   'git-hooks': '项目级 Git 钩子',
@@ -77,7 +81,7 @@ function healthLabel(items) {
   const gaps = notices.filter(item => item.status !== 'unknown').length;
   if (gaps) return ['注入待补齐（' + gaps + ' 项）', 'warn'];
   if (notices.length) return ['注入有待核实项', 'warn'];
-  return ['注入完整', 'pass'];
+  return [items.some(item => item.runtimeStatus === 'unknown') ? '注入配置完整' : '注入完整', 'pass'];
 }
 
 export function injectionPanel({ request, add, badge, onChange }) {
@@ -151,7 +155,7 @@ export function injectionPanel({ request, add, badge, onChange }) {
       if (item.conflictPath && item.conflictPath !== item.path)
         add(description, 'code', item.conflictPath, 'check-meta');
       if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);
-      badge(add(row, 'span'), statuses[item.status] ?? statuses.unknown);
+      badge(add(row, 'span'), hookStatuses[item.runtimeStatus] ?? statuses[item.status] ?? statuses.unknown);
     }
   }
 

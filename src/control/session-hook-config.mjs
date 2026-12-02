@@ -127,7 +127,7 @@ function readAgent(action, target, agent, options) {
   try {
     const current = readConfig(configRoot, configPath);
     const entries = hookEntries(current.config, agent, definition);
-    if (user && agent === 'codex' && options.trustConfig !== undefined) {
+    if (agent === 'codex' && options.trustConfig !== undefined) {
       row.trust = entries.positions.map(position => ({
         groupIndex: position.groupIndex, handlerIndex: position.handlerIndex,
         status: codexHookTrust(options.trustConfig, {filename: configPath, event, ...position}),
@@ -154,7 +154,7 @@ function readAgent(action, target, agent, options) {
         (entries.matcher && entries.positions[0]?.group.matcher !== entries.matcher)) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
-      Object.assign(row, { status: 'pass', reason: '协枢 Hook 已就绪' });
+      Object.assign(row, { status: 'pass', reason: '协枢 Hook 配置已就绪' });
     }
     if (action === 'uninstall' && row.installed) {
       Object.assign(row, { change: 'remove', reason: '移除协枢 Hook' });

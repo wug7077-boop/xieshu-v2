@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -201,6 +202,61 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(item(sharedRemoval.readback, 'hook-launcher').status, 'missing');
   assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), {hooks: {Stop: [{hooks: [custom]}]}, orca: {preserve: true}});
   assert.equal(await readFile(userConflict, 'utf8'), 'user skill');
+});
+
+test('injection reports repository Hook trust independently of the user Hook and the install plan', async t => {
+  const f = await fixture(t);
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await f.injection('apply', {user: true});
+  const repoHooks = path.join(f.main, '.codex/hooks.json');
+  const userHooks = path.join(f.home, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  const eventKey = 'user_prompt_submit';
+  const repoId = 'clarification-hook-codex';
+  const userId = 'user-' + repoId;
+  async function approval(file) {
+    const {hooks} = JSON.parse(await readFile(file, 'utf8'));
+    const {command, timeout, type} = hooks.UserPromptSubmit[0].hooks[0];
+    return 'sha256:' + createHash('sha256').update(JSON.stringify({
+      event_name: eventKey, hooks: [{async: false, command, timeout, type}],
+    })).digest('hex');
+  }
+  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
+  const userTrust = `[hooks.state."${userHooks}:${eventKey}:0:0"]\ntrusted_hash = "${await approval(userHooks)}"\n`;
+  const repoEntry = `[hooks.state."${repoHooks}:${eventKey}:0:0"]\n`;
+  const repoTrust = `trusted_hash = "${await approval(repoHooks)}"\n`;
+  await writeFile(config, workspace + userTrust);
+  assert.equal(item(await f.injection('status'), repoId).status, 'missing');
+  const first = await f.injection('plan');
+  assert.equal(item(first, repoId).status, 'missing');
+  assert.equal(item(first, repoId).configurationStatus, 'pass');
+  assert.equal(item(first, repoId).runtimeStatus, 'untrusted');
+  assert.equal(item(first, repoId).change, 'skip');
+  assert.equal(item(first, userId).status, 'pass');
+  assert.equal(item(first, userId).runtimeStatus, 'trusted');
+  for (const agent of ['claude', 'antigravity']) {
+    const result = item(first, 'clarification-hook-' + agent);
+    assert.equal(result.status, 'unknown');
+    assert.equal(result.configurationStatus, 'pass');
+    assert.equal(result.runtimeStatus, 'unknown');
+  }
+
+  for (const [toml, status, runtimeStatus] of [
+    [workspace + userTrust + repoEntry + repoTrust, 'pass', 'trusted'],
+    [workspace + userTrust + repoEntry + 'trusted_hash = "old"\n', 'drifted', 'modified'],
+    [workspace + userTrust + repoEntry + repoTrust + 'enabled = false\n', 'disabled', 'disabled'],
+    [userTrust + repoEntry + repoTrust, 'unknown', 'unknown'],
+    [workspace.replace('"trusted"', '"untrusted"') + userTrust + repoEntry + repoTrust, 'missing', 'untrusted'],
+    ['[malformed\n', 'unknown', 'unknown'],
+  ]) {
+    await writeFile(config, toml);
+    const report = await f.injection('plan');
+    assert.equal(item(report, repoId).status, status);
+    assert.equal(item(report, repoId).runtimeStatus, runtimeStatus);
+    assert.equal(item(report, repoId).change, 'skip');
+    assert.equal(report.planId, first.planId);
+    assert.equal(await readFile(config, 'utf8'), toml);
+  }
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

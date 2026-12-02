@@ -99,19 +99,51 @@ function includeUserFiles({user, uninstall}) {
   return user || !uninstall;
 }
 
+const codexTrustStatus = {trusted: 'pass', untrusted: 'missing', disabled: 'disabled', modified: 'drifted', unknown: 'unknown'};
+const codexTrustDescription = {
+  trusted: '已信任', untrusted: '缺少信任记录', disabled: '已禁用',
+  modified: '定义变化后需要重新授权', unknown: '无法核实信任状态',
+};
+
 function codexTrustItem(records, configPath) {
   const issues = records.filter(record => record.status !== 'trusted');
-  const status = {untrusted: 'missing', disabled: 'disabled', modified: 'drifted', unknown: 'unknown'};
-  const descriptions = {untrusted: '缺少信任记录', disabled: '已禁用', modified: '定义变化后需要重新授权', unknown: '无法核实信任状态'};
   const reason = issues.length
-    ? 'Codex 用户级 Hook：' + [...new Set(issues.map(issue => descriptions[issue.status]))].join('、')
+    ? 'Codex 用户级 Hook：' + [...new Set(issues.map(issue => codexTrustDescription[issue.status]))].join('、')
     : 'Codex 已信任已安装的协枢用户级 Hook';
   const repair = '请在 Codex 的 /hooks 中核对并允许相应的用户级 Hook';
-  return planned(entry('user-codex-hook-trust', 'user', issues.length ? status[issues[0].status] : 'pass',
+  return planned(entry('user-codex-hook-trust', 'user', codexTrustStatus[issues[0]?.status ?? 'trusted'],
     reason, {path: configPath, repair, records}), 'skip', '授权由 Codex 用户办理');
 }
 
-async function sessionHookItems({user, directory, settings, uninstall, blocked, git}) {
+function sessionHookHealth(agent, hook, target, {user, trustConfig}) {
+  if (hook.status !== 'pass') return;
+  const configurationStatus = hook.status;
+  if (agent !== 'codex') return {
+    configurationStatus, runtimeStatus: 'unknown', status: 'unknown', advisory: true,
+    reason: '协枢 Hook 已配置，运行时未核实',
+    repair: '在实际 Agent 会话中核对 Hook 是否已加载',
+  };
+
+  let runtimeStatus = hook.trust?.[0]?.status ?? 'unknown';
+  let trustReason = codexTrustDescription[runtimeStatus];
+  if (!user && runtimeStatus === 'trusted') {
+    const workspaceTrust = trustConfig?.projects[target]?.trust_level;
+    if (workspaceTrust !== 'trusted') {
+      runtimeStatus = workspaceTrust === 'untrusted' ? 'untrusted' : 'unknown';
+      trustReason = workspaceTrust === 'untrusted' ? '工作区未获信任' : '工作区信任未核实';
+    }
+  }
+  return {
+    configurationStatus, runtimeStatus, status: codexTrustStatus[runtimeStatus],
+    reason: '协枢 Hook 已配置，Codex ' + trustReason,
+    ...(runtimeStatus !== 'trusted' && {
+      repair: user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
+      ...(user && {advisory: true}), // The shared authorization row already contributes a warning.
+    }),
+  };
+}
+
+async function sessionHookItems({user, directory, settings, uninstall, blocked, git, codexTrust}) {
   const scope = user ? 'user' : 'repository';
   if (!user && !directory) return hookTypes.map(({id}) => planned(
     entry(id, scope, 'unknown', '源仓不可读，无法核对历史仓级 Hook', {repair: '在 Orca 核对已登记源仓及 Git origin'}),
@@ -120,21 +152,22 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   const common = !user && await git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const usesPortableRegistry = common && path.join(common, 'xieshu-v2', 'projects', 'registry.sqlite') === settings.filename;
   const results = [];
-  const configPath = user && codexTrustConfigPath(settings.home, settings.env);
   const options = {
     user, homeDir: settings.home, controlRoot: settings.controlRoot,
     statePath: usesPortableRegistry ? undefined : settings.filename, env: settings.env,
-    trustConfig: user ? readCodexHookTrust(configPath) : undefined,
+    trustConfig: codexTrust.config,
   };
   const records = [];
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
     const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];
-    for (const {agents, mode: hookMode} of reports) {
+    for (const {agents, mode: hookMode, target} of reports) {
       for (const [agent, hook] of Object.entries(agents)) {
         const suffix = type === communicationHooks ? '-' + hook.event.toLowerCase() : '';
         const id = (user ? 'user-' : '') + type.id + '-' + agent + suffix;
-        for (const record of hook.trust ?? []) records.push({id, event: hook.event, ...record});
+        if (user) {
+          for (const record of hook.trust ?? []) records.push({id, event: hook.event, ...record});
+        }
         const item = entry(id, scope, hook.status, hook.reason, {
           path: hook.configPath, event: hook.event,
           repair: user ? '运行 injection plan / apply --user' : '核对仓级配置，缺失时由用户级 Hook 接管',
@@ -148,18 +181,19 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
             reason = '使用用户级 Hook，保留仓内便携配置';
           }
         }
-        if (hook.change === 'none' || reason) {
-          results.push(planned(item, 'skip', reason ?? hook.reason));
-          continue;
-        }
-        results.push(planned(item, hook.change, hook.reason, async () => {
+        const change = hook.change === 'none' || reason ? 'skip' : hook.change;
+        const apply = change === 'skip' ? undefined : async () => {
           const result = await type.apply(mode, directory, {...options, agents: [agent], event: hook.event});
           return (type === communicationHooks ? result[0] : result).agents[agent];
-        }));
+        };
+        results.push({
+          ...planned(item, change, reason ?? hook.reason, apply),
+          health: sessionHookHealth(agent, hook, target, options),
+        });
       }
     }
   }
-  if (records.length) results.push(codexTrustItem(records, configPath));
+  if (records.length) results.push(codexTrustItem(records, codexTrust.path));
   return results;
 }
 
@@ -265,7 +299,9 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
     worktreeBlocked = store.operations(repository).some(operationHeld) ? '仍有在途任务或待发布切片' :
       await writerBlocker(repository, source.directory, readWriters);
   }
-  const context = {store, run, uninstall, settings, readGovernance, blocked: worktreeBlocked};
+  const trustPath = codexTrustConfigPath(settings.home, settings.env);
+  const codexTrust = {path: trustPath, config: readCodexHookTrust(trustPath)};
+  const context = {store, run, uninstall, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
@@ -281,18 +317,20 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
     items, blockers, references};
 }
 
+const presentStep = ({item, change, reason}) => ({...item, change, skipReason: change === 'skip' ? reason : undefined});
+
 function present(plan, action, uninstall) {
   const report = {
     scope: plan.scope,
     ...(plan.repository && {repository: plan.repository}),
     sharedDependencies: {count: plan.references.length, projects: plan.references},
     ...((action !== 'status') && {intent: uninstall ? 'uninstall' : 'install', blockers: plan.blockers}),
-    items: plan.items.map(({item, change, reason}) => action === 'status' ? item : {...item, change, skipReason: change === 'skip' ? reason : undefined}),
+    items: plan.items.map(step => ({...(action === 'status' ? step.item : presentStep(step)), ...step.health})),
   };
   if (action !== 'status') {
-    // Changes to remote checks or PR-only governance do not invalidate a local operation.
-    const local = report.items.filter(item => item.scope !== 'remote' &&
-      item.id !== 'document-governance' && item.id !== 'user-codex-hook-trust');
+    // Hash local changes independently of read-only health observations.
+    const local = plan.items.filter(({item}) => item.scope !== 'remote' &&
+      item.id !== 'document-governance' && item.id !== 'user-codex-hook-trust').map(presentStep);
     report.planId = createHash('sha256').update(JSON.stringify([
       report.scope, report.repository, plan.registration, report.intent, report.blockers, local,
     ])).digest('hex');
