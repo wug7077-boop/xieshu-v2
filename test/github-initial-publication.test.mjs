@@ -740,4 +740,51 @@ test('主线前移时若远端已有分支、已有同源 PR、列表读取失�
     assert.equal((await state(f)).posts, 0);
     assert.equal(await f.remoteHead(), f.candidateSha);
   });
+
+  await t.test('审查前只读预检 checkPreReviewBaseDrift 在零远端写入前移时返回 drifted=true，同步后返回最新 remoteBaseSha', async t => {
+    const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+    const issueInput = { ...f.input, issue: 173 };
+    const before = await f.invoke('checkPreReviewBaseDrift', issueInput, f.candidateSha);
+    assert.deepEqual(before, { drifted: false, remoteBaseSha: f.input.baseSha });
+
+    const { newMain: remoteBaseSha } = await advanceRemoteMain(f, 'pre-review-drift.txt', 'advanced before review\n');
+    const drifted = await f.invoke('checkPreReviewBaseDrift', issueInput, f.candidateSha);
+    assert.deepEqual(drifted, {
+      drifted: true,
+      sha: f.candidateSha,
+      baseSha: f.input.baseSha,
+      remoteBaseSha,
+      baseBranch: 'main',
+    });
+    assert.deepEqual((await f.calls()).git, []);
+    assert.equal((await state(f)).posts, 0);
+
+    // 同步（merge 方式）后再次预检返回 drifted=false 且携带最新 remoteBaseSha 供审查对齐 diffBaseSha。
+    await git(f.repo, 'fetch', 'origin', 'main');
+    await git(f.repo, 'merge', '--no-edit', 'origin/main');
+    const syncedSha = await git(f.repo, 'rev-parse', 'HEAD');
+    const afterMerge = await f.invoke('checkPreReviewBaseDrift', issueInput, syncedSha);
+    assert.deepEqual(afterMerge, { drifted: false, remoteBaseSha });
+  });
+
+  await t.test('审查前只读预检在历史改写、已有远端对象、列表读取受阻或非单工单范围时安全回落 drifted=false', async t => {
+    const f = await setup(t, { remoteAtPrevious: false, remoteAtCandidate: false, losePostReply: false });
+    await advanceRemoteMain(f, 'edge.txt', 'x\n');
+    // 无 Issue / 切片不触发预检漂移。
+    assert.deepEqual(await f.invoke('checkPreReviewBaseDrift', f.input, f.candidateSha), { drifted: false });
+    assert.deepEqual(
+      await f.invoke('checkPreReviewBaseDrift', { ...f.input, issue: 173, sliceDelivery: { mode: 'split' } }, f.candidateSha),
+      { drifted: false },
+    );
+    // 远端已有同源分支时回落。
+    await git(path.join(f.repo, '..', 'remote.git'), 'update-ref', 'refs/heads/' + f.input.branch, f.input.baseSha);
+    assert.deepEqual(await f.invoke('checkPreReviewBaseDrift', { ...f.input, issue: 173 }, f.candidateSha), { drifted: false });
+    await git(path.join(f.repo, '..', 'remote.git'), 'update-ref', '-d', 'refs/heads/' + f.input.branch);
+    // 同源 PR 列表读取受阻时回落。
+    const storage = await state(f);
+    storage.listUnavailable = true;
+    await writeFile(path.join(f.repo, '..', 'responses.json'), JSON.stringify(storage));
+    assert.deepEqual(await f.invoke('checkPreReviewBaseDrift', { ...f.input, issue: 173 }, f.candidateSha), { drifted: false });
+    assert.deepEqual((await f.calls()).git, []);
+  });
 });

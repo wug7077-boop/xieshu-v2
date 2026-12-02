@@ -19,7 +19,7 @@ const activityLayers = new Map([
   ['dispatchSlice', 'pattern'], ['readSliceCandidate', 'domain'],
   ['readCandidate', 'pattern'], ['sendFeedback', 'pattern'], ['reconcileFeedback', 'pattern'],
   ['watchCandidate', 'pattern'], ['watchCandidateCheck', 'pattern'], ['watchVerificationRerun', 'pattern'], ['watchIssueReview', 'pattern'],
-  ['readPrePublishReview', 'domain'], ['watchPrePublishReview', 'pattern'],
+  ['readPrePublishReview', 'domain'], ['watchPrePublishReview', 'pattern'], ['checkPreReviewBaseDrift', 'domain'],
   ['pushInitialCandidate', 'domain'], ['reconcileInitialPush', 'domain'],
   ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'],
   ['requestVerificationRerun', 'domain'], ['inspectVerificationRerun', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
@@ -194,7 +194,7 @@ function activityInput(name, attrs) {
   const args = payloadValues(attrs?.input);
   const first = isObject(args[0]) ? args[0] : {};
   if (name === 'readCandidate') return compact({ baseSha: sha(first.baseSha), previousSha: sha(args[1]) });
-  if (name === 'readPrePublishReview' || name === 'watchPrePublishReview') return compact({ candidateSha: sha(args[1]) });
+  if (name === 'readPrePublishReview' || name === 'watchPrePublishReview' || name === 'checkPreReviewBaseDrift') return compact({ candidateSha: sha(args[1]) });
   if (name === 'publishCandidate' || name === 'reconcilePublication') {
     return compact({ candidateSha: sha(args[1]) ?? sha(first.sha), preparedHead: sha(args[3]?.head), previousSha: sha(args[2]?.previousSha), pr: safeInt(args[2]?.pr) });
   }
@@ -277,7 +277,7 @@ function activityLabel(name) {
     readCandidate: '读取候选', watchCandidate: '观察候选变化', watchCandidateCheck: '观察 CI 变化',
     watchVerificationRerun: '等待重测结果', requestVerificationRerun: '请求合并前重测', inspectVerificationRerun: '读取合并前重测结果',
     watchIssueReview: '观察审查变化', publishCandidate: '发布候选', inspectCandidate: '检查 CI',
-    readPrePublishReview: '核对发布前审查与 HEAD', watchPrePublishReview: '观察发布前审查与 HEAD',
+    readPrePublishReview: '核对发布前审查与 HEAD', watchPrePublishReview: '观察发布前审查与 HEAD', checkPreReviewBaseDrift: '审查前核对目标分支前移',
     sendFeedback: '发送反馈', reconcileFeedback: '核对反馈回执', reconcilePublication: '核对返修发布', mergeCandidate: '合并候选', reconcileMerge: '只读核对合并回执', reconcileInitialPublication: '核对首次 PR 创建回执', confirmCreatedPublication: '按编号只读核对新 PR', unknown: '未知活动',
   })[name] ?? '未知活动';
 }
@@ -554,6 +554,12 @@ function projectActivityRow(event, type, maps, observations, isSimulated) {
     output = compact({recheck});
     decision = recheck === true ? '观察返回，Workflow 将重读审查登记与本地 HEAD。'
       : recheck === false ? '观察窗口结束，等待下一段观察。' : '本次观察待取得回执。';
+  } else if (activity === 'checkPreReviewBaseDrift') {
+    const drifted = typeof result?.drifted === 'boolean' ? result.drifted : undefined;
+    const remoteBaseSha = sha(result?.remoteBaseSha);
+    output = compact({drifted, remoteBaseSha});
+    decision = drifted === true ? '审查前核对到目标分支已前移且远端零写入，转入等待同步最新主线。'
+      : drifted === false ? '审查前核对未触发主线同步恢复，继续既有独立审查路径。' : '本次审查前主线核对待取得回执。';
   } else if (activity === 'pushInitialCandidate') {
     const returnedSha = sha(result?.head);
     output = compact({ returnedSha, observedPr: safeInt(result?.observedPr) });

@@ -6,7 +6,7 @@ export const appearances = {
   '已拒绝': ['⊘', 'danger'], '已恢复': ['↩', 'success'], '已释放': ['↗', 'info'],
   '已接管': ['✓', 'success'], '已保留': ['✓', 'success'],
   '未支持': ['—', 'neutral'], '已登记': ['✓', 'success'],
-  '待审': ['◷', 'waiting'],
+  '待审': ['◷', 'waiting'], '已前移': ['↻', 'waiting'], '未阻塞': ['✓', 'success'],
   '已记录': ['•', 'neutral'], '已启动': ['▶', 'info'], '已绑定': ['↔', 'success'],
   '已调度': ['◷', 'waiting'], '执行中': ['▶', 'info'], '等待中': ['◷', 'waiting'],
   '已完成': ['✓', 'success'], '已返回': ['↩', 'info'], '已取得': ['✓', 'success'],
@@ -65,6 +65,10 @@ function activityResult(fields, recheck, readResult) {
     case 'readIssueReview':
       if (fields.head && fields.head !== fields.reviewSha) return present('已过期', '本地 HEAD 已变化，重新发现候选', SESSION);
       if (fields.reviewStatus === 'completed') return present('已完成', '核对到该候选的独立审查回执', SESSION);
+      break;
+    case 'checkPreReviewBaseDrift':
+      if (fields.drifted === true) return present('已前移', '审查前发现目标分支已前移，转入主线同步', SESSION);
+      if (fields.drifted === false) return present('未阻塞', '审查前核对目标分支未触发同步恢复', SESSION);
       break;
     case 'pushInitialCandidate':
       if (fields.candidateSha && fields.head === fields.candidateSha)
