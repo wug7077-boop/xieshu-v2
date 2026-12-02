@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
@@ -121,18 +122,13 @@ function validateInput(input, worktreePath = process.env.PILOT_WORKTREE) {
   return { workflowId, workspaceIdentity, sessionId, branch, repository, worktreePath };
 }
 
-/** Recheck native workspace, Git checkout, remote repository, branch, and unique session binding. */
-async function verifyTarget(input, localPath, { allowClosedCandidate = false } = {}) {
-  const { workflowId, workspaceIdentity, sessionId, repository, branch, worktreePath } = validateInput(input, localPath);
-  const cli = cliPath();
-  const identity = `identity:${workspaceIdentity}`;
+async function readTargetCheckout(input, { workspaceIdentity, branch, worktreePath }, cli, identity, requestedRepository) {
   const worktreeText = await run(input, cli, ['worktree', 'show', '--worktree', identity, '--json']);
   const worktree = parseJson(worktreeText, 'orca worktree show').worktree;
   if (worktree?.identity?.key !== workspaceIdentity || !worktree.id) {
     throw new Error('Orca identity mismatch: requested identity is not the returned worktree identity');
   }
 
-  const requestedRepository = normalizedRepository(repository);
   const projectRepository = normalizedRepository(worktree.projectId);
   if (requestedRepository !== projectRepository) {
     throw new Error('Orca repository mismatch: projectId does not match the requested repository');
@@ -158,6 +154,25 @@ async function verifyTarget(input, localPath, { allowClosedCandidate = false } =
     throw new Error('Git and Orca branch do not match the requested branch');
   }
   const actualHead = head.trim();
+  return {worktree, actualHead};
+}
+
+/** Recheck native workspace, Git checkout, remote repository, branch, and unique session binding. */
+async function verifyTarget(input, localPath, { allowClosedCandidate = false } = {}) {
+  const validated = validateInput(input, localPath);
+  const { workflowId, workspaceIdentity, sessionId, repository, worktreePath } = validated;
+  const cli = cliPath();
+  const identity = `identity:${workspaceIdentity}`;
+  const requestedRepository = normalizedRepository(repository);
+  const readCheckout = () => readTargetCheckout(input, validated, cli, identity, requestedRepository);
+  const waitForHead = typeof input.waitForHead === 'function' ? input.waitForHead : delay;
+  let {worktree, actualHead} = await readCheckout();
+  for (const wait of [400, 800]) {
+    if (actualHead === worktree.head || !SHA.test(actualHead) ||
+        typeof worktree.head !== 'string' || !SHA.test(worktree.head)) break;
+    await waitForHead(wait);
+    ({worktree, actualHead} = await readCheckout());
+  }
   if (!SHA.test(actualHead) || worktree.head !== actualHead) {
     throw new Error('Git HEAD and Orca worktree HEAD do not match');
   }

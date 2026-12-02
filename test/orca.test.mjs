@@ -89,6 +89,38 @@ test('reads the last line of the final completed assistant answer and accepts re
   assert.deepEqual(result, { sha: head, reportId: `${sessionId}#entry:0:${head}` });
 });
 
+test('rechecks the full checkout only for a mismatch between valid HEADs', async t => {
+  const stale = 'f'.repeat(40);
+  for (const [label, snapshots, expectedWaits, error] of [
+    ['aligns on second reread', [{head: stale}, {head: stale}, {}], [400, 800]],
+    ['still diverges', [{head: stale}, {head: stale}, {head: stale}], [400, 800], 'Git HEAD and Orca worktree HEAD do not match'],
+    ['invalid HEAD', [{head: 'short'}], [], 'Git HEAD and Orca worktree HEAD do not match'],
+    ['wrong branch', [{head: stale, branch: 'other'}], [], 'Git and Orca branch do not match the requested branch'],
+    ['wrong path', [{head: stale, path: root}], [], 'PILOT_WORKTREE does not resolve to the path returned by Orca for this identity'],
+    ['branch changed on reread', [{head: stale}, {branch: 'other'}], [400], 'Git and Orca branch do not match the requested branch'],
+  ]) {
+    await t.test(label, async () => {
+      const fixture = cliFixture();
+      const waits = [];
+      let shows = 0, gitHeads = 0;
+      const runner = async (exe, args, options) => {
+        const reply = await fixture(exe, args, options);
+        if (exe === 'git' && args[1] === 'HEAD') gitHeads++;
+        if (args[0] !== 'worktree') return reply;
+        const response = JSON.parse(reply);
+        Object.assign(response.result.worktree, snapshots[shows++]);
+        return response;
+      };
+      const result = readCandidate(input(runner, {waitForHead: ms => waits.push(ms)}));
+      if (error) await assert.rejects(result, {message: error});
+      else assert.equal((await result).sha, head);
+      assert.deepEqual(waits, expectedWaits);
+      assert.equal(shows, snapshots.length);
+      assert.equal(gitHeads, shows);
+    });
+  }
+});
+
 function closedPanel(options = {}) {
   return cliFixture({ closed: true, sessions: [], ...options });
 }

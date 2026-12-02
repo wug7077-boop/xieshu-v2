@@ -341,6 +341,20 @@ test('AC1/AC2: original Issue owns the delegation and lost tree or dispatch rece
   assert.equal(f.state.starts.length, 1);
 });
 
+test('调查和测试委托保留自由目标，并引用登记的工单卡供回报偏差', async t => {
+  const f = await fixture(t);
+  for (const kind of ['investigate', 'test']) {
+    const request = {...worker, kind, key: kind, objective: '只核对输出格式'};
+    const first = await f.main.delegate(f.id, request);
+    const brief = f.state.starts.at(-1).brief;
+    assert.ok(brief.includes('目标：' + request.objective));
+    assert.ok(brief.includes('登记时固定的验收条件：\n> ' + acceptance.split('\n').join('\n> ')));
+    assert.match(brief, /以工单卡验收条件为准。若与上方目标冲突，请在回报中明确指出偏差/);
+    assert.equal((await f.main.delegate(f.id, {...request, key: kind + '-again'})).operationId, first.operationId);
+  }
+  assert.equal(f.state.starts.length, 2);
+});
+
 test('AC2/AC3: competing submissions share one operation and scope or target drift stays blocked', async t => {
   const f = await fixture(t);
   const results = await Promise.all([f.main.delegate(f.id, worker), f.main.delegate(f.id, worker)]);

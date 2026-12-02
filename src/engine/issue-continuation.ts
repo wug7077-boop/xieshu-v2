@@ -91,6 +91,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
   }
 
   function refresh(current: Facts) {
+    if (ended) return;
     facts = current;
     if (!scope || current.hold) return;
     const next: Item[] = continuationItems(scope.plan, current);
@@ -179,7 +180,9 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
     if (prior?.result) return { status: 'settled', result: prior.result };
     try {
       invalidateWatch();
-      refresh(await read.readIssueContinuation(scope, wake));
+      const observed = await read.readIssueContinuation(scope, wake);
+      if (ended) return blocked('工单续办当前不可认领');
+      refresh(observed);
     } catch { return blocked('暂无法复核原待办'); }
     const current = items.get(id);
     if (current?.result) return { status: 'settled', result: current.result };
@@ -236,8 +239,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
     }
   }
 
-  async function settleTerminalCandidate({ phase, sha, pr, reportId }: Pick<Delivery, 'phase' | 'sha' | 'pr' | 'reportId'>) {
-    const delivery: Delivery = { state: 'ended', phase, sha, pr, reportId, runId: childRunId };
+  async function settleTerminalCandidate(delivery: Delivery) {
     const pending = await exclusive(() => {
       if (!scope || mode === 'closed') return [];
       const eligible: Item[] = continuationItems(scope.plan, { delivery });
@@ -255,5 +257,9 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
   }
 
   return { run, status, settleTerminalCandidate, enrolled: () => Boolean(scope),
-    end() { ended = true; invalidateWatch(); } };
+    end(terminalDelivery?: Delivery) {
+      if (terminalDelivery) facts = { ...facts, delivery: terminalDelivery };
+      ended = true;
+      invalidateWatch();
+    } };
 }
