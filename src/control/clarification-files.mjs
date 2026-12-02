@@ -83,15 +83,19 @@ export function pinnedDraft(root, commit, relative, markdown) {
   return {commit, path: relative, blob};
 }
 
-export function freezeDraft(root, relative, markdown) {
-  // --only commits the managed path even if the coordinator has staged other work.
+// 只提交这一个路径，不夹带协调者在主题树暂存的其他文件；磁盘内容与 HEAD 相同（含重入）时不产生提交。
+export function commitTopicFile(root, relative, message) {
   const blob = topicGit(root, ['hash-object', '--no-filters', '--', relative]).trim();
   const entry = topicGit(root, ['ls-tree', 'HEAD', '--', relative]);
   if (!entry.startsWith('100644 blob ' + blob + '\t') && !entry.startsWith('100755 blob ' + blob + '\t')) {
-    // Some registered repos ignore .scratch. A review freezes exactly this file.
+    // Some registered repos ignore .scratch. Only this file is force-added.
     topicGit(root, ['add', '--force', '--', relative]);
-    topicGit(root, ['commit', '--only', '-m', '固定调查草稿 ' + relative, '--', relative]);
+    topicGit(root, ['commit', '--only', '-m', message, '--', relative]);
   }
-  const commit = topicGit(root, ['rev-parse', '--verify', 'HEAD']).trim();
+  return topicGit(root, ['rev-parse', '--verify', 'HEAD']).trim();
+}
+
+export function freezeDraft(root, relative, markdown) {
+  const commit = commitTopicFile(root, relative, '固定调查草稿 ' + relative);
   return pinnedDraft(root, commit, relative, markdown);
 }
