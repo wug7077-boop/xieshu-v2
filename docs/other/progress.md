@@ -2,6 +2,12 @@
 
 本页是 V2 的当前进度入口，记录最近验收的产品基线、覆盖范围和下一项建议。阶段变化时更新当前判断；完成验收后追加结论，保留历史条目及其提交、试验轮次和归档链接。按场景查阅已验收流程和流程债见[产品流程清单](../reference/product-flows.md)。方案的取舍与阶段出口见[三层重设计原提案](../history/redesign-proposal.md)，旧仓规则的复用入口见[架构说明](../reference/architecture.md#旧仓仍可复用的业务规则)。
 
+## 交付验证上线核对 · 2026-11-30
+
+- 产品仓 [PR #161](https://github.com/wug7077-boop/xieshu-v2/pull/161) 合入 `31f71327300360fdf1d8573a7dd9eea6bfceb246`。GitHub 上的 [交付检查](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46382570544) 执行完整集成回归并上传组合版本回执，[流程对照](https://github.com/wug7077-boop/xieshu-v2/actions/runs/46382570585) 通过。产品仓 `main` 要求 GitHub Actions 的 `delivery-checks` 通过，要求候选分支与主线同步，管理员受同一规则约束。
+- [验证仓 #40](https://github.com/wug7077-boop/xieshu-v2-pilot/issues/40) 使用专用 Orca 工作树和隔离 Temporal，由试跑提供已提交候选，实际执行 GitHub 发布、CI、重测和合并。正例 [PR #42](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/42) 在[同一运行的第二轮](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/46383663783/attempts/2)通过后才合入试验分支，合并提交为 `cb8785ed1478daa447d6cd4b24805fe5d3e2c11f`。
+- 反例 [PR #41](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/41) 的[第二轮检查](https://github.com/wug7077-boop/xieshu-v2-pilot/actions/runs/46383663615/attempts/2)通过，但 GitHub 提供的合并快照仍使用旧基线。协枢据此停止交付，PR 保持开放。试跑时推进到的[基线提交](https://github.com/wug7077-boop/xieshu-v2-pilot/commit/1432ffbb39b3a8d54e66a178f83606dd0c154491)单独保存。恢复试验基线后完成正例。
+
 工作台管控总开关已在隔离环境验证双入口切换，同一预览可在停用后由主 Agent 记录批准。证据见[总开关冒烟记录](../history/2026-11-28-workbench-control-smoke.md)。
 
 ## 普通开工自动登记候选核对 · 验证仓 #29 · 2026-11-29
