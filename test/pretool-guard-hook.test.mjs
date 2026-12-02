@@ -318,6 +318,21 @@ test('发现 7：混合组安装只迁移本 Hook，卸载不留空组', async t
   }
 });
 
+test('AC3 reserved/attempted/confirmed × delivery/slice/governance 九个组合首个调用即覆盖', async t => {
+  const f = fixture(t);
+  for (const phase of ['reserved', 'attempted', 'confirmed']) {
+    for (const role of ['delivery', 'slice', 'governance']) {
+      await f.bind(phase, role);
+      assert.ok(denied(pretool(f, 'git commit --no-verify')), `${phase}/${role}`);
+      assert.deepEqual(readPreToolGuardCoverage({cwd: f.tree, filename: f.registry}),
+        {covered: true, location: f.tree, repository, registry: f.registry, role, phase});
+    }
+  }
+  await f.release();
+  assert.deepEqual(readPreToolGuardCoverage({cwd: f.tree, filename: f.registry}),
+    {covered: false, reason: 'no-active-claim'});
+});
+
 test('设计口径：仓内存在配置文件时用户级入口仍执行单次判定', async t => {
   const f = fixture(t);
   await f.bind('confirmed');
