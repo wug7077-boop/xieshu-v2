@@ -31,7 +31,7 @@
 
    在 `user-codex-hook-trust.records` 查看各事件的状态。首次安装或从旧版迁移后，若显示 `untrusted`、`modified` 或 `disabled`，打开 Codex 的 `/hooks`，核对受管命令、启用并允许对应条目，再运行 `status --user`。以后从新发布目录重跑安装，固定的 `~/.local/bin/xieshu-hook` 会转到新版本。Codex 的授权记录由 Codex 保存。 [Codex Hook 授权](https://developers.openai.com/codex/hooks/)
 
-   Claude 和 Codex 共用 `SessionStart`、`UserPromptSubmit`、`Stop`（10 秒）和 `SessionEnd`（3 秒）。Claude 的 `StopFailure` 和 Codex 的 `Interrupt` 均为 3 秒。新工作树直接使用用户级配置；已有仓级安装的同 Agent、同事件 Hook 在可运行时接管该事件。显式仓级装卸仍可用 `C install-hooks <工作树>` 和 `C uninstall-hooks <工作树>`。卸载共享底座用 `xieshu injection plan --user --uninstall`，确认共享引用归零后执行对应的 `apply`。
+   Claude 和 Codex 共用 `SessionStart`、`UserPromptSubmit`、`Stop`（10 秒）和 `SessionEnd`（3 秒）。Claude 的 `StopFailure` 和 Codex 的 `Interrupt` 均为 3 秒。Antigravity 按原生事件登记通信 Hook。`SessionStart` 和每轮首次 `PreInvocation` 取件，`Stop` 核对待办，`PreToolUse` 只匹配 `schedule`。新工作树直接使用用户级配置；已有仓级安装的同 Agent、同事件 Hook 在可运行时接管该事件。显式仓级装卸仍可用 `C install-hooks <工作树>` 和 `C uninstall-hooks <工作树>`。卸载共享底座用 `xieshu injection plan --user --uninstall`，确认共享引用归零后执行对应的 `apply`。
 
    控制端使用独立进程。在后续操作端终端设置同一 API 地址。凭据默认写入 `~/.config/xieshu/communication`，目录权限 0700、文件权限 0600。可用 `XIESHU_COMMUNICATION_HOME` 指向目标 Git 工作树之外的私有绝对目录。将该目录的路径配置给对应的主会话，或使用默认位置。
 
@@ -393,6 +393,8 @@ npm run project -- communication continuation owner/repo --issue 81 --role opera
 ## 主 Agent 停靠与异常报告
 
 开工后的原主会话在 Stop 时回读本地推进态。有待办时，本轮继续并看到事件序号、待办 ID 和办理命令。例如用 `communication ack` 确认实际回读、用 `receive-report` 核收原报告、用 `continuation-claim` 领办，或沿原认领键登记结果。已有续办登记的线程也执行这一检查。等用户答复、审批、定稿、合并批准，或等 Worker、独立审查、调查、CI 时，会话可以停靠。空闲和已结束的事项也会放行。
+
+Antigravity 主会话只剩等 Worker 或独立审查的回信时，在最终回复中写明等待对象并结束本轮。回信到得早会排在输入框上方，回合正常结束后由 Orca 送入下一轮；会话已空闲时由回信直接唤醒。受管通信 Hook 在 `schedule` 执行前核对本会话绑定工单的推进态。直接委托和调查按登记的等待对象核对；交付阶段还要求有效快照显示原续办处于 `active`。命中时拒绝这次工具调用，提示结束本轮。只等 CI、续办已暂停、会话未绑定或控制端不可达时放行。
 
 原主会话确实需要用户解除阻塞时，可以用绑定的事项发出申报。阻塞原因会出现在任务对话和线程头部。用户下一次留言或答复后自动恢复推进。操作员另用 `continuation-mode` 控制原 Run 的异步续办。
 

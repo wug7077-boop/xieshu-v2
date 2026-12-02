@@ -122,7 +122,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 控制端按工作树真实 Git 私有目录指纹，只读查源仓公共目录的 `writer-claims.sqlite`：活跃期 `reserved`、`attempted`、`confirmed` 且带 `writer_bindings` 的 `delivery`、`slice`、`governance` 才进入判定；再核对 origin、claim 仓库、项目登记和护栏开关。保护路径按本次实际使用的 `registry.sqlite` 推导，覆盖同目录的 `clarification-authorities/`、按登记库位置推导的任务状态根、`XIESHU_STATE_DIR` 指定的控制状态根，以及源仓公共目录的 `git-hooks/`、`push-token`、`writer-claims.sqlite*`；用户级入口无条件按任务身份执行单次判定，仓内已有配置文件不改变这一口径。只读覆盖回读区分未受管工作树、无活跃 claim、缺绑定、角色未覆盖、仓库不符、未登记和开关停用，不改写工作树。用户级清单用 `pretool-guard-hooks status|install|uninstall --user` 单独管理，接入 `project injection`、`project doctor` 与工作台注入健康回读。`project injection` 的三端 matcher 漂移和安装状态与启动器、Codex 授权一起回读。 [领域判定](../../src/domain/pretool-guard-hook.mjs) · [控制端入口](../../src/control/pretool-guard-hook.mjs) · [验收](../../test/pretool-guard-hook.test.mjs)
 
-任务通信在写入本地轮次或访问控制端前，按 `payload.cwd` 核对当前 Agent 和事件。已启用的仓级受管命令可执行时，用户级调用返回 `{}`。Codex 0.172.0 的 linked worktree 存在项目配置层时，从主检出目录取仓级 Hook 定义；项目和对应处理器均已获信任才会让位。其余情况由用户级通信 Hook 沿原凭据和线程办理。 [通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
+任务通信在写入本地轮次或访问控制端前，按工作树核对当前 Agent 和事件。Antigravity 通过 `PreInvocation` 接收上下文，`Stop` 根据同一推进态决定能否结束当前回合。执行 `schedule` 前，通信 Hook 读取已绑定主会话的等待对象；只剩等 Worker 回信时拒绝本次调度。Orca 负责在回合交接后投递队列卡片。已启用的仓级受管命令可执行时，用户级调用返回 `{}`。Codex 0.172.0 的 linked worktree 存在项目配置层时，从主检出目录取仓级 Hook 定义；项目和对应处理器均已获信任才会让位。其余情况由用户级通信 Hook 沿原凭据和线程办理。 [通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
 
 观察者由原沟通控制端在两个节点调用。绑定会话的恢复 Hook 以原生恢复边界为操作键。整单交付准备以本次消息的操作键和内容为准。同一键回读已有核对，当时所选类型和承办回执保存在本单独立记录。核对输入来自冻结任务卡或本单草稿、待办、业务回执及原交付 Run 的只读投影。原主会话可在项目主树讨论，原交付 Run 按仓库、Issue、Workflow ID 和 Run ID 引用。观察者只收到这份投影，在专用临时目录使用所选类型的一次性无工具运行。
 

@@ -73,16 +73,17 @@ function hookEntries(config, agent, definition) {
   const groups = Object.hasOwn(events, event) ? events[event] : [];
   if (!Array.isArray(groups)) throw new TypeError('Hook 事件列表须为 JSON 数组');
   const matcher = typeof definition.matchers?.[agent] === 'string' ? definition.matchers[agent] : null;
-  const positions = antigravity ? [] : groups.flatMap((group, groupIndex) => Array.isArray(group?.hooks)
+  const flat = antigravity && !matcher;
+  const positions = flat ? [] : groups.flatMap((group, groupIndex) => Array.isArray(group?.hooks)
     ? group.hooks.flatMap((handler, handlerIndex) => owned(definition, handler)
       ? [{group, groupIndex, handler, handlerIndex}] : []) : []);
-  const managed = antigravity ? groups.filter(handler => owned(definition, handler)) : positions.map(p => p.handler);
+  const managed = flat ? groups.filter(handler => owned(definition, handler)) : positions.map(p => p.handler);
   const disabled = config.disableAllHooks === true || events.enabled === false;
-  return { antigravity, key, event, events, groups, managed, positions, disabled, matcher };
+  return { flat, key, event, events, groups, managed, positions, disabled, matcher };
 }
 
 function nextConfig(config, entries, definition, handler) {
-  const { antigravity, key, event, events, groups } = entries;
+  const { flat, matcher, key, event, events, groups } = entries;
   let replacement = handler;
   const replaceOwned = items => items.flatMap(item => {
     if (!owned(definition, item)) return [item];
@@ -91,19 +92,19 @@ function nextConfig(config, entries, definition, handler) {
     replacement = undefined;
     return [next];
   });
-  const remaining = antigravity ? replaceOwned(groups) : groups.flatMap(group => {
+  const remaining = flat ? replaceOwned(groups) : groups.flatMap(group => {
     if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [group];
     // matcher 与目标不一致：不论是否混合组，都只剔除协枢处理器，原组 matcher 与其他处理器保留；
     // 新处理器另建带目标 matcher 的受管组，原组变空则删除。
-    if (entries.matcher && group.matcher !== entries.matcher) {
+    if (matcher && group.matcher !== matcher) {
       const hooks = group.hooks.filter(item => !owned(definition, item));
       return hooks.length ? [{ ...group, hooks }] : [];
     }
     const hooks = replaceOwned(group.hooks);
     return hooks.length ? [{ ...group, hooks }] : [];
   });
-  if (replacement) remaining.push(antigravity ? replacement : {
-    ...(entries.matcher && {matcher: entries.matcher}), hooks: [replacement],
+  if (replacement) remaining.push(flat ? replacement : {
+    ...(matcher && {matcher: matcher}), hooks: [replacement],
   });
   const updated = { ...config };
   const nextEvents = { ...events };

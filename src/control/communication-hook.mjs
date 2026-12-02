@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { buildCommunicationContext, projectCommunication } from '../domain/communication.mjs';
 import { formatHookOutput } from '../domain/clarification-hook.mjs';
 import { observerDigest } from '../domain/issue-observer.mjs';
+import { runCommunicationScheduleGuard } from './communication-schedule-guard.mjs';
 import { communicationClient } from './communication-http.mjs';
-import { finalText, transcriptReply } from './communication-transcript.mjs';
+import { antigravityTurn, finalText, transcriptReply } from './communication-transcript.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
 import { machineCredential } from './communication-access.mjs';
 import { execFileSync } from 'node:child_process';
@@ -17,14 +18,19 @@ const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const endingReasons = {SessionEnd: 'native-exit', Interrupt: 'interrupted', StopFailure: 'api-error'};
 
-const bothAgents = ['claude', 'codex'];
+const claudeAndCodex = ['claude', 'codex'];
+const allAgents = [...claudeAndCodex, 'antigravity'];
 const communicationEvents = [
-  {event: 'SessionStart', agents: bothAgents}, {event: 'UserPromptSubmit', agents: bothAgents},
-  {event: 'Stop', agents: bothAgents}, {event: 'SessionEnd', agents: bothAgents, timeout: 3},
+  {event: 'SessionStart', agents: allAgents}, {event: 'UserPromptSubmit', agents: claudeAndCodex},
+  {event: 'Stop', agents: allAgents}, {event: 'SessionEnd', agents: claudeAndCodex, timeout: 3},
+  {event: 'PreInvocation', agents: ['antigravity']},
+  {event: 'PreToolUse', agents: ['antigravity']},
   {event: 'Interrupt', agents: ['codex'], timeout: 3}, {event: 'StopFailure', agents: ['claude'], timeout: 3},
 ];
 const communicationDefinition = ({event, timeout = 10}) => ({
   key: 'communication',
+  antigravityKey: 'xieshu-communication',
+  ...(event === 'PreToolUse' && {matchers: {antigravity: 'schedule'}}),
   tag: `xieshu-communication-${event.toLowerCase()}`,
   event,
   timeout,
@@ -54,13 +60,15 @@ export function hasActiveRepoCommunicationHook(top, agent, eventName, options = 
   if (!spec) return false;
   const {env = process.env, payload = {}} = options;
   const acceptPosition = ({group: {matcher}}) => {
+    if (agent === 'antigravity') return matcher === 'schedule';
     const matchField = {SessionStart: 'source', SessionEnd: 'reason', StopFailure: 'error'}[eventName];
     return !matcher || matcher === '*' || matcher === '.*' || !matchField ||
       (typeof payload[matchField] === 'string' && new RegExp(matcher).test(payload[matchField]));
   };
   return hasActiveRepoSessionHook(top, agent, communicationDefinition(spec), {
     controlRoot: DEFAULT_CONTROL_ROOT, statePath: env.XIESHU_PROJECT_STATE, ...options,
-    acceptPreviousRelease: true, acceptPosition,
+    acceptPreviousRelease: true,
+    acceptPosition: agent === 'antigravity' && eventName !== 'PreToolUse' ? undefined : acceptPosition,
   });
 }
 
@@ -216,25 +224,50 @@ async function guardStop(client, delivery, eventName, journal, turn) {
 }
 
 export async function runCommunicationHook({agent,eventName,payload = {},env = process.env,scope = 'directory'} = {}) {
+  const antigravity = agent === 'antigravity';
+  const invocation = antigravity && eventName === 'PreInvocation';
+  if (antigravity) {
+    if (!['SessionStart','Stop','PreInvocation','PreToolUse'].includes(eventName)) return {output:{}};
+    if (!payload.conversationId || (invocation && payload.invocationNum !== 0)) return {output:{}};
+    payload = {...payload, session_id: payload.conversationId, cwd: payload.workspacePaths?.[0] ?? payload.cwd,
+      stop_hook_active: payload.continuationActive === true};
+  }
+  const nativeEvent = eventName;
+  function repositoryHandlesEvent() {
+    if (scope !== 'user' || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return false;
+    const top = repoRoot(payload.cwd);
+    return top && hasActiveRepoCommunicationHook(top, agent, nativeEvent, {cwd: payload.cwd, env, payload});
+  }
+  if (antigravity && eventName === 'PreToolUse') {
+    if (repositoryHandlesEvent()) return {output:{}};
+    return runCommunicationScheduleGuard({payload, env, scope});
+  }
+  if (antigravity && eventName === 'Stop') {
+    const reason = payload.terminationReason;
+    if (reason === 'ERROR') eventName = 'StopFailure';
+    else if (reason === 'USER_CANCELED') eventName = 'Interrupt';
+    else if (reason !== 'NO_TOOL_CALL') return {output:{}};
+  }
   const stopping = eventName === 'Stop' || Object.hasOwn(endingReasons, eventName);
-  if (!stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
+  if (!invocation && !stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
   let journal;
   let connected = false;
   try {
     const session = await communicationSession(env);
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
-    if (!credential) return {output:{}};
-    if (scope === 'user' && typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd)) {
-      const top = repoRoot(payload.cwd);
-      if (top && hasActiveRepoCommunicationHook(top, agent, eventName, {cwd: payload.cwd, env, payload})) return {output:{}};
-    }
+    if (!credential || repositoryHandlesEvent()) return {output:{}};
     connected = true;
     let turn;
+    // PreInvocation repeats before model/tool steps. Only a transcript-backed user boundary may
+    // become a native user message; Orca mail remains classified by workerPromptExclusion.
+    const agyTurn = antigravity && (invocation || stopping) && antigravityTurn(payload, {stopping});
+    if (agyTurn) payload = {...payload, turn_id: agyTurn.turnId, prompt: agyTurn.prompt};
     if (eventName !== 'SessionStart') {
       journal = nativeTurnStore(session,env,payload);
-      turn = eventName === 'UserPromptSubmit'
-        ? journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '') : journal.current();
+      if (invocation && agyTurn) turn = journal.submitted(agyTurn.prompt);
+      else if (eventName === 'UserPromptSubmit') turn = journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '');
+      else if (!antigravity || agyTurn) turn = journal.current();
     }
     const client = communicationClient(credential.api,{timeout:2000,token:credential.token,session});
     if (stopping) {
@@ -254,6 +287,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
       }
       if (nativeReply && stop.entry === 'main-agent') {
+        if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};
         const archived = await archiveNativeReply(client, stop, payload, agent, turn, journal, proof).catch(() => null);
         if (archived) {
           if (archived.driveState) Object.assign(stop, {driveState: archived.driveState, agentStopped: archived.agentStopped,
@@ -261,13 +295,17 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
           journal.stopped(turn.turn);
         }
       } else if (turn && !turn.stopped) journal.stopped(turn.turn);
-      return await guardStop(client, stop, eventName, journal, turn);
+      const result = await guardStop(client, stop, eventName, journal, turn);
+      if (antigravity && result.output.decision === 'block') {
+        result.output = {decision: 'continue', reason: result.output.reason};
+      }
+      return result;
     }
     const resumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload) : undefined;
     let delivery = await deliverPending(client,session,{resumeKey});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
-      if (eventName === 'UserPromptSubmit' && turn?.human) journal.exclude(turn.turn);
+      if ((invocation || eventName === 'UserPromptSubmit') && turn?.human) journal.exclude(turn.turn);
       return {output:{}};
     }
     if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {

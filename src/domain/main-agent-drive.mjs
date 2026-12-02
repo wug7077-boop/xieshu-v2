@@ -99,7 +99,8 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
   }
 
   if (delivery?.state === 'active' && Object.hasOwn(deliveryWaits, phase)) {
-    return state('WAITING_EXTERNAL', deliveryWaits[phase], {waiting: {kind: 'delivery', runId: delivery.runId}});
+    return state('WAITING_EXTERNAL', deliveryWaits[phase], {waiting: {kind: 'delivery', runId: delivery.runId,
+      ...(snapshot.tracking?.mode === 'active' && {continuationActive: true})}});
   }
   const child = fresh && snapshot?.children?.find(item => item.state === 'active');
   if (child) return state('WAITING_EXTERNAL', `等待子工单 #${child.issue} 的原交付 Run`, {waiting: {kind: 'child', ...child}});

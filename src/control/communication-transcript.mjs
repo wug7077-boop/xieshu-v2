@@ -26,6 +26,31 @@ function transcriptTail(path) {
   } finally { closeSync(fd); }
 }
 
+// Antigravity repeats lastUserInput across model calls and Stop events. Match the explicit
+// request to its trajectory step so repeated prompts get separate receipts and internal
+// wakeups never inherit an older user's answer.
+export function antigravityTurn(payload, {stopping}) {
+  if (typeof payload.lastUserInput !== 'string' || !payload.lastUserInput.trim()) return null;
+  let tail;
+  try { tail = transcriptTail(payload.transcriptPath); } catch { return null; }
+  const user = tail?.records.findLast(({item}) => item.type === 'USER_INPUT')?.item;
+  if (user?.source !== 'USER_EXPLICIT' || !Number.isSafeInteger(user.step_index) || user.step_index < 0 ||
+      typeof user.content !== 'string') return null;
+  const prompt = payload.lastUserInput;
+  const wrapped = '<USER_REQUEST>\n' + prompt + '\n</USER_REQUEST>';
+  if (user.content !== prompt && user.content !== wrapped && !user.content.startsWith(wrapped + '\n')) return null;
+  const turnId = 'user-step-' + user.step_index;
+  if (!stopping) {
+    if (payload.initialNumSteps !== user.step_index + 1) return null;
+    return {turnId, prompt};
+  }
+  const final = tail.records.at(-1)?.item;
+  const reply = final?.type === 'PLANNER_RESPONSE' && final.source === 'MODEL' && final.status === 'DONE' &&
+    final.step_index > user.step_index && !final.tool_calls?.length && typeof final.content === 'string'
+    ? final.content.trim() : '';
+  return {turnId, prompt, reply};
+}
+
 export function finalText(payload,agent,allowTail) {
   if (typeof payload.last_assistant_message === 'string') return payload.last_assistant_message.trim();
   const tail = transcriptTail(payload.transcript_path);
