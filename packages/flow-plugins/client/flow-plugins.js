@@ -10,7 +10,6 @@ let plugins = [];
 let currentRepository = '';
 let listRequestId = 0;
 let repositoryViewId = 0;
-let reviewModelCatalog = Promise.resolve(null);
 const pending = new Set();
 
 function pluginKey(plugin) {
@@ -59,13 +58,28 @@ function addMetaRow(dl, label, value) {
   dl.append(dt, dd);
 }
 
+const reviewAgentLabels = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+
 function reviewModelForm(plugin, busy) {
   const form = document.createElement('form');
   form.className = 'plugin-model-form';
 
   // Model IDs cannot start with a hyphen, so this form value cannot collide with an Orca model.
   const customChoice = '-custom';
-  const configured = plugin.settings.model ?? '';
+  let configured = plugin.settings.model ?? '';
+  const agentLabel = document.createElement('label');
+  agentLabel.textContent = '审查 Agent';
+  const agentSelect = document.createElement('select');
+  for (const [value, name] of Object.entries(reviewAgentLabels)) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = name;
+    agentSelect.append(option);
+  }
+  agentSelect.value = plugin.settings.agent ?? 'claude';
+  agentSelect.disabled = busy;
+  agentLabel.append(agentSelect);
+  let catalogRequestId = 0;
   const presets = [{ id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku' }];
   const label = document.createElement('label');
   label.textContent = '审查模型';
@@ -108,10 +122,16 @@ function reviewModelForm(plugin, busy) {
   const catalogStatus = document.createElement('small');
   catalogStatus.className = 'plugin-model-status';
   catalogStatus.hidden = true;
-  catalogStatus.textContent = 'Orca 目录暂不可用，显示常用选项。';
-  form.append(label, customLabel, save, catalogStatus);
-  reviewModelCatalog.then(models => {
-    const choices = models ?? presets;
+  catalogStatus.textContent = 'Orca 目录暂不可用，可使用默认或自定义模型。';
+  form.append(agentLabel, label, customLabel, save, catalogStatus);
+  async function refreshCatalog() {
+    const requestId = ++catalogRequestId;
+    const agent = agentSelect.value;
+    select.disabled = true;
+    save.disabled = true;
+    const models = await loadReviewModelCatalog(currentRepository, agent);
+    if (requestId !== catalogRequestId) return;
+    const choices = models ?? (agent === 'claude' ? presets : []);
     select.replaceChildren();
     addOption('', 'Orca 默认模型');
     for (const { id, label: name } of choices) {
@@ -123,11 +143,19 @@ function reviewModelForm(plugin, busy) {
     save.disabled = busy;
     catalogStatus.hidden = models !== null;
     updateCustomModel();
+  }
+  agentSelect.addEventListener('change', () => {
+    configured = '';
+    input.value = '';
+    select.value = '';
+    updateCustomModel();
+    refreshCatalog();
   });
+  refreshCatalog();
   form.addEventListener('submit', event => {
     event.preventDefault();
     const model = select.value === customChoice ? input.value.trim() : select.value;
-    return updatePlugin(plugin, {model});
+    return updatePlugin(plugin, { agent: agentSelect.value, model });
   });
   return form;
 }
@@ -184,7 +212,7 @@ function renderCard(plugin) {
   addMetaRow(meta, '生效范围', formatScope(plugin.scope));
   if (!plugin.mandatory) {
     addMetaRow(meta, '默认状态', plugin.defaultEnabled ? '默认启用' : '默认停用');
-    if (plugin.settings?.agent === 'claude') addMetaRow(meta, '审查 Agent', 'Claude');
+    if (plugin.settings?.agent) addMetaRow(meta, '审查 Agent', reviewAgentLabels[plugin.settings.agent] ?? plugin.settings.agent);
     if (!needsRepository) addMetaRow(meta, '最近变更时间', formatTime(plugin.updatedAt));
   }
 
@@ -245,9 +273,9 @@ function render() {
   }
 }
 
-async function loadReviewModelCatalog(repository) {
+async function loadReviewModelCatalog(repository, agent) {
   try {
-    const response = await fetch(`api/review-models?repository=${encodeURIComponent(repository)}`, { cache: 'no-store' });
+    const response = await fetch(`api/review-models?repository=${encodeURIComponent(repository)}&agent=${encodeURIComponent(agent)}`, { cache: 'no-store' });
     const data = await response.json();
     if (response.ok && data.source === 'orca' && Array.isArray(data.models) && data.models.length) return data.models;
   } catch {
@@ -259,7 +287,6 @@ async function loadReviewModelCatalog(repository) {
 async function loadPlugins({ silent = false } = {}) {
   const requestId = ++listRequestId;
   const requestedRepository = currentRepository;
-  reviewModelCatalog = requestedRepository ? loadReviewModelCatalog(requestedRepository) : Promise.resolve(null);
   refreshBtn.disabled = true;
   if (!silent) showFeedback('');
   try {

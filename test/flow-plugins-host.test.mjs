@@ -99,6 +99,9 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(verification.enabled, true);
   assert.equal(verification.mandatory, true);
   assert.equal((await fetch(origin + mount + 'api/review-models')).status, 400);
+  for (const query of ['agent=other', 'agent=', 'agent=claude&agent=codex', 'extra=codex']) {
+    assert.equal((await fetch(origin + mount + 'api/review-models?repository=acme%2Fdemo&' + query)).status, 400);
+  }
   const cardModel = worktreePage(url => url.startsWith('api/review-models?')
     ? Promise.resolve(Response.json({ source: 'unavailable', models: [] }))
     : fetch(origin + mount + url));
@@ -229,17 +232,22 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
   const settings = {id: 'issue-review', repository: 'acme/demo'};
   assert.equal((await post(toggleHeaders, {...settings, model: 'two words'})).status, 422);
-  assert.equal((await post(toggleHeaders, {...settings, model: 'sonnet', agent: 'codex'})).status, 400);
+  assert.equal((await post(toggleHeaders, {...settings, model: 'sonnet', agent: 'codex'})).status, 200);
+  for (const invalid of [{agent: 'CLAUDE'}, {agent: null}, {agent: 'codex', enabled: true}, {}, {id: 'dual-candidate', agent: 'codex'}]) {
+    assert.equal((await post(toggleHeaders, {...settings, ...invalid})).status, 400);
+  }
   await post(toggleHeaders, {...settings, enabled: false});
   const savedModel = await post(toggleHeaders, {...settings, model: ' sonnet '});
   assert.equal(savedModel.status, 200);
-  assert.deepEqual((await savedModel.json()).settings, {agent: 'claude', model: 'sonnet'});
+  assert.deepEqual((await savedModel.json()).settings, {agent: 'codex', model: 'sonnet'});
   const enabledReview = await (await post(toggleHeaders, {...settings, enabled: true})).json();
   assert.deepEqual([enabledReview.enabled, enabledReview.settings.model], [true, 'sonnet']);
   const savedReview = (await (await fetch(api + '?repository=acme%2Fdemo')).json()).plugins.find(item => item.id === settings.id);
-  assert.deepEqual(savedReview.settings, {agent: 'claude', model: 'sonnet'});
+  assert.deepEqual(savedReview.settings, {agent: 'codex', model: 'sonnet'});
   const defaultModel = await (await post(toggleHeaders, {...settings, model: ''})).json();
-  assert.deepEqual(defaultModel.settings, {agent: 'claude', model: null});
+  assert.deepEqual(defaultModel.settings, {agent: 'codex', model: null});
+  const switched = await (await post(toggleHeaders, {...settings, agent: 'antigravity'})).json();
+  assert.deepEqual(switched.settings, {agent: 'antigravity', model: null});
   assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: false})).status, 200);
   // 管控关闭后详情照常回读，原批准路由照旧拒绝。
   assert.equal((await review('list', {})).status, 200);
@@ -408,7 +416,7 @@ function worktreePage(fetch) {
   return { document, fetch, byId, filters, text };
 }
 
-test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默认', async t => {
+test('候选审查按 Agent 加载目录，忽略旧请求并回显保存的 Agent 和模型', async t => {
   const { temp, ctx, origin } = await host(t);
   const statePath = path.join(temp, 'registry.sqlite');
   const presetRepository = 'acme/demo';
@@ -426,9 +434,12 @@ test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默
   await ctx.plugin(flowPlugins, { repository: root, statePath });
 
   const catalogModel = { id: 'group/routing[1m]', label: 'Orca 路由模型' };
+  let delayedCodex;
   const page = worktreePage((url, options) => {
     if (url.startsWith('api/review-models?')) {
-      return Promise.resolve(Response.json(url.endsWith('acme%2Fother')
+      const query = new URL(url, origin).searchParams;
+      if (query.get('agent') === 'codex') return new Promise(resolve => { delayedCodex = resolve; });
+      return Promise.resolve(Response.json(query.get('repository') === customRepository || query.get('agent') === 'antigravity'
         ? { source: 'orca', models: [catalogModel] }
         : { source: 'unavailable', models: [] }));
     }
@@ -442,8 +453,9 @@ test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默
   const form = () => page.byId.get('plugin-list').children
     .find(card => card.dataset.pluginId === 'issue-review').children[1].children
     .find(node => node.className === 'plugin-model-form');
-  const select = () => form().children[0].children[0];
-  const customLabel = () => form().children[1];
+  const agent = () => form().children[0].children[0];
+  const select = () => form().children[1].children[0];
+  const customLabel = () => form().children[2];
   const repositorySelect = page.byId.get('repository-select');
   async function showRepository(repository) {
     repositorySelect.value = repository;
@@ -485,6 +497,22 @@ test('候选审查可选 Claude 模型、回显已有自定义模型并恢复默
 
   await showRepository(presetRepository);
   assert.equal(select().value, 'opus');
+  assert.equal(agent().value, 'claude');
+  agent().value = 'codex';
+  agent().listeners.change[0]();
+  assert.equal(select().disabled, true);
+  agent().value = 'antigravity';
+  agent().listeners.change[0]();
+  await t.waitFor(() => assert.equal(select().disabled, false));
+  assert.equal(select().value, '');
+  delayedCodex(Response.json({ source: 'orca', models: [{id: 'stale', label: 'stale'}] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(select().children.map(option => option.value), ['', catalogModel.id, '-custom']);
+  await saveSelection(catalogModel.id, `审查模型已保存（${catalogModel.id}）。`);
+  await showRepository(customRepository);
+  await showRepository(presetRepository);
+  assert.equal(agent().value, 'antigravity');
+  assert.equal(select().value, catalogModel.id);
 });
 
 test('工作树页经控制端盘点 Orca 环境，回读归属、绑定与命名待补原因', async t => {
