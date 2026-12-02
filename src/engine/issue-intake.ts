@@ -138,15 +138,18 @@ export async function issueTaskIntake(request: Intake) {
   const continuation = issueContinuation(child.firstExecutionRunId, startup);
   const watching = continuation.run();
   let result;
+  let terminalDelivery;
   try {
     result = await child.result();
+    terminalDelivery = { state: 'ended' as const, phase: result.phase, sha: result.sha, pr: result.pr,
+      reportId: result.reportId, runId: child.firstExecutionRunId };
     acceptingDelegations = false;
     if (result.reportId && patched('settle-terminal-candidate-continuation-v1')) {
-      await continuation.settleTerminalCandidate(result);
+      await continuation.settleTerminalCandidate(terminalDelivery);
     }
   } finally {
     acceptingDelegations = false;
-    continuation.end();
+    continuation.end(terminalDelivery);
     await watching;
     await condition(allHandlersFinished);
   }

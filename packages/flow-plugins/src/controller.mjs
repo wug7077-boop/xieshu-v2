@@ -2,7 +2,12 @@ import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/proj
 
 const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const mandatoryPluginIds = new Set(['delivery-verification']);
-const allowedKeys = new Set(['id', 'enabled', 'repository', 'model']);
+const allowedKeys = new Set(['id', 'enabled', 'repository', 'model', 'agent']);
+
+function reviewAgent(value) {
+  if (!['claude', 'codex', 'antigravity'].includes(value)) badRequest('审查 Agent 须为 claude、codex 或 antigravity');
+  return value;
+}
 
 export function flowPluginsController(config) {
   const { run, dispose } = projectCommands(config);
@@ -17,12 +22,15 @@ export function flowPluginsController(config) {
     if (typeof body.id !== 'string' || !pluginIdPattern.test(body.id)) {
       badRequest('流程插件 ID 不合法');
     }
-    if (Object.hasOwn(body, 'model')) {
-      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') || typeof body.model !== 'string') {
-        badRequest('模型设置仅适用于候选独立审查，请单独提交模型 ID');
+    if (Object.hasOwn(body, 'model') || Object.hasOwn(body, 'agent')) {
+      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') ||
+          (Object.hasOwn(body, 'model') && typeof body.model !== 'string')) {
+        badRequest('审查设置仅适用于候选独立审查');
       }
       const repository = validateRepository(body.repository);
-      return run(['flow-plugins', 'configure', body.id, '--repository', repository, '--model=' + body.model]);
+      return run(['flow-plugins', 'configure', body.id, '--repository', repository,
+        ...(Object.hasOwn(body, 'agent') ? ['--agent', reviewAgent(body.agent)] : []),
+        ...(Object.hasOwn(body, 'model') ? ['--model=' + body.model] : [])]);
     }
     if (typeof body.enabled !== 'boolean') {
       badRequest('启停状态须为布尔值');
@@ -59,7 +67,7 @@ export function flowPluginsController(config) {
       'flow-plugins', 'list',
       ...(repository === undefined ? [] : ['--repository', repository]),
     ]),
-    reviewModels: repository => run(['flow-plugins', 'models', 'issue-review', '--repository', validateRepository(repository)]),
+    reviewModels: (repository, agent = 'claude') => run(['flow-plugins', 'models', 'issue-review', '--repository', validateRepository(repository), '--agent', reviewAgent(agent)]),
     repositories: () => run(['repositories']),
     worktrees: () => run(['worktree-inventory']),
     update,

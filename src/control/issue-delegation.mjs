@@ -97,10 +97,11 @@ function frozenBrief(record, issueCard) {
     '目标：' + scope.objective,
     scope.paths ? '授权范围：' + scope.paths.join('、') + '。' : '在本单目标范围内办理。',
   ];
+  if (scope.review?.source) details.push('拟交付版本来源：' + scope.review.source);
+  if (scope.kind !== 'candidate' && issueCard?.acceptance) {
+    details.push('登记时固定的验收条件：', ...issueCard.acceptance.split('\n').map(line => '> ' + line));
+  }
   if (scope.review) {
-    if (scope.review.source) details.push('拟交付版本来源：' + scope.review.source);
-    if (issueCard?.acceptance) details.push('登记时固定的验收条件：',
-      ...issueCard.acceptance.split('\n').map(line => '> ' + line));
     return [...details, ...reviewerBrief(record)].join('\n');
   }
   if (scope.kind === 'candidate') {
@@ -109,6 +110,7 @@ function frozenBrief(record, issueCard) {
     else details.push('本轮共同验收目标，逐项回报实际结果、证据与未完成项：', ...acceptance.split('\n').map(line => '> ' + line));
     details.push(`最终答复末行写 XIESHU_CANDIDATE ${record.threadId} <完整SHA>。交卷报告的 candidate 字段带同一标记。`);
   } else {
+    if (issueCard?.acceptance) details.push('以工单卡验收条件为准。若与上方目标冲突，请在回报中明确指出偏差。');
     details.push('仅在此次独立工作树调查、测试或审查，保留原候选和主树，回报基准、发现与证据。');
   }
   details.push(
@@ -281,7 +283,8 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     if (deliveryReview) {
       const pinned = deliveryIssueReview(records, owner, scope.baseSha);
       if (pinned && pinned.status !== 'withdrawn') return pinned;
-      if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' && proposed.agent === 'claude' &&
+      if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' &&
+          proposed.agent === issueReviewSettings(store, ctx.binding.repository).agent &&
           proposed.scope.review.diffBaseSha === scope.review.diffBaseSha && isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
         return proposed;
       }

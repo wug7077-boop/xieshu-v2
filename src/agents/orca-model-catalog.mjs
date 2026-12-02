@@ -6,7 +6,7 @@ import { command, sourceRepo } from './native-orca.mjs';
 const require = createRequire(import.meta.url);
 const bundledClient = '/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js';
 
-export async function readOrcaClaudeModels(repository, { env = process.env, run = command } = {}) {
+export async function readOrcaAgentModels(repository, agent = 'claude', { env = process.env, run = command } = {}) {
   const unavailable = { source: 'unavailable', models: [] };
   const filename = env.XIESHU_ORCA_RUNTIME_CLIENT ?? (process.platform === 'linux' ? bundledClient : '');
   if (!path.isAbsolute(filename)) return unavailable;
@@ -16,7 +16,7 @@ export async function readOrcaClaudeModels(repository, { env = process.env, run 
     const source = await sourceRepo(repository, (exe, args, cwd) => run(exe, args, cwd, { timeout: 2500 }));
     const client = new RuntimeClient(undefined, 7000);
     const { result } = await client.call('agentSession.modelCatalog', {
-      agent: 'claude',
+      agent,
       worktree: 'path:' + source.path,
       waitForListing: true,
     }, { timeoutMs: 7000 });
@@ -32,4 +32,8 @@ export async function readOrcaClaudeModels(repository, { env = process.env, run 
   } catch {
     return unavailable;
   }
+}
+
+export async function readOrcaClaudeModels(repository, options) {
+  return readOrcaAgentModels(repository, 'claude', options);
 }

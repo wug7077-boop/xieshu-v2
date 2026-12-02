@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
-import { readOrcaClaudeModels } from '../agents/orca-model-catalog.mjs';
-import { isIssueReviewModelId } from '../domain/issue-review.mjs';
+import { readOrcaAgentModels } from '../agents/orca-model-catalog.mjs';
+import { DEFAULT_ISSUE_REVIEW_AGENT, isIssueReviewAgent, isIssueReviewModelId } from '../domain/issue-review.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
@@ -93,8 +93,8 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     id: ISSUE_REVIEW,
     name: '候选独立审查',
     stage: '普通工单 · 拟交付候选',
-    mechanism: '交付会话交卷后，原工单登记 Run 自动派发独立 Claude 并收取结论。',
-    description: '受管普通工单的每个交付 SHA 都须完成审查才可发布。暂停派审期间，候选继续等待。',
+    mechanism: '交付会话交卷后，原工单登记 Run 自动派发独立审查 Agent 并收取结论。',
+    description: '支持按仓配置 Claude、Codex 或 Antigravity（默认 Claude）。受管普通工单的每个交付 SHA 都须完成审查才可发布。暂停派审期间，候选继续等待。',
     scope: REPOSITORY_SCOPE,
     defaultEnabled: true,
   }),
@@ -150,7 +150,7 @@ function pluginScope(entry, repository) {
 }
 
 function reviewSettings(stored) {
-  return { agent: 'claude', model: stored?.model ?? null };
+  return { agent: stored?.agent ?? DEFAULT_ISSUE_REVIEW_AGENT, model: stored?.model ?? null };
 }
 
 function projectPluginState(entry, stored, scope) {
@@ -264,7 +264,8 @@ export async function setFlowPluginEnabled(
   }
 }
 
-export async function listIssueReviewModels({ filename, repository } = {}) {
+export async function listIssueReviewModels({ filename, repository, agent = DEFAULT_ISSUE_REVIEW_AGENT } = {}) {
+  if (!isIssueReviewAgent(agent)) throw new Error('审查 Agent 须为 claude、codex 或 antigravity');
   repositoryScope(repository);
   const statePath = filename ?? await projectStorePath();
   if (!existsSync(statePath)) throw new Error('读取候选审查模型前，目标仓库必须已登记');
@@ -275,25 +276,29 @@ export async function listIssueReviewModels({ filename, repository } = {}) {
   } finally {
     store.close();
   }
-  return readOrcaClaudeModels(repository);
+  return readOrcaAgentModels(repository, agent);
 }
 
-export async function setIssueReviewModel(
-  model,
+export async function setIssueReviewSettings(
+  { agent, model },
   { filename, repository, now = () => new Date().toISOString() } = {},
 ) {
   const scope = repositoryScope(repository);
+  if (agent === undefined && model === undefined) throw new Error('至少设置审查 Agent 或模型');
+  if (agent !== undefined && !isIssueReviewAgent(agent)) throw new Error('审查 Agent 须为 claude、codex 或 antigravity');
   const value = typeof model === 'string' ? model.trim() : model;
-  if (value !== '' && !isIssueReviewModelId(value)) {
-    throw new Error('Claude 模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
-  }
+  if (value !== undefined && value !== '' && !isIssueReviewModelId(value)) throw new Error('模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
   const entry = catalogById.get(ISSUE_REVIEW);
   const store = openProjectStore(filename ?? await projectStorePath());
   try {
     const record = store.transaction(() => {
       if (!store.get(repository)) throw new Error('设置候选审查前，目标仓库必须已登记');
       const stored = store.flowPlugin(entry.id, scope);
-      const next = { id: entry.id, scope, enabled: stored?.enabled ?? entry.defaultEnabled, model: value || null, updatedAt: now() };
+      const previous = reviewSettings(stored);
+      const nextAgent = agent ?? previous.agent;
+      const retainedModel = nextAgent === previous.agent ? previous.model : null;
+      const next = { id: entry.id, scope, enabled: stored?.enabled ?? entry.defaultEnabled, updatedAt: now(),
+        agent: nextAgent, model: value === undefined ? retainedModel : value || null };
       store.putFlowPlugin(next);
       return next;
     });
@@ -301,6 +306,10 @@ export async function setIssueReviewModel(
   } finally {
     store.close();
   }
+}
+
+export async function setIssueReviewModel(model, options = {}) {
+  return setIssueReviewSettings({model}, options);
 }
 
 export function isIssueRevisionAdmissionEnabled(store, repository) {

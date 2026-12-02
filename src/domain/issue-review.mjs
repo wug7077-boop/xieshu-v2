@@ -1,5 +1,12 @@
 import { communicationError, normalizeSessionId, onlyFields } from './communication.mjs';
 
+export const ISSUE_REVIEW_AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
+export const DEFAULT_ISSUE_REVIEW_AGENT = 'claude';
+
+export function isIssueReviewAgent(value) {
+  return ISSUE_REVIEW_AGENTS.includes(value);
+}
+
 export const REVIEW_REPORT_SUBJECT = '协枢 Reviewer 结论';
 export const REVIEW_WORKSPACE_ROLE = 'issue-review';
 export const REVIEW_CRITERION_LIMIT = 300;

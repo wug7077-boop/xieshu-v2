@@ -25,7 +25,8 @@ function git(args, cwd = tree) {
 
 function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done = true,
   bound = true, sessions = [sessionId], reportedMessage = null, earlierEntries = [], closed = false,
-  truncated = false, listWorktreeId = 'repo-id::/tmp/pilot', historySessionId = sessionId } = {}) {
+  truncated = false, listWorktreeId = 'repo-id::/tmp/pilot', historySessionId = sessionId,
+  placeStates = [done ? 'done' : 'working'], laterEntries = [] } = {}) {
   return async (exe, args, options) => {
     if (exe === 'git') {
       if (args[0] === 'remote') return { stdout: 'git@github.com:wug7077-boop/xieshu-v2-pilot.git\n' };
@@ -36,16 +37,19 @@ function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done
       projectId, path: tree, branch: `refs/heads/${branch}`, head,
     } } });
     if (args[0] === 'agent' && args[1] === 'list') return JSON.stringify({ ok: true, result: { truncated, agents: sessions.map(id => ({
-      orcaSessionId: id, worktreeId: listWorktreeId, state: done ? 'done' : 'working',
+      orcaSessionId: id, worktreeId: listWorktreeId, state: placeStates[0],
     })) } });
     if (args[0] === 'agent' && args[1] === 'show') return JSON.stringify({ ok: true, result: {
       orcaSessionId: sessionId,
-      places: closed ? [] : [{ worktreeId: bound ? 'repo-id::/tmp/pilot' : 'other-worktree', state: done ? 'done' : 'working' }],
+      places: closed ? [] : placeStates.map(state => ({
+        worktreeId: bound ? 'repo-id::/tmp/pilot' : 'other-worktree', state,
+      })),
     } });
     if (args[0] === 'agent' && args[1] === 'read') return JSON.stringify({ ok: true, result: {
       orcaSessionId: historySessionId, state: done ? 'done' : 'working',
       entries: [...earlierEntries, { kind: 'message', role: 'assistant', text: finalText, messageId: null },
-        ...(reportedMessage ? [{ kind: 'message', role: 'user', text: reportedMessage, messageId: 'msg_recovered' }] : [])],
+        ...(reportedMessage ? [{ kind: 'message', role: 'user', text: reportedMessage, messageId: 'msg_recovered' }] : []),
+        ...laterEntries],
     } });
     throw new Error(`unexpected Orca command: ${args.join(' ')}`);
   };
@@ -87,6 +91,67 @@ test('reads the last line of the final completed assistant answer and accepts re
     finalText: `已通过验证并提交。\n\nXIESHU_CANDIDATE ${workflowId} ${head}`,
   })));
   assert.deepEqual(result, { sha: head, reportId: `${sessionId}#entry:0:${head}` });
+});
+
+test('rechecks the full checkout only for a mismatch between valid HEADs', async t => {
+  const stale = 'f'.repeat(40);
+  for (const [label, snapshots, expectedWaits, error] of [
+    ['aligns on second reread', [{head: stale}, {head: stale}, {}], [400, 800]],
+    ['still diverges', [{head: stale}, {head: stale}, {head: stale}], [400, 800], 'Git HEAD and Orca worktree HEAD do not match'],
+    ['invalid HEAD', [{head: 'short'}], [], 'Git HEAD and Orca worktree HEAD do not match'],
+    ['wrong branch', [{head: stale, branch: 'other'}], [], 'Git and Orca branch do not match the requested branch'],
+    ['wrong path', [{head: stale, path: root}], [], 'PILOT_WORKTREE does not resolve to the path returned by Orca for this identity'],
+    ['branch changed on reread', [{head: stale}, {branch: 'other'}], [400], 'Git and Orca branch do not match the requested branch'],
+  ]) {
+    await t.test(label, async () => {
+      const fixture = cliFixture();
+      const waits = [];
+      let shows = 0, gitHeads = 0;
+      const runner = async (exe, args, options) => {
+        const reply = await fixture(exe, args, options);
+        if (exe === 'git' && args[1] === 'HEAD') gitHeads++;
+        if (args[0] !== 'worktree') return reply;
+        const response = JSON.parse(reply);
+        Object.assign(response.result.worktree, snapshots[shows++]);
+        return response;
+      };
+      const result = readCandidate(input(runner, {waitForHead: ms => waits.push(ms)}));
+      if (error) await assert.rejects(result, {message: error});
+      else assert.equal((await result).sha, head);
+      assert.deepEqual(waits, expectedWaits);
+      assert.equal(shows, snapshots.length);
+      assert.equal(gitHeads, shows);
+    });
+  }
+});
+
+test('reads a completed candidate when its single panel remains working', async () => {
+  const target = input(cliFixture({ placeStates: ['working'] }));
+  const report = { reportFor: workflowId, sha: head, reportId: `${sessionId}#entry:0:${head}` };
+  assert.deepEqual({
+    candidate: await readCandidate(target),
+    observation: await observeBoundCandidate(target),
+  }, { candidate: { sha: head, reportId: report.reportId }, observation: { done: true, head, report } });
+  assert.equal(await readCandidate(target, head), null);
+});
+
+test('does not treat a working panel as complete without the exact final candidate evidence', async () => {
+  const cases = [
+    { done: false },
+    { laterEntries: [{ kind: 'message', role: 'user', text: 'follow-up' }] },
+    { laterEntries: [{ kind: 'tool', role: 'assistant', text: 'tool result' }] },
+    { finalText: 'Done.' },
+    { finalText: `XIESHU_BLOCKED ${workflowId} blocked` },
+    { finalText: `XIESHU_CANDIDATE other-workflow ${head}` },
+    { finalText: `XIESHU_CANDIDATE ${workflowId} ${'f'.repeat(40)}` },
+    { placeStates: ['error'] },
+    { placeStates: ['working', 'working'] },
+  ];
+  for (const options of cases) {
+    const target = input(cliFixture({ placeStates: ['working'], ...options }));
+    assert.equal(await readCandidate(target), null, JSON.stringify(options));
+    assert.deepEqual(await observeBoundCandidate(target), { done: false, head, report: null }, JSON.stringify(options));
+  }
 });
 
 function closedPanel(options = {}) {
