@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { ARRAY_RANGE, projectTranscriptItems, projectTranscriptObject } from './clarification-json-stream.mjs';
 import { DEFAULT_GRILLING_GUIDE } from './clarification-draft.mjs';
 import { isValidRepository } from './project.mjs';
 
@@ -31,40 +32,89 @@ function markerFromText(text) {
 // A client may persist several hook outputs together. Match the header of
 // each context separately so quoted markers in its body do not supersede it.
 function lastContextMarker(contexts, getText) {
-  if (!Array.isArray(contexts)) return null;
-  for (let i = contexts.length - 1; i >= 0; i--) {
-    const marker = markerFromText(getText(contexts[i]));
-    if (marker) return marker;
-  }
-  return null;
+  let marker = null;
+  for (const context of contexts) marker = markerFromText(getText(context)) ?? marker;
+  return marker;
+}
+
+function isCompactionBoundary(agent, { type, subtype, source }) {
+  return (agent === 'codex' && type === 'compacted')
+    || (agent === 'claude' && type === 'system' && subtype === 'compact_boundary')
+    || (agent === 'antigravity' && type === 'CHECKPOINT' && source === 'SYSTEM');
+}
+
+const codexMetadataShape = {
+  content_item_kinds: ARRAY_RANGE,
+  content_item_metadata: ARRAY_RANGE,
+};
+const transcriptShapes = {
+  claude: { type: true, subtype: true, attachment: { type: true, content: ARRAY_RANGE } },
+  codex: { type: true, payload: {
+    type: true, role: true, content: ARRAY_RANGE, ...codexMetadataShape,
+    internal_chat_message_metadata_passthrough: codexMetadataShape,
+  } },
+  antigravity: { type: true, source: true, content: 512, step: { injectSteps: ARRAY_RANGE } },
+};
+
+function codexContextText(block, kindAllowed, metadata) {
+  if (!kindAllowed || block?.type !== 'input_text') return null;
+  if (metadata?.provenance !== undefined && metadata.provenance?.hook !== true) return null;
+  return block.text;
+}
+
+// readChunks(start?, end?) is a replayable UTF-8 chunk source. Parallel arrays
+// can occur in any field order. Keep their ranges and zip forward-only cursors,
+// so even a million candidate markers need only one retained match.
+export function createOversizedClarificationScanner(agent) {
+  return function scan(readChunks) {
+    let record;
+    try {
+      record = projectTranscriptObject(readChunks(), transcriptShapes[agent]);
+    } catch (error) {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+    return classifyProjectedRecord(agent, record,
+      (range, shape) => projectTranscriptItems(readChunks, range, shape),
+      range => Boolean(range?.[ARRAY_RANGE]));
+  };
 }
 
 export function classifyClarificationRecord(agent, record) {
+  return classifyProjectedRecord(agent, record, value => Array.isArray(value) ? value : [], Array.isArray);
+}
+
+function classifyProjectedRecord(agent, record, items, isArray) {
   if (!record || typeof record !== 'object') return null;
+  if (isCompactionBoundary(agent, record)) return 'boundary';
   if (agent === 'claude') {
-    if (record.type === 'system' && record.subtype === 'compact_boundary') return 'boundary';
     if (record.type !== 'attachment' || record.attachment?.type !== 'hook_additional_context') return null;
     const { content } = record.attachment;
     return typeof content === 'string' ? markerFromText(content)
-      : lastContextMarker(content, block => typeof block === 'string' ? block : block?.text);
+      : lastContextMarker(items(content, { text: true }), block => typeof block === 'string' ? block : block?.text);
   }
   if (agent === 'codex') {
-    if (record.type === 'compacted') return 'boundary';
     const message = record.payload;
     if (record.type === 'response_item' && message?.type === 'message' && message.role === 'developer') {
-      return lastContextMarker(message.content, block => block?.type === 'input_text' ? block.text : null);
+      const meta = message.internal_chat_message_metadata_passthrough ?? message;
+      const hasKinds = isArray(meta.content_item_kinds);
+      const kinds = items(meta.content_item_kinds, true)[Symbol.iterator]();
+      const metadata = items(meta.content_item_metadata, { provenance: { hook: true } })[Symbol.iterator]();
+      return lastContextMarker(items(message.content, { type: true, text: true }), block => {
+        const allowed = !hasKinds || kinds.next().value === 'hooks.additional_context';
+        return codexContextText(block, allowed, metadata.next().value);
+      });
     }
   }
   if (agent === 'antigravity') {
-    if (record.type === 'CHECKPOINT' && record.source === 'SYSTEM') return 'boundary';
     if (record.type === 'SYSTEM_MESSAGE' && record.source === 'SYSTEM_SDK' && typeof record.content === 'string') {
       // The SDK prefixes the injected content with a PreInvocation announcement.
-      const header = /^The following system message was injected by a (?:PreInvocation|SessionStart) hook:\s*/m;
+      const header = /^The following system message was injected by a (?:PreInvocation|SessionStart) hook:\s*/;
       const match = header.exec(record.content);
-      return markerFromText(match ? record.content.slice(match.index + match[0].length) : record.content);
+      return markerFromText(match ? record.content.slice(match[0].length) : record.content);
     }
     if (!record.type) {
-      return lastContextMarker(record.step?.injectSteps, step => step?.systemMessage?.systemMessage);
+      return lastContextMarker(items(record.step?.injectSteps, { systemMessage: { systemMessage: true } }), step => step?.systemMessage?.systemMessage);
     }
   }
   return null;
