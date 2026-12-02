@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { credentialPath } from '../src/control/communication-access.mjs';
 import { mainAgentDrive } from '../src/domain/main-agent-drive.mjs';
 import { runCommunicationHook } from '../src/control/communication-hook.mjs';
@@ -28,11 +29,16 @@ test('Antigravity schedule guard uses authenticated work-item wait facts, includ
   const review = reviewInMode('active');
   let stop = {thread, driveState: delegation};
   let status = 200;
+  const threadId = issueTaskId(thread.repository, thread.issue);
+  const continuationPath = '/v1/threads/' + threadId + '/continuation';
+  let continuation;
+  let continuationStatus = 200;
   const requests = [];
   const server = createServer((req, res) => {
     requests.push([req.method, req.url, req.headers.authorization, req.headers['x-xieshu-session']]);
-    res.writeHead(status, {'content-type': 'application/json'});
-    res.end(JSON.stringify({stop}));
+    const readContinuation = req.url === continuationPath;
+    res.writeHead(readContinuation ? continuationStatus : status, {'content-type': 'application/json'});
+    res.end(JSON.stringify(readContinuation ? continuation : {stop}));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -62,6 +68,42 @@ test('Antigravity schedule guard uses authenticated work-item wait facts, includ
     {thread, driveState: {...review, phase: 'checking-ci'}, continuationManaged: true},
     {thread, driveState: {...review, phase: 'publishing'}, continuationManaged: true},
   ]) assert.deepEqual(await invoke(), allow);
+  assert.ok(requests.every(([, url]) => url === '/v1/active-thread'));
+
+  const registration = {intakeRunId: randomUUID(), sessionId: session, workspaceIdentity: 'workspace-1'};
+  const bound = {...thread, threadId, continuation: registration};
+  const legacy = {...review, waiting: {kind: 'delivery', runId: 'run-1'}};
+  stop = {thread: bound, driveState: legacy, continuationManaged: true};
+  const delivery = {state: 'active', runId: 'run-1', phase: 'awaiting-review'};
+  const active = {mode: 'active', registration, delivery};
+  continuation = active;
+  assert.equal((await invoke()).output.decision, 'deny');
+  assert.deepEqual(requests.slice(-2), [
+    ['GET', '/v1/active-thread', 'Bearer test', session], ['GET', continuationPath, 'Bearer test', session],
+  ]);
+  for (continuation of [
+    {...active, mode: 'paused'}, {...active, mode: 'closed'}, {mode: 'unregistered'},
+    {...active, registration: {...registration, sessionId: randomUUID()}},
+    {...active, registration: {...registration, intakeRunId: randomUUID()}},
+    {...active, registration: {...registration, workspaceIdentity: 'different-workspace'}},
+    {...active, delivery: {...delivery, state: 'ended'}},
+    {...active, delivery: {...delivery, phase: 'checking-ci'}},
+    {...active, delivery: {...delivery, runId: 'different-delivery'}},
+  ]) assert.deepEqual(await invoke(), allow);
+  continuation = active;
+  continuationStatus = 503;
+  assert.deepEqual(await invoke(), allow);
+  continuationStatus = 200;
+  for (const facts of [
+    {driveState: {...legacy, waiting: {...legacy.waiting, continuationActive: false}}},
+    {driveState: {...legacy, phase: 'checking-ci'}}, {continuationManaged: false},
+    {thread: {...bound, continuation: {...registration, sessionId: randomUUID()}}},
+  ]) {
+    stop = {thread: bound, driveState: legacy, continuationManaged: true, ...facts};
+    const previousCount = requests.length;
+    assert.deepEqual(await invoke(), allow);
+    assert.equal(requests.length, previousCount + 1);
+  }
   stop = {thread, driveState: delegation};
   status = 403;
   assert.deepEqual(await invoke(), allow);
