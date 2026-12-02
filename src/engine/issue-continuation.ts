@@ -28,7 +28,7 @@ type Wake = Mail & {
 type Facts = {
   hold?: string; session?: { state: 'idle' | 'busy' | 'unavailable'; reason?: string };
   delivery?: Delivery;
-  mail?: Mail & { status?: Wake['status'] };
+  mail?: Mail & { missing?: boolean; status?: Wake['status'] };
 };
 type Activity = {
   registerIssueContinuation(input: unknown): Promise<ContinuationSetup>;
@@ -144,6 +144,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
       return item?.claim || item?.result || item?.invalid;
     });
     if (gatewayEnabled()) {
+      if (current.mail?.missing && wake.status === 'uncertain') wake.status = 'deferred';
       const consumed = current.mail?.status === 'settled' || wake.status === 'settled' || taken;
       const replaced = current.mail?.status === 'superseded' || wake.status === 'superseded';
       const expired = current.mail?.status === 'claim-overdue' || wake.status === 'claim-overdue' ||
