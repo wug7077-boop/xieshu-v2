@@ -93,13 +93,13 @@ function nextConfig(config, entries, definition, handler) {
   });
   const remaining = antigravity ? replaceOwned(groups) : groups.flatMap(group => {
     if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [group];
+    // 混合组且 matcher 不同：只剔除协枢处理器，原组 matcher 与其他处理器保留；新处理器另建受管组。
+    const mixed = group.hooks.some(item => !owned(definition, item));
+    if (mixed && entries.matcher && group.matcher !== entries.matcher) {
+      return [{ ...group, hooks: group.hooks.filter(item => !owned(definition, item)) }];
+    }
     const hooks = replaceOwned(group.hooks);
-    const unchanged = antigravity || !entries.matcher || group.matcher === entries.matcher;
-    const extra = Object.keys(group).filter(field => field !== 'hooks' &&
-      !(field === 'matcher' && entries.matcher && group.matcher === entries.matcher));
-    if (!hooks.length && !extra.length) return [];
-    if (!hooks.length && entries.matcher && group.matcher === entries.matcher) return [];
-    return [{ ...group, ...(unchanged ? {} : {matcher: entries.matcher}), hooks }];
+    return hooks.length ? [{ ...group, hooks }] : [];
   });
   if (replacement) remaining.push(antigravity ? replacement : {
     ...(entries.matcher && {matcher: entries.matcher}), hooks: [replacement],

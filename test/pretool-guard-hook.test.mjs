@@ -13,7 +13,8 @@ import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import {
-  managePretoolGuardHooks, planPretoolGuardHooks,
+  managePretoolGuardHooks, planPretoolGuardHooks, readPreToolGuardCoverage,
+  pretoolHookDefinition,
 } from '../src/control/pretool-guard-hook.mjs';
 import {
   evaluatePreToolGuard, formatPreToolOutput, parsePreToolPayload, splitShellCommands,
@@ -106,12 +107,12 @@ function fixture(t, {bound = true} = {}) {
   };
 }
 
-function invoke(f, text, {agent = 'claude', scope, filename = f.registry, program = script} = {}) {
+function invoke(f, text, {agent = 'claude', scope, filename = f.registry, program = script, env = {}} = {}) {
   const args = [program, '--agent', agent];
   if (scope) args.push('--scope', scope);
   const result = spawnSync(process.execPath, args, {
     cwd: f.tree, input: text, encoding: 'utf8', timeout: 5000,
-    env: { ...process.env, XIESHU_PROJECT_STATE: filename, HOME: f.home },
+    env: { ...process.env, XIESHU_PROJECT_STATE: filename, HOME: f.home, ...env },
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   return JSON.parse(result.stdout);
@@ -212,6 +213,118 @@ test('AC3 unbound, role-restricted, mismatched origin and disabled plugin trees 
   await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
   assert.deepEqual(pretool(f, 'git commit --no-verify'), {});
   await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
+  assert.ok(denied(pretool(f, 'git commit --no-verify')));
+});
+
+test('发现 1-5：换行、here-string、粘连取值、裸读与 ${HOME} 的原反例全部回归', () => {
+  const denies = [
+    shell('echo first\ngit commit -n -m x'),
+    shell('cat <<< x\ngit push --no-verify'),
+    shell('cat <<< x > ~/.claude/settings.json'),
+    shell('git commit -m"glued" --no-verify'),
+    shell('git commit -am"x" --no-verify'),
+    shell('echo x > ${HOME}/.claude/settings.json'),
+    shell('git commit -m x \\\n  --no-verify'),
+    payload('Write', {file_path: '${HOME}/.claude/settings.json'}),
+  ];
+  for (const call of denies) assert.equal(rule(call.toolName, call.toolInput, call.agent).action, 'deny', JSON.stringify(call));
+  const passes = [
+    shell('git config core.hooksPath'), shell('git config --local core.hooksPath'),
+    shell('git commit -uno -m x'), shell('cat <<< "git commit --no-verify"'),
+    shell("cat <<'EOF'\ngit commit --no-verify\nEOF"),
+  ];
+  for (const call of passes) assert.equal(rule(call.toolName, call.toolInput, call.agent).action, 'pass', JSON.stringify(call));
+});
+
+test('发现 6：外部登记库的控制面路径按实际 registry.sqlite 定位', async t => {
+  const f = fixture(t);
+  await f.bind('confirmed');
+  const registryDir = path.dirname(f.registry);
+  const sourceGuard = path.join(git(f.source, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'xieshu-v2');
+  const targets = [
+    f.registry, f.registry + '-wal', f.registry + '-shm',
+    path.join(registryDir, 'clarification-authorities', 'a.json'),
+    path.join(f.dir, 'tasks', 'issue-1', 'approval.json'),
+    path.join(sourceGuard, 'git-hooks', 'push-token'),
+    path.join(sourceGuard, 'writer-claims.sqlite'),
+  ];
+  const request = command => invoke(f, JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.tree,
+    tool_name: 'Bash', tool_input: {command}}), {env: {XIESHU_STATE_DIR: f.dir}});
+  for (const target of targets) {
+    const result = request('echo x > ' + target);
+    assert.equal(denied(result), true, target);
+  }
+  for (const command of ['ls ' + path.join(registryDir, 'clarification-authorities'),
+    'cat ' + path.join(sourceGuard, 'git-hooks', 'push-token')]) {
+    const result = request(command);
+    assert.equal(denied(result), true, command);
+  }
+  assert.equal(denied(pretool(f, 'git commit -m x')), false);
+});
+
+test('发现 9：覆盖状态只读回读区分相位、角色、缺绑定与未登记', async t => {
+  const f = fixture(t);
+  const read = (options = {}) => readPreToolGuardCoverage({cwd: f.tree, filename: f.registry, ...options});
+  assert.deepEqual(read(), {covered: false, reason: 'no-active-claim'});
+  assert.deepEqual(read({cwd: f.source}), {covered: false, reason: 'unmanaged-tree'});
+  for (const phase of ['reserved', 'attempted', 'confirmed']) {
+    await f.bind(phase);
+    assert.deepEqual(read(), {covered: true, location: f.tree, repository,
+      registry: f.registry, role: 'delivery', phase});
+  }
+  await f.release();
+  assert.deepEqual(read(), {covered: false, reason: 'no-active-claim'});
+  const unbound = fixture(t, {bound: false});
+  await unbound.bind('confirmed');
+  assert.deepEqual(readPreToolGuardCoverage({cwd: unbound.tree, filename: unbound.registry}),
+    {covered: false, reason: 'missing-binding'});
+  await f.bind('confirmed');
+  git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/other/repo.git');
+  assert.deepEqual(read(), {covered: false, reason: 'origin-mismatch'});
+  git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/' + repository + '.git');
+  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
+  assert.deepEqual(read(), {covered: false, reason: 'guard-disabled'});
+  await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
+  assert.deepEqual(read({filename: path.join(f.dir, 'missing.sqlite')}), {covered: false, reason: 'project-not-registered'});
+  assert.equal(read().covered, true);
+});
+
+test('发现 7：混合组安装只迁移本 Hook，卸载不留空组', async t => {
+  const f = fixture(t);
+  const options = {user: true, homeDir: f.home, controlRoot: root};
+  const custom = {type: 'command', command: 'echo user-owned'};
+  for (const [agent, file] of [['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json']]) {
+    const filename = path.join(f.home, file);
+    mkdirSync(path.dirname(filename), {recursive: true});
+    writeFileSync(filename, JSON.stringify({hooks: {PreToolUse: [{matcher: 'Bash', hooks: [custom]}]}, keep: {untouched: true}}));
+  }
+  const plan = await planPretoolGuardHooks('install', f.tree, options);
+  assert.ok(Object.values(plan.agents).every(row => row.change === 'install'));
+  await managePretoolGuardHooks('install', f.tree, options);
+  const status = await planPretoolGuardHooks('status', f.tree, options);
+  assert.ok(Object.values(status.agents).every(row => row.status === 'pass'));
+  for (const [agent, file] of [['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json']]) {
+    const config = JSON.parse(readFileSync(path.join(f.home, file), 'utf8'));
+    const unrelated = config.hooks.PreToolUse.find(group => group.hooks.some(hook => hook.command === custom.command));
+    assert.deepEqual(unrelated, {matcher: 'Bash', hooks: [custom]});
+    const managed = config.hooks.PreToolUse.find(group => group.hooks.some(hook => hook.command.startsWith(': ' + pretoolHookDefinition.tag + '; ')));
+    assert.equal(managed.matcher, pretoolHookDefinition.matchers[agent]);
+  }
+  await managePretoolGuardHooks('uninstall', f.tree, options);
+  for (const file of ['.claude/settings.json', '.codex/hooks.json']) {
+    const config = JSON.parse(readFileSync(path.join(f.home, file), 'utf8'));
+    assert.deepEqual(config.hooks.PreToolUse, [{matcher: 'Bash', hooks: [custom]}]);
+    assert.deepEqual(config.keep, {untouched: true});
+  }
+});
+
+test('设计口径：仓内存在配置文件时用户级入口仍执行单次判定', async t => {
+  const f = fixture(t);
+  await f.bind('confirmed');
+  const configPath = path.join(f.tree, '.claude/settings.json');
+  mkdirSync(path.dirname(configPath), {recursive: true});
+  const command = `: ${pretoolHookDefinition.tag}; node ${script} --agent claude || printf '%s\\n' '{}'`;
+  writeFileSync(configPath, JSON.stringify({hooks: {PreToolUse: [{matcher: 'Bash', hooks: [{type: 'command', command}]}]}}));
   assert.ok(denied(pretool(f, 'git commit --no-verify')));
 });
 

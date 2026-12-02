@@ -78,7 +78,7 @@ export function codexHookTrust(config, { filename, event, group, handler, groupI
     type: 'command',
   };
   const identity = { event_name: eventKey, hooks: [command] };
-  if (event === 'PreToolUse' && group.matcher != null) identity.matcher = group.matcher;
+  if (['PreToolUse', 'SessionStart', 'SessionEnd'].includes(event) && group.matcher != null) identity.matcher = group.matcher;
   const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   return state.trusted_hash === 'sha256:' + digest ? 'trusted' : 'modified';
 }

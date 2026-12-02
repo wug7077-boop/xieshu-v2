@@ -6,9 +6,7 @@ import { parseArgs } from 'node:util';
 try {
   const { values } = parseArgs({ options: { agent: { type: 'string' }, scope: { type: 'string' } } });
   const { pretoolHookOutput } = await import('../src/control/pretool-guard-hook.mjs');
-  process.stdout.write(pretoolHookOutput(values.agent, readFileSync(0, 'utf8'), {
-    scope: values.scope ?? 'user',
-  }));
+  process.stdout.write(pretoolHookOutput(values.agent, readFileSync(0, 'utf8')));
 } catch {
   process.stdout.write('{}');
 }
