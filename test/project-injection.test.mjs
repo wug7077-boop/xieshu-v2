@@ -308,13 +308,12 @@ test('Codex health uses the main checkout definition when the registered source 
   assert.equal(disabled.runtimePath, mainHooks);
 });
 
-test('Codex health and user Hook fallback accept a bound main Hook with a portable linked checkout', async t => {
+test('Codex health and user Hook fallback agree on the default registry across installation modes', async t => {
   const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
   const scripts = path.join(f.target, 'bin');
   await mkdir(scripts);
   await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
   await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
-  await manageClarificationHooks('install', f.target, {env: f.env});
   const mainHooks = path.join(f.main, '.codex/hooks.json');
   const linkedHooks = path.join(f.target, '.codex/hooks.json');
   const config = path.join(f.home, '.codex/config.toml');
@@ -325,18 +324,32 @@ test('Codex health and user Hook fallback accept a bound main Hook with a portab
       cwd: f.target, hook_event_name: 'UserPromptSubmit', prompt: '核对仓级 Hook',
     })});
 
-  await writeFile(config, workspace + await codexPromptApproval(mainHooks));
-  assert.equal((await userHook()).decision.reason, 'active-repository-hook');
-  const ready = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(ready.status, 'pass');
-  assert.equal(ready.runtimeStatus, 'trusted');
-  assert.equal(ready.runtimePath, mainHooks);
+  for (const [mode, statePath] of [['portable', undefined], ['explicit default registry', f.filename]]) {
+    await rm(linkedHooks, {force: true});
+    await manageClarificationHooks('install', f.target, {statePath, env: f.env});
+    await writeFile(config, workspace + await codexPromptApproval(mainHooks));
+    assert.equal((await userHook()).decision.reason, 'active-repository-hook');
+    const ready = item(await f.injection('status'), 'clarification-hook-codex');
+    assert.equal(ready.status, 'pass', mode);
+    assert.equal(ready.configurationStatus, 'pass', mode);
+    assert.equal(ready.runtimeStatus, 'trusted', mode);
+    assert.equal(ready.runtimePath, mainHooks);
 
-  await writeFile(config, workspace + await codexPromptApproval(linkedHooks));
-  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
-  const untrusted = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(untrusted.status, 'missing');
-  assert.equal(untrusted.runtimeStatus, 'untrusted');
+    await writeFile(config, workspace + await codexPromptApproval(linkedHooks));
+    assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
+    const untrusted = item(await f.injection('status'), 'clarification-hook-codex');
+    assert.equal(untrusted.status, 'missing', mode);
+    assert.equal(untrusted.runtimeStatus, 'untrusted', mode);
+  }
+
+  await rm(linkedHooks);
+  await manageClarificationHooks('install', f.target, {statePath: path.join(f.directory, 'other.sqlite'), env: f.env});
+  await writeFile(config, workspace + await codexPromptApproval(mainHooks));
+  const drifted = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(drifted.status, 'drifted');
+  assert.equal(drifted.configurationStatus, 'drifted');
+  assert.equal(drifted.runtimeStatus, 'trusted');
+  assert.equal(drifted.runtimePath, mainHooks);
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

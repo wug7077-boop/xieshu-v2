@@ -116,21 +116,27 @@ function codexTrustItem(records, configPath) {
 }
 
 function sessionHookHealth(agent, hook, user) {
-  if (hook.status !== 'pass') return;
   const configurationStatus = hook.status;
-  if (agent !== 'codex') return {
-    configurationStatus, runtimeStatus: 'unknown', status: 'unknown', advisory: true,
-    reason: '协枢 Hook 已配置，运行时未核实',
-    repair: '在实际 Agent 会话中核对 Hook 是否已加载',
-  };
+  if (agent !== 'codex') {
+    if (configurationStatus !== 'pass') return;
+    return {
+      configurationStatus, runtimeStatus: 'unknown', status: 'unknown', advisory: true,
+      reason: '协枢 Hook 已配置，运行时未核实',
+      repair: '在实际 Agent 会话中核对 Hook 是否已加载',
+    };
+  }
 
   const trust = user ? hook.trust?.[0] : hook.runtimeTrust;
   const runtimeStatus = trust?.status ?? 'unknown';
+  const health = {
+    configurationStatus, runtimeStatus,
+    ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
+  };
+  if (configurationStatus !== 'pass') return !user && trust ? health : undefined;
   const trustReason = trust?.reason ?? codexTrustDescription[runtimeStatus];
   return {
-    configurationStatus, runtimeStatus, status: codexTrustStatus[runtimeStatus],
+    ...health, status: codexTrustStatus[runtimeStatus],
     reason: '协枢 Hook 已配置，Codex ' + trustReason,
-    ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
     ...(runtimeStatus !== 'trusted' && {
       repair: user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
       ...(user && {advisory: true}), // The shared authorization row already contributes a warning.

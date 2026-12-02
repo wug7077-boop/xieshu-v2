@@ -133,15 +133,14 @@ function repositoryHookCommands(top, agent, definition, {controlRoot, statePath,
   ];
 }
 
-function repositoryCodexTrust(target, entries, options) {
-  const {definition, runtimeStatePath, statePath, trustConfig} = options;
+function repositoryCodexTrust(target, entries, commands, options) {
+  const {definition, trustConfig} = options;
   let filename;
   try {
     const root = codexRepoHookRoot(target);
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
     const loaded = root === target ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
-    const commands = repositoryHookCommands(target, 'codex', definition, {...options, statePath: runtimeStatePath ?? statePath});
     if (!matchesHookDefinition(loaded, commands, options)) {
       return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
     }
@@ -160,7 +159,7 @@ function repositoryCodexTrust(target, entries, options) {
 }
 
 function readAgent(action, target, agent, options) {
-  const { user, portable, definition, controlRoot, env } = options;
+  const { user, portable, definition, controlRoot, env, runtimeStatePath, statePath, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
   const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
   const override = user ? { claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME }[agent] : undefined;
@@ -180,12 +179,19 @@ function readAgent(action, target, agent, options) {
     const command = hookCommand(agent, options);
     const script = path.join(portable ? target : controlRoot, definition.script);
     const scriptAvailable = isFile(script);
-    const commands = scriptAvailable ? [command] : [];
-    if (options.acceptDefaultRegistry && scriptAvailable && !portable) {
-      commands.push(hookCommand(agent, { ...options, statePath: undefined }));
-    }
-    if (!portable && !user && isFile(path.join(target, definition.script))) {
-      commands.push(hookCommand(agent, { ...options, portable: true }));
+    const repositoryCodex = !user && agent === 'codex' && (runtimeStatePath !== undefined || trustConfig !== undefined);
+    const commands = repositoryCodex
+      ? repositoryHookCommands(target, agent, definition, {controlRoot, statePath: runtimeStatePath ?? statePath, env})
+      : scriptAvailable ? [command] : [];
+    if (repositoryCodex) {
+      row.runtimeTrust = repositoryCodexTrust(target, entries, commands, options);
+    } else {
+      if (options.acceptDefaultRegistry && scriptAvailable && !portable) {
+        commands.push(hookCommand(agent, {...options, statePath: undefined}));
+      }
+      if (!portable && !user && isFile(path.join(target, definition.script))) {
+        commands.push(hookCommand(agent, {...options, portable: true}));
+      }
     }
     row.installed = entries.managed.length > 0;
     if (entries.disabled) {
@@ -196,9 +202,6 @@ function readAgent(action, target, agent, options) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
       Object.assign(row, { status: 'pass', reason: '协枢 Hook 配置已就绪' });
-      if (!user && agent === 'codex' && options.trustConfig !== undefined) {
-        row.runtimeTrust = repositoryCodexTrust(target, entries, options);
-      }
     }
     if (action === 'uninstall' && row.installed) {
       Object.assign(row, { change: 'remove', reason: '移除协枢 Hook' });

@@ -156,7 +156,12 @@ export function injectionPanel({ request, add, badge, onChange }) {
       if (item.conflictPath && item.conflictPath !== item.path)
         add(description, 'code', item.conflictPath, 'check-meta');
       if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);
-      badge(add(row, 'span'), hookStatuses[item.runtimeStatus] ?? statuses[item.status] ?? statuses.unknown);
+      const runtime = hookStatuses[item.runtimeStatus];
+      if (runtime && item.configurationStatus !== 'pass') {
+        add(description, 'p', 'Codex 运行时 · ' + runtime[0], 'check-meta');
+      }
+      const status = item.configurationStatus === 'pass' ? runtime : null;
+      badge(add(row, 'span'), status ?? statuses[item.status] ?? statuses.unknown);
     }
   }
 
