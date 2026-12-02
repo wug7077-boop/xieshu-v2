@@ -7,7 +7,7 @@ import { parse } from 'smol-toml';
 
 const eventKeys = {
   SessionStart: 'session_start', UserPromptSubmit: 'user_prompt_submit', Stop: 'stop',
-  SessionEnd: 'session_end', Interrupt: 'interrupt',
+  SessionEnd: 'session_end', Interrupt: 'interrupt', PreToolUse: 'pre_tool_use',
 };
 const isTable = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -70,7 +70,7 @@ export function codexHookTrust(config, { filename, event, group, handler, groupI
       (limit != null && (!Number.isSafeInteger(limit) || limit < 0)) ||
       (group.matcher != null && typeof group.matcher !== 'string')) return 'unknown';
   const command = {
-    ...(['SessionStart', 'UserPromptSubmit'].includes(event) && limit != null && limit !== 2500 && { additionalContextLimit: limit }),
+    ...(['SessionStart', 'UserPromptSubmit', 'PreToolUse'].includes(event) && limit != null && limit !== 2500 && { additionalContextLimit: limit }),
     async: handler.async ?? false,
     command: handler.command,
     ...(handler.statusMessage != null && { statusMessage: handler.statusMessage }),
@@ -78,7 +78,7 @@ export function codexHookTrust(config, { filename, event, group, handler, groupI
     type: 'command',
   };
   const identity = { event_name: eventKey, hooks: [command] };
-  if ((event === 'SessionStart' || event === 'SessionEnd') && group.matcher != null) identity.matcher = group.matcher;
+  if (['PreToolUse', 'SessionStart', 'SessionEnd'].includes(event) && group.matcher != null) identity.matcher = group.matcher;
   const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   return state.trusted_hash === 'sha256:' + digest ? 'trusted' : 'modified';
 }

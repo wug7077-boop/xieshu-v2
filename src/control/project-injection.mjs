@@ -9,6 +9,7 @@ import { readLocalDocumentGovernance } from './document-governance.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from './global-trigger.mjs';
 import { manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
 import { manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
+import { managePretoolGuardHooks, planPretoolGuardHooks } from './pretool-guard-hook.mjs';
 import { manageCommunicationHooks, planCommunicationHooks } from './communication-hook.mjs';
 import { codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
 import { projectHealth } from './project-health.mjs';
@@ -17,7 +18,7 @@ import { openProjectStore, projectStorePath, repositoryKey } from './project-sto
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const projectStates = ['active', 'paused'];
-const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
+const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard', 'agent-pretool-guard'];
 const injectionPlugins = FLOW_PLUGIN_CATALOG.filter(entry => pluginIds.includes(entry.id));
 const gitHooksPlugin = FLOW_PLUGIN_CATALOG.find(entry => entry.id === 'project-git-hooks');
 const hookTypes = [
@@ -25,6 +26,7 @@ const hookTypes = [
   {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks},
 ];
 const communicationHooks = {id: 'communication-hook', plan: planCommunicationHooks, apply: manageCommunicationHooks};
+const pretoolHooks = {id: 'pretool-hook', plan: planPretoolGuardHooks, apply: managePretoolGuardHooks};
 const remoteChecks = new Map([
   ['项目接入', 'onboarding'],
   ['GitHub 访问', 'github-access'],
@@ -125,8 +127,8 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
     trustConfig: user ? readCodexHookTrust(configPath) : undefined,
   };
   const records = [];
-  for (const type of user ? [...hookTypes, communicationHooks] : hookTypes) {
-    const report = type.plan(mode, directory, options);
+  for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
+    const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];
     for (const {agents, mode: hookMode} of reports) {
       for (const [agent, hook] of Object.entries(agents)) {
@@ -150,8 +152,8 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
           results.push(planned(item, 'skip', reason ?? hook.reason));
           continue;
         }
-        results.push(planned(item, hook.change, hook.reason, () => {
-          const result = type.apply(mode, directory, {...options, agents: [agent], event: hook.event});
+        results.push(planned(item, hook.change, hook.reason, async () => {
+          const result = await type.apply(mode, directory, {...options, agents: [agent], event: hook.event});
           return (type === communicationHooks ? result[0] : result).agents[agent];
         }));
       }

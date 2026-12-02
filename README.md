@@ -283,7 +283,7 @@ npm run --silent project -- injection apply owner/repo
 
 `status` 回读远端接入与 CI、项目配置和开关、项目级 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
 
-默认安装启用澄清、项目级 Git 钩子和 Stop 三项仓级开关，在源仓 Git 公共目录安装项目级 Git 钩子，并补齐用户级入口。项目级钩子每个项目一套 `pre-commit` 与 `pre-push`，只拦带任务绑定的受管任务树。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook；源仓已有外部 hook 或外部 `core.hooksPath` 时不安装项目级钩子，并在清单里说明原因。同名文件或软链发生冲突时，可从清单定位。
+默认安装启用澄清、项目级 Git 钩子、Stop 和工具执行前护栏四项仓级开关，在源仓 Git 公共目录安装项目级 Git 钩子，并补齐用户级入口。工具执行前护栏只对带活跃任务绑定的受管工作树生效，命中 R1–R4 时拒绝，命令嵌套过深、无法在执行前完成判定时也拒绝，其余调用静默透传。项目级钩子每个项目一套 `pre-commit` 与 `pre-push`，只拦带任务绑定的受管任务树。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook；源仓已有外部 hook 或外部 `core.hooksPath` 时不安装项目级钩子，并在清单里说明原因。同名文件或软链发生冲突时，可从清单定位。
 
 在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。三端可显式调用 `xieshu-flow` Skill。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
 
@@ -297,9 +297,9 @@ xieshu issue-preview 96
 TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 ```
 
-项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、项目级 Git 钩子和 Stop 三项开关，并清理可安全移除的托管项与源仓里的项目级钩子，保留共享底座和原工单准入策略。重新注入会恢复三项开关。
+项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、项目级 Git 钩子、Stop 和工具执行前护栏四项开关，并清理可安全移除的托管项与源仓里的项目级钩子，保留共享底座和原工单准入策略。重新注入会恢复四项开关。
 
-全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭三项开关且没有在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
+全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭四项开关且没有在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
 
 ### 文档治理检查与补齐
 
