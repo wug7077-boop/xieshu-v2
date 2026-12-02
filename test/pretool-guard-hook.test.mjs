@@ -27,6 +27,7 @@ const workflowId = 'task-188';
 const facts = Object.freeze({
   cwd: '/work/tree',
   treeRoot: '/work/tree',
+  home: '/home/user',
   tempRoots: ['/tmp'],
   protectedRead: ['/common/xieshu-v2/git-hooks/push-token', '/common/xieshu-v2/projects/clarification-authorities'],
   protectedWrite: [
@@ -149,6 +150,8 @@ test('AC1 R1-R4 deny rules cover git, gh, protected paths and out-of-tree writes
     shell('echo x > /common/xieshu-v2/writer-claims.sqlite'),
     shell('echo x > /work/tree/.git/worktrees/t/xieshu-stop-guard/state.json'),
     shell('sed -i "s/a/b/" /home/user/.codex/hooks.json'),
+    shell('echo x > ~/.claude/settings.json'),
+    shell('echo x > $HOME/.codex/hooks.json'),
     payload('Write', {file_path: '/home/user/.claude/settings.json'}),
     payload('apply_patch', {command: '*** Begin Patch\n*** Update File: /other/source.js\n*** End Patch'}, 'codex'),
   ];
@@ -179,6 +182,9 @@ test('AC2/AC3 active claims from reserved to confirmed are denied; released, unb
   await f.release();
   assert.equal(denied(pretool(f, 'git commit --no-verify')), false);
   await f.bind('confirmed');
+  assert.ok(denied(pretool(f, 'git commit --no-verify')));
+  assert.ok(denied(pretool(f, 'echo x > ~/.claude/settings.json')));
+  assert.ok(denied(pretool(f, 'echo x > $HOME/.codex/hooks.json')));
   assert.equal(denied(pretool(f, 'gh pr merge 4')), true);
   assert.equal(denied(invoke(f, JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.tree,
     tool_name: 'Bash', tool_input: {command: 'git commit --no-verify'}}), {scope: 'directory'})) === false, false);

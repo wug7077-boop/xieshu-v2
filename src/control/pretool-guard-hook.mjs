@@ -127,6 +127,7 @@ function guardFacts(location, {home, env}) {
   return {
     cwd: location.top,
     treeRoot: location.top,
+    home,
     tempRoots: [...new Set(tempRoots.map(root => path.resolve(root)))],
     protectedRead,
     protectedWrite,
