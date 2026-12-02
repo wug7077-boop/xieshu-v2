@@ -121,7 +121,11 @@ export function communicationService(store, { now = () => new Date().toISOString
     return thread;
   }
 
-  function bindThread(subject, sessionId) {
+  function canOwnThread(sessionId, subject) {
+    return !store.communicationThreadBySession(sessionId) && !store.hasOtherAgentScope(sessionId, subject);
+  }
+
+  function bindThread(subject, sessionId, {deliveryLaunch = false} = {}) {
     registered(subject.repository);
     const existing = store.communicationThread(subject.threadId);
     if (existing) {
@@ -129,6 +133,12 @@ export function communicationService(store, { now = () => new Date().toISOString
         throw communicationError(409, 'thread-bound', '该事项已绑定其他任务主会话', { threadId: existing.threadId });
       }
       return existing;
+    }
+    if (!deliveryLaunch && store.hasDeliveryReservation(subject.threadId)) {
+      throw communicationError(409, 'thread-bound', '该工单已为交付会话预留');
+    }
+    if (store.hasOtherAgentScope(sessionId, subject)) {
+      throw communicationError(409, 'session-bound', '该会话已获授其他事项');
     }
     const other = store.communicationThreadBySession(sessionId);
     if (other) throw communicationError(409, 'session-bound', '同一任务主会话只承接一个事项', { threadId: other.threadId });
@@ -289,18 +299,43 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.transaction(() => bindThread(subject, sessionId));
     },
 
-    bindLaunchedIssue({ repository, issue, session, runId, coordinatorSession }, { api, env }) {
+    reserveLaunchOwner({repository, issue, workflowId}, starter) {
+      const subject = communicationThreadId(repository, {issue});
+      if (subject.threadId !== workflowId) throw new Error('工单登记与任务对话不符');
+      return store.transaction(() => {
+        if (store.hasDeliveryReservation(workflowId)) return null;
+        const existing = store.communicationThread(workflowId);
+        if (existing) {
+          if (existing.repository !== subject.repository || existing.issue !== issue) {
+            throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
+          }
+          return existing.sessionId;
+        }
+        registered(subject.repository);
+        const sessionId = starter && normalizeSessionId(starter);
+        if (sessionId && canOwnThread(sessionId, subject)) return bindThread(subject, sessionId).sessionId;
+        store.reserveDeliveryThread(subject);
+        return null;
+      });
+    },
+
+    bindLaunchedIssue({ repository, issue, session, runId, coordinatorSession, expectedSession }, { api, env }) {
       const subject = communicationThreadId(repository, { issue });
       const worker = normalizeSessionId(session);
       const coordinator = coordinatorSession && normalizeSessionId(coordinatorSession);
+      const expected = expectedSession && normalizeSessionId(expectedSession);
       const operationKey = validateOperationKey('issue-start:' + runId);
       const actor = { role: 'control' };
       return store.transaction(() => {
-        const sessionId = coordinator && !store.communicationThreadBySession(coordinator) ? coordinator : worker;
-        const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId);
+        const reserved = store.hasDeliveryReservation(subject.threadId);
+        const sessionId = !reserved && coordinator && canOwnThread(coordinator, subject) ? coordinator : worker;
+        const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId, {deliveryLaunch: true});
         registered(subject.repository);
         if (thread.repository !== subject.repository || thread.issue !== issue) {
           throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
+        }
+        if ((reserved && thread.sessionId !== worker) || (expected && thread.sessionId !== expected)) {
+          throw communicationError(409, 'thread-bound', '原主会话绑定已变化，等待核对续办身份');
         }
         if (thread.sessionId === worker || thread.sessionId === coordinator) {
           grantAccess(store, {role: 'agent', repository: subject.repository, threadId: thread.threadId,

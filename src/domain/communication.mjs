@@ -289,6 +289,7 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
     requests,
     lastSequence,
     pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' &&
+      !(event.type === 'message.recorded' && event.actor.role === 'control') &&
       event.type !== 'agent.stopped' && !receivedReports.has(event.sequence)),
   };
 }
@@ -302,7 +303,7 @@ export function requestStage(request, readSequence) {
 
 // 会话 Hook 注入的上下文：读回的用户沟通、仍在待答的请求、当前入口与回传命令。
 // channel 是本事项普通留言和答复的当前入口；workbenchControl 表示全局管控开启，调查审批卡仍在工作台办理。
-export function buildCommunicationContext({ thread, channel, workbenchControl = channel === 'workbench', controlRoot, pending = [], openRequests = [] }) {
+export function buildCommunicationContext({ thread, channel, workbenchControl = channel === 'workbench', controlRoot, pending = [], openRequests = [], includeEventActions = true }) {
   if (!pending.length && !(channel === 'main-agent' && openRequests.length)) return '';
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const prefix = controlRoot ? `npm --prefix ${quote(controlRoot)} run --silent project --` : 'npm run --silent project --';
@@ -313,13 +314,17 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
     `[xieshu:communication:active repo=${thread.repository} thread=${thread.threadId}]`,
     `本会话是事项 \`${communicationSubject(thread)}\` 的任务主 Agent，线程 \`${thread.threadId}\`。协枢取回了下方沟通。实际收到后显式确认；中断后可沿原读点重读。`,
   ];
+  let needsRead = false;
   for (const event of pending) {
     if (event.type === 'message.recorded') {
+      if (event.message.text.length > CONTEXT_EXCERPT || event.message.references?.length) needsRead = true;
       const reply = event.message.draftItem ? `（提议修改事件 #${event.message.replyTo} 的草稿条目 ${event.message.draftItem}）`
         : event.message.replyTo === null ? '' : `（回复事件 #${event.message.replyTo}）`;
       lines.push(`- 事件 #${event.sequence} 用户消息${reply}，来自${ENTRY_LABELS[event.actor.entry] ?? event.actor.principal ?? '登记来源'}：${excerpt(event.message.text)}`);
     } else if (event.type === 'input.resolved') {
-      lines.push(`- 事件 #${event.sequence} 用户答复了请求 \`${event.resolution.requestId}\`（事件 #${event.resolution.requestSequence}）：${excerpt(answerText(event.resolution.answer))}`);
+      const answer = answerText(event.resolution.answer);
+      if (answer.length > CONTEXT_EXCERPT) needsRead = true;
+      lines.push(`- 事件 #${event.sequence} 用户答复了请求 \`${event.resolution.requestId}\`（事件 #${event.resolution.requestSequence}）：${excerpt(answer)}`);
     } else if (event.type === 'input.closed') {
       const { requestId, reason, detail } = event.closure;
       lines.push(`- 事件 #${event.sequence} 请求 \`${requestId}\` 已关闭（${REASON_LABELS[reason] ?? reason}）${detail ? '：' + detail : ''}`);
@@ -331,9 +336,12 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
     } else if (event.type === 'investigation.dispatched') {
       const {decisionId, status, operationKey} = event.investigationDispatch;
       lines.push(`- 事件 #${event.sequence} 调查 \`${decisionId}\` 的派发状态为 \`${status}\`${operationKey ? `（操作键 \`${operationKey}\`）` : ''}。`);
+    } else {
+      needsRead = true;
     }
   }
-  if (pending.some(event => event.type === 'worker.reported')) {
+  if (needsRead) lines.push(`先回读用户沟通：${prefix} communication read ${thread.repository} ${target}`);
+  if (includeEventActions && pending.some(event => event.type === 'worker.reported')) {
     lines.push('',
       `回读报告及产物：${prefix} communication worker-reports ${thread.repository} ${target}`,
       `实际核收并记录处置：${prefix} communication receive-report ${thread.repository} ${target} --sequence <报告序号> --text <核收说明>`,
@@ -342,7 +350,7 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
   }
   // 调查的批准与派发回执带主题和决定 ID：主 Agent 只沿原决定核对，结果回报后记录。
   const investigation = pending.findLast(event => event.investigationApproval || event.investigationDispatch);
-  if (investigation) {
+  if (includeEventActions && investigation) {
     const {topic, decisionId} = investigation.investigationApproval ?? investigation.investigationDispatch;
     lines.push('',
       `核对调查派发（沿原决定与操作键，零重发）：${prefix} clarification status ${thread.repository} ${topic} ${decisionId}`,

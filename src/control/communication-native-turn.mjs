@@ -13,6 +13,7 @@ export function nativeTurnStore(session, env, payload) {
     position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT, turn TEXT NOT NULL UNIQUE,
     signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER, stopped INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS startup_deliveries (agent TEXT, native TEXT, digest TEXT NOT NULL, PRIMARY KEY(agent,native));
   CREATE TABLE IF NOT EXISTS native_prompt_boundaries(turn TEXT PRIMARY KEY, file TEXT NOT NULL, floor INTEGER NOT NULL, fresh INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS native_overlapping_turns(turn TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS native_drive_blocks (
@@ -101,6 +102,13 @@ export function nativeTurnStore(session, env, payload) {
     submitted,
     stopAttempt,
     clearDrive,
+    takeStartupDigest(agent) {
+      if (native) return db.prepare('DELETE FROM startup_deliveries WHERE agent=? AND native=? RETURNING digest')
+        .get(agent, native)?.digest;
+    },
+    rememberStartupDigest(agent, signature) {
+      if (native) db.prepare('INSERT OR REPLACE INTO startup_deliveries VALUES(?,?,?)').run(agent, native, signature);
+    },
     current() {
       if (!native || (payload.turn_id != null && !nativeTurn)) return null;
       if (nativeTurn) {

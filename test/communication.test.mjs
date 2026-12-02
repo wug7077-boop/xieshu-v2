@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Context } from '@temporalio/activity';
+import { issueContinuationActivities } from '../src/control/issue-continuation-activities.mjs';
 import {
   buildCommunicationContext,
   communicationThreadId,
@@ -15,14 +17,14 @@ import {
   requestStage,
 } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { machineCredential } from '../src/control/communication-access.mjs';
+import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const REPO = 'acme/demo';
-const SESSION_A = '11111111-1111-4111-8111-111111111111';
+const SESSION_A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const SESSION_B = '22222222-2222-4222-8222-222222222222';
 const OUTSIDER = '33333333-3333-4333-8333-333333333333';
 const agent = session => ({ role: 'agent', session });
@@ -52,10 +54,12 @@ test('readonly threads tolerate legacy registries and project confirmed independ
   const {service, filename} = await fixture(t);
   const {threadId} = service.bind({repository: REPO, task: 'independent', session: SESSION_A});
   const legacy = new DatabaseSync(filename);
-  legacy.exec('DROP TABLE thread_drive_snapshots');
+  legacy.exec('DROP TABLE thread_drive_snapshots; DROP TABLE communication_delivery_reservations; DROP TABLE communication_grants');
   legacy.close();
   const readOnly = openProjectStore(filename, {readOnly: true});
   t.after(() => readOnly.close());
+  assert.equal(readOnly.hasDeliveryReservation(threadId), false);
+  assert.equal(readOnly.hasOtherAgentScope(SESSION_A, {repository: REPO, threadId}), false);
   const reader = communicationService(readOnly);
   assert.equal(reader.events(threadId).driveState.waiting.kind, 'idle');
   const result = {phase: 'merged', pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)};
@@ -131,6 +135,11 @@ test('launch announcement preserves the existing main session and replays once p
   assert.equal(repeated.duplicate, true);
   assert.equal(repeated.eventId, first.eventId);
   assert.equal(service.binding(threadId).sessionId, SESSION_A);
+  const [launchEvent] = service.view(threadId).events;
+  assert.equal(launchEvent.operationKey, 'issue-start:original-run');
+  const {pending} = projectCommunication([launchEvent]);
+  assert.deepEqual(pending, []);
+  assert.equal(buildCommunicationContext({thread: service.binding(threadId), channel: 'workbench', pending}), '');
   assert.equal(service.view(threadId).events.length, 1);
   assert.equal(service.threads({session: SESSION_A})[0].unread, 0);
   const message = service.message(threadId, {operationKey: 'question', text: '请回报进度'}, workbench());
@@ -142,6 +151,65 @@ test('launch announcement preserves the existing main session and replays once p
   assert.deepEqual([service.view(threadId).channel, service.view(threadId).entry, service.events(threadId, {after: 0}).entry], ['workbench', 'workbench', 'workbench']);
 });
 
+test('a pre-authorized issue keeps its session before a draft creates the thread', async t => {
+  const {service, store, filename} = await fixture(t);
+  const options = {api: 'http://localhost:4330', env: {XIESHU_COMMUNICATION_HOME: path.dirname(filename)}};
+  const request = issue => ({repository: REPO, issue, workflowId: issueTaskId(REPO, issue)});
+  grantAccess(store, {role: 'agent', session: SESSION_A, issue: 7, repository: REPO,
+    threadId: request(7).workflowId, ...options});
+  assert.equal(store.communicationThreadBySession(SESSION_A), null);
+  assert.equal(service.reserveLaunchOwner(request(8), SESSION_A), null);
+  const launch = {repository: REPO, issue: 9, session: OUTSIDER, coordinatorSession: SESSION_A, runId: 'legacy'};
+  assert.equal(service.bindLaunchedIssue(launch, options).sessionId, OUTSIDER);
+  assert.equal(service.reserveLaunchOwner(request(7), SESSION_A), SESSION_A);
+  assert.equal(service.bindLaunchedIssue({...launch, issue: 7, runId: 'original'}, options).sessionId, SESSION_A);
+  assert.equal(service.bindLaunchedIssue({...launch, issue: 8, session: SESSION_B}, options).sessionId, SESSION_B);
+});
+
+test('legacy launch uses the same pre-authorized session across repository case variants', async t => {
+  const {store, filename} = await fixture(t);
+  const repository = 'Acme/Demo';
+  const issue = 7;
+  const workflowId = issueTaskId(repository, issue);
+  const intakeId = workflowId + '-intake';
+  const runId = 'legacy-run';
+  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(filename)};
+  const starter = {sessionId: SESSION_A, workspaceIdentity: 'starter-workspace'};
+  const request = {repository, issue, workflowId, bindTaskConversation: true, startupContinuation: {starter}};
+  store.putOperation(repository, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'reserved'});
+  grantAccess(store, {role: 'agent', session: SESSION_A, issue, repository: REPO, threadId: workflowId,
+    api: 'http://127.0.0.1:4330', env});
+  assert.equal(store.hasOtherAgentScope(SESSION_A, {repository, threadId: workflowId}), false);
+  assert.equal(store.hasDeliveryReservation(workflowId), false);
+  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId: intakeId, runId}}}));
+  const orca = {locate: async () => ({state: 'busy', workspaceIdentity: starter.workspaceIdentity})};
+  const activities = issueContinuationActivities({request, runId, filename, env, orca});
+  const result = await activities.attachIssueConversation({workflowId, sessionId: SESSION_B});
+  assert.equal(result.registration.sessionId, SESSION_A);
+  assert.equal(store.communicationThread(workflowId).sessionId, SESSION_A);
+  assert.equal(machineCredential('agent', SESSION_B, env), null);
+});
+
+test('a delivery reservation denies early bindings, drafts and credentials and pins the launched worker', async t => {
+  const {service, store, filename} = await fixture(t);
+  const options = {api: 'http://localhost:4330', env: {XIESHU_COMMUNICATION_HOME: path.dirname(filename)}};
+  const subject = {repository: REPO, issue: 7};
+  const workflowId = issueTaskId(REPO, 7);
+  assert.equal(service.reserveLaunchOwner({...subject, workflowId}), null);
+  assert.throws(() => service.bind({...subject, session: SESSION_A}), {code: 'thread-bound'});
+  assert.throws(() => service.submitDraft({...subject, operationKey: 'draft', expectedVersion: null,
+    draft: {title: '原草稿', goal: '发布服务'}}, agent(SESSION_A)), {code: 'thread-bound'});
+  assert.throws(() => grantAccess(store, {...options, role: 'agent', ...subject, threadId: workflowId,
+    session: SESSION_A}), {code: 'scope-denied'});
+  assert.equal(machineCredential('agent', SESSION_A, options.env), null);
+  const launch = {...subject, session: SESSION_B, runId: 'delivery', coordinatorSession: SESSION_A};
+  assert.equal(service.bindLaunchedIssue(launch, options).sessionId, SESSION_B);
+  assert.ok(machineCredential('agent', SESSION_B, options.env));
+  assert.equal(service.bindLaunchedIssue(launch, options).duplicate, true);
+  assert.throws(() => service.bindLaunchedIssue({...launch, session: OUTSIDER}, options), {code: 'thread-bound'});
+  assert.equal(service.reserveLaunchOwner({...subject, workflowId}, SESSION_A), null);
+});
+
 test('ordinary launch grants the original coordinator and keeps its one-issue scope', async t => {
   const { service, filename } = await fixture(t);
   const env = {XIESHU_COMMUNICATION_HOME: path.dirname(filename)};
@@ -151,10 +219,14 @@ test('ordinary launch grants the original coordinator and keeps its one-issue sc
   assert.equal(first.sessionId, SESSION_A);
   assert.ok(machineCredential('agent', SESSION_A, env));
   assert.equal(machineCredential('agent', SESSION_B, env), null);
-  const repeated = service.bindLaunchedIssue(launch, options);
+  const repeated = service.bindLaunchedIssue({...launch, expectedSession: SESSION_A.toUpperCase()}, options);
   assert.equal(repeated.eventId, first.eventId);
   assert.equal(repeated.duplicate, true);
-  const second = service.bindLaunchedIssue({...launch, issue: 8, runId: 'second'}, options);
+  const next = {...launch, issue: 8, runId: 'second'};
+  assert.throws(() => service.bindLaunchedIssue({...next, expectedSession: SESSION_A}, options), {code: 'thread-bound'});
+  assert.throws(() => service.binding(issueTaskId(REPO, 8)), {code: 'thread-not-found'});
+  assert.equal(machineCredential('agent', SESSION_B, env), null);
+  const second = service.bindLaunchedIssue(next, options);
   assert.equal(second.sessionId, SESSION_B);
   assert.equal(service.binding(issueTaskId(REPO, 7)).sessionId, SESSION_A);
 });
@@ -521,16 +593,16 @@ test('the session context lists what was read back, the open requests and the en
     pending: [{ sequence: 2, type: 'message.recorded', actor: user('main-agent'), message: { text: 'x'.repeat(2100), replyTo: 1 } }], openRequests: [] });
   assert.match(taskThread, /acme\/demo 任务 retry/);
   assert.match(taskThread, /用户消息（回复事件 #1），来自主 Agent 会话：x{2000}…（全文见 communication show）/);
-  const closed = buildCommunicationContext({ thread, channel: 'workbench', pending: [{ sequence: 2, type: 'input.closed', actor: { role: 'control' },
-    closure: { requestId: 'req-9', reason: 'target-invalid', replacement: null, detail: '已失效' } }], openRequests: [] });
+  const closed = buildCommunicationContext({ thread, channel: 'workbench', pending: projectCommunication([{ sequence: 2, type: 'input.closed', actor: { role: 'control' },
+    closure: { requestId: 'req-9', reason: 'target-invalid', replacement: null, detail: '已失效', requestSequence: 1 } }]).pending, openRequests: [] });
   assert.match(closed, /- 事件 #2 请求 `req-9` 已关闭（固定的正式记录已失效）：已失效/);
   // 调查回执沿原决定提示主 Agent：不重复批准或派发，沿原决定核对并记录结果。
-  const investigation = buildCommunicationContext({ thread, channel: 'workbench', controlRoot: '/opt/control', readSequence: 5, openRequests: [], pending: [
+  const investigation = buildCommunicationContext({ thread, channel: 'workbench', controlRoot: '/opt/control', readSequence: 5, openRequests: [], pending: projectCommunication([
     { sequence: 2, type: 'investigation.approved', actor: user('workbench'),
       investigationApproval: { decisionId: 'inv-1', previewSequence: 1, topic: 'retry' } },
     { sequence: 3, type: 'investigation.dispatched', actor: { role: 'control' },
       investigationDispatch: { decisionId: 'inv-1', topic: 'retry', status: 'pending-reconciliation', operationKey: 'investigation-op-1' } },
-  ] });
+  ]).pending });
   assert.match(investigation, /- 事件 #2 工作台批准了调查 `inv-1`（审批卡 #1）。控制端沿原决定接续派发，不要再次批准或派发。/);
   assert.match(investigation, /- 事件 #3 调查 `inv-1` 的派发状态为 `pending-reconciliation`（操作键 `investigation-op-1`）。/);
   assert.match(investigation, /核对调查派发（沿原决定与操作键，零重发）：npm --prefix '\/opt\/control' run --silent project -- clarification status acme\/demo retry inv-1/);
