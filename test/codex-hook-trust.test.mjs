@@ -59,4 +59,14 @@ test('observed Codex 0.172.0 command fingerprints match exactly one handler and 
     assert.equal(codexHookTrust(readback, { ...position, groupIndex: 1 }), 'untrusted');
     assert.equal(codexHookTrust(readback, { ...position, handler: { ...handler, command: 'echo changed' } }), 'modified');
   }
+  // 隔离 CODEX_HOME 的 hooks/list 实测：PreToolUse 的身份包含 matcher 原值。
+  const handler = { type: 'command', command: ": xieshu-pretool-guard-hook; printf '{}\\n'", timeout: 10 };
+  const matcher = 'Bash|apply_patch';
+  const position = { filename, event: 'PreToolUse', group: { matcher, hooks: [handler] },
+    handler, groupIndex: 0, handlerIndex: 0 };
+  const readback = { state: { [`${filename}:pre_tool_use:0:0`]:
+    { trusted_hash: 'sha256:9fb3722b6c8d169ce7d7cc7e3f8c8e636c513cb44d4bfef8ffc7928b60dac3ca' } } };
+  assert.equal(codexHookTrust(readback, position), 'trusted');
+  assert.equal(codexHookTrust(readback, {...position, group: {matcher: '*', hooks: [handler]}}), 'modified');
+  assert.equal(codexHookTrust(readback, {...position, group: {hooks: [handler]}}), 'modified');
 });

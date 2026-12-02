@@ -60,10 +60,10 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
   assert.equal(readFileSync(unrelatedFile, 'utf8'), 'private notes');
 });
 
-test('hook launcher execs only its three packaged scripts, preserving PID, stdin, arguments and registry across releases', t => {
+test('hook launcher execs only its four packaged scripts, preserving PID, stdin, arguments and registry across releases', t => {
   const options = fixture(t);
   const launcher = hookLauncherPath(options.home);
-  const names = ['clarification', 'stop-guard', 'communication'];
+  const names = ['clarification', 'stop-guard', 'communication', 'pretool-guard'];
   const args = ['--agent', 'codex', '--scope', 'user', "literal ' argument", ''];
   const input = '{"cwd":"/work tree"}';
   const env = {HOME: options.home, PATH: '', XIESHU_PROJECT_STATE: 'inherited'};
