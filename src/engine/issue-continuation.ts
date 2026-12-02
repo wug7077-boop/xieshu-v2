@@ -236,8 +236,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
     }
   }
 
-  async function settleTerminalCandidate({ phase, sha, pr, reportId }: Pick<Delivery, 'phase' | 'sha' | 'pr' | 'reportId'>) {
-    const delivery: Delivery = { state: 'ended', phase, sha, pr, reportId, runId: childRunId };
+  async function settleTerminalCandidate(delivery: Delivery) {
     const pending = await exclusive(() => {
       if (!scope || mode === 'closed') return [];
       const eligible: Item[] = continuationItems(scope.plan, { delivery });
@@ -255,5 +254,9 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
   }
 
   return { run, status, settleTerminalCandidate, enrolled: () => Boolean(scope),
-    end() { ended = true; invalidateWatch(); } };
+    end(terminalDelivery?: Delivery) {
+      if (terminalDelivery) facts = { ...facts, delivery: terminalDelivery };
+      ended = true;
+      invalidateWatch();
+    } };
 }
