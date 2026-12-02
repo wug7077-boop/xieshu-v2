@@ -152,6 +152,7 @@ export function injectionPanel({ request, add, badge, onChange }) {
         : changes[item.change] ?? item.change);
       if (item.key) add(description, 'code', item.key, 'check-meta');
       if (item.path) add(description, 'code', item.path, 'check-meta');
+      if (item.runtimePath) add(description, 'p', 'Codex 加载路径 · ' + item.runtimePath, 'check-meta');
       if (item.conflictPath && item.conflictPath !== item.path)
         add(description, 'code', item.conflictPath, 'check-meta');
       if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);

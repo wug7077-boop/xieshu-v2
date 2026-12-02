@@ -31,7 +31,7 @@ async function locate(program) {
   throw new Error('宿主 PATH 上找不到 ' + program);
 }
 
-async function fixture(t) {
+async function fixture(t, {linkedSource = false} = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-injection-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const home = path.join(directory, 'home');
@@ -55,7 +55,7 @@ async function fixture(t) {
   await git(main, 'worktree', 'add', '--quiet', '-b', 'xieshu/' + taskId, target);
   const tree = {id: 'tree', repoId: 'source', projectId: 'github:' + repository, path: target,
     identity: {key: 'wt2:injection'}, branch: 'refs/heads/xieshu/' + taskId, linkedIssue: issue};
-  const repo = {id: 'source', kind: 'git', path: main,
+  const repo = {id: 'source', kind: 'git', path: linkedSource ? target : main,
     gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}};
   const call = args => {
     if (args[0] === 'repo' && args[1] === 'list') return {repos: [repo]};
@@ -204,6 +204,17 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(await readFile(userConflict, 'utf8'), 'user skill');
 });
 
+const promptEventKey = 'user_prompt_submit';
+
+async function codexPromptApproval(file, groupIndex = 0) {
+  const {hooks} = JSON.parse(await readFile(file, 'utf8'));
+  const {command, timeout, type} = hooks.UserPromptSubmit[groupIndex].hooks[0];
+  const fingerprint = createHash('sha256').update(JSON.stringify({
+    event_name: promptEventKey, hooks: [{async: false, command, timeout, type}],
+  })).digest('hex');
+  return `[hooks.state."${file}:${promptEventKey}:${groupIndex}:0"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
+}
+
 test('injection reports repository Hook trust independently of the user Hook and the install plan', async t => {
   const f = await fixture(t);
   await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
@@ -211,20 +222,12 @@ test('injection reports repository Hook trust independently of the user Hook and
   const repoHooks = path.join(f.main, '.codex/hooks.json');
   const userHooks = path.join(f.home, '.codex/hooks.json');
   const config = path.join(f.home, '.codex/config.toml');
-  const eventKey = 'user_prompt_submit';
   const repoId = 'clarification-hook-codex';
   const userId = 'user-' + repoId;
-  async function approval(file) {
-    const {hooks} = JSON.parse(await readFile(file, 'utf8'));
-    const {command, timeout, type} = hooks.UserPromptSubmit[0].hooks[0];
-    return 'sha256:' + createHash('sha256').update(JSON.stringify({
-      event_name: eventKey, hooks: [{async: false, command, timeout, type}],
-    })).digest('hex');
-  }
   const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
-  const userTrust = `[hooks.state."${userHooks}:${eventKey}:0:0"]\ntrusted_hash = "${await approval(userHooks)}"\n`;
-  const repoEntry = `[hooks.state."${repoHooks}:${eventKey}:0:0"]\n`;
-  const repoTrust = `trusted_hash = "${await approval(repoHooks)}"\n`;
+  const userTrust = await codexPromptApproval(userHooks);
+  const repoTrust = await codexPromptApproval(repoHooks);
+  const repoEntry = `[hooks.state."${repoHooks}:${promptEventKey}:0:0"]\n`;
   await writeFile(config, workspace + userTrust);
   assert.equal(item(await f.injection('status'), repoId).status, 'missing');
   const first = await f.injection('plan');
@@ -242,11 +245,11 @@ test('injection reports repository Hook trust independently of the user Hook and
   }
 
   for (const [toml, status, runtimeStatus] of [
-    [workspace + userTrust + repoEntry + repoTrust, 'pass', 'trusted'],
+    [workspace + userTrust + repoTrust, 'pass', 'trusted'],
     [workspace + userTrust + repoEntry + 'trusted_hash = "old"\n', 'drifted', 'modified'],
-    [workspace + userTrust + repoEntry + repoTrust + 'enabled = false\n', 'disabled', 'disabled'],
-    [userTrust + repoEntry + repoTrust, 'unknown', 'unknown'],
-    [workspace.replace('"trusted"', '"untrusted"') + userTrust + repoEntry + repoTrust, 'missing', 'untrusted'],
+    [workspace + userTrust + repoTrust + 'enabled = false\n', 'disabled', 'disabled'],
+    [userTrust + repoTrust, 'unknown', 'unknown'],
+    [workspace.replace('"trusted"', '"untrusted"') + userTrust + repoTrust, 'missing', 'untrusted'],
     ['[malformed\n', 'unknown', 'unknown'],
   ]) {
     await writeFile(config, toml);
@@ -257,6 +260,45 @@ test('injection reports repository Hook trust independently of the user Hook and
     assert.equal(report.planId, first.planId);
     assert.equal(await readFile(config, 'utf8'), toml);
   }
+});
+
+test('Codex health uses the main checkout definition when the registered source is a linked worktree', async t => {
+  const f = await fixture(t, {linkedSource: true});
+  for (const cwd of [f.main, f.target]) {
+    await manageClarificationHooks('install', cwd, {statePath: f.filename, env: f.env});
+  }
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  const linkedHooks = path.join(f.target, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  await mkdir(path.dirname(config));
+  const main = JSON.parse(await readFile(mainHooks, 'utf8'));
+  main.hooks.UserPromptSubmit.unshift({hooks: [{type: 'command', command: 'echo other'}]});
+  await writeFile(mainHooks, JSON.stringify(main));
+  const mainTrust = await codexPromptApproval(mainHooks, 1);
+  const linkedTrust = await codexPromptApproval(linkedHooks);
+  const workspace = root => `[projects."${root}"]\ntrust_level = "trusted"\n`;
+
+  await writeFile(config, workspace(f.main) + mainTrust);
+  const first = await f.injection('plan');
+  const row = item(first, 'clarification-hook-codex');
+  assert.equal(row.status, 'pass');
+  assert.equal(row.runtimeStatus, 'trusted');
+  assert.equal(row.path, linkedHooks);
+  assert.equal(row.runtimePath, mainHooks);
+
+  await writeFile(config, workspace(f.target) + linkedTrust);
+  const second = await f.injection('plan');
+  const untrusted = item(second, 'clarification-hook-codex');
+  assert.equal(untrusted.status, 'missing');
+  assert.equal(untrusted.runtimeStatus, 'untrusted');
+  assert.equal(untrusted.configurationStatus, 'pass');
+  assert.equal(second.planId, first.planId);
+
+  await writeFile(mainHooks, '{}');
+  const missing = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(missing.status, 'unknown');
+  assert.equal(missing.configurationStatus, 'pass');
+  assert.equal(missing.runtimePath, mainHooks);
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

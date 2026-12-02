@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
-import { codexHookTrust, codexRepoHookSource } from './codex-hook-trust.mjs';
+import { codexHookTrust, codexRepoHookRoot, codexRepoHookSource, codexWorkspaceTrust } from './codex-hook-trust.mjs';
 
 const repoConfigPaths = {
   claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
@@ -115,6 +115,38 @@ function nextConfig(config, entries, definition, handler) {
   return updated;
 }
 
+function matchesHookConfiguration(entries, commands, {user, definition}) {
+  const [handler] = entries.managed;
+  return entries.managed.length === 1 && handler.type === 'command' && commands.includes(handler.command) &&
+    handler.enabled !== false && (!user || handler.timeout === (definition.timeout ?? 10)) &&
+    (!entries.matcher || entries.positions[0]?.group.matcher === entries.matcher);
+}
+
+function repositoryCodexTrust(target, entries, commands, options) {
+  const {definition, trustConfig} = options;
+  let filename;
+  try {
+    const root = codexRepoHookRoot(target);
+    if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
+    filename = path.join(root, repoConfigPaths.codex);
+    const loaded = root === target ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
+    if (loaded.disabled || (loaded.managed.length === 1 && loaded.managed[0].enabled === false)) {
+      return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
+    }
+    if (!matchesHookConfiguration(loaded, commands, options)) {
+      return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
+    }
+    const status = codexHookTrust(trustConfig, {filename, event: definition.event, ...loaded.positions[0]});
+    if (status !== 'trusted') return {filename, status};
+    const trust = codexWorkspaceTrust(trustConfig, target, root);
+    if (trust === 'trusted') return {filename, status};
+    if (trust === 'untrusted') return {filename, status: 'untrusted', reason: '工作区未获信任'};
+    return {filename, status: 'unknown', reason: '工作区信任未核实'};
+  } catch {
+    return {filename, status: 'unknown', reason: '项目配置来源或内容未核实'};
+  }
+}
+
 function readAgent(action, target, agent, options) {
   const { user, portable, definition, controlRoot, env } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
@@ -127,7 +159,7 @@ function readAgent(action, target, agent, options) {
   try {
     const current = readConfig(configRoot, configPath);
     const entries = hookEntries(current.config, agent, definition);
-    if (agent === 'codex' && options.trustConfig !== undefined) {
+    if (user && agent === 'codex' && options.trustConfig !== undefined) {
       row.trust = entries.positions.map(position => ({
         groupIndex: position.groupIndex, handlerIndex: position.handlerIndex,
         status: codexHookTrust(options.trustConfig, {filename: configPath, event, ...position}),
@@ -148,13 +180,13 @@ function readAgent(action, target, agent, options) {
       Object.assign(row, { status: 'disabled', reason: 'Hook 配置已禁用' });
     } else if (!row.installed) {
       Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
-    } else if (entries.managed.length !== 1 || entries.managed[0].type !== 'command' ||
-        !commands.includes(entries.managed[0].command) || entries.managed[0].enabled === false ||
-        (user && entries.managed[0].timeout !== (definition.timeout ?? 10)) ||
-        (entries.matcher && entries.positions[0]?.group.matcher !== entries.matcher)) {
+    } else if (!matchesHookConfiguration(entries, commands, options)) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
       Object.assign(row, { status: 'pass', reason: '协枢 Hook 配置已就绪' });
+      if (!user && agent === 'codex' && options.trustConfig !== undefined) {
+        row.runtimeTrust = repositoryCodexTrust(target, entries, commands, options);
+      }
     }
     if (action === 'uninstall' && row.installed) {
       Object.assign(row, { change: 'remove', reason: '移除协枢 Hook' });

@@ -115,7 +115,7 @@ function codexTrustItem(records, configPath) {
     reason, {path: configPath, repair, records}), 'skip', '授权由 Codex 用户办理');
 }
 
-function sessionHookHealth(agent, hook, target, {user, trustConfig}) {
+function sessionHookHealth(agent, hook, user) {
   if (hook.status !== 'pass') return;
   const configurationStatus = hook.status;
   if (agent !== 'codex') return {
@@ -124,18 +124,13 @@ function sessionHookHealth(agent, hook, target, {user, trustConfig}) {
     repair: '在实际 Agent 会话中核对 Hook 是否已加载',
   };
 
-  let runtimeStatus = hook.trust?.[0]?.status ?? 'unknown';
-  let trustReason = codexTrustDescription[runtimeStatus];
-  if (!user && runtimeStatus === 'trusted') {
-    const workspaceTrust = trustConfig?.projects[target]?.trust_level;
-    if (workspaceTrust !== 'trusted') {
-      runtimeStatus = workspaceTrust === 'untrusted' ? 'untrusted' : 'unknown';
-      trustReason = workspaceTrust === 'untrusted' ? '工作区未获信任' : '工作区信任未核实';
-    }
-  }
+  const trust = user ? hook.trust?.[0] : hook.runtimeTrust;
+  const runtimeStatus = trust?.status ?? 'unknown';
+  const trustReason = trust?.reason ?? codexTrustDescription[runtimeStatus];
   return {
     configurationStatus, runtimeStatus, status: codexTrustStatus[runtimeStatus],
     reason: '协枢 Hook 已配置，Codex ' + trustReason,
+    ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
     ...(runtimeStatus !== 'trusted' && {
       repair: user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
       ...(user && {advisory: true}), // The shared authorization row already contributes a warning.
@@ -161,7 +156,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
     const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];
-    for (const {agents, mode: hookMode, target} of reports) {
+    for (const {agents, mode: hookMode} of reports) {
       for (const [agent, hook] of Object.entries(agents)) {
         const suffix = type === communicationHooks ? '-' + hook.event.toLowerCase() : '';
         const id = (user ? 'user-' : '') + type.id + '-' + agent + suffix;
@@ -188,7 +183,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
         };
         results.push({
           ...planned(item, change, reason ?? hook.reason, apply),
-          health: sessionHookHealth(agent, hook, target, options),
+          health: sessionHookHealth(agent, hook, user),
         });
       }
     }
