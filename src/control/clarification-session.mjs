@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { clarificationTree } from '../agents/clarification-worktree.mjs';
 import { createClarificationDraft, DEFAULT_GRILLING_GUIDE, extractOpenQuestions, formatClarificationDraft } from '../domain/clarification-draft.mjs';
-import { draftPath, readTopicFile, textVersion, writeTopicFile } from './clarification-files.mjs';
+import { commitTopicFile, draftPath, readTopicFile, textVersion, writeTopicFile } from './clarification-files.mjs';
 import { isRequirementClarificationEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 import { clarificationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 
@@ -110,6 +110,8 @@ export async function saveClarification(ctx, input) {
       throw new Error('草稿已变化，请重新 open 并合并改动');
     }
     if (diskVersion !== version) writeTopicFile(current.tree.path, relative, markdown);
+    // 写盘后单独提交这一份草稿；磁盘内容与 HEAD 相同（含重入）时不再提交。
+    commitTopicFile(current.tree.path, relative, '保存澄清草稿 ' + relative);
     // A failed acknowledgement can leave the exact intended file on disk before the DB commit.
     if (current.version !== version || diskVersion !== version || !isDeepStrictEqual(current.draft, draft)) {
       ctx.store.putClarificationTopic({...current, draft, version, epoch: current.epoch + 1,
