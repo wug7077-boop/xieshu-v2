@@ -421,6 +421,27 @@ try {
   rejected.session.state = 'busy';
   await waitFor(rejected, '拒绝前仍在等待原候选', current =>
     current.session?.state === 'busy' && current.items.some(item => item.id.endsWith(':pending')));
+  // Let the independent 4330 poller deliver the answer before resuming the
+  // original Temporal Run. Both producers should observe the same native receipt.
+  await mode(rejected, 'paused');
+  await finalize(rejected, 82);
+  const prompt = await openRequest(rejected, 'staggered-question', '继续');
+  await answer(rejected, prompt, 'staggered-answer', '继续');
+  rejected.session.state = 'idle';
+  await gateway.poll();
+  const sentToRejected = () => sends.filter(send => send.sessionId === rejected.session.id);
+  assert.equal(sentToRejected().length, 1);
+  await mode(rejected, 'active');
+  const replyId = 'reply:' + prompt.request.requestId;
+  const resumedReply = await until('原 Run 续办复用较早送达的答复通知', async () => {
+    await gateway.poll();
+    const current = await state(rejected);
+    return current.wakes.some(wake => wake.itemIds.includes(replyId) && wake.status === 'delivered') && current;
+  });
+  assert.equal(sentToRejected().length, 1);
+  assert.equal(resumedReply.wakes.at(-1).messageId, sentToRejected()[0].messageId);
+  rejected.session.state = 'busy';
+  await settlement(rejected, resumedReply.items.find(item => item.id === replyId));
   reported = true;
   const terminal = await rejectedChild.result({ followRuns: false });
   assert.equal(terminal.phase, 'reconciliation-required');
@@ -431,7 +452,7 @@ try {
   const draining = await waitFor(rejected, '终点候选进入原续办待办', current =>
     current.mode === 'closed' || current.items.some(item => item.id === terminalItemId && item.evidence.phase === terminal.phase));
   assert.equal(draining.mode, 'active', '原登记 Run 必须等终点候选办结后再关闭');
-  assert.deepEqual(draining.wakes, []);
+  assert.deepEqual(draining.wakes.map(wake => wake.status), ['settled']);
   assert.equal(draining.delivery.state, 'ended');
   const terminalItem = draining.items.find(item => item.id === terminalItemId);
   assert.equal(terminalItem.evidence.runId, rejectedChildId);
@@ -444,18 +465,18 @@ try {
   const awakened = await until('交付结束后经 4330 网关办理原唤醒', async () => {
     await gateway.poll();
     const current = await state(rejected);
-    return current.wakes.some(item => item.status === 'delivered') && current;
+    return current.wakes.some(item => item.itemIds.includes(terminalItemId) && item.status === 'delivered') && current;
   });
-  assert.equal(gateway.get(rejected.id, awakened.wakes[0].id).status, 'delivered');
-  assert.deepEqual(awakened.wakes[0].itemIds, [terminalItemId]);
-  assert.equal(sends.filter(send => send.sessionId === rejected.session.id).length, 1);
+  assert.equal(gateway.get(rejected.id, awakened.wakes.at(-1).id).status, 'delivered');
+  assert.deepEqual(awakened.wakes.at(-1).itemIds, [terminalItemId]);
+  assert.equal(sentToRejected().length, 2);
   const acknowledged = await settlement(rejected, terminalItem, {
     outcome: 'blocked', text: '已在原 Run 核对 ' + first + '，推送前基线门禁拒绝，PR 未创建。', expectClosure: true,
   });
   const final = (await rejected.registration.handle.result({ followRuns: false })).continuation;
   assert.equal(final.mode, 'closed');
   assert.deepEqual(final.items.find(item => item.id === terminalItemId).result, acknowledged);
-  assert.equal(final.wakes.length, 1);
+  assert.equal(final.wakes.length, 2);
   summary.rejectedCandidate = reduceStatus(final);
 
   summary.counts = { wakes: sends.length, mergeWrites: writes.length, unexpectedWrites: 0 };

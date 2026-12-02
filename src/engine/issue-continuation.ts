@@ -101,10 +101,18 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
     if (wake === entry) wake = undefined;
   }
 
+  function taken(id: string) {
+    const item = items.get(id);
+    return item?.claim || item?.result || item?.invalid;
+  }
+
   function reconcileConsumption() {
     for (const entry of wakes) {
       if (entry.status === 'settled' || entry.status === 'superseded') continue;
-      if (entry.itemIds.some(id => items.get(id)?.claim || items.get(id)?.result)) releaseWake(entry, 'settled');
+      const consumed = patched('continuation-wake-consumption-v1')
+        ? entry.itemIds.every(taken)
+        : entry.itemIds.some(id => items.get(id)?.claim || items.get(id)?.result);
+      if (consumed) releaseWake(entry, 'settled');
     }
   }
 
@@ -139,13 +147,10 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
       Object.assign(wake, { status: 'delivered', messageId: current.mail.messageId, deliveredAt: (gatewayEnabled() && current.mail.deliveredAt) || wake.deliveredAt || timestamp(), reason: undefined });
       if (current.mail.observed) wake.observedAt ??= timestamp();
     }
-    const taken = wake.itemIds.every(id => {
-      const item = items.get(id);
-      return item?.claim || item?.result || item?.invalid;
-    });
+    const allTaken = wake.itemIds.every(taken);
     if (gatewayEnabled()) {
       if (current.mail?.missing && wake.status === 'uncertain') wake.status = 'deferred';
-      const consumed = current.mail?.status === 'settled' || wake.status === 'settled' || taken;
+      const consumed = current.mail?.status === 'settled' || wake.status === 'settled' || allTaken;
       const replaced = current.mail?.status === 'superseded' || wake.status === 'superseded';
       const expired = current.mail?.status === 'claim-overdue' || wake.status === 'claim-overdue' ||
         (wake.status === 'delivered' && wake.deliveredAt && Date.parse(timestamp()) - Date.parse(wake.deliveredAt) >=
@@ -164,7 +169,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
         }
       }
     }
-    if (wake.status === 'delivered' && wake.observedAt && current.session?.state === 'idle' && taken) {
+    if (wake.status === 'delivered' && wake.observedAt && current.session?.state === 'idle' && allTaken) {
       Object.assign(wake, { status: 'settled', settledAt: timestamp() });
       wake = undefined;
     } else if (wake.status === 'deferred' && !wake.itemIds.some(id => ready(items.get(id)))) {

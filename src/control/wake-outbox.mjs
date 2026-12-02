@@ -11,10 +11,30 @@ export function enqueueWake(store, thread, request) {
   return row;
 }
 
+// A retry can still reference superseded rows. Claims always apply to the
+// original source so later retries reconstruct the same outstanding work.
+export function wakeSources(store, rows) {
+  const sources = new Map();
+  for (const row of rows) {
+    if (row.sources) {
+      for (const key of row.sources) {
+        const source = store.wakeOutbox(row.threadId, key);
+        if (source && source.status !== 'settled') sources.set(key, source);
+      }
+    } else sources.set(row.operationKey, row);
+  }
+  return [...sources.values()];
+}
+
 export function settleWakeItems(store, threadId, itemIds) {
   const ids = new Set(itemIds);
-  for (const row of store.pendingWakeOutbox(threadId)) {
-    if (row.itemIds.some(id => ids.has(id))) store.putWakeOutbox({...row, status: 'settled', reason: 'claimed'});
+  for (const row of wakeSources(store, store.pendingWakeOutbox(threadId))) {
+    const pending = row.pendingItemIds ?? row.itemIds;
+    if (!pending.some(id => ids.has(id))) continue;
+    // Event IDs can be aliases of a single fact. Continuation items are
+    // individually claimable, and the submitted itemIds are the retry identity.
+    const remaining = row.kind === 'continuation' ? pending.filter(id => !ids.has(id)) : [];
+    store.putWakeOutbox(remaining.length ? {...row, pendingItemIds: remaining} : {...row, status: 'settled', reason: 'claimed'});
   }
 }
 
@@ -23,7 +43,10 @@ export function wakeForEvent(store, thread, event) {
   const {sequence, type, actor} = event;
   if (actor.role === 'agent' && actor.session === thread.sessionId && ['message.recorded','draft.submitted'].includes(type)) {
     const replyTo = (event.message ?? event.draft)?.replyTo;
-    for (const row of store.pendingWakeOutbox(thread.threadId)) {
+    for (const row of wakeSources(store, store.pendingWakeOutbox(thread.threadId))) {
+      // A business reply after a partial claim can complete the claimed item
+      // while other items from the same notice still need individual claims.
+      if (row.pendingItemIds) continue;
       if ((replyTo && row.sequence === replyTo) || (row.attempt && !replyTo)) {
         store.putWakeOutbox({...row, status: 'settled', reason: 'replied'});
       }

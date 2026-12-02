@@ -25,6 +25,7 @@ import { investigationCards, investigationReferable } from './investigation-even
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess } from './communication-access.mjs';
+import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive } from './communication-drive.mjs';
 
 // 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
@@ -383,11 +384,12 @@ export function communicationService(store, { now = () => new Date().toISOString
       const thread = threadFor(threadId);
       readAs(thread, actor);
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
+      const alerts = wakeAlertProjections(store, threadId, events);
       // channel 是全局管控（调查审批卡按它启用）；entry 是本事项普通留言和答复的当前入口。
       return { thread: { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
         entry: communicationEntry(thread, channel(), events),
         events: events.map(event => event.type === 'claim-overdue'
-          ? {...publicEvent(event), wakeStatus: store.wakeOutbox(threadId, event.alert.wakeKey)?.status}
+          ? {...publicEvent(event), ...alerts.get(event.alert.wakeKey)}
           : publicEvent(event)), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
         driveState, agentStopped,
@@ -495,7 +497,7 @@ export function communicationService(store, { now = () => new Date().toISOString
           if (!assignments.length) continue;
           const active = new Set(assignments.map(item => item.operationId));
           for (const event of store.communicationEvents(thread.threadId)) {
-            if (['done', 'stuck'].includes(event.report?.state)) active.delete(event.report.delegationId);
+            if (event.report?.state === 'done') active.delete(event.report.delegationId);
           }
           if (active.size) await collectReports(thread, {}, active);
         }

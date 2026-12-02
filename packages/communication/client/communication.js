@@ -310,7 +310,7 @@ function renderWakeAlert(item, event) {
   const threadId = thread.threadId;
   const target = thread.issue == null ? '--task ' + thread.task : '--issue ' + thread.issue;
   const list = element('ul', 'options');
-  list.append(...itemIds.map(id => element('li', '', id)));
+  list.append(...(event.pendingItemIds ?? itemIds).map(id => element('li', '', id)));
   item.classList.add('wake-overdue');
   item.append(element('h3', 'delivery-title', '唤醒已送达，主会话认领超时'),
     element('p', 'text', '送达时间 · ' + timeOf(deliveredAt)), list,
@@ -492,7 +492,7 @@ function renderThread() {
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, thread.mergedDelivery, service?.channel, service?.entry,
-    events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus]),
+    events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus, event.pendingItemIds]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
   rendered = signature;

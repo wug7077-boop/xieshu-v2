@@ -635,7 +635,7 @@ test('被拒绝的批准显示控制端给出的原因，失效的预览、管�
 test('认领超时卡展示送达时间、待办和交接命令，手动重发沿原告警幂等', async () => {
   const summary = thread({lastSequence: 2, openRequests: 0});
   const events = [{eventId: 'alert-id', sequence: 2, type: 'claim-overdue', actor: {role: 'control'}, at: AT,
-    alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1']}}];
+    alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1','user-message:2']}}];
   const posts = [];
   const page = await openPage([
     service(() => ({channel: 'workbench'})), listing(summary),
@@ -643,9 +643,14 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
       channel: 'workbench', investigations: []}})],
     [new RegExp(`^api/threads/${THREAD}/re-nudge$`), body => { posts.push(body); return {body: {status: 'deferred'}}; }],
   ], {search: `?thread=${THREAD}`});
-  const card = page.node('timeline').querySelector('.wake-overdue');
-  assert.match(card.textContent, /认领超时.*送达时间.*user-message:1.*communication read.*手动重发一次/);
-  const submit = card.querySelector('button');
+  const card = () => page.node('timeline').querySelector('.wake-overdue');
+  assert.match(card().textContent, /认领超时.*送达时间.*user-message:1.*user-message:2.*communication read.*手动重发一次/);
+  events[0].wakeStatus = 'claim-overdue';
+  events[0].pendingItemIds = ['user-message:2'];
+  await page.tick();
+  assert.doesNotMatch(card().textContent, /user-message:1|已接手/);
+  assert.match(card().textContent, /user-message:2.*手动重发一次/);
+  const submit = card().querySelector('button');
   await submit.fire('click');
   await submit.fire('click');
   assert.deepEqual(posts, [{operationKey: 're-nudge-alert-id', wakeKey: 'wake-1'}]);

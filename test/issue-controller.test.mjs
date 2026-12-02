@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { machineCredential } from '../src/control/communication-access.mjs';
 import { issueControllerStarter } from '../src/control/issue-controller.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -43,6 +44,7 @@ function fixture(t) {
   };
   delete env.XIESHU_STATE_DIR;
   delete env.ORCA_AGENT_SESSION_ID;
+  delete env.XIESHU_COMMUNICATION_HOME;
   const manager = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -54,8 +56,15 @@ if (args.includes('show')) {
   } else {
     console.log('LoadState=not-found\\nActiveState=inactive\\nSubState=dead\\nFragmentPath=');
   }
+} else if (args.includes('stop')) {
+  fs.rmSync(${JSON.stringify(active)}, {force: true});
+} else if (args.includes('daemon-reload')) {
+  if (process.env.TEST_SUPERVISOR_RELOAD_FAILURE) process.exit(1);
 } else if (args.includes('enable') && args.includes('--now')) {
-  fs.writeFileSync(${JSON.stringify(active)}, '');
+  const line = fs.readFileSync(${JSON.stringify(unit)}, 'utf8').split('\\n')
+    .find(line => line.startsWith('Environment="XIESHU_COMMUNICATION_HOME='));
+  const home = line && JSON.parse(line.slice('Environment='.length)).slice('XIESHU_COMMUNICATION_HOME='.length).replaceAll('%%', '%');
+  fs.writeFileSync(${JSON.stringify(active)}, home || '');
   if (process.env.TEST_SUPERVISOR_LOST_REPLY) process.exit(1);
 } else {
   console.error('unexpected systemctl operation');
@@ -68,7 +77,7 @@ if (args.includes('show')) {
       return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), ...args],
         {cwd: root, env: {...env, ...overrides}, encoding: 'utf8'});
     },
-    unit,
+    unit, active,
     calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
     projectState, root,
   };
@@ -218,4 +227,51 @@ test('a detached controller installs its issue-scoped credential and only forwar
   assert.equal(f.run(args).status, 0);
   assert.deepEqual(JSON.parse(readFileSync(file)), credential);
   assert.equal(readFileSync(f.unit, 'utf8'), spec);
+});
+
+test('upgrading an existing controller adopts a custom credential home on active and inactive units', linux, t => {
+  const f = fixture(t);
+  const env = {HOME: f.root, XIESHU_MANUAL_CONTINUATION: '0',
+    ORCA_AGENT_SESSION_ID: '', ORCA_TERMINAL_HANDLE: '', ORCA_WORKTREE_ID: ''};
+  const first = f.run(env);
+  assert.equal(first.status, 0, first.stderr);
+  const original = readFileSync(f.unit, 'utf8');
+  assert.doesNotMatch(original, /XIESHU_COMMUNICATION_HOME/);
+
+  for (const [index, name] of ['custom "100%"', 'relocated'].entries()) {
+    if (index === 1) rmSync(f.active);
+    const directory = path.join(f.root, name);
+    const settings = {...env, XIESHU_COMMUNICATION_HOME: directory};
+    const upgrade = f.run(settings);
+    assert.equal(upgrade.status, 0, upgrade.stderr);
+    const serviceHome = readFileSync(f.active, 'utf8');
+    assert.equal(serviceHome, directory);
+    const credential = machineCredential('controller', workflowId, {XIESHU_COMMUNICATION_HOME: serviceHome});
+    assert.match(credential.token, /^[a-f0-9]{64}$/);
+    const updated = readFileSync(f.unit, 'utf8');
+    const retainedLines = spec => spec.split('\n').slice(1).filter(line => !line.startsWith('Environment="XIESHU_COMMUNICATION_HOME='));
+    assert.deepEqual(retainedLines(updated), retainedLines(original));
+    assert.equal(updated.includes(credential.token), false);
+    assert.doesNotMatch(updated, /GH_TOKEN|fixture-token|SPAWN_TOKEN/);
+    const calls = f.calls().length;
+    assert.equal(f.run(settings).status, 0);
+    assert.deepEqual(f.calls().slice(calls).map(args => args[1]), ['show']);
+    assert.equal(readFileSync(f.unit, 'utf8'), updated);
+    assert.deepEqual(machineCredential('controller', workflowId, settings), credential);
+  }
+});
+
+test('a retry reloads the upgraded configuration after an interrupted controller restart', linux, t => {
+  const f = fixture(t);
+  const directory = path.join(f.root, 'custom');
+  assert.equal(f.run().status, 0);
+  const failed = f.run({XIESHU_COMMUNICATION_HOME: directory, TEST_SUPERVISOR_RELOAD_FAILURE: '1'});
+  assert.equal(failed.status, 1);
+  const installed = readFileSync(f.unit, 'utf8');
+  const offset = f.calls().length;
+  const retried = f.run({XIESHU_COMMUNICATION_HOME: directory});
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.deepEqual(f.calls().slice(offset).map(args => args[1]), ['show', 'daemon-reload', 'enable', 'show']);
+  assert.equal(readFileSync(f.unit, 'utf8'), installed);
+  assert.equal(readFileSync(f.active, 'utf8'), directory);
 });

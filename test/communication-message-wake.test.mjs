@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { projectCommunication } from '../src/domain/communication.mjs';
+import { issueContinuationClient } from '../src/control/issue-continuation-client.mjs';
+import { communicationCommand } from '../src/control/communication-cli.mjs';
 import { controllerWakeClient } from '../src/control/controller-wake-client.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
@@ -152,6 +154,51 @@ test('an in-flight intake batches answers with messages and reconciles one recei
   assert.equal(f.store.wakeOutbox(f.threadId, 'event-' + note.eventId).attempt.messageId, 'msg_original');
 });
 
+for (const initialStatus of ['delivered', 'uncertain']) {
+  test('staggered replies share the event receipt when ' + initialStatus, async t => {
+    const {threadId, service, store, file} = await fixture(t);
+    const intakeRunId = 'reply-run';
+    const intake = threadId + '-intake';
+    store.putOperation(repository, {id: intake, workflowId: intake, type: 'issueTaskIntake', state: 'reserved', runId: intakeRunId});
+    store.putCommunicationThread({...store.communicationThread(threadId), continuation: {intakeRunId, workspaceIdentity}});
+    const env = {XIESHU_COMMUNICATION_HOME: path.dirname(file)};
+    const mails = [];
+    let receipt;
+    const gateway = wakeGateway(store, file, {onError(error) { throw error; }, transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity}),
+      async send(_owner, mail) {
+        mails.push(mail);
+        if (initialStatus === 'uncertain' && mails.length === 1) return {requestId: 'native-reply'};
+        return {messageId: 'msg_' + mails.length};
+      },
+      receipt: async () => receipt,
+    }});
+    const server = await listenCommunication(service, {wakeGateway: gateway, port: 0});
+    t.after(() => server.close());
+    grantAccess(store, {role: 'controller', api: server.url, env, repository, issue: 12, threadId});
+    const controller = controllerWakeClient(threadId, env);
+    const question = service.request(threadId, {operationKey: 'ask', kind: 'clarification', question: '范围？'}, agent);
+    const id = question.request.requestId;
+    service.answer(threadId, id, {operationKey: 'answer', answer: {text: '已确认'}}, user);
+    await gateway.poll();
+    assert.equal(mails.length, 1);
+    const wake = {intakeRunId, operationKey: 'temporal-wake', itemIds: ['reply:' + id]};
+    await controller.submit(wake);
+    await gateway.poll();
+    assert.equal(mails.length, 1);
+    assert.equal((await controller.submit(wake)).status, initialStatus);
+    receipt = {messageId: 'msg_1'};
+    await gateway.poll();
+    const query = {intakeRunId, operationKey: wake.operationKey};
+    assert.equal((await controller.get(query)).messageId, 'msg_1');
+    await controller.submit({...wake, operationKey: 'next-wake', itemIds: [...wake.itemIds, 'child:next']});
+    await gateway.poll();
+    assert.equal(mails.length, 2);
+    assert.match(mails[1].body, /child:next/);
+  });
+}
+
 test('read or merged messages stop waiting without sending', async t => {
   const f = await fixture(t);
   const message = key => f.service.message(f.threadId, {operationKey: key, text: key}, user);
@@ -280,6 +327,145 @@ test('one durable batch covers a scoped controller request and concurrent events
   await gateway.poll();
   assert.equal(store.wakeOutbox(threadId, 'event-' + latest.eventId).status, 'settled');
   assert.equal(mails.length, 3);
+});
+
+async function timedWakes(t) {
+  const f = await fixture(t);
+  const mails = [];
+  let clock = Date.now();
+  const transport = {
+    senderAvailable: async () => true,
+    locate: async () => ({state: 'idle', workspaceIdentity}),
+    async send(_session, mail) { mails.push(mail); return {messageId: 'msg_' + mails.length}; },
+  };
+  const gateway = wakeGateway(f.store, f.file, {transport, now: () => clock,
+    recordWakeOverdue: f.service.recordWakeOverdue, onError(error) { throw error; }});
+  return {...f, mails, gateway, advance(ms) { clock += ms; },
+    note(key) { return f.service.message(f.threadId, {operationKey: key, text: key}, user); },
+    alerts() { return f.service.view(f.threadId).events.filter(event => event.type === 'claim-overdue'); }};
+}
+
+test('acknowledging the first overdue message leaves its batch alert and CLI retry available for the second', async t => {
+  const f = await timedWakes(t);
+  const a = f.note('first');
+  const b = f.note('second');
+  await f.gateway.poll();
+  f.advance(300_000);
+  await f.gateway.poll();
+  const [alert] = f.alerts();
+  assert.equal(alert.alert.wakeKey, 'event-' + a.eventId);
+  f.service.confirmRead(f.threadId, a.sequence, agent);
+  await f.gateway.poll();
+  const [partial] = f.alerts();
+  assert.equal(partial.wakeStatus, 'claim-overdue');
+  assert.deepEqual(partial.pendingItemIds, ['user-message:' + b.sequence]);
+
+  const server = await listenCommunication(f.service, {wakeGateway: f.gateway, port: 0});
+  t.after(() => server.close());
+  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(f.file)};
+  env.XIESHU_OPERATOR_CREDENTIAL = grantAccess(f.store, {role: 'operator', api: server.url, env, repository}).file;
+  const args = ['re-nudge', repository, '--issue', '12', '--wake-key', partial.alert.wakeKey, '--operation-key', 'retry-b'];
+  const retry = await communicationCommand(args, {env});
+  assert.deepEqual(retry.itemIds, ['user-message:' + b.sequence]);
+  assert.deepEqual(await communicationCommand(args, {env}), retry);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 2);
+  assert.notEqual(f.mails[1].subject, f.mails[0].subject);
+  assert.doesNotMatch(f.mails[1].body, /user-message:1/);
+  assert.match(f.mails[1].body, /user-message:2/);
+});
+
+test('re-nudge after investigation claim rebuilds only the outstanding message and its acknowledgement', async t => {
+  const f = await timedWakes(t);
+  f.note('message');
+  const decisionId = 'claimed-investigation';
+  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  f.store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: decisionId});
+  const decision = {decisionId, threadId: f.threadId, revision: 'v1',
+    binding: {repository, topic: 'scope', runId: 'run', scope: {}},
+    wake: {operationKey: 'dispatch-key', sessionId: session, workspaceIdentity}};
+  f.store.putInvestigationDecision(decision);
+  await f.gateway.poll();
+  assert.match(f.mails[0].body, /clarification' dispatch/);
+  f.advance(300_000);
+  await f.gateway.poll();
+  f.store.putInvestigationDecision({...f.store.investigationDecision(decisionId), delivery: {dispatchId: 'claimed'}});
+  const [alert] = f.alerts();
+  const retry = f.gateway.renudge(f.threadId, {wakeKey: alert.alert.wakeKey, operationKey: 'retry-message'});
+  assert.deepEqual(retry.itemIds, ['user-message:1']);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 2);
+  assert.match(f.mails[1].body, /事件 #1 user-message:1/);
+  assert.match(f.mails[1].body, / ack .* --sequence 1/);
+  assert.doesNotMatch(f.mails[1].body, /claimed-investigation|clarification' dispatch/);
+});
+
+test('claiming one child on the original continuation keeps the other overdue children retryable', async t => {
+  const f = await timedWakes(t);
+  const intakeRunId = 'run';
+  const workflowId = f.threadId + '-intake';
+  f.store.putOperation(repository, {id: workflowId, workflowId, type: 'issueTaskIntake', state: 'reserved',
+    address: 'temporal-fixture', runId: intakeRunId});
+  const binding = {...f.store.communicationThread(f.threadId), continuation: {intakeRunId, workspaceIdentity}};
+  f.store.putCommunicationThread(binding);
+  const continuation = issueContinuationClient(f.store, {open: async (_reservation, _binding, action, {id}) => {
+    assert.equal(action, 'claim');
+    return {claim: {operationKey: 'claim-' + id}};
+  }});
+  const request = {intakeRunId, operationKey: 'children', itemIds: ['child:a', 'child:b', 'child:c']};
+  f.gateway.submit(f.threadId, request);
+  await f.gateway.poll();
+  f.advance(300_000);
+  await f.gateway.poll();
+  await continuation(binding, 'claim', {id: 'child:a'}, agent);
+  const answered = f.service.message(f.threadId, {operationKey: 'claim-child:a', text: 'A 已核验'}, agent);
+  f.service.confirmRead(f.threadId, answered.sequence, agent);
+  await f.gateway.poll();
+  assert.deepEqual(f.alerts()[0].pendingItemIds, ['child:b', 'child:c']);
+  assert.equal(f.gateway.get(f.threadId, 'children').status, 'claim-overdue');
+  assert.deepEqual(f.gateway.submit(f.threadId, request).itemIds, request.itemIds);
+  const retry = f.gateway.renudge(f.threadId, {operationKey: 'retry-children', wakeKey: 'children'});
+  assert.deepEqual(retry.itemIds, ['child:b', 'child:c']);
+
+  // The original operation is now superseded. A concurrent claim before
+  // the next poll must still narrow the retry to just the remaining child.
+  await continuation(binding, 'claim', {id: 'child:b'}, agent);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 2);
+  assert.doesNotMatch(f.mails[1].body, /child:a|child:b/);
+  assert.match(f.mails[1].body, /child:c/);
+  assert.deepEqual(f.gateway.get(f.threadId, 'children').itemIds, request.itemIds);
+  f.advance(300_000);
+  await f.gateway.poll();
+  assert.deepEqual(f.alerts().at(-1).alert.itemIds, ['child:c']);
+  await continuation(binding, 'claim', {id: 'child:c'}, agent);
+  await f.gateway.poll();
+  assert.equal(f.gateway.get(f.threadId, 'children').status, 'settled');
+  assert.equal(f.gateway.get(f.threadId, 'retry-children').status, 'settled');
+});
+
+test('members of one delivered batch expire at their individual claim deadlines', async t => {
+  const f = await timedWakes(t);
+  const intakeRunId = 'run';
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId), continuation: {intakeRunId, workspaceIdentity}});
+  const short = {intakeRunId, operationKey: 'short', itemIds: ['child:short'], claimTimeoutMs: 1000};
+  f.gateway.submit(f.threadId, short);
+  const note = f.note('long');
+  const longKey = 'event-' + note.eventId;
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 1);
+  f.advance(1000);
+  await f.gateway.poll();
+  assert.equal(f.gateway.get(f.threadId, short.operationKey).status, 'claim-overdue');
+  assert.equal(f.gateway.get(f.threadId, longKey).status, 'delivered');
+  assert.deepEqual(f.alerts().map(e => e.alert.itemIds), [['child:short']]);
+  f.advance(299_000);
+  await f.gateway.poll();
+  assert.equal(f.gateway.get(f.threadId, longKey).status, 'claim-overdue');
+  assert.deepEqual(f.alerts().map(e => e.alert.itemIds), [['child:short'], ['user-message:1']]);
+  const retry = f.gateway.renudge(f.threadId, {wakeKey: longKey, operationKey: 'long-retry'});
+  assert.deepEqual(retry.itemIds, ['user-message:1']);
+  assert.equal(f.gateway.get(f.threadId, short.operationKey).status, 'claim-overdue');
 });
 
 test('an uncertain pre-upgrade message is imported and checked without touching the original attempt', async t => {

@@ -12,6 +12,8 @@ import {communicationClient, listenCommunication} from '../src/control/communica
 import {communicationService} from '../src/control/communication.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
 
+import {wakeGateway} from '../src/control/wake-gateway.mjs';
+
 const repository = 'org/report-fixture';
 const session = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const mainSession = session(1);
@@ -300,4 +302,33 @@ test('休眠时后台核对活跃委托，Worker 和独立审查入库后均进�
   assert.deepEqual(view.driveState.pending.map(item => item.kind), ['worker-report', 'review']);
   await main.confirmRead(id, 2);
   assert.deepEqual((await main.view(id)).driveState.pending.map(item => item.kind), ['worker-report']);
+});
+
+test('后台采集在 stuck 后继续轮询，恢复与交卷报告仍唤醒主会话', async t => {
+  const {A, service, state, main, id, store, filename} = await fixture(t);
+  const deliveries = [];
+  const gateway = wakeGateway(store, filename, {collectWakeReports: service.collectWakeReports,
+    onError(error) { throw error; }, transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity: 'main-worktree'}),
+      async send(owner, mail) {
+        assert.equal(owner, mainSession);
+        deliveries.push(mail);
+        return {messageId: 'msg_delivered_' + deliveries.length};
+      },
+    }});
+  const reports = [mail(A, 'msg-1', 'stuck'), mail(A, 'msg-2', 'checkpoint'),
+    mail(A, 'msg-3', 'done', {candidate: `XIESHU_CANDIDATE ${id} ${sha}`})];
+  for (const report of reports) {
+    state.mail.push(report);
+    await gateway.poll();
+    const sequence = state.mail.length;
+    assert.equal(deliveries.length, sequence);
+    assert.ok(deliveries.at(-1).body.includes('worker-report:' + sequence));
+  }
+  await gateway.poll();
+  assert.equal(deliveries.length, 3);
+  const view = await main.view(id);
+  assert.deepEqual(view.events.map(event => event.report.state), ['stuck', 'checkpoint', 'done']);
+  assert.equal(view.driveState.pending.filter(item => item.kind === 'worker-report').length, 3);
 });

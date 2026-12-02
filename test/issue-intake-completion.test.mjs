@@ -157,3 +157,47 @@ test('an Activity lost before gateway admission retries its original key only af
   child.resolve({phase: 'closed'});
   await execution;
 });
+
+test('a partial claim keeps the original multi-item wake pending until all replies are claimed', async t => {
+  const deliveredAt = '2026-01-01T00:00:00.000Z';
+  t.mock.timers.enable({apis: ['Date'], now: Date.parse(deliveredAt)});
+  const child = Promise.withResolvers();
+  const actor = {role: 'agent', session: 'owner'};
+  const sent = [];
+  const request = (id, sequence) => ({id, sequence, answer: {sequence: sequence + 1}});
+  const facts = {session: {state: 'idle'}, requests: [request('a', 1), request('b', 3)]};
+  let poll;
+  Object.assign(activities, {
+    child: {firstExecutionRunId: 'child', result: () => child.promise},
+    planIssueWorkspace: () => ({operationId: 'plan'}),
+    launchIssueWorkspace: () => ({status: 'bound', binding: {input: {}, receipt: {}}}),
+    attachIssueConversation: () => ({registration: {sessionId: actor.session}, plan: {steps: [], replies: true}}),
+    watchIssueContinuation() { poll = Promise.withResolvers(); return poll.promise; },
+    readIssueContinuation: () => facts,
+    sendIssueContinuation(_scope, wake) {
+      sent.push(wake.itemIds);
+      return {status: 'delivered', messageId: 'msg_' + sent.length, deliveredAt};
+    },
+  });
+  const execution = issueTaskIntake({bindTaskConversation: true});
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const snapshot = () => handlers.get('issueContinuation')();
+  const claim = id => handlers.get('claimIssueContinuation')(actor, 'reply:' + id);
+  await tick();
+  poll.resolve(facts);
+  await tick();
+  assert.deepEqual(sent, [['reply:a', 'reply:b']]);
+  assert.equal((await claim('a')).status, 'claimed');
+  assert.equal(snapshot().wakes[0].status, 'delivered');
+  await tick();
+  t.mock.timers.tick(300_000);
+  facts.requests.push(request('c', 5));
+  poll.resolve(facts);
+  await tick();
+  assert.equal(snapshot().wakes[0].status, 'claim-overdue');
+  assert.deepEqual(sent, [['reply:a', 'reply:b'], ['reply:c']]);
+  assert.equal((await claim('b')).status, 'claimed');
+  assert.equal(snapshot().wakes[0].status, 'settled');
+  child.resolve({phase: 'closed'});
+  await execution;
+});
