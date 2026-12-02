@@ -124,3 +124,36 @@ test('claim SLA releases only fresh items and caps wake history without a Tempor
   childResult.resolve({phase: 'cancelled'});
   await execution;
 });
+
+test('an Activity lost before gateway admission retries its original key only after confirmed absence', async () => {
+  const child = Promise.withResolvers();
+  const keys = [];
+  let poll;
+  const facts = {session: {state: 'idle'}, requests: [{id: 'input', sequence: 1, answer: {sequence: 2}}]};
+  Object.assign(activities, {
+    child: {firstExecutionRunId: 'child', result: () => child.promise},
+    planIssueWorkspace: () => ({operationId: 'plan'}),
+    launchIssueWorkspace: () => ({status: 'bound', binding: {input: {}, receipt: {}}}),
+    attachIssueConversation: () => ({registration: {sessionId: 'owner'}, plan: {steps: [], replies: true}}),
+    watchIssueContinuation() { poll = Promise.withResolvers(); return poll.promise; },
+    sendIssueContinuation(_scope, wake) {
+      keys.push(wake.id);
+      if (keys.length === 1) throw Error('Activity did not reach the gateway');
+      return {status: 'delivered', messageId: 'msg_unique'};
+    },
+  });
+  const execution = issueTaskIntake({bindTaskConversation: true});
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  for (const mail of [undefined, {reason: 'gateway unavailable'}, {status: 'uncertain'}]) {
+    poll.resolve({...facts, mail});
+    await tick();
+    assert.equal(keys.length, 1);
+  }
+  poll.resolve({...facts, mail: {missing: true}});
+  await tick();
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.equal(handlers.get('issueContinuation')().wakes[0].messageId, 'msg_unique');
+  child.resolve({phase: 'closed'});
+  await execution;
+});

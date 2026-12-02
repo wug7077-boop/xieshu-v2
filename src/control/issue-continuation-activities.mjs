@@ -188,6 +188,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       // A historical Activity may have sent before 4330 held this key. Submit imports
       // its persisted attempt for reconciliation under the same key.
       if (!receipt && legacyAttempt) return await wakeGateway.submit(gatewayInput(wake));
+      if (receipt === null && wake.status === 'uncertain') return {missing: true};
       return receipt ?? undefined;
     } catch {
       return {reason: '4330 唤醒网关状态暂不可用'};

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../src/domain/issue-continuation-plan.mjs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from '@temporalio/worker';
 import proto from '@temporalio/proto';
@@ -67,7 +69,8 @@ for (const scenario of ['intake', 'continuation']) {
       const attachment = history.events.find(event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'attachIssueConversation');
       const receipt = history.events.find(event => event.activityTaskCompletedEventAttributes?.scheduledEventId?.toString() === attachment.eventId.toString());
       const {registration} = JSON.parse(Buffer.from(receipt.activityTaskCompletedEventAttributes.result.payloads[0].data));
-      assert.match(registration.planDigest, /^[0-9a-f]{64}$/);
+      const plan = normalizeContinuationPlan(STARTUP_CONTINUATION_PLAN, {issue: 7});
+      assert.equal(registration.planDigest, createHash('sha256').update(JSON.stringify(plan)).digest('hex'));
     }
     await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/issue-intake.ts')}, history,
       scenario === 'intake' ? 'baseline-intake-205' : 'baseline-continuation-205-intake');
