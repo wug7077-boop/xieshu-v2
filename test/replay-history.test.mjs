@@ -56,3 +56,20 @@ test('replays the pre-publish review that watched after candidate-changed', asyn
   const history = proto.temporal.api.history.v1.History.fromObject({ events });
   await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'review-report-changed');
 });
+
+for (const scenario of ['intake', 'continuation']) {
+  test('replays the pre-gateway issue ' + scenario + ' history', async () => {
+    const file = path.join(here, 'fixtures', 'issue-' + scenario + '-before-wake-gateway.json');
+    const history = proto.temporal.api.history.v1.History.fromObject(JSON.parse(await readFile(file, 'utf8')));
+    const scheduled = history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType?.name ?? []);
+    assert.ok(scheduled.includes(scenario === 'intake' ? 'readAcceptanceBaseline' : 'sendIssueContinuation'));
+    if (scenario === 'continuation') {
+      const attachment = history.events.find(event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'attachIssueConversation');
+      const receipt = history.events.find(event => event.activityTaskCompletedEventAttributes?.scheduledEventId?.toString() === attachment.eventId.toString());
+      const {registration} = JSON.parse(Buffer.from(receipt.activityTaskCompletedEventAttributes.result.payloads[0].data));
+      assert.match(registration.planDigest, /^[0-9a-f]{64}$/);
+    }
+    await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/issue-intake.ts')}, history,
+      scenario === 'intake' ? 'baseline-intake-205' : 'baseline-continuation-205-intake');
+  });
+}

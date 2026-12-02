@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../agents/native-orca.mjs';
 
+import { wakeForEvent } from './wake-outbox.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const repositoryKey = repository => repository.toLowerCase();
 
@@ -49,6 +51,9 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE TABLE IF NOT EXISTS wake_outbox(thread_id TEXT NOT NULL, operation_key TEXT NOT NULL,
+      status TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,operation_key));
+    CREATE INDEX IF NOT EXISTS wake_outbox_pending ON wake_outbox(status,thread_id);
     CREATE TABLE IF NOT EXISTS communication_message_wakes(event_id TEXT PRIMARY KEY, done INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS communication_message_wakes_pending ON communication_message_wakes(done);
     CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -255,8 +260,27 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         .get(threadId, principal ? principal + "/" + operationKey : operationKey));
     },
     appendCommunicationEvent(event) {
-      db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
-        .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
+      const write = () => {
+        db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
+          .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
+        wakeForEvent(this, this.communicationThread(event.threadId), event);
+      };
+      if (db.isTransaction) write();
+      else this.transaction(write);
+    },
+    wakeOutbox(threadId, operationKey) {
+      if (readOnly && !hasTable('wake_outbox')) return null;
+      return decode(db.prepare('SELECT data FROM wake_outbox WHERE thread_id=? AND operation_key=?').get(threadId, operationKey));
+    },
+    pendingWakeOutbox(threadId) {
+      if (readOnly && !hasTable('wake_outbox')) return [];
+      const query = "SELECT data FROM wake_outbox WHERE status IN ('deferred','uncertain','delivered','claim-overdue')";
+      return (threadId ? db.prepare(query + ' AND thread_id=? ORDER BY rowid').all(threadId)
+        : db.prepare(query + ' ORDER BY rowid').all()).map(decode);
+    },
+    putWakeOutbox(row) {
+      db.prepare(`INSERT INTO wake_outbox VALUES(?,?,?,?) ON CONFLICT(thread_id,operation_key)
+        DO UPDATE SET status=excluded.status,data=excluded.data`).run(row.threadId, row.operationKey, row.status, JSON.stringify(row));
     },
     communicationMessageWake(id) {
       return decode(db.prepare('SELECT data FROM communication_message_wakes WHERE event_id=?').get(id));
@@ -266,7 +290,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         .run(record.eventId, record.done ? 1 : 0, JSON.stringify(record));
     },
     pendingCommunicationMessageWakes() {
-      return db.prepare('SELECT data FROM communication_message_wakes WHERE done=0 ORDER BY rowid').all().map(decode);
+      if (readOnly && !hasTable('communication_message_wakes')) return [];
+      if (readOnly && !hasTable('wake_outbox')) return db.prepare('SELECT data FROM communication_message_wakes WHERE done=0 ORDER BY rowid').all().map(decode);
+      return db.prepare(`SELECT w.data FROM communication_message_wakes w WHERE w.done=0 AND NOT EXISTS (
+        SELECT 1 FROM wake_outbox o WHERE o.thread_id=json_extract(w.data,'$.threadId') AND o.operation_key='event-'||w.event_id
+      ) ORDER BY w.rowid`).all().map(decode);
     },
     issueContinuationAttempt(id) {
       return decode(db.prepare('SELECT data FROM issue_continuation_attempts WHERE operation_id=?').get(id));

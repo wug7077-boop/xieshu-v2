@@ -7,3 +7,4 @@
 - [独立 B 调查落盘记录（unified-wake-gateway-inv-v1）](research/finding-initial-1a39b794ba4beea467767f37f06e272d5947de7f073d1bb1990aca45234cc98c.md)
 - [独立 B 原始只读取证报告（9b172523）](research/b-readonly-finding-9b172523.md)
 - [本索引页（index.md）](index.md)
+- [工单 205 五项退役候选评估](retirement.md)

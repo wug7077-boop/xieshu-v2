@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowNotFoundError } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { ApplicationFailure } from '@temporalio/activity';
+import { activityInfo, ApplicationFailure } from '@temporalio/activity';
 
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
 import { command } from '../agents/native-orca.mjs';
@@ -20,7 +20,7 @@ import { recordDriveTerminal } from './communication-drive.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
 
-export async function runBoundTask({ id, receipt, profilePath, issue, childRunId, intakeRunId, automaticReview = false }) {
+export async function runBoundTask({ id, receipt, profilePath, issue, childRunId, intakeRunId, automaticReview = false, observeDelivery }) {
   const tree = receipt?.result?.worktree;
   const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
   const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
@@ -55,11 +55,38 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
     const readReview = (task, sha, automatic = false) => reviewStore
       ? readRequiredIssueReview(task, sha, {filename: reviewStore, runId: intakeRunId, automatic})
       : null;
-    const readIssueReview = (task, sha) => readReview(task, sha);
-    const readCandidate = (task, previousSha) => reviewStore
-      ? readIssueCandidate(task, previousSha, {readCandidate: orca.readCandidate, filename: reviewStore, runId: intakeRunId,
-        automatic: Boolean(intake)})
-      : orca.readCandidate(task, previousSha);
+    async function observeActivity(delivery) {
+      if (!observeDelivery) return;
+      const execution = activityInfo().workflowExecution;
+      if (execution.workflowId !== id || execution.runId !== childRunId) throw new Error('交付观察与原子 Run 不符');
+      observeDelivery({...delivery, state: 'active', runId: childRunId});
+    }
+    async function observeReview(review) {
+      if (review?.status === 'completed') {
+        await observeActivity({phase: 'review-completed', sha: review.sha, review: 'completed'});
+      }
+    }
+    async function readIssueReview(task, sha) {
+      const review = readReview(task, sha);
+      await observeReview(review);
+      return review;
+    }
+    async function readCandidate(task, previousSha) {
+      const candidate = reviewStore
+        ? await readIssueCandidate(task, previousSha, {readCandidate: orca.readCandidate, filename: reviewStore,
+          runId: intakeRunId, automatic: Boolean(intake)})
+        : await orca.readCandidate(task, previousSha);
+      if (candidate?.reportId && candidate.sha !== previousSha) {
+        await observeActivity({phase: 'candidate-reported', sha: candidate.sha});
+      }
+      await observeReview(candidate?.review);
+      return candidate;
+    }
+    async function inspectCandidate(task, pr, sha) {
+      const result = await github.inspectCandidate(task, pr, sha);
+      if (result.head === sha) await observeActivity({phase: 'checking-ci', pr, sha, check: result.status});
+      return result;
+    }
     function watchCandidate(task, previousSha, prior) {
       const review = prior?.review;
       const watchingReview = review?.automatic && review.enabled && review.status === 'awaiting-review';
@@ -77,16 +104,17 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
       const head = (await command('git', ['rev-parse', 'HEAD'], tree.path)).trim();
       if (head !== sha) return {head, review: null};
       const review = readReview(task, sha, Boolean(intake));
+      await observeReview(review);
       const mailReady = review?.automatic && review.enabled && review.status === 'awaiting-review' &&
         review.assigned && await hasDeliveryReviewMail(reviewStore, task.workflowId, review.operationId);
       return {head, review, ...(mailReady && {mailReady: true})};
     }
     const worker = await Worker.create({connection:native,taskQueue:queue,
       workflowsPath:path.resolve(here,'../engine/auto-workflow.ts'),activities:{
-        ...github, ...orca, readIssueReview, readPrePublishReview,
+        ...github, ...orca, inspectCandidate, readIssueReview, readPrePublishReview,
         // 空闲等待在 Activity 内观察同一组读取；读到的值仍由随后的一次性读取交给 Workflow。
         watchCandidate,
-        watchCandidateCheck: (task, pr, sha, prior) => watchForChange(() => github.inspectCandidate(task, pr, sha), prior,
+        watchCandidateCheck: (task, pr, sha, prior) => watchForChange(() => inspectCandidate(task, pr, sha), prior,
           {intervalMs: CHECK_INTERVAL_MS}),
         watchVerificationRerun: (task, pr, sha, verification, prior) =>
           watchForChange(() => github.inspectVerificationRerun(task, pr, sha, verification), prior, {intervalMs: CHECK_INTERVAL_MS}),
@@ -102,7 +130,7 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
         ...(reviewStore && {
           readCandidate,
           mergeCandidate: (task, pr, sha) => github.mergeCandidate(task, pr, sha, {beforeWrite: () => {
-            const review = readIssueReview(task, sha);
+            const review = readReview(task, sha);
             if (review?.status === 'awaiting-review') {
               throw ApplicationFailure.nonRetryable('当前候选仍待独立审查', 'IssueReviewPendingBeforeMerge', review);
             }
@@ -137,7 +165,9 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
           try { await handle.signal('recheckIssueReview'); }
           catch (error) { if (!(error instanceof WorkflowNotFoundError)) throw error; }
         }
-        return handle.result();
+        const result = await handle.result();
+        observeDelivery?.({...result, runId: childRunId, state: 'ended'});
+        return result;
       }, {promiseCompletionTimeout: '5s'});
       if (pin && result.phase === 'merged') {
         recordDriveTerminal(reviewStore ?? await projectStorePath(), {threadId: id, repository: project.repository, issue, intakeRunId}, result);

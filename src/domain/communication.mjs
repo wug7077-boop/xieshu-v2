@@ -7,7 +7,7 @@ export const COMMUNICATION_SCHEMA_VERSION = 1;
 // 调查事件沿同一决定串在任务对话里：一张审批卡，其后是控制端追加的批准、派发与结果回执。
 export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
   'input.closed', 'worker.reported', 'worker.received', 'investigation.previewed', 'investigation.approved',
-  'investigation.dispatched', 'investigation.recorded', 'agent.paused', 'agent.stopped']);
+  'investigation.dispatched', 'investigation.recorded', 'agent.paused', 'agent.stopped', 'claim-overdue', 'review.reported', 'delivery.changed']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
 // 总开关选定的用户入口：工作台或主 Agent 会话。
@@ -289,7 +289,7 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
     requests,
     lastSequence,
     pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' &&
-      event.type !== 'agent.stopped' && !receivedReports.has(event.sequence)),
+      !['agent.stopped', 'claim-overdue'].includes(event.type) && !receivedReports.has(event.sequence)),
   };
 }
 
@@ -323,6 +323,10 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
     } else if (event.type === 'input.closed') {
       const { requestId, reason, detail } = event.closure;
       lines.push(`- 事件 #${event.sequence} 请求 \`${requestId}\` 已关闭（${REASON_LABELS[reason] ?? reason}）${detail ? '：' + detail : ''}`);
+    } else if (event.type === 'review.reported') {
+      lines.push(`- 事件 #${event.sequence} 独立审查已交回，委托 ${event.review.delegationId}，候选 ${event.review.sha}。请回读委托结论并确认已读。`);
+    } else if (event.type === 'delivery.changed') {
+      lines.push(`- 事件 #${event.sequence} 交付状态更新为 ${event.delivery.phase}，请回读原交付记录。`);
     } else if (event.type === 'worker.reported') {
       lines.push(`- 事件 #${event.sequence} 本单 Worker 报告 \`${event.report.state}\`，原委托 \`${event.report.delegationId}\`。`);
     } else if (event.type === 'investigation.approved') {

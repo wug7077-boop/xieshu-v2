@@ -303,6 +303,40 @@ function deliveryLink({kind, url}) {
   return link;
 }
 
+// The alert identifies one manual retry. A lost HTTP reply or a second open tab reuses that key.
+function renderWakeAlert(item, event) {
+  const {wakeKey, deliveredAt, itemIds} = event.alert;
+  const thread = view.thread;
+  const threadId = thread.threadId;
+  const target = thread.issue == null ? '--task ' + thread.task : '--issue ' + thread.issue;
+  const list = element('ul', 'options');
+  list.append(...itemIds.map(id => element('li', '', id)));
+  item.classList.add('wake-overdue');
+  item.append(element('h3', 'delivery-title', '唤醒已送达，主会话认领超时'),
+    element('p', 'text', '送达时间 · ' + timeOf(deliveredAt)), list,
+    element('p', 'hint', '在原主会话交接时回读待办'),
+    element('code', '', `npm run project -- communication read ${thread.repository} ${target}`));
+  if (event.wakeStatus === 'superseded' || event.wakeStatus === 'settled') {
+    item.append(element('p', 'hint', event.wakeStatus === 'settled' ? '主会话已接手' : '已登记手动补发'));
+    return;
+  }
+  if (service?.entry !== 'workbench') return;
+  const button = element('button', '', '手动重发一次');
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    if (button.disabled || view?.thread.threadId !== threadId || service?.entry !== 'workbench') return;
+    button.disabled = true;
+    try {
+      await writeApi('threads/' + threadId + '/re-nudge', 'POST', {operationKey: 're-nudge-' + event.eventId, wakeKey});
+      showFeedback('手动唤醒已登记。', 'ok');
+    } catch (error) {
+      showFeedback(error.message, 'error');
+      button.disabled = false;
+    }
+  });
+  item.append(button);
+}
+
 function renderEvent(event, requests, references, latestDraftSequence, readSequence) {
   const internal = event.type === 'worker.reported' || event.type === 'worker.received' || event.type === 'investigation.dispatched';
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
@@ -324,6 +358,14 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     item.append(element('h3', 'delivery-title', '主 Agent 异常已停止'),
       element('p', 'text', `${stopReasons[reason] ?? reason} · ${phase === 'task-conversation' ? '任务对话' : phase}`), list);
     if (lastSummary) item.append(element('p', 'text', '最后回传摘要 · ' + lastSummary));
+  } else if (event.type === 'claim-overdue') {
+    renderWakeAlert(item, event);
+  } else if (event.type === 'review.reported') {
+    item.append(element('h3', 'delivery-title', '独立审查结论已到达'),
+      element('p', 'text', `委托 ${event.review.delegationId} · 候选 ${event.review.sha} · ${event.review.findings} 项发现`));
+  } else if (event.type === 'delivery.changed') {
+    item.append(element('h3', 'delivery-title', '交付状态更新'),
+      element('p', 'text', [event.delivery.phase, event.delivery.sha].filter(Boolean).join(' · ')));
   } else if (event.type === 'agent.paused') {
     item.append(element('h3', 'delivery-title', '主 Agent 申报阻塞'), element('p', 'text', event.pause.reason));
   } else if (event.type === 'worker.reported') {
@@ -450,6 +492,7 @@ function renderThread() {
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, thread.mergedDelivery, service?.channel, service?.entry,
+    events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
   rendered = signature;

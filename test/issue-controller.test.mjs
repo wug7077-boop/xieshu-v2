@@ -202,3 +202,20 @@ test('task uses the registered Temporal default, and a reserved task uses its or
   assert.match(rejected.stderr, /原登记的 Temporal 地址/);
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
 });
+
+test('a detached controller installs its issue-scoped credential and only forwards the configured directory', linux, t => {
+  const f = fixture(t);
+  const directory = path.join(f.root, 'communication');
+  const args = {XIESHU_COMMUNICATION_HOME: directory, XIESHU_MANUAL_CONTINUATION: '0',
+    ORCA_AGENT_SESSION_ID: '', ORCA_TERMINAL_HANDLE: '', ORCA_WORKTREE_ID: ''};
+  const launched = f.run(args);
+  assert.equal(launched.status, 0, launched.stderr);
+  const spec = readFileSync(f.unit, 'utf8');
+  const file = path.join(directory, 'controllers', workflowId, 'controller.json');
+  const credential = JSON.parse(readFileSync(file));
+  assert.ok(spec.includes('Environment="XIESHU_COMMUNICATION_HOME=' + directory + '"'));
+  assert.equal(spec.includes(credential.token), false);
+  assert.equal(f.run(args).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file)), credential);
+  assert.equal(readFileSync(f.unit, 'utf8'), spec);
+});

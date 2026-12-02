@@ -23,7 +23,10 @@ test('the task dialog page reaches the control end only as the workbench user en
   seed.put({ profile: { repository: REPO }, state: 'active' });
   seed.close();
   const store = openProjectStore(statePath);
-  let listening = await listenCommunication(communicationService(store, { storePath: statePath }), { port: 0 });
+  const nudges = [];
+  let listening = await listenCommunication(communicationService(store, { storePath: statePath }), {port: 0,
+    wakeGateway: {renudge(threadId, body) { nudges.push({threadId, ...body}); return {status: 'deferred'}; }},
+  });
   const ctx = new Context();
   t.after(async () => {
     await ctx.fiber.dispose();
@@ -73,6 +76,11 @@ test('the task dialog page reaches the control end only as the workbench user en
   // 定稿回执经原会话确认后该事项沿全局入口开放：写入确认记录，页面上的答复与留言发生在 E 之后。
   store.putCommunicationThread({ ...store.communicationThread(threadId),
     finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
+  const nudge = {operationKey: 'explicit-nudge', wakeKey: 'original-overdue'};
+  const nudgeRoute = 'threads/' + threadId + '/re-nudge';
+  assert.equal((await write(nudgeRoute, 'POST', nudge, {'Content-type': 'application/json'})).status, 403);
+  assert.equal((await write(nudgeRoute, 'POST', nudge)).status, 200);
+  assert.deepEqual(nudges, [{threadId, ...nudge}]);
   const direct = communicationClient(listening.url,{session:SESSION,token:JSON.parse(await readFile(scoped('agent',{threadId,session:SESSION}).file)).token});
   const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
   assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);

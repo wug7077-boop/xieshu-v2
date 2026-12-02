@@ -2,7 +2,7 @@ import { communicationSession } from '../agents/communication-session.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { grantAccess, machineCredential } from './communication-access.mjs';
+import { digest, grantAccess, machineCredential } from './communication-access.mjs';
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import {
@@ -15,13 +15,13 @@ import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
-import { investigationWakes } from './investigation-wake.mjs';
-import { communicationMessageWakes } from './communication-message-wake.mjs';
+import { wakeGateway } from './wake-gateway.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
   npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
   npm run project -- communication install-hooks <工作树>
+  npm run project -- communication re-nudge <owner/repo> --issue N --wake-key <原唤醒键> --operation-key <操作键>
   npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N
   npm run project -- communication serve [--port 4330]
   npm run project -- communication bind <owner/repo> (--issue <编号> | --task <任务 ID>) [--session <任务主会话 ID>]
@@ -60,7 +60,7 @@ const usage = `沟通事件
 
 const options = {
   help: { type: 'boolean' }, issue: { type: 'string' }, task: { type: 'string' }, session: { type: 'string' },
-  'message-id': {type: 'string'}, delegation: {type: 'string'},
+  'wake-key': {type: 'string'}, 'message-id': {type: 'string'}, delegation: {type: 'string'},
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
@@ -98,13 +98,18 @@ async function textOf(value, flag, label) {
 async function serve(values) {
   const storePath = await projectStorePath();
   const port = values.port === undefined ? DEFAULT_COMMUNICATION_PORT : integer(values.port, '端口', { zero: true });
+  const claimTimeoutMs = process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS === undefined ? undefined :
+    integer(process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS, '唤醒认领时限（毫秒）');
   const store = openProjectStore(storePath);
   const observer = issueObserver(store);
   const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
   let listening;
+  const gateway = wakeGateway(store, storePath, {api: () => listening.url, claimTimeoutMs,
+    refreshMergedDelivery: service.refreshMergedDelivery, collectWakeReports: service.collectWakeReports,
+    recordWakeOverdue: service.recordWakeOverdue});
   try {
     listening = await listenCommunication(service,
-      {port, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
+      {port, wakeGateway: gateway, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
   } catch (error) {
     await observer.close();
     store.close();
@@ -115,21 +120,14 @@ async function serve(values) {
       const credential = process.env.XIESHU_OPERATOR_CREDENTIAL && JSON.parse(readFileSync(process.env.XIESHU_OPERATOR_CREDENTIAL,'utf8'));
       if (credential?.api !== url) throw Error('操作端未授权');
       const running = await communicationClient(url, { timeout: 1000, token:credential.token }).service();
-      if (running.service === 'xieshu-communication' && running.store === storePath) return { alreadyRunning: true, url };
+      if (running.service === 'xieshu-communication' && running.storeId === digest(storePath)) return { alreadyRunning: true, url };
     } catch { /* 下方按占用报告 */ }
     throw new Error(`端口 ${port} 已被其他进程占用，请用 --port 指定其他本机回环端口`);
   }
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  const wakes = investigationWakes(store, storePath);
-  const messages = communicationMessageWakes(store, storePath, {api: listening.url, refreshMergedDelivery: service.refreshMergedDelivery});
   let waking;
-  const pollWakes = () => {
-    waking = Promise.all([
-      wakes.poll().catch(error => console.error('调查唤醒核对失败', error.message)),
-      messages.poll().catch(error => console.error('留言唤醒核对失败', error.message)),
-    ]);
-  };
+  const pollWakes = () => { waking = gateway.poll().catch(error => console.error('任务唤醒核对失败', error.message)); };
   pollWakes();
   const timer = setInterval(pollWakes, 3500);
   const stop = () => { void listening.close(); };
@@ -196,7 +194,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   });
   const binding = action === 'bind';
   const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
-  const operator = ['continuation-register', 'continuation-mode'].includes(action) ||
+  const operator = ['re-nudge', 'continuation-register', 'continuation-mode'].includes(action) ||
     (action === 'continuation' && values.role === 'operator');
   const session = binding ? values.session : reader || operator ? undefined : await communicationSession(env);
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
@@ -217,6 +215,9 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   const { threadId } = subject;
 
   switch (action) {
+    case 're-nudge':
+      return client.renudge(threadId, {wakeKey: required(values['wake-key'], '原唤醒键'),
+        operationKey: required(values['operation-key'], '重发操作键')});
     case 'continuation': {
       const status = await client.continuation(threadId);
       if (role !== 'agent') return status;

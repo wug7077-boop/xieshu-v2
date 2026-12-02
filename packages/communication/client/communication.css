@@ -444,3 +444,7 @@ textarea:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.event.wake-overdue { border-inline-start: 4px solid #ad610d; }
+.wake-overdue code { display: block; overflow-wrap: anywhere; }
+.wake-overdue button { margin-top: .75rem; }
