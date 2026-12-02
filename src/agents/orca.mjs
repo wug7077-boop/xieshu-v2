@@ -122,8 +122,7 @@ function validateInput(input, worktreePath = process.env.PILOT_WORKTREE) {
   return { workflowId, workspaceIdentity, sessionId, branch, repository, worktreePath };
 }
 
-async function readTargetCheckout(input, cli, identity, requestedRepository, worktreePath) {
-  const {workspaceIdentity, branch} = input;
+async function readTargetCheckout(input, { workspaceIdentity, branch, worktreePath }, cli, identity, requestedRepository) {
   const worktreeText = await run(input, cli, ['worktree', 'show', '--worktree', identity, '--json']);
   const worktree = parseJson(worktreeText, 'orca worktree show').worktree;
   if (worktree?.identity?.key !== workspaceIdentity || !worktree.id) {
@@ -160,16 +159,18 @@ async function readTargetCheckout(input, cli, identity, requestedRepository, wor
 
 /** Recheck native workspace, Git checkout, remote repository, branch, and unique session binding. */
 async function verifyTarget(input, localPath, { allowClosedCandidate = false } = {}) {
-  const { workflowId, workspaceIdentity, sessionId, repository, worktreePath } = validateInput(input, localPath);
+  const validated = validateInput(input, localPath);
+  const { workflowId, workspaceIdentity, sessionId, repository, worktreePath } = validated;
   const cli = cliPath();
   const identity = `identity:${workspaceIdentity}`;
   const requestedRepository = normalizedRepository(repository);
-  const readCheckout = () => readTargetCheckout(input, cli, identity, requestedRepository, worktreePath);
+  const readCheckout = () => readTargetCheckout(input, validated, cli, identity, requestedRepository);
+  const waitForHead = typeof input.waitForHead === 'function' ? input.waitForHead : delay;
   let {worktree, actualHead} = await readCheckout();
   for (const wait of [400, 800]) {
     if (actualHead === worktree.head || !SHA.test(actualHead) ||
         typeof worktree.head !== 'string' || !SHA.test(worktree.head)) break;
-    await (input.waitForHead ?? delay)(wait);
+    await waitForHead(wait);
     ({worktree, actualHead} = await readCheckout());
   }
   if (!SHA.test(actualHead) || worktree.head !== actualHead) {

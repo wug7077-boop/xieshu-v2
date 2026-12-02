@@ -12,19 +12,28 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
 const { issueTaskIntake } = await import('../src/engine/issue-intake.ts');
 hooks.deregister();
 
-for (const scenario of ['merged', 'closed before merge', 'child failure']) {
+for (const scenario of ['merged', 'merged with reportId', 'closed before merge', 'claim in flight during merge', 'child failure']) {
   test('continuation delivery on intake completion: ' + scenario, async () => {
     const runId = 'delivery-run';
-    const result = { phase: 'merged', sha: 'a'.repeat(40), pr: 20, reportId: 'report' };
+    const sessionId = 'session-1';
+    const result = scenario === 'merged with reportId'
+      ? { phase: 'merged', sha: 'a'.repeat(40), pr: 20, reportId: 'report' }
+      : { phase: 'merged', sha: 'a'.repeat(40), pr: 20 };
     const delivery = { state: 'active', phase: 'merging', runId };
     const session = { state: 'busy' };
     const childResult = Promise.withResolvers();
     const watchingAgain = Promise.withResolvers();
+    const claimReadStarted = Promise.withResolvers();
+    const claimReadResult = Promise.withResolvers();
     Object.assign(activities, {
       child: { firstExecutionRunId: runId, result: () => childResult.promise },
       planIssueWorkspace: () => ({ operationId: 'op' }),
       launchIssueWorkspace: () => ({ status: 'bound', binding: { input: {}, receipt: {} } }),
-      attachIssueConversation: () => ({ registration: {}, plan: { steps: [], replies: false } }),
+      attachIssueConversation: () => ({ registration: { sessionId }, plan: { steps: [], replies: false } }),
+      readIssueContinuation() {
+        claimReadStarted.resolve();
+        return claimReadResult.promise;
+      },
       watchIssueContinuation(_scope, prior) {
         if (!prior.delivery) return { delivery, session };
         watchingAgain.resolve();
@@ -36,7 +45,22 @@ for (const scenario of ['merged', 'closed before merge', 'child failure']) {
     if (scenario === 'closed before merge') {
       assert.equal((await handlers.get('setIssueContinuationMode')('closed')).mode, 'closed');
     }
-    if (scenario === 'child failure') {
+    if (scenario === 'claim in flight during merge') {
+      const claim = handlers.get('claimIssueContinuation')({ role: 'agent', session: sessionId }, 'step-1');
+      await claimReadStarted.promise;
+      childResult.resolve(result);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(handlers.get('issueContinuation')().mode, 'closed');
+      assert.deepEqual(handlers.get('issueContinuation')().delivery, { ...result, reportId: undefined, state: 'ended', runId });
+      claimReadResult.resolve({ delivery, session });
+      assert.deepEqual(await claim, { status: 'blocked', reason: '工单续办当前不可认领' });
+      const { continuation, ...top } = await intake;
+      assert.deepEqual(top, result);
+      assert.deepEqual(continuation.delivery, { ...top, reportId: undefined, state: 'ended', runId });
+      assert.deepEqual(continuation.session, session);
+      assert.deepEqual(continuation.items, []);
+      assert.deepEqual(continuation.wakes, []);
+    } else if (scenario === 'child failure') {
       const error = new Error('child failed');
       childResult.reject(error);
       await assert.rejects(intake, error);
@@ -45,7 +69,7 @@ for (const scenario of ['merged', 'closed before merge', 'child failure']) {
       childResult.resolve(result);
       const { continuation, ...top } = await intake;
       assert.deepEqual(top, result);
-      assert.deepEqual(continuation.delivery, { ...top, state: 'ended', runId });
+      assert.deepEqual(continuation.delivery, { reportId: undefined, ...top, state: 'ended', runId });
       assert.deepEqual(continuation.session, session);
       assert.deepEqual(continuation.items, []);
       assert.deepEqual(continuation.wakes, []);

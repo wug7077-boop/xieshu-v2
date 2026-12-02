@@ -91,6 +91,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
   }
 
   function refresh(current: Facts) {
+    if (ended) return;
     facts = current;
     if (!scope || current.hold) return;
     const next: Item[] = continuationItems(scope.plan, current);
@@ -179,7 +180,9 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
     if (prior?.result) return { status: 'settled', result: prior.result };
     try {
       invalidateWatch();
-      refresh(await read.readIssueContinuation(scope, wake));
+      const observed = await read.readIssueContinuation(scope, wake);
+      if (ended) return blocked('工单续办当前不可认领');
+      refresh(observed);
     } catch { return blocked('暂无法复核原待办'); }
     const current = items.get(id);
     if (current?.result) return { status: 'settled', result: current.result };
