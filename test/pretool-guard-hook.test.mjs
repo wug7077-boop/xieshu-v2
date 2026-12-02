@@ -7,7 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
@@ -22,7 +21,6 @@ import {
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const script = path.join(root, 'bin', 'pretool-guard-hook.mjs');
-const launcher = path.join(root, 'bin', 'xieshu-hook.mjs');
 const repository = 'acme/pretool-guard';
 const workflowId = 'task-188';
 const facts = Object.freeze({
@@ -126,16 +124,26 @@ function pretool(f, command, agent = 'claude') {
 
 const denied = output => output?.hookSpecificOutput?.permissionDecision === 'deny';
 
+// 期望规则号时断言按该规则拒绝，期望 pass 时断言不拒绝。
+function expectRule(expected, commands, {facts: used = facts, agent = 'claude'} = {}) {
+  for (const command of commands) {
+    const decision = evaluatePreToolGuard({payload: shell(command, agent), facts: used});
+    assert.equal(decision.action === 'deny' ? decision.rule : 'pass', expected, command);
+  }
+}
+
 test('AC1 parse and shell splitting separate quoted strings, assignments and redirections', () => {
   assert.equal(parsePreToolPayload('{bad', 'claude').malformed, true);
   assert.equal(parsePreToolPayload(JSON.stringify({hook_event_name: 'Stop', cwd: '/x'}), 'claude'), null);
   assert.equal(parsePreToolPayload(JSON.stringify({hook_event_name: 'PreToolUse', cwd: 'relative'}), 'claude'), null);
   const segments = splitShellCommands('FOO="a b" git commit -m "fix --no-verify" > out.txt && gh pr merge 3');
   assert.equal(segments.length, 2);
-  assert.deepEqual(segments[0].words.map(word => word.value), ['FOO=a b', 'git', 'commit', '-m', 'fix --no-verify', 'out.txt']);
-  assert.deepEqual(segments[0].redirects.map(row => row.target), ['out.txt']);
+  assert.deepEqual(segments[0].words.map(word => word.value), ['FOO=a b', 'git', 'commit', '-m', 'fix --no-verify']);
+  assert.deepEqual(segments[0].redirects, [{op: '>', target: 'out.txt'}]);
   assert.deepEqual(segments[1].words.map(word => word.value), ['gh', 'pr', 'merge', '3']);
   assert.equal(formatPreToolOutput('codex', {action: 'pass'}), '{}');
+  assert.equal(formatPreToolOutput('codex', {action: 'deny', rule: 'R1', reason: '禁止'}),
+    formatPreToolOutput('claude', {action: 'deny', rule: 'R1', reason: '禁止'}));
 });
 
 test('AC1 R1-R4 deny rules cover git, gh, protected paths and out-of-tree writes', () => {
@@ -172,6 +180,256 @@ test('AC1 quoted strings, dry runs, read-only queries and local development are 
     payload('apply_patch', {command: '*** Begin Patch\n*** Update File: /tmp/fixture/a.js\n*** End Patch'}, 'codex'),
   ];
   for (const call of passes) assert.equal(rule(call.toolName, call.toolInput, call.agent).action, 'pass', JSON.stringify(call));
+});
+
+test('复审 2：重定向目标不进词元，输出重定向计写目标，输入重定向只计读', () => {
+  const config = splitShellCommands('git config core.hooksPath 2>/dev/null')[0];
+  assert.deepEqual(config.words.map(word => word.value), ['git', 'config', 'core.hooksPath']);
+  // 描述符编号（2>、1>）只是前缀，不进入操作符。
+  assert.deepEqual(config.redirects, [{op: '>', target: '/dev/null'}]);
+  const redirects = splitShellCommands('echo x >a.txt >>b.txt >|c.txt &>d.txt &>>e.txt >&f.txt 1>g.txt 2>h.txt <>i.txt')[0].redirects;
+  assert.deepEqual(redirects.map(row => row.op), ['>', '>>', '>|', '&>', '&>>', '>&', '>', '>', '<>']);
+  // 描述符的复制与关闭、here-string 都不是文件目标。
+  assert.deepEqual(splitShellCommands('echo x 2>&1 <input.txt <<<here <&0 2>&-')[0].redirects, [{op: '<', target: 'input.txt'}]);
+  const token = '/common/xieshu-v2/git-hooks/push-token';
+  expectRule('R2', [
+    'cp x /common/config 2>/dev/null', 'cp x ' + token + ' 2>/dev/null', 'mv /common/config /tmp/x 2>err.txt',
+    'echo x >/common/config', 'echo x > /common/config', 'echo x >>/common/config', 'echo x >|/common/config',
+    'echo x >&/common/config', 'echo x &>/common/config', 'echo x &>> /common/config',
+    'echo x 2>/common/config', 'echo x 1>/common/config', 'echo x <> /common/config',
+    'cat ' + token, 'cat < ' + token, 'cat 0< ' + token, 'read x < ' + token,
+  ]);
+  expectRule('R4', [
+    'cp x ~/.claude/settings.json > log.txt', 'cp x ~/.codex/hooks.json 2>/dev/null',
+    'echo x >&~/.claude/settings.json', 'mv x $HOME/.claude/settings.json 2>&1',
+  ]);
+  expectRule('pass', [
+    'git config core.hooksPath 2>/dev/null', 'git config core.hooksPath >/dev/null', 'git config --list 2>/dev/null | grep hooks',
+    'cat <<< ~/.claude/settings.json', 'cat < ~/.claude/settings.json', 'wc -l < /common/config',
+    'cp x /tmp/y 2>/dev/null', 'git commit -m x 2>/dev/null', 'npm test 2>&1 | tail -5',
+    'echo x 2>&1', 'echo x >&2', 'echo x 2>&-', 'echo x <> /dev/null', 'echo x 0</etc/hostname',
+  ]);
+});
+
+test('复审 3：mv 的源路径与目标路径都计写目标', () => {
+  expectRule('R2', [
+    'mv /common/config /tmp/x', 'mv -f /common/config /tmp/x', 'mv /common/xieshu-v2/writer-claims.sqlite /tmp/x',
+    'mv /common/xieshu-v2/projects/registry.sqlite /tmp/registry.sqlite', 'mv /common/xieshu-v2/tasks /tmp/tasks',
+    'mv /common/xieshu-v2/git-hooks/push-token /tmp/x', 'mv /work/tree/.git/worktrees/t/xieshu-stop-guard /tmp/x',
+  ]);
+  expectRule('R4', ['mv ~/.claude/settings.json /tmp/x']);
+  expectRule('pass', ['mv a b', 'mv /tmp/a /tmp/b', 'mv src/x.js lib/x.js']);
+});
+
+test('复审 4：词首的 # 到行尾是注释，注释不吞掉下一行', () => {
+  expectRule('pass', [
+    'echo ok # --no-verify', 'git commit -m x # -n', 'git commit -m x # don\'t skip --no-verify\ngit commit -m y',
+    'git push origin main # gh pr merge 3', 'gh pr view 1 # gh pr merge 1', 'echo a#b', 'echo x > \'a#b.txt\'',
+    '# 注释里的 <<\'EOF\' 与 | ; & ( ) > < 都不算命令\ngit commit -m ok', 'echo a # it\'s fine\ngit commit -m ok',
+    '#!/bin/bash\nset -e\nnpm test',
+  ]);
+  expectRule('R1', [
+    '# don\'t skip\ngit commit --no-verify', '# don\'t\ngit push --no-verify', 'echo a # it\'s\ngit push --no-verify',
+    '# cat <<\'EOF\'\ngit push --no-verify', 'echo a # <<\'EOF\'\ngit push --no-verify', 'echo a#b; git push --no-verify',
+    'git commit -m x # -n\ngit commit -n -m y',
+  ]);
+  expectRule('R4', ['# don\'t\necho x > ~/.claude/settings.json']);
+});
+
+test('复审 5：here-doc 分隔符去除引号与反斜杠转义，正文到结束行为止', () => {
+  expectRule('pass', [
+    'cat <<\\EOF\ngit commit --no-verify\nEOF', 'cat <<\'EOF\'\ngit push --no-verify\nEOF', 'cat <<"EOF"\ngh pr merge 3\nEOF',
+    'cat <<-\'EOF\'\n\tgit push --no-verify\n\tEOF', 'cat <<E\'O\'F\ngit push --no-verify\nEOF',
+    'cat <<EOF # 注释\ngit push --no-verify\nEOF', 'cat <<EOF\ngit push --no-verify',
+  ]);
+  expectRule('R1', [
+    'cat <<\\EOF\nbody\nEOF\ngit push --no-verify', 'cat <<\'EOF\'\nbody\nEOF\ngit commit --no-verify',
+    'cat <<-EOF\n\tbody\n\tEOF\ngit commit -n -m x', 'cat <<EOF >> log.txt\nbody\nEOF\ngit push --no-verify',
+    'cat <<A <<B\na\nA\nb\nB\ngit push --no-verify', 'cat <<EOF; git push --no-verify',
+    'cat <<EOF | git push --no-verify\nbody\nEOF',
+  ]);
+  expectRule('R2', ['cat <<\'EOF\' > /common/config\nbody\nEOF']);
+  expectRule('R4', ['cat <<\'EOF\'\nbody\nEOF\necho x > ~/.claude/settings.json']);
+  expectRule('R3', ['cat <<"EOF"\nEOF\ngh pr merge 3']);
+});
+
+test('复审 6：git push 的取值选项不吞 --no-verify，唯一前缀缩写同样按 R1 拒绝', () => {
+  expectRule('R1', [
+    'git push --signed --no-verify origin HEAD', 'git push --force-with-lease --no-verify origin HEAD',
+    'git push --signed=true --no-verify', 'git push --force-with-lease=main:abc --no-verify',
+    'git push --recurse-submodules --no-verify', 'git push --recurse-submodules=on-demand --no-verify',
+    'git push -o x.y --no-verify', 'git push --push-option x.y --no-verify', 'git push --push-option=x.y --no-verify',
+    'git push --repo origin --no-verify',
+    // Git 把紧跟取值选项的 --no-verify 当作选项值；护栏不吞它的缩写，宁可多拦。
+    'git push -o --no-verify', 'git push --push-option --no-verify',
+    'git push --no-veri origin HEAD', 'git push --no-verif origin main', 'git push --no-ver origin main',
+    'git commit --no-veri -m x', 'git commit --no-verif -m x', 'git commit -m x --no-ver', 'git commit --no-verify=true -m x',
+  ]);
+  expectRule('pass', [
+    'git push --signed origin main', 'git push --force-with-lease origin main', 'git push --signed=true',
+    'git push --force-with-lease=main:abc origin main', 'git push --recurse-submodules=on-demand',
+    'git push -o x.y origin main', 'git push --push-option=x.y', 'git push -n --signed origin main',
+    'git push --no-verbose origin main', 'git commit --no-verbose -m x',
+  ]);
+});
+
+test('复审 7：gh api 的粘连与等号写法按有效 HTTP 方法判定，显式 GET 透传', () => {
+  expectRule('R3', [
+    'gh api -XPOST user', 'gh api user -XDELETE', 'gh api user -XPATCH', 'gh api user -XPUT', 'gh api user -X=DELETE',
+    'gh api user -X POST', 'gh api user --method=POST', 'gh api user --method PATCH',
+    'gh api user -ftitle=x', 'gh api user -Fbody=x', 'gh api user --field=title=x', 'gh api user --raw-field=k=v',
+    'gh api user --input=-', 'gh api user --input=file', 'gh api user --input file',
+    'gh api user -XGET -XPOST', 'gh api --paginate user -XPOST', 'gh --paginate api user -XPOST',
+  ]);
+  expectRule('R3', ['gh api user -XPOST', 'gh pr merge 12'], {agent: 'codex'});
+  // 全局选项可以出现在子命令与动作之间。
+  expectRule('R3', ['gh pr -R owner/repo merge 3', 'gh issue --repo owner/repo close 1', 'gh --repo owner/repo pr merge 3']);
+  expectRule('pass', ['gh pr -R owner/repo view 3', 'gh --repo owner/repo pr list']);
+  expectRule('pass', [
+    'gh api user -XGET', 'gh api user -X=GET', 'gh api user --method=GET', 'gh api user -X HEAD',
+    'gh api user -XGET -ftitle=x', 'gh api user -XPOST -XGET', 'gh api user -XGET --input=-',
+    'gh api repos/a/b/issues', 'gh api user --paginate', 'gh api user -X GET -f state=open',
+    'gh api --method GET repos/a/b/pulls -F state=open',
+  ]);
+});
+
+test('复审 9b：git config --file 指向受保护文件时按 R2 拒绝，其余键与只读查询透传', () => {
+  expectRule('R2', [
+    'git config --file /common/config a.b c', 'git config -f /common/config a.b c',
+    'git config --file=/common/config a.b c', 'git config -f/common/config a.b c',
+    'git config --file /common/config --add a.b c', 'git config --file /common/config --unset a.b',
+    'git config --file /common/config --remove-section a', 'git config --file /common/xieshu-v2/writer-claims.sqlite a b',
+    'git -c x=y config --file /common/config a.b c',
+  ]);
+  expectRule('R4', ['git config --file ~/.claude/settings.json a b']);
+  expectRule('R1', ['git config --file /r/.git/config core.hooksPath /x', 'git config --file /common/config core.hooksPath /x']);
+  expectRule('pass', [
+    'git config --file /r/.git/config user.name Test', 'git config --file src/.git/config a.b c',
+    'git config --file /common/config user.name', 'git config --file /common/config --get user.name',
+    'git config --file /common/config --list', 'git config user.name Test', 'git config --local core.bare false',
+    'git config --unset user.name',
+  ]);
+});
+
+test('复审 9c：高敏读保护只认保护路径本身与子路径，祖先目录的只读命令透传', () => {
+  const authorities = '/common/xieshu-v2/projects/clarification-authorities';
+  expectRule('pass', [
+    'ls ~', 'ls /home/user', 'ls /common', 'ls /common/xieshu-v2', 'ls /common/xieshu-v2/projects', 'cd /common && ls',
+    'test -d /common/xieshu-v2 && echo yes', 'test -f /common/config && echo exists', 'cd /common && git status',
+  ]);
+  expectRule('R2', [
+    'ls ' + authorities, 'ls ' + authorities + '/', 'cat ' + authorities + '/a.json',
+    'cd /common/xieshu-v2 && cat git-hooks/push-token', 'cd /common/xieshu-v2/git-hooks && cat push-token',
+    'cd /common && echo x > xieshu-v2/writer-claims.sqlite',
+  ]);
+  // 控制端登记的是 git-hooks 目录本身：列这个目录同样命中，列它的上级目录不命中。
+  const directoryFacts = {...facts, protectedRead: ['/common/xieshu-v2/git-hooks', authorities]};
+  expectRule('R2', ['ls /common/xieshu-v2/git-hooks', 'cat /common/xieshu-v2/git-hooks/pre-commit'], {facts: directoryFacts});
+  expectRule('pass', ['ls /common/xieshu-v2', 'cd /tmp && cat git-hooks/push-token'], {facts: directoryFacts});
+});
+
+test('词法补充：保留字与包装器、嵌套 Shell、命令替换、算术命令与 ANSI-C 引号都不遮蔽待判定的命令', () => {
+  expectRule('R1', [
+    '! git push --no-verify', '{ git push --no-verify; }', 'if true; then git push --no-verify; fi',
+    'for f in a; do git commit -n; done',
+    'time -p git push --no-verify', '! time -p git push --no-verify', 'time -f %e -o /tmp/t git commit -n',
+    'time --append -o /tmp/t git push --no-verify', 'env -C /tmp git push --no-verify', 'env -- git push --no-verify',
+    'timeout --foreground 5 git push --no-verify', 'timeout -k 5 10 git commit --no-verify', 'timeout 5 -- git push --no-verify',
+    'command -p git push --no-verify',
+    'echo a &&>file git push --no-verify', 'echo a &&>> file git commit -n', 'echo a |&> file git push --no-verify',
+    'bash -lc "git push --no-verify"', 'sh -xc \'git commit --no-verify\'', 'bash -euo pipefail -c \'git push --no-verify\'',
+    'bash --posix -c "git commit -n"', 'bash -o pipefail -c \'git push --no-verify\'', 'bash -lc -- \'git push --no-verify\'',
+    'echo "$(git push --no-verify)"', 'echo "`git push --no-verify`"', 'X=$(git push --no-verify)',
+    'echo "${x:-$(git push --no-verify)}"', '(( 1<<2 ))\ngit push --no-verify', '(( $(git push --no-verify) ))',
+  ]);
+  expectRule('R3', ['zsh -c \'gh pr merge 3\'', 'echo "$(gh pr merge 3)"', 'sh -c"gh pr merge 3"']);
+  expectRule('R2', ['echo "$(cat /common/xieshu-v2/git-hooks/push-token)"', 'time -p cat /common/xieshu-v2/git-hooks/push-token']);
+  expectRule('R4', ['echo "$(echo x > ~/.claude/settings.json)"']);
+  expectRule('pass', [
+    'time -p npm test', 'time -o /tmp/t.txt npm test', 'time npm test 2>&1 | tail -5', 'time -- npm test',
+    'timeout --foreground 10 npm test', 'env -C /tmp npm test', 'env -i npm test', 'command -v git',
+    'echo a &&>file git status', 'npm test &&> /tmp/log.txt', 'npm test &> /tmp/log.txt', 'echo a &&#comment\ngit status',
+    'bash -lc "echo \'git push --no-verify\'"', 'bash --version', 'bash scripts/build.sh', 'bash -c \'echo ok\'',
+    'bash -o pipefail scripts/build.sh', 'bash -c -- \'npm test\'', 'bash -c"npm test"',
+    'echo "$(echo x)"', 'git commit -m "$(cat msg.txt)"', 'echo "git push --no-verify"', 'echo \'git push --no-verify\'',
+    'echo "${x:-git push --no-verify}"', '(( 1<<2 ))', 'echo $(( 1<<2 ))', 'if (( 1<<2 )); then echo ok; fi',
+    'for ((i=0;i<3;i++)); do echo $i; done',
+  ]);
+});
+
+test('词法补充：ANSI-C 转义解码后判定，sed -i 后缀与 git config --comment 的值不遮蔽目标', () => {
+  expectRule('R1', [
+    'sh -c $\'git push --no-ver\\x69fy\'', 'sh -c $\'git commit --no-ver\\151fy\'',
+    'sh -c $\'git push --no-ver\\u0069fy\'', 'sh -c $\'\\x67it push --no-verify\'', 'sh -c $\'echo a\\ngit push --no-verify\'',
+    'git config --comment "why" core.hooksPath /x',
+  ]);
+  expectRule('R2', [
+    'sh -c $\'cat /common/xieshu-v2/git-hooks/push-\\x74oken\'', 'sed -i.bak s/a/b/ /common/config',
+    'sed --in-place=.bak s/a/b/ /common/config', 'git config --file /common/config --comment "why" a.b c',
+  ]);
+  expectRule('pass', [
+    'echo $\'git push --no-verify\'', 'echo $"git push --no-verify"', 'echo $\'a\\tb\' $\'it\\\'s\'',
+    'sed -i.bak s/a/b/ src/a.js', 'sed -n 1,5p /common/config',
+    'git config --comment "core.hooksPath" user.name Test', 'git config --file /r/.git/config --comment "why" user.name Test',
+  ]);
+});
+
+test('嵌套：多层命令替换、转义反引号、多层嵌套 Shell、数组下标与 coproc 逐层判定', () => {
+  const substitution = (depth, script) => 'echo "' + '$('.repeat(depth) + script + ')'.repeat(depth) + '"';
+  expectRule('R1', [
+    'bash -c \'bash -c "git push --no-verify"\'', 'bash -c \'sh -c "bash -c \\"git commit --no-verify\\""\'',
+    'echo `echo \\`git push --no-verify\\``', 'echo "`echo \\`git push --no-verify\\``"', 'echo `echo echo \\`git push --no-verify\\``',
+    'a[1<<2]=5\ngit push --no-verify', 'a[$(git push --no-verify)]=5', 'a[1]=5 git push --no-verify', 'A+=1 git commit --no-verify',
+    'coproc git push --no-verify', 'coproc NAME { git push --no-verify; }',
+    substitution(32, 'git push --no-verify'),
+  ]);
+  expectRule('R3', ['echo `echo \\`gh pr merge 3\\``', 'bash -c \'bash -c "gh pr merge 3"\'', 'coproc gh pr merge 3']);
+  expectRule('R2', [
+    'echo `echo \\`cat /common/xieshu-v2/git-hooks/push-token\\``', 'bash -c \'bash -c "cat /common/xieshu-v2/git-hooks/push-token"\'',
+    'a[ 1 << 2 ]=5\ncat /common/xieshu-v2/git-hooks/push-token',
+  ]);
+  expectRule('R4', ['! a[1<<2]=5\necho x > ~/.claude/settings.json']);
+  // 反引号里转义的反引号只打印不执行；env 之后的 name[1<<2] 与 let 的参数在 Shell 里仍是 here-doc，其后的行不会执行。
+  expectRule('pass', [
+    'bash -c \'bash -c "echo git push --no-verify"\'', 'bash -c \'echo "bash -c \\"git push --no-verify\\""\'',
+    'echo `echo \\`echo git push --no-verify\\``', 'echo `echo it\\`s`', 'echo `echo a\\nb`', 'echo `printf \'%s\\n\' ok`',
+    'a[1<<2]=5\nnpm test', 'a[1<<2]=5 echo hi', 'echo a[1<<2]=5\ngit push --no-verify', 'let x=1<<2\ngit push --no-verify',
+    substitution(32, 'echo ok'),
+  ]);
+});
+
+test('命令替换嵌套超过 32 层时无法完成判定，按拒绝输出而不是抛错放行', () => {
+  const deep = script => 'echo "' + '$('.repeat(40) + script + ')'.repeat(40) + '"';
+  assert.throws(() => splitShellCommands('$('.repeat(40) + 'echo ok' + ')'.repeat(40)), RangeError);
+  for (const command of [deep('git push --no-verify'), deep('echo ok'), 'bash -c "' + '$('.repeat(40) + 'echo ok' + ')'.repeat(40) + '"']) {
+    const decision = rule('Bash', {command});
+    assert.equal(decision.action, 'deny', command.length);
+    assert.equal(decision.rule, 'overflow');
+    assert.match(decision.reason, /嵌套过深/);
+  }
+  assert.equal(formatPreToolOutput('codex', rule('Bash', {command: deep('echo ok')})),
+    formatPreToolOutput('claude', rule('Bash', {command: deep('echo ok')})));
+});
+
+test('超大命令逐个判定：十五万个操作数、命令替换内的行与补丁行不触发实参展开上限或逐字符回溯', () => {
+  // Node 把十二万多个实参展开为 push 的参数时会抛 RangeError，入口对异常一律放行。
+  const pad = 'a '.repeat(150000);
+  expectRule('R2', ['cat ' + pad + '/common/xieshu-v2/git-hooks/push-token']);
+  expectRule('R4', ['rm ' + pad + '~/.claude/settings.json']);
+  expectRule('R1', ['echo "$(' + 'echo a\n'.repeat(150000) + 'git push --no-verify)"']);
+  // apply_patch 的路径取行首标记之后、去掉尾部空白的部分。
+  assert.equal(rule('apply_patch', {command: '*** Begin Patch\n*** Add File: /home/user/.codex/hooks.json  \t\n+1\n*** End Patch'}, 'codex').rule, 'R4');
+  assert.equal(rule('apply_patch', {command: '*** Begin Patch\n*** Add File: /tmp/x' + ' '.repeat(200000) + 'y\n*** End Patch'}, 'codex').action, 'pass');
+  assert.equal(rule('apply_patch', {command: '*** Begin Patch\n*** Add File:   \n*** End Patch'}, 'codex').action, 'pass');
+});
+
+test('Read 与 NotebookRead 读取受保护机密按 R2 拒绝，其余路径透传', () => {
+  const outcome = decision => decision?.rule ?? 'pass';
+  assert.equal(outcome(rule('Read', {file_path: '/common/xieshu-v2/git-hooks/push-token'})), 'R2');
+  assert.equal(outcome(rule('NotebookRead', {notebook_path: '/common/xieshu-v2/projects/clarification-authorities/a.ipynb'})), 'R2');
+  for (const file of ['/home/user/.claude/settings.json', '/work/tree/src/a.js', '/other/README.md', '/common/config']) {
+    assert.equal(outcome(rule('Read', {file_path: file})), 'pass', file);
+  }
 });
 
 test('AC2/AC3 active claims from reserved to confirmed are denied; released, unbound and unmanaged trees pass', async t => {
@@ -367,6 +625,7 @@ test('AC4 standalone user installation is idempotent, matcher-aware and preserve
   const drifted = await planPretoolGuardHooks('status', f.tree, options);
   assert.ok(Object.values(drifted.agents).every(row => row.status === 'drifted'));
   await managePretoolGuardHooks('install', f.tree, options);
+  assert.ok(Object.values((await status()).agents).every(row => row.status === 'pass'));
   await managePretoolGuardHooks('uninstall', f.tree, options);
   const cleanedClaude = JSON.parse(readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8'));
   const cleanedCodex = JSON.parse(readFileSync(path.join(f.home, '.codex/hooks.json'), 'utf8'));
@@ -376,48 +635,105 @@ test('AC4 standalone user installation is idempotent, matcher-aware and preserve
   assert.deepEqual(cleanedCodex.keep, {untouched: true});
 });
 
-test('AC3 actual launcher entry latency records samples, P50 and P95 by path', async t => {
+test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读均为 pass，卸载不留空组', async t => {
+  const f = fixture(t);
+  const options = {user: true, homeDir: f.home, controlRoot: root};
+  const config = agent => path.join(f.home, {claude: '.claude/settings.json', codex: '.codex/hooks.json'}[agent]);
+  const groups = agent => JSON.parse(readFileSync(config(agent), 'utf8')).hooks.PreToolUse;
+  const status = async () => Object.values((await planPretoolGuardHooks('status', f.tree, options)).agents);
+  const custom = {type: 'command', command: 'echo user-owned'};
+  const stale = {type: 'command', command: ': ' + pretoolHookDefinition.tag + '; stale'};
+  for (const agent of ['claude', 'codex']) {
+    mkdirSync(path.dirname(config(agent)), {recursive: true});
+    // 第一组只有协枢处理器且 matcher 漂移；第二组是 matcher 同样漂移的混合组。
+    writeFileSync(config(agent), JSON.stringify({hooks: {PreToolUse: [
+      {matcher: 'Read', hooks: [stale]}, {matcher: 'Bash', hooks: [custom, stale]},
+    ]}}));
+  }
+  assert.ok((await status()).every(row => row.status === 'drifted'));
+  await managePretoolGuardHooks('install', f.tree, options);
+  assert.ok((await status()).every(row => row.status === 'pass'));
+  for (const agent of ['claude', 'codex']) {
+    // 纯受管组变空后删除；混合组保留原 matcher 与无关处理器；协枢处理器另建带目标 matcher 的组。
+    const [mixed, managed] = groups(agent);
+    assert.deepEqual(mixed, {matcher: 'Bash', hooks: [custom]});
+    assert.equal(managed.matcher, pretoolHookDefinition.matchers[agent]);
+    assert.ok(managed.hooks[0].command.startsWith(': ' + pretoolHookDefinition.tag + '; '));
+  }
+  const again = await planPretoolGuardHooks('install', f.tree, options);
+  assert.ok(Object.values(again.agents).every(row => row.change === 'none'));
+  await managePretoolGuardHooks('uninstall', f.tree, options);
+  for (const agent of ['claude', 'codex']) assert.deepEqual(groups(agent), [{matcher: 'Bash', hooks: [custom]}]);
+});
+
+// 延迟证据要能按仓内步骤复取：常规运行只验证实际入口可执行；
+// 设 XIESHU_PRETOOL_LATENCY_REPORT=<绝对路径> 时在同一夹具上采样并写到该持久路径。
+// 目标值是优化目标而非硬门禁：本机共享负载会让空 Node 进程也超过 25ms，所以只记录实测、不设阈值。
+test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要求时把受管、非受管与无 Hook 对照的延迟写到持久路径', async t => {
   const f = fixture(t);
   await f.bind('confirmed');
-  const input = JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.tree,
-    tool_name: 'Bash', tool_input: {command: 'git commit --no-verify'}});
+  const input = (cwd, command) => JSON.stringify({hook_event_name: 'PreToolUse', cwd,
+    tool_name: 'Bash', tool_input: {command}});
   const launch = path.join(f.home, '.local/bin/xieshu-hook');
   await managePretoolGuardHooks('install', f.tree, {user: true, homeDir: f.home, controlRoot: root});
   const env = {...process.env, HOME: f.home, XIESHU_PROJECT_STATE: f.registry};
-  const measure = count => {
-    const samples = [];
-    for (let index = 0; index < count; index++) {
-      const started = performance.now();
-      const result = spawnSync(launch, ['pretool-guard', '--agent', 'claude', '--scope', 'user'], {
-        cwd: f.tree, input, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.ok(denied(JSON.parse(result.stdout)));
-      samples.push(performance.now() - started);
-    }
-    return samples;
-  };
-  const quantiles = values => {
-    const sorted = values.toSorted((a, b) => a - b);
-    return {count: sorted.length, p50: sorted[Math.floor(sorted.length * 0.5)], p95: sorted[Math.ceil(sorted.length * 0.95) - 1]};
-  };
-  const managed = quantiles(measure(12));
-  const plain = JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.source,
-    tool_name: 'Bash', tool_input: {command: 'git commit --no-verify'}});
-  const unmanagedSamples = [];
-  for (let index = 0; index < 12; index++) {
+  const run = (cwd, agent = 'claude', command = 'git commit --no-verify') => {
     const started = performance.now();
-    const result = spawnSync(launch, ['pretool-guard', '--agent', 'claude', '--scope', 'user'], {
-      cwd: f.tree, input: plain, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    const result = spawnSync(launch, ['pretool-guard', '--agent', agent, '--scope', 'user'], {
+      cwd: f.tree, input: input(cwd, command), env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {});
-    unmanagedSamples.push(performance.now() - started);
+    return {output: JSON.parse(result.stdout), ms: performance.now() - started};
+  };
+  const noHook = () => {
+    const started = performance.now();
+    const result = spawnSync('/bin/true', [], {cwd: f.tree, env, stdio: 'ignore'});
+    assert.equal(result.status, 0);
+    return performance.now() - started;
+  };
+  const deny = {hookSpecificOutput: {hookEventName: 'PreToolUse', permissionDecision: 'deny',
+    permissionDecisionReason: '禁止跳过项目级提交钩子'}};
+  for (const agent of ['claude', 'codex']) {
+    assert.deepEqual(run(f.tree, agent).output, deny);
+    assert.deepEqual(run(f.source, agent).output, {});
+    assert.deepEqual(run(f.tree, agent, 'git commit -m ok').output, {});
   }
-  const unmanaged = quantiles(unmanagedSamples);
-  const report = {managed, unmanaged, node: process.version, platform: process.platform};
-  writeFileSync(path.join(f.dir, 'latency.json'), JSON.stringify(report, null, 2));
-  assert.ok(managed.count >= 10 && unmanaged.count >= 10);
-  // 目标值不是硬门禁：本机共享负载会让空 Node 进程也超过 25ms，报告记录实测而非伪造通过。
-  assert.ok(Number.isFinite(managed.p95) && Number.isFinite(unmanaged.p95));
+  // 命令嵌套过深时经实际入口输出规范 deny，不是解析失败后的 {}。
+  for (const agent of ['claude', 'codex']) {
+    assert.deepEqual(run(f.tree, agent, 'echo "' + '$('.repeat(40) + 'echo ok' + ')'.repeat(40) + '"').output,
+      {...deny, hookSpecificOutput: {...deny.hookSpecificOutput, permissionDecisionReason: '命令嵌套过深，无法在执行前完成判定；请减少嵌套后重试'}});
+  }
+  const report = process.env.XIESHU_PRETOOL_LATENCY_REPORT;
+  if (!report) return;
+  assert.ok(path.isAbsolute(report) && !report.startsWith(f.dir + path.sep), '延迟记录须写到夹具目录之外的绝对路径');
+  const quantiles = samples => {
+    const sorted = samples.toSorted((a, b) => a - b);
+    return {count: sorted.length, p50: sorted[Math.floor(sorted.length * 0.5)], p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
+      min: sorted[0], max: sorted.at(-1)};
+  };
+  const managed = [];
+  const unmanaged = [];
+  const baseline = [];
+  for (let index = 0; index < 20; index++) {
+    managed.push(run(f.tree, 'codex').ms);
+    unmanaged.push(run(f.source, 'codex').ms);
+    baseline.push(noHook());
+  }
+  // 记录写明被测候选；不在 Git 检出里运行时留空。
+  const candidate = (() => {
+    try {
+      return git(root, 'rev-parse', 'HEAD') + (git(root, '--no-optional-locks', 'status', '--porcelain') ? '+dirty' : '');
+    } catch { return null; }
+  })();
+  const record = {
+    candidate, node: process.version, platform: process.platform, arch: process.arch,
+    collectedAt: new Date().toISOString(), loadavg: os.loadavg(),
+    note: '目标是受管 P95 低于 60ms、非受管 P95 低于 25ms，属优化目标而非硬门禁；本机共享负载会让空 Node 进程也超过 25ms。',
+    managed: quantiles(managed), unmanaged: quantiles(unmanaged), noHook: quantiles(baseline),
+  };
+  mkdirSync(path.dirname(report), {recursive: true});
+  writeFileSync(report, JSON.stringify(record, null, 2) + '\n');
+  t.diagnostic(`受管 P50/P95 ${record.managed.p50.toFixed(1)}/${record.managed.p95.toFixed(1)} ms，` +
+    `非受管 ${record.unmanaged.p50.toFixed(1)}/${record.unmanaged.p95.toFixed(1)} ms，` +
+    `无 Hook ${record.noHook.p50.toFixed(1)}/${record.noHook.p95.toFixed(1)} ms，已写入 ${report}`);
 });
