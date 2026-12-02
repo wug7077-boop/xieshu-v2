@@ -228,13 +228,25 @@ function candidateFromFinalEntry(history) {
   };
 }
 
+function workingPanelHasFinalAnswer({places, history}) {
+  if (places.length !== 1 || places[0].state !== 'working' ||
+      history.state !== 'done' || !Array.isArray(history.entries)) return false;
+  const lastEntry = history.entries.at(-1);
+  return lastEntry?.kind === 'message' && lastEntry.role === 'assistant';
+}
+
+function candidateForCurrentHead(target, workflowId) {
+  const report = candidateFromFinalEntry(target.history);
+  // verifyTarget has already matched Orca's worktree HEAD to Git.
+  return report?.reportFor === workflowId && report.sha === target.actualHead ? report : null;
+}
+
 /** Read a newly completed candidate from the bound Orca history and its Git worktree. */
 export async function readCandidate(input, previousSha, worktreePath) {
   const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
-  if (target.places.some(place => place.state !== 'done')) return null;
-  const candidate = candidateFromFinalEntry(target.history);
-  if (!candidate || candidate.reportFor !== input.workflowId || candidate.sha === previousSha || candidate.sha !== target.actualHead ||
-      target.worktree.head !== candidate.sha) return null;
+  if (target.places.some(place => place.state !== 'done') && !workingPanelHasFinalAnswer(target)) return null;
+  const candidate = candidateForCurrentHead(target, input.workflowId);
+  if (!candidate || candidate.sha === previousSha) return null;
   return {sha: candidate.sha, reportId: candidate.reportId};
 }
 
@@ -247,7 +259,9 @@ export async function observeSliceReport(input, worktreePath) {
 export async function observeBoundCandidate(input, worktreePath) {
   const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
   const done = target.places.length <= 1 && target.places.every(place => place.state === 'done') && target.history.state === 'done';
-  return {done,head:target.actualHead,report:done ? candidateFromFinalEntry(target.history) : null};
+  if (done) return {done, head: target.actualHead, report: candidateFromFinalEntry(target.history)};
+  const report = workingPanelHasFinalAnswer(target) ? candidateForCurrentHead(target, input.workflowId) : null;
+  return {done: report !== null, head: target.actualHead, report};
 }
 
 function feedbackOperation(input, receipt, runtime) {
