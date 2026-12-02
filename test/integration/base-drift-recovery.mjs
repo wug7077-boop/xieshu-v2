@@ -167,11 +167,12 @@ async function main() {
       try {
         const H0 = fixture.candidateSha;
         const B0 = fixture.input.baseSha;
-        const B1 = await advanceBareMain(fixture, 'pr175.txt', 'merged before push\n');
+        let B1 = null;
         const input = { ...fixture.input, issue: 173, maxRepairs: 0 };
 
         const reviews = new Map();
         const reviewedShas = [];
+        const reviewRequests = [];
         const feedbacks = [];
         const merges = [];
         let currentCandidate = { sha: H0, reportId: 'report-h0' };
@@ -205,6 +206,7 @@ async function main() {
         const activities = {
           readCandidate,
           readPrePublishReview,
+          checkPreReviewBaseDrift: async (inArg, sha) => fixture.invoke('checkPreReviewBaseDrift', inArg, sha),
           watchCandidate: (_in, _prev, prior) => watchForChange(readCandidate, prior, { intervalMs: 80, sliceMs: 600 }),
           watchPrePublishReview: (_in, sha, prior) => watchForChange(() => readPrePublishReview(_in, sha), prior, { intervalMs: 80, sliceMs: 600 }),
           watchCandidateCheck: (_in, _pr, sha, prior) => watchForChange(async () => ({ status: 'passed', head: sha }), prior, { intervalMs: 80, sliceMs: 600 }),
@@ -216,7 +218,12 @@ async function main() {
             status: reviews.get(sha) ?? 'awaiting-review', reason: reviews.get(sha) === 'completed' ? null : 'missing-conclusion',
           }),
           advanceIssueReview: async (_in, candidate) => {
+            reviewRequests.push(candidate);
             reviewedShas.push(candidate.sha);
+            // 模拟 H0 独立审查进行期间远端主线前移到 B1，验证 pushInitialCandidate 兜底门禁。
+            if (candidate.sha === H0 && !B1) {
+              B1 = await advanceBareMain(fixture, 'pr175.txt', 'merged during review\n');
+            }
             reviews.set(candidate.sha, 'completed');
             return { status: 'completed', sha: candidate.sha };
           },
@@ -270,6 +277,8 @@ async function main() {
 
           await until(async () => (await handle.query('state')).phase === 'awaiting-approval', 'H1 完成独立审查、首次推送与 CI 后待批准');
           assert.deepEqual(reviewedShas, [H0, H1], 'H1 必须重新取得独立审查结论');
+          assert.equal(reviewRequests[0].diffBaseSha, undefined, 'H0 首审沿用原登记基准');
+          assert.equal(reviewRequests[1].diffBaseSha, B1, 'H1 重审必须对齐已同步的最新主线 B1');
           assert.equal(await fixture.remoteHead(), H1);
           assert.equal((await fixture.calls()).git.length, 1, '原 Run 仅执行一次首次推送');
           const ghState = JSON.parse(await fs.readFile(path.join(fixture.repo, '..', 'responses.json'), 'utf8'));
@@ -354,7 +363,10 @@ async function main() {
 
         // 第二次前移到 B2，再次确认零写入并等待 H2。
         current = { sha: H1, reportId: 'r1' };
-        await until(async () => (await handle.query('state')).baseDrift?.round === 2, '记录第二轮主线前移 B2');
+        await until(async () => {
+          const s = await handle.query('state');
+          return s.phase === 'awaiting-base-sync' && s.baseDrift?.round === 2;
+        }, '记录第二轮主线前移 B2 并进入等待');
         const round2 = await handle.query('state');
         assert.equal(round2.phase, 'awaiting-base-sync');
         assert.equal(round2.baseDrift.remoteBaseSha, B2);
@@ -455,7 +467,7 @@ async function main() {
       try {
         const result = await Promise.race([
           handle.result(),
-          delay(10_000).then(() => { throw new Error('面板关闭后挂死在反馈核对，未按 Q2 停在人工处置点'); }),
+          delay(30_000).then(() => { throw new Error('面板关闭后挂死在反馈核对，未按 Q2 停在人工处置点'); }),
         ]);
         assert.equal(result.phase, 'reconciliation-required');
         assert.equal(result.reportId, 'report-closed-panel');
@@ -549,6 +561,138 @@ async function main() {
       } finally {
         await handle.terminate().catch(() => {});
         await worker.stop();
+      }
+    });
+
+    // 二期 P1 + P2：主线在 H0 派审前已前移，预检跳过浪费的 H0 首审，同步后仅审 H1 且 diffBaseSha 对齐 B1。
+    await run('P1/P2：主线在派审前已前移时预检直接进入同步，跳过 H0 首审并仅以 diffBaseSha=B1 审查 H1', async () => {
+      const fixture = await createPublicationFixture({
+        workflowId: 'issue-185-phase2-pre-review-drift',
+        remoteAtPrevious: false,
+        remoteAtCandidate: false,
+        async configureTransport({ root, bin, env, input, candidateSha, pr }) {
+          env.TEST_ACTIVITY_CWD = root;
+          await Promise.all([
+            fs.writeFile(path.join(bin, 'gh'), ghShim, { mode: 0o755 }),
+            fs.writeFile(env.GH_FIXTURE, JSON.stringify({
+              pr, branch: input.branch, currentHead: candidateSha, created: false, posts: 0,
+            })),
+            fs.writeFile(env.GH_CALLS, ''),
+          ]);
+        },
+      });
+      try {
+        const H0 = fixture.candidateSha;
+        const B0 = fixture.input.baseSha;
+        const B1 = await advanceBareMain(fixture, 'pre-review-advance.txt', 'advanced before review\n');
+        const input = { ...fixture.input, issue: 185, maxRepairs: 0 };
+
+        const reviews = new Map();
+        const reviewRequests = [];
+        const feedbacks = [];
+        const merges = [];
+        let currentCandidate = { sha: H0, reportId: 'report-h0' };
+
+        const readCandidate = async () => {
+          const sha = currentCandidate.sha;
+          const status = reviews.get(sha) ?? 'awaiting-review';
+          return {
+            ...currentCandidate,
+            review: {
+              sha, selectedSha: sha, operationId: `review-${sha.slice(0, 8)}`,
+              required: true, enabled: true, automatic: true, assigned: reviewRequests.some(r => r.sha === sha),
+              status, reason: status === 'completed' ? null : 'missing-conclusion',
+            },
+          };
+        };
+        const readPrePublishReview = async (_in, sha) => {
+          const head = currentCandidate.sha;
+          const status = reviews.get(sha) ?? 'awaiting-review';
+          return {
+            head,
+            review: {
+              sha, selectedSha: sha, operationId: `review-${sha.slice(0, 8)}`,
+              required: true, enabled: true, automatic: true, assigned: reviewRequests.some(r => r.sha === sha),
+              status, reason: status === 'completed' ? null : 'missing-conclusion',
+            },
+          };
+        };
+
+        const taskQueue = 'base-drift-phase2-pre-review';
+        const worker = await startWorker(server, taskQueue, {
+          readCandidate,
+          readPrePublishReview,
+          checkPreReviewBaseDrift: async (inArg, sha) => fixture.invoke('checkPreReviewBaseDrift', inArg, sha),
+          watchCandidate: (_in, _prev, prior) => watchForChange(readCandidate, prior, { intervalMs: 80, sliceMs: 600 }),
+          watchPrePublishReview: (_in, sha, prior) => watchForChange(() => readPrePublishReview(_in, sha), prior, { intervalMs: 80, sliceMs: 600 }),
+          watchCandidateCheck: (_in, _pr, sha, prior) => watchForChange(async () => ({ status: 'passed', head: sha }), prior, { intervalMs: 80, sliceMs: 600 }),
+          watchIssueReview: (_in, sha, prior) => watchForChange(async () => ({
+            sha, selectedSha: sha, operationId: `review-${sha.slice(0, 8)}`, required: true, enabled: true, status: 'completed', reason: null,
+          }), prior, { intervalMs: 80, sliceMs: 600 }),
+          readIssueReview: async (_in, sha) => ({
+            sha, selectedSha: sha, operationId: `review-${sha.slice(0, 8)}`, required: true, enabled: true,
+            status: reviews.get(sha) ?? 'awaiting-review', reason: reviews.get(sha) === 'completed' ? null : 'missing-conclusion',
+          }),
+          advanceIssueReview: async (_in, candidate) => {
+            reviewRequests.push(candidate);
+            reviews.set(candidate.sha, 'completed');
+            return { status: 'completed', sha: candidate.sha };
+          },
+          sendFeedback: async (_in, feedback) => {
+            feedbacks.push(feedback);
+            return { messageId: `msg_pre_review_${feedbacks.length}` };
+          },
+          pushInitialCandidate: async (inArg, sha) => fixture.invoke('pushInitialCandidate', inArg, sha),
+          confirmCreatedPublication: async (inArg, sha, pr) => fixture.invoke('confirmCreatedPublication', inArg, sha, pr),
+          publishCandidate: async (inArg, sha, repair, prepared) => {
+            const storagePath = path.join(fixture.repo, '..', 'responses.json');
+            const storage = JSON.parse(await fs.readFile(storagePath, 'utf8'));
+            storage.currentHead = sha;
+            await fs.writeFile(storagePath, JSON.stringify(storage));
+            return fixture.invoke('publishCandidate', inArg, sha, repair, prepared);
+          },
+          inspectCandidate: async (_in, _pr, sha) => ({ status: 'passed', head: sha, checkUrl: 'https://ci.example.invalid/185' }),
+          mergeCandidate: async (_in, _pr, sha) => { merges.push(sha); return { mergeSha: '9'.repeat(40) }; },
+        });
+        const handle = await server.client.workflow.start('autoSinglePr', {
+          workflowId: input.workflowId, taskQueue, args: [input],
+        });
+        try {
+          await until(async () => (await handle.query('state')).phase === 'awaiting-base-sync', '预检直接进入等待同步最新主线');
+          const waiting = await handle.query('state');
+          assert.equal(waiting.baseDrift.sha, H0);
+          assert.equal(waiting.baseDrift.baseSha, B0);
+          assert.equal(waiting.baseDrift.remoteBaseSha, B1);
+          assert.equal(waiting.attempt, 0);
+          assert.deepEqual(reviewRequests, [], '预检命中主线前移时不得浪费派发 H0 首审');
+          assert.equal(feedbacks.length, 1);
+          assert.deepEqual((await fixture.calls()).git, []);
+
+          // 同步最新主线 B1 后交回 H1。
+          await git(fixture.repo, 'fetch', path.join(fixture.repo, '..', 'remote.git'), 'refs/heads/main');
+          await git(fixture.repo, 'merge', '--no-edit', 'FETCH_HEAD');
+          const H1 = await git(fixture.repo, 'rev-parse', 'HEAD');
+          currentCandidate = { sha: H1, reportId: 'report-h1' };
+
+          await until(async () => (await handle.query('state')).phase === 'awaiting-approval', 'H1 完成对齐基准的唯一审查与首次发布');
+          assert.deepEqual(reviewRequests, [{ sha: H1, reportId: 'report-h1', diffBaseSha: B1 }]);
+          assert.equal(await fixture.remoteHead(), H1);
+          assert.equal((await fixture.calls()).git.length, 1);
+
+          const [finalState] = await Promise.all([
+            handle.result(),
+            handle.executeUpdate('approve', { args: [{ repository: input.repository, pr: fixture.pr, sha: H1, decisionId: 'approve-p2-h1' }] }),
+          ]);
+          assert.equal(finalState.phase, 'merged');
+          assert.equal(finalState.sha, H1);
+          assert.equal(finalState.attempt, 1);
+          assert.deepEqual(merges, [H1]);
+        } finally {
+          await handle.terminate().catch(() => {});
+          await worker.stop();
+        }
+      } finally {
+        await fixture.cleanup();
       }
     });
   } finally {

@@ -57,6 +57,9 @@ type BaseSyncRecord = {
   round: number;
 };
 type StopBaseSync = { reason?: string; operator?: string };
+type PreReviewBaseDriftCheck =
+  | { drifted: false; remoteBaseSha?: string }
+  | { drifted: true; sha: string; baseSha: string; remoteBaseSha: string; baseBranch: string };
 type Feedback = { key: string; sha: string; pr?: number; checkUrl: string | null; summary: string; pathGate?: PathGate; baseDrift?: BaseDrift };
 type FeedbackReceipt = { status: 'pending' } | { status: 'confirmed'; messageId: string };
 type Repair = { pr: number; previousSha: string };
@@ -113,6 +116,7 @@ const readActivities = proxyActivities<{
   inspectVerificationRerun(input: AutoInput, pr: number, sha: string, verification: VerificationIdentity): Promise<Inspection>;
   readIssueReview(input: AutoInput, sha: string): Promise<Review | null>;
   readPrePublishReview(input: AutoInput, sha: string): Promise<PrePublishReview>;
+  checkPreReviewBaseDrift(input: AutoInput, sha: string): Promise<PreReviewBaseDriftCheck>;
   reconcileFeedback(input: AutoInput, feedback: Feedback): Promise<FeedbackReceipt>;
   reconcileInitialPush(input: AutoInput, sha: string): Promise<InitialPushRead>;
   confirmCreatedPublication(input: AutoInput, sha: string, pr: number): Promise<InitialPublicationRead>;
@@ -139,7 +143,7 @@ const writeActivities = proxyActivities<{
   retry: { maximumAttempts: 1 },
 });
 const reviewActivities = proxyActivities<{
-  advanceIssueReview(input: AutoInput, candidate: Candidate): Promise<unknown>;
+  advanceIssueReview(input: AutoInput, candidate: Candidate & { diffBaseSha?: string }): Promise<unknown>;
 }>({ startToCloseTimeout: '4 minutes', retry: { maximumAttempts: 1 } });
 // 空闲等待在带心跳的观察 Activity 内进行。未变化的一段时间只增加一组历史事件，
 // 不随轮询次数增长。调度与心跳超时都不可重试，由 Workflow 重新发起观察。
@@ -299,9 +303,57 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
       : state.pr === null && state.baseDrift ? 'awaiting-base-sync' : 'awaiting-repair-candidate';
   }
 
-  async function advanceReview({sha, reportId}: Candidate): Promise<'returned' | 'candidate-changed' | 'retry'> {
+  async function checkPreReviewDrift(sha: string): Promise<PreReviewBaseDriftCheck | null> {
     try {
-      const result = await reviewActivities.advanceIssueReview(input, {sha, reportId});
+      return await readActivities.checkPreReviewBaseDrift(input, sha);
+    } catch {
+      return null;
+    }
+  }
+
+  async function enterBaseDriftSync(
+    candidate: Candidate,
+    drifted: Omit<BaseDrift, 'round'>,
+    { revertAttempt }: { revertAttempt: boolean },
+  ): Promise<boolean> {
+    currentReport = candidate.reportId;
+    state.sha = candidate.sha;
+    pendingReviewCandidate = null;
+    delete state.review;
+    delete state.pathGate;
+    state.feedback = null;
+    state.checkUrl = null;
+    const round = (state.baseSyncHistory?.length ?? 0) + 1;
+    const record: BaseDrift = { ...drifted, round, reason: 'base-diverged' };
+    state.baseDrift = record;
+    state.baseSyncHistory = [...(state.baseSyncHistory ?? []), {
+      sha: drifted.sha, reportId: currentReport, baseSha: drifted.baseSha,
+      remoteBaseSha: drifted.remoteBaseSha, baseBranch: drifted.baseBranch, round,
+    }];
+    blockedCandidates.add(drifted.sha);
+    const feedback: Feedback = {
+      key: `${input.workflowId}:${drifted.sha}:base-drift:${drifted.remoteBaseSha}`,
+      sha: drifted.sha, checkUrl: null, baseDrift: record,
+      summary: `首次推送前目标分支 ${drifted.baseBranch} 已前移至 ${drifted.remoteBaseSha}（远端零写入）。请在当前工作树同步最新目标分支、处理冲突并重新验证后回报新的完整 SHA。`,
+    };
+    if (!await deliverFeedback(feedback, { failOnUnavailableTarget: true })) {
+      state.baseDrift = { ...record, reason: 'feedback-target-unavailable' };
+      return false;
+    }
+    delete state.initialPush;
+    if (revertAttempt) state.attempt -= 1;
+    state.phase = 'awaiting-base-sync';
+    return true;
+  }
+
+  async function advanceReview({sha, reportId}: Candidate, preReviewRemoteBase?: string): Promise<'returned' | 'candidate-changed' | 'retry'> {
+    const syncedBase = preReviewRemoteBase ?? state.baseDrift?.remoteBaseSha;
+    const payload: Candidate & { diffBaseSha?: string } =
+      syncedBase && SHA.test(syncedBase) && syncedBase.toLowerCase() !== input.baseSha.toLowerCase() && patched('review-synced-base-v1')
+        ? {sha, reportId, diffBaseSha: syncedBase}
+        : {sha, reportId};
+    try {
+      const result = await reviewActivities.advanceIssueReview(input, payload);
       return result && typeof result === 'object' && 'status' in result && result.status === 'candidate-changed'
         ? 'candidate-changed' : 'returned';
     } catch {
@@ -748,7 +800,23 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
           if (review?.status === 'awaiting-review') {
             state.review = review;
             if (review.automatic && review.enabled && (!review.assigned || snapshot.mailReady)) {
-              const outcome = await advanceReview(locked);
+              let preReviewRemoteBase: string | undefined;
+              if (!review.assigned && state.pr === null && input.issue !== undefined && !input.sliceDelivery &&
+                  patched('pre-review-base-drift-check-v1')) {
+                const driftCheck = await checkPreReviewDrift(locked.sha);
+                if (driftCheck?.drifted && driftCheck.sha === locked.sha && SHA.test(driftCheck.baseSha) &&
+                    SHA.test(driftCheck.remoteBaseSha) && driftCheck.baseBranch === input.baseBranch) {
+                  if (!await enterBaseDriftSync(locked, {
+                    sha: driftCheck.sha, baseSha: driftCheck.baseSha,
+                    remoteBaseSha: driftCheck.remoteBaseSha, baseBranch: driftCheck.baseBranch,
+                  }, { revertAttempt: false })) break;
+                  continue;
+                }
+                if (driftCheck && !driftCheck.drifted && driftCheck.remoteBaseSha && SHA.test(driftCheck.remoteBaseSha)) {
+                  preReviewRemoteBase = driftCheck.remoteBaseSha;
+                }
+              }
+              const outcome = await advanceReview(locked, preReviewRemoteBase);
               if (outcome === 'retry') continue;
               // Histories that already observed this result retain their next watch command.
               if (outcome === 'candidate-changed' && patched('pre-publish-review-candidate-changed-v1')) {
@@ -849,26 +917,7 @@ export async function autoSinglePr(input: AutoInput): Promise<State> {
         }
         const drifted = !prepared && state.pr === null ? baseBranchDiverged(error, input, candidate.sha) : undefined;
         if (drifted && patched('initial-base-drift-recovery-v1')) {
-          const round = (state.baseSyncHistory?.length ?? 0) + 1;
-          const record: BaseDrift = { ...drifted, round, reason: 'base-diverged' };
-          state.baseDrift = record;
-          state.baseSyncHistory = [...(state.baseSyncHistory ?? []), {
-            sha: drifted.sha, reportId: currentReport, baseSha: drifted.baseSha,
-            remoteBaseSha: drifted.remoteBaseSha, baseBranch: drifted.baseBranch, round,
-          }];
-          blockedCandidates.add(drifted.sha);
-          const feedback: Feedback = {
-            key: `${input.workflowId}:${drifted.sha}:base-drift:${drifted.remoteBaseSha}`,
-            sha: drifted.sha, checkUrl: null, baseDrift: record,
-            summary: `首次推送前目标分支 ${drifted.baseBranch} 已前移至 ${drifted.remoteBaseSha}（远端零写入）。请在当前工作树同步最新目标分支、处理冲突并重新验证后回报新的完整 SHA。`,
-          };
-          if (!await deliverFeedback(feedback, { failOnUnavailableTarget: true })) {
-            state.baseDrift = { ...record, reason: 'feedback-target-unavailable' };
-            break;
-          }
-          delete state.initialPush;
-          state.attempt -= 1;
-          state.phase = 'awaiting-base-sync';
+          if (!await enterBaseDriftSync(candidate, drifted, { revertAttempt: true })) break;
           continue;
         }
         if (state.pr === null && uncertainWrite(error, 'InitialPublicationUncertain') && patched('initial-publication-reconciliation-v1')) {

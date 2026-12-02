@@ -142,6 +142,16 @@ function activityFields(attrs, schedule, scheduledEventId) {
     case 'watchPrePublishReview':
       if (typeof result !== 'boolean') invalid();
       return {...fields, reviewSha: match(payload(schedule.input, 1), SHA), recheck: result};
+    case 'checkPreReviewBaseDrift': {
+      const candidateSha = match(payload(schedule.input, 1), SHA);
+      if (typeof result?.drifted !== 'boolean') invalid();
+      return {
+        ...fields,
+        candidateSha,
+        drifted: result.drifted,
+        ...(result.remoteBaseSha == null ? {} : { remoteBaseSha: match(result.remoteBaseSha, SHA) }),
+      };
+    }
     case 'advanceIssueReview':
       return {...fields, reviewSha: match(payload(schedule.input, 1)?.sha, SHA)};
     case 'pushInitialCandidate':
@@ -398,6 +408,7 @@ const activityNames = {
   readCandidate: '读取原会话候选',
   readIssueReview: '核对候选独立审查',
   readPrePublishReview: '核对发布前审查与 HEAD',
+  checkPreReviewBaseDrift: '审查前核对目标分支前移',
   advanceIssueReview: '派发或核收候选审查',
   watchCandidate: '观察候选变化',
   watchCandidateCheck: '观察 CI 变化',
@@ -672,7 +683,7 @@ function scheduleFields(name, input) {
     fields.reviewSha = match(first, SHA);
   } else if (name === 'advanceIssueReview') {
     fields.reviewSha = match(first?.sha, SHA);
-  } else if (['publishCandidate', 'pushInitialCandidate', 'reconcileInitialPush', 'reconcileInitialPublication'].includes(name)) {
+  } else if (['publishCandidate', 'pushInitialCandidate', 'checkPreReviewBaseDrift', 'reconcileInitialPush', 'reconcileInitialPublication'].includes(name)) {
     fields.candidateSha = match(first, SHA);
   } else if (name === 'requestVerificationRerun' || name === 'inspectVerificationRerun') {
     Object.assign(fields, rerunTarget({activityType: {name}, input}).target);

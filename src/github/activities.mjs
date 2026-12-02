@@ -319,6 +319,40 @@ async function verifyPrePushBaseDrift(context, input, sha, baseHead, issue) {
   });
 }
 
+/**
+ * 独立审查前的只读主线前移预检：复用首次推送前的零远端写入核对。
+ * 确认主线已快进前移且远端无分支/无 PR 时返回 { drifted: true, ... }；
+ * 未前移时返回 { drifted: false, remoteBaseSha }（供审查对齐已同步的新基线）；
+ * 读取受阻、HEAD 变化或遇到非可恢复冲突时返回 { drifted: false }，交由既有审查与 pushInitialCandidate 严格门禁兜底。
+ */
+export async function checkPreReviewBaseDrift(input, sha) {
+  const issue = validateIssue(input?.issue);
+  if (issue === null || input?.sliceDelivery || !hex(input?.baseSha) || !hex(sha)) {
+    return { drifted: false };
+  }
+  try {
+    const context = await trustedContext(input, sha);
+    const { base, url, git } = context;
+    if (await git('rev-parse', 'HEAD') !== sha) return { drifted: false };
+    await git('fetch', url, `refs/heads/${base}`);
+    const baseHead = await git('rev-parse', 'FETCH_HEAD');
+    try {
+      await verifyPrePushBaseDrift(context, input, sha, baseHead, issue);
+      return { drifted: false, remoteBaseSha: baseHead };
+    } catch (error) {
+      if (error instanceof ApplicationFailure && error.type === 'BaseBranchDiverged') {
+        const detail = error.details?.[0];
+        if (detail?.sha === sha && hex(detail.baseSha) && hex(detail.remoteBaseSha) && detail.baseBranch === base) {
+          return { drifted: true, ...detail };
+        }
+      }
+      return { drifted: false };
+    }
+  } catch {
+    return { drifted: false };
+  }
+}
+
 async function publicationContext(input, sha, { allowBaseDrift = false } = {}) {
   const context = await trustedContext(input, sha);
   const { repository, base, url, git } = context;

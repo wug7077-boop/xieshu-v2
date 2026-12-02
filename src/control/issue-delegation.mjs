@@ -68,7 +68,7 @@ function currentTask(store, threadId, actor, intake, binding) {
   return {thread, profile: project.profile, policy: policy ?? bindWorktreeScope(repository, workflowId, project.profile.allowedPaths)};
 }
 
-function authorizedScope(request, binding, policy) {
+function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha } = {}) {
   const strict = policy.mode === 'strict' || Boolean(policy.allowlist);
   const paths = request.paths ?? (strict ? policy.allowlist : null);
   const outside = strict && paths.filter(path => !policy.allowlist.includes(path));
@@ -79,7 +79,7 @@ function authorizedScope(request, binding, policy) {
   }
   const {mode = 'full', source} = request.review ?? {};
   return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha,
-    ...(request.kind === 'review' && {review: {mode, diffBaseSha: binding.baseSha,
+    ...(request.kind === 'review' && {review: {mode, diffBaseSha,
       ...(binding.sessionId && {executorSessionId: binding.sessionId}), ...(source && {source})}})};
 }
 
@@ -394,6 +394,21 @@ export async function dispatchIssueDelegation(store, registration, actor, input,
     (slot, decision) => delegateOne(ctx, request, scope, slot, decision))};
 }
 
+async function verifiedReviewDiffBase(run, treePath, baseSha, candidateSha, diffBaseSha) {
+  if (typeof diffBaseSha !== 'string' || !/^[a-f0-9]{40}$/i.test(diffBaseSha) ||
+      diffBaseSha.toLowerCase() === baseSha.toLowerCase()) {
+    return baseSha;
+  }
+  const normalized = diffBaseSha.toLowerCase();
+  try {
+    await run('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', baseSha, normalized], treePath);
+    await run('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', normalized, candidateSha], treePath);
+    return normalized;
+  } catch {
+    return baseSha;
+  }
+}
+
 /** Verify new review assignments against the delivery handoff and collect mail for an existing assignment. */
 export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate} = {}) {
   const {binding, orcaCallerSessionId} = registration;
@@ -404,14 +419,16 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
   if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
   let record = deliveryIssueReview(store.issueDelegations(ctx.thread.threadId), ctx.owner, candidate?.sha);
   if (record?.status !== 'assigned' || !record.assignee) {
-    const observed = await observe(binding, undefined, (await ctx.parent()).tree.path);
+    const parentTree = (await ctx.parent()).tree;
+    const observed = await observe(binding, undefined, parentTree.path);
     if (!observed || observed.sha !== candidate?.sha || observed.reportId !== candidate.reportId) {
       return {status: 'candidate-changed'};
     }
+    const diffBaseSha = await verifiedReviewDiffBase(run, parentTree.path, binding.baseSha, observed.sha, candidate?.diffBaseSha);
     const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
       objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
       review: {required: true, source: '交付会话已交卷'}});
-    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy));
+    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, { diffBaseSha }));
   }
   if (record.status === 'assigned' && !record.reviewReceipt) {
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>

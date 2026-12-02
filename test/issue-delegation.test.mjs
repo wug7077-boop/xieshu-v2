@@ -254,6 +254,43 @@ test('delivery review reconciles the original dispatch with its frozen Claude mo
   assert.equal(f.state.starts.length, 4);
 });
 
+test('delivery review aligns diffBaseSha to verified synced main (merge/rebase) and rejects unverified bases', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  // 模拟主线从 B0 前移到 B1（与候选改动无关）。
+  await writeFile(path.join(f.root, 'upstream-only.txt'), 'upstream advance\n');
+  await f.git(f.root, 'add', 'upstream-only.txt');
+  await f.git(f.root, 'commit', '-m', 'upstream advance B1');
+  const B1 = await f.git(f.root, 'rev-parse', 'HEAD');
+
+  // 候选在原分支提交 H0 后合入 B1 得到 H1（merge 提交，与实测 #54 一致）。
+  await writeFile(path.join(parent.path, 'example.mjs'), 'export const value = 42;\n');
+  await f.git(parent.path, 'add', 'example.mjs');
+  await f.git(parent.path, 'commit', '-m', 'candidate H0');
+  await f.git(parent.path, 'merge', '--no-edit', B1);
+  const H1 = await f.git(parent.path, 'rev-parse', 'HEAD');
+
+  const registration = {...f.registration, orcaCallerSessionId: CONTROLLER_CALLER};
+  f.state.controllerCaller = CONTROLLER_CALLER;
+  const candidateH1 = {sha: H1, reportId: 'report-h1', diffBaseSha: B1};
+  const assigned = await advanceDeliveryCandidateReview(f.store, registration, candidateH1,
+    {run: f.run, observe: async () => ({sha: H1, reportId: 'report-h1'})});
+  assert.equal(assigned.status, 'assigned');
+  const reviewH1 = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === H1);
+  assert.equal(reviewH1.scope.review.diffBaseSha, B1);
+  assert.match(reviewH1.brief, new RegExp(`diff --no-ext-diff --no-textconv ${B1}\\.\\.\\.${H1}`));
+
+  // 未经验证/不是 H2 祖先的 diffBaseSha（例如伪造 SHA 或平行提交）必须回落到原登记基准 B0。
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'candidate H2');
+  const H2 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const bogusBase = 'f'.repeat(40);
+  const assignedH2 = await advanceDeliveryCandidateReview(f.store, registration, {sha: H2, reportId: 'report-h2', diffBaseSha: bogusBase},
+    {run: f.run, observe: async () => ({sha: H2, reportId: 'report-h2'})});
+  assert.equal(assignedH2.status, 'assigned');
+  const reviewH2 = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === H2);
+  assert.equal(reviewH2.scope.review.diffBaseSha, f.baseSha);
+});
+
 test('AC1/AC2: original Issue owns the delegation and lost tree or dispatch receipts never create parallel work', async t => {
   const f = await fixture(t);
   f.state.loseCreate = true;
