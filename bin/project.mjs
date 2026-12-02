@@ -16,7 +16,7 @@ import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
-import { ISSUE_REVIEW, listFlowPlugins, listIssueReviewModels, setFlowPluginEnabled, setIssueReviewModel } from '../src/control/flow-plugins.mjs';
+import { ISSUE_REVIEW, listFlowPlugins, listIssueReviewModels, setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
 
 // 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
 const currentSession = () => communicationSession().catch(() => undefined);
@@ -58,8 +58,8 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
   npm run project -- flow-plugins list [--repository <owner/repo>]
-  npm run project -- flow-plugins models issue-review --repository <owner/repo>
-  npm run project -- flow-plugins configure issue-review --repository <owner/repo> --model <模型 ID，空串使用默认>
+  npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
+  npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>]
   npm run project -- clarification open|start|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification approve <owner/repo> <主题> <决定 ID> <预览版本>
@@ -77,7 +77,7 @@ const {positionals, values} = communication ? {positionals: [], values: {}} : pa
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
-  'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'}, model: {type: 'string'},
+  'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'}, model: {type: 'string'}, agent: {type: 'string'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -297,12 +297,13 @@ try {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {
       throw new Error('--repository 须为有效的 owner/repo');
     }
-    if (target === 'configure' && positionals.length === 3 && third === ISSUE_REVIEW && values.model !== undefined) {
-      print(await setIssueReviewModel(values.model, { repository: values.repository }));
-    } else if (values.model !== undefined) throw new Error(usage);
-    else if (target === 'models' && positionals.length === 3 && third === ISSUE_REVIEW && values.repository) {
-      print(await listIssueReviewModels({ repository: values.repository }));
-    }
+    const {agent, model, repository} = values;
+    const reviewCommand = positionals.length === 3 && third === ISSUE_REVIEW && repository;
+    if (target === 'configure' && reviewCommand && (model !== undefined || agent !== undefined)) {
+      print(await setIssueReviewSettings({agent, model}, {repository}));
+    } else if (target === 'models' && reviewCommand && model === undefined) {
+      print(await listIssueReviewModels({repository, agent}));
+    } else if (model !== undefined || agent !== undefined) throw new Error(usage);
     else if (target === 'list' && positionals.length === 2) {
       print(await listFlowPlugins({ repository: values.repository }));
     } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {

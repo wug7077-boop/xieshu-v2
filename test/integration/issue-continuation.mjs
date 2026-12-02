@@ -219,7 +219,7 @@ try {
   assert.equal(beforePublication.reportId, 'report-' + first);
   assert.equal(beforePublication.pr, null);
   await until('任务对话等待独立审查', async () => (await drive(work)).phase === 'awaiting-review');
-  assert.match((await drive(work)).reason, /独立 Claude 审查/);
+  assert.equal((await drive(work)).reason, '等待独立审查');
   assert.deepEqual((await stop(work)).output, {});
   preReview = false;
   await waitFor(work, '原候选 CI 尚未结束',

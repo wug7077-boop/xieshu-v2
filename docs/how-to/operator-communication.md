@@ -308,15 +308,15 @@ JSON
 
 ## 候选独立审查
 
-受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 自动派发独立 Claude。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
+受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 按仓库设置派发独立审查 Agent。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
 
-在「流程插件」选中仓库，在「候选独立审查」从 Orca 为该仓库列出的 Claude 模型中选择并保存。目录暂不可用时显示 Sonnet、Opus 和 Haiku。菜单始终提供 Orca 默认模型和自定义模型 ID，已保存的自定义 ID 会回显。模型在每笔委托登记时固定，修改后用于新派审。也可用下列命令保存。
+在「流程插件」选中仓库，在「候选独立审查」选择审查 Agent（Claude、Codex 或 Antigravity），再从该 Agent 的 Orca 目录选择模型并保存。Claude 目录暂不可用时显示 Sonnet、Opus 和 Haiku。菜单始终提供 Orca 默认模型和自定义模型 ID，已保存的自定义 ID 会回显。Agent 和模型在每笔委托登记时固定，修改后用于新派审。也可用下列命令保存。
 
 ```sh
-npm run project -- flow-plugins configure issue-review --repository owner/repo --model sonnet
+npm run project -- flow-plugins configure issue-review --repository owner/repo --agent claude --model sonnet
 ```
 
-原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整 Claude 审查的 SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
+原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整审查的 Agent、SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
 
 ```sh
 C delegate "$REPO" --issue "$ISSUE" < review.json

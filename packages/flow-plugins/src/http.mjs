@@ -83,11 +83,13 @@ export function createHandler(origin, controller, navigation) {
           res.setHeader('Allow', 'GET, HEAD');
           return json(405, { error: '此入口仅供读取' });
         }
-        const entries = [...new URLSearchParams(search)];
-        if (entries.length !== 1 || entries[0][0] !== 'repository' || !entries[0][1]) {
-          return json(400, { error: '模型目录接口需要一个 repository 参数' });
+        const query = new URLSearchParams(search);
+        const repositories = query.getAll('repository');
+        const agents = query.getAll('agent');
+        if ([...query.keys()].some(key => !['repository', 'agent'].includes(key)) || repositories.length !== 1 || !repositories[0] || agents.length > 1) {
+          return json(400, { error: '模型目录接口需要 repository 参数和可选 agent 参数' });
         }
-        return json(200, await controller.reviewModels(entries[0][1]));
+        return json(200, await controller.reviewModels(repositories[0], agents[0]));
       }
       if (route === 'api/worktrees') {
         if (search) return json(400, { error: '工作树盘点接口不接受查询参数' });
