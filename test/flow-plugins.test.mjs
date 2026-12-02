@@ -14,6 +14,9 @@ import {
   isFlowPluginEnabled,
   listFlowPlugins,
   setFlowPluginEnabled,
+  setIssueReviewSettings,
+  listIssueReviewModels,
+  issueReviewSettings,
 } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
@@ -403,6 +406,13 @@ test('project CLI scopes repository plugins by a valid registered repository and
   const dual = await cli('flow-plugins', 'enable', 'dual-candidate', '--repository', 'acme/one');
   assert.equal(dual.scope, 'repository:acme/one');
   assert.equal(dual.enabled, true);
+  const configured = await cli('flow-plugins', 'configure', 'issue-review', '--repository', 'acme/one', '--agent', 'antigravity', '--model', 'ag-model');
+  assert.deepEqual(configured.settings, { agent: 'antigravity', model: 'ag-model' });
+  const changedAgent = await cli('flow-plugins', 'configure', 'issue-review', '--repository', 'acme/one', '--agent', 'codex');
+  assert.deepEqual(changedAgent.settings, { agent: 'codex', model: null });
+  await assert.rejects(exec(process.execPath, [projectCli, 'flow-plugins', 'configure', 'issue-review', '--repository', 'acme/one', '--agent', 'bogus'], { cwd: root, env }), /审查 Agent/);
+  await assert.rejects(exec(process.execPath, [projectCli, 'flow-plugins', 'configure', 'issue-review', '--repository', 'acme/one'], { cwd: root, env }), /项目管理/);
+  await assert.rejects(exec(process.execPath, [projectCli, 'flow-plugins', 'models', 'issue-review', '--repository', 'acme/one', '--model', 'unexpected'], { cwd: root, env }), /项目管理/);
   const other = await cli('flow-plugins', 'list', '--repository', 'acme/two');
   assert.equal(other.plugins.find(item => item.id === 'dual-candidate').enabled, false);
 
@@ -426,4 +436,30 @@ test('project CLI scopes repository plugins by a valid registered repository and
   } finally {
     reread.close();
   }
+});
+
+
+test('issue-review settings default legacy records, validate agents and models, and clear models on agent switch', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-review-settings-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, 'registry.sqlite');
+  const store = openProjectStore(statePath);
+  store.put({ profile: { repository: 'acme/one' }, state: 'active' });
+  store.putFlowPlugin({ id: 'issue-review', scope: 'repository:acme/one', enabled: true, model: 'legacy-model' });
+  assert.deepEqual(issueReviewSettings(store, 'acme/one'), { agent: 'claude', model: 'legacy-model' });
+  store.close();
+
+  await assert.rejects(setIssueReviewSettings({}, { filename: statePath, repository: 'acme/one' }), /至少设置/);
+  await assert.rejects(setIssueReviewSettings({ agent: 'gemini' }, { filename: statePath, repository: 'acme/one' }), /审查 Agent/);
+  await assert.rejects(setIssueReviewSettings({ model: false }, { filename: statePath, repository: 'acme/one' }), /模型/);
+  await assert.rejects(listIssueReviewModels({ filename: statePath, repository: 'acme/one', agent: 'gemini' }), /审查 Agent/);
+
+  const switched = await setIssueReviewSettings({ agent: 'codex' }, { filename: statePath, repository: 'acme/one' });
+  assert.deepEqual(switched.settings, { agent: 'codex', model: null });
+  const configured = await setIssueReviewSettings({ model: 'codex-fast' }, { filename: statePath, repository: 'acme/one' });
+  assert.deepEqual(configured.settings, { agent: 'codex', model: 'codex-fast' });
+  const retained = await setIssueReviewSettings({ agent: 'codex' }, { filename: statePath, repository: 'acme/one' });
+  assert.deepEqual(retained.settings, { agent: 'codex', model: 'codex-fast' });
+  const switchedAgain = await setIssueReviewSettings({ agent: 'antigravity' }, { filename: statePath, repository: 'acme/one' });
+  assert.deepEqual(switchedAgain.settings, { agent: 'antigravity', model: null });
 });

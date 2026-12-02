@@ -281,7 +281,8 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     if (deliveryReview) {
       const pinned = deliveryIssueReview(records, owner, scope.baseSha);
       if (pinned && pinned.status !== 'withdrawn') return pinned;
-      if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' && proposed.agent === 'claude' &&
+      if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' &&
+          proposed.agent === issueReviewSettings(store, ctx.binding.repository).agent &&
           proposed.scope.review.diffBaseSha === scope.review.diffBaseSha && isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
         return proposed;
       }

@@ -11,7 +11,7 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
-import { setFlowPluginEnabled, setIssueReviewModel } from '../src/control/flow-plugins.mjs';
+import { setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
@@ -204,7 +204,7 @@ async function fixture(t, {enableHooks = false} = {}) {
 
 const fails = (promise, code) => assert.rejects(promise, {code});
 
-test('delivery review reconciles the original dispatch with its frozen Claude model', async t => {
+test('#195 delivery and manual review use repository settings and reconcile the frozen dispatch', async t => {
   const f = await fixture(t);
   const previousAgent = process.env.XIESHU_ORCA_AGENT;
   process.env.XIESHU_ORCA_AGENT = 'codex';
@@ -220,7 +220,7 @@ test('delivery review reconciles the original dispatch with its frozen Claude mo
   const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, registration, reported,
     {run: f.run, observe: async () => observed});
   const settings = {filename: f.filename, repository: REPOSITORY};
-  await setIssueReviewModel('sonnet', settings);
+  await setIssueReviewSettings({agent: 'codex', model: 'review-code'}, settings);
 
   assert.equal((await advance({...candidate, reportId: 'old'})).status, 'candidate-changed');
   assert.equal(f.state.creates.length, 0);
@@ -230,19 +230,19 @@ test('delivery review reconciles the original dispatch with its frozen Claude mo
   assert.equal(f.state.starts[0]?.runId, 'orca-run-orca_session_id:' + CONTROLLER_CALLER);
   const [reserved] = f.store.issueDelegations(f.id);
   assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model, reserved.coordinatorSessionId],
-    [true, 'claude', 'sonnet', CONTROLLER_CALLER]);
-  await setIssueReviewModel('opus', settings);
+    [true, 'codex', 'review-code', CONTROLLER_CALLER]);
+  await setIssueReviewSettings({agent: 'antigravity', model: 'review-ag'}, settings);
   f.state.loseStart = false;
   f.state.holdReadback = false;
   assert.equal((await advance()).status, 'assigned');
   assert.equal(f.store.issueDelegations(f.id)[0].operationId, reserved.operationId);
-  assert.deepEqual(f.state.starts.map(start => [start.agent, start.model]), [['claude', 'sonnet']]);
+  assert.deepEqual(f.state.starts.map(start => [start.agent, start.model]), [['codex', 'review-code']]);
 
   await f.main.delegate(f.id, worker);
   const focused = await f.main.delegate(f.id, {key: 'focused-model', kind: 'review', sha: candidate.sha,
     objective: '核对局部差异', review: {mode: 'focused'}});
   assert.equal(focused.status, 'assigned');
-  assert.deepEqual(f.state.starts.slice(1).map(start => [start.agent, start.model]), [['codex', null], ['claude', 'opus']]);
+  assert.deepEqual(f.state.starts.slice(1).map(start => [start.agent, start.model]), [['codex', null], ['antigravity', 'review-ag']]);
 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'next delivery handoff');
   const next = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'next'};
@@ -252,6 +252,17 @@ test('delivery review reconciles the original dispatch with its frozen Claude mo
   const pinned = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === next.sha);
   assert.equal(pinned.operationId, early.operationId);
   assert.equal(f.state.starts.length, 4);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reviewer');
+  const last = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'last'};
+  const beforeChange = await f.main.delegate(f.id, {key: 'before-change', kind: 'review', sha: last.sha, objective: '提前核对新候选'});
+  await setIssueReviewSettings({agent: 'claude'}, settings);
+  assert.equal((await advance(last, last)).status, 'assigned');
+  const reviews = f.store.issueDelegations(f.id).filter(record => record.scope.baseSha === last.sha);
+  assert.deepEqual(reviews.map(record => [record.agent, record.model, !!record.deliveryReview]), [
+    ['antigravity', 'review-ag', false], ['claude', null, true],
+  ]);
+  assert.equal(reviews[0].operationId, beforeChange.operationId);
 });
 
 test('AC1/AC2: original Issue owns the delegation and lost tree or dispatch receipts never create parallel work', async t => {
