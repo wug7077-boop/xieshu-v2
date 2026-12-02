@@ -87,7 +87,7 @@ function fixture(t, {bound = true} = {}) {
           }
         }
         const binding = bound ? { role, baseSha,
-          pathPolicy: bindWorktreeScope(repository, workflowId, ['tracked']) } : undefined;
+          pathPolicy: bindWorktreeScope(repository, role === 'slice' ? workflowId + '/' + role : workflowId, ['tracked']) } : undefined;
         const claim = { ...resource, workflowId, sliceId: role,
           operationId: 'pretool-' + phase + '-' + role + '-' + ++sequence,
           scopeDigest: 'b'.repeat(64), binding };
@@ -202,8 +202,10 @@ test('AC3 unbound, role-restricted, mismatched origin and disabled plugin trees 
   await unbound.bind('confirmed');
   assert.deepEqual(pretool(unbound, 'git commit --no-verify'), {});
   const f = fixture(t);
-  await f.bind('confirmed', 'governance');
-  assert.ok(denied(pretool(f, 'git commit --no-verify')));
+  for (const role of ['delivery', 'slice', 'governance']) {
+    await f.bind('confirmed', role);
+    assert.ok(denied(pretool(f, 'git commit --no-verify')), role);
+  }
   git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/other/repo.git');
   assert.deepEqual(pretool(f, 'git commit --no-verify'), {});
   git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/' + repository + '.git');
