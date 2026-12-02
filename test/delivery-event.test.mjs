@@ -532,3 +532,20 @@ test('every status passed to present() has a registered appearance', () => {
   assert.ok(statuses.has('待审'));
   for (const status of statuses) assert.ok(Object.hasOwn(appearances, status), `缺少外观：${status}`);
 });
+
+test('pre-review base drift check projects drifted and clean remote base evidence', () => {
+  const remoteBaseSha = 'd'.repeat(40);
+  const driftedHistory = activity('checkPreReviewBaseDrift', [candidate], {
+    drifted: true, sha: candidate, baseSha: input.baseSha, remoteBaseSha, baseBranch: 'main',
+  });
+  const driftedEvent = projectDeliveryEvent(driftedHistory, 22);
+  assert.equal(driftedEvent.fields.drifted, true);
+  assert.equal(driftedEvent.fields.remoteBaseSha, remoteBaseSha);
+  assert.equal(temporalTimeline(driftedHistory, {events: []}).at(-1).presentation.status, '已前移');
+
+  const cleanHistory = activity('checkPreReviewBaseDrift', [candidate], { drifted: false, remoteBaseSha });
+  const cleanEvent = projectDeliveryEvent(cleanHistory, 22);
+  assert.equal(cleanEvent.fields.drifted, false);
+  assert.equal(cleanEvent.fields.remoteBaseSha, remoteBaseSha);
+  assert.equal(temporalTimeline(cleanHistory, {events: []}).at(-1).presentation.status, '未阻塞');
+});

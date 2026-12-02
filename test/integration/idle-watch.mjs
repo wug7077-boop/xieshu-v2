@@ -74,6 +74,7 @@ function productActivities(w, handleRef) {
     watchIssueReview: (_input, _sha, prior) => watch(() => readIssueReview(w), prior, 'review'),
     readCandidate: () => readCandidate(w),
     readIssueReview: () => readIssueReview(w),
+    checkPreReviewBaseDrift: async () => ({ drifted: false }),
     inspectCandidate: async (_input, _pr, sha) => ({ status: 'passed', head: sha, checkUrl: 'https://ci.example.invalid/check' }),
     async pushInitialCandidate(_input, sha) {
       w.pushAttempts += 1;
