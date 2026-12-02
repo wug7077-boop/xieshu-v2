@@ -47,6 +47,8 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 当前复用 Orca；首个真实任务确需脱离 Orca 时再评估 ACP。
 
 ### 真实交付
+
+- Orca 主 Agent 派发 Worker 或独立审查后，若回信会投递到原主会话且当前只剩等待，在最终回复中写明工单和等待对象，结束本轮。避免用 `schedule` 或循环查状态占住回合。回信启动下一轮后，先核对所属工单、委托和候选，再接续办理。
 - `npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca、Temporal 和 GitHub 写入，只在用户明确要求时运行。
 - 真实 GitHub 副作用的验收只使用明确选定的目标仓库。
 - 本仓不使用 V1 的 `task:workflow`、主题主树交接和 `delivery:workflow`。
