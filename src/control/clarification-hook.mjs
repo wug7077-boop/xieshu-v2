@@ -15,17 +15,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { communicationSession } from '../agents/communication-session.mjs';
 import {
+  classifyClarificationRecord,
   evaluateClarificationHook,
   parseGitHubRemote,
   parseHookPayload,
-  parseLastTranscriptMarker,
 } from '../domain/clarification-hook.mjs';
 import { isRequirementClarificationEnabled, operatorInteractionChannel } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
 import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const TRANSCRIPT_TAIL_BYTES = 262_144;
+const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
 const definition = {
   key: 'clarification',
   tag: 'xieshu-clarification-hook',
@@ -114,21 +114,57 @@ function hasActiveDeliveryWriterClaim(gitCommonDir, gitDir) {
   }
 }
 
-function readTranscriptTail(transcriptPath) {
-  if (typeof transcriptPath !== 'string' || !transcriptPath || !existsSync(transcriptPath)) return '';
+// Keep UTF-8 bytes intact across chunk boundaries. Only a split JSONL record
+// needs reassembly, and its fragments are joined once, in file order.
+function* reverseTranscriptLines(fd, size) {
+  const fragments = [];
+  for (let end = size; end > 0;) {
+    const length = Math.min(end, TRANSCRIPT_CHUNK_BYTES);
+    end -= length;
+    const chunk = Buffer.allocUnsafe(length);
+    if (readSync(fd, chunk, 0, length, end) !== length) return;
+    let right = length;
+    while (right > 0) {
+      const newline = chunk.lastIndexOf(10, right - 1);
+      const part = chunk.subarray(newline + 1, right);
+      if (newline < 0 && end > 0) {
+        fragments.push(part);
+        break;
+      }
+      if (fragments.length) {
+        fragments.push(part);
+        yield Buffer.concat(fragments.reverse());
+        fragments.length = 0;
+      } else if (part.length) {
+        yield part;
+      }
+      right = newline;
+    }
+  }
+}
+
+function readLastTranscriptMarker(parsed, pluginEnabled) {
+  if (!parsed.transcriptPath) return null;
   let fd;
   try {
-    fd = openSync(transcriptPath, constants.O_RDONLY | constants.O_NONBLOCK);
+    fd = openSync(parsed.transcriptPath, constants.O_RDONLY | constants.O_NONBLOCK);
     const file = fstatSync(fd);
-    if (!file.isFile()) return '';
-    const { size } = file;
-    if (size <= 0) return '';
-    const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    const bytesRead = readSync(fd, buffer, 0, length, size - length);
-    return buffer.subarray(0, bytesRead).toString('utf8');
+    if (!file.isFile()) return null;
+    for (const line of reverseTranscriptLines(fd, file.size)) {
+      let record;
+      try { record = JSON.parse(line.toString('utf8')); } catch { continue; }
+      const event = classifyClarificationRecord(parsed.agent, record);
+      if (event === 'boundary') {
+        // Compaction renews active guidance. Deactivation still depends on
+        // the last notice actually sent, even across a checkpoint.
+        if (pluginEnabled) return null;
+      } else if (event) {
+        return event;
+      }
+    }
+    return null;
   } catch {
-    return '';
+    return null;
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch {}
@@ -235,7 +271,9 @@ export async function runClarificationHook({
   const hasActiveWriterClaim = storeFacts.projectRegistered
     ? hasActiveDeliveryWriterClaim(gitFacts.gitCommonDir, gitFacts.gitDir)
     : false;
-  const lastTranscriptMarker = parseLastTranscriptMarker(readTranscriptTail(parsed.transcriptPath));
+  const needsMarker = storeFacts.projectRegistered && (!storeFacts.pluginEnabled ||
+    (storeFacts.currentTopic && parsed.eventName !== 'SessionStart'));
+  const lastTranscriptMarker = needsMarker ? readLastTranscriptMarker(parsed, storeFacts.pluginEnabled) : null;
 
   const decision = evaluateClarificationHook({
     parsed,

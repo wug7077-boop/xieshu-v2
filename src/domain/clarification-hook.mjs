@@ -9,7 +9,7 @@ export const CLARIFICATION_MARKER_PREFIX = 'xieshu:requirement-clarification';
 export const CLARIFICATION_ROLE = '协枢主 Agent · 需求澄清';
 
 const GITHUB_REMOTE_RE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#\s]+\/[^/?#\s]+?)(?:\.git)?\/?$/i;
-const MARKER_RE = /\[xieshu:requirement-clarification:(active|inactive)\s+repo=([^\s\]]+)(?:\s+sig=([a-f0-9]{12}))?\]/g;
+const MARKER_RE = /^\[xieshu:requirement-clarification:(active|inactive)\s+repo=([^\s\]]+)(?:\s+sig=([a-f0-9]{12}))?\]/;
 
 export function parseGitHubRemote(remoteUrl) {
   if (typeof remoteUrl !== 'string' || !remoteUrl.trim()) return null;
@@ -18,17 +18,56 @@ export function parseGitHubRemote(remoteUrl) {
   return isValidRepository(match[1]) ? match[1].toLowerCase() : null;
 }
 
-export function parseLastTranscriptMarker(transcriptTail) {
-  if (typeof transcriptTail !== 'string' || !transcriptTail) return null;
-  let last = null;
-  for (const match of transcriptTail.matchAll(MARKER_RE)) {
-    last = {
-      active: match[1] === 'active',
-      repository: match[2].toLowerCase(),
-      signature: match[3] ?? null,
-    };
+function markerFromText(text) {
+  if (typeof text !== 'string') return null;
+  const match = MARKER_RE.exec(text);
+  return match && {
+    active: match[1] === 'active',
+    repository: match[2].toLowerCase(),
+    signature: match[3] ?? null,
+  };
+}
+
+// A client may persist several hook outputs together. Match the header of
+// each context separately so quoted markers in its body do not supersede it.
+function lastContextMarker(contexts, getText) {
+  if (!Array.isArray(contexts)) return null;
+  for (let i = contexts.length - 1; i >= 0; i--) {
+    const marker = markerFromText(getText(contexts[i]));
+    if (marker) return marker;
   }
-  return last;
+  return null;
+}
+
+export function classifyClarificationRecord(agent, record) {
+  if (!record || typeof record !== 'object') return null;
+  if (agent === 'claude') {
+    if (record.type === 'system' && record.subtype === 'compact_boundary') return 'boundary';
+    if (record.type !== 'attachment' || record.attachment?.type !== 'hook_additional_context') return null;
+    const { content } = record.attachment;
+    return typeof content === 'string' ? markerFromText(content)
+      : lastContextMarker(content, block => typeof block === 'string' ? block : block?.text);
+  }
+  if (agent === 'codex') {
+    if (record.type === 'compacted') return 'boundary';
+    const message = record.payload;
+    if (record.type === 'response_item' && message?.type === 'message' && message.role === 'developer') {
+      return lastContextMarker(message.content, block => block?.type === 'input_text' ? block.text : null);
+    }
+  }
+  if (agent === 'antigravity') {
+    if (record.type === 'CHECKPOINT' && record.source === 'SYSTEM') return 'boundary';
+    if (record.type === 'SYSTEM_MESSAGE' && record.source === 'SYSTEM_SDK' && typeof record.content === 'string') {
+      // The SDK prefixes the injected content with a PreInvocation announcement.
+      const header = /^The following system message was injected by a (?:PreInvocation|SessionStart) hook:\s*/m;
+      const match = header.exec(record.content);
+      return markerFromText(match ? record.content.slice(match.index + match[0].length) : record.content);
+    }
+    if (!record.type) {
+      return lastContextMarker(record.step?.injectSteps, step => step?.systemMessage?.systemMessage);
+    }
+  }
+  return null;
 }
 
 export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = '' } = {}) {

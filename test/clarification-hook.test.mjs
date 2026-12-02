@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -211,6 +211,114 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   });
   assert.equal(afterDeactivated.decision.action, 'skip');
   assert.deepEqual(afterDeactivated.output, {});
+});
+
+test('long transcripts deduplicate only real injections and restore context after client compaction', async t => {
+  const { repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+    store.putClarificationTopic({
+      repository,
+      topic: 'long-session',
+      sessionId: NATIVE,
+      draft: { title: '长会话去重' },
+      needsClarification: true,
+      closure: null,
+    });
+  } finally {
+    store.close();
+  }
+  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+
+  const cases = [
+    {
+      agent: 'claude',
+      input: { cwd: repoDir, hook_event_name: 'UserPromptSubmit', transcript_path: transcriptPath, prompt: '继续' },
+      injection: text => ({ type: 'attachment', attachment: { type: 'hook_additional_context', content: [text] } }),
+      echo: text => ({ type: 'user', message: { content: [{ type: 'tool_result', content: text }] } }),
+      boundary: { type: 'system', subtype: 'compact_boundary' },
+    },
+    {
+      agent: 'codex',
+      input: { cwd: repoDir, hook_event_name: 'UserPromptSubmit', transcript_path: transcriptPath, prompt: '继续' },
+      injection: text => ({ type: 'response_item', payload: {
+        type: 'message', role: 'developer', content: [{ type: 'input_text', text }],
+      } }),
+      echo: text => ({ type: 'response_item', payload: { type: 'function_call_output', output: text } }),
+      boundary: { type: 'compacted' },
+    },
+    {
+      agent: 'antigravity',
+      input: { cwd: repoDir, hookEventName: 'PreInvocation', transcriptPath, invocationNum: 1, lastUserInput: '继续' },
+      injection: text => ({
+        type: 'SYSTEM_MESSAGE',
+        source: 'SYSTEM_SDK',
+        content: `The following system message was injected by a PreInvocation hook:\n${text}`,
+      }),
+      echo: text => ({ type: 'SYSTEM_MESSAGE', source: 'MODEL', content: text }),
+      boundary: { type: 'CHECKPOINT', source: 'SYSTEM' },
+    },
+  ];
+
+  const state = { filename: statePath, repository };
+  const jsonLine = record => JSON.stringify(record) + '\n';
+  for (const { agent, input, injection, echo, boundary } of cases) {
+    await t.test(agent, async t => {
+      writeFileSync(transcriptPath, '');
+      await setFlowPluginEnabled('requirement-clarification', true, state);
+      const run = (payload = input) => runClarificationHook({
+        stdinText: JSON.stringify(payload), agent, env: orcaEnv(), filename: statePath,
+      });
+      const context = ({ output }) => agent === 'antigravity'
+        ? output.injectSteps[0].systemMessage.systemMessage : output.hookSpecificOutput.additionalContext;
+      const initial = await run();
+      assert.equal(initial.decision.action, 'inject');
+      const text = context(initial);
+      const echoes = [
+        { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+        { type: 'api-request-blob', content: text },
+        echo(text),
+      ].map(jsonLine).join('');
+      writeFileSync(transcriptPath, echoes);
+      assert.equal((await run()).decision.action, 'inject', 'quoted context cannot suppress injection');
+
+      // One genuine record spans a read boundary. The ordinary turns after it
+      // exceed the old tail window even when their UTF-8 text is compact.
+      writeFileSync(transcriptPath, jsonLine(injection(text + '界'.repeat(24_000))));
+      const block = jsonLine({ type: 'user', message: '继续'.repeat(170) }).repeat(128);
+      const blocks = agent === 'codex' ? 80 : 8;
+      for (let i = 0; i < blocks; i++) appendFileSync(transcriptPath, block);
+      const bytes = statSync(transcriptPath).size;
+      assert.ok(bytes > (agent === 'codex' ? 10 : 1) * 1024 * 1024);
+      const started = performance.now();
+      assert.equal((await run()).decision.reason, 'already-injected');
+      const elapsed = performance.now() - started;
+      t.diagnostic(`${bytes} bytes, dedupe ${Math.round(elapsed)} ms`);
+      assert.ok(elapsed < 10_000);
+
+      if (agent === 'codex') {
+        const stdout = execFileSync(process.execPath, ['--max-old-space-size=32', hookCli, '--agent', agent], {
+          env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }), input: JSON.stringify(input), encoding: 'utf8',
+        });
+        assert.deepEqual(JSON.parse(stdout), {});
+      }
+      assert.equal((await run({ ...input, hook_event_name: 'SessionStart', hookEventName: 'SessionStart' })).decision.action, 'inject');
+      appendFileSync(transcriptPath, jsonLine(boundary) + echoes);
+      const restored = await run();
+      assert.equal(restored.decision.action, 'inject');
+      assert.equal(restored.decision.signature, initial.decision.signature);
+      appendFileSync(transcriptPath, jsonLine(injection(context(restored))));
+      assert.equal((await run()).decision.reason, 'already-injected');
+
+      await setFlowPluginEnabled('requirement-clarification', false, state);
+      appendFileSync(transcriptPath, jsonLine(boundary));
+      const disabled = await run();
+      assert.equal(disabled.decision.action, 'deactivate');
+      appendFileSync(transcriptPath, jsonLine(injection(context(disabled))) + jsonLine(boundary));
+      assert.equal((await run()).decision.reason, 'plugin-disabled');
+    });
+  }
 });
 
 test('原生终端会话沿 Orca 核对当前会话后恢复显式启动的主题，其他终端面板保持静默', async t => {
