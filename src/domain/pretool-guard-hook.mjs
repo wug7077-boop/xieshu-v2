@@ -339,10 +339,13 @@ function evaluateGhRules({name, args}) {
   return null;
 }
 
-const configPath = (base, target) => {
+const configPath = (base, target, home = base) => {
   const value = String(target ?? '');
-  const expanded = value.startsWith('~/') ? path.join(base ?? '', value.slice(2)) : value;
-  return path.resolve(base ?? '', expanded);
+  const root = home ?? base ?? '';
+  if (value === '~' || value === '$HOME') return root;
+  if (value.startsWith('~/')) return path.resolve(root, value.slice(2));
+  if (value.startsWith('$HOME/')) return path.resolve(root, value.slice('$HOME/'.length));
+  return path.resolve(base ?? '', value);
 };
 
 const under = (parent, target) => {
@@ -352,7 +355,8 @@ const under = (parent, target) => {
 
 function protectedTargets(facts) {
   const base = facts.cwd;
-  const resolve = target => configPath(base, target);
+  const home = facts.home;
+  const resolve = target => configPath(base, target, home);
   const readOnly = (facts.protectedRead ?? []).map(resolve);
   const write = [...(facts.protectedWrite ?? []), ...(facts.gitConfigPaths ?? [])].map(resolve);
   const agents = (facts.agentConfigDirs ?? []).map(resolve);
@@ -365,17 +369,17 @@ function matched(target, paths, exact = false) {
 
 /** Shell 片段中的写目标：重定向和明确改变文件系统状态的命令参数。 */
 function shellWriteTargets(segment, facts) {
-  const targets = segment.redirects.map(redirect => configPath(facts.cwd, redirect.target));
+  const targets = segment.redirects.map(redirect => configPath(facts.cwd, redirect.target, facts.home));
   const {name, args} = segment;
-  if (name === 'tee') targets.push(...args.filter(word => !word.startsWith('-')).map(word => configPath(facts.cwd, word)));
+  if (name === 'tee') targets.push(...args.filter(word => !word.startsWith('-')).map(word => configPath(facts.cwd, word, facts.home)));
   if (WRITE_COMMANDS.has(name)) {
     const operands = args.filter(word => !word.startsWith('-'));
-    if (name === 'cp' || name === 'mv') targets.push(...operands.slice(-1).map(word => configPath(facts.cwd, word)));
-    else targets.push(...operands.map(word => configPath(facts.cwd, word)));
+    if (name === 'cp' || name === 'mv') targets.push(...operands.slice(-1).map(word => configPath(facts.cwd, word, facts.home)));
+    else targets.push(...operands.map(word => configPath(facts.cwd, word, facts.home)));
   }
   const inlineIndex = args.findIndex(word => /^-{0,2}i$/.test(word));
   if (name === 'sed' && inlineIndex >= 0) {
-    targets.push(...args.slice(inlineIndex + 1).filter(word => !word.startsWith('-')).map(word => configPath(facts.cwd, word)));
+    targets.push(...args.slice(inlineIndex + 1).filter(word => !word.startsWith('-')).map(word => configPath(facts.cwd, word, facts.home)));
   }
   if (name === 'git' && args.includes('config')) {
     // git config 写由 R1 规则处理，这里只把配置库伴随文件作为普通路径保护。
@@ -384,10 +388,10 @@ function shellWriteTargets(segment, facts) {
 }
 
 function shellReadTargets(segment, facts) {
-  return [configPath(facts.cwd, segment.name), ...segment.args.filter(word => !word.startsWith('-')).map(word => configPath(facts.cwd, word))];
+  return [configPath(facts.cwd, segment.name, facts.home), ...segment.args.filter(word => !word.startsWith('-')).map(word => configPath(facts.cwd, word, facts.home))];
 }
 
-function applyPatchPaths(text, cwd) {
+function applyPatchPaths(text, cwd, home) {
   if (typeof text !== 'string') return [];
   const paths = [];
   for (const line of text.split('\n')) {
@@ -396,7 +400,7 @@ function applyPatchPaths(text, cwd) {
       ?? /^(?:\+\+\+ b\/|--- a\/)(.+?)\s*$/.exec(line);
     if (!match) continue;
     const value = match[1].replace(/^["']|["']$/g, '');
-    if (value && value !== '/dev/null') paths.push(configPath(cwd, value));
+    if (value && value !== '/dev/null') paths.push(configPath(cwd, value, home));
   }
   return paths;
 }
@@ -404,8 +408,8 @@ function applyPatchPaths(text, cwd) {
 function toolWriteTargets(payload, facts) {
   const {toolName, toolInput, cwd} = payload;
   const file = toolInput.file_path ?? toolInput.notebook_path ?? toolInput.path;
-  if (['Write', 'Edit', 'NotebookEdit'].includes(toolName)) return typeof file === 'string' && file ? [configPath(cwd, file)] : [];
-  if (toolName === 'apply_patch') return applyPatchPaths(toolInput.command ?? toolInput.patch ?? '', cwd);
+  if (['Write', 'Edit', 'NotebookEdit'].includes(toolName)) return typeof file === 'string' && file ? [configPath(cwd, file, facts.home)] : [];
+  if (toolName === 'apply_patch') return applyPatchPaths(toolInput.command ?? toolInput.patch ?? '', cwd, facts.home);
   return [];
 }
 
