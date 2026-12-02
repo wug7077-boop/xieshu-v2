@@ -225,7 +225,7 @@ test('用户级注入升级旧命令，切换发布与登记库只更新两个�
   const plan = await f.injection('plan', first);
   assert.equal(item(plan, 'user-clarification-hook-codex').status, 'drifted');
   assert.equal(item(plan, 'user-clarification-hook-codex').change, 'update');
-  assert.equal(plan.items.filter(row => row.id.startsWith('user-communication-hook-') && row.change === 'install').length, 10);
+  assert.equal(plan.items.filter(row => row.id.startsWith('user-communication-hook-') && row.change === 'install').length, 14);
   const installed = await f.injection('apply', {...first, planId: plan.planId});
   assert.ok(installed.results.every(row => row.status === 'applied'));
   assert.equal((await stat(launcher)).mode & 0o777, 0o755);
@@ -256,7 +256,18 @@ test('用户级注入升级旧命令，切换发布与登记库只更新两个�
       }
     }
   }
-  assert.deepEqual(Object.keys(geminiConfig).sort(), ['xieshu-clarification', 'xieshu-stop-guard']);
+  assert.deepEqual(Object.keys(geminiConfig).sort(), ['xieshu-clarification', 'xieshu-communication', 'xieshu-stop-guard']);
+  assert.deepEqual(Object.keys(geminiConfig['xieshu-communication']).sort(), ['PreInvocation', 'PreToolUse', 'SessionStart', 'Stop']);
+  for (const [event, entries] of Object.entries(geminiConfig['xieshu-communication'])) {
+    assert.equal(entries.length, 1);
+    if (event === 'PreToolUse') {
+      assert.equal(entries[0].matcher, 'schedule');
+      assert.equal(entries[0].hooks.length, 1);
+      check(entries[0].hooks[0], 'communication', 'antigravity', 10);
+    } else {
+      check(entries[0], 'communication', 'antigravity', 10);
+    }
+  }
   check(geminiConfig['xieshu-clarification'].PreInvocation[0], 'clarification', 'antigravity', 10);
   check(geminiConfig['xieshu-stop-guard'].Stop[0], 'stop-guard', 'antigravity', 10);
 
@@ -280,7 +291,7 @@ test('用户级注入升级旧命令，切换发布与登记库只更新两个�
   assert.deepEqual(await readConfigs(), original);
   const removed = await f.injection('apply', {...second, uninstall: true});
   assert.ok(removed.results.every(row => row.status === 'applied'));
-  assert.equal(removed.results.filter(row => row.id.startsWith('user-communication-hook-') && row.change === 'remove').length, 10);
+  assert.equal(removed.results.filter(row => row.id.startsWith('user-communication-hook-') && row.change === 'remove').length, 14);
   assert.deepEqual(JSON.parse(await readFile(codex)), {hooks: {UserPromptSubmit: [{hooks: [custom]}]}, keep: true});
   for (const file of [claude, gemini, launcher]) await assert.rejects(readFile(file), {code: 'ENOENT'});
 });

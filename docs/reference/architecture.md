@@ -118,7 +118,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 用户级澄清、交卷自检和任务通信共享固定的 `~/.local/bin/xieshu-hook`。共享底座先安装该文件，再登记受管命令。启动器绑定控制树和登记库，用 POSIX `exec` 将原参数和标准输入交给选定的 Node 脚本。换发布目录只更新 CLI 与 Hook 启动器，三端配置沿用已审阅的命令。Codex 的授权检查按配置文件路径、事件、组序号及处理器序号定位 `[hooks.state]`，只读比较实际命令定义。 [启动器](../../src/control/global-trigger.mjs) · [Codex 授权诊断](../../src/control/codex-hook-trust.mjs)
 
-任务通信在写入本地轮次或访问控制端前，按 `payload.cwd` 核对当前 Agent 和事件。已启用的仓级受管命令可执行时，用户级调用返回 `{}`。Codex 0.172.0 的 linked worktree 存在项目配置层时，从主检出目录取仓级 Hook 定义；项目和对应处理器均已获信任才会让位。其余情况由用户级通信 Hook 沿原凭据和线程办理。 [通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
+任务通信在写入本地轮次或访问控制端前，按工作树核对当前 Agent 和事件。Antigravity 通过 `PreInvocation` 接收上下文，`Stop` 根据同一推进态决定能否结束当前回合。执行 `schedule` 前，通信 Hook 读取已绑定主会话的等待对象；只剩等 Worker 回信时拒绝本次调度。Orca 负责在回合交接后投递队列卡片。已启用的仓级受管命令可执行时，用户级调用返回 `{}`。Codex 0.172.0 的 linked worktree 存在项目配置层时，从主检出目录取仓级 Hook 定义；项目和对应处理器均已获信任才会让位。其余情况由用户级通信 Hook 沿原凭据和线程办理。 [通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
 
 观察者由原沟通控制端在两个节点调用。绑定会话的恢复 Hook 以原生恢复边界为操作键。整单交付准备以本次消息的操作键和内容为准。同一键回读已有核对，当时所选类型和承办回执保存在本单独立记录。核对输入来自冻结任务卡或本单草稿、待办、业务回执及原交付 Run 的只读投影。原主会话可在项目主树讨论，原交付 Run 按仓库、Issue、Workflow ID 和 Run ID 引用。观察者只收到这份投影，在专用临时目录使用所选类型的一次性无工具运行。
 

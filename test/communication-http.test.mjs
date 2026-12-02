@@ -649,3 +649,71 @@ console.log(JSON.stringify({ok:true,result}));
   db.put({state:'removed',profile:{repository}});
   await refused(agent.threads({session})); await refused(agent.view(id));
 });
+
+test('Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-antigravity-'));
+  const db = openProjectStore(path.join(home, 'registry.sqlite'));
+  db.put({state: 'active', profile: {repository}});
+  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+  const service = communicationService(db);
+  const {threadId} = service.bind({repository, issue: 7, session});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const env = {HOME: home, PATH: process.env.PATH, XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+  grantAccess(db, {role: 'agent', session, repository, threadId, api: listening.url, env});
+  const client = communicationClient(listening.url, {session, token: machineCredential('agent', session, env).token});
+  await command(['bin/project.mjs', 'communication', 'install-hooks', home], env);
+  const hooks = JSON.parse(await readFile(path.join(home, '.agents/hooks.json')))['xieshu-communication'];
+  const transcriptPath = path.join(home, 'transcript.jsonl');
+  const step = row => appendFile(transcriptPath, JSON.stringify(row) + '\n');
+  const prompt = '请核对本单进度';
+  const fire = (event, extra = {}) => command(['-c', hooks[event][0].command], env, JSON.stringify({
+    hookEventName: event, cwd: home, workspacePaths: [home], conversationId: 'native-probe',
+    lastUserInput: prompt, transcriptPath, invocationNum: 0, initialNumSteps: 1, ...extra,
+  }), {program: '/bin/sh', cwd: home});
+  const userStep = (index, text) => step({type: 'USER_INPUT', step_index: index, source: 'USER_EXPLICIT',
+    content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>'});
+  const assistantStep = (index, text) => step({type: 'PLANNER_RESPONSE', step_index: index, source: 'MODEL',
+    status: 'DONE', content: text});
+
+  await userStep(0, prompt);
+  await fire('PreInvocation');
+  assert.deepEqual(await fire('PreInvocation', {invocationNum: 1}), {});
+  const work = await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
+  assert.equal(work.decision, 'continue');
+  assert.match(work.reason, /communication ack/);
+
+  const reply = '已核对本单';
+  await assistantStep(1, reply);
+  await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
+  const mail = '──── From: TEST (worker_done) ────\nSubject: 实验回执';
+  await userStep(2, mail);
+  await fire('PreInvocation', {lastUserInput: mail, initialNumSteps: 3});
+  await assistantStep(3, '已处理内部回信');
+  await fire('Stop', {lastUserInput: mail, terminationReason: 'NO_TOOL_CALL'});
+  await userStep(4, prompt);
+  await fire('PreInvocation', {initialNumSteps: 5});
+  await fire('PreInvocation', {initialNumSteps: 5});
+  await fire('Stop', {lastUserInput: mail, terminationReason: 'NO_TOOL_CALL'});
+  const nextReply = '已核对新进度';
+  await assistantStep(5, nextReply);
+  await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
+  const messages = (await client.view(threadId)).events.filter(event => event.type === 'message.recorded');
+  assert.deepEqual(messages.map(event => event.message.text), [prompt, reply, prompt, nextReply]);
+  assert.equal(messages[1].message.replyTo, messages[0].sequence);
+  assert.equal(messages[3].message.replyTo, messages[2].sequence);
+
+  for (const [index, terminationReason, reason] of [[6, 'USER_CANCELED', 'interrupted'], [7, 'ERROR', 'api-error']]) {
+    const text = '新待办 ' + index;
+    await userStep(index, text);
+    await fire('PreInvocation', {lastUserInput: text, initialNumSteps: index + 1});
+    const ending = {lastUserInput: text, terminationReason};
+    await fire('Stop', ending);
+    await fire('Stop', ending);
+    const stops = (await client.view(threadId)).events.filter(event => event.stoppage?.reason === reason);
+    assert.equal(stops.length, 1);
+    await client.confirmRead(threadId, stops[0].sequence);
+    await client.message(threadId, {operationKey: 'handled-' + index, text: '上轮事项已办理',
+      replyTo: stops[0].stoppage.pending[0].sequence});
+  }
+});

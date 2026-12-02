@@ -25,6 +25,8 @@ const labels = {
 const protectionSwitches = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
 const agentNames = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const communicationEvents = {
+  preinvocation: '调用前',
+  pretooluse: '工具调用前',
   sessionstart: '会话开始',
   userpromptsubmit: '提交用户提示词',
   stop: '停止响应',
@@ -56,7 +58,7 @@ export function itemLabel(item) {
     const [, user, kind, agent] = hook;
     return (user ? '' : '仓级兼容 · ') + agentNames[agent] + (kind === 'stop' ? ' Stop Hook' : ' 澄清 Hook');
   }
-  const communication = /^user-communication-hook-(claude|codex)-([a-z]+)$/.exec(item.id);
+  const communication = /^user-communication-hook-(claude|codex|antigravity)-([a-z]+)$/.exec(item.id);
   if (communication) {
     const [, agent, event] = communication;
     return agentNames[agent] + ' 任务通信 · ' + (communicationEvents[event] ?? item.event ?? event);

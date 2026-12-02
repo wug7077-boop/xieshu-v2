@@ -22,6 +22,9 @@ test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权�
     ['sessionstart', '会话开始'], ['userpromptsubmit', '提交用户提示词'],
     ['stop', '停止响应'], ['sessionend', '会话结束'],
   ];
+  for (const [event, label] of [['sessionstart', '会话开始'], ['preinvocation', '调用前'], ['pretooluse', '工具调用前'], ['stop', '停止响应']]) {
+    assert.equal(itemLabel({id: 'user-communication-hook-antigravity-' + event}), 'Antigravity 任务通信 · ' + label);
+  }
   for (const [agent, terminalEvent] of [['Claude', ['stopfailure', '停止失败']], ['Codex', ['interrupt', '中断']]]) {
     for (const [event, label] of [...events, terminalEvent]) {
       const id = 'user-communication-hook-' + agent.toLowerCase() + '-' + event;

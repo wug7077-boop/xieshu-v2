@@ -72,16 +72,18 @@ function hookEntries(config, agent, definition) {
   if (!isObject(events)) throw new TypeError('Hook 事件容器须为 JSON 对象');
   const groups = Object.hasOwn(events, event) ? events[event] : [];
   if (!Array.isArray(groups)) throw new TypeError('Hook 事件列表须为 JSON 数组');
-  const positions = antigravity ? [] : groups.flatMap((group, groupIndex) => Array.isArray(group?.hooks)
+  const toolMatcher = antigravity ? definition.antigravityToolMatcher : undefined;
+  const flat = antigravity && !toolMatcher;
+  const positions = flat ? [] : groups.flatMap((group, groupIndex) => Array.isArray(group?.hooks)
     ? group.hooks.flatMap((handler, handlerIndex) => owned(definition, handler)
       ? [{group, groupIndex, handler, handlerIndex}] : []) : []);
-  const managed = antigravity ? groups.filter(handler => owned(definition, handler)) : positions.map(p => p.handler);
+  const managed = flat ? groups.filter(handler => owned(definition, handler)) : positions.map(p => p.handler);
   const disabled = config.disableAllHooks === true || events.enabled === false;
-  return { antigravity, key, event, events, groups, managed, positions, disabled };
+  return { flat, toolMatcher, key, event, events, groups, managed, positions, disabled };
 }
 
 function nextConfig(config, entries, definition, handler) {
-  const { antigravity, key, event, events, groups } = entries;
+  const { flat, toolMatcher, key, event, events, groups } = entries;
   let replacement = handler;
   const replaceOwned = items => items.flatMap(item => {
     if (!owned(definition, item)) return [item];
@@ -90,12 +92,13 @@ function nextConfig(config, entries, definition, handler) {
     replacement = undefined;
     return [next];
   });
-  const remaining = antigravity ? replaceOwned(groups) : groups.flatMap(group => {
+  const remaining = flat ? replaceOwned(groups) : groups.flatMap(group => {
     if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [group];
-    const hooks = replaceOwned(group.hooks);
-    return hooks.length || Object.keys(group).some(field => field !== 'hooks') ? [{ ...group, hooks }] : [];
+    const hooks = toolMatcher && group.matcher !== toolMatcher
+      ? group.hooks.filter(item => !owned(definition, item)) : replaceOwned(group.hooks);
+    return hooks.length || Object.keys(group).some(field => field !== 'hooks' && (!toolMatcher || field !== 'matcher')) ? [{ ...group, hooks }] : [];
   });
-  if (replacement) remaining.push(antigravity ? replacement : { hooks: [replacement] });
+  if (replacement) remaining.push(flat ? replacement : { ...(toolMatcher && {matcher: toolMatcher}), hooks: [replacement] });
   const updated = { ...config };
   const nextEvents = { ...events };
   if (remaining.length) nextEvents[event] = remaining;
@@ -140,6 +143,7 @@ function readAgent(action, target, agent, options) {
       Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
     } else if (entries.managed.length !== 1 || entries.managed[0].type !== 'command' ||
         !commands.includes(entries.managed[0].command) || entries.managed[0].enabled === false ||
+        (entries.toolMatcher && entries.positions[0]?.group.matcher !== entries.toolMatcher) ||
         (user && entries.managed[0].timeout !== (definition.timeout ?? 10))) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、数量或入口有差异' });
     } else {
