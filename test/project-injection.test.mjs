@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
-import { manageClarificationHooks } from '../src/control/clarification-hook.mjs';
+import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -31,13 +31,13 @@ async function locate(program) {
   throw new Error('宿主 PATH 上找不到 ' + program);
 }
 
-async function fixture(t, {linkedSource = false} = {}) {
+async function fixture(t, {linkedSource = false, defaultRegistry = false} = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-injection-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const home = path.join(directory, 'home');
   const main = path.join(directory, 'main');
   const target = path.join(directory, 'target');
-  const filename = path.join(directory, 'registry.sqlite');
+  const filename = defaultRegistry ? path.join(main, '.git/xieshu-v2/projects/registry.sqlite') : path.join(directory, 'registry.sqlite');
   await mkdir(home);
   // PATH 只放夹具目录和 node、git 的符号链接：宿主 PATH 上有没有同名 xieshu，结果都一样。
   const tools = path.join(directory, 'tools');
@@ -294,11 +294,49 @@ test('Codex health uses the main checkout definition when the registered source 
   assert.equal(untrusted.configurationStatus, 'pass');
   assert.equal(second.planId, first.planId);
 
-  await writeFile(mainHooks, '{}');
-  const missing = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(missing.status, 'unknown');
-  assert.equal(missing.configurationStatus, 'pass');
-  assert.equal(missing.runtimePath, mainHooks);
+  for (const absent of [{}, {disableAllHooks: true}]) {
+    await writeFile(mainHooks, JSON.stringify(absent));
+    const missing = item(await f.injection('status'), 'clarification-hook-codex');
+    assert.equal(missing.status, 'unknown');
+    assert.equal(missing.configurationStatus, 'pass');
+    assert.equal(missing.runtimePath, mainHooks);
+  }
+
+  await writeFile(mainHooks, JSON.stringify({...main, disableAllHooks: true}));
+  const disabled = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(disabled.runtimeStatus, 'disabled');
+  assert.equal(disabled.runtimePath, mainHooks);
+});
+
+test('Codex health and user Hook fallback accept a bound main Hook with a portable linked checkout', async t => {
+  const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
+  const scripts = path.join(f.target, 'bin');
+  await mkdir(scripts);
+  await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await manageClarificationHooks('install', f.target, {env: f.env});
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  const linkedHooks = path.join(f.target, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  await mkdir(path.dirname(config));
+  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
+  const userHook = () => runClarificationHook({agent: 'codex', scope: 'user', cwd: f.target,
+    filename: f.filename, env: f.env, stdinText: JSON.stringify({
+      cwd: f.target, hook_event_name: 'UserPromptSubmit', prompt: '核对仓级 Hook',
+    })});
+
+  await writeFile(config, workspace + await codexPromptApproval(mainHooks));
+  assert.equal((await userHook()).decision.reason, 'active-repository-hook');
+  const ready = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(ready.status, 'pass');
+  assert.equal(ready.runtimeStatus, 'trusted');
+  assert.equal(ready.runtimePath, mainHooks);
+
+  await writeFile(config, workspace + await codexPromptApproval(linkedHooks));
+  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
+  const untrusted = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(untrusted.status, 'missing');
+  assert.equal(untrusted.runtimeStatus, 'untrusted');
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

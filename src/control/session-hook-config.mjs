@@ -115,26 +115,38 @@ function nextConfig(config, entries, definition, handler) {
   return updated;
 }
 
-function matchesHookConfiguration(entries, commands, {user, definition}) {
+function matchesHookDefinition(entries, commands, {user, definition}) {
   const [handler] = entries.managed;
   return entries.managed.length === 1 && handler.type === 'command' && commands.includes(handler.command) &&
-    handler.enabled !== false && (!user || handler.timeout === (definition.timeout ?? 10)) &&
+    (!user || handler.timeout === (definition.timeout ?? 10)) &&
     (!entries.matcher || entries.positions[0]?.group.matcher === entries.matcher);
 }
 
-function repositoryCodexTrust(target, entries, commands, options) {
-  const {definition, trustConfig} = options;
+function repositoryHookCommands(top, agent, definition, {controlRoot, statePath, cwd = top, env}) {
+  const portable = isFile(path.join(top, definition.script));
+  const bound = isFile(path.join(controlRoot, definition.script));
+  const options = {definition, controlRoot};
+  return [
+    ...(portable ? [hookCommand(agent, {...options, portable: true})] : []),
+    ...(bound ? [hookCommand(agent, options), hookCommand(agent, {...options, statePath})] : []),
+    ...(definition.legacyCommands?.(agent, {portable, controlRoot, statePath, cwd, top, env}) ?? []),
+  ];
+}
+
+function repositoryCodexTrust(target, entries, options) {
+  const {definition, runtimeStatePath, statePath, trustConfig} = options;
   let filename;
   try {
     const root = codexRepoHookRoot(target);
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
     const loaded = root === target ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
-    if (loaded.disabled || (loaded.managed.length === 1 && loaded.managed[0].enabled === false)) {
-      return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
-    }
-    if (!matchesHookConfiguration(loaded, commands, options)) {
+    const commands = repositoryHookCommands(target, 'codex', definition, {...options, statePath: runtimeStatePath ?? statePath});
+    if (!matchesHookDefinition(loaded, commands, options)) {
       return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
+    }
+    if (loaded.disabled || loaded.managed[0].enabled === false) {
+      return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
     }
     const status = codexHookTrust(trustConfig, {filename, event: definition.event, ...loaded.positions[0]});
     if (status !== 'trusted') return {filename, status};
@@ -180,12 +192,12 @@ function readAgent(action, target, agent, options) {
       Object.assign(row, { status: 'disabled', reason: 'Hook 配置已禁用' });
     } else if (!row.installed) {
       Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
-    } else if (!matchesHookConfiguration(entries, commands, options)) {
+    } else if (!matchesHookDefinition(entries, commands, options) || entries.managed[0].enabled === false) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
       Object.assign(row, { status: 'pass', reason: '协枢 Hook 配置已就绪' });
       if (!user && agent === 'codex' && options.trustConfig !== undefined) {
-        row.runtimeTrust = repositoryCodexTrust(target, entries, commands, options);
+        row.runtimeTrust = repositoryCodexTrust(target, entries, options);
       }
     }
     if (action === 'uninstall' && row.installed) {
@@ -230,7 +242,7 @@ function applyAgent({ row, current, configRoot, next }) {
 
 function sessionHooks(action, targetDir, {
   user = false, homeDir = homedir(), definition, controlRoot, statePath, acceptDefaultRegistry = false,
-  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, trustConfig,
+  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, trustConfig,
 }, apply) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
   if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
@@ -240,7 +252,10 @@ function sessionHooks(action, targetDir, {
   if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
   if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
   const portable = !user && !statePath && isFile(path.join(target, definition.script));
-  const options = { user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry, env, trustConfig };
+  const options = {
+    user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry,
+    env, runtimeStatePath, trustConfig,
+  };
   // Standalone --user installers share the same launcher as project injection.
   const launcher = apply && user && action === 'install'
     ? applyGlobalTrigger('hook-launcher', 'install', {home: homeDir, controlRoot, filename: statePath, env}) : null;
@@ -294,14 +309,7 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
     const { managed, positions, disabled } = hookEntries(config, agent, definition);
     if (disabled || !managed.length) return false;
 
-    const portable = isFile(path.join(top, definition.script));
-    const bound = isFile(path.join(controlRoot, definition.script));
-    const options = { definition, portable: false, controlRoot, matcher: definition.matchers?.[agent] };
-    const commands = [
-      ...(portable ? [hookCommand(agent, { ...options, portable: true })] : []),
-      ...(bound ? [hookCommand(agent, options), hookCommand(agent, { ...options, statePath })] : []),
-      ...(definition.legacyCommands?.(agent, { portable, controlRoot, statePath, cwd, top, env }) ?? []),
-    ];
+    const commands = repositoryHookCommands(top, agent, definition, {controlRoot, statePath, cwd, env});
     const runnable = handler => handler.type === 'command' && handler.enabled !== false &&
       (commands.includes(handler.command) || (acceptPreviousRelease && matchesPreviousRelease(handler.command, agent, definition, statePath)));
     if (!source && !acceptPosition) return managed.some(runnable);

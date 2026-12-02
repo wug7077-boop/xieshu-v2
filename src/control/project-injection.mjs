@@ -150,7 +150,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   const options = {
     user, homeDir: settings.home, controlRoot: settings.controlRoot,
     statePath: usesPortableRegistry ? undefined : settings.filename, env: settings.env,
-    trustConfig: codexTrust.config,
+    runtimeStatePath: settings.filename, trustConfig: codexTrust.config,
   };
   const records = [];
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
