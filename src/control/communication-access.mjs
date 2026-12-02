@@ -2,15 +2,19 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { communicationError, communicationThreadId, normalizeSessionId } from '../domain/communication.mjs';
+import { communicationError, communicationThreadId, normalizeSessionId, validThreadId } from '../domain/communication.mjs';
 
 export const digest = token => createHash('sha256').update(token).digest('hex');
 const deny = () => { throw communicationError(403,'scope-denied','接入身份未获该仓库、事项或操作授权'); };
 
-export function credentialPath(role, session, env) {
+export function credentialPath(role, identity, env) {
   const directory = env.XIESHU_COMMUNICATION_HOME || path.join(os.homedir(),'.config','xieshu','communication');
   if (!path.isAbsolute(directory)) throw Error('凭据目录需要绝对路径');
-  return path.join(directory, role === 'agent' ? normalizeSessionId(session) : role) + '.json';
+  if (role === 'controller') {
+    if (!validThreadId(identity)) deny();
+    return path.join(directory, 'controllers', identity, 'controller.json');
+  }
+  return path.join(directory, role === 'agent' ? normalizeSessionId(identity) : role) + '.json';
 }
 
 // Only the operator writes grants. A file is private to one machine principal and never contains the registry.
@@ -20,7 +24,7 @@ export function grantAccess(store, { role, repository, threadId, issue, session,
 }
 
 function writeGrant(store, { role, repository, threadId, issue, session, api, env }) {
-  if (!['operator','workbench','agent','reader','source'].includes(role)) throw Error('未知接入角色');
+  if (!['operator','workbench','agent','reader','source','controller'].includes(role)) throw Error('未知接入角色');
   const project = store.get(repository);
   if (!project || project.state === 'removed') deny();
   const bound = threadId && store.communicationThread(threadId);
@@ -32,11 +36,13 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
     if (bound && bound.sessionId !== session) deny();
     // An issue can authorize its original session before the draft creates a visible thread.
     if (!bound && (issue === undefined || communicationThreadId(repository, { issue }).threadId !== threadId)) deny();
+  } else if (role === 'controller') {
+    if (session || !issue || communicationThreadId(repository, {issue}).threadId !== threadId) deny();
   } else if (threadId && !bound) {
     deny();
   }
   if (bound && bound.repository !== repository) deny();
-  const file = credentialPath(role, session, env);
+  const file = credentialPath(role, role === 'controller' ? threadId : session, env);
   mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   try {
     writeFileSync(file,JSON.stringify({token:randomBytes(32).toString('hex'),api}),{flag:'wx',mode:0o600});
@@ -47,7 +53,7 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
   const old = store.communicationGrant(key);
   if (old && (old.role !== role || old.session !== session)) deny();
   const scopes = old?.scopes ?? [];
-  if (role === 'agent' && scopes.some(s => s.repository !== repository || s.threadId !== threadId)) deny();
+  if (['agent','controller'].includes(role) && scopes.some(s => s.repository !== repository || s.threadId !== threadId)) deny();
   if (!scopes.some(s => s.repository === repository && s.threadId === threadId)) scopes.push({repository,threadId});
   store.putCommunicationGrant(key,{ id:old?.id ?? randomBytes(12).toString('hex'),role,session,scopes });
   return {role,repository,threadId,session,file};

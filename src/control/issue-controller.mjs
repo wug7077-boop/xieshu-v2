@@ -6,10 +6,13 @@ import { command, sessionIdFormat } from '../agents/native-orca.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { issueTaskId, taskApprovalFile } from '../domain/issue-task.mjs';
 import { resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
+import { grantAccess } from './communication-access.mjs';
+import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
+import { openProjectStore } from './project-store.mjs';
 
 const forwardedSettings = [
   'PATH', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'ORCA_CLI_COMMAND',
-  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_COMMUNICATION_API',
+  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
 ];
 const running = new Set(['active', 'activating', 'reloading']);
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -124,6 +127,13 @@ export async function startIssueController({repository, issue, root, profile, re
   }
 
   const state = await observe();
+  if (env.XIESHU_MANUAL_CONTINUATION !== '1') {
+    const store = openProjectStore(registry);
+    try {
+      grantAccess(store, {role: 'controller', repository: repository.toLowerCase(), threadId: workflowId, issue,
+        api: normalizeCommunicationApi(env.XIESHU_COMMUNICATION_API ?? DEFAULT_COMMUNICATION_API), env});
+    } finally { store.close(); }
+  }
   if (running.has(state)) return receipt(state);
   if (!await ownedFile(filename, owner)) {
     const starter = env.XIESHU_MANUAL_CONTINUATION === '1' ? null : await locateStarter(repository);

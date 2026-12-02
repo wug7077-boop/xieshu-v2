@@ -76,3 +76,51 @@ for (const scenario of ['merged', 'merged with reportId', 'closed before merge',
     }
   });
 }
+
+test('claim SLA releases only fresh items and caps wake history without a Temporal timer', async t => {
+  const deliveredAt = '2026-01-01T00:00:00.000Z';
+  t.mock.timers.enable({apis: ['Date'], now: Date.parse(deliveredAt)});
+  const sessionId = 'bound-agent';
+  const childResult = Promise.withResolvers();
+  const sent = [];
+  let poll;
+  let facts = {session: {state: 'idle'}, requests: []};
+  Object.assign(activities, {
+    child: {firstExecutionRunId: 'delivery-run', result: () => childResult.promise},
+    planIssueWorkspace: () => ({operationId: 'plan'}),
+    launchIssueWorkspace: () => ({status: 'bound', binding: {input: {}, receipt: {}}}),
+    attachIssueConversation: () => ({registration: {sessionId}, plan: {steps: [], replies: true}}),
+    watchIssueContinuation() { poll = Promise.withResolvers(); return poll.promise; },
+    readIssueContinuation: () => facts,
+    sendIssueContinuation(_scope, wake) {
+      sent.push(wake.itemIds);
+      return {status: 'delivered', messageId: 'msg_' + sent.length, deliveredAt};
+    },
+  });
+  const execution = issueTaskIntake({bindTaskConversation: true});
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  for (let id = 1; id <= 65; id++) {
+    facts = {...facts, requests: [...facts.requests, {id: String(id), sequence: id, answer: {sequence: id + 100}}]};
+    poll.resolve(facts);
+    await tick();
+    assert.deepEqual(sent.at(-1), ['reply:' + id]);
+    if (id === 1) {
+      t.mock.timers.tick(299_999);
+      poll.resolve(facts);
+      await tick();
+      assert.equal(handlers.get('issueContinuation')().wakes[0].status, 'delivered');
+      t.mock.timers.tick(1);
+    }
+  }
+  poll.resolve(facts);
+  await tick();
+  const snapshot = handlers.get('issueContinuation')();
+  assert.equal(snapshot.wakes.length, 64);
+  assert.ok(snapshot.wakes.every(wake => wake.status === 'claim-overdue'));
+  assert.equal(sent.length, 65);
+  assert.equal((await handlers.get('claimIssueContinuation')({role: 'agent', session: sessionId}, 'reply:65')).status, 'claimed');
+  assert.equal(handlers.get('issueContinuation')().wakes.at(-1).status, 'settled');
+  childResult.resolve({phase: 'cancelled'});
+  await execution;
+});

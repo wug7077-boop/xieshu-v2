@@ -467,7 +467,14 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 
 **重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。
 
-**恢复。** 原会话暂时不可用时，答复保留为「已保存」，恢复后由会话 Hook 自动补读。首版不自动唤醒空闲会话，也不承诺离线会话的处理时限。
+**恢复唤醒。** 运行 `xieshu doctor` 查看 4330 的发件身份巡检。出现 `sender-unavailable` 时恢复 4330 的专属 Orca 发件终端；`session-unavailable` 时核对绑定的原会话；`session-busy` 表示等待其空闲。此前延后的请求沿原操作键续投。
+
+**认领超时。** 打开任务对话的告警，核对送达时间及待办，在原主会话用 `communication read` 回读。4330 的默认认领时限为 300 秒，可用环境变量 `XIESHU_WAKE_CLAIM_TIMEOUT_MS` 指定正整数毫秒。已送达的邮件超过时限仍未认领，会出现「手动重发一次」按钮。显式补发也可用下面的操作端命令。回执不明时沿同一操作键再查，已认领的待办沿原业务回执交接。
+
+```sh
+npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-key <原唤醒键> --operation-key <本次补发键>
+```
+
 
 ## 接口一览
 

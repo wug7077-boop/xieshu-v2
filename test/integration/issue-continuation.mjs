@@ -18,6 +18,7 @@ import { runCommunicationHook } from '../../src/control/communication-hook.mjs';
 import { approveIssue } from '../../src/control/issue-approval.mjs';
 import { previewIssue } from '../../src/control/issue-admission.mjs';
 import { issueContinuationActivities } from '../../src/control/issue-continuation-activities.mjs';
+import { wakeGateway } from '../../src/control/wake-gateway.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -72,18 +73,22 @@ const orca = {
     }
     return { state: session.state, workspaceIdentity: session.identity };
   },
-  async send(sessionId, mail) {
-    const receipt = { sessionId, subject: mail.subject, messageId: 'msg_' + randomUUID() };
-    sends.push(receipt);
-    if (sessions.get(sessionId).loseReceipt) throw new Error('native response lost after delivery');
-    return receipt;
-  },
-  async receipt(sessionId, mail, attempt) {
-    if (!sessions.get(sessionId).mailVisible) return { messageId: attempt.messageId };
-    const recorded = sends.find(sent => sent.sessionId === sessionId && sent.subject === mail.subject);
-    return recorded ? { messageId: recorded.messageId, observed: true } : {};
-  },
 };
+
+const gatewayRows = new Map();
+function fixtureGateway(session) {
+  return {
+    async submit({operationKey}) {
+      if (!gatewayRows.has(operationKey)) {
+        const receipt = {sessionId: session.id, messageId: 'msg_' + randomUUID()};
+        sends.push(receipt);
+        gatewayRows.set(operationKey, session.loseReceipt ? {status: 'uncertain'} : {status: 'delivered', ...receipt});
+      }
+      return gatewayRows.get(operationKey);
+    },
+    async get({operationKey}) { return gatewayRows.get(operationKey); },
+  };
+}
 
 try {
   const socket = createServer().listen(0, '127.0.0.1');
@@ -102,7 +107,23 @@ try {
   store.put({ profile, state: 'active', onboardPlan: 'continuation-fixture', repositoryId: 81, workflowBlob: baseSha });
   store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
   const communication = communicationService(store);
-  listening = await listenCommunication(communication, { port: 0, continuation: issueContinuationClient(store) });
+  // The startup-managed task uses the production controller HTTP client. Only the
+  // dedicated gateway's native Orca transport is replaced in this scenario.
+  let gatewaySession;
+  const gateway = wakeGateway(store, filename, {api: () => listening.url,
+    recordWakeOverdue: communication.recordWakeOverdue,
+    transport: {
+      senderAvailable: async () => true,
+      locate: async (...args) => args[1] === gatewaySession ? orca.locate(...args) : {state: 'unavailable'},
+      send: async (sessionId, mail) => {
+        assert.equal(sessionId, gatewaySession);
+        const receipt = {sessionId, messageId: 'msg_' + randomUUID()};
+        sends.push({...receipt, subject: mail.subject});
+        return receipt;
+      },
+    },
+  });
+  listening = await listenCommunication(communication, { port: 0, continuation: issueContinuationClient(store), wakeGateway: gateway });
   const api = listening.url;
   function credential(role, session, threadId, issue) {
     grantAccess(store, { role, repository, session, threadId, issue, api, env: credentialEnv });
@@ -123,11 +144,15 @@ try {
       profileDigest: projectDigest(profile), ...(coordinationOnly && { coordinationOnly: true }) }, profile,
     { filename, address, health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }),
       ...(automatic && {resolveContinuationStarter: async () => ({sessionId: session.id, workspaceIdentity: session.identity})}) });
-    if (automatic) session.state = 'unavailable';
+    if (automatic) {
+      session.state = 'unavailable';
+      gatewaySession = session.id;
+      grantAccess(store, {role: 'controller', repository, threadId: id, issue, api, env: credentialEnv});
+    }
     const input = { workflowId: id, repository, issue, baseBranch: 'main', branch: 'fake-' + issue,
       workspaceIdentity: 'fixture-delivery', sessionId: randomUUID(), baseSha };
     const continuation = issueContinuationActivities({ request: registration.request, runId: registration.runId,
-      client, filename, address, orca, env: {...credentialEnv, XIESHU_COMMUNICATION_API: api} });
+      client, filename, address, orca, ...(!automatic && {wakeGateway: fixtureGateway(session)}), env: {...credentialEnv, XIESHU_COMMUNICATION_API: api} });
     let lostSetupReceipt = false;
     const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue, workflowBundle: intakeBundle,
       activities: {
@@ -299,7 +324,7 @@ try {
   // Replay the same Temporal Run on a fresh Worker before the native receipt becomes visible.
   await work.stop();
   const restart = await Worker.create({ connection: native, taskQueue: work.registration.taskQueue, workflowBundle: intakeBundle,
-    activities: issueContinuationActivities({ request: work.registration.request, runId: work.registration.runId, client, filename, address, orca }),
+    activities: issueContinuationActivities({ request: work.registration.request, runId: work.registration.runId, client, filename, address, orca, wakeGateway: fixtureGateway(work.session) }),
   });
   startWorker(restart);
   const resumed = await waitFor(work, '恢复原登记 Run 和投递请求', current => current.wakes[0]?.id === wakeId);
@@ -316,11 +341,11 @@ try {
   await settlement(work, replyItem);
   assert.match((await drive(work)).reason, /人工合并批准/);
   assert.deepEqual((await stop(work)).output, {});
-  work.session.mailVisible = true;
+  // Actual claim/result settles the notification even while its native receipt remains unknown.
   work.session.state = 'idle';
   const recovered = await waitFor(work, '原唤醒对账完成', current => current.wakes[0]?.status === 'settled');
   assert.equal(recovered.wakes[0].id, wakeId);
-  assert.equal(recovered.wakes[0].messageId, sends[0].messageId);
+  assert.equal(recovered.wakes[0].messageId, undefined);
   assert.equal(sends.length, 1);
   summary.deliveryAndReply = reduceStatus(recovered);
 
@@ -416,8 +441,12 @@ try {
   assert.match(terminalItem.step.next, /只读核对/);
 
   rejected.session.state = 'idle';
-  const awakened = await waitFor(rejected, '交付结束后按原唤醒入口投递', current =>
-    current.wakes.some(item => item.status === 'delivered'));
+  const awakened = await until('交付结束后经 4330 网关办理原唤醒', async () => {
+    await gateway.poll();
+    const current = await state(rejected);
+    return current.wakes.some(item => item.status === 'delivered') && current;
+  });
+  assert.equal(gateway.get(rejected.id, awakened.wakes[0].id).status, 'delivered');
   assert.deepEqual(awakened.wakes[0].itemIds, [terminalItemId]);
   assert.equal(sends.filter(send => send.sessionId === rejected.session.id).length, 1);
   const acknowledged = await settlement(rejected, terminalItem, {
