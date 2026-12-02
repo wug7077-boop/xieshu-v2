@@ -2,7 +2,7 @@
 // 热路径只使用 node 内置模块与零 I/O 领域层；登记库与装配模块在管理函数内按需加载。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,6 @@ export const pretoolHookDefinition = Object.freeze({
 });
 
 const digest = value => createHash('sha256').update(value).digest('hex');
-const empty = () => ({});
 const pass = () => ({action: 'pass'});
 
 function git(cwd, args, {missing = false} = {}) {
@@ -57,7 +56,7 @@ function readBinding({gitDir, commonDir}) {
   if (!existsSync(filename)) return null;
   const db = new DatabaseSync(filename, {readOnly: true, timeout: 200});
   try {
-    const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId, session_id AS sessionId
+    const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId, session_id AS sessionId, phase
       FROM writer_operations WHERE git_dir_key=? AND phase IN ('reserved','attempted','confirmed')`).get(digest(gitDir));
     if (!claim) return null;
     const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_bindings'").get();
@@ -108,19 +107,19 @@ function agentConfigDirs(home) {
 }
 
 /** 控制端按可信控制路径给出归一化保护目标；领域层只接收这些已解析的绝对路径。 */
-function guardFacts(location, {home, env}) {
-  const common = path.join(location.commonDir, 'xieshu-v2');
-  const registry = path.join(common, 'projects', 'registry.sqlite');
+function guardFacts(location, registry, {home, env}) {
+  const source = path.join(location.commonDir, 'xieshu-v2');
   const registryDir = path.dirname(registry);
-  const protectedRead = [path.join(common, 'git-hooks', 'push-token'), path.join(registryDir, 'clarification-authorities')];
+  const protectedRead = [path.join(source, 'git-hooks'), path.join(registryDir, 'clarification-authorities')];
+  const stateRoots = [path.resolve(registryDir, '..', 'tasks'), path.resolve(controlRoot, env.XIESHU_STATE_DIR ?? '.xieshu/tasks')];
   const protectedWrite = [
-    common,
+    source,
     path.join(location.gitDir, 'xieshu-stop-guard'),
     path.join(location.commonDir, 'config'),
     path.join(location.commonDir, 'config.worktree'),
-    registry, registry + '-wal', registry + '-shm', registry + '-journal',
+    ...[registry, registry + '-wal', registry + '-shm', registry + '-journal'],
     path.join(registryDir, 'clarification-authorities'),
-    path.join(registryDir, '..', 'tasks'),
+    ...stateRoots,
   ];
   const tempRoots = [tmpdir(), '/tmp'];
   if (typeof env.TMPDIR === 'string' && path.isAbsolute(env.TMPDIR)) tempRoots.push(env.TMPDIR);
@@ -138,10 +137,10 @@ function guardFacts(location, {home, env}) {
 
 /**
  * 一次受管身份核对与规则判定。任何异常一律静默透传，输出绝不携带强制 allow。
- * scope=user 时仓内已有 Hook 不重复判定，由仓级入口执行。
+ * 用户级入口无条件按任务身份执行单次判定；仓内配置文件不改变这一口径，避免双重判定或漏判。
  */
 export function runPreToolGuardHook({
-  stdinText, agent, scope = 'user', filename = process.env.XIESHU_PROJECT_STATE,
+  stdinText, agent, filename = process.env.XIESHU_PROJECT_STATE,
   env = process.env, home = homedir(), cwd = process.cwd(),
 } = {}) {
   try {
@@ -149,16 +148,40 @@ export function runPreToolGuardHook({
     if (!payload || payload.malformed) return pass();
     const location = gitLocation(payload.cwd || cwd);
     if (!location) return pass();
-    const binding = readBinding(location);
-    if (!binding?.binding || !['delivery', 'slice', 'governance'].includes(binding.binding.role)) return pass();
-    const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
-    if (!repository || binding.claim.repository && binding.claim.repository.toLowerCase() !== repository) return pass();
-    const registry = registryPath(location, filename);
-    if (!registry || !projectEnabled(registry, repository) || !guardEnabled(registry, repository)) return pass();
-    const facts = guardFacts(location, {home, env});
+    const identity = guardIdentity(location, filename);
+    if (!identity.covered) return pass();
+    const facts = guardFacts(location, identity.registry, {home, env});
     return evaluatePreToolGuard({payload, facts});
   } catch {
     return pass();
+  }
+}
+
+function guardIdentity(location, filename) {
+  const skipped = reason => ({covered: false, reason});
+  const binding = readBinding(location);
+  if (!binding) return skipped('no-active-claim');
+  if (!binding.binding) return skipped('missing-binding');
+  if (!['delivery', 'slice', 'governance'].includes(binding.binding.role)) return skipped('role-not-covered');
+  const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
+  if (!repository) return skipped('origin-mismatch');
+  if (binding.claim.repository && binding.claim.repository.toLowerCase() !== repository) return skipped('origin-mismatch');
+  const registry = registryPath(location, filename);
+  if (!registry || !existsSync(registry) || !projectEnabled(registry, repository)) return skipped('project-not-registered');
+  if (!guardEnabled(registry, repository)) return skipped('guard-disabled');
+  return {covered: true, location: location.top, repository, registry,
+    role: binding.binding.role, phase: binding.claim.phase};
+}
+
+/** 只读回读当前工作树是否受护栏覆盖，并把未覆盖的具体原因交给诊断使用。 */
+export function readPreToolGuardCoverage({
+  filename = process.env.XIESHU_PROJECT_STATE, cwd = process.cwd(),
+} = {}) {
+  try {
+    const location = gitLocation(cwd);
+    return location ? guardIdentity(location, filename) : {covered: false, reason: 'unmanaged-tree'};
+  } catch {
+    return {covered: false, reason: 'unmanaged-tree'};
   }
 }
 
@@ -183,11 +206,4 @@ export function managePretoolGuardHooks(action, targetDir, options = {}) {
     controlRoot: options.controlRoot ?? controlRoot,
     definition: pretoolHookDefinition,
   })));
-}
-
-export async function hasActiveRepoPretoolGuard(top, agent, statePath) {
-  const {hasActiveRepoSessionHook} = await import('./session-hook-config.mjs');
-  return hasActiveRepoSessionHook(
-    top, agent, pretoolHookDefinition, {controlRoot, statePath},
-  );
 }

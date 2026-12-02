@@ -34,7 +34,8 @@ function isMetaCharacter(character) {
 
 /**
  * 按 Shell 语法把命令文本切成片段：尊重单双引号、反斜杠转义、子命令与 here-doc。
- * 每片保留词元（含是否被引号包裹）、重定向目标；管道与逻辑连接后的片段分别判定。
+ * 换行与 `;`、`&&`、`|` 一样结束当前片段，多行脚本的每一行分别判定。
+ * 每片保留词元（含是否被引号包裹）、重定向目标；here-doc 正文到分隔符为止，其后仍是待判定的命令。
  */
 export function splitShellCommands(text) {
   if (typeof text !== 'string' || !text) return [];
@@ -45,12 +46,11 @@ export function splitShellCommands(text) {
   let quoted = false;
   let started = false;
   let index = 0;
-  let pendingHeredoc = false;
+  const heredocs = [];
 
   const pushWord = () => {
     if (!started) return;
     words.push({value: current, quoted});
-    if (pendingHeredoc) redirects.push({op: '<<', target: current, value: current});
     current = '';
     quoted = false;
     started = false;
@@ -79,7 +79,7 @@ export function splitShellCommands(text) {
     const rest = text.slice(index);
     const redirect = /^(?:(\d+))?(>>|>|<<<|<<-|<<|<)/.exec(rest);
     if (redirect) return {operator: (redirect[1] ?? '') + redirect[2], length: redirect[0].length, kind: 'redirect'};
-    const separator = /^(&&|\|\||\|\&|\||;|&|\n|\(|\))/.exec(rest);
+    const separator = /^(&&|\|\||\|\&|\||;|&|\(|\))/.exec(rest);
     if (separator) return {operator: separator[1], length: separator[0].length, kind: 'separator'};
     return null;
   };
@@ -87,6 +87,8 @@ export function splitShellCommands(text) {
   while (index < text.length) {
     const character = text[index];
     if (character === '\\') {
+      // 反斜杠加换行是续行符：不产生字符，后续内容仍接在当前词元上。
+      if (text[index + 1] === '\n') { index += 2; continue; }
       started = true;
       quoted = true;
       current += text[index + 1] ?? '';
@@ -133,22 +135,23 @@ export function splitShellCommands(text) {
     }
     if (character === '$' && text[index + 1] === '{') {
       const close = text.indexOf('}', index + 2);
-      index = close < 0 ? text.length : close + 1;
+      const end = close < 0 ? text.length : close + 1;
+      // 保留 ${HOME} 这类展开的原文，由路径归一化识别；丢弃会让保护路径落到别处。
       started = true;
-      quoted = true;
-      current += '';
+      current += text.slice(index, end);
+      index = end;
       continue;
     }
     if (/\s/.test(character)) {
-      if (character === '\n' && pendingHeredoc) {
+      if (character !== '\n') pushWord();
+      else {
         pushWord();
-        const delimiter = redirects.at(-1)?.target;
-        pendingHeredoc = false;
+        flush();
+        // here-doc 正文到分隔符为止；skipHeredoc 自己推进到正文之后的下一行。
         index++;
-        if (delimiter) skipHeredoc(delimiter);
+        for (const delimiter of heredocs.splice(0)) skipHeredoc(delimiter);
         continue;
       }
-      pushWord();
       index++;
       continue;
     }
@@ -170,8 +173,9 @@ export function splitShellCommands(text) {
           cursor++;
         } else target = readQuotedWordAt(cursor);
         redirects.push({op: operator.operator, target, value: target});
+        // 只有 << 与 <<- 是 here-doc；<<< 是 here-string，没有正文可跳过。
+        if (/^(?:\d+)?<<-?$/.test(operator.operator)) heredocs.push(target);
         index = cursor;
-        pendingHeredoc = operator.operator.includes('<<');
         continue;
       }
       flush();
@@ -193,9 +197,13 @@ export function splitShellCommands(text) {
   }
 }
 
+// Shell 保留字后面才是命令：{ git push …; }、then git push …、! git push … 都要判到 git push。
+const RESERVED = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time']);
+
 function normalizeSegment(segment) {
   const words = segment.words.map(word => word.value);
   let index = 0;
+  while (RESERVED.has(words[index])) index++;
   while (index < words.length && ASSIGNMENT.test(words[index])) index++;
   while (index < words.length && WRAPPERS.has(words[index])) {
     const wrapper = words[index++];
@@ -253,6 +261,9 @@ function gitCommand({name, args}) {
 const COMMIT_VALUE_OPTIONS = new Set(['-m', '--message', '-c', '--reuse-message', '-C', '--reedit-message',
   '--fixup', '--squash', '-t', '--template', '-F', '--file', '--author', '--date', '--env', '--cleanup', '--gpg-key']);
 
+const COMMIT_SEPARATED_VALUES = new Set(['m', 'c', 'C', 'F', 't']);
+const COMMIT_GLUED_VALUES = new Set(['u', 'S']);
+
 function evaluateCommit(args) {
   for (let index = 0; index < args.length; index++) {
     const word = args[index];
@@ -263,9 +274,13 @@ function evaluateCommit(args) {
       continue;
     }
     if (word.startsWith('-') && word.length > 1) {
-      for (const letter of word.slice(1)) {
+      const letters = [...word.slice(1)];
+      for (const [position, letter] of letters.entries()) {
         if (letter === 'n') return deny('R1', '禁止跳过项目级提交钩子');
-        if ('mcC'.includes(letter)) { index++; break; }
+        // 取值选项后面的字符是它自己的值（如 -m"x"、-uno），不再按选项扫描。
+        if (!COMMIT_SEPARATED_VALUES.has(letter) && !COMMIT_GLUED_VALUES.has(letter)) continue;
+        if (position === letters.length - 1 && COMMIT_SEPARATED_VALUES.has(letter)) index++;
+        break;
       }
     }
   }
@@ -285,11 +300,22 @@ function evaluatePush(args) {
   return null;
 }
 
+const CONFIG_WRITE_OPTIONS = new Set(['--unset', '--unset-all', '--replace-all', '--add', '--rename-section', '--remove-section']);
+const CONFIG_VALUE_OPTIONS = new Set(['-f', '--file', '--blob', '--default', '--type']);
+
+/** 只有不带新值的单键才是裸读；键值同词、后跟值或带写选项都按改写拒绝。 */
 function evaluateGitConfig(args) {
-  const readonly = args.some(word => /^--get/.test(word) || word === '--list' || word === '-l' || word === '-l;');
-  if (readonly) return null;
-  const positional = args.filter(word => !word.startsWith('-'));
-  return positional.some(word => /^core\.hooks\s*path\s*=/i.test(word) || /^core\.hooks\s*path$/i.test(word))
+  if (args.some(word => /^--get/.test(word) || word === '--list' || word === '-l')) return null;
+  const positional = [];
+  let write = false;
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index];
+    if (CONFIG_WRITE_OPTIONS.has(word)) write = true;
+    else if (CONFIG_VALUE_OPTIONS.has(word)) index++;
+    else if (!word.startsWith('-')) positional.push(word);
+  }
+  const key = positional.findIndex(word => /^core\.hooks\s*path(\s*=|$)/i.test(word));
+  return key >= 0 && (write || key < positional.length - 1 || /=/.test(positional[key]))
     ? deny('R1', '禁止改写项目级 Git 钩子路径') : null;
 }
 
@@ -339,12 +365,14 @@ function evaluateGhRules({name, args}) {
   return null;
 }
 
+const HOME_FORMS = ['~', '$HOME', '${HOME}'];
+
+// 按可信 home 展开波浪号与 $HOME、${HOME} 三种写法；其余路径按工作树或载荷给出的基路径解析。
 const configPath = (base, target, home = base) => {
   const value = String(target ?? '');
   const root = home ?? base ?? '';
-  if (value === '~' || value === '$HOME') return root;
-  if (value.startsWith('~/')) return path.resolve(root, value.slice(2));
-  if (value.startsWith('$HOME/')) return path.resolve(root, value.slice('$HOME/'.length));
+  const homeForm = HOME_FORMS.find(form => value === form || value.startsWith(form + '/'));
+  if (homeForm) return path.resolve(root, value.slice(homeForm.length + 1));
   return path.resolve(base ?? '', value);
 };
 
