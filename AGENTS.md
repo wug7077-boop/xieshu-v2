@@ -25,7 +25,6 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 | 判断任务范围 | `README.md#项目目标与边界` |
 | 改交付流程（交班、工作树绑定、候选检查、批准、续办） | `docs/reference/architecture.md` |
 | 改 DSH 服务、路由、页面或 profile | `docs/reference/dsh-plugins.md` |
-| 接续实施，查已验收基线与下一步 | `docs/other/progress.md` |
 | 操作交付、切片或项目管理 CLI | `README.md#单-pr-自动交付` |
 | 跑迭代试验或读试验报告 | `README.md#每次迭代的流程试验` |
 | 使用或修改工作台 | `README.md#试验可视化工作台` |
@@ -61,8 +60,8 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 报告中区分真实交付、实际执行的规则和模拟的外部响应。
 - PR 合入、部署完成和目标环境验收分别取证。
 - 改 DSH 插件的装配或生命周期后，按[插件验收](docs/reference/dsh-plugins.md#如何验收)验证。
-- 职责或实现边界改变时，同步更新 `docs/reference/architecture.md` 和 `docs/reference/dsh-plugins.md` 的对应条目。
-- 里程碑验收后，把提交、检查和归档链接记入 `docs/other/progress.md`。
+- 职责、对外用法或实现边界改变时，同步更新 `README.md`、`docs/how-to/`、`docs/reference/architecture.md` 和 `docs/reference/dsh-plugins.md` 等活文档；`.scratch/` 与 `docs/history/` 作为过程快照冻结归档，不回头重写。
+- 里程碑验收后，把提交、检查和归档链接留在对应 GitHub Issue、PR 或任务对话回执，不再维护 `docs/other/progress.md`。
 - 跨层文档引用同一份运行证据。
 - `docs/reference/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
 
