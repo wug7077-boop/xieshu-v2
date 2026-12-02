@@ -13,6 +13,7 @@ const labels = {
   'requirement-clarification': '需求澄清',
   'project-git-hooks': '项目级 Git 钩子开关',
   'agent-stop-guard': 'Agent 交卷自检开关',
+  'agent-pretool-guard': '工具执行前护栏开关',
   'document-governance': '文档治理',
   onboarding: '项目接入',
   'github-access': 'GitHub 访问',
@@ -22,7 +23,7 @@ const labels = {
   'hook-launcher': '用户级 Hook 启动器',
   'user-codex-hook-trust': 'Codex 用户级 Hook 授权',
 };
-const protectionSwitches = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
+const protectionSwitches = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard', 'agent-pretool-guard'];
 const agentNames = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const communicationEvents = {
   preinvocation: '调用前',
@@ -53,10 +54,11 @@ const needsAttention = (item) => !isRemote(item) && !item.advisory && item.statu
 const referenceCount = ({ count }) => count + ' 个受管项目引用';
 
 export function itemLabel(item) {
-  const hook = /^(user-)?(clarification|stop)-hook-(claude|codex|antigravity)$/.exec(item.id);
+  const hook = /^(user-)?(clarification|stop|pretool)-hook-(claude|codex|antigravity)$/.exec(item.id);
   if (hook) {
     const [, user, kind, agent] = hook;
-    return (user ? '' : '仓级兼容 · ') + agentNames[agent] + (kind === 'stop' ? ' Stop Hook' : ' 澄清 Hook');
+    const name = {clarification: '澄清 Hook', stop: ' Stop Hook', pretool: ' PreToolUse 护栏'}[kind];
+    return (user ? '' : '仓级兼容 · ') + agentNames[agent] + name;
   }
   const communication = /^user-communication-hook-(claude|codex|antigravity)-([a-z]+)$/.exec(item.id);
   if (communication) {

@@ -30,7 +30,7 @@ const communicationEvents = [
 const communicationDefinition = ({event, timeout = 10}) => ({
   key: 'communication',
   antigravityKey: 'xieshu-communication',
-  ...(event === 'PreToolUse' && {antigravityToolMatcher: 'schedule'}),
+  ...(event === 'PreToolUse' && {matchers: {antigravity: 'schedule'}}),
   tag: `xieshu-communication-${event.toLowerCase()}`,
   event,
   timeout,

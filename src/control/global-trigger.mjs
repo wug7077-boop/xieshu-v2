@@ -28,7 +28,7 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
   const hookLauncher = [
     '#!/bin/sh', hookLauncherMarker, ...state,
     'case "$1" in',
-    ...['clarification', 'stop-guard', 'communication'].map(name =>
+    ...['clarification', 'stop-guard', 'communication', 'pretool-guard'].map(name =>
       `  ${name}) shift; exec ${quote(process.execPath)} ${quote(path.resolve(controlRoot, 'bin', name + '-hook.mjs'))} "$@" ;;`),
     '  *) exit 64 ;;', 'esac', '',
   ].join('\n');

@@ -59,4 +59,29 @@ test('observed Codex 0.172.0 command fingerprints match exactly one handler and 
     assert.equal(codexHookTrust(readback, { ...position, groupIndex: 1 }), 'untrusted');
     assert.equal(codexHookTrust(readback, { ...position, handler: { ...handler, command: 'echo changed' } }), 'modified');
   }
+  // 隔离 CODEX_HOME 的 hooks/list 实测：PreToolUse 的身份包含 matcher 原值。
+  const handler = { type: 'command', command: ": xieshu-pretool-guard-hook; printf '{}\\n'", timeout: 10 };
+  const matcher = 'Bash|apply_patch';
+  const position = { filename, event: 'PreToolUse', group: { matcher, hooks: [handler] },
+    handler, groupIndex: 0, handlerIndex: 0 };
+  const readback = { state: { [`${filename}:pre_tool_use:0:0`]:
+    { trusted_hash: 'sha256:9fb3722b6c8d169ce7d7cc7e3f8c8e636c513cb44d4bfef8ffc7928b60dac3ca' } } };
+  assert.equal(codexHookTrust(readback, position), 'trusted');
+  assert.equal(codexHookTrust(readback, {...position, group: {matcher: '*', hooks: [handler]}}), 'modified');
+  assert.equal(codexHookTrust(readback, {...position, group: {hooks: [handler]}}), 'modified');
+
+  // 隔离 CODEX_HOME 的 hooks/list 实测：SessionStart / SessionEnd 的身份同样包含 matcher 原值。
+  for (const [event, key, timeout, matcher, digest] of [
+    ['SessionStart', 'session_start', 10, 'Bash|Read|Write|Edit|NotebookEdit',
+      '0dbc5dc9acfde0f39bf675cbbb862d3d06418f4e06a7c5d5642763a954a2c393'],
+    ['SessionEnd', 'session_end', 3, 'Bash|apply_patch',
+      'c4683724985a41a0f6061487d175fd0a7334c3eb1e2a9e40b09822a6079b1833'],
+  ]) {
+    const position = { filename, event, group: { matcher, hooks: [handler] },
+      handler: {...handler, timeout}, groupIndex: 0, handlerIndex: 0 };
+    const readback = { state: { [`${filename}:${key}:0:0`]: { trusted_hash: 'sha256:' + digest } } };
+    assert.equal(codexHookTrust(readback, position), 'trusted', event);
+    assert.equal(codexHookTrust(readback, {...position, group: {matcher: '*', hooks: [handler]}}), 'modified', event);
+    assert.equal(codexHookTrust(readback, {...position, group: {hooks: [handler]}}), 'modified', event);
+  }
 });

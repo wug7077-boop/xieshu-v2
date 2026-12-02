@@ -72,33 +72,40 @@ function hookEntries(config, agent, definition) {
   if (!isObject(events)) throw new TypeError('Hook 事件容器须为 JSON 对象');
   const groups = Object.hasOwn(events, event) ? events[event] : [];
   if (!Array.isArray(groups)) throw new TypeError('Hook 事件列表须为 JSON 数组');
-  const toolMatcher = antigravity ? definition.antigravityToolMatcher : undefined;
-  const flat = antigravity && !toolMatcher;
+  const matcher = typeof definition.matchers?.[agent] === 'string' ? definition.matchers[agent] : null;
+  const flat = antigravity && !matcher;
   const positions = flat ? [] : groups.flatMap((group, groupIndex) => Array.isArray(group?.hooks)
     ? group.hooks.flatMap((handler, handlerIndex) => owned(definition, handler)
       ? [{group, groupIndex, handler, handlerIndex}] : []) : []);
   const managed = flat ? groups.filter(handler => owned(definition, handler)) : positions.map(p => p.handler);
   const disabled = config.disableAllHooks === true || events.enabled === false;
-  return { flat, toolMatcher, key, event, events, groups, managed, positions, disabled };
+  return { flat, key, event, events, groups, managed, positions, disabled, matcher };
 }
 
 function nextConfig(config, entries, definition, handler) {
-  const { flat, toolMatcher, key, event, events, groups } = entries;
+  const { flat, matcher, key, event, events, groups } = entries;
   let replacement = handler;
   const replaceOwned = items => items.flatMap(item => {
     if (!owned(definition, item)) return [item];
     if (!replacement) return [];
-    const next = replacement;
+    const next = {...replacement};
     replacement = undefined;
     return [next];
   });
   const remaining = flat ? replaceOwned(groups) : groups.flatMap(group => {
     if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [group];
-    const hooks = toolMatcher && group.matcher !== toolMatcher
-      ? group.hooks.filter(item => !owned(definition, item)) : replaceOwned(group.hooks);
-    return hooks.length || Object.keys(group).some(field => field !== 'hooks' && (!toolMatcher || field !== 'matcher')) ? [{ ...group, hooks }] : [];
+    // matcher 与目标不一致：不论是否混合组，都只剔除协枢处理器，原组 matcher 与其他处理器保留；
+    // 新处理器另建带目标 matcher 的受管组，原组变空则删除。
+    if (matcher && group.matcher !== matcher) {
+      const hooks = group.hooks.filter(item => !owned(definition, item));
+      return hooks.length ? [{ ...group, hooks }] : [];
+    }
+    const hooks = replaceOwned(group.hooks);
+    return hooks.length ? [{ ...group, hooks }] : [];
   });
-  if (replacement) remaining.push(flat ? replacement : { ...(toolMatcher && {matcher: toolMatcher}), hooks: [replacement] });
+  if (replacement) remaining.push(flat ? replacement : {
+    ...(matcher && {matcher: matcher}), hooks: [replacement],
+  });
   const updated = { ...config };
   const nextEvents = { ...events };
   if (remaining.length) nextEvents[event] = remaining;
@@ -143,9 +150,9 @@ function readAgent(action, target, agent, options) {
       Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
     } else if (entries.managed.length !== 1 || entries.managed[0].type !== 'command' ||
         !commands.includes(entries.managed[0].command) || entries.managed[0].enabled === false ||
-        (entries.toolMatcher && entries.positions[0]?.group.matcher !== entries.toolMatcher) ||
-        (user && entries.managed[0].timeout !== (definition.timeout ?? 10))) {
-      Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、数量或入口有差异' });
+        (user && entries.managed[0].timeout !== (definition.timeout ?? 10)) ||
+        (entries.matcher && entries.positions[0]?.group.matcher !== entries.matcher)) {
+      Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
       Object.assign(row, { status: 'pass', reason: '协枢 Hook 已就绪' });
     }
@@ -257,7 +264,7 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
 
     const portable = isFile(path.join(top, definition.script));
     const bound = isFile(path.join(controlRoot, definition.script));
-    const options = { definition, portable: false, controlRoot };
+    const options = { definition, portable: false, controlRoot, matcher: definition.matchers?.[agent] };
     const commands = [
       ...(portable ? [hookCommand(agent, { ...options, portable: true })] : []),
       ...(bound ? [hookCommand(agent, options), hookCommand(agent, { ...options, statePath })] : []),
