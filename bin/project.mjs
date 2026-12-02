@@ -66,6 +66,7 @@ const usage = `项目管理
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
   npm run project -- clarification-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
+  npm run project -- pretool-guard-hooks status|install|uninstall --user
   npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]
   npm run project -- communication serve [--port 4330]
   npm run project -- communication submit-draft|bind|show|read|message|ask|decision|answer|close|deliver <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
@@ -273,6 +274,13 @@ try {
     const {manageStopGuardHooks} = await import('../src/control/stop-guard-hook.mjs');
     print(manageStopGuardHooks(target, third ?? process.cwd(), {
       user: values.user, statePath: process.env.XIESHU_PROJECT_STATE, env: process.env,
+    }));
+  }
+  else if (action === 'pretool-guard-hooks') {
+    if (positionals.length !== 2 || !values.user) throw new Error(usage);
+    const {managePretoolGuardHooks} = await import('../src/control/pretool-guard-hook.mjs');
+    print(await managePretoolGuardHooks(target, process.cwd(), {
+      user: true, statePath: process.env.XIESHU_PROJECT_STATE, env: process.env,
     }));
   }
   else if (action === 'injection') {

@@ -79,6 +79,17 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
     defaultEnabled: false,
   }),
   Object.freeze({
+    id: 'agent-pretool-guard',
+    name: '工具执行前护栏',
+    stage: '派工 · Agent 调用工具执行前',
+    mechanism:
+      'Agent 运行时 PreToolUse Hook · Claude Code（Bash、Read、Write、Edit、NotebookEdit）与 Codex CLI（Bash、apply_patch）在工具执行前只读核对受管工作树、任务绑定与本开关，按 R1–R4 拒绝绕过门禁、越权写入与托管端写操作。',
+    description:
+      '仅对带活跃任务绑定的受管工作树生效，主树、澄清树、Reviewer、无绑定存量任务和未登记仓库静默透传。非命中规则交回客户端原生权限；Hook 全程只读，不修改工作树。',
+    scope: REPOSITORY_SCOPE,
+    defaultEnabled: true,
+  }),
+  Object.freeze({
     id: ISSUE_REVIEW,
     name: '候选独立审查',
     stage: '普通工单 · 拟交付候选',

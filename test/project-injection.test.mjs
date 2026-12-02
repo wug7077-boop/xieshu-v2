@@ -16,7 +16,7 @@ const exec = promisify(execFile);
 const repository = 'acme/injection-fixture';
 const issue = 96;
 const taskId = issueTaskId(repository, issue);
-const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
+const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard', 'agent-pretool-guard'];
 const item = (report, id) => report.items.find(row => row.id === id);
 const gitHook = report => report.items.find(row => row.id === 'git-hooks');
 const storeScope = 'repository:' + repository;
@@ -242,7 +242,7 @@ test('用户级注入升级旧命令，切换发布与登记库只更新两个�
     assert.equal(handler.timeout, timeout);
   }
   const common = {SessionStart: ['communication'], UserPromptSubmit: ['clarification', 'communication'],
-    Stop: ['stop-guard', 'communication'], SessionEnd: ['communication']};
+    Stop: ['stop-guard', 'communication'], SessionEnd: ['communication'], PreToolUse: ['pretool-guard']};
   for (const [agent, config, ending] of [['codex', codexConfig, 'Interrupt'], ['claude', claudeConfig, 'StopFailure']]) {
     const expected = {...common, [ending]: ['communication']};
     assert.deepEqual(Object.keys(config.hooks).sort(), Object.keys(expected).sort());
@@ -432,7 +432,7 @@ test('project doctor and injection status expose the same manifest through the c
   assert.match(trust.reason, /缺少信任记录/);
   assert.match(trust.reason, /已禁用/);
   assert.match(trust.reason, /重新授权/);
-  assert.equal(trust.records.length, 7);
+  assert.equal(trust.records.length, 8);
   assert.deepEqual(trust.records.filter(row => row.event === 'Stop').map(row => [row.groupIndex, row.handlerIndex, row.status]),
     [[1, 1, 'disabled'], [2, 0, 'modified']]);
   assert.equal(trust.records.find(row => row.event === 'SessionStart').status, 'untrusted');
