@@ -25,7 +25,6 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 | 判断任务范围 | `README.md#项目目标与边界` |
 | 改交付流程（交班、工作树绑定、候选检查、批准、续办） | `docs/reference/architecture.md` |
 | 改 DSH 服务、路由、页面或 profile | `docs/reference/dsh-plugins.md` |
-| 接续实施，查已验收基线与下一步 | `docs/other/progress.md` |
 | 操作交付、切片或项目管理 CLI | `README.md#单-pr-自动交付` |
 | 跑迭代试验或读试验报告 | `README.md#每次迭代的流程试验` |
 | 使用或修改工作台 | `README.md#试验可视化工作台` |
@@ -47,6 +46,8 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 当前复用 Orca；首个真实任务确需脱离 Orca 时再评估 ACP。
 
 ### 真实交付
+
+- Orca 主 Agent 派发 Worker 或独立审查后，若回信会投递到原主会话且当前只剩等待，在最终回复中写明工单和等待对象，结束本轮。避免用 `schedule` 或循环查状态占住回合。回信启动下一轮后，先核对所属工单、委托和候选，再接续办理。
 - `npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca、Temporal 和 GitHub 写入，只在用户明确要求时运行。
 - 真实 GitHub 副作用的验收只使用明确选定的目标仓库。
 - 本仓不使用 V1 的 `task:workflow`、主题主树交接和 `delivery:workflow`。
@@ -59,8 +60,8 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 报告中区分真实交付、实际执行的规则和模拟的外部响应。
 - PR 合入、部署完成和目标环境验收分别取证。
 - 改 DSH 插件的装配或生命周期后，按[插件验收](docs/reference/dsh-plugins.md#如何验收)验证。
-- 职责或实现边界改变时，同步更新 `docs/reference/architecture.md` 和 `docs/reference/dsh-plugins.md` 的对应条目。
-- 里程碑验收后，把提交、检查和归档链接记入 `docs/other/progress.md`。
+- 职责、对外用法或实现边界改变时，同步更新 `README.md`、`docs/how-to/`、`docs/reference/architecture.md` 和 `docs/reference/dsh-plugins.md` 等活文档；`.scratch/` 与 `docs/history/` 作为过程快照冻结归档，不回头重写。
+- 里程碑验收后，把提交、检查和归档链接留在对应 GitHub Issue、PR 或任务对话回执，不再维护 `docs/other/progress.md`。
 - 跨层文档引用同一份运行证据。
 - `docs/reference/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
 
