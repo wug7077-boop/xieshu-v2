@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {issueDeliveryObservations} from '../src/control/issue-delivery-observations.mjs';
+import {openProjectStore} from '../src/control/project-store.mjs';
+
+test('fast candidate, CI and terminal observations survive a lost gateway response and a closed original Run', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'delivery-observation-'));
+  const filename = path.join(dir, 'state.sqlite');
+  const db = openProjectStore(filename);
+  t.after(async () => { db.close(); await rm(dir, {recursive: true, force: true}); });
+  const binding = {repository: 'example/project', workflowId: 'issue-31', intakeRunId: 'original-run'};
+  const id = binding.workflowId + '-intake';
+  db.putOperation(binding.repository, {id, workflowId: id, type: 'issueTaskIntake', state: 'reserved'});
+  const attempted = [];
+  const old = issueDeliveryObservations(filename, binding, {sync: async input => {
+    attempted.push(input.operationKey);
+    throw Error('response lost');
+  }});
+  const sha = '7'.repeat(40);
+  old.record({phase: 'candidate-reported', sha, state: 'active', runId: 'child'});
+  const ci = {phase: 'checking-ci', sha, pr: 32, state: 'active', runId: 'child'};
+  old.record({...ci, check: 'pending'});
+  old.record({...ci, check: 'pending'});
+  old.record({...ci, check: 'passed'});
+  old.record({phase: 'closed', state: 'ended'});
+  await assert.rejects(old.flush(), /response lost/);
+  const pinned = db.operation(binding.repository, id);
+  assert.equal(pinned.runId, binding.intakeRunId);
+  db.putOperation(binding.repository, {...pinned, state: 'done'});
+  const received = [];
+  const gateway = {sync: async input => { received.push(input); }};
+  assert.throws(() => issueDeliveryObservations(filename, {...binding, intakeRunId: 'different'}, gateway), /Run/);
+  const recovered = issueDeliveryObservations(filename, binding, gateway);
+  await Promise.all([recovered.flush(), recovered.flush()]);
+  assert.deepEqual(received.map(entry => entry.delivery.ci ?? entry.delivery.phase), ['candidate-reported', 'pending', 'passed', 'closed']);
+  assert.equal(received[0].operationKey, attempted[0]);
+  assert.ok(received.every(entry => entry.intakeRunId === binding.intakeRunId && entry.delivery.runId === 'child'));
+  assert.deepEqual(db.operation(binding.repository, id).deliveryWakeSync.pending, []);
+});

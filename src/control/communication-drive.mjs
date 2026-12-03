@@ -4,6 +4,7 @@ import { mainAgentDrive } from '../domain/main-agent-drive.mjs';
 import { continuationItems } from '../domain/issue-continuation.mjs';
 import { digest } from './communication-access.mjs';
 import { investigationState } from './investigation-events.mjs';
+import { settleWakeItems } from './wake-outbox.mjs';
 import { openProjectStore } from './project-store.mjs';
 
 function investigationsFor(store, thread, events) {
@@ -108,6 +109,7 @@ export function recordDriveContinuation(store, binding, action, body, response) 
     if (!intakeRunId || thread.sessionId !== binding.sessionId ||
         (binding.continuation && binding.continuation.intakeRunId !== intakeRunId)) return;
     const current = snapshotFor(store, thread.threadId, intakeRunId);
+    if (response.claim || response.result) settleWakeItems(store, thread.threadId, [body.id]);
     const previous = current.tracking ?? {mode: 'active', items: []};
     let tracking = previous;
     if (response.mode) tracking = trackingOf(response);

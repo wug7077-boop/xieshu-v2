@@ -34,4 +34,5 @@ export class CancellationScope {
   cancel() { this.#cancelled.reject(new Error('cancelled')); }
 }
 export function sleep() { throw new Error('Unexpected sleep'); }
-export function uuid4() { throw new Error('Unexpected wake'); }
+let sequence = 0;
+export function uuid4() { return 'fixture-operation-' + ++sequence; }

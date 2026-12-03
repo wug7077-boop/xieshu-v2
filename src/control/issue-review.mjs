@@ -1,3 +1,5 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { COMMUNICATION_SCHEMA_VERSION } from '../domain/communication.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../domain/communication.mjs';
 import { isIssueReviewEnabled } from './flow-plugins.mjs';
@@ -84,8 +86,14 @@ export function recordIssueReview(store, threadId, delegation, conclusion, mail,
       return {duplicate: true};
     }
     const {runId, taskId, dispatchId} = current.assignee;
+    const receivedAt = now();
+    const review = {delegationId: current.operationId, sha: conclusion.sha, findings: conclusion.findings.length};
+    store.appendCommunicationEvent({schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(),
+      threadId, sequence: store.communicationLastSequence(threadId) + 1, type: 'review.reported', at: receivedAt,
+      actor: {role: 'worker', session: conclusion.sessionId},
+      operationKey: 'review-' + createHash('sha256').update(current.operationId).digest('hex'), review});
     store.putIssueDelegation({...current, reviewReceipt: {conclusion,
-      source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at}, receivedAt: now()}});
+      source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at}, receivedAt}});
     return {duplicate: false};
   });
 }

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../src/domain/issue-continuation-plan.mjs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from '@temporalio/worker';
 import proto from '@temporalio/proto';
@@ -56,3 +58,21 @@ test('replays the pre-publish review that watched after candidate-changed', asyn
   const history = proto.temporal.api.history.v1.History.fromObject({ events });
   await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'review-report-changed');
 });
+
+for (const scenario of ['intake', 'continuation']) {
+  test('replays the pre-gateway issue ' + scenario + ' history', async () => {
+    const file = path.join(here, 'fixtures', 'issue-' + scenario + '-before-wake-gateway.json');
+    const history = proto.temporal.api.history.v1.History.fromObject(JSON.parse(await readFile(file, 'utf8')));
+    const scheduled = history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType?.name ?? []);
+    assert.ok(scheduled.includes(scenario === 'intake' ? 'readAcceptanceBaseline' : 'sendIssueContinuation'));
+    if (scenario === 'continuation') {
+      const attachment = history.events.find(event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'attachIssueConversation');
+      const receipt = history.events.find(event => event.activityTaskCompletedEventAttributes?.scheduledEventId?.toString() === attachment.eventId.toString());
+      const {registration} = JSON.parse(Buffer.from(receipt.activityTaskCompletedEventAttributes.result.payloads[0].data));
+      const plan = normalizeContinuationPlan(STARTUP_CONTINUATION_PLAN, {issue: 7});
+      assert.equal(registration.planDigest, createHash('sha256').update(JSON.stringify(plan)).digest('hex'));
+    }
+    await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/issue-intake.ts')}, history,
+      scenario === 'intake' ? 'baseline-intake-205' : 'baseline-continuation-205-intake');
+  });
+}

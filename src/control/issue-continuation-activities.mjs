@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { Context } from '@temporalio/activity';
 import { communicationSession } from '../agents/communication-session.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
@@ -9,16 +8,14 @@ import { continuationItems } from '../domain/issue-continuation.mjs';
 import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../domain/issue-continuation-plan.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { CANDIDATE_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
+import { controllerWakeClient } from './controller-wake-client.mjs';
 import { communicationService, continuationCommunicationFacts } from './communication.mjs';
 import { recordDriveObservation } from './communication-drive.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
 
 const unavailable = { state: 'unavailable' };
-const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
-const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const signature = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const observed = receipt => typeof receipt.messageId === 'string' && receipt.messageId.startsWith('msg_');
 
 export async function resolveIssueContinuationStarter(repository, orca) {
   const sessionId = await communicationSession().catch(() => undefined);
@@ -29,7 +26,7 @@ export async function resolveIssueContinuationStarter(repository, orca) {
 }
 
 export function issueContinuationActivities({ request, runId, client, filename, address,
-  orca = issueContinuationOrca(), env = process.env }) {
+  orca = issueContinuationOrca(), env = process.env, wakeGateway = controllerWakeClient(request.workflowId, env) }) {
   const { repository, issue, workflowId, profileDigest, coordinationOnly } = request;
   const intakeId = workflowId + '-intake';
   const verifiedSources = new Set();
@@ -180,17 +177,22 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     }
   }
 
-  function mailFor(wake) {
-    const cli = `npm --prefix ${shell(controlRoot)} run --silent project -- communication`;
-    const subject = '工单续办 ' + wake.id;
-    const body = [
-      `协枢工单 ${repository}#${issue} 有已登记的待办。原登记 Run ${runId}，唤醒请求 ${wake.id}。`,
-      `先运行 ${cli} continuation ${repository} --issue ${issue} 回读当前证据及可办项。`,
-      '按该命令回显的用法认领可办项，再按原授权办理。已有认领时沿原业务操作键核对回执。',
-      '用户答复沿任务对话回读并确认已读。实际办理结果写入任务对话，再登记结果回执。投递成功只表示通知送达。',
-      '合并、部署和开工继续使用各自既有授权与办理入口。',
-    ].join('\n');
-    return { subject, body };
+  function gatewayInput(wake) {
+    return {intakeRunId: runId, operationKey: wake.id, itemIds: wake.itemIds};
+  }
+
+  async function gatewayReceipt(wake, legacyAttempt) {
+    if (!wake) return undefined;
+    try {
+      const receipt = await wakeGateway.get({intakeRunId: runId, operationKey: wake.id});
+      // A historical Activity may have sent before 4330 held this key. Submit imports
+      // its persisted attempt for reconciliation under the same key.
+      if (!receipt && legacyAttempt) return await wakeGateway.submit(gatewayInput(wake));
+      if (receipt === null && wake.status === 'uncertain') return {missing: true};
+      return receipt ?? undefined;
+    } catch {
+      return {reason: '4330 唤醒网关状态暂不可用'};
+    }
   }
 
   async function readFacts(scope, wake, { locateSession = true } = {}) {
@@ -212,7 +214,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     if (local.hold) return { hold: local.hold };
     const { sources, attempt, revision } = local;
     const [target, delivery, childEntries, status] = await Promise.all([
-      locateSession && orca.locate(repository, registration.sessionId, registration.workspaceIdentity, { history: Boolean(attempt && !wake?.observedAt) }),
+      locateSession && orca.locate(repository, registration.sessionId, registration.workspaceIdentity),
       terminalDelivery ?? (childRunId && deliveryFacts(workflowId, childRunId, issue)),
       Promise.all(sources.map(async ({ step, id, valid }) =>
         [step.id, valid ? await deliveryFacts(id, step.childRunId, step.childIssue) : unavailable])),
@@ -220,7 +222,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
         () => client.workflow.getHandle(intakeId, runId).query('issueContinuation')).catch(() => null),
     ]);
     const { transcript, ...session } = target || {};
-    const mail = attempt && await orca.receipt(registration.sessionId, attempt.mail, attempt, transcript);
+    const mail = await gatewayReceipt(wake, attempt);
     return withStore(store => store.transaction(() => {
       const {thread, hold} = lookup(store, registration);
       if (hold) return {hold};
@@ -259,29 +261,13 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     if (!ready.some(item => item.ready && wake.itemIds.includes(item.id))) {
       return { status: 'deferred', reason: '唤醒前原条件已变化' };
     }
-    const { sessionId, workspaceIdentity } = scope.registration;
-    const target = await orca.locate(repository, sessionId, workspaceIdentity);
-    if (target.state !== 'idle') return { status: 'deferred', reason: target.reason ?? '原会话尚未空闲' };
-    const mail = mailFor(wake);
-    const reserved = withStore(store => store.transaction(() => {
-      const { hold } = lookup(store, scope.registration);
-      if (hold) return { status: 'deferred', reason: hold };
-      if (store.issueContinuationAttempt(wake.id)) return { status: 'uncertain' };
-      store.putIssueContinuationAttempt(wake.id, { at: new Date().toISOString(), mail });
-      return null;
-    }));
-    if (reserved) return reserved;
-    let receipt;
     try {
-      receipt = await orca.send(sessionId, mail);
+      return await wakeGateway.submit(gatewayInput(wake));
     } catch (error) {
-      receipt = { requestId: error.receipt?.requestId, nativeCode: error.nativeCode };
+      // The gateway owns idempotency. Even a lost HTTP response can be retried
+      // by the Workflow with the same operation key.
+      return {status: 'deferred', reason: '4330 唤醒网关暂不可用：' + (error.code ?? error.message)};
     }
-    withStore(store => store.transaction(() => {
-      const attempt = store.issueContinuationAttempt(wake.id);
-      store.putIssueContinuationAttempt(wake.id, { ...attempt, ...receipt });
-    }));
-    return observed(receipt) ? { status: 'delivered', ...receipt } : { status: 'uncertain', ...receipt };
   }
 
   // 只读验收的结束回执：原主会话在登记之后发出的第一条任务对话消息。
