@@ -315,16 +315,43 @@ function doubleQuotedPath(value) {
 const shellTokens = /#[^\n]*|[;&|()\n]+|(?:\\[\s\S]|\$\{[^{}]*\}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^\s;&|()'"\\])+/g;
 const unquoteWord = word => word.replace(/^(['"])([\s\S]*)\1$/, '$2');
 
+const shellParameter = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:-|-)([\s\S]*))?\})$/;
+const singleQuotedWord = /^'[^']*'$/;
+const doubleQuotedWord = /^"(?:\\[\s\S]|[^"\\])*"$/;
+
+function literalValue(word) {
+  if (singleQuotedWord.test(word)) return unquoteWord(word);
+  const quoted = doubleQuotedWord.test(word);
+  const value = quoted ? unquoteWord(word) : word;
+  const unescaped = value.replace(/\\[\s\S]/g, '');
+  if ((quoted ? /[$`]/ : /['"$`]/).test(unescaped)) return null; // Concatenation or another expansion.
+  return quoted ? doubleQuotedPath(value) : value.replace(/\\(?:\n|([\s\S]))/g, (_, escaped) => escaped ?? '');
+}
+
 function commandValue(word, assigned, env) {
-  const value = unquoteWord(word);
-  if (word.startsWith("'")) return value;
-  const variable = value.match(/^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:-|-)(.+))?\})$/);
-  if (!variable) return value;
+  const variable = shellParameter.exec(doubleQuotedWord.test(word) ? unquoteWord(word) : word);
+  if (!variable) return literalValue(word);
   const [, simple, braced, operator, fallback] = variable;
   const name = simple ?? braced;
   const current = assigned.has(name) ? assigned.get(name) : env[name];
-  if (operator && (current === undefined || (operator === ':-' && current === ''))) return unquoteWord(fallback);
+  if (operator && (current === undefined || (operator === ':-' && current === ''))) return literalValue(fallback);
   return current;
+}
+
+// Assignment values are scalar. Only unquoted expansions in ordinary command
+// and argument words are subject to field splitting and pathname expansion.
+function commandFields(word, assigned, env) {
+  const value = commandValue(word, assigned, env);
+  if (typeof value !== 'string') return null;
+  if (singleQuotedWord.test(word) || doubleQuotedWord.test(word)) return [value];
+  if (/[*?\[]/.test(value)) return null;
+  const parameter = shellParameter.exec(word);
+  if (!parameter) return [value];
+
+  const ifs = assigned.has('IFS') ? assigned.get('IFS') : env.IFS;
+  if ((assigned.has('IFS') || ifs !== undefined) && ifs !== ' \t\n') return null;
+  if (/['"\\`$]/.test(parameter[4] ?? '')) return null;
+  return value.match(/[^ \t\n]+/g) ?? [];
 }
 
 // Only straight-line simple commands can establish that a launcher is unused.
@@ -342,7 +369,7 @@ function assignedPath(word, assigned, env) {
   // Resolve ordinary literal PATH prefixes such as PATH="/opt/tools:$PATH".
   return value.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (original, braced, simple) => {
     const name = braced ?? simple;
-    return assigned.get(name) ?? env[name] ?? original;
+    return (assigned.has(name) ? assigned.get(name) : env[name]) ?? original;
   });
 }
 
@@ -371,17 +398,22 @@ function resolvedExecutable(name, searchPath) {
   return null;
 }
 
-const systemPrograms = new Set(['timeout', 'true', 'false', 'echo', 'printf']);
+const systemArgumentUse = new Map([
+  ['timeout', 'timeout'],
+  // POSIX pathname utilities transform their operands as text, without invoking the named files.
+  ['basename', 'data'], ['dirname', 'data'],
+  ['true', 'data'], ['false', 'data'], ['echo', 'data'], ['printf', 'data'],
+]);
 
-function systemProgram(name, resolved) {
+function verifiedSystemArgumentUse(name, resolved) {
   if (!resolved) return null;
   // Compare physical files, not merely their invocation names or locations on PATH.
   const program = path.basename(name);
-  const candidate = systemPrograms.has(program) ? program : path.basename(resolved);
-  if (!systemPrograms.has(candidate)) return null;
+  const candidate = systemArgumentUse.has(program) ? program : path.basename(resolved);
+  if (!systemArgumentUse.has(candidate)) return null;
   for (const dir of ['/usr/bin/', '/bin/']) {
     try {
-      if (realpathSync.native(dir + candidate) === resolved) return candidate;
+      if (realpathSync.native(dir + candidate) === resolved) return systemArgumentUse.get(candidate);
     } catch { /* This system location may not provide the utility. */ }
   }
   return null;
@@ -397,13 +429,13 @@ function invocationNeedsLauncher(words, launcher, searchPath) {
     if (typeof name !== 'string' || !name || name.startsWith('-') || commandInterpreters.has(path.basename(name))) return true;
     const executable = resolvedExecutable(name, searchPath);
     if (executable === undefined || executable === launcherFile) return true;
-    const system = systemProgram(name, executable);
-    if (system === 'timeout') {
+    const argumentUse = verifiedSystemArgumentUse(name, executable);
+    if (argumentUse === 'timeout') {
       index = timeoutChildIndex(words, index + 1);
       if (index < 0) return true;
       continue;
     }
-    if (system) return false; // These system utilities handle the remaining arguments as data.
+    if (argumentUse === 'data') return false;
     return words.slice(index + 1).some(word => {
       const operand = resolvedExecutable(word, searchPath);
       return operand === undefined || operand === launcherFile;
@@ -438,13 +470,17 @@ function usesPathLauncher(command, launcher, env) {
     const dynamic = word.replace(/\$\(printf(?:[ \t]+[\w.%/+:=-]+)+\)/g, '');
     if (!/^'[^']*'$/.test(word) && (dynamic.includes('$(') || dynamic.includes('`'))) return true;
     if (!commandPosition) {
-      if (invocation) invocation.push(commandValue(word, persistent, env));
+      if (invocation) {
+        const fields = commandFields(word, persistent, env);
+        if (!fields) return true;
+        for (const field of fields) invocation.push(field);
+      }
       continue;
     }
     const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
     if (assignment) {
       const [, name, value] = assignment;
-      assigned.set(name, name === 'PATH' ? assignedPath(value, assigned, env) : commandValue(value, assigned, env));
+      assigned.set(name, name === 'PATH' ? assignedPath(value, assigned, env) : commandValue(value, assigned, env) ?? null);
       continue;
     }
     if (shellControlWords.has(word)) return true;
@@ -452,12 +488,14 @@ function usesPathLauncher(command, launcher, env) {
     if (word === 'command') continue;
     // Command and argument words expand in the original shell environment.
     // Prefix assignments apply to the search path and the invoked process.
-    const name = commandValue(word, persistent, env);
-    if (typeof name !== 'string' || name.startsWith('-')) return true;
+    const fields = commandFields(word, persistent, env);
+    if (!fields?.length) return true;
+    const [name] = fields;
+    if (!name || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
     } else {
-      invocation = [name];
+      invocation = fields;
       invocationPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
     }
     commandPosition = false;
