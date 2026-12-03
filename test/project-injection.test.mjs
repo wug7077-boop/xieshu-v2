@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { closeSync, constants, openSync } from 'node:fs';
 import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -743,10 +743,18 @@ test('portable Codex Stop health follows the registry used by the running linked
   const defaultFile = path.join(f.main, '.git/xieshu-v2/projects/registry.sqlite');
   const other = openProjectStore(defaultFile);
   other.close();
-  const payload = JSON.stringify({cwd: f.target, session_id: 'stop-session', last_assistant_message: 'done'});
-  const blocks = (installed, env, cwd = f.target) => JSON.parse(execFileSync('/bin/sh', ['-c', installed], {
-    cwd, env, input: payload, encoding: 'utf8',
-  })).decision === 'block';
+  const inputFile = path.join(f.directory, 'stop-event.json');
+  await writeFile(inputFile, JSON.stringify({cwd: f.target, session_id: 'stop-session', last_assistant_message: 'done'}));
+  const blocks = (installed, env, cwd = f.target) => {
+    // A hook can return before reading the event. Give each invocation its own file offset.
+    const input = openSync(inputFile, 'r');
+    try {
+      const output = execFileSync('/bin/sh', ['-c', installed], {cwd, env, stdio: [input, 'pipe', 'pipe'], encoding: 'utf8'});
+      return JSON.parse(output).decision === 'block';
+    } finally {
+      closeSync(input);
+    }
+  };
   for (const selected of [f.filename, defaultFile, undefined, 'relative.sqlite', path.join(f.directory, 'missing.sqlite')]) {
     const env = {...f.env};
     if (selected !== undefined) env.XIESHU_PROJECT_STATE = selected;
