@@ -408,7 +408,46 @@ test('workspace feature overrides use the real path of an Orca source alias', as
     + await codexPromptApproval(path.join(f.main, '.codex/hooks.json')));
   assert.equal(item(await f.injection('status'), id).runtimeStatus, 'disabled');
   await rm(path.join(f.main, '.codex/config.toml'));
-  assert.equal(item(await f.injection('status'), 'clarification-hook-codex').runtimeStatus, 'trusted');
+  const repo = 'clarification-hook-codex';
+  const aliasFile = path.join(alias, '.codex/hooks.json');
+  const userHook = () => runClarificationHook({agent: 'codex', scope: 'user', cwd: alias,
+    filename: f.filename, env: f.env, stdinText: JSON.stringify({
+      cwd: alias, hook_event_name: 'UserPromptSubmit', prompt: '核对仓级 Hook',
+    })});
+  const onlyPhysical = item(await f.injection('plan'), repo);
+  assert.equal(onlyPhysical.runtimeStatus, 'untrusted');
+  assert.equal(onlyPhysical.runtimePath, aliasFile);
+  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
+  await writeFile(config, approvals + await codexPromptApproval(aliasFile));
+  const ready = item(await f.injection('status'), repo);
+  assert.equal(ready.status, 'pass');
+  assert.equal(ready.runtimeStatus, 'trusted');
+  assert.equal(ready.runtimePath, aliasFile);
+  assert.equal((await userHook()).decision.reason, 'active-repository-hook');
+});
+
+test('Codex positional declarations retain their handler indices during inspection and uninstall', async t => {
+  const f = await fixture(t, {sourceAlias: true});
+  const alias = path.join(f.directory, 'registered-source');
+  const file = path.join(alias, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  const options = {agents: ['codex'], statePath: f.filename, env: f.env};
+  await manageClarificationHooks('install', f.main, options);
+  const declared = JSON.parse(await readFile(file, 'utf8'));
+  const handlers = declared.hooks.UserPromptSubmit[0].hooks;
+  handlers.push({type: 'command', command: 'true', timeout: 7});
+  await writeFile(file, JSON.stringify(declared));
+  await mkdir(path.dirname(config), {recursive: true});
+  await writeFile(config, `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n`
+    + await codexPromptApproval(file) + await codexPromptApproval(file, 0, 'UserPromptSubmit', 1));
+  const positional = JSON.stringify([null, {UserPromptSubmit: [[null, handlers]]}]);
+  await writeFile(file, positional);
+  const row = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(row.configurationStatus, 'pass');
+  assert.equal(row.runtimeStatus, 'trusted');
+  const result = await manageClarificationHooks('uninstall', f.main, options);
+  assert.equal(result.agents.codex.change, 'none');
+  assert.equal(await readFile(file, 'utf8'), positional);
 });
 
 test('Codex rejects an invalid sibling event for the entire repository or user Hook file', async t => {
@@ -477,6 +516,15 @@ test('Codex health and user Hook fallback agree on the default registry across i
     assert.equal(untrusted.status, 'missing', mode);
     assert.equal(untrusted.runtimeStatus, 'untrusted', mode);
   }
+
+  const original = await readFile(mainHooks, 'utf8');
+  const main = JSON.parse(original);
+  await writeFile(config, workspace + await codexPromptApproval(mainHooks));
+  main.hooks.PostToolUse = 1;
+  await writeFile(mainHooks, JSON.stringify(main));
+  assert.equal(item(await f.injection('status'), 'clarification-hook-codex').runtimeStatus, 'unknown');
+  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
+  await writeFile(mainHooks, original);
 
   await rm(linkedHooks);
   await manageClarificationHooks('install', f.target, {statePath: path.join(f.directory, 'other.sqlite'), env: f.env});

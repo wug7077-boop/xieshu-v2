@@ -4,6 +4,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
+import featureSchema from './codex-feature-schema.json' with {type: 'json'};
 import { validCodexHookEvents } from './codex-hook-file.mjs';
 
 const eventKeys = {
@@ -36,7 +37,9 @@ export function codexTrustConfigPath(home = homedir(), env = process.env) {
 // The configured portable command still runs with the invoking worktree as cwd.
 export function codexRepoHookRoot(top) {
   if (!statSync(path.join(top, '.codex'), {throwIfNoEntry: false})?.isDirectory()) return null;
-  let root = realpathSync(top);
+  // Workspace trust uses the physical checkout, while the Hook position key retains
+  // the invocation path for ordinary repositories (including directory symlinks).
+  let root = path.resolve(top);
   if (statSync(path.join(top, '.git'), {throwIfNoEntry: false})?.isFile()) {
     const worktrees = execFileSync('git', ['--no-optional-locks', 'worktree', 'list', '--porcelain', '-z'], {
       cwd: top, encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
@@ -60,17 +63,66 @@ export function codexRepoHookSource(top, env) {
   return codexWorkspaceTrust(config, top, root) === 'trusted' ? {root, config} : null;
 }
 
-function hookFeatures(features = {}) {
-  if (!isTable(features)) return null;
-  const flags = {};
-  for (const key of ['hooks', 'codex_hooks']) {
-    if (Object.hasOwn(features, key)) flags[key] = typeof features[key] === 'boolean' ? features[key] : null;
-  }
-  return flags;
+function mergeFeatureLayers(user, project) {
+  if (project === undefined) return user;
+  if (!isTable(user) || !isTable(project)) return project;
+  const merged = Object.assign(Object.create(null), user);
+  for (const [key, value] of Object.entries(project)) merged[key] = mergeFeatureLayers(merged[key], value);
+  return merged;
 }
 
-function effectiveHookFeature(flags) {
-  if (!flags || Object.values(flags).includes(null)) return null;
+const integerMax = {uint8: 255n, uint32: 4294967295n, uint64: (1n << 64n) - 1n, uint: (1n << 64n) - 1n};
+
+// Interpret only the schema keywords used by the release's structured features. The TOML
+// reader retains integer/float identity, so an integral float cannot stand in for a u64.
+function validFeatureValue(value, schema) {
+  if (schema.$ref) return validFeatureValue(value, featureSchema.definitions[schema.$ref.split('/').at(-1)]);
+  const variants = schema.anyOf ?? schema.oneOf;
+  if (variants) return variants.some(variant => validFeatureValue(value, variant));
+  if (schema.allOf) return schema.allOf.every(part => validFeatureValue(value, part));
+  if (schema.enum) return schema.enum.includes(value);
+  switch (schema.type) {
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'string': {
+      if (typeof value !== 'string') return false;
+      const length = Array.from(value).length;
+      return !(length < schema.minLength || length > schema.maxLength) &&
+        (!schema.pattern || new RegExp(schema.pattern).test(value));
+    }
+    case 'integer':
+    case 'number': {
+      if (schema.type === 'integer') {
+        if (typeof value !== 'bigint' || value > integerMax[schema.format]) return false;
+      } else if (typeof value !== 'bigint' && !Number.isFinite(value)) return false;
+      return !(value < schema.minimum || value > schema.maximum || value <= schema.exclusiveMinimum);
+    }
+    case 'array':
+      return Array.isArray(value) && value.every(entry => validFeatureValue(entry, schema.items));
+    case 'object':
+      if (!isTable(value) || schema.required?.some(key => !Object.hasOwn(value, key))) return false;
+      return Object.entries(value).every(([key, entry]) => {
+        const field = schema.properties && Object.hasOwn(schema.properties, key)
+          ? schema.properties[key] : schema.additionalProperties;
+        return field && validFeatureValue(entry, field);
+      });
+    default:
+      return false;
+  }
+}
+
+function effectiveHookFeature(user, project) {
+  const flags = mergeFeatureLayers(user, project) ?? {};
+  if (!isTable(flags)) return null;
+  for (const [key, value] of Object.entries(flags)) {
+    if (!Object.hasOwn(featureSchema.properties, key)) {
+      // Codex accepts an unknown flag if its value is a boolean.
+      if (typeof value !== 'boolean') return null;
+    } else if (key === 'tool_registry' && Array.isArray(value)) {
+      // Serde accepts both fields of ToolRegistryConfigToml in declaration order.
+      if (value.length !== 2 || value.some(field => typeof field !== 'boolean')) return null;
+    } else if (!validFeatureValue(value, featureSchema.properties[key])) return null;
+  }
   return flags.hooks ?? flags.codex_hooks ?? true;
 }
 
@@ -118,23 +170,21 @@ function hookStates(hooks = {}) {
 
 /** Effective hooks feature for a default Codex invocation in this checkout. */
 export function codexHooksEnabled(config, workspace) {
-  const userFlags = config?.hookFeatures;
-  const userSetting = effectiveHookFeature(userFlags);
-  if (!userFlags || !workspace) return userSetting;
+  if (!config?.hookFeature) return null;
+  if (!workspace) return config.hookFeature();
   try {
     const root = codexRepoHookRoot(workspace);
-    if (!root || codexWorkspaceTrust(config, workspace, root) !== 'trusted') return userSetting;
+    if (!root || codexWorkspaceTrust(config, workspace, root) !== 'trusted') return config.hookFeature();
     // In a linked worktree, this config layer comes from the invoking checkout even
     // though the repository's hooks.json declarations come from the main checkout.
     const filename = path.join(workspace, '.codex/config.toml');
     if (!statSync(filename).isFile()) return null;
     const local = readToml(filename);
-    const flags = hookFeatures(local.features);
-    if (!flags || !hookStates(local.hooks) || !projectSettings(local.projects) || !validCodexHookEvents(local.hooks ?? {})) return null;
+    if (!hookStates(local.hooks) || !projectSettings(local.projects) || !validCodexHookEvents(local.hooks ?? {})) return null;
     // Layers override each raw key, then Codex resolves the legacy alias.
-    return effectiveHookFeature({...userFlags, ...flags});
+    return config.hookFeature(local.features);
   } catch (error) {
-    return error.code === 'ENOENT' ? userSetting : null;
+    return error.code === 'ENOENT' ? config.hookFeature() : null;
   }
 }
 
@@ -151,14 +201,26 @@ export function readCodexHookTrust(configPath) {
   const state = hookStates(config.hooks);
   if (!state || !projects) return null;
   // 0.172 rejects the removed user-level profile selector during bootstrap.
-  const flags = config.profile === undefined && validCodexHookEvents(config.hooks ?? {}) ? hookFeatures(config.features) : null;
-  return {state, projects, hookFeatures: flags};
+  const userFeatures = config.features;
+  const hookFeature = config.profile === undefined && validCodexHookEvents(config.hooks ?? {})
+    ? projectFeatures => effectiveHookFeature(userFeatures, projectFeatures) : null;
+  return {state, projects, hookFeature};
 }
 
 export function codexHookState(config, {filename, event, groupIndex, handlerIndex}) {
   if (!config || !Object.hasOwn(eventKeys, event)) return;
   const eventKey = eventKeys[event];
   return config.state[`${filename}:${eventKey}:${groupIndex}:${handlerIndex}`];
+}
+
+// The config reader preserves large integers as raw JSON tokens. Never derive a fingerprint
+// from a rounded Number, and serialize the original u64 as a JSON number, not a string.
+function unsignedCount(value) {
+  if (Number.isSafeInteger(value) && value >= 0) return value;
+  if (!JSON.isRawJSON(value) || !/^(?:0|[1-9]\d{0,19})$/.test(value.rawJSON)) return null;
+  const count = BigInt(value.rawJSON);
+  if (count > (1n << 64n) - 1n) return null;
+  return count <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(count) : value;
 }
 
 /** Compare the declaration of one installed POSIX command with its recorded Codex approval. */
@@ -175,19 +237,19 @@ export function codexHookTrust(config, { filename, event, group, handler, groupI
   // Codex 0.172.0 hooks/engine/discovery.rs::hook_hash and config/fingerprint.rs::version_for_toml.
   // The identity is a single normalized handler. Both levels below use sorted JSON field names.
   const ending = event === 'SessionEnd' || event === 'Interrupt';
-  const timeout = handler.timeout ?? (ending ? 1 : 600);
-  const limit = handler.additionalContextLimit;
-  if (typeof handler.command !== 'string' || !Number.isSafeInteger(timeout) || timeout < 0 ||
+  const timeout = unsignedCount(handler.timeout ?? (ending ? 1 : 600));
+  const limit = handler.additionalContextLimit == null ? null : unsignedCount(handler.additionalContextLimit);
+  if (typeof handler.command !== 'string' || timeout === null ||
       (handler.async !== undefined && typeof handler.async !== 'boolean') ||
       (handler.statusMessage != null && typeof handler.statusMessage !== 'string') ||
-      (limit != null && (!Number.isSafeInteger(limit) || limit < 0)) ||
+      (handler.additionalContextLimit != null && limit === null) ||
       (group.matcher != null && typeof group.matcher !== 'string')) return 'unknown';
   const command = {
     ...(['SessionStart', 'UserPromptSubmit', 'PreToolUse'].includes(event) && limit != null && limit !== 2500 && { additionalContextLimit: limit }),
     async: handler.async ?? false,
     command: handler.command,
     ...(handler.statusMessage != null && { statusMessage: handler.statusMessage }),
-    timeout: ending ? Math.min(3, Math.max(1, timeout)) : Math.max(1, timeout),
+    timeout: ending && (JSON.isRawJSON(timeout) || timeout > 3) ? 3 : timeout || 1,
     type: 'command',
   };
   const identity = { event_name: eventKey, hooks: [command] };

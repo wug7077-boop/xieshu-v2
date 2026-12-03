@@ -1,10 +1,16 @@
 // Codex 0.172 deserializes HooksFile and HookEventsToml before discovering any handlers.
 // Only the document root rejects extra fields. Other event names and extra handler fields are ignored.
-const events = new Set([
+// Serde also accepts these structs as sequences in their Rust declaration order.
+const eventNames = [
   'PreModelRequest', 'PostModelRequest', 'PreToolUse', 'PermissionRequest', 'PostToolUse',
   'PreCompact', 'PostCompact', 'SessionStart', 'SessionEnd', 'UserPromptSubmit',
   'SubagentStart', 'SubagentStop', 'Stop', 'Interrupt',
-]);
+];
+const fileFields = ['description', 'hooks'];
+const groupFields = ['matcher', 'hooks'];
+// Serde JSON allows 127 open containers. Before a handler it has opened the
+// file, event table, group list, matcher group and handler list.
+const jsonHandlerDepthBudget = 127 - 5;
 
 const maxU64 = (1n << 64n) - 1n;
 const maxI64 = (1n << 63n) - 1n;
@@ -14,6 +20,16 @@ class RepeatedField {
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   !(value instanceof RepeatedField);
+
+function structFields(value, names) {
+  if (object(value)) return value;
+  if (!Array.isArray(value) || value.length > names.length) return null;
+  return Object.fromEntries(value.map((field, index) => [names[index], field]));
+}
+
+export const codexHookFileFields = value => structFields(value, fileFields);
+export const codexHookEventFields = value => structFields(value, eventNames);
+export const codexHookGroupFields = value => structFields(value, groupFields);
 
 // Preserve a leading BOM so the JSON parser rejects it as Codex does.
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
@@ -53,15 +69,17 @@ function tomlInputValue(value) {
 
 // Serde buffers the entire internally tagged handler before selecting its variant.
 // Even strings in ignored fields and earlier occurrences of duplicate keys must decode.
-function wellFormedStrings(value) {
+function validBufferedValue(value, remainingDepth) {
   if (typeof value === 'string') return value.isWellFormed();
-  if (value instanceof RepeatedField) return value.values.every(wellFormedStrings);
-  if (Array.isArray(value)) return value.every(wellFormedStrings);
-  return !object(value) || Object.entries(value).every(([key, field]) => key.isWellFormed() && wellFormedStrings(field));
+  if (value instanceof RepeatedField) return value.values.every(field => validBufferedValue(field, remainingDepth));
+  if (value === null || typeof value !== 'object') return true;
+  if (remainingDepth === 0) return false;
+  if (Array.isArray(value)) return value.every(field => validBufferedValue(field, remainingDepth - 1));
+  return Object.entries(value).every(([key, field]) => key.isWellFormed() && validBufferedValue(field, remainingDepth - 1));
 }
 
-function validHandler(handler) {
-  if (!object(handler) || !wellFormedStrings(handler)) return false;
+function validHandler(handler, remainingDepth) {
+  if (!object(handler) || !validBufferedValue(handler, remainingDepth)) return false;
   switch (handler.type) {
     case 'prompt':
     case 'agent':
@@ -82,20 +100,26 @@ function validHandler(handler) {
   }
 }
 
-function validGroup(group) {
-  return object(group) && Object.keys(group).every(key => key.isWellFormed()) && optionalString(group.matcher) &&
-    (group.hooks === undefined || (Array.isArray(group.hooks) && group.hooks.every(validHandler)));
+function validGroup(value, handlerDepthBudget) {
+  const group = codexHookGroupFields(value);
+  if (!group || !Object.keys(group).every(key => key.isWellFormed()) || !optionalString(group.matcher)) return false;
+  return group.hooks === undefined ||
+    (Array.isArray(group.hooks) && group.hooks.every(handler => validHandler(handler, handlerDepthBudget)));
 }
 
-export function validCodexHookEvents(value) {
-  return object(value) && Object.entries(value).every(([event, groups]) =>
-    event.isWellFormed() && (!events.has(event) || (Array.isArray(groups) && groups.every(validGroup))));
+export function validCodexHookEvents(value, handlerDepthBudget = Infinity) {
+  const events = codexHookEventFields(value);
+  return events !== null && Object.entries(events).every(([event, groups]) => {
+    if (!event.isWellFormed()) return false;
+    return !eventNames.includes(event) ||
+      (Array.isArray(groups) && groups.every(group => validGroup(group, handlerDepthBudget)));
+  });
 }
 
 export function validCodexHookFile(contents) {
   let config;
-  try { config = parseHookFile(contents); } catch { return false; }
-  if (!object(config) || !optionalString(config.description) ||
+  try { config = codexHookFileFields(parseHookFile(contents)); } catch { return false; }
+  if (!config || !optionalString(config.description) ||
       Object.keys(config).some(key => key !== 'description' && key !== 'hooks')) return false;
-  return !Object.hasOwn(config, 'hooks') || validCodexHookEvents(config.hooks);
+  return !Object.hasOwn(config, 'hooks') || validCodexHookEvents(config.hooks, jsonHandlerDepthBudget);
 }

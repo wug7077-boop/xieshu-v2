@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validCodexHookFile } from '../src/control/codex-hook-file.mjs';
+import {
+  codexHookEventFields, codexHookFileFields, codexHookGroupFields, validCodexHookFile,
+} from '../src/control/codex-hook-file.mjs';
 
 const validConfig = config => validCodexHookFile(JSON.stringify(config));
 const managed = [{hooks: [{type: 'command', command: 'echo hello', enabled: false}]}];
@@ -14,6 +16,26 @@ test('Codex validates known sibling events and ignores unknown event or handler 
   assert.equal(validConfig(document([{hooks: null}])), false);
   assert.equal(validConfig({...document([]), disableAllHooks: true}), false);
   assert.equal(validConfig({hooks: null}), false);
+});
+
+test('Codex accepts positional file, event and matcher-group fields with trailing defaults', () => {
+  const handler = {type: 'command', command: 'echo hello'};
+  const group = ['Bash', [handler]];
+  const eventFields = [[], [], [group]];
+  const file = [null, eventFields];
+  assert.equal(validConfig(file), true);
+  const preToolUse = codexHookEventFields(codexHookFileFields(file).hooks).PreToolUse;
+  assert.equal(codexHookGroupFields(preToolUse[0]).hooks[0], handler);
+  assert.equal(codexHookGroupFields(group).matcher, 'Bash');
+  assert.equal(codexHookGroupFields(managed[0]), managed[0]);
+  for (const short of [[], [null], [null, []]]) assert.equal(validConfig(document([short])), true);
+  assert.equal(validConfig([]), true);
+  assert.equal(validConfig([null, []]), true);
+  assert.equal(validConfig(document([[42, []]])), false);
+  assert.equal(validConfig(document([['Bash', null]])), false);
+  assert.equal(validConfig(document([[null, [], 'extra']])), false);
+  assert.equal(validConfig([null, {}, 'extra']), false);
+  assert.equal(validConfig({hooks: Array.from({length: 15}, () => [])}), false);
 });
 
 test('Codex checks the supported handler variants, including nested MCP inputs', () => {
@@ -92,6 +114,20 @@ test('Codex decodes every key and value while buffering tagged handlers, even wh
     String.raw`"type":"command","command":"ok","extra":{"x":"\ud800","x":0}`,
     String.raw`"type":"mcp_tool","server":"s","tool":"t","input":{"x":"\ud800","x":0}`,
   ]) assert.equal(validCodexHookFile(withStopHandler(fields)), false);
+});
+
+test('Codex enforces its JSON container depth for buffered handlers and skips unknown event and group values', () => {
+  function nested(depth, value) {
+    for (let i = 0; i < depth; i++) value = [value];
+    return value;
+  }
+  const command = {type: 'command', command: 'echo hello'};
+  assert.equal(validConfig(sibling({...command, extra: nested(121, 0)})), true);
+  assert.equal(validConfig(sibling({...command, extra: nested(122, 0)})), false);
+  assert.equal(validConfig(sibling({...command, extra: nested(121, {})})), false);
+  assert.equal(validConfig({hooks: {Stop: [{...managed[0], extra: nested(150, 0)}], Future: nested(150, 0)}}), true);
+  assert.equal(validCodexHookFile(withStopHandler('"type":"command","command":"ok","extra":' +
+    JSON.stringify(nested(122, 0)) + ',"extra":0')), false);
 });
 
 test('Codex reads the entire hook file as UTF-8 before ignoring fields', () => {

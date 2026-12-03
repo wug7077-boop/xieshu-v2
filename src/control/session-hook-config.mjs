@@ -5,7 +5,7 @@ import {
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
-import { validCodexHookFile } from './codex-hook-file.mjs';
+import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, validCodexHookFile } from './codex-hook-file.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
 import {
   codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
@@ -46,7 +46,7 @@ function owned(definition, handler) {
   return typeof handler?.command === 'string' && handler.command.startsWith(`: ${definition.tag}; `);
 }
 
-function readConfig(target, filename) {
+function readConfig(target, filename, agent, preserveNumbers = false) {
   let checked = target;
   const parts = path.relative(target, filename).split(path.sep);
   for (const [index, part] of parts.entries()) {
@@ -61,11 +61,20 @@ function readConfig(target, filename) {
   const text = contents.toString('utf8');
   let config;
   try {
-    config = text.trim() ? JSON.parse(text) : {};
+    config = text.trim() ? JSON.parse(text, (key, value, {source}) => {
+      if (typeof value !== 'number') return value;
+      // Codex fingerprints use the exact u64. Other JSON numbers also retain their
+      // original spelling when rewriting a configuration owned by multiple tools.
+      const count = agent === 'codex' && (key === 'timeout' || key === 'additionalContextLimit');
+      return preserveNumbers || (count && (!Number.isSafeInteger(value) || source !== String(value)))
+        ? JSON.rawJSON(source) : value;
+    }) : {};
   } catch {
     throw new TypeError('Hook 配置不是有效的 JSON');
   }
-  if (!isObject(config)) throw new TypeError('Hook 配置文件根元素须为 JSON 对象');
+  if (JSON.isRawJSON(config) || (!isObject(config) && !(agent === 'codex' && Array.isArray(config)))) {
+    throw new TypeError('Hook 配置文件根元素须为 JSON 对象');
+  }
   return { config, mode: statSync(filename).mode & 0o777, text, contents };
 }
 
@@ -73,21 +82,28 @@ function hookEntries(config, agent, definition) {
   const antigravity = agent === 'antigravity';
   const key = antigravity ? definition.antigravityKey : 'hooks';
   const event = antigravity ? definition.antigravityEvent ?? definition.event : definition.event;
-  const events = Object.hasOwn(config, key) ? config[key] : {};
+  const codex = agent === 'codex';
+  const file = codex ? codexHookFileFields(config) : config;
+  if (!isObject(file)) throw new TypeError('Hook 文件格式无效');
+  const container = Object.hasOwn(file, key) ? file[key] : {};
+  const events = codex ? codexHookEventFields(container) : container;
   if (!isObject(events)) throw new TypeError('Hook 事件容器须为 JSON 对象');
   const groups = Object.hasOwn(events, event) ? events[event] : [];
   if (!Array.isArray(groups)) throw new TypeError('Hook 事件列表须为 JSON 数组');
   const matcher = typeof definition.matchers?.[agent] === 'string' ? definition.matchers[agent] : null;
   const flat = antigravity && !matcher;
-  const positions = flat ? [] : groups.flatMap((group, groupIndex) => Array.isArray(group?.hooks)
-    ? group.hooks.flatMap((handler, handlerIndex) => owned(definition, handler)
-      ? [{group, groupIndex, handler, handlerIndex}] : []) : []);
+  const groupFields = group => codex ? codexHookGroupFields(group) : group;
+  const positions = flat ? [] : groups.flatMap((raw, groupIndex) => {
+    const group = groupFields(raw);
+    return Array.isArray(group?.hooks) ? group.hooks.flatMap((handler, handlerIndex) =>
+      owned(definition, handler) ? [{group, groupIndex, handler, handlerIndex}] : []) : [];
+  });
   const managed = flat ? groups.filter(handler => owned(definition, handler)) : positions.map(p => p.handler);
-  const disabled = config.disableAllHooks === true || events.enabled === false;
-  return { flat, key, event, events, groups, managed, positions, disabled, matcher };
+  const disabled = file.disableAllHooks === true || events.enabled === false;
+  return { flat, file, key, event, events, groups, groupFields, managed, positions, disabled, matcher };
 }
 
-function nextConfig(config, entries, definition, handler) {
+function nextConfig(entries, definition, handler) {
   const { flat, matcher, key, event, events, groups } = entries;
   let replacement = handler;
   const replaceOwned = items => items.flatMap(item => {
@@ -97,8 +113,9 @@ function nextConfig(config, entries, definition, handler) {
     replacement = undefined;
     return [next];
   });
-  const remaining = flat ? replaceOwned(groups) : groups.flatMap(group => {
-    if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [group];
+  const remaining = flat ? replaceOwned(groups) : groups.flatMap(raw => {
+    const group = entries.groupFields(raw);
+    if (!Array.isArray(group?.hooks) || !group.hooks.some(item => owned(definition, item))) return [raw];
     // matcher 与目标不一致：不论是否混合组，都只剔除协枢处理器，原组 matcher 与其他处理器保留；
     // 新处理器另建带目标 matcher 的受管组，原组变空则删除。
     if (matcher && group.matcher !== matcher) {
@@ -111,7 +128,7 @@ function nextConfig(config, entries, definition, handler) {
   if (replacement) remaining.push(flat ? replacement : {
     ...(matcher && {matcher: matcher}), hooks: [replacement],
   });
-  const updated = { ...config };
+  const updated = { ...entries.file };
   const nextEvents = { ...events };
   if (remaining.length) nextEvents[event] = remaining;
   else delete nextEvents[event];
@@ -187,9 +204,16 @@ function effectiveCodexTrust(records) {
 
 function codexPositionBlocker(entries, next, filename, trustConfig, definition, uninstall) {
   const groups = next[entries.key]?.[entries.event] ?? [];
+  // A declaration can be opened through several directory aliases. Each spelling has
+  // its own approval key, but editing the file changes the coordinates for all of them.
+  const filenames = new Set([filename]);
+  for (const key of Object.keys(trustConfig?.state ?? {})) {
+    const source = /^(.*):[^:]+:\d+:\d+$/s.exec(key)?.[1];
+    if (source && !filenames.has(source) && path.isAbsolute(source) && resolvesTo(source, filename)) filenames.add(source);
+  }
   for (let groupIndex = 0; groupIndex < Math.max(entries.groups.length, groups.length); groupIndex += 1) {
-    const before = entries.groups[groupIndex]?.hooks;
-    const after = groups[groupIndex]?.hooks;
+    const before = entries.groupFields(entries.groups[groupIndex])?.hooks;
+    const after = entries.groupFields(groups[groupIndex])?.hooks;
     const oldHandlers = Array.isArray(before) ? before : [];
     const nextHandlers = Array.isArray(after) ? after : [];
     for (let handlerIndex = 0; handlerIndex < Math.max(oldHandlers.length, nextHandlers.length); handlerIndex += 1) {
@@ -197,10 +221,10 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition, 
       const replacement = nextHandlers[handlerIndex];
       if (current === replacement || (uninstall && !replacement && owned(definition, current))) continue;
       if (trustConfig === null) return 'Codex 授权文件无法读取，无法核对处理器位置';
-      const state = codexHookState(trustConfig, {filename, event: entries.event, groupIndex, handlerIndex});
-      if (current?.enabled === false || state?.enabled === false) return '此变更会替换或移动 Codex 已停用的处理器';
+      const states = [...filenames].map(source => codexHookState(trustConfig, {filename: source, event: entries.event, groupIndex, handlerIndex}));
+      if (current?.enabled === false || states.some(state => state?.enabled === false)) return '此变更会替换或移动 Codex 已停用的处理器';
       // Preserve both the previous occupant and the destination of unrelated position-based approvals.
-      if (state !== undefined && [current, replacement].some(handler => handler && !owned(definition, handler))) {
+      if (states.some(state => state !== undefined) && [current, replacement].some(handler => handler && !owned(definition, handler))) {
         return '此变更会影响其他 Codex 处理器的授权位置';
       }
     }
@@ -211,10 +235,10 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   const {definition, trustConfig} = options;
   let filename;
   try {
-    const root = codexRepoHookRoot(target);
+    const root = codexRepoHookRoot(options.workspace);
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
-    const file = root === target && localFile ? localFile : readConfig(root, filename);
+    const file = localFile && realpathSync(root) === target ? localFile : readConfig(root, filename, 'codex');
     if (!validCodexHookFile(file.contents ?? '{}')) return {filename, status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
     const loaded = hookEntries(file.config, 'codex', definition);
     const status = effectiveCodexTrust(codexTrustRecords(loaded, filename, trustConfig));
@@ -265,7 +289,7 @@ function readAgent(action, target, agent, options) {
     if (!repositoryCodex && !portable && !user && isFile(path.join(target, definition.script))) {
       commands.push(hookCommand(agent, {...options, portable: true}));
     }
-    const current = readConfig(configRoot, configPath);
+    const current = readConfig(configRoot, configPath, agent);
     localFile = current;
     const entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
@@ -287,7 +311,7 @@ function readAgent(action, target, agent, options) {
     }
     if (action === 'uninstall' && row.installed) {
       Object.assign(row, { change: 'remove', reason: '移除协枢 Hook' });
-      return { row, current, configRoot, entries, next: nextConfig(current.config, entries, definition) };
+      return { row, current, configRoot, entries, next: nextConfig(entries, definition) };
     }
     if (action === 'install' && ['missing', 'drifted'].includes(row.status)) {
       if (agent === 'codex' && entries.managed.some(handler => handler.enabled === false)) return {row};
@@ -297,7 +321,7 @@ function readAgent(action, target, agent, options) {
         Object.assign(row, row.installed
           ? { change: 'update', reason: '修复现有协枢 Hook' }
           : { change: 'install', reason: '安装缺失的协枢 Hook' });
-        const next = nextConfig(current.config, entries, definition, {type: 'command', command, timeout: definition.timeout ?? 10});
+        const next = nextConfig(entries, definition, {type: 'command', command, timeout: definition.timeout ?? 10});
         return { row, current, configRoot, entries, next };
       }
     }
@@ -310,9 +334,10 @@ function readAgent(action, target, agent, options) {
   }
 }
 
-function applyAgent({ row, current, configRoot, next }) {
+function applyAgent({ row, current, configRoot, next }, agent, definition) {
   const filename = row.configPath;
-  if (readConfig(configRoot, filename).text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
+  const source = readConfig(configRoot, filename, agent, true);
+  if (source.text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
   if (!Object.keys(next).length) {
     rmSync(filename);
     return;
@@ -320,9 +345,11 @@ function applyAgent({ row, current, configRoot, next }) {
   mkdirSync(path.dirname(filename), { recursive: true });
   const temporary = filename + '.' + randomUUID();
   try {
-    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    const replacement = hookEntries(next, agent, definition).managed[0];
+    const updated = nextConfig(hookEntries(source.config, agent, definition), definition, replacement);
+    writeFileSync(temporary, JSON.stringify(updated, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     chmodSync(temporary, current.mode);
-    if (readConfig(configRoot, filename).text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
+    if (readConfig(configRoot, filename, agent).text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
     renameSync(temporary, filename);
   } finally {
     rmSync(temporary, { force: true });
@@ -364,7 +391,7 @@ function sessionHooks(action, targetDir, {
     if (!apply || !operation.next) return [agent, row];
     if (row.positionBlocker) return [agent, {...row, change: 'none', reason: row.positionBlocker}];
     try {
-      applyAgent(operation);
+      applyAgent(operation, agent, definition);
       return [agent, { ...readAgent('status', target, agent, options).row, change: row.change }];
     } catch (error) {
       return [agent, { ...row, status: error instanceof TypeError ? 'conflict' : 'unknown', change: 'none', reason: error.message }];
@@ -394,15 +421,26 @@ function matchesPreviousRelease(command, agent, definition, statePath) {
   return [undefined, statePath].some(state => command === hookCommand(agent, {definition, controlRoot, statePath: state}));
 }
 
+// Git returns the physical top even when the client supplied a directory alias. Preserve
+// the spelling of a confirmed checkout ancestor for Codex's path-based approval key.
+function invocationRoot(top, cwd) {
+  const checkout = realpathSync(top);
+  for (let directory = path.resolve(cwd); ; directory = path.dirname(directory)) {
+    if (realpathSync(directory) === checkout) return directory;
+    if (directory === path.dirname(directory)) return top;
+  }
+}
+
 export function hasActiveRepoSessionHook(top, agent, definition, {
-  controlRoot, statePath, cwd = top, env = process.env, acceptPreviousRelease = false, acceptPosition,
+  controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition,
 }) {
   try {
-    const source = agent === 'codex' && codexRepoHookSource(top, env);
+    const source = agent === 'codex' && codexRepoHookSource(invocationRoot(top, workspaceCwd), env);
     if (agent === 'codex' && !source) return false;
     const configTop = source?.root ?? top;
     const filename = path.join(configTop, repoConfigPaths[agent]);
-    const { config } = readConfig(configTop, filename);
+    const { config, contents } = readConfig(configTop, filename, agent);
+    if (source && !validCodexHookFile(contents ?? '{}')) return false;
     const { managed, positions, disabled } = hookEntries(config, agent, definition);
     if (disabled || !managed.length) return false;
 

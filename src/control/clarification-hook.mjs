@@ -230,7 +230,7 @@ export async function runClarificationHook({
   const gitFacts = readGitFacts(parsed.workspaceCwd);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
   if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
-    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, env,
+    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
   })) {
     const output = {};
     return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
