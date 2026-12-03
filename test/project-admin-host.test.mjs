@@ -12,7 +12,7 @@ import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as governancePlugin from '@xieshu-v2/document-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
-import { itemLabel } from '../packages/project-admin/client/injection.js';
+import { hookRuntimeDetail, itemLabel } from '../packages/project-admin/client/injection.js';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权和通信事件名称', () => {
@@ -34,6 +34,16 @@ test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权�
       assert.equal(itemLabel({id}), agent + ' 任务通信 · ' + label);
     }
   }
+});
+
+test('Codex 运行时文字与配置异常分别呈现', () => {
+  for (const [runtimeStatus, label] of [
+    ['trusted', '已信任'], ['untrusted', '待信任'], ['modified', '待重新信任'],
+    ['disabled', '已停用'], ['unknown', '待核实'],
+  ]) {
+    assert.equal(hookRuntimeDetail({configurationStatus: 'conflict', runtimeStatus}), label);
+  }
+  assert.equal(hookRuntimeDetail({configurationStatus: 'pass', runtimeStatus: 'trusted'}), undefined);
 });
 
 const root = fileURLToPath(new URL('../', import.meta.url));

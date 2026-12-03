@@ -151,12 +151,18 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
     'skip', '需要已核实的本地源仓'));
   const mode = uninstall ? 'uninstall' : 'install';
   const common = !user && await git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const usesPortableRegistry = common && path.join(common, 'xieshu-v2', 'projects', 'registry.sqlite') === settings.filename;
+  const registryFile = 'xieshu-v2/projects/registry.sqlite';
+  const usesPortableRegistry = common && path.join(common, registryFile) === settings.filename;
+  const controlCommon = usesPortableRegistry && await git(settings.controlRoot,
+    ['rev-parse', '--path-format=absolute', '--git-common-dir']).catch(() => null);
+  const controlRegistry = controlCommon && path.join(controlCommon, registryFile);
+  const boundUsesDefaultRegistry = usesPortableRegistry &&
+    (!controlRegistry || controlRegistry === settings.filename || !existsSync(controlRegistry));
   const results = [];
   const options = {
     user, homeDir: settings.home, controlRoot: settings.controlRoot,
     statePath: usesPortableRegistry ? undefined : settings.filename, env: settings.env,
-    runtimeStatePath: settings.filename, trustConfig: codexTrust.config,
+    runtimeStatePath: settings.filename, boundUsesDefaultRegistry, trustConfig: codexTrust.config,
   };
   const records = [];
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {

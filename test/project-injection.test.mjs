@@ -10,6 +10,7 @@ import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 
@@ -206,13 +207,14 @@ test('default injection previews, applies and reads back all layers idempotently
 
 const promptEventKey = 'user_prompt_submit';
 
-async function codexPromptApproval(file, groupIndex = 0) {
+async function codexPromptApproval(file, groupIndex = 0, event = 'UserPromptSubmit') {
   const {hooks} = JSON.parse(await readFile(file, 'utf8'));
-  const {command, timeout, type} = hooks.UserPromptSubmit[groupIndex].hooks[0];
+  const {command, timeout, type} = hooks[event][groupIndex].hooks[0];
+  const eventKey = event === 'Stop' ? 'stop' : promptEventKey;
   const fingerprint = createHash('sha256').update(JSON.stringify({
-    event_name: promptEventKey, hooks: [{async: false, command, timeout, type}],
+    event_name: eventKey, hooks: [{async: false, command, timeout, type}],
   })).digest('hex');
-  return `[hooks.state."${file}:${promptEventKey}:${groupIndex}:0"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
+  return `[hooks.state."${file}:${eventKey}:${groupIndex}:0"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
 }
 
 test('injection reports repository Hook trust independently of the user Hook and the install plan', async t => {
@@ -350,6 +352,75 @@ test('Codex health and user Hook fallback agree on the default registry across i
   assert.equal(drifted.configurationStatus, 'drifted');
   assert.equal(drifted.runtimeStatus, 'trusted');
   assert.equal(drifted.runtimePath, mainHooks);
+
+  await writeFile(linkedHooks, '{invalid');
+  const conflict = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(conflict.status, 'conflict');
+  assert.equal(conflict.configurationStatus, 'conflict');
+  assert.equal(conflict.runtimeStatus, 'trusted');
+  assert.equal(conflict.runtimePath, mainHooks);
+});
+
+test('Codex health requires a usable executable and the correct custom registry', async t => {
+  const f = await fixture(t, {linkedSource: true});
+  const scripts = path.join(f.directory, 'control/bin');
+  const root = path.dirname(scripts);
+  await mkdir(scripts, {recursive: true});
+  const stopScript = path.join(scripts, 'stop-guard-hook.mjs');
+  await writeFile(stopScript, '');
+  await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
+  await manageClarificationHooks('install', f.main, {controlRoot: root, statePath: f.filename, env: f.env});
+  await manageClarificationHooks('install', f.target, {controlRoot: root, env: f.env});
+  for (const cwd of [f.main, f.target]) {
+    await manageStopGuardHooks('install', cwd, {controlRoot: root, statePath: f.filename, env: f.env});
+  }
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  const userConfig = path.join(f.home, '.codex/config.toml');
+  await mkdir(path.dirname(userConfig));
+  await writeFile(userConfig, `[projects."${f.main}"]\ntrust_level = "trusted"\n` +
+    await codexPromptApproval(mainHooks) + await codexPromptApproval(mainHooks, 0, 'Stop'));
+
+  const before = await f.injection('status', {root});
+  const unbound = item(before, 'clarification-hook-codex');
+  assert.equal(unbound.status, 'drifted');
+  assert.equal(unbound.runtimeStatus, 'trusted');
+  assert.equal(unbound.runtimePath, mainHooks);
+  assert.equal(item(before, 'stop-hook-codex').status, 'pass');
+
+  await rm(stopScript);
+  const missingExecutable = item(await f.injection('status', {root}), 'stop-hook-codex');
+  assert.equal(missingExecutable.status, 'drifted');
+  assert.equal(missingExecutable.runtimeStatus, 'unknown');
+  assert.equal(missingExecutable.runtimePath, mainHooks);
+});
+
+test('an implicit Codex binding is healthy only if the control checkout uses the same default registry', async t => {
+  const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
+  const control = path.join(f.directory, 'shared-control');
+  const external = path.join(f.directory, 'external-control');
+  await f.git(f.main, 'worktree', 'add', '--quiet', '--detach', control);
+  await f.git(f.directory, 'init', '--quiet', '--template=', external);
+  const externalRegistry = path.join(external, '.git/xieshu-v2/projects/registry.sqlite');
+  await mkdir(path.dirname(externalRegistry), {recursive: true});
+  await writeFile(externalRegistry, '');
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  const linkedHooks = path.join(f.target, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  await mkdir(path.dirname(config));
+  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
+
+  for (const [root, status, runtimeStatus] of [[control, 'pass', 'trusted'], [external, 'drifted', 'unknown']]) {
+    await mkdir(path.join(root, 'bin'));
+    await writeFile(path.join(root, 'bin/clarification-hook.mjs'), '');
+    await rm(mainHooks, {force: true});
+    await rm(linkedHooks, {force: true});
+    for (const cwd of [f.main, f.target]) await manageClarificationHooks('install', cwd, {controlRoot: root, env: f.env});
+    await writeFile(config, workspace + await codexPromptApproval(mainHooks));
+    const result = item(await f.injection('status', {root}), 'clarification-hook-codex');
+    assert.equal(result.status, status);
+    assert.equal(result.runtimeStatus, runtimeStatus);
+    assert.equal(result.runtimePath, mainHooks);
+  }
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

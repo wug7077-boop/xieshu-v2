@@ -8,9 +8,17 @@ const statuses = {
   unknown: ['待核实', 'warn'],
 };
 const hookStatuses = {
+  trusted: statuses.pass,
   untrusted: ['待信任', 'warn'],
   modified: ['待重新信任', 'warn'],
+  disabled: statuses.disabled,
+  unknown: statuses.unknown,
 };
+
+export function hookRuntimeDetail({configurationStatus, runtimeStatus}) {
+  if (!configurationStatus || configurationStatus === 'pass') return;
+  return runtimeStatus === 'trusted' ? '已信任' : hookStatuses[runtimeStatus]?.[0];
+}
 const changes = { enable: '启用', disable: '停用', install: '安装', update: '更新', remove: '移除', skip: '跳过' };
 const labels = {
   'git-hooks': '项目级 Git 钩子',
@@ -156,11 +164,9 @@ export function injectionPanel({ request, add, badge, onChange }) {
       if (item.conflictPath && item.conflictPath !== item.path)
         add(description, 'code', item.conflictPath, 'check-meta');
       if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);
-      const runtime = hookStatuses[item.runtimeStatus];
-      if (runtime && item.configurationStatus !== 'pass') {
-        add(description, 'p', 'Codex 运行时 · ' + runtime[0], 'check-meta');
-      }
-      const status = item.configurationStatus === 'pass' ? runtime : null;
+      const detail = hookRuntimeDetail(item);
+      if (detail) add(description, 'p', 'Codex 运行时 · ' + detail, 'check-meta');
+      const status = item.configurationStatus === 'pass' ? hookStatuses[item.runtimeStatus] : null;
       badge(add(row, 'span'), status ?? statuses[item.status] ?? statuses.unknown);
     }
   }

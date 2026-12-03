@@ -122,15 +122,14 @@ function matchesHookDefinition(entries, commands, {user, definition}) {
     (!entries.matcher || entries.positions[0]?.group.matcher === entries.matcher);
 }
 
-function repositoryHookCommands(top, agent, definition, {controlRoot, statePath, cwd = top, env}) {
-  const portable = isFile(path.join(top, definition.script));
-  const bound = isFile(path.join(controlRoot, definition.script));
-  const options = {definition, controlRoot};
-  return [
-    ...(portable ? [hookCommand(agent, {...options, portable: true})] : []),
-    ...(bound ? [hookCommand(agent, options), hookCommand(agent, {...options, statePath})] : []),
-    ...(definition.legacyCommands?.(agent, {portable, controlRoot, statePath, cwd, top, env}) ?? []),
-  ];
+function repositoryCodexCommands({definition, controlRoot, portable, runtimeStatePath, boundUsesDefaultRegistry}) {
+  const commands = portable ? [hookCommand('codex', {definition, portable})] : [];
+  if (isFile(path.join(controlRoot, definition.script))) {
+    const bound = {definition, controlRoot, statePath: runtimeStatePath};
+    commands.push(hookCommand('codex', bound));
+    if (boundUsesDefaultRegistry) commands.push(hookCommand('codex', {...bound, statePath: undefined}));
+  }
+  return commands;
 }
 
 function repositoryCodexTrust(target, entries, commands, options) {
@@ -140,7 +139,7 @@ function repositoryCodexTrust(target, entries, commands, options) {
     const root = codexRepoHookRoot(target);
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
-    const loaded = root === target ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
+    const loaded = root === target && entries ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
     if (!matchesHookDefinition(loaded, commands, options)) {
       return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
     }
@@ -159,7 +158,7 @@ function repositoryCodexTrust(target, entries, commands, options) {
 }
 
 function readAgent(action, target, agent, options) {
-  const { user, portable, definition, controlRoot, env, runtimeStatePath, statePath, trustConfig } = options;
+  const { user, portable, definition, controlRoot, env, runtimeStatePath, boundUsesDefaultRegistry, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
   const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
   const override = user ? { claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME }[agent] : undefined;
@@ -167,31 +166,31 @@ function readAgent(action, target, agent, options) {
     ? path.resolve(override, path.basename(relative)) : path.join(target, relative);
   const configRoot = configPath.startsWith(target + path.sep) ? target : path.parse(configPath).root;
   const row = { event, configPath, installed: false, change: 'none' };
+  const repositoryCodex = !user && agent === 'codex' && runtimeStatePath !== undefined;
+  let entries;
+  let commands = [];
   try {
-    const current = readConfig(configRoot, configPath);
-    const entries = hookEntries(current.config, agent, definition);
-    if (user && agent === 'codex' && options.trustConfig !== undefined) {
-      row.trust = entries.positions.map(position => ({
-        groupIndex: position.groupIndex, handlerIndex: position.handlerIndex,
-        status: codexHookTrust(options.trustConfig, {filename: configPath, event, ...position}),
-      }));
-    }
-    const command = hookCommand(agent, options);
-    const script = path.join(portable ? target : controlRoot, definition.script);
-    const scriptAvailable = isFile(script);
-    const repositoryCodex = !user && agent === 'codex' && (runtimeStatePath !== undefined || trustConfig !== undefined);
-    const commands = repositoryCodex
-      ? repositoryHookCommands(target, agent, definition, {controlRoot, statePath: runtimeStatePath ?? statePath, env})
-      : scriptAvailable ? [command] : [];
+    const binding = repositoryCodex && !portable && !boundUsesDefaultRegistry ? {statePath: runtimeStatePath} : {};
+    const command = hookCommand(agent, {...options, ...binding});
+    const scriptAvailable = isFile(path.join(portable ? target : controlRoot, definition.script));
     if (repositoryCodex) {
-      row.runtimeTrust = repositoryCodexTrust(target, entries, commands, options);
-    } else {
-      if (options.acceptDefaultRegistry && scriptAvailable && !portable) {
+      commands = repositoryCodexCommands(options);
+    } else if (scriptAvailable) {
+      commands.push(command);
+      if (options.acceptDefaultRegistry && !portable) {
         commands.push(hookCommand(agent, {...options, statePath: undefined}));
       }
-      if (!portable && !user && isFile(path.join(target, definition.script))) {
-        commands.push(hookCommand(agent, {...options, portable: true}));
-      }
+    }
+    if (!repositoryCodex && !portable && !user && isFile(path.join(target, definition.script))) {
+      commands.push(hookCommand(agent, {...options, portable: true}));
+    }
+    const current = readConfig(configRoot, configPath);
+    entries = hookEntries(current.config, agent, definition);
+    if (user && agent === 'codex' && trustConfig !== undefined) {
+      row.trust = entries.positions.map(position => ({
+        groupIndex: position.groupIndex, handlerIndex: position.handlerIndex,
+        status: codexHookTrust(trustConfig, {filename: configPath, event, ...position}),
+      }));
     }
     row.installed = entries.managed.length > 0;
     if (entries.disabled) {
@@ -220,7 +219,10 @@ function readAgent(action, target, agent, options) {
     }
     return { row };
   } catch (error) {
-    return { row: { ...row, status: error instanceof TypeError ? 'conflict' : 'unknown', reason: error.message } };
+    Object.assign(row, {status: error instanceof TypeError ? 'conflict' : 'unknown', reason: error.message});
+    return {row};
+  } finally {
+    if (repositoryCodex) row.runtimeTrust = repositoryCodexTrust(target, entries, commands, options);
   }
 }
 
@@ -245,7 +247,7 @@ function applyAgent({ row, current, configRoot, next }) {
 
 function sessionHooks(action, targetDir, {
   user = false, homeDir = homedir(), definition, controlRoot, statePath, acceptDefaultRegistry = false,
-  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, trustConfig,
+  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, boundUsesDefaultRegistry, trustConfig,
 }, apply) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
   if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
@@ -257,7 +259,7 @@ function sessionHooks(action, targetDir, {
   const portable = !user && !statePath && isFile(path.join(target, definition.script));
   const options = {
     user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry,
-    env, runtimeStatePath, trustConfig,
+    env, runtimeStatePath, boundUsesDefaultRegistry, trustConfig,
   };
   // Standalone --user installers share the same launcher as project injection.
   const launcher = apply && user && action === 'install'
@@ -312,7 +314,14 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
     const { managed, positions, disabled } = hookEntries(config, agent, definition);
     if (disabled || !managed.length) return false;
 
-    const commands = repositoryHookCommands(top, agent, definition, {controlRoot, statePath, cwd, env});
+    const portable = isFile(path.join(top, definition.script));
+    const bound = isFile(path.join(controlRoot, definition.script));
+    const options = {definition, controlRoot};
+    const commands = [
+      ...(portable ? [hookCommand(agent, {...options, portable: true})] : []),
+      ...(bound ? [hookCommand(agent, options), hookCommand(agent, {...options, statePath})] : []),
+      ...(definition.legacyCommands?.(agent, {portable, controlRoot, statePath, cwd, top, env}) ?? []),
+    ];
     const runnable = handler => handler.type === 'command' && handler.enabled !== false &&
       (commands.includes(handler.command) || (acceptPreviousRelease && matchesPreviousRelease(handler.command, agent, definition, statePath)));
     if (!source && !acceptPosition) return managed.some(runnable);
