@@ -171,7 +171,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   }
 
   if (['install-hooks','uninstall-hooks'].includes(action)) {
-    const results = manageCommunicationHooks(action === 'install-hooks' ? 'install' : 'uninstall', repository);
+    const results = manageCommunicationHooks(action === 'install-hooks' ? 'install' : 'uninstall', repository, {env});
     if (results.some(r => Object.values(r.agents).some(a => ['unknown','conflict','disabled'].includes(a.status)))) {
       throw Error('Hook 装配失败：' + JSON.stringify(results));
     }

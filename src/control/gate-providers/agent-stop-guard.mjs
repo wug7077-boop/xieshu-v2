@@ -20,7 +20,7 @@ async function health({statePath, registration, tree, homeDir, env = process.env
     const local = hooks.repository.agents[agent].status;
     const user = hooks.user.agents[agent].status;
     // 用户级 Stop 只向可执行的仓级 Hook 让位，禁用或损坏的仓级配置仍保留在证据中。
-    if (hasActiveRepoStopGuard(tree.path, agent, statePath)) return {agent, status: hookStates[local], source: '仓级'};
+    if (hasActiveRepoStopGuard(tree.path, agent, statePath, {env})) return {agent, status: hookStates[local], source: '仓级'};
     if (user === 'pass' || local === 'missing') return {agent, status: hookStates[user], source: '用户级'};
     return {agent, status: hookStates[local], source: '仓级'};
   });

@@ -7,6 +7,18 @@ const statuses = {
   disabled: ['已停用', 'neutral'],
   unknown: ['待核实', 'warn'],
 };
+const hookStatuses = {
+  trusted: statuses.pass,
+  untrusted: ['待信任', 'warn'],
+  modified: ['待重新信任', 'warn'],
+  disabled: statuses.disabled,
+  unknown: statuses.unknown,
+};
+
+export function hookRuntimeDetail({configurationStatus, runtimeStatus}) {
+  if (!configurationStatus || configurationStatus === 'pass') return;
+  return runtimeStatus === 'trusted' ? '已信任' : hookStatuses[runtimeStatus]?.[0];
+}
 const changes = { enable: '启用', disable: '停用', install: '安装', update: '更新', remove: '移除', skip: '跳过' };
 const labels = {
   'git-hooks': '项目级 Git 钩子',
@@ -77,7 +89,7 @@ function healthLabel(items) {
   const gaps = notices.filter(item => item.status !== 'unknown').length;
   if (gaps) return ['注入待补齐（' + gaps + ' 项）', 'warn'];
   if (notices.length) return ['注入有待核实项', 'warn'];
-  return ['注入完整', 'pass'];
+  return [items.some(item => item.runtimeStatus === 'unknown') ? '注入配置完整' : '注入完整', 'pass'];
 }
 
 export function injectionPanel({ request, add, badge, onChange }) {
@@ -148,10 +160,15 @@ export function injectionPanel({ request, add, badge, onChange }) {
         : changes[item.change] ?? item.change);
       if (item.key) add(description, 'code', item.key, 'check-meta');
       if (item.path) add(description, 'code', item.path, 'check-meta');
+      if (item.runtimePath) add(description, 'p', 'Codex 加载路径 · ' + item.runtimePath, 'check-meta');
       if (item.conflictPath && item.conflictPath !== item.path)
         add(description, 'code', item.conflictPath, 'check-meta');
       if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);
-      badge(add(row, 'span'), statuses[item.status] ?? statuses.unknown);
+      const detail = hookRuntimeDetail(item);
+      if (detail) add(description, 'p', 'Codex 运行时 · ' + detail, 'check-meta');
+      const status = item.configurationStatus === 'disabled' ? ['配置停用', 'neutral'] :
+        item.configurationStatus === 'pass' ? hookStatuses[item.runtimeStatus] : null;
+      badge(add(row, 'span'), status ?? statuses[item.status] ?? statuses.unknown);
     }
   }
 
@@ -159,11 +176,18 @@ export function injectionPanel({ request, add, badge, onChange }) {
     return snapshot.items.filter(item => !isShared(item) && !isRemote(item));
   }
 
+  function sharedItems(snapshot) {
+    // The same user Hook can have different effective features.hooks settings in each project.
+    const projectHooks = new Map(snapshot.items.filter(item => isShared(item) && item.id.includes('-hook-codex'))
+      .map(item => [item.id, item]));
+    return shared.items.map(item => projectHooks.get(item.id) ?? item);
+  }
+
   function projectHealth(repo) {
     const record = reports.get(repo);
     if (record?.error) return ['注入检查失败', 'warn'];
     if (!record?.snapshot) return ['读取注入状态…', 'neutral'];
-    return healthLabel([...projectItems(record.snapshot), ...shared.items]);
+    return healthLabel([...projectItems(record.snapshot), ...sharedItems(record.snapshot)]);
   }
 
   function paintProject() {
@@ -182,21 +206,28 @@ export function injectionPanel({ request, add, badge, onChange }) {
     q('local-injection-summary').textContent = local.length + ' 项';
     q('shared-injection-summary').textContent = referenceCount(shared.dependencies);
     items(q('local-injection-items'), local);
-    items(q('shared-injection-items'), shared.items);
+    items(q('shared-injection-items'), sharedItems(snapshot));
     items(q('remote-injection-items'), snapshot.items.filter(isRemote));
   }
 
-  function observe(snapshot, revision = ++sequence) {
+  function observe(snapshot, revision = ++sequence, refreshOthers = !snapshot.repository) {
     if (snapshot.repository) reports.set(snapshot.repository, { snapshot, revision });
     if (!shared || revision >= shared.revision) {
       shared = { items: snapshot.items.filter(isShared), dependencies: snapshot.sharedDependencies, revision };
     }
     onChange();
+    if (refreshOthers) void refreshCachedProjects(snapshot.repository, revision);
   }
 
-  async function readProject(repo) {
+  async function refreshCachedProjects(except, revision) {
+    for (const [repo, record] of reports) {
+      if (repo !== except && record.revision < revision) await readProject(repo, true);
+    }
+  }
+
+  async function readProject(repo, refresh = false) {
     const previous = reports.get(repo);
-    if (previous?.loading) return;
+    if (previous?.loading && !refresh) return;
     const pending = { snapshot: previous?.snapshot, loading: true, revision: ++sequence };
     reports.set(repo, pending);
     if (repo === repository) paintProject();
@@ -380,7 +411,7 @@ export function injectionPanel({ request, add, badge, onChange }) {
           badge(add(row, 'span'), result.status === 'failed' ? ['失败', 'fail'] : ['已执行', 'pass']);
         }
       }
-      observe(report.readback);
+      observe(report.readback, ++sequence, true);
       if (!target.repository || target.repository === repository) void readStopGuard(true);
       add(content, 'p', '回读 · ' + referenceCount(report.readback.sharedDependencies), 'subtle');
       if (target.repository) add(content, 'p', projectHealth(target.repository)[0], 'subtle');

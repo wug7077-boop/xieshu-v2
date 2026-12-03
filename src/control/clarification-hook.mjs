@@ -25,7 +25,7 @@ import {
 } from '../domain/clarification-hook.mjs';
 import { isRequirementClarificationEnabled, operatorInteractionChannel } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
+import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
@@ -81,11 +81,15 @@ function readGitFacts(workspaceCwd) {
   };
 }
 
-function resolveReadOnlyStorePath({ filename, env, controlRoot, workspaceGitCommonDir }) {
+export function clarificationHookRegistry({ filename, env, controlRoot, workspaceGitCommonDir }) {
   if (filename) return path.isAbsolute(filename) ? filename : null;
   if (env?.XIESHU_PROJECT_STATE) {
     return path.isAbsolute(env.XIESHU_PROJECT_STATE) ? env.XIESHU_PROJECT_STATE : null;
   }
+  return defaultClarificationHookRegistry(controlRoot, workspaceGitCommonDir);
+}
+
+export function defaultClarificationHookRegistry(controlRoot, workspaceGitCommonDir) {
   const controlCommon = runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], controlRoot);
   if (controlCommon) {
     const candidate = path.join(safeRealpath(controlCommon), 'xieshu-v2', 'projects', 'registry.sqlite');
@@ -293,20 +297,22 @@ export async function runClarificationHook({
 
   const gitFacts = readGitFacts(parsed.workspaceCwd);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
-  if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
-    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, env,
-  })) {
-    const output = {};
-    return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
-  }
   const storePath = gitFacts && repository
-    ? resolveReadOnlyStorePath({
+    ? clarificationHookRegistry({
       filename,
       env,
       controlRoot: resolvedControlRoot,
       workspaceGitCommonDir: scope === 'directory' ? gitFacts.gitCommonDir : null,
     })
     : null;
+  if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
+    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
+    codexRegistry: storePath && userHookCodexRegistry({runtimeStatePath: storePath, filename, env,
+      workspaceGitCommonDir: gitFacts.gitCommonDir, resolveRegistry: clarificationHookRegistry}),
+  })) {
+    const output = {};
+    return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
+  }
   const storeFacts = gitFacts && repository
     ? await inspectStoreFacts(storePath, repository, gitFacts, sessionCandidates(parsed.sessionId, env.ORCA_AGENT_SESSION_ID), env)
     : {};
@@ -331,24 +337,27 @@ export async function runClarificationHook({
   return { decision, output: decision.output };
 }
 
-function legacyClarificationCommands(agent, { portable, controlRoot, statePath, cwd, top, env }) {
+function legacyClarificationCommands(agent, { portable, portableAt, bound, allowImplicitBound, controlRoot, statePath, cwd, top, env }) {
   const commands = [];
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   const prefix = `: ${definition.tag}; `;
   const script = definition.script;
   const fallback = "else printf '{}\\n'; fi";
-  const bound = path.join(controlRoot, script);
-  if (statSync(bound, { throwIfNoEntry: false })?.isFile()) {
-    for (const envPrefix of ['', ...(statePath ? [`XIESHU_PROJECT_STATE=${quote(statePath)} `] : [])]) {
-      commands.push(`${prefix}if [ -f ${quote(bound)} ]; then ${envPrefix}node ${quote(bound)} --agent ${agent}; ${fallback}`);
+  if (bound) {
+    const boundScript = quote(path.join(controlRoot, script));
+    const prefixes = allowImplicitBound ? [''] : [];
+    if (statePath) prefixes.push(`XIESHU_PROJECT_STATE=${quote(statePath)} `);
+    for (const envPrefix of prefixes) {
+      commands.push(`${prefix}if [ -f ${boundScript} ]; then ${envPrefix}node ${boundScript} --agent ${agent}; ${fallback}`);
     }
   }
-  if (portable) {
-    const candidates = [path.resolve(cwd, script), path.resolve(cwd, '..', script)];
+  if (portable || portableAt) {
+    const candidates = [cwd, path.resolve(cwd, '..')];
     const claudeProjectDir = agent === 'claude' && env?.CLAUDE_PROJECT_DIR;
-    if (claudeProjectDir) candidates.unshift(path.resolve(claudeProjectDir, script));
-    const selected = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
-    if (selected && safeRealpath(selected) === safeRealpath(path.join(top, script))) {
+    if (claudeProjectDir) candidates.unshift(claudeProjectDir);
+    const selected = candidates.find(directory => statSync(path.resolve(directory, script), {throwIfNoEntry: false})?.isFile());
+    const accepts = portableAt ?? (directory => safeRealpath(path.resolve(directory, script)) === safeRealpath(path.join(top, script)));
+    if (selected && accepts(selected)) {
       const claudePrefix = agent === 'claude'
         ? 'if [ -n "${CLAUDE_PROJECT_DIR-}" ] && [ -f "${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs" ]; then node "${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs" --agent claude; el'
         : '';

@@ -16,7 +16,7 @@ import {
 } from '../domain/stop-guard-hook.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
+import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
@@ -30,10 +30,7 @@ const stopHookDefinition = {
   antigravityKey,
   script: 'bin/stop-guard-hook.mjs',
   formatFallback: agent => formatStopOutput(agent),
-  legacyCommands: (agent, { portable, controlRoot, statePath }) => {
-    const statePaths = [undefined, statePath];
-    return [...new Set(statePaths.map(state => legacyStopGuardCommand(agent, portable, state, controlRoot)))];
-  },
+  legacyCommands: (agent, {portable}) => portable ? [legacyPortableStopCommand(agent)] : [],
 };
 
 function git(cwd, args, { missing = false } = {}) {
@@ -121,18 +118,22 @@ export function inspectStopGuardBinding(tree, repository) {
   }
 }
 
-function registryPath(location, filename) {
+export function stopHookRegistry({controlRoot, workspaceGitCommonDir, env, filename = env?.XIESHU_PROJECT_STATE}) {
   if (filename) return path.isAbsolute(filename) ? filename : null;
+  return defaultStopHookRegistry(controlRoot, workspaceGitCommonDir);
+}
+
+export function defaultStopHookRegistry(root, workspaceGitCommonDir) {
   const relative = path.join('xieshu-v2', 'projects', 'registry.sqlite');
-  const common = git(controlRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
+  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
   const primary = common && path.join(common, relative);
-  return primary && existsSync(primary) ? primary : path.join(location.commonDir, relative);
+  return primary && existsSync(primary) ? primary : path.join(workspaceGitCommonDir, relative);
 }
 
 export function usesDefaultStopRegistry(cwd, statePath) {
   try {
     const commonDir = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
-    return registryPath({commonDir}) === statePath;
+    return defaultStopHookRegistry(controlRoot, commonDir) === statePath;
   } catch {
     return false;
   }
@@ -215,21 +216,23 @@ function updateCounter(gitDir, key, facts, warn) {
 }
 
 export async function runStopGuardHook({
-  stdinText, agent, scope = 'directory', filename = process.env.XIESHU_PROJECT_STATE, warn = console.warn,
+  stdinText, agent, scope = 'directory', filename, env = process.env, cwd = process.cwd(), warn = console.warn,
 }) {
   try {
     const payload = parseStopPayload(stdinText, agent);
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
     const location = gitLocation(payload.cwd);
     if (!location) return allow;
-    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent, filename)) return allow;
+    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent, filename, {
+      env, cwd, workspaceCwd: payload.cwd, workspaceGitCommonDir: location.commonDir,
+    })) return allow;
     const binding = readBinding(location);
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return allow;
 
     const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
     if (!repository || binding.repository && binding.repository.toLowerCase() !== repository) return allow;
-    const registry = registryPath(location, filename);
+    const registry = stopHookRegistry({controlRoot, workspaceGitCommonDir: location.commonDir, env, filename});
     if (!registry || !existsSync(registry) || !hasRegisteredProject(registry, repository) ||
         !await isFlowPluginEnabled('agent-stop-guard', { filename: registry, repository })) return allow;
 
@@ -246,16 +249,11 @@ export async function runStopGuardHook({
 
 const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
-function legacyStopGuardCommand(agent, portable, statePath, root = controlRoot) {
+function legacyPortableStopCommand(agent) {
   const result = shellQuote(JSON.stringify(formatStopOutput(agent)));
   const fallback = `printf '%s\\n' ${result}`;
   const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
   const prefix = `: ${tag}; `;
-  if (!portable) {
-    const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
-    const script = shellQuote(path.join(root, 'bin', 'stop-guard-hook.mjs'));
-    return `${prefix}if [ -f ${script} ]; then ${env}${invoke(script)}; else ${fallback}; fi`;
-  }
   const script = 'bin/stop-guard-hook.mjs';
   const projectDir = agent === 'claude' ? '"${CLAUDE_PROJECT_DIR-}"' : "''";
   return `${prefix}root=${projectDir}; if [ -z "$root" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n "$root" ] && [ -f "$root/${script}" ]; then ${invoke('"$root/' + script + '"')}; else ${fallback}; fi`;
@@ -277,6 +275,20 @@ export function manageStopGuardHooks(action, targetDir, options = {}) {
   });
 }
 
-export function hasActiveRepoStopGuard(top, agent, statePath) {
-  return hasActiveRepoSessionHook(top, agent, stopHookDefinition, { controlRoot, statePath });
+export function hasActiveRepoStopGuard(top, agent, filename, {
+  env = process.env, cwd = top, workspaceCwd = cwd, workspaceGitCommonDir,
+} = {}) {
+  const options = {controlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd, env};
+  if (agent === 'codex') {
+    try {
+      const commonDir = workspaceGitCommonDir ?? git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
+      const store = stopHookRegistry({controlRoot, workspaceGitCommonDir: commonDir, filename, env});
+      if (!store) return false;
+      options.codexRegistry = userHookCodexRegistry({runtimeStatePath: store, filename, env,
+        workspaceGitCommonDir: commonDir, resolveRegistry: stopHookRegistry});
+    } catch {
+      return false;
+    }
+  }
+  return hasActiveRepoSessionHook(top, agent, stopHookDefinition, options);
 }
