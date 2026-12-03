@@ -43,13 +43,22 @@ export function wakeForEvent(store, thread, event) {
   const {sequence, type, actor} = event;
   if (actor.role === 'agent' && actor.session === thread.sessionId && ['message.recorded','draft.submitted'].includes(type)) {
     const replyTo = (event.message ?? event.draft)?.replyTo;
-    for (const row of wakeSources(store, store.pendingWakeOutbox(thread.threadId))) {
-      // A business reply after a partial claim can complete the claimed item
-      // while other items from the same notice still need individual claims.
-      if (row.pendingItemIds) continue;
-      if ((replyTo && row.sequence === replyTo) || (row.attempt && !replyTo)) {
-        store.putWakeOutbox({...row, status: 'settled', reason: 'replied'});
-      }
+    const sources = wakeSources(store, store.pendingWakeOutbox(thread.threadId));
+    let target;
+    if (replyTo) {
+      target = sources.find(row => row.sequence === replyTo);
+    } else {
+      // Without an explicit reference, only a single delivered prompt can be inferred.
+      // A result carrying a continuation claim key already has its own recipient.
+      const attempted = sources.filter(row => row.attempt);
+      if (attempted.length !== 1) return;
+      const snapshot = store.threadDriveSnapshot(thread.threadId);
+      if (snapshot?.intakeRunId === thread.continuation?.intakeRunId &&
+          snapshot?.tracking?.items.some(item => item.claim?.operationKey === event.operationKey)) return;
+      target = attempted[0];
+    }
+    if (target?.kind === 'message.recorded' || target?.kind === 'input.resolved') {
+      store.putWakeOutbox({...target, status: 'settled', reason: 'replied'});
     }
     return;
   }

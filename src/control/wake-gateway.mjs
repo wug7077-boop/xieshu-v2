@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {issueContinuationOrca} from '../agents/issue-continuation-orca.mjs';
@@ -39,6 +40,9 @@ function consumed(store, row) {
     return !decision || decision.intent || decision.delivery || investigationHold(store, decision);
   }
   if (thread.mergedDelivery && row.kind !== 'delivery.changed') return true;
+  // The session can ack the answer before the sender records its receipt.
+  // Keep reconciling the original attempt so later reply work sees that delivery.
+  if (row.kind === 'input.resolved' && row.status === 'uncertain') return false;
   if (row.sequence) return thread.readSequence >= row.sequence;
   if (row.pendingItemIds) return false;
   return thread.readSequence > row.readSequence && thread.readSequence >= row.createdSequence;
@@ -58,8 +62,12 @@ function retryMembers(store, anchor) {
 }
 
 // Rebuild manual retries from their original sources, including retries queued before this upgrade.
+function outstandingSources(store, rows) {
+  return wakeSources(store, rows).filter(row => !consumed(store, row));
+}
+
 function pendingSources(store, rows) {
-  return wakeSources(store, rows).filter(row => !consumed(store, row))
+  return outstandingSources(store, rows)
     .map(row => row.pendingItemIds ? {...row, itemIds: row.pendingItemIds} : row);
 }
 
@@ -133,13 +141,31 @@ export function wakeGateway(store, filename, {
       const row = store.wakeOutbox(threadId, wakeKey);
       const pending = retryMembers(store, row);
       if (!pending.length) throw conflict('仅可补发回执未明或认领超时且未消费的唤醒');
-      const sources = pendingSources(store, pending);
       const thread = store.communicationThread(threadId);
-      const next = enqueueWake(store, thread, {operationKey, originalKey: wakeKey, kind: 're-nudge',
-        itemIds: unique(sources.flatMap(member => member.itemIds)), claimTimeoutMs: pending[0].claimTimeoutMs,
-        sources: sources.map(member => member.operationKey),
-        runId: pending[0].runId, workspaceIdentity: pending[0].workspaceIdentity});
-      for (const member of pending) save({...member, status: 'superseded', reason: operationKey});
+      const sources = outstandingSources(store, pending);
+      const items = members => unique(members.flatMap(source => source.pendingItemIds ?? source.itemIds));
+      const groups = Map.groupBy(sources, source => source.claimTimeoutMs ?? claimTimeoutMs);
+      const retryKeys = new Map();
+      let next;
+      for (const [timeout, members] of groups) {
+        // The operator key identifies the entire retry. Each deadline owns its
+        // sources independently; visit reserves all these rows in one send.
+        const key = next ? randomUUID() : operationKey;
+        const retry = enqueueWake(store, thread, {operationKey: key, kind: 're-nudge',
+          ...(!next && {originalKey: wakeKey}), itemIds: items(next ? members : sources),
+          claimTimeoutMs: timeout, sources: members.map(source => source.operationKey),
+          workspaceIdentity: members[0].workspaceIdentity});
+        next ??= retry;
+        for (const source of members) {
+          retryKeys.set(source.operationKey, key);
+          save({...source, status: 'superseded', reason: key});
+        }
+      }
+      // A retry queued by an older gateway can span multiple original deadlines.
+      for (const member of pending.filter(row => row.sources)) {
+        const coveredBy = unique(member.sources.filter(key => retryKeys.has(key)).map(key => retryKeys.get(key)));
+        save({...member, status: 'superseded', reason: operationKey, coveredBy});
+      }
       if (!pending.some(member => member.operationKey === wakeKey)) save({...row, status: 'settled', renudgedBy: operationKey});
       return response(next);
     });
@@ -271,12 +297,30 @@ export function wakeGateway(store, filename, {
           }
         }
       }
+      const deferred = rows.filter(row => row.status === 'deferred');
+      const replyIds = unique(deferred.filter(row => row.kind === 'continuation')
+        .flatMap(row => row.pendingItemIds ?? row.itemIds).filter(id => id.startsWith('reply:') && !coverage.has(id)));
+      const acknowledged = new Map();
+      for (const notice of store.acknowledgedReplyWakes(threadId, replyIds)) {
+        if (notice.workspaceIdentity && identity && notice.workspaceIdentity !== identity) continue;
+        for (const id of notice.itemIds) if (id.startsWith('reply:')) acknowledged.set(id, notice);
+      }
       const candidates = [];
-      for (const row of rows.filter(row => row.status === 'deferred')) {
+      for (const row of deferred) {
         const pendingIds = row.pendingItemIds ?? row.itemIds;
-        if (row.kind !== 're-nudge' && pendingIds.length && pendingIds.every(id => coverage.has(id))) {
+        const uncovered = pendingIds.filter(id => !coverage.has(id));
+        if (row.kind !== 're-nudge' && pendingIds.length && !uncovered.length) {
           const coveredBy = unique(pendingIds.map(id => coverage.get(id)));
           save({...row, status: 'superseded', reason: '待办已由既有通知覆盖', coveredBy});
+        } else if (row.kind === 'continuation' && uncovered.length && uncovered.every(id => acknowledged.has(id))) {
+          // Ack consumed the answer notice, but the late continuation still owns
+          // its claim deadline. Reuse the delivery time without sending again.
+          const notices = unique(uncovered.map(id => acknowledged.get(id)));
+          const deliveredAt = notices.map(notice => notice.deliveredAt).sort().at(-1);
+          save({...row, status: 'delivered', reason: '答复通知已读，等待认领', deliveredAt,
+            batchKey: row.operationKey, pendingItemIds: uncovered,
+            ...(notices.length === 1 && uncovered.length === pendingIds.length && {attempt: notices[0].attempt})});
+          for (const id of uncovered) coverage.set(id, row.operationKey);
         } else candidates.push(row);
       }
       if (!ready) {

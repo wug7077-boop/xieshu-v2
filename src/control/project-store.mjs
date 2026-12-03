@@ -278,6 +278,16 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       return (threadId ? db.prepare(query + ' AND thread_id=? ORDER BY rowid').all(threadId)
         : db.prepare(query + ' ORDER BY rowid').all()).map(decode);
     },
+    acknowledgedReplyWakes(threadId, replyIds) {
+      if (!replyIds.length || (readOnly && !hasTable('wake_outbox'))) return [];
+      const thread = this.communicationThread(threadId);
+      return db.prepare(`SELECT data FROM wake_outbox WHERE thread_id=?
+        AND json_extract(data,'$.kind')='input.resolved'
+        AND json_extract(data,'$.sessionId')=? AND json_extract(data,'$.sequence')<=?
+        AND json_extract(data,'$.attempt.messageId') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM json_each(data,'$.itemIds') WHERE value IN (SELECT value FROM json_each(?)))`)
+        .all(threadId, thread.sessionId, thread.readSequence, JSON.stringify(replyIds)).map(decode);
+    },
     putWakeOutbox(row) {
       db.prepare(`INSERT INTO wake_outbox VALUES(?,?,?,?) ON CONFLICT(thread_id,operation_key)
         DO UPDATE SET status=excluded.status,data=excluded.data`).run(row.threadId, row.operationKey, row.status, JSON.stringify(row));

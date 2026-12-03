@@ -426,11 +426,13 @@ try {
   await mode(rejected, 'paused');
   await finalize(rejected, 82);
   const prompt = await openRequest(rejected, 'staggered-question', '继续');
-  await answer(rejected, prompt, 'staggered-answer', '继续');
+  const staggeredAnswer = await answer(rejected, prompt, 'staggered-answer', '继续');
   rejected.session.state = 'idle';
   await gateway.poll();
   const sentToRejected = () => sends.filter(send => send.sessionId === rejected.session.id);
   assert.equal(sentToRejected().length, 1);
+  await rejected.agent.confirmRead(rejected.id, staggeredAnswer.sequence, rejected.actor);
+  await gateway.poll();
   await mode(rejected, 'active');
   const replyId = 'reply:' + prompt.request.requestId;
   const resumedReply = await until('原 Run 续办复用较早送达的答复通知', async () => {
