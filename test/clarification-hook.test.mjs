@@ -877,33 +877,44 @@ test('the user Codex launcher yields only to a trusted clarification command usi
   const env = orcaEnv({HOME: homeDir, CODEX_HOME: path.join(homeDir, '.codex')});
   delete env.XIESHU_PROJECT_STATE;
   mkdirSync(homeDir);
-  mkdirSync(path.join(repoDir, 'bin'));
   const entry = 'bin/clarification-hook.mjs';
-  writeFileSync(path.join(repoDir, entry), '');
+  const installScript = directory => {
+    mkdirSync(path.join(directory, 'bin'));
+    fs.copyFileSync(hookCli, path.join(directory, entry));
+    fs.cpSync(path.join(root, 'src'), path.join(directory, 'src'), {recursive: true});
+    for (const name of ['packages', 'node_modules']) symlinkSync(path.join(root, name), path.join(directory, name));
+  };
+  installScript(repoDir);
   const installed = manageClarificationHooks('install', repoDir, {agents: ['codex'], env}).agents.codex;
   const user = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath: registry, agents: ['codex'], env}).agents.codex;
-  const userCommand = JSON.parse(readFileSync(user.configPath)).hooks.UserPromptSubmit[0].hooks[0].command;
+  const userHandler = JSON.parse(readFileSync(user.configPath)).hooks.UserPromptSubmit[0].hooks[0];
+  const userCommand = userHandler.command;
   const config = JSON.parse(readFileSync(installed.configPath));
   const handler = config.hooks.UserPromptSubmit[0].hooks[0];
   const current = handler.command;
   const legacy = ': xieshu-clarification-hook; ' +
     `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
   const workspace = `[projects.${JSON.stringify(repoDir)}]\ntrust_level="trusted"\n`;
-  const slot = `[hooks.state.${JSON.stringify(installed.configPath + ':user_prompt_submit:0:0')}]\n`;
+  const approval = (file, {command, timeout}) => {
+    const slot = `[hooks.state.${JSON.stringify(file + ':user_prompt_submit:0:0')}]\n`;
+    const hash = createHash('sha256').update(JSON.stringify({
+      event_name: 'user_prompt_submit', hooks: [{async: false, command, timeout, type: 'command'}],
+    })).digest('hex');
+    return slot + `trusted_hash="sha256:${hash}"\n`;
+  };
   const declare = (command, {jsonEnabled, tomlEnabled = true} = {}) => {
     handler.command = command;
     if (jsonEnabled === undefined) delete handler.enabled;
     else handler.enabled = jsonEnabled;
     writeFileSync(installed.configPath, JSON.stringify(config));
-    const hash = createHash('sha256').update(JSON.stringify({
-      event_name: 'user_prompt_submit', hooks: [{async: false, command, timeout: handler.timeout, type: 'command'}],
-    })).digest('hex');
-    writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), workspace + slot + `trusted_hash="sha256:${hash}"\nenabled=${tomlEnabled}\n`);
+    writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), workspace + approval(user.configPath, userHandler) +
+      approval(installed.configPath, handler) + `enabled=${tomlEnabled}\n`);
   };
-  const run = (registryOverride, cwd = repoDir) => JSON.parse(execFileSync('sh', ['-c', userCommand], {
+  const invoke = (command, registryOverride, cwd, payloadCwd) => JSON.parse(execFileSync('sh', ['-c', command], {
     cwd, env: {...env, ...(registryOverride && {XIESHU_PROJECT_STATE: registryOverride})},
-    input: JSON.stringify({cwd, hook_event_name: 'UserPromptSubmit', prompt: '梳理需求'}), encoding: 'utf8',
+    input: JSON.stringify({cwd: payloadCwd, hook_event_name: 'UserPromptSubmit', prompt: '梳理需求'}), encoding: 'utf8',
   }));
+  const run = (registryOverride, cwd = repoDir) => invoke(userCommand, registryOverride, cwd, cwd);
   const hasTopic = output => assert.match(output.hookSpecificOutput?.additionalContext ?? '', /registry-routing/);
 
   await t.test('the repository command inherits the client registry before the launcher binds the user registry', () => {
@@ -911,6 +922,31 @@ test('the user Codex launcher yields only to a trusted clarification command usi
     assert.deepEqual(run(), {});
     assert.deepEqual(run(registry), {});
     hasTopic(run(other));
+  });
+  await t.test('the installed pair resolves the portable entry from the shell and the topic from the payload', async t => {
+    const shellRepo = path.join(temp, 'shell-repo');
+    git(temp, 'init', '--quiet', shellRepo);
+    const checkPair = (name, command, cwd, inherited, repositoryHandles) => t.test(name, () => {
+      declare(command);
+      const local = invoke(command, inherited, cwd, repoDir);
+      const user = invoke(userCommand, inherited, cwd, repoDir);
+      hasTopic(repositoryHandles ? local : user);
+      assert.deepEqual(repositoryHandles ? user : local, {});
+    });
+    await checkPair('same checkout and default registry', current, repoDir, undefined, true);
+    await checkPair('shell outside Git', current, temp, registry, false);
+    await checkPair('another checkout without the script', current, shellRepo, registry, false);
+    installScript(shellRepo);
+    const shellRegistry = path.join(shellRepo, '.git/xieshu-v2/projects/registry.sqlite');
+    openProjectStore(shellRegistry).close();
+    await checkPair('another checkout with a different default registry', current, shellRepo, undefined, false);
+    await checkPair('another checkout inherits the same registry', current, shellRepo, registry, true);
+    await checkPair('legacy relative script uses a different registry', legacy, shellRepo, undefined, false);
+    await checkPair('legacy relative script inherits the same registry', legacy, shellRepo, registry, true);
+    // The older command also checks relative paths without asking Git for a root.
+    mkdirSync(path.join(temp, 'bin'));
+    symlinkSync(path.join(repoDir, entry), path.join(temp, entry));
+    await checkPair('legacy relative script present outside Git', legacy, temp, registry, true);
   });
   await t.test('a legacy relative command yields only where its script and registry match', () => {
     declare(legacy);
@@ -938,6 +974,8 @@ test('the user Codex launcher yields only to a trusted clarification command usi
     assert.match(binding, /XIESHU_PROJECT_STATE=/);
     declare(binding);
     assert.deepEqual(run(other), {});
+    hasTopic(invoke(binding, other, temp, repoDir));
+    assert.deepEqual(invoke(userCommand, other, temp, repoDir), {});
   });
 });
 

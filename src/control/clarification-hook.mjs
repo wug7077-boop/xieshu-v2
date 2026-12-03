@@ -337,7 +337,7 @@ export async function runClarificationHook({
   return { decision, output: decision.output };
 }
 
-function legacyClarificationCommands(agent, { portable, bound, allowImplicitBound, controlRoot, statePath, cwd, top, env }) {
+function legacyClarificationCommands(agent, { portable, portableAt, bound, allowImplicitBound, controlRoot, statePath, cwd, top, env }) {
   const commands = [];
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   const prefix = `: ${definition.tag}; `;
@@ -351,12 +351,13 @@ function legacyClarificationCommands(agent, { portable, bound, allowImplicitBoun
       commands.push(`${prefix}if [ -f ${boundScript} ]; then ${envPrefix}node ${boundScript} --agent ${agent}; ${fallback}`);
     }
   }
-  if (portable) {
-    const candidates = [path.resolve(cwd, script), path.resolve(cwd, '..', script)];
+  if (portable || portableAt) {
+    const candidates = [cwd, path.resolve(cwd, '..')];
     const claudeProjectDir = agent === 'claude' && env?.CLAUDE_PROJECT_DIR;
-    if (claudeProjectDir) candidates.unshift(path.resolve(claudeProjectDir, script));
-    const selected = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
-    if (selected && safeRealpath(selected) === safeRealpath(path.join(top, script))) {
+    if (claudeProjectDir) candidates.unshift(claudeProjectDir);
+    const selected = candidates.find(directory => statSync(path.resolve(directory, script), {throwIfNoEntry: false})?.isFile());
+    const accepts = portableAt ?? (directory => safeRealpath(path.resolve(directory, script)) === safeRealpath(path.join(top, script)));
+    if (selected && accepts(selected)) {
       const claudePrefix = agent === 'claude'
         ? 'if [ -n "${CLAUDE_PROJECT_DIR-}" ] && [ -f "${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs" ]; then node "${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs" --agent claude; el'
         : '';

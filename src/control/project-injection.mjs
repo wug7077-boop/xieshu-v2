@@ -225,7 +225,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   return results;
 }
 
-function retainedLauncherSource(hooks, trustPath, home, beforeRemoval) {
+function retainedLauncherSource(hooks, trustPath, settings, beforeRemoval) {
   const remaining = new Map();
   for (const {item, change, launcherReferences} of hooks) {
     if (!item.event) continue;
@@ -236,7 +236,7 @@ function retainedLauncherSource(hooks, trustPath, home, beforeRemoval) {
     remaining.set(item.path, total - removable);
   }
   for (const [filename, count] of remaining) if (count > 0) return filename;
-  return codexInlineHooksNeedLauncher(trustPath, home) ? trustPath : null;
+  return codexInlineHooksNeedLauncher(trustPath, settings.home, settings.env) ? trustPath : null;
 }
 
 function globalFiles(settings, uninstall, blocked) {
@@ -356,7 +356,7 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   const hooks = await sessionHookItems(userHookContext);
   if (launcher.change === 'remove') {
     const reason = filename => '无法确认此配置已移除对启动器的引用：' + filename;
-    const retained = retainedLauncherSource(hooks, trustPath, settings.home, true);
+    const retained = retainedLauncherSource(hooks, trustPath, settings, true);
     if (retained) {
       Object.assign(launcher, planned(launcher.item, 'skip', reason(retained)));
     } else {
@@ -364,7 +364,7 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
       launcher.apply = async () => {
         // Other tools can modify user files while the planned handlers are being removed.
         const actual = await sessionHookItems(userHookContext);
-        const source = retainedLauncherSource(actual, trustPath, settings.home, false);
+        const source = retainedLauncherSource(actual, trustPath, settings, false);
         if (source) throw new Error(reason(source));
         return remove();
       };

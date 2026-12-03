@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
@@ -165,13 +166,16 @@ function resolvesTo(candidate, filename) {
 }
 
 function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry, cwd = target, env, portableRoot = target}) {
-  const local = portableRoot && readHookScript(portableRoot, definition.script);
+  const portableAt = directory => {
+    const script = directory && readHookScript(directory, definition.script);
+    return Boolean(script?.directory && usesDefaultRegistry(script.directory));
+  };
+  const portableAvailable = portableAt(portableRoot);
   const bound = readHookScript(controlRoot, definition.script);
-  const portableAvailable = Boolean(local?.directory && usesDefaultRegistry(local.directory));
   const boundUsesDefaultRegistry = Boolean(bound?.directory && usesDefaultRegistry(bound.directory));
   const portable = hookCommand('codex', {definition, portable: true});
   const legacy = definition.legacyCommands?.('codex', {
-    portable: portableAvailable, bound: Boolean(bound), allowImplicitBound: boundUsesDefaultRegistry,
+    portable: portableAvailable, portableAt, bound: Boolean(bound), allowImplicitBound: boundUsesDefaultRegistry,
     controlRoot, statePath: runtimeStatePath, cwd, top: target, env,
   }) ?? [];
   const registry = realpathSync(runtimeStatePath);
@@ -276,7 +280,85 @@ function doubleQuotedPath(value) {
   return value.replace(/\\([$`"\\\n])/g, (_, next) => next === '\n' ? '' : next);
 }
 
-function mayUseLauncher(command, launcher) {
+// Only look up executable words, including simple assignments used as commands.
+// Quoted arguments and shell separators are consumed without running the declaration.
+const shellTokens = /#[^\n]*|[;&|()\n]+|(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^\s;&|()'"\\])+/g;
+const unquoteWord = word => word.replace(/^(['"])([\s\S]*)\1$/, '$2');
+
+function commandValue(word, assigned, env) {
+  const value = unquoteWord(word);
+  if (word.startsWith("'")) return value;
+  const variable = value.match(/^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:-|-)(.+))?\})$/);
+  if (!variable) return value;
+  const [, simple, braced, operator, fallback] = variable;
+  const name = simple ?? braced;
+  const current = assigned.has(name) ? assigned.get(name) : env[name];
+  if (operator && (current === undefined || (operator === ':-' && current === ''))) return unquoteWord(fallback);
+  return current;
+}
+
+// Builtins do not search PATH unless exec requests an external executable.
+const shellBuiltins = new Set((': . [ alias bg break cd continue echo eval exit export false fg getopts hash jobs printf pwd ' +
+  'read readonly return set shift test times trap true type ulimit umask unalias unset wait').split(' '));
+
+function assignedPath(word, assigned, env) {
+  const value = unquoteWord(word);
+  if (word.startsWith("'")) return value;
+  // Resolve ordinary literal PATH prefixes such as PATH="/opt/tools:$PATH".
+  return value.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (original, braced, simple) => {
+    const name = braced ?? simple;
+    return assigned.get(name) ?? env[name] ?? original;
+  });
+}
+
+function pathResolvesToLauncher(name, launcher, searchPath) {
+  if (typeof name !== 'string' || !name || /[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name)) return false;
+  if (searchPath === undefined || /[$`\\]/.test(searchPath)) return true;
+  for (const dir of searchPath.split(path.delimiter)) {
+    const file = path.resolve(dir, name);
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return realpathSync(file) === realpathSync(launcher);
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) return true;
+    }
+  }
+  return false;
+}
+
+function usesPathLauncher(command, launcher, env) {
+  let persistent = new Map();
+  let assigned = new Map();
+  let commandPosition = true;
+  let external = false;
+  for (const [word] of command.matchAll(shellTokens)) {
+    if (/^[;&|()\n]/.test(word)) {
+      // A standalone assignment persists. A command's environment prefix does not.
+      if (commandPosition) persistent = assigned;
+      assigned = new Map(persistent);
+      commandPosition = true;
+      external = false;
+      continue;
+    }
+    if (!commandPosition || word.startsWith('#')) continue;
+    const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
+    if (assignment) {
+      const [, name, value] = assignment;
+      assigned.set(name, name === 'PATH' ? assignedPath(value, assigned, env) : commandValue(value, assigned, env));
+      continue;
+    }
+    if (word === 'exec') { external = true; continue; }
+    if (word === 'command') continue;
+    const name = commandValue(word, assigned, env);
+    const searchPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
+    if ((external || !shellBuiltins.has(name)) && pathResolvesToLauncher(name, launcher, searchPath)) return true;
+    commandPosition = false;
+  }
+  return false;
+}
+
+function mayUseLauncher(command, launcher, env) {
   let refersToLauncher = false;
   function inspectPath(word, singleQuoted, doubleQuoted, bare) {
     // The whole parameter expansion can itself be double quoted. When a bare
@@ -302,22 +384,22 @@ function mayUseLauncher(command, launcher) {
   const defaultsChecked = command.replace(absoluteParameterValue, inspectPath);
   if (unresolvedPathDefault.test(defaultsChecked)) return true;
   const unresolved = defaultsChecked.replace(absoluteShellWord, inspectPath);
-  return refersToLauncher || launcherName.test(unresolved);
+  return refersToLauncher || launcherName.test(unresolved) || usesPathLauncher(command, launcher, env);
 }
 
-function countLauncherReferences(value, launcher) {
+function countLauncherReferences(value, launcher, env) {
   if (value === null || typeof value !== 'object') return 0;
   let count = 0;
   for (const [key, field] of Object.entries(value)) {
     if (['command', 'commandWindows', 'command_windows'].includes(key) && typeof field === 'string') {
-      if (mayUseLauncher(field, launcher)) count++;
-    } else count += countLauncherReferences(field, launcher);
+      if (mayUseLauncher(field, launcher, env)) count++;
+    } else count += countLauncherReferences(field, launcher, env);
   }
   return count;
 }
 
 // Inline TOML hooks are loaded alongside hooks.json and are never removed by injection.
-export function codexInlineHooksNeedLauncher(configPath, home) {
+export function codexInlineHooksNeedLauncher(configPath, home, env = process.env) {
   try {
     const stat = statSync(configPath, {throwIfNoEntry: false});
     if (!stat) return false;
@@ -325,7 +407,7 @@ export function codexInlineHooksNeedLauncher(configPath, home) {
     const events = codexHookEventFields(readCodexToml(configPath).hooks ?? {});
     if (!events) return true;
     const launcher = hookLauncherPath(home);
-    return Object.entries(events).some(([event, groups]) => event !== 'state' && countLauncherReferences(groups, launcher) > 0);
+    return Object.entries(events).some(([event, groups]) => event !== 'state' && countLauncherReferences(groups, launcher, env) > 0);
   } catch {
     // Treat an unreadable declaration source as unresolved until it can be checked.
     return true;
@@ -380,8 +462,8 @@ function readAgent(action, target, agent, options) {
     if (user && action === 'uninstall' && runtimeStatePath !== undefined) {
       const launcher = hookLauncherPath(options.homeDir);
       row.launcherReferences = {
-        total: countLauncherReferences(current.config, launcher),
-        removable: countLauncherReferences(entries.managed, launcher),
+        total: countLauncherReferences(current.config, launcher, options.env),
+        removable: countLauncherReferences(entries.managed, launcher, options.env),
       };
     }
     row.installed = entries.managed.length > 0;
@@ -534,6 +616,18 @@ export function userHookCodexRegistry({runtimeStatePath, filename, env, workspac
   }};
 }
 
+// Current portable commands use git in their shell cwd. Codex locates authorization
+// using the workspace from the payload, which may belong to a different checkout.
+function portableCommandRoot(cwd, env) {
+  try {
+    return execFileSync('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], {
+      cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000,
+    }).trimEnd();
+  } catch {
+    return null;
+  }
+}
+
 export function hasActiveRepoSessionHook(top, agent, definition, {
   controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition, codexRegistry,
 }) {
@@ -547,7 +641,9 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
     const { managed, positions, disabled } = hookEntries(config, agent, definition);
     if ((!source && disabled) || !managed.length) return false;
 
-    const support = source && codexRegistry && repositoryCodexSupport(top, {definition, controlRoot, cwd, env, ...codexRegistry});
+    const support = source && codexRegistry && repositoryCodexSupport(top, {
+      definition, controlRoot, cwd, env, ...codexRegistry, portableRoot: portableCommandRoot(cwd, env),
+    });
     let matchesCommand = support?.matchesCommand;
     if (!matchesCommand) {
       const portable = isFile(path.join(top, definition.script));

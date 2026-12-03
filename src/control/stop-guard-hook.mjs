@@ -286,9 +286,6 @@ export function hasActiveRepoStopGuard(top, agent, filename, {
       if (!store) return false;
       options.codexRegistry = userHookCodexRegistry({runtimeStatePath: store, filename, env,
         workspaceGitCommonDir: commonDir, resolveRegistry: stopHookRegistry});
-      // Portable Stop resolves its script from the shell's checkout; its input can name another tree.
-      try { options.codexRegistry.portableRoot = git(cwd, ['rev-parse', '--show-toplevel']).trimEnd(); }
-      catch { options.codexRegistry.portableRoot = null; }
     } catch {
       return false;
     }

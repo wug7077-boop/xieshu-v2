@@ -1716,6 +1716,79 @@ test('共享卸载保留第三方通过异名绝对路径软链引用的启动�
 });
 
 for (const operator of [':-', '-']) {
+  test('共享卸载按 PATH 的首个可执行文件核对 ' + operator + ' 默认命令', async t => {
+    const f = await fixture(t);
+    f.update(store => store.put({...f.registration, state: 'removed'}));
+    await f.injection('apply', {user: true});
+    const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+    const installed = await readFile(launcher);
+    const first = path.join(f.directory, 'first');
+    const second = path.join(f.directory, 'second');
+    await mkdir(first);
+    await mkdir(second);
+    const shadow = path.join(first, 'team-hook');
+    await writeFile(shadow, '#!/bin/sh\nprintf "%s\\n" independent\n', {mode: 0o644});
+    await symlink(launcher, path.join(second, 'team-hook'));
+    const env = {...f.env, PATH: [first, second, f.env.PATH].join(path.delimiter)};
+    const options = {user: true, uninstall: true, env};
+    const config = operator === ':-' ? path.join(f.home, '.claude/settings.json') : path.join(f.home, '.codex/config.toml');
+    const setCommand = command => {
+      const handler = {type: 'command', command};
+      return writeFile(config, operator === ':-' ? JSON.stringify({hooks: {Stop: [{hooks: [handler]}]}}) :
+        '[[hooks.Stop]]\nhooks = [{type="command", command=' + JSON.stringify(command) + '}]\n');
+    };
+    const command = 'hook=${TEAM_HOOK' + operator + 'team-hook}; exec "$hook" clarification --agent claude';
+    const invoke = (script = command, shellEnv = env) => execFileSync('/bin/sh', ['-c', script], {
+      cwd: f.home, env: shellEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+    }).trim();
+    const plan = async () => f.injection('plan', options);
+    await setCommand(command);
+    const original = await readFile(config);
+    assert.equal(invoke(), '{}');
+    const protect = await plan();
+    assert.equal(item(protect, 'hook-launcher').change, 'skip');
+    assert.ok(item(protect, 'hook-launcher').skipReason.includes(config));
+    const applied = await f.injection('apply', {...options, planId: protect.planId});
+    assert.equal(item(applied.readback, 'cli').status, 'missing');
+    assert.deepEqual(await readFile(launcher), installed);
+    assert.deepEqual(await readFile(config), original);
+    assert.equal(invoke(), '{}');
+
+    for (const [script, expected] of [
+      ['exec team-hook custom', 'skip'],
+      ['hook=team-hook; exec "$hook" custom', 'skip'],
+      ["printf '%s' team-hook", 'remove'],
+      ['label=${TEAM_HOOK' + operator + 'team-hook}; printf "%s" "$label"', 'remove'],
+    ]) {
+      await setCommand(script);
+      assert.equal(item(await plan(), 'hook-launcher').change, expected, script);
+    }
+    await chmod(shadow, 0o755);
+    const reversed = {...f.env, PATH: [second, first, f.env.PATH].join(path.delimiter)};
+    for (const [prefix, ambient, expected, output] of [
+      ['PATH="' + second + ':$PATH"; ', env, 'skip', '{}'],
+      ['PATH="' + first + '"; ', reversed, 'remove', 'independent'],
+      ['PATH="' + second + '" /bin/true; ', env, 'remove', 'independent'],
+      ['PATH="$(printf %s ' + second + ')"; ', env, 'skip', '{}'],
+    ]) {
+      const script = prefix + command;
+      await setCommand(script);
+      assert.equal(invoke(script, ambient), output);
+      const observed = await f.injection('plan', {...options, env: ambient});
+      assert.equal(item(observed, 'hook-launcher').change, expected, script);
+    }
+    await setCommand('PATH="$(printf %s ' + second + ')"; label=team-hook; printf "%s" "$label"');
+    assert.equal(item(await plan(), 'hook-launcher').change, 'remove');
+    await setCommand(command);
+    assert.equal(invoke(), 'independent');
+    const remove = await plan();
+    assert.equal(item(remove, 'hook-launcher').change, 'remove');
+    await f.injection('apply', {...options, planId: remove.planId});
+    await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+    assert.deepEqual(await readFile(config), original);
+    assert.equal(invoke(), 'independent');
+  });
+
   test('共享卸载核对 shell 默认值 ' + operator + ' 中异名软链的实际目标', async t => {
     const f = await fixture(t);
     f.update(store => store.put({...f.registration, state: 'removed'}));
