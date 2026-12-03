@@ -358,8 +358,59 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   }
 }
 
+// A shell removes an active backslash-newline before it recognizes tokens.
+// Preserve the original spelling of quotes and escaped characters for expansion.
+function joinShellLines(command) {
+  if (!command.includes('\\\n')) return command;
+  let joined = '';
+  let quote = '';
+  let wordStart = true;
+  let afterDollar = false;
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i];
+    if (char === '\\' && quote !== "'") {
+      const next = command[++i];
+      if (next === '\n') continue;
+      if (next === undefined) return null;
+      joined += char + next;
+      wordStart = afterDollar = false;
+      continue;
+    }
+    if (!quote && wordStart && char === '#') {
+      // A comment ends at the physical newline, even after a backslash.
+      const end = command.indexOf('\n', i);
+      if (end < 0) break;
+      i = end;
+      joined += '\n';
+      continue;
+    }
+    if (afterDollar && char === '{') {
+      // In a parameter's default word, blanks and # are part of the word.
+      // Nested expansions and quoting inside the parameter need a shell parser.
+      const parameter = /\{(?:\\\n|[^{}$`'"\\])*\}/y;
+      parameter.lastIndex = i;
+      const match = parameter.exec(command);
+      if (!match) return null;
+      joined += match[0].replaceAll('\\\n', '');
+      i = parameter.lastIndex - 1;
+      wordStart = afterDollar = false;
+      continue;
+    }
+    if (quote !== "'" && (char === '`' || (afterDollar && (char === '(' || (!quote && /['"]/.test(char)))))) {
+      return null; // Substitutions and shell-specific quotes have their own lexical context.
+    }
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === "'" || char === '"') quote = char;
+    joined += char;
+    wordStart = !quote && /[ \t\n;&|()<>]/.test(char);
+    afterDollar = quote !== "'" && char === '$';
+  }
+  return quote ? null : joined;
+}
+
 function doubleQuotedPath(value) {
-  return value.replace(/\\([$`"\\\n])/g, (_, next) => next === '\n' ? '' : next);
+  return value.replace(/\\([$`"\\])/g, '$1');
 }
 
 // Only look up executable words, including simple assignments used as commands.
@@ -378,7 +429,7 @@ function literalValue(word) {
   const value = quoted ? unquoteWord(word) : word;
   const unescaped = value.replace(/\\[\s\S]/g, '');
   if ((quoted ? /[$`]/ : /['"$`]/).test(unescaped)) return null; // Concatenation or another expansion.
-  return quoted ? doubleQuotedPath(value) : value.replace(/\\(?:\n|([\s\S]))/g, (_, escaped) => escaped ?? '');
+  return quoted ? doubleQuotedPath(value) : value.replace(/\\([\s\S])/g, '$1');
 }
 
 function commandValue(word, assigned, env) {
@@ -396,7 +447,7 @@ function commandValue(word, assigned, env) {
 }
 
 // Only unquoted, unescaped delimiters participate in Bash brace expansion.
-// Keep the spelling of each field until quote removal, including escaped newlines.
+// Keep the spelling of each field until quote removal.
 function braceWords(word) {
   const syntax = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[{},]/g;
   let open = -1;
@@ -413,7 +464,7 @@ function braceWords(word) {
   }
   if (close < 0) return [word];
   if (!commas.length) {
-    return word.slice(open + 1, close).replaceAll('\\\n', '').includes('..') ? null : [word];
+    return word.slice(open + 1, close).includes('..') ? null : [word];
   }
   const prefix = word.slice(0, open);
   const suffix = word.slice(close + 1);
@@ -854,7 +905,9 @@ function withoutIndependentRedirects(command, launcher) {
 }
 
 function mayUseLauncher(command, launcher, env) {
-  const simple = withoutIndependentRedirects(command, launcher);
+  const joined = joinShellLines(command);
+  if (joined === null) return true;
+  const simple = withoutIndependentRedirects(joined, launcher);
   return simple === null || usesPathLauncher(simple, launcher, env, false) ||
     (simple.includes('{') && usesPathLauncher(simple, launcher, env, true));
 }
