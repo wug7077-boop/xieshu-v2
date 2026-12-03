@@ -276,6 +276,18 @@ function buildClarificationContext({ repository, signature, controlRoot, interac
   const topicLines = [];
   if (currentTopic) {
     topicLines.push(`- ${currentTopic.bySession ? '本会话已显式启动' : '当前工作树已绑定'}未结项主题 \`${currentTopic.topic}\`（标题：${currentTopic.title || currentTopic.topic}${currentTopic.needsClarification ? ' · 调查推翻边界，待回 A 修订' : ''}）。`);
+    // 提醒随主题状态变化：尚未保存草稿、主题目录有未提交资料；两者都没有时给出收口指引。
+    const hints = [];
+    if (!currentTopic.hasDraft) {
+      hints.push(`- 主题尚未落盘：已确认的内容请及时用 \`clarification save\` 保存草稿，写盘后自动在主题树提交，不要只停留在口头讨论。`);
+    }
+    if (currentTopic.hasDirtyTopicFiles) {
+      hints.push(`- 主题树 \`.scratch/${currentTopic.topic}/\` 下有未提交的资料：手工补充的 \`design.md\`、\`research/*.md\` 等请在主题树单独提交，草稿改动用 \`clarification save\` 保存（自动提交）。`);
+    }
+    if (!hints.length) {
+      hints.push(`- 草稿已保存并提交，主题目录没有未提交资料。收口时按资料类型归档：定稿内容同步进仓库活文档（\`docs/\` 等），过程草稿和调查记录留在 \`.scratch/${currentTopic.topic}/\` 作为冻结的过程快照，经 \`inventory\`、\`agree\`、\`close\` 登记去向并结项。`);
+    }
+    topicLines.push(...hints);
   }
   const others = openTopics.filter(item => item.topic !== currentTopic?.topic).slice(0, 5);
   for (const item of others) {
@@ -370,7 +382,8 @@ export function evaluateClarificationHook({
     .update(JSON.stringify([
       normalizedRepo,
       interactionChannel,
-      { topic: currentTopic.topic, needsClarification: Boolean(currentTopic.needsClarification), bySession: Boolean(currentTopic.bySession) },
+      { topic: currentTopic.topic, needsClarification: Boolean(currentTopic.needsClarification), bySession: Boolean(currentTopic.bySession),
+        hasDraft: Boolean(currentTopic.hasDraft), hasDirtyTopicFiles: Boolean(currentTopic.hasDirtyTopicFiles) },
       normalizedTopics,
     ]))
     .digest('hex')

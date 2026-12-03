@@ -764,6 +764,19 @@ test('#145 AC1–AC2: 简报写明字段上限，超限可按字段修正并由�
   await fails(f.main.delegate(f.id, {action: 'withdraw', delegationId: review.operationId}), 'review-conclusion-recorded');
 });
 
+test('#180 AC5: 审查简报要求核对活文档是否随代码同步，并把历史过程快照排除在外', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review-180', kind: 'review', objective: '核对 #180 的活文档防漂移条款', sha});
+  assert.equal(review.status, 'assigned');
+  const brief = f.state.starts.find(start => start.sessionId === review.assignee.sessionId).brief;
+  assert.match(brief, /改动涉及对外 CLI 用法、模块职责、插件边界或架构约束时，对照本次 diff 确认 `README\.md`、`docs\/how-to\/`、`docs\/reference\/` 等对应活文档已同步/u);
+  assert.match(brief, /有漂移的记为具体 finding，path 与 line 锚定引入变化的改动行，impact 写明未同步的文档/u);
+  assert.match(brief, /`\.scratch\/` 与 `docs\/history\/` 是历史过程快照，不要求回头修改，也不作为漂移上报/u);
+});
+
 test('#145 AC3: 未完成的审查委托可撤回且重复撤回幂等，重新派发沿原请求去重', async t => {
   const f = await fixture(t);
   const parent = f.trees.find(tree => tree.linkedIssue === 1);

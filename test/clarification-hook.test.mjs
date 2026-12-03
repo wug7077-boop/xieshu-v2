@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -607,6 +607,107 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   }
   assert.equal((await checkDir(clarificationTree)).decision.reason, 'plugin-disabled');
   assert.equal(transcriptOpens(), 1);
+});
+
+test('#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收口：状态变化更新指纹，同状态去重，全程只读', async t => {
+  // 分别在不忽略与忽略 .scratch 的仓库各走一遍：后者靠被忽略项识别落盘而未提交的资料。
+  for (const ignored of [false, true]) {
+    const { temp, repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
+    const topic = 'export-report';
+    if (ignored) {
+      writeFileSync(path.join(repoDir, '.gitignore'), '.scratch/\n');
+      git(repoDir, 'add', '.gitignore');
+      git(repoDir, 'commit', '-m', 'ignore scratch');
+    }
+    const tree = path.join(temp, 'topic-tree');
+    git(repoDir, 'worktree', 'add', '-b', `xieshu/clarification/${topic}`, tree, 'HEAD');
+    const record = {repository, topic, sessionId: NATIVE, tree: {path: tree}, closure: null};
+    const put = patch => {
+      const store = openProjectStore(statePath);
+      try {
+        store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+        store.putClarificationTopic({...record, ...patch});
+      } finally { store.close(); }
+    };
+    put({});
+    await setFlowPluginEnabled('requirement-clarification', true, {filename: statePath, repository});
+    // 只读证据：每次 Hook 前后比对登记库内容与两棵树的全部文件（路径、大小、修改时间）。
+    const files = directory => !existsSync(directory) ? [] : readdirSync(directory, {recursive: true, withFileTypes: true})
+      .filter(entry => entry.isFile())
+      .map(entry => path.join(entry.parentPath, entry.name)).sort().map(file => [file, statSync(file).size, statSync(file).mtimeMs]);
+    const snapshot = () => JSON.stringify([readFileSync(statePath).toString('base64'), files(repoDir), files(tree)]);
+    const signature = text => /\[xieshu:requirement-clarification:active repo=\S+ sig=([a-f0-9]{12})\]/.exec(text)[1];
+    // 沿 Claude UserPromptSubmit 的线格式经 Hook 入口运行。
+    const ask = () => {
+      const before = snapshot();
+      const output = JSON.parse(execFileSync(process.execPath, [hookCli, '--agent', 'claude'], {
+        cwd: root,
+        env: orcaEnv({XIESHU_PROJECT_STATE: statePath}),
+        encoding: 'utf8',
+        input: JSON.stringify({cwd: repoDir, hook_event_name: 'UserPromptSubmit', transcript_path: transcriptPath,
+          prompt: '继续梳理导出需求'}),
+      }));
+      assert.equal(snapshot(), before, 'Hook 改动了登记库或工作树');
+      return output.hookSpecificOutput?.additionalContext ?? '';
+    };
+    // 注入结果记入会话轨迹后，同一状态不再重复注入。
+    const settle = text => {
+      const attachment = { type: 'hook_additional_context', content: [text] };
+      writeFileSync(transcriptPath, JSON.stringify({ type: 'attachment', attachment }) + '\n');
+      assert.deepEqual(ask(), '');
+    };
+
+    // 已启动、未保存：提醒落盘。
+    const unsaved = ask();
+    assert.match(unsaved, /主题尚未落盘/u);
+    assert.doesNotMatch(unsaved, /有未提交的资料/u);
+    settle(unsaved);
+    // 空主题目录与空子目录不代表有资料，忽略与否均不应触发脏提醒。
+    mkdirSync(path.join(tree, '.scratch', topic), {recursive: true});
+    assert.equal(ask(), '');
+    mkdirSync(path.join(tree, '.scratch', topic, 'research'), {recursive: true});
+    assert.equal(ask(), '');
+    // 草稿已写盘但未提交（旧版保存或提交失败后的样子）：提醒提交，不再提醒落盘。
+    const material = '.scratch/' + topic + '/';
+    mkdirSync(path.join(tree, material), {recursive: true});
+    writeFileSync(path.join(tree, material, 'spec.md'), '# 导出试验报告\n');
+    put({version: 'a'.repeat(64), draft: {title: '导出试验报告'}});
+    const leftover = ask();
+    assert.doesNotMatch(leftover, /主题尚未落盘/u);
+    assert.match(leftover, /有未提交的资料/u);
+    assert.notEqual(signature(leftover), signature(unsaved));
+    settle(leftover);
+    // 提交后指纹更新，提醒消除，改给收口指引。
+    const commit = name => {
+      git(tree, 'add', '--force', '--', material + name);
+      git(tree, 'commit', '-m', name);
+    };
+    commit('spec.md');
+    mkdirSync(path.join(tree, material, 'research'), {recursive: true});
+    const clean = ask();
+    assert.doesNotMatch(clean, /有未提交的资料/u);
+    assert.match(clean, /收口时按资料类型归档/u);
+    assert.notEqual(signature(clean), signature(leftover));
+    settle(clean);
+    // 手工补充的配套资料未提交：再次提醒；提交后消除。
+    writeFileSync(path.join(tree, material, 'design.md'), '设计说明\n');
+    const dirty = ask();
+    assert.match(dirty, /有未提交的资料/u);
+    assert.notEqual(signature(dirty), signature(clean));
+    settle(dirty);
+    git(tree, 'add', '--force', '--', material + 'design.md');
+    assert.equal(ask(), '');
+    commit('design.md');
+    const settled = ask();
+    assert.doesNotMatch(settled, /有未提交的资料/u);
+    assert.notEqual(signature(settled), signature(dirty));
+    settle(settled);
+    writeFileSync(path.join(tree, material, 'spec.md'), '# 修改过的草稿\n');
+    assert.match(ask(), /有未提交的资料/u);
+    // 主题树读不到时按没有未提交资料处理。
+    rmSync(tree, {recursive: true, force: true});
+    assert.doesNotMatch(ask(), /有未提交的资料/u);
+  }
 });
 
 test('manageClarificationHooks and project CLI install, inspect, and cleanly uninstall hooks across all three agents while preserving existing entries', async t => {

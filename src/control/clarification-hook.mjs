@@ -209,6 +209,14 @@ function sessionCandidates(...values) {
   return new Set(values.filter(value => typeof value === 'string' && value.trim()).map(value => value.trim().toLowerCase()));
 }
 
+// 主题目录下是否有未提交或未跟踪的资料。含被忽略的文件：忽略 .scratch 的仓库只看未跟踪项会漏掉手工补充的资料。
+// 只读；主题树不存在、不可读或 Git 失败时按没有未提交资料处理。
+function hasDirtyTopicFiles(treePath, topic) {
+  if (typeof treePath !== 'string' || !treePath || !existsSync(treePath)) return false;
+  return runGit(['status', '--porcelain=v1', '--untracked-files=all', '--ignored=traditional', '--',
+    '.scratch/' + topic], treePath) !== '';
+}
+
 async function inspectStoreFacts(storePath, repository, gitFacts, sessions, env) {
   if (!storePath || !existsSync(storePath)) return {};
   const store = openProjectStore(storePath, { readOnly: true });
@@ -253,6 +261,8 @@ async function inspectStoreFacts(storePath, repository, gitFacts, sessions, env)
         title: matchedCurrent.draft?.title ?? '',
         needsClarification: Boolean(matchedCurrent.needsClarification),
         bySession: matchedCurrent === sessionMatched,
+        hasDraft: Boolean(matchedCurrent.version),
+        hasDirtyTopicFiles: hasDirtyTopicFiles(matchedCurrent.tree?.path, matchedCurrent.topic),
       } : null,
       openTopics: openRecords.filter(record => !record.sessionId || sessions.has(record.sessionId)).map(record => ({
         topic: record.topic,
