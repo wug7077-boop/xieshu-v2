@@ -395,16 +395,58 @@ function commandValue(word, assigned, env) {
   return current;
 }
 
+// Only unquoted, unescaped delimiters participate in Bash brace expansion.
+// Keep the spelling of each field until quote removal, including escaped newlines.
+function braceWords(word) {
+  const syntax = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[{},]/g;
+  let open = -1;
+  let close = -1;
+  const commas = [];
+  for (const match of word.matchAll(syntax)) {
+    if (match[0] === '{') {
+      if (open >= 0) return null; // Nested and successive lists are unresolved.
+      open = match.index;
+    } else if (open >= 0 && close < 0) {
+      if (match[0] === '}') close = match.index;
+      if (match[0] === ',') commas.push(match.index);
+    }
+  }
+  if (close < 0) return [word];
+  if (!commas.length) {
+    return word.slice(open + 1, close).replaceAll('\\\n', '').includes('..') ? null : [word];
+  }
+  const prefix = word.slice(0, open);
+  const suffix = word.slice(close + 1);
+  let start = open + 1;
+  return [...commas, close].map(end => {
+    const field = prefix + word.slice(start, end) + suffix;
+    start = end + 1;
+    return field;
+  });
+}
+
+function literalField(word) {
+  if (word.startsWith('~')) return null;
+  let value = '';
+  let length = 0;
+  for (const [part] of word.matchAll(shellWordParts)) {
+    const literal = literalValue(part);
+    if (literal === null) return null;
+    if (word !== '[' && !/^['"]/.test(part) && /[*?\[]/.test(part.replace(/\\[\s\S]/g, ''))) return null;
+    value += literal;
+    length += part.length;
+  }
+  return length === word.length ? value : null;
+}
+
 // Assignment values are scalar. Only unquoted expansions in ordinary command
 // and argument words are subject to field splitting and pathname expansion.
 function commandFields(word, assigned, env, expandBraces) {
-  // Bash expands literal brace lists before it expands variables. A shell with
-  // brace expansion disabled uses the original word, which is checked separately.
-  if (expandBraces && !singleQuotedWord.test(word) && !doubleQuotedWord.test(word) &&
-      !shellParameter.test(word) && word.includes('{')) {
-    const list = /^([\w./+-]*)\{([\w./+-]*(?:,[\w./+-]*)+)\}([\w./+-]*)$/.exec(word);
-    if (!list) return null; // Ranges, nested lists and mixed quoting are unresolved.
-    return list[2].split(',').map(item => list[1] + item + list[3]);
+  if (word.includes('{') && !singleQuotedWord.test(word) && !doubleQuotedWord.test(word) && !shellParameter.test(word)) {
+    const words = expandBraces ? braceWords(word) : [word];
+    if (!words) return null;
+    const fields = words.map(literalField);
+    return fields.includes(null) ? null : fields;
   }
   const value = commandValue(word, assigned, env);
   if (typeof value !== 'string') return null;
@@ -814,7 +856,7 @@ function withoutIndependentRedirects(command, launcher) {
 function mayUseLauncher(command, launcher, env) {
   const simple = withoutIndependentRedirects(command, launcher);
   return simple === null || usesPathLauncher(simple, launcher, env, false) ||
-    (/\{[^{}\n]*(?:,|\.\.)[^{}\n]*\}/.test(simple) && usesPathLauncher(simple, launcher, env, true));
+    (simple.includes('{') && usesPathLauncher(simple, launcher, env, true));
 }
 
 function countLauncherReferences(value, launcher, env) {
