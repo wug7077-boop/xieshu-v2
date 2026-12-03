@@ -560,6 +560,13 @@ function mayAssignParameter(word) {
   return false;
 }
 
+// Bash maintains these as arrays, counters, process state, or values with special
+// setters. In particular, writing BASH_CMDS can change the program a name invokes.
+const specialAssignmentTargets = new Set(('_ BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS ' +
+  'BASH_COMMAND BASH_COMPAT BASH_LINENO BASH_MONOSECONDS BASH_REMATCH BASH_SOURCE BASH_SUBSHELL BASH_VERSINFO ' +
+  'BASH_XTRACEFD COPROC DIRSTACK EPOCHREALTIME EPOCHSECONDS EUID EXECIGNORE FUNCNAME GROUPS HISTCMD LINENO ' +
+  'OPTIND PIPESTATUS PPID RANDOM SECONDS SHELLOPTS SRANDOM UID').split(' '));
+
 // A colon command may initialize a variable with a complete, static parameter
 // assignment. Other contexts with a possible assignment are kept opaque.
 function colonAssignment(word, assigned, env) {
@@ -567,6 +574,7 @@ function colonAssignment(word, assigned, env) {
   const match = /^\$\{([A-Za-z_]\w*)(:?=)([\s\S]*)\}$/.exec(quoted ? unquoteWord(word) : word);
   if (!match) return null;
   const [, name, operator, fallback] = match;
+  if (specialAssignmentTargets.has(name)) return null;
   const current = assigned.has(name) ? assigned.get(name) : env[name];
   if (current === null) return null;
   if (current !== undefined && (operator === '=' || current !== '')) return [name, current];
@@ -634,6 +642,7 @@ function* executableTargets(name, searchPath) {
 
 const systemArgumentUse = new Map([
   ['timeout', 'timeout'],
+  ['cat', 'files'],
   // POSIX pathname utilities transform their operands as text, without invoking the named files.
   ['basename', 'data'], ['dirname', 'data'],
   ['true', 'data'], ['false', 'data'], ['echo', 'data'], ['printf', 'data'],
@@ -653,13 +662,31 @@ function verifiedSystemArgumentUse(name, resolved) {
   return null;
 }
 
+// A file operand is relative to the hook's working directory, which can differ
+// from the installer's. Only absolute paths can be resolved here.
+function fileOperandNeedsLauncher(operand, launcherFile) {
+  if (!operand || !path.isAbsolute(operand)) return true;
+  const resolved = physicalPath(operand);
+  return resolved === undefined || resolved === launcherFile;
+}
+
+function catNeedsLauncher(operands, launcherFile) {
+  let options = true;
+  for (const operand of operands) {
+    if (options && operand.startsWith('-') && operand !== '-') {
+      if (operand === '--') options = false;
+      continue;
+    }
+    // POSIX option parsing stops at the first file; '-' reads standard input.
+    options = false;
+    if (operand !== '-' && fileOperandNeedsLauncher(operand, launcherFile)) return true;
+  }
+  return false;
+}
+
 function fileTestNeedsLauncher(words, launcherFile) {
   // These unary/binary predicates examine a file, unlike string and integer comparisons.
-  const file = operand => {
-    if (!operand || !path.isAbsolute(operand)) return true;
-    const resolved = physicalPath(operand);
-    return resolved === undefined || resolved === launcherFile;
-  };
+  const file = operand => fileOperandNeedsLauncher(operand, launcherFile);
   return words.some((word, i) => {
     if (/^-[abcdefghkprsuwxGLNOS]$/.test(word)) return file(words[i + 1]);
     if (['-ef', '-nt', '-ot'].includes(word)) return file(words[i - 1]) || file(words[i + 1]);
@@ -689,7 +716,9 @@ function invocationNeedsLauncher(words, launcher, searchPath, external) {
       if (referencesLauncher(file, name)) return true;
       const use = verifiedSystemArgumentUse(name, file);
       if (use === 'timeout') inspectChild = true;
-      else if (use !== 'data' && words.slice(index + 1).some(operandNeedsLauncher)) return true;
+      else if (use === 'files') {
+        if (catNeedsLauncher(words.slice(index + 1), launcherFile)) return true;
+      } else if (use !== 'data' && words.slice(index + 1).some(operandNeedsLauncher)) return true;
     }
     if (!inspectChild) return false;
     index = timeoutChildIndex(words, index + 1);
@@ -709,13 +738,6 @@ function mergeShellAssignments(earlier, later, env) {
   return merged;
 }
 
-// Bash maintains these as arrays, counters, process state, or values with special
-// setters. In particular, writing BASH_CMDS can change the program a name invokes.
-const specialPrintfTargets = new Set(('_ BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS ' +
-  'BASH_COMMAND BASH_COMPAT BASH_LINENO BASH_MONOSECONDS BASH_REMATCH BASH_SOURCE BASH_SUBSHELL BASH_VERSINFO ' +
-  'BASH_XTRACEFD COPROC DIRSTACK EPOCHREALTIME EPOCHSECONDS EUID EXECIGNORE FUNCNAME GROUPS HISTCMD LINENO ' +
-  'OPTIND PIPESTATUS PPID RANDOM SECONDS SHELLOPTS SRANDOM UID').split(' '));
-
 // A Bash printf format can itself write a variable with %n. Recognize plain
 // output formats and one scalar assignment; leave other side effects unresolved.
 function printfEffect(args) {
@@ -724,7 +746,7 @@ function printfEffect(args) {
   if (args[index] === '-v') {
     name = args[++index];
     if (typeof name !== 'string' || !/^[A-Za-z_]\w*$/.test(name) ||
-        specialPrintfTargets.has(name)) return null;
+        specialAssignmentTargets.has(name)) return null;
     index++;
   }
   if (args[index] === '--') index++;
@@ -824,9 +846,10 @@ function usesPathLauncher(command, launcher, env, expandBraces, persistSpecialPr
       }
       continue;
     }
-    const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
+    const assignment = word.match(/^([A-Za-z_]\w*)(\+?=)([\s\S]*)$/);
     if (assignment) {
-      const [, name, value] = assignment;
+      const [, name, operator, value] = assignment;
+      if (specialAssignmentTargets.has(name) || operator === '+=') return true;
       lastArgument = ''; // An assignment without a command has no last argument.
       assigned.set(name, name === 'PATH' ? assignedPath(value, assigned, env) : commandValue(value, assigned, env) ?? null);
       continue;

@@ -2142,7 +2142,7 @@ async function checkBashLauncherUninstall(t, configure) {
       return {status: result.status, stdout: result.stdout, stderr: result.stderr};
     };
     const before = invoke();
-    assert.deepEqual([before.status, before.stdout.trim()], expected);
+    assert.deepEqual([before.status, before.stdout.trim()], typeof expected === 'function' ? expected(installed) : expected);
     const plan = await cli('plan', '--user', '--uninstall');
     const step = item(plan, 'hook-launcher');
     const applied = await cli('apply', '--user', '--uninstall', '--plan-id', plan.planId);
@@ -2187,6 +2187,28 @@ test('共享卸载 CLI 核对 Bash 续行拼接的变量名和 timeout 目标', 
     const command = 'TO\\\nOL=xieshu-hook; /usr/bin/timeout 3 "${TOOL:-/usr/bin/true}" /tmp/{one,\\\ntwo}';
     return {command, searchPath: tools + path.delimiter + path.dirname(launcher),
       expected: dependent ? [64, ''] : [0, '/tmp/one\n/tmp/two']};
+  });
+});
+
+test('共享卸载 CLI 核对 Bash 命令哈希变量的普通赋值', async t => {
+  await checkBashLauncherUninstall(t, async (f, launcher, dependent) => {
+    // Bash exposes the command hash table as an associative array. A scalar assignment sets key 0.
+    const command = dependent
+      ? 'BASH_C\\\nMDS="' + launcher + '"; 0 clarification --agent claude'
+      : 'TO\\\nOL=/usr/bin/true; "$TOOL" clarification --agent claude';
+    return {command, searchPath: '/usr/bin:/bin', expected: dependent ? [0, '{}'] : [0, '']};
+  });
+});
+
+test('共享卸载 CLI 核对 cat 从当前目录读取的文件操作数', async t => {
+  await checkBashLauncherUninstall(t, async (f, launcher, dependent) => {
+    const file = path.join(f.home, 'team-hook');
+    if (dependent) await symlink(launcher, file);
+    else await writeFile(file, 'independent\n');
+    const operand = dependent ? 'team-hook' : '"' + file + '"';
+    const command = 'TO\\\nOL=/usr/bin/cat; /usr/bin/timeout 3 "$TOOL" ' + operand;
+    return {command, searchPath: '/usr/bin:/bin',
+      expected: dependent ? installed => [0, installed.toString('utf8').trim()] : [0, 'independent']};
   });
 });
 
