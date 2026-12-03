@@ -96,6 +96,48 @@ test('a trusted checkout can override the model before Codex loads Hook settings
   assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), true);
 });
 
+test('a bootstrap error outside the Hook settings cannot confirm a trusted runtime', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-bootstrap-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const configPath = path.join(root, 'config.toml');
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  const grant = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n[hooks.state.saved]\ntrusted_hash="sha256:example"\n`;
+  const contents = 'approval_policy=false\n' + grant;
+  writeFileSync(configPath, contents);
+  const config = readCodexHookTrust(configPath, {home: root, env: {PATH: ''}});
+  assert.equal(config.state.saved.trusted_hash, 'sha256:example');
+  assert.equal(codexHooksEnabled(config), null);
+  assert.equal(codexHooksEnabled(config, workspace), null);
+  assert.equal(readFileSync(configPath, 'utf8'), contents);
+});
+
+test('additional settings use the installed client in the requested directory with read-only files', t => {
+  try {
+    execFileSync('/usr/bin/bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/true'], {stdio: 'ignore'});
+  } catch {
+    return t.skip('read-only Linux namespaces unavailable');
+  }
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-features-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  const configPath = path.join(root, 'config.toml');
+  writeFileSync(configPath, 'approval_policy="on-request"\n');
+  const command = path.join(root, 'codex');
+  writeFileSync(command, [
+    '#!/bin/sh',
+    'test "$*" = "features list" && test -r "$CODEX_HOME/config.toml" || exit 1',
+    'if (echo modified >> "$CODEX_HOME/config.toml") 2>/dev/null; then exit 1; fi',
+    'if [ "$PWD" = / ]; then echo "hooks stable true"; else echo "hooks stable false"; fi',
+    '',
+  ].join('\n'), {mode: 0o755});
+  const config = readCodexHookTrust(configPath, {home: root, env: {PATH: root}});
+  assert.equal(codexHooksEnabled(config), true);
+  assert.equal(codexHooksEnabled(config, workspace), false);
+  assert.equal(readFileSync(configPath, 'utf8'), 'approval_policy="on-request"\n');
+});
+
 test('Codex merges feature keys before resolving the codex_hooks alias', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-features-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));

@@ -519,6 +519,56 @@ test('Codex rejects an invalid sibling event for the entire repository or user H
   }
 });
 
+test('Codex health and clarification fallback recognize a trusted legacy relative command in the registered checkout', async t => {
+  const f = await fixture(t, {defaultRegistry: true});
+  const entry = 'bin/clarification-hook.mjs';
+  const script = path.join(f.main, entry);
+  await mkdir(path.dirname(script));
+  await writeFile(script, '');
+  await manageClarificationHooks('install', f.main, {agents: ['codex'], env: f.env});
+  await f.injection('apply', {user: true});
+  const repoFile = path.join(f.main, '.codex/hooks.json');
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const json = JSON.parse(await readFile(repoFile, 'utf8'));
+  json.hooks.UserPromptSubmit[0].hooks[0].command = ': xieshu-clarification-hook; ' +
+    `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
+  await writeFile(repoFile, JSON.stringify(json));
+  const config = path.join(f.home, '.codex/config.toml');
+  const workspace = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n`;
+  const userGrant = await codexPromptApproval(userFile);
+  const repoGrant = await codexPromptApproval(repoFile);
+  const check = async (status, runtimeStatus, yieldToRepo) => {
+    const report = await f.injection('status');
+    const repo = item(report, 'clarification-hook-codex');
+    assert.equal(repo.status, status);
+    assert.equal(repo.runtimeStatus, runtimeStatus);
+    assert.equal(item(report, 'user-clarification-hook-codex').runtimeStatus, 'trusted');
+    const {decision} = await runClarificationHook({agent: 'codex', scope: 'user', cwd: f.main,
+      filename: f.filename, env: f.env, stdinText: JSON.stringify({
+        cwd: f.main, hook_event_name: 'UserPromptSubmit', prompt: '核对旧仓级入口',
+      })});
+    assert.equal(decision.reason === 'active-repository-hook', yieldToRepo);
+  };
+  await writeFile(config, workspace + userGrant + repoGrant);
+  await check('pass', 'trusted', true);
+  await writeFile(config, workspace + userGrant);
+  await check('missing', 'untrusted', false);
+  await writeFile(config, workspace + userGrant + repoGrant);
+  await rm(script);
+  await check('drifted', 'unknown', false);
+
+  const release = path.join(f.directory, 'other-release');
+  await f.git(f.directory, 'init', '--quiet', '--template=', release);
+  const foreignRegistry = path.join(release, '.git/xieshu-v2/projects/registry.sqlite');
+  await mkdir(path.dirname(foreignRegistry), {recursive: true});
+  await writeFile(foreignRegistry, '');
+  const otherScript = path.join(release, entry);
+  await mkdir(path.dirname(otherScript));
+  await writeFile(otherScript, '');
+  await symlink(otherScript, script);
+  await check('drifted', 'unknown', false);
+});
+
 test('Codex health and user Hook fallback agree on the default registry across installation modes', async t => {
   const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
   const scripts = path.join(f.target, 'bin');
@@ -1408,3 +1458,58 @@ test('共享卸载保留含无效第三方处理器的混合配置和引用的�
     assert.deepEqual(await readFile(launcher), originalLauncher);
   }
 });
+
+for (const source of ['Codex TOML', 'Claude', 'Antigravity']) {
+  test('共享卸载保留 ' + source + ' 第三方 Hook 所用的启动器', async t => {
+    const f = await fixture(t);
+    f.update(store => store.put({...f.registration, state: 'removed'}));
+    f.env.CODEX_HOME = path.join(f.home, 'codex-profile');
+    f.env.CLAUDE_CONFIG_DIR = path.join(f.home, 'claude-profile');
+    await f.injection('apply', {user: true});
+    const toml = path.join(f.env.CODEX_HOME, 'config.toml');
+    const options = {user: true, uninstall: true};
+    const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+    const originalLauncher = await readFile(launcher);
+    const cleanPlan = await f.injection('plan', options);
+    assert.equal(item(cleanPlan, 'hook-launcher').change, 'remove');
+
+    const thirdParty = {type: 'command', command: 'xieshu-hook custom'};
+    const file = {'Codex TOML': toml, Claude: path.join(f.env.CLAUDE_CONFIG_DIR, 'settings.json'),
+      Antigravity: path.join(f.home, '.gemini/config/hooks.json')}[source];
+    let tomlText;
+    if (source === 'Codex TOML') {
+      tomlText = '[[hooks.Stop]]\nhooks = [{ type = "command", command = "xieshu-hook custom" }]\n';
+      await writeFile(file, tomlText);
+    } else {
+      const settings = JSON.parse(await readFile(file, 'utf8'));
+      if (source === 'Claude') settings.hooks.Stop.push({hooks: [thirdParty]});
+      else settings.custom = {Stop: [thirdParty]};
+      await writeFile(file, JSON.stringify(settings));
+    }
+    const plan = await f.injection('plan', options);
+    assert.equal(item(plan, 'hook-launcher').change, 'skip');
+    assert.ok(item(plan, 'hook-launcher').skipReason.includes(file));
+    assert.equal(item(plan, 'cli').change, 'remove');
+    assert.equal((await f.injection('apply', {...options, planId: cleanPlan.planId})).expired, true);
+    if (tomlText) {
+      tomlText += '\n[hooks.state."third-party"]\ntrusted_hash = "fixture"\n';
+      await writeFile(toml, tomlText);
+      assert.equal((await f.injection('plan', options)).planId, plan.planId);
+    }
+    const applied = await f.injection('apply', {...options, planId: plan.planId});
+    assert.equal(applied.results.filter(row => row.status === 'failed').length, 0);
+    assert.equal(item(applied.readback, 'cli').status, 'missing');
+    assert.deepEqual(await readFile(launcher), originalLauncher);
+    if (tomlText) assert.equal(await readFile(file, 'utf8'), tomlText);
+    else {
+      const kept = JSON.parse(await readFile(file, 'utf8'));
+      if (source === 'Claude') assert.deepEqual(kept.hooks.Stop, [{hooks: [thirdParty]}]);
+      else assert.deepEqual(kept.custom.Stop, [thirdParty]);
+    }
+    await rm(file);
+    const retry = await f.injection('plan', options);
+    assert.equal(item(retry, 'hook-launcher').change, 'remove');
+    await f.injection('apply', {...options, planId: retry.planId});
+    await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+  });
+}

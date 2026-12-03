@@ -9,7 +9,7 @@ import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspec
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
 import {
   codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
-  codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust,
+  codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust, readCodexToml,
 } from './codex-hook-trust.mjs';
 
 const repoConfigPaths = {
@@ -163,16 +163,20 @@ function resolvesTo(candidate, filename) {
   try { return realpathSync(candidate) === filename; } catch { return false; }
 }
 
-function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry}) {
+function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry, cwd = target, env}) {
   const local = readHookScript(target, definition.script);
   const bound = readHookScript(controlRoot, definition.script);
   const portableAvailable = Boolean(local?.directory && usesDefaultRegistry(local.directory));
   const boundUsesDefaultRegistry = Boolean(bound?.directory && usesDefaultRegistry(bound.directory));
   const portable = hookCommand('codex', {definition, portable: true});
+  const legacy = definition.legacyCommands?.('codex', {
+    portable: portableAvailable, bound: Boolean(bound), allowImplicitBound: boundUsesDefaultRegistry,
+    controlRoot, statePath: runtimeStatePath, cwd, top: target, env,
+  }) ?? [];
   const registry = realpathSync(runtimeStatePath);
   const prefix = `: ${definition.tag}; if [ -f `;
   const matchesCommand = command => {
-    if (portableAvailable && command === portable) return true;
+    if ((portableAvailable && command === portable) || legacy.includes(command)) return true;
     if (!bound) return false;
     if (!command.startsWith(prefix)) return false;
     const script = /^'((?:[^']|'\\'')*)' \]; then /.exec(command.slice(prefix.length));
@@ -272,6 +276,22 @@ function countLauncherReferences(value, launcher) {
   return count;
 }
 
+// Inline TOML hooks are loaded alongside hooks.json and are never removed by injection.
+export function codexInlineHooksNeedLauncher(configPath, home) {
+  try {
+    const stat = statSync(configPath, {throwIfNoEntry: false});
+    if (!stat) return false;
+    if (!stat.isFile()) return true;
+    const events = codexHookEventFields(readCodexToml(configPath).hooks ?? {});
+    if (!events) return true;
+    const launcher = hookLauncherPath(home);
+    return Object.entries(events).some(([event, groups]) => event !== 'state' && countLauncherReferences(groups, launcher) > 0);
+  } catch {
+    // Treat an unreadable declaration source as unresolved until it can be checked.
+    return true;
+  }
+}
+
 function readAgent(action, target, agent, options) {
   const { user, portable, definition, controlRoot, env, runtimeStatePath, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
@@ -314,15 +334,15 @@ function readAgent(action, target, agent, options) {
       if (runtimeStatePath !== undefined) {
         // Preserve duplicate fields and undecodable bytes instead of serializing a lossy view.
         if (!lossless) throw new TypeError('Codex 配置原文无法无损改写');
-        if (action === 'uninstall') {
-          if (!validDeclarations) throw new TypeError(formatReason);
-          const launcher = hookLauncherPath(options.homeDir);
-          row.launcherReferences = {
-            total: countLauncherReferences(current.config, launcher),
-            removable: countLauncherReferences(entries.managed, launcher),
-          };
-        }
+        if (action === 'uninstall' && !validDeclarations) throw new TypeError(formatReason);
       }
+    }
+    if (user && action === 'uninstall' && runtimeStatePath !== undefined) {
+      const launcher = hookLauncherPath(options.homeDir);
+      row.launcherReferences = {
+        total: countLauncherReferences(current.config, launcher),
+        removable: countLauncherReferences(entries.managed, launcher),
+      };
     }
     row.installed = entries.managed.length > 0;
     const handlerDisabled = row.installed && entries.managed[0].enabled === false;
@@ -471,19 +491,20 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
     const { managed, positions, disabled } = hookEntries(config, agent, definition);
     if ((!source && disabled) || !managed.length) return false;
 
-    const support = source && codexRegistry && repositoryCodexSupport(top, {definition, controlRoot, ...codexRegistry});
-    const portable = support ? support.portableAvailable : isFile(path.join(top, definition.script));
-    const bound = support ? support.boundAvailable : isFile(path.join(controlRoot, definition.script));
-    const commands = definition.legacyCommands?.(agent, {
-      portable, bound, allowImplicitBound: !support || support.boundUsesDefaultRegistry, controlRoot, statePath, cwd, top, env,
-    }) ?? [];
-    if (!support) {
+    const support = source && codexRegistry && repositoryCodexSupport(top, {definition, controlRoot, cwd, env, ...codexRegistry});
+    let matchesCommand = support?.matchesCommand;
+    if (!matchesCommand) {
+      const portable = isFile(path.join(top, definition.script));
+      const bound = isFile(path.join(controlRoot, definition.script));
+      const commands = definition.legacyCommands?.(agent, {
+        portable, bound, allowImplicitBound: true, controlRoot, statePath, cwd, top, env,
+      }) ?? [];
       const options = {definition, controlRoot};
       if (portable) commands.push(hookCommand(agent, {...options, portable: true}));
       if (bound) commands.push(hookCommand(agent, options), hookCommand(agent, {...options, statePath}));
+      matchesCommand = command => commands.includes(command) ||
+        (acceptPreviousRelease && matchesPreviousRelease(command, agent, definition, statePath));
     }
-    const matchesCommand = command => commands.includes(command) || (support ? support.matchesCommand(command) :
-      acceptPreviousRelease && matchesPreviousRelease(command, agent, definition, statePath));
     // Codex reads enabled from its TOML position, even if hooks.json has enabled:false.
     const runnable = handler => handler.type === 'command' && (source || handler.enabled !== false) && matchesCommand(handler.command);
     if (!source && !acceptPosition) return managed.some(runnable);

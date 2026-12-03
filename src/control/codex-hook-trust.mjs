@@ -24,7 +24,7 @@ function codexTomlValue(value) {
   return value;
 }
 
-function readToml(filename) {
+export function readCodexToml(filename) {
   return codexTomlValue(parse(utf8.decode(readFileSync(filename)), {integersAsBigInt: true}));
 }
 
@@ -168,32 +168,56 @@ function hookStates(hooks = {}) {
   return states;
 }
 
+// Settings outside the Hook projection can still stop Codex from loading its config.
+// Ask the installed client from the same checkout, without starting a session or letting
+// the diagnostic write to the real config, workspace, or Codex helper directories.
+const projectedSettings = new Set(['features', 'hooks', 'projects', 'model']);
+function nativeHooksFeature(configPath, workspace, home, env) {
+  const searchPath = (env.PATH ?? '').split(path.delimiter).filter(directory =>
+    path.isAbsolute(directory) && !directory.split(path.sep).includes('node_modules') &&
+    (!workspace || (directory !== workspace && !directory.startsWith(workspace + path.sep)))).join(path.delimiter);
+  if (process.platform !== 'linux' || !searchPath) return null;
+  try {
+    const output = execFileSync('/usr/bin/bwrap', [
+      '--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/',
+      '--dev', '/dev', '--proc', '/proc', '--chdir', workspace ?? '/', '--', 'codex', 'features', 'list',
+    ], {
+      cwd: '/', env: {PATH: searchPath, HOME: home, CODEX_HOME: path.dirname(configPath)},
+      encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const match = /^hooks[ \t]+\S+[ \t]+(true|false)[ \t]*$/m.exec(output);
+    return match ? match[1] === 'true' : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Effective hooks feature for a default Codex invocation in this checkout. */
 export function codexHooksEnabled(config, workspace) {
   if (!config?.hookFeature) return null;
   if (!workspace) return config.hookFeature();
   try {
     const root = codexRepoHookRoot(workspace);
-    if (!root || codexWorkspaceTrust(config, workspace, root) !== 'trusted') return config.hookFeature();
+    if (!root || codexWorkspaceTrust(config, workspace, root) !== 'trusted') return config.hookFeature({}, workspace);
     // In a linked worktree, this config layer comes from the invoking checkout even
     // though the repository's hooks.json declarations come from the main checkout.
     const filename = path.join(workspace, '.codex/config.toml');
     if (!statSync(filename).isFile()) return null;
-    const local = readToml(filename);
+    const local = readCodexToml(filename);
     if (!hookStates(local.hooks) || !projectSettings(local.projects) || !validCodexHookEvents(local.hooks ?? {})) return null;
     // Layers override each raw key, then Codex resolves the legacy alias.
-    return config.hookFeature(local);
+    return config.hookFeature(local, workspace);
   } catch (error) {
-    return error.code === 'ENOENT' ? config.hookFeature() : null;
+    return error.code === 'ENOENT' ? config.hookFeature({}, workspace) : null;
   }
 }
 
 /** Only inspect the user's Codex state; expose neither unrelated configuration nor parser excerpts. */
-export function readCodexHookTrust(configPath) {
+export function readCodexHookTrust(configPath, {home = homedir(), env = process.env} = {}) {
   let config = {};
   try {
     if (!statSync(configPath).isFile()) return null;
-    config = readToml(configPath);
+    config = readCodexToml(configPath);
   } catch (error) {
     if (error.code !== 'ENOENT') return null;
   }
@@ -201,7 +225,11 @@ export function readCodexHookTrust(configPath) {
   const state = hookStates(config.hooks);
   if (!state || !projects) return null;
   // 0.172 rejects the removed user-level profile selector during bootstrap.
-  const hookFeature = (project = {}) => {
+  const userNeedsNative = Object.keys(config).some(key => !projectedSettings.has(key));
+  const hookFeature = (project = {}, workspace) => {
+    if (userNeedsNative || Object.keys(project).some(key => !projectedSettings.has(key))) {
+      return nativeHooksFeature(configPath, workspace, home, env);
+    }
     // Codex deserializes the model after merging trusted config layers. An
     // invalid effective model stops bootstrap before it can load either Hook file.
     const model = project.model ?? config.model;

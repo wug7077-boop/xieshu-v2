@@ -12,6 +12,7 @@ import { defaultStopHookRegistry, manageStopGuardHooks, planStopGuardHooks } fro
 import { managePretoolGuardHooks, planPretoolGuardHooks } from './pretool-guard-hook.mjs';
 import { manageCommunicationHooks, planCommunicationHooks } from './communication-hook.mjs';
 import { codexHooksEnabled, codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
+import { codexInlineHooksNeedLauncher } from './session-hook-config.mjs';
 import { projectHealth } from './project-health.mjs';
 import { gitReader, projectGitHooks } from './project-git-hooks.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
@@ -222,6 +223,20 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   return results;
 }
 
+function retainedLauncherSource(hooks, trustPath, home, beforeRemoval) {
+  const remaining = new Map();
+  for (const {item, change, launcherReferences} of hooks) {
+    if (!item.event) continue;
+    if (['conflict', 'unknown'].includes(item.status)) return item.path;
+    if (!launcherReferences) continue;
+    const total = remaining.get(item.path) ?? launcherReferences.total;
+    const removable = beforeRemoval && change === 'remove' ? launcherReferences.removable : 0;
+    remaining.set(item.path, total - removable);
+  }
+  for (const [filename, count] of remaining) if (count > 0) return filename;
+  return codexInlineHooksNeedLauncher(trustPath, home) ? trustPath : null;
+}
+
 function globalFiles(settings, uninstall, blocked) {
   return globalTriggerItems(settings).map(file => {
     const item = {...file, repair: file.reason === 'launcher-directory-not-on-path'
@@ -325,7 +340,7 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
       await writerBlocker(repository, source.directory, readWriters);
   }
   const trustPath = codexTrustConfigPath(settings.home, settings.env);
-  const config = readCodexHookTrust(trustPath);
+  const config = readCodexHookTrust(trustPath, settings);
   const codexTrust = {path: trustPath, config, enabled: codexHooksEnabled(config, source?.directory)};
   const context = {store, run, uninstall, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
@@ -335,19 +350,22 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   const launcher = files.find(({item}) => item.id === 'hook-launcher');
   const hookBlocker = !uninstall && ['unknown', 'conflict'].includes(launcher.item.status)
     ? '用户级 Hook 启动器不可用：' + launcher.item.reason : sharedReason;
-  const hooks = await sessionHookItems({...context, user: true, blocked: hookBlocker});
+  const userHookContext = {...context, user: true, blocked: hookBlocker};
+  const hooks = await sessionHookItems(userHookContext);
   if (launcher.change === 'remove') {
-    // Preserve references outside the handlers this uninstall actually removes.
-    const remaining = new Map();
-    for (const {item, change, launcherReferences} of hooks) {
-      if (!launcherReferences) continue;
-      const count = remaining.get(item.path) ?? launcherReferences.total;
-      remaining.set(item.path, count - (change === 'remove' ? launcherReferences.removable : 0));
-    }
-    const unresolved = hooks.find(({item}) => item.event &&
-      (['conflict', 'unknown'].includes(item.status) || remaining.get(item.path) > 0));
-    if (unresolved) {
-      Object.assign(launcher, planned(launcher.item, 'skip', '无法确认此配置已移除对启动器的引用：' + unresolved.item.path));
+    const reason = filename => '无法确认此配置已移除对启动器的引用：' + filename;
+    const retained = retainedLauncherSource(hooks, trustPath, settings.home, true);
+    if (retained) {
+      Object.assign(launcher, planned(launcher.item, 'skip', reason(retained)));
+    } else {
+      const remove = launcher.apply;
+      launcher.apply = async () => {
+        // Other tools can modify user files while the planned handlers are being removed.
+        const actual = await sessionHookItems(userHookContext);
+        const source = retainedLauncherSource(actual, trustPath, settings.home, false);
+        if (source) throw new Error(reason(source));
+        return remove();
+      };
     }
   }
   // Publish the launcher before the commands that call it; uninstall in reverse order.

@@ -30,10 +30,7 @@ const stopHookDefinition = {
   antigravityKey,
   script: 'bin/stop-guard-hook.mjs',
   formatFallback: agent => formatStopOutput(agent),
-  legacyCommands: (agent, { portable, controlRoot, statePath }) => {
-    const statePaths = [undefined, statePath];
-    return [...new Set(statePaths.map(state => legacyStopGuardCommand(agent, portable, state, controlRoot)))];
-  },
+  legacyCommands: (agent, {portable}) => portable ? [legacyPortableStopCommand(agent)] : [],
 };
 
 function git(cwd, args, { missing = false } = {}) {
@@ -250,16 +247,11 @@ export async function runStopGuardHook({
 
 const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
-function legacyStopGuardCommand(agent, portable, statePath, root = controlRoot) {
+function legacyPortableStopCommand(agent) {
   const result = shellQuote(JSON.stringify(formatStopOutput(agent)));
   const fallback = `printf '%s\\n' ${result}`;
   const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
   const prefix = `: ${tag}; `;
-  if (!portable) {
-    const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
-    const script = shellQuote(path.join(root, 'bin', 'stop-guard-hook.mjs'));
-    return `${prefix}if [ -f ${script} ]; then ${env}${invoke(script)}; else ${fallback}; fi`;
-  }
   const script = 'bin/stop-guard-hook.mjs';
   const projectDir = agent === 'claude' ? '"${CLAUDE_PROJECT_DIR-}"' : "''";
   return `${prefix}root=${projectDir}; if [ -z "$root" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n "$root" ] && [ -f "$root/${script}" ]; then ${invoke('"$root/' + script + '"')}; else ${fallback}; fi`;
