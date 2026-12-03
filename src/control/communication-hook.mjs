@@ -97,15 +97,20 @@ function continuationContext(thread, controlRoot) {
   return `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${shell(controlRoot)} run --silent project -- communication continuation ${thread.repository} --issue ${thread.issue}`;
 }
 
-export async function deliverPending(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey} = {}) {
+export async function deliverPending(client, session, options) {
+  const {delivery} = await deliverPendingWithSignature(client, session, options);
+  return delivery;
+}
+
+async function deliverPendingWithSignature(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey} = {}) {
   const actor = { role:'agent', session };
   const thread = (await client.threads({session},actor)).threads[0];
-  if (!thread || (threadId !== undefined && thread.threadId !== threadId)) return null;
+  if (!thread || (threadId !== undefined && thread.threadId !== threadId)) return {delivery: null};
   if (thread.hasWorkerDelegations) {
     // A temporary native read failure must not hold up user replies already in the ledger.
     await client.collectWorkerReports(thread.threadId).catch(() => {});
   }
-  const { events, channel: controlChannel, entry, openRequests, continuationManaged } = await client.events(thread.threadId,thread.readSequence,actor);
+  const { events, channel: controlChannel, entry, openRequests, continuationManaged, driveState } = await client.events(thread.threadId,thread.readSequence,actor);
   const {pending} = projectCommunication(events, {readSequence: thread.readSequence});
   // 管控是全局开关；本事项的留言和答复按当前入口受理。较早的控制端不返回入口，按全局入口处理。
   const channel = entry ?? controlChannel;
@@ -113,11 +118,16 @@ export async function deliverPending(client, session, {controlRoot = DEFAULT_CON
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);
-  const context = [communication, observation && observerContext(thread, observation, controlRoot),
-    managed && continuationContext(thread, controlRoot)].filter(Boolean).join('\n\n');
-  return {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context,
+  const startupContext = [communication, managed && continuationContext(thread, controlRoot)].filter(Boolean).join('\n\n');
+  const context = [startupContext, observation && observerContext(thread, observation, controlRoot)].filter(Boolean).join('\n\n');
+  const delivery = {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context,
     ...(managed && {continuationManaged: true}),
     ...(observation && {observation})};
+  const startupSignature = observerDigest([thread.threadId, channel, pending.map(event => event.sequence),
+    openRequests.map(request => [request.requestId, request.sequence, request.state]), startupContext,
+    driveState?.state ?? null, (driveState?.pending ?? []).map(item => [item.id, item.kind, item.sequence ?? null, item.status ?? null])]);
+  const hasContinuationPending = Boolean(driveState?.pending?.some(item => item.kind === 'continuation'));
+  return {delivery, startupSignature, hasContinuationPending};
 }
 
 async function archiveNativePrompt(client, delivery, payload, session, turn, journal) {
@@ -157,8 +167,15 @@ function stopInstructions(delivery) {
   const lines = ['协枢仍有本轮应办理的事项。继续推进到合法交接点。'];
   if (delivery.continuationManaged) lines.push(continuationContext(thread, DEFAULT_CONTROL_ROOT));
   const input = driveState.pending.filter(item => ['user-message', 'user-answer'].includes(item.kind));
-  if (input.length) lines.push(`先回读用户沟通：${communication('read')}`);
+  const through = input.reduce((last, item) => Math.max(last, item.sequence), 0);
+  const pending = delivery.pending.filter(event => event.sequence <= through);
+  const rendered = new Set(pending.map(event => event.sequence));
+  const context = buildCommunicationContext({thread, channel: delivery.entry, workbenchControl: delivery.channel === 'workbench',
+    controlRoot: DEFAULT_CONTROL_ROOT, pending, includeEventActions: false});
+  if (context) lines.push(context);
+  if (input.some(item => !rendered.has(item.sequence))) lines.push(`先回读用户沟通：${communication('read')}`);
   for (const item of driveState.pending) {
+    if (rendered.has(item.sequence) && ['user-message', 'user-answer'].includes(item.kind)) continue;
     lines.push(`- ${item.reason}`);
     if (item.kind === 'user-message' || item.kind === 'user-answer') {
       lines.push(`  实际读到后确认：${communication('ack', ` --sequence ${item.sequence}`)}`,
@@ -179,10 +196,6 @@ function stopInstructions(delivery) {
       } else lines.push(`  ${communication('continuation-claim', args)}`);
     }
   }
-  const pending = delivery.pending.filter(event => input.some(item => item.sequence === event.sequence));
-  const context = buildCommunicationContext({thread, channel: delivery.entry, workbenchControl: delivery.channel === 'workbench',
-    controlRoot: DEFAULT_CONTROL_ROOT, pending});
-  if (context) lines.push(context);
   lines.push(`遇到须由用户解除的阻塞时，说明原因：${communication('pause', ' --reason <具体原因>')}`);
   return lines.join('\n');
 }
@@ -263,8 +276,9 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     // become a native user message; Orca mail remains classified by workerPromptExclusion.
     const agyTurn = antigravity && (invocation || stopping) && antigravityTurn(payload, {stopping});
     if (agyTurn) payload = {...payload, turn_id: agyTurn.turnId, prompt: agyTurn.prompt};
+    journal = nativeTurnStore(session,env,payload);
+    const startupDigest = journal.takeStartupDigest(agent);
     if (eventName !== 'SessionStart') {
-      journal = nativeTurnStore(session,env,payload);
       if (invocation && agyTurn) turn = journal.submitted(agyTurn.prompt);
       else if (eventName === 'UserPromptSubmit') turn = journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '');
       else if (!antigravity || agyTurn) turn = journal.current();
@@ -302,7 +316,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       return result;
     }
     const resumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload) : undefined;
-    let delivery = await deliverPending(client,session,{resumeKey});
+    let {delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session, {resumeKey});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
       if ((invocation || eventName === 'UserPromptSubmit') && turn?.human) journal.exclude(turn.turn);
@@ -310,11 +324,15 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     }
     if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
       await archiveNativePrompt(client, delivery, payload, session, turn, journal);
-      delivery = await deliverPending(client, session);
+      ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session));
     }
     // Provenance governs archiving this prompt. The authenticated recipient may still
-    // consume earlier operator messages whenever existing business work resumes the session.
-    if (turn && !turn.human && !delivery.pending.length) return {delivery,output:{}};
+    // consume earlier operator messages and ready continuation work whenever existing business work resumes the session.
+    if (turn && !turn.human && !delivery.pending.length && !hasContinuationPending) return {delivery,output:{}};
+    if (delivery.context) {
+      if (eventName === 'SessionStart') journal.rememberStartupDigest(agent, startupSignature);
+      else if (startupDigest === startupSignature) return {delivery, output:{}};
+    }
     return {delivery,output:formatHookOutput(agent,eventName,delivery.context)};
   } catch (error) {
     const output = stopping && connected && ![401, 403].includes(error.status)

@@ -20,6 +20,7 @@ import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { issueControllerStarter } from './issue-controller.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
+import { communicationService } from './communication.mjs';
 import { controllerWakeClient } from './controller-wake-client.mjs';
 import { issueDeliveryObservations } from './issue-delivery-observations.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
@@ -87,17 +88,9 @@ export async function registerIssueTask(client, binding, project, options = {}) 
 function plannedTaskConversation(request, stateFile) {
   const starter = request.startupContinuation?.starter?.sessionId;
   if (!stateFile) return { owner: starter ?? null };
-  let store;
+  const store = openProjectStore(stateFile);
   try {
-    store = openProjectStore(stateFile, { readOnly: true });
-  } catch {
-    return { owner: starter ?? null };
-  }
-  try {
-    const thread = store.communicationThread(request.workflowId);
-    if (thread) return { owner: thread.sessionId };
-    if (starter && !store.communicationThreadBySession(starter)) return { owner: starter };
-    return { owner: null };
+    return { owner: communicationService(store).reserveLaunchOwner(request, starter) };
   } finally {
     store.close();
   }
@@ -118,7 +111,7 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
     enableDisplayName, enableGitHooks,
     ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url)),
-      taskConversation: taskConversation ?? plannedTaskConversation(request, stateFile)}),
+      resolveConversation: () => taskConversation ?? plannedTaskConversation(request, stateFile)}),
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 

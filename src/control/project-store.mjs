@@ -45,6 +45,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE INDEX IF NOT EXISTS clarification_checks_agreement ON clarification_checks(agreement,id);
     CREATE TABLE IF NOT EXISTS investigation_decisions(decision_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_grants(digest TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS communication_delivery_reservations(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
+      issue INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_threads(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
       session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS thread_drive_snapshots(thread_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
@@ -247,6 +249,21 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     communicationLastSequence(threadId) {
       if (readOnly && !hasTable('communication_events')) return 0;
       return Number(db.prepare('SELECT MAX(sequence) AS last FROM communication_events WHERE thread_id=?').get(threadId)?.last ?? 0);
+    },
+    hasDeliveryReservation(threadId) {
+      if (readOnly && !hasTable('communication_delivery_reservations')) return false;
+      return Boolean(db.prepare('SELECT 1 FROM communication_delivery_reservations WHERE thread_id=?').get(threadId));
+    },
+    reserveDeliveryThread({threadId, repository, issue}) {
+      db.prepare('INSERT INTO communication_delivery_reservations(thread_id, repository, issue) VALUES(?,?,?)')
+        .run(threadId, repository, issue);
+    },
+    hasOtherAgentScope(session, {repository, threadId}) {
+      if (readOnly && !hasTable('communication_grants')) return false;
+      return Boolean(db.prepare(`SELECT 1 FROM communication_grants AS g, json_each(g.data, '$.scopes') AS scope
+        WHERE json_extract(g.data, '$.role')='agent' AND json_extract(g.data, '$.session')=?
+          AND (lower(json_extract(scope.value, '$.repository')) IS NOT ? OR json_extract(scope.value, '$.threadId') IS NOT ?)
+        LIMIT 1`).get(session, repositoryKey(repository), threadId));
     },
     communicationGrant(key) {
       return decode(db.prepare('SELECT data FROM communication_grants WHERE digest=?').get(key));

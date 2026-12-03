@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Context } from '@temporalio/activity';
 import { communicationSession } from '../agents/communication-session.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
-import { projectCommunication } from '../domain/communication.mjs';
+import { communicationThreadId, normalizeSessionId, projectCommunication } from '../domain/communication.mjs';
 import { continuationItems } from '../domain/issue-continuation.mjs';
 import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../domain/issue-continuation-plan.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
@@ -94,19 +94,26 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       throw new Error('任务对话接入与原工单登记不符');
     }
     const api = normalizeCommunicationApi(env.XIESHU_COMMUNICATION_API || DEFAULT_COMMUNICATION_API);
-    const bind = coordinatorSession => withStore(store => communicationService(store).bindLaunchedIssue({
-      repository, issue, session: input.sessionId, runId, coordinatorSession,
+    const bind = (coordinatorSession, expectedSession) => withStore(store => communicationService(store).bindLaunchedIssue({
+      repository, issue, session: input.sessionId, runId, coordinatorSession, expectedSession,
     }, {api, env}));
     if (!request.startupContinuation) {
       bind();
       return;
     }
+    const subject = communicationThreadId(repository, {issue});
     const {starter} = request.startupContinuation;
-    const {thread, occupied} = withStore(store => {
+    const starterId = starter && normalizeSessionId(starter.sessionId);
+    const {thread, reserved, occupied} = withStore(store => {
       const thread = store.communicationThread(workflowId);
-      const other = starter && store.communicationThreadBySession(starter.sessionId);
-      return {thread, occupied: other && other.threadId !== workflowId};
+      const other = starterId && store.communicationThreadBySession(starterId);
+      return {thread, reserved: store.hasDeliveryReservation(workflowId), occupied: starterId &&
+        ((other && other.threadId !== workflowId) || store.hasOtherAgentScope(starterId, subject))};
     });
+    if (reserved) {
+      bind(undefined, input.sessionId);
+      return {reason: '未自动登记续办，该工单已为交付会话预留'};
+    }
     const prior = thread?.continuation;
     if (prior?.intakeRunId === runId) {
       const plan = normalizeContinuationPlan(STARTUP_CONTINUATION_PLAN, {issue, coordinationOnly});
@@ -115,8 +122,8 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       }
       return {registration: prior, plan};
     }
-    const original = thread?.sessionId ?? (!occupied ? starter?.sessionId : undefined);
-    const pinned = original && original === starter?.sessionId ? starter : undefined;
+    const original = thread?.sessionId ?? (!occupied ? starterId : undefined);
+    const pinned = original && original === starterId ? starter : undefined;
     let owner;
     let reason = occupied && !thread ? '发起会话已绑定其他事项' : '本工单缺少独立的 Orca 主会话';
     if (original && original !== input.sessionId) {
@@ -125,10 +132,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       else if (pinned) throw new Error(target.reason);
       else reason = target.reason;
     }
-    const launch = bind(owner?.sessionId);
-    if (launch.sessionId !== input.sessionId && launch.sessionId !== original) {
-      throw new Error('任务对话已绑定原主会话，等待核对续办身份');
-    }
+    const launch = bind(owner?.sessionId, thread?.sessionId ?? owner?.sessionId ?? input.sessionId);
     if (!owner || launch.sessionId !== owner.sessionId) {
       return { reason: '未自动登记续办，' + (owner ? '发起会话已绑定其他事项' : reason) };
     }
