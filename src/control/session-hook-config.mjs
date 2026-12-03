@@ -268,20 +268,25 @@ function matchesRunningNode(fd, candidate, runtimeFile, runtime) {
   }
 }
 
+function shebangInterpreter(fd) {
+  const header = Buffer.alloc(256);
+  const bytes = header.subarray(0, readSync(fd, header, 0, header.length, 0));
+  if (bytes[0] !== 35 || bytes[1] !== 33) return null;
+  const newline = bytes.indexOf(10);
+  if (newline < 0 && bytes.length === header.length) return null;
+  const line = new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, newline < 0 ? bytes.length : newline));
+  const interpreter = /^#![ \t]*([^ \t\0]+)/.exec(line)?.[1];
+  return line.includes('\0') ? null : interpreter;
+}
+
 function nodeFileKind(file, cwd, runtimeFile, runtime) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const candidate = fstatSync(fd, {bigint: true});
     if (!candidate.isFile()) return 'unknown';
     if (matchesRunningNode(fd, candidate, runtimeFile, runtime)) return 'native';
-    const header = Buffer.alloc(256);
-    const bytes = header.subarray(0, readSync(fd, header, 0, header.length, 0));
-    if (bytes[0] !== 35 || bytes[1] !== 33) return 'unknown';
-    const newline = bytes.indexOf(10);
-    if (newline < 0 && bytes.length === header.length) return 'unknown';
-    const line = new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, newline < 0 ? bytes.length : newline));
-    const interpreter = /^#![ \t]*([^ \t\0]+)/.exec(line)?.[1];
-    if (!interpreter || line.includes('\0')) return 'unknown';
+    const interpreter = shebangInterpreter(fd);
+    if (!interpreter) return 'unknown';
     try { statSync(path.isAbsolute(interpreter) ? interpreter : shellPathEntry('', interpreter, cwd)); }
     catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return 'missing-interpreter'; }
     return 'unknown'; // A runnable script does not necessarily forward its arguments to Node.
@@ -468,29 +473,61 @@ function colonAssignment(word, assigned, env) {
   return value === null ? null : [name, value];
 }
 
-// A physical executable path, null for missing, undefined for an unresolved lookup.
-function resolvedExecutable(name, searchPath) {
-  if (typeof name !== 'string' || !name) return undefined;
-  if (path.isAbsolute(name)) {
-    try { return realpathSync.native(name); }
+// execvp (including the system timeout child) may continue after ENOENT from
+// an executable file's interpreter. The hook cwd and arbitrary loaders are
+// unknown. Only a script invoking the host shell proves the search stops here.
+function pathCommandKind(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const interpreter = shebangInterpreter(fd);
+    if (!interpreter || !path.isAbsolute(interpreter)) return 'uncertain';
+    let target;
+    try { target = realpathSync.native(interpreter); }
     catch (error) {
-      return ['ENOENT', 'ENOTDIR'].includes(error.code) && !/[$`*?'"]/.test(name) ? null : undefined;
+      return ['ENOENT', 'ENOTDIR'].includes(error.code) ? 'missing-interpreter' : 'uncertain';
     }
+    return target === realpathSync.native('/bin/sh') ? 'shell-script' : 'uncertain';
+  } finally {
+    closeSync(fd);
   }
-  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name) || typeof searchPath !== 'string' || /[$`\\]/.test(searchPath)) return undefined;
+}
+
+function physicalPath(name) {
+  try { return realpathSync.native(name); }
+  catch (error) {
+    return ['ENOENT', 'ENOTDIR'].includes(error.code) && !/[$`*?'"]/.test(name) ? null : undefined;
+  }
+}
+
+// Yield possible physical targets in exec search order, null for a miss,
+// undefined when the hook's cwd or another unresolved lookup is required.
+function* executableTargets(name, searchPath) {
+  if (typeof name !== 'string' || !name) { yield undefined; return; }
+  if (path.isAbsolute(name)) { yield physicalPath(name); return; }
+  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name) || typeof searchPath !== 'string' || /[$`\\]/.test(searchPath)) {
+    yield undefined;
+    return;
+  }
+  let found = false;
   for (const dir of searchPath.split(path.delimiter)) {
-    // Relative entries depend on the hook's cwd, which can differ from the injector's.
-    if (!path.isAbsolute(dir)) return undefined;
+    if (!path.isAbsolute(dir)) { yield undefined; return; }
     const file = shellPathEntry(dir, name);
     try {
       if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
-      return realpathSync.native(file);
+      const resolved = realpathSync.native(file);
+      let kind;
+      try { kind = pathCommandKind(resolved); }
+      catch { kind = 'uncertain'; }
+      if (kind === 'missing-interpreter') continue;
+      found = true;
+      yield resolved;
+      if (kind === 'shell-script') return;
     } catch (error) {
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) return undefined;
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) { yield undefined; return; }
     }
   }
-  return null;
+  if (!found) yield null;
 }
 
 const systemArgumentUse = new Map([
@@ -518,7 +555,7 @@ function fileTestNeedsLauncher(words, launcherFile) {
   // These unary/binary predicates examine a file, unlike string and integer comparisons.
   const file = operand => {
     if (!operand || !path.isAbsolute(operand)) return true;
-    const resolved = resolvedExecutable(operand);
+    const resolved = physicalPath(operand);
     return resolved === undefined || resolved === launcherFile;
   };
   return words.some((word, i) => {
@@ -534,22 +571,27 @@ function invocationNeedsLauncher(words, launcher, searchPath, external) {
   catch (error) { return !['ENOENT', 'ENOTDIR'].includes(error.code); }
   if (!external && (words[0] === 'test' || words[0] === '[')) return fileTestNeedsLauncher(words, launcherFile);
 
+  const referencesLauncher = (file, name) =>
+    file === undefined || file === launcherFile || (file === null && name === 'xieshu-hook');
+  const operandNeedsLauncher = word => {
+    for (const file of executableTargets(word, searchPath)) {
+      if (referencesLauncher(file, word)) return true;
+    }
+    return false;
+  };
   for (let index = 0; index < words.length;) {
     const name = words[index];
     if (typeof name !== 'string' || !name || name.startsWith('-') || commandInterpreters.has(path.basename(name))) return true;
-    const executable = resolvedExecutable(name, searchPath);
-    if (executable === undefined || executable === launcherFile || (executable === null && name === 'xieshu-hook')) return true;
-    const argumentUse = verifiedSystemArgumentUse(name, executable);
-    if (argumentUse === 'timeout') {
-      index = timeoutChildIndex(words, index + 1);
-      if (index < 0) return true;
-      continue;
+    let inspectChild = false;
+    for (const file of executableTargets(name, searchPath)) {
+      if (referencesLauncher(file, name)) return true;
+      const use = verifiedSystemArgumentUse(name, file);
+      if (use === 'timeout') inspectChild = true;
+      else if (use !== 'data' && words.slice(index + 1).some(operandNeedsLauncher)) return true;
     }
-    if (argumentUse === 'data') return false;
-    return words.slice(index + 1).some(word => {
-      const operand = resolvedExecutable(word, searchPath);
-      return operand === undefined || operand === launcherFile || (operand === null && word === 'xieshu-hook');
-    });
+    if (!inspectChild) return false;
+    index = timeoutChildIndex(words, index + 1);
+    if (index < 0) return true;
   }
   return true;
 }
@@ -565,7 +607,7 @@ function mergeShellAssignments(earlier, later, env) {
   return merged;
 }
 
-function usesPathLauncher(command, launcher, env) {
+function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
   // Hooks can start in another cwd. The injector's PWD/OLDPWD cannot identify it.
   let persistent = new Map([['PWD', null], ['OLDPWD', null]]);
   let assigned = new Map(persistent);
@@ -574,6 +616,8 @@ function usesPathLauncher(command, launcher, env) {
   let commandPosition = true;
   let external = false;
   let colonInitializer = false;
+  let commandBuiltin = false;
+  let checkTemporaryPrefix = false;
   let invocation;
   let invocationPath;
   // The final separator also checks the last invocation.
@@ -583,7 +627,6 @@ function usesPathLauncher(command, launcher, env) {
       const and = /^&&\n*$/.test(word);
       if (!and && !/^[;\n]+$/.test(word)) return true;
       if (invocation && invocationNeedsLauncher(invocation, launcher, invocationPath, external)) return true;
-      // A standalone assignment persists. A command's environment prefix does not.
       if (commandPosition) persistent = assigned;
       if (and) {
         conditionalExits = conditionalExits ? mergeShellAssignments(conditionalExits, persistent, env) : persistent;
@@ -596,6 +639,7 @@ function usesPathLauncher(command, launcher, env) {
       commandPosition = true;
       external = false;
       colonInitializer = false;
+      commandBuiltin = false;
       invocation = undefined;
       continue;
     }
@@ -628,7 +672,7 @@ function usesPathLauncher(command, launcher, env) {
     }
     if (shellControlWords.has(word)) return true;
     if (word === 'exec') { external = true; continue; }
-    if (word === 'command') continue;
+    if (word === 'command') { commandBuiltin = true; continue; }
     // Command and argument words expand in the original shell environment.
     // Prefix assignments apply to the search path and the invoked process.
     const fields = commandFields(word, persistent, env);
@@ -637,7 +681,15 @@ function usesPathLauncher(command, launcher, env) {
     if (!name || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
-      colonInitializer = name === ':' && isDeepStrictEqual(assigned, persistent);
+      if (name === ':') {
+        colonInitializer = isDeepStrictEqual(assigned, persistent);
+        // dash retains a special builtin's prefix, except when invoked through
+        // 'command'. Check shells with temporary prefix semantics as well.
+        if (!colonInitializer && !commandBuiltin && persistSpecialPrefix) {
+          persistent = assigned;
+          checkTemporaryPrefix = true;
+        }
+      }
       // File predicates can depend on the launcher even though the shell runs the test itself.
       if (name === 'test' || name === '[') {
         invocation = fields;
@@ -653,7 +705,7 @@ function usesPathLauncher(command, launcher, env) {
     }
     commandPosition = false;
   }
-  return false;
+  return checkTemporaryPrefix && usesPathLauncher(command, launcher, env, false);
 }
 
 // Strip simple redirections only after checking that their literal absolute file

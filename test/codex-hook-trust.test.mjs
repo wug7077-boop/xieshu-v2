@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { codexHookTrust, codexHooksEnabled, codexRepoHookSource, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
@@ -113,6 +113,88 @@ test('a bootstrap error outside the Hook settings cannot confirm a trusted runti
   assert.equal(readFileSync(configPath, 'utf8'), contents);
 });
 
+// The synthetic installation and the profile being diagnosed have separate roots.
+// Only the test account database binds this installation to the service account.
+function accountCodexFixture(t, root, program) {
+  const account = path.join(root, 'account');
+  const pkg = path.join(account, '.local/lib/node_modules/@openai/codex');
+  const entry = path.join(pkg, 'bin/codex.js');
+  const bin = path.join(account, '.local/bin');
+  mkdirSync(path.dirname(entry), {recursive: true});
+  mkdirSync(bin, {recursive: true});
+  writeFileSync(entry, program, {mode: 0o755});
+  symlinkSync(entry, path.join(bin, 'codex'));
+  const info = os.userInfo();
+  const accountInfo = t.mock.method(os, 'userInfo', () => ({...info, homedir: account}));
+  syncBuiltinESMExports();
+  t.after(() => {
+    accountInfo.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return {bin, entry, pkg};
+}
+
+test('native diagnostics pin the running Node or packaged Codex image and isolate the inspected PATH', t => {
+  if (process.platform !== 'linux') return t.skip('Linux diagnostic');
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-diagnostic-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const {bin, entry, pkg} = accountCodexFixture(t, root, '// Mocked subprocess only');
+  const inspected = path.join(root, 'profile');
+  const first = path.join(inspected, '.local/bin');
+  mkdirSync(first, {recursive: true});
+  writeFileSync(path.join(first, 'node'), 'inert fixture', {mode: 0o755});
+  const configPath = path.join(inspected, 'config.toml');
+  writeFileSync(configPath, 'approval_policy="on-request"\n');
+
+  let expectedImage = '/proc/self/exe';
+  let expectedArgs = ['/proc/self/fd/3', '--no-global-search-paths', entry, 'features', 'list'];
+  const launch = t.mock.method(childProcess, 'execFileSync', (file, args, options) => {
+    assert.equal(file, '/usr/bin/bwrap');
+    assert.deepEqual(args, ['--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/',
+      '--dev', '/dev', '--proc', '/proc', '--chdir', '/', '--', ...expectedArgs]);
+    assert.deepEqual(options.env, {PATH: '/usr/bin:/bin', HOME: inspected, CODEX_HOME: inspected});
+    const actual = fs.fstatSync(options.stdio[3], {bigint: true});
+    const expected = fs.statSync(expectedImage, {bigint: true});
+    assert.deepEqual([actual.dev, actual.ino], [expected.dev, expected.ino]);
+    return 'hooks stable true\n';
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    launch.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const inspect = () => codexHooksEnabled(readCodexHookTrust(configPath, {
+    home: inspected, env: {PATH: first + path.delimiter + bin, NODE_OPTIONS: 'inert fixture'},
+  }));
+  assert.equal(inspect(), true);
+
+  // A matching npm directory layout under the inspected HOME cannot vouch for itself.
+  const otherEntry = path.join(inspected, '.local/lib/node_modules/@openai/codex/bin/codex.js');
+  mkdirSync(path.dirname(otherEntry), {recursive: true});
+  writeFileSync(otherEntry, '// inert fixture', {mode: 0o755});
+  const selected = path.join(first, 'codex');
+  symlinkSync(otherEntry, selected);
+  assert.equal(inspect(), null);
+  assert.equal(launch.mock.callCount(), 1);
+
+  const target = {x64: 'x86_64', arm64: 'aarch64'}[process.arch];
+  if (target) {
+    // A packaged native client is identified by installation path before the ELF check.
+    expectedImage = path.join(pkg, 'node_modules', '@openai', 'codex-linux-' + process.arch,
+      'vendor', target + '-unknown-linux-musl', 'bin/codex');
+    mkdirSync(path.dirname(expectedImage), {recursive: true});
+    writeFileSync(expectedImage, '// inert fixture', {mode: 0o755});
+    rmSync(selected);
+    symlinkSync(expectedImage, selected);
+    assert.equal(inspect(), null);
+    assert.equal(launch.mock.callCount(), 1);
+    writeFileSync(expectedImage, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    expectedArgs = ['/proc/self/fd/3', 'features', 'list'];
+    assert.equal(inspect(), true);
+    assert.equal(launch.mock.callCount(), 2);
+  }
+});
+
 test('additional settings use the installed client in the requested directory with read-only files', t => {
   try {
     execFileSync('/usr/bin/bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/true'], {stdio: 'ignore'});
@@ -125,15 +207,15 @@ test('additional settings use the installed client in the requested directory wi
   mkdirSync(path.join(workspace, '.codex'), {recursive: true});
   const configPath = path.join(root, 'config.toml');
   writeFileSync(configPath, 'approval_policy="on-request"\n');
-  const command = path.join(root, 'codex');
-  writeFileSync(command, [
-    '#!/bin/sh',
-    'test "$*" = "features list" && test -r "$CODEX_HOME/config.toml" || exit 1',
-    'if (echo modified >> "$CODEX_HOME/config.toml") 2>/dev/null; then exit 1; fi',
-    'if [ "$PWD" = / ]; then echo "hooks stable true"; else echo "hooks stable false"; fi',
-    '',
-  ].join('\n'), {mode: 0o755});
-  const options = {home: root, env: {PATH: root}};
+  const {bin, entry} = accountCodexFixture(t, root, [
+    'const fs = require("node:fs");',
+    'if (process.argv.slice(2).join(" ") !== "features list") process.exit(1);',
+    'const config = process.env.CODEX_HOME + "/config.toml";',
+    'fs.accessSync(config, fs.constants.R_OK);',
+    'try { fs.appendFileSync(config, "modified"); process.exit(1); } catch (error) { if (error.code !== "EROFS") throw error; }',
+    'console.log("hooks stable " + (process.cwd() === "/"));',
+  ].join('\n'));
+  const options = {home: root, env: {PATH: bin}};
   const trust = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`;
   const complex = '[features]\nasync_compaction=[true,80]\n';
   for (const settings of ['approval_policy="on-request"\n', complex]) {
@@ -150,7 +232,7 @@ test('additional settings use the installed client in the requested directory wi
   const config = readCodexHookTrust(configPath, options);
   assert.equal(codexHooksEnabled(config), true);
   assert.equal(codexHooksEnabled(config, workspace), false);
-  writeFileSync(command, '#!/bin/sh\nexit 1\n');
+  writeFileSync(entry, 'process.exit(1);');
   assert.equal(codexHooksEnabled(config, workspace), null);
 });
 
@@ -167,8 +249,7 @@ test('system Codex settings participate even when the user and project only have
   mkdirSync(system);
   mkdirSync(path.join(workspace, '.codex'), {recursive: true});
   writeFileSync(path.join(root, 'config.toml'), `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`);
-  // Substitute only system-file discovery. The diagnostic still launches its client
-  // inside the production read-only sandbox, including on hosts without nested namespaces.
+  // Redirect system-file discovery to the fixture. Its client still runs in the read-only sandbox.
   const list = fs.readdirSync;
   const directory = t.mock.method(fs, 'readdirSync', (dir, ...args) => list(dir === '/etc/codex' ? system : dir, ...args));
   syncBuiltinESMExports();
@@ -176,8 +257,14 @@ test('system Codex settings participate even when the user and project only have
     directory.mock.restore();
     syncBuiltinESMExports();
   });
-  const inspect = () => {
-    const config = readCodexHookTrust(path.join(root, 'config.toml'), {home: root, env: {PATH: root}});
+  const {bin} = accountCodexFixture(t, root, [
+    'const fs = require("node:fs");',
+    'if (process.argv.slice(2).join(" ") !== "features list") process.exit(1);',
+    'fs.accessSync(process.env.HOME + "/system/config.toml", fs.constants.R_OK);',
+    'console.log("hooks stable " + (process.cwd() !== "/"));',
+  ].join('\n'));
+  const inspect = (searchPath = '') => {
+    const config = readCodexHookTrust(path.join(root, 'config.toml'), {home: root, env: {PATH: searchPath}});
     return [codexHooksEnabled(config), codexHooksEnabled(config, workspace)];
   };
   assert.deepEqual(inspect(), [true, true]);
@@ -190,13 +277,7 @@ test('system Codex settings participate even when the user and project only have
     rmSync(filename);
   }
   writeFileSync(path.join(system, 'config.toml'), '[features]\nhooks=false\n');
-  writeFileSync(path.join(root, 'codex'), [
-    '#!/bin/sh',
-    'test "$*" = "features list" && test -r "$HOME/system/config.toml" || exit 1',
-    'if [ "$PWD" = / ]; then echo "hooks stable false"; else echo "hooks stable true"; fi',
-    '',
-  ].join('\n'), {mode: 0o755});
-  assert.deepEqual(inspect(), [false, true]);
+  assert.deepEqual(inspect(bin), [false, true]);
 });
 
 test('Codex merges feature keys before resolving the codex_hooks alias', t => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
 import { validCodexHookEvents } from './codex-hook-file.mjs';
@@ -119,23 +119,71 @@ function hasSystemConfig() {
   }
 }
 
+// PATH selects which client the diagnostic describes. It cannot establish trust
+// in a client, its shebang interpreter, or any tools the client might launch.
+function installedCodexEntry(searchPath, workspace) {
+  if (!searchPath) return null;
+  const prefixes = ['/usr/local', '/usr'];
+  try { prefixes.push(path.join(userInfo().homedir, '.local')); } catch { /* no local account entry */ }
+  const entries = new Set();
+  const target = {x64: 'x86_64', arm64: 'aarch64'}[process.arch];
+  for (const prefix of prefixes) {
+    const pkg = path.join(prefix, 'lib/node_modules/@openai/codex');
+    entries.add(path.join(pkg, 'bin/codex.js'));
+    if (target) {
+      const vendor = `vendor/${target}-unknown-linux-musl/bin/codex`;
+      entries.add(path.join(pkg, vendor));
+      entries.add(path.join(pkg, `node_modules/@openai/codex-linux-${process.arch}`, vendor));
+    }
+  }
+  for (const directory of searchPath.split(path.delimiter)) {
+    // Let the kernel resolve ".." after symlinks, as executable lookup does.
+    const base = path.isAbsolute(directory) ? directory : (workspace ?? '/') + '/' + directory;
+    const file = base + '/codex';
+    try {
+      accessSync(file, constants.X_OK);
+      if (!statSync(file).isFile()) continue;
+      const entry = realpathSync.native(file);
+      if (!entries.has(entry)) return null;
+      if (workspace && path.relative(realpathSync.native(workspace), entry).split(path.sep)[0] !== '..') return null;
+      return entry;
+    } catch (error) {
+      if (!['EACCES', 'ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+    }
+  }
+  return null;
+}
+
 function nativeHooksFeature(configPath, workspace, home, env) {
-  const searchPath = (env.PATH ?? '').split(path.delimiter).filter(directory =>
-    path.isAbsolute(directory) && !directory.split(path.sep).includes('node_modules') &&
-    (!workspace || (directory !== workspace && !directory.startsWith(workspace + path.sep)))).join(path.delimiter);
-  if (process.platform !== 'linux' || !searchPath) return null;
+  if (process.platform !== 'linux') return null;
+  let executable;
   try {
+    const entry = installedCodexEntry(env.PATH, workspace);
+    if (!entry) return null;
+    // Pass the running Node image into the sandbox even if its installation has
+    // since been replaced. The npm entry point normally uses /usr/bin/env node.
+    const npmScript = entry.endsWith('/bin/codex.js');
+    executable = openSync(npmScript ? '/proc/self/exe' : entry, 'r');
+    if (!npmScript) {
+      const magic = Buffer.alloc(4);
+      readSync(executable, magic, 0, magic.length, 0);
+      if (!magic.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) return null;
+    }
     const output = execFileSync('/usr/bin/bwrap', [
       '--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/',
-      '--dev', '/dev', '--proc', '/proc', '--chdir', workspace ?? '/', '--', 'codex', 'features', 'list',
+      '--dev', '/dev', '--proc', '/proc', '--chdir', workspace ?? '/', '--',
+      // HOME belongs to the inspected profile. Exclude its Node package search paths.
+      '/proc/self/fd/3', ...(npmScript ? ['--no-global-search-paths', entry] : []), 'features', 'list',
     ], {
-      cwd: '/', env: {PATH: searchPath, HOME: home, CODEX_HOME: path.dirname(configPath)},
-      encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'],
+      cwd: '/', env: {PATH: '/usr/bin:/bin', HOME: home, CODEX_HOME: path.dirname(configPath)},
+      encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore', executable],
     });
     const match = /^hooks[ \t]+\S+[ \t]+(true|false)[ \t]*$/m.exec(output);
     return match ? match[1] === 'true' : null;
   } catch {
     return null;
+  } finally {
+    if (executable !== undefined) closeSync(executable);
   }
 }
 

@@ -1991,7 +1991,7 @@ test('共享卸载区分有效的变量初始化、字面文本和未知 shell �
   const config = path.join(f.home, '.claude/settings.json');
   const runVariable = '/usr/bin/timeout 3 "${TEAM_HOOK:-/usr/bin/true}" clarification --agent claude';
   const runName = '/usr/bin/timeout 3 team-hook clarification --agent claude';
-  for (const [script, change, stdout] of [
+  for (const [script, change, stdout, shell = '/bin/sh'] of [
     ['prefix="' + f.directory + '/"; PATH="$prefix"\'team \'"tools":/usr/bin; ' + runName, 'skip', '{}'],
     ['PATH=' + dir.replace(' ', '\\ ') + ':/usr/bin; ' + runName, 'skip', '{}'],
     ['PATH="${UNKNOWN_DIR:-' + dir + '}":/usr/bin; ' + runName, 'skip', '{}'],
@@ -2001,16 +2001,18 @@ test('共享卸载区分有效的变量初始化、字面文本和未知 shell �
     ['TEAM_HOOK=; : "${TEAM_HOOK=' + alias + '}"; ' + runVariable, 'remove', ''],
     ['TEAM_HOOK=; : "${TEAM_HOOK:=' + alias + '}"; ' + runVariable, 'skip', '{}'],
     ['printf %s "${TEAM_HOOK:=' + alias + '}" >/dev/null; ' + runVariable, 'skip', '{}'],
+    ['TEAM_HOOK="' + alias + '" command :; ' + runVariable, 'remove', ''],
+    ['TEAM_HOOK="' + alias + '"; TEAM_HOOK=/usr/bin/true :; ' + runVariable, 'skip', '{}', '/bin/bash'],
   ]) {
     await writeFile(config, JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command: script}]}]}}));
-    assert.equal(execFileSync('/bin/sh', ['-c', script], {cwd: f.home, env: f.env, stdio: ['ignore', 'pipe', 'pipe'],
+    assert.equal(execFileSync(shell, ['-c', script], {cwd: f.home, env: f.env, stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8'}).trim(), stdout, script);
     const plan = await f.injection('plan', {user: true, uninstall: true});
     assert.equal(item(plan, 'hook-launcher').change, change, script);
   }
 });
 
-for (const scenario of ['分段 PATH', '参数赋值']) {
+for (const scenario of ['分段 PATH', '参数赋值', '失效解释器', '冒号前缀赋值', '多个独立目标']) {
   test('共享卸载 CLI 核对 shell ' + scenario + ' 的实际目标', async t => {
     const f = await fixture(t);
     f.update(store => store.put({...f.registration, state: 'removed'}));
@@ -2029,11 +2031,27 @@ for (const scenario of ['分段 PATH', '参数赋值']) {
     await symlink(launcher, path.join(shared, 'team-hook'));
     await writeFile(path.join(independent, 'team-hook'), '#!/bin/sh\nprintf independent\n', {mode: 0o755});
     const config = path.join(f.home, '.claude/settings.json');
-    for (const [dir, change, output] of [[shared, 'skip', '{}'], [independent, 'remove', 'independent']]) {
-      const command = (scenario === '分段 PATH' ?
-        'PATH=' + f.directory + '/"' + path.basename(dir) + '":/usr/bin; /usr/bin/timeout 3 team-hook' :
-        ': "${TEAM_HOOK:=' + path.join(dir, 'team-hook') + '}"; /usr/bin/timeout 3 "${TEAM_HOOK:-/usr/bin/true}"') +
-        ' clarification --agent claude';
+    const first = path.join(f.directory, 'tools');
+    let cases = [[shared, 'skip', '{}'], [independent, 'remove', 'independent']];
+    if (scenario === '失效解释器') {
+      await writeFile(path.join(first, 'team-hook'), '#!' + path.join(first, 'missing') + '\n', {mode: 0o755});
+    } else if (scenario === '多个独立目标') {
+      await symlink('/usr/bin/true', path.join(first, 'team-hook'));
+      cases = [[independent, 'remove', '']];
+    }
+    for (const [dir, change, output] of cases) {
+      const program = path.join(dir, 'team-hook');
+      const run = '/usr/bin/timeout 3 "${TEAM_HOOK:-/usr/bin/true}"';
+      const scripts = {
+        '分段 PATH': 'PATH=' + f.directory + '/"' + path.basename(dir) + '":/usr/bin; /usr/bin/timeout 3 team-hook',
+        '参数赋值': ': "${TEAM_HOOK:=' + program + '}"; ' + run,
+        '多个独立目标': 'PATH="' + first + ':' + dir + '"; /usr/bin/timeout 3 team-hook',
+        '失效解释器': 'PATH="' + first + '":' + f.directory + '/"' + path.basename(dir) + '":"' + shared +
+          '":/usr/bin; /usr/bin/timeout 3 team-hook',
+        '冒号前缀赋值': 'TEAM_HOOK="' + program + '" :; TEAM_HOOK="' + path.join(shared, 'team-hook') +
+          '" /usr/bin/true; ' + run,
+      };
+      const command = scripts[scenario] + ' clarification --agent claude';
       const raw = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}});
       await writeFile(config, raw);
       const invoke = () => execFileSync('/bin/sh', ['-c', command], {
