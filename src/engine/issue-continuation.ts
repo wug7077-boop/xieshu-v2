@@ -1,4 +1,4 @@
-import { ActivityCancellationType, CancellationScope, condition, defineQuery, defineUpdate, proxyActivities, setHandler, sleep, uuid4 } from '@temporalio/workflow';
+import { ActivityCancellationType, CancellationScope, condition, defineQuery, defineUpdate, patched, proxyActivities, setHandler, sleep, uuid4 } from '@temporalio/workflow';
 import { continuationItems } from '../domain/issue-continuation.mjs';
 
 type Plan = { steps: Array<{ id: string; when: string; next: string }>; replies: boolean };
@@ -19,22 +19,22 @@ type Item = {
 type Claim = { operationKey: string; at: string; answerSequence?: number };
 type Outcome = 'completed' | 'blocked';
 type Receipt = Evidence & { outcome: Outcome };
-type Tracked = Item & { readyAt?: string; claim?: Claim; result?: Receipt };
-type Mail = { messageId?: string; requestId?: string; observed?: boolean; nativeCode?: string };
+type Tracked = Item & { notified?: boolean; readyAt?: string; claim?: Claim; result?: Receipt };
+type Mail = { deliveredAt?: string; claimTimeoutMs?: number; messageId?: string; requestId?: string; observed?: boolean; nativeCode?: string };
 type Wake = Mail & {
-  id: string; itemIds: string[]; at: string; observedAt?: string; deliveredAt?: string; settledAt?: string; reason?: string;
-  status: 'prepared' | 'deferred' | 'uncertain' | 'delivered' | 'settled' | 'superseded';
+  id: string; itemIds: string[]; at: string; observedAt?: string; settledAt?: string; reason?: string;
+  status: 'prepared' | 'deferred' | 'uncertain' | 'delivered' | 'settled' | 'superseded' | 'claim-overdue';
 };
 type Facts = {
   hold?: string; session?: { state: 'idle' | 'busy' | 'unavailable'; reason?: string };
   delivery?: Delivery;
-  mail?: Mail;
+  mail?: Mail & { missing?: boolean; status?: Wake['status'] };
 };
 type Activity = {
   registerIssueContinuation(input: unknown): Promise<ContinuationSetup>;
   readIssueContinuation(scope: Scope, wake?: Wake): Promise<Facts>;
   watchIssueContinuation(scope: Scope, prior: Facts, wake?: Wake): Promise<Facts>;
-  sendIssueContinuation(scope: Scope, wake: Wake): Promise<Mail & { status: 'deferred' | 'uncertain' | 'delivered'; reason?: string }>;
+  sendIssueContinuation(scope: Scope, wake: Wake): Promise<Mail & { status: Wake['status']; reason?: string }>;
   readIssueContinuationResult(registration: Registration, claim: Claim, sequence: number): Promise<Evidence | null>;
 };
 type Finish = { id: string; operationKey: string; sequence: number; outcome: Outcome };
@@ -48,6 +48,7 @@ const register = defineUpdate<unknown, [unknown]>('registerIssueContinuation');
 const setMode = defineUpdate<unknown, [Exclude<Mode, 'unregistered'>]>('setIssueContinuationMode');
 const claimItem = defineUpdate<unknown, [Actor, string]>('claimIssueContinuation');
 const finishItem = defineUpdate<unknown, [Actor, Finish]>('finishIssueContinuation');
+const gatewayEnabled = () => patched('unified-continuation-wake-v1');
 const timestamp = () => new Date().toISOString();
 const blocked = (reason: string) => ({ status: 'blocked', reason });
 
@@ -90,6 +91,31 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
     return item?.ready && !item.claim && !item.result && !facts.hold;
   }
 
+  function releaseWake(entry: Wake, status: Wake['status']) {
+    entry.status = status;
+    if (status !== 'uncertain') entry.settledAt = timestamp();
+    for (const id of entry.itemIds) {
+      const item = items.get(id);
+      if (item) item.notified = true;
+    }
+    if (wake === entry) wake = undefined;
+  }
+
+  function taken(id: string) {
+    const item = items.get(id);
+    return item?.claim || item?.result || item?.invalid;
+  }
+
+  function reconcileConsumption() {
+    for (const entry of wakes) {
+      if (entry.status === 'settled' || entry.status === 'superseded') continue;
+      const consumed = patched('continuation-wake-consumption-v1')
+        ? entry.itemIds.every(taken)
+        : entry.itemIds.some(id => items.get(id)?.claim || items.get(id)?.result);
+      if (consumed) releaseWake(entry, 'settled');
+    }
+  }
+
   function refresh(current: Facts) {
     if (ended) return;
     facts = current;
@@ -110,20 +136,40 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
       const prior = items.get(item.id);
       items.set(item.id, { ...item,
         readyAt: prior?.readyAt ?? (item.ready ? timestamp() : undefined),
+        ...(gatewayEnabled() && prior?.notified && { notified: true }),
         claim: prior?.claim,
         result: prior?.result ?? (handled && !prior?.claim ? { ...handled, outcome: 'completed' } : undefined),
       });
     }
+    if (gatewayEnabled()) reconcileConsumption();
     if (!wake) return;
     if (current.mail?.messageId) {
-      Object.assign(wake, { status: 'delivered', messageId: current.mail.messageId, deliveredAt: wake.deliveredAt ?? timestamp(), reason: undefined });
+      Object.assign(wake, { status: 'delivered', messageId: current.mail.messageId, deliveredAt: (gatewayEnabled() && current.mail.deliveredAt) || wake.deliveredAt || timestamp(), reason: undefined });
       if (current.mail.observed) wake.observedAt ??= timestamp();
     }
-    const taken = wake.itemIds.every(id => {
-      const item = items.get(id);
-      return item?.claim || item?.result || item?.invalid;
-    });
-    if (wake.status === 'delivered' && wake.observedAt && current.session?.state === 'idle' && taken) {
+    const allTaken = wake.itemIds.every(taken);
+    if (gatewayEnabled()) {
+      if (current.mail?.missing && wake.status === 'uncertain') wake.status = 'deferred';
+      const consumed = current.mail?.status === 'settled' || wake.status === 'settled' || allTaken;
+      const replaced = current.mail?.status === 'superseded' || wake.status === 'superseded';
+      const expired = current.mail?.status === 'claim-overdue' || wake.status === 'claim-overdue' ||
+        (wake.status === 'delivered' && wake.deliveredAt && Date.parse(timestamp()) - Date.parse(wake.deliveredAt) >=
+          (current.mail?.claimTimeoutMs ?? wake.claimTimeoutMs ?? 300_000));
+      if (consumed || replaced || expired) {
+        releaseWake(wake, consumed ? 'settled' : replaced ? 'superseded' : 'claim-overdue');
+        return;
+      }
+      // Keep the original uncertain key for gateway reconciliation. A different
+      // item can have its own request without replaying the original send.
+      if (wake.status === 'uncertain' || current.mail?.status === 'uncertain') {
+        const outstanding = wake.itemIds;
+        if ([...items.values()].some(item => ready(item) && !item.notified && !outstanding.includes(item.id))) {
+          releaseWake(wake, 'uncertain');
+          return;
+        }
+      }
+    }
+    if (wake.status === 'delivered' && wake.observedAt && current.session?.state === 'idle' && allTaken) {
       Object.assign(wake, { status: 'settled', settledAt: timestamp() });
       wake = undefined;
     } else if (wake.status === 'deferred' && !wake.itemIds.some(id => ready(items.get(id)))) {
@@ -135,16 +181,17 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
   async function dispatch() {
     if (!scope || ended || mode !== 'active' || facts.hold || facts.session?.state !== 'idle' ||
         (wake && wake.status !== 'deferred')) return;
-    const available = [...items.values()].filter(ready);
+    const available = [...items.values()].filter(item => ready(item) && (!gatewayEnabled() || !item.notified));
     if (!available.length) return;
     if (!wake) {
       wake = { id: uuid4(), itemIds: available.map(item => item.id), at: timestamp(), status: 'prepared' };
       wakes.push(wake);
+      if (gatewayEnabled() && wakes.length > 64) wakes.splice(0, wakes.length - 64);
     }
     try {
       const resolution = await write.sendIssueContinuation(scope, wake);
       Object.assign(wake, resolution);
-      if (resolution.status === 'delivered') wake.deliveredAt = timestamp();
+      if (resolution.status === 'delivered') wake.deliveredAt = (gatewayEnabled() && resolution.deliveredAt) || timestamp();
     } catch {
       wake.status = 'uncertain';
     }
@@ -192,6 +239,7 @@ export function issueContinuation(childRunId?: string, startup?: ContinuationSet
       return blocked(facts.hold ?? current?.reason ?? facts.session?.reason ?? '原待办当前不可认领');
     }
     current.claim = { operationKey: 'continuation-' + uuid4(), at: timestamp(), answerSequence: current.evidence.answer?.sequence };
+    if (gatewayEnabled()) reconcileConsumption();
     return { status: 'claimed', claim: current.claim, item: current };
   }));
   setHandler(finishItem, (actor, finish) => exclusive(async () => {

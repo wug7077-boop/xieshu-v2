@@ -25,6 +25,7 @@ import { investigationCards, investigationReferable } from './investigation-even
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess } from './communication-access.mjs';
+import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive } from './communication-drive.mjs';
 
 // 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
@@ -48,6 +49,9 @@ function referenceState(store, repository, reference) {
 
 const actorOf = actor => ({ ...actor });
 function payloadOf(event) {
+  if (event.type === 'claim-overdue') return {alert: event.alert};
+  if (event.type === 'review.reported') return {review: event.review};
+  if (event.type === 'delivery.changed') return {delivery: event.delivery};
   if (event.type === 'draft.submitted') return { draft: event.draft };
   if (event.type === 'message.recorded') return { message: event.message };
   if (event.type === 'input.requested') return { request: event.request };
@@ -119,6 +123,19 @@ export function communicationService(store, { now = () => new Date().toISOString
     if (!thread) throw communicationError(404, 'thread-not-found', '事项尚未绑定任务主会话');
     registered(thread.repository);
     return thread;
+  }
+
+  function permitsControllerRun(threadId, runId) {
+    const thread = threadFor(threadId);
+    if (!thread.issue || typeof runId !== 'string' || !runId) return false;
+    const id = threadId + '-intake';
+    const reservation = store.operation(thread.repository, id);
+    if (reservation?.type !== 'issueTaskIntake' || reservation.workflowId !== id ||
+        !['reserved', 'done'].includes(reservation.state) || reservation.onboardPlan !== store.get(thread.repository).onboardPlan) {
+      return false;
+    }
+    return (reservation.runId ?? thread.continuation?.intakeRunId) === runId &&
+      (!thread.continuation || thread.continuation.intakeRunId === runId);
   }
 
   function bindThread(subject, sessionId) {
@@ -243,6 +260,12 @@ export function communicationService(store, { now = () => new Date().toISOString
     });
   }
 
+  function collectReports(thread, input, activeIds) {
+    return collectIssueWorkerMail(store, thread, input, (delegation, report, mail) => delegation.scope.review
+      ? recordIssueReview(store, thread.threadId, delegation, report, mail, now)
+      : recordWorkerReport(thread.threadId, delegation, report, mail), {run, activeIds});
+  }
+
   function referenceIndex(repository, events) {
     const index = {};
     for (const event of events) {
@@ -261,6 +284,7 @@ export function communicationService(store, { now = () => new Date().toISOString
     observer,
     grant: key => store.communicationGrant(key),
     binding: id => threadFor(id),
+    permitsControllerRun,
     service() {
       return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(),
         repositories: store.projects().filter(project => project.state !== 'removed').map(project => project.profile.repository),
@@ -360,10 +384,13 @@ export function communicationService(store, { now = () => new Date().toISOString
       const thread = threadFor(threadId);
       readAs(thread, actor);
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
+      const alerts = wakeAlertProjections(store, threadId, events);
       // channel 是全局管控（调查审批卡按它启用）；entry 是本事项普通留言和答复的当前入口。
       return { thread: { ...thread, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
         entry: communicationEntry(thread, channel(), events),
-        events: events.map(publicEvent), references: referenceIndex(thread.repository, events),
+        events: events.map(event => event.type === 'claim-overdue'
+          ? {...publicEvent(event), ...alerts.get(event.alert.wakeKey)}
+          : publicEvent(event)), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
         driveState, agentStopped,
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
@@ -462,6 +489,51 @@ export function communicationService(store, { now = () => new Date().toISOString
         reply: answerEvent ? publicEvent(answerEvent) : null };
     },
 
+    async collectWakeReports() {
+      for (const project of store.projects()) {
+        if (project.state === 'removed') continue;
+        for (const thread of store.communicationThreads(project.profile.repository)) {
+          const assignments = reportDelegations(store, thread).filter(item => item.status === 'assigned' && !item.reviewReceipt);
+          if (!assignments.length) continue;
+          const active = new Set(assignments.map(item => item.operationId));
+          for (const event of store.communicationEvents(thread.threadId)) {
+            if (event.report?.state === 'done') active.delete(event.report.delegationId);
+          }
+          if (active.size) await collectReports(thread, {}, active);
+        }
+      }
+    },
+
+    recordWakeOverdue(threadId, {operationKey, deliveredAt, itemIds}) {
+      const thread = threadFor(threadId);
+      const actor = {role: 'control'};
+      const key = 'claim-overdue-' + createHash('sha256').update(operationKey).digest('hex');
+      const alert = {wakeKey: operationKey, deliveredAt, itemIds};
+      return replay(thread, actor, key, 'claim-overdue', alert) ??
+        receipt(append(thread, 'claim-overdue', key, actor, alert, {alert}));
+    },
+
+    recordControllerObservation(threadId, {intakeRunId, operationKey, delivery}, actor) {
+      const thread = threadFor(threadId);
+      if (actor?.role !== 'controller') throw communicationError(403, 'controller-required', '需要本单控制进程身份');
+      validateOperationKey(operationKey);
+      onlyFields(delivery, ['runId', 'state', 'phase', 'pr', 'sha', 'mergeSha', 'ci', 'review'], '交付状态');
+      if (typeof delivery.phase !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(delivery.phase) ||
+          (delivery.state !== undefined && !['active', 'ended'].includes(delivery.state)) ||
+          (delivery.runId !== undefined && (typeof delivery.runId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(delivery.runId))) ||
+          (delivery.pr !== undefined && (!Number.isSafeInteger(delivery.pr) || delivery.pr <= 0)) ||
+          [delivery.sha, delivery.mergeSha].some(sha => sha !== undefined && (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha))) ||
+          (delivery.ci !== undefined && !['passed', 'failed', 'pending', 'stale'].includes(delivery.ci)) ||
+          (delivery.review !== undefined && delivery.review !== 'completed')) throw communicationError(422, 'invalid-delivery', '交付状态格式无效');
+      const sender = {role: 'control'};
+      const content = {intakeRunId, delivery};
+      return store.transaction(() => {
+        if (!permitsControllerRun(threadId, intakeRunId)) throw communicationError(403, 'scope-denied', '交付状态与原登记 Run 不符');
+        return replay(thread, sender, operationKey, 'delivery.changed', content) ??
+          receipt(append(thread, 'delivery.changed', operationKey, sender, content, {delivery}));
+      });
+    },
+
     collectWorkerReports(threadId, input, actor) {
       const thread = threadFor(threadId);
       agentFor(thread, actor);
@@ -473,9 +545,7 @@ export function communicationService(store, { now = () => new Date().toISOString
           store.issueDelegations(threadId).some(record => record.reviewReceipt?.source.messageId === messageId);
         if (existing) return {received: 0, duplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
       }
-      return collectIssueWorkerMail(store, thread, input, (delegation, report, mail) => delegation.scope.review
-        ? recordIssueReview(store, threadId, delegation, report, mail, now)
-        : recordWorkerReport(threadId, delegation, report, mail), {run});
+      return collectReports(thread, input);
     },
 
     workerReports(threadId, delegationId, actor) {
@@ -573,10 +643,6 @@ export function communicationService(store, { now = () => new Date().toISOString
           if (hold) return hold;
         }
         const recorded = append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled });
-        if (thread.issue && actor.role === 'user' && actor.entry === 'workbench') {
-          store.putCommunicationMessageWake({eventId: recorded.eventId, threadId, sequence: recorded.sequence,
-            repository: thread.repository, issue: thread.issue, sessionId: thread.sessionId});
-        }
         return receipt(recorded);
       });
     },

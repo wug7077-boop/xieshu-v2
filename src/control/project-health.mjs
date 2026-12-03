@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { machineCredential } from './communication-access.mjs';
+import { communicationClient } from './communication-http.mjs';
 import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
@@ -145,8 +148,22 @@ async function dependencyCheck(project, request) {
   return item('项目依赖', latest.conclusion === 'success' ? 'pass' : 'failed', '已读取目标分支的依赖检查结果', evidence);
 }
 
+export async function inspectWakeSender(repository, env = process.env) {
+  const credential = env.XIESHU_OPERATOR_CREDENTIAL
+    ? JSON.parse(await readFile(env.XIESHU_OPERATOR_CREDENTIAL, 'utf8'))
+    : machineCredential('operator', undefined, env);
+  if (!credential) return item('4330 唤醒发件身份', 'unknown', '缺少只读巡检所需的操作员凭据');
+  const service = await communicationClient(credential.api, {token: credential.token, timeout: 2000}).service();
+  if (!service.repositories.some(repo => repo.toLowerCase() === repository.toLowerCase())) {
+    return item('4330 唤醒发件身份', 'unknown', '当前凭据未获本仓库授权');
+  }
+  const state = service.senderHealth?.state;
+  return item('4330 唤醒发件身份', ['ready','session-busy','session-unavailable'].includes(state) ? 'pass' : 'unknown',
+    state ?? '网关尚未提供发件健康快照');
+}
+
 export async function projectHealth(project, {request = api, address = process.env.TEMPORAL_ADDRESS,
-  findOrca = sourceRepo, inspectTemporal = temporalCheck} = {}) {
+  findOrca = sourceRepo, inspectTemporal = temporalCheck, inspectSender = inspectWakeSender} = {}) {
   const {profile} = project;
   const checks = await Promise.all([
     check('项目接入', async () => (await inspectWiring(project, request)).report),
@@ -156,6 +173,7 @@ export async function projectHealth(project, {request = api, address = process.e
       return item('Orca', 'pass', '已核对本机 Orca 源仓库及 Git origin', {repositoryId: repo.id, path: repo.path});
 
     }),
+    check('4330 唤醒发件身份', () => inspectSender(profile.repository)).then(report => ({...report, blocking: false})),
     check('Temporal', () => inspectTemporal(address)),
     check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})),
     check('项目依赖', () => dependencyCheck(project, request)).then(report => ({...report, blocking: false})),

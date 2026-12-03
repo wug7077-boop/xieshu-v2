@@ -373,8 +373,10 @@ test('recent candidate failure is visible while incompatible merge configuration
   }
   const inspect = () => projectHealth(registered, {
     request, findOrca: async () => ({}), inspectTemporal: async () => ({name: 'Temporal', status: 'pass'}),
+    inspectSender: async () => ({name: '4330 唤醒发件身份', status: 'unknown', detail: 'sender-unavailable'}),
   });
   const healthy = await inspect();
+  assert.equal(healthy.checks.find(check => check.name === '4330 唤醒发件身份').blocking, false);
   assert.equal(healthy.checks.find(check => check.name === '项目 CI').status, 'failed');
   assert.equal(healthy.checks.some(isReadinessBlocker), false);
   const pull = await f.request(profile.repository, 'pulls/4');
