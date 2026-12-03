@@ -209,14 +209,14 @@ test('default injection previews, applies and reads back all layers idempotently
 
 const promptEventKey = 'user_prompt_submit';
 
-async function codexPromptApproval(file, groupIndex = 0, event = 'UserPromptSubmit') {
+async function codexPromptApproval(file, groupIndex = 0, event = 'UserPromptSubmit', handlerIndex = 0) {
   const {hooks} = JSON.parse(await readFile(file, 'utf8'));
-  const {command, timeout, type} = hooks[event][groupIndex].hooks[0];
+  const {command, timeout, type} = hooks[event][groupIndex].hooks[handlerIndex];
   const eventKey = event === 'Stop' ? 'stop' : promptEventKey;
   const fingerprint = createHash('sha256').update(JSON.stringify({
     event_name: eventKey, hooks: [{async: false, command, timeout, type}],
   })).digest('hex');
-  return `[hooks.state."${file}:${eventKey}:${groupIndex}:0"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
+  return `[hooks.state."${file}:${eventKey}:${groupIndex}:${handlerIndex}"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
 }
 
 test('injection reports repository Hook trust independently of the user Hook and the install plan', async t => {
@@ -676,6 +676,38 @@ test('a missing user-level Codex definition also reports unknown runtime state',
   assert.equal(result.status, 'missing');
   assert.equal(result.configurationStatus, 'missing');
   assert.equal(result.runtimeStatus, 'unknown');
+});
+
+test('standalone communication installation preserves approvals from the configured Codex home', async t => {
+  const f = await fixture(t);
+  const codexHome = path.join(f.directory, 'codex-home');
+  await mkdir(codexHome);
+  const projectCli = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+  const install = () => exec(process.execPath, [projectCli, 'communication', 'install-hooks', f.target], {
+    cwd: f.directory, env: {...f.env, CODEX_HOME: codexHome},
+  });
+  await install();
+  const file = path.join(f.target, '.codex/hooks.json');
+  const config = JSON.parse(await readFile(file, 'utf8'));
+  const group = config.hooks.Stop[0];
+  const owned = group.hooks[0];
+  const handler = {type: 'command', command: 'echo external-hook', timeout: 600};
+  group.hooks = [owned, {...owned}, handler];
+  const previous = JSON.stringify(config);
+  await writeFile(file, previous);
+  const trustFile = path.join(codexHome, 'config.toml');
+  const approval = await codexPromptApproval(file, 0, 'Stop', 2);
+  await writeFile(trustFile, approval);
+  assert.equal(codexHookTrust(readCodexHookTrust(trustFile), {
+    filename: file, event: 'Stop', group, handler, groupIndex: 0, handlerIndex: 2,
+  }), 'trusted');
+
+  const installed = JSON.parse((await install()).stdout);
+  const stop = installed.find(report => report.agents.codex?.event === 'Stop').agents.codex;
+  assert.equal(stop.change, 'none');
+  assert.match(stop.positionBlocker, /授权位置/);
+  assert.equal(await readFile(file, 'utf8'), previous);
+  assert.equal(await readFile(trustFile, 'utf8'), approval);
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {
