@@ -1,0 +1,1288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢 V2 平台架构蓝图 v7（红队收敛务实版）：单一 4330 控制守护进程、4328 无状态代理、零框架纯 ESM 薄内核、具名业务容器与 CandidateGateProvider 门禁管线、护栏两级拆面、WAL 双库与 7 张瘦身切片。">
+<title>协枢 V2 平台架构蓝图 (v7) · 红队收敛务实版</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #f6f8f6);
+  color: var(--foreground, #162a2e);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.app {
+  --surface: var(--card, #ffffff);
+  --surface-alt: var(--muted, #eef3f1);
+  --ink: var(--foreground, #162a2e);
+  --ink-muted: var(--muted-foreground, #52656a);
+  --line: var(--border, #d2ddd9);
+  --brand: var(--chart-2, #0f766e);
+  --brand-soft: color-mix(in srgb, var(--brand) 11%, transparent);
+  --blue: var(--chart-1, #2563eb);
+  --blue-soft: color-mix(in srgb, var(--blue) 11%, transparent);
+  --amber: var(--chart-3, #d97706);
+  --amber-soft: color-mix(in srgb, var(--amber) 13%, transparent);
+  --violet: var(--chart-4, #7c3aed);
+  --violet-soft: color-mix(in srgb, var(--violet) 11%, transparent);
+  --danger: var(--destructive, #dc2626);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ok: #15803d;
+  --ok-soft: color-mix(in srgb, #16a34a 12%, transparent);
+  --r-sm: calc(var(--radius, 10px) - 4px);
+  --r-md: var(--radius, 10px);
+  max-width: 1260px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, p, pre, ul { margin: 0; }
+code, pre { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
+code { font-size: 0.86em; padding: 1px 5px; border-radius: 4px; background: var(--surface-alt); }
+
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.kicker { font-size: 11.5px; font-weight: 700; color: var(--brand); letter-spacing: 0.04em; margin-bottom: 3px; }
+.hero h1 { font-size: clamp(19px, 2.3vw, 24px); line-height: 1.25; }
+.hero p { margin-top: 4px; font-size: 12.4px; color: var(--ink-muted); max-width: 820px; }
+
+.tabs {
+  margin-top: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.tab-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.8px;
+  font-weight: 650;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.tab-btn:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.tab-btn[aria-selected="true"] { background: var(--primary, #0f766e); color: var(--primary-foreground, #fff); }
+.tab-btn:focus-visible, .pill-btn:focus-visible, .sim-btn:focus-visible, .slice-card:focus-visible, .port-toggle:focus-visible, .node:focus-visible, .topo-node:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+.hidden { display: none; }
+
+.pill { font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--surface-alt); color: var(--brand); white-space: nowrap; }
+.p-blue { background: var(--blue-soft); color: var(--blue); }
+.p-ok { background: var(--ok-soft); color: var(--ok); }
+.p-amber { background: var(--amber-soft); color: var(--amber); }
+.p-violet { background: var(--violet-soft); color: var(--violet); }
+.p-danger { background: var(--danger-soft); color: var(--danger); }
+
+.panel-card { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px; margin-bottom: 9px; }
+.panel-head h2 { font-size: 14.5px; }
+.tier-desc { font-size: 11.5px; color: var(--ink-muted); }
+
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill-btn {
+  appearance: none; border: 1px solid var(--line); background: var(--background, #f6f8f6);
+  color: var(--ink); font: inherit; font-size: 11.8px; font-weight: 650;
+  padding: 5px 10px; border-radius: 999px; cursor: pointer;
+}
+.pill-btn:hover { background: var(--accent, #e7efec); }
+.pill-btn[aria-pressed="true"] { background: var(--brand); color: #fff; border-color: var(--brand); }
+
+/* PROCESS & 5-LAYER ARCHITECTURE */
+.proc-frame {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 2px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.proc-frame.pf-ui { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 4%, var(--surface)); }
+.proc-frame.pf-daemon { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 3.5%, var(--surface)); }
+.proc-frame.pf-nondsh { border-style: dashed; border-color: var(--danger); background: color-mix(in srgb, var(--danger) 3.5%, var(--surface)); }
+.proc-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 6px 12px; margin-bottom: 8px;
+}
+.proc-head strong { font-size: 13px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.stack { display: grid; gap: 8px; }
+.tier { border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--surface); padding: 9px 11px; }
+.tier.t-ch { border-left: 4px solid var(--blue); }
+.tier.t-bus { border-left: 4px solid var(--brand); }
+.tier.t-biz { border-left: 4px solid var(--amber); }
+.tier.t-res { border-left: 4px solid var(--violet); }
+.tier.t-base { border-left: 4px solid var(--ink-muted); }
+.tier-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 5px 12px; margin-bottom: 7px; }
+.tier-title { font-size: 12.8px; font-weight: 750; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.tier-tag { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+.t-ch .tier-tag { background: var(--blue-soft); color: var(--blue); }
+.t-bus .tier-tag { background: var(--brand-soft); color: var(--brand); }
+.t-biz .tier-tag { background: var(--amber-soft); color: var(--amber); }
+.t-res .tier-tag { background: var(--violet-soft); color: var(--violet); }
+.t-base .tier-tag { background: var(--surface-alt); color: var(--ink-muted); }
+.boxes { display: grid; gap: 7px; }
+.boxes.c5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.boxes.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.boxes.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.boxes.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.node {
+  border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--surface);
+  padding: 7px 9px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.node:hover { background: var(--accent, rgba(15, 118, 110, 0.06)); }
+.node[aria-selected="true"] { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 1px var(--brand); }
+.node.future { border-style: dashed; }
+.node.nondsh { border-style: dashed; border-color: color-mix(in srgb, var(--danger) 55%, var(--line)); }
+.node-top { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.node strong { font-size: 11.8px; line-height: 1.28; }
+.node span { font-size: 10.4px; color: var(--ink-muted); line-height: 1.35; }
+.arrow-row { text-align: center; font-size: 11px; font-weight: 650; color: var(--ink-muted); margin: 4px 0; }
+.arrow-row i { font-style: normal; padding: 2px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+
+.inspector { margin-top: 12px; border: 1.5px solid var(--brand); border-radius: var(--r-md); background: var(--surface); padding: 13px 15px; }
+.ins-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.ins-head h2 { font-size: 14.5px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ins-grid { margin-top: 10px; display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 11px; }
+.code-card { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 9px 11px; overflow-x: auto; }
+.code-card h3, .meta-card h3 { font-size: 11px; font-weight: 700; color: var(--ink-muted); margin-bottom: 5px; }
+.code-card pre { font-size: 11.2px; line-height: 1.46; white-space: pre; }
+.meta-stack { display: grid; gap: 7px; }
+.meta-card { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 8px 10px; }
+.meta-card.m-ref { border-left: 3.5px solid var(--violet); }
+.meta-card.m-do { border-left: 3.5px solid var(--ok); }
+.meta-card.m-rule { border-left: 3.5px solid var(--danger); }
+.meta-card p { font-size: 12px; }
+
+/* CARDINALITY CALCULATOR */
+.calc-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 11px; }
+.slider-box { padding: 9px 11px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--background, #f6f8f6); }
+.slider-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 5px; }
+.slider-top label { font-size: 11.5px; font-weight: 700; color: var(--ink); }
+.slider-top b { font-size: 15px; color: var(--brand); }
+.slider-box input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; }
+.slider-sub { font-size: 10.5px; color: var(--ink-muted); margin-top: 2px; }
+.count-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.count-card {
+  border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6);
+  padding: 10px 11px; display: flex; flex-direction: column; gap: 6px;
+}
+.count-card.cc-const { border-top: 4px solid var(--ok); }
+.count-card.cc-res { border-top: 4px solid var(--violet); }
+.count-card.cc-cfg { border-top: 4px solid var(--amber); }
+.count-card.cc-run { border-top: 4px solid var(--blue); }
+.count-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.count-head h3 { font-size: 12.2px; }
+.count-big { font-size: 20px; font-weight: 800; line-height: 1.1; }
+.cc-const .count-big { color: var(--ok); }
+.cc-res .count-big { color: var(--violet); }
+.cc-cfg .count-big { color: var(--amber); }
+.cc-run .count-big { color: var(--blue); }
+.count-list { list-style: none; padding: 0; display: grid; gap: 4px; font-size: 11.4px; }
+.count-list li { display: flex; justify-content: space-between; gap: 6px; padding-top: 4px; border-top: 1px dashed var(--line); }
+.count-list b { font-family: var(--font-mono, ui-monospace, monospace); }
+.count-takeaway {
+  margin-top: 10px; padding: 9px 12px; border-radius: var(--r-sm);
+  background: var(--ok-soft); border-left: 3.5px solid var(--ok); font-size: 12px;
+}
+
+/* TOPOLOGY SVG */
+.topo-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 11.5px; color: var(--ink-muted); margin: 8px 0 10px; padding: 7px 10px; border-radius: var(--r-sm); background: var(--surface-alt); }
+.lg-item { display: inline-flex; align-items: center; gap: 6px; }
+.lg-line { width: 22px; height: 0; border-top: 2.2px solid var(--ink-muted); display: inline-block; }
+.lg-own { border-color: #d97706; }
+.lg-ref { border-color: #7c3aed; border-top-style: dashed; }
+.lg-contract { border-color: #2563eb; border-top-style: dotted; }
+.lg-event { border-color: #0f766e; }
+.lg-copy { border-color: #15803d; border-top-style: dashed; }
+.topo-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f9fbfa); }
+.topo-svg { width: 100%; min-width: 980px; height: auto; display: block; }
+.t-zone { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.t-zone-label { fill: var(--ink-muted); font-size: 11px; font-weight: 700; }
+.topo-edge { fill: none; stroke-width: 1.8; transition: opacity 0.16s, stroke-width 0.16s; }
+.topo-edge.dim { opacity: 0.14; }
+.topo-edge.hi { stroke-width: 2.8; opacity: 1; }
+.e-own { stroke: #d97706; }
+.e-ref { stroke: #7c3aed; stroke-dasharray: 6 3; }
+.e-contract { stroke: #2563eb; stroke-dasharray: 2.5 3; }
+.e-event { stroke: #0f766e; }
+.e-copy { stroke: #15803d; stroke-dasharray: 5 3; }
+.edge-lbl-bg { fill: var(--surface); stroke: var(--line); stroke-width: 0.9; }
+.edge-lbl-txt { fill: var(--ink); font-size: 9.7px; font-weight: 650; }
+.edge-lbl-grp.dim { opacity: 0.12; }
+.topo-node { cursor: pointer; transition: opacity 0.16s; }
+.topo-node.dim { opacity: 0.24; }
+.topo-node rect { stroke-width: 1.7; rx: 8; }
+.topo-node.sel rect { stroke-width: 3; }
+.tn-project rect { fill: color-mix(in srgb, #d97706 10%, var(--surface)); stroke: #d97706; }
+.tn-container rect { fill: color-mix(in srgb, #ea580c 12%, var(--surface)); stroke: #ea580c; }
+.tn-flow rect { fill: color-mix(in srgb, #15803d 11%, var(--surface)); stroke: #15803d; }
+.tn-resource rect { fill: color-mix(in srgb, #7c3aed 11%, var(--surface)); stroke: #7c3aed; }
+.tn-contract rect { fill: color-mix(in srgb, #2563eb 11%, var(--surface)); stroke: #2563eb; }
+.tn-bus rect { fill: color-mix(in srgb, #0f766e 12%, var(--surface)); stroke: #0f766e; }
+.tn-nondsh rect { fill: color-mix(in srgb, #dc2626 9%, var(--surface)); stroke: #dc2626; stroke-dasharray: 5 3; }
+.tn-title { fill: var(--ink); font-size: 11.8px; font-weight: 700; }
+.tn-sub { fill: var(--ink-muted); font-size: 9.8px; }
+.tn-tag { fill: var(--ink-muted); font-size: 9.2px; font-weight: 700; }
+.topo-detail { margin-top: 11px; border: 1.5px solid var(--brand); border-radius: var(--r-md); background: var(--surface); padding: 12px 14px; }
+.td-grid { margin-top: 9px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.td-col { padding: 8px 10px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--background, #f6f8f6); }
+.td-col h4 { font-size: 11px; font-weight: 700; color: var(--ink-muted); margin-bottom: 5px; }
+.td-col ul { padding-left: 16px; display: grid; gap: 4px; font-size: 11.8px; }
+.td-col p { font-size: 12px; }
+
+/* SANDBOX & PACKAGES */
+.composer-grid { margin-top: 11px; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px; }
+.port-list { display: grid; gap: 7px; }
+.port-toggle {
+  width: 100%; border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6);
+  padding: 8px 10px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; align-items: start;
+}
+.port-toggle[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); }
+.port-toggle.err { border-color: var(--danger); background: var(--danger-soft); }
+.port-chk { width: 17px; height: 17px; margin-top: 2px; border-radius: 4px; border: 1.5px solid var(--line); display: grid; place-items: center; font-size: 11px; font-weight: 800; background: var(--surface); }
+.port-toggle[aria-pressed="true"] .port-chk { background: var(--brand); border-color: var(--brand); color: #fff; }
+.port-body { display: grid; gap: 3px; }
+.port-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.port-top strong { font-size: 12.2px; }
+.port-io { font-size: 11px; color: var(--ink-muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.port-err { font-size: 11px; color: var(--danger); font-weight: 650; }
+.verdict-box { padding: 10px 12px; border-radius: var(--r-sm); border: 1.5px solid var(--ok); background: var(--ok-soft); font-size: 12px; }
+.verdict-box.v-bad { border-color: var(--danger); background: var(--danger-soft); }
+.verdict-box ul { margin-top: 5px; padding-left: 18px; display: grid; gap: 3px; }
+.plan-pre {
+  margin-top: 9px; padding: 9px 11px; border-radius: var(--r-sm); border: 1px solid var(--line);
+  background: var(--background, #f6f8f6); font-size: 11px; line-height: 1.45; overflow-x: auto; max-height: 290px;
+}
+.guard-sim { margin-top: 11px; padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--background, #f6f8f6); }
+.sim-btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0; }
+.sim-btn {
+  appearance: none; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: inherit; font-size: 11.4px; font-weight: 650; padding: 5px 9px; border-radius: var(--r-sm); cursor: pointer;
+}
+.sim-btn[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
+.guard-result { padding: 8px 10px; border-radius: var(--r-sm); font-size: 12px; border-left: 3.5px solid var(--line); background: var(--surface); }
+.guard-result.r-409 { border-left-color: var(--danger); background: var(--danger-soft); }
+.guard-result.r-ok { border-left-color: var(--ok); background: var(--ok-soft); }
+.guard-result.r-tomb { border-left-color: var(--amber); background: var(--amber-soft); }
+
+.profile-banner {
+  padding: 9px 12px; border-radius: var(--r-sm); background: var(--brand-soft); border-left: 3.5px solid var(--brand);
+  font-size: 12px; margin-bottom: 10px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px;
+}
+.pkg-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.pkg-card {
+  border: 1.5px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px;
+  background: var(--background, #f6f8f6); display: flex; flex-direction: column; gap: 6px;
+}
+.pkg-card.st-active { border-color: var(--ok); background: var(--ok-soft); }
+.pkg-card.st-mock { border-color: var(--violet); background: var(--violet-soft); }
+.pkg-card.st-lib { border-color: var(--blue); background: var(--blue-soft); }
+.pkg-card.st-nondsh { border-style: dashed; border-color: var(--danger); background: var(--danger-soft); }
+.pkg-card.st-off { opacity: 0.45; }
+.pkg-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.pkg-top strong { font-size: 12.2px; }
+.pkg-desc { font-size: 11px; color: var(--ink-muted); }
+.subpath-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.sp { font-size: 10px; font-family: var(--font-mono, ui-monospace, monospace); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); }
+.sp.sp-on { border-color: var(--ok); color: var(--ok); font-weight: 700; }
+.sp.sp-mock { border-color: var(--violet); color: var(--violet); font-weight: 700; }
+.sp.sp-off { opacity: 0.45; text-decoration: line-through; }
+
+/* TABLES & ROADMAP */
+.data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.data-table th, .data-table td { border-bottom: 1px solid var(--line); padding: 7px 9px; text-align: left; vertical-align: top; }
+.data-table th { font-size: 11px; color: var(--ink-muted); background: var(--surface-alt); }
+.dual-db { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.db-card { padding: 9px 11px; border-radius: var(--r-sm); border: 1.5px solid var(--line); background: var(--background, #f6f8f6); font-size: 12px; }
+.db-card.db-main { border-left: 4px solid var(--brand); }
+.db-card.db-claims { border-left: 4px solid var(--violet); }
+.batch-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.batch-col { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 10px 11px; display: flex; flex-direction: column; gap: 7px; }
+.batch-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.batch-head strong { font-size: 12.8px; }
+.slice-card {
+  width: 100%; border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6);
+  padding: 8px 9px; text-align: left; font: inherit; color: inherit; cursor: pointer; display: grid; gap: 3px;
+}
+.slice-card:hover { background: var(--accent, rgba(15, 118, 110, 0.06)); }
+.slice-card[aria-selected="true"] { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 1px var(--brand); }
+.slice-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.slice-top strong { font-size: 12px; }
+.slice-card span { font-size: 11px; color: var(--ink-muted); }
+.q-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.q-card { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 9px 10px; border-left: 3.5px solid var(--amber); font-size: 11.8px; }
+.q-card.done { border-left-color: var(--ok); background: var(--ok-soft); }
+.q-card strong { display: block; font-size: 12px; margin-bottom: 4px; }
+
+@media (max-width: 1000px) {
+  .calc-controls, .count-grid, .boxes.c5, .boxes.c4, .pkg-grid, .td-grid, .batch-grid, .q-grid, .dual-db { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ins-grid, .composer-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .calc-controls, .count-grid, .boxes.c5, .boxes.c4, .boxes.c3, .boxes.c2, .pkg-grid, .td-grid, .batch-grid, .q-grid, .dual-db { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="hero">
+    <div>
+      <div class="kicker">XIESHU V2 · 平台架构演进蓝图 v7 · 红队收敛务实版 · D1–D11 已拍板 · 仅余 Q3</div>
+      <h1>单一控制守护进程 · 零框架薄内核 · 具名业务容器与门禁管线</h1>
+      <p>吸收 6 项红队复审修正：确立 <strong>4330 唯一常驻控制守护进程</strong>、<strong>4328 无状态代理</strong>、<strong>零框架纯 ESM 内核</strong>、<strong>专有写-核对引擎核 + CandidateGateProvider 管线</strong>、<strong>护栏安装面/策略面拆级</strong>、<strong>两阶段 draining Fail-Closed 守卫</strong>、<strong>WAL 禁异步持锁 + 显式双库</strong>、以及<strong>保留既有 14 前端包 + 外部渠道风险分级</strong>。</p>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="架构视图切换">
+    <button type="button" class="tab-btn" role="tab" data-tab="arch" aria-selected="true">① 五层与进程拓扑 ★</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="counts" aria-selected="false">② 实例数量与内存推演</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="topo" aria-selected="false">③ 实体关系拓扑图</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="sandbox" aria-selected="false">④ 红队收敛与门禁沙盘</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="pkgs" aria-selected="false">⑤ 包边界与 4 种运行态</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="data" aria-selected="false">⑥ 22 表·WAL双库·C0-C4</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="roadmap" aria-selected="false">⑦ 7 瘦身切片与 Q3</button>
+  </nav>
+
+  <!-- TAB 1: 5-LAYER + PROCESS BOUNDARIES -->
+  <div id="tab-arch" class="tab-panel">
+    <div class="proc-frame pf-ui">
+      <div class="proc-head">
+        <strong><span>进程 A · 4328 工作台（无状态 UI / BFF 壳）</span><span class="pill p-blue">保留既有 14 个前端 packages/*</span><span class="pill p-danger">严禁直开写 SQLite</span></strong>
+        <span class="tier-desc">只做四 Tab 插件管理 UI、任务对话、真实交付与回环 HTTP/SSE 代理，彻底守住浏览器信任边界</span>
+      </div>
+      <div class="boxes c4" id="g-ui"></div>
+    </div>
+
+    <div class="arrow-row"><i>↕ 本机回环 HTTP / SSE（127.0.0.1:4330 · CommandEnvelope / BusEvent · 逐步取代 project-console spawn 子进程）</i></div>
+
+    <div class="proc-frame pf-daemon">
+      <div class="proc-head">
+        <strong><span>进程 B · 4330 唯一常驻控制守护进程（xieshu-daemon）</span><span class="pill p-ok">唯一跑薄 Cordis 装配壳</span><span class="pill p-ok">registry.sqlite 主写入者</span></strong>
+        <span class="tier-desc">统一持有插件注册表、事件协作总线、具名业务容器策略与 L1 共享资源池，消灭跨进程内存漂移</span>
+      </div>
+      <div class="stack">
+        <section class="tier t-bus">
+          <div class="tier-head">
+            <div class="tier-title"><span class="tier-tag">L3 + 外部 L4</span><span>Autoloop 事件协作总线 & 外部渠道分级鉴权</span></div>
+            <span class="tier-desc">泛化 subjectId · 渠道风险分级白名单 · 乐观锁先到先得（定案 Q2）· #203 wake_outbox</span>
+          </div>
+          <div class="boxes c5" id="g-bus"></div>
+        </section>
+
+        <section class="tier t-biz">
+          <div class="tier-head">
+            <div class="tier-title"><span class="tier-tag">L2 业务容器与策略面</span><span>具名业务容器（1 项目 : N 容器 · 策略私有强隔离）</span></div>
+            <span class="tier-desc">放弃通用 DAG 解释器 → 具名引擎模板 + 容器私有策略/门禁配置 + 只读 Preset 拷贝 + 开工冻结快照</span>
+          </div>
+          <div class="boxes c5" id="g-biz"></div>
+        </section>
+
+        <section class="tier t-res">
+          <div class="tier-head">
+            <div class="tier-title"><span class="tier-tag">L1 资源池与安装面</span><span>全局共享物理资源池 + 护栏物理安装面（仓级 / 用户级）</span></div>
+            <span class="tier-desc">资源按 draining→Fail-Closed 保护；Git Hook/Agent Hook 物理安装归 L1，不随单容器误卸</span>
+          </div>
+          <div class="boxes c5" id="g-res"></div>
+        </section>
+
+        <section class="tier t-base">
+          <div class="tier-head">
+            <div class="tier-title"><span class="tier-tag">L0 微内核底座</span><span>零框架纯 ESM 核心工厂 + 4330 薄 Cordis 壳</span></div>
+            <span class="tier-desc">纯同步 WAL StoreKernel（禁 transactionAsync）· 两阶段 Fail-Closed 守卫 · C0–C4 门禁</span>
+          </div>
+          <div class="boxes c4" id="g-base"></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="arrow-row"><i>↕ 零框架纯 ESM 直调（离线） / 显式双库意图-核对（源仓 writer-claims.sqlite） / Temporal gRPC</i></div>
+
+    <div class="proc-frame pf-nondsh">
+      <div class="proc-head">
+        <strong><span>非 DSH 独立执行面（严格不进 Cordis / DSH 宿主）</span><span class="pill p-danger">❌ 不做 DSH 插件</span></strong>
+        <span class="tier-desc">守住离线极速单测、~20ms Hook 延迟红线与 Temporal V8 确定性重放沙箱</span>
+      </div>
+      <div class="boxes c3" id="g-nondsh"></div>
+    </div>
+
+    <section class="inspector" id="arch-inspector"></section>
+  </div>
+
+  <!-- TAB 2: INSTANCE COUNTS & MEMORY -->
+  <div id="tab-counts" class="tab-panel hidden">
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>容器 / 插件 / 进程实例数量与内存推演器</h2>
+        <span class="tier-desc">直观区分「4330 常数 Fiber」「L1 共享池与安装面」「L2 容器静态配置行」与「运行时动态进程/锁」</span>
+      </div>
+      <div class="calc-controls">
+        <div class="slider-box">
+          <div class="slider-top"><label for="sl-p">受管项目数 (P)</label><b id="val-p">3</b></div>
+          <input type="range" id="sl-p" min="1" max="20" value="3">
+          <div class="slider-sub">例如 xieshu-v2、dsh-tunnel-view 等</div>
+        </div>
+        <div class="slider-box">
+          <div class="slider-top"><label for="sl-c">每项目具名容器数 (C)</label><b id="val-c">3</b></div>
+          <input type="range" id="sl-c" min="1" max="5" value="3">
+          <div class="slider-sub">单 PR / 只读验收 / 双切片 / 文档治理</div>
+        </div>
+        <div class="slider-box">
+          <div class="slider-top"><label for="sl-t">并发在途任务数 (T)</label><b id="val-t">4</b></div>
+          <input type="range" id="sl-t" min="0" max="20" value="4">
+          <div class="slider-sub">正在执行的工单/治理 Temporal Run</div>
+        </div>
+        <div class="slider-box">
+          <div class="slider-top"><label for="sl-e">已装外部渠道包 (E)</label><b id="val-e">1</b></div>
+          <input type="range" id="sl-e" min="0" max="4" value="1">
+          <div class="slider-sub">除内置 4328/CLI/Hook 外的 IM/Webhook</div>
+        </div>
+      </div>
+      <div class="count-grid" id="count-grid"></div>
+      <div class="count-takeaway" id="count-takeaway"></div>
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>全实体基数与载体对照表（含 L1 安装面 vs L2 策略快照、显式双库）</h2>
+        <span class="tier-desc">建 100 个容器只多 100 条 SQLite 行；真正的内存大头是现行 1 Issue = 1 Temporal Worker 进程</span>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>实体类别</th><th>物理载体与所在进程</th><th>数量基数公式</th><th>生命周期与扩缩说明</th></tr></thead>
+        <tbody>
+          <tr><td><strong>4330 薄 Cordis Fiber</strong></td><td>仅 4330 守护进程内存单例（CLI/试验零加载）</td><td><code>O(1)</code>（核心 ~10 + E）</td><td>固定常数，不随项目/容器数增长；4328 另持独立前端页面路由</td></tr>
+          <tr><td><strong>L1 共享物理资源实例</strong></td><td><code>registry.sqlite</code>（<code>resource_instances</code>）</td><td><code>P</code> 个仓库 + 4 个共用引擎/宿主机</td><td>按 <code>draining → Fail-Closed → tombstone</code> 删前保护</td></tr>
+          <tr><td><strong>L1 护栏物理安装面</strong></td><td>各源仓 <code>.git/xieshu-v2/git-hooks/</code> + 用户级 1 套 <code>~/.local/bin/xieshu-hook</code></td><td><strong>仓库钩子 = P（每仓 1 套）</strong>；用户级 = 1</td><td>归属 L1 安装面按引用计数装卸，绝不随单个容器装卸误伤同仓兄弟容器</td></tr>
+          <tr><td><strong>受管项目（Project）</strong></td><td><code>registry.sqlite</code>（<code>projects</code>）</td><td><code>P</code></td><td>1 项目 : N 具名业务容器</td></tr>
+          <tr><td><strong>L2 具名业务容器实例</strong></td><td><code>registry.sqlite</code>（<code>business_containers</code>）</td><td><code>P × C</code>（每容器独立 <code>revision</code>）</td><td>纯静态配置行，增删零额外进程；删前走两阶段 <code>draining → tombstone</code></td></tr>
+          <tr><td><strong>L2 容器私有策略配置</strong></td><td><code>registry.sqlite</code>（<code>container_policy_configs</code>）</td><td><code>1 : 1</code> 隶属容器（私有行）</td><td>可从只读 <code>flow_presets</code> 一次性拷贝，改 A 绝零波及 B</td></tr>
+          <tr><td><strong>冻结策略快照</strong></td><td>Temporal Workflow 历史 + 源仓 <code>writer_bindings</code></td><td>随每次开工产生 1 份（活跃 = <code>T</code>）</td><td>开工冻结供 <code>ManagedPrDeliveryWorkflow</code> 重放 + 20ms Hook 直接只读</td></tr>
+          <tr><td><strong>源仓排他写权锁</strong></td><td>各源仓独立 <code>writer-claims.sqlite</code>（物理跨库）</td><td>活跃 <code>≤ T</code>（单树单写者）</td><td>与 <code>registry.sqlite</code> 显式双库，靠「意图先行 + 幂等回读」协调</td></tr>
+          <tr><td><strong>OS 常驻与工单进程</strong></td><td>4328 + 4330 + gov-worker + T 个 systemd 进程</td><td><code>3 + T</code>（每工单 Worker ~150 MB）</td><td>远期高并发可演进为按仓/全局共享常驻 Worker 池，将内存压回 <code>O(1)</code></td></tr>
+          <tr><td><strong>~20ms 短命 Hook</strong></td><td>Claude/Codex/AGY 触发瞬态 Node 进程</td><td>按工具调用瞬生瞬灭（常驻 0）</td><td>直引零依赖 <code>contracts</code> + WAL 只读，不加载 DSH/Cordis</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TAB 3: TOPOLOGY SVG -->
+  <div id="tab-topo" class="tab-panel hidden">
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>实体直接关系拓扑图（点击节点高亮出入边 · 已同步红队 6 项修正）</h2>
+        <div class="pill-row" id="topo-filters"></div>
+      </div>
+      <div class="topo-legend">
+        <span class="lg-item"><span class="lg-line lg-own"></span>所有权 / 私有策略持有（强隔离）</span>
+        <span class="lg-item"><span class="lg-line lg-ref"></span>L1 共享引用 / 跨库意图核对</span>
+        <span class="lg-item"><span class="lg-line lg-contract"></span>零依赖契约导入 / 静态门禁</span>
+        <span class="lg-item"><span class="lg-line lg-event"></span>回环 HTTP/SSE / 分级总线 / 唤醒</span>
+        <span class="lg-item"><span class="lg-line lg-copy"></span>只读 Preset 拷贝 / 开工冻结快照</span>
+      </div>
+      <div class="topo-wrap">
+        <svg id="topo-svg" class="topo-svg" viewBox="0 0 1120 620" role="img" aria-label="协枢 V2 红队收敛版实体直接关系拓扑图"></svg>
+      </div>
+      <div class="topo-detail" id="topo-detail"></div>
+    </div>
+  </div>
+
+  <!-- TAB 4: RED-TEAM DIFF & GATE SANDBOX -->
+  <div id="tab-sandbox" class="tab-panel hidden">
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>红队复审 6 项关键修正对照（v6 → v7）</h2>
+        <span class="tier-desc">每项均来自源码实测（auto-workflow 1004 行 / project-store 缺 WAL / Hook 100ms 超时 / 14 稳定前端包）</span>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>红队发现的问题</th><th>v6 原方案</th><th>v7 收敛修正（已全量同步文档与切片）</th></tr></thead>
+        <tbody>
+          <tr><td><strong>1. 通用 DAG 解释器风险</strong></td><td>造 <code>CompiledPlan Runner</code> 拆散 <code>autoSinglePr</code></td><td><strong>保留专有强一致写-核对引擎核</strong>（<code>ManagedPrDeliveryWorkflow</code>）+ 声明式 <code>CandidateGateProvider</code> 管线（定案 Q4）</td></tr>
+          <tr><td><strong>2. 多进程与 SQLite 锁雷</strong></td><td>多宿主各装 Cordis；未禁 <code>transactionAsync</code> / 未开 WAL</td><td><strong>4330 为唯一控制守护进程</strong>；4328 保持纯无状态代理；<strong>禁 <code>transactionAsync</code> + 开 WAL + 显式双库边界</strong></td></tr>
+          <tr><td><strong>3. 离线 CLI 背框架包袱</strong></td><td>离线 CLI/试验无头启动 Cordis 加载 <code>kernel</code></td><td>核心实现为<strong>零框架纯 ESM 工厂（显式 DI）</strong>，CLI/16 场景直接裸调；Cordis 仅作 4330 薄壳</td></tr>
+          <tr><td><strong>4. 护栏作用域错配</strong></td><td>Git Hook/PreTool/Stop 全部归 L2 容器私有</td><td><strong>拆两级</strong>：物理安装面归 L1（仓级/用户级防互踩），策略面归 L2（开工快照进 <code>writer_bindings</code> 供 20ms Hook 直读）</td></tr>
+          <tr><td><strong>5. 删资源 TOCTOU 竞态</strong></td><td>先查引用后删（409 守卫）</td><td><strong>两阶段 <code>active → draining → Fail-Closed 零在途核验 → tombstone</code></strong>，Temporal 不可达一律拒绝删除</td></tr>
+          <tr><td><strong>6. 包返工与外部端安全</strong></td><td>Workflow 放进 <code>contracts</code>；14 前端包合 5 包；Q2 未决</td><td>独立保留 <code>src/engine/</code> 与<strong>既有 14 前端包</strong>；<strong>外部渠道风险分级白名单 + 乐观锁先到先得</strong>（定案 Q2）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>具名容器策略与 CandidateGateProvider 门禁沙盘</h2>
+        <div class="pill-row" id="preset-pills"></div>
+      </div>
+      <div class="composer-grid">
+        <div>
+          <h3 style="font-size:12.5px;margin-bottom:7px;">可插拔按 SHA 门禁管线（CandidateGateProvider）与护栏策略面</h3>
+          <div class="port-list" id="gate-list"></div>
+        </div>
+        <div>
+          <div class="verdict-box" id="verdict-box"></div>
+          <pre class="plan-pre" id="snapshot-pre"></pre>
+        </div>
+      </div>
+
+      <div class="guard-sim">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;">
+          <strong style="font-size:12.5px;">高危边界交互演练：Fail-Closed 删前守卫 · 同仓护栏防误卸 · 多端分级与乐观锁</strong>
+          <span class="tier-desc">点击任一场景查看确定性拦截或收敛回执</span>
+        </div>
+        <div class="sim-btns" id="guard-actions"></div>
+        <div class="guard-result" id="guard-result"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 5: PRAGMATIC PACKAGES & 4 RUNTIMES -->
+  <div id="tab-pkgs" class="tab-panel hidden">
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>务实包边界 × 4 种运行形态（不强合 14 前端包 · 不污染 contracts）</h2>
+        <div class="pill-row" id="profile-pills"></div>
+      </div>
+      <div class="profile-banner" id="profile-banner"></div>
+      <div class="pkg-grid" id="pkg-grid"></div>
+      <div class="code-card" style="margin-top:10px;">
+        <h3 id="profile-code-title">装配示意</h3>
+        <pre id="profile-code"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 6: 22 TABLES, WAL DUAL-DB & C0-C4 -->
+  <div id="tab-data" class="tab-panel hidden">
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>显式双 SQLite 库边界 & WAL 并发加固铁律</h2>
+        <span class="tier-desc">不假装跨库单事务；封杀 transactionAsync 保护 100ms stop-guard / 200ms pretool-guard</span>
+      </div>
+      <div class="dual-db">
+        <div class="db-card db-main">
+          <strong>库 1：控制树 <code>registry.sqlite</code>（22 既有表 + 规划表）</strong>
+          <p style="margin-top:4px;color:var(--ink-muted);">由 4330 唯一控制守护进程作为主写入者；启用 <code>PRAGMA journal_mode = WAL; synchronous = NORMAL;</code>；<code>StoreKernel.withTx()</code> 强制纯同步（传 async 回调直接报错）；新增表强制带 <code>revision</code> 乐观锁。</p>
+        </div>
+        <div class="db-card db-claims">
+          <strong>库 2：各目标源仓 <code>&lt;git-common-dir&gt;/xieshu-v2/writer-claims.sqlite</code></strong>
+          <p style="margin-top:4px;color:var(--ink-muted);">刻意驻留源仓公共目录以跨控制树互斥。与 <code>registry.sqlite</code> <strong>物理跨库，不假装同库事务</strong>，沿用「意图先行 → 写源仓 → 幂等回读核对」；开工时把容器护栏策略写入 <code>writer_bindings</code>，供 20ms Hook 直接只读。</p>
+        </div>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>归属层 / 域</th><th>既有表（共 22 张 · 原位零破坏兼容）</th><th>新增规划表（均带 revision）</th></tr></thead>
+        <tbody>
+          <tr><td><strong>L0 微内核底座</strong></td><td><code>flow_plugins</code>、<code>worktree_bindings</code></td><td><code>plugin_registry_meta</code>、<code>lifecycle_tombstones</code></td></tr>
+          <tr><td><strong>L1 共享资源池 & 安装面</strong></td><td><code>projects</code>、<code>plans</code>、<code>operations</code>、<code>worktree_names</code></td><td><code>resource_instances</code>（带 <code>status: active|draining|tombstone</code>）</td></tr>
+          <tr><td><strong>L2 具名业务容器插件</strong></td><td>—</td><td><code>business_containers</code>、<code>container_policy_configs</code>、<code>flow_presets</code></td></tr>
+          <tr><td><strong>L2 澄清/准入/委托/观察</strong></td><td><code>clarification_*</code>（3）、<code>investigation_decisions</code>、<code>issue_approval*</code>（2）、<code>issue_delegations</code>、<code>issue_candidate_rounds</code>、<code>issue_continuation_attempts</code>、<code>issue_observer_*</code>（2）</td><td>—（策略私有存于 <code>container_policy_configs</code>）</td></tr>
+          <tr><td><strong>L3 事件协作总线</strong></td><td><code>communication_grants</code>、<code>communication_threads</code>、<code>communication_events</code>、<code>thread_drive_snapshots</code>、<code>communication_message_wakes</code></td><td><code>wake_outbox</code>（<code>#203</code>）、可选 <code>channel_outbox</code>（<code>Q3</code>）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>C0–C4 五层默认拒绝静态架构门禁（合入 npm run check:architecture）</h2>
+        <span class="tier-desc">新增源码未登记层级直接拦截；重点新增 4328 禁直开写库与 contracts 禁引 Temporal 两条红线</span>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>层级</th><th>覆盖范围</th><th>允许导入</th><th>硬性禁令</th></tr></thead>
+        <tbody>
+          <tr><td><span class="pill p-blue">C0 纯领域</span></td><td><code>@xieshu-v2/contracts</code> 纯规则与状态机</td><td>仅 C0</td><td>严禁 Node I/O、SQLite、Temporal、Cordis</td></tr>
+          <tr><td><span class="pill p-blue">C1 公开契约</span></td><td><code>*-contract.mjs/ts</code></td><td>C0–C1</td><td>严禁引入具体插件实现或 <code>@temporalio/workflow</code></td></tr>
+          <tr><td><span class="pill p-ok">C2 微内核与总线底座</span></td><td><code>StoreKernel</code>、注册表、守卫、总线内核、工作台壳</td><td>C0–C2</td><td>严禁反向导入具体 C3 插件</td></tr>
+          <tr><td><span class="pill p-amber">C3 独立插件与引擎</span></td><td>L1 资源、L2 容器与策略、L4 渠道、独立 <code>src/engine/</code></td><td>C0–C2 + 本模块私有</td><td><strong>严禁 C3 横向穿透互引；4328 前端包严禁直开 SQLite 或导入写控制实现</strong></td></tr>
+          <tr><td><span class="pill p-violet">C4 组合与进程入口</span></td><td><code>bin/*</code>、4330 守护进程装配、DSH profiles</td><td>C0–C4</td><td>任何下层禁止反向导入 C4</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TAB 7: 7 SLIM SLICES & ONLY Q3 -->
+  <div id="tab-roadmap" class="tab-panel hidden">
+    <section class="batch-grid" id="batch-grid"></section>
+    <section class="inspector" id="slice-detail"></section>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2>决策收敛状态（Q1 / Q2 / Q4 已全部定案，仅余 Q3）</h2>
+        <span class="tier-desc">批 1（切片 01–03）与 #203 完全解耦，可立即并行开工</span>
+      </div>
+      <div class="q-grid">
+        <div class="q-card done"><strong>✅ Q1 已定案（D10）</strong>零框架纯 ESM 内核 + 后端新拆 <code>contracts/kernel/runtime</code>；独立保留 <code>src/engine/</code> 与既有 14 前端 <code>packages/*</code>。</div>
+        <div class="q-card done"><strong>✅ Q2 已定案（D11）</strong>外部渠道实施风险分级白名单；已授权多端按 <code>(decisionId, expectedVersion, operationKey)</code> 乐观锁先到先得幂等收敛。</div>
+        <div class="q-card"><strong>🟡 Q3 待确认（切片 04 前）</strong>面向人类多端（Web SSE / 飞书卡片）的出站推送，复用 <code>wake_outbox</code> 还是单建 <code>channel_outbox</code>？（建议单建以隔离 Agent 唤醒 SLA）</div>
+        <div class="q-card done"><strong>✅ Q4 已定案（D8）</strong>放弃通用 DAG <code>compiledPlanRunner</code>；老 <code>autoSinglePr</code> 冻结重放至排空，新容器走 <code>ManagedPrDeliveryWorkflow</code> 核 + <code>CandidateGateProvider</code> 管线。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+let selectedArchId = "daemon-bus";
+let simP = 3, simC = 3, simT = 4, simE = 1;
+let topoFilter = "all", selectedTopoId = "daemon";
+let activePresetId = "managed-pr", selectedGates = new Set(["sensitive-path", "base-drift-precheck", "issue-review"]);
+let selectedGuardAction = "drain-unreachable";
+let activeProfileId = "daemon-4330";
+let selectedSliceId = "01";
+
+const ARCH_NODES = [
+  // Process A: 4328 UI
+  { id:"ui-plugins", grp:"ui", title:"四 Tab 插件管理页", pill:"既有 flow-plugins 升级", sub:"拓扑 / 架构 / 配置 / 诊断与隔离冒烟",
+    code:`// 进程 A · packages/flow-plugins (保留原 bundle)\nGET  /api/daemon/plugins/:id/details  -> 代理 4330\nPOST /api/daemon/plugins/:id/config   -> 经 4330 校验落库`,
+    ref:"红队收敛 D3 & D10：保留既有 14 个前端 packages/*，在 flow-plugins 内渐进收口四 Tab 管理视图，零无效合包返工。",
+    doText:"统一纳管 L1 共享资源池、L2 具名容器与策略插件、L4 外部渠道的拓扑/配置/探活与隔离冒烟。",
+    rule:"4328 严禁直开写 SQLite、严禁导入控制面写实现，全部经本机回环 HTTP/SSE 代理到 4330。" },
+  { id:"ui-comm", grp:"ui", title:"任务对话与审批卡", pill:"packages/communication", sub:"SSE 增量渲染 + 同源代理",
+    code:`// 4328 仅作为 L4 web-4328 无状态代理端\nPOST /xieshu/communication/api/actions\n// 注入 web-4328 通道身份，乐观锁与业务落盘全在 4330`,
+    ref:"沿用现有 packages/communication 同源代理隔离，与未来 CLI/飞书共享同一事件序列与卡片协议。",
+    doText:"呈现泛化 subjectId 事件流、驱动态投影、claim-overdue 告警卡与交互操作按钮。",
+    rule:"前端零业务状态判定，绝不自行计算推进态或绕过 4330 写表。" },
+  { id:"ui-obs", grp:"ui", title:"交付·试验·CI·治理页", pill:"其余既有前端 bundles", sub:"按需装卸，零强合返工",
+    code:`// 保留 14 个稳定独立前端 bundle\nexperiment-workbench / experiment-records / ci-panorama\ndocument-governance / issue-observer / project-admin`,
+    ref:"红队发现：14 个前端包各有清晰的按需装卸边界与测试套件，强行合进单包无架构收益且返工巨大。",
+    doText:"继续支持 --profile 独立或组合装配，只读观测与控制命令逐步统一切到 4330 回环 API。",
+    rule:"严禁跨包导入未在 package.json#exports 公开的私有文件，由 check:architecture 拦截。" },
+  { id:"ui-proxy", grp:"ui", title:"4328 回环 HTTP/SSE 桥", pill:"无状态 BFF 边界", sub:"逐步淘汰 spawn CLI 子进程",
+    code:`// 取代 project-console 频繁 spawn bin/project.mjs\nconst res = await fetch('http://127.0.0.1:4330/v1/...', {\n  headers: { authorization: workbenchToken }\n});`,
+    ref:"红队收敛：消除 4328 多处子进程直开 SQLite 的争用与冷启动抖动，所有控制面读写收口至 4330。",
+    doText:"维护本机回环连接、Origin/Host 防护、SSE 推送转发与 4330 离线友好降级提示。",
+    rule:"浏览器永远无法直连 4330（4330 拒绝带 Origin 请求），仅经 4328 同源代理转发。" },
+
+  // Process B: 4330 Daemon - L3 + External L4
+  { id:"ext-channel", grp:"bus", title:"外部渠道包 (飞书/Slack)", pill:"风险分级白名单", sub:"独立扩展包 · 默认 L1 权限", future:true,
+    code:`interface ChannelAdapter {\n  channelId: 'im-feishu';\n  maxRiskLevel: 'L1-collaborate'; // 禁止直触 L3 PR 合并\n  authenticate(req): Promise<VerifiedOperatorActor>;\n}`,
+    ref:"红队定案 Q2（D11）：外部 IM 不可与本机控制端平权，必须显式做渠道风险分级 + 外部用户签名映射。",
+    doText:"订阅 L3 总线卡片/告警事件并推送到 IM，将卡片回执转为标准 CommandEnvelope 写入总线。",
+    rule:"低权限渠道请求高危动作（宿主实跑/E定稿/PR合并）一律 HTTP 403 拦截。" },
+  { id:"daemon-bus", grp:"bus", title:"泛化事件日志 & 乐观锁", pill:"L3 总线核心", sub:"subjectId + 先到先得幂等",
+    code:`// 替代二元 workbench-control 开关\nstoreKernel.withTx(tx => {\n  assertOptimisticLock(tx, decisionId, expectedVersion);\n  appendEvent(tx, subjectId, operationKey, event);\n}); // 后到端收到确定性 already-resolved`,
+    ref:"红队定案 Q2：三端共存时二元开关必失效，升级为已授权多端并行 + 乐观锁先到先得幂等收敛。",
+    doText:"按 subjectId 维护单调事件序列与全局 (subjectId, operationKey) 幂等去重。",
+    rule:"总线内核不认识任何具体业务，禁止 import 澄清/调查/交付实现。" },
+  { id:"daemon-card", grp:"bus", title:"CardActionProvider", pill:"纯同步同事务", sub:"审批/选双/重推各归其主",
+    code:`interface CardActionProvider {\n  cardKind: string; riskLevel: ActionRiskLevel;\n  handleAction(tx: StoreTx, cmd): CardActionResult;\n}`,
+    ref:"剥离 communication.mjs（36.7 KB）中的业务胶水，同时保持事件与 wake_outbox 单事务原子落盘。",
+    doText:"将卡片点击路由给所属 L2 模块在纯同步 tx 内落盘业务决定并产出标准追加事件。",
+    rule:"handleAction 严禁 async/await 或外部网络调用，杜绝持 SQLite 写锁阻塞 Hook。" },
+  { id:"daemon-drive", grp:"bus", title:"DriveSignalProvider", pill:"纯信号聚合", sub:"终结 main-agent-drive 硬编码",
+    code:`// 确定性优先级合并（纯函数）\nTERMINAL > paused > pending(RUNNABLE) > humanWaits > externalWaits > idle`,
+    ref:"消灭 main-agent-drive.mjs 中硬编码的 5 类业务待办判定，新容器只需注册自己的信号提供者。",
+    doText:"聚合多模块待办/等待信号，统一供给 4328 头部展示、Stop 自检与唤醒触发。",
+    rule:"驱动聚合函数归属 C0 零 I/O 纯领域层。" },
+  { id:"daemon-wake", grp:"bus", title:"wake_outbox 唤醒调度", pill:"衔接 #203", sub:"单发件终端 + claim-overdue",
+    code:`// 4330 持有唯一 Orca 发件终端句柄\n// 6 类休眠事件合批唤醒；300s 未认领转 claim-overdue\n// Q3 待确认：人类多端推送是否单设 channel_outbox`,
+    ref:"无缝承接 #203 统一唤醒网关，消灭 systemd 工单进程裸发 no_active_sender_terminal 与单 wake 锁死。",
+    doText:"事务发件箱、同线程合批去重、先验终端存活、认领超时告警与显式 re-nudge。",
+    rule:"不自动无限循环重发唤醒，不与人类端低优先级推送互相阻塞。" },
+
+  // Process B: L2 Named Business Containers
+  { id:"cnt-pr", grp:"biz", title:"受管代码交付容器", pill:"主力容器 · 原 A–Q", sub:"私有审查/白名单 + 门禁管线",
+    code:`engineKind: 'managed-pr-delivery'\n// 私有配置存于 container_policy_configs\n// 开工冻结 ContainerPolicySnapshot + 写入 writer_bindings`,
+    ref:"红队定案 D8/Q4：保留专有强一致写-核对引擎核，把按 SHA 卡点收口到 CandidateGateProvider 管线。",
+    doText:"承载单 PR 研发交付全流程（澄清、定稿、实施、前置门禁、CI、批准、合并前重测、合并）。",
+    rule:"每项目独立容器实例，修改项目 B 的策略零波及项目 A；在途 Run 沿冻结快照安全重放。" },
+  { id:"cnt-ro", grp:"biz", title:"只读验收容器", pill:"具名轻容器", sub:"无需 PR/合并引擎",
+    code:`engineKind: 'read-only-acceptance'\nwriterBindingPolicy: { role: 'readonly', gitHooksEnforced: false }`,
+    ref:"一项目可同时拥有多条具名容器实例，不再与单 PR 流程强绑。",
+    doText:"承载无提交只读验收与结构化验收结论回读，终态写标准 BusEvent。",
+    rule:"不受理代码写派工，不触发 PR 发布链路。" },
+  { id:"cnt-slice", grp:"biz", title:"双切片 / 文档治理容器", pill:"具名轻容器", sub:"复用底座，独立简洁 Workflow",
+    code:`engineKind: 'parallel-slices' | 'document-governance'\n// 各自私有路径策略快照进源仓 writer_bindings`,
+    ref:"已验收的两条垂直业务线直接收编为具名容器类型，无需硬塞入通用图编排器。",
+    doText:"多切片并行收集与整合发布；文档治理迁移计划派发与本地候选复查。",
+    rule:"同仓删除文档治理容器绝不误卸同仓的 L1 共享 Git Hook 安装面。" },
+  { id:"cnt-preset", grp:"biz", title:"只读预设模板 (Preset)", pill:"拷贝初始化", sub:"零跨容器耦合边",
+    code:`// 新建容器策略时从只读模板一次性拷贝\nflow_presets['preset:claude-opus'] --copy--> container_policy_configs`,
+    ref:"D4 收敛：保留模板复用便利，但运行期 0 隐式联动，杜绝手滑改模板伤及核心生产仓。",
+    doText:"提供标准化审查、敏感路径、门禁组合预设模板。",
+    rule:"模板只读拷贝，容器保存后脱离模板独立演进 revision。" },
+  { id:"cnt-policy", grp:"biz", title:"护栏 L2 策略面下发", pill:"快照进 writer_bindings", sub:"解决 20ms Hook 归属识别",
+    code:`// 开工登记 writer-claims.sqlite 时同步写入\nwriter_bindings.policy = snapshot.writerBindingPolicy\n// 20ms Hook 零查表直接按当前工作树绑定判定`,
+    ref:"红队发现 3 修复：将护栏拆为 L1 安装面（仓/用户级）+ L2 策略面（快照进 writer_bindings）。",
+    doText:"让同仓不同容器（单 PR 严格白名单 vs 文档治理）精确执行各自的路径与提交护栏。",
+    rule:"容器策略变更不影响已开工在途工作树的绑定快照。" },
+
+  // Process B: L1 Shared Resources & Install Surface
+  { id:"res-repo", grp:"res", title:"Git 仓库资源池", pill:"L1 全局共享", sub:"清单摘要 / 分支基准",
+    code:`resourceKind: 'git-repo' // 每个受管仓库 1 实例\nstatus: 'active' | 'draining' | 'tombstone'`,
+    ref:"L1 物理资源全局池化，供同仓多容器按 resourceInstanceId 引用。",
+    doText:"统一维护源仓路径、Git 公共目录指纹、默认分支与接入状态。",
+    rule:"删除必须经过 draining + Fail-Closed 零在途核验。" },
+  { id:"res-orca", grp:"res", title:"Orca 与 writer-claims", pill:"L1 全局共享", sub:"跨库意图-核对协议",
+    code:`resourceKind: 'orca-workspace'\n// 排他写权独立驻留 <git-common-dir>/xieshu-v2/writer-claims.sqlite\n// 离线 16 场景直接裸传 mock-orca-lab 工厂`,
+    ref:"显式守护双 SQLite 库物理边界，不把源仓排他锁合并进控制树 registry.sqlite。",
+    doText:"管理工作树、结构化会话、邮箱回读、模型目录与源仓排他写权。",
+    rule:"绝不假装 registry.sqlite 与 writer-claims.sqlite 可同库原子事务。" },
+  { id:"res-temporal", grp:"res", title:"Temporal 引擎资源", pill:"L1 全局共享", sub:"7233 地址与健康探活",
+    code:`resourceKind: 'temporal'\n// 删前守卫查在途 Run：Temporal 不可达 => Fail-Closed 409！`,
+    ref:"红队修复 4：明确 Temporal 离线时删前守卫 Fail-Closed 拒绝物理删除，防止盲删。",
+    doText:"提供共享 Temporal 客户端解析、队列路由与在途 Run 权威只读查询。",
+    rule:"不可达时只允许维持 draining，绝不放行物理删除。" },
+  { id:"res-gh", grp:"res", title:"GitHub 托管端资源", pill:"L1 全局共享", sub:"gh 传输 / PR / Actions",
+    code:`resourceKind: 'github-host'\n// 离线试验通过纯 ESM 显式 DI 替换 stand-in`,
+    ref:"统一封装托管端原语与健康探活，远期平滑扩展 GitLab 等新托管端。",
+    doText:"提供只读 PR/ref/CI 回读与不可重试受控推送/合并适配器。",
+    rule:"写操作禁用自动重试，回执不明沿原操作键只读核对。" },
+  { id:"res-install", grp:"res", title:"护栏 L1 物理安装面", pill:"仓级 / 用户级", sub:"Git Hook & Agent 注入",
+    code:`// 每个源仓物理仅 1 套 git-hooks/；用户级仅 1 套 ~/.local/bin/xieshu-hook\n// 按项目开关与引用计数装卸，绝不随单容器启停卸载`,
+    ref:"红队修复 3：把 Git 钩子和用户级 Claude/Codex/AGY 注入从 L2 剥离回 L1 安装面。",
+    doText:"统一管理项目级 Git 钩子、用户级四类 Hook 与 Codex 授权诊断。",
+    rule:"仅引用归零且经显式计划确认（planId）才允许卸载共享底座。" },
+
+  // Process B: L0 Microkernel
+  { id:"base-store", grp:"base", title:"StoreKernel (WAL 同步)", pill:"禁 transactionAsync", sub:"22 表分仓 + revision 409",
+    code:`// PRAGMA journal_mode = WAL; synchronous = NORMAL;\nstoreKernel.withTx(tx => {\n  // 严禁 async 回调！避免阻塞 100ms stop-guard / 200ms pretool-guard\n});`,
+    ref:"红队实测发现：当前全仓缺 WAL 且存在持写锁 await 的 transactionAsync，已列为切片 01 头号修复项。",
+    doText:"拆分 project-store.mjs 22 表所有权，提供纯同步原子事务与行级 revision 乐观锁。",
+    rule:"检测到 async 函数传入 withTx 直接抛错拦截。" },
+  { id:"base-drain", grp:"base", title:"两阶段 Fail-Closed 守卫", pill:"draining→tombstone", sub:"彻底消灭 TOCTOU 竞态",
+    code:`1. tx: status = 'draining' (立刻拦新开工/新绑定)\n2. async: 核对引用 + Temporal 零在途 + 零 writer-claims (不可达=>409)\n3. tombstone(generation) 幂等清理至物理删除`,
+    ref:"红队修复 4：比单步先查后删多一层原子 draining 屏障，消除异步查 Temporal 期间的并发开工窗口。",
+    doText:"统一保护 L1 共享资源池与 L2 业务容器的安全删除与崩溃续清。",
+    rule:"Temporal 不可达或停用方仍有残留引用时，一律 Fail-Closed 返回 409。" },
+  { id:"base-esm", grp:"base", title:"零框架纯 ESM 工厂核", pill:"六边形薄壳原则", sub:"4330 才套 30 行 Cordis 壳",
+    code:`// packages/kernel 内部先导出纯函数 createKernel({ db, resources })\n// 仅在 4330 守护进程套薄 Cordis apply(ctx, cfg) 装配壳`,
+    ref:"红队修复 7：避免离线 CLI 和 16 场景试验背上 Cordis 异步 dispose 负担。",
+    doText:"让所有 L0/L1/L2 核心服务可被原生 Node.js ESM 与单测直接实例化调用。",
+    rule:"核心业务逻辑严禁 import cordis 或 dsh-base。" },
+  { id:"base-c04", grp:"base", title:"C0–C4 默认拒绝门禁", pill:"check:architecture", sub:"阻断越界与 4328 写库",
+    code:`// 新增静态红线：\n// 1. C3 严禁横向互引；未登记层级文件默认拒绝\n// 2. @xieshu-v2/contracts 严禁导入 @temporalio/workflow\n// 3. 4328 前端包严禁直开 SQLite 或导入控制面写实现`,
+    ref:"升级 .dependency-cruiser.cjs，把架构约定变成 PR 必过硬门禁。",
+    doText:"在 CI 与本地单测中自动阻断边界腐化。",
+    rule:"门禁规则必须配有反例单测验证确实能拦住违规导入。" },
+
+  // Non-DSH Execution Surfaces
+  { id:"nondsh-engine", grp:"nondsh", title:"独立 src/engine/ V8 沙箱", pill:"❌非DSH · 独立出 contracts", sub:"ManagedPrDelivery 核 + 门禁管线", nondsh:true,
+    code:`// 留在独立 src/engine/，绝不塞进 @xieshu-v2/contracts！\n// 保留 5 处 maximumAttempts:1 写-核对状态机 + 6 外部 Handler\n// 按 SHA 卡点统一调 CandidateGateProvider 管线（清零 26 patched）`,
+    ref:"红队修复 1 & 5：不造通用 DAG 解释器、不把 Workflow 污染进 contracts；老 autoSinglePr 冻结重放兼容。",
+    doText:"执行单写者长程工作流状态机、不可重试写入与回执不明对账。",
+    rule:"严禁依赖 DSH/Cordis，保持 100% Temporal V8 确定性重放。" },
+  { id:"nondsh-hook", grp:"nondsh", title:"~20ms Hook & Git 钩子执行面", pill:"❌非DSH · P95<200ms", sub:"直读 writer_bindings + 零依赖 contracts", nondsh:true,
+    code:`// bin/pretool-guard-hook.mjs & stop-guard-hook.mjs & git pre-commit\n// 只导入零依赖 @xieshu-v2/contracts + 只读 WAL writer-claims.sqlite`,
+    ref:"遵守 DSH 边界与性能红线：管理/诊断进插件，毫秒级拦截执行面保持原生轻脚本。",
+    doText:"在每次工具调用、回合结束与 git commit/push 前毫秒级执行确定性护栏。",
+    rule:"绝不拉起 Cordis/DSH 宿主，只读查询受 WAL 保护零锁超时。" },
+  { id:"nondsh-cli", grp:"nondsh", title:"离线 CLI & 16 场景试验", pill:"❌非DSH · 零框架裸调", sub:"npm run task / experiment", nondsh:true,
+    code:`// bin/experiment.mjs & bin/run-task.mjs\nconst kernel = createKernel({ store, resources: mockResources });\n// 不依赖 4328/4330，零 Cordis 生命周期开销`,
+    ref:"红队修复 7：回归最干净的原生 ESM 显式依赖注入，单测极速且无框架资源泄漏。",
+    doText:"在无 4328/4330 环境下独立执行真实交付与 16 场景迭代试验。",
+    rule:"生产路径缺失 4330 时按 #203 明确报错/置 deferred，绝不静默回退直发 orca.send。" }
+];
+
+const TOPO_FILTERS = [
+  { id:"all", label:"全部关系 (18)" },
+  { id:"own", label:"所有权与私有策略" },
+  { id:"ref", label:"L1 共享与双库核对" },
+  { id:"event", label:"HTTP/SSE 与分级总线" },
+  { id:"contract", label:"零依赖契约与门禁" }
+];
+
+const TOPO_NODES = [
+  { id:"ui4328", x:30, y:44, w:210, h:68, cls:"tn-bus", tag:"进程 A · 4328 无状态壳", title:"4328 工作台 (14 既有包)", sub:"纯 UI/BFF · 禁直开写 SQLite", code:"packages/* (保留原 14 包)",
+    role:"面向浏览器的无状态 DSH UI 与四 Tab 插件管理页，统一经本机回环 HTTP/SSE 代理到 4330，不再直开写 SQLite 或频繁 spawn CLI。" },
+  { id:"extch", x:285, y:44, w:195, h:68, cls:"tn-bus", tag:"L4 外部渠道扩展包", title:"飞书 / Slack / Webhook", sub:"风险分级白名单 (默认 L1)", code:"channel-feishu 等独立包",
+    role:"按风险等级接入 L3 总线，外部用户须签名映射到受托操作人，高危写操作（PR 合并/宿主实跑）默认 403 拒绝或需二次确认。" },
+  { id:"daemon", x:530, y:44, w:255, h:68, cls:"tn-bus", tag:"进程 B · 唯一常驻控制守护", title:"4330 xieshu-daemon / L3 总线", sub:"唯一薄 Cordis 壳 · 乐观锁 · wake_outbox", code:"@xieshu-v2/runtime/event-bus",
+    role:"唯一跑薄 Cordis 装配壳的常驻守护进程，收口泛化 subjectId 事件日志、乐观锁先到先得、CardAction/DriveSignal 与 #203 统一唤醒。" },
+  { id:"hook", x:845, y:44, w:245, h:68, cls:"tn-nondsh", tag:"❌非DSH · ~20ms 轻脚本", title:"Agent Hook & Git 钩子执行面", sub:"直读 writer_bindings + contracts", code:"bin/*-hook.mjs + pre-commit",
+    role:"毫秒级确定性拦截执行面（stop 100ms / pretool 200ms），不加载 DSH/Cordis，直接读取开工快照写入源仓的 writer_bindings 策略。" },
+
+  { id:"project", x:30, y:180, w:185, h:68, cls:"tn-project", tag:"归属根 · 1 : N", title:"受管项目 (仓库)", sub:"拥有多具名容器 + 1 套安装面", code:"projects 表",
+    role:"每个受管仓库可并行挂载多条具名业务容器工作流，并拥有仓级 L1 护栏物理安装面（仅 1 套 Git Hook）。" },
+  { id:"container", x:255, y:180, w:225, h:68, cls:"tn-container", tag:"L2 具名业务容器实例", title:"受管交付 / 验收 / 治理容器", sub:"私有策略 · 独立 revision · 墓碑", code:"@xieshu-v2/runtime/business-container",
+    role:"收编现行 A–Q 为主力容器，并列只读验收、双切片、文档治理；私有持有本容器门禁与护栏策略，删前走 draining→Fail-Closed→tombstone。" },
+  { id:"policy", x:520, y:180, w:220, h:68, cls:"tn-flow", tag:"L2 容器私有策略面", title:"私有门禁 & 护栏策略配置", sub:"强隔离 · 改 B 零波及 A", code:"container_policy_configs",
+    role:"存放审查模型、CandidateGateProvider 参数与路径白名单；开工瞬间冻结为快照并同步下发至源仓 writer_bindings。" },
+  { id:"preset", x:785, y:180, w:155, h:68, cls:"tn-flow", tag:"只读模板", title:"只读 Preset 预设", sub:"新建时一次性拷贝", code:"flow_presets",
+    role:"流程插件提供的只读参考配置模板，仅在创建容器策略时拷贝一次，运行期与容器零耦合。" },
+  { id:"gates", x:965, y:180, w:125, h:68, cls:"tn-flow", tag:"SPI-7 管线", title:"CandidateGates", sub:"4 态按 SHA 卡点", code:"CandidateGateProvider",
+    role:"把敏感路径、主线前移预检、独立审查及未来安全扫描收口为声明式按 SHA 门禁管线，消除 Workflow 补丁膨胀。" },
+
+  { id:"engine", x:30, y:336, w:235, h:68, cls:"tn-nondsh", tag:"❌非DSH · 独立 V8 沙箱", title:"src/engine/ 写-核对引擎核", sub:"ManagedPrDelivery 核(非DAG解释器)", code:"src/engine/ (独立出 contracts)",
+    role:"保留专有单写者 + 5 处 maximumAttempts:1 写-核对状态机与外部 Handler，消费冻结快照与 CandidateGateProvider；老 autoSinglePr 冻结重放。" },
+  { id:"contracts", x:305, y:336, w:215, h:68, cls:"tn-contract", tag:"❌非DSH · 零依赖普通库", title:"@xieshu-v2/contracts", sub:"C0 纯领域 + C1 契约 (不含Workflow)", code:"零依赖纯 ESM 库",
+    role:"全仓共享的最小契约与纯领域函数库，严禁引入 @temporalio/workflow、SQLite 或 Cordis，保障 Hook/CLI/前端安全直引。" },
+  { id:"l1res", x:565, y:336, w:245, h:68, cls:"tn-resource", tag:"L1 全局共享池 & 安装面", title:"5 类资源池 + 护栏物理安装面", sub:"零框架 ESM · draining Fail-Closed", code:"@xieshu-v2/kernel/resources/*",
+    role:"托管仓库/Orca/Temporal/GitHub/仓储共享实例与源仓 Git Hook/用户级 Hook 物理安装面；离线试验通过纯 ESM DI 直换 Mock。" },
+  { id:"claimsdb", x:855, y:336, w:235, h:68, cls:"tn-resource", tag:"库 2 · 源仓物理跨库", title:"源仓 writer-claims.sqlite", sub:"writer_bindings 快照 · 单树写权", code:"<git-common-dir>/xieshu-v2/",
+    role:"驻留目标源仓公共目录的独立 SQLite 库，持有跨控制树排他写权与开工写入的容器护栏策略快照；与 registry.sqlite 显式双库协调。" },
+
+  { id:"kernel", x:30, y:510, w:340, h:68, cls:"tn-contract", tag:"L0 纯 ESM 内核 · 库 1", title:"StoreKernel (WAL 纯同步) & DrainGuard", sub:"registry.sqlite · 禁 transactionAsync · revision 409", code:"@xieshu-v2/kernel/{store,registry}",
+    role:"拆分 22 表上帝对象，强制纯同步事务 + WAL 模式 + 两阶段 draining Fail-Closed 删前守卫，CLI/试验可零框架直接裸调。" },
+  { id:"offline", x:420, y:510, w:290, h:68, cls:"tn-nondsh", tag:"❌非DSH · 零框架裸调", title:"离线 CLI & 16 场景试验", sub:"npm run task / experiment (零 Cordis)", code:"bin/experiment.mjs · bin/run-task.mjs",
+    role:"直接实例化纯 ESM 内核工厂并注入 Mock L1 资源，不启动 4328/4330 也不加载 Cordis，保持单测极速稳定。" },
+  { id:"c04", x:760, y:510, w:330, h:68, cls:"tn-contract", tag:"静态架构门禁", title:"C0–C4 默认拒绝依赖门禁", sub:"禁 C3 横向穿透 · 禁 4328 写库 · 禁 contracts 引 Temporal", code:".dependency-cruiser.cjs",
+    role:"把多进程信任隔离、纯库零污染和模块纵向分层沉淀为 PR 必过自动检查。" }
+];
+
+const TOPO_EDGES = [
+  { from:"ui4328", to:"daemon", kind:"event", lbl:"回环 HTTP/SSE 代理", d:"M240 78 L530 78", lx:385, ly:67 },
+  { from:"extch", to:"daemon", kind:"event", lbl:"分级鉴权+乐观锁", d:"M480 95 L530 95", lx:505, ly:108 },
+  { from:"daemon", to:"container", kind:"event", lbl:"驱动容器/卡片路由", d:"M580 112 C540 148 430 148 390 180", lx:486, ly:145 },
+  { from:"project", to:"container", kind:"own", lbl:"拥有多具名容器(1:N)", d:"M215 214 L255 214", lx:235, ly:201 },
+  { from:"container", to:"policy", kind:"own", lbl:"私有策略持有(强隔离)", d:"M480 214 L520 214", lx:500, ly:201 },
+  { from:"preset", to:"policy", kind:"copy", lbl:"一次性拷贝", d:"M785 214 L740 214", lx:762, ly:201 },
+  { from:"policy", to:"gates", kind:"own", lbl:"配置门禁参数", d:"M740 232 C840 250 915 245 965 230", lx:860, ly:247 },
+  { from:"policy", to:"engine", kind:"copy", lbl:"开工冻结策略快照", d:"M560 248 C480 292 260 288 180 336", lx:362, ly:294 },
+  { from:"gates", to:"engine", kind:"contract", lbl:"按SHA 4态门禁回调", d:"M1025 248 C980 294 310 298 220 336", lx:665, ly:292 },
+  { from:"container", to:"l1res", kind:"ref", lbl:"引用 L1 (draining保护)", d:"M370 248 C420 302 585 302 640 336", lx:510, ly:308 },
+  { from:"project", to:"l1res", kind:"ref", lbl:"仓级 L1 护栏安装面", d:"M130 248 C150 315 550 315 610 336", lx:305, ly:316 },
+  { from:"policy", to:"claimsdb", kind:"copy", lbl:"开工下发 writer_bindings", d:"M665 248 C740 296 875 296 935 336", lx:818, ly:298 },
+  { from:"hook", to:"claimsdb", kind:"ref", lbl:"20ms 只读绑定策略", d:"M972 112 L972 336", lx:1022, ly:265 },
+  { from:"hook", to:"contracts", kind:"contract", lbl:"直引零依赖纯库", d:"M890 112 C820 278 550 288 455 336", lx:710, ly:268 },
+  { from:"l1res", to:"claimsdb", kind:"ref", lbl:"跨库意图-核对(不假单事务)", d:"M810 370 L855 370", lx:832, ly:396 },
+  { from:"daemon", to:"kernel", kind:"contract", lbl:"薄 Cordis 装配 + WAL主写", d:"M600 112 C565 445 270 462 210 510", lx:440, ly:456 },
+  { from:"offline", to:"kernel", kind:"contract", lbl:"零框架纯 ESM 裸调", d:"M420 544 L370 544", lx:395, ly:562 },
+  { from:"c04", to:"contracts", kind:"contract", lbl:"守卫纯库/禁横向/禁4328写", d:"M890 510 C750 450 510 445 430 404", lx:668, ly:460 }
+];
+
+const CONTAINER_PRESETS = [
+  { id:"managed-pr", name:"受管代码交付容器（主力）", engine:"managed-pr-delivery", role:"delivery", pathMode:"strict",
+    required:["sensitive-path"], gates:["sensitive-path","base-drift-precheck","issue-review"],
+    desc:"保留专有写-核对状态机核（推送/建PR/返修/重测/合并），按 SHA 卡点全部由 CandidateGateProvider 管线驱动。" },
+  { id:"readonly", name:"只读验收容器", engine:"read-only-acceptance", role:"readonly", pathMode:"open",
+    required:[], gates:[],
+    desc:"极简独立 Workflow：建树只读核对并回读首条结论消息即结案，不启用 PR 发布与写权提交门禁。" },
+  { id:"slices", name:"双切片并行容器", engine:"parallel-slices", role:"slice", pathMode:"strict",
+    required:["sensitive-path"], gates:["sensitive-path","issue-review"],
+    desc:"并行收集双切片候选并支持分开或整合发布，每个切片子交付复用同一套 CandidateGateProvider 管线。" },
+  { id:"doc-gov", name:"文档治理容器", engine:"document-governance", role:"governance", pathMode:"strict",
+    required:["sensitive-path"], gates:["sensitive-path"],
+    desc:"独立常驻治理队列，策略快照仅放行文档路径并在本地候选复查后结束，同仓与单 PR 容器完全隔离。" }
+];
+
+const GATE_CATALOG = [
+  { id:"sensitive-path", name:"敏感路径 & 严格白名单门禁", stage:"pre-publish", mandatoryForPr:true,
+    io:"输入: CandidateSha + frozenAllowlist → 输出: pass | reject-to-author", desc:"推送前核对净 diff 敏感路径与容器私有严格白名单；受管代码交付容器不可静默移除。" },
+  { id:"base-drift-precheck", name:"主线前移只读预检", stage:"pre-publish", mandatoryForPr:false,
+    io:"输入: CandidateSha + remoteBaseSha → 输出: pass | reject-to-author (sync)", desc:"首审与首推前零写入预检主线快进，提前同步避免浪费审查。" },
+  { id:"issue-review", name:"候选独立审查门禁", stage:"pre-publish", mandatoryForPr:false,
+    io:"输入: CandidateSha + 容器私有 agent/model → 输出: wait | pass | reject-to-author", desc:"按容器私有模型配置派审并按完整 SHA 核收结构化审查结论，替代旧硬编码分支。" },
+  { id:"sec-scan", name:"自定义安全扫描门禁（插件扩展示例）", stage:"pre-merge", mandatoryForPr:false,
+    io:"输入: VerifiedPr + CandidateSha → 输出: wait | reject-to-author | pass", desc:"演示零修改 ManagedPrDeliveryWorkflow 源码即可挂载的第三方按 SHA 门禁插件。" }
+];
+
+const PACKAGES = [
+  { id:"contracts", name:"@xieshu-v2/contracts", kind:"普通 ESM 库 · ❌非DSH", desc:"零外部依赖纯领域与 C1 契约（严禁混入 @temporalio/workflow）", subpaths:["./domain","./spi","./bus-protocol","./gate-contract"] },
+  { id:"engine", name:"src/engine/ (独立引擎)", kind:"Temporal V8 沙箱 · ❌非DSH", desc:"独立确定性 Workflow 源码：ManagedPrDelivery 核 + 老 autoSinglePr 重放兼容", subpaths:["managed-pr-delivery","read-only","doc-governance","autoSinglePr(legacy)"] },
+  { id:"kernel", name:"@xieshu-v2/kernel", kind:"纯 ESM 工厂 + 4330 薄壳", desc:"WAL 纯同步 StoreKernel、两阶段 Fail-Closed 守卫、L1 资源池与安装面", subpaths:["./store","./drain-guard","./resources/prod","./resources/mock"] },
+  { id:"runtime", name:"@xieshu-v2/runtime", kind:"纯 ESM 工厂 + 4330 薄壳", desc:"L3 Autoloop 事件总线（分级+乐观锁）、L2 具名业务容器、门禁与护栏策略面", subpaths:["./event-bus","./business-container","./candidate-gates","./guards-policy"] },
+  { id:"frontend14", name:"既有 14 个前端 packages/*", kind:"保留独立 DSH Bundle · 4328", desc:"不强行合包！保持现有按需装卸与单测稳定，flow-plugins 渐进升级四 Tab 管理", subpaths:["flow-plugins(4Tab)","communication","experiment-*","ci-panorama","doc-gov 等10包"] },
+  { id:"hooks", name:"Hook 脚本 & 独立扩展包", kind:"❌Hook 非DSH / ✅外部端扩展包", desc:"~20ms 原生轻脚本直读 writer_bindings；飞书/GitLab 按需独立发包", subpaths:["pretool(~20ms)","stop-guard(~20ms)","git-hooks","channel-feishu(L1)"] }
+];
+
+const PROFILES = [
+  { id:"daemon-4330", label:"形态 1 · 4330 唯一控制守护进程（薄 Cordis）", host:"xieshu-daemon (127.0.0.1:4330)",
+    note:"全系统唯一跑后端薄 Cordis 装配壳的常驻进程，统一持有插件注册表、WAL 主写入权、事件总线与 #203 唤醒发件终端。",
+    states:{
+      contracts:{ cls:"st-lib", on:["./domain","./spi","./bus-protocol","./gate-contract"] },
+      engine:{ cls:"st-off", on:[] },
+      kernel:{ cls:"st-active", on:["./store","./drain-guard","./resources/prod"] },
+      runtime:{ cls:"st-active", on:["./event-bus","./business-container","./candidate-gates","./guards-policy"] },
+      frontend14:{ cls:"st-off", on:[] },
+      hooks:{ cls:"st-active", on:["channel-feishu(L1)"] }
+    },
+    codeTitle:"4330 守护进程装配（唯一后端 Cordis 宿主，不绑 dsh-base）",
+    code:`// 核心实现全是零框架纯 ESM，这里仅套一层薄 Cordis 装配壳\nctx.plugin(storeKernelPlugin, { sqlitePath, wal: true, forbidAsyncTx: true });\nctx.plugin(l1ResourcesPlugin, { mode: 'prod', drainFailClosed: true });\nctx.plugin(eventBusPlugin, { port: 4330, wakeOutbox: true, riskPolicy });\nctx.plugin(businessContainerPlugin, { presets: builtinPresets });\nctx.plugin(feishuChannelPlugin, { maxRiskLevel: 'L1-collaborate' }); // 可选` },
+  { id:"ui-4328", label:"形态 2 · 4328 无状态工作台（保留 14 既有包）", host:"dsh-host (127.0.0.1:4328)",
+    note:"保留既有 14 个稳定前端 bundle 按需装卸；严禁直开写 SQLite 或导入后端写实现，全部经本机回环 HTTP/SSE 代理到 4330。",
+    states:{
+      contracts:{ cls:"st-lib", on:["./bus-protocol","./spi"] },
+      engine:{ cls:"st-off", on:[] },
+      kernel:{ cls:"st-off", on:[] },
+      runtime:{ cls:"st-off", on:[] },
+      frontend14:{ cls:"st-active", on:["flow-plugins(4Tab)","communication","experiment-*","ci-panorama","doc-gov 等10包"] },
+      hooks:{ cls:"st-off", on:[] }
+    },
+    codeTitle:"4328 工作台保持无状态前端壳（严守浏览器信任边界）",
+    code:`// profiles/dsh/observe.json（既有独立 bundle 无需大合包）\n"bundles": [\n  "@xieshu-v2/workbench-shell",\n  "@xieshu-v2/flow-plugins",       // 渐进升级为四 Tab 统一插件管理页\n  "@xieshu-v2/communication",      // 纯回环 HTTP/SSE 代理到 127.0.0.1:4330\n  "@xieshu-v2/experiment-workbench"\n]\n// check:architecture 强制拦截 4328 任何直开 SQLite 或写控制实现导入` },
+  { id:"offline-esm", label:"形态 3 · 离线 CLI & 16 场景试验（零框架纯 ESM）", host:"原生 Node.js ESM (零 Cordis / 零 4328 / 零 4330)",
+    note:"红队修复 7：不再为离线 CLI 和 16 场景试验强套无头 Cordis，直接裸调纯 ESM 工厂并显式 DI 注入 Mock 资源，极速且零框架泄漏。",
+    states:{
+      contracts:{ cls:"st-lib", on:["./domain","./spi","./bus-protocol","./gate-contract"] },
+      engine:{ cls:"st-nondsh", on:["managed-pr-delivery","read-only","doc-governance","autoSinglePr(legacy)"] },
+      kernel:{ cls:"st-mock", on:["./store","./drain-guard"], mock:["./resources/mock"] },
+      runtime:{ cls:"st-mock", on:["./business-container","./candidate-gates"], mock:["./event-bus"] },
+      frontend14:{ cls:"st-off", on:[] },
+      hooks:{ cls:"st-off", on:[] }
+    },
+    codeTitle:"bin/experiment.mjs（纯原生 ESM 显式 DI，零 Cordis 负担）",
+    code:`import { createStoreKernel } from '@xieshu-v2/kernel/store';\nimport { createMockResources } from '@xieshu-v2/kernel/resources/mock';\nimport { createCandidateGatePipeline } from '@xieshu-v2/runtime/candidate-gates';\n\nconst store = createStoreKernel(tempSqlite, { wal: true });\nconst resources = createMockResources({ orca: fakeOrca, github: standInGh });\n// 16 场景与 78 事件重放直接裸跑，零 DSH/Cordis 启动与 teardown 风险` },
+  { id:"nondsh-exec", label:"形态 4 · ~20ms 短命 Hook & 独立 V8 引擎", host:"POSIX exec 轻脚本 + Temporal Worker V8 沙箱",
+    note:"性能与确定性红线：Hook 直读源仓 writer_bindings + 零依赖 contracts（~20ms）；Workflow 独立于 contracts 在 V8 沙箱运行。",
+    states:{
+      contracts:{ cls:"st-lib", on:["./domain","./gate-contract"] },
+      engine:{ cls:"st-nondsh", on:["managed-pr-delivery","read-only","doc-governance","autoSinglePr(legacy)"] },
+      kernel:{ cls:"st-off", on:[] },
+      runtime:{ cls:"st-off", on:[] },
+      frontend14:{ cls:"st-off", on:[] },
+      hooks:{ cls:"st-nondsh", on:["pretool(~20ms)","stop-guard(~20ms)","git-hooks"] }
+    },
+    codeTitle:"bin/pretool-guard-hook.mjs（零框架 ~20ms，直读源仓 writer_bindings）",
+    code:`import { evaluatePretoolCommand } from '@xieshu-v2/contracts/domain';\n// 1. 只读打开源仓 <git-common-dir>/xieshu-v2/writer-claims.sqlite (WAL)\n// 2. 直接取开工快照好的 writer_bindings.policy（无需回查容器表）\n// 3. 零 I/O 纯函数判定 R1-R4，P95 远低于 200ms` }
+];
+
+const SLICES = [
+  { id:"01", batch:1, title:"01 · 零依赖 contracts、WAL 同步 StoreKernel 与 C0-C4", risk:"低风险", riskCls:"p-ok", blockedBy:"无（立即开工）",
+    summary:"建零依赖 @xieshu-v2/contracts（不含 Workflow）；拆 project-store.mjs 22 表；彻底封杀 transactionAsync 并开启 WAL 保护 100ms Hook；落盘 C0–C4 默认拒绝门禁（含 4328 禁开写库与 contracts 禁引 Temporal）。",
+    ac:["StoreKernel.withTx 传 async 回调直接报错拒绝，并发写入压测下 100ms 只读 Hook 零 SQLITE_BUSY","两分域 Store 在同一同步 withTx 内失败原子回滚；落后 expectRevision 精确抛 409","C3 横向穿透、contracts 导入 @temporalio/workflow、4328 直开写库均被 check:architecture 拦截","既有 npm test、78 事件重放与 16 场景 experiment 100% 通过"] },
+  { id:"02", batch:1, title:"02 · 零框架 L1 共享资源池与两阶段 Fail-Closed 守卫", risk:"低-中风险", riskCls:"p-ok", blockedBy:"切片 01",
+    summary:"用零框架纯 ESM 工厂封装 5 类 L1 全局共享资源（外挂 4330 薄 Cordis 壳）；显式守护双库边界；落地 active→draining→Fail-Closed 零在途核验→tombstone 删前守卫。",
+    ac:["5 类资源统一多实例解析与探活；16 场景试验直接裸调纯 ESM 工厂换 Mock 零 Cordis 开销","资源进入 draining 后并发新开工立即被拒 409，消除 TOCTOU 竞态","存在在途 Run、活跃 writer-claims、停用方引用或 Temporal 不可达时一律 Fail-Closed 拒绝物理删除（409）","5 类 L1 资源彼此零横向依赖，check:architecture 全绿"] },
+  { id:"03", batch:1, title:"03 · 护栏拆 L1 安装面/L2 策略面与四 Tab 插件管理页", risk:"中风险", riskCls:"p-amber", blockedBy:"切片 01, 02",
+    summary:"清除 flow-plugins.mjs 与 project-injection.mjs 硬编码；护栏拆为 L1 物理安装面（仓级/用户级防同仓互踩）与 L2 策略面（快照进 writer_bindings 供 20ms Hook 直读）；保留 14 既有前端包，渐进升级 flow-plugins 为四 Tab 管理页。",
+    ac:["flow-plugins.mjs 与 project-injection.mjs 零具体插件名硬编码，新增假护栏零改 C2 底座自动现身","同仓两容器不同白名单各自写入 writer_bindings，停用/删单容器绝不误卸同仓 Git Hook","任意 L1/L2 插件可读四 Tab 详情并兼容现有 gate-diagnostics 隔离冒烟，Hook 延迟无劣化","卸载插件管理包只关路由不改状态，4328 仍不直开写 SQLite"] },
+  { id:"04", batch:2, title:"04 · 4330 唯一守护进程、Autoloop 总线与多端分级", risk:"中风险", riskCls:"p-amber", blockedBy:"切片 01, #203（前置 Q3）",
+    summary:"确立 4330 为唯一跑薄 Cordis 壳的常驻控制守护进程；4328 切为纯回环 HTTP/SSE 代理端；剥离 communication.mjs 与 main-agent-drive.mjs 业务耦合；落地渠道风险分级白名单 + 乐观锁先到先得（定案 Q2）。",
+    ac:["事件总线核心与 main-agent-drive 零导入具体业务；4328 禁直开写库通过门禁校验","低权限渠道（L1）请求高危写动作（PR 合并/宿主实跑）返回 403；两已授权端并发点击经乐观锁先到先得、后到得 already-resolved","卡片动作、事件追加与 wake_outbox 同同步事务提交，同 operationKey 幂等","离线 16 场景不启动 4330 仍通过零框架显式 DI 夹具全绿"] },
+  { id:"05", batch:3, title:"05 · 具名业务容器、私有策略与墓碑清理", risk:"中风险", riskCls:"p-amber", blockedBy:"切片 02, 03, 04",
+    summary:"落地具名 business-container（受管交付 / 只读验收 / 双切片 / 文档治理）；容器私有策略配置 + 只读 Preset 一次性拷贝 + 合规静态校验 + 两阶段墓碑续清；现行 A–Q 无缝收编（放弃高风险通用 DAG 解释器）。",
+    ac:["同仓并行运行多具名容器；两项目从同一 Preset 拷贝后改 B 零波及 A","缺失必选 L1 资源或移除受管交付必选安全门禁保存时 HTTP 422 拦截","删含在途容器 409；墓碑清理中途崩溃重启后幂等续清，同仓兄弟容器与 L1 Git Hook 完好","既有受管仓库自动映射默认受管代码交付容器，全量回归通过"] },
+  { id:"06", batch:3, title:"06 · ManagedPrDelivery 核与 CandidateGateProvider 管线", risk:"中-高风险", riskCls:"p-danger", blockedBy:"切片 05",
+    summary:"开工冻结 ContainerPolicySnapshot 并同步写源仓 writer_bindings；独立 src/engine/ 上线干净的 ManagedPrDeliveryWorkflow（保留强一致 5 处写-核对状态机核，清零 26 处 patched），按 SHA 卡点全部走声明式 CandidateGateProvider；老 autoSinglePr 冻结重放。",
+    ac:["热改容器策略后在途 Run 沿冻结快照安全重放，新开工采用新版本","新增自定义 CandidateGateProvider（wait→reject→pass）零修改 Workflow 源码跑通闭环","16 场景、78 事件旧历史、#203 长历史重放与 5 处写回执核对 100% 通过","src/engine/ 不依赖 DSH/Cordis，contracts 不依赖 @temporalio/workflow"] },
+  { id:"07", batch:3, title:"07 · 分级受控外部端 + 新业务容器端到端试点验收", risk:"低-中风险", riskCls:"p-ok", blockedBy:"切片 04, 05, 06",
+    summary:"试点 A：独立扩展包接入 1 个风险受控外部端（如飞书 L1 权限）；试点 B：零改内核新增 1 个非 PR 具名业务容器（巡检/部署验收原型）；同步正式架构文档并将 ADR-0001 转正为 Accepted。",
+    ac:["git diff 证明 L0 内核、L3 总线核与受管交付引擎核改动行数 = 0","外部端双向卡片闭环 + 乐观锁先到先得 + 越权请求 PR 合并被 403 拦截","同仓受管交付容器与试点新容器并发运行、策略与 writer_bindings 完全隔离","npm test / check:architecture / test:integration / experiment 全绿，ADR-0001 转正"] }
+];
+
+function switchTab(id) {
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    const on = btn.dataset.tab === id;
+    btn.setAttribute("aria-selected", String(on));
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.toggle("hidden", !on);
+  });
+}
+
+function renderArch() {
+  const groups = { ui:[], bus:[], biz:[], res:[], base:[], nondsh:[] };
+  for (const n of ARCH_NODES) groups[n.grp].push(n);
+  for (const [grp, list] of Object.entries(groups)) {
+    const el = document.getElementById(`g-${grp}`);
+    el.innerHTML = list.map(n => `
+      <button type="button" class="node ${n.future ? "future" : ""} ${n.nondsh ? "nondsh" : ""}" data-id="${n.id}" aria-selected="${n.id === selectedArchId}">
+        <div class="node-top"><strong>${esc(n.title)}</strong><span class="pill">${esc(n.pill)}</span></div>
+        <span>${esc(n.sub)}</span>
+      </button>
+    `).join("");
+    el.querySelectorAll(".node").forEach(b => b.addEventListener("click", () => { selectedArchId = b.dataset.id; renderArch(); }));
+  }
+  const cur = ARCH_NODES.find(n => n.id === selectedArchId) || ARCH_NODES[0];
+  document.getElementById("arch-inspector").innerHTML = `
+    <div class="ins-head">
+      <h2><span>${esc(cur.title)}</span><span class="pill">${esc(cur.pill)}</span></h2>
+      <span class="tier-desc">点击上方任意进程边界内模块查看 SPI 契约、红队收敛依据与硬红线</span>
+    </div>
+    <div class="ins-grid">
+      <div class="code-card"><h3>物理落点与契约示意</h3><pre>${esc(cur.code)}</pre></div>
+      <div class="meta-stack">
+        <div class="meta-card m-ref"><h3>红队收敛与设计依据</h3><p>${esc(cur.ref)}</p></div>
+        <div class="meta-card m-do"><h3>核心职责</h3><p>${esc(cur.doText)}</p></div>
+        <div class="meta-card m-rule"><h3>防腐硬红线</h3><p>${esc(cur.rule)}</p></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCounts() {
+  document.getElementById("val-p").textContent = String(simP);
+  document.getElementById("val-c").textContent = String(simC);
+  document.getElementById("val-t").textContent = String(simT);
+  document.getElementById("val-e").textContent = String(simE);
+
+  const daemonFibers = 10 + simE;
+  const l1Res = simP + 4;
+  const containers = simP * simC;
+  const processes = 3 + simT;
+  const estWorkerMemMb = simT * 150;
+
+  document.getElementById("count-grid").innerHTML = `
+    <article class="count-card cc-const">
+      <div class="count-head"><h3>① 4330 唯一薄 Cordis 壳</h3><span class="pill p-ok">O(1) 常数</span></div>
+      <div class="count-big">${daemonFibers} Fiber</div>
+      <ul class="count-list">
+        <li><span>4330 核心后端 Fiber</span><b>10（固定）</b></li>
+        <li><span>外挂外部渠道 Fiber (E)</span><b>${simE}</b></li>
+        <li><span>CLI/试验加载 Cordis</span><b>0（零框架）</b></li>
+      </ul>
+    </article>
+    <article class="count-card cc-res">
+      <div class="count-head"><h3>② L1 共享池 & 护栏安装面</h3><span class="pill p-violet">按仓 / 全局</span></div>
+      <div class="count-big">${l1Res} 资源</div>
+      <ul class="count-list">
+        <li><span>仓库 + 4 共享引擎/宿主机</span><b>${simP} + 4</b></li>
+        <li><span>L1 源仓 Git Hook 安装面</span><b>${simP} 套（每仓 1 套）</b></li>
+        <li><span>用户级 Agent Hook 底座</span><b>1 套（本机共享）</b></li>
+      </ul>
+    </article>
+    <article class="count-card cc-cfg">
+      <div class="count-head"><h3>③ L2 具名容器与私有策略</h3><span class="pill p-amber">SQLite 静态行</span></div>
+      <div class="count-big">${containers} 容器</div>
+      <ul class="count-list">
+        <li><span>具名业务容器（P × C）</span><b>${containers} 行</b></li>
+        <li><span>容器私有策略配置行</span><b>${containers} 行（1:1）</b></li>
+        <li><span>跨容器隐式耦合边</span><b>0（强隔离）</b></li>
+      </ul>
+    </article>
+    <article class="count-card cc-run">
+      <div class="count-head"><h3>④ 运行时动态与内存估算</h3><span class="pill p-blue">仅随 T 增长</span></div>
+      <div class="count-big">${simT} 在途</div>
+      <ul class="count-list">
+        <li><span>冻结快照 & writer_bindings</span><b>≤ ${simT} 份</b></li>
+        <li><span>总 OS 进程（3 + T）</span><b>${processes} 个</b></li>
+        <li><span>工单 Worker 估算内存</span><b>~${estWorkerMemMb} MB</b></li>
+      </ul>
+    </article>
+  `;
+
+  const poolHint = simT >= 8
+    ? ` 注意：当前并发 ${simT} 个工单进程约占 ~${estWorkerMemMb} MB 内存，高并发阶段建议启用远期规划的「按仓/全局共享常驻 Worker 池」。`
+    : ` 当前并发内存可控（~${estWorkerMemMb} MB），沿用现有单工单 systemd 隔离即可。`;
+  document.getElementById("count-takeaway").innerHTML =
+    `<strong>红队收敛后的清晰伸缩律（${simP} 项目 × ${simC} 容器 = ${containers} 条具名工作流，并发 ${simT} 任务）：</strong>` +
+    `只有 <strong>4330 单进程</strong>承载 ${daemonFibers} 个薄 Cordis Fiber，CLI/16 场景试验为 <strong>0 框架开销</strong>；` +
+    `${containers} 个容器与私有策略只是 <code>registry.sqlite</code>（WAL）静态行，${simP} 套 L1 Git Hook 安装面绝不随单容器误卸；${poolHint}`;
+}
+
+function renderTopology() {
+  const fBox = document.getElementById("topo-filters");
+  fBox.innerHTML = TOPO_FILTERS.map(f => `<button type="button" class="pill-btn" data-id="${f.id}" aria-pressed="${f.id === topoFilter}">${esc(f.label)}</button>`).join("");
+  fBox.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => { topoFilter = b.dataset.id; renderTopology(); }));
+
+  const nodeMap = new Map(TOPO_NODES.map(n => [n.id, n]));
+  const matchingEdges = TOPO_EDGES.filter(e => {
+    const byFilter = topoFilter === "all" || e.kind === topoFilter || (topoFilter === "own" && e.kind === "copy");
+    const byNode = !selectedTopoId || e.from === selectedTopoId || e.to === selectedTopoId;
+    return topoFilter === "all" ? byNode : byFilter;
+  });
+  const activeEdgeSet = new Set(matchingEdges);
+  const activeNodeSet = new Set();
+  if (topoFilter === "all" && selectedTopoId) {
+    activeNodeSet.add(selectedTopoId);
+    for (const e of matchingEdges) { activeNodeSet.add(e.from); activeNodeSet.add(e.to); }
+  } else if (topoFilter !== "all") {
+    for (const e of matchingEdges) { activeNodeSet.add(e.from); activeNodeSet.add(e.to); }
+  } else for (const n of TOPO_NODES) activeNodeSet.add(n.id);
+
+  const svg = document.getElementById("topo-svg");
+  svg.innerHTML = `
+    <defs>
+      <marker id="m-own" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#d97706"/></marker>
+      <marker id="m-ref" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#7c3aed"/></marker>
+      <marker id="m-contract" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#2563eb"/></marker>
+      <marker id="m-event" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#0f766e"/></marker>
+      <marker id="m-copy" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#15803d"/></marker>
+    </defs>
+    <rect x="16" y="16" width="1088" height="112" rx="10" class="t-zone"/>
+    <text x="28" y="34" class="t-zone-label">进程边界与协作面 · 4328 无状态代理 / 分级外部渠道 → 4330 唯一控制守护进程 / ~20ms 非 DSH Hook</text>
+    <rect x="16" y="150" width="1088" height="116" rx="10" class="t-zone"/>
+    <text x="28" y="168" class="t-zone-label">L2 具名容器与私有策略面 · 项目 → 具名容器 → 私有策略配置 ← 只读 Preset 拷贝 / CandidateGateProvider</text>
+    <rect x="16" y="302" width="1088" height="122" rx="10" class="t-zone"/>
+    <text x="28" y="320" class="t-zone-label">独立引擎沙箱、零依赖契约与 L1 资源/双库面 · 独立 src/engine/ · 纯 contracts · L1 共享池与安装面 · 源仓 writer-claims.sqlite</text>
+    <rect x="16" y="476" width="1088" height="122" rx="10" class="t-zone"/>
+    <text x="28" y="494" class="t-zone-label">L0 纯 ESM 内核、离线裸调与静态门禁 · WAL 纯同步 StoreKernel + draining 守卫 / 零框架离线试验 / C0–C4 门禁</text>
+    ${TOPO_EDGES.map(e => `<path d="${e.d}" class="topo-edge e-${e.kind} ${activeEdgeSet.has(e) ? "hi" : "dim"}" marker-end="url(#m-${e.kind})"/>`).join("")}
+    ${TOPO_EDGES.map(e => {
+      const w = Math.max(66, e.lbl.length * 7.6 + 14);
+      return `<g class="edge-lbl-grp ${activeEdgeSet.has(e) ? "" : "dim"}"><rect x="${e.lx - w/2}" y="${e.ly - 9}" width="${w}" height="17" rx="4" class="edge-lbl-bg"/><text x="${e.lx}" y="${e.ly + 3}" text-anchor="middle" class="edge-lbl-txt">${esc(e.lbl)}</text></g>`;
+    }).join("")}
+    ${TOPO_NODES.map(n => `<g class="topo-node ${n.cls} ${!activeNodeSet.has(n.id) ? "dim" : ""} ${n.id === selectedTopoId ? "sel" : ""}" data-id="${n.id}" tabindex="0" role="button" aria-label="${esc(n.title)}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}"/><text x="${n.x + 10}" y="${n.y + 17}" class="tn-tag">${esc(n.tag)}</text><text x="${n.x + 10}" y="${n.y + 36}" class="tn-title">${esc(n.title)}</text><text x="${n.x + 10}" y="${n.y + 53}" class="tn-sub">${esc(n.sub)}</text></g>`).join("")}
+  `;
+  svg.querySelectorAll(".topo-node").forEach(g => {
+    const pick = () => { topoFilter = "all"; selectedTopoId = g.dataset.id; renderTopology(); };
+    g.addEventListener("click", pick);
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+  });
+  const cur = nodeMap.get(selectedTopoId) || TOPO_NODES[0];
+  const outgoing = TOPO_EDGES.filter(e => e.from === cur.id), incoming = TOPO_EDGES.filter(e => e.to === cur.id);
+  document.getElementById("topo-detail").innerHTML = `
+    <div class="ins-head"><h2><span>当前聚焦：${esc(cur.title)}</span><span class="pill p-blue">${esc(cur.tag)}</span><code>${esc(cur.code)}</code></h2><span class="tier-desc">点击任意节点高亮它的直接上下游</span></div>
+    <div class="td-grid">
+      <div class="td-col"><h4>实体职责与红队边界</h4><p>${esc(cur.role)}</p></div>
+      <div class="td-col"><h4>向外直接关系（${outgoing.length} 条）</h4>${outgoing.length ? `<ul>${outgoing.map(e => `<li><strong>${esc(e.lbl)}</strong> → ${esc(nodeMap.get(e.to).title)}</li>`).join("")}</ul>` : `<p class="tier-desc">无出向依赖</p>`}</div>
+      <div class="td-col"><h4>被谁直接依赖 / 驱动（${incoming.length} 条）</h4>${incoming.length ? `<ul>${incoming.map(e => `<li>${esc(nodeMap.get(e.from).title)} → <strong>${esc(e.lbl)}</strong></li>`).join("")}</ul>` : `<p class="tier-desc">无入向依赖</p>`}</div>
+    </div>
+  `;
+}
+
+function evaluateContainerConfig() {
+  const preset = CONTAINER_PRESETS.find(p => p.id === activePresetId) || CONTAINER_PRESETS[0];
+  const errors = [];
+  for (const req of preset.required) {
+    if (!selectedGates.has(req)) {
+      const g = GATE_CATALOG.find(x => x.id === req);
+      errors.push(`【${preset.name}】强制要求保留门禁「${g ? g.name : req}」，禁止静默移除！`);
+    }
+  }
+  if (preset.id === "readonly" && selectedGates.size > 0) {
+    errors.push(`【只读验收容器】不产生代码提交与 PR，不应挂载发布前/合并前门禁（请取消勾选）。`);
+  }
+  return { valid: errors.length === 0, preset, errors };
+}
+
+function renderSandbox() {
+  const pBox = document.getElementById("preset-pills");
+  pBox.innerHTML = CONTAINER_PRESETS.map(p => `<button type="button" class="pill-btn" data-id="${p.id}" aria-pressed="${p.id === activePresetId}">${esc(p.name)}</button>`).join("");
+  pBox.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => {
+    const p = CONTAINER_PRESETS.find(x => x.id === b.dataset.id);
+    activePresetId = p.id; selectedGates = new Set(p.gates); renderSandbox();
+  }));
+
+  const check = evaluateContainerConfig();
+  const gList = document.getElementById("gate-list");
+  gList.innerHTML = GATE_CATALOG.map(g => {
+    const on = selectedGates.has(g.id);
+    const missingReq = check.preset.required.includes(g.id) && !on;
+    const extraOnRo = check.preset.id === "readonly" && on;
+    const isErr = missingReq || extraOnRo;
+    return `
+      <button type="button" class="port-toggle ${isErr ? "err" : ""}" data-id="${g.id}" aria-pressed="${on}">
+        <span class="port-chk" aria-hidden="true">${on ? "✓" : ""}</span>
+        <span class="port-body">
+          <span class="port-top"><strong>${esc(g.name)}</strong><span class="pill p-blue">${esc(g.stage)}</span></span>
+          <span class="port-io"><span>${esc(g.io)}</span></span>
+          <span class="port-io"><span>${esc(g.desc)}</span></span>
+          ${missingReq ? `<span class="port-err">⛔ 本容器类型必选安全门禁，不可移除</span>` : ""}
+          ${extraOnRo ? `<span class="port-err">⛔ 只读验收容器无 PR 发布阶段</span>` : ""}
+        </span>
+      </button>
+    `;
+  }).join("");
+  gList.querySelectorAll(".port-toggle").forEach(b => b.addEventListener("click", () => {
+    selectedGates.has(b.dataset.id) ? selectedGates.delete(b.dataset.id) : selectedGates.add(b.dataset.id);
+    renderSandbox();
+  }));
+
+  const vBox = document.getElementById("verdict-box");
+  if (check.valid) {
+    vBox.className = "verdict-box";
+    vBox.innerHTML = `<strong>✅ 容器策略合规校验通过（引擎核：<code>${esc(check.preset.engine)}</code>）</strong><p style="margin-top:4px;">${esc(check.preset.desc)}</p>`;
+  } else {
+    vBox.className = "verdict-box v-bad";
+    vBox.innerHTML = `<strong>❌ 保存容器被拒（HTTP 422 · 合规校验拦截）</strong><ul>${check.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>`;
+  }
+
+  const snap = check.valid ? {
+    snapshotSchemaVersion: 1,
+    containerId: `xieshu-v2:${check.preset.id}`,
+    engineKind: check.preset.engine,
+    workflowRuntime: "src/engine/ (独立 V8 沙箱 · 保留 5 处写-核对状态机)",
+    candidateGates: [...selectedGates].map(id => {
+      const g = GATE_CATALOG.find(x => x.id === id);
+      return { gateId: id, stage: g.stage, ownership: "container-owned-frozen" };
+    }),
+    writerBindingPolicy: {
+      syncedTo: "<repo-git-common-dir>/xieshu-v2/writer-claims.sqlite",
+      role: check.preset.role,
+      pathMode: check.preset.pathMode,
+      pretoolGuardEnabled: check.preset.role !== "readonly",
+      gitHooksEnforced: check.preset.role !== "readonly"
+    }
+  } : { status: "REJECTED_HTTP_422", reasons: check.errors };
+  document.getElementById("snapshot-pre").textContent = JSON.stringify(snap, null, 2);
+
+  const gActs = [
+    { id:"drain-unreachable", label:"① 删 L1 资源（Temporal 暂不可达）" },
+    { id:"drain-toctou", label:"② L1 进入 draining 时并发新开工" },
+    { id:"del-doc-cnt", label:"③ 删除同仓「文档治理容器」" },
+    { id:"im-403", label:"④ 飞书(L1) 越权请求 PR 合并" },
+    { id:"opt-lock", label:"⑤ 飞书与 4328 并发批准同一决定" }
+  ];
+  const gBox = document.getElementById("guard-actions");
+  gBox.innerHTML = gActs.map(a => `<button type="button" class="sim-btn" data-id="${a.id}" aria-pressed="${a.id === selectedGuardAction}">${esc(a.label)}</button>`).join("");
+  gBox.querySelectorAll(".sim-btn").forEach(b => b.addEventListener("click", () => { selectedGuardAction = b.dataset.id; renderSandbox(); }));
+
+  const gRes = document.getElementById("guard-result");
+  const outcomes = {
+    "drain-unreachable": { cls:"r-409", html:`<strong>HTTP 409 · Fail-Closed 拦截：</strong><code>orca:local-prod</code> 已置为 <code>draining</code>，但阶段 2 核对在途 Run 时 Temporal 7233 不可达 → <strong>严禁盲删</strong>，保持 <code>draining</code> 等待恢复后再复核！` },
+    "drain-toctou": { cls:"r-409", html:`<strong>HTTP 409 · TOCTOU 并发竞态已消灭：</strong>阶段 1 已在 <code>registry.sqlite</code> 纯同步事务内把资源置为 <code>draining</code>，异步查 Temporal 期间到达的新开工请求直接被 <code>draining</code> 屏障拒绝！` },
+    "del-doc-cnt": { cls:"r-tomb", html:`<strong>安全墓碑清理 · 零误伤同仓兄弟容器：</strong>零在途 Run → 写墓碑清理文档治理容器私有配置；<strong>L1 仓级 Git Hook 安装面仍被同仓「受管代码交付容器」引用，完好无损！</strong>` },
+    "im-403": { cls:"r-409", html:`<strong>HTTP 403 · 渠道风险分级拦截（定案 Q2）：</strong><code>im-feishu</code> 渠道权限上限为 <code>L1-collaborate</code>（问答/留言/通知），越权请求 <code>L3-privileged-write</code>（PR 合并）直接拒绝！` },
+    "opt-lock": { cls:"r-ok", html:`<strong>乐观锁先到先得幂等收敛（定案 Q2）：</strong>4328 与飞书并发提交 <code>(decisionId, expectedVersion=2)</code> → 先到者在 4330 纯同步事务内推进为 <code>version=3</code> 并写单次事件/唤醒；后到者收到确定性 <code>already-resolved</code> 回执，零双写！` }
+  };
+  const out = outcomes[selectedGuardAction] || outcomes["drain-unreachable"];
+  gRes.className = `guard-result ${out.cls}`;
+  gRes.innerHTML = out.html;
+}
+
+function renderProfiles() {
+  const pills = document.getElementById("profile-pills");
+  pills.innerHTML = PROFILES.map(p => `<button type="button" class="pill-btn" data-id="${p.id}" aria-pressed="${p.id === activeProfileId}">${esc(p.label)}</button>`).join("");
+  pills.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => { activeProfileId = b.dataset.id; renderProfiles(); }));
+  const cur = PROFILES.find(p => p.id === activeProfileId) || PROFILES[0];
+  document.getElementById("profile-banner").innerHTML = `<span><strong>运行宿主：</strong><code>${esc(cur.host)}</code></span><span>${esc(cur.note)}</span>`;
+  document.getElementById("pkg-grid").innerHTML = PACKAGES.map(pkg => {
+    const st = cur.states[pkg.id], onSet = new Set(st.on || []), mockSet = new Set(st.mock || []);
+    const lbl = st.cls==="st-active" ? "已装配" : st.cls==="st-mock" ? "纯 ESM Mock" : st.cls==="st-lib" ? "零依赖纯库" : st.cls==="st-nondsh" ? "独立非 DSH 运行" : "本形态不加载";
+    return `<article class="pkg-card ${st.cls}"><div class="pkg-top"><strong>${esc(pkg.name)}</strong><span class="pill">${esc(lbl)}</span></div><div class="pkg-desc">${esc(pkg.kind)} · ${esc(pkg.desc)}</div><div class="subpath-list">${pkg.subpaths.map(sp => `<span class="sp ${mockSet.has(sp) ? "sp-mock" : onSet.has(sp) ? "sp-on" : "sp-off"}">${esc(sp)}</span>`).join("")}</div></article>`;
+  }).join("");
+  document.getElementById("profile-code-title").textContent = cur.codeTitle;
+  document.getElementById("profile-code").textContent = cur.code;
+}
+
+function renderRoadmap() {
+  const batches = [
+    { num:1, title:"第一批 · 并发底盘与护栏拆面", tag:"零 Workflow 风险 · 可与 #203 并行" },
+    { num:2, title:"第二批 · 4330 守护进程总线", tag:"衔接 #203 · 4328 切无状态代理" },
+    { num:3, title:"第三批 · 具名容器、门禁核与试点", tag:"不造 DAG 解释器 · 转正 ADR-0001" }
+  ];
+  const grid = document.getElementById("batch-grid");
+  grid.innerHTML = batches.map(b => `
+    <div class="batch-col">
+      <div class="batch-head"><strong>${esc(b.title)}</strong><span class="pill">${esc(b.tag)}</span></div>
+      ${SLICES.filter(s => s.batch === b.num).map(s => `
+        <button type="button" class="slice-card" data-id="${s.id}" aria-selected="${s.id === selectedSliceId}">
+          <div class="slice-top"><strong>${esc(s.title)}</strong><span class="pill ${s.riskCls}">${esc(s.risk)}</span></div>
+          <span>前置依赖：${esc(s.blockedBy)}</span>
+          <span>${esc(s.summary)}</span>
+        </button>
+      `).join("")}
+    </div>
+  `).join("");
+  grid.querySelectorAll(".slice-card").forEach(c => c.addEventListener("click", () => { selectedSliceId = c.dataset.id; renderRoadmap(); }));
+  const cur = SLICES.find(s => s.id === selectedSliceId) || SLICES[0];
+  document.getElementById("slice-detail").innerHTML = `
+    <div class="ins-head"><h2><span>切片详情 · ${esc(cur.title)}</span><span class="pill ${cur.riskCls}">${esc(cur.risk)}</span></h2><span class="tier-desc">前置依赖：<strong>${esc(cur.blockedBy)}</strong></span></div>
+    <div class="ins-grid">
+      <div class="meta-card m-do"><h3>核心目标与范围</h3><p>${esc(cur.summary)}</p></div>
+      <div class="meta-card m-ref"><h3>可机检验收条件（AC）</h3><ul style="padding-left:18px;font-size:12px;display:grid;gap:3px;">${cur.ac.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>
+    </div>
+  `;
+}
+
+document.getElementById("sl-p").addEventListener("input", e => { simP = Number(e.target.value); renderCounts(); });
+document.getElementById("sl-c").addEventListener("input", e => { simC = Number(e.target.value); renderCounts(); });
+document.getElementById("sl-t").addEventListener("input", e => { simT = Number(e.target.value); renderCounts(); });
+document.getElementById("sl-e").addEventListener("input", e => { simE = Number(e.target.value); renderCounts(); });
+document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+
+switchTab("arch");
+renderArch();
+renderCounts();
+renderTopology();
+renderSandbox();
+renderProfiles();
+renderRoadmap();
+</script>
+</body>
+</html>

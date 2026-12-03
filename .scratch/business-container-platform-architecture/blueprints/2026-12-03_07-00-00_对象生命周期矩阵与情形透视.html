@@ -1,0 +1,1475 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢 V2 对象生命周期矩阵、情形透视与单实体状态机视图。">
+<title>协枢 V2 · 对象生命周期矩阵与情形透视</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #f6f8f6);
+  color: var(--foreground, #162a2e);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  --surface: var(--card, #ffffff);
+  --surface-alt: var(--muted, #eef3f1);
+  --ink: var(--foreground, #162a2e);
+  --ink-muted: var(--muted-foreground, #52656a);
+  --line: var(--border, #d2ddd9);
+  --brand: var(--chart-2, #0f766e);
+  --brand-soft: color-mix(in srgb, var(--brand) 12%, transparent);
+  --blue: var(--chart-1, #2563eb);
+  --blue-soft: color-mix(in srgb, var(--blue) 12%, transparent);
+  --amber: var(--chart-3, #d97706);
+  --amber-soft: color-mix(in srgb, var(--amber) 14%, transparent);
+  --violet: var(--chart-4, #7c3aed);
+  --violet-soft: color-mix(in srgb, var(--violet) 12%, transparent);
+  --danger: var(--destructive, #dc2626);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ok: #15803d;
+  --ok-soft: color-mix(in srgb, #16a34a 13%, transparent);
+  --radius-sm: calc(var(--radius, 10px) - 4px);
+  --radius-md: var(--radius, 10px);
+  max-width: 1220px;
+  margin: 0 auto;
+}
+
+h1, h2, h3, h4, p, ul, dl, dd { margin: 0; }
+code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+}
+
+/* Header */
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.hero-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--brand);
+  margin-bottom: 4px;
+}
+.hero h1 {
+  font-size: clamp(20px, 2.8vw, 28px);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.hero p {
+  margin-top: 4px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  max-width: 720px;
+}
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.meta-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* Scenario Switcher */
+.toolbar {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.toolbar-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+.toolbar-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  display: inline-block;
+}
+.dot-keep { background: var(--ok-soft); border: 1.5px solid var(--ok); }
+.dot-reset { background: var(--amber-soft); border: 1.5px dashed var(--amber); }
+.dot-abort { background: var(--danger-soft); border: 1.5px solid var(--danger); }
+.dot-skip { background: var(--surface-alt); border: 1.5px dotted var(--ink-muted); }
+.dot-verify { background: var(--blue-soft); border: 1.5px solid var(--blue); }
+
+.scenario-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scenario-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.scenario-btn:hover {
+  background: var(--accent, #e7efec);
+  color: var(--accent-foreground, #102a2e);
+}
+.scenario-btn[aria-pressed="true"] {
+  background: var(--primary, #0f766e);
+  color: var(--primary-foreground, #ffffff);
+  border-color: var(--primary, #0f766e);
+}
+.scenario-btn:focus-visible, .entity-row:focus-visible, .tab-btn:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+
+.scenario-banner {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border-left: 3.5px solid var(--brand);
+  background: var(--surface-alt);
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  align-items: start;
+}
+.banner-main strong {
+  display: block;
+  font-size: 13.5px;
+  margin-bottom: 2px;
+}
+.banner-main p {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.banner-stat {
+  font-size: 12px;
+}
+.banner-stat span {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+.banner-stat b {
+  font-weight: 650;
+}
+.banner-stat.s-keep b { color: var(--ok); }
+.banner-stat.s-reset b { color: var(--amber); }
+.banner-stat.s-other b { color: var(--blue); }
+
+/* Matrix Container */
+.matrix-card {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+.matrix-hint {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-alt);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.matrix-scroll {
+  overflow-x: auto;
+}
+.matrix {
+  min-width: 860px;
+  display: grid;
+  grid-template-columns: 205px repeat(6, minmax(105px, 1fr));
+}
+
+/* Matrix Header */
+.m-corner, .m-phase {
+  padding: 10px 8px;
+  border-bottom: 2px solid var(--line);
+  background: var(--surface);
+  position: relative;
+}
+.m-corner {
+  padding-left: 14px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  border-right: 1px solid var(--line);
+  display: flex;
+  align-items: flex-end;
+}
+.m-phase {
+  border-left: 1px dashed var(--line);
+}
+.m-phase-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--brand);
+  background: var(--brand-soft);
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-bottom: 3px;
+}
+.m-phase-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.m-phase-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+/* Group divider */
+.m-group {
+  grid-column: 1 / -1;
+  padding: 5px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+  background: var(--surface-alt);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+/* Entity Row */
+.entity-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 205px repeat(6, minmax(105px, 1fr));
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  transition: background 0.12s;
+  position: relative;
+}
+.entity-row:last-child { border-bottom: 0; }
+.entity-row:hover {
+  background: var(--accent, rgba(15, 118, 110, 0.05));
+}
+.entity-row[aria-selected="true"] {
+  background: color-mix(in srgb, var(--brand) 9%, var(--surface));
+  box-shadow: inset 3.5px 0 0 var(--brand);
+}
+
+.m-entity {
+  padding: 9px 10px 9px 14px;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.m-entity-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.m-entity-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.m-entity-owner {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.impact-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.impact-keep { background: var(--ok-soft); color: var(--ok); }
+.impact-reset { background: var(--amber-soft); color: var(--amber); }
+.impact-abort { background: var(--danger-soft); color: var(--danger); }
+.impact-skip { background: var(--surface-alt); color: var(--ink-muted); }
+.impact-verify { background: var(--blue-soft); color: var(--blue); }
+.impact-normal { background: var(--brand-soft); color: var(--brand); }
+
+/* Timeline Track Area */
+.m-track {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(105px, 1fr));
+  position: relative;
+  min-height: 56px;
+  align-items: center;
+  padding: 7px 0;
+}
+.m-grid-bg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  pointer-events: none;
+}
+.m-grid-bg > span {
+  border-left: 1px dashed color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+.bar-seg {
+  position: relative;
+  z-index: 1;
+  margin: 2px 4px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1.5px solid var(--line);
+  background: var(--surface-alt);
+  font-size: 11.5px;
+  line-height: 1.3;
+  min-height: 40px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.bar-seg strong {
+  font-weight: 700;
+  font-size: 11.5px;
+  display: block;
+}
+.bar-seg span {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  display: block;
+}
+
+/* Base color accents by entity tone */
+.tone-brand .bar-seg { background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); }
+.tone-blue .bar-seg { background: var(--blue-soft); border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); }
+.tone-violet .bar-seg { background: var(--violet-soft); border-color: color-mix(in srgb, var(--violet) 45%, var(--line)); }
+.tone-amber .bar-seg { background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); }
+
+/* Scenario overlays on bars */
+.bar-seg.ov-keep {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  border-style: solid;
+}
+.bar-seg.ov-reset {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  border-style: dashed;
+}
+.bar-seg.ov-abort {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  border-style: solid;
+}
+.bar-seg.ov-skip {
+  background: var(--surface-alt);
+  border-color: var(--line);
+  border-style: dotted;
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.bar-seg.ov-verify {
+  background: var(--blue-soft);
+  border-color: var(--blue);
+  border-style: solid;
+}
+
+.seg-pill {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  align-self: flex-start;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.bar-seg.ov-reset .seg-pill { color: var(--amber); border-color: var(--amber); }
+.bar-seg.ov-abort .seg-pill { color: var(--danger); border-color: var(--danger); }
+.bar-seg.ov-keep .seg-pill { color: var(--ok); border-color: var(--ok); }
+.bar-seg.ov-verify .seg-pill { color: var(--blue); border-color: var(--blue); }
+
+/* Spotlight Drawer (Selected Entity State Machine) */
+.spotlight {
+  margin-top: 14px;
+  border: 1.5px solid var(--brand);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 15px 16px;
+}
+.spotlight-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.spotlight-head h2 {
+  font-size: 17px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.spotlight-sub {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.spotlight-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+/* State machine flow */
+.sm-box {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.sm-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 9px;
+}
+.sm-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sm-node {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  min-width: 96px;
+}
+.sm-node.st-start { border-color: var(--blue); background: var(--blue-soft); }
+.sm-node.st-active { border-color: var(--brand); background: var(--brand-soft); }
+.sm-node.st-gate { border-color: var(--violet); background: var(--violet-soft); }
+.sm-node.st-end { border-color: var(--ok); background: var(--ok-soft); }
+.sm-node strong {
+  display: block;
+  font-size: 12px;
+}
+.sm-node span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.sm-arrow {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.sm-branches {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--line);
+  display: grid;
+  gap: 6px;
+}
+.sm-branch {
+  font-size: 12px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--surface);
+  border-left: 3px solid var(--amber);
+}
+.sm-branch.b-danger { border-left-color: var(--danger); }
+.sm-branch.b-blue { border-left-color: var(--blue); }
+.sm-branch strong { font-weight: 700; }
+
+/* Facts Card */
+.facts-dl {
+  display: grid;
+  gap: 8px;
+}
+.facts-dl > div {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.facts-dl dt {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+.facts-dl dd {
+  font-size: 12.5px;
+}
+
+.scenario-row-note {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  font-size: 12.5px;
+  border-left: 3px solid var(--brand);
+}
+
+/* Deep-dive Collapsibles */
+.deep-dives {
+  margin-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+details.panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+details.panel > summary {
+  padding: 11px 14px;
+  font-weight: 700;
+  font-size: 13.5px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--surface);
+}
+details.panel > summary::-webkit-details-marker { display: none; }
+details.panel > summary::after {
+  content: "展开 ▾";
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+details.panel[open] > summary::after { content: "收起 ▴"; }
+details.panel[open] > summary { border-bottom: 1px solid var(--line); }
+.panel-body {
+  padding: 13px 14px;
+}
+
+/* Worktree Comparison Table */
+.cmp-wrap { overflow-x: auto; }
+.cmp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 660px;
+}
+.cmp-table th, .cmp-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.cmp-table th {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  background: var(--surface-alt);
+  font-weight: 700;
+}
+.cmp-table tr:last-child td { border-bottom: 0; }
+
+/* Receipt Reconciliation Sequence */
+.seq-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.tab-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tab-btn[aria-selected="true"] {
+  background: var(--blue);
+  color: #ffffff;
+  border-color: var(--blue);
+}
+.seq-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.seq-card {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+  position: relative;
+}
+.seq-step-num {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--blue);
+  margin-bottom: 3px;
+}
+.seq-card h4 {
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+.seq-card p {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.seq-rule {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--blue-soft);
+  border-left: 3px solid var(--blue);
+  font-size: 12px;
+}
+
+.foot {
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+
+@media (max-width: 820px) {
+  .scenario-banner { grid-template-columns: 1fr; }
+  .spotlight-grid { grid-template-columns: 1fr; }
+  .seq-steps { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 540px) {
+  body { padding: 10px; }
+  .seq-steps { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="hero">
+    <div>
+      <div class="hero-kicker">协枢 V2 · 生命周期可视化原型</div>
+      <h1>每个东西从生到死：对象生命周期矩阵</h1>
+      <p>横轴看阶段推进（对应原图 A–Q 与结项），纵轴看 10 个独立对象的完整存活跨度。上方切换情形一眼分辨「谁复用、谁换代、谁跳过」，点击任意一行展开它的状态机与事实归属。</p>
+    </div>
+    <div class="hero-meta">
+      <span class="meta-pill">基线提交 <code>52ace00</code></span>
+      <span class="meta-pill">依据 <code>architecture.md</code></span>
+    </div>
+  </header>
+
+  <section class="toolbar" aria-label="情形透视控制区">
+    <div class="toolbar-head">
+      <span class="toolbar-label">① 切换运行情形 / 异常透视</span>
+      <div class="legend" aria-label="图例">
+        <span class="legend-item"><i class="dot dot-keep"></i>保持冻结/复用</span>
+        <span class="legend-item"><i class="dot dot-reset"></i>作废/换代重走</span>
+        <span class="legend-item"><i class="dot dot-abort"></i>中止并回退重审</span>
+        <span class="legend-item"><i class="dot dot-verify"></i>只读对账不重发</span>
+        <span class="legend-item"><i class="dot dot-skip"></i>本情形跳过</span>
+      </div>
+    </div>
+    <div class="scenario-pills" id="scenario-pills" role="group" aria-label="选择情形"></div>
+    <div class="scenario-banner" id="scenario-banner" aria-live="polite"></div>
+  </section>
+
+  <section class="matrix-card" aria-label="对象生命周期矩阵">
+    <div class="matrix-hint">
+      <span><strong>② 点击任意对象行</strong>，在下方展开它的专属状态机、事实持有者与核心绑定键。</span>
+      <span>小屏可左右滑动矩阵</span>
+    </div>
+    <div class="matrix-scroll">
+      <div class="matrix" id="matrix" role="grid" aria-label="阶段与对象生命周期矩阵"></div>
+    </div>
+  </section>
+
+  <section class="spotlight" id="spotlight" aria-live="polite" aria-label="选中对象状态机详情"></section>
+
+  <section class="deep-dives" aria-label="高频难点专题">
+    <details class="panel">
+      <summary>专题 A · 四种工作树的生灭与权限边界一眼对照（最容易混淆）</summary>
+      <div class="panel-body cmp-wrap">
+        <table class="cmp-table">
+          <thead>
+            <tr>
+              <th>工作树类型</th>
+              <th>Orca 显示名规则</th>
+              <th>创建与用途</th>
+              <th>Writer Claim &amp; 护栏</th>
+              <th>何时回收</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>澄清主题树</strong></td>
+              <td><code>澄清 · 主题标题</code></td>
+              <td>A 阶段显式启动澄清，存放 <code>.scratch/&lt;主题&gt;/spec.md</code> 与调研资料</td>
+              <td>无交付 Writer Claim；注入澄清 Hook，跳过交付 Git/PreTool/Stop 护栏</td>
+              <td>直到 Q 后执行 <code>clarification close</code>，核对文档归档且无本地唯一副本才可回收</td>
+            </tr>
+            <tr>
+              <td><strong>临时 / 冒烟调查树</strong></td>
+              <td>复用调查树或临时树</td>
+              <td>B→C2 整版批准宿主实跑后按需创建，做基线复现与查证</td>
+              <td>受调查决定范围约束，跳过澄清注入 Hook；不承担正式交付写入</td>
+              <td>查证结束并把证据原件留档后即可提前回收（不必等 PR 合并）</td>
+            </tr>
+            <tr>
+              <td><strong>正式交付树（单树 / 切片）</strong></td>
+              <td><code>#编号 工单标题</code></td>
+              <td>F→G 开工登记创建，绑定唯一交付会话实施、本地验证与返修</td>
+              <td>必须取得 SQLite 排他 Writer Claim（<code>delivery</code>/<code>slice</code>）；受项目 Git 钩子、PreTool、Stop 自检三道护栏约束</td>
+              <td>返修全程复用同一棵树；交付终态或取消且释放写入权后回收</td>
+            </tr>
+            <tr>
+              <td><strong>Worker 委托 / 独立审查树</strong></td>
+              <td><code>工单号 + 确认角色</code></td>
+              <td>单笔委托（调查/测试/双候选 A·B/自动独立审查）的独立隔离工作树</td>
+              <td>建树意图与写入权分别隔离；审查只读核收邮箱结论，不直接推送远端</td>
+              <td>该笔委托核收完成、结论落库后即可回收；原交付树不受影响</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+
+    <details class="panel">
+      <summary>专题 B · 外部写入回执不明时：三层如何只读对账（绝不盲目重发）</summary>
+      <div class="panel-body">
+        <div class="seq-tabs" id="seq-tabs" role="tablist" aria-label="选择回执丢失场景"></div>
+        <div id="seq-body"></div>
+      </div>
+    </details>
+  </section>
+
+  <footer class="foot">
+    <span>维护方式：本页全部对象、阶段、情形与状态机由页内 JSON 数据驱动，后续演进无需手改 SVG 坐标。</span>
+    <span>三层核心原则：Orca 持会话与树 · 领域纯函数做判断 · Temporal 持状态与恢复</span>
+  </footer>
+</main>
+
+<script>
+const PHASES = [
+  { id: 1, tag: "阶段 1 · A–D", title: "澄清与查证", sub: "启动主题、草稿与调查" },
+  { id: 2, tag: "阶段 2 · E–F", title: "定稿与准入", sub: "E 定稿、盘点资料、F 准入" },
+  { id: 3, tag: "阶段 3 · F–G", title: "登记与开工", sub: "建树、取写权、接对话" },
+  { id: 4, tag: "阶段 4 · H–J", title: "实施与独立审查", sub: "开发交卷、按 SHA 派审" },
+  { id: 5, tag: "阶段 5 · K–Q", title: "发布、CI、批准合并", sub: "推送/PR、首验、O 批、P 重测" },
+  { id: 6, tag: "阶段 6 · Close", title: "结项与回收", sub: "核对资料、释放与留树判定" }
+];
+
+const SCENARIOS = [
+  {
+    id: "normal",
+    label: "正常单树交付",
+    title: "标准主线：一张受管普通单工单从澄清到合并结项",
+    desc: "每类对象各司其职：主题树贯穿首尾，正式树与父子 Run 覆盖开工到合并，候选 SHA 只经历一轮审查、CI、批准与重测。",
+    keep: "工作树、父子 Run、PR、任务对话单轮贯通",
+    reset: "无换代（SHA v1 一次通过）",
+    other: "合并后还需 verify 资料再决定是否回收主题树"
+  },
+  {
+    id: "ci-retry",
+    label: "CI 失败 / 敏感路径返修",
+    title: "普通失败返修（S02 / 块 4）：定稿前提仍成立，沿原树返修",
+    desc: "CI 失败或敏感路径拦截后，平台将失败证据回推原交付会话。最关键的是看清「容器对象不变、候选产物换代」。",
+    keep: "Issue 快照、正式树、Writer Claim、父子 Run、原 PR、任务对话全部复用",
+    reset: "候选 SHA（v1→v2）、独立审查、CI 结论、O 合并批准全部重走",
+    other: "返修推送更新同一 PR，不新建 PR 也不新建工作树"
+  },
+  {
+    id: "base-drift",
+    label: "首次推送前主线前移",
+    title: "首次推送前目标分支快进（BaseBranchDiverged）",
+    desc: "在 PR 尚未创建且远端零写入前发现主线前移：拉黑旧 SHA，通知原会话同步主线，不消耗 CI 返修额度，也不浪费首轮审查。",
+    keep: "正式树、Writer Claim、父子 Run、任务对话（进入 awaiting-base-sync）",
+    reset: "候选 SHA 换代；同步后独立审查 diffBaseSha 对齐已同步基线并重审",
+    other: "尚未发生远端推送与建 PR，若写前读取失败先按 10/20/40s 退避"
+  },
+  {
+    id: "premise-invalid",
+    label: "R · 定稿前提失效",
+    title: "执行中发现定稿前提不成立：XIESHU_BLOCKED 停报并回 D 重审",
+    desc: "区别于普通失败：代码改不动原 AC，必须改需求/定稿。原交付会话停报并交回冲突证据，保留原快照后结束原写入。",
+    keep: "主题草稿、任务对话、原 Run 定稿快照（只读留证）",
+    reset: "Issue 定稿退回 D→E 重审并签新决定；后续须新开工授权",
+    other: "当前交付子 Run 与发布链路中止，不会强推 PR"
+  },
+  {
+    id: "read-only",
+    label: "只读验收",
+    title: "开工显式选择 --accept read-only：核对现状即结案",
+    desc: "不修改代码、不提交、不推送。G 绑定工作树与任务对话后不启动交付子 Run，原主会话发一条逐项结论消息即结案。",
+    keep: "Issue、任务对话、父登记 Run（记录结论事件序号）",
+    reset: "无代码变更，无候选换代",
+    other: "交付子 Run、候选 SHA、独立审查、PR/CI/合并全部跳过"
+  },
+  {
+    id: "dual",
+    label: "双候选模式",
+    title: "用户明确选双（dual-candidate）：A/B 并行交卷，择优或整合为 C",
+    desc: "父登记固定 A、B 计划、同一基线与验收目标。两笔单笔委托各自占用独立树与写权，最终由主 Agent 交回选定 SHA 进入审查发布。",
+    keep: "父登记 Run、任务对话、同一基线与任务卡",
+    reset: "同时存在 A/B 两棵委托树与两份候选，汇总选定 SHA 后再走单条发布链路",
+    other: "插件停用仅约束新计划，在途双候选轮次继续沿原决定完成"
+  },
+  {
+    id: "receipt-lost",
+    label: "外部写入回执丢失",
+    title: "推送 / 建 PR / 反馈 / 合并 PUT 回执不明（S04–S09）",
+    desc: "协枢核心铁律：外部写入回执不明时绝不盲目重发。Temporal 保留原操作键与绑定参数，通过只读 Activity 核对外部真实事实。",
+    keep: "所有已有绑定与操作键原封不动，等待只读核对恢复",
+    reset: "无重发、无重复建树/重复建 PR/重复发反馈",
+    other: "核对一致则从断点续跑；证据冲突或超限才转人工核对"
+  }
+];
+
+const ENTITIES = [
+  {
+    id: "topic",
+    group: "需求与工单层",
+    name: "需求主题 & 草稿",
+    owner: "控制端 SQLite · 主题树",
+    tone: "tone-brand",
+    keyBinding: "topicId + 会话关联 + .scratch/<topic>/spec.md 提交/blob",
+    createAt: "原主会话通过 xieshu-flow 显式启动澄清",
+    endAt: "clarification close 核对资料与调查均收口后关闭",
+    segments: [
+      { start: 1, span: 1, title: "启动 & 迭代草稿", sub: "边聊边记 / 汇总落盘" },
+      { start: 2, span: 1, title: "定稿依据冻结", sub: "绑定提交与 blob" },
+      { start: 3, span: 3, title: "保持开放（伴随交付）", sub: "承载资料与重审入口" },
+      { start: 6, span: 1, title: "clarification close", sub: "结项判定" }
+    ],
+    states: [
+      { name: "未启动", sub: "普通聊天不建主题", kind: "st-start" },
+      { name: "草稿迭代中", sub: "已确认/待决定/待验证", kind: "st-active" },
+      { name: "已定稿/在途", sub: "随交付开放", kind: "st-gate" },
+      { name: "已结项", sub: "凭据齐备关闭", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【E 拒绝或 R 前提失效】回到草稿修订并更新版本，原历史保留可追溯。", kind: "b-danger" },
+      { text: "【单会话单在途】同一主会话同时只承接一个在途主题，不抢占其他会话主题。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "贯穿首尾", cls: "normal", segs: {}, note: "从 A 活到 Close，是最长寿的本地上下文容器。" },
+      "ci-retry": { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "CI 返修不改动主题草稿与定稿依据。" },
+      "base-drift": { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "主线前移仅需同步代码基准，不改动主题草稿。" },
+      "premise-invalid": { badge: "回到 D 修订", cls: "reset", segs: { 0:"keep",1:"reset",2:"abort",3:"skip" }, note: "R 触发后回到主题草稿写回冲突证据，修订后再重新 E 定稿。" },
+      "read-only": { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "只读验收仍可沿主题草稿核对 AC 并正常结项。" },
+      dual: { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "A/B 两个候选共享同一份主题草稿与验收目标。" },
+      "receipt-lost": { badge: "不受影响", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "外部写入回执丢失不影响本地主题状态。" }
+    }
+  },
+  {
+    id: "investigation",
+    group: "需求与工单层",
+    name: "调查决定 & 临时/冒烟树",
+    owner: "控制端 · Orca Worker",
+    tone: "tone-amber",
+    keyBinding: "decisionId + 草稿版本 + 代码基准 SHA + 执行模式 + 派发键",
+    createAt: "Q1/Q2 整版预览获批（审批卡或原主会话）后派发",
+    endAt: "证据回写草稿并独立留档后，临时冒烟树即可提前回收",
+    segments: [
+      { start: 1, span: 1, title: "预览 → 批准 → C1/C2 查证", sub: "只读或宿主实跑；用完可回收" }
+    ],
+    states: [
+      { name: "整版预览", sub: "固定目标/基准/模式", kind: "st-start" },
+      { name: "已批准待派", sub: "审批卡写主会话待办", kind: "st-gate" },
+      { name: "Worker 查证中", sub: "只读或宿主实跑", kind: "st-active" },
+      { name: "证据回写·可回收", sub: "原件留档后清树", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【范围或模式变化】必须回 A 修订草稿并重新整版批准，不能沿旧决定越权跑。", kind: "b-danger" },
+      { text: "【宿主实跑权限】必须整版显式列出可执行操作；临时树回收后证据原件仍须可读。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "阶段 1 收口", cls: "normal", segs: {}, note: "短生命周期：只在定稿前存活，查证完即可回收临时树。" },
+      "ci-retry": { badge: "已结束", cls: "keep", segs: { 0:"keep" }, note: "交付阶段返修不会重开前置调查。" },
+      "base-drift": { badge: "已结束", cls: "keep", segs: { 0:"keep" }, note: "前置调查已完成留档。" },
+      "premise-invalid": { badge: "按需补查", cls: "reset", segs: { 0:"reset" }, note: "回到 D 重审时，如需新事实证据可发起新一版调查决定。" },
+      "read-only": { badge: "可选前置", cls: "keep", segs: { 0:"keep" }, note: "与普通工单一致，定稿前按需查证。" },
+      dual: { badge: "可选前置", cls: "keep", segs: { 0:"keep" }, note: "前置查证结论供 A/B 共同作为基准。" },
+      "receipt-lost": { badge: "沿原决定核对", cls: "verify", segs: { 0:"verify" }, note: "派发回执不明时沿原 decisionId 与派发键核对，不重派。" }
+    }
+  },
+  {
+    id: "issue-card",
+    group: "需求与工单层",
+    name: "GitHub Issue & 定稿任务卡",
+    owner: "GitHub · 控制端预留",
+    tone: "tone-blue",
+    keyBinding: "repo + issueNumber + 完整任务卡版本摘要 + 定稿决定 ID",
+    createAt: "需求成稿发布至 GitHub Issue，E 节点确认定稿版本",
+    endAt: "工单交付合并/只读结案后关闭（原开工快照永久保留在 Run 中）",
+    segments: [
+      { start: 1, span: 1, title: "工单草稿", sub: "尚可修订" },
+      { start: 2, span: 1, title: "E 批准定稿", sub: "固定任务卡版本" },
+      { start: 3, span: 3, title: "F 登记冻结快照", sub: "含路径策略/敏感规则" },
+      { start: 6, span: 1, title: "交付收口", sub: "验收归档/关闭" }
+    ],
+    states: [
+      { name: "草稿编辑", sub: "可随时改版", kind: "st-start" },
+      { name: "E 定稿获批", sub: "绑定完整任务卡版", kind: "st-gate" },
+      { name: "F 预留冻结", sub: "锁定基准与路径策略", kind: "st-active" },
+      { name: "已结案", sub: "快照留痕可回读", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【版本漂移拦截】启用 issue-revision-admission 时，F 开工若任务卡版本与 E 批准不符直接拒绝。", kind: "b-danger" },
+      { text: "【配置隔离】编辑项目白名单/准入开关只影响新工单，不改变已在途工单冻结的快照。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "F 后冻结", cls: "normal", segs: {}, note: "E 定稿、F 冻结快照，此后实施与审查都对齐这份冻结卡片。" },
+      "ci-retry": { badge: "冻结不变", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "普通返修完全沿用原冻结任务卡与路径策略。" },
+      "base-drift": { badge: "冻结不变", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "主线前移不改任务卡要求，只同步代码基线。" },
+      "premise-invalid": { badge: "重审换版", cls: "abort", segs: { 0:"keep",1:"reset",2:"abort",3:"skip" }, note: "原快照留证但不再交付；修订后需产生新版 E 定稿决定与新开工。" },
+      "read-only": { badge: "冻结核对", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "按冻结任务卡逐项只读核对现状。" },
+      dual: { badge: "共享快照", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "A、B 两个候选均绑定同一份冻结任务卡与基线。" },
+      "receipt-lost": { badge: "预留快照兜底", cls: "verify", segs: { 0:"keep",1:"keep",2:"verify",3:"keep" }, note: "查无 Run 时恢复只用预留内启动快照，不重读已变化的新版 Issue。" }
+    }
+  },
+  {
+    id: "thread",
+    group: "会话、树与执行层",
+    name: "任务对话 & 主会话绑定",
+    owner: "沟通控制端 · Orca 主会话",
+    tone: "tone-violet",
+    keyBinding: "threadId ↔ 唯一主会话 + 事项级授权 + 事件序号",
+    createAt: "首版工单草稿提交或 F/G 确认派发回执后接入",
+    endAt: "合并/结案核实后关闭新留言，历史对话永久只读回读",
+    segments: [
+      { start: 1, span: 1, title: "原主会话绑定", sub: "E 前普通留言留原会话" },
+      { start: 2, span: 1, title: "E 确认切换入口", sub: "随 workbench-control" },
+      { start: 3, span: 3, title: "自动续办与唤醒", sub: "mainAgentDrive 投影推进" },
+      { start: 6, span: 1, title: "关闭新留言", sub: "历史与回执只读留存" }
+    ],
+    states: [
+      { name: "RUNNABLE", sub: "未读留言/报告/待派/续办", kind: "st-active" },
+      { name: "WAITING_EXTERNAL", sub: "等 Worker/审查/调查/CI", kind: "st-gate" },
+      { name: "WAITING_HUMAN", sub: "待答/审批/定稿/阻塞申报", kind: "st-start" },
+      { name: "TERMINAL", sub: "合并或结案·历史只读", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【入口唯一性】全局 workbench-control 决定当前用户入口，旧入口的新增写入会被拒绝。", kind: "b-blue" },
+      { text: "【Stop 自检与防空等】有未办项时 Stop 阻止主会话提前停下；只剩等回信时禁止用 schedule 占住回合。", kind: "b-danger" }
+    ],
+    impacts: {
+      normal: { badge: "主协调通道", cls: "normal", segs: {}, note: "每个主会话同时只承接一个事项；交付 Worker 不直写任务对话，经报告转述。" },
+      "ci-retry": { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "原绑定与事件序列连续不断，续办自动跟踪新候选状态。" },
+      "base-drift": { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "普通主线同步留在原任务推进，主会话可观测 awaiting-base-sync。" },
+      "premise-invalid": { badge: "接手重审", cls: "keep", segs: { 0:"keep",1:"reset",2:"keep",3:"skip" }, note: "原主会话回读 XIESHU_BLOCKED 冲突证据，在对话中组织用户重审。" },
+      "read-only": { badge: "结论落点", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "原主会话发出的第一条逐项验收结论消息（事件序号）直接作为结案依据。" },
+      dual: { badge: "汇总决策", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep",3:"keep" }, note: "主会话核收 A/B 两份 Worker 报告，仅在需要用户决定或可交付时通知用户。" },
+      "receipt-lost": { badge: "保留待办对账", cls: "verify", segs: { 0:"keep",1:"keep",2:"verify",3:"keep" }, note: "唤醒发送回执不明时沿原请求查 Orca 历史，绝不重复轰炸主会话。" }
+    }
+  },
+  {
+    id: "worktree-claim",
+    group: "会话、树与执行层",
+    name: "正式工作树 & Writer Claim",
+    owner: "Git 共享目录 SQLite · Orca",
+    tone: "tone-brand",
+    keyBinding: "worktreeIdentity + 物理 Git 管理目录指纹 + operationKey",
+    createAt: "F→G 建正式树，并在启动执行会话前经 SQLite 事务取得排他写入权",
+    endAt: "回读确认会话位置与状态后释放写入权（released），终态回收工作树",
+    segments: [
+      { start: 3, span: 1, title: "建树 + 取排他写权", sub: "reserved→attempted→confirmed" },
+      { start: 4, span: 2, title: "持续持有（含三道护栏）", sub: "Git钩子 · PreTool · Stop自检" },
+      { start: 6, span: 1, title: "核对后释放 & 回收", sub: "released" }
+    ],
+    states: [
+      { name: "reserved", sub: "事务占坑写绑定", kind: "st-start" },
+      { name: "attempted", sub: "已记录启动意图", kind: "st-gate" },
+      { name: "confirmed", sub: "排他持有·护栏生效", kind: "st-active" },
+      { name: "released", sub: "回读核实后释放", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【跨进程排他】同一工作树最多 1 个活跃写者；独立于进程/Worker/DSH 存在，同树额外会话会触发门禁。", kind: "b-danger" },
+      { text: "【三道护栏同源】项目 Git 钩子、PreTool 护栏、Stop 自检全部只读查同一张 writer-claims.sqlite。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "排他持有", cls: "normal", segs: {}, note: "一树一写者，交付会话只允许本地提交，禁止直接 push 或绕过 hook。" },
+      "ci-retry": { badge: "原树复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "返修继续在原工作树、原写入权和原会话内改代码，绝不另起新树。" },
+      "base-drift": { badge: "原树同步", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "原会话在原树拉取最新主线并重新提交；若失联或失写权则直转人工核对。" },
+      "premise-invalid": { badge: "停写释放", cls: "abort", segs: { 0:"keep",1:"abort",2:"verify" }, note: "确认停报与留证后结束写入、释放写权。" },
+      "read-only": { badge: "只读绑定", cls: "keep", segs: { 0:"keep",1:"skip",2:"keep" }, note: "简报严禁修改文件/提交/推送，也不受理派工委托。" },
+      dual: { badge: "双树各占写权", cls: "reset", segs: { 0:"reset",1:"reset",2:"keep" }, note: "A、B 各开独立委托树，各自持独立 Writer Claim 互不干扰。" },
+      "receipt-lost": { badge: "只读核对原会话", cls: "verify", segs: { 0:"verify",1:"verify",2:"keep" }, note: "先记意图再调 Orca；重启时只读查原会话和树位置，不重复启动。" }
+    }
+  },
+  {
+    id: "workflow",
+    group: "会话、树与执行层",
+    name: "Workflow Run（父登记 / 子交付）",
+    owner: "Temporal 引擎 · systemd 守护",
+    tone: "tone-violet",
+    keyBinding: "repo + issueNumber（唯一父登记 Run）→ 绑定单 PR 子 Run",
+    createAt: "F 开工登记创建父 Run（issueTaskIntake），确认派发后起子 Run（autoSinglePr）",
+    endAt: "子交付终态且派工排空、父登记义务办结后结束（自动取消 systemd 启用）",
+    segments: [
+      { start: 3, span: 1, title: "父登记启动 & 派子 Run", sub: "issueTaskIntake → autoSinglePr" },
+      { start: 4, span: 2, title: "心跳观察 · 推进状态机", sub: "唯一写入控制者·可重启重放" },
+      { start: 6, span: 1, title: "终态归档", sub: "签收索引离线可查" }
+    ],
+    states: [
+      { name: "登记预留", sub: "核准入与建树意图", kind: "st-start" },
+      { name: "运行/空闲观察", sub: "5分钟心跳 watch", kind: "st-active" },
+      { name: "待核对/待同步", sub: "reconcile / base-sync", kind: "st-gate" },
+      { name: "终态完成", sub: "merged / closed / cancelled", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【单写入控制者】同一工单永远只有一个控制写入的 Workflow；老历史通过 patched(...) 保持可重放。", kind: "b-blue" },
+      { text: "【重启不丢状态】Linux systemd 进程异常重启后，沿原登记接回同一组 Run 与原操作键。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "唯一控制中枢", cls: "normal", segs: {}, note: "父 Run 管登记/委托/审查/续办，子 Run 管单 PR 发布/CI/批准/合并。" },
+      "ci-retry": { badge: "同一 Run 续跑", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "失败返修在同一父子 Run 内循环推进，历史完整连续。" },
+      "base-drift": { badge: "转入同步等待", cls: "keep", segs: { 0:"keep",1:"verify",2:"keep" }, note: "子 Run 转入 awaiting-base-sync，支持 stopBaseSync 人工终止等待。" },
+      "premise-invalid": { badge: "保留快照后取消", cls: "abort", segs: { 0:"keep",1:"abort",2:"abort" }, note: "停止原写入并取消原登记与交付 Run，防止误推过期方案。" },
+      "read-only": { badge: "不起交付子 Run", cls: "keep", segs: { 0:"keep",1:"skip",2:"keep" }, note: "父登记直接用带心跳观察等待结论消息，回读事件号即结案。" },
+      dual: { badge: "父 Run 归集双候选", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "父登记持有双候选计划和两笔委托，选定 SHA 后由原交付链路发布。" },
+      "receipt-lost": { badge: "暂停推进·只读核对", cls: "verify", segs: { 0:"verify",1:"verify",2:"keep" }, note: "所有外部写 Activity 禁用盲目自动重试，回执不明时原地等待只读核对。" }
+    }
+  },
+  {
+    id: "candidate-sha",
+    group: "交付物、门禁与资料层",
+    name: "候选 SHA（核心换代对象）",
+    owner: "Git · 领域门禁 · Temporal",
+    tone: "tone-amber",
+    keyBinding: "40 位完整 HEAD SHA + 任务 ID + 报告 ID",
+    createAt: "执行会话本地验证通过，末行回报 XIESHU_CANDIDATE <任务ID> <40位SHA>",
+    endAt: "该 SHA 合并成功，或因返修/主线前移被拉黑并由新 SHA 取代",
+    segments: [
+      { start: 4, span: 1, title: "J 交卷完整 SHA", sub: "核对树/分支/HEAD一致" },
+      { start: 5, span: 1, title: "贯穿审查·CI·批准·重测", sub: "每一步严格绑定此 40 位 SHA" }
+    ],
+    states: [
+      { name: "本地提交交卷", sub: "末行标记+干净工作树", kind: "st-start" },
+      { name: "待独立审查", sub: "锁定 SHA 与报告 ID", kind: "st-gate" },
+      { name: "已发布·待 CI/批", sub: "首验→O批→P重测", kind: "st-active" },
+      { name: "已合并 / 已作废", sub: "换版则旧 SHA 失效", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【严格不可沿用】候选 SHA 一旦变化，之前所有审查结论、CI 结果、人工批准全部失效，必须按新 SHA 重来！", kind: "b-danger" },
+      { text: "【HEAD 漂移保护】观察期间若本地 HEAD 变化，清除锁定并按最新报告重新派审。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "单代贯通", cls: "normal", segs: {}, note: "一切门禁的锚点：审查、推送、CI、批准、合并前重测、合并全认 40 位完整 SHA。" },
+      "ci-retry": { badge: "v1 作废 → v2 重走", cls: "reset", segs: { 0:"reset",1:"reset" }, note: "v1 因 CI 失败作废；原会话产出 v2 新 SHA，从审查起全部重新核验。" },
+      "base-drift": { badge: "旧 SHA 拉黑 → 新 SHA", cls: "reset", segs: { 0:"reset",1:"reset" }, note: "旧 SHA 拉黑且不扣 CI 返修额度；同步主线后的新 SHA 重新走审查与首推。" },
+      "premise-invalid": { badge: "停报无候选", cls: "abort", segs: { 0:"abort",1:"skip" }, note: "改报 XIESHU_BLOCKED，不再提交候选 SHA。" },
+      "read-only": { badge: "不产生候选", cls: "skip", segs: { 0:"skip",1:"skip" }, note: "只读验收严禁写候选标记。" },
+      dual: { badge: "A / B → 选定 C", cls: "reset", segs: { 0:"reset",1:"keep" }, note: "先并行产出候选 A、B，主 Agent 择其一或整合为最终 SHA 再统一发布。" },
+      "receipt-lost": { badge: "锚定原 SHA 对账", cls: "verify", segs: { 0:"keep",1:"verify" }, note: "核对远端分支、PR head 与合并提交是否精确等于这个 40 位 SHA。" }
+    }
+  },
+  {
+    id: "review",
+    group: "交付物、门禁与资料层",
+    name: "候选独立审查",
+    owner: "父登记 Run · Orca 独立审查会话",
+    tone: "tone-blue",
+    keyBinding: "交卷 SHA + 审查 Agent/模型 + diffBaseSha + 路径范围",
+    createAt: "子 Run 读到有效交卷后请求父登记 Run 自动派审（或提前委托）",
+    endAt: "从独立审查收件箱核收结构化完整结论并落库；换 SHA 则开新一轮",
+    segments: [
+      { start: 4, span: 1, title: "按 SHA 自动派审 & 核收", sub: "独立 Agent 隔离审查" },
+      { start: 5, span: 1, title: "合并前再次复核回执", sub: "须匹配当前获批 SHA" }
+    ],
+    states: [
+      { name: "待派审", sub: "固定 Agent/模型/基准", kind: "st-start" },
+      { name: "独立审查中", sub: "独立树与邮箱投递", kind: "st-active" },
+      { name: "结论核收落库", sub: "校验 Run/Task/SHA", kind: "st-gate" },
+      { name: "已通过 / 过期", sub: "换 SHA 须重审", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【预派审复用条件】同 SHA 若已提前完整委托审查，且 Agent、diffBaseSha、路径范围全匹配可直接沿用。", kind: "b-blue" },
+      { text: "【暂停/恢复】暂停派审时保留待审和已建 PR；恢复后自动续办，未经完整结论不放行发布。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "按 SHA 必经", cls: "normal", segs: {}, note: "初次发布与合并写入前都会核对当前 SHA 的独立审查完整结论。" },
+      "ci-retry": { badge: "随新 SHA 重审", cls: "reset", segs: { 0:"reset",1:"reset" }, note: "v2 交卷后自动按新 SHA 发起新一轮独立审查。" },
+      "base-drift": { badge: "避开浪费·对齐新基线", cls: "reset", segs: { 0:"reset",1:"keep" }, note: "派审前预检拦截已前移主线避免白审；同步后 diffBaseSha 对齐新基线再审。" },
+      "premise-invalid": { badge: "中止不派审", cls: "skip", segs: { 0:"skip",1:"skip" }, note: "会话停报，不进入派审。" },
+      "read-only": { badge: "跳过", cls: "skip", segs: { 0:"skip",1:"skip" }, note: "无代码候选，无需独立代码审查。" },
+      dual: { badge: "审最终选定 SHA", cls: "keep", segs: { 0:"keep",1:"keep" }, note: "选定 A/B 或整合 C 后，按最终交付 SHA 完成独立审查。" },
+      "receipt-lost": { badge: "沿原委托核收", cls: "verify", segs: { 0:"verify",1:"verify" }, note: "回执不明时从原派发邮箱按 Run/Task/Dispatch/SHA 核对，不重复派审。" }
+    }
+  },
+  {
+    id: "pr-ci-merge",
+    group: "交付物、门禁与资料层",
+    name: "GitHub PR、CI 与合并批准",
+    owner: "GitHub · 维护者本地决定",
+    tone: "tone-blue",
+    keyBinding: "repo + PR 编号 + 40 位 SHA + Actions run/attempt + decisionId",
+    createAt: "K 核对路径/敏感门禁后，分两步写入：首次推送 → 创建 PR",
+    endAt: "O 批准 → P 同 run 下一次 attempt 本地合并重测通过 → Q 确认合并 SHA",
+    segments: [
+      { start: 5, span: 1, title: "K 推/建PR → M 首验 → O 批 → P 重测 → Q 合并", sub: "写前读失败按 10/20/40s 退避" }
+    ],
+    states: [
+      { name: "K 推送+建 PR", sub: "拆成两个独立写活动", kind: "st-start" },
+      { name: "M CI 首验", sub: "绑定候选与目标提交", kind: "st-active" },
+      { name: "O 维护者批准", sub: "绑 Repo+PR+SHA", kind: "st-gate" },
+      { name: "P 合并前重测", sub: "run_attempt > 1 全量验", kind: "st-gate" },
+      { name: "Q 已合并", sub: "保存 GitHub 合并 SHA", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【为什么要有 P 重测？】批准后目标分支可能前进，P 在 runner 本地合并最新目标分支 + 获批 SHA 做全量检查，过期则阻止合入。", kind: "b-blue" },
+      { text: "【严禁跨 SHA 复用批准】一旦返修或 PR head 变化，原 O 批准立刻失效。", kind: "b-danger" }
+    ],
+    impacts: {
+      normal: { badge: "双验+批准合入", cls: "normal", segs: {}, note: "首验按改动选套件，批准后重测（attempt > 1）跑完整集成回归再合入。" },
+      "ci-retry": { badge: "原 PR 复用 · 查/批重置", cls: "reset", segs: { 0:"reset" }, note: "关键区别：PR 编号本身沿用不重建！但 CI、批准、重测按新 SHA 全部重算。" },
+      "base-drift": { badge: "尚未建 PR", cls: "verify", segs: { 0:"verify" }, note: "确认远端分支与同源 PR 均为空才触发主线同步，同步后再首次推送建 PR。" },
+      "premise-invalid": { badge: "跳过发布", cls: "skip", segs: { 0:"skip" }, note: "前提失效不推远端、不建 PR。" },
+      "read-only": { badge: "跳过发布", cls: "skip", segs: { 0:"skip" }, note: "只读验收不涉及 GitHub PR 与 CI。" },
+      dual: { badge: "单 PR 发布选定版", cls: "keep", segs: { 0:"keep" }, note: "最终仅以选定/整合后的单个 SHA 走既有 PR 发布与批准链路。" },
+      "receipt-lost": { badge: "按原 PR/分支只读找回", cls: "verify", segs: { 0:"verify" }, note: "首推查远端 ref、建 PR 分页查唯一同源 PR、合并查原 PR 状态，绝不重发 PUT。" }
+    }
+  },
+  {
+    id: "materials",
+    group: "交付物、门禁与资料层",
+    name: "文档资料 & 主题树回收",
+    owner: "控制端（verify / close）· GitHub",
+    tone: "tone-brand",
+    keyBinding: "主题资料清单 + 来源版本 + 目标分支/固定引用 + 读者入口",
+    createAt: "E/F 阶段盘点（inventory/agree）逐项登记去向，不把资料遗忘在本地",
+    endAt: "Q 后 verify 远端核对，close 综合判定「可结项」与「留树还是回收」",
+    segments: [
+      { start: 2, span: 1, title: "inventory / agree", sub: "登记去向与读者入口" },
+      { start: 4, span: 2, title: "同步沉淀验收摘要", sub: "挂接 SHA/Run 证据" },
+      { start: 6, span: 1, title: "verify → close", sub: "核对入口·判定留树/回收" }
+    ],
+    states: [
+      { name: "草稿盘点", sub: "列出来源/去向/放弃项", kind: "st-start" },
+      { name: "待远端核对", sub: "文档 PR 或固定 ref", kind: "st-active" },
+      { name: "verify 通过", sub: "文件与读者入口可读", kind: "st-gate" },
+      { name: "结项·回收/留树", sub: "无本地唯一副本才删树", kind: "st-end" }
+    ],
+    branches: [
+      { text: "【独立于产品 PR 合并】即使产品 PR 已合入，只要文档 PR 仍开放或本地有唯一副本，主题树就必须保留！", kind: "b-danger" },
+      { text: "【离线核对降级】verify 时远端不可读不强行结项，保留上次凭据并沿原 PR/ref 重试。", kind: "b-blue" }
+    ],
+    impacts: {
+      normal: { badge: "独立闭环收尾", cls: "normal", segs: {}, note: "产品合并 ≠ 主题结项；必须把文档交付、主题结项、工作树回收三件事分开核实。" },
+      "ci-retry": { badge: "更新验收证据", cls: "keep", segs: { 0:"keep",1:"reset",2:"keep" }, note: "验收摘要更新为最终通过的候选 SHA 证据，资料去向清单不变。" },
+      "base-drift": { badge: "保持复用", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "资料登记清单不变。" },
+      "premise-invalid": { badge: "留存冲突证据", cls: "keep", segs: { 0:"keep",1:"keep",2:"skip" }, note: "保留主题树与原始冲突证据供重审，不回收。" },
+      "read-only": { badge: "按需核对结项", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "如有配套调研文档，同样沿 verify/close 收口。" },
+      dual: { badge: "保留双候选对比记录", cls: "keep", segs: { 0:"keep",1:"keep",2:"keep" }, note: "A/B 内部报告和选型依据归档留痕。" },
+      "receipt-lost": { badge: "保留上次凭据重查", cls: "verify", segs: { 0:"keep",1:"keep",2:"verify" }, note: "核对远端不可读时暂缓结项并保留主题树。" }
+    }
+  }
+];
+
+const RECEIPT_SEQUENCES = [
+  {
+    id: "push",
+    label: "首次推送回执不明 (S08)",
+    rule: "写前读失败（尚未写入）先按 10s / 20s / 40s 退避；已发出推送但回执不明时，拆分为独立的只读核对，绝不重复建 PR。",
+    steps: [
+      { num: "STEP 1 · 写入前", title: "Temporal 记录首次推送活动", body: "首次推送与建 PR 拆成两个独立写 Activity，各自最多执行一次。" },
+      { num: "STEP 2 · 异常发生", title: "push 响应超时或进程中断", body: "无法确定远端分支是否已收到目标 40 位 SHA。" },
+      { num: "STEP 3 · 只读核对", title: "查询远端分支 ref 与完整 SHA", body: "只读检查受信任远端分支是否精确指向原候选 SHA。" },
+      { num: "STEP 4 · 分流处置", title: "一致则建 PR / 冲突转人工", body: "确认生效直接进入建 PR；缺证据继续等待；出现其他 SHA 转人工核对。" }
+    ]
+  },
+  {
+    id: "create-pr",
+    label: "首次建 PR 回执不明 (S07/S09)",
+    rule: "绝不因为没收到 PR 编号就再调用一次 create PR，避免同一工单出现双 PR。",
+    steps: [
+      { num: "STEP 1 · 写入", title: "保留源/目标分支、标记与 SHA", body: "若 GitHub 已返回编号先落入 Temporal 历史；若编号未知进入找回流。" },
+      { num: "STEP 2 · 异常发生", title: "建 PR 回执丢失或详情暂不可读", body: "原 Run 保持绑定不变，Worker 重启后仍沿同一参数恢复。" },
+      { num: "STEP 3 · 只读找回", title: "分页列同源 PR + 查远端 ref", body: "领域层核对唯一开放 PR 的归属、流程标记、PR head 与远端完整 SHA。" },
+      { num: "STEP 4 · 续跑", title: "确认唯一编号后再调度 CI", body: "找回原编号后正常进入 M 首验；多条冲突直接留证转人工。" }
+    ]
+  },
+  {
+    id: "feedback",
+    label: "失败反馈回执不明 (S04)",
+    rule: "不向原会话盲目重发失败反馈，避免会话收到重复指令产生竞争提交。",
+    steps: [
+      { num: "STEP 1 · 写意图", title: "固定失败 SHA 与稳定操作键", body: "发送反馈前先在持久化记录中固定收件会话与操作键。" },
+      { num: "STEP 2 · 异常发生", title: "Orca 投递回执丢失", body: "Temporal 保留原反馈参数，暂停继续派发并等待核对。" },
+      { num: "STEP 3 · 只读核对", title: "核对原会话与持久化操作记录", body: "只读 Orca Activity 查验原操作是否已实际送达原会话。" },
+      { num: "STEP 4 · 恢复", title: "确认已送达即恢复等返修", body: "确认回执后直接回到等待新候选 SHA，总发送次数严格为 1。" }
+    ]
+  },
+  {
+    id: "merge",
+    label: "合并 PUT 回执不明 (S06)",
+    rule: "合并 Activity 禁用自动重试。只有明确在发送 PUT 之前读到 CI 待定，才允许复核后再次尝试。",
+    steps: [
+      { num: "STEP 1 · 锁定授权", title: "保存 decisionId + PR + SHA", body: "批准 Update 固定仓库、目标分支、PR 编号与 40 位候选 SHA。" },
+      { num: "STEP 2 · 异常发生", title: "GitHub Merge PUT 无明确回执", body: "可能是网络断开但远端实际已经合并，禁止自动重试 PUT。" },
+      { num: "STEP 3 · 只读回读", title: "按原 PR 核对合并状态与 SHA", body: "只读 Activity 查询原 PR 是否已合并及合并提交是否匹配获批候选。" },
+      { num: "STEP 4 · 结案", title: "已合并则以 GitHub SHA 完成批准", body: "绑定一致且已合并直接收口；证据不足继续等；冲突转人工核对。" }
+    ]
+  }
+];
+
+let activeScenario = "normal";
+let selectedEntityId = "candidate-sha";
+let activeSeqId = "push";
+
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[ch]));
+
+function renderScenarios() {
+  const pills = document.getElementById("scenario-pills");
+  pills.innerHTML = SCENARIOS.map(s => `
+    <button type="button" class="scenario-btn" data-id="${esc(s.id)}" aria-pressed="${s.id === activeScenario}">
+      ${esc(s.label)}
+    </button>
+  `).join("");
+
+  pills.querySelectorAll(".scenario-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeScenario = btn.dataset.id;
+      renderAll();
+    });
+  });
+
+  const cur = SCENARIOS.find(s => s.id === activeScenario);
+  document.getElementById("scenario-banner").innerHTML = `
+    <div class="banner-main">
+      <strong>${esc(cur.title)}</strong>
+      <p>${esc(cur.desc)}</p>
+    </div>
+    <div class="banner-stat s-keep"><span>保持复用 / 不动</span><b>${esc(cur.keep)}</b></div>
+    <div class="banner-stat s-reset"><span>作废 / 换代 / 重走</span><b>${esc(cur.reset)}</b></div>
+    <div class="banner-stat s-other"><span>本情形关键边界</span><b>${esc(cur.other)}</b></div>
+  `;
+}
+
+function renderMatrix() {
+  const matrix = document.getElementById("matrix");
+  const headHtml = `
+    <div class="m-corner" role="columnheader">对象 / 事实持有者</div>
+    ${PHASES.map(p => `
+      <div class="m-phase" role="columnheader">
+        <span class="m-phase-tag">${esc(p.tag)}</span>
+        <span class="m-phase-title">${esc(p.title)}</span>
+        <span class="m-phase-sub">${esc(p.sub)}</span>
+      </div>
+    `).join("")}
+  `;
+
+  let lastGroup = "";
+  const rowsHtml = ENTITIES.map(ent => {
+    let prefix = "";
+    if (ent.group !== lastGroup) {
+      lastGroup = ent.group;
+      prefix = `<div class="m-group">${esc(ent.group)}</div>`;
+    }
+    const imp = ent.impacts[activeScenario];
+    const isSelected = ent.id === selectedEntityId;
+    const segsHtml = ent.segments.map((seg, idx) => {
+      const ov = imp.segs[idx];
+      const ovCls = ov ? `ov-${ov}` : "";
+      const pillText = ov === "reset" ? "换代重走" : ov === "abort" ? "中止/退回" : ov === "verify" ? "只读对账" : ov === "skip" ? "跳过" : "";
+      return `
+        <div class="bar-seg ${ovCls}" style="grid-column: ${seg.start} / span ${seg.span};">
+          <strong>${esc(seg.title)}</strong>
+          <span>${esc(seg.sub)}</span>
+          ${pillText ? `<i class="seg-pill">${esc(pillText)}</i>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    return `
+      ${prefix}
+      <div class="entity-row ${ent.tone}" role="row" tabindex="0" data-id="${esc(ent.id)}" aria-selected="${isSelected}">
+        <div class="m-entity" role="rowheader">
+          <div class="m-entity-top">
+            <span class="m-entity-name">${esc(ent.name)}</span>
+            <span class="impact-badge impact-${imp.cls}">${esc(imp.badge)}</span>
+          </div>
+          <span class="m-entity-owner">${esc(ent.owner)}</span>
+        </div>
+        <div class="m-track" role="gridcell">
+          <div class="m-grid-bg" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          ${segsHtml}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  matrix.innerHTML = headHtml + rowsHtml;
+
+  matrix.querySelectorAll(".entity-row").forEach(row => {
+    const pick = () => {
+      selectedEntityId = row.dataset.id;
+      renderMatrix();
+      renderSpotlight();
+    };
+    row.addEventListener("click", pick);
+    row.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        pick();
+      }
+    });
+  });
+}
+
+function renderSpotlight() {
+  const ent = ENTITIES.find(e => e.id === selectedEntityId);
+  const imp = ent.impacts[activeScenario];
+  const curScenario = SCENARIOS.find(s => s.id === activeScenario);
+
+  const chainHtml = ent.states.map((st, idx) => `
+    ${idx > 0 ? `<span class="sm-arrow" aria-hidden="true">→</span>` : ""}
+    <div class="sm-node ${st.kind}">
+      <strong>${esc(st.name)}</strong>
+      <span>${esc(st.sub)}</span>
+    </div>
+  `).join("");
+
+  const branchesHtml = ent.branches.map(b => `
+    <div class="sm-branch ${b.kind}">${esc(b.text)}</div>
+  `).join("");
+
+  document.getElementById("spotlight").innerHTML = `
+    <div class="spotlight-head">
+      <h2>
+        <span>状态机下钻：${esc(ent.name)}</span>
+        <span class="impact-badge impact-${imp.cls}">${esc(curScenario.label)} · ${esc(imp.badge)}</span>
+      </h2>
+      <span class="spotlight-sub">点击上方矩阵中的其他行即可切换查看</span>
+    </div>
+    <div class="scenario-row-note">
+      <strong>在「${esc(curScenario.label)}」情形下的表现：</strong>${esc(imp.note)}
+    </div>
+    <div class="spotlight-grid">
+      <div class="sm-box">
+        <div class="sm-title">对象专属状态机与约束分支</div>
+        <div class="sm-chain">${chainHtml}</div>
+        <div class="sm-branches">${branchesHtml}</div>
+      </div>
+      <dl class="facts-dl">
+        <div><dt>事实持有者（Fact Owner）</dt><dd>${esc(ent.owner)}</dd></div>
+        <div><dt>核心绑定键 / 幂等键</dt><dd><code>${esc(ent.keyBinding)}</code></dd></div>
+        <div><dt>诞生时机</dt><dd>${esc(ent.createAt)}</dd></div>
+        <div><dt>终态 / 释放与回收条件</dt><dd>${esc(ent.endAt)}</dd></div>
+      </dl>
+    </div>
+  `;
+}
+
+function renderSequences() {
+  const tabs = document.getElementById("seq-tabs");
+  tabs.innerHTML = RECEIPT_SEQUENCES.map(s => `
+    <button type="button" class="tab-btn" role="tab" data-id="${esc(s.id)}" aria-selected="${s.id === activeSeqId}">
+      ${esc(s.label)}
+    </button>
+  `).join("");
+
+  tabs.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeSeqId = btn.dataset.id;
+      renderSequences();
+    });
+  });
+
+  const seq = RECEIPT_SEQUENCES.find(s => s.id === activeSeqId);
+  document.getElementById("seq-body").innerHTML = `
+    <div class="seq-steps">
+      ${seq.steps.map(st => `
+        <article class="seq-card">
+          <div class="seq-step-num">${esc(st.num)}</div>
+          <h4>${esc(st.title)}</h4>
+          <p>${esc(st.body)}</p>
+        </article>
+      `).join("")}
+    </div>
+    <div class="seq-rule"><strong>防重发原则：</strong>${esc(seq.rule)}</div>
+  `;
+}
+
+function renderAll() {
+  renderScenarios();
+  renderMatrix();
+  renderSpotlight();
+}
+
+renderAll();
+renderSequences();
+</script>
+</body>
+</html>

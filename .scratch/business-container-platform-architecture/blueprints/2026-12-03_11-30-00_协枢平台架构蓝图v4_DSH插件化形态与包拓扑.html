@@ -1,0 +1,1236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢 V2 平台架构蓝图 v4：DSH 官方插件化边界判定、5 包多子路径拓扑、4 运行 Profile 装配模拟器、强类型端口校验台与 7 切片路线图。">
+<title>协枢 V2 平台架构蓝图 (v4) · DSH 插件化形态与包拓扑</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #f6f8f6);
+  color: var(--foreground, #162a2e);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.app {
+  --surface: var(--card, #ffffff);
+  --surface-alt: var(--muted, #eef3f1);
+  --ink: var(--foreground, #162a2e);
+  --ink-muted: var(--muted-foreground, #52656a);
+  --line: var(--border, #d2ddd9);
+  --brand: var(--chart-2, #0f766e);
+  --brand-soft: color-mix(in srgb, var(--brand) 11%, transparent);
+  --blue: var(--chart-1, #2563eb);
+  --blue-soft: color-mix(in srgb, var(--blue) 11%, transparent);
+  --amber: var(--chart-3, #d97706);
+  --amber-soft: color-mix(in srgb, var(--amber) 13%, transparent);
+  --violet: var(--chart-4, #7c3aed);
+  --violet-soft: color-mix(in srgb, var(--violet) 11%, transparent);
+  --danger: var(--destructive, #dc2626);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ok: #15803d;
+  --ok-soft: color-mix(in srgb, #16a34a 12%, transparent);
+  --r-sm: calc(var(--radius, 10px) - 4px);
+  --r-md: var(--radius, 10px);
+  max-width: 1240px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, p, pre, ul { margin: 0; }
+code, pre { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
+code { font-size: 0.86em; padding: 1px 5px; border-radius: 4px; background: var(--surface-alt); }
+
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.kicker { font-size: 11.5px; font-weight: 700; color: var(--brand); letter-spacing: 0.04em; margin-bottom: 3px; }
+.hero h1 { font-size: clamp(19px, 2.4vw, 25px); line-height: 1.25; }
+.hero p { margin-top: 4px; font-size: 12.5px; color: var(--ink-muted); max-width: 740px; }
+
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.tab-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.8px;
+  font-weight: 650;
+  padding: 6px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.tab-btn:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.tab-btn[aria-selected="true"] { background: var(--primary, #0f766e); color: var(--primary-foreground, #fff); }
+.tab-btn:focus-visible, .node:focus-visible, .pill-btn:focus-visible, .sim-btn:focus-visible, .slice-card:focus-visible, .port-toggle:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+.hidden { display: none; }
+
+.pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--brand);
+  white-space: nowrap;
+}
+.p-blue { background: var(--blue-soft); color: var(--blue); }
+.p-ok { background: var(--ok-soft); color: var(--ok); }
+.p-amber { background: var(--amber-soft); color: var(--amber); }
+.p-violet { background: var(--violet-soft); color: var(--violet); }
+.p-danger { background: var(--danger-soft); color: var(--danger); }
+
+.panel-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 9px;
+}
+.panel-head h2 { font-size: 14.5px; }
+.tier-desc { font-size: 11.5px; color: var(--ink-muted); }
+
+/* TAB 1: DSH VERDICT & PROFILE SIMULATOR */
+.verdict-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.v-col {
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--background, #f6f8f6);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v-col.vc-yes { border-top: 4px solid var(--ok); }
+.v-col.vc-lite { border-top: 4px solid var(--amber); }
+.v-col.vc-no { border-top: 4px solid var(--danger); }
+.v-col h3 { font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.v-col ul { padding-left: 16px; display: grid; gap: 5px; font-size: 11.8px; }
+.v-col li span { display: block; font-size: 11px; color: var(--ink-muted); }
+
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pill-btn:hover { background: var(--accent, #e7efec); }
+.pill-btn[aria-pressed="true"] { background: var(--brand); color: #fff; border-color: var(--brand); }
+.pill-btn.bad[aria-pressed="true"] { background: var(--danger); border-color: var(--danger); }
+
+.prof-banner {
+  margin-top: 9px;
+  padding: 9px 11px;
+  border-radius: var(--r-sm);
+  background: var(--surface-alt);
+  border-left: 3.5px solid var(--brand);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  font-size: 12px;
+}
+
+.pkg-sim-grid {
+  margin-top: 11px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.pkg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pkg-card {
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 9px 10px;
+  background: var(--background, #f6f8f6);
+  transition: opacity 0.15s, border-color 0.15s;
+}
+.pkg-card.st-active { border-color: var(--ok); background: var(--ok-soft); }
+.pkg-card.st-mock { border-color: var(--amber); border-style: dashed; background: var(--amber-soft); }
+.pkg-card.st-lib { border-color: var(--blue); background: var(--blue-soft); }
+.pkg-card.st-off { opacity: 0.42; border-style: dotted; }
+.pkg-card.st-nondsh { border-color: var(--danger); border-style: dashed; background: var(--danger-soft); }
+.pkg-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+.pkg-top strong { font-size: 12px; }
+.pkg-desc { font-size: 11px; color: var(--ink-muted); margin-bottom: 5px; }
+.subpath-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.sp {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sp.sp-on { border-color: var(--ok); color: var(--ok); font-weight: 700; }
+.sp.sp-mock { border-color: var(--amber); color: var(--amber); font-weight: 700; }
+.sp.sp-off { opacity: 0.45; text-decoration: line-through; }
+
+.code-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--background, #f6f8f6);
+  padding: 9px 11px;
+  overflow-x: auto;
+}
+.code-card h3, .meta-card h3 { font-size: 11px; font-weight: 700; color: var(--ink-muted); margin-bottom: 5px; }
+.code-card pre { font-size: 11.2px; line-height: 1.46; white-space: pre; }
+
+.rules-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.rule-box {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--violet);
+  background: var(--background, #f6f8f6);
+}
+.rule-box strong { display: block; font-size: 12px; margin-bottom: 2px; }
+.rule-box p { font-size: 11.2px; color: var(--ink-muted); }
+
+/* TAB 2: 5-LAYER ARCH */
+.gov-strip {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border: 1.5px dashed var(--brand);
+  border-radius: var(--r-md);
+  background: var(--brand-soft);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 12px;
+}
+.gov-strip strong { color: var(--brand); }
+.gov-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.gov-tag { font-size: 10.5px; font-weight: 650; padding: 2px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+
+.stack { margin-top: 11px; display: grid; gap: 8px; }
+.tier { border: 1.5px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 10px 12px; }
+.tier.t-ch { border-top: 4px solid var(--blue); }
+.tier.t-bus { border-top: 4px solid var(--brand); }
+.tier.t-biz { border-top: 4px solid var(--amber); }
+.tier.t-res { border-top: 4px solid var(--violet); }
+.tier.t-base { border-top: 4px solid var(--ink-muted); }
+.tier-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 5px 12px; margin-bottom: 8px; }
+.tier-title { font-size: 13.5px; font-weight: 750; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.tier-tag { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+.t-ch .tier-tag { background: var(--blue-soft); color: var(--blue); }
+.t-bus .tier-tag { background: var(--brand-soft); color: var(--brand); }
+.t-biz .tier-tag { background: var(--amber-soft); color: var(--amber); }
+.t-res .tier-tag { background: var(--violet-soft); color: var(--violet); }
+.t-base .tier-tag { background: var(--surface-alt); color: var(--ink-muted); }
+
+.sub-band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 9px; }
+.band-box { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; background: var(--background, #f6f8f6); }
+.band-label { font-size: 11px; font-weight: 700; color: var(--amber); margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+.boxes { display: grid; gap: 7px; }
+.boxes.c5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.boxes.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.boxes.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.boxes.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.node {
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  padding: 7px 9px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.node:hover { background: var(--accent, rgba(15, 118, 110, 0.06)); }
+.node[aria-selected="true"] { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 1px var(--brand); }
+.node.future { border-style: dashed; }
+.node-top { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.node strong { font-size: 12px; line-height: 1.28; }
+.node span { font-size: 10.5px; color: var(--ink-muted); line-height: 1.35; }
+.arrow-row { text-align: center; font-size: 11px; font-weight: 650; color: var(--ink-muted); margin: -3px 0; }
+.arrow-row i { font-style: normal; padding: 1px 9px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+
+.inspector { margin-top: 12px; border: 1.5px solid var(--brand); border-radius: var(--r-md); background: var(--surface); padding: 13px 15px; }
+.ins-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.ins-head h2 { font-size: 15px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ins-grid { margin-top: 10px; display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 11px; }
+.meta-stack { display: grid; gap: 7px; }
+.meta-card { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 8px 10px; }
+.meta-card.m-ref { border-left: 3.5px solid var(--violet); }
+.meta-card.m-do { border-left: 3.5px solid var(--ok); }
+.meta-card.m-rule { border-left: 3.5px solid var(--amber); }
+.meta-card p { font-size: 12px; }
+
+/* TAB 3: PORT COMPOSER */
+.composer-grid { margin-top: 11px; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 12px; }
+.zone-title { font-size: 11.5px; font-weight: 700; color: var(--ink-muted); margin: 0 0 7px; display: flex; justify-content: space-between; align-items: center; }
+.port-list { display: grid; gap: 6px; }
+.port-toggle {
+  display: flex; align-items: flex-start; gap: 9px; width: 100%; text-align: left;
+  padding: 8px 10px; border-radius: var(--r-sm); border: 1.5px solid var(--line);
+  background: var(--background, #f6f8f6); color: inherit; font: inherit; cursor: pointer;
+}
+.port-toggle[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); }
+.port-toggle.err { border-color: var(--danger); background: var(--danger-soft); }
+.port-chk { flex-shrink: 0; width: 17px; height: 17px; margin-top: 2px; border-radius: 4px; border: 1.5px solid var(--ink-muted); display: grid; place-items: center; font-size: 11px; font-weight: 800; background: var(--surface); }
+.port-toggle[aria-pressed="true"] .port-chk { background: var(--brand); border-color: var(--brand); color: #fff; }
+.port-toggle.err .port-chk { background: var(--danger); border-color: var(--danger); color: #fff; }
+.port-body { flex: 1; min-width: 0; }
+.port-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; }
+.port-top strong { font-size: 12.5px; }
+.port-io { margin-top: 3px; font-size: 11px; color: var(--ink-muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.port-err { margin-top: 3px; font-size: 11px; color: var(--danger); font-weight: 650; }
+.aspect-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.aspect-btn { appearance: none; border: 1px solid var(--line); background: var(--background, #f6f8f6); color: var(--ink); font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+.aspect-btn[aria-pressed="true"] { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.verdict-box { padding: 10px 12px; border-radius: var(--r-sm); border-left: 4px solid var(--ok); background: var(--ok-soft); margin-bottom: 10px; }
+.verdict-box.v-bad { border-left-color: var(--danger); background: var(--danger-soft); }
+.verdict-box strong { display: block; font-size: 13px; margin-bottom: 3px; }
+.verdict-box p, .verdict-box li { font-size: 12px; }
+.verdict-box ul { padding-left: 18px; margin-top: 4px; }
+.share-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.share-col { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; background: var(--background, #f6f8f6); }
+.share-col.mid { border-color: var(--brand); background: var(--brand-soft); }
+.share-col h4 { font-size: 12px; margin-bottom: 5px; display: flex; justify-content: space-between; }
+.share-col li { font-size: 11.5px; color: var(--ink-muted); }
+.share-col ul { padding-left: 16px; display: grid; gap: 3px; }
+.guard-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.sim-btn { appearance: none; border: 1px solid var(--line); background: var(--background, #f6f8f6); color: var(--ink); font: inherit; font-size: 12px; font-weight: 650; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+.sim-btn[aria-pressed="true"] { border-color: var(--violet); background: var(--violet-soft); color: var(--violet); }
+.guard-result { margin-top: 8px; padding: 8px 11px; border-radius: var(--r-sm); font-size: 12px; border-left: 3.5px solid var(--violet); background: var(--background, #f6f8f6); }
+.guard-result.r-409 { border-left-color: var(--danger); background: var(--danger-soft); }
+.guard-result.r-tomb { border-left-color: var(--amber); background: var(--amber-soft); }
+.guard-result.r-ok { border-left-color: var(--ok); background: var(--ok-soft); }
+
+/* TAB 4 & 5 */
+.table-wrap { overflow-x: auto; }
+table.cmp { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 680px; }
+table.cmp th, table.cmp td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.cmp th { background: var(--surface-alt); color: var(--ink-muted); font-size: 11.5px; }
+table.cmp tr:last-child td { border-bottom: 0; }
+.batch-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.batch-col { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+.batch-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.batch-head strong { font-size: 13px; }
+.slice-card { width: 100%; text-align: left; border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 8px 10px; color: inherit; font: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.slice-card[aria-selected="true"] { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 1px var(--brand); }
+.slice-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.slice-card strong { font-size: 12.5px; }
+.slice-card span { font-size: 11px; color: var(--ink-muted); }
+.q-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 8px; }
+.q-card { border: 1px solid var(--line); border-left: 3.5px solid var(--amber); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 9px 11px; }
+.q-card.solved { border-left-color: var(--ok); background: var(--ok-soft); }
+.q-card strong { display: block; font-size: 12.5px; margin-bottom: 3px; }
+.q-card p { font-size: 11.5px; color: var(--ink-muted); }
+
+@media (max-width: 960px) {
+  .verdict-3, .pkg-sim-grid, .rules-4, .sub-band, .composer-grid, .ins-grid, .share-grid, .batch-grid, .q-grid { grid-template-columns: 1fr; }
+  .pkg-grid, .boxes.c5, .boxes.c4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  body { padding: 10px; }
+  .pkg-grid, .boxes.c5, .boxes.c4, .boxes.c3, .boxes.c2 { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="hero">
+    <div>
+      <div class="kicker">协枢 V2 平台架构蓝图 v4 · 对齐 DSH 官方规范 + dsh-tunnel-view 颗粒度</div>
+      <h1>DSH 插件化边界 × 5 包多子路径拓扑 × 容器端口编排</h1>
+      <p>依据 DSH 官方文档（<code>architecture</code> / <code>三角色 Seam</code> / <code>publish</code> / <code>package-surface</code>）：哪些做成标准 DSH 插件、哪些保持普通库/确定性沙箱/毫秒轻脚本，以及 4 种运行形态如何共用同一套 5 包代码。</p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="切换蓝图视图">
+      <button type="button" class="tab-btn" data-tab="dsh" role="tab" aria-selected="true">① DSH 插件化与 4 Profile</button>
+      <button type="button" class="tab-btn" data-tab="arch" role="tab" aria-selected="false">② 五层统一架构</button>
+      <button type="button" class="tab-btn" data-tab="composer" role="tab" aria-selected="false">③ 端口对接校验台</button>
+      <button type="button" class="tab-btn" data-tab="data" role="tab" aria-selected="false">④ 22 表与 C0–C4 门禁</button>
+      <button type="button" class="tab-btn" data-tab="roadmap" role="tab" aria-selected="false">⑤ 7 切片与 Q1–Q4</button>
+    </div>
+  </header>
+
+  <!-- TAB 1: DSH PLUGINIZATION & 4 RUNTIME PROFILES -->
+  <div id="tab-dsh">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>一刀切清：协枢全仓哪些「做成标准 DSH 插件」，哪些「坚决不做」？</h2>
+        <span class="pill p-violet">依据 dsh-build/docs 官方规范</span>
+      </div>
+      <div class="verdict-3">
+        <article class="v-col vc-yes">
+          <h3><span>✅ 做成标准 DSH 插件</span><span class="pill p-ok">dsh.bundle / Fiber</span></h3>
+          <ul>
+            <li><strong>L1 薄内核资源插件（三角色 Seam）</strong><span>Git 仓库、Orca 工作区与写权、Temporal 客户端、GitHub 托管端、仓储 —— 离线试验在 profile 一行换 Mock Provider！</span></li>
+            <li><strong>L2 业务容器 &amp; 流程插件</strong><span><code>business-container</code>、澄清与资料、准入与交付策略、独立审查、文档治理、护栏管理面 —— 支持 <code>inject</code> 与四 Tab 详情治理。</span></li>
+            <li><strong>L3 Autoloop 事件协作总线（4330）</strong><span>挂在 <code>dsh-host-webserver</code> 上的 HTTP/SSE 路由 + <code>wake_outbox</code> 调度器，卸载时 <code>ctx.effect</code> 干净释放。</span></li>
+            <li><strong>L4 多端接入插件 &amp; 工作台 UI</strong><span>4328 工作台、未来飞书/Slack/Webhook 端、以及可选向 DSH Agent 暴露 <code>ctx.tools</code> 的工具入口。</span></li>
+          </ul>
+        </article>
+
+        <article class="v-col vc-lite">
+          <h3><span>⚠️ 轻量无头 Cordis 组装</span><span class="pill p-amber">不绑重型 dsh-base</span></h3>
+          <ul>
+            <li><strong>单工单 systemd 守护进程</strong><span><code>issue-task-controller</code> 保持每单独立 OS 进程，复用同一批 Cordis 插件模块，但用极简无 WebServer 的无头 <code>Context</code> 启动，避免 4328 重启连坐。</span></li>
+            <li><strong>文档治理常驻 Worker</strong><span>只加载 <code>kernel</code> + <code>document-governance</code> 两个子路径 Fiber，极低内存常驻。</span></li>
+            <li><strong>离线 16 场景回归器（experiment）</strong><span>零 WebServer、零 4330，仅在启动装配里把真实资源 Fiber 换成 <code>@xieshu-v2/kernel/resources/mock</code>。</span></li>
+          </ul>
+        </article>
+
+        <article class="v-col vc-no">
+          <h3><span>❌ 明确不做 DSH 插件</span><span class="pill p-danger">不违背规范与性能</span></h3>
+          <ul>
+            <li><strong>C0 纯领域 &amp; C1 公开契约</strong><span>官方 <code>publish.zh.md</code> 明确：供 import 的纯库不声明 <code>dsh.bundle</code>，做普通 ESM 依赖包（<code>@xieshu-v2/contracts</code>）。</span></li>
+            <li><strong>Temporal Workflow 确定性源码</strong><span>必须由 Temporal SDK 独立打进 V8 确定性沙箱，严禁 Cordis/I/O；仅把「启动 Worker 的外壳」做成插件。</span></li>
+            <li><strong>Agent 短命 Hook &amp; 项目 Git 钩子执行面</strong><span>要求 <strong>P95 &lt; 200ms</strong>（实测 ~20ms），绝不能每次工具调用/提交去冷启动 DSH！管理面进插件，执行面保持轻脚本。</span></li>
+            <li><strong>30 个零散微包（过度拆分）</strong><span>官方 <code>practice/index.zh.md</code> 明确「不要预防性拆分」：改用 5 个高内聚包 + 子路径入口。</span></li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>交互模拟：5 个高内聚包 + 3 类非插件运行件，如何在 4 种 Profile 中按需装配？</h2>
+        <span class="tier-desc">点击下方不同运行形态，观察哪些子路径 Fiber 加载、替换或完全卸载</span>
+      </div>
+      <div class="pill-row" id="profile-pills"></div>
+      <div class="prof-banner" id="profile-banner"></div>
+
+      <div class="pkg-sim-grid">
+        <div class="pkg-grid" id="pkg-grid"></div>
+        <div class="code-card">
+          <h3 id="profile-code-title">生效装配清单（cordis.patch.yml / 轻量装配）</h3>
+          <pre id="profile-code"></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>DSH 官方规范落地的 4 条硬性自检红线</h2>
+        <span class="pill p-blue">参考 package-surface.zh.md + dsh-tunnel-view ADR-0003</span>
+      </div>
+      <div class="rules-4">
+        <div class="rule-box">
+          <strong>1. 函数插件与服务插件绝不混出</strong>
+          <p>每个子路径入口要么仅具名导出 <code>name / inject / Config / apply</code> 四件套，要么 <code>export default class extends Service</code>，混用会导致 Loader 丢弃命名空间。</p>
+        </div>
+        <div class="rule-box">
+          <strong>2. 异步 apply 必须声明 async</strong>
+          <p>返回 Promise 的插件 <code>apply</code> 须写成 <code>async function apply(ctx)</code>，避免 Cordis <code>isConstructor</code> 误判；所有监听/定时器均挂进 <code>ctx.effect</code>。</p>
+        </div>
+        <div class="rule-box">
+          <strong>3. 后台不强绑 dsh-base</strong>
+          <p>协枢后台进程只依赖 <code>@deepseek-ai/cordis</code> 与按需 <code>dsh-host-webserver</code>，不拉起 LLM/沙箱；接入标准 DSH Agent 时另提供薄入口 <code>./dsh-tools</code>。</p>
+        </div>
+        <div class="rule-box">
+          <strong>4. 管理面与执行面分离</strong>
+          <p>Hook/Git 钩子的安装、状态、诊断与隔离冒烟在 DSH 插件内统一管理；真正触发时跑毫秒级纯脚本直接 import <code>@xieshu-v2/contracts</code>。</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 2: 5-LAYER ARCHITECTURE -->
+  <div id="tab-arch" class="hidden">
+    <div class="gov-strip">
+      <div><strong>统一插件治理面（@xieshu-v2/workbench/plugin-manager）：</strong>同屏治理 L4 端插件、L2 业务容器、L2 流程/切面插件与 L1 资源插件的四 Tab 详情与启停影响。</div>
+      <div class="gov-tags">
+        <span class="gov-tag">Tab1 拓扑图</span>
+        <span class="gov-tag">Tab2 架构图</span>
+        <span class="gov-tag">Tab3 部署 &amp; 实例配置</span>
+        <span class="gov-tag">Tab4 诊断 &amp; 隔离冒烟</span>
+      </div>
+    </div>
+
+    <section class="stack" aria-label="五层架构堆栈">
+      <div class="tier t-ch">
+        <div class="tier-head">
+          <div class="tier-title"><span class="tier-tag">L4 · 多端接入插件</span>@xieshu-v2/workbench &amp; 独立 Channel 包（纯 I/O 适配）</div>
+          <span class="tier-desc">点击方块看对应包路径与 SPI 契约</span>
+        </div>
+        <div class="boxes c5" id="g-ch"></div>
+      </div>
+      <div class="arrow-row"><i>↕ 标准 CommandEnvelope / BusEvent / SSE 协议（统一鉴权、幂等与入口管控）</i></div>
+
+      <div class="tier t-bus">
+        <div class="tier-head">
+          <div class="tier-title"><span class="tier-tag">L3 · Autoloop 事件协作总线</span>@xieshu-v2/runtime/event-bus（4330 演进，衔接 #203）</div>
+          <span class="tier-desc">泛化事件日志 · 卡片路由 · 推进态纯聚合 · 统一唤醒发件箱（容器间对接暂缓）</span>
+        </div>
+        <div class="boxes c4" id="g-bus"></div>
+      </div>
+      <div class="arrow-row"><i>↕ 双向 SPI：CardActionProvider · DriveSignalProvider（同库 SQLite 原子事务）</i></div>
+
+      <div class="tier t-biz">
+        <div class="tier-head">
+          <div class="tier-title"><span class="tier-tag">L2 · 业务容器 &amp; 流程插件层</span>@xieshu-v2/runtime/*（项目多容器 · 逻辑实例跨项目共享）</div>
+          <span class="tier-desc">流转节点按端口契约对接 + 开工冻结；护栏/命名/观察者按附着切面 live-read</span>
+        </div>
+        <div class="sub-band">
+          <div class="band-box">
+            <div class="band-label"><span>业务容器插件（归属受管项目）</span><span>./business-container</span></div>
+            <div class="boxes c2" id="g-container"></div>
+          </div>
+          <div class="band-box">
+            <div class="band-label"><span>流程与切面插件（逻辑实例跨项目共享）</span><span>./clarification · ./delivery · ./workspace-guards</span></div>
+            <div class="boxes c3" id="g-flow"></div>
+          </div>
+        </div>
+      </div>
+      <div class="arrow-row"><i>↕ 流程插件实例按 resourceInstanceId 调用 L1 资源插件实例（反向引用守卫 409）</i></div>
+
+      <div class="tier t-res">
+        <div class="tier-head">
+          <div class="tier-title"><span class="tier-tag">L1 · 薄内核资源插件层</span>@xieshu-v2/kernel/resources/*（DSH 三角色 Seam）</div>
+          <span class="tier-desc">统一插件化管理多资源实例；离线试验一键换 ./resources/mock</span>
+        </div>
+        <div class="boxes c5" id="g-res"></div>
+      </div>
+      <div class="arrow-row"><i>↕ @xieshu-v2/contracts（普通库，无 dsh.bundle）· 零宿主依赖</i></div>
+
+      <div class="tier t-base">
+        <div class="tier-head">
+          <div class="tier-title"><span class="tier-tag">L0 · 极简微内核底座</span>@xieshu-v2/kernel/{store,registry} + @xieshu-v2/contracts</div>
+          <span class="tier-desc">零业务逻辑；Temporal 沙箱源码与毫秒级 Hook 轻脚本直接复用 contracts 普通库</span>
+        </div>
+        <div class="boxes c4" id="g-base"></div>
+      </div>
+    </section>
+
+    <section class="inspector" id="inspector" aria-live="polite"></section>
+  </div>
+
+  <!-- TAB 3: PORT COMPOSER -->
+  <div id="tab-composer" class="hidden">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>强类型端口对接校验台（试一试：哪两个流程插件能接上？跳步合并会发生什么？）</h2>
+        <span class="tier-desc">勾选流转节点，实时校验 <code>consumes / produces / onReject</code> 并生成冻结快照</span>
+      </div>
+      <div class="pill-row" id="preset-pills"></div>
+      <div class="composer-grid">
+        <div>
+          <div class="zone-title"><span>区 A · 流转节点插件（按端口契约对接）</span><span>点击勾选/取消</span></div>
+          <div class="port-list" id="port-list"></div>
+          <div class="zone-title" style="margin-top:11px;"><span>区 B · 附着切面插件（挂在工作树/事件切面）</span><span class="pill p-ok">live-read</span></div>
+          <div class="aspect-chips" id="aspect-chips"></div>
+        </div>
+        <div>
+          <div class="zone-title"><span>实时校验结论与编译产物</span><span class="pill p-blue">freeze-on-start</span></div>
+          <div id="verdict-box" class="verdict-box"></div>
+          <div class="code-card">
+            <h3>自动生成的 CompiledExecutionPlan 冻结快照</h3>
+            <pre id="compiled-plan"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>归属与复用模型（D6）：容器归属项目 · 逻辑实例跨项目共享</h2>
+        <span class="pill p-violet">容器间对接暂缓 · 仅预留终态 BusEvent</span>
+      </div>
+      <div class="share-grid">
+        <div class="share-col">
+          <h4><span>项目 A · xieshu-v2</span><span class="pill">拥有 3 个容器</span></h4>
+          <ul>
+            <li><strong>受管代码交付容器</strong> → 绑 <code>repo:xieshu-v2</code> + 严格白名单 + 共享审查实例</li>
+            <li><strong>只读验收容器</strong> → 绑 <code>repo:xieshu-v2</code> + 只读核对实例</li>
+            <li><strong>文档治理容器</strong> → 绑 <code>repo:xieshu-v2</code> + Diátaxis 规则实例</li>
+          </ul>
+        </div>
+        <div class="share-col mid">
+          <h4><span>跨项目共享逻辑实例池</span><span class="pill p-ok">多容器复用</span></h4>
+          <ul>
+            <li><code>claude-opus-review @ rev.4</code>（审查实例）</li>
+            <li><code>premerge-retest-v1 @ rev.2</code>（交付验证实例）</li>
+            <li><code>strict-3guards @ rev.5</code>（工作区护栏实例）</li>
+            <li><code>orca:local-prod @ rev.2</code>（L1 Orca 资源）</li>
+            <li><code>temporal:127.0.0.1:7233 @ rev.1</code>（L1 引擎）</li>
+          </ul>
+        </div>
+        <div class="share-col">
+          <h4><span>项目 B · dsh-tunnel-view</span><span class="pill">拥有 2 个容器</span></h4>
+          <ul>
+            <li><strong>受管代码交付容器</strong> → 绑 <code>repo:dsh-tunnel-view</code> + <strong>共享同一审查/验证实例</strong></li>
+            <li><strong>文档治理容器</strong> → 绑 <code>repo:dsh-tunnel-view</code> + <strong>共享同一治理规则实例</strong></li>
+          </ul>
+        </div>
+      </div>
+      <div class="guard-actions" id="guard-actions"></div>
+      <div class="guard-result" id="guard-result"></div>
+    </section>
+  </div>
+
+  <!-- TAB 4: 22 TABLES & C0-C4 GATES -->
+  <div id="tab-data" class="hidden">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>22 张现有 SQLite 表的逻辑分仓映射（物理单库保原子事务 · 代码逻辑隔离）</h2>
+        <span class="pill p-blue">100% 兼容既有 registry.sqlite</span>
+      </div>
+      <div class="table-wrap">
+        <table class="cmp">
+          <thead><tr><th>目标包 / 插件子路径</th><th>既有表名（共 22 张）</th><th>新增规划表（均带 revision）</th><th>关键边界规则</th></tr></thead>
+          <tbody>
+            <tr><td><code>@xieshu-v2/kernel/store</code> &amp; <code>/registry</code></td><td><code>flow_plugins</code>、<code>worktree_bindings</code></td><td><code>plugin_registry_meta</code></td><td>仅提供 <code>withTx(tx)</code> 连接底座与注册元数据</td></tr>
+            <tr><td><code>@xieshu-v2/kernel/resources/git</code></td><td><code>projects</code>、<code>plans</code>、<code>operations</code></td><td><code>resource_instances</code></td><td>删除/退出仓库实例前触发 <code>InstanceReferenceGuard</code>（409）</td></tr>
+            <tr><td><code>@xieshu-v2/kernel/resources/orca</code></td><td><code>worktree_names</code>（+ 源仓 <code>writer-claims.sqlite</code>）</td><td>—</td><td>跨进程排他写权独立于宿主进程存在</td></tr>
+            <tr><td><code>@xieshu-v2/runtime/business-container</code></td><td>—</td><td><code>business_containers</code>、<code>container_slot_bindings</code>、<code>container_tombstones</code></td><td>容器只存引用，删除走墓碑幂等续清</td></tr>
+            <tr><td><code>@xieshu-v2/runtime/clarification</code></td><td><code>clarification_topics</code>、<code>clarification_agreements</code>、<code>clarification_checks</code>、<code>investigation_decisions</code></td><td><code>clarification_instances</code></td><td>经 <code>CardActionProvider</code> 与事件总线共享 <code>tx</code></td></tr>
+            <tr><td><code>@xieshu-v2/runtime/delivery</code></td><td><code>issue_approval_decisions</code>、<code>issue_approvals</code>、<code>issue_delegations</code>、<code>issue_candidate_rounds</code>、<code>issue_continuation_attempts</code></td><td><code>flow_plugin_instances</code></td><td>开工预留原子冻结 <code>CompiledExecutionPlan</code></td></tr>
+            <tr><td><code>@xieshu-v2/runtime/workspace-guards</code></td><td><code>issue_observer_configs</code>、<code>issue_observer_checks</code></td><td>—</td><td>管理面在插件，Hook 执行面走毫秒轻脚本</td></tr>
+            <tr><td><code>@xieshu-v2/runtime/event-bus</code></td><td><code>communication_grants</code>、<code>communication_threads</code>、<code>communication_events</code>、<code>thread_drive_snapshots</code>、<code>communication_message_wakes</code></td><td><code>wake_outbox</code>（#203）、可选 <code>channel_outbox</code></td><td>事件落盘与唤醒入队强制同事务原子提交</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>C0–C4 五层「默认拒绝」静态依赖门禁（对齐 dsh-tunnel-view ADR-0003）</h2>
+        <span class="pill p-danger">未登记层级的新文件 CI 直接报错</span>
+      </div>
+      <div class="table-wrap">
+        <table class="cmp">
+          <thead><tr><th>代码层级</th><th>对应包落点</th><th>允许导入</th><th>硬性禁令（npm run check:architecture）</th></tr></thead>
+          <tbody>
+            <tr><td><strong>C0 · 纯领域层</strong></td><td><code>@xieshu-v2/contracts/domain/*</code></td><td>仅 C0</td><td>零 Node I/O、零 SQLite、零 Temporal / Cordis</td></tr>
+            <tr><td><strong>C1 · 公开契约层</strong></td><td><code>@xieshu-v2/contracts/*</code></td><td>C0、C1</td><td>禁止引入任何具体插件实现；不含 <code>dsh.bundle</code></td></tr>
+            <tr><td><strong>C2 · 微内核与总线底座</strong></td><td><code>@xieshu-v2/kernel/{store,registry}</code>、<code>event-bus</code> 核心</td><td>C0–C2</td><td>禁止反向导入任何具体 C3 插件（零特判）</td></tr>
+            <tr><td><strong>C3 · 独立插件实现</strong></td><td><code>kernel/resources/*</code>、<code>runtime/*</code>、<code>workbench/*</code>、外部 Channel 包</td><td>C0–C2 及本插件私有模块</td><td><strong>严禁 C3 插件横向穿透互引</strong>；跨插件只走 C1 契约 + Cordis 服务注入</td></tr>
+            <tr><td><strong>C4 · 组合与进程入口</strong></td><td><code>bin/*</code>（轻脚本 Hook / systemd / 离线试验）、<code>profiles/*</code></td><td>C0–C4</td><td>任何下层禁止反向导入 C4</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 5: ROADMAP & Q1-Q4 -->
+  <div id="tab-roadmap" class="hidden">
+    <section class="batch-grid" id="batch-grid"></section>
+    <section class="inspector" id="slice-detail" aria-live="polite"></section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>待拍板的细粒度开关（Q1 已有 DSH 规范推荐解，剩余 Q2–Q4）</h2>
+        <span class="pill p-ok">Q1 建议定案：5 个高内聚包 + 子路径入口</span>
+      </div>
+      <div class="q-grid">
+        <div class="q-card solved">
+          <strong>✅ Q1（已有推荐解）· 物理分包形态</strong>
+          <p>按 DSH 官方「不要预防性拆分 + 普通库与 bundle 分离」规范，采用 <strong>1 普通库（contracts）+ 3 核心多子路径插件包（kernel / runtime / workbench）+ 按需外部扩展包</strong>，对齐 <code>dsh-tunnel-view</code> 成熟形态。</p>
+        </div>
+        <div class="q-card">
+          <strong>Q2（切片 04 前置）· 多端共存时的入口管控语义</strong>
+          <p>接入飞书/Slack 等外部端后，<code>workbench-control</code> 是维持“单一主管控端切换”，还是演进为“已授权多端并行受理 + <code>operationKey</code> 幂等先到先得”？</p>
+        </div>
+        <div class="q-card">
+          <strong>Q3（切片 04 前置）· 人类多端推送发件箱</strong>
+          <p>面向人类端（Web SSE / 飞书卡片）的出站推送，是复用 <code>wake_outbox</code> 加通道类型字段，还是单设独立 <code>channel_outbox</code> 避免和 Agent 唤醒 SLA 耦合？</p>
+        </div>
+        <div class="q-card">
+          <strong>Q4（切片 06 前置）· auto-workflow.ts 过渡策略</strong>
+          <p>现有 52.6 KB / 26 处 <code>patched()</code> 的 <code>auto-workflow.ts</code>，是在原地加最后一个封顶 patch 过渡，还是新容器直切干净的 <code>compiledPlanRunner</code>？</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+
+// TAB 1 DATA: 4 Runtime Profiles x Packages
+const PACKAGES = [
+  { id:"contracts", name:"@xieshu-v2/contracts", kind:"普通库 · 无 dsh.bundle", desc:"C0 纯领域规则 + C1 公开契约 + 端口校验器（零 Cordis 依赖）",
+    subpaths:["./domain/*", "./store-contract", "./resource-contract", "./container-contract", "./bus-contract"] },
+  { id:"kernel", name:"@xieshu-v2/kernel", kind:"DSH 插件包 · 多子路径", desc:"L0 事务/注册底座 + L1 五类资源插件（可单独替换 Mock）",
+    subpaths:["./store", "./registry", "./resources/git", "./resources/orca", "./resources/temporal", "./resources/github", "./resources/mock"] },
+  { id:"runtime", name:"@xieshu-v2/runtime", kind:"DSH 插件包 · 多子路径", desc:"L3 事件协作总线 + L2 业务容器与流程插件 + 护栏管理面",
+    subpaths:["./event-bus", "./business-container", "./clarification", "./delivery", "./workspace-guards", "./document-governance"] },
+  { id:"workbench", name:"@xieshu-v2/workbench", kind:"DSH UI 插件包", desc:"L4 4328 工作台界面：四 Tab 插件管理、任务对话、交付观测与 CI 全景",
+    subpaths:["./shell", "./plugin-manager", "./communication", "./deliveries", "./ci-panorama", "./document-governance-ui"] },
+  { id:"ext", name:"独立外部扩展包（按需安装）", kind:"独立 dsh.bundle", desc:"真需独立发版或第三方接入时才单建包（dsh plugin add）",
+    subpaths:["channel-feishu", "resource-gitlab", "flow-deploy", "xieshu-dsh-tools"] },
+  { id:"nondsh", name:"非 DSH 独立运行件（保留原生形态）", kind:"❌ 不做 DSH 插件", desc:"Temporal 确定性沙箱源码 + P95<200ms 毫秒级 Hook / Git 钩子脚本",
+    subpaths:["workflows/*.ts (V8沙箱)", "bin/*-hook.mjs (~20ms)", "git-hooks/pre-commit & pre-push"] }
+];
+
+const PROFILES = [
+  {
+    id: "workbench",
+    label: "① workbench（4328 工作台宿主）",
+    host: "dsh --profile workbench（含 dsh-host-webserver，无 dsh-base）",
+    note: "只做 UI 呈现、四 Tab 插件治理、只读观测与 4330 同源 HTTP 代理；重启或卸载绝不影响后台工单 Worker 与 4330 事件总线。",
+    states: {
+      contracts: { cls:"st-lib", on:["./domain/*","./container-contract","./bus-contract"] },
+      kernel: { cls:"st-active", on:["./store","./registry","./resources/git","./resources/orca","./resources/temporal"] },
+      runtime: { cls:"st-active", on:["./workspace-guards"] },
+      workbench: { cls:"st-active", on:["./shell","./plugin-manager","./communication","./deliveries","./ci-panorama","./document-governance-ui"] },
+      ext: { cls:"st-off", on:[] },
+      nondsh: { cls:"st-off", on:[] }
+    },
+    codeTitle: "profiles/dsh/workbench.cordis.patch.yml（4328 宿主装配）",
+    code: `# 仅装配官方 webserver + 协枢只读观测/管理/代理插件（不拉 dsh-base）
+- insert:
+    - id: host-webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config: { host: 127.0.0.1, port: 4328 }
+    - id: xieshu-store
+      name: '@xieshu-v2/kernel/store'
+      config: { readOnly: false }
+    - id: xieshu-registry
+      name: '@xieshu-v2/kernel/registry'
+    - id: xieshu-plugin-manager
+      name: '@xieshu-v2/workbench/plugin-manager'
+    - id: xieshu-communication-ui
+      name: '@xieshu-v2/workbench/communication'
+      config: { api: 'http://127.0.0.1:4330' }
+    - id: xieshu-deliveries-ui
+      name: '@xieshu-v2/workbench/deliveries'`
+  },
+  {
+    id: "event-bus",
+    label: "② event-bus（4330 事件协作总线）",
+    host: "dsh --profile event-bus（含 dsh-host-webserver:4330，无 UI，无 dsh-base）",
+    note: "独立常驻 4330 进程：挂载 Autoloop 事件日志、卡片路由、Drive 投影、wake_outbox 单发件网关，以及按需加装的飞书/Webhook 外部端插件。",
+    states: {
+      contracts: { cls:"st-lib", on:["./domain/*","./bus-contract","./container-contract"] },
+      kernel: { cls:"st-active", on:["./store","./registry","./resources/git","./resources/orca"] },
+      runtime: { cls:"st-active", on:["./event-bus","./business-container","./clarification","./delivery"] },
+      workbench: { cls:"st-off", on:[] },
+      ext: { cls:"st-active", on:["channel-feishu"] },
+      nondsh: { cls:"st-off", on:[] }
+    },
+    codeTitle: "profiles/dsh/event-bus.cordis.patch.yml（4330 独立事件总线）",
+    code: `- insert:
+    - id: bus-webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config: { host: 127.0.0.1, port: 4330 }
+    - id: xieshu-store
+      name: '@xieshu-v2/kernel/store'
+    - id: xieshu-registry
+      name: '@xieshu-v2/kernel/registry'
+    - id: xieshu-orca
+      name: '@xieshu-v2/kernel/resources/orca'
+    - id: xieshu-event-bus
+      name: '@xieshu-v2/runtime/event-bus' # 日志 + CardAction + Drive + wake_outbox
+    - id: xieshu-clarification
+      name: '@xieshu-v2/runtime/clarification' # 自动注册调查审批卡与 Drive 信号
+    # 未来扩端只需加一行，零改业务线：
+    - id: xieshu-channel-feishu
+      name: '@xieshu-v2/channel-feishu'`
+  },
+  {
+    id: "worker",
+    label: "③ worker（systemd 单工单 / 治理守护）",
+    host: "轻量无头 Cordis Context（零 WebServer、零 4328 依赖）",
+    note: "每张工单一个独立 systemd 进程：加载 L1 真实资源插件 + 业务容器 + 交付/治理流程插件，并把纯 TS 的 Temporal Workflow 打进 V8 沙箱执行。",
+    states: {
+      contracts: { cls:"st-lib", on:["./domain/*","./resource-contract","./container-contract"] },
+      kernel: { cls:"st-active", on:["./store","./registry","./resources/git","./resources/orca","./resources/temporal","./resources/github"] },
+      runtime: { cls:"st-active", on:["./business-container","./delivery","./document-governance"] },
+      workbench: { cls:"st-off", on:[] },
+      ext: { cls:"st-off", on:[] },
+      nondsh: { cls:"st-nondsh", on:["workflows/*.ts (V8沙箱)"] }
+    },
+    codeTitle: "bin/issue-task-controller.mjs（极简无头 Cordis 装配，不启 DSH Web）",
+    code: `// 复用同一批标准 Cordis 插件，但零 WebServer、零 dsh-base，秒级启动！
+import { Context } from '@deepseek-ai/cordis';
+import * as store from '@xieshu-v2/kernel/store';
+import * as orca from '@xieshu-v2/kernel/resources/orca';
+import * as github from '@xieshu-v2/kernel/resources/github';
+import * as container from '@xieshu-v2/runtime/business-container';
+import * as delivery from '@xieshu-v2/runtime/delivery';
+
+const ctx = new Context();
+ctx.plugin(store, { filename: statePath });
+ctx.plugin(orca); ctx.plugin(github);
+ctx.plugin(container); ctx.plugin(delivery);
+// Temporal Worker 单独加载纯确定性 workflows/*.ts 沙箱，Activity 由上述插件提供`
+  },
+  {
+    id: "experiment",
+    label: "④ experiment（离线 16 场景 + 毫秒 Hook）",
+    host: "离线裸 Cordis（零 4328、零 4330、零真实外部写入）",
+    note: "DSH 三角色 Seam 的最大红利：业务容器与流程代码一行不改，仅把 L1 真实资源 Fiber 替换为 ./resources/mock；短命 Hook 脚本直接 import contracts 普通库（P95 ~20ms）。",
+    states: {
+      contracts: { cls:"st-lib", on:["./domain/*","./resource-contract","./container-contract","./bus-contract"] },
+      kernel: { cls:"st-mock", on:["./store","./registry","./resources/mock"], mock:["./resources/mock"] },
+      runtime: { cls:"st-active", on:["./business-container","./delivery","./clarification"] },
+      workbench: { cls:"st-off", on:[] },
+      ext: { cls:"st-off", on:[] },
+      nondsh: { cls:"st-nondsh", on:["workflows/*.ts (V8沙箱)","bin/*-hook.mjs (~20ms)","git-hooks/pre-commit & pre-push"] }
+    },
+    codeTitle: "离线 16 场景试验 & 毫秒级 Hook 的零宿主路径",
+    code: `// 1. 离线试验：同一批业务容器插件，只把 L1 资源替换成 Mock Provider！
+const ctx = new Context();
+ctx.plugin(store, { filename: tempSqlite });
+ctx.plugin(mockResources);   // ← 替换 git / orca / github / wakeGateway
+ctx.plugin(container); ctx.plugin(delivery);
+
+// 2. 毫秒级短命 Hook（不启 Cordis、不启 DSH，直接 import 纯领域库）：
+// bin/pretool-guard-hook.mjs -> import { evaluatePretool } from '@xieshu-v2/contracts/domain/pretool'`
+  }
+];
+
+// TAB 2 DATA: 5-Layer Architecture Nodes (synced with v4 packages)
+const ARCH_NODES = [
+  { grp:"ch", id:"ch-web", title:"4328 工作台端", pill:"workbench/communication", sub:"HTTP/SSE 同源代理渲染时间线与卡片",
+    ref:"DSH Web 插件：只认公开 HTTP 契约，可随时启停卸载。",
+    doText:"渲染任务对话、审批卡与四 Tab 插件管理；操作点击转为 CommandEnvelope。",
+    rule:"纯视图与代理，绝不导入 L2 业务容器或流程插件实现。",
+    code:`// @xieshu-v2/workbench/communication (标准 DSH 函数插件)
+export const name = 'xieshu-communication-ui';
+export const inject = ['webServer'];
+export async function apply(ctx, config) { /* 挂载 /xieshu/communication/ 代理 */ }` },
+  { grp:"ch", id:"ch-cli", title:"CLI 终端端", pill:"bin/xieshu.mjs", sub:"xieshu / project CLI 标准接入",
+    ref:"与 Web 端平级走同一事件层命令协议，消除双轨语义漂移。",
+    doText:"发消息、审批、re-nudge 及管理项目容器与逻辑实例。",
+    rule:"携带 actor.channel='cli' 与幂等 operationKey。",
+    code:`POST /v2/subjects/:subjectId/commands { channel: 'cli', operationKey, kind: 'card.action' }` },
+  { grp:"ch", id:"ch-hook", title:"Agent Hook 端（轻脚本）", pill:"❌非DSH · ~20ms", sub:"三端 Start/Submit/Stop/End 毫秒级执行面",
+    ref:"管理面在 @xieshu-v2/runtime/workspace-guards；执行面保持纯 Node 轻脚本！",
+    doText:"单次 GET 4330 拉取 Drive 投影，或只读 SQLite 执行 R1–R4 与交卷自检。",
+    rule:"严禁每次工具调用冷启动 DSH 宿主，守住 P95 < 200ms。",
+    code:`// bin/stop-guard-hook.mjs（零 Cordis 启动开销）
+import { evaluateStopGuard } from '@xieshu-v2/contracts/domain/stop-guard';` },
+  { grp:"ch", id:"ch-im", title:"飞书 / Slack / TG", pill:"独立 dsh.bundle", future:true, sub:"移动端卡片推送与按钮回调",
+    ref:"按需 dsh plugin add 安装，支持多机器人逻辑实例。",
+    doText:"订阅 card.opened / alert.raised 推卡片；回调转标准 card.action。",
+    rule:"扩新端零改动 L0 内核、L2 容器与任何流程插件。",
+    code:`// @xieshu-v2/channel-feishu（独立第三方风格 DSH 插件包）` },
+  { grp:"ch", id:"ch-tools", title:"DSH Agent 工具端 / Webhook", pill:"./dsh-tools", future:true, sub:"可选向标准 DSH Agent 暴露 ctx.tools 与 webhook",
+    ref:"复用 DSH 官方 ctx.tools 与 ctx.webhookRuntime 能力，零强绑。",
+    doText:"让运行在标准 DSH 会话中的 Agent 原生调用协枢或接收外部 Webhook。",
+    rule:"仅在装入标准 DSH Agent profile 时启用，不污染后台进程。",
+    code:`// @xieshu-v2/xieshu-dsh-tools: export const inject = ['tools', 'xieshuBus'];` },
+
+  { grp:"bus", id:"bus-log", title:"泛化事件日志", pill:"runtime/event-bus", sub:"subjectId + containerId + sequence",
+    ref:"Autoloop 不可变事件日志；预留终态 BusEvent 为未来跨容器对接留口。",
+    doText:"维护主体内单调事件序、(subjectId, operationKey) 全局幂等与 SSE 订阅。",
+    rule:"只校验信封、鉴权与幂等，不解析具体业务载荷。",
+    code:`interface BusEvent { subjectId: string; containerId: string; sequence: number; operationKey: string; type: string; payload: unknown; }` },
+  { grp:"bus", id:"bus-card", title:"卡片路由 SPI", pill:"CardActionProvider", sub:"按 cardKind 透传 SQLite tx 路由",
+    ref:"通过 Cordis ctx.xieshuBus.registerCardHandler() 挂载，卸载自动注销。",
+    doText:"核验入口权限与幂等后，在同一 SQLite tx 内调对应插件并写事件与唤醒。",
+    rule:"总线源码禁止出现 approveInvestigation 等业务函数。",
+    code:`ctx.effect(() => ctx.xieshuBus.registerCardHandler('investigation.approval', handler));` },
+  { grp:"bus", id:"bus-drive", title:"推进态聚合器", pill:"DriveSignalProvider", sub:"纯领域归并 RUNNABLE / WAITING_*",
+    ref:"各插件通过 ctx.effect 向事件总线注册信号提供方，停用自动撤销。",
+    doText:"纯函数按 TERMINAL > paused > pending > humanWaits > externalWaits > idle 归并。",
+    rule:"新增流程插件或业务容器，不改一行 main-agent-drive。",
+    code:`ctx.effect(() => ctx.xieshuBus.registerDriveProvider(provider));` },
+  { grp:"bus", id:"bus-wake", title:"统一唤醒发件箱", pill:"wake_outbox #203", sub:"单发件身份·合批去重·SLA 升级",
+    ref:"由 event-bus 插件用 ctx.effect 托管后台调度定时器，卸载即停。",
+    doText:"终端探活、空闲等待、同线程合批唯一投递、claim-overdue 发告警卡与 re-nudge。",
+    rule:"严禁任何流程插件绕过网关裸调 orca send。",
+    code:`wakeOutboxStore.enqueue(tx, intent); // 与事件落盘同事务` },
+
+  { grp:"container", id:"cnt-core", title:"业务容器插件", pill:"runtime/business-container", sub:"归属项目；容器插槽只存逻辑实例引用",
+    ref:"对标 dsh-tunnel-view/formal-scene：带 generation、revision 与 Tombstone 墓碑。",
+    doText:"校验强类型端口对接，开工编译冻结 CompiledExecutionPlan。",
+    rule:"删容器前检零在途 Run → 写墓碑 → 幂等清理绑定 → 物理删除。",
+    code:`export default class BusinessContainerService extends Service { /* 规范 DSH 服务插件 */ }` },
+  { grp:"container", id:"cnt-lines", title:"多条容器工作流实例", pill:"容器对接暂缓", sub:"受管代码交付（原协枢主线）/ 只读 / 双切片 / 文档治理",
+    ref:"协枢升格为平台，受管项目拥有多条业务容器工作流，逻辑实例跨项目共享。",
+    doText:"同一仓库可并行运行多条独立容器实例，互不干扰。",
+    rule:"容器间自动对接暂缓，仅统一输出标准终态 BusEvent。",
+    code:`xieshu-v2 -> [受管代码交付容器, 只读验收容器, 文档治理容器]` },
+
+  { grp:"flow", id:"fl-ports", title:"流转节点插件组", pill:"runtime/{clarify,delivery,gov}", sub:"强类型 consumes/produces/onReject 端口",
+    ref:"收敛为高内聚子路径插件，各托管 N 个带 revision 跨项目共享实例。",
+    doText:"实现 FlowSlotContributor 与 InstanceReferenceGuard。",
+    rule:"freeze-on-start 槽位开工冻结快照，绝不破坏在途重放。",
+    code:`export const inject = ['xieshuStore', 'xieshuRegistry', 'xieshuBus'];` },
+  { grp:"flow", id:"fl-aspects", title:"附着切面插件组（管理面）", pill:"runtime/workspace-guards", sub:"Git钩子 / PreTool / Stop / 树命名 / 观察者",
+    ref:"管理面（安装/状态/四Tab诊断/隔离冒烟）为标准 DSH 插件，执行面保轻脚本。",
+    doText:"统一注入检查与诊断探针，彻底消灭 project-injection 硬编码。",
+    rule:"严禁侵入 Temporal Workflow 状态机；策略 live-read 即时生效。",
+    code:`// 管理面进 DSH 插件 + 执行面纯脚本共用 @xieshu-v2/contracts/domain/*` },
+  { grp:"flow", id:"fl-runner", title:"极薄 Plan Runner（沙箱）", pill:"❌非DSH · V8沙箱", sub:"纯 TS 确定性执行 CompiledExecutionPlan",
+    ref:"Workflow 代码绝不进 Cordis；启动 Worker 的宿主外壳归 runtime/delivery。",
+    doText:"只认 produced / waiting / loopBack / reconcile / aborted 5 种原语。",
+    rule:"保留老 autoSinglePr 兼容存量 Run 重放至排空。",
+    code:`// contracts/workflows/compiled-plan-runner.ts (零 Node I/O, 零 Cordis)` },
+
+  { grp:"res", id:"res-git", title:"Git 仓库资源插件", pill:"kernel/resources/git", sub:"托管仓库实例、清单摘要与分支",
+    ref:"标准 DSH 三角色 Seam Provider，受反向引用守卫保护。",
+    doText:"提供仓库句柄与健康探活，跨容器按 instanceId 引用。",
+    rule:"被容器或在途 Run 引用时返回 409 禁删。",
+    code:`export default class GitRepoResourceService extends ResourceService {}` },
+  { grp:"res", id:"res-orca", title:"Orca 工作区与写权", pill:"kernel/resources/orca", sub:"工作树、会话、邮箱与 writer-claims",
+    ref:"生产加载真实 Provider，离线试验一键切 kernel/resources/mock。",
+    doText:"跨进程排他写权锁、建树恢复、模型目录与全量盘点。",
+    rule:"单工作树同时最多 1 个已确认写入持有者。",
+    code:`// 离线 profile 直接用 ./resources/mock 替换本行即可！` },
+  { grp:"res", id:"res-temporal", title:"Temporal 引擎插件", pill:"kernel/resources/temporal", sub:"地址、命名空间与任务队列实例",
+    ref:"统一治理生产 7233、治理队列与离线临时 Temporal CLI。",
+    doText:"提供 Workflow 客户端与队列健康探活。",
+    rule:"在途 Run 固定启动时绑定的引擎资源实例。",
+    code:`instance 'local-7233' | 'gov-queue' | 'experiment-ephemeral'` },
+  { grp:"res", id:"res-github", title:"GitHub 托管端插件", pill:"kernel/resources/github", sub:"PR、Actions attempt、合并与替身",
+    ref:"隔离真实 gh 与冒烟 stand-in；未来可平级扩 @xieshu-v2/resource-gitlab。",
+    doText:"首推、建 PR、分页找回、合并前重测核对与安全合并。",
+    rule:"写操作禁盲目重试，回执不明只读对账。",
+    code:`// 遵循 DSH Seam：Service Definition 在 contracts，Provider 可替换` },
+  { grp:"res", id:"res-store", title:"仓储底座插件", pill:"kernel/store", sub:"SQLite 物理单库（预留 PG 驱动）",
+    ref:"提供 ctx.xieshuStore 服务，卸载时经 ctx.effect 安全关闭连接。",
+    doText:"统一 withTx(tx) 原子事务与各插件独立表 DDL 迁移。",
+    rule:"严禁新插件往既有旧表塞业务字段。",
+    code:`export default class XieshuStoreService extends Service { withTx(fn) { ... } }` },
+
+  { grp:"base", id:"base-contracts", title:"@xieshu-v2/contracts", pill:"❌非DSH · 普通库", sub:"C0 纯领域 + C1 公开契约 + Workflow 沙箱",
+    ref:"严格遵守 DSH publish.zh.md：纯依赖库不声明 dsh.bundle。",
+    doText:"供所有 DSH 插件、毫秒级 Hook、CLI 与单测直接 import。",
+    rule:"零 Cordis 运行时依赖，零 Node I/O（领域子路径）。",
+    code:`// package.json 不含 dsh.bundle，纯 ESM 导出` },
+  { grp:"base", id:"base-reg", title:"注册、守卫与墓碑插件", pill:"kernel/registry", sub:"InstanceReferenceGuard + Tombstone + 四 Tab 详情",
+    ref:"提供 ctx.xieshuRegistry 与 ctx.xieshuPluginDetails 根作用域服务。",
+    doText:"聚合拓扑/架构/配置/诊断四 Tab，拦截误删在用实例与安全续清容器。",
+    rule:"零业务逻辑，禁止导入任何具体 C3 插件实现。",
+    code:`ctx.effect(() => ctx.xieshuRegistry.registerReferenceGuard(guard));` },
+  { grp:"base", id:"base-cordis", title:"极简 Cordis 运行时", pill:"@deepseek-ai/cordis", sub:"统一插件生命周期，后台不强绑 dsh-base",
+    ref:"复用 DSH 底层同一套 Cordis Fiber 引擎，兼得完整 DSH 宿主与无头轻启动。",
+    doText:"管理 inject 依赖排序、热重载与可逆 ctx.effect 释放。",
+    rule:"遵循 Loader 四件套 / Service 类单形态与 async apply 规范。",
+    code:`// 4328/4330 用 dsh profile 启动；systemd/experiment 用裸 Cordis 启动` },
+  { grp:"base", id:"base-arch", title:"C0–C4 默认拒绝门禁", pill:"CI 静态检查", sub:"未登记层级报错 · 严禁 C3 横向互引",
+    ref:"对齐 dsh-tunnel-view ADR-0003 + DSH package-surface 检查。",
+    doText:"同时校检五层依赖边界、exports 标准键与入口不混出规则。",
+    rule:"随每次 PR 的 npm run check:architecture 强制通过。",
+    code:`C0(contracts/domain) <- C1(contracts) <- C2(底座) <- C3(插件,禁横引) <- C4(bin/profiles)` }
+];
+
+// TAB 3: Port Composer (same rock-solid engine from v3)
+const PIPELINE_CATALOG = [
+  { id:"clarify", name:"需求澄清与调查插件", inst:"strict-grilling-v2 @ rev.3", mode:"live", consumes:[], produces:["ClarificationTopic","FrozenDraft"], onReject:null },
+  { id:"admit", name:"定稿与准入插件", inst:"e-revision-admission-v1 @ rev.2", mode:"freeze", consumes:["GitHubIssue"], optional:["FrozenDraft"], produces:["FrozenTaskCard"], onReject:null },
+  { id:"build", name:"受管单树实施插件", inst:"single-tree-exclusive @ rev.1", mode:"freeze", consumes:["FrozenTaskCard"], produces:["WorktreeHandle","CandidateSha"], onReject:{ target:"FrozenTaskCard", label:"R 前提失效 → 回 D 重审" } },
+  { id:"review", name:"独立审查插件", inst:"claude-opus-review @ rev.4", mode:"live", consumes:["CandidateSha","FrozenTaskCard"], produces:["ReviewedCandidateSha"], onReject:{ target:"CandidateSha", label:"审查打回 / 主线前移 → 返修换新 SHA" } },
+  { id:"verify", name:"PR 发布与 CI 验证插件", inst:"premerge-retest-v1 @ rev.2", mode:"freeze", consumes:["CandidateSha"], optional:["ReviewedCandidateSha"], produces:["VerifiedPr"], onReject:{ target:"CandidateSha", label:"CI 失败 / 敏感路径拦截 → 返修换新 SHA" } },
+  { id:"approve", name:"维护者人工批准插件", inst:"sha-bound-approval @ rev.1", mode:"freeze", consumes:["VerifiedPr"], produces:["ApprovalReceipt"], onReject:{ target:"CandidateSha", label:"拒绝或要求修改 → 回流实施" } },
+  { id:"merge", name:"合并前重测与合并插件", inst:"strict-merge-receipt @ rev.2", mode:"freeze", consumes:["VerifiedPr","ApprovalReceipt"], produces:["MergedReceipt"], onReject:{ target:"VerifiedPr", label:"重测过期 → 重新验证" } },
+  { id:"readonly", name:"只读验收核对插件", inst:"read-only-acceptance @ rev.1", mode:"freeze", consumes:["FrozenTaskCard"], produces:["AcceptanceConclusion"], onReject:null },
+  { id:"gov-plan", name:"文档治理规划与整理插件", inst:"diataxis-rules-v3 @ rev.3", mode:"freeze", consumes:["RepoRoot"], produces:["GovernancePlan","LocalCheckedCandidate"], onReject:null },
+  { id:"doc-close", name:"主题资料核对与结项插件", inst:"verify-and-close-v1 @ rev.2", mode:"live", consumes:["ClarificationTopic"], optional:["MergedReceipt","AcceptanceConclusion"], produces:["ClosedTopic"], onReject:null }
+];
+const ASPECT_CATALOG = [
+  { id:"asp-name", label:"Orca 工作树中文显示名（建树切面）" },
+  { id:"asp-git", label:"项目级 Git 钩子（写权切面）" },
+  { id:"asp-pretool", label:"PreToolUse 护栏 R1–R4（写权切面）" },
+  { id:"asp-stop", label:"Stop 交卷自检（写权切面）" },
+  { id:"asp-observer", label:"只读观察者情报（恢复/拟交付切面）" }
+];
+const PRESETS = [
+  { id:"single-pr", name:"受管代码交付容器（原协枢主线）", seeds:["GitHubIssue"], nodes:["clarify","admit","build","review","verify","approve","merge","doc-close"], aspects:["asp-name","asp-git","asp-pretool","asp-stop","asp-observer"] },
+  { id:"readonly", name:"只读验收容器", seeds:["GitHubIssue"], nodes:["admit","readonly"], aspects:["asp-name"] },
+  { id:"doc-gov", name:"文档治理容器（离线独立）", seeds:["RepoRoot"], nodes:["gov-plan"], aspects:["asp-name","asp-git","asp-stop"] },
+  { id:"bad-skip", name:"❌ 反例：跳过验证直连合并", bad:true, seeds:["GitHubIssue"], nodes:["admit","build","merge"], aspects:["asp-name"] },
+  { id:"bad-loop", name:"❌ 反例：无上游产出者的悬空 CI 验证", bad:true, seeds:["GitHubIssue"], nodes:["admit","verify","approve"], aspects:[] }
+];
+const SLICES = [
+  { id:"01", batch:1, title:"01 · contracts 普通库 + StoreKernel 拆 22 表 + C0–C4 门禁", risk:"低风险 · 零 Workflow 改动", riskCls:"p-ok", blockedBy:"无（可立即启动）",
+    summary:"建 @xieshu-v2/contracts 普通库与 @xieshu-v2/kernel/store 事务底座，拆 22 表、落盘 revision 乐观锁与 C0–C4 门禁。",
+    ac:["现有 npm test / 78 事件重放 / 16 场景 experiment 全绿","双分域同 tx 回滚原子性单测通过","并发落后 expectRevision 精确返回 409","C3 横向互引与混出插件入口被 check:architecture 拦截"] },
+  { id:"02", batch:1, title:"02 · L1 五类资源 DSH 插件化 + 反向引用守卫", risk:"低–中风险", riskCls:"p-blue", blockedBy:"切片 01",
+    summary:"将仓库/Orca/Temporal/GitHub/仓储封为 @xieshu-v2/kernel/resources/* 标准 Seam 插件 + InstanceReferenceGuard。",
+    ac:["5 个 L1 资源插件支持多实例枚举与探活","离线 16 场景通过切 ./resources/mock 全绿","删被引用资源实例返回 409（含停用态离线兜底）","5 个资源插件同属 C3，零横向依赖"] },
+  { id:"03", batch:1, title:"03 · 附着护栏自注册 + 四 Tab 统一插件管理中心", risk:"中风险", riskCls:"p-blue", blockedBy:"切片 01、02",
+    summary:"护栏管理面收口至 @xieshu-v2/runtime/workspace-guards（执行面保 ~20ms 轻脚本）；升级四 Tab 统一插件管理页。",
+    ac:["flow-plugins 与 project-injection 零插件 ID 硬编码","新增假护栏插件零改 C2 底座即出现在列表、注入与诊断页","四 Tab 详情与停用影响评估可用","既有 gate-diagnostics 与隔离冒烟全绿"] },
+  { id:"04", batch:2, title:"04 · Autoloop 事件协作总线（4330 DSH Profile）+ 多端 SPI", risk:"中风险", riskCls:"p-amber", blockedBy:"切片 01 + #203",
+    summary:"将 4330 收口为 @xieshu-v2/runtime/event-bus；抽 CardActionProvider / DriveSignalProvider / ChannelAdapter。",
+    ac:["事件总线核心与 main-agent-drive 零导入业务模块","卡片动作、事件追加与 wake_outbox 同事务提交且幂等","4328 工作台、Stop 守门与 schedule 拦截回归全绿","无 4330 时离线试验通过内存替身全绿"] },
+  { id:"05", batch:3, title:"05 · 业务容器插件 + 强类型端口校验 + 墓碑清理", risk:"中–高风险", riskCls:"p-amber", blockedBy:"切片 02、03、04",
+    summary:"落地 @xieshu-v2/runtime/business-container：项目多容器 + 跨项目共享实例 + 端口校验 + 墓碑清理 + 现行流程收编。",
+    ac:["同仓并行运行代码交付/只读/文档治理容器，跨仓共享审查实例","跳过验证直连合并或悬空回流静态拦截（400/422）","在途 Run 拦截删容器（409），零在途时墓碑崩溃可续清","现行项目自动迁移为默认「受管代码交付容器」"] },
+  { id:"06", batch:3, title:"06 · 开工冻结 CompiledExecutionPlan + 交付引擎瘦身", risk:"高风险 · 重放边界", riskCls:"p-danger", blockedBy:"切片 05",
+    summary:"开工冻结不可变快照；统一 CandidateGateProvider；极薄 Plan Runner（纯 TS 沙箱，老 autoSinglePr 冻结重放）。",
+    ac:["热改实例参数后在途 Run 沿冻结快照安全重放","新增自定义安全扫描门禁零改 Workflow 跑通闭环","16 场景 + 78 事件与长历史重放全绿","四类写入回执不明只读对账语义 100% 保持"] },
+  { id:"07", batch:3, title:"07 · 架构闭环试点：独立扩展端 + 新业务容器端到端验收", risk:"低–中风险 · 终验收", riskCls:"p-ok", blockedBy:"切片 04、05、06",
+    summary:"用 dsh plugin add 装入 1 个非 Web 外部端（如飞书）+ 新建 1 个非单 PR 容器，证明零改内核扩端扩线，转正 ADR-0001。",
+    ac:["Git diff 证明 L0 底座、L3 总线核心与代码交付容器零改动","外部端审批与 4328/主会话实时同步且幂等","同项目多容器并发隔离互不干扰","同步更新 architecture.md / dsh-plugins.md 并转正 ADR-0001"] }
+];
+
+let activeTab = "dsh";
+let activeProfileId = "workbench";
+let selectedArchId = "cnt-core";
+let activePresetId = "single-pr";
+let selectedSeeds = ["GitHubIssue"];
+let selectedNodes = new Set(PRESETS[0].nodes);
+let selectedAspects = new Set(PRESETS[0].aspects);
+let selectedGuardAction = "del-res";
+let selectedSliceId = "01";
+
+function switchTab(id) {
+  activeTab = id;
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    const on = btn.dataset.tab === id;
+    btn.setAttribute("aria-selected", String(on));
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.toggle("hidden", !on);
+  });
+}
+
+function renderDshProfiles() {
+  const pills = document.getElementById("profile-pills");
+  pills.innerHTML = PROFILES.map(p => `
+    <button type="button" class="pill-btn" data-id="${p.id}" aria-pressed="${p.id === activeProfileId}">${esc(p.label)}</button>
+  `).join("");
+  pills.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => { activeProfileId = b.dataset.id; renderDshProfiles(); }));
+
+  const cur = PROFILES.find(p => p.id === activeProfileId) || PROFILES[0];
+  document.getElementById("profile-banner").innerHTML = `
+    <span><strong>宿主运行形态：</strong><code>${esc(cur.host)}</code></span>
+    <span>${esc(cur.note)}</span>
+  `;
+
+  document.getElementById("pkg-grid").innerHTML = PACKAGES.map(pkg => {
+    const st = cur.states[pkg.id];
+    const onSet = new Set(st.on || []);
+    const mockSet = new Set(st.mock || []);
+    const statusLabel = st.cls === "st-active" ? "已装配" : st.cls === "st-mock" ? "Mock 替换" : st.cls === "st-lib" ? "纯库导入" : st.cls === "st-nondsh" ? "独立运行" : "本 Profile 不加载";
+    return `
+      <article class="pkg-card ${st.cls}">
+        <div class="pkg-top">
+          <strong>${esc(pkg.name)}</strong>
+          <span class="pill">${esc(statusLabel)}</span>
+        </div>
+        <div class="pkg-desc">${esc(pkg.kind)} · ${esc(pkg.desc)}</div>
+        <div class="subpath-list">
+          ${pkg.subpaths.map(sp => {
+            const cls = mockSet.has(sp) ? "sp-mock" : onSet.has(sp) ? "sp-on" : "sp-off";
+            return `<span class="sp ${cls}">${esc(sp)}</span>`;
+          }).join("")}
+        </div>
+      </article>
+    `;
+  }).join("");
+
+  document.getElementById("profile-code-title").textContent = cur.codeTitle;
+  document.getElementById("profile-code").textContent = cur.code;
+}
+
+function renderArch() {
+  const groups = { ch:[], bus:[], container:[], flow:[], res:[], base:[] };
+  for (const n of ARCH_NODES) groups[n.grp].push(n);
+  for (const [grp, list] of Object.entries(groups)) {
+    const el = document.getElementById(`g-${grp}`);
+    el.innerHTML = list.map(n => `
+      <button type="button" class="node ${n.future ? "future" : ""}" data-id="${n.id}" aria-selected="${n.id === selectedArchId}">
+        <div class="node-top"><strong>${esc(n.title)}</strong><span class="pill">${esc(n.pill)}</span></div>
+        <span>${esc(n.sub)}</span>
+      </button>
+    `).join("");
+    el.querySelectorAll(".node").forEach(b => b.addEventListener("click", () => { selectedArchId = b.dataset.id; renderArch(); }));
+  }
+  const cur = ARCH_NODES.find(n => n.id === selectedArchId) || ARCH_NODES[0];
+  document.getElementById("inspector").innerHTML = `
+    <div class="ins-head">
+      <h2><span>${esc(cur.title)}</span><span class="pill">${esc(cur.pill)}</span></h2>
+      <span class="tier-desc">点击架构图中任意方块切换查看 DSH 包落点与契约</span>
+    </div>
+    <div class="ins-grid">
+      <div class="code-card"><h3>包落点与 SPI 契约示意</h3><pre>${esc(cur.code)}</pre></div>
+      <div class="meta-stack">
+        <div class="meta-card m-ref"><h3>DSH 规范 / 对标依据</h3><p>${esc(cur.ref)}</p></div>
+        <div class="meta-card m-do"><h3>职责与能力</h3><p>${esc(cur.doText)}</p></div>
+        <div class="meta-card m-rule"><h3>防腐红线</h3><p>${esc(cur.rule)}</p></div>
+      </div>
+    </div>
+  `;
+}
+
+function evaluateComposition() {
+  const active = PIPELINE_CATALOG.filter(p => selectedNodes.has(p.id));
+  const available = new Set(selectedSeeds);
+  const producerOf = new Map();
+  for (const s of selectedSeeds) producerOf.set(s, "容器初始输入");
+  const errors = [], nodeErrors = new Map(), edges = [], rejectRoutes = [];
+  for (const node of active) {
+    const missing = node.consumes.filter(art => !available.has(art));
+    if (missing.length) {
+      const msg = `缺少必需前置产物：${missing.join("、")}`;
+      errors.push(`【${node.name}】无法接入 → ${msg}`);
+      nodeErrors.set(node.id, msg);
+    } else {
+      for (const art of node.consumes) edges.push({ from: producerOf.get(art), to: node.id, artifact: art });
+      for (const art of (node.optional || [])) if (available.has(art)) edges.push({ from: producerOf.get(art), to: node.id, artifact: art + " (可选)" });
+    }
+    for (const out of node.produces) { available.add(out); producerOf.set(out, node.id); }
+  }
+  for (const node of active) {
+    if (!node.onReject) continue;
+    const tp = producerOf.get(node.onReject.target);
+    if (!tp || tp === "容器初始输入") {
+      const msg = `回流目标产物 ${node.onReject.target} 无上游流转节点产出`;
+      errors.push(`【${node.name}】回流断裂 → ${msg}`);
+      nodeErrors.set(node.id, (nodeErrors.get(node.id) ? nodeErrors.get(node.id) + "；" : "") + msg);
+    } else rejectRoutes.push({ from: node.id, targetNode: tp, targetArtifact: node.onReject.target });
+  }
+  if (active.length === 0) errors.push("容器至少需要勾选 1 个流转节点插件。");
+  return { valid: errors.length === 0, active, errors, nodeErrors, edges, rejectRoutes };
+}
+
+function renderComposer() {
+  const presetEl = document.getElementById("preset-pills");
+  presetEl.innerHTML = PRESETS.map(p => `<button type="button" class="pill-btn ${p.bad ? "bad" : ""}" data-id="${p.id}" aria-pressed="${p.id === activePresetId}">${esc(p.name)}</button>`).join("");
+  presetEl.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => {
+    const p = PRESETS.find(x => x.id === b.dataset.id);
+    activePresetId = p.id; selectedSeeds = [...p.seeds]; selectedNodes = new Set(p.nodes); selectedAspects = new Set(p.aspects); renderComposer();
+  }));
+  const check = evaluateComposition();
+  const listEl = document.getElementById("port-list");
+  listEl.innerHTML = PIPELINE_CATALOG.map(n => {
+    const on = selectedNodes.has(n.id), err = check.nodeErrors.get(n.id);
+    const modeTag = n.mode === "freeze" ? `<span class="pill p-blue">freeze-on-start</span>` : `<span class="pill p-ok">live-read</span>`;
+    return `<button type="button" class="port-toggle ${err ? "err" : ""}" data-id="${n.id}" aria-pressed="${on}">
+      <span class="port-chk" aria-hidden="true">${on ? "✓" : ""}</span>
+      <span class="port-body">
+        <span class="port-top"><strong>${esc(n.name)} <code>${esc(n.inst)}</code></strong>${modeTag}</span>
+        <span class="port-io"><span>输入: <code>${esc(n.consumes.length ? n.consumes.join(" + ") : "无前置")}</code></span><span>输出: <code>${esc(n.produces.join(" + "))}</code></span>${n.onReject ? `<span>失败回流: <code>→ ${esc(n.onReject.target)}</code></span>` : ""}</span>
+        ${err ? `<span class="port-err">⛔ ${esc(err)}</span>` : ""}
+      </span></button>`;
+  }).join("");
+  listEl.querySelectorAll(".port-toggle").forEach(b => b.addEventListener("click", () => {
+    activePresetId = "custom"; selectedNodes.has(b.dataset.id) ? selectedNodes.delete(b.dataset.id) : selectedNodes.add(b.dataset.id); renderComposer();
+  }));
+  const aspEl = document.getElementById("aspect-chips");
+  aspEl.innerHTML = ASPECT_CATALOG.map(a => `<button type="button" class="aspect-btn" data-id="${a.id}" aria-pressed="${selectedAspects.has(a.id)}">${esc(a.label)}</button>`).join("");
+  aspEl.querySelectorAll(".aspect-btn").forEach(b => b.addEventListener("click", () => {
+    selectedAspects.has(b.dataset.id) ? selectedAspects.delete(b.dataset.id) : selectedAspects.add(b.dataset.id); renderComposer();
+  }));
+  const vBox = document.getElementById("verdict-box");
+  if (check.valid) {
+    vBox.className = "verdict-box";
+    vBox.innerHTML = `<strong>✅ 端口对接静态校验通过（可保存容器并编译冻结）</strong><p>共校验 ${check.active.length} 个流转节点、${check.edges.length} 条强类型产物边、${check.rejectRoutes.length} 条合法回流路径与 ${selectedAspects.size} 个附着切面。</p>`;
+  } else {
+    vBox.className = "verdict-box v-bad";
+    vBox.innerHTML = `<strong>❌ 装配校验拦截（HTTP 422 · 拒绝保存不合规组合）</strong><ul>${check.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>`;
+  }
+  const planObj = check.valid ? {
+    planSchemaVersion: 1, containerId: activePresetId === "custom" ? "container-custom-draft" : `container-${activePresetId}`,
+    initialSeeds: selectedSeeds, frozenNodes: check.active.map(n => ({ nodeId: n.id, instance: n.inst, mode: n.mode })),
+    edges: check.edges.map(e => `${e.from} --[${e.artifact}]--> ${e.to}`),
+    rejectRoutes: check.rejectRoutes.map(r => `${r.from} --[reject:${r.targetArtifact}]--> ${r.targetNode}`),
+    liveAspects: [...selectedAspects]
+  } : { status: "REJECTED_AT_ASSEMBLY_TIME", reasons: check.errors };
+  document.getElementById("compiled-plan").textContent = JSON.stringify(planObj, null, 2);
+
+  const gActs = [
+    { id:"del-res", label:"模拟删除共享实例 claude-opus-review@rev.4" },
+    { id:"edit-inst", label:"模拟升级 premerge-retest@rev.2 → rev.3" },
+    { id:"del-cnt", label:"模拟删除项目 A 的文档治理容器（零在途 Run）" }
+  ];
+  const gBox = document.getElementById("guard-actions");
+  gBox.innerHTML = gActs.map(a => `<button type="button" class="sim-btn" data-id="${a.id}" aria-pressed="${a.id === selectedGuardAction}">${esc(a.label)}</button>`).join("");
+  gBox.querySelectorAll(".sim-btn").forEach(b => b.addEventListener("click", () => { selectedGuardAction = b.dataset.id; renderComposer(); }));
+  const gRes = document.getElementById("guard-result");
+  if (selectedGuardAction === "del-res") {
+    gRes.className = "guard-result r-409";
+    gRes.innerHTML = `<strong>HTTP 409 · 反向引用守卫拦截：</strong>共享实例 <code>claude-opus-review@rev.4</code> 同时被项目 A 与项目 B 的交付容器引用，停用态离线提供方同样兜底拦截。`;
+  } else if (selectedGuardAction === "edit-inst") {
+    gRes.className = "guard-result r-ok";
+    gRes.innerHTML = `<strong>乐观锁更新成功（rev.2 → rev.3）：</strong>在途 Temporal Run 继续沿开工冻结的 <code>CompiledExecutionPlan(rev.2)</code> 安全重放，两项目新开工任务自动采用 <code>rev.3</code>。`;
+  } else {
+    gRes.className = "guard-result r-tomb";
+    gRes.innerHTML = `<strong>墓碑安全清理（Tombstone）：</strong>零在途 Run → 写墓碑 → 幂等清理槽位绑定与总线订阅（崩溃重启自动续清）→ 物理删除容器，不影响跨项目共享实例！`;
+  }
+}
+
+function renderRoadmap() {
+  const batches = [
+    { num:1, title:"第一批 · 底座与外围插件", tag:"零 Workflow 风险 · 可与 #203 并行" },
+    { num:2, title:"第二批 · 事件协作总线", tag:"衔接 #203 统一唤醒网关" },
+    { num:3, title:"第三批 · 容器化、卸债与试点", tag:"平台成形 & 转正 ADR-0001" }
+  ];
+  const grid = document.getElementById("batch-grid");
+  grid.innerHTML = batches.map(b => `
+    <div class="batch-col">
+      <div class="batch-head"><strong>${esc(b.title)}</strong><span class="pill">${esc(b.tag)}</span></div>
+      ${SLICES.filter(s => s.batch === b.num).map(s => `
+        <button type="button" class="slice-card" data-id="${s.id}" aria-selected="${s.id === selectedSliceId}">
+          <div class="slice-top"><strong>${esc(s.title)}</strong><span class="pill ${s.riskCls}">${esc(s.risk)}</span></div>
+          <span>前置依赖：${esc(s.blockedBy)}</span>
+          <span>${esc(s.summary)}</span>
+        </button>
+      `).join("")}
+    </div>
+  `).join("");
+  grid.querySelectorAll(".slice-card").forEach(c => c.addEventListener("click", () => { selectedSliceId = c.dataset.id; renderRoadmap(); }));
+  const cur = SLICES.find(s => s.id === selectedSliceId) || SLICES[0];
+  document.getElementById("slice-detail").innerHTML = `
+    <div class="ins-head">
+      <h2><span>切片详情 · ${esc(cur.title)}</span><span class="pill ${cur.riskCls}">${esc(cur.risk)}</span></h2>
+      <span class="tier-desc">前置依赖：<strong>${esc(cur.blockedBy)}</strong></span>
+    </div>
+    <div class="ins-grid">
+      <div class="meta-card m-do"><h3>核心目标与交付范围</h3><p>${esc(cur.summary)}</p></div>
+      <div class="meta-card m-ref"><h3>可机检验收条件（AC）</h3><ul style="padding-left:18px;font-size:12px;display:grid;gap:3px;">${cur.ac.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>
+    </div>
+  `;
+}
+
+document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+switchTab("dsh");
+renderDshProfiles();
+renderArch();
+renderComposer();
+renderRoadmap();
+</script>
+</body>
+</html>

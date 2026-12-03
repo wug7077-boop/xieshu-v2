@@ -1,0 +1,997 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢 V2 全项目构件全景图：10 大子系统、运行时进程拓扑、存储状态分布与解耦演进评估。">
+<title>协枢 V2 · 全项目构件全景与解耦蓝图</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #f6f8f6);
+  color: var(--foreground, #162a2e);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.app {
+  --surface: var(--card, #ffffff);
+  --surface-alt: var(--muted, #eef3f1);
+  --ink: var(--foreground, #162a2e);
+  --ink-muted: var(--muted-foreground, #52656a);
+  --line: var(--border, #d2ddd9);
+  --brand: var(--chart-2, #0f766e);
+  --brand-soft: color-mix(in srgb, var(--brand) 12%, transparent);
+  --blue: var(--chart-1, #2563eb);
+  --blue-soft: color-mix(in srgb, var(--blue) 12%, transparent);
+  --amber: var(--chart-3, #d97706);
+  --amber-soft: color-mix(in srgb, var(--amber) 14%, transparent);
+  --violet: var(--chart-4, #7c3aed);
+  --violet-soft: color-mix(in srgb, var(--violet) 12%, transparent);
+  --danger: var(--destructive, #dc2626);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ok: #15803d;
+  --ok-soft: color-mix(in srgb, #16a34a 13%, transparent);
+  --r-sm: calc(var(--radius, 10px) - 4px);
+  --r-md: var(--radius, 10px);
+  max-width: 1240px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, p, ul, dl, dd { margin: 0; }
+code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.87em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+}
+
+/* Header & Stats */
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--brand);
+  margin-bottom: 3px;
+}
+.hero h1 {
+  font-size: clamp(19px, 2.5vw, 26px);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.hero p {
+  margin-top: 4px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  max-width: 720px;
+}
+.view-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  gap: 3px;
+}
+.view-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.view-btn:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.view-btn[aria-selected="true"] {
+  background: var(--primary, #0f766e);
+  color: var(--primary-foreground, #fff);
+}
+.view-btn:focus-visible, .sys-card:focus-visible, .filter-btn:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+
+.stats {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+}
+.stat {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.stat b {
+  display: block;
+  font-size: 17px;
+  line-height: 1.2;
+  color: var(--brand);
+}
+.stat span {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* Filters */
+.filters {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.filters-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-right: 4px;
+}
+.filter-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.filter-btn[aria-pressed="true"] {
+  background: var(--brand);
+  color: #fff;
+  border-color: var(--brand);
+}
+
+/* Subsystem Grid */
+.sys-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 10px;
+}
+.sys-card {
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 11px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s, background 0.14s;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+.sys-card:hover {
+  background: var(--accent, rgba(15, 118, 110, 0.05));
+}
+.sys-card[aria-selected="true"] {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 8%, var(--surface));
+  box-shadow: 0 0 0 1px var(--brand);
+}
+.sys-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.sys-code {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--ink-muted);
+}
+.badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.b-kernel { background: var(--violet-soft); color: var(--violet); }
+.b-core { background: var(--blue-soft); color: var(--blue); }
+.b-plugin { background: var(--ok-soft); color: var(--ok); }
+.b-sidecar { background: var(--amber-soft); color: var(--amber); }
+.b-hot { background: var(--danger-soft); color: var(--danger); }
+
+.sys-card h3 {
+  font-size: 13.5px;
+  line-height: 1.3;
+}
+.sys-card p {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+.sys-chips {
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+  color: var(--ink-muted);
+}
+
+/* Detail Panel */
+.detail {
+  margin-top: 14px;
+  border: 1.5px solid var(--brand);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 15px 16px;
+}
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.detail-head h2 {
+  font-size: 16.5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.detail-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.diag-row {
+  margin-top: 11px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.diag-box {
+  padding: 9px 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.diag-box.d-pain { border-left: 3.5px solid var(--danger); }
+.diag-box.d-plan { border-left: 3.5px solid var(--ok); }
+.diag-box.d-state { border-left: 3.5px solid var(--violet); }
+.diag-box h4 {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 3px;
+}
+.diag-box p {
+  font-size: 12px;
+}
+
+.layer-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.layer-col {
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.layer-col h4 {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--brand);
+  margin-bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+}
+.file-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.file-list li {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.file-list code {
+  font-size: 11px;
+  padding: 1px 4px;
+}
+.file-note {
+  color: var(--ink-muted);
+  font-size: 10.5px;
+}
+
+/* Runtime View */
+.runtime-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.rt-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.rt-panel h3 {
+  font-size: 14px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rt-list {
+  display: grid;
+  gap: 8px;
+}
+.rt-item {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.rt-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.rt-item strong { font-size: 12.5px; }
+.rt-item p { font-size: 11.5px; color: var(--ink-muted); }
+
+.hidden { display: none; }
+
+@media (max-width: 860px) {
+  .diag-row, .layer-grid, .runtime-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  body { padding: 10px; }
+}
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="hero">
+    <div>
+      <div class="kicker">协枢 V2 · 全仓构件盘点（基线 52ace00）</div>
+      <h1>整个项目的全部构件全景与解耦评估</h1>
+      <p>覆盖全部 176 个源码/配置构件：不只是 A–Q 主交付，还包括多切片、文档治理、项目接入注入、门禁诊断冒烟、试验观测台与运行进程拓扑。点击任意子系统查看精确文件清单与改造建议。</p>
+    </div>
+    <div class="view-switch" role="tablist" aria-label="切换视图">
+      <button type="button" class="view-btn" id="btn-subsystems" role="tab" aria-selected="true">按 10 大子系统看全部构件</button>
+      <button type="button" class="view-btn" id="btn-runtime" role="tab" aria-selected="false">按运行时进程与状态存储看</button>
+    </div>
+  </header>
+
+  <section class="stats" aria-label="代码库规模统计">
+    <div class="stat"><b>15</b><span>bin/ 入口与进程</span></div>
+    <div class="stat"><b>8</b><span>engine/ Temporal 工作流</span></div>
+    <div class="stat"><b>23</b><span>domain/ 纯领域规则</span></div>
+    <div class="stat"><b>19 + 5</b><span>agents/ + github/ 适配器</span></div>
+    <div class="stat"><b>76</b><span>control/ 控制端模块</span></div>
+    <div class="stat"><b>14</b><span>packages/ DSH 包</span></div>
+    <div class="stat"><b>11 + 3</b><span>profiles/ + scripts/</span></div>
+  </section>
+
+  <div id="view-subsystems">
+    <div class="filters" id="filters" role="group" aria-label="按目标定位筛选"></div>
+    <section class="sys-grid" id="sys-grid" aria-label="10 大子系统卡片"></section>
+    <section class="detail" id="detail" aria-live="polite"></section>
+  </div>
+
+  <div id="view-runtime" class="hidden">
+    <section class="runtime-grid" id="runtime-grid"></section>
+  </div>
+</main>
+
+<script>
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+
+const ROLE_FILTERS = [
+  { id: "all", label: "全部 10 个子系统" },
+  { id: "kernel", label: "共享内核底座" },
+  { id: "core", label: "核心业务块（自治演进）" },
+  { id: "plugin", label: "外围可插拔块" },
+  { id: "sidecar", label: "独立并行子系统 / 运维观测" }
+];
+
+const SUBSYSTEMS = [
+  {
+    id: "s0",
+    code: "S0 · 底座",
+    role: "kernel",
+    roleBadge: "共享内核",
+    roleCls: "b-kernel",
+    title: "内核底座、状态库与外部原语",
+    summary: "项目登记、21 表 SQLite 汇总、工作树排他写权、Orca/GitHub 底层传输与插件开关目录。",
+    chips: ["21 表 SQLite", "Writer Claims", "集中开关表"],
+    stateOwned: "registry.sqlite（目前 21 表全集中在此）+ 源仓 Git 公共目录 writer-claims.sqlite + 项目 profile 清单。",
+    pain: "project-store.mjs（18.9K）成为 21 表上帝对象；flow-plugins.mjs（16.1K）硬编码了 issue-review / clarification 等业务特判。",
+    refactor: "只保留「项目登记 + writer-claims + 通用插件注册表 + SQLite 事务底座」；把其余业务表迁回各子系统自己的 store.mjs，由底座统一托管迁移与事务。",
+    layers: {
+      "入口 / 配置": [
+        ["bin/xieshu.mjs", "受管仓全局统一 CLI 启动器"],
+        ["bin/project.mjs", "可信控制端总命令行入口"],
+        ["profiles/product.json", "产品仓交付清单"],
+        ["profiles/pilot.json", "试点仓交付清单"]
+      ],
+      "领域 / 引擎共享": [
+        ["domain/project.mjs", "项目清单解析与摘要 SHA-256"],
+        ["domain/worktree-naming.mjs", "工作树命名纯规则"],
+        ["engine/verification.ts", "重测与不确定写入原语"]
+      ],
+      "适配器（外部原语）": [
+        ["agents/native-orca.mjs", "Orca CLI 底层执行器"],
+        ["agents/writer-claims.mjs", "SQLite 排他写权账本"],
+        ["agents/workspace-writer.mjs", "工作树写者声明与核对"],
+        ["agents/delivery-writer-binding.mjs", "任务绑定写入 claims"],
+        ["agents/orca-mail.mjs", "Orca 派发邮箱收件"],
+        ["agents/orca-model-catalog.mjs", "Orca 模型目录查询"],
+        ["github/api.mjs", "GitHub API / gh 传输封装"]
+      ],
+      "控制端": [
+        ["control/project-store.mjs", "⚠ 21 表集中存储（待分域）"],
+        ["control/flow-plugins.mjs", "⚠ 10 插件开关目录（待去特判）"],
+        ["control/read-project.mjs", "可信清单读取与隔离校验"],
+        ["control/activity-watch.mjs", "通用心跳观察器"],
+        ["control/run-writer.mjs", "手动写权 CLI"],
+        ["control/task-binding.mjs", "任务与项目摘要绑定"]
+      ],
+      "DSH 工作台": [
+        ["packages/workbench-shell", "共享工作台导航与样式外壳"],
+        ["packages/project-console", "受限控制端命令执行器"]
+      ]
+    }
+  },
+  {
+    id: "s1",
+    code: "S1 · 澄清资料",
+    role: "core",
+    roleBadge: "自治业务块",
+    roleCls: "b-core",
+    title: "需求澄清、调查放行与资料结项",
+    summary: "A→D 主题草稿、grilling 注入、只读/宿主实跑调查放行，以及 Q 后的文档去向核对与留树判定。",
+    chips: ["requirement-clarification", "审批卡", "资料 verify/close"],
+    stateOwned: "clarification_topics、clarification_agreements、clarification_checks、investigation_decisions + 主题树 .scratch/<topic>/spec.md。",
+    pain: "调查审批卡与 communication.mjs 互相耦合；资料交付和需求澄清共用一个插件开关，内部文件已达 15+ 个但散落在 src/control/ 顶层。",
+    refactor: "聚拢为独立的 clarification 模块：对外只提供「冻结草稿版本引用」「调查审批卡 Handler」「资料 verify/close 命令」，与代码交付引擎完全解耦。",
+    layers: {
+      "入口 / Hook": [
+        ["bin/clarification-hook.mjs", "会话 Hook 注入 grilling 与草稿提醒"]
+      ],
+      "领域规则": [
+        ["domain/clarification-draft.mjs", "草稿版本、固定引用与归档规则"],
+        ["domain/clarification-hook.mjs", "排除交付/冒烟树、指纹去重"]
+      ],
+      "适配器": [
+        ["agents/clarification-worktree.mjs", "主题树与临时冒烟树管理"],
+        ["agents/clarification-worker.mjs", "调查 Worker 派发与宿主实跑"]
+      ],
+      "控制端（13 个文件）": [
+        ["control/requirement-clarification.mjs", "主题启动/保存/状态主入口"],
+        ["control/clarification-hook.mjs", "Hook 控制端采集"],
+        ["control/clarification-{session,files,evidence}.mjs", "会话关联/文件提交/证据记录"],
+        ["control/clarification-{inventory,publication,remote}.mjs", "资料盘点/核对/结项留树"],
+        ["control/investigation-{approval,dispatch,events,release,wake}.mjs", "调查审批、派发、事件与唤醒"]
+      ],
+      "DSH 工作台": [
+        ["packages/flow-plugins", "复用展示只读「调查详情」页"],
+        ["packages/communication", "渲染与提交调查审批卡"]
+      ]
+    }
+  },
+  {
+    id: "s2",
+    code: "S2 · 沟通调度",
+    role: "core",
+    roleBadge: "自治业务块",
+    roleCls: "b-core",
+    title: "任务对话、主会话推进态与观察者",
+    summary: "4330 独立 HTTP 沟通控制端、人机事件序列、workbench-control 入口、mainAgentDrive 推进态、消息唤醒与只读观察者。",
+    chips: ["4330 HTTP", "mainAgentDrive", "观察者情报"],
+    stateOwned: "communication_grants、communication_threads、communication_events、thread_drive_snapshots、communication_message_wakes、issue_observer_*。",
+    pain: "communication.mjs（36.7K）+ http（20.2K）+ cli（19.6K）+ hook（18.7K）成为全仓最大耦合枢纽，直接认识调查审批、工单合并回读、续办与委托。",
+    refactor: "抽象为通用人机协作总线：只管线程、鉴权、事件流、入口切换；业务动作改为注册 CardActionProvider，推进态改为聚合各模块提供的 DriveSignalProvider。",
+    layers: {
+      "入口 / Hook": [
+        ["bin/communication-hook.mjs", "SessionStart/Submit/Stop/End/schedule 护栏"]
+      ],
+      "领域规则": [
+        ["domain/communication.mjs", "线程事件、入口切换、草稿修订规则"],
+        ["domain/main-agent-drive.mjs", "RUNNABLE / WAITING_* / TERMINAL 投影"],
+        ["domain/issue-observer.mjs", "观察者触发点与投影契约"]
+      ],
+      "适配器": [
+        ["agents/communication-session.mjs", "绑定原生主会话核对与投递"],
+        ["agents/issue-observer.mjs", "无工具只读观察者一次性运行"]
+      ],
+      "控制端（11 个文件）": [
+        ["control/communication.mjs", "⚠ 36.7K 核心沟通服务（需抽 SPI）"],
+        ["control/communication-{http,cli,hook,access}.mjs", "4330 HTTP / CLI / Hook / 凭据"],
+        ["control/communication-{drive,message-wake,native-turn,schedule-guard,transcript}.mjs", "推进态快照/唤醒/防空等 schedule 拦截"],
+        ["control/issue-observer.mjs", "恢复与拟交付前观察核对"]
+      ],
+      "DSH 工作台": [
+        ["packages/communication", "/xieshu/communication/ 任务对话页"],
+        ["packages/issue-observer", "/xieshu/observer/ 观察者情报页"],
+        ["profiles/dsh/{communication,observer}.json", "独立装配配置"]
+      ]
+    }
+  },
+  {
+    id: "s3",
+    code: "S3 · 护栏体验",
+    role: "plugin",
+    roleBadge: "纯外围插件块",
+    roleCls: "b-plugin",
+    title: "本地工作区护栏、三端 Hook 与树命名",
+    summary: "围绕「受管工作树 + writer-claims」运行的所有外围保护与体验插件：Git 钩子、PreTool 护栏、Stop 自检、中文显示名与盘点。",
+    chips: ["4 个外围插件", "三端 Hook", "零侵入 Workflow"],
+    stateOwned: "worktree_names、源仓 git-hooks/（pre-commit/pre-push/push-token）、~/.local/bin/xieshu-hook、三端用户/仓级 Hook 配置。",
+    pain: "project-injection.mjs（19.4K）与四个建树入口到处手写具体插件名检查；新增一个护栏要改多处清单。",
+    refactor: "最容易最先独立！统一抽象 onWorktreeCreated 与 WorkspaceGuard 两个 SPI，每个护栏自描述安装器/matcher/诊断探针，彻底从业务主流程摘出去。",
+    layers: {
+      "入口 / Hook": [
+        ["bin/pretool-guard-hook.mjs", "Claude/Codex PreToolUse 护栏（R1–R4）"],
+        ["bin/stop-guard-hook.mjs", "三端 Stop 交卷自检"]
+      ],
+      "领域规则": [
+        ["domain/pretool-guard-hook.mjs", "零 I/O Shell 词法切分与 R1–R4 判定"],
+        ["domain/stop-guard-hook.mjs", "干净度、基准与末行标记判定"],
+        ["domain/worktree-naming.mjs", "四类工作树中文显示名规则"]
+      ],
+      "适配器": [
+        ["agents/git-hook-check.mjs", "pre-commit / pre-push 检查闭包"],
+        ["agents/worktree-name.mjs", "Orca 显示名回读与至多一次写入"]
+      ],
+      "控制端": [
+        ["control/project-git-hooks.mjs", "源仓 Git 公共目录钩子装卸"],
+        ["control/pretool-guard-hook.mjs", "PreTool 护栏控制端与装卸"],
+        ["control/stop-guard-hook.mjs", "Stop 自检控制端与装卸"],
+        ["control/worktree-naming.mjs", "命名结果落库与重试"],
+        ["control/worktree-inventory.mjs", "22K 全环境工作树盘点与补名"],
+        ["control/global-trigger.mjs", "~/.local/bin/xieshu-hook 底座"],
+        ["control/session-hook-config.mjs", "三端 Hook 配置读写"],
+        ["control/codex-hook-trust.mjs", "Codex 授权指纹诊断"]
+      ],
+      "DSH 工作台": [
+        ["packages/flow-plugins", "/xieshu/flow-plugins/ 开关卡与工作树盘点页"],
+        ["profiles/dsh/flow-plugins.json", "独立装配配置"]
+      ]
+    }
+  },
+  {
+    id: "s4",
+    code: "S4 · 工单编排",
+    role: "core",
+    roleBadge: "自治业务块",
+    roleCls: "b-core",
+    title: "工单登记、准入定稿、委托与双候选",
+    summary: "父级工单控制器：Issue 准入与定稿核对、systemd 守护进程、issueTaskIntake 父 Run、单笔委托、Worker 报告、双候选与只读验收。",
+    chips: ["父 Run", "systemd 守护", "单笔委托/双候选"],
+    stateOwned: "issue_approval_decisions、issue_approvals、issue_delegations、issue_candidate_rounds、issue_continuation_attempts + systemd user unit。",
+    pain: "issue-delegation.mjs（24.6K）与 issue-continuation-activities.mjs（17.7K）杂糅了派工、双候选、审查委托和主会话唤醒。",
+    refactor: "明确为「工单级编排层」：提供 AdmissionGate（插入 issue-revision-admission）与 ExecutionStrategy（单树 / 双候选 / 只读验收）两个扩展点，只向 S5 交付引擎递交最终选定的候选绑定。",
+    layers: {
+      "入口 / 守护进程": [
+        ["bin/issue-task-controller.mjs", "Linux systemd 用户级单工单守护进程"]
+      ],
+      "领域规则": [
+        ["domain/issue-card.mjs", "任务卡段落校验与版本摘要"],
+        ["domain/issue-task.mjs", "工单登记规划规则"],
+        ["domain/issue-delegation.mjs", "单笔委托、双候选与归属规则"],
+        ["domain/issue-worker-report.mjs", "Worker 报告结构化解析"],
+        ["domain/issue-continuation.mjs", "主会话自动续办状态机"],
+        ["domain/issue-continuation-plan.mjs", "续办计划生成"]
+      ],
+      "Temporal 工作流": [
+        ["engine/issue-intake.ts", "父登记 Run（含只读验收与协调模式）"],
+        ["engine/issue-continuation.ts", "父 Run 内的自动续办子状态机"]
+      ],
+      "适配器": [
+        ["agents/issue-worktree.mjs", "工单正式工作树建树与恢复"],
+        ["agents/delegation-worktree.mjs", "委托独立树管理"],
+        ["agents/worker-dispatch.mjs", "Orca 原生 Worker 派发"],
+        ["agents/issue-continuation-orca.mjs", "续办空闲检测与投递"]
+      ],
+      "控制端（13 个文件）": [
+        ["control/issue-controller.mjs", "systemd 单元托管与状态核对"],
+        ["control/run-issue-task.mjs", "单工单启动与活动装配"],
+        ["control/issue-{admission,approval,task-entry}.mjs", "定稿准入与开工入口"],
+        ["control/issue-delegation.mjs + client", "24.6K 委托登记与派发 Update"],
+        ["control/dual-candidate.mjs + issue-candidate-count.mjs", "双候选轮次与单/双决定"],
+        ["control/issue-worker-mail.mjs", "Worker 收件箱核收"],
+        ["control/issue-continuation-{activities,client}.mjs", "续办观察与认领"],
+        ["control/issue-merge-readback.mjs", "合并终态回读"]
+      ]
+    }
+  },
+  {
+    id: "s5",
+    code: "S5 · 交付引擎",
+    role: "core",
+    roleBadge: "核心重构热点",
+    roleCls: "b-hot",
+    title: "候选交付、独立审查、CI 验证与合并引擎",
+    summary: "单 PR 自动交付核心状态机：候选 SHA 核对、主线前移恢复、独立审查、首次/返修推送与 PR 回执对账、CI 首验、批准、合并前重测与合并。",
+    chips: ["52.6K Workflow", "26 个 patched()", "issue-review"],
+    stateOwned: "Temporal Workflow 历史 + 本地签收/批准文件 + GitHub PR/Actions 外部事实。",
+    pain: "auto-workflow.ts（52.6K）直接把 issue-review、主线漂移预检、回执对账、批准重测写成 1000 行大循环，已有 26 个 patched()；老试点 workflow.ts（13.9K）也还在并行维护。",
+    refactor: "把所有按 SHA 卡点的前置检查抽成统一 PrePublishGate 管线（pass/wait/reject/block）；状态转移决策抽成纯领域函数；存量 autoSinglePr 冻结兼容重放，新构型择机切 V2 卸掉 26 个历史 patch。",
+    layers: {
+      "入口": [
+        ["bin/delivery.mjs", "真实单 PR 自动交付 CLI"],
+        ["bin/run-task.mjs", "单任务/试点交付与批准 CLI"],
+        ["scripts/delivery-verification.mjs", "PR 按改动选测与合并前重测脚本"]
+      ],
+      "领域规则": [
+        ["domain/candidate-marker.mjs", "XIESHU_CANDIDATE / BLOCKED 解析"],
+        ["domain/issue-review.mjs", "独立审查 Agent/模型/结论校验"],
+        ["domain/path-policy.mjs", "敏感路径与严格白名单门禁"],
+        ["domain/initial-publication.mjs", "首推/建 PR 找回与主线漂移判定"],
+        ["domain/merge-receipt.mjs", "批准匹配与合并回执校验"]
+      ],
+      "Temporal 工作流": [
+        ["engine/auto-workflow.ts", "⚠ 52.6K 单 PR 自动交付（26 patch）"],
+        ["engine/workflow.ts", "早期手动试点单 PR（78 事件重放基线）"]
+      ],
+      "适配器": [
+        ["agents/orca.mjs", "候选读取与失败反馈回推"],
+        ["github/activities.mjs", "推分支/建 PR/CI/批准/重测/合并"],
+        ["github/candidate-check.mjs", "远端合并提交与 attempt 校验"]
+      ],
+      "控制端": [
+        ["control/issue-review.mjs", "自动派审与审查结论核收"],
+        ["control/run-bound-task.mjs", "绑定任务启动器"]
+      ]
+    }
+  },
+  {
+    id: "s6",
+    code: "S6 · 多切片",
+    role: "sidecar",
+    roleBadge: "独立交付模式",
+    roleCls: "b-sidecar",
+    title: "多切片并行收集与分拆 / 合成发布",
+    summary: "场景 S13–S15：同一工单拆两个互不重叠切片并行开发，收集齐两份候选后选择分开发 2 个 PR 或合成为 1 个整合提交发布。",
+    chips: ["S13–S15", "2 个独立 Workflow", "复用 S5 子 Run"],
+    stateOwned: "父切片收集 Run 历史 + 发布父 Run 历史 + 整合临时工作树。",
+    pain: "目前和单工单主线并列存在（如双切片不走 issue-revision-admission），但在入口规划、路径校验上与 S4/S5 有部分重复逻辑。",
+    refactor: "天然适合作为 S4 的一种 ExecutionStrategy 插件（slice-parallel），底层发布继续复用 S5 的单 PR 子 Workflow，无需侵入单树主链路。",
+    layers: {
+      "领域规则": [
+        ["domain/slice-plan.mjs", "双切片范围不重叠与整合计划校验"]
+      ],
+      "Temporal 工作流": [
+        ["engine/parallel-slices.ts", "并行收集双切片候选父 Run"],
+        ["engine/slice-pr-delivery.ts", "分拆/合成发布父 Run（调 autoSinglePr）"]
+      ],
+      "适配器": [
+        ["agents/slice-activities.mjs", "切片建树与候选读取"],
+        ["agents/integration-candidate.mjs", "独立工作树合成整合提交"]
+      ],
+      "控制端": [
+        ["control/run-slices.mjs", "双切片收集 CLI 编排"],
+        ["control/run-slice-pr-delivery.mjs", "分拆/合成发布 CLI 编排"],
+        ["control/slice-pr-activities.mjs", "切片发布活动装配"],
+        ["control/slice-delivery-source.mjs", "从收集 Run 读工单与路径证据"]
+      ]
+    }
+  },
+  {
+    id: "s7",
+    code: "S7 · 文档治理",
+    role: "sidecar",
+    roleBadge: "独立垂直子系统",
+    roleCls: "b-sidecar",
+    title: "受管仓库文档治理流水线",
+    summary: "独立常驻 Worker + 独立 Workflow + 独立工作台页：检查目标仓资料目录迁移计划、派发自动整理候选并在本地核对收口。",
+    chips: ["独立常驻 Worker", "独立 Workflow", "独立 DSH 包"],
+    stateOwned: "治理计划记录 + 独立 documentGovernance Workflow 历史 + 治理工作树。",
+    pain: "本身已经是最干净的垂直切片之一，仅在建树命名和 Git 钩子开关处直接调了 flow-plugins.mjs。",
+    refactor: "保持完全独立演进！只需接入 S0/S3 的统一建树钩子，不再手写 isFlowPluginEnabled 判断。",
+    layers: {
+      "入口 / 守护进程": [
+        ["bin/governance-worker-process.mjs", "独立常驻文档治理 Worker 进程"],
+        ["scripts/generate-governance-overview.mjs", "生成治理全景图与提示词"]
+      ],
+      "领域规则": [
+        ["domain/document-governance.mjs", "目录迁移计划、文件类型与复查判定"]
+      ],
+      "Temporal 工作流": [
+        ["engine/document-governance.ts", "独立文档治理 Workflow（本地核对即结束）"]
+      ],
+      "控制端": [
+        ["control/document-governance.mjs", "治理计划预览与状态查询"],
+        ["control/governance-activities.mjs", "治理建树、补丁暂存与候选核对"],
+        ["control/governance-dispatch.mjs", "治理任务派发"]
+      ],
+      "DSH 工作台": [
+        ["packages/document-governance", "/xieshu/governance/ 治理页面"],
+        ["profiles/dsh/document-governance.json", "独立装配配置"]
+      ]
+    }
+  },
+  {
+    id: "s8",
+    code: "S8 · 接入与诊断",
+    role: "plugin",
+    roleBadge: "运维与门禁控制面",
+    roleCls: "b-plugin",
+    title: "项目接入退出、门禁配置与隔离诊断冒烟",
+    summary: "受管仓库的接入/巡检/退出管理 PR、路径白名单配置、三端注入健康检查、以及三大门禁的只读诊断与隔离冒烟测试。",
+    chips: ["项目接入/退出", "门禁管理", "隔离冒烟诊断"],
+    stateOwned: "projects / plans / operations 表（项目接入状态、敏感路径策略、路径白名单）。",
+    pain: "project-lifecycle.mjs（23.2K）和 project-injection.mjs（19.4K）知道全仓所有插件的安装细节；gate-providers 已做了不错的插件化雏形，值得推广到全局！",
+    refactor: "把 gate-providers/ 的 provider 注册模式推广到 project-injection：由各插件自己暴露 status/plan/apply/diagnose/smoke 能力，运维控制面只做编排与渲染。",
+    layers: {
+      "适配器": [
+        ["github/project-remote.mjs", "管理 PR 推送、找回与合并核对"],
+        ["github/project-checks.mjs", "项目就绪与定期 CI 巡检"]
+      ],
+      "控制端（14 个文件）": [
+        ["control/project-lifecycle.mjs", "23.2K 接入/停用/退出管理 PR"],
+        ["control/project-injection.mjs", "19.4K 项目/用户级注入清单与 apply"],
+        ["control/project-health.mjs", "project doctor 健康巡检"],
+        ["control/project-{admission,gates}.mjs", "工单准入与路径白名单事务更新"],
+        ["control/gate-diagnose.mjs", "只读门禁诊断总入口"],
+        ["control/gate-providers/{index,agent-stop-guard,allowed-paths,sensitive-path}.mjs", "★ 已有 Provider 注册雏形"],
+        ["control/gate-publication-{evidence,probe}.mjs", "发布门禁证据与探针"],
+        ["control/gate-smoke*.mjs + stop-guard-smoke.mjs", "隔离夹具与替身传输冒烟"]
+      ],
+      "DSH 工作台": [
+        ["packages/project-admin", "/xieshu/projects/ 接入与注入健康页"],
+        ["packages/precommit-workbench", "/xieshu/precommit/ 门禁与白名单页"],
+        ["packages/gate-diagnostics", "/xieshu/gate-diagnostics/ 诊断与冒烟页"],
+        ["profiles/dsh/{project-admin,precommit,gate-diagnostics}.json", "独立装配配置"]
+      ]
+    }
+  },
+  {
+    id: "s9",
+    code: "S9 · 试验观测",
+    role: "sidecar",
+    roleBadge: "验证与观测平台",
+    roleCls: "b-sidecar",
+    title: "迭代试验、V1 回放、工作台观测与 CI 全景",
+    summary: "离线可复现的 S01–S15 试验回归套件、V1 影子对照、真实交付/试验时间线回读、跨仓 CI 全景大盘、工作台宿主启动器与架构依赖门禁。",
+    chips: ["16 场景试验", "4328 工作台宿主", "架构门禁"],
+    stateOwned: "本地 .xieshu/reports/、签收索引 .xieshu/signoff/、experiment-history 归档分支、CI 全景项目列表文件。",
+    pain: "已经高度只读隔离（由 .dependency-cruiser.cjs 强守边界），唯一待清理的是 domain/shadow.mjs 与老 V1 影子回放是否继续演进还是归档冻结。",
+    refactor: "保持完全独立的只读观测层！下一步只需把 .dependency-cruiser.cjs 从「只守纵向层」扩展到「同步守 S0–S8 的横向模块边界」。",
+    layers: {
+      "入口 / 守卫脚本": [
+        ["bin/workbench.mjs", "4328 DSH 工作台组合启动器"],
+        ["bin/experiment.mjs", "本地 Temporal 16 场景迭代试验"],
+        ["bin/replay-v1.mjs", "对照 V1 历史轮次影子回放"],
+        ["bin/product-flows.mjs", "自动生成 docs/reference/product-flows.md"],
+        ["bin/setup-experiment.sh", "安装固定版本 Temporal CLI"],
+        ["scripts/check-architecture.mjs", "dependency-cruiser 架构门禁"]
+      ],
+      "领域 / 试验投影": [
+        ["domain/shadow.mjs", "V1 迁移影子策略判定"],
+        ["lab/trace.mjs + lab/report.mjs", "试验事件轨迹与 HTML 报告生成"]
+      ],
+      "DSH 工作台（5 个包）": [
+        ["packages/experiment-trace", "三层业务轨迹投影公共库"],
+        ["packages/experiment-records", "试验归档 + 真实交付只读记录服务"],
+        ["packages/experiment-runner", "从页面触发本地试验启动服务"],
+        ["packages/experiment-workbench", "试验对比 + 「真实交付」时间线页"],
+        ["packages/ci-panorama", "/xieshu/ci/ 多项目 GitHub Actions 全景"]
+      ],
+      "装配 Profile": [
+        ["profiles/dsh/observe.json", "默认只读观察主工作台组合"],
+        ["profiles/dsh/experiment.json", "含试验启动器的工作台组合"]
+      ]
+    }
+  }
+];
+
+const RUNTIME_GROUPS = [
+  {
+    title: "常驻后台进程（4 个，各自独立生命周期）",
+    badge: "Long-lived",
+    cls: "b-core",
+    items: [
+      { name: "工单控制守护进程", tag: "systemd --user", desc: "bin/issue-task-controller.mjs：每张受管单工单一个 user service，负责 Temporal Worker + 父子 Run 登记与异常重启接回。" },
+      { name: "沟通控制端服务", tag: "127.0.0.1:4330", desc: "communication serve（communication-http.mjs）：持有任务对话、推进态投影与唤醒投递，完全独立于工作台宿主运行。" },
+      { name: "文档治理 Worker", tag: "独立队列", desc: "bin/governance-worker-process.mjs：轮询文档治理任务队列，独立于交付 Worker 与工作台装卸。" },
+      { name: "DSH 工作台宿主", tag: "127.0.0.1:4328", desc: "bin/workbench.mjs：按 profile 装配 9 个前端/只读/代理 DSH 插件（observe / experiment 或单插件独立启动）。" }
+    ]
+  },
+  {
+    title: "事件驱动短命进程（Agent / Git 钩子）",
+    badge: "Hook Triggers",
+    cls: "b-plugin",
+    items: [
+      { name: "统一用户级 Hook 启动器", tag: "~/.local/bin/xieshu-hook", desc: "POSIX exec 转发四类三端 Hook，切换发布目录只更新启动器，不改 Claude/Codex/Antigravity 配置。" },
+      { name: "澄清与沟通会话 Hook", tag: "Start / Submit / Stop / End", desc: "clarification-hook.mjs 与 communication-hook.mjs：只读库注入上下文、取件、守住合法交接点与拦截空等 schedule。" },
+      { name: "执行护栏 Hook", tag: "PreToolUse / Stop", desc: "pretool-guard-hook.mjs（R1–R4 拦截）与 stop-guard-hook.mjs（交卷干净度与末行 SHA 校验）。" },
+      { name: "项目级 Git 钩子", tag: "pre-commit / pre-push", desc: "装在源仓 Git 公共目录，只读 writer-claims.sqlite，只拦活跃受管任务树，普通 push 零写入阻断。" }
+    ]
+  },
+  {
+    title: "核心持久化状态面（5 处真实数据源）",
+    badge: "State Stores",
+    cls: "b-kernel",
+    items: [
+      { name: "共享登记库 registry.sqlite", tag: "21 张表 · 控制端主库", desc: "目前集中由 project-store.mjs 读写；重构目标为「物理同库保原子事务、代码拆成各模块私有 Store」。" },
+      { name: "工作树写权库 writer-claims.sqlite", tag: "源仓 Git 公共目录", desc: "跨进程/跨 Worker 唯一写者锁，同时作为 Git 钩子、PreTool、Stop 自检三道护栏的共同事实源。" },
+      { name: "Temporal Workflow 历史", tag: "8 个 Workflow 类型", desc: "持有所有长程状态、等待、回执核对与重放（issueTaskIntake、autoSinglePr、workflow、parallelSlices、slicePrDelivery、documentGovernance 等）。" },
+      { name: "本地签收与试验归档", tag: ".xieshu/ & experiment-history", desc: "审批文件、签收原件索引、迭代试验报告，支持 Temporal/Orca 结束后离线只读回溯。" },
+      { name: "外部权威事实源", tag: "Orca · Git · GitHub", desc: "Orca 持有工作树/会话/邮箱；Git 持有提交树；GitHub 持有 Issue、PR、Actions CI 与最终合并 SHA。" }
+    ]
+  },
+  {
+    title: "一次性操作 / 验证 CLI（7 个）",
+    badge: "On-demand CLI",
+    cls: "b-sidecar",
+    items: [
+      { name: "xieshu.mjs & project.mjs", tag: "总控 CLI", desc: "日常操作员/Agent 入口：项目接入、注入、插件开关、定稿批准、澄清、沟通、盘点补名、门禁诊断。" },
+      { name: "delivery.mjs & run-task.mjs", tag: "真实交付入口", desc: "触发真实 Orca + Temporal + GitHub 写入的单 PR / 切片 / 试点交付入口（可脱离 DSH 独立运行）。" },
+      { name: "experiment.mjs & replay-v1.mjs", tag: "回归与对照", desc: "起本地 Temporal 跑 16 场景完整回归，以及对照 V1 历史轮次的影子规则验证。" },
+      { name: "product-flows.mjs & scripts/*", tag: "生成与架构门禁", desc: "自动生成产品流程表、治理全景图，以及 PR 必跑的 dependency-cruiser 依赖检查与按改动选测。" }
+    ]
+  }
+];
+
+let activeView = "subsystems";
+let activeFilter = "all";
+let selectedSysId = "s0";
+
+function renderFilters() {
+  const box = document.getElementById("filters");
+  box.innerHTML = `<span class="filters-label">按目标架构定位筛选：</span>` + ROLE_FILTERS.map(f => `
+    <button type="button" class="filter-btn" data-id="${f.id}" aria-pressed="${f.id === activeFilter}">${esc(f.label)}</button>
+  `).join("");
+  box.querySelectorAll(".filter-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeFilter = btn.dataset.id;
+      const visible = visibleSubsystems();
+      if (!visible.some(s => s.id === selectedSysId) && visible.length) selectedSysId = visible[0].id;
+      renderSubsystems();
+    });
+  });
+}
+
+function visibleSubsystems() {
+  return activeFilter === "all" ? SUBSYSTEMS : SUBSYSTEMS.filter(s => s.role === activeFilter);
+}
+
+function renderSubsystems() {
+  renderFilters();
+  const list = visibleSubsystems();
+  const grid = document.getElementById("sys-grid");
+  grid.innerHTML = list.map(s => `
+    <button type="button" class="sys-card" data-id="${s.id}" aria-selected="${s.id === selectedSysId}">
+      <div class="sys-top">
+        <span class="sys-code">${esc(s.code)}</span>
+        <span class="badge ${s.roleCls}">${esc(s.roleBadge)}</span>
+      </div>
+      <h3>${esc(s.title)}</h3>
+      <p>${esc(s.summary)}</p>
+      <div class="sys-chips">${s.chips.map(c => `<span class="chip">${esc(c)}</span>`).join("")}</div>
+    </button>
+  `).join("");
+
+  grid.querySelectorAll(".sys-card").forEach(card => {
+    card.addEventListener("click", () => {
+      selectedSysId = card.dataset.id;
+      renderSubsystems();
+    });
+  });
+
+  renderDetail();
+}
+
+function renderDetail() {
+  const s = SUBSYSTEMS.find(x => x.id === selectedSysId) || SUBSYSTEMS[0];
+  const layerEntries = Object.entries(s.layers);
+  document.getElementById("detail").innerHTML = `
+    <div class="detail-head">
+      <h2>
+        <span>${esc(s.code)} · ${esc(s.title)}</span>
+        <span class="badge ${s.roleCls}">${esc(s.roleBadge)}</span>
+      </h2>
+      <span class="detail-sub">点击上方其他子系统卡片切换查看</span>
+    </div>
+    <div class="diag-row">
+      <div class="diag-box d-state">
+        <h4>持有的状态与数据</h4>
+        <p>${esc(s.stateOwned)}</p>
+      </div>
+      <div class="diag-box d-pain">
+        <h4>当前架构耦合 / 痛点</h4>
+        <p>${esc(s.pain)}</p>
+      </div>
+      <div class="diag-box d-plan">
+        <h4>目标解耦演进方式</h4>
+        <p>${esc(s.refactor)}</p>
+      </div>
+    </div>
+    <div class="layer-grid">
+      ${layerEntries.map(([layerName, files]) => `
+        <div class="layer-col">
+          <h4><span>${esc(layerName)}</span><span>${files.length} 项</span></h4>
+          <ul class="file-list">
+            ${files.map(([path, note]) => `<li><code>${esc(path)}</code><br><span class="file-note">${esc(note)}</span></li>`).join("")}
+          </ul>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderRuntime() {
+  const grid = document.getElementById("runtime-grid");
+  grid.innerHTML = RUNTIME_GROUPS.map(g => `
+    <article class="rt-panel">
+      <h3><span>${esc(g.title)}</span><span class="badge ${g.cls}">${esc(g.badge)}</span></h3>
+      <div class="rt-list">
+        ${g.items.map(it => `
+          <div class="rt-item">
+            <div class="rt-item-head">
+              <strong>${esc(it.name)}</strong>
+              <code>${esc(it.tag)}</code>
+            </div>
+            <p>${esc(it.desc)}</p>
+          </div>
+        `).join("")}
+      </div>
+    </article>
+  `).join("");
+}
+
+function switchView(next) {
+  activeView = next;
+  document.getElementById("btn-subsystems").setAttribute("aria-selected", String(next === "subsystems"));
+  document.getElementById("btn-runtime").setAttribute("aria-selected", String(next === "runtime"));
+  document.getElementById("view-subsystems").classList.toggle("hidden", next !== "subsystems");
+  document.getElementById("view-runtime").classList.toggle("hidden", next !== "runtime");
+}
+
+document.getElementById("btn-subsystems").addEventListener("click", () => switchView("subsystems"));
+document.getElementById("btn-runtime").addEventListener("click", () => switchView("runtime"));
+
+renderSubsystems();
+renderRuntime();
+</script>
+</body>
+</html>

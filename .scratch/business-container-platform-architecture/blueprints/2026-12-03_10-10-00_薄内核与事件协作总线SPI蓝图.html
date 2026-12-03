@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢 V2 薄内核 + 事件协作总线（Autoloop 范式）+ 多线与模块化插件 SPI 架构蓝图。">
+<title>协枢 V2 · 薄内核 + 事件层协作总线 + 插件 SPI 契约蓝图</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #f6f8f6);
+  color: var(--foreground, #162a2e);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.app {
+  --surface: var(--card, #ffffff);
+  --surface-alt: var(--muted, #eef3f1);
+  --ink: var(--foreground, #162a2e);
+  --ink-muted: var(--muted-foreground, #52656a);
+  --line: var(--border, #d2ddd9);
+  --brand: var(--chart-2, #0f766e);
+  --brand-soft: color-mix(in srgb, var(--brand) 11%, transparent);
+  --blue: var(--chart-1, #2563eb);
+  --blue-soft: color-mix(in srgb, var(--blue) 11%, transparent);
+  --amber: var(--chart-3, #d97706);
+  --amber-soft: color-mix(in srgb, var(--amber) 13%, transparent);
+  --violet: var(--chart-4, #7c3aed);
+  --violet-soft: color-mix(in srgb, var(--violet) 11%, transparent);
+  --ok: #15803d;
+  --ok-soft: color-mix(in srgb, #16a34a 12%, transparent);
+  --r-sm: calc(var(--radius, 10px) - 4px);
+  --r-md: var(--radius, 10px);
+  max-width: 1180px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, p, pre { margin: 0; }
+code, pre {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+code {
+  font-size: 0.87em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+}
+
+.hero {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 0.04em;
+  margin-bottom: 3px;
+}
+.hero h1 {
+  font-size: clamp(19px, 2.5vw, 25px);
+  line-height: 1.25;
+}
+.hero p {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+/* Layered Architecture Stack */
+.stack {
+  margin-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+.tier {
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 11px 13px;
+}
+.tier.t-channel { border-top: 4px solid var(--blue); }
+.tier.t-bus { border-top: 4px solid var(--brand); }
+.tier.t-lines { border-top: 4px solid var(--amber); }
+.tier.t-kernel { border-top: 4px solid var(--violet); }
+
+.tier-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 12px;
+  margin-bottom: 9px;
+}
+.tier-title {
+  font-size: 14px;
+  font-weight: 750;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.tier-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.t-channel .tier-tag { background: var(--blue-soft); color: var(--blue); }
+.t-bus .tier-tag { background: var(--brand-soft); color: var(--brand); }
+.t-lines .tier-tag { background: var(--amber-soft); color: var(--amber); }
+.t-kernel .tier-tag { background: var(--violet-soft); color: var(--violet); }
+.tier-desc {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.boxes {
+  display: grid;
+  gap: 8px;
+}
+.boxes.c5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.boxes.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.boxes.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.node {
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--background, #f6f8f6);
+  padding: 8px 10px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.node:hover {
+  background: var(--accent, rgba(15, 118, 110, 0.06));
+}
+.node[aria-selected="true"] {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 1px var(--brand);
+}
+.node:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+.node.future {
+  border-style: dashed;
+  opacity: 0.9;
+}
+.node-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+.node strong {
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+.node span {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.38;
+}
+.spi-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--brand);
+  white-space: nowrap;
+}
+.node.future .spi-pill { color: var(--amber); }
+
+.flow-sep {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink-muted);
+  margin: -2px 0;
+}
+.flow-sep i {
+  font-style: normal;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+/* Contract Inspector */
+.inspector {
+  margin-top: 14px;
+  border: 1.5px solid var(--brand);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 14px 16px;
+}
+.ins-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 14px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.ins-head h2 {
+  font-size: 15.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ins-hint { font-size: 11.5px; color: var(--ink-muted); }
+
+.ins-grid {
+  margin-top: 11px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.code-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--background, #f6f8f6);
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+.code-card h3, .meta-card h3 {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+}
+.code-card pre {
+  font-size: 11.5px;
+  line-height: 1.48;
+  white-space: pre;
+}
+
+.meta-stack {
+  display: grid;
+  gap: 8px;
+}
+.meta-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--background, #f6f8f6);
+  padding: 9px 11px;
+}
+.meta-card.m-do { border-left: 3.5px solid var(--ok); }
+.meta-card.m-dont { border-left: 3.5px solid var(--amber); }
+.meta-card.m-map { border-left: 3.5px solid var(--blue); }
+.meta-card p { font-size: 12px; }
+
+@media (max-width: 900px) {
+  .boxes.c5, .boxes.c4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .boxes.c3 { grid-template-columns: 1fr; }
+  .ins-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  body { padding: 10px; }
+  .boxes.c5, .boxes.c4 { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="hero">
+    <div class="kicker">协枢 V2 · 目标解耦架构蓝图</div>
+    <h1>薄内核 + Autoloop 事件协作总线 + 多端 &amp; 多线 SPI</h1>
+    <p>点击图中任意方块，查看该构件的精确职责边界、禁止越界事项与对应的 TypeScript/JS SPI 契约。虚线框表示基于同一 SPI 可零侵入接入的未来新端 / 新业务线。</p>
+  </header>
+
+  <section class="stack" aria-label="四层架构图">
+    <!-- Layer 4: Channels -->
+    <div class="tier t-channel">
+      <div class="tier-head">
+        <div class="tier-title"><span class="tier-tag">L4 · 多端接入层</span>Channel Adapters（纯 I/O 通道，零业务逻辑）</div>
+        <span class="tier-desc">工作台只是 HTTP 接入事件层的一个端，与 CLI / Hook / IM 平级</span>
+      </div>
+      <div class="boxes c5" id="tier-channel"></div>
+    </div>
+
+    <div class="flow-sep"><i>↕ 标准事件协议（HTTP / JSON / SSE / Webhook）+ 统一鉴权与入口管控</i></div>
+
+    <!-- Layer 3: Event & Collaboration Bus -->
+    <div class="tier t-bus">
+      <div class="tier-head">
+        <div class="tier-title"><span class="tier-tag">L3 · 事件层 / 协作总线</span>Autoloop 风格中枢（4330 升级演进）</div>
+        <span class="tier-desc">只管事件流、卡片路由、推进态投影、统一唤醒与多端分发——绝不硬编码具体业务</span>
+      </div>
+      <div class="boxes c4" id="tier-bus"></div>
+    </div>
+
+    <div class="flow-sep"><i>↕ 双向 SPI：CardActionProvider · DriveSignalProvider · EventSubscription（同事务 tx）</i></div>
+
+    <!-- Layer 2: Business Lines & Flow Plugins -->
+    <div class="tier t-lines">
+      <div class="tier-head">
+        <div class="tier-title"><span class="tier-tag">L2 · 自治业务线与流程插件</span>Pluggable Pipelines &amp; Domain Modules（按对象生命周期独立演进）</div>
+        <span class="tier-desc">每条线拥有私有表与状态机，通过标准 SPI 向总线和内核自注册</span>
+      </div>
+      <div class="boxes c5" id="tier-lines"></div>
+    </div>
+
+    <div class="flow-sep"><i>↕ 内核 SPI：KernelPluginManifest · withTx(db) · WriterClaim · PipelineRegistry</i></div>
+
+    <!-- Layer 1: Thin Kernel -->
+    <div class="tier t-kernel">
+      <div class="tier-head">
+        <div class="tier-title"><span class="tier-tag">L1 · 薄内核</span>Thin Kernel（稳定底层原语，可脱离总线独立跑离线试验/CLI）</div>
+        <span class="tier-desc">只管静态世界与物理独占资源，绝不认识任何具体业务名</span>
+      </div>
+      <div class="boxes c4" id="tier-kernel"></div>
+    </div>
+  </section>
+
+  <section class="inspector" id="inspector" aria-live="polite" aria-label="SPI 契约检查器"></section>
+</main>
+
+<script>
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+
+const NODES = [
+  // L4 Channels
+  {
+    tier: "channel", id: "ch-web", title: "4328 工作台（HTTP 端）", pill: "已有端",
+    sub: "packages/communication 等 DSH 页面经同源 HTTP 代理读写事件层",
+    contractTitle: "ChannelAdapter（HTTP / Web 端接入契约）",
+    code: `interface ChannelAdapter {
+  readonly channelId: 'web-4328' | 'cli' | 'orca-session' | 'im-feishu' | string;
+  readonly capabilities: readonly ('read' | 'message' | 'card-action' | 'push')[];
+  authenticate(req: unknown): Promise<ChannelActor>;
+  normalizeIngress(raw: unknown): CommandEnvelope; // 统一转成 message / card.action
+  pushOutbound?(event: BusEvent, targets: ChannelTarget[]): Promise<void>;
+}`,
+    doList: "只负责界面渲染、浏览器同源安全校验、把按钮点击翻译成标准 card.action HTTP 请求提交给事件层。",
+    dontList: "绝不直接导入业务控制端、不自行推断推进态、不持有业务表或审批状态。",
+    currentMap: "对应现状：packages/communication（HTTP 代理到 4330）与其余 8 个只读/操作 DSH 页面。"
+  },
+  {
+    tier: "channel", id: "ch-cli", title: "CLI / 运维终端端", pill: "已有端",
+    sub: "xieshu / project CLI 通过同一事件层 API 发消息、审批、re-nudge",
+    contractTitle: "CLI 作为平等 Channel 接入事件层",
+    code: `// CLI 不再绕过事件层直写表，而是带上 actor.channel = 'cli' 调同一接口
+POST /v2/subjects/:subjectId/commands
+{
+  operationKey: "cli:re-nudge:2026-12-03T10:00Z",
+  kind: "card.action",
+  cardKind: "wake.claim-overdue",
+  action: "re-nudge",
+  payload: { wakeId: "..." }
+}`,
+    doList: "离线脚本或人工终端通过标准 CommandEnvelope 与事件层交互，自动享受同一套幂等、鉴权与审计事件流。",
+    dontList: "避免在 communication-cli.mjs 与 communication-http.mjs 里维护两套语义漂移的写逻辑。",
+    currentMap: "对应现状：bin/xieshu.mjs、bin/project.mjs、src/control/communication-cli.mjs。"
+  },
+  {
+    tier: "channel", id: "ch-hook", title: "Agent 会话 & Hook 端", pill: "已有端",
+    sub: "Claude / Codex / Antigravity 经 xieshu-hook 拉取上下文与推进态",
+    contractTitle: "Agent Session / Hook 协议（单次 GET 投影 + ACK）",
+    code: `// SessionStart / UserPromptSubmit / Stop 共用同一只读投影
+GET /v2/sessions/:sessionId/drive-context
+-> {
+  subjectId: "repo#105",
+  drive: { state: "RUNNABLE", pending: [...], waiting: null },
+  unreadEvents: [...],
+  guards: { blockSchedule: boolean, stopAction: 'allow' | 'continue' }
+}`,
+    doList: "在会话生命周期节点读取事件层聚合好的 Drive 投影，决定放行、续办或阻止空等 schedule。",
+    dontList: "Hook 内不拼装业务规则，不自己去查调查表、委托表和 Temporal 状态。",
+    currentMap: "对应现状：bin/communication-hook.mjs、bin/clarification-hook.mjs、xieshu-hook。"
+  },
+  {
+    tier: "channel", id: "ch-im", title: "飞书 / Slack / Telegram", pill: "未来扩展端", future: true,
+    sub: "把总线标准卡片渲染为 IM 交互卡片，点击回调转标准 card.action",
+    contractTitle: "新增 IM 端只需实现一个 ChannelAdapter（零改动业务线）",
+    code: `const feishuChannel: ChannelAdapter = {
+  channelId: 'im-feishu',
+  capabilities: ['read', 'message', 'card-action', 'push'],
+  async pushOutbound(event, targets) {
+    // 订阅 event.type === 'card.opened' | 'alert.raised' -> 推飞书卡片
+  },
+  normalizeIngress(webhookBody) {
+    // 飞书按钮回调 -> 标准 CommandEnvelope(card.action + 幂等键)
+  }
+};`,
+    doList: "把已有的调查审批卡、合并批准卡、claim-overdue 告警卡直接推送到移动端 IM 并接收操作员点击。",
+    dontList: "不需要改任何一条业务线代码；入口唯一性由事件层统一的入口管控策略保障。",
+    currentMap: "现状空白：因为目前路由和卡片强耦合在 4328 代理与 communication-http.mjs 里。"
+  },
+  {
+    tier: "channel", id: "ch-webhook", title: "IDE / 外部 Webhook 端", pill: "未来扩展端", future: true,
+    sub: "GitHub Webhook、告警系统或 IDE 插件作为事件入口接入",
+    contractTitle: "外部系统作为事件源（Ingress Channel）",
+    code: `// 外部告警 / GitHub 事件 -> 标准化为 BusEvent 进入事件层
+POST /v2/subjects/:subjectId/events (role: 'controller' | 'webhook')
+{
+  operationKey: "gh:pr-42:check-suite:9812",
+  type: "external.fact.updated",
+  sourceLine: "candidate-delivery",
+  payload: { pr: 42, sha: "...", status: "passed" }
+}`,
+    doList: "把轮询逐步演进为事件驱动：外部系统推送事实变化，触发总线投影重算与按需唤醒。",
+    dontList: "外部 Webhook 不直接修改核心业务状态，只递交带签名与幂等键的事实信号。",
+    currentMap: "对应现状：#203 规划的 role=controller 同步入口是它的第一块基石。"
+  },
+
+  // L3 Event & Collaboration Bus
+  {
+    tier: "bus", id: "bus-log", title: "统一不可变事件日志", pill: "Autoloop 核心",
+    sub: "按泛化 subjectId 维护单调 sequence + operationKey 幂等落盘",
+    contractTitle: "BusEvent 标准信封（泛化 subjectId，不再绑死 repo#issue）",
+    code: `interface BusEvent<T = unknown> {
+  subjectId: string;       // 例: "issue:owner/repo#105" | "topic:owner/repo/slug" | "gov:..."
+  sequence: number;        // 线程内严格单调递增
+  operationKey: string;    // 幂等防重键 (UNIQUE per subjectId)
+  type: string;            // 例: "message.recorded" | "card.opened" | "card.acted" | "worker.reported"
+  sourceLine: string;      // 产生该事件的业务线 ID
+  actor: { role: 'user' | 'agent' | 'controller' | 'system'; channel: string; id: string };
+  payload: T;
+  at: string;
+}`,
+    doList: "成为全系统人机与多 Agent 协作的唯一事实时间线；支持按 sequence 增量拉取和 SSE 实时订阅。",
+    dontList: "不替业务线做领域校验（只校验信封格式、鉴权、入口策略与 operationKey 幂等）。",
+    currentMap: "对应现状：communication_threads + communication_events（目前仅支持 issue/独立任务）。"
+  },
+  {
+    tier: "bus", id: "bus-card", title: "交互卡片路由", pill: "CardActionProvider",
+    sub: "总线只管卡片生命周期与幂等，动作执行交给注册该 cardKind 的业务块",
+    contractTitle: "CardActionProvider SPI（把业务从 communication.mjs 彻底剥离）",
+    code: `interface CardActionProvider {
+  readonly cardKind: string; // 如 'investigation.approval' | 'candidate.choice' | 'wake.overdue'
+  projectCard?(ctx: ReadContext, cardEvent: BusEvent): CardViewModel;
+  handleAction(tx: StoreTx, cmd: {
+    subjectId: string; cardId: string; action: string;
+    input: unknown; actor: ChannelActor; operationKey: string;
+  }): {
+    receipt: unknown;
+    eventsToAppend: NewBusEvent[]; // 总线在同一个 tx 内写事件并同步写 wake_outbox
+    wakeIntent?: WakeIntent;
+  };
+}`,
+    doList: "任何业务块只要声明一种卡片并注册 Handler，Web/CLI/未来飞书自动获得该审批/决策能力，且与事件流共享同一 SQLite 原子事务。",
+    dontList: "总线代码里绝不再出现 approveInvestigation()、submitCandidateChoice() 这类业务函数。",
+    currentMap: "直接消解：src/control/communication.mjs（36.7K）里混杂的调查审批卡与工单请求耦合。"
+  },
+  {
+    tier: "bus", id: "bus-drive", title: "推进态聚合器", pill: "DriveSignalProvider",
+    sub: "聚合各业务块信号，统一投影 RUNNABLE / WAITING_HUMAN / WAITING_EXTERNAL / TERMINAL",
+    contractTitle: "DriveSignalProvider SPI（解耦 main-agent-drive.mjs）",
+    code: `interface DriveSignalProvider {
+  readonly providerId: string; // 'clarification' | 'delivery' | 'delegation' | 'deploy'...
+  collect(ctx: { subjectId: string; events: BusEvent[]; readSeq: number; now: number }): {
+    pending?: Array<{ id: string; reason: string; priority?: number }>;
+    humanWaits?: Array<{ kind: string; reason: string; ref?: unknown }>;
+    externalWaits?: Array<{ kind: string; reason: string; ref?: unknown }>;
+    terminal?: { status: 'merged' | 'closed' | 'cancelled'; reason: string } | null;
+  };
+}
+// 纯领域归并函数只认标准信号，零业务硬编码：
+// TERMINAL > agent.paused > pending(RUNNABLE) > humanWaits > externalWaits > idle`,
+    doList: "让 Stop 自检、schedule 防空等护栏、工作台状态栏、自动唤醒共享同一个确定性推进态引擎。",
+    dontList: "新增一条业务线或一个新插件时，绝不再修改 src/domain/main-agent-drive.mjs！",
+    currentMap: "对应现状：src/domain/main-agent-drive.mjs（目前硬编码了 5 类具体业务对象）。"
+  },
+  {
+    tier: "bus", id: "bus-wake", title: "统一唤醒发件箱", pill: "wake_outbox (#203)",
+    sub: "单一发件身份、同线程合批去重、先验终端存活、claim-overdue SLA 升级",
+    contractTitle: "WakeGateway & Outbox 契约（把 #203 升级为事件层标准底座）",
+    code: `interface WakeOutboxEntry {
+  wakeId: string;
+  subjectId: string;
+  targetSessionId: string;
+  dedupeKey: string;            // 同线程并发事件合批，避免轰炸
+  reasonEvents: number[];       // 关联触发的 event sequences
+  state: 'queued' | 'deferred' | 'delivered' | 'claimed' | 'claim-overdue';
+  claimTimeoutMs: number;       // 默认 300_000ms，超时发告警卡而非自动死循环重发
+}
+// 离线试验/单测直接注入 mock WakeTransport，零依赖 4330 进程`,
+    doList: "统一接管工作台留言、答复、调查批准、Worker 报告、审查结论、交付变化及未来所有新线的唤醒。",
+    dontList: "严禁任何业务线或 Temporal Worker 绕过网关裸调 orca send。",
+    currentMap: "直接落地：.scratch/unified-wake-gateway/spec.md（#203）设计，顺势退役 3 套割裂轮询。"
+  },
+
+  // L2 Business Lines & Plugins
+  {
+    tier: "lines", id: "line-clarify", title: "线 1 · 澄清与资料线", pill: "自治模块",
+    sub: "需求草稿、调查审批卡、冒烟树与资料 verify/close",
+    contractTitle: "澄清线接入 SPI 示例",
+    code: `export const clarificationModule: KernelPluginManifest = {
+  id: 'requirement-clarification',
+  scope: 'repository',
+  migrations: [clarificationSchema],
+  cardHandlers: [investigationApprovalCardHandler], // 挂到事件层
+  driveProviders: [investigationDriveProvider],     // 挂到推进态
+  workspaceGuards: [clarificationHookGuard],        // 挂到三端注入
+  pipelines: [clarificationTopicLine],              // 注册 topic: 业务线
+};`,
+    doList: "自己管理 clarification_* 表、调查审批卡处理器与资料结项逻辑，独立演进。",
+    dontList: "不直接侵入交付 Workflow，仅只读消费交付合并回执完成资料 verify。",
+    currentMap: "对应现状：S1（15+ 澄清与调查文件）。"
+  },
+  {
+    tier: "lines", id: "line-delivery", title: "线 2 · 工单与 PR 交付线", pill: "PrePublishGate",
+    sub: "父登记编排 + 单 PR / 双候选 / 切片 / 只读 + 按 SHA 统一门禁管线",
+    contractTitle: "CandidateGateProvider（终结 auto-workflow.ts 膨胀的 26 个 patch）",
+    code: `interface CandidateGateProvider {
+  readonly gateId: string;     // 'issue-review' | 'base-drift-precheck' | 'security-scan'
+  readonly stage: 'pre-publish' | 'pre-merge';
+  evaluate(ctx: { repository: string; sha: string; baseSha: string; pr?: number }): Promise<{
+    outcome: 'pass' | 'wait' | 'reject-to-author' | 'block-for-human';
+    reason?: string;
+    feedback?: string;         // reject-to-author 时回推原会话的证据
+    evidence?: Record<string, unknown>;
+  }>;
+}`,
+    doList: "Workflow 只调用统一的 evaluateCandidateGates(sha)，不再为每个按 SHA 卡点的插件写死循环和 patched()。",
+    dontList: "不把本地护栏（Git/PreTool/Stop）或工作树命名塞进交付 Workflow。",
+    currentMap: "对应现状：S4（父登记/委托/双候选）+ S5（auto-workflow/issue-review）+ S6（多切片）。"
+  },
+  {
+    tier: "lines", id: "line-gov", title: "线 3 · 文档治理线", pill: "独立并行线",
+    sub: "独立常驻 Worker + 独立 Workflow，检查目标仓资料目录迁移",
+    contractTitle: "已天然独立的垂直线（接入内核建树钩子即可）",
+    code: `export const docGovernanceLine: PipelineDefinition = {
+  lineId: 'document-governance',
+  subjectPrefix: 'gov:',
+  supports: { worktree: true, temporal: true, eventBus: false }, // 无需事件层也能独立跑
+  // 建树后自动触发内核的 onWorktreeCreated（显示名）和 writer-claim 绑定
+};`,
+    doList: "继续保持独立 Workflow 与独立 Worker 进程，只消费内核提供的建树与写权原语。",
+    dontList: "不直接 import flow-plugins.mjs 的开关判断，由内核建树钩子统一触发。",
+    currentMap: "对应现状：S7（governance-worker-process + document-governance.ts）。"
+  },
+  {
+    tier: "lines", id: "line-guards", title: "外围插件 · 工作区护栏组", pill: "WorkspaceGuard",
+    sub: "Git 钩子、PreTool、Stop 自检、树中文显示名统一自注册",
+    contractTitle: "WorkspaceGuardProvider（推广现有 gate-providers/ 模式）",
+    code: `interface WorkspaceGuardProvider {
+  readonly id: string; // 'project-git-hooks' | 'agent-pretool-guard' | 'agent-stop-guard'
+  readonly scope: 'repository' | 'global';
+  status(ctx: GuardContext): Promise<GuardStatus>;
+  plan(ctx: GuardContext): Promise<GuardPlan>;
+  apply(ctx: GuardContext, planId: string): Promise<GuardReceipt>;
+  diagnose?(ctx: DiagnoseContext): Promise<DiagnoseResult>;
+  smoke?(ctx: SmokeContext): Promise<SmokeResult>;
+}`,
+    doList: "同时自动接入 project-injection、project doctor、gate-diagnostics 和工作台开关页。",
+    dontList: "新增第 5 个护栏插件时，不需要改 project-injection.mjs 或 flow-plugins.mjs。",
+    currentMap: "对应现状：S3 + S8 的 gate-providers/。"
+  },
+  {
+    tier: "lines", id: "line-future", title: "未来新线 · 部署 / 巡检 / 调研", pill: "零侵入新线", future: true,
+    sub: "生产部署验收线、告警排查线、跨仓协调线，直接复用内核 + 事件总线",
+    contractTitle: "新业务线只需实现 PipelineDefinition + 注册卡片/推进信号",
+    code: `export const deployVerificationLine: KernelPluginManifest = {
+  id: 'deploy-verification',
+  scope: 'repository',
+  migrations: [deploySchema],
+  cardHandlers: [deployApprovalCard],        // 自动出现在 Web & 飞书
+  driveProviders: [deployWaitDriveProvider], // 主会话自动等部署结果
+  pipelines: [{
+    lineId: 'deploy',
+    subjectPrefix: 'deploy:',
+    // 监听交付线发出的 'delivery.merged' 事件自动启动部署验证！
+  }],
+};`,
+    doList: "复用已有鉴权、SQLite 事务、事件日志、多端触达、唤醒防丢与主会话调度。",
+    dontList: "无需修改薄内核、无需修改 4330 总线、无需修改已有 PR 交付线。",
+    currentMap: "架构红利：从「改 10 个核心文件接新能力」变成「新增 1 个自治模块」。"
+  },
+
+  // L1 Thin Kernel
+  {
+    tier: "kernel", id: "k-registry", title: "插件与线注册表", pill: "Extension SPI",
+    sub: "统一托管开关、配置 Schema、插件自注册能力插槽",
+    contractTitle: "薄内核注册表（彻底移除 flow-plugins.mjs 里的业务 if 特判）",
+    code: `interface KernelRegistry {
+  register(manifest: KernelPluginManifest): void;
+  isEnabled(pluginId: string, scope: ScopeKey): boolean;
+  getSettings<T>(pluginId: string, scope: ScopeKey): T;
+  providersOf<K extends keyof PluginSlots>(slot: K, scope?: ScopeKey): PluginSlots[K];
+}
+// 例：flow-plugins 页与 CLI 只读 manifest.settingsSchema 与 manifest.listOptions()`,
+    doList: "提供声明式启停、配置读写与插槽查询；保持离线可读、零宿主依赖。",
+    dontList: "内核源码里禁止 import 任何具体插件（如 issue-review.mjs / clarification）的领域规则。",
+    currentMap: "改造目标：src/control/flow-plugins.mjs（16.1K）瘦身为纯注册与状态存取器。"
+  },
+  {
+    tier: "kernel", id: "k-store", title: "SQLite 事务底座", pill: "物理单库·逻辑分仓",
+    sub: "统一连接池、BEGIN IMMEDIATE 原子事务与模块 DDL 迁移托管",
+    contractTitle: "StoreKernel + 分域 Store（保跨块原子事务，消 21 表上帝对象）",
+    code: `interface StoreKernel {
+  registerMigration(moduleId: string, applyDdl: (db: DatabaseSync) => void): void;
+  withTx<T>(fn: (tx: StoreTx) => T): T;
+  readOnly<T>(fn: (ro: StoreRead) => T): T;
+}
+// 跨块原子写入（如 E 定稿 + 切任务对话入口）：
+kernel.withTx(tx => {
+  issueApprovalStore.saveDecision(tx, decision);
+  eventBusStore.appendAndSwitchEntry(tx, subjectId, event);
+});`,
+    doList: "保留单文件 SQLite 强原子事务优势，但每个业务块只暴露和读写自己的表。",
+    dontList: "禁止其他模块直接 SQL 查别的模块私有表；跨模块取数走对方公开只读接口。",
+    currentMap: "改造目标：把 src/control/project-store.mjs（21 表）拆成底座 + 各块私有 store.mjs。"
+  },
+  {
+    tier: "kernel", id: "k-resource", title: "资源锁与外部原语", pill: "WriterClaim & 传输",
+    sub: "项目登记、writer-claims 排他锁、工作树绑定、Orca/Git/GitHub 原语",
+    contractTitle: "跨进程安全原语（全仓所有线共享的物理防冲突层）",
+    code: `interface ResourceKernel {
+  projects: { get(repo: string): ProjectRecord; verifyDigest(repo: string, digest: string): void };
+  worktrees: {
+    acquireWriterClaim(tx, req: ClaimRequest): WriterClaim; // reserved->attempted->confirmed
+    releaseWriterClaim(tx, opKey: string, observed: SessionObservation): void;
+    emitCreated(ctx: WorktreeCreatedCtx): Promise<void>;    // 触发 onWorktreeCreated 钩子
+  };
+  idempotency: { operationKey(parts: string[]): string; isUncertainWrite(err: unknown): boolean };
+}`,
+    doList: "守住协枢最值钱的工程底盘：单写者排他、回执不明绝不重发、工作树身份强核对。",
+    dontList: "不耦合任何业务流程阶段（不知道什么是双候选、不知道什么是只读验收）。",
+    currentMap: "对应现状：writer-claims.mjs、native-orca.mjs、github/api.mjs、read-project.mjs。"
+  },
+  {
+    tier: "kernel", id: "k-guard", title: "架构边界门禁", pill: "dependency-cruiser",
+    sub: "PR 必跑：同时守住纵向分层与模块间横向隔离，防架构退化",
+    contractTitle: "新增横向隔离规则（.dependency-cruiser.cjs）",
+    code: `// 规则 1：薄内核绝不反向依赖事件总线或任何业务模块
+from: '^src/kernel/'   -> forbidden: '^src/(bus|modules)/'
+
+// 规则 2：事件协作总线绝不依赖具体业务模块内部实现
+from: '^src/bus/'      -> forbidden: '^src/modules/'
+
+// 规则 3：业务模块之间只能引用对方的公开入口 index.mjs
+from: '^src/modules/([^/]+)/'
+  -> forbidden: '^src/modules/(?!$1/)(?!.*/index\\.mjs$)'`,
+    doList: "让架构解耦不是停留在口头约定，而是每次 PR 都由 CI 自动强制验证。",
+    dontList: "不允许新增“临时绕过”直接跨模块 import 内部文件。",
+    currentMap: "对应现状：扩展 .dependency-cruiser.cjs 与 scripts/check-architecture.mjs。"
+  }
+];
+
+let selectedId = "bus-card";
+
+function renderTiers() {
+  const byTier = { channel: [], bus: [], lines: [], kernel: [] };
+  for (const n of NODES) byTier[n.tier].push(n);
+
+  for (const [tier, list] of Object.entries(byTier)) {
+    const el = document.getElementById(`tier-${tier}`);
+    el.innerHTML = list.map(n => `
+      <button type="button" class="node ${n.future ? "future" : ""}" data-id="${n.id}" aria-selected="${n.id === selectedId}">
+        <div class="node-top">
+          <strong>${esc(n.title)}</strong>
+          <span class="spi-pill">${esc(n.pill)}</span>
+        </div>
+        <span>${esc(n.sub)}</span>
+      </button>
+    `).join("");
+    el.querySelectorAll(".node").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedId = btn.dataset.id;
+        renderTiers();
+        renderInspector();
+      });
+    });
+  }
+}
+
+function renderInspector() {
+  const n = NODES.find(x => x.id === selectedId) || NODES[0];
+  document.getElementById("inspector").innerHTML = `
+    <div class="ins-head">
+      <h2><span>${esc(n.title)}</span><span class="spi-pill">${esc(n.pill)}</span></h2>
+      <span class="ins-hint">点击上方任意层的方块切换查看契约</span>
+    </div>
+    <div class="ins-grid">
+      <div class="code-card">
+        <h3>${esc(n.contractTitle)}</h3>
+        <pre>${esc(n.code)}</pre>
+      </div>
+      <div class="meta-stack">
+        <div class="meta-card m-do"><h3>负责什么（职责边界）</h3><p>${esc(n.doList)}</p></div>
+        <div class="meta-card m-dont"><h3>绝不负责什么（防腐红线）</h3><p>${esc(n.dontList)}</p></div>
+        <div class="meta-card m-map"><h3>与现有代码的对应关系</h3><p>${esc(n.currentMap)}</p></div>
+      </div>
+    </div>
+  `;
+}
+
+renderTiers();
+renderInspector();
+</script>
+</body>
+</html>

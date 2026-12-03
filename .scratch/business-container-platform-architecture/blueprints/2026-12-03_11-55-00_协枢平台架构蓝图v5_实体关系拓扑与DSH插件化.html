@@ -1,0 +1,1071 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢 V2 平台架构蓝图 v5：插件-容器-契约-模块-资源交互关系拓扑图、DSH 插件化边界、L1 共享资源 + L2 容器私有实例化、强类型端口校验台与 7 切片路线图。">
+<title>协枢 V2 平台架构蓝图 (v5) · 插件-容器-契约-模块-资源关系拓扑</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #f6f8f6);
+  color: var(--foreground, #162a2e);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.app {
+  --surface: var(--card, #ffffff);
+  --surface-alt: var(--muted, #eef3f1);
+  --ink: var(--foreground, #162a2e);
+  --ink-muted: var(--muted-foreground, #52656a);
+  --line: var(--border, #d2ddd9);
+  --brand: var(--chart-2, #0f766e);
+  --brand-soft: color-mix(in srgb, var(--brand) 11%, transparent);
+  --blue: var(--chart-1, #2563eb);
+  --blue-soft: color-mix(in srgb, var(--blue) 11%, transparent);
+  --amber: var(--chart-3, #d97706);
+  --amber-soft: color-mix(in srgb, var(--amber) 13%, transparent);
+  --violet: var(--chart-4, #7c3aed);
+  --violet-soft: color-mix(in srgb, var(--violet) 11%, transparent);
+  --danger: var(--destructive, #dc2626);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ok: #15803d;
+  --ok-soft: color-mix(in srgb, #16a34a 12%, transparent);
+  --r-sm: calc(var(--radius, 10px) - 4px);
+  --r-md: var(--radius, 10px);
+  max-width: 1240px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, p, pre, ul { margin: 0; }
+code, pre { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
+code { font-size: 0.86em; padding: 1px 5px; border-radius: 4px; background: var(--surface-alt); }
+
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.kicker { font-size: 11.5px; font-weight: 700; color: var(--brand); letter-spacing: 0.04em; margin-bottom: 3px; }
+.hero h1 { font-size: clamp(19px, 2.4vw, 25px); line-height: 1.25; }
+.hero p { margin-top: 4px; font-size: 12.5px; color: var(--ink-muted); max-width: 740px; }
+
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.tab-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.6px;
+  font-weight: 650;
+  padding: 6px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.tab-btn:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.tab-btn[aria-selected="true"] { background: var(--primary, #0f766e); color: var(--primary-foreground, #fff); }
+.tab-btn:focus-visible, .pill-btn:focus-visible, .sim-btn:focus-visible, .slice-card:focus-visible, .port-toggle:focus-visible, .node:focus-visible, .topo-node:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+.hidden { display: none; }
+
+.pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--brand);
+  white-space: nowrap;
+}
+.p-blue { background: var(--blue-soft); color: var(--blue); }
+.p-ok { background: var(--ok-soft); color: var(--ok); }
+.p-amber { background: var(--amber-soft); color: var(--amber); }
+.p-violet { background: var(--violet-soft); color: var(--violet); }
+.p-danger { background: var(--danger-soft); color: var(--danger); }
+
+.panel-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 9px;
+}
+.panel-head h2 { font-size: 14.5px; }
+.tier-desc { font-size: 11.5px; color: var(--ink-muted); }
+
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.8px;
+  font-weight: 650;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pill-btn:hover { background: var(--accent, #e7efec); }
+.pill-btn[aria-pressed="true"] { background: var(--brand); color: #fff; border-color: var(--brand); }
+.pill-btn.bad[aria-pressed="true"] { background: var(--danger); border-color: var(--danger); }
+
+/* TAB 1: TOPOLOGY SVG GRAPH */
+.topo-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin: 8px 0 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-alt);
+}
+.lg-item { display: inline-flex; align-items: center; gap: 6px; }
+.lg-line { width: 22px; height: 0; border-top: 2.2px solid var(--ink-muted); display: inline-block; }
+.lg-own { border-color: #d97706; }
+.lg-ref { border-color: #7c3aed; border-top-style: dashed; }
+.lg-contract { border-color: #2563eb; border-top-style: dotted; }
+.lg-event { border-color: #0f766e; }
+.lg-copy { border-color: #15803d; border-top-style: dashed; }
+
+.topo-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--background, #f9fbfa);
+}
+.topo-svg {
+  width: 100%;
+  min-width: 960px;
+  height: auto;
+  display: block;
+}
+.t-zone {
+  fill: var(--surface);
+  stroke: var(--line);
+  stroke-width: 1.2;
+  stroke-dasharray: 5 4;
+}
+.t-zone-label {
+  fill: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+.topo-edge {
+  fill: none;
+  stroke-width: 1.8;
+  transition: opacity 0.16s, stroke-width 0.16s;
+}
+.topo-edge.dim { opacity: 0.14; }
+.topo-edge.hi { stroke-width: 2.8; opacity: 1; }
+.e-own { stroke: #d97706; }
+.e-ref { stroke: #7c3aed; stroke-dasharray: 6 3; }
+.e-contract { stroke: #2563eb; stroke-dasharray: 2.5 3; }
+.e-event { stroke: #0f766e; }
+.e-copy { stroke: #15803d; stroke-dasharray: 5 3; }
+
+.edge-lbl-bg { fill: var(--surface); stroke: var(--line); stroke-width: 0.9; }
+.edge-lbl-txt { fill: var(--ink); font-size: 9.8px; font-weight: 650; }
+.edge-lbl-grp.dim { opacity: 0.12; }
+
+.topo-node { cursor: pointer; transition: opacity 0.16s; }
+.topo-node.dim { opacity: 0.25; }
+.topo-node rect {
+  stroke-width: 1.7;
+  rx: 8;
+  transition: stroke-width 0.14s, filter 0.14s;
+}
+.topo-node.sel rect { stroke-width: 3; }
+.tn-project rect { fill: color-mix(in srgb, #d97706 10%, var(--surface)); stroke: #d97706; }
+.tn-container rect { fill: color-mix(in srgb, #ea580c 12%, var(--surface)); stroke: #ea580c; }
+.tn-flow rect { fill: color-mix(in srgb, #15803d 11%, var(--surface)); stroke: #15803d; }
+.tn-resource rect { fill: color-mix(in srgb, #7c3aed 11%, var(--surface)); stroke: #7c3aed; }
+.tn-contract rect { fill: color-mix(in srgb, #2563eb 11%, var(--surface)); stroke: #2563eb; }
+.tn-bus rect { fill: color-mix(in srgb, #0f766e 12%, var(--surface)); stroke: #0f766e; }
+.tn-nondsh rect { fill: color-mix(in srgb, #dc2626 9%, var(--surface)); stroke: #dc2626; stroke-dasharray: 5 3; }
+.tn-title { fill: var(--ink); font-size: 12px; font-weight: 700; }
+.tn-sub { fill: var(--ink-muted); font-size: 10px; }
+.tn-tag { fill: var(--ink-muted); font-size: 9.3px; font-weight: 700; }
+
+.topo-detail {
+  margin-top: 11px;
+  border: 1.5px solid var(--brand);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.td-grid {
+  margin-top: 9px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.td-col {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--background, #f6f8f6);
+}
+.td-col h4 { font-size: 11px; font-weight: 700; color: var(--ink-muted); margin-bottom: 5px; }
+.td-col ul { padding-left: 16px; display: grid; gap: 4px; font-size: 11.8px; }
+.td-col p { font-size: 12px; }
+
+/* TAB 2: DSH & 4 PROFILES */
+.verdict-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.v-col { border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 10px 11px; display: flex; flex-direction: column; gap: 6px; }
+.v-col.vc-yes { border-top: 4px solid var(--ok); }
+.v-col.vc-lite { border-top: 4px solid var(--amber); }
+.v-col.vc-no { border-top: 4px solid var(--danger); }
+.v-col h3 { font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.v-col ul { padding-left: 16px; display: grid; gap: 5px; font-size: 11.8px; }
+.v-col li span { display: block; font-size: 11px; color: var(--ink-muted); }
+
+.prof-banner { margin-top: 9px; padding: 9px 11px; border-radius: var(--r-sm); background: var(--surface-alt); border-left: 3.5px solid var(--brand); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; font-size: 12px; }
+.pkg-sim-grid { margin-top: 11px; display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 12px; }
+.pkg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pkg-card { border: 1.5px solid var(--line); border-radius: var(--r-sm); padding: 9px 10px; background: var(--background, #f6f8f6); }
+.pkg-card.st-active { border-color: var(--ok); background: var(--ok-soft); }
+.pkg-card.st-mock { border-color: var(--amber); border-style: dashed; background: var(--amber-soft); }
+.pkg-card.st-lib { border-color: var(--blue); background: var(--blue-soft); }
+.pkg-card.st-off { opacity: 0.42; border-style: dotted; }
+.pkg-card.st-nondsh { border-color: var(--danger); border-style: dashed; background: var(--danger-soft); }
+.pkg-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+.pkg-top strong { font-size: 12px; }
+.pkg-desc { font-size: 11px; color: var(--ink-muted); margin-bottom: 5px; }
+.subpath-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.sp { font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.2px; padding: 1px 5px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line); }
+.sp.sp-on { border-color: var(--ok); color: var(--ok); font-weight: 700; }
+.sp.sp-mock { border-color: var(--amber); color: var(--amber); font-weight: 700; }
+.sp.sp-off { opacity: 0.45; text-decoration: line-through; }
+
+.code-card { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 9px 11px; overflow-x: auto; }
+.code-card h3, .meta-card h3 { font-size: 11px; font-weight: 700; color: var(--ink-muted); margin-bottom: 5px; }
+.code-card pre { font-size: 11.2px; line-height: 1.46; white-space: pre; }
+.rules-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.rule-box { padding: 8px 10px; border-radius: var(--r-sm); border: 1px solid var(--line); border-left: 3px solid var(--violet); background: var(--background, #f6f8f6); }
+.rule-box strong { display: block; font-size: 12px; margin-bottom: 2px; }
+.rule-box p { font-size: 11.2px; color: var(--ink-muted); }
+
+/* TAB 3: PORT COMPOSER */
+.composer-grid { margin-top: 11px; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 12px; }
+.zone-title { font-size: 11.5px; font-weight: 700; color: var(--ink-muted); margin: 0 0 7px; display: flex; justify-content: space-between; align-items: center; }
+.port-list { display: grid; gap: 6px; }
+.port-toggle { display: flex; align-items: flex-start; gap: 9px; width: 100%; text-align: left; padding: 8px 10px; border-radius: var(--r-sm); border: 1.5px solid var(--line); background: var(--background, #f6f8f6); color: inherit; font: inherit; cursor: pointer; }
+.port-toggle[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); }
+.port-toggle.err { border-color: var(--danger); background: var(--danger-soft); }
+.port-chk { flex-shrink: 0; width: 17px; height: 17px; margin-top: 2px; border-radius: 4px; border: 1.5px solid var(--ink-muted); display: grid; place-items: center; font-size: 11px; font-weight: 800; background: var(--surface); }
+.port-toggle[aria-pressed="true"] .port-chk { background: var(--brand); border-color: var(--brand); color: #fff; }
+.port-toggle.err .port-chk { background: var(--danger); border-color: var(--danger); color: #fff; }
+.port-body { flex: 1; min-width: 0; }
+.port-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; }
+.port-top strong { font-size: 12.5px; }
+.port-io { margin-top: 3px; font-size: 11px; color: var(--ink-muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.port-err { margin-top: 3px; font-size: 11px; color: var(--danger); font-weight: 650; }
+.aspect-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.aspect-btn { appearance: none; border: 1px solid var(--line); background: var(--background, #f6f8f6); color: var(--ink); font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+.aspect-btn[aria-pressed="true"] { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.verdict-box { padding: 10px 12px; border-radius: var(--r-sm); border-left: 4px solid var(--ok); background: var(--ok-soft); margin-bottom: 10px; }
+.verdict-box.v-bad { border-left-color: var(--danger); background: var(--danger-soft); }
+.verdict-box strong { display: block; font-size: 13px; margin-bottom: 3px; }
+.verdict-box p, .verdict-box li { font-size: 12px; }
+.verdict-box ul { padding-left: 18px; margin-top: 4px; }
+
+.share-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.share-col { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; background: var(--background, #f6f8f6); }
+.share-col.mid { border-color: var(--violet); background: var(--violet-soft); }
+.share-col h4 { font-size: 12px; margin-bottom: 5px; display: flex; justify-content: space-between; gap: 6px; }
+.share-col li { font-size: 11.5px; color: var(--ink-muted); }
+.share-col ul { padding-left: 16px; display: grid; gap: 3px; }
+.guard-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.sim-btn { appearance: none; border: 1px solid var(--line); background: var(--background, #f6f8f6); color: var(--ink); font: inherit; font-size: 12px; font-weight: 650; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+.sim-btn[aria-pressed="true"] { border-color: var(--violet); background: var(--violet-soft); color: var(--violet); }
+.guard-result { margin-top: 8px; padding: 8px 11px; border-radius: var(--r-sm); font-size: 12px; border-left: 3.5px solid var(--violet); background: var(--background, #f6f8f6); }
+.guard-result.r-409 { border-left-color: var(--danger); background: var(--danger-soft); }
+.guard-result.r-tomb { border-left-color: var(--amber); background: var(--amber-soft); }
+.guard-result.r-ok { border-left-color: var(--ok); background: var(--ok-soft); }
+
+/* TAB 4 & 5 */
+.table-wrap { overflow-x: auto; }
+table.cmp { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 680px; }
+table.cmp th, table.cmp td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.cmp th { background: var(--surface-alt); color: var(--ink-muted); font-size: 11.5px; }
+table.cmp tr:last-child td { border-bottom: 0; }
+.batch-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.batch-col { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+.batch-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.batch-head strong { font-size: 13px; }
+.slice-card { width: 100%; text-align: left; border: 1.5px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 8px 10px; color: inherit; font: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.slice-card[aria-selected="true"] { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 1px var(--brand); }
+.slice-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.slice-card strong { font-size: 12.5px; }
+.slice-card span { font-size: 11px; color: var(--ink-muted); }
+.inspector { margin-top: 12px; border: 1.5px solid var(--brand); border-radius: var(--r-md); background: var(--surface); padding: 13px 15px; }
+.ins-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.ins-head h2 { font-size: 15px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ins-grid { margin-top: 10px; display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 11px; }
+.meta-card { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 8px 10px; }
+.meta-card.m-ref { border-left: 3.5px solid var(--violet); }
+.meta-card.m-do { border-left: 3.5px solid var(--ok); }
+.q-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 8px; }
+.q-card { border: 1px solid var(--line); border-left: 3.5px solid var(--amber); border-radius: var(--r-sm); background: var(--background, #f6f8f6); padding: 9px 11px; }
+.q-card.solved { border-left-color: var(--ok); background: var(--ok-soft); }
+.q-card strong { display: block; font-size: 12.5px; margin-bottom: 3px; }
+.q-card p { font-size: 11.5px; color: var(--ink-muted); }
+
+@media (max-width: 960px) {
+  .td-grid, .verdict-3, .pkg-sim-grid, .rules-4, .composer-grid, .ins-grid, .share-grid, .batch-grid, .q-grid { grid-template-columns: 1fr; }
+  .pkg-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 540px) { body { padding: 10px; } }
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="hero">
+    <div>
+      <div class="kicker">协枢 V2 平台架构蓝图 v5 · L1 共享资源引用 + L2 容器私有实例化 + DSH 规范边界</div>
+      <h1>插件 · 容器 · 契约 · 模块 · 资源 全景关系拓扑</h1>
+      <p>收敛为最清爽的两层实例模型：<strong>L1 物理资源做成全局共享实例池（引用 + 409 守卫）</strong>，<strong>L2 流程与切面节点由每个业务容器直接私有实例化（可选预设模板拷贝，绝不跨容器误伤）</strong>。</p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="切换蓝图视图">
+      <button type="button" class="tab-btn" data-tab="topo" role="tab" aria-selected="true">① 关系拓扑图（新增）</button>
+      <button type="button" class="tab-btn" data-tab="dsh" role="tab" aria-selected="false">② DSH 插件化与 4 Profile</button>
+      <button type="button" class="tab-btn" data-tab="composer" role="tab" aria-selected="false">③ 端口对接与实例隔离</button>
+      <button type="button" class="tab-btn" data-tab="data" role="tab" aria-selected="false">④ 22 表与 C0–C4 门禁</button>
+      <button type="button" class="tab-btn" data-tab="roadmap" role="tab" aria-selected="false">⑤ 7 切片路线与 Q1–Q4</button>
+    </div>
+  </header>
+
+  <!-- TAB 1: DIRECT RELATIONSHIP TOPOLOGY SVG -->
+  <div id="tab-topo">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>插件 · 容器 · 契约 · 模块 · 资源 直接关系拓扑图</h2>
+        <span class="tier-desc">点击顶部关系视角过滤连线，或<strong>直接点击图中任意实体节点</strong>高亮其上下游关系</span>
+      </div>
+      <div class="pill-row" id="topo-filters" role="group" aria-label="关系视角筛选"></div>
+      <div class="topo-legend" aria-label="连线语义图例">
+        <span class="lg-item"><i class="lg-line lg-own"></i>拥有 / 私有实例化（强隔离）</span>
+        <span class="lg-item"><i class="lg-line lg-copy"></i>预设模板拷贝（一次性复制，无联动风险）</span>
+        <span class="lg-item"><i class="lg-line lg-ref"></i>共享实例引用（带 409 反向引用守卫）</span>
+        <span class="lg-item"><i class="lg-line lg-contract"></i>静态依赖 / 契约实现（编译期受 C0–C4 校验）</span>
+        <span class="lg-item"><i class="lg-line lg-event"></i>运行时事件流 / 事务与多端通信</span>
+      </div>
+
+      <div class="topo-wrap">
+        <svg id="topo-svg" class="topo-svg" viewBox="0 0 1120 675" role="img" aria-label="协枢 V2 插件容器契约模块资源关系拓扑图"></svg>
+      </div>
+
+      <div class="topo-detail" id="topo-detail" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <!-- TAB 2: DSH PLUGINIZATION & 4 PROFILES -->
+  <div id="tab-dsh" class="hidden">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>一刀切清：协枢全仓哪些「做成标准 DSH 插件」，哪些「坚决不做」？</h2>
+        <span class="pill p-violet">依据 dsh-build/docs 官方规范</span>
+      </div>
+      <div class="verdict-3">
+        <article class="v-col vc-yes">
+          <h3><span>✅ 做成标准 DSH 插件</span><span class="pill p-ok">dsh.bundle / Fiber</span></h3>
+          <ul>
+            <li><strong>L1 薄内核资源插件（三角色 Seam）</strong><span>Git 仓库、Orca 工作区与写权、Temporal 客户端、GitHub 托管端、仓储 —— 离线试验一行换 Mock Provider！</span></li>
+            <li><strong>L2 业务容器 &amp; 流程插件</strong><span><code>business-container</code>（持有容器自有节点配置）+ 澄清/交付/文档治理/护栏管理面 —— 支持 <code>inject</code> 与四 Tab 详情。</span></li>
+            <li><strong>L3 Autoloop 事件协作总线（4330）</strong><span>挂在 <code>dsh-host-webserver</code> 上的 HTTP/SSE 路由 + <code>wake_outbox</code> 调度器，卸载时 <code>ctx.effect</code> 干净释放。</span></li>
+            <li><strong>L4 多端接入插件 &amp; 工作台 UI</strong><span>4328 工作台、未来飞书/Slack/Webhook 端、可选向标准 DSH Agent 暴露 <code>ctx.tools</code>。</span></li>
+          </ul>
+        </article>
+        <article class="v-col vc-lite">
+          <h3><span>⚠️ 轻量无头 Cordis 组装</span><span class="pill p-amber">不绑重型 dsh-base</span></h3>
+          <ul>
+            <li><strong>单工单 systemd 守护进程</strong><span>每单独立 OS 进程，复用同一批 Cordis 插件模块，但用极简无 WebServer 无头 <code>Context</code> 启动，避免 4328 重启连坐。</span></li>
+            <li><strong>文档治理常驻 Worker</strong><span>只加载 <code>kernel</code> + <code>document-governance</code> 子路径 Fiber，极低内存常驻。</span></li>
+            <li><strong>离线 16 场景回归器（experiment）</strong><span>零 WebServer、零 4330，仅把真实资源 Fiber 换成 <code>@xieshu-v2/kernel/resources/mock</code>。</span></li>
+          </ul>
+        </article>
+        <article class="v-col vc-no">
+          <h3><span>❌ 明确不做 DSH 插件</span><span class="pill p-danger">不违背规范与性能</span></h3>
+          <ul>
+            <li><strong>C0 纯领域 &amp; C1 公开契约</strong><span>官方 <code>publish.zh.md</code> 明确：纯依赖库不声明 <code>dsh.bundle</code>，做普通 ESM 包（<code>@xieshu-v2/contracts</code>）。</span></li>
+            <li><strong>Temporal Workflow 确定性源码</strong><span>必须由 Temporal SDK 独立打进 V8 确定性沙箱，严禁 Cordis/I/O；仅「启动 Worker 的外壳」进插件。</span></li>
+            <li><strong>Agent 短命 Hook &amp; Git 钩子执行面</strong><span>要求 <strong>P95 &lt; 200ms</strong>（实测 ~20ms），管理面进插件，执行面保持直接 import contracts 的轻脚本。</span></li>
+            <li><strong>30 个零散微包（过度拆分）</strong><span>官方 <code>practice/index.zh.md</code> 明确「不要预防性拆分」：用 5 个高内聚包 + 子路径入口。</span></li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>交互模拟：5 个高内聚包 + 非 DSH 运行件在 4 种 Profile 中的装配方式</h2>
+        <span class="tier-desc">切换 Profile 查看哪些子路径 Fiber 加载、Mock 替换或卸载</span>
+      </div>
+      <div class="pill-row" id="profile-pills"></div>
+      <div class="prof-banner" id="profile-banner"></div>
+      <div class="pkg-sim-grid">
+        <div class="pkg-grid" id="pkg-grid"></div>
+        <div class="code-card"><h3 id="profile-code-title">生效装配清单</h3><pre id="profile-code"></pre></div>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>DSH 官方规范落地的 4 条硬性自检红线</h2>
+        <span class="pill p-blue">package-surface.zh.md + dsh-tunnel-view ADR-0003</span>
+      </div>
+      <div class="rules-4">
+        <div class="rule-box"><strong>1. 函数插件与服务插件绝不混出</strong><p>子路径入口要么仅具名导出 <code>name/inject/Config/apply</code>，要么 <code>export default class extends Service</code>，绝不混用。</p></div>
+        <div class="rule-box"><strong>2. 异步 apply 必须声明 async</strong><p>规避 Cordis <code>isConstructor</code> 误判；所有监听、定时器和连接均挂进 <code>ctx.effect</code> 可逆释放。</p></div>
+        <div class="rule-box"><strong>3. 后台不强绑 dsh-base</strong><p>只依赖 <code>@deepseek-ai/cordis</code> 与按需 <code>dsh-host-webserver</code>，不拉起 LLM/沙箱。</p></div>
+        <div class="rule-box"><strong>4. 管理面与执行面分离</strong><p>Hook/Git 钩子装卸与诊断冒烟归 DSH 插件；触发执行走毫秒级轻脚本直引 <code>contracts</code>。</p></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 3: PORT COMPOSER & INSTANCE ISOLATION -->
+  <div id="tab-composer" class="hidden">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>强类型端口对接校验台（能对接就能组 · 跳步合并物理上连不上）</h2>
+        <span class="tier-desc">勾选流转节点，实时校验 <code>consumes / produces / onReject</code> 并生成开工冻结快照</span>
+      </div>
+      <div class="pill-row" id="preset-pills"></div>
+      <div class="composer-grid">
+        <div>
+          <div class="zone-title"><span>区 A · 容器自有的流转节点实例（按端口契约对接）</span><span>点击勾选/取消</span></div>
+          <div class="port-list" id="port-list"></div>
+          <div class="zone-title" style="margin-top:11px;"><span>区 B · 容器自有的附着切面实例（挂在工作树/事件切面）</span><span class="pill p-ok">live-read</span></div>
+          <div class="aspect-chips" id="aspect-chips"></div>
+        </div>
+        <div>
+          <div class="zone-title"><span>实时校验结论与编译产物</span><span class="pill p-blue">freeze-on-start</span></div>
+          <div id="verdict-box" class="verdict-box"></div>
+          <div class="code-card"><h3>CompiledExecutionPlan 冻结快照（交给 V8 沙箱 Plan Runner）</h3><pre id="compiled-plan"></pre></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>收敛后的两层实例归属模型：L1 资源全局共享引用 · L2 节点容器私有实例化</h2>
+        <span class="pill p-ok">零跨项目误伤 · 预设模板一键拷贝</span>
+      </div>
+      <div class="share-grid">
+        <div class="share-col">
+          <h4><span>项目 A · xieshu-v2 容器（私有实例）</span><span class="pill p-amber">绝对隔离</span></h4>
+          <ul>
+            <li><strong>受管代码交付容器（rev.4）</strong>：私有节点配置（严格白名单 + 从 Opus 预设拷贝的审查配置 + 重测），仅引用右侧 L1 资源 ID</li>
+            <li><strong>只读验收容器（rev.1）</strong>：私有只读核对配置</li>
+            <li><strong>文档治理容器（rev.2）</strong>：私有治理目录规则</li>
+          </ul>
+        </div>
+        <div class="share-col mid">
+          <h4><span>L1 资源插件 · 全局共享实例池</span><span class="pill p-violet">引用 + 409 守卫</span></h4>
+          <ul>
+            <li><code>repo:xieshu-v2 @ rev.7</code> / <code>repo:dsh-tunnel-view @ rev.3</code></li>
+            <li><code>orca:local-prod @ rev.2</code>（本机 Orca + writer-claims）</li>
+            <li><code>temporal:127.0.0.1:7233 @ rev.1</code>（引擎实例）</li>
+            <li><code>github:gh-main @ rev.3</code>（托管端凭据与传输）</li>
+            <li><code>store:sqlite-local @ rev.1</code>（物理单库）</li>
+          </ul>
+        </div>
+        <div class="share-col">
+          <h4><span>项目 B · dsh-tunnel-view 容器（私有实例）</span><span class="pill p-amber">绝对隔离</span></h4>
+          <ul>
+            <li><strong>受管代码交付容器（rev.2）</strong>：私有节点配置（一般路径模式 + 从 Codex 预设拷贝的审查配置），改它<strong>绝不波及 xieshu-v2</strong>！</li>
+            <li><strong>插件预设模板（只读拷贝源）</strong>：<code>preset:claude-opus</code> / <code>preset:codex-fast</code>，新建节点一键复制，改预设不隐式影响已有容器。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="guard-actions" id="guard-actions"></div>
+      <div class="guard-result" id="guard-result"></div>
+    </section>
+  </div>
+
+  <!-- TAB 4: 22 TABLES & C0-C4 GATES -->
+  <div id="tab-data" class="hidden">
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>22 张现有 SQLite 表的逻辑分仓映射（物理单库保原子事务 · 代码逻辑隔离）</h2>
+        <span class="pill p-blue">100% 兼容既有 registry.sqlite</span>
+      </div>
+      <div class="table-wrap">
+        <table class="cmp">
+          <thead><tr><th>目标包 / 插件子路径</th><th>既有表名（共 22 张）</th><th>新增规划表（均带 revision）</th><th>关键边界规则</th></tr></thead>
+          <tbody>
+            <tr><td><code>@xieshu-v2/kernel/store</code> &amp; <code>/registry</code></td><td><code>flow_plugins</code>、<code>worktree_bindings</code></td><td><code>plugin_registry_meta</code></td><td>提供 <code>withTx(tx)</code> 连接底座与注册元数据，零业务 CRUD</td></tr>
+            <tr><td><code>@xieshu-v2/kernel/resources/git</code></td><td><code>projects</code>、<code>plans</code>、<code>operations</code></td><td><code>resource_instances</code></td><td>L1 全局共享实例池；删除/退出触发 <code>InstanceReferenceGuard</code>（409）</td></tr>
+            <tr><td><code>@xieshu-v2/kernel/resources/orca</code></td><td><code>worktree_names</code>（+ 源仓 <code>writer-claims.sqlite</code>）</td><td>—</td><td>跨进程排他写权独立于宿主进程存在</td></tr>
+            <tr><td><code>@xieshu-v2/runtime/business-container</code></td><td>—</td><td><code>business_containers</code>、<code>container_node_instances</code>、<code>container_tombstones</code></td><td>容器私有持有节点配置 + 引用 L1 资源 ID；删容器走墓碑幂等续清</td></tr>
+            <tr><td><code>@xieshu-v2/runtime/clarification</code></td><td><code>clarification_topics</code>、<code>clarification_agreements</code>、<code>clarification_checks</code>、<code>investigation_decisions</code></td><td><code>flow_presets</code>（可选只读预设）</td><td>经 <code>CardActionProvider</code> 与事件总线共享 <code>tx</code></td></tr>
+            <tr><td><code>@xieshu-v2/runtime/delivery</code></td><td><code>issue_approval_decisions</code>、<code>issue_approvals</code>、<code>issue_delegations</code>、<code>issue_candidate_rounds</code>、<code>issue_continuation_attempts</code></td><td>—</td><td>开工预留原子冻结 <code>CompiledExecutionPlan</code></td></tr>
+            <tr><td><code>@xieshu-v2/runtime/workspace-guards</code></td><td><code>issue_observer_configs</code>、<code>issue_observer_checks</code></td><td>—</td><td>管理面在插件，Hook 执行面走毫秒轻脚本</td></tr>
+            <tr><td><code>@xieshu-v2/runtime/event-bus</code></td><td><code>communication_grants</code>、<code>communication_threads</code>、<code>communication_events</code>、<code>thread_drive_snapshots</code>、<code>communication_message_wakes</code></td><td><code>wake_outbox</code>（#203）、可选 <code>channel_outbox</code></td><td>事件落盘与唤醒入队强制同事务原子提交</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>C0–C4 五层「默认拒绝」静态依赖门禁（对齐 dsh-tunnel-view ADR-0003）</h2>
+        <span class="pill p-danger">未登记层级的新文件 CI 直接报错</span>
+      </div>
+      <div class="table-wrap">
+        <table class="cmp">
+          <thead><tr><th>代码层级</th><th>对应包落点</th><th>允许导入</th><th>硬性禁令（npm run check:architecture）</th></tr></thead>
+          <tbody>
+            <tr><td><strong>C0 · 纯领域层</strong></td><td><code>@xieshu-v2/contracts/domain/*</code></td><td>仅 C0</td><td>零 Node I/O、零 SQLite、零 Temporal / Cordis</td></tr>
+            <tr><td><strong>C1 · 公开契约层</strong></td><td><code>@xieshu-v2/contracts/*</code></td><td>C0、C1</td><td>禁止引入任何具体插件实现；不含 <code>dsh.bundle</code></td></tr>
+            <tr><td><strong>C2 · 微内核与总线底座</strong></td><td><code>@xieshu-v2/kernel/{store,registry}</code>、<code>event-bus</code> 核心</td><td>C0–C2</td><td>禁止反向导入任何具体 C3 插件（零特判）</td></tr>
+            <tr><td><strong>C3 · 独立插件实现</strong></td><td><code>kernel/resources/*</code>、<code>runtime/*</code>、<code>workbench/*</code>、外部 Channel 包</td><td>C0–C2 及本插件私有模块</td><td><strong>严禁 C3 插件横向穿透互引</strong>；跨插件只走 C1 契约 + Cordis 服务注入</td></tr>
+            <tr><td><strong>C4 · 组合与进程入口</strong></td><td><code>bin/*</code>（轻脚本 Hook / systemd / 离线试验）、<code>profiles/*</code></td><td>C0–C4</td><td>任何下层禁止反向导入 C4</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 5: ROADMAP & Q1-Q4 -->
+  <div id="tab-roadmap" class="hidden">
+    <section class="batch-grid" id="batch-grid"></section>
+    <section class="inspector" id="slice-detail" aria-live="polite"></section>
+    <section class="panel-card">
+      <div class="panel-head">
+        <h2>待拍板的细粒度开关（Q1 已按 DSH 规范定案，剩余 Q2–Q4）</h2>
+        <span class="pill p-ok">Q1 已定案：5 个高内聚包 + 子路径入口</span>
+      </div>
+      <div class="q-grid">
+        <div class="q-card solved">
+          <strong>✅ Q1（已定案 · D10）· 物理分包与 DSH 插件化形态</strong>
+          <p>采用 <strong>1 普通库（contracts）+ 3 核心多子路径 DSH 插件包（kernel / runtime / workbench）+ 按需外部扩展包</strong>；Temporal 沙箱与毫秒级 Hook 执行面不做 DSH 插件。</p>
+        </div>
+        <div class="q-card">
+          <strong>Q2（切片 04 前置）· 多端共存时的入口管控语义</strong>
+          <p>接入飞书/Slack 等外部端后，<code>workbench-control</code> 是维持“单一主管控端切换”，还是演进为“已授权多端并行受理 + <code>operationKey</code> 幂等先到先得”？</p>
+        </div>
+        <div class="q-card">
+          <strong>Q3（切片 04 前置）· 人类多端推送发件箱</strong>
+          <p>面向人类端（Web SSE / 飞书卡片）的出站推送，是复用 <code>wake_outbox</code> 加通道类型字段，还是单设独立 <code>channel_outbox</code> 避免和 Agent 唤醒 SLA 耦合？</p>
+        </div>
+        <div class="q-card">
+          <strong>Q4（切片 06 前置）· auto-workflow.ts 过渡策略</strong>
+          <p>现有 52.6 KB / 26 处 <code>patched()</code> 的 <code>auto-workflow.ts</code>，是在原地加封顶 patch 过渡，还是新容器直切干净的 <code>compiledPlanRunner</code>？</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+
+// ========== TAB 1: DIRECT RELATIONSHIP TOPOLOGY ==========
+const TOPO_FILTERS = [
+  { id:"all", label:"全景关系（全部 17 条关系）" },
+  { id:"own", label:"拥有与私有实例化（项目→容器→节点）" },
+  { id:"ref", label:"L1 共享资源引用与 409 守卫" },
+  { id:"contract", label:"契约、模块与非 DSH 边界" },
+  { id:"event", label:"运行时事件流与多端通信" }
+];
+
+const TOPO_NODES = [
+  { id:"channels", x:36, y:44, w:215, h:66, cls:"tn-bus", tag:"L4 · DSH 端插件", title:"多端接入插件 (Channels)", sub:"4328工作台 / CLI / 未来飞书",
+    role:"纯 I/O 端适配层，把各端用户交互转为标准 CommandEnvelope，订阅 BusEvent 推送与渲染。",
+    code:"@xieshu-v2/workbench/* · channel-feishu" },
+  { id:"eventbus", x:320, y:44, w:265, h:66, cls:"tn-bus", tag:"L3 · DSH 总线插件", title:"Autoloop 事件协作总线 (4330)", sub:"事件日志 · Card路由 · Drive聚合 · wake_outbox",
+    role:"人机与多 Agent 动态协作神经中枢，不硬编码具体业务；容器间对接暂缓，仅预留标准终态 BusEvent。",
+    code:"@xieshu-v2/runtime/event-bus" },
+  { id:"hookscript", x:830, y:44, w:255, h:66, cls:"tn-nondsh", tag:"❌ 非 DSH · 毫秒轻脚本", title:"Agent Hook & Git 钩子执行面", sub:"Stop / PreTool / pre-commit (~20ms)",
+    role:"高频触发的毫秒级原生脚本，绝不冷启动 DSH；直接 import C0 纯领域规则并单次只读查询 SQLite / 4330。",
+    code:"bin/*-hook.mjs · git-hooks/*" },
+
+  { id:"project", x:36, y:185, w:195, h:68, cls:"tn-project", tag:"业务归属根", title:"受管项目 (Project/Repo)", sub:"如 xieshu-v2 / dsh-tunnel-view",
+    role:"每个受管项目独立拥有并管理多条工作流（多个业务容器实例），不同项目之间配置强隔离。",
+    code:"projects 表 (L1 repo 资源实例)" },
+  { id:"container", x:285, y:178, w:245, h:82, cls:"tn-container", tag:"L2 · 业务容器插件", title:"业务容器实例 (Container)", sub:"单PR交付 / 只读 / 治理 · generation+rev",
+    role:"承载一条完整工作流：维护私有节点编排图与附着切面；开工冻结执行计划；删除前检查在途 Run 并走墓碑清理。",
+    code:"@xieshu-v2/runtime/business-container" },
+  { id:"flowinst", x:585, y:178, w:245, h:82, cls:"tn-flow", tag:"L2 · 容器私有实例化", title:"流转节点 & 附着切面实例", sub:"本容器私有配置 · consumes/produces/onReject",
+    role:"容器直接持有每个挂载节点的私有实例配置（白名单/审查模型/准入细则），修改绝不误伤其他项目或容器！",
+    code:"container_node_instances (私有归属)" },
+  { id:"flowplugin", x:875, y:178, w:210, h:82, cls:"tn-flow", tag:"L2 · DSH 流程插件代码", title:"流程插件模块 & 预设模板", sub:"clarify / delivery / guards / gov",
+    role:"提供强类型端口定义、执行实现、管理面诊断以及只读 Preset 模板（新建节点时一键拷贝参数，无运行时强绑定）。",
+    code:"@xieshu-v2/runtime/{clarify,delivery,guards}" },
+
+  { id:"compiled", x:285, y:332, w:245, h:70, cls:"tn-contract", tag:"开工冻结快照", title:"CompiledExecutionPlan", sub:"freeze-on-start 不可变计划快照",
+    role:"开工预留瞬间由容器编译生成并写入 Temporal 历史，锁定全部节点配置与 L1 资源 revision，彻底隔绝运行中配置变更。",
+    code:"planSchemaVersion + nodes[] + edges[] + rejectRoutes[]" },
+  { id:"sandbox", x:36, y:332, w:195, h:70, cls:"tn-nondsh", tag:"❌ 非 DSH · V8 确定性沙箱", title:"Temporal Workflow 沙箱", sub:"极薄 Plan Runner + 老历史兼容",
+    role:"独立打进 Temporal V8 确定性沙箱，零 Node I/O、零 Cordis；只识别 5 种标准节点返回原语推进长程状态机。",
+    code:"contracts/workflows/*.ts" },
+
+  { id:"contracts", x:585, y:332, w:245, h:70, cls:"tn-contract", tag:"❌ 非 DSH · C0/C1 普通库", title:"契约与纯领域模块 (Contracts)", sub:"*-contract · 端口校验器 · 纯领域规则",
+    role:"零 Cordis 依赖的普通 ESM 包：全仓跨插件通信的唯一合法契约，同时供 DSH 插件、毫秒轻脚本与单测复用。",
+    code:"@xieshu-v2/contracts (无 dsh.bundle)" },
+  { id:"respool", x:875, y:332, w:210, h:78, cls:"tn-resource", tag:"L1 · 全局共享实例池", title:"L1 资源插件实例池", sub:"Git / Orca / Temporal / GitHub / Mock",
+    role:"物理与环境资源天生跨项目共享（多容器共用同一本机 Orca/Temporal）；通过 DSH Seam 在离线试验一键替换 Mock。",
+    code:"@xieshu-v2/kernel/resources/*" },
+
+  { id:"kernel", x:320, y:510, w:360, h:78, cls:"tn-resource", tag:"L0 · 极简微内核底座", title:"Cordis 微内核 · StoreKernel · 守卫与四Tab治理", sub:"插件生命周期 · 物理单库 22 表分仓 · 409守卫 · 墓碑引擎",
+    role:"统一托管所有 DSH 插件的启停与 ctx.effect 释放；提供单一 SQLite 原子事务 withTx(tx) 与反向引用守卫（409）。",
+    code:"@xieshu-v2/kernel/{store,registry}" },
+  { id:"archgate", x:755, y:510, w:330, h:78, cls:"tn-contract", tag:"CI 静态守护", title:"C0–C4 默认拒绝架构门禁", sub:"严禁 C3 横向互引 · 入口不混出 · 未登记报错",
+    role:"PR 必跑 npm run check:architecture：锁死所有模块、契约与插件之间的单向依赖，防止架构回退。",
+    code:".dependency-cruiser.cjs + check-architecture.mjs" }
+];
+
+const TOPO_EDGES = [
+  { from:"channels", to:"eventbus", kind:"event", lbl:"Command / SSE", d:"M 251 77 L 320 77", lx:285, ly:67 },
+  { from:"hookscript", to:"eventbus", kind:"event", lbl:"GET Drive投影", d:"M 830 77 L 585 77", lx:708, ly:67 },
+  { from:"eventbus", to:"flowinst", kind:"event", lbl:"CardAction / Drive SPI (同tx)", d:"M 480 110 L 480 142 L 665 142 L 665 178", lx:575, ly:135 },
+  { from:"container", to:"eventbus", kind:"event", lbl:"终态 BusEvent", d:"M 380 178 L 380 110", lx:380, ly:145 },
+
+  { from:"project", to:"container", kind:"own", lbl:"拥有 1:N 容器", d:"M 231 219 L 285 219", lx:258, ly:208 },
+  { from:"container", to:"flowinst", kind:"own", lbl:"私有实例化 1:N", d:"M 530 219 L 585 219", lx:557, ly:208 },
+  { from:"flowplugin", to:"flowinst", kind:"copy", lbl:"实现 + 预设拷贝", d:"M 875 219 L 830 219", lx:852, ly:208 },
+  { from:"container", to:"compiled", kind:"own", lbl:"开工编译冻结", d:"M 407 260 L 407 332", lx:407, ly:296 },
+  { from:"compiled", to:"sandbox", kind:"event", lbl:"入参驱动重放", d:"M 285 367 L 231 367", lx:258, ly:356 },
+
+  { from:"flowinst", to:"respool", kind:"ref", lbl:"引用 resourceId (409守卫)", d:"M 760 260 L 760 296 L 945 296 L 945 332", lx:852, ly:289 },
+  { from:"container", to:"respool", kind:"ref", lbl:"绑定仓库/引擎资源", d:"M 495 260 L 495 296 L 760 296", lx:605, ly:289 },
+
+  { from:"flowplugin", to:"contracts", kind:"contract", lbl:"实现 C1 契约 / 调 C0 规则", d:"M 980 260 L 980 278 L 710 278 L 710 332", lx:815, ly:271 },
+  { from:"hookscript", to:"contracts", kind:"contract", lbl:"零宿主直引 C0 纯领域", d:"M 1065 110 L 1065 152 L 855 152 L 855 314 L 745 314 L 745 332", lx:960, ly:145 },
+  { from:"sandbox", to:"contracts", kind:"contract", lbl:"纯类型", d:"M 133 402 L 133 442 L 660 442 L 660 402", lx:390, ly:435 },
+
+  { from:"kernel", to:"respool", kind:"ref", lbl:"托管 L1 + 409守卫", d:"M 680 548 L 980 548 L 980 410", lx:900, ly:480 },
+  { from:"kernel", to:"container", kind:"event", lbl:"withTx 事务 + 墓碑 + 生命周期", d:"M 455 510 L 455 468 L 555 468 L 555 245 L 530 245", lx:500, ly:460 },
+  { from:"archgate", to:"contracts", kind:"contract", lbl:"强制守卫 C0–C4 单向边界", d:"M 810 510 L 810 402", lx:810, ly:456 }
+];
+
+// ========== TAB 2 DATA: DSH PROFILES ==========
+const PACKAGES = [
+  { id:"contracts", name:"@xieshu-v2/contracts", kind:"普通库 · 无 dsh.bundle", desc:"C0 纯领域规则 + C1 公开契约 + 端口校验器（零 Cordis 依赖）",
+    subpaths:["./domain/*", "./store-contract", "./resource-contract", "./container-contract", "./bus-contract"] },
+  { id:"kernel", name:"@xieshu-v2/kernel", kind:"DSH 插件包 · 多子路径", desc:"L0 事务/注册/守卫底座 + L1 五类全局共享资源插件",
+    subpaths:["./store", "./registry", "./resources/git", "./resources/orca", "./resources/temporal", "./resources/github", "./resources/mock"] },
+  { id:"runtime", name:"@xieshu-v2/runtime", kind:"DSH 插件包 · 多子路径", desc:"L3 事件总线 + L2 业务容器（私有节点实例）与流程/护栏插件",
+    subpaths:["./event-bus", "./business-container", "./clarification", "./delivery", "./workspace-guards", "./document-governance"] },
+  { id:"workbench", name:"@xieshu-v2/workbench", kind:"DSH UI 插件包", desc:"L4 4328 工作台界面：四 Tab 插件管理、任务对话、交付观测与 CI 全景",
+    subpaths:["./shell", "./plugin-manager", "./communication", "./deliveries", "./ci-panorama", "./document-governance-ui"] },
+  { id:"ext", name:"独立外部扩展包（按需安装）", kind:"独立 dsh.bundle", desc:"真需独立发版或第三方接入时才单建包（dsh plugin add）",
+    subpaths:["channel-feishu", "resource-gitlab", "flow-deploy", "xieshu-dsh-tools"] },
+  { id:"nondsh", name:"非 DSH 独立运行件（保留原生形态）", kind:"❌ 不做 DSH 插件", desc:"Temporal 确定性沙箱源码 + P95<200ms 毫秒级 Hook / Git 钩子脚本",
+    subpaths:["workflows/*.ts (V8沙箱)", "bin/*-hook.mjs (~20ms)", "git-hooks/pre-commit & pre-push"] }
+];
+const PROFILES = [
+  { id:"workbench", label:"① workbench（4328 工作台宿主）", host:"dsh --profile workbench（含 dsh-host-webserver，无 dsh-base）",
+    note:"只做 UI 呈现、四 Tab 插件治理、只读观测与 4330 同源代理；重启卸载绝不影响后台工单 Worker 与 4330 事件总线。",
+    states:{ contracts:{cls:"st-lib",on:["./domain/*","./container-contract","./bus-contract"]}, kernel:{cls:"st-active",on:["./store","./registry","./resources/git","./resources/orca","./resources/temporal"]}, runtime:{cls:"st-active",on:["./workspace-guards"]}, workbench:{cls:"st-active",on:["./shell","./plugin-manager","./communication","./deliveries","./ci-panorama","./document-governance-ui"]}, ext:{cls:"st-off",on:[]}, nondsh:{cls:"st-off",on:[]} },
+    codeTitle:"profiles/dsh/workbench.cordis.patch.yml（4328 宿主装配）",
+    code:`- insert:
+    - id: host-webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config: { host: 127.0.0.1, port: 4328 }
+    - id: xieshu-store
+      name: '@xieshu-v2/kernel/store'
+    - id: xieshu-registry
+      name: '@xieshu-v2/kernel/registry'
+    - id: xieshu-plugin-manager
+      name: '@xieshu-v2/workbench/plugin-manager'
+    - id: xieshu-communication-ui
+      name: '@xieshu-v2/workbench/communication'
+      config: { api: 'http://127.0.0.1:4330' }` },
+  { id:"event-bus", label:"② event-bus（4330 事件协作总线）", host:"dsh --profile event-bus（含 dsh-host-webserver:4330，无 UI，无 dsh-base）",
+    note:"独立常驻 4330 进程：挂载事件日志、卡片路由、Drive 聚合、wake_outbox 网关，以及按需加装的飞书/Webhook 外部端插件。",
+    states:{ contracts:{cls:"st-lib",on:["./domain/*","./bus-contract","./container-contract"]}, kernel:{cls:"st-active",on:["./store","./registry","./resources/git","./resources/orca"]}, runtime:{cls:"st-active",on:["./event-bus","./business-container","./clarification","./delivery"]}, workbench:{cls:"st-off",on:[]}, ext:{cls:"st-active",on:["channel-feishu"]}, nondsh:{cls:"st-off",on:[]} },
+    codeTitle:"profiles/dsh/event-bus.cordis.patch.yml（4330 独立事件总线）",
+    code:`- insert:
+    - id: bus-webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config: { host: 127.0.0.1, port: 4330 }
+    - id: xieshu-store
+      name: '@xieshu-v2/kernel/store'
+    - id: xieshu-event-bus
+      name: '@xieshu-v2/runtime/event-bus'
+    - id: xieshu-clarification
+      name: '@xieshu-v2/runtime/clarification'
+    - id: xieshu-channel-feishu
+      name: '@xieshu-v2/channel-feishu'` },
+  { id:"worker", label:"③ worker（systemd 单工单 / 治理守护）", host:"轻量无头 Cordis Context（零 WebServer、零 4328 依赖）",
+    note:"每单独立 systemd 进程：复用同一批标准插件，挂载 L1 真实资源与业务容器，并加载纯 TS 的 Temporal V8 沙箱。",
+    states:{ contracts:{cls:"st-lib",on:["./domain/*","./resource-contract","./container-contract"]}, kernel:{cls:"st-active",on:["./store","./registry","./resources/git","./resources/orca","./resources/temporal","./resources/github"]}, runtime:{cls:"st-active",on:["./business-container","./delivery","./document-governance"]}, workbench:{cls:"st-off",on:[]}, ext:{cls:"st-off",on:[]}, nondsh:{cls:"st-nondsh",on:["workflows/*.ts (V8沙箱)"]} },
+    codeTitle:"bin/issue-task-controller.mjs（极简无头 Cordis 装配）",
+    code:`import { Context } from '@deepseek-ai/cordis';
+const ctx = new Context();
+ctx.plugin(store, { filename: statePath });
+ctx.plugin(orca); ctx.plugin(github);
+ctx.plugin(businessContainer); ctx.plugin(delivery);
+// Temporal Worker 单独加载纯确定性 workflows/*.ts 沙箱` },
+  { id:"experiment", label:"④ experiment（离线 16 场景 + 毫秒 Hook）", host:"离线裸 Cordis（零 4328、零 4330、零外部写入）",
+    note:"DSH Seam 最大红利：业务容器代码零修改，仅把 L1 资源替换成 ./resources/mock；Hook 轻脚本直引 contracts 纯库。",
+    states:{ contracts:{cls:"st-lib",on:["./domain/*","./resource-contract","./container-contract","./bus-contract"]}, kernel:{cls:"st-mock",on:["./store","./registry","./resources/mock"],mock:["./resources/mock"]}, runtime:{cls:"st-active",on:["./business-container","./delivery","./clarification"]}, workbench:{cls:"st-off",on:[]}, ext:{cls:"st-off",on:[]}, nondsh:{cls:"st-nondsh",on:["workflows/*.ts (V8沙箱)","bin/*-hook.mjs (~20ms)","git-hooks/pre-commit & pre-push"]} },
+    codeTitle:"离线 16 场景与毫秒级 Hook 零宿主路径",
+    code:`// 1. 离线试验：业务容器代码零改动，L1 切 Mock Provider
+ctx.plugin(mockResources); ctx.plugin(businessContainer); ctx.plugin(delivery);
+// 2. 毫秒 Hook（零 Cordis）：直接 import '@xieshu-v2/contracts/domain/stop-guard'` }
+];
+
+// ========== TAB 3 DATA: PORT COMPOSER ==========
+const PIPELINE_CATALOG = [
+  { id:"clarify", name:"需求澄清与调查节点", inst:"容器私有实例（源自 preset:strict-grilling）", mode:"live", consumes:[], produces:["ClarificationTopic","FrozenDraft"], onReject:null },
+  { id:"admit", name:"定稿与准入节点", inst:"容器私有实例（E 定稿版本核对）", mode:"freeze", consumes:["GitHubIssue"], optional:["FrozenDraft"], produces:["FrozenTaskCard"], onReject:null },
+  { id:"build", name:"受管单树实施节点", inst:"容器私有实例（引 L1 repo+orca+temporal）", mode:"freeze", consumes:["FrozenTaskCard"], produces:["WorktreeHandle","CandidateSha"], onReject:{ target:"FrozenTaskCard", label:"R 前提失效 → 回 D 重审" } },
+  { id:"review", name:"独立审查节点", inst:"容器私有实例（拷贝 preset:claude-opus）", mode:"live", consumes:["CandidateSha","FrozenTaskCard"], produces:["ReviewedCandidateSha"], onReject:{ target:"CandidateSha", label:"审查打回 / 主线前移 → 返修换新 SHA" } },
+  { id:"verify", name:"PR 发布与 CI 验证节点", inst:"容器私有实例（拷贝 preset:premerge-retest）", mode:"freeze", consumes:["CandidateSha"], optional:["ReviewedCandidateSha"], produces:["VerifiedPr"], onReject:{ target:"CandidateSha", label:"CI 失败 / 敏感路径拦截 → 返修换新 SHA" } },
+  { id:"approve", name:"维护者人工批准节点", inst:"容器私有实例（绑定 Repo+PR+40位SHA）", mode:"freeze", consumes:["VerifiedPr"], produces:["ApprovalReceipt"], onReject:{ target:"CandidateSha", label:"拒绝或要求修改 → 回流实施" } },
+  { id:"merge", name:"合并前重测与合并节点", inst:"容器私有实例（引 L1 github:gh-main）", mode:"freeze", consumes:["VerifiedPr","ApprovalReceipt"], produces:["MergedReceipt"], onReject:{ target:"VerifiedPr", label:"重测过期 → 重新验证" } },
+  { id:"readonly", name:"只读验收核对节点", inst:"容器私有实例（--accept read-only）", mode:"freeze", consumes:["FrozenTaskCard"], produces:["AcceptanceConclusion"], onReject:null },
+  { id:"gov-plan", name:"文档治理规划与整理节点", inst:"容器私有实例（拷贝 preset:diataxis-v3）", mode:"freeze", consumes:["RepoRoot"], produces:["GovernancePlan","LocalCheckedCandidate"], onReject:null },
+  { id:"doc-close", name:"主题资料核对与结项节点", inst:"容器私有实例（verify & close）", mode:"live", consumes:["ClarificationTopic"], optional:["MergedReceipt","AcceptanceConclusion"], produces:["ClosedTopic"], onReject:null }
+];
+const ASPECT_CATALOG = [
+  { id:"asp-name", label:"Orca 工作树中文显示名（建树切面）" },
+  { id:"asp-git", label:"项目级 Git 钩子（本容器白名单）" },
+  { id:"asp-pretool", label:"PreToolUse 护栏 R1–R4（写权切面）" },
+  { id:"asp-stop", label:"Stop 交卷自检（写权切面）" },
+  { id:"asp-observer", label:"只读观察者情报（恢复/拟交付切面）" }
+];
+const PRESETS = [
+  { id:"single-pr", name:"受管代码交付容器（原协枢主线）", seeds:["GitHubIssue"], nodes:["clarify","admit","build","review","verify","approve","merge","doc-close"], aspects:["asp-name","asp-git","asp-pretool","asp-stop","asp-observer"] },
+  { id:"readonly", name:"只读验收容器", seeds:["GitHubIssue"], nodes:["admit","readonly"], aspects:["asp-name"] },
+  { id:"doc-gov", name:"文档治理容器（离线独立）", seeds:["RepoRoot"], nodes:["gov-plan"], aspects:["asp-name","asp-git","asp-stop"] },
+  { id:"bad-skip", name:"❌ 反例：跳过验证直连合并", bad:true, seeds:["GitHubIssue"], nodes:["admit","build","merge"], aspects:["asp-name"] },
+  { id:"bad-loop", name:"❌ 反例：无上游产出者的悬空 CI 验证", bad:true, seeds:["GitHubIssue"], nodes:["admit","verify","approve"], aspects:[] }
+];
+const SLICES = [
+  { id:"01", batch:1, title:"01 · contracts 普通库 + StoreKernel 拆 22 表 + C0–C4 门禁", risk:"低风险 · 零 Workflow 改动", riskCls:"p-ok", blockedBy:"无（可立即启动）",
+    summary:"建 @xieshu-v2/contracts 普通库与 @xieshu-v2/kernel/store 事务底座，拆 22 表、落盘 revision 乐观锁与 C0–C4 门禁。",
+    ac:["现有 npm test / 78 事件重放 / 16 场景 experiment 全绿","双分域同 tx 回滚原子性单测通过","并发落后 expectRevision 精确返回 409","C3 横向互引与混出插件入口被 check:architecture 拦截"] },
+  { id:"02", batch:1, title:"02 · L1 五类资源 DSH 插件化 + 反向引用守卫", risk:"低–中风险", riskCls:"p-blue", blockedBy:"切片 01",
+    summary:"将仓库/Orca/Temporal/GitHub/仓储封为 @xieshu-v2/kernel/resources/* 全局共享资源实例池 + InstanceReferenceGuard。",
+    ac:["5 个 L1 资源插件支持多实例枚举与探活","离线 16 场景通过切 ./resources/mock 全绿","删被容器或在途 Run 引用的 L1 资源实例返回 409（含离线兜底）","5 个资源插件同属 C3，零横向依赖"] },
+  { id:"03", batch:1, title:"03 · 附着护栏自注册 + 四 Tab 统一插件管理中心", risk:"中风险", riskCls:"p-blue", blockedBy:"切片 01、02",
+    summary:"护栏管理面收口至 @xieshu-v2/runtime/workspace-guards（执行面保 ~20ms 轻脚本）；升级四 Tab 统一插件管理页。",
+    ac:["flow-plugins 与 project-injection 零插件 ID 硬编码","新增假护栏插件零改 C2 底座即出现在列表、注入与诊断页","四 Tab 详情与停用影响评估可用","既有 gate-diagnostics 与隔离冒烟全绿"] },
+  { id:"04", batch:2, title:"04 · Autoloop 事件协作总线（4330 DSH Profile）+ 多端 SPI", risk:"中风险", riskCls:"p-amber", blockedBy:"切片 01 + #203",
+    summary:"将 4330 收口为 @xieshu-v2/runtime/event-bus；抽 CardActionProvider / DriveSignalProvider / ChannelAdapter。",
+    ac:["事件总线核心与 main-agent-drive 零导入业务模块","卡片动作、事件追加与 wake_outbox 同事务提交且幂等","4328 工作台、Stop 守门与 schedule 拦截回归全绿","无 4330 时离线试验通过内存替身全绿"] },
+  { id:"05", batch:3, title:"05 · 业务容器插件 + 私有节点实例化 + 端口校验 + 墓碑清理", risk:"中–高风险", riskCls:"p-amber", blockedBy:"切片 02、03、04",
+    summary:"落地 @xieshu-v2/runtime/business-container：项目拥有多容器，每个容器私有实例化节点（支持预设拷贝）+ 端口校验 + 墓碑清理 + 现行流程收编。",
+    ac:["同仓并行运行代码交付/只读/文档治理容器，改容器 A 零影响容器 B","跳过验证直连合并或悬空回流静态拦截（400/422）","在途 Run 拦截删容器（409），零在途时墓碑崩溃可续清","现行项目自动迁移为默认「受管代码交付容器」"] },
+  { id:"06", batch:3, title:"06 · 开工冻结 CompiledExecutionPlan + 交付引擎瘦身", risk:"高风险 · 重放边界", riskCls:"p-danger", blockedBy:"切片 05",
+    summary:"开工冻结不可变快照；统一 CandidateGateProvider；极薄 Plan Runner（纯 TS V8 沙箱，老 autoSinglePr 冻结重放）。",
+    ac:["修改容器私有节点配置后在途 Run 沿冻结快照安全重放","新增自定义安全扫描门禁零改 Workflow 跑通闭环","16 场景 + 78 事件与长历史重放全绿","四类写入回执不明只读对账语义 100% 保持"] },
+  { id:"07", batch:3, title:"07 · 架构闭环试点：独立扩展端 + 新业务容器端到端验收", risk:"低–中风险 · 终验收", riskCls:"p-ok", blockedBy:"切片 04、05、06",
+    summary:"用 dsh plugin add 装入 1 个非 Web 外部端（如飞书）+ 新建 1 个非单 PR 容器，证明零改内核扩端扩线，转正 ADR-0001。",
+    ac:["Git diff 证明 L0 底座、L3 总线核心与代码交付容器零改动","外部端审批与 4328/主会话实时同步且幂等","同项目多容器并发隔离互不干扰","同步更新 architecture.md / dsh-plugins.md 并转正 ADR-0001"] }
+];
+
+let activeTab = "topo";
+let topoFilter = "all";
+let selectedTopoId = "container";
+let activeProfileId = "workbench";
+let activePresetId = "single-pr";
+let selectedSeeds = ["GitHubIssue"];
+let selectedNodes = new Set(PRESETS[0].nodes);
+let selectedAspects = new Set(PRESETS[0].aspects);
+let selectedGuardAction = "del-res";
+let selectedSliceId = "01";
+
+function switchTab(id) {
+  activeTab = id;
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    const on = btn.dataset.tab === id;
+    btn.setAttribute("aria-selected", String(on));
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.toggle("hidden", !on);
+  });
+}
+
+function renderTopology() {
+  const fBox = document.getElementById("topo-filters");
+  fBox.innerHTML = TOPO_FILTERS.map(f => `
+    <button type="button" class="pill-btn" data-id="${f.id}" aria-pressed="${f.id === topoFilter}">${esc(f.label)}</button>
+  `).join("");
+  fBox.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => { topoFilter = b.dataset.id; renderTopology(); }));
+
+  const nodeMap = new Map(TOPO_NODES.map(n => [n.id, n]));
+  const matchingEdges = TOPO_EDGES.filter(e => {
+    const byFilter = topoFilter === "all" || e.kind === topoFilter || (topoFilter === "own" && e.kind === "copy");
+    const byNode = !selectedTopoId || e.from === selectedTopoId || e.to === selectedTopoId;
+    return topoFilter === "all" ? byNode : byFilter;
+  });
+  const activeEdgeSet = new Set(matchingEdges);
+  const activeNodeSet = new Set();
+  if (topoFilter === "all" && selectedTopoId) {
+    activeNodeSet.add(selectedTopoId);
+    for (const e of matchingEdges) { activeNodeSet.add(e.from); activeNodeSet.add(e.to); }
+  } else if (topoFilter !== "all") {
+    for (const e of matchingEdges) { activeNodeSet.add(e.from); activeNodeSet.add(e.to); }
+  } else {
+    for (const n of TOPO_NODES) activeNodeSet.add(n.id);
+  }
+
+  const svg = document.getElementById("topo-svg");
+  svg.innerHTML = `
+    <defs>
+      <marker id="m-own" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#d97706"/></marker>
+      <marker id="m-ref" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#7c3aed"/></marker>
+      <marker id="m-contract" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#2563eb"/></marker>
+      <marker id="m-event" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#0f766e"/></marker>
+      <marker id="m-copy" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 L9 5 L0 8.5 z" fill="#15803d"/></marker>
+    </defs>
+
+    <!-- Background Layer Bands -->
+    <rect x="16" y="16" width="1088" height="108" rx="10" class="t-zone"/>
+    <text x="28" y="34" class="t-zone-label">协作与接入面 · L4 多端插件 / L3 Autoloop 事件总线 / 非 DSH 毫秒级 Hook 执行面</text>
+
+    <rect x="16" y="150" width="1088" height="126" rx="10" class="t-zone"/>
+    <text x="28" y="168" class="t-zone-label">业务编排面 · 项目 → 业务容器实例 → 私有流转/切面实例 ← 流程插件代码与只读预设模板</text>
+
+    <rect x="16" y="302" width="1088" height="124" rx="10" class="t-zone"/>
+    <text x="28" y="320" class="t-zone-label">契约、执行沙箱与共享资源面 · V8 确定性沙箱 / 冻结快照 / C0-C1 普通库 / L1 全局共享资源实例池</text>
+
+    <rect x="16" y="480" width="1088" height="122" rx="10" class="t-zone"/>
+    <text x="28" y="498" class="t-zone-label">微内核底座与静态守卫 · L0 Cordis 运行时 + StoreKernel + 409守卫/墓碑 / C0–C4 默认拒绝架构门禁</text>
+
+    <!-- Edges -->
+    ${TOPO_EDGES.map(e => {
+      const hi = activeEdgeSet.has(e);
+      const cls = `topo-edge e-${e.kind} ${hi ? "hi" : "dim"}`;
+      return `<path d="${e.d}" class="${cls}" marker-end="url(#m-${e.kind})"/>`;
+    }).join("")}
+
+    <!-- Edge Labels -->
+    ${TOPO_EDGES.map(e => {
+      const hi = activeEdgeSet.has(e);
+      const w = Math.max(66, e.lbl.length * 7.6 + 14);
+      return `<g class="edge-lbl-grp ${hi ? "" : "dim"}">
+        <rect x="${e.lx - w/2}" y="${e.ly - 9}" width="${w}" height="17" rx="4" class="edge-lbl-bg"/>
+        <text x="${e.lx}" y="${e.ly + 3}" text-anchor="middle" class="edge-lbl-txt">${esc(e.lbl)}</text>
+      </g>`;
+    }).join("")}
+
+    <!-- Nodes -->
+    ${TOPO_NODES.map(n => {
+      const dim = !activeNodeSet.has(n.id);
+      const sel = n.id === selectedTopoId;
+      return `<g class="topo-node ${n.cls} ${dim ? "dim" : ""} ${sel ? "sel" : ""}" data-id="${n.id}" tabindex="0" role="button" aria-label="${esc(n.title)}">
+        <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}"/>
+        <text x="${n.x + 10}" y="${n.y + 17}" class="tn-tag">${esc(n.tag)}</text>
+        <text x="${n.x + 10}" y="${n.y + 36}" class="tn-title">${esc(n.title)}</text>
+        <text x="${n.x + 10}" y="${n.y + 53}" class="tn-sub">${esc(n.sub)}</text>
+      </g>`;
+    }).join("")}
+  `;
+
+  svg.querySelectorAll(".topo-node").forEach(g => {
+    const pick = () => { topoFilter = "all"; selectedTopoId = g.dataset.id; renderTopology(); };
+    g.addEventListener("click", pick);
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+  });
+
+  const cur = nodeMap.get(selectedTopoId) || TOPO_NODES[0];
+  const outgoing = TOPO_EDGES.filter(e => e.from === cur.id);
+  const incoming = TOPO_EDGES.filter(e => e.to === cur.id);
+  document.getElementById("topo-detail").innerHTML = `
+    <div class="ins-head">
+      <h2><span>当前聚焦：${esc(cur.title)}</span><span class="pill p-blue">${esc(cur.tag)}</span><code>${esc(cur.code)}</code></h2>
+      <span class="tier-desc">点击图中其他节点可实时切换高亮它的直接关系</span>
+    </div>
+    <div class="td-grid">
+      <div class="td-col">
+        <h4>实体职责与边界</h4>
+        <p>${esc(cur.role)}</p>
+      </div>
+      <div class="td-col">
+        <h4>向外直接关系（${outgoing.length} 条）</h4>
+        ${outgoing.length ? `<ul>${outgoing.map(e => `<li><strong>${esc(e.lbl)}</strong> → ${esc(nodeMap.get(e.to).title)}</li>`).join("")}</ul>` : `<p class="tier-desc">无出向依赖（底层终端节点）</p>`}
+      </div>
+      <div class="td-col">
+        <h4>被谁直接依赖 / 驱动（${incoming.length} 条）</h4>
+        ${incoming.length ? `<ul>${incoming.map(e => `<li>${esc(nodeMap.get(e.from).title)} → <strong>${esc(e.lbl)}</strong></li>`).join("")}</ul>` : `<p class="tier-desc">无入向依赖（顶层入口节点）</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderDshProfiles() {
+  const pills = document.getElementById("profile-pills");
+  pills.innerHTML = PROFILES.map(p => `<button type="button" class="pill-btn" data-id="${p.id}" aria-pressed="${p.id === activeProfileId}">${esc(p.label)}</button>`).join("");
+  pills.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => { activeProfileId = b.dataset.id; renderDshProfiles(); }));
+  const cur = PROFILES.find(p => p.id === activeProfileId) || PROFILES[0];
+  document.getElementById("profile-banner").innerHTML = `<span><strong>宿主形态：</strong><code>${esc(cur.host)}</code></span><span>${esc(cur.note)}</span>`;
+  document.getElementById("pkg-grid").innerHTML = PACKAGES.map(pkg => {
+    const st = cur.states[pkg.id], onSet = new Set(st.on || []), mockSet = new Set(st.mock || []);
+    const lbl = st.cls==="st-active" ? "已装配" : st.cls==="st-mock" ? "Mock 替换" : st.cls==="st-lib" ? "纯库导入" : st.cls==="st-nondsh" ? "独立运行" : "本 Profile 不加载";
+    return `<article class="pkg-card ${st.cls}"><div class="pkg-top"><strong>${esc(pkg.name)}</strong><span class="pill">${esc(lbl)}</span></div><div class="pkg-desc">${esc(pkg.kind)} · ${esc(pkg.desc)}</div><div class="subpath-list">${pkg.subpaths.map(sp => `<span class="sp ${mockSet.has(sp) ? "sp-mock" : onSet.has(sp) ? "sp-on" : "sp-off"}">${esc(sp)}</span>`).join("")}</div></article>`;
+  }).join("");
+  document.getElementById("profile-code-title").textContent = cur.codeTitle;
+  document.getElementById("profile-code").textContent = cur.code;
+}
+
+function evaluateComposition() {
+  const active = PIPELINE_CATALOG.filter(p => selectedNodes.has(p.id));
+  const available = new Set(selectedSeeds), producerOf = new Map();
+  for (const s of selectedSeeds) producerOf.set(s, "容器初始输入");
+  const errors = [], nodeErrors = new Map(), edges = [], rejectRoutes = [];
+  for (const node of active) {
+    const missing = node.consumes.filter(art => !available.has(art));
+    if (missing.length) {
+      const msg = `缺少必需前置产物：${missing.join("、")}`;
+      errors.push(`【${node.name}】无法接入 → ${msg}`);
+      nodeErrors.set(node.id, msg);
+    } else {
+      for (const art of node.consumes) edges.push({ from: producerOf.get(art), to: node.id, artifact: art });
+      for (const art of (node.optional || [])) if (available.has(art)) edges.push({ from: producerOf.get(art), to: node.id, artifact: art + " (可选)" });
+    }
+    for (const out of node.produces) { available.add(out); producerOf.set(out, node.id); }
+  }
+  for (const node of active) {
+    if (!node.onReject) continue;
+    const tp = producerOf.get(node.onReject.target);
+    if (!tp || tp === "容器初始输入") {
+      const msg = `回流目标产物 ${node.onReject.target} 无上游流转节点产出`;
+      errors.push(`【${node.name}】回流断裂 → ${msg}`);
+      nodeErrors.set(node.id, (nodeErrors.get(node.id) ? nodeErrors.get(node.id) + "；" : "") + msg);
+    } else rejectRoutes.push({ from: node.id, targetNode: tp, targetArtifact: node.onReject.target });
+  }
+  if (active.length === 0) errors.push("容器至少需要勾选 1 个流转节点。");
+  return { valid: errors.length === 0, active, errors, nodeErrors, edges, rejectRoutes };
+}
+
+function renderComposer() {
+  const presetEl = document.getElementById("preset-pills");
+  presetEl.innerHTML = PRESETS.map(p => `<button type="button" class="pill-btn ${p.bad ? "bad" : ""}" data-id="${p.id}" aria-pressed="${p.id === activePresetId}">${esc(p.name)}</button>`).join("");
+  presetEl.querySelectorAll(".pill-btn").forEach(b => b.addEventListener("click", () => {
+    const p = PRESETS.find(x => x.id === b.dataset.id);
+    activePresetId = p.id; selectedSeeds = [...p.seeds]; selectedNodes = new Set(p.nodes); selectedAspects = new Set(p.aspects); renderComposer();
+  }));
+  const check = evaluateComposition();
+  const listEl = document.getElementById("port-list");
+  listEl.innerHTML = PIPELINE_CATALOG.map(n => {
+    const on = selectedNodes.has(n.id), err = check.nodeErrors.get(n.id);
+    const modeTag = n.mode === "freeze" ? `<span class="pill p-blue">freeze-on-start</span>` : `<span class="pill p-ok">live-read</span>`;
+    return `<button type="button" class="port-toggle ${err ? "err" : ""}" data-id="${n.id}" aria-pressed="${on}">
+      <span class="port-chk" aria-hidden="true">${on ? "✓" : ""}</span>
+      <span class="port-body">
+        <span class="port-top"><strong>${esc(n.name)} <code>${esc(n.inst)}</code></strong>${modeTag}</span>
+        <span class="port-io"><span>输入: <code>${esc(n.consumes.length ? n.consumes.join(" + ") : "无前置")}</code></span><span>输出: <code>${esc(n.produces.join(" + "))}</code></span>${n.onReject ? `<span>失败回流: <code>→ ${esc(n.onReject.target)}</code></span>` : ""}</span>
+        ${err ? `<span class="port-err">⛔ ${esc(err)}</span>` : ""}
+      </span></button>`;
+  }).join("");
+  listEl.querySelectorAll(".port-toggle").forEach(b => b.addEventListener("click", () => {
+    activePresetId = "custom"; selectedNodes.has(b.dataset.id) ? selectedNodes.delete(b.dataset.id) : selectedNodes.add(b.dataset.id); renderComposer();
+  }));
+  const aspEl = document.getElementById("aspect-chips");
+  aspEl.innerHTML = ASPECT_CATALOG.map(a => `<button type="button" class="aspect-btn" data-id="${a.id}" aria-pressed="${selectedAspects.has(a.id)}">${esc(a.label)}</button>`).join("");
+  aspEl.querySelectorAll(".aspect-btn").forEach(b => b.addEventListener("click", () => {
+    selectedAspects.has(b.dataset.id) ? selectedAspects.delete(b.dataset.id) : selectedAspects.add(b.dataset.id); renderComposer();
+  }));
+  const vBox = document.getElementById("verdict-box");
+  if (check.valid) {
+    vBox.className = "verdict-box";
+    vBox.innerHTML = `<strong>✅ 端口对接静态校验通过（可保存容器并编译冻结）</strong><p>共校验 ${check.active.length} 个私有流转节点、${check.edges.length} 条产物边、${check.rejectRoutes.length} 条回流路径与 ${selectedAspects.size} 个附着切面。</p>`;
+  } else {
+    vBox.className = "verdict-box v-bad";
+    vBox.innerHTML = `<strong>❌ 装配校验拦截（HTTP 422 · 拒绝保存不合规组合）</strong><ul>${check.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>`;
+  }
+  const planObj = check.valid ? {
+    planSchemaVersion: 1, containerId: activePresetId === "custom" ? "container-custom-draft" : `container-${activePresetId}`,
+    initialSeeds: selectedSeeds,
+    ownedNodeSnapshots: check.active.map(n => ({ nodeId: n.id, ownership: "container-owned", mode: n.mode })),
+    edges: check.edges.map(e => `${e.from} --[${e.artifact}]--> ${e.to}`),
+    rejectRoutes: check.rejectRoutes.map(r => `${r.from} --[reject:${r.targetArtifact}]--> ${r.targetNode}`),
+    liveAspects: [...selectedAspects]
+  } : { status: "REJECTED_AT_ASSEMBLY_TIME", reasons: check.errors };
+  document.getElementById("compiled-plan").textContent = JSON.stringify(planObj, null, 2);
+
+  const gActs = [
+    { id:"del-res", label:"模拟删除 L1 共享资源 orca:local-prod" },
+    { id:"edit-node", label:"模拟修改项目 B 容器的审查节点配置" },
+    { id:"del-cnt", label:"模拟删除项目 A 的文档治理容器（零在途 Run）" }
+  ];
+  const gBox = document.getElementById("guard-actions");
+  gBox.innerHTML = gActs.map(a => `<button type="button" class="sim-btn" data-id="${a.id}" aria-pressed="${a.id === selectedGuardAction}">${esc(a.label)}</button>`).join("");
+  gBox.querySelectorAll(".sim-btn").forEach(b => b.addEventListener("click", () => { selectedGuardAction = b.dataset.id; renderComposer(); }));
+  const gRes = document.getElementById("guard-result");
+  if (selectedGuardAction === "del-res") {
+    gRes.className = "guard-result r-409";
+    gRes.innerHTML = `<strong>HTTP 409 · L1 反向引用守卫拦截：</strong>共享物理资源 <code>orca:local-prod@rev.2</code> 仍被项目 A 和项目 B 的多个业务容器及在途 Run 引用，禁止误删！`;
+  } else if (selectedGuardAction === "edit-node") {
+    gRes.className = "guard-result r-ok";
+    gRes.innerHTML = `<strong>绝对隔离更新成功（项目 B 容器 rev.2 → rev.3）：</strong>因为 L2 节点实例归属容器私有，改项目 B <strong>完全零波及项目 A（xieshu-v2）</strong>！且项目 B 自己的在途 Run 继续沿开工冻结的 <code>CompiledExecutionPlan(rev.2)</code> 安全重放。`;
+  } else {
+    gRes.className = "guard-result r-tomb";
+    gRes.innerHTML = `<strong>墓碑安全清理（Tombstone）：</strong>零在途 Run → 写墓碑 → 清理该容器自有的节点配置与总线订阅 → 物理删除容器。不需要跨容器 L2 孤儿清理，也不影响共享 L1 资源池！`;
+  }
+}
+
+function renderRoadmap() {
+  const batches = [
+    { num:1, title:"第一批 · 底座与外围插件", tag:"零 Workflow 风险 · 可与 #203 并行" },
+    { num:2, title:"第二批 · 事件协作总线", tag:"衔接 #203 统一唤醒网关" },
+    { num:3, title:"第三批 · 容器化、卸债与试点", tag:"平台成形 & 转正 ADR-0001" }
+  ];
+  const grid = document.getElementById("batch-grid");
+  grid.innerHTML = batches.map(b => `
+    <div class="batch-col">
+      <div class="batch-head"><strong>${esc(b.title)}</strong><span class="pill">${esc(b.tag)}</span></div>
+      ${SLICES.filter(s => s.batch === b.num).map(s => `
+        <button type="button" class="slice-card" data-id="${s.id}" aria-selected="${s.id === selectedSliceId}">
+          <div class="slice-top"><strong>${esc(s.title)}</strong><span class="pill ${s.riskCls}">${esc(s.risk)}</span></div>
+          <span>前置依赖：${esc(s.blockedBy)}</span>
+          <span>${esc(s.summary)}</span>
+        </button>
+      `).join("")}
+    </div>
+  `).join("");
+  grid.querySelectorAll(".slice-card").forEach(c => c.addEventListener("click", () => { selectedSliceId = c.dataset.id; renderRoadmap(); }));
+  const cur = SLICES.find(s => s.id === selectedSliceId) || SLICES[0];
+  document.getElementById("slice-detail").innerHTML = `
+    <div class="ins-head">
+      <h2><span>切片详情 · ${esc(cur.title)}</span><span class="pill ${cur.riskCls}">${esc(cur.risk)}</span></h2>
+      <span class="tier-desc">前置依赖：<strong>${esc(cur.blockedBy)}</strong></span>
+    </div>
+    <div class="ins-grid">
+      <div class="meta-card m-do"><h3>核心目标与交付范围</h3><p>${esc(cur.summary)}</p></div>
+      <div class="meta-card m-ref"><h3>可机检验收条件（AC）</h3><ul style="padding-left:18px;font-size:12px;display:grid;gap:3px;">${cur.ac.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>
+    </div>
+  `;
+}
+
+document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+switchTab("topo");
+renderTopology();
+renderDshProfiles();
+renderComposer();
+renderRoadmap();
+</script>
+</body>
+</html>
