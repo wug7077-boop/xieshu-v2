@@ -206,16 +206,16 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition, 
   }
 }
 
-function repositoryCodexTrust(target, localConfig, matchesCommand, options) {
+function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   const {definition, trustConfig} = options;
   let filename;
   try {
     const root = codexRepoHookRoot(target);
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
-    const config = root === target && localConfig ? localConfig : readConfig(root, filename).config;
-    if (!validCodexHookFile(config)) return {filename, status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
-    const loaded = hookEntries(config, 'codex', definition);
+    const file = root === target && localFile ? localFile : readConfig(root, filename);
+    if (!validCodexHookFile(file.text ?? '{}')) return {filename, status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
+    const loaded = hookEntries(file.config, 'codex', definition);
     const status = effectiveCodexTrust(codexTrustRecords(loaded, filename, trustConfig));
     if (status === 'disabled') {
       return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
@@ -244,7 +244,7 @@ function readAgent(action, target, agent, options) {
   const row = { event, configPath, installed: false, change: 'none' };
   if (user && agent === 'codex') row.runtimeTrust = {status: 'unknown'};
   const repositoryCodex = !user && agent === 'codex' && runtimeStatePath !== undefined;
-  let localConfig;
+  let localFile;
   const commands = [];
   let matchesCommand = command => commands.includes(command);
   try {
@@ -265,11 +265,11 @@ function readAgent(action, target, agent, options) {
       commands.push(hookCommand(agent, {...options, portable: true}));
     }
     const current = readConfig(configRoot, configPath);
-    localConfig = current.config;
-    const entries = hookEntries(localConfig, agent, definition);
+    localFile = current;
+    const entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
       row.trust = codexTrustRecords(entries, configPath, trustConfig);
-      row.runtimeTrust = validCodexHookFile(localConfig) ? {status: effectiveCodexTrust(row.trust)} :
+      row.runtimeTrust = validCodexHookFile(current.text ?? '{}') ? {status: effectiveCodexTrust(row.trust)} :
         {status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
     }
     row.installed = entries.managed.length > 0;
@@ -305,7 +305,7 @@ function readAgent(action, target, agent, options) {
     Object.assign(row, {status: error instanceof TypeError ? 'conflict' : 'unknown', reason: error.message});
     return {row};
   } finally {
-    if (repositoryCodex) row.runtimeTrust = repositoryCodexTrust(target, localConfig, matchesCommand, options);
+    if (repositoryCodex) row.runtimeTrust = repositoryCodexTrust(target, localFile, matchesCommand, options);
   }
 }
 

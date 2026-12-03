@@ -338,6 +338,7 @@ test('Codex feature switch applies to trusted repository and user Hooks without 
     assert.equal(row.configurationStatus, 'pass');
     assert.equal(row.runtimeStatus, 'disabled', id);
     assert.equal(row.status, 'disabled');
+    assert.notEqual(row.advisory, true, id + ' must affect the project health summary');
   }
   assert.equal(report.planId, enabled.planId);
   assert.equal(await readFile(config, 'utf8'), disabled);
@@ -369,10 +370,16 @@ test('Codex rejects an invalid sibling event for the entire repository or user H
     const original = await readFile(file, 'utf8');
     const config = JSON.parse(original);
     config.hooks.Stop = 'invalid';
-    await writeFile(file, JSON.stringify(config));
-    const report = await f.injection('status');
-    assert.equal(item(report, id).runtimeStatus, 'unknown', id);
-    assert.equal(item(report, other).runtimeStatus, 'trusted', other);
+    const invalidEvent = JSON.stringify(config);
+    config.hooks.Stop = [{hooks: [{type: 'command', command: 'true', timeout: 72147}]}];
+    const invalidTimeout = JSON.stringify(config).replace('"timeout":72147', '"timeout":1e0');
+    for (const text of [invalidEvent, invalidTimeout]) {
+      await writeFile(file, text);
+      const report = await f.injection('status');
+      assert.equal(item(report, id).runtimeStatus, 'unknown', id);
+      assert.notEqual(item(report, id).advisory, true, id + ' file rejection affects project health');
+      assert.equal(item(report, other).runtimeStatus, 'trusted', other);
+    }
     await writeFile(file, original);
   }
 });
@@ -1111,3 +1118,52 @@ test('project doctor and injection status expose the same manifest through the c
     .filter(check => check.blocking !== false && check.status !== 'pass').map(check => check.name), ['Temporal']);
   assert.equal(doctor.code, 1, 'the existing Temporal check is the sole blocker');
 });
+
+for (const status of ['conflict', 'unknown']) {
+  test('用户卸载遇到 ' + status + ' 的 Hook 配置时保留共享启动器', {
+    skip: status === 'unknown' && process.getuid?.() === 0 && 'root 可读取无权限文件',
+  }, async t => {
+    const f = await fixture(t);
+    f.update(store => store.put({...f.registration, state: 'removed'}));
+    await f.injection('apply', {user: true});
+    const file = path.join(f.home, '.codex/hooks.json');
+    const original = await readFile(file, 'utf8');
+    const external = path.join(f.directory, 'user-hooks.json');
+    const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+    const originalLauncher = await readFile(launcher, 'utf8');
+    if (status === 'conflict') {
+      await writeFile(external, original);
+      await rm(file);
+      await symlink(external, file);
+    } else {
+      await chmod(file, 0);
+    }
+
+    const options = {user: true, uninstall: true};
+    const plan = await f.injection('plan', options);
+    assert.equal(item(plan, 'user-clarification-hook-codex').status, status);
+    const launcherStep = item(plan, 'hook-launcher');
+    assert.equal(launcherStep.change, 'skip');
+    assert.ok(launcherStep.skipReason.includes(file));
+    assert.equal(item(plan, 'cli').change, 'remove');
+    const held = await f.injection('apply', {...options, planId: plan.planId});
+    assert.deepEqual(item(held, 'hook-launcher'), launcherStep);
+    assert.ok(!held.results.some(row => row.id === 'hook-launcher'));
+    assert.equal(item(held.readback, 'cli').status, 'missing');
+    assert.equal(await readFile(launcher, 'utf8'), originalLauncher);
+    if (status === 'conflict') {
+      assert.equal(await readFile(file, 'utf8'), original);
+      await rm(file);
+      await writeFile(file, original);
+    } else {
+      await chmod(file, 0o600);
+      assert.equal(await readFile(file, 'utf8'), original);
+    }
+
+    const retry = await f.injection('plan', options);
+    assert.equal(item(retry, 'hook-launcher').change, 'remove');
+    const removed = await f.injection('apply', {...options, planId: retry.planId});
+    assert.equal(removed.results.find(row => row.id === 'hook-launcher')?.status, 'applied');
+    await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+  });
+}

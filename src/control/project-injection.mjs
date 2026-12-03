@@ -148,7 +148,8 @@ function sessionHookHealth(agent, hook, user, hooksEnabled) {
     ...(runtimeStatus !== 'trusted' && {
       repair: hooksEnabled !== true ? '核对生效的 Codex 配置中的 features.hooks 开关' :
         user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
-      ...(user && {advisory: true}), // The shared authorization row already contributes a warning.
+      // Suppress a duplicate warning only when the shared authorization row reports this issue.
+      ...(user && hooksEnabled === true && hook.trust?.some(record => record.status === runtimeStatus) && {advisory: true}),
     }),
   };
 }
@@ -328,10 +329,16 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
   const files = globalFiles(settings, uninstall, sharedReason);
-  const launcher = files.find(({item}) => item.id === 'hook-launcher').item;
-  const hookBlocker = !uninstall && ['unknown', 'conflict'].includes(launcher.status)
-    ? '用户级 Hook 启动器不可用：' + launcher.reason : sharedReason;
+  const launcher = files.find(({item}) => item.id === 'hook-launcher');
+  const hookBlocker = !uninstall && ['unknown', 'conflict'].includes(launcher.item.status)
+    ? '用户级 Hook 启动器不可用：' + launcher.item.reason : sharedReason;
   const hooks = await sessionHookItems({...context, user: true, blocked: hookBlocker});
+  if (launcher.change === 'remove') {
+    const unresolved = hooks.find(({item}) => item.event && ['conflict', 'unknown'].includes(item.status));
+    if (unresolved) {
+      Object.assign(launcher, planned(launcher.item, 'skip', '无法确认此配置已移除对启动器的引用：' + unresolved.item.path));
+    }
+  }
   // Publish the launcher before the commands that call it; uninstall in reverse order.
   items.push(...(uninstall ? [...hooks, ...files] : [...files, ...hooks]));
   const uninstallBlocker = uninstall && items.find(step => step.positionBlocker)?.positionBlocker;
