@@ -559,7 +559,7 @@ function* executableTargets(name, searchPath) {
 
 const systemArgumentUse = new Map([
   ['timeout', 'timeout'],
-  ['cat', 'files'],
+  ['cat', 'cat'], ['head', 'head'],
   // POSIX pathname utilities transform their operands as text, without invoking the named files.
   ['basename', 'data'], ['dirname', 'data'],
   ['true', 'data'], ['false', 'data'], ['echo', 'data'], ['printf', 'data'],
@@ -568,8 +568,9 @@ const systemArgumentUse = new Map([
 function verifiedSystemArgumentUse(name, resolved) {
   if (!resolved) return null;
   const called = path.basename(name);
-  const physical = path.basename(resolved);
-  if (!systemArgumentUse.has(called) && !systemArgumentUse.has(physical)) return null;
+  const image = path.basename(resolved);
+  const utility = image.replace(/^gnu/, '');
+  if (!systemArgumentUse.has(called) && !systemArgumentUse.has(utility)) return null;
   const candidate = statSync(resolved, {bigint: true, throwIfNoEntry: false});
   if (!candidate?.isFile()) return null;
   const installedAs = program => {
@@ -583,6 +584,9 @@ function verifiedSystemArgumentUse(name, resolved) {
     }
     return null;
   };
+  // Ubuntu installs GNU backends such as /usr/bin/true -> gnutrue. Use the
+  // public name only for that exact system target, never a renamed hardlink.
+  const physical = image !== utility && installedAs(utility) === 'exact' ? utility : image;
   const calledMatch = installedAs(called);
   const calledUse = calledMatch ? systemArgumentUse.get(called) : null;
   if (physical === called) return calledUse;
@@ -604,11 +608,14 @@ function fileOperandNeedsLauncher(operand, launcherFile) {
   return resolved === undefined || resolved === launcherFile;
 }
 
-function catNeedsLauncher(operands, launcherFile) {
+function fileReaderNeedsLauncher(program, operands, launcherFile) {
   let options = true;
-  for (const operand of operands) {
+  for (let index = 0; index < operands.length; index++) {
+    const operand = operands[index];
     if (options && operand.startsWith('-') && operand !== '-') {
       if (operand === '--') options = false;
+      // head consumes the next argument as a count, before it opens any files.
+      else if (program === 'head' && ['-n', '-c', '--lines', '--bytes'].includes(operand)) index++;
       continue;
     }
     // POSIX option parsing stops at the first file; '-' reads standard input.
@@ -675,8 +682,8 @@ function invocationNeedsLauncher(words, launcher, searchPath, external) {
       if (referencesLauncher(file, name)) return true;
       const use = verifiedSystemArgumentUse(name, file);
       if (use === 'timeout') inspectChild = true;
-      else if (use === 'files') {
-        if (catNeedsLauncher(words.slice(index + 1), launcherFile)) return true;
+      else if (use === 'cat' || use === 'head') {
+        if (fileReaderNeedsLauncher(use, words.slice(index + 1), launcherFile)) return true;
       } else if (file && !use && words.slice(index + 1).some(word => fileOperandNeedsLauncher(word, launcherFile)) &&
           !textOnlyShellHelper(file)) return true;
     }

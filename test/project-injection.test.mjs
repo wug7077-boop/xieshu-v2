@@ -2230,17 +2230,21 @@ test('共享卸载 CLI 区分叫作 basename 的 cat 与系统 basename', async 
   });
 });
 
-test('共享卸载 CLI 保护 head 按工作目录读取的裸文件名', async t => {
-  await checkBashLauncherUninstall(t, async (f, launcher, dependent) => {
-    const file = path.join(f.home, 'team-hook');
-    if (dependent) await symlink(launcher, file);
-    else await writeFile(file, 'independent\n');
-    const operand = dependent ? 'team-hook' : '"' + file + '"';
-    return {command: '/usr/bin/head ' + operand, searchPath: '/usr/bin:/bin',
-      expected: dependent ? installed => [0, installed.toString('utf8').split('\n').slice(0, 10).join('\n').trim()]
-        : [0, 'independent']};
+for (const [options, lines] of [['', 10], ['-n 1 -- ', 1]]) {
+  test('共享卸载 CLI 保护 head 按工作目录读取的裸文件名 ' + options.trim(), async t => {
+    await checkBashLauncherUninstall(t, async (f, launcher, dependent) => {
+      const file = path.join(f.home, 'team-hook');
+      if (dependent) await symlink(launcher, file);
+      else await writeFile(file, 'first\nsecond\n');
+      const operand = dependent ? 'team-hook' : '"' + file + '"';
+      return {command: '/usr/bin/head ' + options + operand, searchPath: '/usr/bin:/bin',
+        expected: installed => {
+          const content = dependent ? installed.toString('utf8') : 'first\nsecond\n';
+          return [0, content.split('\n').slice(0, lines).join('\n').trim()];
+        }};
+    });
   });
-});
+}
 
 test('共享卸载按 shell 的引号、注释和成对反斜杠解释续行', async t => {
   const f = await fixture(t);
