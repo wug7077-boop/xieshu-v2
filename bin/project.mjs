@@ -69,7 +69,7 @@ const usage = `项目管理
   npm run project -- pretool-guard-hooks status|install|uninstall --user
   npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]
   npm run project -- communication serve [--port 4330]
-  npm run project -- communication submit-draft|bind|show|read|message|ask|decision|answer|close|deliver <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
+  npm run project -- communication submit-draft|bind|show|read|message|ask|decision|answer|close|deliver|re-nudge <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
 
 // 沟通子命令的参数较多，由 communication-cli 自行解析，不扩大通用参数表。
 const communication = process.argv[2] === 'communication';

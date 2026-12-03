@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { investigationWakes } from '../src/control/investigation-wake.mjs';
+import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 
@@ -34,6 +34,7 @@ async function fixture(t, overrides = {}) {
 
 function createTransport(state) {
   return {
+    async senderAvailable() { return true; },
     async locate(repo, session, workspaceIdentity, options) {
       state.locates.push({repo, session, workspaceIdentity, options});
       return {state: state.sessionState, workspaceIdentity, transcript: state.transcript,
@@ -59,7 +60,7 @@ test('a busy bound session is woken once after becoming idle, including concurre
   const {store, filename} = await fixture(t, {scope: {executionMode: 'host-permissions'}});
   const state = transportState('busy');
   const transport = createTransport(state);
-  const controllerA = investigationWakes(store, filename, {transport});
+  const controllerA = wakeGateway(store, filename, {transport});
   const first = await controllerA.poll();
   assert.equal(state.sends.length, 0);
   assert.match(store.investigationDecision(decisionId).wake.reason, /办理/);
@@ -67,7 +68,7 @@ test('a busy bound session is woken once after becoming idle, including concurre
   state.sessionState = 'idle';
   const secondStore = openProjectStore(filename);
   t.after(() => secondStore.close());
-  const controllerB = investigationWakes(secondStore, filename, {transport});
+  const controllerB = wakeGateway(secondStore, filename, {transport});
   await Promise.all([controllerA.poll(), controllerB.poll()]);
   assert.equal(state.sends.length, 1);
   assert.equal(state.sends[0].session, sessionId);
@@ -94,7 +95,7 @@ test('a lost wake receipt is read back with its original request and never resen
   const {store, filename} = await fixture(t);
   const state = transportState('idle');
   state.sendError = true;
-  await investigationWakes(store, filename, {transport: createTransport(state)}).poll();
+  await wakeGateway(store, filename, {transport: createTransport(state)}).poll();
   assert.equal(state.sends.length, 1);
   const saved = store.investigationDecision(decisionId).wake.attempt;
   assert.equal(saved.requestId, 'native-send-request-1');
@@ -104,7 +105,7 @@ test('a lost wake receipt is read back with its original request and never resen
     state.receipts.push({session, mail, attempt, transcript});
     return {messageId: 'msg_wake_1', observed: true};
   };
-  const restarted = investigationWakes(store, filename, {transport: restartedTransport});
+  const restarted = wakeGateway(store, filename, {transport: restartedTransport});
   await restarted.poll();
   assert.equal(state.sends.length, 1);
   assert.equal(state.receipts.length, 1);
@@ -120,18 +121,18 @@ test('changed bindings, inactive repositories, and legacy dispatch intents do no
   const wrongBinding = {...store.investigationDecision(decisionId), threadId: 'other-thread'};
   store.putInvestigationDecision(wrongBinding);
   const state = transportState('idle');
-  await investigationWakes(store, filename, {transport: createTransport(state)}).poll();
+  await wakeGateway(store, filename, {transport: createTransport(state)}).poll();
   assert.equal(state.sends.length, 0);
   assert.match(store.investigationDecision(decisionId).wake.reason, /绑定已变化/);
 
   store.putInvestigationDecision({...wrongBinding, threadId, wake: {...wrongBinding.wake, reason: null}});
   store.put({...store.get(repository), state: 'removed'});
-  await investigationWakes(store, filename, {transport: createTransport(state)}).poll();
+  await wakeGateway(store, filename, {transport: createTransport(state)}).poll();
   assert.equal(state.sends.length, 0);
   assert.equal(state.locates.length, 0);
 
   store.put({...store.get(repository), state: 'active'});
   store.putInvestigationDecision({...store.investigationDecision(decisionId), wake: undefined, intent: {operationKey: 'old-operation'}});
-  await investigationWakes(store, filename, {transport: createTransport(state)}).poll();
+  await wakeGateway(store, filename, {transport: createTransport(state)}).poll();
   assert.equal(state.sends.length, 0);
 });
