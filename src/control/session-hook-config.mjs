@@ -294,8 +294,15 @@ function readAgent(action, target, agent, options) {
     const entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
       row.trust = codexTrustRecords(entries, configPath, trustConfig);
-      row.runtimeTrust = validCodexHookFile(current.contents ?? '{}') ? {status: effectiveCodexTrust(row.trust)} :
-        {status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
+      if (validCodexHookFile(current.contents ?? '{}')) {
+        row.runtimeTrust = {status: effectiveCodexTrust(row.trust)};
+      } else {
+        const reason = 'Hook 文件格式与 Codex 不兼容';
+        row.runtimeTrust = {status: 'unknown', reason};
+        // Shared injection cannot safely rewrite this view or exclude a launcher reference:
+        // JSON.parse can hide entire declarations behind a duplicate field.
+        if (runtimeStatePath !== undefined) throw new TypeError(reason);
+      }
     }
     row.installed = entries.managed.length > 0;
     const handlerDisabled = row.installed && entries.managed[0].enabled === false;
@@ -432,7 +439,7 @@ function invocationRoot(top, cwd) {
 }
 
 export function hasActiveRepoSessionHook(top, agent, definition, {
-  controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition,
+  controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition, codexRegistry,
 }) {
   try {
     const source = agent === 'codex' && codexRepoHookSource(invocationRoot(top, workspaceCwd), env);
@@ -452,8 +459,10 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
       ...(bound ? [hookCommand(agent, options), hookCommand(agent, { ...options, statePath })] : []),
       ...(definition.legacyCommands?.(agent, { portable, controlRoot, statePath, cwd, top, env }) ?? []),
     ];
-    const runnable = handler => handler.type === 'command' && handler.enabled !== false &&
-      (commands.includes(handler.command) || (acceptPreviousRelease && matchesPreviousRelease(handler.command, agent, definition, statePath)));
+    const matchesCommand = source && codexRegistry
+      ? repositoryCodexSupport(top, {definition, controlRoot, ...codexRegistry}).matchesCommand
+      : command => commands.includes(command) || (acceptPreviousRelease && matchesPreviousRelease(command, agent, definition, statePath));
+    const runnable = handler => handler.type === 'command' && handler.enabled !== false && matchesCommand(handler.command);
     if (!source && !acceptPosition) return managed.some(runnable);
     return positions.some(position => runnable(position.handler) &&
       (!source || codexHookTrust(source.config, {filename, event: definition.event, ...position}) === 'trusted') &&

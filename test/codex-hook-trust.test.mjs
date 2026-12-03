@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -306,4 +307,24 @@ test('a command fingerprint preserves exact u64 JSON operands', () => {
     handler.timeout = JSON.rawJSON(token);
     assert.equal(codexHookTrust(config, position), 'unknown', token);
   }
+});
+
+test('Codex normalizes negative zero u64 hook fields to zero before fingerprinting', () => {
+  const filename = '/fixture/.codex/hooks.json';
+  const handler = {type: 'command', command: 'true', timeout: 600,
+    additionalContextLimit: JSON.rawJSON('-0')};
+  const position = {filename, event: 'UserPromptSubmit', group: {}, handler, groupIndex: 0, handlerIndex: 0};
+  const identity = {event_name: 'user_prompt_submit', hooks: [{additionalContextLimit: 0, async: false,
+    command: 'true', timeout: 600, type: 'command'}]};
+  const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  const config = {state: {[`${filename}:user_prompt_submit:0:0`]: {trusted_hash: 'sha256:' + digest}}};
+  assert.equal(codexHookTrust(config, position), 'trusted');
+
+  handler.timeout = JSON.rawJSON('-0');
+  handler.additionalContextLimit = 2500;
+  const timeoutIdentity = {event_name: 'user_prompt_submit', hooks: [{async: false,
+    command: 'true', timeout: 1, type: 'command'}]};
+  const timeoutDigest = createHash('sha256').update(JSON.stringify(timeoutIdentity)).digest('hex');
+  config.state[`${filename}:user_prompt_submit:0:0`].trusted_hash = 'sha256:' + timeoutDigest;
+  assert.equal(codexHookTrust(config, position), 'trusted');
 });

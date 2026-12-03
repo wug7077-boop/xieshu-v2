@@ -229,12 +229,6 @@ export async function runClarificationHook({
 
   const gitFacts = readGitFacts(parsed.workspaceCwd);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
-  if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
-    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
-  })) {
-    const output = {};
-    return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
-  }
   const storePath = gitFacts && repository
     ? resolveReadOnlyStorePath({
       filename,
@@ -243,6 +237,14 @@ export async function runClarificationHook({
       workspaceGitCommonDir: scope === 'directory' ? gitFacts.gitCommonDir : null,
     })
     : null;
+  if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
+    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
+    codexRegistry: storePath && {runtimeStatePath: storePath, usesDefaultRegistry: root =>
+      safeRealpath(defaultClarificationHookRegistry(root, gitFacts.gitCommonDir)) === safeRealpath(storePath)},
+  })) {
+    const output = {};
+    return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
+  }
   const storeFacts = gitFacts && repository
     ? await inspectStoreFacts(storePath, repository, gitFacts, sessionCandidates(parsed.sessionId, env.ORCA_AGENT_SESSION_ID), env)
     : {};

@@ -751,6 +751,11 @@ test('a portable Codex symlink uses the registry of the resolved entry point', a
   const mainHooks = path.join(f.main, '.codex/hooks.json');
   await mkdir(path.dirname(config));
   await writeFile(config, `[projects."${f.main}"]\ntrust_level = "trusted"\n` + await codexPromptApproval(mainHooks));
+  const userHook = () => runClarificationHook({agent: 'codex', scope: 'user', cwd: f.target,
+    filename: f.filename, env: f.env, stdinText: JSON.stringify({
+      cwd: f.target, hook_event_name: 'UserPromptSubmit', prompt: '核对登记库',
+    })});
+  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
   const drifted = item(await f.injection('plan'), 'clarification-hook-codex');
   assert.equal(drifted.status, 'drifted');
   assert.equal(drifted.runtimeStatus, 'unknown');
@@ -760,6 +765,7 @@ test('a portable Codex symlink uses the registry of the resolved entry point', a
   const fallback = item(await f.injection('status'), 'clarification-hook-codex');
   assert.equal(fallback.status, 'pass');
   assert.equal(fallback.runtimeStatus, 'trusted');
+  assert.equal((await userHook()).decision.reason, 'active-repository-hook');
 });
 
 test('a Codex positional disable remains visible after its command changes', async t => {
@@ -1275,3 +1281,36 @@ for (const status of ['conflict', 'unknown']) {
     await assert.rejects(readFile(launcher), {code: 'ENOENT'});
   });
 }
+
+test('共享卸载遇到重复的 Codex 声明字段时保留原文和启动器', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  const options = {user: true, uninstall: true};
+  await f.injection('apply', {user: true});
+  const file = path.join(f.home, '.codex/hooks.json');
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const originalLauncher = await readFile(launcher);
+  const {hooks} = JSON.parse(await readFile(file, 'utf8'));
+  for (const values of [[hooks, {}], [{}, hooks]]) {
+    const invalid = '{"hooks":' + JSON.stringify(values[0]) + ',"hooks":' + JSON.stringify(values[1]) + '}';
+    await writeFile(file, invalid);
+    const plan = await f.injection('plan', options);
+    assert.equal(item(plan, 'hook-launcher').change, 'skip');
+    assert.ok(item(plan, 'hook-launcher').skipReason.includes(file));
+    assert.equal(item(plan, 'user-clarification-hook-codex').change, 'skip');
+    await f.injection('apply', {...options, planId: plan.planId});
+    assert.equal(await readFile(file, 'utf8'), invalid);
+    assert.deepEqual(await readFile(launcher), originalLauncher);
+    assert.equal(item(await f.injection('status', {user: true}), 'cli').status, 'missing');
+    await f.injection('apply', {user: true});
+    assert.equal(await readFile(file, 'utf8'), invalid);
+  }
+
+  const thirdPartyOnly = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command: 'true'}]}]}});
+  await writeFile(file, thirdPartyOnly);
+  const retry = await f.injection('plan', options);
+  assert.equal(item(retry, 'hook-launcher').change, 'remove');
+  await f.injection('apply', {...options, planId: retry.planId});
+  assert.equal(await readFile(file, 'utf8'), thirdPartyOnly);
+  await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+});

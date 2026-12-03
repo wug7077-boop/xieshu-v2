@@ -217,7 +217,7 @@ export function codexHookState(config, {filename, event, groupIndex, handlerInde
 // from a rounded Number, and serialize the original u64 as a JSON number, not a string.
 function unsignedCount(value) {
   if (Number.isSafeInteger(value) && value >= 0) return value;
-  if (!JSON.isRawJSON(value) || !/^(?:0|[1-9]\d{0,19})$/.test(value.rawJSON)) return null;
+  if (!JSON.isRawJSON(value) || !/^(?:-0|0|[1-9]\d{0,19})$/.test(value.rawJSON)) return null;
   const count = BigInt(value.rawJSON);
   if (count > (1n << 64n) - 1n) return null;
   return count <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(count) : value;
