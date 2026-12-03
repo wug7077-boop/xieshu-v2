@@ -40,6 +40,9 @@ function consumed(store, row) {
     return !decision || decision.intent || decision.delivery || investigationHold(store, decision);
   }
   if (thread.mergedDelivery && row.kind !== 'delivery.changed') return true;
+  // Reading past a report does not acknowledge its receipt. worker.received
+  // settles the report's item in the event transaction.
+  if (row.kind === 'worker.reported') return false;
   // The session can ack the answer before the sender records its receipt.
   // Keep reconciling the original attempt so later reply work sees that delivery.
   if (row.kind === 'input.resolved' && row.status === 'uncertain') return false;
@@ -235,11 +238,37 @@ export function wakeGateway(store, filename, {
   // Re-read after every await. Multiple service processes can inspect a row, only the
   // transaction which fixed the attempt may issue a native send.
   function activeRows(threadId) {
-    return store.pendingWakeOutbox(threadId).filter(row => {
-      if (!consumed(store, row)) return true;
+    const active = [];
+    for (const row of store.pendingWakeOutbox(threadId)) {
+      if (!consumed(store, row)) {
+        active.push(row);
+        continue;
+      }
       save({...row, status: 'settled', reason: 'consumed'});
-      return false;
-    });
+      // A read answer relinquishes coverage. Let its continuation inherit the
+      // receipt and original deadline through the same path as a late submit.
+      if (!row.coveredContinuations || !row.deliveredAt ||
+          store.communicationThread(threadId)?.readSequence < row.sequence) continue;
+      for (const key of row.coveredContinuations) {
+        const covered = store.wakeOutbox(threadId, key);
+        if (covered?.status !== 'superseded' || !covered.coveredBy?.includes(row.operationKey)) continue;
+        const {coveredBy, ...continuation} = covered;
+        const pendingItemIds = (covered.pendingItemIds ?? covered.itemIds)
+          .filter(id => id.startsWith('reply:') && row.itemIds.includes(id));
+        const pending = {...continuation, status: 'deferred', pendingItemIds};
+        if (consumed(store, pending)) continue;
+        if (coveredBy.length > 1) {
+          // Other notices still own their items. Replace just this notice in
+          // the aggregate, so a later ack/claim can advance independently.
+          pending.operationKey = randomUUID();
+          pending.itemIds = pendingItemIds;
+          save({...covered, coveredBy: coveredBy.map(owner => owner === row.operationKey ? pending.operationKey : owner)});
+        }
+        save(pending);
+        active.push(pending);
+      }
+    }
+    return active;
   }
 
   function finish(threadId, batchKey, receipt) {
@@ -312,6 +341,14 @@ export function wakeGateway(store, filename, {
         if (row.kind !== 're-nudge' && pendingIds.length && !uncovered.length) {
           const coveredBy = unique(pendingIds.map(id => coverage.get(id)));
           save({...row, status: 'superseded', reason: '待办已由既有通知覆盖', coveredBy});
+          if (row.kind === 'continuation') {
+            for (const key of coveredBy) {
+              const notice = store.wakeOutbox(threadId, key);
+              if (notice.kind === 'input.resolved' && pendingIds.some(id => id.startsWith('reply:') && notice.itemIds.includes(id))) {
+                save({...notice, coveredContinuations: unique([...(notice.coveredContinuations ?? []), row.operationKey])});
+              }
+            }
+          }
         } else if (row.kind === 'continuation' && uncovered.length && uncovered.every(id => acknowledged.has(id))) {
           // Ack consumed the answer notice, but the late continuation still owns
           // its claim deadline. Reuse the delivery time without sending again.
