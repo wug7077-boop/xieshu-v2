@@ -153,11 +153,11 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   const common = !user && await git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const registryFile = 'xieshu-v2/projects/registry.sqlite';
   const usesPortableRegistry = common && path.join(common, registryFile) === settings.filename;
-  const controlCommon = usesPortableRegistry && await git(settings.controlRoot,
+  const controlCommon = !user && await git(settings.controlRoot,
     ['rev-parse', '--path-format=absolute', '--git-common-dir']).catch(() => null);
   const controlRegistry = controlCommon && path.join(controlCommon, registryFile);
-  const boundUsesDefaultRegistry = usesPortableRegistry &&
-    (!controlRegistry || controlRegistry === settings.filename || !existsSync(controlRegistry));
+  const boundUsesDefaultRegistry = controlRegistry && existsSync(controlRegistry)
+    ? controlRegistry === settings.filename : usesPortableRegistry;
   const results = [];
   const options = {
     user, homeDir: settings.home, controlRoot: settings.controlRoot,

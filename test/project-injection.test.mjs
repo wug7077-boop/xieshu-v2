@@ -421,6 +421,12 @@ test('an implicit Codex binding is healthy only if the control checkout uses the
     assert.equal(result.runtimeStatus, runtimeStatus);
     assert.equal(result.runtimePath, mainHooks);
   }
+
+  const externalStore = openProjectStore(externalRegistry);
+  try { externalStore.put(f.registration); } finally { externalStore.close(); }
+  const controlDefault = item(await f.injection('status', {root: external, filename: externalRegistry}), 'clarification-hook-codex');
+  assert.equal(controlDefault.status, 'pass');
+  assert.equal(controlDefault.runtimeStatus, 'trusted');
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {
