@@ -118,9 +118,9 @@ export function inspectStopGuardBinding(tree, repository) {
   }
 }
 
-function registryPath(location, filename) {
+export function stopHookRegistry({controlRoot, workspaceGitCommonDir, env, filename = env?.XIESHU_PROJECT_STATE}) {
   if (filename) return path.isAbsolute(filename) ? filename : null;
-  return defaultStopHookRegistry(controlRoot, location.commonDir);
+  return defaultStopHookRegistry(controlRoot, workspaceGitCommonDir);
 }
 
 export function defaultStopHookRegistry(root, workspaceGitCommonDir) {
@@ -133,7 +133,7 @@ export function defaultStopHookRegistry(root, workspaceGitCommonDir) {
 export function usesDefaultStopRegistry(cwd, statePath) {
   try {
     const commonDir = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
-    return registryPath({commonDir}) === statePath;
+    return defaultStopHookRegistry(controlRoot, commonDir) === statePath;
   } catch {
     return false;
   }
@@ -230,7 +230,7 @@ export async function runStopGuardHook({
 
     const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
     if (!repository || binding.repository && binding.repository.toLowerCase() !== repository) return allow;
-    const registry = registryPath(location, filename);
+    const registry = stopHookRegistry({controlRoot, workspaceGitCommonDir: location.commonDir, filename});
     if (!registry || !existsSync(registry) || !hasRegisteredProject(registry, repository) ||
         !await isFlowPluginEnabled('agent-stop-guard', { filename: registry, repository })) return allow;
 

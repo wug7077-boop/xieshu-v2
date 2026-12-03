@@ -8,7 +8,7 @@ import { FLOW_PLUGIN_CATALOG } from './flow-plugins.mjs';
 import { readLocalDocumentGovernance } from './document-governance.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from './global-trigger.mjs';
 import { clarificationHookRegistry, manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
-import { defaultStopHookRegistry, manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
+import { manageStopGuardHooks, planStopGuardHooks, stopHookRegistry } from './stop-guard-hook.mjs';
 import { managePretoolGuardHooks, planPretoolGuardHooks } from './pretool-guard-hook.mjs';
 import { manageCommunicationHooks, planCommunicationHooks } from './communication-hook.mjs';
 import { codexHooksEnabled, codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
@@ -23,9 +23,8 @@ const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop
 const injectionPlugins = FLOW_PLUGIN_CATALOG.filter(entry => pluginIds.includes(entry.id));
 const gitHooksPlugin = FLOW_PLUGIN_CATALOG.find(entry => entry.id === 'project-git-hooks');
 const hookTypes = [
-  {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks,
-    implicitRegistry: (controlRoot, workspaceGitCommonDir, env) => clarificationHookRegistry({controlRoot, workspaceGitCommonDir, env})},
-  {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks, implicitRegistry: defaultStopHookRegistry},
+  {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks, implicitRegistry: clarificationHookRegistry},
+  {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks, implicitRegistry: stopHookRegistry},
 ];
 const communicationHooks = {id: 'communication-hook', plan: planCommunicationHooks, apply: manageCommunicationHooks};
 const pretoolHooks = {id: 'pretool-hook', plan: planPretoolGuardHooks, apply: managePretoolGuardHooks};
@@ -181,7 +180,9 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   const records = [];
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
     const options = {...commonOptions, usesDefaultRegistry: root => {
-      try { return matchesRegistry(type.implicitRegistry(root, common, settings.env), registry); } catch { return false; }
+      try {
+        return matchesRegistry(type.implicitRegistry({controlRoot: root, workspaceGitCommonDir: common, env: settings.env}), registry);
+      } catch { return false; }
     }};
     const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];

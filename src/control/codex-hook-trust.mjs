@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
@@ -108,6 +108,17 @@ function hookStates(hooks = {}) {
 // Ask the installed client from the same checkout, without starting a session or letting
 // the diagnostic write to the real config, workspace, or Codex helper directories.
 const projectedSettings = new Set(['features', 'hooks', 'projects', 'model']);
+// System defaults, managed configuration and requirements all participate in
+// Codex startup. Let the client resolve their precedence and validity.
+function hasSystemConfig() {
+  try {
+    const entries = readdirSync('/etc/codex');
+    return ['config.toml', 'managed_config.toml', 'requirements.toml'].some(file => entries.includes(file));
+  } catch (error) {
+    return error.code !== 'ENOENT';
+  }
+}
+
 function nativeHooksFeature(configPath, workspace, home, env) {
   const searchPath = (env.PATH ?? '').split(path.delimiter).filter(directory =>
     path.isAbsolute(directory) && !directory.split(path.sep).includes('node_modules') &&
@@ -160,14 +171,13 @@ export function readCodexHookTrust(configPath, {home = homedir(), env = process.
   const projects = projectSettings(config.projects);
   const state = hookStates(config.hooks);
   if (!state || !projects) return null;
-  // 0.172 rejects the removed user-level profile selector during bootstrap.
-  const userNeedsNative = Object.keys(config).some(key => !projectedSettings.has(key));
+  const needsNative = hasSystemConfig() || Object.keys(config).some(key => !projectedSettings.has(key));
   const hookFeature = (project = {}, workspace) => {
     // Only the two boolean Hook switches are locally projected. Other feature
     // settings can have positional forms and constraints across multiple fields.
     const features = isTable(config.features) && isTable(project.features)
       ? {...config.features, ...project.features} : project.features ?? config.features ?? {};
-    if (userNeedsNative || Object.keys(project).some(key => !projectedSettings.has(key)) ||
+    if (needsNative || Object.keys(project).some(key => !projectedSettings.has(key)) ||
         (isTable(features) && Object.keys(features).some(key => key !== 'hooks' && key !== 'codex_hooks'))) {
       return nativeHooksFeature(configPath, workspace, home, env);
     }
@@ -176,6 +186,7 @@ export function readCodexHookTrust(configPath, {home = homedir(), env = process.
     if (!isTable(features) || Object.values(features).some(value => typeof value !== 'boolean')) return null;
     return features.hooks ?? features.codex_hooks ?? true;
   };
+  // 0.172 rejects the removed user-level profile selector during bootstrap.
   if (config.profile !== undefined || !validCodexHookEvents(config.hooks ?? {})) {
     return {state, projects, hookFeature: null};
   }

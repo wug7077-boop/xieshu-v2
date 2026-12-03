@@ -31,6 +31,8 @@ function setupRepoFixture(t, repository = 'acme/demo') {
   const repoDir = path.join(temp, 'repo');
   mkdirSync(repoDir);
   git(repoDir, 'init', '-b', 'main');
+  // 只读断言会快照整个 .git；避免夹具提交后后台维护进程异步改动它。
+  git(repoDir, 'config', 'maintenance.auto', 'false');
   git(repoDir, 'config', 'user.name', 'Hook Test');
   git(repoDir, 'config', 'user.email', 'hook@example.invalid');
   git(repoDir, 'remote', 'add', 'origin', `https://github.com/${repository}.git`);

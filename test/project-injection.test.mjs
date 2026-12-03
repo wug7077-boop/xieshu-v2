@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -706,6 +706,50 @@ test('Codex health requires a usable executable and the correct custom registry'
   assert.equal(missingExecutable.status, 'drifted');
   assert.equal(missingExecutable.runtimeStatus, 'unknown');
   assert.equal(missingExecutable.runtimePath, mainHooks);
+});
+
+test('portable Codex Stop health follows the registry used by the running linked-worktree hook', async t => {
+  const f = await fixture(t, {linkedSource: true});
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  // Run the installed command from the linked checkout so its default registry is isolated too.
+  await cp(path.join(root, 'src'), path.join(f.target, 'src'), {recursive: true});
+  for (const name of ['packages', 'node_modules']) await symlink(path.join(root, name), path.join(f.target, name));
+  for (const directory of [f.main, f.target]) {
+    await cp(path.join(root, 'bin/stop-guard-hook.mjs'), path.join(directory, 'bin/stop-guard-hook.mjs'));
+    await manageStopGuardHooks('install', directory, {agents: ['codex'], env: f.env});
+  }
+  const mainFile = path.join(f.main, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  await mkdir(path.dirname(config));
+  await writeFile(config, `[projects.${JSON.stringify(f.main)}]\ntrust_level = "trusted"\n` +
+    await codexPromptApproval(mainFile, 0, 'Stop'));
+  const {command} = JSON.parse(await readFile(mainFile, 'utf8')).hooks.Stop[0].hooks[0];
+  const claims = await openWriterClaims(f.main);
+  const claim = {repository, gitDir: (await f.git(f.target, 'rev-parse', '--absolute-git-dir')).trim(),
+    workspaceIdentity: f.tree.identity.key, workflowId: taskId, sliceId: 'delivery',
+    operationId: 'portable-stop-fixture', scopeDigest: 'a'.repeat(64)};
+  try {
+    claims.acquire(claim);
+    claims.beginLaunch(claim);
+    claims.confirmLaunch(claim, 'stop-session');
+  } finally {
+    claims.close();
+  }
+
+  const defaultFile = path.join(f.main, '.git/xieshu-v2/projects/registry.sqlite');
+  const other = openProjectStore(defaultFile);
+  other.close();
+  const payload = JSON.stringify({cwd: f.target, session_id: 'stop-session', last_assistant_message: 'done'});
+  for (const selected of [f.filename, defaultFile, undefined, 'relative.sqlite', path.join(f.directory, 'missing.sqlite')]) {
+    const env = {...f.env};
+    if (selected !== undefined) env.XIESHU_PROJECT_STATE = selected;
+    const output = execFileSync('/bin/sh', ['-c', command], {cwd: f.target, env, input: payload, encoding: 'utf8'});
+    const active = selected === f.filename;
+    assert.equal(JSON.parse(output).decision === 'block', active, String(selected));
+    const row = item(await f.injection('status', {env}), 'stop-hook-codex');
+    assert.deepEqual([row.status, row.runtimeStatus, row.runtimePath],
+      [active ? 'pass' : 'drifted', active ? 'trusted' : 'unknown', mainFile], String(selected));
+  }
 });
 
 test('an implicit Codex binding is healthy only if the control checkout uses the same default registry', async t => {
@@ -1594,6 +1638,38 @@ test('共享卸载区分启动器别名、变量目录和已知独立的同名�
   assert.equal((await launcherStep()).change, 'remove');
   await setCommand('exec "' + other + '" || xieshu-hook custom');
   assert.equal((await launcherStep()).change, 'skip');
+});
+
+test('共享卸载保留第三方通过异名绝对路径软链引用的启动器', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const options = {user: true, uninstall: true};
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const alias = path.join(f.directory, 'team-hook');
+  const secondAlias = path.join(f.directory, 'team hook');
+  const toml = path.join(f.home, '.codex/config.toml');
+  const original = await readFile(launcher);
+  await symlink(launcher, alias);
+  await symlink(alias, secondAlias);
+  const commandConfig = command => '[[hooks.Stop]]\nhooks = [{ type = "command", command = ' + JSON.stringify(command) + ' }]\n';
+  for (const command of ['exec "' + secondAlias + '" clarification --agent codex',
+    'hook="' + secondAlias + '"; exec "$hook"', 'exec ' + alias]) {
+    await writeFile(toml, commandConfig(command));
+    const plan = await f.injection('plan', options);
+    assert.equal(item(plan, 'hook-launcher').change, 'skip');
+    assert.ok(item(plan, 'hook-launcher').skipReason.includes(toml));
+  }
+  const plan = await f.injection('plan', options);
+  const before = await readFile(toml);
+  const result = await f.injection('apply', {...options, planId: plan.planId});
+  assert.equal(item(result.readback, 'cli').status, 'missing');
+  assert.deepEqual(await readFile(secondAlias), original);
+  assert.deepEqual(await readFile(toml), before);
+  await rm(alias);
+  await writeFile(alias, '#!/bin/sh\nexit 0\n', {mode: 0o755});
+  const retry = await f.injection('plan', options);
+  assert.equal(item(retry, 'hook-launcher').change, 'remove');
 });
 
 for (const operator of [':-', '-']) {

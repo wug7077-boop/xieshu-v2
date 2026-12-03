@@ -153,6 +153,48 @@ test('additional settings use the installed client in the requested directory wi
   assert.equal(codexHooksEnabled(config, workspace), null);
 });
 
+test('system Codex settings participate even when the user and project only have simple Hook settings', t => {
+  try {
+    execFileSync('/usr/bin/bwrap', ['--unshare-net', '--ro-bind', '/', '/', '--', '/bin/true'], {stdio: 'ignore'});
+  } catch {
+    return t.skip('read-only Linux namespaces unavailable');
+  }
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-system-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const system = path.join(root, 'system');
+  const workspace = path.join(root, 'repo');
+  mkdirSync(system);
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  writeFileSync(path.join(root, 'config.toml'), `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`);
+  const module = new URL('../src/control/codex-hook-trust.mjs', import.meta.url).href;
+  const probe = `
+    import {readCodexHookTrust, codexHooksEnabled} from ${JSON.stringify(module)};
+    const [home, cwd] = process.argv.slice(1);
+    const config = readCodexHookTrust(home + '/config.toml', {home, env: {PATH: home}});
+    console.log(JSON.stringify([codexHooksEnabled(config), codexHooksEnabled(config, cwd)]));
+  `;
+  const inspect = () => JSON.parse(execFileSync('/usr/bin/bwrap', ['--ro-bind', '/', '/',
+    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/etc', '--ro-bind', system, '/etc/codex',
+    '--', process.execPath, '--input-type=module', '-e', probe, root, workspace], {encoding: 'utf8'}));
+  assert.deepEqual(inspect(), [true, true]);
+  // No Codex binary is on the diagnostic PATH yet. All three sources must
+  // invalidate the local default, including when their contents cannot load.
+  for (const file of ['config.toml', 'requirements.toml', 'managed_config.toml']) {
+    const filename = path.join(system, file);
+    writeFileSync(filename, '[features]\nhooks=false\n');
+    assert.deepEqual(inspect(), [null, null], file);
+    rmSync(filename);
+  }
+  writeFileSync(path.join(system, 'config.toml'), '[features]\nhooks=false\n');
+  writeFileSync(path.join(root, 'codex'), [
+    '#!/bin/sh',
+    'test "$*" = "features list" && test -r /etc/codex/config.toml || exit 1',
+    'if [ "$PWD" = / ]; then echo "hooks stable false"; else echo "hooks stable true"; fi',
+    '',
+  ].join('\n'), {mode: 0o755});
+  assert.deepEqual(inspect(), [false, true]);
+});
+
 test('Codex merges feature keys before resolving the codex_hooks alias', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-features-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));

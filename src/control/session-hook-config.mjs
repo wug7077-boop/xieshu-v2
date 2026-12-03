@@ -4,6 +4,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspectCodexHookFile, validCodexHookFile } from './codex-hook-file.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
@@ -52,7 +53,7 @@ function readConfig(target, filename, agent, preserveNumbers = false) {
   for (const [index, part] of parts.entries()) {
     checked = path.join(checked, part);
     const entry = lstatSync(checked, { throwIfNoEntry: false });
-    if (!entry) return { config: {}, mode: 0o600, text: null };
+    if (!entry) return { config: {}, mode: 0o600 };
     if (index < parts.length - 1 ? !entry.isDirectory() : !entry.isFile() || entry.nlink !== 1) {
       throw new TypeError('Hook 配置路径包含软链或其他文件类型：' + checked);
     }
@@ -75,7 +76,7 @@ function readConfig(target, filename, agent, preserveNumbers = false) {
   if (JSON.isRawJSON(config) || (!isObject(config) && !(agent === 'codex' && Array.isArray(config)))) {
     throw new TypeError('Hook 配置文件根元素须为 JSON 对象');
   }
-  return { config, mode: statSync(filename).mode & 0o777, text, contents };
+  return { config, mode: statSync(filename).mode & 0o777, contents };
 }
 
 function hookEntries(config, agent, definition) {
@@ -263,20 +264,23 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
 }
 
 // A literal launcher name can be assigned to a variable or used with a computed directory.
-// Only discount a simple invocation of a different executable at a known absolute path.
 // In ${parameter:-word} or ${parameter-word}, the operator can directly precede the name.
 const launcherName = /(?:\$\{(?:\w+|[@*#?$!-]):?-|(?<![\w.-]))xieshu-hook(?![\w.-])/;
-const absoluteLauncherCommand = /^\s*(?:exec\s+)?(["']?)(\/(?:[\w.+-]+\/)*xieshu-hook)\1(?=$|\s)/;
+// Absolute shell words can refer to the launcher through a differently named symlink.
+const absoluteShellWord = /(^|[\s=;&|()<>])(?:'(\/[^']*)'|"(\/[^"$`\\]*)"|(\/[^\s"'$`\\;&|()<>]+))(?=$|[\s;&|()<>])/g;
 
 function mayUseLauncher(command, launcher) {
-  if (!launcherName.test(command)) return false;
-  const fixed = absoluteLauncherCommand.exec(command);
-  if (!fixed || launcherName.test(command.slice(fixed[0].length))) return true;
-  try {
-    return realpathSync(fixed[2]) === realpathSync(launcher);
-  } catch {
-    return true;
-  }
+  let refersToLauncher = false;
+  const unresolved = command.replace(absoluteShellWord, (word, separator, singleQuoted, doubleQuoted, bare) => {
+    try {
+      const target = realpathSync(singleQuoted ?? doubleQuoted ?? bare);
+      if (target === realpathSync(launcher)) refersToLauncher = true;
+      return separator;
+    } catch {
+      return word;
+    }
+  });
+  return refersToLauncher || launcherName.test(unresolved);
 }
 
 function countLauncherReferences(value, launcher) {
@@ -340,16 +344,16 @@ function readAgent(action, target, agent, options) {
     const current = readConfig(configRoot, configPath, agent);
     localFile = current;
     const entries = hookEntries(current.config, agent, definition);
-    if (user && agent === 'codex' && trustConfig !== undefined) {
-      row.trust = codexTrustRecords(entries, configPath, trustConfig);
+    if (agent === 'codex') {
       const {compatible, validDeclarations, lossless} = inspectCodexHookFile(current.contents ?? '{}');
       const formatReason = 'Hook 文件格式与 Codex 不兼容';
-      row.runtimeTrust = compatible ? {status: effectiveCodexTrust(row.trust)} : {status: 'unknown', reason: formatReason};
-      if (runtimeStatePath !== undefined) {
-        // Preserve duplicate fields and undecodable bytes instead of serializing a lossy view.
-        if (!lossless) throw new TypeError('Codex 配置原文无法无损改写');
-        if (action === 'uninstall' && !validDeclarations) throw new TypeError(formatReason);
+      if (user) {
+        row.trust = codexTrustRecords(entries, configPath, trustConfig);
+        row.runtimeTrust = compatible ? {status: effectiveCodexTrust(row.trust)} : {status: 'unknown', reason: formatReason};
       }
+      // Every writer uses this parsed copy. Duplicate fields or invalid UTF-8 would be lost.
+      if (!lossless) throw new TypeError('Codex 配置原文无法无损改写');
+      if (action === 'uninstall' && !validDeclarations) throw new TypeError(formatReason);
     }
     if (user && action === 'uninstall' && runtimeStatePath !== undefined) {
       const launcher = hookLauncherPath(options.homeDir);
@@ -398,7 +402,7 @@ function readAgent(action, target, agent, options) {
 function applyAgent({ row, current, configRoot, next }, agent, definition) {
   const filename = row.configPath;
   const source = readConfig(configRoot, filename, agent, true);
-  if (source.text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
+  if (!isDeepStrictEqual(source.contents, current.contents)) throw new Error('Hook 配置已被修改，请刷新后重试');
   if (!Object.keys(next).length) {
     rmSync(filename);
     return;
@@ -410,7 +414,7 @@ function applyAgent({ row, current, configRoot, next }, agent, definition) {
     const updated = nextConfig(hookEntries(source.config, agent, definition), definition, replacement);
     writeFileSync(temporary, JSON.stringify(updated, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     chmodSync(temporary, current.mode);
-    if (readConfig(configRoot, filename, agent).text !== current.text) throw new Error('Hook 配置已被修改，请刷新后重试');
+    if (!isDeepStrictEqual(readConfig(configRoot, filename, agent).contents, current.contents)) throw new Error('Hook 配置已被修改，请刷新后重试');
     renameSync(temporary, filename);
   } finally {
     rmSync(temporary, { force: true });
