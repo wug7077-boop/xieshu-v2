@@ -364,7 +364,8 @@ function doubleQuotedPath(value) {
 
 // Only look up executable words, including simple assignments used as commands.
 // Quoted arguments and shell separators are consumed without running the declaration.
-const shellTokens = /#[^\n]*|[;&|()\n]+|(?:\\[\s\S]|\$\{[^{}]*\}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^\s;&|()'"\\])+/g;
+// Only space and tab delimit words. An unquoted newline separates commands.
+const shellTokens = /#[^\n]*|[;&|()\n]+|(?:\\[\s\S]|\$\{[^{}]*\}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^ \t\n;&|()'"\\])+/g;
 const unquoteWord = word => word.replace(/^(['"])([\s\S]*)\1$/, '$2');
 
 const shellParameter = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:-|-)([\s\S]*))?\})$/;
@@ -415,8 +416,8 @@ const shellControlWords = new Set('! { } if then elif else fi for in while until
 const commandInterpreters = new Set(['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh', 'env']);
 // Some builtins can reassign variables or run further commands, e.g. eval or trap.
 const simpleBuiltins = new Set(': [ cd echo exit false printf pwd return test true'.split(' '));
-const shellBuiltins = new Set((': . [ alias bg break cd continue echo eval exit export false fg getopts hash jobs printf pwd ' +
-  'read readonly return set shift test times trap true type ulimit umask unalias unset wait').split(' '));
+const shellBuiltins = new Set((': . [ alias bg break builtin cd command continue declare echo enable eval exit export false fg getopts hash jobs local printf pwd ' +
+  'read readonly return set shift test times trap true type typeset ulimit umask unalias unset wait').split(' '));
 
 // A PATH assignment is one scalar shell word. Evaluate adjacent quoted/bare
 // literals and ordinary variable references only when every part is understood.
@@ -607,7 +608,39 @@ function mergeShellAssignments(earlier, later, env) {
   return merged;
 }
 
-function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
+// Bash maintains these as arrays, counters, process state, or values with special
+// setters. In particular, writing BASH_CMDS can change the program a name invokes.
+const specialPrintfTargets = new Set(('_ BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS ' +
+  'BASH_COMMAND BASH_COMPAT BASH_LINENO BASH_MONOSECONDS BASH_REMATCH BASH_SOURCE BASH_SUBSHELL BASH_VERSINFO ' +
+  'BASH_XTRACEFD COPROC DIRSTACK EPOCHREALTIME EPOCHSECONDS EUID EXECIGNORE FUNCNAME GROUPS HISTCMD LINENO ' +
+  'OPTIND PIPESTATUS PPID RANDOM SECONDS SHELLOPTS SRANDOM UID').split(' '));
+
+// A Bash printf format can itself write a variable with %n. Recognize plain
+// output formats and one scalar assignment; leave other side effects unresolved.
+function printfEffect(args) {
+  let index = 0;
+  let name;
+  if (args[index] === '-v') {
+    name = args[++index];
+    if (typeof name !== 'string' || !/^[A-Za-z_]\w*$/.test(name) ||
+        specialPrintfTargets.has(name)) return null;
+    index++;
+  }
+  if (args[index] === '--') index++;
+  else if (args[index]?.startsWith('-')) return null;
+  const format = args[index];
+  if (format === undefined) return name === undefined ? {} : null;
+  if (typeof format !== 'string') return null;
+  if (name === undefined) {
+    const conversions = /%%|%[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*)?)?[bdiouxXeEfFgGaAcqsQ]/g;
+    return format.replace(conversions, '').includes('%') ? null : {};
+  }
+  const values = args.slice(index + 1);
+  if (format !== '%s' || values.includes(null)) return null;
+  return {name, value: values.join('')};
+}
+
+function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true, printfWrites = true) {
   // Hooks can start in another cwd. The injector's PWD/OLDPWD cannot identify it.
   let persistent = new Map([['PWD', null], ['OLDPWD', null]]);
   let assigned = new Map(persistent);
@@ -618,6 +651,8 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
   let colonInitializer = false;
   let commandBuiltin = false;
   let checkTemporaryPrefix = false;
+  let checkIgnoredPrintf = false;
+  let printfArgs;
   let invocation;
   let invocationPath;
   // The final separator also checks the last invocation.
@@ -627,6 +662,15 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
       const and = /^&&\n*$/.test(word);
       if (!and && !/^[;\n]+$/.test(word)) return true;
       if (invocation && invocationNeedsLauncher(invocation, launcher, invocationPath, external)) return true;
+      if (printfArgs) {
+        const effect = printfEffect(printfArgs);
+        if (!effect) return true;
+        if (printfWrites && effect.name !== undefined) {
+          persistent = new Map(persistent).set(effect.name, effect.value);
+          // Shells without -v still run the next semicolon-separated command.
+          checkIgnoredPrintf = true;
+        }
+      }
       if (commandPosition) persistent = assigned;
       if (and) {
         conditionalExits = conditionalExits ? mergeShellAssignments(conditionalExits, persistent, env) : persistent;
@@ -641,6 +685,7 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
       colonInitializer = false;
       commandBuiltin = false;
       invocation = undefined;
+      printfArgs = undefined;
       continue;
     }
     if (word.startsWith('#')) continue;
@@ -661,6 +706,12 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
         const fields = commandFields(word, persistent, env);
         if (!fields) return true;
         for (const field of fields) invocation.push(field);
+      } else if (printfArgs) {
+        // Brace and tilde expansion can change both values and argument count.
+        const expanded = !singleQuotedWord.test(word) && !doubleQuotedWord.test(word) &&
+          (word.startsWith('~') || (word.includes('{') && !shellParameter.test(word)));
+        const fields = expanded ? null : commandFields(word, persistent, env);
+        printfArgs.push(...(fields ?? [null]));
       }
       continue;
     }
@@ -681,6 +732,7 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
     if (!name || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
+      if (name === 'printf') printfArgs = fields.slice(1);
       if (name === ':') {
         colonInitializer = isDeepStrictEqual(assigned, persistent);
         // dash retains a special builtin's prefix, except when invoked through
@@ -705,7 +757,8 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
     }
     commandPosition = false;
   }
-  return checkTemporaryPrefix && usesPathLauncher(command, launcher, env, false);
+  return (checkTemporaryPrefix && usesPathLauncher(command, launcher, env, false, printfWrites)) ||
+    (checkIgnoredPrintf && usesPathLauncher(command, launcher, env, persistSpecialPrefix, false));
 }
 
 // Strip simple redirections only after checking that their literal absolute file
@@ -713,7 +766,7 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true) {
 function withoutIndependentRedirects(command, launcher) {
   if (!/[<>]/.test(command)) return command;
   const quotedOrRedirect = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[<>]+/g;
-  const targetWord = /[ \t]*('(?:[^']*)'|"(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^\s;&|()<>'"\\])+)(?=$|[\s;&|()<>])/y;
+  const targetWord = /[ \t]*('(?:[^']*)'|"(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^ \t\n;&|()<>'"\\])+)(?=$|[ \t\n;&|()<>])/y;
   let result = '';
   let copied = 0;
   for (const token of command.matchAll(shellTokens)) {
