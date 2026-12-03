@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexHookTrust, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
+import { codexHookTrust, codexHooksEnabled, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 
 test('Codex TOML diagnostics read the selected user config without changing it', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-trust-'));
@@ -39,6 +39,35 @@ enabled = false
     assert.equal(inspect(), expected);
     assert.equal(readFileSync(configPath, 'utf8'), toml);
   }
+});
+
+test('Codex 0.172 reads the hooks feature from the user and trusted invoking checkout', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-layers-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  const global = path.join(root, 'config.toml');
+  const local = path.join(workspace, '.codex/config.toml');
+  const enabled = () => codexHooksEnabled(readCodexHookTrust(global), workspace);
+  const trusted = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`;
+  assert.equal(enabled(), true);
+  writeFileSync(global, '[features]\nhooks=false\n');
+  writeFileSync(local, '[features]\nhooks=true\n');
+  assert.equal(enabled(), false);
+  writeFileSync(global, trusted + '[features]\nhooks=false\n');
+  assert.equal(enabled(), true);
+  assert.equal(codexHooksEnabled(readCodexHookTrust(global)), false);
+  writeFileSync(global, trusted + '[features]\nhooks=true\n');
+  writeFileSync(local, '[features]\nhooks=false\n');
+  assert.equal(enabled(), false);
+  writeFileSync(local, '[features]\nhooks="false"\n');
+  assert.equal(enabled(), null);
+  writeFileSync(local, '[features]\n');
+  assert.equal(enabled(), true);
+  writeFileSync(global, 'profile="test"\n' + trusted + '[profiles.test.features]\nhooks=true\n');
+  assert.equal(enabled(), null);
+  writeFileSync(global, '[features]\nhooks="true"\n');
+  assert.equal(enabled(), null);
 });
 
 test('observed Codex 0.172.0 command fingerprints match exactly one handler and event', () => {

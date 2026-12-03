@@ -308,9 +308,73 @@ test('Codex health uses the main checkout definition when the registered source 
   }
 
   await writeFile(mainHooks, JSON.stringify({...main, disableAllHooks: true}));
-  const disabled = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(disabled.runtimeStatus, 'disabled');
-  assert.equal(disabled.runtimePath, mainHooks);
+  const invalidRoot = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(invalidRoot.runtimeStatus, 'unknown');
+  assert.equal(invalidRoot.runtimePath, mainHooks);
+});
+
+test('Codex feature switch applies to trusted repository and user Hooks without changing the plan', async t => {
+  const f = await fixture(t, {linkedSource: true});
+  for (const root of [f.main, f.target]) {
+    await manageClarificationHooks('install', root, {statePath: f.filename, env: f.env});
+  }
+  await f.injection('apply', {user: true});
+  const repoFile = path.join(f.main, '.codex/hooks.json');
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  const workspaces = [f.main, f.target].map(root => `[projects."${root}"]\ntrust_level = "trusted"\n`).join('');
+  const approvals = workspaces
+    + await codexPromptApproval(repoFile) + await codexPromptApproval(userFile);
+  await writeFile(config, approvals);
+  const enabled = await f.injection('plan');
+  const ids = ['clarification-hook-codex', 'user-clarification-hook-codex'];
+  for (const id of ids) assert.equal(item(enabled, id).runtimeStatus, 'trusted');
+
+  const disabled = '[features]\nhooks = false\n' + approvals;
+  await writeFile(config, disabled);
+  const report = await f.injection('plan');
+  for (const id of ids) {
+    const row = item(report, id);
+    assert.equal(row.configurationStatus, 'pass');
+    assert.equal(row.runtimeStatus, 'disabled', id);
+    assert.equal(row.status, 'disabled');
+  }
+  assert.equal(report.planId, enabled.planId);
+  assert.equal(await readFile(config, 'utf8'), disabled);
+
+  const override = '[features]\nhooks = true\n';
+  await writeFile(path.join(f.main, '.codex/config.toml'), override);
+  const mainOnly = await f.injection('plan');
+  for (const id of ids) assert.equal(item(mainOnly, id).runtimeStatus, 'disabled', id);
+  await writeFile(path.join(f.target, '.codex/config.toml'), override);
+  const linked = await f.injection('plan');
+  for (const id of ids) assert.equal(item(linked, id).runtimeStatus, 'trusted', id);
+  assert.equal(linked.planId, enabled.planId);
+  const user = await f.injection('status', {user: true});
+  assert.equal(item(user, 'user-clarification-hook-codex').runtimeStatus, 'disabled');
+});
+
+test('Codex rejects an invalid sibling event for the entire repository or user Hook file', async t => {
+  const f = await fixture(t);
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await f.injection('apply', {user: true});
+  const repoFile = path.join(f.main, '.codex/hooks.json');
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const approvals = `[projects."${f.main}"]\ntrust_level = "trusted"\n`
+    + await codexPromptApproval(repoFile) + await codexPromptApproval(userFile);
+  await writeFile(path.join(f.home, '.codex/config.toml'), approvals);
+  const repoId = 'clarification-hook-codex';
+  const userId = 'user-' + repoId;
+  for (const [file, id, other] of [[repoFile, repoId, userId], [userFile, userId, repoId]]) {
+    const original = await readFile(file, 'utf8');
+    const config = JSON.parse(original);
+    config.hooks.Stop = 'invalid';
+    await writeFile(file, JSON.stringify(config));
+    const report = await f.injection('status');
+    assert.equal(item(report, id).runtimeStatus, 'unknown', id);
+    assert.equal(item(report, other).runtimeStatus, 'trusted', other);
+    await writeFile(file, original);
+  }
 });
 
 test('Codex health and user Hook fallback agree on the default registry across installation modes', async t => {
@@ -452,13 +516,19 @@ test('a standalone release does not report an implicit Codex Stop binding as usa
   assert.equal(result.runtimePath, mainHooks);
 });
 
-test('a deliberately disabled Codex handler remains disabled in a writable installation plan', async t => {
+test('a JSON-disabled Codex handler keeps its position while TOML controls its runtime state', async t => {
   const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
   const scripts = path.join(f.target, 'bin');
   await mkdir(scripts);
   await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
   await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
   await manageClarificationHooks('install', f.target, {env: f.env});
+  await f.injection('apply', {user: true});
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const mainFile = path.join(f.main, '.codex/hooks.json');
+  const trustFile = path.join(f.home, '.codex/config.toml');
+  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
+  await writeFile(trustFile, workspace + await codexPromptApproval(mainFile) + await codexPromptApproval(userFile));
   for (const cwd of [f.main, f.target]) {
     const file = path.join(cwd, '.codex/hooks.json');
     const config = JSON.parse(await readFile(file, 'utf8'));
@@ -477,7 +547,7 @@ test('a deliberately disabled Codex handler remains disabled in a writable insta
     const result = item(await f.injection('plan'), 'clarification-hook-codex');
     assert.equal(result.status, 'disabled');
     assert.equal(result.configurationStatus, 'disabled');
-    assert.equal(result.runtimeStatus, 'disabled');
+    assert.equal(result.runtimeStatus, stale ? 'unknown' : 'trusted');
     assert.equal(result.change, 'skip');
   }
 
@@ -487,21 +557,33 @@ test('a deliberately disabled Codex handler remains disabled in a writable insta
     config.hooks.UserPromptSubmit.push(config.hooks.UserPromptSubmit[0]);
     await writeFile(file, JSON.stringify(config));
   }
-  const duplicates = item(await f.injection('plan'), 'clarification-hook-codex');
+  const duplicatesReport = await f.injection('plan');
+  const duplicates = item(duplicatesReport, 'clarification-hook-codex');
   assert.equal(duplicates.configurationStatus, 'drifted');
-  assert.equal(duplicates.runtimeStatus, 'disabled');
+  assert.equal(duplicates.runtimeStatus, 'unknown');
   assert.equal(duplicates.change, 'skip');
 
-  await f.injection('apply', {user: true});
-  const userFile = path.join(f.home, '.codex/hooks.json');
+  const disabledPositions = [0, 1].map(index =>
+    `[hooks.state."${mainFile}:${promptEventKey}:${index}:0"]\nenabled = false\n`).join('');
+  await writeFile(trustFile, workspace + disabledPositions + await codexPromptApproval(userFile));
+  const inactive = await f.injection('plan');
+  assert.equal(item(inactive, 'clarification-hook-codex').runtimeStatus, 'disabled');
+  assert.equal(inactive.planId, duplicatesReport.planId);
+
   const userConfig = JSON.parse(await readFile(userFile, 'utf8'));
   const handler = userConfig.hooks.UserPromptSubmit[0].hooks[0];
-  handler.command += ' # previous release';
   handler.enabled = false;
   await writeFile(userFile, JSON.stringify(userConfig));
   const user = item(await f.injection('plan', {user: true}), 'user-clarification-hook-codex');
   assert.equal(user.status, 'disabled');
+  assert.equal(user.configurationStatus, 'disabled');
+  assert.equal(user.runtimeStatus, 'trusted');
   assert.equal(user.change, 'skip');
+  handler.command += ' # previous release';
+  await writeFile(userFile, JSON.stringify(userConfig));
+  const modified = item(await f.injection('plan', {user: true}), 'user-clarification-hook-codex');
+  assert.equal(modified.runtimeStatus, 'modified');
+  assert.equal(modified.change, 'skip');
 });
 
 test('an explicitly installed Codex binding accepts a registry path alias for the same file', async t => {

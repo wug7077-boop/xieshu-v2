@@ -43,6 +43,32 @@ export function codexRepoHookSource(top, env) {
   return codexWorkspaceTrust(config, top, root) === 'trusted' ? {root, config} : null;
 }
 
+function hookFeature(config, fallback) {
+  const features = config.features;
+  if (features === undefined) return fallback;
+  if (!isTable(features) || features instanceof Date) return null;
+  const flag = features.hooks;
+  if (flag === undefined) return fallback;
+  return typeof flag === 'boolean' ? flag : null;
+}
+
+/** Effective hooks feature for a default Codex invocation in this checkout. */
+export function codexHooksEnabled(config, workspace) {
+  const userSetting = config?.hooksEnabled ?? null;
+  if (userSetting === null || !workspace) return userSetting;
+  try {
+    const root = codexRepoHookRoot(workspace);
+    if (!root || codexWorkspaceTrust(config, workspace, root) !== 'trusted') return userSetting;
+    // In a linked worktree, this config layer comes from the invoking checkout even
+    // though the repository's hooks.json declarations come from the main checkout.
+    const filename = path.join(workspace, '.codex/config.toml');
+    if (!statSync(filename).isFile()) return null;
+    return hookFeature(parse(readFileSync(filename, 'utf8')), userSetting);
+  } catch (error) {
+    return error.code === 'ENOENT' ? userSetting : null;
+  }
+}
+
 /** Only inspect the user's Codex state; expose neither unrelated configuration nor parser excerpts. */
 export function readCodexHookTrust(configPath) {
   try {
@@ -51,9 +77,12 @@ export function readCodexHookTrust(configPath) {
     const { hooks = {}, projects = {} } = config;
     const { state = {} } = hooks;
     if (![hooks, state, projects].every(isTable)) return null;
-    return { state, projects };
+    // 0.172 rejects the removed user-level profile selector during bootstrap.
+    // Named profiles now require an explicit --profile argument at launch.
+    const hooksEnabled = config.profile === undefined ? hookFeature(config, true) : null;
+    return { state, projects, hooksEnabled };
   } catch (error) {
-    return error.code === 'ENOENT' ? { state: {}, projects: {} } : null;
+    return error.code === 'ENOENT' ? { state: {}, projects: {}, hooksEnabled: true } : null;
   }
 }
 

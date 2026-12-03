@@ -11,7 +11,7 @@ import { defaultClarificationHookRegistry, manageClarificationHooks, planClarifi
 import { defaultStopHookRegistry, manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
 import { managePretoolGuardHooks, planPretoolGuardHooks } from './pretool-guard-hook.mjs';
 import { manageCommunicationHooks, planCommunicationHooks } from './communication-hook.mjs';
-import { codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
+import { codexHooksEnabled, codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
 import { projectHealth } from './project-health.mjs';
 import { gitReader, projectGitHooks } from './project-git-hooks.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
@@ -115,7 +115,7 @@ function codexTrustItem(records, configPath) {
     reason, {path: configPath, repair, records}), 'skip', '授权由 Codex 用户办理');
 }
 
-function sessionHookHealth(agent, hook, user) {
+function sessionHookHealth(agent, hook, user, hooksEnabled) {
   const configurationStatus = hook.status;
   if (agent !== 'codex') {
     if (configurationStatus !== 'pass') return;
@@ -127,18 +127,27 @@ function sessionHookHealth(agent, hook, user) {
   }
 
   const trust = hook.runtimeTrust;
-  const runtimeStatus = trust?.status ?? 'unknown';
+  let runtimeStatus = trust?.status ?? 'unknown';
+  let runtimeReason = trust?.reason;
+  if (hooksEnabled === false) {
+    runtimeStatus = 'disabled';
+    runtimeReason = '已关闭会话 Hook 功能';
+  } else if (hooksEnabled === null) {
+    runtimeStatus = 'unknown';
+    runtimeReason = '会话 Hook 功能开关未核实';
+  }
   const health = {
     configurationStatus, runtimeStatus,
     ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
   };
   if (configurationStatus !== 'pass') return trust ? health : undefined;
-  const trustReason = trust?.reason ?? codexTrustDescription[runtimeStatus];
+  const trustReason = runtimeReason ?? codexTrustDescription[runtimeStatus];
   return {
     ...health, status: codexTrustStatus[runtimeStatus],
     reason: '协枢 Hook 已配置，Codex ' + trustReason,
     ...(runtimeStatus !== 'trusted' && {
-      repair: user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
+      repair: hooksEnabled !== true ? '核对生效的 Codex 配置中的 features.hooks 开关' :
+        user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
       ...(user && {advisory: true}), // The shared authorization row already contributes a warning.
     }),
   };
@@ -200,7 +209,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
         };
         results.push({
           ...planned(item, change, reason ?? hook.reason, apply),
-          positionBlocker, health: sessionHookHealth(agent, hook, user),
+          positionBlocker, health: sessionHookHealth(agent, hook, user, codexTrust.enabled),
         });
       }
     }
@@ -312,7 +321,8 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
       await writerBlocker(repository, source.directory, readWriters);
   }
   const trustPath = codexTrustConfigPath(settings.home, settings.env);
-  const codexTrust = {path: trustPath, config: readCodexHookTrust(trustPath)};
+  const config = readCodexHookTrust(trustPath);
+  const codexTrust = {path: trustPath, config, enabled: codexHooksEnabled(config, source?.directory)};
   const context = {store, run, uninstall, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));

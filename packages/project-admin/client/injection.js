@@ -166,7 +166,8 @@ export function injectionPanel({ request, add, badge, onChange }) {
       if (item.repair && item.status !== 'pass') add(description, 'p', '处理建议 · ' + item.repair);
       const detail = hookRuntimeDetail(item);
       if (detail) add(description, 'p', 'Codex 运行时 · ' + detail, 'check-meta');
-      const status = item.configurationStatus === 'pass' ? hookStatuses[item.runtimeStatus] : null;
+      const status = item.configurationStatus === 'disabled' ? ['配置停用', 'neutral'] :
+        item.configurationStatus === 'pass' ? hookStatuses[item.runtimeStatus] : null;
       badge(add(row, 'span'), status ?? statuses[item.status] ?? statuses.unknown);
     }
   }
