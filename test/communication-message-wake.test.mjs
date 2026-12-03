@@ -15,6 +15,7 @@ import { grantAccess, machineCredential } from '../src/control/communication-acc
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { issueContinuationOrca } from '../src/agents/issue-continuation-orca.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
+import { settleWakeItems } from '../src/control/wake-outbox.mjs';
 import { communicationService, continuationCommunicationFacts } from '../src/control/communication.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -201,9 +202,9 @@ for (const initialStatus of ['delivered', 'uncertain']) {
   });
 }
 
-test('an acknowledged answer covers its late replies continuation and still permits an explicit re-nudge', async t => {
+async function checkReplyDeadline(t, submitBeforeAck) {
   const {store, file, threadId, service, gateway, mails, advance} = await timedWakes(t);
-  const intakeRunId = 'ack-before-submit';
+  const intakeRunId = 'answer-run';
   const intake = threadId + '-intake';
   store.putOperation(repository, {id: intake, workflowId: intake, type: 'issueTaskIntake', state: 'reserved', runId: intakeRunId});
   store.putCommunicationThread({...store.communicationThread(threadId), continuation: {intakeRunId, workspaceIdentity}});
@@ -220,27 +221,99 @@ test('an acknowledged answer covers its late replies continuation and still perm
   await gateway.poll();
   assert.equal(mails.length, 1);
   assert.match(mails[0].body, new RegExp(' ack .* --sequence ' + answer.sequence));
+  const itemIds = ['reply:' + requestId];
+  const wake = {intakeRunId, operationKey: 'late-reply', itemIds, claimTimeoutMs: 1000};
+  async function submitReply() {
+    const plan = {steps: [], replies: true};
+    const facts = continuationCommunicationFacts(store, store.communicationThread(threadId),
+      {sessionId: session, startSequence: 0, openRequestIds: []}, plan);
+    const readyIds = continuationItems(plan, facts).filter(item => item.ready).map(item => item.id);
+    assert.deepEqual(readyIds, itemIds);
+    await controller.submit({...wake, itemIds: readyIds});
+  }
+  if (submitBeforeAck) {
+    await submitReply();
+    await gateway.poll();
+    assert.equal(mails.length, 1);
+  }
+  advance(900);
   await communicationCommand(['ack', repository, '--issue', '12', '--sequence', String(answer.sequence)], {env});
   await gateway.poll();
   assert.equal(store.wakeOutbox(threadId, 'event-' + answer.eventId).status, 'settled');
-
-  const plan = {steps: [], replies: true};
-  const facts = continuationCommunicationFacts(store, store.communicationThread(threadId),
-    {sessionId: session, startSequence: 0, openRequestIds: []}, plan);
-  const itemIds = continuationItems(plan, facts).filter(item => item.ready).map(item => item.id);
-  assert.deepEqual(itemIds, ['reply:' + requestId]);
-  const wake = {intakeRunId, operationKey: 'late-reply', itemIds, claimTimeoutMs: 1000};
-  await controller.submit(wake);
+  if (!submitBeforeAck) await submitReply();
   await gateway.poll();
   assert.equal(mails.length, 1);
   assert.equal((await controller.submit(wake)).messageId, 'msg_1');
-  advance(1000);
+  advance(99);
+  await gateway.poll();
+  assert.deepEqual(service.view(threadId).events.filter(event => event.type === 'claim-overdue'), []);
+  advance(1);
   await gateway.poll();
   assert.equal((await controller.submit(wake)).status, 'claim-overdue');
-  gateway.renudge(threadId, {operationKey: 'retry-late-reply', wakeKey: wake.operationKey});
+  assert.equal(mails.length, 1);
+  const alerts = service.view(threadId).events.filter(event => event.type === 'claim-overdue');
+  assert.deepEqual(alerts.map(event => event.alert.itemIds), [itemIds]);
+  const operatorEnv = {XIESHU_COMMUNICATION_HOME: path.dirname(file)};
+  operatorEnv.XIESHU_OPERATOR_CREDENTIAL = grantAccess(store, {role: 'operator', api: server.url, env: operatorEnv, repository}).file;
+  const retry = await communicationCommand(['re-nudge', repository, '--issue', '12', '--wake-key', alerts[0].alert.wakeKey,
+    '--operation-key', 'retry-late-reply'], {env: operatorEnv});
+  assert.deepEqual(retry.itemIds, itemIds);
   await gateway.poll();
   assert.equal(mails.length, 2);
   assert.ok(mails[1].body.includes(itemIds[0]));
+}
+
+test('an acknowledged answer covers its late replies continuation and still permits an explicit re-nudge',
+  t => checkReplyDeadline(t, false));
+
+test('a replies continuation polled before ack retains the original delivery deadline',
+  t => checkReplyDeadline(t, true));
+
+async function coveredReplyAndChild(t) {
+  const f = await timedWakes(t);
+  const intakeRunId = 'mixed-run';
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId), continuation: {intakeRunId, workspaceIdentity}});
+  const question = f.service.request(f.threadId, {operationKey: 'ask', kind: 'clarification', question: '范围？'}, agent);
+  const requestId = question.request.requestId;
+  const answer = f.service.answer(f.threadId, requestId, {operationKey: 'answer', answer: {text: '已确认'}}, user);
+  const replyId = 'reply:' + requestId;
+  const childId = 'child:b';
+  f.gateway.submit(f.threadId, {intakeRunId, operationKey: 'child', itemIds: [childId]});
+  await f.gateway.poll();
+  const wake = {intakeRunId, operationKey: 'mixed', itemIds: [replyId, childId], claimTimeoutMs: 1000};
+  f.gateway.submit(f.threadId, wake);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 1);
+  settleWakeItems(f.store, f.threadId, [childId]);
+  return {f, answer, replyId, childId};
+}
+
+test('a covered reply still expires independently after its sibling child is claimed', async t => {
+  const {f, answer, replyId, childId} = await coveredReplyAndChild(t);
+  f.service.confirmRead(f.threadId, answer.sequence, agent);
+  await f.gateway.poll();
+  f.advance(1000);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 1);
+  assert.deepEqual(f.alerts().map(event => event.alert.itemIds), [[replyId]]);
+  const retry = f.gateway.renudge(f.threadId, {operationKey: 'retry-mixed', wakeKey: f.alerts()[0].alert.wakeKey});
+  assert.deepEqual(retry.itemIds, [replyId]);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 2);
+  assert.ok(f.mails[1].body.includes(replyId));
+  assert.ok(!f.mails[1].body.includes(childId));
+});
+
+test('replying to a covered answer before ack keeps its deadline from reopening', async t => {
+  const {f, answer} = await coveredReplyAndChild(t);
+  f.service.message(f.threadId, {operationKey: 'reply', replyTo: answer.sequence, text: '已处理'}, agent);
+  f.service.confirmRead(f.threadId, answer.sequence, agent);
+  f.advance(300_000);
+  await f.gateway.poll();
+  assert.equal(f.gateway.get(f.threadId, 'event-' + answer.eventId).status, 'settled');
+  assert.deepEqual(f.store.pendingWakeOutbox(f.threadId), []);
+  assert.deepEqual(f.alerts(), []);
+  assert.equal(f.mails.length, 1);
 });
 
 test('an ack during answer delivery preserves the original attempt for receipt reconciliation', async t => {
@@ -418,6 +491,63 @@ async function timedWakes(t) {
   return {...f, mails, gateway, advance(ms) { clock += ms; },
     note(key) { return f.service.message(f.threadId, {operationKey: key, text: key}, user); },
     alerts() { return f.service.view(f.threadId).events.filter(event => event.type === 'claim-overdue'); }};
+}
+
+async function agentCommand(t, f) {
+  const server = await listenCommunication(f.service, {wakeGateway: f.gateway, port: 0});
+  t.after(() => server.close());
+  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(f.file), ORCA_AGENT_SESSION_ID: session};
+  grantAccess(f.store, {role: 'agent', api: server.url, env, repository, issue: 12, threadId: f.threadId, session});
+  return (action, ...args) => communicationCommand([action, repository, '--issue', '12', ...args], {env});
+}
+
+function appendNotice(f, type, payload) {
+  const event = {threadId: f.threadId, eventId: type, operationKey: type, type, actor: {role: 'control'},
+    sequence: f.store.communicationLastSequence(f.threadId) + 1, ...payload};
+  f.store.appendCommunicationEvent(event);
+  return event;
+}
+
+test('ack of a newer batched message leaves the worker report overdue until receive-report', async t => {
+  const f = await timedWakes(t);
+  const command = await agentCommand(t, f);
+  const report = appendNotice(f, 'worker.reported', {report: {delegationId: 'worker', state: 'done'}});
+  const note = f.note('after-report');
+  const status = event => f.gateway.get(f.threadId, 'event-' + event.eventId).status;
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 1);
+  assert.ok(f.mails[0].body.includes('worker-report:' + report.sequence));
+  assert.match(f.mails[0].body, new RegExp(' ack .* --sequence ' + note.sequence));
+  await command('ack', '--sequence', String(note.sequence));
+  await f.gateway.poll();
+  assert.equal(status(note), 'settled');
+  assert.equal(status(report), 'delivered');
+  f.advance(300_000);
+  await f.gateway.poll();
+  assert.deepEqual(f.alerts().map(event => event.alert.itemIds), [['worker-report:' + report.sequence]]);
+  await command('receive-report', '--sequence', String(report.sequence), '--text', '已核收报告');
+  assert.equal(status(report), 'settled');
+});
+
+for (const [type, payload] of [
+  ['review.reported', {review: {delegationId: 'reviewer', sha: 'a'.repeat(40)}}],
+  ['delivery.changed', {delivery: {phase: 'checking-ci'}}],
+]) {
+  test('an explicit reply consumes ' + type + ' without an ack', async t => {
+    const f = await timedWakes(t);
+    const command = await agentCommand(t, f);
+    const notice = appendNotice(f, type, payload);
+    const status = () => f.gateway.get(f.threadId, 'event-' + notice.eventId).status;
+    await f.gateway.poll();
+    await command('message', '--operation-key', 'unscoped', '--text', '进展更新');
+    assert.equal(status(), 'delivered');
+    await command('message', '--operation-key', 'reply', '--reply-to', String(notice.sequence), '--text', '已处理');
+    assert.equal(status(), 'settled');
+    assert.equal(f.store.communicationThread(f.threadId).readSequence, 0);
+    f.advance(300_000);
+    await f.gateway.poll();
+    assert.deepEqual(f.alerts(), []);
+  });
 }
 
 test('acknowledging the first overdue message leaves its batch alert and CLI retry available for the second', async t => {
