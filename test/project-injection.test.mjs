@@ -1772,6 +1772,55 @@ test('共享卸载按内核的逐段路径解析识别软链后的父目录', as
   }
 });
 
+test('共享卸载按 shell 的工作目录与 AND 列表中的可能路径核对启动器', async t => {
+  const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+  for (const operator of [':-', '-']) {
+    const scenarios = [
+      ['PWD after cd', ({b, target}) => 'cd "' + b + '"; PATH="$PWD/tools"; /usr/bin/timeout 3 ' + target, 'B', 'skip'],
+      ['OLDPWD after cd', ({b, target}) => 'cd "' + b + '"; PATH="$OLDPWD/tools"; /usr/bin/timeout 3 ' + target, 'A', 'skip'],
+      ['conditional relative PATH and launcher', ({b, target}) => 'cd "' + b + '" && PATH=./tools /usr/bin/timeout 3 ' + target, 'B', 'skip'],
+      ['conditional relative PATH and absolute independent program', ({b, target}) =>
+        'cd "' + b + '" && PATH=./tools /usr/bin/timeout 3 ' + target, 'B', 'remove'],
+      ['skipped conditional assignment before a subsequent command', ({a, b, target}) =>
+        'PATH="' + a + '/tools"; false && PATH="' + b + '/tools"; /usr/bin/timeout 3 ' + target, 'A', 'skip'],
+    ];
+    for (const [name, statement, targetDirectory, change] of scenarios) await t.test(name + ' ' + operator, async t => {
+      const f = await fixture(t);
+      f.update(store => store.put({...f.registration, state: 'removed'}));
+      const a = path.join(f.directory, 'A');
+      const b = path.join(f.directory, 'B');
+      for (const directory of [a, b]) await mkdir(path.join(directory, 'tools'), {recursive: true});
+      const env = {...f.env, PWD: a, OLDPWD: b, XIESHU_PROJECT_STATE: f.filename};
+      const cli = async (...args) => JSON.parse((await exec(process.execPath, [project, 'injection', ...args], {cwd: a, env})).stdout);
+      await cli('apply', '--user');
+      const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+      const bytes = await readFile(launcher);
+      await symlink(launcher, path.join(f.directory, targetDirectory, 'tools/team-hook'));
+      const target = '"${TEAM_HOOK' + operator + (change === 'skip' ? 'team-hook' : '/usr/bin/true') + '}"';
+      const command = statement({a, b, target}) + ' clarification --agent claude';
+      const config = path.join(f.home, '.claude/settings.json');
+      const raw = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}});
+      await writeFile(config, raw);
+      const invoke = () => {
+        const result = spawnSync('/bin/sh', ['-c', command], {cwd: a, env, input: '', encoding: 'utf8'});
+        return [result.status, result.stdout.trim()];
+      };
+      const expected = [0, change === 'skip' ? '{}' : ''];
+      assert.deepEqual(invoke(), expected);
+      const plan = await cli('plan', '--user', '--uninstall');
+      const step = item(plan, 'hook-launcher');
+      const result = await cli('apply', '--user', '--uninstall', '--plan-id', plan.planId);
+      assert.equal(item(result.readback, 'cli').status, 'missing');
+      assert.equal(await readFile(config, 'utf8'), raw);
+      assert.deepEqual({change: step.change, invokedAfter: invoke()}, {change, invokedAfter: expected});
+      if (change === 'skip') {
+        assert.ok(step.skipReason.includes(config));
+        assert.deepEqual(await readFile(launcher), bytes);
+      } else await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+    });
+  }
+});
+
 test('共享卸载区分 shell 未引号参数的字段拆分与完整引号路径', async t => {
   const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
   const scenarios = [
@@ -1891,6 +1940,41 @@ test('共享卸载核对 timeout 的物理程序、选项和子命令参数', as
   }
 });
 
+test('共享卸载区分文件访问、路径文本与重定向目标', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const alias = path.join(f.directory, 'team-hook');
+  await symlink(launcher, alias);
+  const operand = '"' + alias + '"';
+  const file = path.join(f.home, '.claude/settings.json');
+  const options = {user: true, uninstall: true};
+  const shell = command => execFileSync('/bin/sh', ['-c', command], {
+    cwd: f.home, env: {...f.env, INPUT_FILE: alias}, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+  });
+  const settings = command => JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}});
+  for (const [command, expected] of [
+    ['test -x ' + operand, 'skip'], ['[ -e ' + operand + ' ]', 'skip'], ['/bin/cat ' + operand + ' >/dev/null', 'skip'],
+    [operand + ' clarification --agent claude >/dev/null', 'skip'], [operand + '>/dev/null clarification --agent claude', 'skip'],
+    ['/usr/bin/true < ' + operand, 'skip'], ['/usr/bin/true < "$INPUT_FILE"', 'skip'],
+    ['/usr/bin/basename ' + operand + ' >/dev/null', 'remove'], ['/usr/bin/true >/dev/null', 'remove'],
+    ['/usr/bin/true>/dev/null', 'remove'], ['/usr/bin/dirname ' + operand + ' 2>> "/dev/null"', 'remove'],
+    ['[ -e /dev/null ]', 'remove'], ['test sample = sample', 'remove'],
+  ]) {
+    await writeFile(file, settings(command));
+    shell(command);
+    assert.equal(item(await f.injection('plan', options), 'hook-launcher').change, expected, command);
+  }
+  const final = '/usr/bin/basename ' + operand + ' >/dev/null';
+  await writeFile(file, settings(final));
+  const plan = await f.injection('plan', options);
+  await f.injection('apply', {...options, planId: plan.planId});
+  await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+  assert.equal(await readFile(file, 'utf8'), settings(final));
+  assert.equal(shell(final), '');
+});
+
 for (const operator of ['', ':-', '-']) {
   test('共享卸载 CLI 识别系统 timeout 的时长和执行目标 ' + (operator || '直接调用'), async t => {
     const f = await fixture(t);
@@ -1928,6 +2012,61 @@ for (const operator of ['', ':-', '-']) {
 }
 
 for (const operator of [':-', '-']) {
+  for (const utility of ['basename', 'dirname']) {
+    test('共享卸载 CLI 区分软链的执行与数据参数 ' + utility + ' ' + operator, async t => {
+      const f = await fixture(t);
+      f.update(store => store.put({...f.registration, state: 'removed'}));
+      const env = {...f.env, XIESHU_PROJECT_STATE: f.filename};
+      const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+      const cli = async (...args) => JSON.parse((await exec(process.execPath, [project, 'injection', ...args], {
+        cwd: f.home, env,
+      })).stdout);
+      await cli('apply', '--user');
+      const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+      const installed = await readFile(launcher);
+      const tools = path.join(f.directory, 'tools');
+      const alias = path.join(tools, 'team-hook');
+      const wrapper = path.join(tools, utility);
+      await symlink(launcher, alias);
+      await writeFile(wrapper, '#!/bin/sh\nexec "$1" clarification --agent claude\n', {mode: 0o755});
+      const config = path.join(f.home, '.claude/settings.json');
+      const run = script => execFileSync('/bin/sh', ['-c', script], {
+        cwd: f.home, env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+      }).trim();
+      const set = script => writeFile(config, JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command: script}]}]}}));
+      const command = program => 'cd "' + f.directory + '"; PATH=./tools; /usr/bin/timeout 3 "${TEAM_HOOK' +
+        operator + program + '}" "' + alias + '"';
+      const pure = command('/usr/bin/' + utility);
+      const data = utility === 'basename' ? 'team-hook' : tools;
+      const execute = '"' + alias + '" clarification --agent claude';
+      for (const [script, output] of [[execute, '{}'], [command(wrapper), '{}'],
+        [pure + '; ' + execute, data + '\n{}']]) {
+        await set(script);
+        assert.equal(run(script), output);
+        const plan = await cli('plan', '--user', '--uninstall');
+        assert.equal(item(plan, 'hook-launcher').change, 'skip', script);
+        assert.ok(item(plan, 'hook-launcher').skipReason.includes(config));
+      }
+      // A redirect is interpreted by the shell, even when the executable only prints text.
+      await set(pure + ' < "' + alias + '"');
+      const hold = await cli('plan', '--user', '--uninstall');
+      assert.equal(item(hold, 'hook-launcher').change, 'skip');
+      const held = await cli('apply', '--user', '--uninstall', '--plan-id', hold.planId);
+      assert.equal(item(held.readback, 'cli').status, 'missing');
+      assert.deepEqual(await readFile(launcher), installed);
+
+      await set(pure);
+      const before = await readFile(config);
+      assert.equal(run(pure), data);
+      const safe = await cli('plan', '--user', '--uninstall');
+      assert.equal(item(safe, 'hook-launcher').change, 'remove');
+      await cli('apply', '--user', '--uninstall', '--plan-id', safe.planId);
+      await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+      assert.deepEqual(await readFile(config), before);
+      assert.equal(run(pure), data);
+    });
+  }
+
   test('共享卸载 CLI 区分系统 basename 的数据与同名包装程序的子命令 ' + operator, async t => {
     const f = await fixture(t);
     f.update(store => store.put({...f.registration, state: 'removed'}));

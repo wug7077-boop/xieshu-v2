@@ -297,15 +297,6 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   }
 }
 
-// A literal launcher name can be assigned to a variable or used with a computed directory.
-// In ${parameter:-word} or ${parameter-word}, the operator can directly precede the name.
-const launcherName = /(?:\$\{(?:\w+|[@*#?$!-]):?-|(?<![\w.-]))xieshu-hook(?![\w.-])/;
-// Inspect literal paths in command words and in the value of a parameter expansion.
-// An unquoted expansion value can include spaces, e.g. inside a variable assignment.
-const absoluteShellWord = /(?:^|[\s=;&|()<>])(?:'(\/[^']*)'|"(\/(?:\\[\s\S]|[^"$`\\])*)"|(\/(?:\\[\s\S]|[^\s"'$`\\;&|()<>])+))(?=$|[\s;&|()<>])/g;
-const absoluteParameterValue = /\$\{(?:\w+|[@*#?$!-]):?[-+=](?:'(\/[^']*)'|"(\/(?:\\[\s\S]|[^"$`\\])*)"|(\/(?:\\[\s\S]|[^{}"'$`\\])*))\}(?=['"]?(?:$|[\s;&|()<>]))/g;
-const unresolvedPathDefault = /\$\{(?:\w+|[@*#?$!-]):?[-+=]['"]?(?:\/|\\\/|~\/|\$|`)/;
-
 function doubleQuotedPath(value) {
   return value.replace(/\\([$`"\\\n])/g, (_, next) => next === '\n' ? '' : next);
 }
@@ -334,7 +325,11 @@ function commandValue(word, assigned, env) {
   const [, simple, braced, operator, fallback] = variable;
   const name = simple ?? braced;
   const current = assigned.has(name) ? assigned.get(name) : env[name];
-  if (operator && (current === undefined || (operator === ':-' && current === ''))) return literalValue(fallback);
+  if (operator && (current === undefined || (operator === ':-' && current === ''))) {
+    // Inside double quotes, the default word has different quoting and escape rules.
+    if (doubleQuotedWord.test(word) && /['"\\]/.test(fallback)) return null;
+    return literalValue(fallback);
+  }
   return current;
 }
 
@@ -344,7 +339,7 @@ function commandFields(word, assigned, env) {
   const value = commandValue(word, assigned, env);
   if (typeof value !== 'string') return null;
   if (singleQuotedWord.test(word) || doubleQuotedWord.test(word)) return [value];
-  if (/[*?\[]/.test(value)) return null;
+  if (value !== '[' && /[*?\[]/.test(value)) return null;
   const parameter = shellParameter.exec(word);
   if (!parameter) return [value];
 
@@ -354,8 +349,7 @@ function commandFields(word, assigned, env) {
   return value.match(/[^ \t\n]+/g) ?? [];
 }
 
-// Only straight-line simple commands can establish that a launcher is unused.
-// Compound commands, shell evaluation or another command interpreter are opaque.
+// Analyze lists of simple commands. Compound commands, shell evaluation and other interpreters are opaque.
 const shellControlWords = new Set('! { } if then elif else fi for in while until do done case esac function select'.split(' '));
 const commandInterpreters = new Set(['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh', 'env']);
 // Some builtins can reassign variables or run further commands, e.g. eval or trap.
@@ -382,7 +376,7 @@ function resolvedExecutable(name, searchPath) {
       return ['ENOENT', 'ENOTDIR'].includes(error.code) && !/[$`*?'"]/.test(name) ? null : undefined;
     }
   }
-  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name) || searchPath === undefined || /[$`\\]/.test(searchPath)) return undefined;
+  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name) || typeof searchPath !== 'string' || /[$`\\]/.test(searchPath)) return undefined;
   for (const dir of searchPath.split(path.delimiter)) {
     // Relative entries depend on the hook's cwd, which can differ from the injector's.
     if (!path.isAbsolute(dir)) return undefined;
@@ -419,16 +413,31 @@ function verifiedSystemArgumentUse(name, resolved) {
   return null;
 }
 
-function invocationNeedsLauncher(words, launcher, searchPath) {
+function fileTestNeedsLauncher(words, launcherFile) {
+  // These unary/binary predicates examine a file, unlike string and integer comparisons.
+  const file = operand => {
+    if (!operand || !path.isAbsolute(operand)) return true;
+    const resolved = resolvedExecutable(operand);
+    return resolved === undefined || resolved === launcherFile;
+  };
+  return words.some((word, i) => {
+    if (/^-[abcdefghkprsuwxGLNOS]$/.test(word)) return file(words[i + 1]);
+    if (['-ef', '-nt', '-ot'].includes(word)) return file(words[i - 1]) || file(words[i + 1]);
+    return false;
+  });
+}
+
+function invocationNeedsLauncher(words, launcher, searchPath, external) {
   let launcherFile;
   try { launcherFile = realpathSync.native(launcher); }
   catch (error) { return !['ENOENT', 'ENOTDIR'].includes(error.code); }
+  if (!external && (words[0] === 'test' || words[0] === '[')) return fileTestNeedsLauncher(words, launcherFile);
 
   for (let index = 0; index < words.length;) {
     const name = words[index];
     if (typeof name !== 'string' || !name || name.startsWith('-') || commandInterpreters.has(path.basename(name))) return true;
     const executable = resolvedExecutable(name, searchPath);
-    if (executable === undefined || executable === launcherFile) return true;
+    if (executable === undefined || executable === launcherFile || (executable === null && name === 'xieshu-hook')) return true;
     const argumentUse = verifiedSystemArgumentUse(name, executable);
     if (argumentUse === 'timeout') {
       index = timeoutChildIndex(words, index + 1);
@@ -438,15 +447,29 @@ function invocationNeedsLauncher(words, launcher, searchPath) {
     if (argumentUse === 'data') return false;
     return words.slice(index + 1).some(word => {
       const operand = resolvedExecutable(word, searchPath);
-      return operand === undefined || operand === launcherFile;
+      return operand === undefined || operand === launcherFile || (operand === null && word === 'xieshu-hook');
     });
   }
   return true;
 }
 
+// After an AND list finishes, any earlier command may have failed. An assignment
+// can describe the following shell environment only when every possible exit agrees.
+function mergeShellAssignments(earlier, later, env) {
+  const merged = new Map(later);
+  for (const [name, value] of later) {
+    const previous = earlier.has(name) ? earlier.get(name) : env[name];
+    if (previous !== value) merged.set(name, null);
+  }
+  return merged;
+}
+
 function usesPathLauncher(command, launcher, env) {
-  let persistent = new Map();
-  let assigned = new Map();
+  // Hooks can start in another cwd. The injector's PWD/OLDPWD cannot identify it.
+  let persistent = new Map([['PWD', null], ['OLDPWD', null]]);
+  let assigned = new Map(persistent);
+  let conditionalExits;
+  let awaitingRightCommand = false;
   let commandPosition = true;
   let external = false;
   let invocation;
@@ -454,10 +477,19 @@ function usesPathLauncher(command, launcher, env) {
   // The final separator also checks the last invocation.
   for (const [word] of (command + '\n').matchAll(shellTokens)) {
     if (/^[;&|()\n]/.test(word)) {
-      if (!/^[;\n]+$/.test(word)) return true;
-      if (invocation && invocationNeedsLauncher(invocation, launcher, invocationPath)) return true;
+      if (awaitingRightCommand && /^\n+$/.test(word)) continue;
+      const and = /^&&\n*$/.test(word);
+      if (!and && !/^[;\n]+$/.test(word)) return true;
+      if (invocation && invocationNeedsLauncher(invocation, launcher, invocationPath, external)) return true;
       // A standalone assignment persists. A command's environment prefix does not.
       if (commandPosition) persistent = assigned;
+      if (and) {
+        conditionalExits = conditionalExits ? mergeShellAssignments(conditionalExits, persistent, env) : persistent;
+      } else if (conditionalExits) {
+        persistent = mergeShellAssignments(conditionalExits, persistent, env);
+        conditionalExits = undefined;
+      }
+      awaitingRightCommand = and;
       assigned = new Map(persistent);
       commandPosition = true;
       external = false;
@@ -465,6 +497,7 @@ function usesPathLauncher(command, launcher, env) {
       continue;
     }
     if (word.startsWith('#')) continue;
+    awaitingRightCommand = false;
     // Substitutions can themselves run commands, even inside an ordinary argument.
     // printf with literal arguments only produces text; its value is still opaque to PATH lookup.
     const dynamic = word.replace(/\$\(printf(?:[ \t]+[\w.%/+:=-]+)+\)/g, '');
@@ -494,6 +527,15 @@ function usesPathLauncher(command, launcher, env) {
     if (!name || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
+      // File predicates can depend on the launcher even though the shell runs the test itself.
+      if (name === 'test' || name === '[') {
+        invocation = fields;
+        invocationPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
+      }
+      if (name === 'cd') {
+        // cd may update both variables. Keep absolute operands usable without guessing a directory.
+        persistent = new Map(persistent).set('PWD', null).set('OLDPWD', null);
+      }
     } else {
       invocation = fields;
       invocationPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
@@ -503,33 +545,41 @@ function usesPathLauncher(command, launcher, env) {
   return false;
 }
 
-function mayUseLauncher(command, launcher, env) {
-  let refersToLauncher = false;
-  function inspectPath(word, singleQuoted, doubleQuoted, bare) {
-    // The whole parameter expansion can itself be double quoted. When a bare
-    // value contains escapes, check both possible literal spellings.
-    const paths = new Set();
-    if (bare !== undefined) {
-      paths.add(bare.replace(/\\(?:\n|([\s\S]))/g, '$1'));
-      if (word.startsWith('$')) paths.add(doubleQuotedPath(bare));
-    } else {
-      paths.add(singleQuoted ?? doubleQuotedPath(doubleQuoted));
-    }
-    let resolved = false;
-    for (const filename of paths) {
+// Strip simple redirections only after checking that their literal absolute file
+// is independent of the launcher. All other redirection syntax stays unresolved.
+function withoutIndependentRedirects(command, launcher) {
+  if (!/[<>]/.test(command)) return command;
+  const quotedOrRedirect = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[<>]+/g;
+  const targetWord = /[ \t]*('(?:[^']*)'|"(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^\s;&|()<>'"\\])+)(?=$|[\s;&|()<>])/y;
+  let result = '';
+  let copied = 0;
+  for (const token of command.matchAll(shellTokens)) {
+    const word = token[0];
+    if (word.startsWith('#')) continue;
+    for (const part of word.matchAll(quotedOrRedirect)) {
+      if (!/^[<>]/.test(part[0])) continue;
+      const position = token.index + part.index;
+      if (position < copied) continue;
+      if (!['<', '>', '>>'].includes(part[0])) return null;
+      targetWord.lastIndex = position + part[0].length;
+      const target = targetWord.exec(command)?.[1];
+      if (!target) return null;
+      const file = literalValue(target);
+      if (!file || !path.isAbsolute(file) || (!/^['"]/.test(target) && /[*?\[]/.test(target))) return null;
       try {
-        if (realpathSync.native(filename) === realpathSync.native(launcher)) refersToLauncher = true;
-        resolved = true;
-      } catch (error) {
-        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') refersToLauncher = true;
-      }
+        if (realpathSync.native(file) === realpathSync.native(launcher)) return null;
+      } catch { return null; }
+      const start = /^\d+$/.test(word.slice(0, part.index)) ? token.index : position;
+      result += command.slice(copied, start) + ' ';
+      copied = targetWord.lastIndex;
     }
-    return resolved ? ' ' : word;
   }
-  const defaultsChecked = command.replace(absoluteParameterValue, inspectPath);
-  if (unresolvedPathDefault.test(defaultsChecked)) return true;
-  const unresolved = defaultsChecked.replace(absoluteShellWord, inspectPath);
-  return refersToLauncher || launcherName.test(unresolved) || usesPathLauncher(command, launcher, env);
+  return result + command.slice(copied);
+}
+
+function mayUseLauncher(command, launcher, env) {
+  const simple = withoutIndependentRedirects(command, launcher);
+  return simple === null || usesPathLauncher(simple, launcher, env);
 }
 
 function countLauncherReferences(value, launcher, env) {
