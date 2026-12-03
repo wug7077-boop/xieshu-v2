@@ -745,12 +745,12 @@ test('portable Codex Stop health follows the registry used by the running linked
   other.close();
   const inputFile = path.join(f.directory, 'stop-event.json');
   await writeFile(inputFile, JSON.stringify({cwd: f.target, session_id: 'stop-session', last_assistant_message: 'done'}));
-  const blocks = (installed, env, cwd = f.target) => {
+  const blocks = (installed, env, cwd = f.target, shell = '/bin/sh') => {
     // A hook can return before reading the event. Give each invocation its own file offset.
     const input = openSync(inputFile, 'r');
     try {
-      const output = execFileSync('/bin/sh', ['-c', installed], {cwd, env, stdio: [input, 'pipe', 'pipe'], encoding: 'utf8'});
-      return JSON.parse(output).decision === 'block';
+      const output = execFileSync(shell, ['-c', installed], {cwd, env, stdio: [input, 'pipe', 'pipe'], encoding: 'utf8'});
+      return Boolean(output.trim()) && JSON.parse(output).decision === 'block';
     } finally {
       closeSync(input);
     }
@@ -810,11 +810,51 @@ test('portable Codex Stop health follows the registry used by the running linked
             repositoryBlocks: available, userBlocks: !available});
       });
     }
+    const broken = path.join(f.directory, 'broken-shim');
+    const ordinary = path.join(f.directory, 'node-install/bin');
+    const opaque = path.join(f.directory, 'opaque-shim');
+    const unrelated = path.join(f.directory, 'unrelated-program');
+    const truncated = path.join(f.directory, 'truncated-elf');
+    for (const directory of [broken, ordinary, opaque, unrelated, truncated]) await mkdir(directory, {recursive: true});
+    await writeFile(path.join(broken, 'node'), '#!' + path.join(f.directory, 'removed-interpreter') + '\n', {mode: 0o755});
+    await cp(process.execPath, path.join(ordinary, 'node'), {mode: constants.COPYFILE_FICLONE});
+    await symlink('/usr/bin/true', path.join(unrelated, 'node'));
+    await writeFile(path.join(truncated, 'node'), Buffer.from([0x7f, 0x45, 0x4c, 0x46]), {mode: 0o755});
+    const marker = path.join(f.directory, 'shim-invocation');
+    await writeFile(path.join(opaque, 'node'), '#!/bin/sh\nprintf x >> "' + marker + '"\nprintf "{}\n"\n', {mode: 0o755});
+    for (const [name, dirs, shell] of [
+      ['missing shebang interpreter', [broken], '/bin/sh'],
+      ['separate native Node installation', [ordinary], '/bin/sh'],
+      ['missing interpreter before working Node in sh', [broken, ordinary], '/bin/sh'],
+      ['missing interpreter before working Node in bash', [broken, ordinary], '/bin/bash'],
+      ['working Node before broken shim', [ordinary, broken], '/bin/sh'],
+      ['different ELF executable named node shadows the actual Node', [unrelated, ordinary], '/bin/sh'],
+      ['ELF magic alone does not identify Node', [truncated], '/bin/sh'],
+      ['opaque script intercepts Node', [opaque, ordinary], '/bin/sh'],
+    ]) await t.test(name, async () => {
+      const env = {...noNode, SHELL: shell, PATH: [...dirs, gitOnly].join(path.delimiter)};
+      const runsNode = name !== 'opaque script intercepts Node' && spawnSync(shell, ['-c', 'node -p 42'],
+        {cwd: f.target, env, encoding: 'utf8'}).stdout.trim() === '42';
+      assert.equal(execFileSync(shell, ['-c', 'command -v node'], {cwd: f.target, env, encoding: 'utf8'}).trim(),
+        path.join(dirs[0], 'node'));
+      const row = item(await f.injection('status', {env}), 'stop-hook-codex');
+      await assert.rejects(readFile(marker), {code: 'ENOENT'}); // health must not invoke the shim
+      const repositoryBlocks = blocks(command, env, f.target, shell);
+      const userBlocks = blocks(userCommand, env, f.target, shell);
+      assert.deepEqual({config: row.configurationStatus, runtime: row.runtimeStatus, repositoryBlocks, userBlocks}, {
+        config: 'pass', runtime: runsNode ? 'trusted' : 'unknown', repositoryBlocks: runsNode, userBlocks: !runsNode,
+      });
+      if (name === 'opaque script intercepts Node') assert.equal(await readFile(marker, 'utf8'), 'x');
+    });
+    const customShell = {...noNode, SHELL: '/bin/sh', PATH: [broken, ordinary, gitOnly].join(path.delimiter)};
+    assert.equal(blocks(command, customShell, f.target, '/bin/bash'), false);
+    assert.equal(blocks(userCommand, customShell, f.target, '/bin/bash'), true,
+      'a live user launcher uses the actual Hook shell even when SHELL indicates a different login shell');
     const partial = {HOME: f.home, XIESHU_PROJECT_STATE: f.filename};
     assert.equal(item(await f.injection('status', {env: partial}), 'stop-hook-codex').runtimeStatus, 'trusted');
-    const defaultHasNode = execFileSync('/bin/sh', ['-c', 'command -v node >/dev/null && printf yes || printf no'],
-      {cwd: f.target, env: partial, encoding: 'utf8'}) === 'yes';
-    assert.equal(hasActiveRepoStopGuard(f.target, 'codex', f.filename, {env: partial}), defaultHasNode,
+    const defaultPath = execFileSync('/bin/sh', ['-c', 'printf %s "$PATH"'], {env: partial, encoding: 'utf8'});
+    assert.equal(hasActiveRepoStopGuard(f.target, 'codex', f.filename, {env: partial}),
+      hasActiveRepoStopGuard(f.target, 'codex', f.filename, {env: {...partial, PATH: defaultPath}}),
       'a live session with no PATH uses the shell default');
   });
 
@@ -1939,6 +1979,79 @@ test('共享卸载核对 timeout 的物理程序、选项和子命令参数', as
     if (change === 'skip') assert.ok(item(plan, 'hook-launcher').skipReason.includes(config));
   }
 });
+
+test('共享卸载区分有效的变量初始化、字面文本和未知 shell 展开', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const dir = path.join(f.directory, 'team tools');
+  const alias = path.join(dir, 'team-hook');
+  await mkdir(dir);
+  await symlink(path.join(f.home, '.local/bin/xieshu-hook'), alias);
+  const config = path.join(f.home, '.claude/settings.json');
+  const runVariable = '/usr/bin/timeout 3 "${TEAM_HOOK:-/usr/bin/true}" clarification --agent claude';
+  const runName = '/usr/bin/timeout 3 team-hook clarification --agent claude';
+  for (const [script, change, stdout] of [
+    ['prefix="' + f.directory + '/"; PATH="$prefix"\'team \'"tools":/usr/bin; ' + runName, 'skip', '{}'],
+    ['PATH=' + dir.replace(' ', '\\ ') + ':/usr/bin; ' + runName, 'skip', '{}'],
+    ['PATH="${UNKNOWN_DIR:-' + dir + '}":/usr/bin; ' + runName, 'skip', '{}'],
+    [': \'${TEAM_HOOK:=' + alias + '}\'; ' + runVariable, 'remove', ''],
+    [': "\\${TEAM_HOOK:=' + alias + '}"; ' + runVariable, 'remove', ''],
+    ['TEAM_HOOK=/usr/bin/true; : "${TEAM_HOOK:=' + alias + '}"; ' + runVariable, 'remove', ''],
+    ['TEAM_HOOK=; : "${TEAM_HOOK=' + alias + '}"; ' + runVariable, 'remove', ''],
+    ['TEAM_HOOK=; : "${TEAM_HOOK:=' + alias + '}"; ' + runVariable, 'skip', '{}'],
+    ['printf %s "${TEAM_HOOK:=' + alias + '}" >/dev/null; ' + runVariable, 'skip', '{}'],
+  ]) {
+    await writeFile(config, JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command: script}]}]}}));
+    assert.equal(execFileSync('/bin/sh', ['-c', script], {cwd: f.home, env: f.env, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8'}).trim(), stdout, script);
+    const plan = await f.injection('plan', {user: true, uninstall: true});
+    assert.equal(item(plan, 'hook-launcher').change, change, script);
+  }
+});
+
+for (const scenario of ['分段 PATH', '参数赋值']) {
+  test('共享卸载 CLI 核对 shell ' + scenario + ' 的实际目标', async t => {
+    const f = await fixture(t);
+    f.update(store => store.put({...f.registration, state: 'removed'}));
+    const env = {...f.env, XIESHU_PROJECT_STATE: f.filename};
+    const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+    const cli = async (...args) => JSON.parse((await exec(process.execPath, [project, 'injection', ...args], {
+      cwd: f.home, env,
+    })).stdout);
+    await cli('apply', '--user');
+    const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+    const bytes = await readFile(launcher);
+    const shared = path.join(f.directory, 'team tools');
+    const independent = path.join(f.directory, 'other tools');
+    await mkdir(shared);
+    await mkdir(independent);
+    await symlink(launcher, path.join(shared, 'team-hook'));
+    await writeFile(path.join(independent, 'team-hook'), '#!/bin/sh\nprintf independent\n', {mode: 0o755});
+    const config = path.join(f.home, '.claude/settings.json');
+    for (const [dir, change, output] of [[shared, 'skip', '{}'], [independent, 'remove', 'independent']]) {
+      const command = (scenario === '分段 PATH' ?
+        'PATH=' + f.directory + '/"' + path.basename(dir) + '":/usr/bin; /usr/bin/timeout 3 team-hook' :
+        ': "${TEAM_HOOK:=' + path.join(dir, 'team-hook') + '}"; /usr/bin/timeout 3 "${TEAM_HOOK:-/usr/bin/true}"') +
+        ' clarification --agent claude';
+      const raw = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}});
+      await writeFile(config, raw);
+      const invoke = () => execFileSync('/bin/sh', ['-c', command], {
+        cwd: f.home, env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+      }).trim();
+      assert.equal(invoke(), output);
+      const plan = await cli('plan', '--user', '--uninstall');
+      assert.equal(item(plan, 'hook-launcher').change, change, command);
+      if (change === 'skip') assert.ok(item(plan, 'hook-launcher').skipReason.includes(config));
+      const applied = await cli('apply', '--user', '--uninstall', '--plan-id', plan.planId);
+      assert.equal(item(applied.readback, 'cli').status, 'missing');
+      if (change === 'skip') assert.deepEqual(await readFile(launcher), bytes);
+      else await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+      assert.equal(await readFile(config, 'utf8'), raw);
+      assert.equal(invoke(), output);
+    }
+  });
+}
 
 test('共享卸载区分文件访问、路径文本与重定向目标', async t => {
   const f = await fixture(t);

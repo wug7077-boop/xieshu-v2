@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
-  accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -247,21 +247,77 @@ function shellPathEntry(directory, name, cwd) {
   return path.isAbsolute(entry) ? entry : cwd + path.sep + entry;
 }
 
-// All supported repository commands invoke node by name. The user launcher runs
-// process.execPath directly, so its ability to start does not establish this prerequisite.
-function repositoryNodeAvailable(cwd, searchPath) {
-  // A shell started with PATH unset supplies its own default. Do not probe any PATH candidate by running it.
+// A separate installation can contain an identical Node binary. Only pay for
+// this comparison when size matches; ordinary symlinks and hardlinks use the inode.
+function matchesRunningNode(fd, candidate, runtimeFile, runtime) {
+  if (candidate.dev === runtime.dev && candidate.ino === runtime.ino) return true;
+  if (candidate.size !== runtime.size) return false;
+  const known = openSync(runtimeFile, 'r');
+  try {
+    const left = Buffer.allocUnsafe(256 * 1024);
+    const right = Buffer.allocUnsafe(left.length);
+    for (let offset = 0; ; ) {
+      const length = readSync(fd, left, 0, left.length, offset);
+      if (readSync(known, right, 0, right.length, offset) !== length) return false;
+      if (!length) return BigInt(offset) === runtime.size && fstatSync(fd, {bigint: true}).ctimeNs === candidate.ctimeNs;
+      if (!left.subarray(0, length).equals(right.subarray(0, length))) return false;
+      offset += length;
+    }
+  } finally {
+    closeSync(known);
+  }
+}
+
+function nodeFileKind(file, cwd, runtimeFile, runtime) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const candidate = fstatSync(fd, {bigint: true});
+    if (!candidate.isFile()) return 'unknown';
+    if (matchesRunningNode(fd, candidate, runtimeFile, runtime)) return 'native';
+    const header = Buffer.alloc(256);
+    const bytes = header.subarray(0, readSync(fd, header, 0, header.length, 0));
+    if (bytes[0] !== 35 || bytes[1] !== 33) return 'unknown';
+    const newline = bytes.indexOf(10);
+    if (newline < 0 && bytes.length === header.length) return 'unknown';
+    const line = new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, newline < 0 ? bytes.length : newline));
+    const interpreter = /^#![ \t]*([^ \t\0]+)/.exec(line)?.[1];
+    if (!interpreter || line.includes('\0')) return 'unknown';
+    try { statSync(path.isAbsolute(interpreter) ? interpreter : shellPathEntry('', interpreter, cwd)); }
+    catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return 'missing-interpreter'; }
+    return 'unknown'; // A runnable script does not necessarily forward its arguments to Node.
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function dashRetriesMissingInterpreter(shell) {
+  try {
+    return process.platform === 'linux' && path.isAbsolute(shell) &&
+      realpathSync.native(shell) === realpathSync.native('/bin/dash');
+  } catch { return false; }
+}
+
+// All supported repository commands invoke node by name. The user launcher uses
+// process.execPath directly. An unrecognized executable may shadow a later working one.
+function repositoryNodeAvailable(cwd, searchPath, shell = '/bin/sh') {
   searchPath ??= execFileSync('/bin/sh', ['-c', 'printf %s "$PATH"'], {env: {}, encoding: 'utf8', timeout: 1000});
-  return searchPath.split(path.delimiter).some(directory => {
+  // procfs names the executable actually running, even after an on-disk upgrade.
+  const runtimeFile = process.platform === 'linux' && statSync('/proc/self/exe', {throwIfNoEntry: false})
+    ? '/proc/self/exe' : process.execPath;
+  const runtime = statSync(runtimeFile, {bigint: true});
+  for (const directory of searchPath.split(path.delimiter)) {
     const file = shellPathEntry(directory, 'node', cwd);
     try {
-      if (!statSync(file).isFile()) return false;
+      if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+    } catch { continue; }
+    try {
+      const kind = nodeFileKind(file, cwd, runtimeFile, runtime);
+      if (kind === 'native') return true;
+      if (kind !== 'missing-interpreter' || !dashRetriesMissingInterpreter(shell)) return false;
+    } catch { return false; }
+  }
+  return false;
 }
 
 function repositoryCodexTrust(target, localFile, matchesCommand, options) {
@@ -285,8 +341,8 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
     const trust = codexWorkspaceTrust(trustConfig, options.workspace, root);
     if (trust === 'trusted') {
       // Project status accepts partial environment overrides. Actual Hook invocations supply the entire environment.
-      if (!repositoryNodeAvailable(target, options.env.PATH ?? process.env.PATH)) {
-        return {filename, status: 'unknown', reason: '仓级命令在会话 PATH 中找不到可执行的 node'};
+      if (!repositoryNodeAvailable(target, options.env.PATH ?? process.env.PATH, options.env.SHELL ?? process.env.SHELL)) {
+        return {filename, status: 'unknown', reason: '仓级命令无法确认会话 PATH 中有可运行的 node'};
       }
       return {filename, status};
     }
@@ -357,14 +413,59 @@ const simpleBuiltins = new Set(': [ cd echo exit false printf pwd return test tr
 const shellBuiltins = new Set((': . [ alias bg break cd continue echo eval exit export false fg getopts hash jobs printf pwd ' +
   'read readonly return set shift test times trap true type ulimit umask unalias unset wait').split(' '));
 
+// A PATH assignment is one scalar shell word. Evaluate adjacent quoted/bare
+// literals and ordinary variable references only when every part is understood.
+const shellWordParts = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^'"\\])+/gy;
+const plainVariableOrEscape = /\\[\s\S]|\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))|[$`]/g;
+
 function assignedPath(word, assigned, env) {
-  const value = unquoteWord(word);
-  if (word.startsWith("'")) return value;
-  // Resolve ordinary literal PATH prefixes such as PATH="/opt/tools:$PATH".
-  return value.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (original, braced, simple) => {
-    const name = braced ?? simple;
-    return (assigned.has(name) ? assigned.get(name) : env[name]) ?? original;
-  });
+  let length = 0;
+  let result = '';
+  for (const [part] of word.matchAll(shellWordParts)) {
+    length += part.length;
+    const literal = literalValue(part);
+    if (literal !== null) {
+      result += literal;
+      continue;
+    }
+    const quoted = doubleQuotedWord.test(part);
+    const text = quoted ? unquoteWord(part) : part;
+    let known = true;
+    result += text.replace(plainVariableOrEscape, (token, braced, simple) => {
+      if (token.startsWith('\\')) return quoted ? doubleQuotedPath(token) : literalValue(token);
+      const name = braced ?? simple;
+      const value = name && (assigned.has(name) ? assigned.get(name) : env[name]);
+      if (typeof value === 'string') return value;
+      known = false;
+      return '';
+    });
+    if (!known) return null;
+  }
+  return length === word.length ? result : null;
+}
+
+function mayAssignParameter(word) {
+  if (!word.includes('=')) return false;
+  // Single quotes and escaped dollar signs suppress parameter expansion.
+  for (const [part] of word.matchAll(shellWordParts)) {
+    if (!singleQuotedWord.test(part) && /\$\{[A-Za-z_]\w*:?=/.test(part.replace(/\\[\s\S]/g, ''))) return true;
+  }
+  return false;
+}
+
+// A colon command may initialize a variable with a complete, static parameter
+// assignment. Other contexts with a possible assignment are kept opaque.
+function colonAssignment(word, assigned, env) {
+  const quoted = doubleQuotedWord.test(word);
+  const match = /^\$\{([A-Za-z_]\w*)(:?=)([\s\S]*)\}$/.exec(quoted ? unquoteWord(word) : word);
+  if (!match) return null;
+  const [, name, operator, fallback] = match;
+  const current = assigned.has(name) ? assigned.get(name) : env[name];
+  if (current === null) return null;
+  if (current !== undefined && (operator === '=' || current !== '')) return [name, current];
+  if (quoted && /['"\\]/.test(fallback)) return null;
+  const value = literalValue(fallback);
+  return value === null ? null : [name, value];
 }
 
 // A physical executable path, null for missing, undefined for an unresolved lookup.
@@ -472,6 +573,7 @@ function usesPathLauncher(command, launcher, env) {
   let awaitingRightCommand = false;
   let commandPosition = true;
   let external = false;
+  let colonInitializer = false;
   let invocation;
   let invocationPath;
   // The final separator also checks the last invocation.
@@ -493,6 +595,7 @@ function usesPathLauncher(command, launcher, env) {
       assigned = new Map(persistent);
       commandPosition = true;
       external = false;
+      colonInitializer = false;
       invocation = undefined;
       continue;
     }
@@ -502,6 +605,13 @@ function usesPathLauncher(command, launcher, env) {
     // printf with literal arguments only produces text; its value is still opaque to PATH lookup.
     const dynamic = word.replace(/\$\(printf(?:[ \t]+[\w.%/+:=-]+)+\)/g, '');
     if (!/^'[^']*'$/.test(word) && (dynamic.includes('$(') || dynamic.includes('`'))) return true;
+    if (mayAssignParameter(word)) {
+      const entry = colonInitializer && colonAssignment(word, persistent, env);
+      if (!entry) return true;
+      persistent = new Map(persistent).set(...entry);
+      assigned.set(...entry);
+      continue;
+    }
     if (!commandPosition) {
       if (invocation) {
         const fields = commandFields(word, persistent, env);
@@ -527,6 +637,7 @@ function usesPathLauncher(command, launcher, env) {
     if (!name || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
+      colonInitializer = name === ':' && isDeepStrictEqual(assigned, persistent);
       // File predicates can depend on the launcher even though the shell runs the test itself.
       if (name === 'test' || name === '[') {
         invocation = fields;
@@ -827,7 +938,10 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
   controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition, codexRegistry,
 }) {
   try {
-    if (!repositoryNodeAvailable(cwd, env.PATH)) return false;
+    // The user launcher execs Node; on Linux its parent is the shell that ran the
+    // declaration. A configured Hook shell can differ from the inherited login SHELL.
+    const shell = process.platform === 'linux' ? `/proc/${process.ppid}/exe` : env.SHELL;
+    if (!repositoryNodeAvailable(cwd, env.PATH, shell)) return false;
     const source = agent === 'codex' && codexRepoHookSource(invocationRoot(top, workspaceCwd), env);
     if (agent === 'codex' && !source) return false;
     const configTop = source?.root ?? top;
