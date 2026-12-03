@@ -7,7 +7,8 @@ import path from 'node:path';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
 import {
-  codexHookTrust, codexRepoHookRoot, codexRepoHookSource, codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust,
+  codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
+  codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust,
 } from './codex-hook-trust.mjs';
 
 const repoConfigPaths = {
@@ -157,14 +158,25 @@ function effectiveCodexTrust(entries, records) {
   return records.length === 1 ? records[0].status : 'unknown';
 }
 
-function changesDisabledCodexPosition(entries, next, filename, trustConfig) {
+function codexPositionBlocker(entries, next, filename, trustConfig, definition) {
   const groups = next[entries.key]?.[entries.event] ?? [];
-  return entries.groups.some((group, groupIndex) => Array.isArray(group?.hooks) &&
-    group.hooks.some((handler, handlerIndex) => {
-      if (groups[groupIndex]?.hooks?.[handlerIndex] === handler) return false;
-      return handler?.enabled === false ||
-        codexHookTrust(trustConfig, {filename, event: entries.event, group, handler, groupIndex, handlerIndex}) === 'disabled';
-    }));
+  for (let groupIndex = 0; groupIndex < Math.max(entries.groups.length, groups.length); groupIndex += 1) {
+    const before = entries.groups[groupIndex]?.hooks;
+    const after = groups[groupIndex]?.hooks;
+    const oldHandlers = Array.isArray(before) ? before : [];
+    const nextHandlers = Array.isArray(after) ? after : [];
+    for (let handlerIndex = 0; handlerIndex < Math.max(oldHandlers.length, nextHandlers.length); handlerIndex += 1) {
+      const current = oldHandlers[handlerIndex];
+      const replacement = nextHandlers[handlerIndex];
+      if (current === replacement) continue;
+      const state = codexHookState(trustConfig, {filename, event: entries.event, groupIndex, handlerIndex});
+      if (current?.enabled === false || state?.enabled === false) return '此变更会替换或移动 Codex 已停用的处理器';
+      // Preserve both the previous occupant and the destination of unrelated position-based approvals.
+      if (state !== undefined && [current, replacement].some(handler => handler && !owned(definition, handler))) {
+        return '此变更会影响其他 Codex 处理器的授权位置';
+      }
+    }
+  }
 }
 
 function repositoryCodexTrust(target, entries, matchesCommand, options) {
@@ -252,9 +264,7 @@ function readAgent(action, target, agent, options) {
           ? { change: 'update', reason: '修复现有协枢 Hook' }
           : { change: 'install', reason: '安装缺失的协枢 Hook' });
         const next = nextConfig(current.config, entries, definition, {type: 'command', command, timeout: definition.timeout ?? 10});
-        if (agent === 'codex' && changesDisabledCodexPosition(entries, next, configPath, trustConfig)) {
-          row.positionBlocker = '此变更会替换或移动 Codex 已停用的处理器';
-        }
+        if (agent === 'codex') row.positionBlocker = codexPositionBlocker(entries, next, configPath, trustConfig, definition);
         return { row, current, configRoot, next };
       }
     }

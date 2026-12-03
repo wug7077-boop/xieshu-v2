@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
+import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
@@ -600,6 +601,24 @@ test('injection preserves a disabled Codex position during a matcher migration',
   assert.equal(item(thirdPartyPlan, 'user-pretool-hook-codex').change, 'skip');
   await f.injection('apply', {user: true, planId: thirdPartyPlan.planId});
   assert.equal(await readFile(file, 'utf8'), thirdPartyDisabled);
+
+  delete groups[1].hooks[0].enabled;
+  await writeFile(file, previous);
+  const group = groups[1];
+  const handler = group.hooks[0];
+  const fingerprint = createHash('sha256').update(JSON.stringify({
+    event_name: 'pre_tool_use', hooks: [{async: false, command: handler.command, timeout: 600, type: 'command'}], matcher: group.matcher,
+  })).digest('hex');
+  const approval = `[hooks.state."${file}:pre_tool_use:1:0"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
+  await writeFile(trustFile, approval);
+  const approvedPosition = {filename: file, event: 'PreToolUse', group, handler, groupIndex: 1, handlerIndex: 0};
+  assert.equal(codexHookTrust(readCodexHookTrust(trustFile), approvedPosition), 'trusted');
+  const approvedPlan = await f.injection('plan', {user: true});
+  assert.equal(approvedPlan.planId, previousPlan.planId);
+  assert.equal(item(approvedPlan, 'user-pretool-hook-codex').change, 'skip');
+  await f.injection('apply', {user: true, planId: approvedPlan.planId});
+  assert.equal(await readFile(file, 'utf8'), previous);
+  assert.equal(await readFile(trustFile, 'utf8'), approval);
 });
 
 test('a missing user-level Codex definition also reports unknown runtime state', async t => {

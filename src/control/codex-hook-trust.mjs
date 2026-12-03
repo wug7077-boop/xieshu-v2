@@ -57,11 +57,17 @@ export function readCodexHookTrust(configPath) {
   }
 }
 
+export function codexHookState(config, {filename, event, groupIndex, handlerIndex}) {
+  if (!config || !Object.hasOwn(eventKeys, event)) return;
+  const eventKey = eventKeys[event];
+  return config.state[`${filename}:${eventKey}:${groupIndex}:${handlerIndex}`];
+}
+
 /** Compare the declaration of one installed POSIX command with its recorded Codex approval. */
 export function codexHookTrust(config, { filename, event, group, handler, groupIndex, handlerIndex }) {
   if (!config || !Object.hasOwn(eventKeys, event) || handler?.type !== 'command') return 'unknown';
   const eventKey = eventKeys[event];
-  const state = config.state[`${filename}:${eventKey}:${groupIndex}:${handlerIndex}`];
+  const state = codexHookState(config, {filename, event, groupIndex, handlerIndex});
   if (state === undefined) return 'untrusted';
   if (!isTable(state) || (state.enabled !== undefined && typeof state.enabled !== 'boolean')) return 'unknown';
   if (state.enabled === false) return 'disabled';
