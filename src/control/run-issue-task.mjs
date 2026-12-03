@@ -21,6 +21,8 @@ import { issueControllerStarter } from './issue-controller.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { communicationService } from './communication.mjs';
+import { controllerWakeClient } from './controller-wake-client.mjs';
+import { issueDeliveryObservations } from './issue-delivery-observations.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
@@ -186,7 +188,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
 }
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
-export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance} = {}) {
+export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway} = {}) {
   if (acceptance !== undefined && acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
   if (acceptance && coordinationOnly) throw new Error('只读验收不能用于父单协调');
   const profilePath = await realpath(filename);
@@ -199,7 +201,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     ...(coordinationOnly && {coordinationOnly: true}), ...(acceptance && {acceptance})};
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
-  let native;
+  let native, syncInterval;
   try {
     const client = new Client({connection});
     const orca = issueContinuationOrca();
@@ -211,18 +213,41 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     };
     const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project, options);
     const store = managed && await projectStorePath();
-    const rememberTerminal = result => recordDriveTerminal(store,
-      {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
+    const gateway = wakeGateway ?? controllerWakeClient(workflowId);
+    const observe = store && process.env.XIESHU_MANUAL_CONTINUATION !== '1' && request.bindTaskConversation &&
+      issueDeliveryObservations(store, {workflowId, repository: project.repository, intakeRunId: runId}, gateway);
+    if (observe) {
+      // Retry the same queued observations during idle approval or continuation waits.
+      syncInterval = setInterval(() => observe.flush().catch(error =>
+        console.error('交付唤醒观察待同步：' + error.message)), 3500);
+      syncInterval.unref();
+    }
+    const rememberTerminal = async result => {
+      recordDriveTerminal(store, {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
+      if (observe && result?.phase) {
+        observe.record({...result, state: 'ended'});
+        try { await observe.flush(); }
+        catch (error) {
+          // A managed systemd service retries its original completed Run. A foreground
+          // task can finish offline and reconcile the saved observation on next resume.
+          if (continuationStarter !== undefined) throw error;
+          console.error('终态唤醒待同步：' + error.message);
+        }
+      }
+    };
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     const engineStatus = (await handle.describe()).status.name;
     if (engineStatus !== 'RUNNING') {
-      if (['CANCELLED', 'TERMINATED'].includes(engineStatus)) rememberTerminal({phase: 'cancelled'});
+      if (['CANCELLED', 'TERMINATED', 'FAILED', 'TIMED_OUT'].includes(engineStatus)) {
+        const phase = ['CANCELLED', 'TERMINATED'].includes(engineStatus) ? 'cancelled' : engineStatus.toLowerCase();
+        await rememberTerminal({phase});
+      }
       if (continuationStarter !== undefined && ['FAILED', 'CANCELLED', 'TERMINATED', 'TIMED_OUT'].includes(engineStatus)) {
         console.log(JSON.stringify({workflowId, phase: 'ended', engineStatus, runId}));
         return;
       }
       const result = await handle.result();
-      rememberTerminal(result);
+      await rememberTerminal(result);
       console.log(JSON.stringify(result));
       return;
     }
@@ -231,7 +256,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
       activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
-        ...issueContinuationActivities({request, runId, client, filename: store, address, orca}) },
+        ...issueContinuationActivities({request, runId, client, filename: store, address, orca, wakeGateway: gateway}) },
     });
     const result = await worker.runUntil(async () => {
       const rechecked = new Set();
@@ -248,15 +273,16 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         }
         if (childRunId) {
           await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId,
-            automaticReview: request.bindTaskConversation === true});
+            observeDelivery: observe?.record, automaticReview: request.bindTaskConversation === true});
           break;
         }
         await delay(1000);
       }
       return handle.result();
     }, {promiseCompletionTimeout: '5s'});
-    rememberTerminal(result);
+    await rememberTerminal(result);
   } finally {
+    clearInterval(syncInterval);
     if (native) await native.close();
     await connection.close();
   }

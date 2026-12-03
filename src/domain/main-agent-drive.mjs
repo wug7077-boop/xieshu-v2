@@ -65,6 +65,11 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
       const {delegationId} = event.report;
       pending.push({id: `worker-report:${sequence}`, kind: 'worker-report', sequence, delegationId,
         reason: `核收 Worker 报告 #${sequence}（委托 ${delegationId}）`});
+    } else if (sequence > thread.readSequence && !replies.has(sequence) && type === 'review.reported') {
+      pending.push({id: `review:${sequence}`, kind: 'review', sequence, delegationId: event.review.delegationId,
+        reason: `核收独立审查结论 #${sequence}（候选 ${event.review.sha}）`});
+    } else if (sequence > thread.readSequence && !replies.has(sequence) && type === 'delivery.changed') {
+      pending.push({id: `delivery:${sequence}`, kind: 'delivery', sequence, reason: `核对交付变化 #${sequence}（${event.delivery.phase}）`});
     } else if (sequence > thread.readSequence && event.actor?.role === 'user' &&
         !(event.actor.entry === 'main-agent' && replies.has(sequence))) {
       if (type === 'message.recorded') pending.push({id: `user-message:${sequence}`, kind: 'user-message', sequence,

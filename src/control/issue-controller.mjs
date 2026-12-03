@@ -1,15 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { command, sessionIdFormat } from '../agents/native-orca.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { issueTaskId, taskApprovalFile } from '../domain/issue-task.mjs';
 import { resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
+import { grantAccess } from './communication-access.mjs';
+import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
+import { openProjectStore } from './project-store.mjs';
 
 const forwardedSettings = [
   'PATH', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'ORCA_CLI_COMMAND',
-  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_COMMUNICATION_API',
+  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
 ];
 const running = new Set(['active', 'activating', 'reloading']);
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -65,11 +68,21 @@ async function ownedFile(filename, owner) {
     if (contents.slice(0, newline) !== owner + ' ' + digest(contents.slice(newline + 1))) {
       throw new Error('工单控制服务已有不同的登记配置：' + path.basename(filename));
     }
-    return true;
+    return contents;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return false;
+    return null;
   }
+}
+
+function withCommunicationHome(contents, owner, directory) {
+  const lines = contents.slice(contents.indexOf('\n') + 1).split('\n');
+  const setting = 'Environment=' + unitWord('XIESHU_COMMUNICATION_HOME=' + directory);
+  const current = lines.findIndex(line => line.startsWith('Environment="XIESHU_COMMUNICATION_HOME='));
+  if (current >= 0) lines[current] = setting;
+  else lines.splice(lines.indexOf('[Service]') + 1, 0, setting);
+  const body = lines.join('\n');
+  return owner + ' ' + digest(body) + '\n' + body;
 }
 
 async function installOnce(filename, owner, contents) {
@@ -123,9 +136,36 @@ export async function startIssueController({repository, issue, root, profile, re
     return values.get('ActiveState');
   }
 
-  const state = await observe();
+  let state = await observe();
+  if (env.XIESHU_MANUAL_CONTINUATION !== '1') {
+    const store = openProjectStore(registry);
+    try {
+      grantAccess(store, {role: 'controller', repository: repository.toLowerCase(), threadId: workflowId, issue,
+        api: normalizeCommunicationApi(env.XIESHU_COMMUNICATION_API ?? DEFAULT_COMMUNICATION_API), env});
+    } finally { store.close(); }
+  }
+  const existing = await ownedFile(filename, owner);
+  if (existing && env.XIESHU_COMMUNICATION_HOME !== undefined) {
+    const updated = withCommunicationHome(existing, owner, env.XIESHU_COMMUNICATION_HOME);
+    if (updated !== existing) {
+      const staging = filename + '.' + randomUUID() + '.tmp';
+      try {
+        await writeFile(staging, updated, {flag: 'wx', mode: 0o600, flush: true});
+        // Stop before publishing the new config so a retry never mistakes the old process for an upgraded one.
+        if (running.has(state)) {
+          await ctl(['stop', '--', unit]);
+          state = 'inactive';
+        }
+        await rename(staging, filename);
+      } finally {
+        await rm(staging, {force: true});
+      }
+    }
+    // This also finishes an upgrade interrupted between the atomic rename and the service-manager reload.
+    if (!running.has(state)) await ctl(['daemon-reload']);
+  }
   if (running.has(state)) return receipt(state);
-  if (!await ownedFile(filename, owner)) {
+  if (!existing) {
     const starter = env.XIESHU_MANUAL_CONTINUATION === '1' ? null : await locateStarter(repository);
     const callerSession = env.ORCA_AGENT_SESSION_ID;
     const settings = {

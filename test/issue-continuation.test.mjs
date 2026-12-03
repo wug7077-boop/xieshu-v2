@@ -109,7 +109,7 @@ test('Orca 续办复核原结构化会话和身份，按原请求与原邮件核
       return JSON.stringify({ ok: false, error: { code: 'receipt_lost', data: { orchestrationRequestId: 'native-original' } } });
     }
     return JSON.stringify({ ok: true, result });
-  });
+  }, {fromTerminal: true});
   const locate = () => transport.locate(repository, sessionId, 'original-workspace', { history: true });
   assert.equal((await locate()).state, 'idle');
   phase = 'working';

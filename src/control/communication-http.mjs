@@ -1,4 +1,4 @@
-import { authenticate, actorFor, permits } from './communication-access.mjs';
+import { authenticate, actorFor, permits, digest } from './communication-access.mjs';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import {
@@ -7,6 +7,7 @@ import {
   normalizeSessionId,
   onlyFields,
   validThreadId,
+  validateOperationKey,
 } from '../domain/communication.mjs';
 
 export const DEFAULT_COMMUNICATION_API = 'http://127.0.0.1:4330';
@@ -58,7 +59,7 @@ function integerQuery(query, key, { min = 0 } = {}) {
 }
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
-export function createCommunicationServer(service, { delegations, continuation } = {}) {
+export function createCommunicationServer(service, { delegations, continuation, wakeGateway } = {}) {
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -94,8 +95,11 @@ export function createCommunicationServer(service, { delegations, continuation }
         onlyQuery(query, []);
         const { repositories, store, ...info } = service.service();
         return send(200,{ ...info, repositories:repositories.filter(repo => grant.scopes.some(s => s.repository === repo.toLowerCase())),
-          ...(grant.role === 'operator' && {store}) });
+          ...(['operator','controller'].includes(grant.role) && {senderHealth: wakeGateway?.health() ?? {state: 'sender-unavailable'}}),
+          ...(grant.role === 'operator' && store && {storeId: digest(store)}) });
       }
+      if (grant.role === 'controller' && !(resource === 'threads' && threadId && parts.length === 4 &&
+          ['wakes','delivery-observations'].includes(sub))) denied();
       if (resource === 'issue-drafts' && threadId === undefined) {
         if (method !== 'POST') throw methodNotAllowed('POST');
         onlyQuery(query, []);
@@ -136,6 +140,33 @@ export function createCommunicationServer(service, { delegations, continuation }
       if (!grant.scopes.some(s => !s.threadId || s.threadId === threadId)) denied();
       const binding = service.binding(threadId);
       if (!permits(grant,binding.repository,threadId) || (grant.role === 'agent' && binding.sessionId !== grant.session)) denied();
+      if (sub === 'wakes' || sub === 'delivery-observations') {
+        if (grant.role !== 'controller' || entry || parts.length !== 4) denied();
+        if (read ? sub !== 'wakes' : method !== 'POST') throw methodNotAllowed(sub === 'wakes' ? 'GET, HEAD, POST' : 'POST');
+        const submit = sub === 'wakes';
+        onlyQuery(query, read ? ['intakeRunId','operationKey'] : []);
+        const fields = ['intakeRunId','operationKey', ...(submit ? ['itemIds','claimTimeoutMs'] : ['delivery'])];
+        const input = read ? query : onlyFields(await readJson(req), fields, '唤醒请求');
+        if (!service.permitsControllerRun(threadId, input.intakeRunId)) denied();
+        validateOperationKey(input.operationKey);
+        if (!submit) return send(200, await service.recordControllerObservation(threadId, input, {role:grant.role, principal:grant.id}));
+        if (!wakeGateway) throw communicationError(503,'wake-gateway-unavailable','唤醒网关未就绪');
+        if (read) return send(200, {wake: wakeGateway.get(threadId, input.operationKey) ?? null});
+        return send(200, await wakeGateway.submit(threadId, input));
+      }
+      if (sub === 're-nudge' && requestId === undefined) {
+        if (!['operator','workbench'].includes(grant.role) || entry) denied();
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        onlyQuery(query, []);
+        const body = onlyFields(await readJson(req), ['operationKey','wakeKey'], '手动重发');
+        validateOperationKey(body.operationKey);
+        validateOperationKey(body.wakeKey);
+        if (grant.role === 'workbench' && service.view(threadId, actorFor(grant, undefined, 'read')).entry !== 'workbench') {
+          throw communicationError(409, 'channel-changed', '当前事项未由工作台受理');
+        }
+        if (!wakeGateway) throw communicationError(503,'wake-gateway-unavailable','唤醒网关未就绪');
+        return send(200, await wakeGateway.renudge(threadId, body));
+      }
       if (sub === 'continuation' && tail === undefined && continuation) {
         onlyQuery(query, []);
         if (!['operator', 'agent'].includes(grant.role) || entry) denied();
@@ -263,9 +294,9 @@ export function createCommunicationServer(service, { delegations, continuation }
   });
 }
 
-export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', delegations, continuation } = {}) {
+export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', delegations, continuation, wakeGateway } = {}) {
   if (!LOOPBACK_HOSTS.includes(host)) throw new Error('控制端沟通接口只监听本机回环地址');
-  const server = createCommunicationServer(service, { delegations, continuation });
+  const server = createCommunicationServer(service, { delegations, continuation, wakeGateway });
   server.listen(port, host);
   await once(server, 'listening');
   return {
@@ -334,6 +365,10 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
   }
   const thread = id => `/threads/${id}`;
   return {
+    submitWake: (id, body) => call('POST', thread(id) + '/wakes', {body}),
+    getWake: async (id, query) => (await call('GET', thread(id) + '/wakes', {query})).wake,
+    syncDelivery: (id, body) => call('POST', thread(id) + '/delivery-observations', {body}),
+    renudge: (id, body) => call('POST', thread(id) + '/re-nudge', {body}),
     service: () => call('GET', '/service'),
     threads: (query, actor) => call('GET', '/threads', { query, actor }),
     bind: body => call('POST', '/threads', { body }),

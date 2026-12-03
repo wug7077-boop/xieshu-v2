@@ -43,6 +43,17 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
     }
   }
 
+  async function senderAvailable() {
+    const handle = process.env.ORCA_TERMINAL_HANDLE;
+    if (!fromTerminal || !handle) return false;
+    try {
+      const {result} = await read(['terminal', 'show', '--terminal', handle]);
+      const terminal = result.terminal ?? result;
+      return Boolean(terminal.handle === handle && terminal.worktreeId && terminal.tabId != null && terminal.leafId != null &&
+        terminal.connected === true && terminal.writable === true && terminal.orphaned === false);
+    } catch { return false; }
+  }
+
   async function send(sessionId, mail) {
     const { result } = await orca(invoke, ['orchestration', 'send', '--to', address(sessionId), '--type', 'status',
       '--subject', mail.subject, '--body', mail.body, '--full']);
@@ -52,10 +63,6 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
 
   async function receipt(sessionId, mail, attempt, transcript) {
     const observed = transcript && findOrcaStatusMessage(transcript, mail);
-    if (observed && (!attempt.messageId || observed === attempt.messageId)) {
-      return { messageId: observed, observed: true };
-    }
-    if (attempt.messageId) return { messageId: attempt.messageId };
     if (attempt.requestId) {
       try {
         const { result } = await read(['orchestration', 'request-show', '--request', attempt.requestId, '--full']);
@@ -63,12 +70,14 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
         if (result.state === 'completed' && result.requestId === attempt.requestId && result.method === 'orchestration.send' &&
             message?.to_handle === address(sessionId) && message.subject === mail.subject && message.body === mail.body &&
             typeof message.id === 'string' && message.id.startsWith('msg_')) {
-          return { messageId: message.id };
+          return { messageId: message.id, ...(observed === message.id && {observed: true}) };
         }
       } catch { /* Keep the original attempt pending. */ }
     }
+    if (observed && (!attempt.messageId || observed === attempt.messageId)) return {messageId: observed, observed: true};
+    if (attempt.messageId) return {messageId: attempt.messageId};
     return {};
   }
 
-  return { locate, send, receipt };
+  return { locate, receipt, ...(fromTerminal && {senderAvailable, send}) };
 }
