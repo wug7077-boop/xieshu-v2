@@ -164,8 +164,8 @@ function resolvesTo(candidate, filename) {
   try { return realpathSync(candidate) === filename; } catch { return false; }
 }
 
-function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry, cwd = target, env}) {
-  const local = readHookScript(target, definition.script);
+function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry, cwd = target, env, portableRoot = target}) {
+  const local = portableRoot && readHookScript(portableRoot, definition.script);
   const bound = readHookScript(controlRoot, definition.script);
   const portableAvailable = Boolean(local?.directory && usesDefaultRegistry(local.directory));
   const boundUsesDefaultRegistry = Boolean(bound?.directory && usesDefaultRegistry(bound.directory));
@@ -266,20 +266,42 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
 // A literal launcher name can be assigned to a variable or used with a computed directory.
 // In ${parameter:-word} or ${parameter-word}, the operator can directly precede the name.
 const launcherName = /(?:\$\{(?:\w+|[@*#?$!-]):?-|(?<![\w.-]))xieshu-hook(?![\w.-])/;
-// Absolute shell words can refer to the launcher through a differently named symlink.
-const absoluteShellWord = /(^|[\s=;&|()<>])(?:'(\/[^']*)'|"(\/[^"$`\\]*)"|(\/[^\s"'$`\\;&|()<>]+))(?=$|[\s;&|()<>])/g;
+// Inspect literal paths in command words and in the value of a parameter expansion.
+// An unquoted expansion value can include spaces, e.g. inside a variable assignment.
+const absoluteShellWord = /(?:^|[\s=;&|()<>])(?:'(\/[^']*)'|"(\/(?:\\[\s\S]|[^"$`\\])*)"|(\/(?:\\[\s\S]|[^\s"'$`\\;&|()<>])+))(?=$|[\s;&|()<>])/g;
+const absoluteParameterValue = /\$\{(?:\w+|[@*#?$!-]):?[-+=](?:'(\/[^']*)'|"(\/(?:\\[\s\S]|[^"$`\\])*)"|(\/(?:\\[\s\S]|[^{}"'$`\\])*))\}(?=['"]?(?:$|[\s;&|()<>]))/g;
+const unresolvedPathDefault = /\$\{(?:\w+|[@*#?$!-]):?[-+=]['"]?(?:\/|\\\/|~\/|\$|`)/;
+
+function doubleQuotedPath(value) {
+  return value.replace(/\\([$`"\\\n])/g, (_, next) => next === '\n' ? '' : next);
+}
 
 function mayUseLauncher(command, launcher) {
   let refersToLauncher = false;
-  const unresolved = command.replace(absoluteShellWord, (word, separator, singleQuoted, doubleQuoted, bare) => {
-    try {
-      const target = realpathSync(singleQuoted ?? doubleQuoted ?? bare);
-      if (target === realpathSync(launcher)) refersToLauncher = true;
-      return separator;
-    } catch {
-      return word;
+  function inspectPath(word, singleQuoted, doubleQuoted, bare) {
+    // The whole parameter expansion can itself be double quoted. When a bare
+    // value contains escapes, check both possible literal spellings.
+    const paths = new Set();
+    if (bare !== undefined) {
+      paths.add(bare.replace(/\\(?:\n|([\s\S]))/g, '$1'));
+      if (word.startsWith('$')) paths.add(doubleQuotedPath(bare));
+    } else {
+      paths.add(singleQuoted ?? doubleQuotedPath(doubleQuoted));
     }
-  });
+    let resolved = false;
+    for (const filename of paths) {
+      try {
+        if (realpathSync(filename) === realpathSync(launcher)) refersToLauncher = true;
+        resolved = true;
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') refersToLauncher = true;
+      }
+    }
+    return resolved ? ' ' : word;
+  }
+  const defaultsChecked = command.replace(absoluteParameterValue, inspectPath);
+  if (unresolvedPathDefault.test(defaultsChecked)) return true;
+  const unresolved = defaultsChecked.replace(absoluteShellWord, inspectPath);
   return refersToLauncher || launcherName.test(unresolved);
 }
 
@@ -494,6 +516,22 @@ function invocationRoot(top, cwd) {
     if (realpathSync(directory) === checkout) return directory;
     if (directory === path.dirname(directory)) return top;
   }
+}
+
+// A user launcher binds its own registry. Use the original session environment to
+// decide whether an implicit repository command can serve the same registration.
+export function userHookCodexRegistry({runtimeStatePath, filename, env, workspaceGitCommonDir, resolveRegistry}) {
+  const inherited = env.XIESHU_HOOK_PARENT_PROJECT_STATE ?? (filename ? env.XIESHU_PROJECT_STATE : undefined);
+  return {runtimeStatePath, usesDefaultRegistry: controlRoot => {
+    // Older bound launchers did not preserve the original environment.
+    if (inherited === undefined && env.XIESHU_PROJECT_STATE) return false;
+    try {
+      const repositoryStore = resolveRegistry({filename: inherited, controlRoot, workspaceGitCommonDir});
+      return resolvesTo(repositoryStore, realpathSync(runtimeStatePath));
+    } catch {
+      return false;
+    }
+  }};
 }
 
 export function hasActiveRepoSessionHook(top, agent, definition, {

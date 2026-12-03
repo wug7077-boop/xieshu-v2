@@ -720,10 +720,14 @@ test('portable Codex Stop health follows the registry used by the running linked
   }
   const mainFile = path.join(f.main, '.codex/hooks.json');
   const config = path.join(f.home, '.codex/config.toml');
-  await mkdir(path.dirname(config));
-  await writeFile(config, `[projects.${JSON.stringify(f.main)}]\ntrust_level = "trusted"\n` +
-    await codexPromptApproval(mainFile, 0, 'Stop'));
+  await manageStopGuardHooks('install', undefined, {user: true, agents: ['codex'], homeDir: f.home,
+    statePath: f.filename, env: f.env});
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const trustBoth = async () => writeFile(config, `[projects.${JSON.stringify(f.main)}]\ntrust_level = "trusted"\n` +
+    await codexPromptApproval(mainFile, 0, 'Stop') + await codexPromptApproval(userFile, 0, 'Stop'));
+  await trustBoth();
   const {command} = JSON.parse(await readFile(mainFile, 'utf8')).hooks.Stop[0].hooks[0];
+  const userCommand = JSON.parse(await readFile(userFile, 'utf8')).hooks.Stop[0].hooks[0].command;
   const claims = await openWriterClaims(f.main);
   const claim = {repository, gitDir: (await f.git(f.target, 'rev-parse', '--absolute-git-dir')).trim(),
     workspaceIdentity: f.tree.identity.key, workflowId: taskId, sliceId: 'delivery',
@@ -740,16 +744,55 @@ test('portable Codex Stop health follows the registry used by the running linked
   const other = openProjectStore(defaultFile);
   other.close();
   const payload = JSON.stringify({cwd: f.target, session_id: 'stop-session', last_assistant_message: 'done'});
+  const blocks = (installed, env, cwd = f.target) => JSON.parse(execFileSync('/bin/sh', ['-c', installed], {
+    cwd, env, input: payload, encoding: 'utf8',
+  })).decision === 'block';
   for (const selected of [f.filename, defaultFile, undefined, 'relative.sqlite', path.join(f.directory, 'missing.sqlite')]) {
     const env = {...f.env};
     if (selected !== undefined) env.XIESHU_PROJECT_STATE = selected;
-    const output = execFileSync('/bin/sh', ['-c', command], {cwd: f.target, env, input: payload, encoding: 'utf8'});
     const active = selected === f.filename;
-    assert.equal(JSON.parse(output).decision === 'block', active, String(selected));
+    assert.equal(blocks(command, env), active, 'repository Stop for ' + selected);
+    assert.equal(blocks(userCommand, env), !active, 'user Stop for ' + selected);
     const row = item(await f.injection('status', {env}), 'stop-hook-codex');
     assert.deepEqual([row.status, row.runtimeStatus, row.runtimePath],
       [active ? 'pass' : 'drifted', active ? 'trusted' : 'unknown', mainFile], String(selected));
   }
+
+  // With no override a shared default can also do the work.
+  await rm(defaultFile);
+  await symlink(f.filename, defaultFile);
+  assert.equal(blocks(command, f.env), true);
+  assert.equal(blocks(userCommand, f.env), false);
+
+  // The payload still names the linked tree when the shell is outside Git.
+  assert.equal(blocks(command, f.env, f.directory), false);
+  assert.equal(blocks(userCommand, f.env, f.directory), true);
+
+  // The previous portable command also resolves the checkout with Git.
+  const mainDefinition = JSON.parse(await readFile(mainFile, 'utf8'));
+  const legacy = command.replace('root=$(git ', `root=''; if [ -z "$root" ]; then root=$(git `)
+    .replace('2>/dev/null); if', '2>/dev/null); fi; if');
+  mainDefinition.hooks.Stop[0].hooks[0].command = legacy;
+  await writeFile(mainFile, JSON.stringify(mainDefinition));
+  await trustBoth();
+  assert.equal(blocks(legacy, f.env), true);
+  assert.equal(blocks(userCommand, f.env), false);
+  const different = {...f.env, XIESHU_PROJECT_STATE: path.join(f.directory, 'not-registered.sqlite')};
+  assert.equal(blocks(legacy, different), false);
+  assert.equal(blocks(userCommand, different), true);
+
+  // An old bound launcher did not save the session registry before overwriting it.
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  await writeFile(launcher, (await readFile(launcher, 'utf8')).replace(/^export XIESHU_HOOK_PARENT_PROJECT_STATE=.*\n/m, ''));
+  assert.equal(blocks(userCommand, different), true);
+
+  // An explicit directory binding still establishes the same registry through an older user launcher.
+  await rm(mainFile);
+  await manageStopGuardHooks('install', f.main, {agents: ['codex'], statePath: f.filename, env: f.env});
+  await trustBoth();
+  const bound = JSON.parse(await readFile(mainFile, 'utf8')).hooks.Stop[0].hooks[0].command;
+  assert.equal(blocks(bound, different, f.directory), true);
+  assert.equal(blocks(userCommand, different, f.directory), false);
 });
 
 test('an implicit Codex binding is healthy only if the control checkout uses the same default registry', async t => {
@@ -1673,6 +1716,53 @@ test('共享卸载保留第三方通过异名绝对路径软链引用的启动�
 });
 
 for (const operator of [':-', '-']) {
+  test('共享卸载核对 shell 默认值 ' + operator + ' 中异名软链的实际目标', async t => {
+    const f = await fixture(t);
+    f.update(store => store.put({...f.registration, state: 'removed'}));
+    await f.injection('apply', {user: true});
+    const options = {user: true, uninstall: true};
+    const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+    const alias = path.join(f.directory, 'team-hook');
+    const spacedAlias = path.join(f.directory, 'team hook');
+    const backslashAlias = path.join(f.directory, 'team\\hook');
+    const toml = path.join(f.home, '.codex/config.toml');
+    const installed = await readFile(launcher);
+    await symlink(launcher, alias);
+    await symlink(alias, spacedAlias);
+    await symlink(alias, backslashAlias);
+
+    const commandConfig = word => {
+      const command = 'hook=${XIESHU_HOOK_BIN' + operator + word + '}; exec "$hook" clarification --agent codex';
+      return '[[hooks.Stop]]\nhooks = [{ type = "command", command = ' + JSON.stringify(command) + ' }]\n';
+    };
+    const planFor = async word => {
+      await writeFile(toml, commandConfig(word));
+      return f.injection('plan', options);
+    };
+    const plan = await planFor(alias);
+    assert.equal(item(plan, 'hook-launcher').change, 'skip');
+    assert.ok(item(plan, 'hook-launcher').skipReason.includes(toml));
+    const applied = await f.injection('apply', {...options, planId: plan.planId});
+    assert.equal(item(applied.readback, 'cli').status, 'missing');
+    assert.deepEqual(await readFile(alias), installed);
+    assert.equal(await readFile(toml, 'utf8'), commandConfig(alias));
+
+    const spellings = ['"' + spacedAlias + '"', "'" + spacedAlias + "'", spacedAlias, spacedAlias.replace(' ', '\\ '),
+      '"' + backslashAlias + '"', backslashAlias.replace('\\', '\\\\')];
+    for (const spelling of spellings) {
+      assert.equal(item(await planFor(spelling), 'hook-launcher').change, 'skip', spelling);
+    }
+    // A value with further substitutions cannot be resolved statically.
+    assert.equal(item(await planFor(f.directory + '/$HOOK_NAME'), 'hook-launcher').change, 'skip');
+    await rm(alias);
+    await writeFile(alias, '#!/bin/sh\nexit 0\n', {mode: 0o755});
+    const other = path.join(f.directory, 'xieshu-hook');
+    await symlink(alias, other);
+    for (const spelling of [alias, other, ...spellings]) {
+      assert.equal(item(await planFor(spelling), 'hook-launcher').change, 'remove', spelling);
+    }
+  });
+
   test('共享卸载保留 shell 默认值 ' + operator + ' 引用的启动器', async t => {
     const f = await fixture(t);
     f.update(store => store.put({...f.registration, state: 'removed'}));

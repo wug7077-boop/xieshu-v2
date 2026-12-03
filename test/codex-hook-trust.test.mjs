@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -166,16 +167,19 @@ test('system Codex settings participate even when the user and project only have
   mkdirSync(system);
   mkdirSync(path.join(workspace, '.codex'), {recursive: true});
   writeFileSync(path.join(root, 'config.toml'), `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`);
-  const module = new URL('../src/control/codex-hook-trust.mjs', import.meta.url).href;
-  const probe = `
-    import {readCodexHookTrust, codexHooksEnabled} from ${JSON.stringify(module)};
-    const [home, cwd] = process.argv.slice(1);
-    const config = readCodexHookTrust(home + '/config.toml', {home, env: {PATH: home}});
-    console.log(JSON.stringify([codexHooksEnabled(config), codexHooksEnabled(config, cwd)]));
-  `;
-  const inspect = () => JSON.parse(execFileSync('/usr/bin/bwrap', ['--ro-bind', '/', '/',
-    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/etc', '--ro-bind', system, '/etc/codex',
-    '--', process.execPath, '--input-type=module', '-e', probe, root, workspace], {encoding: 'utf8'}));
+  // Substitute only system-file discovery. The diagnostic still launches its client
+  // inside the production read-only sandbox, including on hosts without nested namespaces.
+  const list = fs.readdirSync;
+  const directory = t.mock.method(fs, 'readdirSync', (dir, ...args) => list(dir === '/etc/codex' ? system : dir, ...args));
+  syncBuiltinESMExports();
+  t.after(() => {
+    directory.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const inspect = () => {
+    const config = readCodexHookTrust(path.join(root, 'config.toml'), {home: root, env: {PATH: root}});
+    return [codexHooksEnabled(config), codexHooksEnabled(config, workspace)];
+  };
   assert.deepEqual(inspect(), [true, true]);
   // No Codex binary is on the diagnostic PATH yet. All three sources must
   // invalidate the local default, including when their contents cannot load.
@@ -188,7 +192,7 @@ test('system Codex settings participate even when the user and project only have
   writeFileSync(path.join(system, 'config.toml'), '[features]\nhooks=false\n');
   writeFileSync(path.join(root, 'codex'), [
     '#!/bin/sh',
-    'test "$*" = "features list" && test -r /etc/codex/config.toml || exit 1',
+    'test "$*" = "features list" && test -r "$HOME/system/config.toml" || exit 1',
     'if [ "$PWD" = / ]; then echo "hooks stable false"; else echo "hooks stable true"; fi',
     '',
   ].join('\n'), {mode: 0o755});

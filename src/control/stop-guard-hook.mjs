@@ -16,7 +16,7 @@ import {
 } from '../domain/stop-guard-hook.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
+import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
@@ -216,21 +216,23 @@ function updateCounter(gitDir, key, facts, warn) {
 }
 
 export async function runStopGuardHook({
-  stdinText, agent, scope = 'directory', filename = process.env.XIESHU_PROJECT_STATE, warn = console.warn,
+  stdinText, agent, scope = 'directory', filename, env = process.env, cwd = process.cwd(), warn = console.warn,
 }) {
   try {
     const payload = parseStopPayload(stdinText, agent);
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
     const location = gitLocation(payload.cwd);
     if (!location) return allow;
-    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent, filename)) return allow;
+    if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent, filename, {
+      env, cwd, workspaceCwd: payload.cwd, workspaceGitCommonDir: location.commonDir,
+    })) return allow;
     const binding = readBinding(location);
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return allow;
 
     const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
     if (!repository || binding.repository && binding.repository.toLowerCase() !== repository) return allow;
-    const registry = stopHookRegistry({controlRoot, workspaceGitCommonDir: location.commonDir, filename});
+    const registry = stopHookRegistry({controlRoot, workspaceGitCommonDir: location.commonDir, env, filename});
     if (!registry || !existsSync(registry) || !hasRegisteredProject(registry, repository) ||
         !await isFlowPluginEnabled('agent-stop-guard', { filename: registry, repository })) return allow;
 
@@ -273,6 +275,23 @@ export function manageStopGuardHooks(action, targetDir, options = {}) {
   });
 }
 
-export function hasActiveRepoStopGuard(top, agent, statePath) {
-  return hasActiveRepoSessionHook(top, agent, stopHookDefinition, { controlRoot, statePath });
+export function hasActiveRepoStopGuard(top, agent, filename, {
+  env = process.env, cwd = top, workspaceCwd = cwd, workspaceGitCommonDir,
+} = {}) {
+  const options = {controlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd, env};
+  if (agent === 'codex') {
+    try {
+      const commonDir = workspaceGitCommonDir ?? git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
+      const store = stopHookRegistry({controlRoot, workspaceGitCommonDir: commonDir, filename, env});
+      if (!store) return false;
+      options.codexRegistry = userHookCodexRegistry({runtimeStatePath: store, filename, env,
+        workspaceGitCommonDir: commonDir, resolveRegistry: stopHookRegistry});
+      // Portable Stop resolves its script from the shell's checkout; its input can name another tree.
+      try { options.codexRegistry.portableRoot = git(cwd, ['rev-parse', '--show-toplevel']).trimEnd(); }
+      catch { options.codexRegistry.portableRoot = null; }
+    } catch {
+      return false;
+    }
+  }
+  return hasActiveRepoSessionHook(top, agent, stopHookDefinition, options);
 }

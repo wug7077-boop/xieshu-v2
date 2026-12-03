@@ -25,7 +25,7 @@ import {
 } from '../domain/clarification-hook.mjs';
 import { isRequirementClarificationEnabled, operatorInteractionChannel } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
+import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
@@ -307,15 +307,8 @@ export async function runClarificationHook({
     : null;
   if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
     controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
-    codexRegistry: storePath && {runtimeStatePath: storePath, usesDefaultRegistry: root => {
-      // Older bound launchers overwrote the caller's registry without recording it.
-      // Only an explicit repository binding can establish a match in that case.
-      const inherited = env.XIESHU_HOOK_PARENT_PROJECT_STATE ?? (filename ? env.XIESHU_PROJECT_STATE : undefined);
-      if (inherited === undefined && env.XIESHU_PROJECT_STATE) return false;
-      const repositoryStore = clarificationHookRegistry({filename: inherited,
-        controlRoot: root, workspaceGitCommonDir: gitFacts.gitCommonDir});
-      return repositoryStore && safeRealpath(repositoryStore) === safeRealpath(storePath);
-    }},
+    codexRegistry: storePath && userHookCodexRegistry({runtimeStatePath: storePath, filename, env,
+      workspaceGitCommonDir: gitFacts.gitCommonDir, resolveRegistry: clarificationHookRegistry}),
   })) {
     const output = {};
     return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
