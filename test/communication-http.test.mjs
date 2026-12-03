@@ -242,6 +242,23 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   const archived = (await view()).events.slice(start);
   assert.deepEqual(archived.map(event => event.message?.text), ['核对用户级归档', '已从该工作树回传']);
   assert.equal(archived[1].message.replyTo, archived[0].sequence);
+
+  // A message arriving between the Stop snapshot and report recheck has no event body in the conflict receipt.
+  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  await add('办理中的待办');
+  service.reportStop = (...args) => {
+    service.message(threadId, {operationKey: 'raced-stop', text: '核对期间新增'}, {role: 'user', entry: 'workbench'});
+    return report(...args);
+  };
+  const resumed = {turn_id: 'conflict', stop_hook_active: true};
+  await fire('Stop', resumed);
+  await fire('Stop', resumed);
+  const conflict = await fire('Stop', resumed);
+  const changedSequence = (await events()).lastSequence;
+  assert.equal(conflict.decision, 'block');
+  assert.match(conflict.reason, /communication read/);
+  assert.match(conflict.reason, new RegExp(`communication ack.*--sequence ${changedSequence}\\b`));
+  assert.match(conflict.reason, new RegExp(`communication message.*--reply-to ${changedSequence}\\b`));
 });
 
 test('workbench native turns finish and keep the Stop guard active', async t => {
@@ -282,10 +299,15 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
       for (const index of [1, 2, 3]) {
         const turnId = agent === 'codex' ? 'turn-' + index : null;
         const identity = turnId ? {turn_id: turnId} : {};
+        if (index === 2) {
+          const start = await hook('SessionStart', identity);
+          assert.match(start.output.hookSpecificOutput.additionalContext, /待处理留言 1/);
+        }
         const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
         sequences.push(sequence);
         const submit = await hook('UserPromptSubmit', {...identity, prompt: '真人输入 ' + index});
         assert.equal(submit.delivery?.channel, 'workbench');
+        if (index === 2) assert.match(submit.output.hookSpecificOutput.additionalContext, /待处理留言 2/);
         journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
         const row = {native_turn: turnId, human: 1, received: null, stopped: 0};
         assert.deepEqual(turns().at(-1), row);
@@ -300,6 +322,12 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
           assert.equal(stop.output.decision, 'block');
           assert.match(stop.output.reason, new RegExp(`communication ack.*--sequence ${sequence}(?:\\D|$)`));
           assert.equal(stop.output.systemMessage, undefined);
+          if (index === 2) {
+            for (const text of ['待处理留言 1', '待处理留言 2', 'communication ack']) {
+              assert.equal(stop.output.reason.split(text).length - 1, 1);
+            }
+            assert.doesNotMatch(stop.output.reason, /communication read/);
+          }
         } else {
           assert.equal(stop.output.decision, undefined);
           assert.match(stop.output.systemMessage, /已在「任务对话」/);
@@ -318,6 +346,85 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
       assert.deepEqual(reads, [['/v1/active-thread', 200]]);
     });
   }
+});
+
+test('startup compares pending communication and open requests independently of the resume observation', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-startup-'));
+  const db = openProjectStore(path.join(home, 'registry.sqlite'));
+  const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db, {observer: {resume: () => ({observation: {id: 'resume-check'}})}});
+  const thread = service.bind({repository, issue: 7, session});
+  const id = thread.threadId;
+  db.putCommunicationThread({...thread, finalization: {decisionId: 'approved'}, continuation: {intakeRunId: 'run'}});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  grantAccess(db, {role: 'agent', session, repository, threadId: id, api: listening.url, env});
+  const hook = async (eventName, payload) => (await runCommunicationHook({agent: 'codex', eventName, env,
+    payload: {session_id: 'native', ...payload}})).output;
+  const submit = () => hook('UserPromptSubmit', {prompt: '继续检查'});
+  const agent = {role: 'agent', session};
+  const user = {role: 'user', entry: 'workbench'};
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  for (const itemId of ['review', 'report']) {
+    db.putThreadDriveSnapshot(id, {intakeRunId: 'run', observedAt: Date.now(), tracking: {mode: 'active'},
+      ready: [{id: itemId}]});
+    assert.deepEqual(service.events(id).driveState.pending.map(item => item.id), ['continuation:' + itemId + ':ready']);
+    assert.match((await submit()).hookSpecificOutput.additionalContext, /communication continuation/);
+    await hook('SessionStart');
+  }
+  const approval = {repository, issue: 7, decisionId: 'original', revision: 'a'.repeat(64)};
+  db.putIssueApprovalDecision(approval, null);
+  const {request} = service.request(id, {operationKey: 'ask', kind: 'clarification', question: '确认定稿？',
+    target: {kind: 'issue-approval', id: approval.decisionId}}, agent);
+  // 没有未读事件，只有工作台的待答清单发生变化。
+  assert.match((await submit()).hookSpecificOutput.additionalContext, /communication continuation/);
+
+  db.putIssueApprovalDecision({...approval, decisionId: 'revised', revision: 'b'.repeat(64)}, 'original');
+  assert.throws(() => service.answer(id, request.requestId, {operationKey: 'late', answer: {text: '确认'}}, user),
+    {code: 'target-invalid'});
+  const message = service.message(id, {operationKey: 'new', text: '请核对新版'}, user);
+  const resumed = (await hook('SessionStart', {source: 'resume'})).hookSpecificOutput.additionalContext;
+  assert.match(resumed, /observer:private/);
+  assert.match(resumed, /请核对新版/);
+  assert.deepEqual(await submit(), {});
+  const {decision, reason} = await hook('Stop');
+  assert.equal(decision, 'block');
+  for (const text of ['已关闭', '答复未受理', '请核对新版', 'communication ack']) {
+    assert.equal(reason.split(text).length - 1, 1, reason);
+  }
+  assert.match(reason, new RegExp('communication ack.*--sequence ' + message.sequence + '(?:\\D|$)'));
+  assert.doesNotMatch(reason, /communication read/);
+  assert.match((await submit()).hookSpecificOutput.additionalContext, /请核对新版/);
+  const referenced = service.message(id, {operationKey: 'pinned', text: '见定稿',
+    references: [{kind: 'issue-approval', id: 'revised'}]}, user);
+  const stop = await hook('Stop');
+  assert.equal(stop.decision, 'block');
+  assert.match(stop.reason, /communication read/);
+  assert.match(stop.reason, new RegExp('communication ack.*--sequence ' + referenced.sequence + '(?:\\D|$)'));
+});
+
+test('first internal mail after SessionStart delivers changed continuation work and skips unchanged context', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-startup-mail-'));
+  const db = openProjectStore(path.join(home, 'registry.sqlite'));
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const thread = service.bind({repository, issue: 7, session});
+  db.putCommunicationThread({...thread, continuation: {intakeRunId: 'run'}});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+  grantAccess(db, {role: 'agent', session, repository, threadId: thread.threadId, api: listening.url, env});
+  const hook = async (eventName, payload = {}) => (await runCommunicationHook({agent: 'codex', eventName, env,
+    payload: {session_id: 'native', ...payload}})).output;
+  const mail = () => hook('UserPromptSubmit', {prompt: '──── From: WORKER (worker_done) ────\n投递反馈'});
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  db.putThreadDriveSnapshot(thread.threadId, {intakeRunId: 'run', observedAt: Date.now(),
+    tracking: {mode: 'active'}, ready: [{id: 'review'}]});
+  assert.match((await mail()).hookSpecificOutput?.additionalContext ?? '', /communication continuation/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.deepEqual(await mail(), {});
+  assert.deepEqual(service.events(thread.threadId).events, []);
 });
 
 test('structured UUID or unique native Orca terminal and pane receipts identify the original session',async () => {
@@ -424,6 +531,9 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   ]) assert.deepEqual(await raw(path,method,headers,body),[status,code],path);
   const message = {operationKey:'1',text:'请核对'};
   const first = await web.message(id,message);
+  const read = await cli(['read', repository, '--issue', '7'], {...env, ORCA_AGENT_SESSION_ID: session});
+  assert.match(read.context, /请核对/);
+  assert.deepEqual(Object.keys(read).sort(), ['channel', 'context', 'openRequests', 'pending', 'readSequence', 'threadId']);
   // An operator has its own machine credential and no native session. Viewing and cursor replay
   // use that credential; enumerating this repository never grants an agent read receipt.
   const operator = communicationClient(url,{token:JSON.parse(await readFile(env.XIESHU_OPERATOR_CREDENTIAL)).token});
@@ -480,11 +590,11 @@ else process.exit(1);
 console.log(JSON.stringify({ok:true,result}));
 `,{mode:0o700});
   const stage = async () => (await web.view(id)).requests[0].stage;
-  for (const event of ['SessionStart','UserPromptSubmit']) {
-    const result = await runHook(event,event === 'UserPromptSubmit' ? {prompt:'继续处理'} : {});
-    assert.match(result.hookSpecificOutput.additionalContext,/选择「B」/);
-    assert.match(result.hookSpecificOutput.additionalContext,/communication ack/);
-    assert.equal(await stage(),'saved');
+  for (const installed of [hooks, claudeHooks]) {
+    const start = await runHook('SessionStart', {}, installed);
+    assert.match(start.hookSpecificOutput.additionalContext, /选择「B」/);
+    assert.deepEqual(await runHook('UserPromptSubmit', {prompt:'继续处理'}, installed), {});
+    assert.equal(await stage(), 'saved');
   }
   const internal = {turn_id:'routine',prompt:'──── From: COORDINATOR (status) ────\n例行拼写复核'};
   const beforeResume = (await web.view(id)).events.length;
@@ -492,7 +602,13 @@ console.log(JSON.stringify({ok:true,result}));
   assert.match(context,/选择「B」/);
   assert.equal(await stage(),'saved');
   const stopRoutine = {turn_id:'routine',last_assistant_message:'拼写核对完成'};
-  assert.match((await runHook('Stop',stopRoutine)).reason,/选择「B」/);
+  for (const installed of [hooks, claudeHooks]) {
+    await runHook('SessionStart', {}, installed);
+    const {reason} = await runHook('Stop', stopRoutine, installed);
+    assert.equal(reason.split('选择「B」').length, 2);
+    assert.equal(reason.match(new RegExp(`communication ack.*--sequence ${answer.sequence}\\b`, 'g')).length, 1);
+    assert.match((await runHook('UserPromptSubmit', internal, installed)).hookSpecificOutput.additionalContext, /选择「B」/);
+  }
   // 重放同一 Stop 仍提醒回读，既不增加不同指纹计数，也不把平台回执写进任务对话。
   assert.equal((await runHook('Stop',stopRoutine)).decision,'block');
   assert.equal((await web.view(id)).events.length,beforeResume);
@@ -650,11 +766,11 @@ console.log(JSON.stringify({ok:true,result}));
   await refused(agent.threads({session})); await refused(agent.view(id));
 });
 
-test('Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入', async t => {
+async function antigravityFixture(t, workbench) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-antigravity-'));
   const db = openProjectStore(path.join(home, 'registry.sqlite'));
   db.put({state: 'active', profile: {repository}});
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: workbench});
   const service = communicationService(db);
   const {threadId} = service.bind({repository, issue: 7, session});
   const listening = await listenCommunication(service, {port: 0});
@@ -675,13 +791,37 @@ test('Antigravity 真实配置入口按回合核收沟通，内部回信不归�
     content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>'});
   const assistantStep = (index, text) => step({type: 'PLANNER_RESPONSE', step_index: index, source: 'MODEL',
     status: 'DONE', content: text});
+  return {db, service, threadId, client, prompt, fire, userStep, assistantStep};
+}
 
+test('Antigravity workbench startup skips unchanged context for a human turn and resumes after Stop', async t => {
+  const {db, service, threadId, prompt, fire, userStep} = await antigravityFixture(t, true);
+  db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+  assert.equal(service.view(threadId).channel, 'workbench');
+  service.message(threadId, {operationKey: 'workbench-start', text: '工作台未读事项'},
+    {role: 'user', entry: 'workbench'});
   await userStep(0, prompt);
-  await fire('PreInvocation');
+  assert.match(JSON.stringify(await fire('SessionStart')), /工作台未读事项/);
+  assert.deepEqual(await fire('PreInvocation'), {});
+  assert.equal((await fire('Stop', {terminationReason: 'NO_TOOL_CALL'})).decision, 'continue');
+  await userStep(1, '下一轮');
+  assert.match(JSON.stringify(await fire('PreInvocation', {lastUserInput: '下一轮',
+    initialNumSteps: 2})), /工作台未读事项/);
+});
+
+test('Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入', async t => {
+  const {service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  service.message(threadId, {operationKey: 'earlier', text: '先前的未读留言'}, {role: 'user', entry: 'main-agent'});
+  assert.match(JSON.stringify(await fire('SessionStart')), /先前的未读留言/);
+  assert.deepEqual(await fire('PreInvocation'), {});
+  await userStep(0, prompt);
+  await fire('SessionStart');
+  assert.match(JSON.stringify(await fire('PreInvocation')), /请核对本单进度/, '归档首条真人输入后摘要已变化');
   assert.deepEqual(await fire('PreInvocation', {invocationNum: 1}), {});
   const work = await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
   assert.equal(work.decision, 'continue');
-  assert.match(work.reason, /communication ack/);
+  assert.equal(work.reason.match(/communication ack/g).length, 1);
+  assert.equal(work.reason.split(prompt).length, 2);
 
   const reply = '已核对本单';
   await assistantStep(1, reply);
@@ -698,7 +838,7 @@ test('Antigravity 真实配置入口按回合核收沟通，内部回信不归�
   const nextReply = '已核对新进度';
   await assistantStep(5, nextReply);
   await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
-  const messages = (await client.view(threadId)).events.filter(event => event.type === 'message.recorded');
+  const messages = (await client.view(threadId)).events.filter(event => event.type === 'message.recorded' && event.operationKey !== 'earlier');
   assert.deepEqual(messages.map(event => event.message.text), [prompt, reply, prompt, nextReply]);
   assert.equal(messages[1].message.replyTo, messages[0].sequence);
   assert.equal(messages[3].message.replyTo, messages[2].sequence);

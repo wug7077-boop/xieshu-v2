@@ -30,7 +30,8 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
   const bound = threadId && store.communicationThread(threadId);
   if (role === 'agent') {
     session = normalizeSessionId(session);
-    if (!threadId) deny();
+    if (!threadId || (!bound && store.hasDeliveryReservation(threadId)) ||
+        store.hasOtherAgentScope(session, {repository, threadId})) deny();
     const other = store.communicationThreadBySession(session);
     if (other && other.threadId !== threadId) deny();
     if (bound && bound.sessionId !== session) deny();

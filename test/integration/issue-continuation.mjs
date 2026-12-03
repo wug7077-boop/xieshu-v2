@@ -20,7 +20,8 @@ import { previewIssue } from '../../src/control/issue-admission.mjs';
 import { issueContinuationActivities } from '../../src/control/issue-continuation-activities.mjs';
 import { wakeGateway } from '../../src/control/wake-gateway.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
-import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
+import { planIssueWorktree } from '../../src/agents/issue-worktree.mjs';
+import { registerIssueTask, resolveIssueWorktreePlan } from '../../src/control/run-issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { WORKBENCH_CONTROL } from '../../src/control/flow-plugins.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
@@ -133,9 +134,9 @@ try {
   const operator = credential('operator');
   const user = credential('workbench');
   const userActor = { role: 'user', entry: 'workbench' };
-  async function setup(issue, {coordinationOnly = false, automatic = false} = {}) {
+  async function setup(issue, {coordinationOnly = false, automatic = false, starter, launchGate} = {}) {
     const id = issueTaskId(repository, issue);
-    const session = { id: randomUUID(), state: 'busy', identity: 'workspace-' + issue, mailVisible: true };
+    const session = starter ?? { id: randomUUID(), state: 'busy', identity: 'workspace-' + issue, mailVisible: true };
     sessions.set(session.id, session);
     if (!automatic) communication.bind({ repository, issue, session: session.id });
     const agent = automatic ? null : credential('agent', session.id, id, issue);
@@ -145,7 +146,7 @@ try {
     { filename, address, health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }),
       ...(automatic && {resolveContinuationStarter: async () => ({sessionId: session.id, workspaceIdentity: session.identity})}) });
     if (automatic) {
-      session.state = 'unavailable';
+      if (!starter) session.state = 'unavailable';
       gatewaySession = session.id;
       grantAccess(store, {role: 'controller', repository, threadId: id, issue, api, env: credentialEnv});
     }
@@ -153,17 +154,37 @@ try {
       workspaceIdentity: 'fixture-delivery', sessionId: randomUUID(), baseSha };
     const continuation = issueContinuationActivities({ request: registration.request, runId: registration.runId,
       client, filename, address, orca, ...(!automatic && {wakeGateway: fixtureGateway(session)}), env: {...credentialEnv, XIESHU_COMMUNICATION_API: api} });
+    const plans = [];
+    async function planIssueWorkspace() {
+      if (!automatic) return {operationId: id};
+      const run = async (executable, args) => {
+        if (executable === 'git' && args[0] === 'remote') return 'https://github.com/' + repository;
+        if (executable === 'git' && args[0] === 'rev-parse') return baseSha;
+        assert.deepEqual(args.slice(0, 2), ['repo', 'list']);
+        return JSON.stringify({ok: true, result: {repos: [{id: 'src', kind: 'git', path: root,
+          gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}}]}});
+      };
+      const plan = await resolveIssueWorktreePlan(registration.request, profile, undefined, {
+        stateFile: filename, readTitle: async () => '隔离工单', pluginEnabled: async () => false,
+        planWorktree: args => planIssueWorktree(args, {run}),
+      });
+      plans.push(plan);
+      return plan;
+    }
     let lostSetupReceipt = false;
     const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue, workflowBundle: intakeBundle,
       activities: {
-        planIssueWorkspace: async () => ({ operationId: id }),
-        launchIssueWorkspace: async () => ({ status: 'bound', binding: { input, receipt: {} } }),
+        planIssueWorkspace,
+        async launchIssueWorkspace() {
+          await launchGate;
+          return {status: 'bound', binding: {input, receipt: {}}};
+        },
         ...continuation,
         async attachIssueConversation(binding) {
           assert.equal(binding.workflowId, id);
           if (!automatic) return;
           const attached = await continuation.attachIssueConversation(binding);
-          if (!lostSetupReceipt) {
+          if (!starter && !lostSetupReceipt) {
             lostSetupReceipt = true;
             assert.ok(attached.registration);
             session.state = 'unavailable';
@@ -173,7 +194,7 @@ try {
         },
       } });
     const stop = startWorker(instance);
-    return { id, session, agent, actor, registration, stop, deliverySessionId: input.sessionId };
+    return { id, session, agent, actor, registration, plans, stop, deliverySessionId: input.sessionId };
   }
   // #141 起，工单的普通沟通在定稿回执经原会话确认后才交给工作台；这里按批准加确认的真实路径定稿。
   const finalize = async (task, issue) => {
@@ -388,6 +409,33 @@ try {
     await settlement(parent, activated.items.find(item => item.id === 'child:verify'), { text: '已核对子 Run 的合并回执及部署阻塞' });
     await mode(parent, 'closed');
     summary.parents.push(reduceStatus((await parent.registration.handle.result()).continuation));
+  }
+  // Freeze both real intake plans before either simulated Orca launch can return a session.
+  const starter = {id: randomUUID(), state: 'busy', identity: 'shared-workspace'};
+  const gate = Promise.withResolvers();
+  const options = {automatic: true, starter, launchGate: gate.promise};
+  const pair = [await setup(182, options), await setup(183, options)];
+  try {
+    await until('两张工单在接入前冻结简报', () => pair.every(task => task.plans.length));
+    const ownerThread = store.communicationThreadBySession(starter.id);
+    assert.ok(pair.some(task => task.id === ownerThread?.threadId));
+    for (const task of pair) {
+      const prompt = task.plans[0].prompt;
+      if (task.id === ownerThread.threadId) assert.ok(prompt.includes('原主会话 ' + starter.id));
+      else assert.match(prompt, /communication show/);
+    }
+  } finally { gate.resolve(); }
+  summary.concurrentOwners = [];
+  for (const task of pair) {
+    await until('并发工单完成任务对话接入', async () => (await task.registration.handle.query('issueStatus')).childRunId);
+    const relays = task.plans[0].prompt.includes('原主会话 ' + starter.id);
+    const owner = relays ? starter.id : task.deliverySessionId;
+    assert.equal(communication.binding(task.id).sessionId, owner);
+    assert.equal(Boolean(machineCredential('agent', task.deliverySessionId, credentialEnv)), !relays);
+    const token = machineCredential('agent', owner, credentialEnv).token;
+    const authorized = communicationClient(api, {session: owner, token});
+    assert.equal((await authorized.view(task.id)).thread.sessionId, owner);
+    summary.concurrentOwners.push({thread: task.id, owner, relays});
   }
   // Deliver the report while the coordinator is busy and end the child at the first push gate.
   const rejected = await setup(82, {automatic: true});

@@ -15,17 +15,21 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { communicationSession } from '../agents/communication-session.mjs';
 import {
+  classifyClarificationRecord,
+  createOversizedClarificationScanner,
+  classifyWorkerExclusion,
   evaluateClarificationHook,
+  isSupportedHookEvent,
   parseGitHubRemote,
   parseHookPayload,
-  parseLastTranscriptMarker,
 } from '../domain/clarification-hook.mjs';
 import { isRequirementClarificationEnabled, operatorInteractionChannel } from './flow-plugins.mjs';
 import { openProjectStore } from './project-store.mjs';
 import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const TRANSCRIPT_TAIL_BYTES = 262_144;
+const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
+const MAX_TRANSCRIPT_LINE_BYTES = 1024 * 1024;
 const definition = {
   key: 'clarification',
   tag: 'xieshu-clarification-hook',
@@ -118,21 +122,85 @@ function hasActiveDeliveryWriterClaim(gitCommonDir, gitDir) {
   }
 }
 
-function readTranscriptTail(transcriptPath) {
-  if (typeof transcriptPath !== 'string' || !transcriptPath || !existsSync(transcriptPath)) return '';
+function readTranscriptRange(fd, start, length) {
+  const bytes = Buffer.allocUnsafe(length);
+  if (readSync(fd, bytes, 0, length, start) !== length) throw new Error('Incomplete transcript read');
+  return bytes;
+}
+
+function* transcriptChunks(fd, start, end) {
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const buffer = Buffer.allocUnsafe(TRANSCRIPT_CHUNK_BYTES);
+  for (let pos = start; pos < end;) {
+    const length = Math.min(end - pos, buffer.length);
+    if (readSync(fd, buffer, 0, length, pos) !== length) throw new Error('Incomplete transcript read');
+    yield decoder.decode(buffer.subarray(0, length), { stream: true });
+    pos += length;
+  }
+  yield decoder.decode();
+}
+
+// Keep offsets for split records so an oversized line never accumulates in memory.
+function* reverseTranscriptLines(fd, size) {
+  const chunk = Buffer.allocUnsafe(TRANSCRIPT_CHUNK_BYTES);
+  let lineEnd = size;
+  for (let end = size; end > 0;) {
+    const length = Math.min(end, chunk.length);
+    end -= length;
+    if (readSync(fd, chunk, 0, length, end) !== length) return;
+    let right = length;
+    while (right > 0) {
+      const newline = chunk.lastIndexOf(10, right - 1);
+      if (newline < 0 && end > 0) break;
+      const start = end + newline + 1;
+      const bytes = lineEnd - start;
+      if (bytes > MAX_TRANSCRIPT_LINE_BYTES) {
+        yield { start, end: lineEnd };
+      } else if (bytes > 0) {
+        yield lineEnd <= end + length
+          ? chunk.subarray(newline + 1, right)
+          : readTranscriptRange(fd, start, bytes);
+      }
+      lineEnd = start - 1;
+      right = newline;
+    }
+  }
+}
+
+function readLastTranscriptMarker(parsed, pluginEnabled) {
+  if (!parsed.transcriptPath) return null;
   let fd;
   try {
-    fd = openSync(transcriptPath, constants.O_RDONLY | constants.O_NONBLOCK);
+    fd = openSync(parsed.transcriptPath, constants.O_RDONLY | constants.O_NONBLOCK);
     const file = fstatSync(fd);
-    if (!file.isFile()) return '';
-    const { size } = file;
-    if (size <= 0) return '';
-    const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    const bytesRead = readSync(fd, buffer, 0, length, size - length);
-    return buffer.subarray(0, bytesRead).toString('utf8');
+    if (!file.isFile()) return null;
+    for (const line of reverseTranscriptLines(fd, file.size)) {
+      let event;
+      if (!Buffer.isBuffer(line)) {
+        const readChunks = (start = 0, end = line.end - line.start) =>
+          transcriptChunks(fd, line.start + start, line.start + end);
+        try {
+          event = createOversizedClarificationScanner(parsed.agent)(readChunks);
+        } catch (error) {
+          if (error instanceof SyntaxError || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') continue;
+          throw error;
+        }
+      } else {
+        let record;
+        try { record = JSON.parse(line.toString('utf8')); } catch { continue; }
+        event = classifyClarificationRecord(parsed.agent, record);
+      }
+      if (event === 'boundary') {
+        // Compaction renews active guidance. Deactivation still depends on
+        // the last notice actually sent, even across a checkpoint.
+        if (pluginEnabled) return null;
+      } else if (event) {
+        return event;
+      }
+    }
+    return null;
   } catch {
-    return '';
+    return null;
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch {}
@@ -222,7 +290,7 @@ export async function runClarificationHook({
 } = {}) {
   const resolvedControlRoot = safeRealpath(controlRoot);
   const parsed = parseHookPayload({ stdinText, agentFlag: agent, env, cwd });
-  if (parsed.malformed) {
+  if (parsed.malformed || !isSupportedHookEvent(parsed.agent, parsed.eventName)) {
     const decision = evaluateClarificationHook({ parsed });
     return { decision, output: decision.output };
   }
@@ -258,18 +326,21 @@ export async function runClarificationHook({
   const hasActiveWriterClaim = storeFacts.projectRegistered
     ? hasActiveDeliveryWriterClaim(gitFacts.gitCommonDir, gitFacts.gitDir)
     : false;
-  const lastTranscriptMarker = parseLastTranscriptMarker(readTranscriptTail(parsed.transcriptPath));
-
-  const decision = evaluateClarificationHook({
+  const facts = {
     parsed,
     env,
     repository,
     branch: gitFacts?.branch ?? '',
     hasActiveWriterClaim,
     ...storeFacts,
-    lastTranscriptMarker,
     controlRoot: resolvedControlRoot,
-  });
+  };
+  const needsMarker = facts.projectRegistered && (!facts.pluginEnabled ||
+    (facts.currentTopic && parsed.eventName !== 'SessionStart'));
+  const lastTranscriptMarker = needsMarker && !classifyWorkerExclusion({ ...facts, promptText: parsed.promptText })
+    ? readLastTranscriptMarker(parsed, facts.pluginEnabled)
+    : null;
+  const decision = evaluateClarificationHook({ ...facts, lastTranscriptMarker });
   return { decision, output: decision.output };
 }
 

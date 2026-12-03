@@ -52,6 +52,7 @@ function issueDeliveryBrief(workflowId, baseSha) {
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
   displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance, taskConversation,
+  resolveConversation = () => taskConversation,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -63,7 +64,7 @@ export async function planIssueWorktree({
     `npm --prefix '${communicationControlRoot.replaceAll("'", "'\\''")}' run --silent project -- communication`;
   const thread = `${repository} --issue ${issue}`;
   const readOnly = acceptance === 'read-only';
-  const prompt = [
+  const introduction = [
     readOnly
       ? `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。本次是只读验收：只读取与核对，不修改工作树文件、不提交、不推送、不创建 PR。`
       : `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
@@ -73,17 +74,18 @@ export async function planIssueWorktree({
       : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
       : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
     ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
-    ...conversationBrief({ control: communication, thread, owner: taskConversation?.owner, readOnly }),
-    ...(readOnly
-      ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',
-        `本次启动标记 ${operationId}。本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。`]
-      : [...issueDeliveryBrief(workflowId, baseSha),
-        '候选交卷须具备验收所需的验证结果和本地提交，回报的完整 SHA 与工作树 HEAD 一致。推送、创建 PR 和合并由协枢办理。',
-        `本次启动标记 ${operationId}。交付候选时将 XIESHU_CANDIDATE ${workflowId} <完整SHA> 作为最终回复的裸文本末行。`]),
-  ].join('\n');
+  ];
+  const instructions = readOnly
+    ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',
+      `本次启动标记 ${operationId}。本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。`]
+    : [...issueDeliveryBrief(workflowId, baseSha),
+      '候选交卷须具备验收所需的验证结果和本地提交，回报的完整 SHA 与工作树 HEAD 一致。推送、创建 PR 和合并由协枢办理。',
+      `本次启动标记 ${operationId}。交付候选时将 XIESHU_CANDIDATE ${workflowId} <完整SHA> 作为最终回复的裸文本末行。`];
   const displayName = enableDisplayName && Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
     displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)
     ? `#${issue} ${displayTitle.trim()}` : undefined;
+  const conversation = conversationBrief({ control: communication, thread, owner: resolveConversation()?.owner, readOnly });
+  const prompt = [...introduction, ...conversation, ...instructions].join('\n');
   return { writerProtocol: 1, repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
     ...(displayName && {displayName}), enableGitHooks: enableGitHooks === true,
     branch: 'xieshu/' + workflowId, baseRef, baseSha, prompt };
