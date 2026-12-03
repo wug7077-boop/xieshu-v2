@@ -240,6 +240,23 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition, 
   }
 }
 
+// All supported repository commands invoke node by name. The user launcher runs
+// process.execPath directly, so its ability to start does not establish this prerequisite.
+function repositoryNodeAvailable(cwd, searchPath) {
+  // A shell started with PATH unset supplies its own default. Do not probe any PATH candidate by running it.
+  searchPath ??= execFileSync('/bin/sh', ['-c', 'printf %s "$PATH"'], {env: {}, encoding: 'utf8', timeout: 1000});
+  return searchPath.split(path.delimiter).some(directory => {
+    const file = path.resolve(cwd, directory, 'node');
+    try {
+      if (!statSync(file).isFile()) return false;
+      accessSync(file, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   const {definition, trustConfig} = options;
   let filename;
@@ -259,7 +276,13 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
     }
     if (status !== 'trusted') return {filename, status};
     const trust = codexWorkspaceTrust(trustConfig, options.workspace, root);
-    if (trust === 'trusted') return {filename, status};
+    if (trust === 'trusted') {
+      // Project status accepts partial environment overrides. Actual Hook invocations supply the entire environment.
+      if (!repositoryNodeAvailable(target, options.env.PATH ?? process.env.PATH)) {
+        return {filename, status: 'unknown', reason: '仓级命令在会话 PATH 中找不到可执行的 node'};
+      }
+      return {filename, status};
+    }
     if (trust === 'untrusted') return {filename, status: 'untrusted', reason: '工作区未获信任'};
     return {filename, status: 'unknown', reason: '工作区信任未核实'};
   } catch {
@@ -282,7 +305,7 @@ function doubleQuotedPath(value) {
 
 // Only look up executable words, including simple assignments used as commands.
 // Quoted arguments and shell separators are consumed without running the declaration.
-const shellTokens = /#[^\n]*|[;&|()\n]+|(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^\s;&|()'"\\])+/g;
+const shellTokens = /#[^\n]*|[;&|()\n]+|(?:\\[\s\S]|\$\{[^{}]*\}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^\s;&|()'"\\])+/g;
 const unquoteWord = word => word.replace(/^(['"])([\s\S]*)\1$/, '$2');
 
 function commandValue(word, assigned, env) {
@@ -297,7 +320,12 @@ function commandValue(word, assigned, env) {
   return current;
 }
 
-// Builtins do not search PATH unless exec requests an external executable.
+// Only straight-line simple commands can establish that a launcher is unused.
+// Compound commands, shell evaluation or another command interpreter are opaque.
+const shellControlWords = new Set('! { } if then elif else fi for in while until do done case esac function select'.split(' '));
+const commandInterpreters = new Set(['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh', 'env']);
+// Some builtins can reassign variables or run further commands, e.g. eval or trap.
+const simpleBuiltins = new Set(': [ cd echo exit false printf pwd return test true'.split(' '));
 const shellBuiltins = new Set((': . [ alias bg break cd continue echo eval exit export false fg getopts hash jobs printf pwd ' +
   'read readonly return set shift test times trap true type ulimit umask unalias unset wait').split(' '));
 
@@ -312,10 +340,20 @@ function assignedPath(word, assigned, env) {
 }
 
 function pathResolvesToLauncher(name, launcher, searchPath) {
-  if (typeof name !== 'string' || !name || /[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name)) return false;
+  if (typeof name !== 'string' || !name) return true;
+  // Literal absolute paths and shell-escaped spellings are also checked by mayUseLauncher.
+  if (path.isAbsolute(name)) {
+    try { return realpathSync(name) === realpathSync(launcher); }
+    catch (error) {
+      return !['ENOENT', 'ENOTDIR'].includes(error.code) || /[$`'"*?]/.test(name);
+    }
+  }
+  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name)) return true;
   if (searchPath === undefined || /[$`\\]/.test(searchPath)) return true;
   for (const dir of searchPath.split(path.delimiter)) {
-    const file = path.resolve(dir, name);
+    // The client chooses the hook cwd. The injector cwd cannot resolve a relative PATH entry.
+    if (!path.isAbsolute(dir)) return true;
+    const file = path.join(dir, name);
     try {
       if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
@@ -334,6 +372,7 @@ function usesPathLauncher(command, launcher, env) {
   let external = false;
   for (const [word] of command.matchAll(shellTokens)) {
     if (/^[;&|()\n]/.test(word)) {
+      if (!/^[;\n]+$/.test(word)) return true;
       // A standalone assignment persists. A command's environment prefix does not.
       if (commandPosition) persistent = assigned;
       assigned = new Map(persistent);
@@ -341,18 +380,27 @@ function usesPathLauncher(command, launcher, env) {
       external = false;
       continue;
     }
-    if (!commandPosition || word.startsWith('#')) continue;
+    if (word.startsWith('#')) continue;
+    // Substitutions can themselves run commands, even inside an ordinary argument.
+    // printf with literal arguments only produces text; its value is still opaque to PATH lookup.
+    const dynamic = word.replace(/\$\(printf(?:[ \t]+[\w.%/+:=-]+)+\)/g, '');
+    if (!/^'[^']*'$/.test(word) && (dynamic.includes('$(') || dynamic.includes('`'))) return true;
+    if (!commandPosition) continue;
     const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
     if (assignment) {
       const [, name, value] = assignment;
       assigned.set(name, name === 'PATH' ? assignedPath(value, assigned, env) : commandValue(value, assigned, env));
       continue;
     }
+    if (shellControlWords.has(word)) return true;
     if (word === 'exec') { external = true; continue; }
     if (word === 'command') continue;
     const name = commandValue(word, assigned, env);
+    if (typeof name !== 'string' || commandInterpreters.has(path.basename(name)) || name.startsWith('-')) return true;
     const searchPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
-    if ((external || !shellBuiltins.has(name)) && pathResolvesToLauncher(name, launcher, searchPath)) return true;
+    if (!external && shellBuiltins.has(name)) {
+      if (!simpleBuiltins.has(name)) return true;
+    } else if (pathResolvesToLauncher(name, launcher, searchPath)) return true;
     commandPosition = false;
   }
   return false;
@@ -632,6 +680,7 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
   controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition, codexRegistry,
 }) {
   try {
+    if (!repositoryNodeAvailable(cwd, env.PATH)) return false;
     const source = agent === 'codex' && codexRepoHookSource(invocationRoot(top, workspaceCwd), env);
     if (agent === 'codex' && !source) return false;
     const configTop = source?.root ?? top;

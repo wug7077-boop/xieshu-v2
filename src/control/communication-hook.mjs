@@ -249,7 +249,9 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
   function repositoryHandlesEvent() {
     if (scope !== 'user' || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return false;
     const top = repoRoot(payload.cwd);
-    return top && hasActiveRepoCommunicationHook(top, agent, nativeEvent, {cwd: payload.cwd, env, payload});
+    return top && hasActiveRepoCommunicationHook(top, agent, nativeEvent, {
+      cwd: process.cwd(), workspaceCwd: payload.cwd, env, payload,
+    });
   }
   if (antigravity && eventName === 'PreToolUse') {
     if (repositoryHandlesEvent()) return {output:{}};

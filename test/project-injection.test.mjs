@@ -13,7 +13,7 @@ import { manageClarificationHooks, runClarificationHook } from '../src/control/c
 import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
+import { hasActiveRepoStopGuard, manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 
@@ -758,6 +758,41 @@ test('portable Codex Stop health follows the registry used by the running linked
       [active ? 'pass' : 'drifted', active ? 'trusted' : 'unknown', mainFile], String(selected));
   }
 
+  const gitOnly = path.join(f.directory, 'git-only');
+  await mkdir(gitOnly);
+  await symlink(await locate('git'), path.join(gitOnly, 'git'));
+  const noNode = {...f.env, PATH: gitOnly, XIESHU_PROJECT_STATE: f.filename};
+  await t.test('the user launcher keeps checking when the repository shell cannot run node', async t => {
+    const denied = path.join(f.directory, 'not-executable');
+    const directory = path.join(f.directory, 'directory-only');
+    await mkdir(denied);
+    await writeFile(path.join(denied, 'node'), '', {mode: 0o644});
+    await mkdir(path.join(directory, 'node'), {recursive: true});
+    const relativeTools = path.relative(f.target, path.join(f.directory, 'tools'));
+    await symlink(process.execPath, path.join(f.target, 'node'));
+    for (const [name, searchPath, available] of [
+      ['missing', gitOnly, false],
+      ['non-executable file and directory', [denied, directory, gitOnly].join(path.delimiter), false],
+      ['executable after unusable entries', [directory, denied, relativeTools, gitOnly].join(path.delimiter), true],
+      ['empty component searches the shell cwd', path.delimiter + gitOnly, true],
+    ]) {
+      await t.test(name, async () => {
+        const env = {...noNode, PATH: searchPath};
+        const row = item(await f.injection('status', {env}), 'stop-hook-codex');
+        const decisions = {repositoryBlocks: blocks(command, env), userBlocks: blocks(userCommand, env)};
+        assert.deepEqual({config: row.configurationStatus, runtime: row.runtimeStatus, status: row.status, ...decisions},
+          {config: 'pass', runtime: available ? 'trusted' : 'unknown', status: available ? 'pass' : 'unknown',
+            repositoryBlocks: available, userBlocks: !available});
+      });
+    }
+    const partial = {HOME: f.home, XIESHU_PROJECT_STATE: f.filename};
+    assert.equal(item(await f.injection('status', {env: partial}), 'stop-hook-codex').runtimeStatus, 'trusted');
+    const defaultHasNode = execFileSync('/bin/sh', ['-c', 'command -v node >/dev/null && printf yes || printf no'],
+      {cwd: f.target, env: partial, encoding: 'utf8'}) === 'yes';
+    assert.equal(hasActiveRepoStopGuard(f.target, 'codex', f.filename, {env: partial}), defaultHasNode,
+      'a live session with no PATH uses the shell default');
+  });
+
   // With no override a shared default can also do the work.
   await rm(defaultFile);
   await symlink(f.filename, defaultFile);
@@ -777,6 +812,8 @@ test('portable Codex Stop health follows the registry used by the running linked
   await trustBoth();
   assert.equal(blocks(legacy, f.env), true);
   assert.equal(blocks(userCommand, f.env), false);
+  assert.equal(blocks(legacy, noNode), false);
+  assert.equal(blocks(userCommand, noNode), true);
   const different = {...f.env, XIESHU_PROJECT_STATE: path.join(f.directory, 'not-registered.sqlite')};
   assert.equal(blocks(legacy, different), false);
   assert.equal(blocks(userCommand, different), true);
@@ -793,6 +830,8 @@ test('portable Codex Stop health follows the registry used by the running linked
   const bound = JSON.parse(await readFile(mainFile, 'utf8')).hooks.Stop[0].hooks[0].command;
   assert.equal(blocks(bound, different, f.directory), true);
   assert.equal(blocks(userCommand, different, f.directory), false);
+  assert.equal(blocks(bound, noNode, f.directory), false);
+  assert.equal(blocks(userCommand, noNode, f.directory), true);
 });
 
 test('an implicit Codex binding is healthy only if the control checkout uses the same default registry', async t => {
@@ -1716,6 +1755,38 @@ test('共享卸载保留第三方通过异名绝对路径软链引用的启动�
 });
 
 for (const operator of [':-', '-']) {
+  for (const context of ['条件分支', '切换工作目录']) {
+    test('共享卸载在' + context + '中保留 ' + operator + ' 默认值可调用的启动器', async t => {
+      const f = await fixture(t);
+      f.update(store => store.put({...f.registration, state: 'removed'}));
+      await f.injection('apply', {user: true});
+      const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+      const saved = await readFile(launcher);
+      const tools = path.join(f.directory, 'tools');
+      await symlink(launcher, path.join(tools, 'team-hook'));
+      const env = {...f.env, PATH: tools + path.delimiter + f.env.PATH};
+      const invocation = '"${TEAM_HOOK' + operator + 'team-hook}" clarification --agent claude';
+      const command = context === '条件分支' ? 'if true; then exec ' + invocation + '; fi' :
+        'cd "' + f.directory + '" && PATH=./tools ' + invocation;
+      const config = path.join(f.home, '.claude/settings.json');
+      const contents = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}});
+      await writeFile(config, contents);
+      const invoke = () => execFileSync('/bin/sh', ['-c', command], {
+        cwd: f.home, env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+      }).trim();
+      assert.equal(invoke(), '{}');
+      const options = {user: true, uninstall: true, env};
+      const plan = await f.injection('plan', options);
+      assert.equal(item(plan, 'hook-launcher').change, 'skip');
+      assert.ok(item(plan, 'hook-launcher').skipReason.includes(config));
+      const applied = await f.injection('apply', {...options, planId: plan.planId});
+      assert.equal(item(applied.readback, 'cli').status, 'missing');
+      assert.deepEqual(await readFile(launcher), saved);
+      assert.equal(await readFile(config, 'utf8'), contents);
+      assert.equal(invoke(), '{}');
+    });
+  }
+
   test('共享卸载按 PATH 的首个可执行文件核对 ' + operator + ' 默认命令', async t => {
     const f = await fixture(t);
     f.update(store => store.put({...f.registration, state: 'removed'}));
@@ -1757,7 +1828,12 @@ for (const operator of [':-', '-']) {
     for (const [script, expected] of [
       ['exec team-hook custom', 'skip'],
       ['hook=team-hook; exec "$hook" custom', 'skip'],
+      ['cd "' + f.directory + '"; PATH=./tools; exec team-hook custom', 'skip'],
+      ['exec "team""-hook" custom', 'skip'],
+      ['printf "%s" "$(team-hook clarification --agent claude)"', 'skip'],
       ["printf '%s' team-hook", 'remove'],
+      ["printf '%s' '$(team-hook)'", 'remove'],
+      ["printf '%s' 'if true; then team-hook; fi'", 'remove'],
       ['label=${TEAM_HOOK' + operator + 'team-hook}; printf "%s" "$label"', 'remove'],
     ]) {
       await setCommand(script);
