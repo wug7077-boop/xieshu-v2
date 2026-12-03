@@ -68,11 +68,11 @@ function decodeReport(mail, payload, delegation) {
   return report;
 }
 
-export async function collectIssueWorkerMail(store, thread, input, recordReport, {run = command, operationId} = {}) {
+export async function collectIssueWorkerMail(store, thread, input, recordReport, {run = command, operationId, activeIds} = {}) {
   onlyFields(input, ['messageId'], 'Worker 收件');
   const messageId = input.messageId === undefined ? null : validateOperationKey(input.messageId);
   const delegations = reportDelegations(store, thread)
-    .filter(record => operationId === undefined || record.operationId === operationId);
+    .filter(record => (!activeIds || activeIds.has(record.operationId)) && (operationId === undefined || record.operationId === operationId));
   const runIds = [...new Set(delegations.map(record => record.assignee.runId))];
   const inboxes = await Promise.allSettled(runIds.map(runId => readInbox(runId, messageId, run)));
   const windows = inboxes.flatMap(inbox => inbox.status === 'fulfilled' ? [inbox.value] : []);

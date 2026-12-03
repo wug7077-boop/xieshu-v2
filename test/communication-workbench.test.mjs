@@ -9,6 +9,7 @@ import * as communication from '@xieshu-v2/communication';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
+import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const mount = '/xieshu/communication/';
@@ -23,7 +24,14 @@ test('the task dialog page reaches the control end only as the workbench user en
   seed.put({ profile: { repository: REPO }, state: 'active' });
   seed.close();
   const store = openProjectStore(statePath);
-  let listening = await listenCommunication(communicationService(store, { storePath: statePath }), { port: 0 });
+  const mails = [];
+  let clock = Date.now();
+  const service = communicationService(store, {storePath: statePath});
+  const gateway = wakeGateway(store, statePath, {now: () => clock, recordWakeOverdue: service.recordWakeOverdue,
+    transport: {senderAvailable: async () => true, locate: async () => ({state: 'idle'}),
+      async send(_session, mail) { mails.push(mail); return {messageId: 'msg_' + mails.length}; }},
+    onError(error) { throw error; }});
+  const listening = await listenCommunication(service, {port: 0, wakeGateway: gateway});
   const ctx = new Context();
   t.after(async () => {
     await ctx.fiber.dispose();
@@ -100,6 +108,27 @@ test('the task dialog page reaches the control end only as the workbench user en
   ]);
   assert.equal(view.requests[0].stage, 'saved');
 
+  await gateway.poll();
+  clock += 300_000;
+  await gateway.poll();
+  await direct.confirmRead(threadId, view.events[1].sequence);
+  const partial = await (await fetch(api + 'threads/' + threadId)).json();
+  const card = partial.events.at(-1);
+  assert.equal(card.wakeStatus, 'claim-overdue');
+  assert.deepEqual(card.pendingItemIds, ['user-message:3']);
+  const nudge = {operationKey: 're-nudge-' + card.eventId, wakeKey: card.alert.wakeKey};
+  const nudgeRoute = 'threads/' + threadId + '/re-nudge';
+  assert.equal((await write(nudgeRoute, 'POST', nudge, {'Content-type': 'application/json'})).status, 403);
+  const retried = await write(nudgeRoute, 'POST', nudge);
+  assert.equal(retried.status, 200);
+  assert.deepEqual((await retried.json()).itemIds, ['user-message:3']);
+  await gateway.poll();
+  assert.equal(mails.length, 2);
+  assert.match(mails[1].body, /user-message:3/);
+  assert.doesNotMatch(mails[1].body, /user-answer:2/);
+  const afterRetry = await (await fetch(api + 'threads/' + threadId)).json();
+  assert.equal(afterRetry.events.at(-1).wakeStatus, 'superseded');
+
   // 先停止 DSH 页面，再通过原主会话 HTTP 接口沿原问题办理。
   await instance.dispose();
   assert.equal((await fetch(api + 'service')).status,404);
@@ -121,7 +150,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.equal((await fetch(origin + mount)).status, 404);
   assert.equal((await fetch(api + 'service')).status, 404);
   // 宿主卸载不触碰控制端的记录。
-  assert.equal(store.communicationEvents(threadId).length, 6);
+  assert.equal(store.communicationEvents(threadId).length, 7);
 });
 
 test('rejects mounting the task dialog page on a non-loopback host or control end', () => {

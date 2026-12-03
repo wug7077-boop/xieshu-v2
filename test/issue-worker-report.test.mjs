@@ -5,11 +5,14 @@ import path from 'node:path';
 import {test} from 'node:test';
 import {communicationThreadId} from '../src/domain/communication.mjs';
 import {WORKER_REPORT_SUBJECT} from '../src/domain/issue-worker-report.mjs';
+import {REVIEW_REPORT_SUBJECT} from '../src/domain/issue-review.mjs';
 import {grantAccess} from '../src/control/communication-access.mjs';
 import {runCommunicationHook} from '../src/control/communication-hook.mjs';
 import {communicationClient, listenCommunication} from '../src/control/communication-http.mjs';
 import {communicationService} from '../src/control/communication.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
+
+import {wakeGateway} from '../src/control/wake-gateway.mjs';
 
 const repository = 'org/report-fixture';
 const session = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
@@ -282,4 +285,50 @@ test('AC1/AC2 exact native ID recovers outside the first inbox window and replay
   assert.equal((await retry).duplicates, 1);
   assert.deepEqual(state.reads, [200, 400]);
   assert.equal((await main.workerReports(id)).reports.length, 1);
+});
+
+test('休眠时后台核对活跃委托，Worker 和独立审查入库后均进入待办', async t => {
+  const {A, B, service, store, state, main, id} = await fixture(t);
+  const review = {...B, scope: {...B.scope, kind: 'review', review: {mode: 'full'}}};
+  store.putIssueDelegation(review);
+  const conclusion = {delegationId: review.operationId, sha: review.scope.baseSha, sessionId: review.assignee.sessionId,
+    checks: [{criterion: 'AC2', result: '通过', evidence: '记录'}], findings: []};
+  state.mail.push(mail(A, 'msg-1', 'checkpoint'), {...mail(review, 'msg-2', 'done'), subject: REVIEW_REPORT_SUBJECT,
+    body: JSON.stringify(conclusion)});
+  await service.collectWakeReports();
+  await service.collectWakeReports();
+  const view = await main.view(id);
+  assert.deepEqual(view.events.map(e => e.type), ['worker.reported', 'review.reported']);
+  assert.deepEqual(view.driveState.pending.map(item => item.kind), ['worker-report', 'review']);
+  await main.confirmRead(id, 2);
+  assert.deepEqual((await main.view(id)).driveState.pending.map(item => item.kind), ['worker-report']);
+});
+
+test('后台采集在 stuck 后继续轮询，恢复与交卷报告仍唤醒主会话', async t => {
+  const {A, service, state, main, id, store, filename} = await fixture(t);
+  const deliveries = [];
+  const gateway = wakeGateway(store, filename, {collectWakeReports: service.collectWakeReports,
+    onError(error) { throw error; }, transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity: 'main-worktree'}),
+      async send(owner, mail) {
+        assert.equal(owner, mainSession);
+        deliveries.push(mail);
+        return {messageId: 'msg_delivered_' + deliveries.length};
+      },
+    }});
+  const reports = [mail(A, 'msg-1', 'stuck'), mail(A, 'msg-2', 'checkpoint'),
+    mail(A, 'msg-3', 'done', {candidate: `XIESHU_CANDIDATE ${id} ${sha}`})];
+  for (const report of reports) {
+    state.mail.push(report);
+    await gateway.poll();
+    const sequence = state.mail.length;
+    assert.equal(deliveries.length, sequence);
+    assert.ok(deliveries.at(-1).body.includes('worker-report:' + sequence));
+  }
+  await gateway.poll();
+  assert.equal(deliveries.length, 3);
+  const view = await main.view(id);
+  assert.deepEqual(view.events.map(event => event.report.state), ['stuck', 'checkpoint', 'done']);
+  assert.equal(view.driveState.pending.filter(item => item.kind === 'worker-report').length, 3);
 });

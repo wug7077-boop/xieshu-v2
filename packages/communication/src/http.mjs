@@ -18,6 +18,7 @@ const routes = [
   ['GET', /^threads\/[^/]+$/],
   ['GET', /^threads\/[^/]+\/events$/],
   ['POST', /^threads\/[^/]+\/messages$/],
+  ['POST', /^threads\/[^/]+\/re-nudge$/],
   ['PUT', /^threads\/[^/]+\/input-requests\/[^/]+\/answer$/],
   // 批准后控制端沿原决定接续派发，按派发的时限等待它的回执。
   ['POST', /^threads\/[^/]+\/investigation-approvals$/, 195_000],
