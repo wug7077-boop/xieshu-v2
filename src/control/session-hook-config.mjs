@@ -6,7 +6,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
-import { codexHookTrust, codexRepoHookRoot, codexRepoHookSource, codexWorkspaceTrust } from './codex-hook-trust.mjs';
+import {
+  codexHookTrust, codexRepoHookRoot, codexRepoHookSource, codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust,
+} from './codex-hook-trust.mjs';
 
 const repoConfigPaths = {
   claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
@@ -156,12 +158,12 @@ function effectiveCodexTrust(entries, records) {
 }
 
 function changesDisabledCodexPosition(entries, next, filename, trustConfig) {
-  if (!trustConfig) return false;
   const groups = next[entries.key]?.[entries.event] ?? [];
   return entries.groups.some((group, groupIndex) => Array.isArray(group?.hooks) &&
     group.hooks.some((handler, handlerIndex) => {
       if (groups[groupIndex]?.hooks?.[handlerIndex] === handler) return false;
-      return codexHookTrust(trustConfig, {filename, event: entries.event, group, handler, groupIndex, handlerIndex}) === 'disabled';
+      return handler?.enabled === false ||
+        codexHookTrust(trustConfig, {filename, event: entries.event, group, handler, groupIndex, handlerIndex}) === 'disabled';
     }));
 }
 
@@ -199,6 +201,7 @@ function readAgent(action, target, agent, options) {
     ? path.resolve(override, path.basename(relative)) : path.join(target, relative);
   const configRoot = configPath.startsWith(target + path.sep) ? target : path.parse(configPath).root;
   const row = { event, configPath, installed: false, change: 'none' };
+  if (user && agent === 'codex') row.runtimeTrust = {status: 'unknown'};
   const repositoryCodex = !user && agent === 'codex' && runtimeStatePath !== undefined;
   let entries;
   const commands = [];
@@ -222,7 +225,7 @@ function readAgent(action, target, agent, options) {
     entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
       row.trust = codexTrustRecords(entries, configPath, trustConfig);
-      if (row.trust.length) row.runtimeTrust = {status: effectiveCodexTrust(entries, row.trust)};
+      row.runtimeTrust = {status: effectiveCodexTrust(entries, row.trust)};
     }
     row.installed = entries.managed.length > 0;
     const handlerDisabled = row.installed && entries.managed[0].enabled === false;
@@ -295,9 +298,12 @@ function sessionHooks(action, targetDir, {
   if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
   if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
   const portable = !user && !statePath && isFile(path.join(target, definition.script));
+  const codexTrust = trustConfig === undefined && selection.includes('codex')
+    ? readCodexHookTrust(codexTrustConfigPath(user ? homeDir : env.HOME ?? homeDir, env))
+    : trustConfig;
   const options = {
     user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry,
-    env, runtimeStatePath, boundUsesDefaultRegistry, trustConfig,
+    env, runtimeStatePath, boundUsesDefaultRegistry, trustConfig: codexTrust,
   };
   // Standalone --user installers share the same launcher as project injection.
   const launcher = apply && user && action === 'install'
@@ -309,7 +315,7 @@ function sessionHooks(action, targetDir, {
       return [agent, {...row, change: 'none', status: launcher.status, reason: 'Hook 启动器不可用：' + launcher.reason}];
     }
     if (!apply || !operation.next) return [agent, row];
-    if (row.positionBlocker) return [agent, {...row, change: 'none'}];
+    if (row.positionBlocker) return [agent, {...row, change: 'none', reason: row.positionBlocker}];
     try {
       applyAgent(operation);
       return [agent, { ...readAgent('status', target, agent, options).row, change: row.change }];

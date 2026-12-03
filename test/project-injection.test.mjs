@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
@@ -581,6 +582,35 @@ test('injection preserves a disabled Codex position during a matcher migration',
   assert.ok(applied.results.every(result => result.id !== 'user-pretool-hook-codex'));
   assert.equal(await readFile(file, 'utf8'), previous);
   assert.equal(await readFile(trustFile, 'utf8'), disable);
+
+  const projectCli = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+  const standalone = await exec(process.execPath, [projectCli, 'pretool-guard-hooks', 'install', '--user'], {
+    cwd: f.directory, env: {...f.env, XIESHU_PROJECT_STATE: f.filename},
+  });
+  const direct = JSON.parse(standalone.stdout).agents.codex;
+  assert.equal(direct.change, 'none');
+  assert.match(direct.positionBlocker, /已停用/);
+  assert.equal(await readFile(file, 'utf8'), previous);
+
+  await rm(trustFile);
+  groups[1].hooks[0].enabled = false;
+  const thirdPartyDisabled = JSON.stringify(installed);
+  await writeFile(file, thirdPartyDisabled);
+  const thirdPartyPlan = await f.injection('plan', {user: true});
+  assert.equal(item(thirdPartyPlan, 'user-pretool-hook-codex').change, 'skip');
+  await f.injection('apply', {user: true, planId: thirdPartyPlan.planId});
+  assert.equal(await readFile(file, 'utf8'), thirdPartyDisabled);
+});
+
+test('a missing user-level Codex definition also reports unknown runtime state', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.home, '.codex/hooks.json');
+  await mkdir(path.dirname(file));
+  await writeFile(file, JSON.stringify({hooks: {UserPromptSubmit: [{hooks: [{type: 'command', command: 'echo user-hook'}]}]}}));
+  const result = item(await f.injection('status', {user: true}), 'user-clarification-hook-codex');
+  assert.equal(result.status, 'missing');
+  assert.equal(result.configurationStatus, 'missing');
+  assert.equal(result.runtimeStatus, 'unknown');
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {
