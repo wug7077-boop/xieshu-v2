@@ -240,13 +240,19 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition, 
   }
 }
 
+// Leave '..' in place for the filesystem to resolve after any preceding symlink.
+function shellPathEntry(directory, name, cwd) {
+  const entry = directory ? directory + path.sep + name : name;
+  return path.isAbsolute(entry) ? entry : cwd + path.sep + entry;
+}
+
 // All supported repository commands invoke node by name. The user launcher runs
 // process.execPath directly, so its ability to start does not establish this prerequisite.
 function repositoryNodeAvailable(cwd, searchPath) {
   // A shell started with PATH unset supplies its own default. Do not probe any PATH candidate by running it.
   searchPath ??= execFileSync('/bin/sh', ['-c', 'printf %s "$PATH"'], {env: {}, encoding: 'utf8', timeout: 1000});
   return searchPath.split(path.delimiter).some(directory => {
-    const file = path.resolve(cwd, directory, 'node');
+    const file = shellPathEntry(directory, 'node', cwd);
     try {
       if (!statSync(file).isFile()) return false;
       accessSync(file, constants.X_OK);
@@ -343,7 +349,7 @@ function pathResolvesToLauncher(name, launcher, searchPath) {
   if (typeof name !== 'string' || !name) return true;
   // Literal absolute paths and shell-escaped spellings are also checked by mayUseLauncher.
   if (path.isAbsolute(name)) {
-    try { return realpathSync(name) === realpathSync(launcher); }
+    try { return realpathSync.native(name) === realpathSync.native(launcher); }
     catch (error) {
       return !['ENOENT', 'ENOTDIR'].includes(error.code) || /[$`'"*?]/.test(name);
     }
@@ -353,11 +359,11 @@ function pathResolvesToLauncher(name, launcher, searchPath) {
   for (const dir of searchPath.split(path.delimiter)) {
     // The client chooses the hook cwd. The injector cwd cannot resolve a relative PATH entry.
     if (!path.isAbsolute(dir)) return true;
-    const file = path.join(dir, name);
+    const file = shellPathEntry(dir, name);
     try {
       if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
-      return realpathSync(file) === realpathSync(launcher);
+      return realpathSync.native(file) === realpathSync.native(launcher);
     } catch (error) {
       if (!['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) return true;
     }
@@ -370,6 +376,7 @@ function usesPathLauncher(command, launcher, env) {
   let assigned = new Map();
   let commandPosition = true;
   let external = false;
+  let inspectOperands = false;
   for (const [word] of command.matchAll(shellTokens)) {
     if (/^[;&|()\n]/.test(word)) {
       if (!/^[;\n]+$/.test(word)) return true;
@@ -378,6 +385,7 @@ function usesPathLauncher(command, launcher, env) {
       assigned = new Map(persistent);
       commandPosition = true;
       external = false;
+      inspectOperands = false;
       continue;
     }
     if (word.startsWith('#')) continue;
@@ -385,7 +393,13 @@ function usesPathLauncher(command, launcher, env) {
     // printf with literal arguments only produces text; its value is still opaque to PATH lookup.
     const dynamic = word.replace(/\$\(printf(?:[ \t]+[\w.%/+:=-]+)+\)/g, '');
     if (!/^'[^']*'$/.test(word) && (dynamic.includes('$(') || dynamic.includes('`'))) return true;
-    if (!commandPosition) continue;
+    const searchPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
+    if (!commandPosition) {
+      // External utilities can run an operand as a subcommand. A builtin such as
+      // printf only uses its arguments as data and requires no PATH lookup.
+      if (inspectOperands && pathResolvesToLauncher(commandValue(word, persistent, env), launcher, searchPath)) return true;
+      continue;
+    }
     const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
     if (assignment) {
       const [, name, value] = assignment;
@@ -395,12 +409,16 @@ function usesPathLauncher(command, launcher, env) {
     if (shellControlWords.has(word)) return true;
     if (word === 'exec') { external = true; continue; }
     if (word === 'command') continue;
-    const name = commandValue(word, assigned, env);
+    // Command and argument words expand in the original shell environment.
+    // Prefix assignments apply to the search path and the invoked process.
+    const name = commandValue(word, persistent, env);
     if (typeof name !== 'string' || commandInterpreters.has(path.basename(name)) || name.startsWith('-')) return true;
-    const searchPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
-    } else if (pathResolvesToLauncher(name, launcher, searchPath)) return true;
+    } else {
+      if (pathResolvesToLauncher(name, launcher, searchPath)) return true;
+      inspectOperands = true;
+    }
     commandPosition = false;
   }
   return false;
@@ -421,7 +439,7 @@ function mayUseLauncher(command, launcher, env) {
     let resolved = false;
     for (const filename of paths) {
       try {
-        if (realpathSync(filename) === realpathSync(launcher)) refersToLauncher = true;
+        if (realpathSync.native(filename) === realpathSync.native(launcher)) refersToLauncher = true;
         resolved = true;
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') refersToLauncher = true;

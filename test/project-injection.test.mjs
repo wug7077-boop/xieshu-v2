@@ -776,6 +776,16 @@ test('portable Codex Stop health follows the registry used by the running linked
     await mkdir(denied);
     await writeFile(path.join(denied, 'node'), '', {mode: 0o644});
     await mkdir(path.join(directory, 'node'), {recursive: true});
+    // In both PATH spellings, the link changes which parent directory the kernel visits for '..'.
+    const withNode = path.join(f.directory, 'with-node');
+    const withoutNode = path.join(f.directory, 'without-node');
+    await mkdir(path.join(withNode, 'child'), {recursive: true});
+    await mkdir(path.join(withoutNode, 'child'), {recursive: true});
+    await symlink(process.execPath, path.join(withNode, 'node'));
+    const intoWith = path.join(withoutNode, 'into-with');
+    const intoWithout = path.join(withNode, 'into-without');
+    await symlink(path.join(withNode, 'child'), intoWith);
+    await symlink(path.join(withoutNode, 'child'), intoWithout);
     const relativeTools = path.relative(f.target, path.join(f.directory, 'tools'));
     await symlink(process.execPath, path.join(f.target, 'node'));
     for (const [name, searchPath, available] of [
@@ -783,9 +793,16 @@ test('portable Codex Stop health follows the registry used by the running linked
       ['non-executable file and directory', [denied, directory, gitOnly].join(path.delimiter), false],
       ['executable after unusable entries', [directory, denied, relativeTools, gitOnly].join(path.delimiter), true],
       ['empty component searches the shell cwd', path.delimiter + gitOnly, true],
+      ['absolute symlink before .. reaches a missing node', intoWithout + '/..' + path.delimiter + gitOnly, false],
+      ['absolute symlink before .. reaches an executable node', intoWith + '/..' + path.delimiter + gitOnly, true],
+      ['relative symlink before .. reaches a missing node', path.relative(f.target, intoWithout) + '/..' + path.delimiter + gitOnly, false],
+      ['relative symlink before .. reaches an executable node', path.relative(f.target, intoWith) + '/..' + path.delimiter + gitOnly, true],
     ]) {
       await t.test(name, async () => {
         const env = {...noNode, PATH: searchPath};
+        const shellFindsNode = execFileSync('/bin/sh', ['-c', 'command -v node >/dev/null && printf yes || printf no'],
+          {cwd: f.target, env, encoding: 'utf8'}) === 'yes';
+        assert.equal(shellFindsNode, available);
         const row = item(await f.injection('status', {env}), 'stop-hook-codex');
         const decisions = {repositoryBlocks: blocks(command, env), userBlocks: blocks(userCommand, env)};
         assert.deepEqual({config: row.configurationStatus, runtime: row.runtimeStatus, status: row.status, ...decisions},
@@ -1730,6 +1747,31 @@ test('共享卸载区分启动器别名、变量目录和已知独立的同名�
   assert.equal((await launcherStep()).change, 'skip');
 });
 
+test('共享卸载按内核的逐段路径解析识别软链后的父目录', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const actual = path.join(f.directory, 'actual');
+  const leaf = path.join(actual, 'leaf');
+  await mkdir(leaf, {recursive: true});
+  const alias = path.join(f.directory, 'entry');
+  await symlink(leaf, alias);
+  await symlink(launcher, path.join(actual, 'team-hook'));
+  await writeFile(path.join(f.directory, 'team-hook'), '#!/bin/sh\necho independent\n', {mode: 0o755});
+  const dir = alias + '/..';
+  const config = path.join(f.home, '.claude/settings.json');
+  const options = {user: true, uninstall: true};
+  for (const command of ['exec "' + dir + '/team-hook" clarification --agent claude',
+    'PATH="' + dir + '"; exec team-hook clarification --agent claude']) {
+    await writeFile(config, JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}}));
+    assert.equal(execFileSync('/bin/sh', ['-c', command], {
+      cwd: f.home, env: f.env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+    }).trim(), '{}');
+    assert.equal(item(await f.injection('plan', options), 'hook-launcher').change, 'skip', command);
+  }
+});
+
 test('共享卸载保留第三方通过异名绝对路径软链引用的启动器', async t => {
   const f = await fixture(t);
   f.update(store => store.put({...f.registration, state: 'removed'}));
@@ -1763,6 +1805,57 @@ test('共享卸载保留第三方通过异名绝对路径软链引用的启动�
 });
 
 for (const operator of [':-', '-']) {
+  for (const scenario of ['包装程序', '临时赋值']) {
+    test('共享卸载 CLI 保护' + scenario + '调用的 ' + operator + ' 默认程序', async t => {
+      const f = await fixture(t);
+      f.update(store => store.put({...f.registration, state: 'removed'}));
+      const env = {...f.env, XIESHU_PROJECT_STATE: f.filename};
+      const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+      const cli = async (...args) => JSON.parse((await exec(process.execPath, [project, 'injection', ...args], {
+        cwd: f.home, env,
+      })).stdout);
+      await cli('apply', '--user');
+      const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+      const installed = await readFile(launcher);
+      await symlink(launcher, path.join(f.directory, 'tools/team-hook'));
+      const file = path.join(f.home, '.claude/settings.json');
+      const candidate = '"${TEAM_HOOK' + operator + 'team-hook}"';
+      const timeout = '"' + await locate('timeout') + '" 3 ';
+      const statement = scenario === '包装程序' ? timeout + candidate :
+        'hook=' + candidate + '; hook=true "$hook"';
+      const command = 'cd "' + f.directory + '"; PATH=./tools; ' + statement + ' clarification --agent claude';
+      const settings = command => JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command}]}]}});
+      const raw = settings(command);
+      await writeFile(file, raw);
+      const invoke = script => execFileSync('/bin/sh', ['-c', script], {
+        cwd: f.home, env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+      }).trim();
+      assert.equal(invoke(command), '{}');
+      const plan = await cli('plan', '--user', '--uninstall');
+      assert.equal(item(plan, 'hook-launcher').change, 'skip');
+      assert.ok(item(plan, 'hook-launcher').skipReason.includes(file));
+      const result = await cli('apply', '--user', '--uninstall', '--plan-id', plan.planId);
+      assert.equal(item(result.readback, 'cli').status, 'missing');
+      await assert.rejects(readFile(path.join(f.home, '.local/bin/xieshu')), {code: 'ENOENT'});
+      assert.deepEqual(await readFile(launcher), installed);
+      assert.equal(await readFile(file, 'utf8'), raw);
+      assert.equal(invoke(command), '{}');
+
+      const tools = path.join(f.directory, 'tools');
+      await writeFile(path.join(tools, 'independent'), '#!/bin/sh\nprintf independent\n', {mode: 0o755});
+      const control = 'PATH="' + tools + '"; ' + (scenario === '包装程序' ?
+        timeout + '"${TEAM_HOOK' + operator + 'independent}"' : 'hook=independent; hook=team-hook "$hook"');
+      await writeFile(file, settings(control));
+      assert.equal(invoke(control), 'independent');
+      const retry = await cli('plan', '--user', '--uninstall');
+      assert.equal(item(retry, 'hook-launcher').change, 'remove');
+      await cli('apply', '--user', '--uninstall', '--plan-id', retry.planId);
+      await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+      assert.equal(await readFile(file, 'utf8'), settings(control));
+      assert.equal(invoke(control), 'independent');
+    });
+  }
+
   for (const context of ['条件分支', '切换工作目录']) {
     test('共享卸载在' + context + '中保留 ' + operator + ' 默认值可调用的启动器', async t => {
       const f = await fixture(t);
