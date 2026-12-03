@@ -65,3 +65,38 @@ test('Codex rejects duplicate typed fields and permits repeats in ignored fields
   assert.equal(validCodexHookFile(withStopHandler(field)), true);
   assert.equal(validCodexHookFile(withStopHandler('"type":"mcp_tool","server":"s","tool":"t","input":{"x":null,"x":1}')), true);
 });
+
+test('Codex decodes Unicode in typed strings and field names but skips unknown event and group values', () => {
+  for (const bad of ['\ud800', '\udc00']) {
+    assert.equal(validConfig({description: bad}), false);
+    assert.equal(validConfig({hooks: {[bad]: []}}), false);
+    assert.equal(validConfig(document([{matcher: bad}])), false);
+    assert.equal(validConfig(document([{[bad]: 'value'}])), false);
+    assert.equal(validConfig({hooks: {FutureEvent: {[bad]: [bad]}}}), true);
+    assert.equal(validConfig(document([{extra: {[bad]: [bad]}}])), true);
+  }
+  for (const description of ['😀', String.raw`\ud800`, '�']) {
+    assert.equal(validConfig({description}), true);
+  }
+  assert.equal(validCodexHookFile(String.raw`{"description":"\ud83d\ude00"}`), true);
+});
+
+test('Codex decodes every key and value while buffering tagged handlers, even when ignored or overwritten', () => {
+  const bad = '\ud800';
+  for (const handler of [
+    {type: 'command', command: bad}, {type: 'command', command: 'ok', extra: bad},
+    {type: 'prompt', [bad]: true}, {type: 'agent', extra: {[bad]: 1}},
+    {type: 'mcp_tool', server: 's', tool: 't', input: {x: [bad]}},
+  ]) assert.equal(validConfig(sibling(handler)), false);
+  for (const fields of [
+    String.raw`"type":"command","command":"ok","extra":{"x":"\ud800","x":0}`,
+    String.raw`"type":"mcp_tool","server":"s","tool":"t","input":{"x":"\ud800","x":0}`,
+  ]) assert.equal(validCodexHookFile(withStopHandler(fields)), false);
+});
+
+test('Codex reads the entire hook file as UTF-8 before ignoring fields', () => {
+  const file = bytes => Buffer.concat([Buffer.from('{"hooks":{"FutureEvent":"'), bytes, Buffer.from('"}}')]);
+  assert.equal(validCodexHookFile(file(Buffer.from('�😀'))), true);
+  assert.equal(validCodexHookFile(file(Buffer.from([0xff]))), false);
+  assert.equal(validCodexHookFile(Buffer.from('\ufeff{}')), false);
+});

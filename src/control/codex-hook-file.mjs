@@ -9,12 +9,17 @@ const events = new Set([
 const maxU64 = (1n << 64n) - 1n;
 const maxI64 = (1n << 63n) - 1n;
 class RepeatedField {
-  constructor(lastValue) { this.lastValue = lastValue; }
+  constructor(first, second) { this.values = [first, second]; }
+  get lastValue() { return this.values.at(-1); }
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   !(value instanceof RepeatedField);
 
-function parseHookFile(text) {
+// Preserve a leading BOM so the JSON parser rejects it as Codex does.
+const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+
+function parseHookFile(contents) {
+  const text = typeof contents === 'string' ? contents : utf8.decode(contents);
   // JSON.parse normally collapses duplicate keys before the reviver sees them. Give each key
   // a unique prefix, preserving JSON string escapes and keeping string values untouched.
   let index = 0;
@@ -26,12 +31,13 @@ function parseHookFile(text) {
     const fields = Object.create(null);
     for (const [prefixed, field] of Object.entries(value)) {
       const key = prefixed.slice(prefixed.indexOf(':') + 1);
-      fields[key] = Object.hasOwn(fields, key) ? new RepeatedField(field) : field;
+      if (fields[key] instanceof RepeatedField) fields[key].values.push(field);
+      else fields[key] = Object.hasOwn(fields, key) ? new RepeatedField(fields[key], field) : field;
     }
     return fields;
   });
 }
-const optionalString = value => value == null || typeof value === 'string';
+const optionalString = value => value == null || (typeof value === 'string' && value.isWellFormed());
 const optionalCount = value => value == null || (typeof value === 'bigint' && value >= 0n && value <= maxU64);
 
 function tomlInputValue(value) {
@@ -45,8 +51,17 @@ function tomlInputValue(value) {
   return typeof value === 'boolean' || typeof value === 'string';
 }
 
+// Serde buffers the entire internally tagged handler before selecting its variant.
+// Even strings in ignored fields and earlier occurrences of duplicate keys must decode.
+function wellFormedStrings(value) {
+  if (typeof value === 'string') return value.isWellFormed();
+  if (value instanceof RepeatedField) return value.values.every(wellFormedStrings);
+  if (Array.isArray(value)) return value.every(wellFormedStrings);
+  return !object(value) || Object.entries(value).every(([key, field]) => key.isWellFormed() && wellFormedStrings(field));
+}
+
 function validHandler(handler) {
-  if (!object(handler)) return false;
+  if (!object(handler) || !wellFormedStrings(handler)) return false;
   switch (handler.type) {
     case 'prompt':
     case 'agent':
@@ -68,16 +83,19 @@ function validHandler(handler) {
 }
 
 function validGroup(group) {
-  return object(group) && optionalString(group.matcher) &&
+  return object(group) && Object.keys(group).every(key => key.isWellFormed()) && optionalString(group.matcher) &&
     (group.hooks === undefined || (Array.isArray(group.hooks) && group.hooks.every(validHandler)));
 }
 
-export function validCodexHookFile(text) {
+export function validCodexHookEvents(value) {
+  return object(value) && Object.entries(value).every(([event, groups]) =>
+    event.isWellFormed() && (!events.has(event) || (Array.isArray(groups) && groups.every(validGroup))));
+}
+
+export function validCodexHookFile(contents) {
   let config;
-  try { config = parseHookFile(text); } catch { return false; }
+  try { config = parseHookFile(contents); } catch { return false; }
   if (!object(config) || !optionalString(config.description) ||
       Object.keys(config).some(key => key !== 'description' && key !== 'hooks')) return false;
-  if (!Object.hasOwn(config, 'hooks')) return true;
-  return object(config.hooks) && Object.entries(config.hooks).every(([event, groups]) =>
-    !events.has(event) || (Array.isArray(groups) && groups.every(validGroup)));
+  return !Object.hasOwn(config, 'hooks') || validCodexHookEvents(config.hooks);
 }

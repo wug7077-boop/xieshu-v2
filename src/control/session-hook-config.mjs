@@ -57,7 +57,8 @@ function readConfig(target, filename) {
       throw new TypeError('Hook 配置路径包含软链或其他文件类型：' + checked);
     }
   }
-  const text = readFileSync(filename, 'utf8');
+  const contents = readFileSync(filename);
+  const text = contents.toString('utf8');
   let config;
   try {
     config = text.trim() ? JSON.parse(text) : {};
@@ -65,7 +66,7 @@ function readConfig(target, filename) {
     throw new TypeError('Hook 配置不是有效的 JSON');
   }
   if (!isObject(config)) throw new TypeError('Hook 配置文件根元素须为 JSON 对象');
-  return { config, mode: statSync(filename).mode & 0o777, text };
+  return { config, mode: statSync(filename).mode & 0o777, text, contents };
 }
 
 function hookEntries(config, agent, definition) {
@@ -214,7 +215,7 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
     const file = root === target && localFile ? localFile : readConfig(root, filename);
-    if (!validCodexHookFile(file.text ?? '{}')) return {filename, status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
+    if (!validCodexHookFile(file.contents ?? '{}')) return {filename, status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
     const loaded = hookEntries(file.config, 'codex', definition);
     const status = effectiveCodexTrust(codexTrustRecords(loaded, filename, trustConfig));
     if (status === 'disabled') {
@@ -224,7 +225,7 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
       return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
     }
     if (status !== 'trusted') return {filename, status};
-    const trust = codexWorkspaceTrust(trustConfig, target, root);
+    const trust = codexWorkspaceTrust(trustConfig, options.workspace, root);
     if (trust === 'trusted') return {filename, status};
     if (trust === 'untrusted') return {filename, status: 'untrusted', reason: '工作区未获信任'};
     return {filename, status: 'unknown', reason: '工作区信任未核实'};
@@ -269,7 +270,7 @@ function readAgent(action, target, agent, options) {
     const entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
       row.trust = codexTrustRecords(entries, configPath, trustConfig);
-      row.runtimeTrust = validCodexHookFile(current.text ?? '{}') ? {status: effectiveCodexTrust(row.trust)} :
+      row.runtimeTrust = validCodexHookFile(current.contents ?? '{}') ? {status: effectiveCodexTrust(row.trust)} :
         {status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
     }
     row.installed = entries.managed.length > 0;
@@ -345,7 +346,7 @@ function sessionHooks(action, targetDir, {
     : trustConfig;
   const options = {
     user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry,
-    env, runtimeStatePath, usesDefaultRegistry, trustConfig: codexTrust,
+    env, runtimeStatePath, usesDefaultRegistry, trustConfig: codexTrust, workspace: targetDir,
   };
   // Standalone --user installers share the same launcher as project injection.
   const launcher = apply && user && action === 'install'

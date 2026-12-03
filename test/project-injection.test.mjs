@@ -35,7 +35,7 @@ async function locate(program) {
   throw new Error('宿主 PATH 上找不到 ' + program);
 }
 
-async function fixture(t, {linkedSource = false, defaultRegistry = false} = {}) {
+async function fixture(t, {linkedSource = false, defaultRegistry = false, sourceAlias = false} = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-injection-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const home = path.join(directory, 'home');
@@ -59,7 +59,13 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false} = {}) 
   await git(main, 'worktree', 'add', '--quiet', '-b', 'xieshu/' + taskId, target);
   const tree = {id: 'tree', repoId: 'source', projectId: 'github:' + repository, path: target,
     identity: {key: 'wt2:injection'}, branch: 'refs/heads/xieshu/' + taskId, linkedIssue: issue};
-  const repo = {id: 'source', kind: 'git', path: linkedSource ? target : main,
+  let sourcePath = linkedSource ? target : main;
+  if (sourceAlias) {
+    const alias = path.join(directory, 'registered-source');
+    await symlink(sourcePath, alias);
+    sourcePath = alias;
+  }
+  const repo = {id: 'source', kind: 'git', path: sourcePath,
     gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}};
   const call = args => {
     if (args[0] === 'repo' && args[1] === 'list') return {repos: [repo]};
@@ -355,6 +361,56 @@ test('Codex feature switch applies to trusted repository and user Hooks without 
   assert.equal(item(user, 'user-clarification-hook-codex').runtimeStatus, 'disabled');
 });
 
+test('Codex health reads legacy feature flags and invalid sibling approvals in both scopes', async t => {
+  const f = await fixture(t);
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await f.injection('apply', {user: true});
+  const config = path.join(f.home, '.codex/config.toml');
+  const approvals = `[projects."${f.main}"]\ntrust_level = "trusted"\n`
+    + await codexPromptApproval(path.join(f.main, '.codex/hooks.json'))
+    + await codexPromptApproval(path.join(f.home, '.codex/hooks.json'));
+  const rows = ['clarification-hook-codex', 'user-clarification-hook-codex'];
+  await writeFile(config, approvals);
+  const initial = await f.injection('plan');
+  for (const id of rows) assert.equal(item(initial, id).runtimeStatus, 'trusted');
+  for (const [setting, runtime] of [
+    ['[features]\ncodex_hooks = false\n', 'disabled'],
+    ['[hooks.state.other]\nenabled = "false"\n', 'unknown'],
+  ]) {
+    const text = approvals + setting;
+    await writeFile(config, text);
+    const report = await f.injection('plan');
+    for (const id of rows) {
+      assert.equal(item(report, id).runtimeStatus, runtime, id);
+      assert.equal(item(report, id).status, runtime, id);
+    }
+    assert.equal(report.planId, initial.planId);
+    assert.equal(await readFile(config, 'utf8'), text);
+  }
+});
+
+test('workspace feature overrides use the real path of an Orca source alias', async t => {
+  const f = await fixture(t, {sourceAlias: true});
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await f.injection('apply', {user: true});
+  const config = path.join(f.home, '.codex/config.toml');
+  const approvals = `[projects."${f.main}"]\ntrust_level = "trusted"\n`
+    + await codexPromptApproval(path.join(f.home, '.codex/hooks.json'));
+  await writeFile(config, approvals);
+  await mkdir(path.join(f.main, '.codex'), {recursive: true});
+  await writeFile(path.join(f.main, '.codex/config.toml'), '[features]\nhooks = false\n');
+  const id = 'user-clarification-hook-codex';
+  assert.equal(item(await f.injection('status'), id).runtimeStatus, 'disabled');
+  assert.equal(item(await f.injection('status', {user: true}), id).runtimeStatus, 'trusted');
+
+  const alias = path.join(f.directory, 'registered-source');
+  await writeFile(config, approvals.replace(JSON.stringify(f.main), JSON.stringify(alias))
+    + await codexPromptApproval(path.join(f.main, '.codex/hooks.json')));
+  assert.equal(item(await f.injection('status'), id).runtimeStatus, 'disabled');
+  await rm(path.join(f.main, '.codex/config.toml'));
+  assert.equal(item(await f.injection('status'), 'clarification-hook-codex').runtimeStatus, 'trusted');
+});
+
 test('Codex rejects an invalid sibling event for the entire repository or user Hook file', async t => {
   const f = await fixture(t);
   await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
@@ -373,7 +429,11 @@ test('Codex rejects an invalid sibling event for the entire repository or user H
     const invalidEvent = JSON.stringify(config);
     config.hooks.Stop = [{hooks: [{type: 'command', command: 'true', timeout: 72147}]}];
     const invalidTimeout = JSON.stringify(config).replace('"timeout":72147', '"timeout":1e0');
-    for (const text of [invalidEvent, invalidTimeout]) {
+    const invalidDescription = JSON.stringify({...JSON.parse(original), description: String.fromCharCode(0xd800)});
+    const invalidBytes = Buffer.concat([
+      Buffer.from(original.trimEnd().slice(0, -1) + ',"description":"'), Buffer.from([0xff]), Buffer.from('"}'),
+    ]);
+    for (const text of [invalidEvent, invalidTimeout, invalidDescription, invalidBytes]) {
       await writeFile(file, text);
       const report = await f.injection('status');
       assert.equal(item(report, id).runtimeStatus, 'unknown', id);

@@ -166,6 +166,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
     'skip', '需要已核实的本地源仓'));
   const mode = uninstall ? 'uninstall' : 'install';
   const common = !user && await git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const checkout = user ? null : realpathSync(directory);
   const registry = user ? null : realpathSync(settings.filename);
   const usesPortableRegistry = common && matchesRegistry(path.join(common, 'xieshu-v2/projects/registry.sqlite'), registry);
   const results = [];
@@ -195,7 +196,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
         });
         let reason = blocked;
         if (!user && !reason && hook.change !== 'none') {
-          const tracked = await git(directory, ['ls-files', '--', path.relative(directory, hook.configPath)]);
+          const tracked = await git(checkout, ['ls-files', '--', path.relative(checkout, hook.configPath)]);
           if (tracked) reason = '配置由 Git 跟踪，请经 PR 调整';
           else if (!uninstall && (!hook.installed || hookMode === 'bound-control-root')) {
             reason = '使用用户级 Hook，保留仓内便携配置';

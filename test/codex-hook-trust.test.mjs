@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexHookTrust, codexHooksEnabled, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
+import { codexHookTrust, codexHooksEnabled, codexRepoHookSource, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 
 test('Codex TOML diagnostics read the selected user config without changing it', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-trust-'));
@@ -68,6 +69,136 @@ test('Codex 0.172 reads the hooks feature from the user and trusted invoking che
   assert.equal(enabled(), null);
   writeFileSync(global, '[features]\nhooks="true"\n');
   assert.equal(enabled(), null);
+});
+
+test('Codex merges feature keys before resolving the codex_hooks alias', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-features-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  const global = path.join(root, 'config.toml');
+  const local = path.join(workspace, '.codex/config.toml');
+  const trust = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`;
+  const cases = [
+    ['codex_hooks=false', '', false],
+    ['', 'codex_hooks=false', false],
+    ['codex_hooks=false', 'codex_hooks=true', true],
+    ['codex_hooks=true\nhooks=false', '', false],
+    ['hooks=true\ncodex_hooks=false', '', true],
+    ['hooks=false', 'codex_hooks=true', false],
+    ['codex_hooks=false', 'hooks=true', true],
+    ['hooks=false\ncodex_hooks="invalid"', '', null],
+    ['codex_hooks=false', 'hooks="invalid"', null],
+    ['codex_hooks="invalid"', 'codex_hooks=true', true],
+  ];
+  for (const [userFlags, localFlags, expected] of cases) {
+    writeFileSync(global, trust + '[features]\n' + userFlags);
+    writeFileSync(local, '[features]\n' + localFlags);
+    assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), expected, JSON.stringify([userFlags, localFlags]));
+  }
+  writeFileSync(global, '[features]\ncodex_hooks=true');
+  writeFileSync(local, '[features]\ncodex_hooks=false');
+  assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), true);
+});
+
+test('a registered symlink uses the invoking checkout for features and the main checkout for hooks', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-symlink-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const main = path.join(root, 'main');
+  const linked = path.join(root, 'linked');
+  const alias = path.join(root, 'alias');
+  const env = {CODEX_HOME: root};
+  const global = path.join(root, 'config.toml');
+  const git = (...args) => execFileSync('git', args, {stdio: 'pipe'});
+  git('init', '--quiet', '--template=', main);
+  git('-C', main, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false',
+    'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('-C', main, 'worktree', 'add', '--quiet', '--detach', linked);
+  for (const [checkout, enabled] of [[main, true], [linked, false]]) {
+    mkdirSync(path.join(checkout, '.codex'));
+    writeFileSync(path.join(checkout, '.codex/config.toml'), `[features]\nhooks=${enabled}\n`);
+  }
+  symlinkSync(linked, alias, 'dir');
+  const project = (p, level) => `[projects.${JSON.stringify(p)}]\ntrust_level="${level}"\n`;
+  const enabled = () => codexHooksEnabled(readCodexHookTrust(global), alias);
+  writeFileSync(global, project(main, 'untrusted') + project(linked, 'trusted') + project(alias, 'untrusted'));
+  assert.equal(enabled(), false);
+  assert.equal(codexRepoHookSource(alias, env)?.root, main);
+  writeFileSync(global, project(main, 'trusted') + project(linked, 'untrusted'));
+  assert.equal(enabled(), true);
+  assert.equal(codexRepoHookSource(alias, env), null);
+  rmSync(alias);
+  symlinkSync(main, alias, 'dir');
+  writeFileSync(path.join(main, '.codex/config.toml'), '[features]\nhooks=false');
+  writeFileSync(global, project(main, 'trusted'));
+  assert.equal(enabled(), false);
+  assert.equal(codexRepoHookSource(alias, env)?.root, main);
+});
+
+test('a malformed sibling hook state makes the entire approval file unreadable', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-sibling-state-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const configPath = path.join(root, 'config.toml');
+  const filename = path.join(root, 'hooks.json');
+  const position = {filename, event: 'Stop', groupIndex: 0, handlerIndex: 0, group: {}, handler: {type: 'command', command: 'true'}};
+  const key = JSON.stringify(filename + ':stop:0:0');
+  const hash = 'sha256:2ba34c7a02841fada06b868a093d041fd3d9de81883c789a321916b0aa118851';
+  const approved = `[hooks.state]\n${key} = { trusted_hash = "${hash}" }\n`;
+  for (const value of ['{enabled="false"}', '{trusted_hash=42}', '{trusted_content_hash=false}', 'false', '2025-01-07']) {
+    writeFileSync(configPath, approved + 'sibling = ' + value);
+    assert.equal(readCodexHookTrust(configPath), null, value);
+    assert.equal(codexHookTrust(readCodexHookTrust(configPath), position), 'unknown');
+  }
+  writeFileSync(configPath, approved + 'sibling = {enabled=false, future_field=42}');
+  assert.equal(codexHookTrust(readCodexHookTrust(configPath), position), 'trusted');
+  writeFileSync(configPath, `[hooks.state]\n${key} = [false, "${hash}"]\n`);
+  assert.equal(codexHookTrust(readCodexHookTrust(configPath), position), 'disabled');
+  writeFileSync(configPath, `[hooks.state]\n${key} = [true, "${hash}"]\n`);
+  assert.equal(codexHookTrust(readCodexHookTrust(configPath), position), 'trusted');
+
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  writeFileSync(configPath, approved + `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`);
+  writeFileSync(path.join(workspace, '.codex/config.toml'), '[hooks.state.sibling]\nenabled="false"\n');
+  assert.equal(codexHooksEnabled(readCodexHookTrust(configPath), workspace), null);
+});
+
+test('user and trusted checkout TOML must decode and load their project trust and inline hook declarations', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-hook-toml-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  const global = path.join(root, 'config.toml');
+  const local = path.join(workspace, '.codex/config.toml');
+  const approval = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n[hooks.state.saved]\nenabled=false\n`;
+  const cases = [
+    [Buffer.from([0x23, 0xff, 0x0a]), null],
+    ['[projects.other]\ntrust_level="unsure"', null],
+    ['[projects.other]\ntrust_level=false', null],
+    ['[projects]\nother=false', null],
+    ['[projects]\nother=["untrusted"]', true],
+    ['[projects.other]\ntrust_level={trusted={}}', true],
+    ['[projects.other]\ntrust_level={trusted=[1]}', null],
+    ['[hooks]\nStop=7', null],
+    ['[[hooks.Stop]]\nhooks=[{type="new_action"}]', null],
+    ['[[hooks.Stop]]\nhooks=[{type="command", command="true"}]', true],
+    ['[[hooks.Stop]]\nhooks=[{type="command", command="true", timeout=1}]', true],
+    ['[[hooks.Stop]]\nhooks=[{type="command", command="true", timeout=1.0}]', null],
+    ['[hooks]\nFuture="ignored"', true],
+    ['\ufeff# valid UTF-8 BOM', true],
+  ];
+  for (const [layer, expected] of cases) {
+    writeFileSync(local, '');
+    writeFileSync(global, Buffer.concat([Buffer.from(layer), Buffer.from('\n' + approval)]));
+    const config = readCodexHookTrust(global);
+    assert.equal(codexHooksEnabled(config, workspace), expected, String(layer));
+    if (String(layer).includes('[hooks')) {
+      assert.equal(config.state.saved.enabled, false);
+    }
+    writeFileSync(global, approval);
+    writeFileSync(local, layer);
+    assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), expected, String(layer));
+  }
 });
 
 test('observed Codex 0.172.0 command fingerprints match exactly one handler and event', () => {
