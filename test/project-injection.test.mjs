@@ -273,6 +273,42 @@ test('injection reports repository Hook trust independently of the user Hook and
   }
 });
 
+test('project injection reads a Codex zero limit from the declaration and rechecks each scope independently', async t => {
+  const f = await fixture(t);
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await f.injection('apply', {user: true});
+  const repoFile = path.join(f.main, '.codex/hooks.json');
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const trustFile = path.join(f.home, '.codex/config.toml');
+  const original = JSON.parse(await readFile(repoFile, 'utf8'));
+  const handler = original.hooks.UserPromptSubmit[0].hooks[0];
+  handler.additionalContextLimit = 0;
+  const normalized = {event_name: promptEventKey, hooks: [{additionalContextLimit: 0,
+    async: false, command: handler.command, timeout: handler.timeout, type: 'command'}]};
+  const hash = createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+  const userGrant = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n` + await codexPromptApproval(userFile);
+  const repoGrant = `[hooks.state.${JSON.stringify(repoFile + ':' + promptEventKey + ':0:0')}]\ntrusted_hash="sha256:${hash}"\n`;
+  await writeFile(trustFile, userGrant + repoGrant);
+  for (const token of ['0', '-0']) {
+    const raw = JSON.stringify(original).replace('"additionalContextLimit":0', '"additionalContextLimit":' + token);
+    await writeFile(repoFile, raw);
+    const plan = await f.injection('plan');
+    const repo = item(plan, 'clarification-hook-codex');
+    assert.equal(repo.status, 'pass');
+    assert.equal(repo.runtimeStatus, 'trusted');
+    assert.equal(await readFile(repoFile, 'utf8'), raw);
+    await writeFile(trustFile, userGrant);
+    const withoutGrant = await f.injection('plan');
+    assert.equal(withoutGrant.planId, plan.planId);
+    const untrusted = item(withoutGrant, 'clarification-hook-codex');
+    assert.equal(untrusted.status, 'missing');
+    assert.equal(untrusted.runtimeStatus, 'untrusted');
+    assert.equal(item(withoutGrant, 'user-clarification-hook-codex').runtimeStatus, 'trusted');
+    assert.equal(await readFile(trustFile, 'utf8'), userGrant);
+    await writeFile(trustFile, userGrant + repoGrant);
+  }
+});
+
 test('Codex health uses the main checkout definition when the registered source is a linked worktree', async t => {
   const f = await fixture(t, {linkedSource: true});
   for (const cwd of [f.main, f.target]) {
