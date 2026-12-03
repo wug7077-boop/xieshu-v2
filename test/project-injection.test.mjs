@@ -462,11 +462,46 @@ test('a deliberately disabled Codex handler remains disabled in a writable insta
     config.hooks.UserPromptSubmit[0].hooks[0].enabled = false;
     await writeFile(file, JSON.stringify(config));
   }
-  const result = item(await f.injection('plan'), 'clarification-hook-codex');
-  assert.equal(result.status, 'disabled');
-  assert.equal(result.configurationStatus, 'disabled');
-  assert.equal(result.runtimeStatus, 'disabled');
-  assert.equal(result.change, 'skip');
+  for (const stale of [false, true]) {
+    if (stale) {
+      for (const cwd of [f.main, f.target]) {
+        const file = path.join(cwd, '.codex/hooks.json');
+        const config = JSON.parse(await readFile(file, 'utf8'));
+        config.hooks.UserPromptSubmit[0].hooks[0].command += ' # previous release';
+        await writeFile(file, JSON.stringify(config));
+      }
+    }
+    const result = item(await f.injection('plan'), 'clarification-hook-codex');
+    assert.equal(result.status, 'disabled');
+    assert.equal(result.configurationStatus, 'disabled');
+    assert.equal(result.runtimeStatus, 'disabled');
+    assert.equal(result.change, 'skip');
+  }
+
+  await f.injection('apply', {user: true});
+  const userFile = path.join(f.home, '.codex/hooks.json');
+  const userConfig = JSON.parse(await readFile(userFile, 'utf8'));
+  const handler = userConfig.hooks.UserPromptSubmit[0].hooks[0];
+  handler.command += ' # previous release';
+  handler.enabled = false;
+  await writeFile(userFile, JSON.stringify(userConfig));
+  const user = item(await f.injection('plan', {user: true}), 'user-clarification-hook-codex');
+  assert.equal(user.status, 'disabled');
+  assert.equal(user.change, 'skip');
+});
+
+test('an explicitly installed Codex binding accepts a registry path alias for the same file', async t => {
+  const f = await fixture(t, {linkedSource: true});
+  const registryAlias = `${path.dirname(f.filename)}/./${path.basename(f.filename)}`;
+  for (const cwd of [f.main, f.target]) await manageClarificationHooks('install', cwd, {statePath: registryAlias, env: f.env});
+  const config = path.join(f.home, '.codex/config.toml');
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  await mkdir(path.dirname(config));
+  await writeFile(config, `[projects."${f.main}"]\ntrust_level = "trusted"\n` + await codexPromptApproval(mainHooks));
+  const alias = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(alias.status, 'pass');
+  assert.equal(alias.runtimeStatus, 'trusted');
+  assert.equal(alias.runtimePath, mainHooks);
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

@@ -115,26 +115,33 @@ function nextConfig(config, entries, definition, handler) {
   return updated;
 }
 
-function matchesHookDefinition(entries, commands, {user, definition}) {
+function matchesHookDefinition(entries, matchesCommand, {user, definition}) {
   const [handler] = entries.managed;
-  return entries.managed.length === 1 && handler.type === 'command' && commands.includes(handler.command) &&
+  return entries.managed.length === 1 && handler.type === 'command' && matchesCommand(handler.command) &&
     (!user || handler.timeout === (definition.timeout ?? 10)) &&
     (!entries.matcher || entries.positions[0]?.group.matcher === entries.matcher);
 }
 
-function repositoryCodexCommands({definition, controlRoot, portable, runtimeStatePath, boundUsesDefaultRegistry}) {
+function repositoryCodexCommandMatcher({definition, controlRoot, portable, runtimeStatePath, boundUsesDefaultRegistry}) {
   const commands = portable ? [hookCommand('codex', {definition, portable})] : [];
-  if (isFile(path.join(controlRoot, definition.script))) {
-    const bound = {definition, controlRoot, statePath: runtimeStatePath};
-    commands.push(hookCommand('codex', bound));
-    const resolved = realpathSync(runtimeStatePath);
-    if (resolved !== runtimeStatePath) commands.push(hookCommand('codex', {...bound, statePath: resolved}));
-    if (boundUsesDefaultRegistry) commands.push(hookCommand('codex', {...bound, statePath: undefined}));
-  }
-  return commands;
+  const script = path.join(controlRoot, definition.script);
+  if (!isFile(script)) return command => commands.includes(command);
+
+  const bound = {definition, controlRoot};
+  if (boundUsesDefaultRegistry) commands.push(hookCommand('codex', bound));
+  const registry = realpathSync(runtimeStatePath);
+  const prefix = `: ${definition.tag}; if [ -f ${shellQuote(script)} ]; then XIESHU_PROJECT_STATE=`;
+  return command => {
+    if (commands.includes(command)) return true;
+    if (!command.startsWith(prefix)) return false;
+    const quoted = /^'((?:[^']|'\\'')*)' /.exec(command.slice(prefix.length));
+    const statePath = quoted?.[1].replaceAll("'\\''", "'");
+    if (!statePath || !path.isAbsolute(statePath) || command !== hookCommand('codex', {...bound, statePath})) return false;
+    try { return realpathSync(statePath) === registry; } catch { return false; }
+  };
 }
 
-function repositoryCodexTrust(target, entries, commands, options) {
+function repositoryCodexTrust(target, entries, matchesCommand, options) {
   const {definition, trustConfig} = options;
   let filename;
   try {
@@ -142,11 +149,12 @@ function repositoryCodexTrust(target, entries, commands, options) {
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
     const loaded = root === target && entries ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
-    if (!matchesHookDefinition(loaded, commands, options)) {
-      return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
-    }
-    if (loaded.disabled || loaded.managed[0].enabled === false) {
+    const handlerDisabled = loaded.managed.length === 1 && loaded.managed[0].enabled === false;
+    if (loaded.managed.length && (loaded.disabled || handlerDisabled)) {
       return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
+    }
+    if (!matchesHookDefinition(loaded, matchesCommand, options)) {
+      return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
     }
     const status = codexHookTrust(trustConfig, {filename, event: definition.event, ...loaded.positions[0]});
     if (status !== 'trusted') return {filename, status};
@@ -170,13 +178,14 @@ function readAgent(action, target, agent, options) {
   const row = { event, configPath, installed: false, change: 'none' };
   const repositoryCodex = !user && agent === 'codex' && runtimeStatePath !== undefined;
   let entries;
-  let commands = [];
+  const commands = [];
+  let matchesCommand = command => commands.includes(command);
   try {
     const binding = repositoryCodex && !portable && !boundUsesDefaultRegistry ? {statePath: runtimeStatePath} : {};
     const command = hookCommand(agent, {...options, ...binding});
     const scriptAvailable = isFile(path.join(portable ? target : controlRoot, definition.script));
     if (repositoryCodex) {
-      commands = repositoryCodexCommands(options);
+      matchesCommand = repositoryCodexCommandMatcher(options);
     } else if (scriptAvailable) {
       commands.push(command);
       if (options.acceptDefaultRegistry && !portable) {
@@ -195,13 +204,13 @@ function readAgent(action, target, agent, options) {
       }));
     }
     row.installed = entries.managed.length > 0;
-    const matches = matchesHookDefinition(entries, commands, options);
     const handlerDisabled = row.installed && entries.managed[0].enabled === false;
-    if (entries.disabled || (agent === 'codex' && matches && handlerDisabled)) {
+    const codexDisabled = agent === 'codex' && entries.managed.length === 1 && handlerDisabled;
+    if (entries.disabled || codexDisabled) {
       Object.assign(row, { status: 'disabled', reason: 'Hook 配置已禁用' });
     } else if (!row.installed) {
       Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
-    } else if (!matches || handlerDisabled) {
+    } else if (!matchesHookDefinition(entries, matchesCommand, options) || handlerDisabled) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
       Object.assign(row, { status: 'pass', reason: '协枢 Hook 配置已就绪' });
@@ -211,6 +220,7 @@ function readAgent(action, target, agent, options) {
       return { row, current, configRoot, next: nextConfig(current.config, entries, definition) };
     }
     if (action === 'install' && ['missing', 'drifted'].includes(row.status)) {
+      if (agent === 'codex' && entries.managed.some(handler => handler.enabled === false)) return {row};
       if (!scriptAvailable) {
         row.reason = '协枢 Hook 入口不可用';
       } else {
@@ -226,7 +236,7 @@ function readAgent(action, target, agent, options) {
     Object.assign(row, {status: error instanceof TypeError ? 'conflict' : 'unknown', reason: error.message});
     return {row};
   } finally {
-    if (repositoryCodex) row.runtimeTrust = repositoryCodexTrust(target, entries, commands, options);
+    if (repositoryCodex) row.runtimeTrust = repositoryCodexTrust(target, entries, matchesCommand, options);
   }
 }
 
