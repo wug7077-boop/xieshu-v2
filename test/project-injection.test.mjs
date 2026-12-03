@@ -1306,6 +1306,31 @@ test('共享卸载遇到重复的 Codex 声明字段时保留原文和启动器'
     assert.equal(await readFile(file, 'utf8'), invalid);
   }
 
+  const unreadableEvent = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'unsupported', command: launcher}]}]}});
+  await writeFile(file, unreadableEvent);
+  const held = await f.injection('plan', options);
+  assert.ok(item(held, 'hook-launcher').skipReason.includes(file));
+  await f.injection('apply', {...options, planId: held.planId});
+  assert.equal(await readFile(file, 'utf8'), unreadableEvent);
+  assert.deepEqual(await readFile(launcher), originalLauncher);
+
+  const customReference = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command: launcher}]}]}});
+  await writeFile(file, customReference);
+  const retained = await f.injection('plan', options);
+  assert.ok(item(retained, 'hook-launcher').skipReason.includes(file));
+  await f.injection('apply', {...options, planId: retained.planId});
+  assert.equal(await readFile(file, 'utf8'), customReference);
+  assert.deepEqual(await readFile(launcher), originalLauncher);
+
+  const legacy = JSON.stringify({hooks, keep: true});
+  await writeFile(file, legacy);
+  const safe = await f.injection('plan', options);
+  assert.equal(item(safe, 'hook-launcher').change, 'remove');
+  await f.injection('apply', {...options, planId: safe.planId});
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {keep: true});
+  await assert.rejects(readFile(launcher), {code: 'ENOENT'});
+  await f.injection('apply', {user: true});
+
   const thirdPartyOnly = JSON.stringify({hooks: {Stop: [{hooks: [{type: 'command', command: 'true'}]}]}});
   await writeFile(file, thirdPartyOnly);
   const retry = await f.injection('plan', options);

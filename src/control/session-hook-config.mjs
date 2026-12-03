@@ -5,7 +5,7 @@ import {
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
-import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, validCodexHookFile } from './codex-hook-file.mjs';
+import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspectCodexHookFile, validCodexHookFile } from './codex-hook-file.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
 import {
   codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
@@ -258,6 +258,17 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   }
 }
 
+function countLauncherReferences(value, launcher) {
+  if (value === null || typeof value !== 'object') return 0;
+  let count = 0;
+  for (const [key, field] of Object.entries(value)) {
+    if (['command', 'commandWindows', 'command_windows'].includes(key) && typeof field === 'string') {
+      if (field.includes(launcher) || field.includes(shellQuote(launcher))) count++;
+    } else count += countLauncherReferences(field, launcher);
+  }
+  return count;
+}
+
 function readAgent(action, target, agent, options) {
   const { user, portable, definition, controlRoot, env, runtimeStatePath, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
@@ -294,14 +305,19 @@ function readAgent(action, target, agent, options) {
     const entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
       row.trust = codexTrustRecords(entries, configPath, trustConfig);
-      if (validCodexHookFile(current.contents ?? '{}')) {
-        row.runtimeTrust = {status: effectiveCodexTrust(row.trust)};
-      } else {
-        const reason = 'Hook 文件格式与 Codex 不兼容';
-        row.runtimeTrust = {status: 'unknown', reason};
-        // Shared injection cannot safely rewrite this view or exclude a launcher reference:
-        // JSON.parse can hide entire declarations behind a duplicate field.
-        if (runtimeStatePath !== undefined) throw new TypeError(reason);
+      const {compatible, lossless} = inspectCodexHookFile(current.contents ?? '{}');
+      const formatReason = 'Hook 文件格式与 Codex 不兼容';
+      row.runtimeTrust = compatible ? {status: effectiveCodexTrust(row.trust)} : {status: 'unknown', reason: formatReason};
+      if (runtimeStatePath !== undefined) {
+        // Preserve duplicate fields and undecodable bytes instead of serializing a lossy view.
+        if (!lossless) throw new TypeError('Codex 配置原文无法无损改写');
+        if (action === 'uninstall') {
+          const launcher = hookLauncherPath(options.homeDir);
+          row.launcherReferences = {
+            total: countLauncherReferences(current.config, launcher),
+            removable: countLauncherReferences(entries.managed, launcher),
+          };
+        }
       }
     }
     row.installed = entries.managed.length > 0;

@@ -34,7 +34,7 @@ export const codexHookGroupFields = value => structFields(value, groupFields);
 // Preserve a leading BOM so the JSON parser rejects it as Codex does.
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
-function parseHookFile(contents) {
+function parseHookFile(contents, sourceInfo) {
   const text = typeof contents === 'string' ? contents : utf8.decode(contents);
   // JSON.parse normally collapses duplicate keys before the reviver sees them. Give each key
   // a unique prefix, preserving JSON string escapes and keeping string values untouched.
@@ -47,8 +47,11 @@ function parseHookFile(contents) {
     const fields = Object.create(null);
     for (const [prefixed, field] of Object.entries(value)) {
       const key = prefixed.slice(prefixed.indexOf(':') + 1);
-      if (fields[key] instanceof RepeatedField) fields[key].values.push(field);
-      else fields[key] = Object.hasOwn(fields, key) ? new RepeatedField(fields[key], field) : field;
+      if (Object.hasOwn(fields, key)) {
+        sourceInfo.lossless = false;
+        if (fields[key] instanceof RepeatedField) fields[key].values.push(field);
+        else fields[key] = new RepeatedField(fields[key], field);
+      } else fields[key] = field;
     }
     return fields;
   });
@@ -116,10 +119,17 @@ export function validCodexHookEvents(value, handlerDepthBudget = Infinity) {
   });
 }
 
-export function validCodexHookFile(contents) {
+export function inspectCodexHookFile(contents) {
+  const source = {lossless: true};
   let config;
-  try { config = codexHookFileFields(parseHookFile(contents)); } catch { return false; }
-  if (!config || !optionalString(config.description) ||
-      Object.keys(config).some(key => key !== 'description' && key !== 'hooks')) return false;
-  return !Object.hasOwn(config, 'hooks') || validCodexHookEvents(config.hooks, jsonHandlerDepthBudget);
+  try { config = codexHookFileFields(parseHookFile(contents, source)); }
+  catch { return {compatible: false, lossless: false}; }
+  const compatible = config !== null && optionalString(config.description) &&
+    Object.keys(config).every(key => key === 'description' || key === 'hooks') &&
+    (!Object.hasOwn(config, 'hooks') || validCodexHookEvents(config.hooks, jsonHandlerDepthBudget));
+  return {compatible, lossless: source.lossless};
+}
+
+export function validCodexHookFile(contents) {
+  return inspectCodexHookFile(contents).compatible;
 }

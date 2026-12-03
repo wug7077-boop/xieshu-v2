@@ -211,7 +211,8 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
         };
         results.push({
           ...planned(item, change, reason ?? hook.reason, apply),
-          positionBlocker, health: sessionHookHealth(agent, hook, user, codexTrust.enabled),
+          positionBlocker, launcherReferences: hook.launcherReferences,
+          health: sessionHookHealth(agent, hook, user, codexTrust.enabled),
         });
       }
     }
@@ -335,7 +336,15 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
     ? '用户级 Hook 启动器不可用：' + launcher.item.reason : sharedReason;
   const hooks = await sessionHookItems({...context, user: true, blocked: hookBlocker});
   if (launcher.change === 'remove') {
-    const unresolved = hooks.find(({item}) => item.event && ['conflict', 'unknown'].includes(item.status));
+    // Preserve references outside the handlers this uninstall actually removes.
+    const remaining = new Map();
+    for (const {item, change, launcherReferences} of hooks) {
+      if (!launcherReferences) continue;
+      const count = remaining.get(item.path) ?? launcherReferences.total;
+      remaining.set(item.path, count - (change === 'remove' ? launcherReferences.removable : 0));
+    }
+    const unresolved = hooks.find(({item}) => item.event &&
+      (['conflict', 'unknown'].includes(item.status) || remaining.get(item.path) > 0));
     if (unresolved) {
       Object.assign(launcher, planned(launcher.item, 'skip', '无法确认此配置已移除对启动器的引用：' + unresolved.item.path));
     }
