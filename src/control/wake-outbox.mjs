@@ -57,7 +57,8 @@ export function wakeForEvent(store, thread, event) {
           snapshot?.tracking?.items.some(item => item.claim?.operationKey === event.operationKey)) return;
       target = attempted[0];
     }
-    if (target?.kind === 'message.recorded' || target?.kind === 'input.resolved') {
+    if (target?.kind === 'message.recorded' || target?.kind === 'input.resolved' ||
+        (replyTo && ['review.reported', 'delivery.changed'].includes(target?.kind))) {
       store.putWakeOutbox({...target, status: 'settled', reason: 'replied'});
     }
     return;
