@@ -264,7 +264,8 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
 
 // A literal launcher name can be assigned to a variable or used with a computed directory.
 // Only discount a simple invocation of a different executable at a known absolute path.
-const launcherName = /(?<![\w.-])xieshu-hook(?![\w.-])/;
+// In ${parameter:-word} or ${parameter-word}, the operator can directly precede the name.
+const launcherName = /(?:\$\{(?:\w+|[@*#?$!-]):?-|(?<![\w.-]))xieshu-hook(?![\w.-])/;
 const absoluteLauncherCommand = /^\s*(?:exec\s+)?(["']?)(\/(?:[\w.+-]+\/)*xieshu-hook)\1(?=$|\s)/;
 
 function mayUseLauncher(command, launcher) {

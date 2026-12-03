@@ -1583,6 +1583,8 @@ test('共享卸载区分启动器别名、变量目录和已知独立的同名�
   assert.equal((await launcherStep()).change, 'skip');
   await setCommand('hook=xieshu-hook-helper; exec "$hook"');
   assert.equal((await launcherStep()).change, 'remove');
+  await setCommand('hook=${XIESHU_HOOK_BIN:-other-xieshu-hook}; exec "$hook"');
+  assert.equal((await launcherStep()).change, 'remove');
 
   await symlink(launcher, other);
   await setCommand('exec "' + other + '" custom');
@@ -1593,3 +1595,27 @@ test('共享卸载区分启动器别名、变量目录和已知独立的同名�
   await setCommand('exec "' + other + '" || xieshu-hook custom');
   assert.equal((await launcherStep()).change, 'skip');
 });
+
+for (const operator of [':-', '-']) {
+  test('共享卸载保留 shell 默认值 ' + operator + ' 引用的启动器', async t => {
+    const f = await fixture(t);
+    f.update(store => store.put({...f.registration, state: 'removed'}));
+    await f.injection('apply', {user: true});
+    const options = {user: true, uninstall: true};
+    const file = path.join(f.home, '.codex/config.toml');
+    const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+    const installed = await readFile(launcher);
+    const command = 'hook=${XIESHU_HOOK_BIN' + operator + 'xieshu-hook}; exec "$hook" custom';
+    const toml = '[[hooks.Stop]]\nhooks = [{ type = "command", command = ' + JSON.stringify(command) + ' }]\n';
+    await writeFile(file, toml);
+    const plan = await f.injection('plan', options);
+    assert.equal(item(plan, 'hook-launcher').change, 'skip');
+    assert.ok(item(plan, 'hook-launcher').skipReason.includes(file));
+    assert.equal(item(plan, 'cli').change, 'remove');
+    const applied = await f.injection('apply', {...options, planId: plan.planId});
+    assert.equal(applied.results.some(row => row.status === 'failed'), false);
+    assert.deepEqual(await readFile(launcher), installed);
+    assert.equal(await readFile(file, 'utf8'), toml);
+    assert.equal(item(applied.readback, 'cli').status, 'missing');
+  });
+}
