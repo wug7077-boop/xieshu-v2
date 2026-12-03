@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { ARRAY_RANGE, projectTranscriptItems, projectTranscriptObject } from './clarification-json-stream.mjs';
 import { DEFAULT_GRILLING_GUIDE } from './clarification-draft.mjs';
 import { isValidRepository } from './project.mjs';
 
@@ -9,7 +10,7 @@ export const CLARIFICATION_MARKER_PREFIX = 'xieshu:requirement-clarification';
 export const CLARIFICATION_ROLE = '协枢主 Agent · 需求澄清';
 
 const GITHUB_REMOTE_RE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#\s]+\/[^/?#\s]+?)(?:\.git)?\/?$/i;
-const MARKER_RE = /\[xieshu:requirement-clarification:(active|inactive)\s+repo=([^\s\]]+)(?:\s+sig=([a-f0-9]{12}))?\]/g;
+const MARKER_RE = /^\[xieshu:requirement-clarification:(active|inactive)\s+repo=([^\s\]]+)(?:\s+sig=([a-f0-9]{12}))?\]/;
 
 export function parseGitHubRemote(remoteUrl) {
   if (typeof remoteUrl !== 'string' || !remoteUrl.trim()) return null;
@@ -18,17 +19,105 @@ export function parseGitHubRemote(remoteUrl) {
   return isValidRepository(match[1]) ? match[1].toLowerCase() : null;
 }
 
-export function parseLastTranscriptMarker(transcriptTail) {
-  if (typeof transcriptTail !== 'string' || !transcriptTail) return null;
-  let last = null;
-  for (const match of transcriptTail.matchAll(MARKER_RE)) {
-    last = {
-      active: match[1] === 'active',
-      repository: match[2].toLowerCase(),
-      signature: match[3] ?? null,
-    };
+function markerFromText(text) {
+  if (typeof text !== 'string') return null;
+  const match = MARKER_RE.exec(text);
+  return match && {
+    active: match[1] === 'active',
+    repository: match[2].toLowerCase(),
+    signature: match[3] ?? null,
+  };
+}
+
+// A client may persist several hook outputs together. Match the header of
+// each context separately so quoted markers in its body do not supersede it.
+function lastContextMarker(contexts, getText) {
+  let marker = null;
+  for (const context of contexts) marker = markerFromText(getText(context)) ?? marker;
+  return marker;
+}
+
+function isCompactionBoundary(agent, { type, subtype, source }) {
+  return (agent === 'codex' && type === 'compacted')
+    || (agent === 'claude' && type === 'system' && subtype === 'compact_boundary')
+    || (agent === 'antigravity' && type === 'CHECKPOINT' && source === 'SYSTEM');
+}
+
+const codexMetadataShape = {
+  content_item_kinds: ARRAY_RANGE,
+  content_item_metadata: ARRAY_RANGE,
+};
+const transcriptShapes = {
+  claude: { type: true, subtype: true, attachment: { type: true, content: ARRAY_RANGE } },
+  codex: { type: true, payload: {
+    type: true, role: true, content: ARRAY_RANGE, ...codexMetadataShape,
+    internal_chat_message_metadata_passthrough: codexMetadataShape,
+  } },
+  antigravity: { type: true, source: true, content: 512, step: { injectSteps: ARRAY_RANGE } },
+};
+
+function codexContextText(block, kindAllowed, metadata) {
+  if (!kindAllowed || block?.type !== 'input_text') return null;
+  if (metadata?.provenance !== undefined && metadata.provenance?.hook !== true) return null;
+  return block.text;
+}
+
+// readChunks(start?, end?) is a replayable UTF-8 chunk source. Parallel arrays
+// can occur in any field order. Keep their ranges and zip forward-only cursors,
+// so even a million candidate markers need only one retained match.
+export function createOversizedClarificationScanner(agent) {
+  return function scan(readChunks) {
+    let record;
+    try {
+      record = projectTranscriptObject(readChunks(), transcriptShapes[agent]);
+    } catch (error) {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+    return classifyProjectedRecord(agent, record,
+      (range, shape) => projectTranscriptItems(readChunks, range, shape),
+      range => Boolean(range?.[ARRAY_RANGE]));
+  };
+}
+
+export function classifyClarificationRecord(agent, record) {
+  return classifyProjectedRecord(agent, record, value => Array.isArray(value) ? value : [], Array.isArray);
+}
+
+function classifyProjectedRecord(agent, record, items, isArray) {
+  if (!record || typeof record !== 'object') return null;
+  if (isCompactionBoundary(agent, record)) return 'boundary';
+  if (agent === 'claude') {
+    if (record.type !== 'attachment' || record.attachment?.type !== 'hook_additional_context') return null;
+    const { content } = record.attachment;
+    return typeof content === 'string' ? markerFromText(content)
+      : lastContextMarker(items(content, { text: true }), block => typeof block === 'string' ? block : block?.text);
   }
-  return last;
+  if (agent === 'codex') {
+    const message = record.payload;
+    if (record.type === 'response_item' && message?.type === 'message' && message.role === 'developer') {
+      const meta = message.internal_chat_message_metadata_passthrough ?? message;
+      const hasKinds = isArray(meta.content_item_kinds);
+      const kinds = items(meta.content_item_kinds, true)[Symbol.iterator]();
+      const metadata = items(meta.content_item_metadata, { provenance: { hook: true } })[Symbol.iterator]();
+      return lastContextMarker(items(message.content, { type: true, text: true }), block => {
+        const allowed = !hasKinds || kinds.next().value === 'hooks.additional_context';
+        return codexContextText(block, allowed, metadata.next().value);
+      });
+    }
+  }
+  if (agent === 'antigravity') {
+    if (record.type === 'SYSTEM_MESSAGE' && record.source === 'SYSTEM_SDK' && typeof record.content === 'string') {
+      // The SDK prefixes the injected content with a PreInvocation announcement.
+      const header = /^The following system message was injected by a (?:PreInvocation|SessionStart) hook:\s*/;
+      const match = header.exec(record.content);
+      return markerFromText(match ? record.content.slice(match[0].length) : record.content);
+    }
+    if (!record.type) {
+      return lastContextMarker(items(record.step?.injectSteps, { systemMessage: { systemMessage: true } }), step => step?.systemMessage?.systemMessage);
+    }
+  }
+  return null;
 }
 
 export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = '' } = {}) {

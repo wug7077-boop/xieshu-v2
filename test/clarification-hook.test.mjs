@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +10,7 @@ import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, planClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { createOversizedClarificationScanner } from '../src/domain/clarification-hook.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hookCli = path.join(root, 'bin/clarification-hook.mjs');
@@ -68,6 +70,53 @@ test('hook stays silent without creating SQLite when registry is absent or plugi
   assert.equal(disabled.decision.action, 'skip');
   assert.equal(disabled.decision.reason, 'plugin-disabled');
   assert.deepEqual(disabled.output, {});
+});
+
+test('oversized Claude boundaries require a valid complete JSON record', () => {
+  const scan = createOversizedClarificationScanner('claude');
+  const prefix = '{"type":"system","subtype":"compact_boundary","compactMetadata":{"history":"'
+    + 'x'.repeat(1024 * 1024) + '","items":';
+  function classify(suffix) {
+    const record = prefix + suffix;
+    return scan(function* () {
+      for (let i = 0; i < record.length; i += 64 * 1024) yield record.slice(i, i + 64 * 1024);
+    });
+  }
+  assert.equal(classify('[true,false,null,{"n":-0.2e+3}]}}'), 'boundary');
+  assert.equal(classify('['.repeat(4095) + ']'.repeat(4095) + '}}'), 'boundary');
+  assert.equal(classify('['.repeat(4096) + ']'.repeat(4096) + '}}'), null);
+  for (const invalid of ['[],}}', '[1,]}}', '[1}}}', '[01]}}', '1e}}', 'tru}}',
+    '{"a" 1}}}', '"\\x"}}', '"a\tb"}}', '[]}', '[]}} extra']) {
+    assert.equal(classify(invalid), null, invalid);
+  }
+});
+
+test('unsupported Antigravity events skip the transcript with the plugin disabled or a current topic', async t => {
+  const { repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+    store.putClarificationTopic({ repository, topic: 'current', sessionId: NATIVE, draft: { title: '当前主题' } });
+  } finally {
+    store.close();
+  }
+  writeFileSync(transcriptPath, '{}\n');
+  const open = t.mock.method(fs, 'openSync');
+  syncBuiltinESMExports();
+  t.after(() => {
+    open.mock.restore();
+    syncBuiltinESMExports();
+  });
+  for (const enabled of [false, true]) {
+    await setFlowPluginEnabled('requirement-clarification', enabled, { filename: statePath, repository });
+    const { decision, output } = await runClarificationHook({
+      stdinText: JSON.stringify({ cwd: repoDir, hookEventName: 'PostInvocation', transcript_path: transcriptPath }),
+      agent: 'antigravity', env: { ORCA_AGENT_SESSION_ID: NATIVE }, filename: statePath,
+    });
+    assert.deepEqual(decision, { action: 'skip', reason: 'unsupported-event', output: {} });
+    assert.deepEqual(output, {});
+    assert.equal(open.mock.calls.filter(call => call.arguments[0] === transcriptPath).length, 0);
+  }
 });
 
 test('hook injects grilling context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation', async t => {
@@ -213,6 +262,201 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.deepEqual(afterDeactivated.output, {});
 });
 
+test('long transcripts deduplicate only real injections and restore context after client compaction', async t => {
+  const { repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+    store.putClarificationTopic({
+      repository,
+      topic: 'long-session',
+      sessionId: NATIVE,
+      draft: { title: '长会话去重' },
+      needsClarification: true,
+      closure: null,
+    });
+  } finally {
+    store.close();
+  }
+  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+
+  const cases = [
+    {
+      agent: 'claude',
+      input: { cwd: repoDir, hook_event_name: 'UserPromptSubmit', transcript_path: transcriptPath, prompt: '继续' },
+      injection: text => ({ type: 'attachment', attachment: { type: 'hook_additional_context', content: [text] } }),
+      echo: text => ({ type: 'user', message: { content: [{ type: 'tool_result', content: text }] } }),
+      boundary: { type: 'system', subtype: 'compact_boundary' },
+    },
+    {
+      agent: 'codex',
+      input: { cwd: repoDir, hook_event_name: 'UserPromptSubmit', transcript_path: transcriptPath, prompt: '继续' },
+      injection: text => ({ type: 'response_item', payload: {
+        type: 'message', role: 'developer', content: [{ type: 'input_text', text }],
+      } }),
+      echo: text => ({ type: 'response_item', payload: { type: 'function_call_output', output: text } }),
+      boundary: { type: 'compacted' },
+    },
+    {
+      agent: 'antigravity',
+      input: { cwd: repoDir, hookEventName: 'PreInvocation', transcriptPath, invocationNum: 1, lastUserInput: '继续' },
+      injection: text => ({
+        type: 'SYSTEM_MESSAGE',
+        source: 'SYSTEM_SDK',
+        content: `The following system message was injected by a PreInvocation hook:\n${text}`,
+      }),
+      echo: text => ({ type: 'SYSTEM_MESSAGE', source: 'MODEL', content: text }),
+      boundary: { type: 'CHECKPOINT', source: 'SYSTEM' },
+    },
+  ];
+
+  const state = { filename: statePath, repository };
+  const jsonLine = record => JSON.stringify(record) + '\n';
+  for (const { agent, input, injection, echo, boundary } of cases) {
+    await t.test(agent, async t => {
+      writeFileSync(transcriptPath, '');
+      await setFlowPluginEnabled('requirement-clarification', true, state);
+      const run = (payload = input) => runClarificationHook({
+        stdinText: JSON.stringify(payload), agent, env: orcaEnv(), filename: statePath,
+      });
+      const context = ({ output }) => agent === 'antigravity'
+        ? output.injectSteps[0].systemMessage.systemMessage : output.hookSpecificOutput.additionalContext;
+      const initial = await run();
+      assert.equal(initial.decision.action, 'inject');
+      const text = context(initial);
+      const runSmallHeap = () => execFileSync(process.execPath, ['--max-old-space-size=32', '--input-type=module', '-e', `
+        import { runClarificationHook } from './src/control/clarification-hook.mjs';
+        import { readFileSync } from 'node:fs';
+        const parse = JSON.parse;
+        let oversizedParses = 0;
+        JSON.parse = (text, ...args) => {
+          if (text.length > 1024 * 1024) oversizedParses++;
+          return parse(text, ...args);
+        };
+        const { decision } = await runClarificationHook({ stdinText: readFileSync(0, 'utf8'), agent: process.argv[1] });
+        console.log(JSON.stringify({ reason: decision.reason, oversizedParses }));
+      `, agent], {
+        cwd: root, env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }), input: JSON.stringify(input), encoding: 'utf8',
+      });
+      if (agent === 'codex') {
+        const withMetadata = (kinds, metadata) => {
+          const record = injection(text);
+          record.payload.internal_chat_message_metadata_passthrough = {
+            content_item_kinds: kinds, content_item_metadata: metadata,
+          };
+          return record;
+        };
+        for (const [kinds, metadata, expected] of [
+          [['generic.developer_instructions'], undefined, 'inject'],
+          [['hooks.additional_context'], [{ provenance: { hook: false } }], 'inject'],
+          [undefined, [{ provenance: { hook: false } }], 'inject'],
+          [['hooks.additional_context'], [{ provenance: { type: 'harness', hook: true } }], 'skip'],
+        ]) {
+          writeFileSync(transcriptPath, jsonLine(withMetadata(kinds, metadata)));
+          assert.equal((await run()).decision.action, expected);
+        }
+      }
+      if (agent === 'antigravity') {
+        const quote = injection(text);
+        quote.content = 'Announcement quoted below:\n' + quote.content;
+        writeFileSync(transcriptPath, jsonLine(quote));
+        assert.equal((await run()).decision.action, 'inject');
+      }
+      const echoes = [
+        { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+        { type: 'api-request-blob', content: text },
+        echo(text),
+      ].map(jsonLine).join('');
+      writeFileSync(transcriptPath, echoes);
+      assert.equal((await run()).decision.action, 'inject', 'quoted context cannot suppress injection');
+
+      // One genuine record spans a read boundary. The ordinary turns after it
+      // exceed the old tail window even when their UTF-8 text is compact.
+      writeFileSync(transcriptPath, jsonLine(injection(text + '界'.repeat(24_000))));
+      const block = jsonLine({ type: 'user', message: '继续'.repeat(170) }).repeat(128);
+      const blocks = agent === 'codex' ? 80 : 8;
+      for (let i = 0; i < blocks; i++) appendFileSync(transcriptPath, block);
+      const bytes = statSync(transcriptPath).size;
+      assert.ok(bytes > (agent === 'codex' ? 10 : 1) * 1024 * 1024);
+      const started = performance.now();
+      assert.equal((await run()).decision.reason, 'already-injected');
+      const elapsed = performance.now() - started;
+      t.diagnostic(`${bytes} bytes, dedupe ${Math.round(elapsed)} ms`);
+      assert.ok(elapsed < 10_000);
+
+      if (agent === 'codex') {
+        const stdout = execFileSync(process.execPath, ['--max-old-space-size=32', hookCli, '--agent', agent], {
+          env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }), input: JSON.stringify(input), encoding: 'utf8',
+        });
+        assert.deepEqual(JSON.parse(stdout), {});
+
+        // A single tool record larger than the child's heap follows the real marker.
+        appendFileSync(transcriptPath, '{"type":"api-request-blob","content":"');
+        const megabyte = Buffer.alloc(1024 * 1024, 'x');
+        for (let i = 0; i < 33; i++) appendFileSync(transcriptPath, megabyte);
+        appendFileSync(transcriptPath, '"}\n');
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'already-injected', oversizedParses: 0 });
+        const payload = { replacement_history: [{ type: 'compacted', text: '界'.repeat(410_000) }] };
+        const quoted = { payload, output: 'quoted "type":"compacted"', nested: { type: 'compacted' } };
+        appendFileSync(transcriptPath, jsonLine(quoted));
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'already-injected', oversizedParses: 0 });
+        for (const compacted of [{ type: 'compacted', payload }, { payload, type: 'compacted' }]) {
+          writeFileSync(transcriptPath, jsonLine(injection(text)) + jsonLine(compacted));
+          assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'plugin-enabled', oversizedParses: 0 });
+        }
+      }
+      if (agent === 'claude') {
+        const compacted = { type: 'system', content: 'x'.repeat(5400),
+          subtype: 'compact_boundary', compactMetadata: { history: 'x'.repeat(1_200_000) } };
+        writeFileSync(transcriptPath, jsonLine(injection(text)) + jsonLine(compacted));
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'plugin-enabled', oversizedParses: 0 });
+      }
+      if (agent === 'codex') {
+        const merged = injection('x'.repeat(1_200_000));
+        merged.payload.content.push({ text, type: 'input_text' });
+        const meta = merged.payload.internal_chat_message_metadata_passthrough = {
+          content_item_kinds: ['hooks.additional_context', 'hooks.additional_context'],
+          content_item_metadata: [{ provenance: { hook: true } }, { provenance: { hook: true } }],
+        };
+        writeFileSync(transcriptPath, jsonLine(merged));
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'already-injected', oversizedParses: 0 });
+        await setFlowPluginEnabled('requirement-clarification', false, state);
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'plugin-disabled-after-active', oversizedParses: 0 });
+        await setFlowPluginEnabled('requirement-clarification', true, state);
+        meta.content_item_kinds[1] = 'generic.developer_instructions';
+        writeFileSync(transcriptPath, jsonLine(merged));
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'plugin-enabled', oversizedParses: 0 });
+      }
+      if (agent !== 'codex') {
+        const largeContext = injection(text);
+        if (agent === 'claude') largeContext.attachment.content = ['其他'.repeat(210_000), { text }];
+        else largeContext.content += '界'.repeat(410_000);
+        writeFileSync(transcriptPath, jsonLine(largeContext));
+        assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'already-injected', oversizedParses: 0 });
+
+        // Discriminators may occur on opposite sides of a large payload.
+        const largeBoundary = { type: boundary.type, payload: 'x'.repeat(1_200_000), ...boundary };
+        writeFileSync(transcriptPath, jsonLine(injection(text)) + jsonLine(largeBoundary));
+        assert.equal((await run()).decision.action, 'inject');
+      }
+      assert.equal((await run({ ...input, hook_event_name: 'SessionStart', hookEventName: 'SessionStart' })).decision.action, 'inject');
+      appendFileSync(transcriptPath, jsonLine(boundary) + echoes);
+      const restored = await run();
+      assert.equal(restored.decision.action, 'inject');
+      assert.equal(restored.decision.signature, initial.decision.signature);
+      appendFileSync(transcriptPath, jsonLine(injection(context(restored))));
+      assert.equal((await run()).decision.reason, 'already-injected');
+
+      await setFlowPluginEnabled('requirement-clarification', false, state);
+      appendFileSync(transcriptPath, jsonLine(boundary));
+      const disabled = await run();
+      assert.equal(disabled.decision.action, 'deactivate');
+      appendFileSync(transcriptPath, jsonLine(injection(context(disabled))) + jsonLine(boundary));
+      assert.equal((await run()).decision.reason, 'plugin-disabled');
+    });
+  }
+});
+
 test('原生终端会话沿 Orca 核对当前会话后恢复显式启动的主题，其他终端面板保持静默', async t => {
   const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
   const store = openProjectStore(statePath);
@@ -255,7 +499,7 @@ test('原生终端会话沿 Orca 核对当前会话后恢复显式启动的主�
 });
 
 test('hook excludes delivery worker branches, active writer-claim worktrees, smoke/investigation trees, and dispatched workers while allowing topic clarification trees', async t => {
-  const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
+  const { temp, repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
   const head = git(repoDir, 'rev-parse', 'HEAD');
 
   const deliveryTree = path.join(temp, 'delivery-tree');
@@ -317,6 +561,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   const checkDir = async (cwd, extra = {}) => await runClarificationHook({
     stdinText: JSON.stringify({
       cwd,
+      transcript_path: transcriptPath,
       hook_event_name: 'UserPromptSubmit',
       prompt: extra.prompt ?? '继续处理当前任务',
       ...(extra.sessionId ? { session_id: extra.sessionId } : {}),
@@ -340,6 +585,28 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   const allowedTopicTree = await checkDir(clarificationTree, { prompt: '这条确定：默认只重试幂等请求' });
   assert.equal(allowedTopicTree.decision.action, 'inject');
   assert.match(allowedTopicTree.output.hookSpecificOutput.additionalContext, /当前工作树已绑定未结项主题 `timeout-retry`/);
+
+  await setFlowPluginEnabled('requirement-clarification', false, { filename: statePath, repository });
+  writeFileSync(transcriptPath, '{}\n');
+  const open = t.mock.method(fs, 'openSync');
+  syncBuiltinESMExports();
+  t.after(() => {
+    open.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const transcriptOpens = () => open.mock.calls.filter(call => call.arguments[0] === transcriptPath).length;
+  for (const [cwd, extra, reason] of [
+    [repoDir, { env: { ORCA_DISPATCH_ID: 'ctx_123' } }, 'dispatched-worker-env'],
+    [deliveryTree, {}, 'delivery-worker-branch'],
+    [writerClaimTree, {}, 'delivery-writer-worktree'],
+  ]) {
+    const { decision } = await checkDir(cwd, extra);
+    assert.equal(decision.action, 'skip');
+    assert.equal(decision.reason, reason);
+    assert.equal(transcriptOpens(), 0);
+  }
+  assert.equal((await checkDir(clarificationTree)).decision.reason, 'plugin-disabled');
+  assert.equal(transcriptOpens(), 1);
 });
 
 test('#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收口：状态变化更新指纹，同状态去重，全程只读', async t => {
@@ -385,7 +652,8 @@ test('#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收�
     };
     // 注入结果记入会话轨迹后，同一状态不再重复注入。
     const settle = text => {
-      writeFileSync(transcriptPath, JSON.stringify({hookSpecificOutput: {additionalContext: text}}) + '\n');
+      const attachment = { type: 'hook_additional_context', content: [text] };
+      writeFileSync(transcriptPath, JSON.stringify({ type: 'attachment', attachment }) + '\n');
       assert.deepEqual(ask(), '');
     };
 
