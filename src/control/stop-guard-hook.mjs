@@ -123,10 +123,14 @@ export function inspectStopGuardBinding(tree, repository) {
 
 function registryPath(location, filename) {
   if (filename) return path.isAbsolute(filename) ? filename : null;
+  return defaultStopHookRegistry(controlRoot, location.commonDir);
+}
+
+export function defaultStopHookRegistry(root, workspaceGitCommonDir) {
   const relative = path.join('xieshu-v2', 'projects', 'registry.sqlite');
-  const common = git(controlRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
+  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
   const primary = common && path.join(common, relative);
-  return primary && existsSync(primary) ? primary : path.join(location.commonDir, relative);
+  return primary && existsSync(primary) ? primary : path.join(workspaceGitCommonDir, relative);
 }
 
 export function usesDefaultStopRegistry(cwd, statePath) {

@@ -427,6 +427,46 @@ test('an implicit Codex binding is healthy only if the control checkout uses the
   const controlDefault = item(await f.injection('status', {root: external, filename: externalRegistry}), 'clarification-hook-codex');
   assert.equal(controlDefault.status, 'pass');
   assert.equal(controlDefault.runtimeStatus, 'trusted');
+  const equivalentRegistry = `${path.dirname(externalRegistry)}/./${path.basename(externalRegistry)}`;
+  const equivalent = item(await f.injection('status', {root: external, filename: equivalentRegistry}), 'clarification-hook-codex');
+  assert.equal(equivalent.status, 'pass');
+  assert.equal(equivalent.runtimeStatus, 'trusted');
+});
+
+test('a standalone release does not report an implicit Codex Stop binding as usable', async t => {
+  const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
+  const root = path.join(f.directory, 'standalone');
+  await mkdir(path.join(root, 'bin'), {recursive: true});
+  await writeFile(path.join(root, 'bin/stop-guard-hook.mjs'), '');
+  for (const cwd of [f.main, f.target]) await manageStopGuardHooks('install', cwd, {controlRoot: root, env: f.env});
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  const userConfig = path.join(f.home, '.codex/config.toml');
+  await mkdir(path.dirname(userConfig));
+  await writeFile(userConfig, `[projects."${f.main}"]\ntrust_level = "trusted"\n` + await codexPromptApproval(mainHooks, 0, 'Stop'));
+  const result = item(await f.injection('status', {root}), 'stop-hook-codex');
+  assert.equal(result.status, 'drifted');
+  assert.equal(result.runtimeStatus, 'unknown');
+  assert.equal(result.runtimePath, mainHooks);
+});
+
+test('a deliberately disabled Codex handler remains disabled in a writable installation plan', async t => {
+  const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
+  const scripts = path.join(f.target, 'bin');
+  await mkdir(scripts);
+  await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
+  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
+  await manageClarificationHooks('install', f.target, {env: f.env});
+  for (const cwd of [f.main, f.target]) {
+    const file = path.join(cwd, '.codex/hooks.json');
+    const config = JSON.parse(await readFile(file, 'utf8'));
+    config.hooks.UserPromptSubmit[0].hooks[0].enabled = false;
+    await writeFile(file, JSON.stringify(config));
+  }
+  const result = item(await f.injection('plan'), 'clarification-hook-codex');
+  assert.equal(result.status, 'disabled');
+  assert.equal(result.configurationStatus, 'disabled');
+  assert.equal(result.runtimeStatus, 'disabled');
+  assert.equal(result.change, 'skip');
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

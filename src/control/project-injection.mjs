@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +7,8 @@ import { listActiveWriters } from '../agents/writer-claims.mjs';
 import { FLOW_PLUGIN_CATALOG } from './flow-plugins.mjs';
 import { readLocalDocumentGovernance } from './document-governance.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from './global-trigger.mjs';
-import { manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
-import { manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
+import { defaultClarificationHookRegistry, manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
+import { defaultStopHookRegistry, manageStopGuardHooks, planStopGuardHooks } from './stop-guard-hook.mjs';
 import { managePretoolGuardHooks, planPretoolGuardHooks } from './pretool-guard-hook.mjs';
 import { manageCommunicationHooks, planCommunicationHooks } from './communication-hook.mjs';
 import { codexTrustConfigPath, readCodexHookTrust } from './codex-hook-trust.mjs';
@@ -22,8 +22,8 @@ const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop
 const injectionPlugins = FLOW_PLUGIN_CATALOG.filter(entry => pluginIds.includes(entry.id));
 const gitHooksPlugin = FLOW_PLUGIN_CATALOG.find(entry => entry.id === 'project-git-hooks');
 const hookTypes = [
-  {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks},
-  {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks},
+  {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks, defaultRegistry: defaultClarificationHookRegistry},
+  {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks, defaultRegistry: defaultStopHookRegistry},
 ];
 const communicationHooks = {id: 'communication-hook', plan: planCommunicationHooks, apply: manageCommunicationHooks};
 const pretoolHooks = {id: 'pretool-hook', plan: planPretoolGuardHooks, apply: managePretoolGuardHooks};
@@ -144,6 +144,11 @@ function sessionHookHealth(agent, hook, user) {
   };
 }
 
+function matchesRegistry(candidate, registry) {
+  if (!candidate) return false;
+  try { return realpathSync(candidate) === registry; } catch { return false; }
+}
+
 async function sessionHookItems({user, directory, settings, uninstall, blocked, git, codexTrust}) {
   const scope = user ? 'user' : 'repository';
   if (!user && !directory) return hookTypes.map(({id}) => planned(
@@ -151,21 +156,21 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
     'skip', '需要已核实的本地源仓'));
   const mode = uninstall ? 'uninstall' : 'install';
   const common = !user && await git(directory, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const registryFile = 'xieshu-v2/projects/registry.sqlite';
-  const usesPortableRegistry = common && path.join(common, registryFile) === settings.filename;
-  const controlCommon = !user && await git(settings.controlRoot,
-    ['rev-parse', '--path-format=absolute', '--git-common-dir']).catch(() => null);
-  const controlRegistry = controlCommon && path.join(controlCommon, registryFile);
-  const boundUsesDefaultRegistry = controlRegistry && existsSync(controlRegistry)
-    ? controlRegistry === settings.filename : usesPortableRegistry;
+  const registry = user ? null : realpathSync(settings.filename);
+  const usesPortableRegistry = common && matchesRegistry(path.join(common, 'xieshu-v2/projects/registry.sqlite'), registry);
   const results = [];
-  const options = {
+  const commonOptions = {
     user, homeDir: settings.home, controlRoot: settings.controlRoot,
     statePath: usesPortableRegistry ? undefined : settings.filename, env: settings.env,
-    runtimeStatePath: settings.filename, boundUsesDefaultRegistry, trustConfig: codexTrust.config,
+    runtimeStatePath: settings.filename, trustConfig: codexTrust.config,
   };
   const records = [];
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
+    let implicitRegistry;
+    if (!user) {
+      try { implicitRegistry = type.defaultRegistry(settings.controlRoot, common); } catch { implicitRegistry = null; }
+    }
+    const options = {...commonOptions, boundUsesDefaultRegistry: matchesRegistry(implicitRegistry, registry)};
     const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];
     for (const {agents, mode: hookMode} of reports) {

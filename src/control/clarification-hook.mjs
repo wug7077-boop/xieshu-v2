@@ -82,6 +82,10 @@ function resolveReadOnlyStorePath({ filename, env, controlRoot, workspaceGitComm
   if (env?.XIESHU_PROJECT_STATE) {
     return path.isAbsolute(env.XIESHU_PROJECT_STATE) ? env.XIESHU_PROJECT_STATE : null;
   }
+  return defaultClarificationHookRegistry(controlRoot, workspaceGitCommonDir);
+}
+
+export function defaultClarificationHookRegistry(controlRoot, workspaceGitCommonDir) {
   const controlCommon = runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], controlRoot);
   if (controlCommon) {
     const candidate = path.join(safeRealpath(controlCommon), 'xieshu-v2', 'projects', 'registry.sqlite');

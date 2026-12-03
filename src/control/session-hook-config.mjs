@@ -127,6 +127,8 @@ function repositoryCodexCommands({definition, controlRoot, portable, runtimeStat
   if (isFile(path.join(controlRoot, definition.script))) {
     const bound = {definition, controlRoot, statePath: runtimeStatePath};
     commands.push(hookCommand('codex', bound));
+    const resolved = realpathSync(runtimeStatePath);
+    if (resolved !== runtimeStatePath) commands.push(hookCommand('codex', {...bound, statePath: resolved}));
     if (boundUsesDefaultRegistry) commands.push(hookCommand('codex', {...bound, statePath: undefined}));
   }
   return commands;
@@ -193,11 +195,13 @@ function readAgent(action, target, agent, options) {
       }));
     }
     row.installed = entries.managed.length > 0;
-    if (entries.disabled) {
+    const matches = matchesHookDefinition(entries, commands, options);
+    const handlerDisabled = row.installed && entries.managed[0].enabled === false;
+    if (entries.disabled || (agent === 'codex' && matches && handlerDisabled)) {
       Object.assign(row, { status: 'disabled', reason: 'Hook 配置已禁用' });
     } else if (!row.installed) {
       Object.assign(row, { status: 'missing', reason: '缺少协枢 Hook' });
-    } else if (!matchesHookDefinition(entries, commands, options) || entries.managed[0].enabled === false) {
+    } else if (!matches || handlerDisabled) {
       Object.assign(row, { status: 'drifted', reason: '协枢 Hook 命令、matcher、数量或入口有差异' });
     } else {
       Object.assign(row, { status: 'pass', reason: '协枢 Hook 配置已就绪' });
