@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspectCodexHookFile, validCodexHookFile } from './codex-hook-file.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
+import { pathSelectsRunningNode, shebangInterpreter, shellPathEntry } from './node-runtime.mjs';
 import { timeoutChildIndex } from './timeout-command.mjs';
 import {
   codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
@@ -241,90 +242,6 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition, 
   }
 }
 
-// Leave '..' in place for the filesystem to resolve after any preceding symlink.
-function shellPathEntry(directory, name, cwd) {
-  const entry = directory ? directory + path.sep + name : name;
-  return path.isAbsolute(entry) ? entry : cwd + path.sep + entry;
-}
-
-// A separate installation can contain an identical Node binary. Only pay for
-// this comparison when size matches; ordinary symlinks and hardlinks use the inode.
-function matchesRunningNode(fd, candidate, runtimeFile, runtime) {
-  if (candidate.dev === runtime.dev && candidate.ino === runtime.ino) return true;
-  if (candidate.size !== runtime.size) return false;
-  const known = openSync(runtimeFile, 'r');
-  try {
-    const left = Buffer.allocUnsafe(256 * 1024);
-    const right = Buffer.allocUnsafe(left.length);
-    for (let offset = 0; ; ) {
-      const length = readSync(fd, left, 0, left.length, offset);
-      if (readSync(known, right, 0, right.length, offset) !== length) return false;
-      if (!length) return BigInt(offset) === runtime.size && fstatSync(fd, {bigint: true}).ctimeNs === candidate.ctimeNs;
-      if (!left.subarray(0, length).equals(right.subarray(0, length))) return false;
-      offset += length;
-    }
-  } finally {
-    closeSync(known);
-  }
-}
-
-function shebangInterpreter(fd) {
-  const header = Buffer.alloc(256);
-  const bytes = header.subarray(0, readSync(fd, header, 0, header.length, 0));
-  if (bytes[0] !== 35 || bytes[1] !== 33) return null;
-  const newline = bytes.indexOf(10);
-  if (newline < 0 && bytes.length === header.length) return null;
-  const line = new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, newline < 0 ? bytes.length : newline));
-  const interpreter = /^#![ \t]*([^ \t\0]+)/.exec(line)?.[1];
-  return line.includes('\0') ? null : interpreter;
-}
-
-function nodeFileKind(file, cwd, runtimeFile, runtime) {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    const candidate = fstatSync(fd, {bigint: true});
-    if (!candidate.isFile()) return 'unknown';
-    if (matchesRunningNode(fd, candidate, runtimeFile, runtime)) return 'native';
-    const interpreter = shebangInterpreter(fd);
-    if (!interpreter) return 'unknown';
-    try { statSync(path.isAbsolute(interpreter) ? interpreter : shellPathEntry('', interpreter, cwd)); }
-    catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return 'missing-interpreter'; }
-    return 'unknown'; // A runnable script does not necessarily forward its arguments to Node.
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function dashRetriesMissingInterpreter(shell) {
-  try {
-    return process.platform === 'linux' && path.isAbsolute(shell) &&
-      realpathSync.native(shell) === realpathSync.native('/bin/dash');
-  } catch { return false; }
-}
-
-// All supported repository commands invoke node by name. The user launcher uses
-// process.execPath directly. An unrecognized executable may shadow a later working one.
-function repositoryNodeAvailable(cwd, searchPath, shell = '/bin/sh') {
-  searchPath ??= execFileSync('/bin/sh', ['-c', 'printf %s "$PATH"'], {env: {}, encoding: 'utf8', timeout: 1000});
-  // procfs names the executable actually running, even after an on-disk upgrade.
-  const runtimeFile = process.platform === 'linux' && statSync('/proc/self/exe', {throwIfNoEntry: false})
-    ? '/proc/self/exe' : process.execPath;
-  const runtime = statSync(runtimeFile, {bigint: true});
-  for (const directory of searchPath.split(path.delimiter)) {
-    const file = shellPathEntry(directory, 'node', cwd);
-    try {
-      if (!statSync(file).isFile()) continue;
-      accessSync(file, constants.X_OK);
-    } catch { continue; }
-    try {
-      const kind = nodeFileKind(file, cwd, runtimeFile, runtime);
-      if (kind === 'native') return true;
-      if (kind !== 'missing-interpreter' || !dashRetriesMissingInterpreter(shell)) return false;
-    } catch { return false; }
-  }
-  return false;
-}
-
 function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   const {definition, trustConfig} = options;
   let filename;
@@ -346,7 +263,7 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
     const trust = codexWorkspaceTrust(trustConfig, options.workspace, root);
     if (trust === 'trusted') {
       // Project status accepts partial environment overrides. Actual Hook invocations supply the entire environment.
-      if (!repositoryNodeAvailable(target, options.env.PATH ?? process.env.PATH, options.env.SHELL ?? process.env.SHELL)) {
+      if (!pathSelectsRunningNode(target, options.env.PATH ?? process.env.PATH, options.env.SHELL ?? process.env.SHELL)) {
         return {filename, status: 'unknown', reason: '仓级命令无法确认会话 PATH 中有可运行的 node'};
       }
       return {filename, status};
@@ -650,16 +567,33 @@ const systemArgumentUse = new Map([
 
 function verifiedSystemArgumentUse(name, resolved) {
   if (!resolved) return null;
-  // Compare physical files, not merely their invocation names or locations on PATH.
-  const program = path.basename(name);
-  const candidate = systemArgumentUse.has(program) ? program : path.basename(resolved);
-  if (!systemArgumentUse.has(candidate)) return null;
-  for (const dir of ['/usr/bin/', '/bin/']) {
-    try {
-      if (realpathSync.native(dir + candidate) === resolved) return systemArgumentUse.get(candidate);
-    } catch { /* This system location may not provide the utility. */ }
+  const called = path.basename(name);
+  const physical = path.basename(resolved);
+  if (!systemArgumentUse.has(called) && !systemArgumentUse.has(physical)) return null;
+  const candidate = statSync(resolved, {bigint: true, throwIfNoEntry: false});
+  if (!candidate?.isFile()) return null;
+  const installedAs = program => {
+    for (const dir of ['/usr/bin/', '/bin/']) {
+      const installed = physicalPath(dir + program);
+      if (installed === resolved) return 'exact';
+      if (installed) {
+        const stat = statSync(installed, {bigint: true, throwIfNoEntry: false});
+        if (stat?.dev === candidate.dev && stat.ino === candidate.ino) return 'hardlink';
+      }
+    }
+    return null;
+  };
+  const calledMatch = installedAs(called);
+  const calledUse = calledMatch ? systemArgumentUse.get(called) : null;
+  if (physical === called) return calledUse;
+  const physicalMatch = installedAs(physical);
+  const physicalUse = physicalMatch ? systemArgumentUse.get(physical) : null;
+  // A conventional system link into a single multicall binary dispatches by
+  // the called name. Separate hardlinked applets may also dispatch by image.
+  if (calledMatch && physicalMatch && calledUse !== physicalUse) {
+    return !physicalUse && calledMatch === 'exact' ? calledUse : null;
   }
-  return null;
+  return physicalUse ?? calledUse;
 }
 
 // A file operand is relative to the hook's working directory, which can differ
@@ -694,6 +628,37 @@ function fileTestNeedsLauncher(words, launcherFile) {
   });
 }
 
+// A custom command can read a relative filename or execute an argument. Only
+// recognize a single shell builtin with literal text and quoted positional data.
+// Never source the helper or run it to infer what its operands mean.
+const outputLiteral = String.raw`(?:[\w%./,+:=-]+|'(?:[\w %./,+:=-]|\\[nrt])*'|"(?:[\w %./,+:=-]|\\[nrt])*")`;
+const outputArgument = String.raw`(?:${outputLiteral}|"\$[@1-9]")`;
+const singleOutput = new RegExp(String.raw`^(printf|echo)[ \t]+(${outputLiteral})(?:[ \t]+${outputArgument})*$`);
+
+function textOnlyShellHelper(file) {
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 4096) return false;
+    const buffer = Buffer.alloc(stat.size + 1);
+    if (readSync(fd, buffer, 0, buffer.length, 0) !== stat.size) return false;
+    const source = buffer.toString('utf8', 0, stat.size);
+    const body = /^#![ \t]*\/bin\/sh[ \t]*\n[ \t]*([^\n]+?)[ \t]*\n?$/.exec(source)?.[1];
+    if (!body) return false;
+    if (/^(?:exit(?:[ \t]+[0-9]+)?|true|false|:)$/.test(body)) return true;
+    const match = singleOutput.exec(body);
+    if (!match) return false;
+    const first = literalValue(match[2]);
+    return first !== null && !first.startsWith('-') &&
+      (match[1] === 'echo' || !first.replace(/%%|%s/g, '').includes('%'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 function invocationNeedsLauncher(words, launcher, searchPath, external) {
   let launcherFile;
   try { launcherFile = realpathSync.native(launcher); }
@@ -702,12 +667,6 @@ function invocationNeedsLauncher(words, launcher, searchPath, external) {
 
   const referencesLauncher = (file, name) =>
     file === undefined || file === launcherFile || (file === null && name === 'xieshu-hook');
-  const operandNeedsLauncher = word => {
-    for (const file of executableTargets(word, searchPath)) {
-      if (referencesLauncher(file, word)) return true;
-    }
-    return false;
-  };
   for (let index = 0; index < words.length;) {
     const name = words[index];
     if (typeof name !== 'string' || !name || name.startsWith('-') || commandInterpreters.has(path.basename(name))) return true;
@@ -718,7 +677,8 @@ function invocationNeedsLauncher(words, launcher, searchPath, external) {
       if (use === 'timeout') inspectChild = true;
       else if (use === 'files') {
         if (catNeedsLauncher(words.slice(index + 1), launcherFile)) return true;
-      } else if (use !== 'data' && words.slice(index + 1).some(operandNeedsLauncher)) return true;
+      } else if (file && !use && words.slice(index + 1).some(word => fileOperandNeedsLauncher(word, launcherFile)) &&
+          !textOnlyShellHelper(file)) return true;
     }
     if (!inspectChild) return false;
     index = timeoutChildIndex(words, index + 1);
@@ -1183,7 +1143,7 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
     // The user launcher execs Node; on Linux its parent is the shell that ran the
     // declaration. A configured Hook shell can differ from the inherited login SHELL.
     const shell = process.platform === 'linux' ? `/proc/${process.ppid}/exe` : env.SHELL;
-    if (!repositoryNodeAvailable(cwd, env.PATH, shell)) return false;
+    if (!pathSelectsRunningNode(cwd, env.PATH, shell)) return false;
     const source = agent === 'codex' && codexRepoHookSource(invocationRoot(top, workspaceCwd), env);
     if (agent === 'codex' && !source) return false;
     const configTop = source?.root ?? top;

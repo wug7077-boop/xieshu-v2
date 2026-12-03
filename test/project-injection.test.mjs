@@ -2212,6 +2212,36 @@ test('共享卸载 CLI 核对 cat 从当前目录读取的文件操作数', asyn
   });
 });
 
+test('共享卸载 CLI 区分叫作 basename 的 cat 与系统 basename', async t => {
+  const tools = await mkdtemp(path.join(os.tmpdir(), 'xieshu-cat-alias-'));
+  t.after(() => rm(tools, {recursive: true, force: true}));
+  const alias = path.join(tools, 'basename');
+  await symlink('/usr/bin/cat', alias);
+  // Some multicall distributions dispatch or reject the invocation by basename.
+  const probe = spawnSync(alias, [], {input: 'cat probe\n', encoding: 'utf8'});
+  if (probe.status !== 0 || probe.stdout !== 'cat probe\n') {
+    return t.skip('本机系统 cat 不以异名执行文件读取');
+  }
+  await checkBashLauncherUninstall(t, async (f, launcher, dependent) => {
+    await symlink(launcher, path.join(f.home, 'team-hook'));
+    const program = dependent ? alias : '/usr/bin/basename';
+    return {command: '/usr/bin/timeout 3 "' + program + '" team-hook', searchPath: '/usr/bin:/bin',
+      expected: dependent ? installed => [0, installed.toString('utf8').trim()] : [0, 'team-hook']};
+  });
+});
+
+test('共享卸载 CLI 保护 head 按工作目录读取的裸文件名', async t => {
+  await checkBashLauncherUninstall(t, async (f, launcher, dependent) => {
+    const file = path.join(f.home, 'team-hook');
+    if (dependent) await symlink(launcher, file);
+    else await writeFile(file, 'independent\n');
+    const operand = dependent ? 'team-hook' : '"' + file + '"';
+    return {command: '/usr/bin/head ' + operand, searchPath: '/usr/bin:/bin',
+      expected: dependent ? installed => [0, installed.toString('utf8').split('\n').slice(0, 10).join('\n').trim()]
+        : [0, 'independent']};
+  });
+});
+
 test('共享卸载按 shell 的引号、注释和成对反斜杠解释续行', async t => {
   const f = await fixture(t);
   f.update(store => store.put({...f.registration, state: 'removed'}));

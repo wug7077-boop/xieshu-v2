@@ -122,8 +122,9 @@ function accountCodexFixture(t, root, program) {
   const bin = path.join(account, '.local/bin');
   mkdirSync(path.dirname(entry), {recursive: true});
   mkdirSync(bin, {recursive: true});
-  writeFileSync(entry, program, {mode: 0o755});
+  writeFileSync(entry, '#!/usr/bin/env node\n' + program, {mode: 0o755});
   symlinkSync(entry, path.join(bin, 'codex'));
+  symlinkSync(process.execPath, path.join(bin, 'node'));
   const info = os.userInfo();
   const accountInfo = t.mock.method(os, 'userInfo', () => ({...info, homedir: account}));
   syncBuiltinESMExports();
@@ -142,7 +143,8 @@ test('native diagnostics pin the running Node or packaged Codex image and isolat
   const inspected = path.join(root, 'profile');
   const first = path.join(inspected, '.local/bin');
   mkdirSync(first, {recursive: true});
-  writeFileSync(path.join(first, 'node'), 'inert fixture', {mode: 0o755});
+  const firstNode = path.join(first, 'node');
+  symlinkSync('/usr/bin/false', firstNode);
   const configPath = path.join(inspected, 'config.toml');
   writeFileSync(configPath, 'approval_policy="on-request"\n');
 
@@ -166,6 +168,18 @@ test('native diagnostics pin the running Node or packaged Codex image and isolat
   const inspect = () => codexHooksEnabled(readCodexHookTrust(configPath, {
     home: inspected, env: {PATH: first + path.delimiter + bin, NODE_OPTIONS: 'inert fixture'},
   }));
+  // The npm entry's env shebang would select false. Pinning a different Node
+  // for diagnostics would report settings for a client the session cannot start.
+  assert.equal(inspect(), null);
+  writeFileSync(configPath, '[features]\nhooks=true\n');
+  assert.equal(inspect(), null);
+  assert.equal(launch.mock.callCount(), 0);
+  rmSync(firstNode);
+  // env continues its PATH search when a shim's interpreter has disappeared.
+  writeFileSync(firstNode, '#!' + path.join(root, 'missing') + '\n', {mode: 0o755});
+  assert.equal(inspect(), true);
+  assert.equal(launch.mock.callCount(), 0);
+  writeFileSync(configPath, 'approval_policy="on-request"\n');
   assert.equal(inspect(), true);
 
   // A matching npm directory layout under the inspected HOME cannot vouch for itself.
@@ -187,9 +201,16 @@ test('native diagnostics pin the running Node or packaged Codex image and isolat
     rmSync(selected);
     symlinkSync(expectedImage, selected);
     assert.equal(inspect(), null);
+    writeFileSync(configPath, '[features]\nhooks=true\n');
+    assert.equal(inspect(), null);
     assert.equal(launch.mock.callCount(), 1);
     writeFileSync(expectedImage, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    rmSync(firstNode);
+    symlinkSync('/usr/bin/false', firstNode); // A packaged native client does not use Node.
     expectedArgs = ['/proc/self/fd/3', 'features', 'list'];
+    assert.equal(inspect(), true);
+    assert.equal(launch.mock.callCount(), 1);
+    writeFileSync(configPath, 'approval_policy="on-request"\n');
     assert.equal(inspect(), true);
     assert.equal(launch.mock.callCount(), 2);
   }
@@ -232,7 +253,7 @@ test('additional settings use the installed client in the requested directory wi
   const config = readCodexHookTrust(configPath, options);
   assert.equal(codexHooksEnabled(config), true);
   assert.equal(codexHooksEnabled(config, workspace), false);
-  writeFileSync(entry, 'process.exit(1);');
+  writeFileSync(entry, '#!/usr/bin/env node\nprocess.exit(1);');
   assert.equal(codexHooksEnabled(config, workspace), null);
 });
 

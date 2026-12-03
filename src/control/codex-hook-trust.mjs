@@ -4,6 +4,7 @@ import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, 
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
+import { pathSelectsRunningNode, shebangCommand } from './node-runtime.mjs';
 import { validCodexHookEvents } from './codex-hook-file.mjs';
 
 const eventKeys = {
@@ -154,21 +155,34 @@ function installedCodexEntry(searchPath, workspace) {
   return null;
 }
 
-function nativeHooksFeature(configPath, workspace, home, env) {
-  if (process.platform !== 'linux') return null;
+function npmUsesSessionNode(entry, cwd, searchPath) {
+  const fd = openSync(entry, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    return /^#![ \t]*\/usr\/bin\/env[ \t]+node[ \t]*$/.test(shebangCommand(fd)) &&
+      pathSelectsRunningNode(cwd, searchPath, '/usr/bin/env');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// A simple config has a local projection even when no installed client was
+// identified. For a known installation, verify the session entry before using it.
+function sessionHooksFeature(configPath, workspace, home, env, projected) {
+  if (process.platform !== 'linux') return projected ?? null;
   let executable;
   try {
     const entry = installedCodexEntry(env.PATH, workspace);
-    if (!entry) return null;
-    // Pass the running Node image into the sandbox even if its installation has
-    // since been replaced. The npm entry point normally uses /usr/bin/env node.
+    if (!entry) return projected ?? null;
     const npmScript = entry.endsWith('/bin/codex.js');
+    if (npmScript && !npmUsesSessionNode(entry, workspace ?? '/', env.PATH)) return null;
+    // Pin the already-verified image for the sandbox, even after an on-disk upgrade.
     executable = openSync(npmScript ? '/proc/self/exe' : entry, 'r');
     if (!npmScript) {
       const magic = Buffer.alloc(4);
       readSync(executable, magic, 0, magic.length, 0);
       if (!magic.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) return null;
     }
+    if (projected !== undefined) return projected;
     const output = execFileSync('/usr/bin/bwrap', [
       '--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/',
       '--dev', '/dev', '--proc', '/proc', '--chdir', workspace ?? '/', '--',
@@ -227,12 +241,12 @@ export function readCodexHookTrust(configPath, {home = homedir(), env = process.
       ? {...config.features, ...project.features} : project.features ?? config.features ?? {};
     if (needsNative || Object.keys(project).some(key => !projectedSettings.has(key)) ||
         (isTable(features) && Object.keys(features).some(key => key !== 'hooks' && key !== 'codex_hooks'))) {
-      return nativeHooksFeature(configPath, workspace, home, env);
+      return sessionHooksFeature(configPath, workspace, home, env);
     }
     const model = project.model ?? config.model;
     if (model !== undefined && typeof model !== 'string') return null;
     if (!isTable(features) || Object.values(features).some(value => typeof value !== 'boolean')) return null;
-    return features.hooks ?? features.codex_hooks ?? true;
+    return sessionHooksFeature(configPath, workspace, home, env, features.hooks ?? features.codex_hooks ?? true);
   };
   // 0.172 rejects the removed user-level profile selector during bootstrap.
   if (config.profile !== undefined || !validCodexHookEvents(config.hooks ?? {})) {
