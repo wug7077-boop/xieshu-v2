@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
 import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspectCodexHookFile, validCodexHookFile } from './codex-hook-file.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
+import { timeoutChildIndex } from './timeout-command.mjs';
 import {
   codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
   codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust, readCodexToml,
@@ -345,30 +346,70 @@ function assignedPath(word, assigned, env) {
   });
 }
 
-function pathResolvesToLauncher(name, launcher, searchPath) {
-  if (typeof name !== 'string' || !name) return true;
-  // Literal absolute paths and shell-escaped spellings are also checked by mayUseLauncher.
+// A physical executable path, null for missing, undefined for an unresolved lookup.
+function resolvedExecutable(name, searchPath) {
+  if (typeof name !== 'string' || !name) return undefined;
   if (path.isAbsolute(name)) {
-    try { return realpathSync.native(name) === realpathSync.native(launcher); }
+    try { return realpathSync.native(name); }
     catch (error) {
-      return !['ENOENT', 'ENOTDIR'].includes(error.code) || /[$`'"*?]/.test(name);
+      return ['ENOENT', 'ENOTDIR'].includes(error.code) && !/[$`*?'"]/.test(name) ? null : undefined;
     }
   }
-  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name)) return true;
-  if (searchPath === undefined || /[$`\\]/.test(searchPath)) return true;
+  if (/[\/\0$`\\|;&()<>*?[\]{}'"]/.test(name) || searchPath === undefined || /[$`\\]/.test(searchPath)) return undefined;
   for (const dir of searchPath.split(path.delimiter)) {
-    // The client chooses the hook cwd. The injector cwd cannot resolve a relative PATH entry.
-    if (!path.isAbsolute(dir)) return true;
+    // Relative entries depend on the hook's cwd, which can differ from the injector's.
+    if (!path.isAbsolute(dir)) return undefined;
     const file = shellPathEntry(dir, name);
     try {
       if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
-      return realpathSync.native(file) === realpathSync.native(launcher);
+      return realpathSync.native(file);
     } catch (error) {
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) return true;
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) return undefined;
     }
   }
-  return false;
+  return null;
+}
+
+const systemPrograms = new Set(['timeout', 'true', 'false', 'echo', 'printf']);
+
+function systemProgram(name, resolved) {
+  if (!resolved) return null;
+  // Compare physical files, not merely their invocation names or locations on PATH.
+  const program = path.basename(name);
+  const candidate = systemPrograms.has(program) ? program : path.basename(resolved);
+  if (!systemPrograms.has(candidate)) return null;
+  for (const dir of ['/usr/bin/', '/bin/']) {
+    try {
+      if (realpathSync.native(dir + candidate) === resolved) return candidate;
+    } catch { /* This system location may not provide the utility. */ }
+  }
+  return null;
+}
+
+function invocationNeedsLauncher(words, launcher, searchPath) {
+  let launcherFile;
+  try { launcherFile = realpathSync.native(launcher); }
+  catch (error) { return !['ENOENT', 'ENOTDIR'].includes(error.code); }
+
+  for (let index = 0; index < words.length;) {
+    const name = words[index];
+    if (typeof name !== 'string' || !name || name.startsWith('-') || commandInterpreters.has(path.basename(name))) return true;
+    const executable = resolvedExecutable(name, searchPath);
+    if (executable === undefined || executable === launcherFile) return true;
+    const system = systemProgram(name, executable);
+    if (system === 'timeout') {
+      index = timeoutChildIndex(words, index + 1);
+      if (index < 0) return true;
+      continue;
+    }
+    if (system) return false; // These system utilities handle the remaining arguments as data.
+    return words.slice(index + 1).some(word => {
+      const operand = resolvedExecutable(word, searchPath);
+      return operand === undefined || operand === launcherFile;
+    });
+  }
+  return true;
 }
 
 function usesPathLauncher(command, launcher, env) {
@@ -376,16 +417,19 @@ function usesPathLauncher(command, launcher, env) {
   let assigned = new Map();
   let commandPosition = true;
   let external = false;
-  let inspectOperands = false;
-  for (const [word] of command.matchAll(shellTokens)) {
+  let invocation;
+  let invocationPath;
+  // The final separator also checks the last invocation.
+  for (const [word] of (command + '\n').matchAll(shellTokens)) {
     if (/^[;&|()\n]/.test(word)) {
       if (!/^[;\n]+$/.test(word)) return true;
+      if (invocation && invocationNeedsLauncher(invocation, launcher, invocationPath)) return true;
       // A standalone assignment persists. A command's environment prefix does not.
       if (commandPosition) persistent = assigned;
       assigned = new Map(persistent);
       commandPosition = true;
       external = false;
-      inspectOperands = false;
+      invocation = undefined;
       continue;
     }
     if (word.startsWith('#')) continue;
@@ -393,11 +437,8 @@ function usesPathLauncher(command, launcher, env) {
     // printf with literal arguments only produces text; its value is still opaque to PATH lookup.
     const dynamic = word.replace(/\$\(printf(?:[ \t]+[\w.%/+:=-]+)+\)/g, '');
     if (!/^'[^']*'$/.test(word) && (dynamic.includes('$(') || dynamic.includes('`'))) return true;
-    const searchPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
     if (!commandPosition) {
-      // External utilities can run an operand as a subcommand. A builtin such as
-      // printf only uses its arguments as data and requires no PATH lookup.
-      if (inspectOperands && pathResolvesToLauncher(commandValue(word, persistent, env), launcher, searchPath)) return true;
+      if (invocation) invocation.push(commandValue(word, persistent, env));
       continue;
     }
     const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
@@ -412,12 +453,12 @@ function usesPathLauncher(command, launcher, env) {
     // Command and argument words expand in the original shell environment.
     // Prefix assignments apply to the search path and the invoked process.
     const name = commandValue(word, persistent, env);
-    if (typeof name !== 'string' || commandInterpreters.has(path.basename(name)) || name.startsWith('-')) return true;
+    if (typeof name !== 'string' || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
       if (!simpleBuiltins.has(name)) return true;
     } else {
-      if (pathResolvesToLauncher(name, launcher, searchPath)) return true;
-      inspectOperands = true;
+      invocation = [name];
+      invocationPath = assigned.has('PATH') ? assigned.get('PATH') : env.PATH;
     }
     commandPosition = false;
   }
