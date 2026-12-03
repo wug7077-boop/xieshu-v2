@@ -4,7 +4,6 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
-import featureSchema from './codex-feature-schema.json' with {type: 'json'};
 import { validCodexHookEvents } from './codex-hook-file.mjs';
 
 const eventKeys = {
@@ -61,69 +60,6 @@ export function codexRepoHookSource(top, env) {
   if (!root) return null;
   const config = readCodexHookTrust(codexTrustConfigPath(env.HOME, env));
   return codexWorkspaceTrust(config, top, root) === 'trusted' ? {root, config} : null;
-}
-
-function mergeFeatureLayers(user, project) {
-  if (project === undefined) return user;
-  if (!isTable(user) || !isTable(project)) return project;
-  const merged = Object.assign(Object.create(null), user);
-  for (const [key, value] of Object.entries(project)) merged[key] = mergeFeatureLayers(merged[key], value);
-  return merged;
-}
-
-const integerMax = {uint8: 255n, uint32: 4294967295n, uint64: (1n << 64n) - 1n, uint: (1n << 64n) - 1n};
-
-// Interpret only the schema keywords used by the release's structured features. The TOML
-// reader retains integer/float identity, so an integral float cannot stand in for a u64.
-function validFeatureValue(value, schema) {
-  if (schema.$ref) return validFeatureValue(value, featureSchema.definitions[schema.$ref.split('/').at(-1)]);
-  const variants = schema.anyOf ?? schema.oneOf;
-  if (variants) return variants.some(variant => validFeatureValue(value, variant));
-  if (schema.allOf) return schema.allOf.every(part => validFeatureValue(value, part));
-  if (schema.enum) return schema.enum.includes(value);
-  switch (schema.type) {
-    case 'boolean':
-      return typeof value === 'boolean';
-    case 'string': {
-      if (typeof value !== 'string') return false;
-      const length = Array.from(value).length;
-      return !(length < schema.minLength || length > schema.maxLength) &&
-        (!schema.pattern || new RegExp(schema.pattern).test(value));
-    }
-    case 'integer':
-    case 'number': {
-      if (schema.type === 'integer') {
-        if (typeof value !== 'bigint' || value > integerMax[schema.format]) return false;
-      } else if (typeof value !== 'bigint' && !Number.isFinite(value)) return false;
-      return !(value < schema.minimum || value > schema.maximum || value <= schema.exclusiveMinimum);
-    }
-    case 'array':
-      return Array.isArray(value) && value.every(entry => validFeatureValue(entry, schema.items));
-    case 'object':
-      if (!isTable(value) || schema.required?.some(key => !Object.hasOwn(value, key))) return false;
-      return Object.entries(value).every(([key, entry]) => {
-        const field = schema.properties && Object.hasOwn(schema.properties, key)
-          ? schema.properties[key] : schema.additionalProperties;
-        return field && validFeatureValue(entry, field);
-      });
-    default:
-      return false;
-  }
-}
-
-function effectiveHookFeature(user, project) {
-  const flags = mergeFeatureLayers(user, project) ?? {};
-  if (!isTable(flags)) return null;
-  for (const [key, value] of Object.entries(flags)) {
-    if (!Object.hasOwn(featureSchema.properties, key)) {
-      // Codex accepts an unknown flag if its value is a boolean.
-      if (typeof value !== 'boolean') return null;
-    } else if (key === 'tool_registry' && Array.isArray(value)) {
-      // Serde accepts both fields of ToolRegistryConfigToml in declaration order.
-      if (value.length !== 2 || value.some(field => typeof field !== 'boolean')) return null;
-    } else if (!validFeatureValue(value, featureSchema.properties[key])) return null;
-  }
-  return flags.hooks ?? flags.codex_hooks ?? true;
 }
 
 function projectSettings(projects = {}) {
@@ -227,14 +163,18 @@ export function readCodexHookTrust(configPath, {home = homedir(), env = process.
   // 0.172 rejects the removed user-level profile selector during bootstrap.
   const userNeedsNative = Object.keys(config).some(key => !projectedSettings.has(key));
   const hookFeature = (project = {}, workspace) => {
-    if (userNeedsNative || Object.keys(project).some(key => !projectedSettings.has(key))) {
+    // Only the two boolean Hook switches are locally projected. Other feature
+    // settings can have positional forms and constraints across multiple fields.
+    const features = isTable(config.features) && isTable(project.features)
+      ? {...config.features, ...project.features} : project.features ?? config.features ?? {};
+    if (userNeedsNative || Object.keys(project).some(key => !projectedSettings.has(key)) ||
+        (isTable(features) && Object.keys(features).some(key => key !== 'hooks' && key !== 'codex_hooks'))) {
       return nativeHooksFeature(configPath, workspace, home, env);
     }
-    // Codex deserializes the model after merging trusted config layers. An
-    // invalid effective model stops bootstrap before it can load either Hook file.
     const model = project.model ?? config.model;
     if (model !== undefined && typeof model !== 'string') return null;
-    return effectiveHookFeature(config.features, project.features);
+    if (!isTable(features) || Object.values(features).some(value => typeof value !== 'boolean')) return null;
+    return features.hooks ?? features.codex_hooks ?? true;
   };
   if (config.profile !== undefined || !validCodexHookEvents(config.hooks ?? {})) {
     return {state, projects, hookFeature: null};

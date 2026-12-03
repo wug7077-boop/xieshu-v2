@@ -132,10 +132,25 @@ test('additional settings use the installed client in the requested directory wi
     'if [ "$PWD" = / ]; then echo "hooks stable true"; else echo "hooks stable false"; fi',
     '',
   ].join('\n'), {mode: 0o755});
-  const config = readCodexHookTrust(configPath, {home: root, env: {PATH: root}});
+  const options = {home: root, env: {PATH: root}};
+  const trust = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`;
+  const complex = '[features]\nasync_compaction=[true,80]\n';
+  for (const settings of ['approval_policy="on-request"\n', complex]) {
+    writeFileSync(configPath, settings + trust);
+    const config = readCodexHookTrust(configPath, options);
+    assert.equal(codexHooksEnabled(config), true);
+    assert.equal(codexHooksEnabled(config, workspace), false);
+    assert.equal(readFileSync(configPath, 'utf8'), settings + trust);
+  }
+  // When only the trusted project has a complex feature, the independent
+  // user scope still reads its own simple Hook switches.
+  writeFileSync(configPath, trust + '[features]\nhooks=true\n');
+  writeFileSync(path.join(workspace, '.codex/config.toml'), complex);
+  const config = readCodexHookTrust(configPath, options);
   assert.equal(codexHooksEnabled(config), true);
   assert.equal(codexHooksEnabled(config, workspace), false);
-  assert.equal(readFileSync(configPath, 'utf8'), 'approval_policy="on-request"\n');
+  writeFileSync(command, '#!/bin/sh\nexit 1\n');
+  assert.equal(codexHooksEnabled(config, workspace), null);
 });
 
 test('Codex merges feature keys before resolving the codex_hooks alias', t => {
@@ -168,7 +183,7 @@ test('Codex merges feature keys before resolving the codex_hooks alias', t => {
   assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), true);
 });
 
-test('feature siblings must have the right type after trusted layers are merged', t => {
+test('feature settings beyond the two Hook switches require an available native diagnostic', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-feature-map-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const workspace = path.join(root, 'repo');
@@ -176,42 +191,28 @@ test('feature siblings must have the right type after trusted layers are merged'
   const global = path.join(root, 'config.toml');
   const local = path.join(workspace, '.codex/config.toml');
   const trust = `[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n`;
-  const cases = [
-    ['foo="wrong"', '', null, null],
-    ['foo="wrong"', 'foo=true', null, true],
-    ['foo="wrong"', 'other=false', null, null],
-    ['foo=true', 'foo="wrong"', true, null],
-    ['foo={enabled=true}', '', null, null],
-    ['foo=[]', '', null, null],
-    ['foo=false', '', true, true],
-    ['hooks=false', 'code_mode={enabled=true}', false, false],
-    ['tool_registry=true', 'tool_registry={}', null, true],
-    ['code_mode={enabled="wrong"}', '', null, null],
-    ['code_mode={unexpected=true}', '', null, null],
-    ['code_mode={enabled="wrong"}', 'code_mode={excluded_tool_namespaces=[]}', null, null],
-    ['code_mode={enabled="wrong"}', 'code_mode={enabled=false}', null, true],
-    ['code_mode={enabled="wrong"}', 'code_mode=false', null, true],
-    ['code_mode={default_exec_yield_time_ms=1200, excluded_tool_namespaces=["test"]}', '', true, true],
-    ['code_mode={default_exec_yield_time_ms=1.0}', '', null, null],
-    ['runtime_agent_instances={mode="other"}', '', null, null],
-    ['code_mode={excluded_tool_namespaces=["a", 1]}', '', null, null],
-    ['tool_registry=[true, false]', '', true, true],
-  ];
-  for (const [user, project, shared, effective] of cases) {
-    writeFileSync(global, trust + '[features]\n' + user);
-    writeFileSync(local, '[features]\n' + project);
-    const config = readCodexHookTrust(global);
-    assert.equal(codexHooksEnabled(config), shared, user);
-    assert.equal(codexHooksEnabled(config, workspace), effective, user + ' / ' + project);
+  const read = () => readCodexHookTrust(global, {home: root, env: {PATH: ''}});
+  for (const feature of [
+    '[features.multi_agent_v2]\nmin_wait_timeout_ms=30000\nmax_wait_timeout_ms=100',
+    '[features]\nasync_compaction=[true,80]',
+    '[features]\nfoo=false',
+    '[features]\ntool_registry={}',
+  ]) {
+    writeFileSync(global, trust + feature);
+    assert.equal(codexHooksEnabled(read()), null);
+    assert.equal(codexHooksEnabled(read(), workspace), null);
+    writeFileSync(global, trust);
+    writeFileSync(local, feature);
+    assert.equal(codexHooksEnabled(read()), true);
+    assert.equal(codexHooksEnabled(read(), workspace), null);
+    writeFileSync(global, '[features]\nhooks=false');
+    assert.equal(codexHooksEnabled(read(), workspace), false, 'ignore the untrusted project layer');
+    rmSync(local);
   }
   writeFileSync(global, 'features="wrong"\n' + trust);
   writeFileSync(local, '[features]\nhooks=false');
-  const overridden = readCodexHookTrust(global);
-  assert.equal(codexHooksEnabled(overridden), null);
-  assert.equal(codexHooksEnabled(overridden, workspace), false);
-  writeFileSync(global, '[features]\nfoo=false');
-  writeFileSync(local, '[features]\nfoo="wrong"');
-  assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), true);
+  assert.equal(codexHooksEnabled(read()), null);
+  assert.equal(codexHooksEnabled(read(), workspace), false);
 });
 
 test('a registered symlink uses the invoking checkout for features and the main checkout for hooks', t => {

@@ -519,6 +519,11 @@ test('Codex rejects an invalid sibling event for the entire repository or user H
   }
 });
 
+function legacyRelativeClarificationCommand(entry) {
+  return ': xieshu-clarification-hook; ' +
+    `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
+}
+
 test('Codex health and clarification fallback recognize a trusted legacy relative command in the registered checkout', async t => {
   const f = await fixture(t, {defaultRegistry: true});
   const entry = 'bin/clarification-hook.mjs';
@@ -530,8 +535,7 @@ test('Codex health and clarification fallback recognize a trusted legacy relativ
   const repoFile = path.join(f.main, '.codex/hooks.json');
   const userFile = path.join(f.home, '.codex/hooks.json');
   const json = JSON.parse(await readFile(repoFile, 'utf8'));
-  json.hooks.UserPromptSubmit[0].hooks[0].command = ': xieshu-clarification-hook; ' +
-    `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
+  json.hooks.UserPromptSubmit[0].hooks[0].command = legacyRelativeClarificationCommand(entry);
   await writeFile(repoFile, JSON.stringify(json));
   const config = path.join(f.home, '.codex/config.toml');
   const workspace = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n`;
@@ -567,6 +571,48 @@ test('Codex health and clarification fallback recognize a trusted legacy relativ
   await writeFile(otherScript, '');
   await symlink(otherScript, script);
   await check('drifted', 'unknown', false);
+});
+
+test('Codex health and user fallback agree when portable clarification commands inherit the registry', async t => {
+  const f = await fixture(t);
+  const entry = 'bin/clarification-hook.mjs';
+  const script = path.join(f.main, entry);
+  await mkdir(path.dirname(script));
+  await writeFile(script, '');
+  await manageClarificationHooks('install', f.main, {agents: ['codex'], env: f.env});
+  await f.injection('apply', {user: true});
+  const repoFile = path.join(f.main, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  const userGrant = await codexPromptApproval(path.join(f.home, '.codex/hooks.json'));
+  const workspace = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n`;
+  const json = JSON.parse(await readFile(repoFile, 'utf8'));
+  const handler = json.hooks.UserPromptSubmit[0].hooks[0];
+  const check = async (inherited, expected) => {
+    const env = {...f.env, XIESHU_PROJECT_STATE: inherited};
+    const report = await f.injection('status', {env});
+    const row = item(report, 'clarification-hook-codex');
+    assert.deepEqual([row.status, row.runtimeStatus], expected ? ['pass', 'trusted'] : ['drifted', 'unknown']);
+    assert.equal(item(report, 'user-clarification-hook-codex').runtimeStatus, 'trusted');
+    const {decision} = await runClarificationHook({agent: 'codex', scope: 'user', cwd: f.main,
+      env: {...f.env, XIESHU_PROJECT_STATE: f.filename, XIESHU_HOOK_PARENT_PROJECT_STATE: inherited},
+      stdinText: JSON.stringify({cwd: f.main, hook_event_name: 'UserPromptSubmit', prompt: '核对登记库'}),
+    });
+    assert.equal(decision.reason === 'active-repository-hook', expected);
+  };
+  const other = path.join(f.directory, 'other.sqlite');
+  await writeFile(other, '');
+  for (const command of [legacyRelativeClarificationCommand(entry), handler.command]) {
+    handler.command = command;
+    await writeFile(repoFile, JSON.stringify(json));
+    await writeFile(config, workspace + userGrant + await codexPromptApproval(repoFile));
+    await check(f.filename, true);
+    await check(other, false);
+    await check(path.join(f.directory, 'missing.sqlite'), false);
+    await check('relative.sqlite', false);
+    await check('', false);
+  }
+  await rm(script);
+  await check(f.filename, false);
 });
 
 test('Codex health and user Hook fallback agree on the default registry across installation modes', async t => {
@@ -1473,12 +1519,17 @@ for (const source of ['Codex TOML', 'Claude', 'Antigravity']) {
     const cleanPlan = await f.injection('plan', options);
     assert.equal(item(cleanPlan, 'hook-launcher').change, 'remove');
 
-    const thirdParty = {type: 'command', command: 'xieshu-hook custom'};
+    const command = {
+      'Codex TOML': 'hook=$HOME/.local/bin/xieshu-hook; exec "$hook" clarification --agent codex',
+      Claude: 'hook="${HOME}/.local/bin/xieshu-hook"; exec "$hook" custom',
+      Antigravity: 'hook=xieshu-hook; exec "$hook" custom',
+    }[source];
+    const thirdParty = {type: 'command', command};
     const file = {'Codex TOML': toml, Claude: path.join(f.env.CLAUDE_CONFIG_DIR, 'settings.json'),
       Antigravity: path.join(f.home, '.gemini/config/hooks.json')}[source];
     let tomlText;
     if (source === 'Codex TOML') {
-      tomlText = '[[hooks.Stop]]\nhooks = [{ type = "command", command = "xieshu-hook custom" }]\n';
+      tomlText = '[[hooks.Stop]]\nhooks = [{ type = "command", command = ' + JSON.stringify(command) + ' }]\n';
       await writeFile(file, tomlText);
     } else {
       const settings = JSON.parse(await readFile(file, 'utf8'));
@@ -1513,3 +1564,32 @@ for (const source of ['Codex TOML', 'Claude', 'Antigravity']) {
     await assert.rejects(readFile(launcher), {code: 'ENOENT'});
   });
 }
+
+test('共享卸载区分启动器别名、变量目录和已知独立的同名程序', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const dir = path.join(f.directory, 'other');
+  await mkdir(dir);
+  const other = path.join(dir, 'xieshu-hook');
+  const toml = path.join(f.home, '.codex/config.toml');
+  const options = {user: true, uninstall: true};
+
+  const setCommand = command => writeFile(toml,
+    '[[hooks.Stop]]\nhooks = [{ type = "command", command = ' + JSON.stringify(command) + ' }]\n');
+  const launcherStep = async () => item(await f.injection('plan', options), 'hook-launcher');
+  await setCommand('bin="$HOME/.local/bin"; hook="$bin/xieshu-hook"; exec "$hook" custom');
+  assert.equal((await launcherStep()).change, 'skip');
+  await setCommand('hook=xieshu-hook-helper; exec "$hook"');
+  assert.equal((await launcherStep()).change, 'remove');
+
+  await symlink(launcher, other);
+  await setCommand('exec "' + other + '" custom');
+  assert.equal((await launcherStep()).change, 'skip');
+  await rm(other);
+  await writeFile(other, '#!/bin/sh\nexit 0\n', {mode: 0o755});
+  assert.equal((await launcherStep()).change, 'remove');
+  await setCommand('exec "' + other + '" || xieshu-hook custom');
+  assert.equal((await launcherStep()).change, 'skip');
+});

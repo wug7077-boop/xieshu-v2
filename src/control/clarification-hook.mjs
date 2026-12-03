@@ -77,7 +77,7 @@ function readGitFacts(workspaceCwd) {
   };
 }
 
-function resolveReadOnlyStorePath({ filename, env, controlRoot, workspaceGitCommonDir }) {
+export function clarificationHookRegistry({ filename, env, controlRoot, workspaceGitCommonDir }) {
   if (filename) return path.isAbsolute(filename) ? filename : null;
   if (env?.XIESHU_PROJECT_STATE) {
     return path.isAbsolute(env.XIESHU_PROJECT_STATE) ? env.XIESHU_PROJECT_STATE : null;
@@ -230,7 +230,7 @@ export async function runClarificationHook({
   const gitFacts = readGitFacts(parsed.workspaceCwd);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
   const storePath = gitFacts && repository
-    ? resolveReadOnlyStorePath({
+    ? clarificationHookRegistry({
       filename,
       env,
       controlRoot: resolvedControlRoot,
@@ -244,7 +244,7 @@ export async function runClarificationHook({
       // Only an explicit repository binding can establish a match in that case.
       const inherited = env.XIESHU_HOOK_PARENT_PROJECT_STATE ?? (filename ? env.XIESHU_PROJECT_STATE : undefined);
       if (inherited === undefined && env.XIESHU_PROJECT_STATE) return false;
-      const repositoryStore = resolveReadOnlyStorePath({filename: inherited,
+      const repositoryStore = clarificationHookRegistry({filename: inherited,
         controlRoot: root, workspaceGitCommonDir: gitFacts.gitCommonDir});
       return repositoryStore && safeRealpath(repositoryStore) === safeRealpath(storePath);
     }},

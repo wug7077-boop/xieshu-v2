@@ -24,7 +24,7 @@ npm run --silent project -- flow-plugins enable workbench-control
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
-本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](../../README.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。使用 Codex 时，用户级澄清还会比较仓级实际使用的登记库与启动器绑定的库。两者相同且仓级处理器已获授权时，由仓级处理。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
+本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](../../README.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。使用 Codex 时，用户级澄清还会比较仓级实际使用的登记库与启动器绑定的库。两者相同且仓级处理器已获授权时，由仓级处理。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。两处都优先使用环境中 `XIESHU_PROJECT_STATE` 指定的绝对路径，未设置时才查入口对应的默认登记库。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
 
 ```sh
 npm run --silent project -- clarification-hooks status --user

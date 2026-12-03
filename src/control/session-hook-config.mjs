@@ -262,15 +262,28 @@ function repositoryCodexTrust(target, localFile, matchesCommand, options) {
   }
 }
 
-// A custom hook can call the shared launcher through its home-relative path or PATH.
-const portableLauncherReference = /(?:^|[\s"';&|()<>])(?:(?:~|\$HOME|\$\{HOME\})["']?\/\.local\/bin\/)?xieshu-hook(?=$|[\s"';&|()<>])/;
+// A literal launcher name can be assigned to a variable or used with a computed directory.
+// Only discount a simple invocation of a different executable at a known absolute path.
+const launcherName = /(?<![\w.-])xieshu-hook(?![\w.-])/;
+const absoluteLauncherCommand = /^\s*(?:exec\s+)?(["']?)(\/(?:[\w.+-]+\/)*xieshu-hook)\1(?=$|\s)/;
+
+function mayUseLauncher(command, launcher) {
+  if (!launcherName.test(command)) return false;
+  const fixed = absoluteLauncherCommand.exec(command);
+  if (!fixed || launcherName.test(command.slice(fixed[0].length))) return true;
+  try {
+    return realpathSync(fixed[2]) === realpathSync(launcher);
+  } catch {
+    return true;
+  }
+}
 
 function countLauncherReferences(value, launcher) {
   if (value === null || typeof value !== 'object') return 0;
   let count = 0;
   for (const [key, field] of Object.entries(value)) {
     if (['command', 'commandWindows', 'command_windows'].includes(key) && typeof field === 'string') {
-      if (field.includes(launcher) || field.includes(shellQuote(launcher)) || portableLauncherReference.test(field)) count++;
+      if (mayUseLauncher(field, launcher)) count++;
     } else count += countLauncherReferences(field, launcher);
   }
   return count;
