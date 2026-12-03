@@ -126,13 +126,16 @@ function sessionHookHealth(agent, hook, user) {
     };
   }
 
-  const trust = user ? hook.trust?.[0] : hook.runtimeTrust;
+  const trust = user && hook.trust?.length === 1 ? hook.trust[0] : hook.runtimeTrust;
   const runtimeStatus = trust?.status ?? 'unknown';
   const health = {
     configurationStatus, runtimeStatus,
     ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
   };
-  if (configurationStatus !== 'pass') return !user && trust ? health : undefined;
+  if (configurationStatus !== 'pass') {
+    if (trust && (!user || runtimeStatus === 'disabled')) return health;
+    return;
+  }
   const trustReason = trust?.reason ?? codexTrustDescription[runtimeStatus];
   return {
     ...health, status: codexTrustStatus[runtimeStatus],

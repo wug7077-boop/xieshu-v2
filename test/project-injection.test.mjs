@@ -504,6 +504,41 @@ test('an explicitly installed Codex binding accepts a registry path alias for th
   assert.equal(alias.runtimePath, mainHooks);
 });
 
+test('a Codex positional disable remains visible after its command changes', async t => {
+  const f = await fixture(t, {linkedSource: true});
+  for (const cwd of [f.main, f.target]) await manageClarificationHooks('install', cwd, {statePath: f.filename, env: f.env});
+  await f.injection('apply', {user: true});
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  const userHooks = path.join(f.home, '.codex/hooks.json');
+  const config = path.join(f.home, '.codex/config.toml');
+  for (const file of [mainHooks, userHooks]) {
+    const existing = JSON.parse(await readFile(file, 'utf8'));
+    existing.hooks.UserPromptSubmit[0].hooks[0].command += ' # previous release';
+    await writeFile(file, JSON.stringify(existing));
+  }
+  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
+  const approved = workspace + await codexPromptApproval(mainHooks);
+  await writeFile(config, approved);
+  const before = await f.injection('plan');
+  assert.equal(item(before, 'clarification-hook-codex').runtimeStatus, 'unknown');
+
+  const disabled = approved + 'enabled = false\n' + `[hooks.state."${userHooks}:${promptEventKey}:0:0"]\nenabled = false\n`;
+  await writeFile(config, disabled);
+  const after = await f.injection('plan');
+  const repo = item(after, 'clarification-hook-codex');
+  assert.equal(repo.status, 'disabled');
+  assert.equal(repo.configurationStatus, 'pass');
+  assert.equal(repo.runtimeStatus, 'disabled');
+  assert.equal(repo.runtimePath, mainHooks);
+  assert.equal(repo.change, 'skip');
+  const user = item(after, 'user-clarification-hook-codex');
+  assert.equal(user.status, 'drifted');
+  assert.equal(user.configurationStatus, 'drifted');
+  assert.equal(user.runtimeStatus, 'disabled');
+  assert.equal(after.planId, before.planId);
+  assert.equal(await readFile(config, 'utf8'), disabled);
+});
+
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {
   const f = await fixture(t);
   const roots = [path.join(f.directory, 'release-A'), path.join(f.directory, 'release-B')];

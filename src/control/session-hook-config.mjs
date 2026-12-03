@@ -153,10 +153,12 @@ function repositoryCodexTrust(target, entries, matchesCommand, options) {
     if (loaded.managed.length && (loaded.disabled || handlerDisabled)) {
       return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
     }
+    const status = loaded.positions.length === 1
+      ? codexHookTrust(trustConfig, {filename, event: definition.event, ...loaded.positions[0]}) : 'unknown';
+    if (status === 'disabled') return {filename, status};
     if (!matchesHookDefinition(loaded, matchesCommand, options)) {
       return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
     }
-    const status = codexHookTrust(trustConfig, {filename, event: definition.event, ...loaded.positions[0]});
     if (status !== 'trusted') return {filename, status};
     const trust = codexWorkspaceTrust(trustConfig, target, root);
     if (trust === 'trusted') return {filename, status};
@@ -330,11 +332,11 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
 
     const portable = isFile(path.join(top, definition.script));
     const bound = isFile(path.join(controlRoot, definition.script));
-    const options = {definition, controlRoot};
+    const options = { definition, portable: false, controlRoot, matcher: definition.matchers?.[agent] };
     const commands = [
-      ...(portable ? [hookCommand(agent, {...options, portable: true})] : []),
-      ...(bound ? [hookCommand(agent, options), hookCommand(agent, {...options, statePath})] : []),
-      ...(definition.legacyCommands?.(agent, {portable, controlRoot, statePath, cwd, top, env}) ?? []),
+      ...(portable ? [hookCommand(agent, { ...options, portable: true })] : []),
+      ...(bound ? [hookCommand(agent, options), hookCommand(agent, { ...options, statePath })] : []),
+      ...(definition.legacyCommands?.(agent, { portable, controlRoot, statePath, cwd, top, env }) ?? []),
     ];
     const runnable = handler => handler.type === 'command' && handler.enabled !== false &&
       (commands.includes(handler.command) || (acceptPreviousRelease && matchesPreviousRelease(handler.command, agent, definition, statePath)));
