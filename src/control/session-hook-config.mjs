@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -130,6 +130,7 @@ function readHookScript(root, relative) {
     const candidate = path.join(root, relative);
     if (!isFile(candidate)) return null;
     const filename = realpathSync(candidate);
+    accessSync(filename, constants.R_OK);
     const suffix = path.join(path.sep, relative);
     const directory = filename.endsWith(suffix) ? filename.slice(0, -suffix.length) || path.sep : null;
     return {filename, directory};
@@ -184,7 +185,7 @@ function effectiveCodexTrust(entries, records) {
   return records.length === 1 ? records[0].status : 'unknown';
 }
 
-function codexPositionBlocker(entries, next, filename, trustConfig, definition) {
+function codexPositionBlocker(entries, next, filename, trustConfig, definition, uninstall) {
   const groups = next[entries.key]?.[entries.event] ?? [];
   for (let groupIndex = 0; groupIndex < Math.max(entries.groups.length, groups.length); groupIndex += 1) {
     const before = entries.groups[groupIndex]?.hooks;
@@ -194,7 +195,7 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition) 
     for (let handlerIndex = 0; handlerIndex < Math.max(oldHandlers.length, nextHandlers.length); handlerIndex += 1) {
       const current = oldHandlers[handlerIndex];
       const replacement = nextHandlers[handlerIndex];
-      if (current === replacement) continue;
+      if (current === replacement || (uninstall && !replacement && owned(definition, current))) continue;
       if (trustConfig === null) return 'Codex 授权文件无法读取，无法核对处理器位置';
       const state = codexHookState(trustConfig, {filename, event: entries.event, groupIndex, handlerIndex});
       if (current?.enabled === false || state?.enabled === false) return '此变更会替换或移动 Codex 已停用的处理器';
@@ -282,7 +283,7 @@ function readAgent(action, target, agent, options) {
     }
     if (action === 'uninstall' && row.installed) {
       Object.assign(row, { change: 'remove', reason: '移除协枢 Hook' });
-      return { row, current, configRoot, next: nextConfig(current.config, entries, definition) };
+      return { row, current, configRoot, entries, next: nextConfig(current.config, entries, definition) };
     }
     if (action === 'install' && ['missing', 'drifted'].includes(row.status)) {
       if (agent === 'codex' && entries.managed.some(handler => handler.enabled === false)) return {row};
@@ -293,8 +294,7 @@ function readAgent(action, target, agent, options) {
           ? { change: 'update', reason: '修复现有协枢 Hook' }
           : { change: 'install', reason: '安装缺失的协枢 Hook' });
         const next = nextConfig(current.config, entries, definition, {type: 'command', command, timeout: definition.timeout ?? 10});
-        if (agent === 'codex') row.positionBlocker = codexPositionBlocker(entries, next, configPath, trustConfig, definition);
-        return { row, current, configRoot, next };
+        return { row, current, configRoot, entries, next };
       }
     }
     return { row };
@@ -352,6 +352,10 @@ function sessionHooks(action, targetDir, {
     const { row } = operation;
     if (launcher && launcher.status !== 'pass') {
       return [agent, {...row, change: 'none', status: launcher.status, reason: 'Hook 启动器不可用：' + launcher.reason}];
+    }
+    if (agent === 'codex' && operation.next) {
+      row.positionBlocker = codexPositionBlocker(operation.entries, operation.next, row.configPath, codexTrust, definition,
+        action === 'uninstall');
     }
     if (!apply || !operation.next) return [agent, row];
     if (row.positionBlocker) return [agent, {...row, change: 'none', reason: row.positionBlocker}];

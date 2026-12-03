@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -522,6 +523,16 @@ test('an explicitly installed Codex binding accepts a registry path alias for th
   assert.equal(alias.status, 'pass');
   assert.equal(alias.runtimeStatus, 'trusted');
   assert.equal(alias.runtimePath, mainHooks);
+
+  const script = path.join(control, 'bin/clarification-hook.mjs');
+  await chmod(script, 0);
+  if (await access(script, constants.R_OK).then(() => false, () => true)) {
+    const unreadable = item(await f.injection('status', {root: control}), 'clarification-hook-codex');
+    assert.equal(unreadable.status, 'drifted');
+    assert.equal(unreadable.runtimeStatus, 'unknown');
+  } else {
+    t.diagnostic('当前用户拥有绕过文件权限的能力');
+  }
 });
 
 test('a portable Codex symlink uses the registry of the resolved entry point', async t => {
@@ -678,15 +689,15 @@ test('a missing user-level Codex definition also reports unknown runtime state',
   assert.equal(result.runtimeStatus, 'unknown');
 });
 
-test('standalone communication installation preserves approvals from the configured Codex home', async t => {
+test('standalone communication changes preserve approvals from the configured Codex home', async t => {
   const f = await fixture(t);
   const codexHome = path.join(f.directory, 'codex-home');
   await mkdir(codexHome);
   const projectCli = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
-  const install = () => exec(process.execPath, [projectCli, 'communication', 'install-hooks', f.target], {
+  const hooks = action => exec(process.execPath, [projectCli, 'communication', action, f.target], {
     cwd: f.directory, env: {...f.env, CODEX_HOME: codexHome},
   });
-  await install();
+  await hooks('install-hooks');
   const file = path.join(f.target, '.codex/hooks.json');
   const config = JSON.parse(await readFile(file, 'utf8'));
   const group = config.hooks.Stop[0];
@@ -702,12 +713,57 @@ test('standalone communication installation preserves approvals from the configu
     filename: file, event: 'Stop', group, handler, groupIndex: 0, handlerIndex: 2,
   }), 'trusted');
 
-  const installed = JSON.parse((await install()).stdout);
+  const installed = JSON.parse((await hooks('install-hooks')).stdout);
   const stop = installed.find(report => report.agents.codex?.event === 'Stop').agents.codex;
   assert.equal(stop.change, 'none');
   assert.match(stop.positionBlocker, /授权位置/);
   assert.equal(await readFile(file, 'utf8'), previous);
   assert.equal(await readFile(trustFile, 'utf8'), approval);
+
+  const uninstalled = JSON.parse((await hooks('uninstall-hooks')).stdout);
+  const retained = uninstalled.find(report => report.agents.codex?.event === 'Stop').agents.codex;
+  assert.equal(retained.change, 'none');
+  assert.match(retained.positionBlocker, /授权位置/);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).hooks.Stop, config.hooks.Stop);
+  assert.equal(await readFile(trustFile, 'utf8'), approval);
+});
+
+test('uninstall keeps the shared launcher when removal would move a third-party approval', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const file = path.join(f.home, '.codex/hooks.json');
+  const trustFile = path.join(f.home, '.codex/config.toml');
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const original = await readFile(file, 'utf8');
+  const originalLauncher = await readFile(launcher, 'utf8');
+  const config = JSON.parse(original);
+  const group = config.hooks.UserPromptSubmit[0];
+  group.hooks.push({type: 'command', command: 'echo unrelated', timeout: 600});
+  const withThirdParty = JSON.stringify(config);
+  await writeFile(file, withThirdParty);
+  const approval = await codexPromptApproval(file, 0, 'UserPromptSubmit', 1);
+  await writeFile(trustFile, approval);
+
+  const options = {user: true, uninstall: true};
+  const plan = await f.injection('plan', options);
+  assert.equal(item(plan, 'user-clarification-hook-codex').change, 'skip');
+  assert.equal(item(plan, 'hook-launcher').change, 'skip');
+  const held = await f.injection('apply', {...options, planId: plan.planId});
+  assert.deepEqual(held.results, []);
+  assert.equal(await readFile(file, 'utf8'), withThirdParty);
+  assert.equal(await readFile(trustFile, 'utf8'), approval);
+  assert.equal(await readFile(launcher, 'utf8'), originalLauncher);
+
+  const disabled = `[hooks.state."${file}:${promptEventKey}:0:0"]\nenabled = false\n`;
+  const ownedOnly = JSON.parse(original);
+  ownedOnly.hooks.UserPromptSubmit = [ownedOnly.hooks.UserPromptSubmit[0]];
+  await writeFile(file, JSON.stringify(ownedOnly));
+  await writeFile(trustFile, disabled);
+  assert.equal(item(await f.injection('plan', options), 'user-clarification-hook-codex').change, 'remove');
+  await f.injection('apply', options);
+  await assert.rejects(readFile(file, 'utf8'), {code: 'ENOENT'});
+  assert.equal(await readFile(trustFile, 'utf8'), disabled);
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

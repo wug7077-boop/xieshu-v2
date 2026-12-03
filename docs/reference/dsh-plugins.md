@@ -44,7 +44,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 「协枢注入健康」通过 `POST /xieshu/projects/api/projects` 的 `injection-status`、`injection-plan` 和 `injection-apply` 操作。控制器只允许 `project` 或 `user` 作用域，经 `project-console` 调用可信控制树的 `injection status|plan|apply`。请求须来自本机回环连接，匹配 Host 和同源 Origin，并使用 JSON。执行另需 `confirmed: true` 及预览的完整 `planId`。已接受请求的过期、共享引用拒绝和逐项执行失败从控制端结构化回执读取，页面以 `readback` 刷新。底座入口可在没有选中项目时独立使用。CI 和文档治理保留各自的 PR 流程。[路由](../../packages/project-admin/src/http.mjs) · [固定命令](../../packages/project-admin/src/controller.mjs) · [操作说明](../../README.md#受管项目注入)
 
-健康清单为已配置的会话 Hook 显示运行时状态。Codex 仓级和用户级分别显示就绪、待信任、待重新信任、停用或待核实。登记路径为链接工作树时，页面还显示仓级授权对应的主检出加载路径。Claude Code 和 Antigravity 的会话 Hook 显示配置已就绪且运行时待核实。授权状态由控制端只读回读，页面使用现有安装和卸载计划办理配置变更。若修复会替换或移动 Codex 已停用的处理器，或影响其他处理器的授权位置，计划显示跳过原因。 [页面清单](../../packages/project-admin/client/injection.js)
+健康清单为已配置的会话 Hook 显示运行时状态。Codex 仓级和用户级分别显示就绪、待信任、待重新信任、停用或待核实。登记路径为链接工作树时，页面还显示仓级授权对应的主检出加载路径。Claude Code 和 Antigravity 的会话 Hook 显示配置已就绪且运行时待核实。授权状态由控制端只读回读，页面使用现有安装和卸载计划办理配置变更。安装或卸载影响 Codex 已停用的处理器位置，或移动其他处理器的授权时，计划显示跳过原因。 [页面清单](../../packages/project-admin/client/injection.js)
 
 ### 门禁管理
 

@@ -196,9 +196,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
         const apply = change === 'skip' || positionBlocker ? undefined : async () => {
           const trustConfig = agent === 'codex' ? readCodexHookTrust(codexTrust.path) : options.trustConfig;
           const result = await type.apply(mode, directory, {...options, trustConfig, agents: [agent], event: hook.event});
-          const after = (type === communicationHooks ? result[0] : result).agents[agent];
-          if (after.positionBlocker) throw new Error(after.positionBlocker);
-          return after;
+          return (type === communicationHooks ? result[0] : result).agents[agent];
         };
         results.push({
           ...planned(item, change, reason ?? hook.reason, apply),
@@ -326,6 +324,14 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   const hooks = await sessionHookItems({...context, user: true, blocked: hookBlocker});
   // Publish the launcher before the commands that call it; uninstall in reverse order.
   items.push(...(uninstall ? [...hooks, ...files] : [...files, ...hooks]));
+  const uninstallBlocker = uninstall && items.find(step => step.positionBlocker)?.positionBlocker;
+  if (uninstallBlocker) {
+    for (const step of items) {
+      if (!step.apply) continue;
+      step.positionBlocker = uninstallBlocker;
+      step.apply = undefined;
+    }
+  }
   return {scope: user ? 'user' : 'project',
     ...(project && {repository: project.profile.repository, registration: project.onboardPlan}),
     items, blockers, references};
@@ -389,13 +395,20 @@ export async function projectInjection(action, {
       if (!plan.blockers.length) {
         for (const item of plan.items) {
           if (!item.apply) continue;
+          const result = {id: item.item.id, scope: item.item.scope, change: item.change};
           try {
             const after = await item.apply();
+            if (after?.positionBlocker) {
+              results.push({...result, status: 'failed', reason: after.positionBlocker});
+              if (uninstall) break;
+              continue;
+            }
             if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
                 (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
-            results.push({id: item.item.id, scope: item.item.scope, change: item.change, status: 'applied'});
+            results.push({...result, status: 'applied'});
           } catch (error) {
-            results.push({id: item.item.id, scope: item.item.scope, change: item.change, status: 'failed', reason: error.message});
+            results.push({...result, status: 'failed', reason: error.message});
+            if (uninstall) break;
           }
         }
       }
