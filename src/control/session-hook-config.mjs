@@ -21,7 +21,7 @@ function isFile(filename) {
   return Boolean(statSync(filename, { throwIfNoEntry: false })?.isFile());
 }
 
-function hookCommand(agent, { definition, portable, controlRoot, statePath, user, homeDir }) {
+function hookCommand(agent, { definition, portable, controlRoot, boundScript, statePath, user, homeDir }) {
   const fallback = `printf '%s\\n' ${shellQuote(JSON.stringify(definition.formatFallback?.(agent) ?? {}))}`;
   const prefix = `: ${definition.tag}; `;
   if (user) {
@@ -30,7 +30,7 @@ function hookCommand(agent, { definition, portable, controlRoot, statePath, user
   const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
   if (!portable) {
     const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
-    const script = shellQuote(path.join(controlRoot, definition.script));
+    const script = shellQuote(boundScript ?? path.join(controlRoot, definition.script));
     return `${prefix}if [ -f ${script} ]; then ${env}${invoke(script)}; else ${fallback}; fi`;
   }
   const resolveTop = 'git --no-optional-locks rev-parse --show-toplevel 2>/dev/null';
@@ -125,23 +125,49 @@ function matchesHookDefinition(entries, matchesCommand, {user, definition}) {
     (!entries.matcher || entries.positions[0]?.group.matcher === entries.matcher);
 }
 
-function repositoryCodexCommandMatcher({definition, controlRoot, portable, runtimeStatePath, boundUsesDefaultRegistry}) {
-  const commands = portable ? [hookCommand('codex', {definition, portable})] : [];
-  const script = path.join(controlRoot, definition.script);
-  if (!isFile(script)) return command => commands.includes(command);
+function readHookScript(root, relative) {
+  try {
+    const candidate = path.join(root, relative);
+    if (!isFile(candidate)) return null;
+    const filename = realpathSync(candidate);
+    const suffix = path.join(path.sep, relative);
+    const directory = filename.endsWith(suffix) ? filename.slice(0, -suffix.length) || path.sep : null;
+    return {filename, directory};
+  } catch {
+    return null;
+  }
+}
 
-  const bound = {definition, controlRoot};
-  if (boundUsesDefaultRegistry) commands.push(hookCommand('codex', bound));
+function resolvesTo(candidate, filename) {
+  if (!candidate || !path.isAbsolute(candidate)) return false;
+  try { return realpathSync(candidate) === filename; } catch { return false; }
+}
+
+function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry}) {
+  const local = readHookScript(target, definition.script);
+  const bound = readHookScript(controlRoot, definition.script);
+  const portableAvailable = Boolean(local?.directory && usesDefaultRegistry(local.directory));
+  const boundUsesDefaultRegistry = Boolean(bound?.directory && usesDefaultRegistry(bound.directory));
+  const portable = hookCommand('codex', {definition, portable: true});
   const registry = realpathSync(runtimeStatePath);
-  const prefix = `: ${definition.tag}; if [ -f ${shellQuote(script)} ]; then XIESHU_PROJECT_STATE=`;
-  return command => {
-    if (commands.includes(command)) return true;
+  const prefix = `: ${definition.tag}; if [ -f `;
+  const matchesCommand = command => {
+    if (portableAvailable && command === portable) return true;
+    if (!bound) return false;
     if (!command.startsWith(prefix)) return false;
-    const quoted = /^'((?:[^']|'\\'')*)' /.exec(command.slice(prefix.length));
+    const script = /^'((?:[^']|'\\'')*)' \]; then /.exec(command.slice(prefix.length));
+    const boundScript = script?.[1].replaceAll("'\\''", "'");
+    if (!resolvesTo(boundScript, bound.filename)) return false;
+    const remainder = command.slice(prefix.length + script[0].length);
+    const statePrefix = 'XIESHU_PROJECT_STATE=';
+    if (!remainder.startsWith(statePrefix)) {
+      return boundUsesDefaultRegistry && command === hookCommand('codex', {definition, boundScript});
+    }
+    const quoted = /^'((?:[^']|'\\'')*)' /.exec(remainder.slice(statePrefix.length));
     const statePath = quoted?.[1].replaceAll("'\\''", "'");
-    if (!statePath || !path.isAbsolute(statePath) || command !== hookCommand('codex', {...bound, statePath})) return false;
-    try { return realpathSync(statePath) === registry; } catch { return false; }
+    return resolvesTo(statePath, registry) && command === hookCommand('codex', {definition, boundScript, statePath});
   };
+  return {portableAvailable, boundAvailable: Boolean(bound), boundUsesDefaultRegistry, matchesCommand};
 }
 
 function codexTrustRecords(entries, filename, trustConfig) {
@@ -169,6 +195,7 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition) 
       const current = oldHandlers[handlerIndex];
       const replacement = nextHandlers[handlerIndex];
       if (current === replacement) continue;
+      if (trustConfig === null) return 'Codex 授权文件无法读取，无法核对处理器位置';
       const state = codexHookState(trustConfig, {filename, event: entries.event, groupIndex, handlerIndex});
       if (current?.enabled === false || state?.enabled === false) return '此变更会替换或移动 Codex 已停用的处理器';
       // Preserve both the previous occupant and the destination of unrelated position-based approvals.
@@ -205,7 +232,7 @@ function repositoryCodexTrust(target, entries, matchesCommand, options) {
 }
 
 function readAgent(action, target, agent, options) {
-  const { user, portable, definition, controlRoot, env, runtimeStatePath, boundUsesDefaultRegistry, trustConfig } = options;
+  const { user, portable, definition, controlRoot, env, runtimeStatePath, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
   const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
   const override = user ? { claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME }[agent] : undefined;
@@ -219,11 +246,13 @@ function readAgent(action, target, agent, options) {
   const commands = [];
   let matchesCommand = command => commands.includes(command);
   try {
-    const binding = repositoryCodex && !portable && !boundUsesDefaultRegistry ? {statePath: runtimeStatePath} : {};
+    const support = repositoryCodex ? repositoryCodexSupport(target, options) : null;
+    const binding = support && !portable && !support.boundUsesDefaultRegistry ? {statePath: runtimeStatePath} : {};
     const command = hookCommand(agent, {...options, ...binding});
-    const scriptAvailable = isFile(path.join(portable ? target : controlRoot, definition.script));
-    if (repositoryCodex) {
-      matchesCommand = repositoryCodexCommandMatcher(options);
+    const scriptAvailable = support ? (portable ? support.portableAvailable : support.boundAvailable) :
+      isFile(path.join(portable ? target : controlRoot, definition.script));
+    if (support) {
+      matchesCommand = support.matchesCommand;
     } else if (scriptAvailable) {
       commands.push(command);
       if (options.acceptDefaultRegistry && !portable) {
@@ -298,7 +327,7 @@ function applyAgent({ row, current, configRoot, next }) {
 
 function sessionHooks(action, targetDir, {
   user = false, homeDir = homedir(), definition, controlRoot, statePath, acceptDefaultRegistry = false,
-  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, boundUsesDefaultRegistry, trustConfig,
+  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, usesDefaultRegistry, trustConfig,
 }, apply) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
   if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
@@ -313,7 +342,7 @@ function sessionHooks(action, targetDir, {
     : trustConfig;
   const options = {
     user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry,
-    env, runtimeStatePath, boundUsesDefaultRegistry, trustConfig: codexTrust,
+    env, runtimeStatePath, usesDefaultRegistry, trustConfig: codexTrust,
   };
   // Standalone --user installers share the same launcher as project injection.
   const launcher = apply && user && action === 'install'

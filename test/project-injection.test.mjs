@@ -506,15 +506,52 @@ test('a deliberately disabled Codex handler remains disabled in a writable insta
 test('an explicitly installed Codex binding accepts a registry path alias for the same file', async t => {
   const f = await fixture(t, {linkedSource: true});
   const registryAlias = `${path.dirname(f.filename)}/./${path.basename(f.filename)}`;
-  for (const cwd of [f.main, f.target]) await manageClarificationHooks('install', cwd, {statePath: registryAlias, env: f.env});
+  const control = path.join(f.directory, 'release');
+  const controlAlias = path.join(f.directory, 'active-release');
+  await mkdir(path.join(control, 'bin'), {recursive: true});
+  await writeFile(path.join(control, 'bin/clarification-hook.mjs'), '');
+  await symlink(control, controlAlias);
+  for (const cwd of [f.main, f.target]) {
+    await manageClarificationHooks('install', cwd, {controlRoot: controlAlias, statePath: registryAlias, env: f.env});
+  }
   const config = path.join(f.home, '.codex/config.toml');
   const mainHooks = path.join(f.main, '.codex/hooks.json');
   await mkdir(path.dirname(config));
   await writeFile(config, `[projects."${f.main}"]\ntrust_level = "trusted"\n` + await codexPromptApproval(mainHooks));
-  const alias = item(await f.injection('status'), 'clarification-hook-codex');
+  const alias = item(await f.injection('status', {root: control}), 'clarification-hook-codex');
   assert.equal(alias.status, 'pass');
   assert.equal(alias.runtimeStatus, 'trusted');
   assert.equal(alias.runtimePath, mainHooks);
+});
+
+test('a portable Codex symlink uses the registry of the resolved entry point', async t => {
+  const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
+  const external = path.join(f.directory, 'external-release');
+  await f.git(f.directory, 'init', '--quiet', '--template=', external);
+  const externalRegistry = path.join(external, '.git/xieshu-v2/projects/registry.sqlite');
+  await mkdir(path.dirname(externalRegistry), {recursive: true});
+  await writeFile(externalRegistry, '');
+  const script = path.join(external, 'bin/clarification-hook.mjs');
+  await mkdir(path.dirname(script));
+  await writeFile(script, '');
+  for (const cwd of [f.main, f.target]) {
+    await mkdir(path.join(cwd, 'bin'));
+    await symlink(script, path.join(cwd, 'bin/clarification-hook.mjs'));
+    await manageClarificationHooks('install', cwd, {env: f.env});
+  }
+  const config = path.join(f.home, '.codex/config.toml');
+  const mainHooks = path.join(f.main, '.codex/hooks.json');
+  await mkdir(path.dirname(config));
+  await writeFile(config, `[projects."${f.main}"]\ntrust_level = "trusted"\n` + await codexPromptApproval(mainHooks));
+  const drifted = item(await f.injection('plan'), 'clarification-hook-codex');
+  assert.equal(drifted.status, 'drifted');
+  assert.equal(drifted.runtimeStatus, 'unknown');
+  assert.equal(drifted.change, 'skip');
+
+  await rm(externalRegistry);
+  const fallback = item(await f.injection('status'), 'clarification-hook-codex');
+  assert.equal(fallback.status, 'pass');
+  assert.equal(fallback.runtimeStatus, 'trusted');
 });
 
 test('a Codex positional disable remains visible after its command changes', async t => {
@@ -619,6 +656,15 @@ test('injection preserves a disabled Codex position during a matcher migration',
   await f.injection('apply', {user: true, planId: approvedPlan.planId});
   assert.equal(await readFile(file, 'utf8'), previous);
   assert.equal(await readFile(trustFile, 'utf8'), approval);
+
+  const unreadable = '[incomplete';
+  await writeFile(trustFile, unreadable);
+  const unknownTrust = await f.injection('plan', {user: true});
+  assert.equal(unknownTrust.planId, previousPlan.planId);
+  assert.equal(item(unknownTrust, 'user-pretool-hook-codex').change, 'skip');
+  await f.injection('apply', {user: true, planId: unknownTrust.planId});
+  assert.equal(await readFile(file, 'utf8'), previous);
+  assert.equal(await readFile(trustFile, 'utf8'), unreadable);
 });
 
 test('a missing user-level Codex definition also reports unknown runtime state', async t => {

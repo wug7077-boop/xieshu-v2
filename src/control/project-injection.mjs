@@ -166,11 +166,9 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
   };
   const records = [];
   for (const type of user ? [...hookTypes, pretoolHooks, communicationHooks] : hookTypes) {
-    let implicitRegistry;
-    if (!user) {
-      try { implicitRegistry = type.defaultRegistry(settings.controlRoot, common); } catch { implicitRegistry = null; }
-    }
-    const options = {...commonOptions, boundUsesDefaultRegistry: matchesRegistry(implicitRegistry, registry)};
+    const options = {...commonOptions, usesDefaultRegistry: root => {
+      try { return matchesRegistry(type.defaultRegistry(root, common), registry); } catch { return false; }
+    }};
     const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];
     for (const {agents, mode: hookMode} of reports) {
