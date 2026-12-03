@@ -134,7 +134,7 @@ function sessionHookHealth(agent, hook, user, hooksEnabled) {
     runtimeReason = '已关闭会话 Hook 功能';
   } else if (hooksEnabled === null) {
     runtimeStatus = 'unknown';
-    runtimeReason = '会话 Hook 功能开关未核实';
+    runtimeReason = '生效配置无法核实';
   }
   const health = {
     configurationStatus, runtimeStatus,
@@ -146,7 +146,8 @@ function sessionHookHealth(agent, hook, user, hooksEnabled) {
     ...health, status: codexTrustStatus[runtimeStatus],
     reason: '协枢 Hook 已配置，Codex ' + trustReason,
     ...(runtimeStatus !== 'trusted' && {
-      repair: hooksEnabled !== true ? '核对生效的 Codex 配置中的 features.hooks 开关' :
+      repair: hooksEnabled === null ? '在当前目录运行 codex features list，核对配置加载错误' :
+        hooksEnabled === false ? '核对生效的 Codex 配置中的 features.hooks 开关' :
         user ? '在 Codex 的 /hooks 中核对用户级 Hook' : '在该工作区的 Codex /hooks 中核对工作区及仓级 Hook 的信任状态',
       // Suppress a duplicate warning only when the shared authorization row reports this issue.
       ...(user && hooksEnabled === true && hook.trust?.some(record => record.status === runtimeStatus) && {advisory: true}),

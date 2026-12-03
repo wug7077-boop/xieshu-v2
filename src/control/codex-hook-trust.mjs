@@ -182,7 +182,7 @@ export function codexHooksEnabled(config, workspace) {
     const local = readToml(filename);
     if (!hookStates(local.hooks) || !projectSettings(local.projects) || !validCodexHookEvents(local.hooks ?? {})) return null;
     // Layers override each raw key, then Codex resolves the legacy alias.
-    return config.hookFeature(local.features);
+    return config.hookFeature(local);
   } catch (error) {
     return error.code === 'ENOENT' ? config.hookFeature() : null;
   }
@@ -201,9 +201,16 @@ export function readCodexHookTrust(configPath) {
   const state = hookStates(config.hooks);
   if (!state || !projects) return null;
   // 0.172 rejects the removed user-level profile selector during bootstrap.
-  const userFeatures = config.features;
-  const hookFeature = config.profile === undefined && validCodexHookEvents(config.hooks ?? {})
-    ? projectFeatures => effectiveHookFeature(userFeatures, projectFeatures) : null;
+  const hookFeature = (project = {}) => {
+    // Codex deserializes the model after merging trusted config layers. An
+    // invalid effective model stops bootstrap before it can load either Hook file.
+    const model = project.model ?? config.model;
+    if (model !== undefined && typeof model !== 'string') return null;
+    return effectiveHookFeature(config.features, project.features);
+  };
+  if (config.profile !== undefined || !validCodexHookEvents(config.hooks ?? {})) {
+    return {state, projects, hookFeature: null};
+  }
   return {state, projects, hookFeature};
 }
 

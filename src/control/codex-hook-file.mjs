@@ -123,11 +123,12 @@ export function inspectCodexHookFile(contents) {
   const source = {lossless: true};
   let config;
   try { config = codexHookFileFields(parseHookFile(contents, source)); }
-  catch { return {compatible: false, lossless: false}; }
-  const compatible = config !== null && optionalString(config.description) &&
-    Object.keys(config).every(key => key === 'description' || key === 'hooks') &&
+  catch { return {compatible: false, validDeclarations: false, lossless: false}; }
+  const validDeclarations = config !== null && optionalString(config.description) &&
     (!Object.hasOwn(config, 'hooks') || validCodexHookEvents(config.hooks, jsonHandlerDepthBudget));
-  return {compatible, lossless: source.lossless};
+  // Legacy top-level metadata can be preserved while removing well-formed handlers.
+  const compatible = validDeclarations && Object.keys(config).every(key => fileFields.includes(key));
+  return {compatible, validDeclarations, lossless: source.lossless};
 }
 
 export function validCodexHookFile(contents) {

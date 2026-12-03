@@ -239,8 +239,15 @@ export async function runClarificationHook({
     : null;
   if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
     controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
-    codexRegistry: storePath && {runtimeStatePath: storePath, usesDefaultRegistry: root =>
-      safeRealpath(defaultClarificationHookRegistry(root, gitFacts.gitCommonDir)) === safeRealpath(storePath)},
+    codexRegistry: storePath && {runtimeStatePath: storePath, usesDefaultRegistry: root => {
+      // Older bound launchers overwrote the caller's registry without recording it.
+      // Only an explicit repository binding can establish a match in that case.
+      const inherited = env.XIESHU_HOOK_PARENT_PROJECT_STATE ?? (filename ? env.XIESHU_PROJECT_STATE : undefined);
+      if (inherited === undefined && env.XIESHU_PROJECT_STATE) return false;
+      const repositoryStore = resolveReadOnlyStorePath({filename: inherited,
+        controlRoot: root, workspaceGitCommonDir: gitFacts.gitCommonDir});
+      return repositoryStore && safeRealpath(repositoryStore) === safeRealpath(storePath);
+    }},
   })) {
     const output = {};
     return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
@@ -266,16 +273,18 @@ export async function runClarificationHook({
   return { decision, output: decision.output };
 }
 
-function legacyClarificationCommands(agent, { portable, controlRoot, statePath, cwd, top, env }) {
+function legacyClarificationCommands(agent, { portable, bound, allowImplicitBound, controlRoot, statePath, cwd, top, env }) {
   const commands = [];
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   const prefix = `: ${definition.tag}; `;
   const script = definition.script;
   const fallback = "else printf '{}\\n'; fi";
-  const bound = path.join(controlRoot, script);
-  if (statSync(bound, { throwIfNoEntry: false })?.isFile()) {
-    for (const envPrefix of ['', ...(statePath ? [`XIESHU_PROJECT_STATE=${quote(statePath)} `] : [])]) {
-      commands.push(`${prefix}if [ -f ${quote(bound)} ]; then ${envPrefix}node ${quote(bound)} --agent ${agent}; ${fallback}`);
+  if (bound) {
+    const boundScript = quote(path.join(controlRoot, script));
+    const prefixes = allowImplicitBound ? [''] : [];
+    if (statePath) prefixes.push(`XIESHU_PROJECT_STATE=${quote(statePath)} `);
+    for (const envPrefix of prefixes) {
+      commands.push(`${prefix}if [ -f ${boundScript} ]; then ${envPrefix}node ${boundScript} --agent ${agent}; ${fallback}`);
     }
   }
   if (portable) {

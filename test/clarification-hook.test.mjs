@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -589,6 +590,85 @@ test('three user hook commands cover external repositories and yield only to run
     assert.deepEqual(run(userCommands[agent], event), {});
   }
   assert.deepEqual(readFileSync(statePath), contents);
+});
+
+test('the user Codex launcher yields only to a trusted clarification command using its registry', async t => {
+  const {temp, repoDir, repository} = setupRepoFixture(t);
+  const registry = path.join(repoDir, '.git/xieshu-v2/projects/registry.sqlite');
+  const store = openProjectStore(registry);
+  store.put({profile: {repository, baseBranch: 'main'}, state: 'active'});
+  store.putClarificationTopic({repository, topic: 'registry-routing', sessionId: NATIVE, closure: null});
+  store.close();
+  await setFlowPluginEnabled('requirement-clarification', true, {filename: registry, repository});
+  const other = path.join(temp, 'other.sqlite');
+  openProjectStore(other).close();
+
+  const homeDir = path.join(temp, 'home');
+  const env = orcaEnv({HOME: homeDir, CODEX_HOME: path.join(homeDir, '.codex')});
+  delete env.XIESHU_PROJECT_STATE;
+  mkdirSync(homeDir);
+  mkdirSync(path.join(repoDir, 'bin'));
+  const entry = 'bin/clarification-hook.mjs';
+  writeFileSync(path.join(repoDir, entry), '');
+  const installed = manageClarificationHooks('install', repoDir, {agents: ['codex'], env}).agents.codex;
+  const user = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath: registry, agents: ['codex'], env}).agents.codex;
+  const userCommand = JSON.parse(readFileSync(user.configPath)).hooks.UserPromptSubmit[0].hooks[0].command;
+  const config = JSON.parse(readFileSync(installed.configPath));
+  const handler = config.hooks.UserPromptSubmit[0].hooks[0];
+  const current = handler.command;
+  const legacy = ': xieshu-clarification-hook; ' +
+    `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
+  const workspace = `[projects.${JSON.stringify(repoDir)}]\ntrust_level="trusted"\n`;
+  const slot = `[hooks.state.${JSON.stringify(installed.configPath + ':user_prompt_submit:0:0')}]\n`;
+  const declare = (command, {jsonEnabled, tomlEnabled = true} = {}) => {
+    handler.command = command;
+    if (jsonEnabled === undefined) delete handler.enabled;
+    else handler.enabled = jsonEnabled;
+    writeFileSync(installed.configPath, JSON.stringify(config));
+    const hash = createHash('sha256').update(JSON.stringify({
+      event_name: 'user_prompt_submit', hooks: [{async: false, command, timeout: handler.timeout, type: 'command'}],
+    })).digest('hex');
+    writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), workspace + slot + `trusted_hash="sha256:${hash}"\nenabled=${tomlEnabled}\n`);
+  };
+  const run = (registryOverride, cwd = repoDir) => JSON.parse(execFileSync('sh', ['-c', userCommand], {
+    cwd, env: {...env, ...(registryOverride && {XIESHU_PROJECT_STATE: registryOverride})},
+    input: JSON.stringify({cwd, hook_event_name: 'UserPromptSubmit', prompt: '梳理需求'}), encoding: 'utf8',
+  }));
+  const hasTopic = output => assert.match(output.hookSpecificOutput?.additionalContext ?? '', /registry-routing/);
+
+  await t.test('the repository command inherits the client registry before the launcher binds the user registry', () => {
+    declare(current);
+    assert.deepEqual(run(), {});
+    assert.deepEqual(run(registry), {});
+    hasTopic(run(other));
+  });
+  await t.test('a legacy relative command yields only where its script and registry match', () => {
+    declare(legacy);
+    assert.deepEqual(run(), {});
+    hasTopic(run(other));
+    const deep = path.join(repoDir, 'deep/child');
+    mkdirSync(deep, {recursive: true});
+    hasTopic(run(undefined, deep));
+  });
+  await t.test('Codex runs an approved command with a JSON disabled marker until its TOML position is disabled', () => {
+    declare(current, {jsonEnabled: false});
+    assert.deepEqual(run(), {});
+    declare(current, {jsonEnabled: false, tomlEnabled: false});
+    hasTopic(run());
+  });
+  await t.test('an older bound launcher retains coverage until the repository registry can be verified', () => {
+    const launcher = path.join(homeDir, '.local/bin/xieshu-hook');
+    const previous = readFileSync(launcher, 'utf8').replace(/^export XIESHU_HOOK_PARENT_PROJECT_STATE=.*\n/m, '');
+    writeFileSync(launcher, previous);
+    declare(current);
+    hasTopic(run(other));
+    rmSync(installed.configPath);
+    const bound = manageClarificationHooks('install', repoDir, {controlRoot: root, statePath: registry, agents: ['codex'], env});
+    const binding = JSON.parse(readFileSync(bound.agents.codex.configPath)).hooks.UserPromptSubmit[0].hooks[0].command;
+    assert.match(binding, /XIESHU_PROJECT_STATE=/);
+    declare(binding);
+    assert.deepEqual(run(other), {});
+  });
 });
 
 test('hook plans isolate malformed configs and symlinks and do not rewrite healthy custom settings', t => {

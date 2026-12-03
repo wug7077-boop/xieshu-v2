@@ -1375,3 +1375,36 @@ test('共享卸载遇到重复的 Codex 声明字段时保留原文和启动器'
   assert.equal(await readFile(file, 'utf8'), thirdPartyOnly);
   await assert.rejects(readFile(launcher), {code: 'ENOENT'});
 });
+
+test('共享卸载保留含无效第三方处理器的混合配置和引用的启动器', async t => {
+  const f = await fixture(t);
+  f.update(store => store.put({...f.registration, state: 'removed'}));
+  await f.injection('apply', {user: true});
+  const file = path.join(f.home, '.codex/hooks.json');
+  const launcher = path.join(f.home, '.local/bin/xieshu-hook');
+  const originalLauncher = await readFile(launcher);
+  const {hooks: {UserPromptSubmit}} = JSON.parse(await readFile(file, 'utf8'));
+  const options = {user: true, uninstall: true};
+  for (const command of ['"$HOME/.local/bin/xieshu-hook" custom', 'xieshu-hook custom']) {
+    const hooks = {UserPromptSubmit, Stop: [{hooks: [{type: 'unsupported', command}]}]};
+    const mixed = JSON.stringify({hooks});
+    await writeFile(file, mixed);
+    const plan = await f.injection('plan', options);
+    assert.equal(item(plan, 'user-clarification-hook-codex').change, 'skip');
+    assert.ok(item(plan, 'hook-launcher').skipReason.includes(file));
+    const applied = await f.injection('apply', {...options, planId: plan.planId});
+    assert.equal(item(applied.readback, 'cli').status, 'missing');
+    assert.equal(await readFile(file, 'utf8'), mixed);
+    assert.deepEqual(await readFile(launcher), originalLauncher);
+
+    // After repair the managed hook can go, but the third party still uses the launcher.
+    hooks.Stop[0].hooks[0].type = 'command';
+    await writeFile(file, JSON.stringify({hooks}));
+    const repaired = await f.injection('plan', options);
+    assert.equal(item(repaired, 'user-clarification-hook-codex').change, 'remove');
+    assert.equal(item(repaired, 'hook-launcher').change, 'skip');
+    await f.injection('apply', {...options, planId: repaired.planId});
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {hooks: {Stop: hooks.Stop}});
+    assert.deepEqual(await readFile(launcher), originalLauncher);
+  }
+});

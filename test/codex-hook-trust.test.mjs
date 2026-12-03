@@ -72,6 +72,30 @@ test('Codex 0.172 reads the hooks feature from the user and trusted invoking che
   assert.equal(enabled(), null);
 });
 
+test('a trusted checkout can override the model before Codex loads Hook settings', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-model-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const workspace = path.join(root, 'repo');
+  mkdirSync(path.join(workspace, '.codex'), {recursive: true});
+  const global = path.join(root, 'config.toml');
+  const local = path.join(workspace, '.codex/config.toml');
+  const user = `model=false\n[projects.${JSON.stringify(workspace)}]\ntrust_level="trusted"\n[features]\nhooks=true\n`;
+  writeFileSync(global, user);
+  const config = readCodexHookTrust(global);
+  assert.equal(codexHooksEnabled(config), null);
+  assert.equal(codexHooksEnabled(config, workspace), null);
+  writeFileSync(local, 'model="test-model"\n');
+  assert.equal(codexHooksEnabled(config, workspace), true);
+  assert.equal(readFileSync(global, 'utf8'), user);
+  writeFileSync(global, user.replace('model=false', 'model="test-model"'));
+  writeFileSync(local, 'model=false\n');
+  const validUser = readCodexHookTrust(global);
+  assert.equal(codexHooksEnabled(validUser), true);
+  assert.equal(codexHooksEnabled(validUser, workspace), null);
+  writeFileSync(global, 'model="test-model"\n');
+  assert.equal(codexHooksEnabled(readCodexHookTrust(global), workspace), true);
+});
+
 test('Codex merges feature keys before resolving the codex_hooks alias', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-features-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
