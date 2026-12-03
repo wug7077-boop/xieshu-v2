@@ -397,7 +397,15 @@ function commandValue(word, assigned, env) {
 
 // Assignment values are scalar. Only unquoted expansions in ordinary command
 // and argument words are subject to field splitting and pathname expansion.
-function commandFields(word, assigned, env) {
+function commandFields(word, assigned, env, expandBraces) {
+  // Bash expands literal brace lists before it expands variables. A shell with
+  // brace expansion disabled uses the original word, which is checked separately.
+  if (expandBraces && !singleQuotedWord.test(word) && !doubleQuotedWord.test(word) &&
+      !shellParameter.test(word) && word.includes('{')) {
+    const list = /^([\w./+-]*)\{([\w./+-]*(?:,[\w./+-]*)+)\}([\w./+-]*)$/.exec(word);
+    if (!list) return null; // Ranges, nested lists and mixed quoting are unresolved.
+    return list[2].split(',').map(item => list[1] + item + list[3]);
+  }
   const value = commandValue(word, assigned, env);
   if (typeof value !== 'string') return null;
   if (singleQuotedWord.test(word) || doubleQuotedWord.test(word)) return [value];
@@ -640,9 +648,12 @@ function printfEffect(args) {
   return {name, value: values.join('')};
 }
 
-function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true, printfWrites = true) {
+function usesPathLauncher(command, launcher, env, expandBraces, persistSpecialPrefix = true, bashBuiltins = true) {
   // Hooks can start in another cwd. The injector's PWD/OLDPWD cannot identify it.
-  let persistent = new Map([['PWD', null], ['OLDPWD', null]]);
+  // The shell owns its initial $_. The planning process cannot supply this value.
+  const readsLastArgument = /\$(?:_|\{_)(?!\w)/.test(command);
+  let persistent = new Map([['PWD', null], ['OLDPWD', null], ['_', null]]);
+  let lastArgument;
   let assigned = new Map(persistent);
   let conditionalExits;
   let awaitingRightCommand = false;
@@ -651,7 +662,7 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true, p
   let colonInitializer = false;
   let commandBuiltin = false;
   let checkTemporaryPrefix = false;
-  let checkIgnoredPrintf = false;
+  let checkOtherShell = readsLastArgument;
   let printfArgs;
   let invocation;
   let invocationPath;
@@ -662,16 +673,20 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true, p
       const and = /^&&\n*$/.test(word);
       if (!and && !/^[;\n]+$/.test(word)) return true;
       if (invocation && invocationNeedsLauncher(invocation, launcher, invocationPath, external)) return true;
-      if (printfArgs) {
+      if (printfArgs && (bashBuiltins || printfArgs[0] !== '-v')) {
         const effect = printfEffect(printfArgs);
         if (!effect) return true;
-        if (printfWrites && effect.name !== undefined) {
+        if (effect.name !== undefined) {
           persistent = new Map(persistent).set(effect.name, effect.value);
           // Shells without -v still run the next semicolon-separated command.
-          checkIgnoredPrintf = true;
+          checkOtherShell = true;
         }
       }
       if (commandPosition) persistent = assigned;
+      if (readsLastArgument && bashBuiltins && lastArgument !== undefined) {
+        persistent = new Map(persistent).set('_', lastArgument);
+      }
+      lastArgument = undefined;
       if (and) {
         conditionalExits = conditionalExits ? mergeShellAssignments(conditionalExits, persistent, env) : persistent;
       } else if (conditionalExits) {
@@ -699,35 +714,38 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true, p
       if (!entry) return true;
       persistent = new Map(persistent).set(...entry);
       assigned.set(...entry);
+      lastArgument = entry[1];
       continue;
     }
     if (!commandPosition) {
+      const fields = invocation || printfArgs || readsLastArgument
+        ? commandFields(word, persistent, env, expandBraces) : [];
+      // The shell may expand a leading tilde using another account's home.
+      if (!fields || word.startsWith('~')) lastArgument = null;
+      else if (fields.length) lastArgument = fields.at(-1);
       if (invocation) {
-        const fields = commandFields(word, persistent, env);
         if (!fields) return true;
         for (const field of fields) invocation.push(field);
       } else if (printfArgs) {
-        // Brace and tilde expansion can change both values and argument count.
-        const expanded = !singleQuotedWord.test(word) && !doubleQuotedWord.test(word) &&
-          (word.startsWith('~') || (word.includes('{') && !shellParameter.test(word)));
-        const fields = expanded ? null : commandFields(word, persistent, env);
-        printfArgs.push(...(fields ?? [null]));
+        printfArgs.push(...(fields && !word.startsWith('~') ? fields : [null]));
       }
       continue;
     }
     const assignment = word.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
     if (assignment) {
       const [, name, value] = assignment;
+      lastArgument = ''; // An assignment without a command has no last argument.
       assigned.set(name, name === 'PATH' ? assignedPath(value, assigned, env) : commandValue(value, assigned, env) ?? null);
       continue;
     }
     if (shellControlWords.has(word)) return true;
-    if (word === 'exec') { external = true; continue; }
-    if (word === 'command') { commandBuiltin = true; continue; }
+    if (word === 'exec') { external = true; lastArgument = word; continue; }
+    if (word === 'command') { commandBuiltin = true; lastArgument = word; continue; }
     // Command and argument words expand in the original shell environment.
     // Prefix assignments apply to the search path and the invoked process.
-    const fields = commandFields(word, persistent, env);
+    const fields = commandFields(word, persistent, env, expandBraces);
     if (!fields?.length) return true;
+    lastArgument = fields.at(-1);
     const [name] = fields;
     if (!name || name.startsWith('-')) return true;
     if (!external && shellBuiltins.has(name)) {
@@ -757,8 +775,8 @@ function usesPathLauncher(command, launcher, env, persistSpecialPrefix = true, p
     }
     commandPosition = false;
   }
-  return (checkTemporaryPrefix && usesPathLauncher(command, launcher, env, false, printfWrites)) ||
-    (checkIgnoredPrintf && usesPathLauncher(command, launcher, env, persistSpecialPrefix, false));
+  return (checkTemporaryPrefix && usesPathLauncher(command, launcher, env, expandBraces, false, bashBuiltins)) ||
+    (bashBuiltins && checkOtherShell && usesPathLauncher(command, launcher, env, expandBraces, persistSpecialPrefix, false));
 }
 
 // Strip simple redirections only after checking that their literal absolute file
@@ -795,7 +813,8 @@ function withoutIndependentRedirects(command, launcher) {
 
 function mayUseLauncher(command, launcher, env) {
   const simple = withoutIndependentRedirects(command, launcher);
-  return simple === null || usesPathLauncher(simple, launcher, env);
+  return simple === null || usesPathLauncher(simple, launcher, env, false) ||
+    (/\{[^{}\n]*(?:,|\.\.)[^{}\n]*\}/.test(simple) && usesPathLauncher(simple, launcher, env, true));
 }
 
 function countLauncherReferences(value, launcher, env) {
