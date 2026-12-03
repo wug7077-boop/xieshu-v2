@@ -1,107 +1,117 @@
-# 协枢平台化架构演进：L0–L4 五层架构、零框架薄内核与极简正交 SPI
+# 协枢平台化架构演进：L0–L4 五层架构、三层领域身份与零框架薄内核（双人盲测融合终版）
 
 ## 用户、场景与当前困难
-基于 main 基线 4e47a54 对全仓 176 构件、14 前端包、15 bin/、8 引擎文件及 22 张 SQLite 表实查：1) 平台与单 PR 流程混同，只读验收/双切片/文档治理及未来部署验收/巡检缺统一具名业务容器模型；2) flow-plugins.mjs 与 project-injection.mjs 硬编码具体插件名；3) project-store.mjs 集 22 表于一体，全仓未开 WAL 且存在持写锁 await 的 transactionAsync，直接威胁 100ms stop-guard 与 200ms pretool-guard；4) 4328 存在 4 套割裂取数通道且 issue-observer 横向依赖 communication；5) CLI/工单进程直写 SQLite 存在缓存与 SSE 漂移隐患，且 issue-continuation.ts 3.5s 轮询与 4330 后台轮询形成监控双脑；6) auto-workflow.ts 累积 26 处 patched(...)，二元 workbench-control 开关撑不住多端分级安全。配套详述设计、7 张瘦身工单切片、ADR/设计草案与 v1–v8 交互蓝图均存放于本主题独立工作树 .scratch/business-container-platform-architecture/ 下。
+基于最新主线 4449faf（#203 统一唤醒网关的 wake-gateway.mjs、wake-outbox.mjs 与 controller-wake-client.mjs 已合入）并历经两轮自审 + Codex 全盲独立设计与 6 块深度对撞，确认核心根因：1) src/domain/project.mjs 必填项硬塞单 PR 字段，src/domain/communication.mjs:65 导致同 Issue 多业务撞线程、不同仓同名 task 撞键；2) src/control/project-injection.mjs:329 在 BEGIN IMMEDIATE 写锁内 await 外部注入且 SQL 回滚不可撤销，src/control/issue-approval.mjs:31,79 存在双事务中间态；3) 4328 现有 14 包存在 4 套取数路径且 packages/issue-observer/src/index.mjs:2 横向依赖 communication/control-page；4) Node/Cordis 同进程无法隔离第三方外部渠道凭据，外部 IM/Webhook 必须独立低权接入进程；5) SQLite 3.22+ 只读 WAL 受 sidecar 文件约束且源仓 writer-claims.sqlite 的 role CHECK 仅含 delivery/slice/governance；6) auto-workflow.ts 累积 26 处 patched(...)，带副作用派审与只读评估不可混入同一重试循环，且每 Run 3.5s 轮询与 4330 存在监控重叠。配套详述设计、6 张最终切片、ADR/设计草案与 v1–v9 蓝图均存放于独立主题工作树 .scratch/business-container-platform-architecture/。
 
 ## 产品目标
-保留直观的 L0–L4 五层架构主视角，叠加 3 个物理运行面（4328 无状态 UI / 4330 唯一控制守护进程 / 无框架独立执行面）与 C0–C4 默认拒绝静态门禁，将协枢 V2 收敛为「2 个零框架内核原语（StoreKernel / LifecycleDrainEngine）+ 4 组正交 SPI（ResourceProvider / ContainerDefinition / GateProvider / BusParticipant）+ 仅 3 张核心新表（resource_instances / business_containers / lifecycle_tombstones）」的极简稳态平台架构，彻底封堵前端横向边、跨进程直写漂移与 3.5s 监控双脑，100% 守住单写者、Temporal 重放兼容、纯同步 WAL 事务与零框架离线运行红线。
+以直观的 L0–L4 五层业务架构为主视角，叠加清晰的 OS 进程/信任边界与 C0–C4 默认拒绝静态门禁，构建「Project → Container → Instance」三层强约束领域模型、零框架纯 ESM 后端（4330 彻底不套 Cordis，先按 platform/business/adapters 目录模块化）、单调 change_seq 游标 SSE、强制护栏安全下界合并（Floor）、只读与副作用严格分离的门禁 SPI、以及去 3.5s 常态轮询且保留原 Run 终局裁决的续办闭环，分 6 张零历史重放破坏的切片平稳落地。
 
 ## 调查边界
-- 范围内（L0 底座与 C0–C4）：零依赖 @xieshu-v2/contracts（不含 @temporalio/workflow）、WAL 纯同步 StoreKernel（封杀 transactionAsync + revision 409）、LifecycleDrainEngine（active→draining→Fail-Closed→tombstone）、C0–C4 默认拒绝静态门禁（禁 C3 横向穿透、禁 4328 写 SQLite、禁 contracts 引 Temporal）。
-- 范围内（L1 资源与安装面）：零框架纯 ESM 5 类全局共享资源池（ResourceProvider，离线直换 Mock）+ 护栏 L1 物理安装面（源仓 1 套 Git Hook / 用户级 1 套 Agent Hook，按引用计数装卸）；显式守护 registry.sqlite 与源仓 writer-claims.sqlite 双库边界。
-- 范围内（L2 容器、门禁与引擎核）：项目 1:N 具名业务容器（单表 business_containers 内置私有 policy_json + 代码常量只读 Preset 拷贝）+ 统一 GateProvider（按 pre-tool/pre-commit/pre-publish/pre-merge 分段对齐 gate-diagnostics，L2 策略快照入 writer_bindings）+ 独立 src/engine/ 上线干净的 ManagedPrDeliveryWorkflow（保留 5 处写-核对状态机核，跃迁主动推 BusEvent 淘汰新容器 3.5s 轮询，老 autoSinglePr 冻结重放）。
-- 范围内（L3 总线与 L4 多端）：4330 唯一常驻控制守护进程（内存零可变业务缓存；切片 01–06 用 ~100 行纯 ESM PluginHost，切片 07 按需套 30 行 Cordis 壳；在线 CLI/工单写走 4330 实时推 SSE）；抽 C2 共享库 @xieshu-v2/daemon-client 切断 issue-observer→communication 横向边并退役 project-console spawn，保留 14 前端包不强合（experiment-records/ci-panorama 保留无状态只读观测器）；外部渠道风险分级白名单 + 乐观锁先到先得（衔接 #203 wake_outbox）；flow-plugins 渐进升级四 Tab 插件管理页。
-- 范围外（本期明确不做）：不造高风险通用 DAG 端口解释器替代单 PR 写-核对状态机；不强行合并既有 14 个前端包；不建冗余 container_policy_configs / flow_presets / plugin_registry_meta 表；不做跨业务容器自动编排（仅留终态 BusEvent）；不合并源仓 writer-claims.sqlite 入控制库；不改动 1 Issue = 1 systemd 进程拓扑（记录为远期 Worker 池优化备忘）；不修改存量 autoSinglePr/issueTaskIntake 历史类型名。
+- 范围内（L4 多端与 4328 边界）：保留 14 既有前端包，拆 createControlPage（页面壳归 workbench-shell 服务端子入口，能力客户端归 C2 daemon-client，切断 issue-observer→communication 横向边，浏览器产物零凭据）；多端共用写控稳态走 4330 受限 HTTP（超时/停机返带操作键待核/503，禁自动回退 spawn），高权安装/冒烟由原受限执行器办理；experiment-records/ci-panorama 保留原只读通道；外部 IM/Webhook 跑独立低权接入进程（验签/防重放/去重，默认只读/留言）。
+- 范围内（L3 事件协作与多端出站）：4330 保持零框架纯 ESM（内存零可变业务缓存），独占 Orca 发件（沿用已落地 #203 wake_outbox）；可信本地 CLI 与控制进程复用同一短同步事务用例直写固定登记库并同事务记单调 change_seq，4330 按游标短查提供 Last-Event-ID SSE 补读；人类后台推送（如飞书卡片）单建 channel_outbox（独立送达游标，区分送达/已读/认领/批准），彻底定案 Q3。
+- 范围内（L2 三层身份、护栏策略与引擎核）：建立 projects / containers / instances（复合 FK RESTRICT + UNIQUE）与 resource_bindings、带载荷摘要比对的幂等回执（同键异载荷 409）；强制护栏按平台/项目下界合并（拒绝取并、允许取交，只紧不松）；分流交付树（writer_bindings）、只读验收树（独立只读身份、零 writer 能力、OS/执行器控写）与澄清树（限定主题路径角色）；新版交付核保留单写者与 5 处写-核对状态机，钉住有序门禁清单，严格分离只读 evaluate/watch 与有副作用 ensure-intent→dispatch-once→reconcile，并淘汰每 Run 3.5s 常态轮询（跃迁落本地持久事件，影响交付的 claim/finish 经持久命令+稳定 Update ID 回送原 Run 裁决）。
+- 范围内（L1 资源与 L0 底座）：平台存外部资源引用与绑定行，源仓 writer-claims.sqlite 保持物理写权权威与 rollback 模式；删容器/资源走 draining 栅栏→事务外核对 Temporal/未明操作/claims→同代际短事务复核→tombstone（失联留 draining）；L1 护栏安装面按 git common dir 与用户配置记需求者集合与指纹；先修 project-injection.mjs:329 与 issue-approval.mjs:31,79，registry.sqlite 实测锁竞争与只读权限矩阵后再按库决定 WAL；后端先按 platform/business/adapters 目录组织，落地 C0–C4 默认拒绝门禁与 Hook 传递闭包审计。
+- 范围外（本期明确不做）：不在 4330 同进程引入 Cordis 加载第三方扩展包；不造高风险通用 DAG 解释器，不把带副作用派审与只读门禁包进同一可重试大 Activity；不强合 14 个前端包，不急于把后端预拆为多个 npm workspace 包；不把源仓 writer-claims.sqlite 切 WAL 或并入控制库；不做跨业务容器自动编排（本期仅允许显式引用其他实例证据与终态标准事件）；不改存量 autoSinglePr/issueTaskIntake 类型名与旧历史重放。
 
 ## 关键例子
-- 正例 1（一项目多容器 + 3 表极简 + 护栏防互踩）：xieshu-v2 同时运行受管代码交付容器与文档治理容器，策略私有存于 business_containers.policy_json（代码常量 Preset 拷贝），改 B 零波及 A；源仓仅 1 套 L1 Git Hook，开工快照各自写入 writer_bindings 供 ~20ms Hook 直接判定；删文档治理容器绝不误卸同仓 Git Hook。
-- 正例 2（4328 切横向边 & 4330 零缓存 SSE）：issue-observer 与 communication 共用 @xieshu-v2/daemon-client，横向依赖清零；在线 CLI/工单经 4330 回环 API 写入事件并即时广播 SSE，4330 内存零可变业务缓存杜绝漂移。
-- 正例 3（新增门禁零改 Workflow & 消 3.5s 双脑）：在 ManagedPrDeliveryWorkflow 挂入自定义 GateProvider(pre-merge) 跑通 wait→reject→pass 闭环，零改 Workflow；状态跃迁主动以 role=controller 推标准 BusEvent 给 4330，新容器无需 3.5s 轮询循环。
-- 正例 4（多端分级安全 + 乐观锁先到先得）：飞书（上限 L1-collaborate）与 4328 并发批准调查决定，按 (decisionId, expectedVersion, operationKey) 先到先得、后到得 already-resolved；飞书越权请求 PR 合并直接返回 HTTP 403。
-- 正例 5（零框架离线 16 场景）：未启动 4328/4330 时运行 npm run experiment，直接裸调纯 ESM 工厂并显式注入 Mock 资源，零 Cordis 负担，16 场景与 78 事件重放全绿。
-- 反例 1（Fail-Closed 防 TOCTOU）：删 L1 共享资源先在同步事务置 draining 立即拦新开工；异步查 Temporal 不可达或存在活跃占用时 Fail-Closed 返回 409 拒绝物理删除。
-- 反例 2（静态与并发红线拦截）：withTx 传入 async 回调直接抛错；C3 插件横向互引、4328 直开写 SQLite 或 @xieshu-v2/contracts 导入 @temporalio/workflow 均被 npm run check:architecture 拦截报错。
+- 正例 1（同 Issue 双业务零撞线程 + 护栏 Floor）：同一 Issue 同时开受管交付实例与只读验收实例，经 (project_id, container_id, instance_id) 各自独立线程；只读验收持独立只读 workspace 身份且绝不获 writer 能力；受管交付容器只能收紧平台/项目护栏下界，不可关掉强制底线。
+- 正例 2（CLI 直写 + change_seq 游标 SSE 零双路径）：可信本地 CLI 与 4330 调同一短同步事务写库并记单调 change_seq；4330 内存零可变缓存按游标推 SSE，断连凭 Last-Event-ID 补读或取同快照水位再续，彻底消除在线/离线双路径切换与缓存漂移。
+- 正例 3（只读与副作用门禁分离防重复派审）：新交付核钉住有序门禁清单，先只读 evaluate/watch 敏感路径与主线漂移，独立审查显式走 ensure-intent→dispatch-once→reconcile(originalKey)；若后续步骤失败重试绝不重复派审，读取失败返回显式核对态而非误拒或误放。
+- 正例 4（去 3.5s 轮询且守原 Run 裁决权）：新交付核状态跃迁先写控制端本地持久事件再推进游标（4330 宕机不阻塞不丢事件）；主会话回执经 4330 持久命令 + 稳定 Update ID 回送原 Workflow，由原 Run 核验原会话、claim key 与实际结果事件序号后结案。
+- 正例 5（独立低权 IM 进程 + channel_outbox）：飞书连接器跑在独立低权进程，验签+防重放+(source,tenant,externalMsgId)去重后以受限身份入站；卡片推送走独立 channel_outbox，两端并发审批按目标版本与载荷摘要一次生效、同键异载荷报 409、跨租户与越权合并直接 403。
+- 反例 1（4328 断连绝不自动降级 spawn）：已切 4330 HTTP 的写操作遇超时或 4330 停机，返回带操作键的待核/503，绝不静默回退到 spawn bin/project.mjs（防双写）；同进程 Cordis 加载第三方连接器与运行时从受管项目路径加载插件代码一律禁止。
+- 反例 2（删资源 Fail-Closed 与只读 WAL 禁踩坑）：删容器/资源置 draining 后若 Temporal 失联则保持 draining 绝不物理删；源仓 writer-claims.sqlite 不切 WAL，活库绝不使用 immutable=1 或手造空 shm，Hook 延迟按冷热与锁竞争实测 p50/p95/p99。
 
 ## 澄清条目
 ### D1 · 已确认
-以 10 个独立对象生命周期（容器对象复用、候选产物换代）作为业务建模主视角。
+以 10 个独立对象生命周期（容器复用、候选换代）作为业务建模主视角，保留 L0–L4 五层业务架构作为主视图，叠加 OS 进程信任边界与 C0–C4 默认拒绝静态门禁。
 类型：product
 影响调查边界：是
 
 ### D2 · 已确认
-薄内核与 Autoloop 事件协作总线职责清晰分离，离线 CLI 与 16 场景试验不依赖 4328/4330。
+薄内核与 Autoloop 事件协作总线职责清晰分离；停 4328 时真实 task 与 16 场景 experiment 仍独立可运行，生产唤醒缺 4330 沿原键 deferred。
 类型：product
 影响调查边界：是
 
 ### D3 · 已确认
-4328 保持纯无状态 UI/BFF 壳层（严禁直开写 SQLite）；抽 C2 共享库 @xieshu-v2/daemon-client 切断 issue-observer→communication 横向边，写/控统一经 4330 HTTP/SSE（退役 project-console spawn），experiment-records / ci-panorama 保留无状态只读观测器。
+4328 保留 14 既有前端包；拆 createControlPage（页面壳归 workbench-shell 服务端，能力客户端归 C2 daemon-client，切断 issue-observer/src/index.mjs:2 对 communication 的横向依赖，浏览器产物零凭据）；多端共用写控稳态切 4330（超时/停机返待核/503，禁自动回退 spawn），高权安装/冒烟由原受限执行器办理，4328 不持管理员通配凭据；experiment-records/ci-panorama 保留原只读取数。
 类型：product
 影响调查边界：是
 
 ### D4 · 已确认
-L2 业务容器私有持有策略配置（直接存于单表 business_containers.policy_json 同表同 revision），只读 Preset 由代码常量导出一次性拷贝，零跨容器误伤与零冗余分表。
+建立 Project（稳定 project_id）→ Container（项目内 0..N 命名配置）→ Instance（0..N 业务实例，创建时钉住定义/配置/护栏/资源绑定摘要）三层复合外键 RESTRICT 身份模型；Issue/PR 仅为外部关联，彻底解决 communication.mjs:65 同 Issue 多业务撞线程与跨仓独立任务撞键；活动实例至多 1 业务写者与 1 主会话绑定。
 类型：product
 影响调查边界：是
 
 ### D5 · 已确认
-L1 五类物理资源做成全局共享资源池；护栏显式拆为 L1 物理安装面（仓级 1 套 Git Hook / 用户级 1 套 Agent Hook，按引用计数装卸）与 L2 策略面（开工快照进源仓 writer_bindings 供 ~20ms Hook 直读）。
+护栏拆 L1 物理安装面（按 git common dir 与用户/agent/宿主配置记需求者集合与指纹，安全卸载保全用户原钩）与三类角色策略：交付/切片/治理走 writer_bindings，只读验收登记独立只读 workspace 身份且零 writer 能力（无 claim 不等于允许写，OS/执行器控文件写，Git Hook 只挡 Git），澄清树单列限定主题路径角色；强制护栏实行平台/项目下界合并（Floor：拒绝取并、允许取交，只紧不松），已识别受管但策略缺失/损坏拒危险写。
 类型：product
 影响调查边界：是
 
 ### D6 · 已确认
-受管项目 1:N 拥有多个具名业务容器（现行 A–Q 研发交付收编为受管代码交付容器，并列只读验收/双切片/文档治理）。
+共享资源（Git/Orca/Temporal/GitHub/DB）在平台存外部引用与 resource_bindings 行，物理写租约仍以源仓 writer-claims.sqlite 为跨容器排他权威；删容器/资源走 active→draining（封新准入与迟到预留）→事务外查 Temporal/未明操作/claims/待发→短事务同代际复核→tombstone/归档（断连保持 draining，不回收共享底层资源）。
 类型：product
 影响调查边界：是
 
 ### D7 · 已确认
-跨业务容器自动编排本期暂缓，仅在 L3 事件总线预留含 containerId + subjectId + 产物回执的标准终态 BusEvent。
+跨业务容器自动编排本期暂缓，仅允许显式引用其他实例证据并在 L3 预留标准终态 BusEvent。
 类型：product
 影响调查边界：是
 
 ### D8 · 已确认
-（Q4 定案）放弃通用 DAG 解释器；单 PR 保留强一致写-核对引擎核（ManagedPrDeliveryWorkflow）+ 统一 GateProvider（合并护栏与按 SHA 卡点，按 timing 分段对齐 gate-diagnostics），老 autoSinglePr 冻结重放至排空。
+（Q4 定案）放弃通用 DAG 解释器，拒绝把所有门禁包成单个可重试大 Activity；新版交付核保留单写者与 5 处写-核对状态机，输入钉住有序门禁清单 (timing, id, implementationVersion, paramsDigest)，严格分离只读 evaluate/watch 与带副作用 ensure-intent→dispatch-once→reconcile(originalKey)，证据未知/回执不明显式归核对态绝不误拒或误放；老 autoSinglePr 冻结重放。
 类型：product
 影响调查边界：是
 
 ### D9 · 已确认
-删 L1 资源与 L2 容器统一走两阶段 active→draining→Fail-Closed 零在途核验→tombstone；StoreKernel 禁 transactionAsync + 开启 WAL；显式守护控制树 registry.sqlite 与源仓 writer-claims.sqlite 跨库边界；全仓仅新增 3 张核心表（resource_instances / business_containers / lifecycle_tombstones）。
+SQLite 复合 FK RESTRICT + UNIQUE 守硬底座（projects/containers/instances/resource_bindings/threads/events/幂等回执与载荷摘要），策略内容/冻结快照用版本化 JSON+摘要；立即修 project-injection.mjs:329（预留与外部注入分离）与 issue-approval.mjs:31,79（原会话定稿同事务）；源仓 writer-claims.sqlite 保留 rollback 模式（规避 SQLite 3.22+ 只读 WAL sidecar 约束），registry.sqlite 缩短事务并实测只读权限与锁竞争矩阵后再按库决定 WAL。
 类型：product
 影响调查边界：是
 
 ### D10 · 已确认
-（Q1 定案）后端新拆零依赖 @xieshu-v2/contracts（不含 Workflow）+ kernel + runtime；独立保留 src/engine/、既有 14 个稳定前端 packages/* 与 ~20ms Hook 轻脚本；核心零框架纯 ESM 工厂供 CLI/16 场景裸调。
+（Q1 定案）4330 永远保持零框架纯 ESM（彻底放弃给 4330 套 Cordis），DSH bundle 边界严格收口在 4328 工作台 UI/只读记录/诊断/操作员入口；后端先按 platform/{contracts,application,sqlite}、business/{single-pr,acceptance,slices,governance}、adapters/{temporal,orca,github,channels} 目录组织，确需独立发布或宿主装配再升 workspace 包；规则、Hook、Git 锁、Temporal 沙箱与发件器保持原生生命周期。
 类型：product
 影响调查边界：是
 
 ### D11 · 已确认
-（Q2 定案）外部渠道实施动作风险分级白名单 + 外部用户签名映射，已授权多端按 (decisionId, expectedVersion, operationKey) 乐观锁先到先得幂等收敛，淘汰二元 workbench-control 互斥开关。
+（Q2 定案）第三方外部 IM/Webhook 必须运行在独立低权接入进程（验签时窗、防重放、source/tenant/externalMsgId inbox 去重、主体映射与服务器绑定目标），默认只读/留言，高危审批须显式授权并绑定精确目标（合并始终匹配 repo+PR+完整 SHA）；多端并发审批按目标卡版本与 (operationKey, payloadDigest) 一次生效，同键异载荷报 409。
 类型：product
 影响调查边界：是
 
 ### D12 · 已确认
-4330 内存零可变业务缓存（WAL 为唯一真相），在线 CLI/工单写操作经 4330 回环 API 落盘并实时广播 SSE；新交付核状态跃迁主动以 role=controller 推标准 BusEvent 给 4330，新容器不再复制 3.5s 轮询的 issue-continuation.ts。
+取消 CLI 在线/离线双路径切换：可信本地 CLI 与控制进程执行同一短同步事务用例直写固定登记库，同事务写可回读事件（单线程 sequence + 跨线程单调 change_seq）；4330 内存零可变业务缓存，按 change_seq 游标短查提供 Last-Event-ID SSE 补读（越保留期给同读快照水位再续）；远端与 4328 固定走 API，Orca 发件独占 4330。
 类型：product
 影响调查边界：是
 
 ### D13 · 已确认
-保留 L0–L4 五层架构作为主业务视图并叠加 3 物理进程面与 C0–C4 静态门禁；内部抽象收敛为 2 内核原语 + 4 组正交 SPI；4330 延迟套 Cordis（切片 01–06 用 ~100 行纯 ESM PluginHost，切片 07 接第三方 DSH bundle 时再外挂 30 行 Cordis 壳）。
+新容器淘汰每 Run 3.5s 常态轮询，同时保留原 Workflow Run 对影响交付进度的待办与 claim/finish 的终局裁决（核验原会话、claim key 与实际结果事件序号）；Workflow 跃迁生成稳定 (stream, epoch, sequence) 先落控制端本地持久事件再推进游标（4330 宕机不阻塞不丢事件），claim/finish 经 4330 持久命令 + 稳定 Update ID 回送原 Run；CI/Orca 邮件等无推送源单一按来源采集器负责，新旧引擎按版本互斥。
 类型：product
 影响调查边界：是
 
-### Q3 · 未决
-面向人类多端（Web SSE / 飞书卡片）的出站推送，是复用 #203 wake_outbox 的通道类型字段，还是单设独立 channel_outbox 表以免与 Agent 唤醒 SLA（claim-overdue）耦合？（建议：单设 channel_outbox 隔离人类推送与 Agent 唤醒 SLA）
+### Q3 · 已确认
+（Q3 已定案）4328 Web SSE 走授权事件 change_seq 游标拉取与 Last-Event-ID 重连，无需每浏览器持久 outbox；真正需后台送达的飞书等人类卡片单建 channel_outbox（与业务事件同事务，唯一键含渠道/租户/目标/事件/呈现版本，保存供应商消息键并沿原键核对，严格区分已送达≠已读≠已认领≠批准）；#203 wake_outbox 专管 Orca 主会话唤醒语义。
+类型：product
+影响调查边界：是
+
+### D15 · 已确认
+在 .dependency-cruiser.cjs 落盘 C0–C4 默认拒绝门禁（业务禁跨业务深导入、契约与纯规则禁 IO/DSH/Temporal、Workflow 仅到确定性模块、Hook 传递闭包仅限审过本地依赖、UI 仅到只读投影或能力客户端且浏览器产物零凭据、运行时禁从受管项目路径加载插件代码）。
+类型：product
+影响调查边界：是
+
+### D16 · 已确认
+基于 4449faf（#203 已合入）整合成 6 张独立可验收、零历史重放破坏的实施切片：01 前端解耦+C0-C4+运行基线 → 02 三层身份+FK RESTRICT+draining 栅栏 → 03 修两处本地事务+统一命令/幂等回执/change_seq SSE → 04 只读验收验证第二业务+Floor/安装面+实测按库决 WAL → 05 新交付核跃迁发布+去 3.5s 轮询+只读/副作用门禁分离 → 06（按需）独立低权 IM 连接器与 channel_outbox。
 类型：product
 影响调查边界：是
 
 ## 调查简报草稿
-- 目标：在主线基准上独立只读核查切片 01–04 实施前的代码实态与迁移接缝：确认 WAL 模式下全部短命只读 Hook 兼容与 transactionAsync 清除清单、4328 现有 14 包对 communication 与子进程 CLI 的完整依赖图、硬编码特判位置及 issue-continuation.ts 双脑接缝，确保 7 张实施切片的工单范围与验收条件零盲区。
+- 目标：在 4449faf 隔离基线上建立运行与性能基线，并核实切片 1–4 实施前的代码真相与测试覆盖：固化旧历史重放与离线 16 场景、实测 Hook 冷热与锁竞争 p50/p95/p99 延迟、验证 WAL 只读权限矩阵、以及核对 4328 现有 14 包与 bin/project.mjs 的精确调用面。
 - 执行方式为只读。
 - 权限：严格只读目标工作树源码、测试文件、夹具与文档（不修改文件、不运行构建或写操作、不访问外部网络）
 - 待查问题：
-- 全仓 SQLite 只读 Hook（stop-guard-hook 100ms / pretool-guard-hook 200ms / git-hook-check / clarification-hook）在开启 WAL 后的只读权限与 -shm/-wal 行为，以及 project-store.mjs 中全部 transactionAsync 调用点的精确同步重构清单是什么？
-- packages/ 现有 14 个前端包中，issue-observer 依赖 communication 的全部导入符号，以及 project-console / gate-diagnostics / precommit-workbench 调用 bin/project.mjs 子进程的全部命令与输入输出契约是什么？
-- flow-plugins.mjs、project-injection.mjs、communication.mjs、main-agent-drive.mjs 中按具体插件 ID 或具体业务类型硬编码分支的完整清单与零破坏迁移边界是什么？
-- src/engine/auto-workflow.ts（26 处 patched）与 issue-continuation.ts（3.5s 轮询）在存量重放夹具、#203 统一唤醒网关与未来 ManagedPrDeliveryWorkflow 主动推 BusEvent 之间的精确隔离边界是什么？
+- 4449faf 上 78 事件、旧轮询、模糊反馈、旧 intake/continuation 重放夹具与 #203 两份 pre-gateway 历史的完整覆盖清单及缺口是什么？
+- packages/issue-observer 与 packages/communication 共享 createControlPage 的精确拆分边界（workbench-shell 服务端壳 vs C2 daemon-client），以及 project-console / gate-diagnostics / precommit-workbench 调用 bin/project.mjs 的完整用例清单是什么？
+- src/domain/project.mjs、src/domain/communication.mjs:65、src/control/project-injection.mjs:329、src/control/issue-approval.mjs:31,79 及 flow-plugins.mjs 中硬耦合单 PR 字段或长事务的精确影响面与兼容别名边界是什么？
+- stop-guard-hook（100ms）、pretool-guard-hook（200ms）、git-hook-check（10s）与 clarification-hook 打开 SQLite 的只读目录权限、真实 UID、冷热路径与锁竞争实测方案应如何设计？
 
 ## 记录方式
 逐条记录（可切换为整轮汇总）
