@@ -283,7 +283,7 @@ npm run --silent project -- injection apply owner/repo
 
 `status` 回读远端接入与 CI、项目配置和开关、项目级 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
 
-已配置的会话 Hook 另有 `configurationStatus` 和 `runtimeStatus`。Codex 仓级和用户级分别核对信任。仓级条目也核对工作区信任。登记路径为链接工作树时，按 Codex 实际加载的主检出 Hook 定义核对，并通过 `runtimePath` 给出授权来源。Claude Code 和 Antigravity 的会话 Hook 配置通过时显示运行时待核实。这些只读结果随状态、预览和执行回读展示。
+已配置的会话 Hook 另有 `configurationStatus` 和 `runtimeStatus`。Codex 仓级和用户级分别核对信任。仓级条目也核对工作区信任。登记路径为链接工作树时，按 Codex 实际加载的主检出 Hook 定义核对，并通过 `runtimePath` 给出授权来源。Claude Code 和 Antigravity 的会话 Hook 配置通过时显示运行时待核实。这些只读结果随状态、预览和执行回读展示。修复会替换或移动 Codex 已停用的处理器时，预览标记跳过，执行前再次检查。
 
 默认安装启用澄清、项目级 Git 钩子、Stop 和工具执行前护栏四项仓级开关，在源仓 Git 公共目录安装项目级 Git 钩子，并补齐用户级入口。工具执行前护栏只对带活跃任务绑定的受管工作树生效，命中 R1–R4 时拒绝，命令嵌套过深、无法在执行前完成判定时也拒绝，其余调用静默透传。项目级钩子每个项目一套 `pre-commit` 与 `pre-push`，只拦带任务绑定的受管任务树。历史仓级 Hook 可继续使用，缺失时由用户级 Hook 接管。注入保留 Git 跟踪的配置、外部 `core.hooksPath` 和用户自定义 Hook；源仓已有外部 hook 或外部 `core.hooksPath` 时不安装项目级钩子，并在清单里说明原因。同名文件或软链发生冲突时，可从清单定位。
 

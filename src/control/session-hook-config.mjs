@@ -141,6 +141,30 @@ function repositoryCodexCommandMatcher({definition, controlRoot, portable, runti
   };
 }
 
+function codexTrustRecords(entries, filename, trustConfig) {
+  return entries.positions.map(position => ({
+    groupIndex: position.groupIndex, handlerIndex: position.handlerIndex,
+    status: codexHookTrust(trustConfig, {filename, event: entries.event, ...position}),
+  }));
+}
+
+function effectiveCodexTrust(entries, records) {
+  if (!records.length) return 'unknown';
+  if (entries.disabled || entries.positions.every(({handler}, index) =>
+    handler.enabled === false || records[index].status === 'disabled')) return 'disabled';
+  return records.length === 1 ? records[0].status : 'unknown';
+}
+
+function changesDisabledCodexPosition(entries, next, filename, trustConfig) {
+  if (!trustConfig) return false;
+  const groups = next[entries.key]?.[entries.event] ?? [];
+  return entries.groups.some((group, groupIndex) => Array.isArray(group?.hooks) &&
+    group.hooks.some((handler, handlerIndex) => {
+      if (groups[groupIndex]?.hooks?.[handlerIndex] === handler) return false;
+      return codexHookTrust(trustConfig, {filename, event: entries.event, group, handler, groupIndex, handlerIndex}) === 'disabled';
+    }));
+}
+
 function repositoryCodexTrust(target, entries, matchesCommand, options) {
   const {definition, trustConfig} = options;
   let filename;
@@ -149,13 +173,10 @@ function repositoryCodexTrust(target, entries, matchesCommand, options) {
     if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
     filename = path.join(root, repoConfigPaths.codex);
     const loaded = root === target && entries ? entries : hookEntries(readConfig(root, filename).config, 'codex', definition);
-    const handlerDisabled = loaded.managed.length === 1 && loaded.managed[0].enabled === false;
-    if (loaded.managed.length && (loaded.disabled || handlerDisabled)) {
+    const status = effectiveCodexTrust(loaded, codexTrustRecords(loaded, filename, trustConfig));
+    if (status === 'disabled') {
       return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
     }
-    const status = loaded.positions.length === 1
-      ? codexHookTrust(trustConfig, {filename, event: definition.event, ...loaded.positions[0]}) : 'unknown';
-    if (status === 'disabled') return {filename, status};
     if (!matchesHookDefinition(loaded, matchesCommand, options)) {
       return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
     }
@@ -200,10 +221,8 @@ function readAgent(action, target, agent, options) {
     const current = readConfig(configRoot, configPath);
     entries = hookEntries(current.config, agent, definition);
     if (user && agent === 'codex' && trustConfig !== undefined) {
-      row.trust = entries.positions.map(position => ({
-        groupIndex: position.groupIndex, handlerIndex: position.handlerIndex,
-        status: codexHookTrust(trustConfig, {filename: configPath, event, ...position}),
-      }));
+      row.trust = codexTrustRecords(entries, configPath, trustConfig);
+      if (row.trust.length) row.runtimeTrust = {status: effectiveCodexTrust(entries, row.trust)};
     }
     row.installed = entries.managed.length > 0;
     const handlerDisabled = row.installed && entries.managed[0].enabled === false;
@@ -229,8 +248,11 @@ function readAgent(action, target, agent, options) {
         Object.assign(row, row.installed
           ? { change: 'update', reason: '修复现有协枢 Hook' }
           : { change: 'install', reason: '安装缺失的协枢 Hook' });
-        return { row, current, configRoot, next: nextConfig(current.config, entries, definition,
-          { type: 'command', command, timeout: definition.timeout ?? 10 }) };
+        const next = nextConfig(current.config, entries, definition, {type: 'command', command, timeout: definition.timeout ?? 10});
+        if (agent === 'codex' && changesDisabledCodexPosition(entries, next, configPath, trustConfig)) {
+          row.positionBlocker = '此变更会替换或移动 Codex 已停用的处理器';
+        }
+        return { row, current, configRoot, next };
       }
     }
     return { row };
@@ -287,6 +309,7 @@ function sessionHooks(action, targetDir, {
       return [agent, {...row, change: 'none', status: launcher.status, reason: 'Hook 启动器不可用：' + launcher.reason}];
     }
     if (!apply || !operation.next) return [agent, row];
+    if (row.positionBlocker) return [agent, {...row, change: 'none'}];
     try {
       applyAgent(operation);
       return [agent, { ...readAgent('status', target, agent, options).row, change: row.change }];

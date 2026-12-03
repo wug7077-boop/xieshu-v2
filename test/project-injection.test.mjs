@@ -478,6 +478,17 @@ test('a deliberately disabled Codex handler remains disabled in a writable insta
     assert.equal(result.change, 'skip');
   }
 
+  for (const cwd of [f.main, f.target]) {
+    const file = path.join(cwd, '.codex/hooks.json');
+    const config = JSON.parse(await readFile(file, 'utf8'));
+    config.hooks.UserPromptSubmit.push(config.hooks.UserPromptSubmit[0]);
+    await writeFile(file, JSON.stringify(config));
+  }
+  const duplicates = item(await f.injection('plan'), 'clarification-hook-codex');
+  assert.equal(duplicates.configurationStatus, 'drifted');
+  assert.equal(duplicates.runtimeStatus, 'disabled');
+  assert.equal(duplicates.change, 'skip');
+
   await f.injection('apply', {user: true});
   const userFile = path.join(f.home, '.codex/hooks.json');
   const userConfig = JSON.parse(await readFile(userFile, 'utf8'));
@@ -518,9 +529,12 @@ test('a Codex positional disable remains visible after its command changes', asy
   }
   const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
   const approved = workspace + await codexPromptApproval(mainHooks);
-  await writeFile(config, approved);
+  const oldUserApproval = `[hooks.state."${userHooks}:${promptEventKey}:0:0"]\ntrusted_hash = "old"\n`;
+  await writeFile(config, approved + oldUserApproval);
   const before = await f.injection('plan');
   assert.equal(item(before, 'clarification-hook-codex').runtimeStatus, 'unknown');
+  assert.equal(item(before, 'user-clarification-hook-codex').configurationStatus, 'drifted');
+  assert.equal(item(before, 'user-clarification-hook-codex').runtimeStatus, 'modified');
 
   const disabled = approved + 'enabled = false\n' + `[hooks.state."${userHooks}:${promptEventKey}:0:0"]\nenabled = false\n`;
   await writeFile(config, disabled);
@@ -537,6 +551,36 @@ test('a Codex positional disable remains visible after its command changes', asy
   assert.equal(user.runtimeStatus, 'disabled');
   assert.equal(after.planId, before.planId);
   assert.equal(await readFile(config, 'utf8'), disabled);
+});
+
+test('injection preserves a disabled Codex position during a matcher migration', async t => {
+  const f = await fixture(t);
+  await f.injection('apply', {user: true});
+  const file = path.join(f.home, '.codex/hooks.json');
+  const trustFile = path.join(f.home, '.codex/config.toml');
+  const installed = JSON.parse(await readFile(file, 'utf8'));
+  const groups = installed.hooks.PreToolUse;
+  groups[0].matcher = 'OldMatcher';
+  groups.push({matcher: 'Bash', hooks: [{type: 'command', command: 'echo user-hook'}]});
+  const previous = JSON.stringify(installed);
+  await writeFile(file, previous);
+  const previousPlan = await f.injection('plan', {user: true});
+  assert.equal(item(previousPlan, 'user-pretool-hook-codex').change, 'update');
+
+  const disable = `[hooks.state."${file}:pre_tool_use:0:0"]\nenabled = false\n`;
+  await writeFile(trustFile, disable);
+  const nextPlan = await f.injection('plan', {user: true});
+  const row = item(nextPlan, 'user-pretool-hook-codex');
+  assert.equal(row.configurationStatus, 'drifted');
+  assert.equal(row.runtimeStatus, 'disabled');
+  assert.equal(row.change, 'skip');
+  assert.equal(nextPlan.planId, previousPlan.planId);
+
+  const applied = await f.injection('apply', {user: true, planId: previousPlan.planId});
+  assert.equal(applied.expired, undefined);
+  assert.ok(applied.results.every(result => result.id !== 'user-pretool-hook-codex'));
+  assert.equal(await readFile(file, 'utf8'), previous);
+  assert.equal(await readFile(trustFile, 'utf8'), disable);
 });
 
 test('用户级注入升级旧命令，切换发布与登记库只更新两个启动器', async t => {

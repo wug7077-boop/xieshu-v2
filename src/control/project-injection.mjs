@@ -126,16 +126,13 @@ function sessionHookHealth(agent, hook, user) {
     };
   }
 
-  const trust = user && hook.trust?.length === 1 ? hook.trust[0] : hook.runtimeTrust;
+  const trust = hook.runtimeTrust;
   const runtimeStatus = trust?.status ?? 'unknown';
   const health = {
     configurationStatus, runtimeStatus,
     ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
   };
-  if (configurationStatus !== 'pass') {
-    if (trust && (!user || runtimeStatus === 'disabled')) return health;
-    return;
-  }
+  if (configurationStatus !== 'pass') return trust ? health : undefined;
   const trustReason = trust?.reason ?? codexTrustDescription[runtimeStatus];
   return {
     ...health, status: codexTrustStatus[runtimeStatus],
@@ -197,13 +194,17 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
           }
         }
         const change = hook.change === 'none' || reason ? 'skip' : hook.change;
-        const apply = change === 'skip' ? undefined : async () => {
-          const result = await type.apply(mode, directory, {...options, agents: [agent], event: hook.event});
-          return (type === communicationHooks ? result[0] : result).agents[agent];
+        const positionBlocker = change === 'skip' ? undefined : hook.positionBlocker;
+        const apply = change === 'skip' || positionBlocker ? undefined : async () => {
+          const trustConfig = agent === 'codex' ? readCodexHookTrust(codexTrust.path) : options.trustConfig;
+          const result = await type.apply(mode, directory, {...options, trustConfig, agents: [agent], event: hook.event});
+          const after = (type === communicationHooks ? result[0] : result).agents[agent];
+          if (after.positionBlocker) throw new Error(after.positionBlocker);
+          return after;
         };
         results.push({
           ...planned(item, change, reason ?? hook.reason, apply),
-          health: sessionHookHealth(agent, hook, user),
+          positionBlocker, health: sessionHookHealth(agent, hook, user),
         });
       }
     }
@@ -340,7 +341,10 @@ function present(plan, action, uninstall) {
     ...(plan.repository && {repository: plan.repository}),
     sharedDependencies: {count: plan.references.length, projects: plan.references},
     ...((action !== 'status') && {intent: uninstall ? 'uninstall' : 'install', blockers: plan.blockers}),
-    items: plan.items.map(step => ({...(action === 'status' ? step.item : presentStep(step)), ...step.health})),
+    items: plan.items.map(step => ({
+      ...(action === 'status' ? step.item : presentStep(step)), ...step.health,
+      ...(action !== 'status' && step.positionBlocker && {change: 'skip', skipReason: step.positionBlocker}),
+    })),
   };
   if (action !== 'status') {
     // Hash local changes independently of read-only health observations.
