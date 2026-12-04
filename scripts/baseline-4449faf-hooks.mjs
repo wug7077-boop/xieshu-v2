@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 
 const repository = 'example/hook-baseline';
@@ -30,8 +30,9 @@ async function prepareFixture(scratch, product) {
   await writeFile(path.join(tree, stagedFile), 'staged change outside the allowed scope\n');
   git(tree, 'add', '--', stagedFile);
 
-  const { openProjectStore } = await import(path.join(product, 'src/control/project-store.mjs'));
-  const { setFlowPluginEnabled } = await import(path.join(product, 'src/control/flow-plugins.mjs'));
+  const moduleUrl = relative => pathToFileURL(path.join(product, relative)).href;
+  const { openProjectStore } = await import(moduleUrl('src/control/project-store.mjs'));
+  const { setFlowPluginEnabled } = await import(moduleUrl('src/control/flow-plugins.mjs'));
   const store = openProjectStore(registry);
   try {
     store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
@@ -44,8 +45,8 @@ async function prepareFixture(scratch, product) {
   await setFlowPluginEnabled('agent-stop-guard', true, { filename: registry, repository });
   await setFlowPluginEnabled('requirement-clarification', true, { filename: registry, repository });
 
-  const { openWriterClaims } = await import(path.join(product, 'src/agents/writer-claims.mjs'));
-  const { bindWorktreeScope } = await import(path.join(product, 'src/domain/path-policy.mjs'));
+  const { openWriterClaims } = await import(moduleUrl('src/agents/writer-claims.mjs'));
+  const { bindWorktreeScope } = await import(moduleUrl('src/domain/path-policy.mjs'));
   const claims = await openWriterClaims(main);
   try {
     const claim = {
@@ -84,7 +85,7 @@ async function hotGit(url, tree, sample) {
   let stderr = '';
   try {
     process.chdir(tree);
-    process.argv = [process.execPath, url.pathname, 'pre-commit'];
+    process.argv = [process.execPath, fileURLToPath(url), 'pre-commit'];
     process.exitCode = undefined;
     process.stderr.write = chunk => { stderr += chunk.toString(); return true; };
     await import(url.href + '?sample=' + sample);
@@ -98,7 +99,7 @@ async function hotGit(url, tree, sample) {
 }
 
 async function prepareHooks(fixture, product) {
-  const load = name => import(path.join(product, 'src/control', name + '.mjs'));
+  const load = name => import(pathToFileURL(path.join(product, 'src/control', name + '.mjs')).href);
   const { runStopGuardHook } = await load('stop-guard-hook');
   const { pretoolHookOutput } = await load('pretool-guard-hook');
   const { runClarificationHook } = await load('clarification-hook');
@@ -166,9 +167,9 @@ async function measure(n, invoke) {
 }
 
 async function timed(invoke) {
-  const start = performance.now();
+  const startedAt = performance.now();
   const outcome = await invoke();
-  return { ms: performance.now() - start, outcome };
+  return { startedAt, ms: performance.now() - startedAt, outcome };
 }
 
 function withDatabase(filename, action) {
@@ -194,14 +195,36 @@ function updateLockTable(db) {
 async function contested(worker, filename, lock, invoke) {
   const ready = once(worker, 'message');
   worker.postMessage({ filename, lock });
-  const [message] = await ready;
-  assert.equal(message, 'locked');
+  const [locked] = await ready;
+  assert.equal(locked.state, 'locked');
   const released = once(worker, 'message');
   const [measurement, release] = await Promise.allSettled([timed(invoke), released]);
   if (measurement.status === 'rejected') throw measurement.reason;
   if (release.status === 'rejected') throw release.reason;
-  assert.equal(release.value[0], 'committed');
-  return measurement.value;
+  const [committed] = release.value;
+  assert.equal(committed.state, 'committed');
+  const { startedAt } = measurement.value;
+  return {
+    ...measurement.value,
+    overlapped: locked.lockedAt <= startedAt && startedAt < committed.releasingAt,
+  };
+}
+
+async function measureContention(samples, invoke) {
+  let overlapped = 0;
+  let missedOverlap = 0;
+  const summary = await measure(samples, async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const result = await invoke();
+      if (result.overlapped) {
+        overlapped++;
+        return result;
+      }
+      missedOverlap++;
+    }
+    throw new Error('contention overlap retries exhausted after 5 consecutive missed windows');
+  });
+  return { ...summary, overlapped, missedOverlap };
 }
 
 export async function measureHooks({ scratch, product, samples }) {
@@ -229,9 +252,9 @@ export async function measureHooks({ scratch, product, samples }) {
       for (const lock of ['IMMEDIATE', 'EXCLUSIVE']) {
         const observers = {};
         for (const hook of hooks) {
-          observers[hook.name] = await measure(samples, () => contested(worker, filename, lock, () => hook.hot(++sequence)));
+          observers[hook.name] = await measureContention(samples, () => contested(worker, filename, lock, () => hook.hot(++sequence)));
         }
-        observers['second-writer'] = await measure(samples, () => contested(worker, filename, lock, () => {
+        observers['second-writer'] = await measureContention(samples, () => contested(worker, filename, lock, () => {
           withDatabase(filename, db => {
             db.exec('BEGIN IMMEDIATE');
             updateLockTable(db);
@@ -256,10 +279,11 @@ if (!isMainThread) {
     try {
       db.exec('BEGIN ' + lock);
       updateLockTable(db);
-      parentPort.postMessage('locked');
+      parentPort.postMessage({ state: 'locked', lockedAt: performance.now() });
       await setTimeout(lockHoldMs);
+      const releasingAt = performance.now();
       db.exec('COMMIT');
-      parentPort.postMessage('committed');
+      parentPort.postMessage({ state: 'committed', releasingAt });
     } finally {
       db.close();
     }
