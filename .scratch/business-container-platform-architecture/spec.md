@@ -104,14 +104,14 @@ SQLite 复合 FK RESTRICT + UNIQUE 守硬底座（projects/containers/instances/
 影响调查边界：是
 
 ## 调查简报草稿
-- 目标：在 4449faf 隔离基线上建立运行与性能基线，并核实切片 1–4 实施前的代码真相与测试覆盖：固化旧历史重放与离线 16 场景、实测 Hook 冷热与锁竞争 p50/p95/p99 延迟、验证 WAL 只读权限矩阵、以及核对 4328 现有 14 包与 bin/project.mjs 的精确调用面。
-- 执行方式为只读。
-- 权限：严格只读目标工作树源码、测试文件、夹具与文档（不修改文件、不运行构建或写操作、不访问外部网络）
+- 目标：在 4449faf 隔离验证工作树与 /tmp 临时目录上执行实跑基线取证：获取全量门禁/单测/集成/16 场景基准结果、实测四类 Hook 的冷热路径及 4 类写锁竞争 p50/p95/p99 延迟、实测非 root 真实 UID/只读目录 WAL 权限矩阵，并汇总暴露出的存量缺陷与实测基线数据。
+- 执行方式为宿主权限实跑。使用 Worker 在当前宿主上的现有权限，可能读写工作树及共享状态、读取宿主凭据、访问本机或外部服务。按本次批准的范围执行。
+- 权限：仅在隔离验证工作树（wt2:local:54311307-062d-43fa-b202-efc11dc5f0a5）与 /tmp 临时目录内执行 npm ci --ignore-scripts、npm run check:architecture、npm test、npm run test:integration、npm run experiment 及临时 Node/SQLite 基准脚本；严禁修改已跟踪源码、严禁提交或推送、严禁写入或污染本机用户真实 ~/.local/state/xieshu 登记库或真实配置；仅使用本机已缓存的 git common dir Temporal CLI 与离线夹具，严禁访问 GitHub 远端、严禁向生产 4328/4330/Orca 产生外部写入
 - 待查问题：
-- 4449faf 上 78 事件、旧轮询、模糊反馈、旧 intake/continuation 重放夹具与 #203 两份 pre-gateway 历史的完整覆盖清单及缺口是什么？
-- packages/issue-observer 与 packages/communication 共享 createControlPage 的精确拆分边界（workbench-shell 服务端壳 vs C2 daemon-client），以及 project-console / gate-diagnostics / precommit-workbench 调用 bin/project.mjs 的完整用例清单是什么？
-- src/domain/project.mjs、src/domain/communication.mjs:65、src/control/project-injection.mjs:329、src/control/issue-approval.mjs:31,79 及 flow-plugins.mjs 中硬耦合单 PR 字段或长事务的精确影响面与兼容别名边界是什么？
-- stop-guard-hook（100ms）、pretool-guard-hook（200ms）、git-hook-check（10s）与 clarification-hook 打开 SQLite 的只读目录权限、真实 UID、冷热路径与锁竞争实测方案应如何设计？
+- 4449faf 基线上实跑 npm run check:architecture、npm test、npm run test:integration、npm run experiment（16 场景）及停 4328 独立验证路径的精确通过状态、耗时与已暴露的存量失败/告警是什么？
+- 在隔离临时库与真实 Node v24.19.0 / SQLite 3.53.3 环境下，stop-guard-hook、pretool-guard-hook、git-hook-check 与 clarification-hook 的冷启动/热路径（N>=100）及 4 类写锁竞争场景的实测 p50/p95/p99 延迟各是多少？
+- 在非 root 真实 UID 下，SQLite 3.53.3 对 rollback vs WAL 在 0500/0555 只读目录、首次打开、末连接退出清理 sidecar、有无活跃 RW 连接与崩溃恢复矩阵上的实测结果是什么？（分别评估 registry.sqlite 与源仓 writer-claims.sqlite）
+- 结合实测数据，微步 1.1（重放安全网）与微步 3.1/4.1/4.2（长事务、Hook 胖闭包与 WAL 决策）中哪些存量缺陷应优先前置修复或调整验收阈值？
 
 ## 记录方式
 逐条记录（可切换为整轮汇总）
