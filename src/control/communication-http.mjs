@@ -133,7 +133,7 @@ export function createCommunicationServer(service, { delegations, continuation, 
         onlyQuery(query, ['repository', 'issue', 'task', 'projectId', 'containerId', 'instanceId']);
         if (query.issue !== undefined) query.issue = integerQuery(query, 'issue', {min: 1});
         authorizeTarget(query);
-        const subject = service.resolveSubject(query);
+        const subject = service.resolveSubject(grant.role === 'agent' ? {...query, session: grant.session} : query);
         authorizeSubject(subject);
         return send(200, {threadId: subject.threadId});
       }

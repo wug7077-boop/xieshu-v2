@@ -34,6 +34,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   const expectedDigest = projectDigest(profile);
   function whileAdmitted(action) {
     const result = store.transaction(() => {
+      store.assertProjectTaskAdmissible(repository, operation);
       const blocked = store.uninstallAdmissionBlocker(repository);
       return blocked ? {blocked} : action();
     });

@@ -131,10 +131,13 @@ export function communicationService(store, { now = () => new Date().toISOString
       }
       return subject;
     }
-    if (!subject.task || store.communicationThread(subject.threadId)) return subject;
+    if (!subject.task) return subject;
     const legacy = store.communicationThread(subject.task);
     if (legacy?.repository === subject.repository && legacy.task === subject.task && legacy.issue === null) {
-      return {...subject, threadId: legacy.threadId};
+      const session = input.sessionId ?? input.session;
+      if ((session && normalizeSessionId(session) === legacy.sessionId) || !store.communicationThread(subject.threadId)) {
+        return {...subject, threadId: legacy.threadId};
+      }
     }
     return subject;
   }

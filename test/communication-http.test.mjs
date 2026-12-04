@@ -12,7 +12,7 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
-import { communicationError } from '../src/domain/communication.mjs';
+import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -486,7 +486,8 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
   const oldThread = {repository, threadId: 'release-1', task: 'release-1', issue: null,
     sessionId: oldSession, boundAt: '2026-11-01T00:00:00Z', readSequence: 0};
   store.putCommunicationThread(oldThread);
-  const server = await listenCommunication(communicationService(store), {port: 0});
+  const service = communicationService(store);
+  const server = await listenCommunication(service, {port: 0});
   t.after(() => server.close());
   const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: state, XIESHU_COMMUNICATION_API: server.url};
   const operator = grantAccess(store, {repository, role: 'operator', env, api: server.url});
@@ -499,15 +500,28 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
   const checks = await cli('bind', [...scoped, '--session', other]);
   assert.equal(main.threadId, issueTaskId(repository, 7));
   assert.notEqual(checks.threadId, main.threadId);
-  for (const [args, sessionId, text] of [[issue, session, 'delivery'], [scoped, other, 'acceptance'],
-    [['--task', 'release-1'], oldSession, 'legacy']]) {
+  for (const [args, sessionId, text] of [[issue, session, 'delivery'], [scoped, other, 'acceptance']]) {
     await cli('grant', [...args, '--role', 'agent', '--session', sessionId]);
     await cli('message', [...args, '--operation-key', 'start', '--text', text], sessionId);
     const view = await cli('show', args, sessionId);
     assert.deepEqual(view.events.map(event => event.message.text), [text]);
     assert.equal(view.thread.sessionId, sessionId);
-    if (sessionId === oldSession) assert.equal(view.thread.threadId, oldThread.threadId);
   }
+
+  const taskArgs = ['--task', oldThread.task];
+  await cli('grant', [...taskArgs, '--role', 'agent', '--session', oldSession]);
+  const hashed = communicationThreadId(repository, {task: oldThread.task});
+  store.putCommunicationThread({...oldThread, ...hashed, sessionId: '44444444-4444-4444-8444-444444444444'});
+  const question = service.message(oldThread.threadId, {operationKey: 'question', text: '请核对发布'},
+    {role: 'user', entry: 'workbench'});
+  const view = await cli('show', taskArgs, oldSession);
+  assert.equal(view.thread.threadId, oldThread.threadId);
+  assert.equal(view.events[0].message.text, '请核对发布');
+  const reply = await cli('message', [...taskArgs, '--operation-key', 'reply', '--reply-to', String(question.sequence),
+    '--text', '已核对'], oldSession);
+  assert.equal(reply.threadId, oldThread.threadId);
+  assert.equal(reply.message.replyTo, question.sequence);
+  assert.equal(store.communicationEvents(hashed.threadId).length, 0);
   await assert.rejects(cli('show', scoped, session), /未获该仓库、事项或操作授权/);
 });
 

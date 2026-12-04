@@ -186,7 +186,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
     const store = openProjectStore(await projectStorePath());
     try {
       const subject = Object.entries(target).some(([key, value]) => key !== 'repository' && value !== undefined)
-        ? communicationService(store).resolveSubject(target) : {};
+        ? communicationService(store).resolveSubject({...target, sessionId: values.role === 'agent' ? values.session : undefined}) : {};
       return grantAccess(store,{role:values.role,repository:repository.toLowerCase(),threadId:subject.threadId,
         issue:subject.issue ?? undefined,session:values.session,api:api ?? DEFAULT_COMMUNICATION_API,env});
     } finally { store.close(); }
