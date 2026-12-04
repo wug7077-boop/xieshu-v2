@@ -35,10 +35,8 @@ export async function projectStorePath({required = true} = {}) {
   }
 }
 
-export function openProjectStore(filename, {readOnly = false} = {}) {
-  if (!readOnly) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
-  const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
-  if (!readOnly) db.exec(`
+function createRegistrySchema(db) {
+  db.exec(`
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS operations(repository TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
@@ -88,6 +86,274 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS worktree_bindings(repository TEXT NOT NULL, identity TEXT NOT NULL, kind TEXT NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(repository,identity,kind,operation_key));
   `);
+}
+
+function createIdentitySchema(db) {
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS projects_project_id_uidx ON projects(project_id);
+    CREATE TABLE IF NOT EXISTS containers(
+      project_id TEXT NOT NULL, container_id TEXT NOT NULL, business_type TEXT NOT NULL, name TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','paused','draining','tombstone')),
+      generation INTEGER NOT NULL DEFAULT 1, config_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(project_id, container_id), UNIQUE(project_id, business_type, name),
+      FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE RESTRICT
+    );
+    CREATE TABLE IF NOT EXISTS instances(
+      project_id TEXT NOT NULL, container_id TEXT NOT NULL, instance_id TEXT NOT NULL, external_ref TEXT,
+      state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','draining','closed','tombstone')),
+      generation INTEGER NOT NULL DEFAULT 1, definition_version TEXT, pinned_config_digest TEXT,
+      legacy_workflow_id TEXT, legacy_thread_id TEXT, data TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(project_id, container_id, instance_id),
+      FOREIGN KEY(project_id, container_id) REFERENCES containers(project_id, container_id) ON DELETE RESTRICT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS instances_legacy_workflow_uidx
+      ON instances(legacy_workflow_id) WHERE legacy_workflow_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS instances_legacy_thread_uidx
+      ON instances(legacy_thread_id) WHERE legacy_thread_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS instances_external_ref_idx ON instances(project_id, external_ref);
+    CREATE TABLE IF NOT EXISTS resource_bindings(
+      binding_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+      resource_kind TEXT NOT NULL, resource_key TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active',
+      data TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      FOREIGN KEY(project_id, container_id, instance_id) REFERENCES instances(project_id, container_id, instance_id)
+        ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS resource_bindings_instance_idx ON resource_bindings(project_id, container_id, instance_id);
+    CREATE INDEX IF NOT EXISTS resource_bindings_resource_idx ON resource_bindings(resource_kind, resource_key);
+    CREATE TABLE IF NOT EXISTS lifecycle_tombstones(
+      tombstone_id TEXT PRIMARY KEY NOT NULL,
+      entity_kind TEXT NOT NULL CHECK(entity_kind IN ('project','container','instance','resource_binding')),
+      project_id TEXT NOT NULL, container_id TEXT, instance_id TEXT, generation INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','completed')),
+      data TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS lifecycle_tombstones_project_idx ON lifecycle_tombstones(project_id, status);
+  `);
+}
+
+function identityApi(db, atomic) {
+  const column = field => field === 'config' ? 'config_json' : field.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
+  const predicate = fields => fields.map(field => column(field) + '=?').join(' AND ');
+  function decode(row) {
+    if (!row) return null;
+    const record = {};
+    for (const [name, value] of Object.entries(row)) {
+      const field = name === 'config_json' ? 'config' : name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+      record[field] = field === 'data' || field === 'config' ? JSON.parse(value) : value;
+    }
+    return record;
+  }
+
+  // Table and field names come exclusively from the declarations below. Values always use bindings.
+  function records(table, keys, required, optional) {
+    const mutable = [...required, ...optional];
+    const keyColumns = keys.map(column).join(', ');
+    const select = fields => `SELECT * FROM ${table} WHERE ${predicate(fields)}`;
+    const one = (fields, ...values) => decode(db.prepare(select(fields)).get(...values));
+    return {
+      get: (...values) => one(keys, ...values),
+      one,
+      list: (fields, ...values) => db.prepare(`${select(fields)} ORDER BY ${keyColumns}`).all(...values).map(decode),
+      put: record => atomic(() => {
+        const now = Date.now();
+        const values = {...record, createdAt: record.createdAt ?? now, updatedAt: record.updatedAt ?? now};
+        // SQLite checks NOT NULL before resolving the UPSERT conflict. A patch must carry the
+        // current required fields into the proposed insert, under the same write transaction.
+        const missing = required.filter(field => values[field] === undefined);
+        if (missing.length) {
+          const current = one(keys, ...keys.map(field => record[field]));
+          if (current) for (const field of missing) values[field] = current[field];
+        }
+        const changed = mutable.filter(field => values[field] !== undefined);
+        const fields = [...keys, ...changed, 'createdAt', 'updatedAt'];
+        const updates = [...changed, 'updatedAt'].map(column).map(c => `${c}=excluded.${c}`);
+        const bindings = fields.map(field => field === 'data' || field === 'config' ? JSON.stringify(values[field]) : values[field]);
+        return decode(db.prepare(`INSERT INTO ${table}(${fields.map(column).join(', ')})
+          VALUES(${fields.map(() => '?').join(', ')}) ON CONFLICT(${keyColumns}) DO UPDATE SET ${updates.join(', ')}
+          RETURNING *`).get(...bindings));
+      }),
+      remove: (...values) => atomic(() => db.prepare(`DELETE FROM ${table} WHERE ${predicate(keys)}`).run(...values).changes),
+    };
+  }
+  const containerKey = ['projectId', 'containerId'];
+  const instanceKey = [...containerKey, 'instanceId'];
+  const containers = records('containers', containerKey, ['businessType', 'name'], ['state', 'generation', 'config']);
+  const instances = records('instances', instanceKey, [], ['externalRef', 'state', 'generation', 'definitionVersion',
+    'pinnedConfigDigest', 'legacyWorkflowId', 'legacyThreadId', 'data']);
+  const bindings = records('resource_bindings', ['bindingId'], [...instanceKey, 'resourceKind', 'resourceKey'], ['state', 'data']);
+  const tombstones = records('lifecycle_tombstones', ['tombstoneId'], ['entityKind', 'projectId'], ['containerId', 'instanceId', 'generation', 'status', 'data']);
+  return {
+    container: containers.get,
+    containers: projectId => containers.list(['projectId'], projectId),
+    putContainer: containers.put,
+    deleteContainer: containers.remove,
+    instance: instances.get,
+    instances: (projectId, containerId) => instances.list(containerKey, projectId, containerId),
+    instancesByExternalRef: (projectId, ref) => instances.list(['projectId', 'externalRef'], projectId, ref),
+    instanceByLegacyWorkflowId: id => instances.one(['legacyWorkflowId'], id),
+    instanceByLegacyThreadId: id => instances.one(['legacyThreadId'], id),
+    putInstance: instances.put,
+    deleteInstance: instances.remove,
+    resourceBinding: bindings.get,
+    resourceBindings: (projectId, containerId, instanceId) => bindings.list(instanceKey, projectId, containerId, instanceId),
+    putResourceBinding: bindings.put,
+    deleteResourceBinding: bindings.remove,
+    lifecycleTombstone: tombstones.get,
+    lifecycleTombstones: projectId => tombstones.list(['projectId'], projectId),
+    putLifecycleTombstone: tombstones.put,
+    deleteLifecycleTombstone: tombstones.remove,
+  };
+}
+
+const defaultContainerId = 'single-pr-default';
+
+function projectIdFor(repository) {
+  return 'project:' + repositoryKey(repository);
+}
+
+function syncDefaultContainer(db, projectId, profile) {
+  const {baseBranch, workflow, job, allowedPaths} = profile;
+  const config = JSON.stringify({baseBranch, workflow, job, allowedPaths});
+  const now = Date.now();
+  db.prepare(`INSERT INTO containers(project_id,container_id,business_type,name,config_json,created_at,updated_at)
+    VALUES(?,?,'single-pr','default',?,?,?)
+    ON CONFLICT(project_id,container_id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at
+    WHERE containers.config_json <> excluded.config_json`).run(projectId, defaultContainerId, config, now, now);
+}
+
+// Find work without a write lock. Recheck a bounded rowid range under BEGIN IMMEDIATE
+// so concurrent openers can safely resume a partially upgraded registry.
+function backfillBatches(db, source, columns, missing, apply) {
+  const next = db.prepare(`SELECT legacy.rowid AS id FROM ${source}
+    WHERE legacy.rowid > ? + 127 AND (${missing}) ORDER BY legacy.rowid LIMIT 1`);
+  next.setReadBigInts(true);
+  const batch = db.prepare(`SELECT ${columns} FROM ${source}
+    WHERE legacy.rowid BETWEEN ? AND ? + 127 AND (${missing}) ORDER BY legacy.rowid`);
+  let cursor = -Infinity;
+  for (let work; (work = next.get(cursor));) {
+    cursor = work.id;
+    immediate(db, () => {
+      for (const row of batch.all(cursor, cursor)) apply(row);
+    });
+  }
+}
+
+function backfillIdentityRows(db) {
+  const setId = db.prepare('UPDATE projects SET project_id=? WHERE repository=? AND project_id IS NULL');
+  backfillBatches(db, 'projects legacy', 'repository, project_id, data', `legacy.project_id IS NULL OR NOT EXISTS
+    (SELECT 1 FROM containers c WHERE c.project_id=legacy.project_id AND c.container_id='${defaultContainerId}')`, project => {
+    const id = project.project_id ?? projectIdFor(project.repository);
+    if (project.project_id === null) setId.run(id, project.repository);
+    syncDefaultContainer(db, id, JSON.parse(project.data).profile);
+  });
+
+  const now = Date.now();
+  const insert = db.prepare(`INSERT INTO instances(project_id,container_id,instance_id,external_ref,
+      state,pinned_config_digest,legacy_workflow_id,legacy_thread_id,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,container_id,instance_id) DO NOTHING`);
+  const findWorkflow = db.prepare('SELECT * FROM instances WHERE legacy_workflow_id=?');
+  const findThread = db.prepare('SELECT * FROM instances WHERE legacy_thread_id=?');
+  const bindWorkflow = db.prepare(`UPDATE instances SET legacy_workflow_id=?, pinned_config_digest=coalesce(pinned_config_digest,?), updated_at=?
+    WHERE legacy_thread_id=? AND legacy_workflow_id IS NULL`);
+  const workflowKey = "coalesce(json_extract(legacy.data,'$.workflowId'),legacy.id)";
+  backfillBatches(db, 'operations legacy JOIN projects p USING(repository)',
+    `p.project_id, legacy.data, ${workflowKey} AS workflow_id`, `p.project_id IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM instances i WHERE i.project_id=p.project_id AND i.legacy_workflow_id=${workflowKey})
+      AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.project_id=p.project_id AND i.container_id='${defaultContainerId}'
+        AND i.instance_id='legacy-workflow:'||${workflowKey})`, row => {
+    const op = JSON.parse(row.data);
+    const workflowId = row.workflow_id;
+    const owner = findWorkflow.get(workflowId);
+    // Writers and delivery operations can share a workflow. The workflow identifies the instance.
+    if (owner?.project_id === row.project_id) return;
+    const intake = op.type === 'issueTaskIntake' && workflowId.endsWith('-intake');
+    const threadId = intake ? workflowId.slice(0, -'-intake'.length) : workflowId;
+    const thread = findThread.get(threadId);
+    const digest = op.profileDigest ?? null;
+    if (!owner && thread?.project_id === row.project_id && thread.container_id === defaultContainerId && !thread.legacy_workflow_id) {
+      bindWorkflow.run(workflowId, digest, now, threadId);
+      return;
+    }
+    const issue = op.intakeRequest?.issue ?? op.issue;
+    const ref = issue ? 'issue:' + issue : 'task:' + threadId;
+    // A legacy workflow ID may already belong to another repository. Preserve this project's
+    // instance without misrouting its workflow alias to the other project.
+    insert.run(row.project_id, defaultContainerId, 'legacy-workflow:' + workflowId, ref,
+      op.state === 'done' ? 'closed' : 'active', digest, owner ? null : workflowId, null, now, now);
+  });
+
+  const bindThread = db.prepare(`UPDATE instances SET legacy_thread_id=?, external_ref=?, updated_at=?
+    WHERE project_id=? AND container_id=? AND instance_id=?`);
+  // Look up by project-local identity as well: a historical cross-project workflow collision
+  // still has a local instance and can own the local thread.
+  const localWorkflow = db.prepare(`SELECT instance_id FROM instances WHERE project_id=? AND container_id=?
+    AND legacy_thread_id IS NULL AND (legacy_workflow_id=? OR instance_id='legacy-workflow:'||?)
+    LIMIT 1`);
+  backfillBatches(db, 'communication_threads legacy JOIN projects p USING(repository)',
+    'p.project_id, legacy.thread_id, legacy.data', `p.project_id IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM instances i WHERE i.legacy_thread_id=legacy.thread_id)`, row => {
+    const {issue, task} = JSON.parse(row.data);
+    const ref = issue ? 'issue:' + issue : 'task:' + (task ?? row.thread_id);
+    const candidates = issue ? [row.thread_id + '-intake', row.thread_id] : [row.thread_id];
+    const instance = candidates.map(id => localWorkflow.get(row.project_id, defaultContainerId, id, id)).find(Boolean);
+    if (instance) bindThread.run(row.thread_id, ref, now, row.project_id, defaultContainerId, instance.instance_id);
+    else insert.run(row.project_id, defaultContainerId, 'legacy-thread:' + row.thread_id, ref, 'active', null,
+      null, row.thread_id, now, now);
+  });
+}
+
+// Nested store writes participate in the caller's synchronous transaction.
+function immediate(db, action) {
+  const ownsTransaction = !db.isTransaction;
+  if (ownsTransaction) db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = action();
+    if (ownsTransaction) db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (ownsTransaction && db.isTransaction) db.exec('ROLLBACK');
+    // SQLite implements RESTRICT via a trigger and reports 1811 on parent deletion.
+    if (error.errcode === 1811 && error.message === 'FOREIGN KEY constraint failed') {
+      throw Object.assign(new Error(error.message, {cause: error}),
+        {code: error.code, errcode: 787, errstr: error.errstr});
+    }
+    throw error;
+  }
+}
+
+// Opening in write mode applies the schema upgrade and backfill before returning the connection.
+export function backfillProjectIdentity(filename) {
+  openProjectStore(filename).close();
+}
+
+export function foreignKeyCheck(filename) {
+  const store = openProjectStore(filename, {readOnly: true});
+  try { return store.foreignKeyCheck(); }
+  finally { store.close(); }
+}
+
+export function openProjectStore(filename, {readOnly = false} = {}) {
+  if (!readOnly) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
+  const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
+  const atomic = action => immediate(db, action);
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    if (!readOnly) {
+      atomic(() => {
+        createRegistrySchema(db);
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name='project_id'").get()) {
+          db.exec('ALTER TABLE projects ADD COLUMN project_id TEXT');
+        }
+        createIdentitySchema(db);
+      });
+      backfillIdentityRows(db);
+    }
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
   const injectionLease = () => db.prepare("SELECT * FROM injection_leases WHERE lease_key='registry'").get();
@@ -99,24 +365,32 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     return (repo ? db.prepare(`SELECT data FROM ${table} WHERE repository=? ORDER BY rowid`).all(repositoryKey(repo))
       : db.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all()).map(decode);
   };
+  const decodeProject = row => row ? {...decode(row), projectId: row.project_id} : null;
+  function save({projectId, ...project}) {
+    return atomic(() => {
+      const repo = repositoryKey(project.profile.repository);
+      const row = db.prepare(`INSERT INTO projects(repository, data, project_id) VALUES(?,?,?)
+        ON CONFLICT(repository) DO UPDATE SET data=excluded.data, project_id=coalesce(projects.project_id, excluded.project_id)
+        RETURNING project_id`)
+        .get(repo, JSON.stringify(project), projectId ?? projectIdFor(repo));
+      syncDefaultContainer(db, row.project_id, project.profile);
+      return {...project, projectId: row.project_id};
+    });
+  }
   return {
     close: () => db.close(),
-    transaction(action) {
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const result = action();
-        db.exec('COMMIT');
-        return result;
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-    },
+    transaction: atomic,
+    foreignKeysEnabled: () => db.prepare('PRAGMA foreign_keys').get().foreign_keys === 1,
+    foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),
+    backfillProjectIdentity: () => backfillIdentityRows(db),
+    ...identityApi(db, atomic),
+    projectById: id => decodeProject(db.prepare('SELECT project_id, data FROM projects WHERE project_id=?').get(id)),
+    projectByRepository: repo => decodeProject(db.prepare('SELECT project_id, data FROM projects WHERE repository=?').get(repositoryKey(repo))),
+    deleteProject: id => atomic(() => db.prepare('DELETE FROM projects WHERE project_id=?').run(id).changes),
+    save,
+    put: save,
     get: repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo))),
     projects: () => db.prepare('SELECT data FROM projects ORDER BY repository').all().map(decode),
-    put(project) {
-      db.prepare('INSERT OR REPLACE INTO projects VALUES(?,?)').run(repositoryKey(project.profile.repository), JSON.stringify(project));
-    },
     plan: id => decode(db.prepare('SELECT data FROM plans WHERE id=?').get(id)),
     plans: repo => db.prepare('SELECT data FROM plans WHERE repository=? ORDER BY rowid').all(repositoryKey(repo)).map(decode),
     putPlan(plan) {
