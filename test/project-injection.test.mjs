@@ -6,6 +6,7 @@ import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
@@ -25,6 +26,57 @@ const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop
 const item = (report, id) => report.items.find(row => row.id === id);
 const gitHook = report => report.items.find(row => row.id === 'git-hooks');
 const storeScope = 'repository:' + repository;
+
+test('apply leaves the registry available to independent SQLite writers while external work is pending', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const run = async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return f.run(...args);
+  };
+  const applying = f.injection('apply', {run});
+  await entered.promise;
+  const independent = new DatabaseSync(f.filename, {timeout: 100});
+  try {
+    independent.exec('BEGIN IMMEDIATE');
+    independent.exec('ROLLBACK');
+  } finally {
+    independent.close();
+    release.resolve();
+    await applying;
+  }
+  assert.deepEqual(f.update(store => Object.keys(store).filter(key => key.startsWith('transaction'))), ['transaction']);
+});
+
+test('concurrent applies recheck the same confirmed plan after the first finishes', async t => {
+  const f = await fixture(t);
+  const {planId} = await f.injection('plan');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = f.injection('apply', {planId, run: async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return f.run(...args);
+  }});
+  await entered.promise;
+  const second = f.injection('apply', {planId});
+  release.resolve();
+  const [applied, stale] = await Promise.all([first, second]);
+  assert.ok(applied.results.length > 0);
+  assert.ok(applied.results.every(row => row.status === 'applied'));
+  assert.equal(stale.expired, true);
+  assert.deepEqual(stale.results, []);
+  assert.deepEqual(stale.readback, applied.readback);
+});
+
+test('a rejected plan rebuild releases the registry injection lock', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.injection('apply', {repository: 'example/missing'}), /项目尚未登记/);
+  const retried = await f.injection('apply');
+  assert.ok(retried.results.some(row => row.status === 'applied'));
+});
 
 // 在宿主 PATH 上找到某个程序，夹具用自己的 PATH 单独引用它。
 async function locate(program) {
@@ -95,7 +147,7 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false, source
   const config = {filename, home, run, env, snapshot};
   const injection = (action, {user = false, ...options} = {}) =>
     projectInjection(action, {...config, ...(user ? {user} : {repository}), ...options});
-  return {home, main, target, tree, filename, registration, git, update, injection, env, directory};
+  return {home, main, target, tree, filename, registration, git, run, update, injection, env, directory};
 }
 
 test('default injection previews, applies and reads back all layers idempotently; project uninstall releases even an active reference', async t => {

@@ -1,4 +1,6 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +45,34 @@ function pluginEnabled(store, repository, plugin) {
   return store?.flowPlugin(plugin.id, targetScope(repository))?.enabled ?? plugin.defaultEnabled;
 }
 
+function withStore(filename, readOnly, action) {
+  const store = openProjectStore(filename, {readOnly});
+  try { return action(store); } finally { store.close(); }
+}
+
+function registrations(filename) {
+  if (!existsSync(filename)) return [];
+  return withStore(filename, true, store => store.projects().map(project => {
+    const {repository} = project.profile;
+    return {project, busy: store.operations(repository).some(operationHeld),
+      plugins: injectionPlugins.filter(plugin => pluginEnabled(store, repository, plugin))};
+  }));
+}
+
+// All projects in a registry can update the same user hooks. flock locks the inherited
+// open file description, so closing our fd (also on process exit) releases ownership.
+// Keep the sidecar inode in place so queued callers always contend on the same lock.
+async function withInjectionLock(filename, action) {
+  mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
+  const fd = openSync(filename + '.injection.lock', 'a', 0o600);
+  try {
+    const child = spawn('/usr/bin/flock', ['-x', '3'], {stdio: ['ignore', 'ignore', 'inherit', fd]});
+    const [code] = await once(child, 'exit');
+    if (code !== 0) throw new Error('无法锁定项目注入登记库');
+    return await action();
+  } finally { closeSync(fd); }
+}
+
 function remoteItems(snapshot) {
   return [...remoteChecks].flatMap(([name, id]) => {
     const check = snapshot?.checks.find(value => value.name === name);
@@ -76,15 +106,14 @@ async function writerBlocker(repository, directory, readWriters) {
   }
 }
 
-async function dependencies(store, run, readWriters, currentProject, currentSource) {
+async function dependencies(rows, run, readWriters, currentProject, currentSource) {
   const result = [];
-  for (const project of store?.projects() ?? []) {
+  for (const {project, busy, plugins} of rows) {
     const {repository} = project.profile;
     const reasons = [];
-    if (store.operations(repository).some(operationHeld)) reasons.push('仍有在途任务或待发布切片');
+    if (busy) reasons.push('仍有在途任务或待发布切片');
     if (project.state !== 'removed') {
-      const enabled = injectionPlugins.filter(plugin => pluginEnabled(store, repository, plugin));
-      if (enabled.length) reasons.push('仍启用 ' + enabled.map(plugin => plugin.id).join(', '));
+      if (plugins.length) reasons.push('仍启用 ' + plugins.map(plugin => plugin.id).join(', '));
       if (!reasons.length) {
         const source = repository === currentProject?.profile.repository ? currentSource : await projectSource(project, run);
         const writer = await writerBlocker(repository, source.directory, readWriters);
@@ -255,7 +284,7 @@ function globalFiles(settings, uninstall, blocked) {
  * 项目级 Git 钩子是一条仓级条目：状态读自源仓公共目录。它不随工作树 writer claim 或在途任务软阻断，
  * 只受硬阻断与源仓的外部 hook 冲突约束；enabled 是本次计划之后的插件开关状态。
  */
-async function gitHookItems(project, source, {store, run, uninstall, blocked, enabled}) {
+async function gitHookItems(project, source, {settings, run, uninstall, blocked, enabled}) {
   if (!source.directory) return [planned(entry('git-hooks', 'repository', 'unknown', source.reason,
     {repair: '在 Orca 核对已登记源仓及 Git origin'}), 'skip', source.reason)];
   let current;
@@ -270,7 +299,7 @@ async function gitHookItems(project, source, {store, run, uninstall, blocked, en
   // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
   const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' ? null : 'install';
   return [change && !safeguard ? planned(item, change, current.reason, async () => {
-    const on = pluginEnabled(store, project.profile.repository, gitHooksPlugin);
+    const on = withStore(settings.filename, true, store => pluginEnabled(store, project.profile.repository, gitHooksPlugin));
     const latest = await projectGitHooks('status', project, {run, enabled: on});
     if (latest.installation.conflict) throw new Error(latest.reason);
     return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on});
@@ -295,40 +324,44 @@ async function governanceItem(directory, readGovernance) {
 }
 
 async function projectItems(project, context, source, blocked) {
-  const {store, run, uninstall, readGovernance} = context;
+  const {plugins, settings, run, uninstall, readGovernance} = context;
   const {repository} = project.profile;
   const items = [];
   items.push(...await sessionHookItems({...context, user: false, directory: source.directory, git: gitReader(run), blocked}));
   items.push(await governanceItem(source.directory, readGovernance));
   for (const plugin of injectionPlugins) {
-    const enabled = pluginEnabled(store, repository, plugin);
+    const enabled = plugins.includes(plugin);
     const active = project.state !== 'removed' && enabled;
     const item = entry(plugin.id, 'repository', active ? 'pass' : 'disabled',
       project.state === 'removed' ? '项目已退出' : enabled ? '项目开关已启用' : '项目开关已停用',
       {repair: '运行 injection plan / apply 核对项目开关'});
     items.push(enabled === uninstall && !blocked
       ? planned(item, uninstall ? 'disable' : 'enable', item.reason, () =>
-        store.putFlowPlugin({id: plugin.id, scope: targetScope(repository), enabled: !uninstall, updatedAt: new Date().toISOString()}))
+        withStore(settings.filename, false, store => store.putFlowPlugin({
+          id: plugin.id, scope: targetScope(repository), enabled: !uninstall, updatedAt: new Date().toISOString(),
+        })))
       : planned(item, 'skip', blocked ?? item.reason));
   }
   // 开关条目在前：同一次 apply 先启用开关，再安装或恢复项目级钩子。
-  const now = pluginEnabled(store, repository, gitHooksPlugin);
+  const now = plugins.includes(gitHooksPlugin);
   const enabled = now === uninstall && !blocked ? !uninstall : now;
   items.push(...await gitHookItems(project, source, {...context, blocked, enabled}));
   return items;
 }
 
-async function build({repository, user, store, run, uninstall, settings, snapshot, readWriters, readGovernance, observe}) {
-  const project = user ? null : store?.get(repository);
+async function build({repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance, observe}) {
+  const rows = registrations(settings.filename);
+  const registration = !user && rows.find(({project}) => repositoryKey(project.profile.repository) === repositoryKey(repository));
+  const project = registration?.project;
   if (!user && !project) throw new Error('项目尚未登记');
   const source = project && await projectSource(project, run);
-  const references = await dependencies(store, run, readWriters, project, source);
+  const references = await dependencies(rows, run, readWriters, project, source);
   const blockers = [];
   let blocked;
   if (!observe && project && !projectStates.includes(project.state)) blocked = '需要已验收的项目';
   if (!observe && project?.state === 'paused' && !uninstall) blocked = '项目已暂停，先完成接入验收再补齐本地项';
   if (!observe && project && uninstall && !blocked) {
-    blocked = store.operations(repository).some(operationHeld) ? '仍有在途任务或待发布切片' :
+    blocked = registration.busy ? '仍有在途任务或待发布切片' :
       await writerBlocker(repository, source.directory, readWriters);
   }
   if (blocked) blockers.push({repository, reasons: [blocked]});
@@ -338,13 +371,13 @@ async function build({repository, user, store, run, uninstall, settings, snapsho
   }
   let worktreeBlocked = blocked;
   if (!observe && project && !worktreeBlocked && !uninstall) {
-    worktreeBlocked = store.operations(repository).some(operationHeld) ? '仍有在途任务或待发布切片' :
+    worktreeBlocked = registration.busy ? '仍有在途任务或待发布切片' :
       await writerBlocker(repository, source.directory, readWriters);
   }
   const trustPath = codexTrustConfigPath(settings.home, settings.env);
   const config = readCodexHookTrust(trustPath, settings);
   const codexTrust = {path: trustPath, config, enabled: codexHooksEnabled(config, source?.directory)};
-  const context = {store, run, uninstall, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
+  const context = {plugins: registration?.plugins, run, uninstall, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
@@ -431,37 +464,36 @@ export async function projectInjection(action, {
     if (project.state !== 'removed') snapshot = await health(project);
   }
 
-  const store = action === 'apply' || exists ? openProjectStore(filename, {readOnly: action !== 'apply'}) : null;
-  const context = {repository, user, store, run, uninstall, settings, snapshot, readWriters, readGovernance};
-  try {
-    if (action !== 'apply') return present(await build({...context, observe: action === 'status'}), action, uninstall);
-    const result = await store.transactionAsync(async () => {
-      const plan = await build(context);
-      const report = present(plan, 'apply', uninstall);
-      const results = [];
-      if (planId !== undefined && report.planId !== planId) return {...report, expired: true, results};
-      if (!plan.blockers.length) {
-        for (const item of plan.items) {
-          if (!item.apply) continue;
-          const result = {id: item.item.id, scope: item.item.scope, change: item.change};
-          try {
-            const after = await item.apply();
-            if (after?.positionBlocker) {
-              results.push({...result, status: 'failed', reason: after.positionBlocker});
-              if (uninstall) break;
-              continue;
-            }
-            if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
-                (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
-            results.push({...result, status: 'applied'});
-          } catch (error) {
-            results.push({...result, status: 'failed', reason: error.message});
+  const context = {repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance};
+  if (action !== 'apply') return present(await build({...context, observe: action === 'status'}), action, uninstall);
+  return withInjectionLock(exists ? realpathSync(filename) : filename, async () => {
+    // Initialize a new (or legacy) registry before reading its inventory.
+    openProjectStore(filename).close();
+    const plan = await build(context);
+    const report = present(plan, 'apply', uninstall);
+    const results = [];
+    if (planId !== undefined && report.planId !== planId) report.expired = true;
+    else if (!plan.blockers.length) {
+      for (const item of plan.items) {
+        if (!item.apply) continue;
+        const result = {id: item.item.id, scope: item.item.scope, change: item.change};
+        try {
+          const after = await item.apply();
+          if (after?.positionBlocker) {
+            results.push({...result, status: 'failed', reason: after.positionBlocker});
             if (uninstall) break;
+            continue;
           }
+          if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
+              (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
+          results.push({...result, status: 'applied'});
+        } catch (error) {
+          results.push({...result, status: 'failed', reason: error.message});
+          if (uninstall) break;
         }
       }
-      return {...report, results};
-    });
-    return {...result, readback: present(await build({...context, uninstall: false, observe: true}), 'status', false)};
-  } finally { store?.close(); }
+    }
+    const readback = present(await build({...context, uninstall: false, observe: true}), 'status', false);
+    return {...report, results, readback};
+  });
 }
