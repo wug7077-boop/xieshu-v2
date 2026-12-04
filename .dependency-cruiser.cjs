@@ -4,12 +4,38 @@ const path = require('node:path');
 // Paths are resolved by dependency-cruiser, including workspace links and node: imports.
 const deliveryAdapters = '^src/(agents|github|control)/';
 const deliveryCommands = '^bin/(run-task|delivery|project)\\.mjs$';
-const ioModules = '^(fs|child_process|worker_threads|http|http2|https|net|tls|dns|dgram|cluster|readline|sqlite)(/|$)';
-const externalClients = '^(node_modules/)?(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))';
+const ioModules = '^(?:node:)?(fs|child_process|worker_threads|http|http2|https|net|tls|dns|dgram|cluster|readline|tty|inspector|sqlite|process|module|os)(/|$)';
+// Also match unresolved specifiers and packages installed under a nested node_modules.
+const npmRoot = '(?:^|(?:^|/)node_modules/)';
+const externalClients = `${npmRoot}(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))`;
+const dshPackages = `${npmRoot}(@deepseek-ai/|@cordisjs/|cordis(/|$))`;
+const browserClients = '^packages/[^/]+/client/';
+const workbenchPackages = '^packages/(ci-panorama|communication|document-governance|experiment-workbench|flow-plugins|gate-diagnostics|issue-observer|precommit-workbench|project-admin|workbench-shell)/';
+// Additional page bundles inherit the boundary for their entire package, including server code.
+const discoveredPageBundles = fs.globSync('packages/*/client')
+  .map(dir => `^packages/${escapeRegExp(path.basename(path.dirname(dir)))}/`);
+const controlCommands = '^bin/(project|delivery|run-task|issue-task-controller|governance-worker-process|xieshu|[^/]+-hook)\\.mjs$';
+const gitHook = '^src/agents/git-hook-check\\.mjs$';
 const runtimeConditions = ['import', 'require', 'node', 'default'];
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, (char) => (char === '$' ? '[$]' : `\\${char}`));
+}
+
+// A distinct, escaped path per business also isolates names containing regex metacharacters.
+function businessIsolationRules() {
+  const root = 'src/business';
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => {
+    const ownBusiness = `^src/business/${escapeRegExp(entry.name)}/`;
+    return {
+      name: `business-isolation-${entry.name}`,
+      severity: 'error',
+      comment: '业务模块可依赖自身实现与共享契约；跨业务协作经平台契约。',
+      from: { path: ownBusiness },
+      to: { reachable: true, path: '^src/business/[^/]+/', pathNot: ownBusiness },
+    };
+  });
 }
 
 function collectExportTargets(value, targets = []) {
@@ -64,11 +90,10 @@ module.exports = {
       name: 'domain-explicit-input',
       severity: 'error',
       comment: '由控制端或 Activity 读取外部事实，再显式传给领域规则。',
-      from: { path: '^src/domain/' },
+      from: { path: '^src/(domain|platform/contracts)/' },
       to: { reachable: true, path: [
-        ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer|daemon-client)/',
-        '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
+        ioModules, externalClients, dshPackages, deliveryAdapters,
+        '^src/engine/', '^bin/', '^packages/', `${npmRoot}@temporalio/`,
       ] },
     },
     {
@@ -76,7 +101,44 @@ module.exports = {
       severity: 'error',
       comment: '用 Temporal Activity 代理请求外部操作，在 Worker 入口装配适配器。',
       from: { path: '^src/engine/' },
-      to: { reachable: true, path: [deliveryAdapters, deliveryCommands, ioModules, externalClients] },
+      to: { reachable: true, path: [
+        deliveryAdapters, deliveryCommands, ioModules, externalClients, dshPackages, '^packages/',
+        `${npmRoot}@temporalio/(?!workflow(/|$))`,
+      ] },
+    },
+    {
+      name: 'backend-no-workbench',
+      severity: 'error',
+      comment: '后端与非工作台控制命令可脱离 DSH 运行，不能加载 Cordis、工作台页面包或浏览器客户端。',
+      from: { path: ['^src/', controlCommands] },
+      to: { reachable: true, path: [dshPackages, browserClients, workbenchPackages, ...discoveredPageBundles] },
+    },
+    ...businessIsolationRules(),
+    {
+      name: 'browser-client-boundary',
+      severity: 'error',
+      comment: '浏览器客户端经同源 HTTP 读取页面数据，凭据读取、控制命令与 Node IO 留在服务端。',
+      from: { path: browserClients },
+      to: { reachable: true, path: [
+        '^packages/[^/]+/src/', '^packages/daemon-client/',
+        '^packages/(project-console|workbench-shell)/(?!client/)', '^(src|bin)/', ioModules,
+      ] },
+    },
+    {
+      name: 'hook-lightweight-dependencies',
+      severity: 'error',
+      comment: 'Hook 的整个导入链须避开 DSH/Cordis、Temporal、Octokit、文档解析器与工作台包。',
+      from: { path: [gitHook, '^bin/(stop-guard|pretool-guard|clarification|communication)-hook\\.mjs$'] },
+      to: { reachable: true, path: [
+        dshPackages, `${npmRoot}(@temporalio/|@octokit/|marked(/|$)|yaml(/|$))`, '^packages/',
+      ] },
+    },
+    {
+      name: 'git-hook-no-npm',
+      severity: 'error',
+      comment: '安装到受管项目的 Git Hook 检查器仅使用已审本地模块和 Node 内置模块。',
+      from: { path: gitHook },
+      to: { reachable: true, path: '(^|/)node_modules/' },
     },
     {
       name: 'records-read-only',
@@ -122,7 +184,7 @@ module.exports = {
       from: { path: '^packages/daemon-client/' },
       to: { reachable: true, path: [
         '^src/(agents|github|control|engine)/', '^bin/', externalClients,
-        '^(node_modules/)?(@deepseek-ai/|@cordisjs/|cordis(/|$))',
+        dshPackages,
       ] },
     },
     {
@@ -153,7 +215,8 @@ module.exports = {
     },
   ],
   options: {
-    doNotFollow: { path: '(^|/)node_modules/' },
+    // Hook baselines include the internal imports of their only reviewed npm dependency.
+    doNotFollow: { path: '(^|/)node_modules/(?!smol-toml/)' },
     enhancedResolveOptions: {
       exportsFields: ['exports'],
       conditionNames: runtimeConditions,
