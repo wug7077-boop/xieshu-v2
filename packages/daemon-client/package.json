@@ -1,0 +1,11 @@
+{
+  "name": "@xieshu-v2/daemon-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.mjs"]
+}

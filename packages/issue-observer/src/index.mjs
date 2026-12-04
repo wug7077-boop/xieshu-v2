@@ -1,5 +1,6 @@
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
-import { createControlPage, isControlEnd } from '@xieshu-v2/communication/control-page';
+import { createDaemonProxy } from '@xieshu-v2/daemon-client';
+import { createControlPage } from '@xieshu-v2/workbench-shell/control-page';
 import { entries, registerNavigation } from '@xieshu-v2/workbench-shell';
 
 export const name = 'xieshu-v2-issue-observer';
@@ -21,9 +22,12 @@ const routes = [
 export function apply(ctx, config) {
   const host = ctx.webServer;
   if (!isLoopbackHost(host.host)) throw new Error('观察者情报需要本机回环地址');
-  if (config?.api !== undefined && !isControlEnd(config.api)) throw new Error('控制端沟通接口地址须为本机回环地址');
-  const navigation = registerNavigation(ctx, 'observer');
-  const handler = createControlPage(host.getOrigin(), config, navigation,
-    {mount, assets, routes, client: new URL('../client/', import.meta.url), label: '观察者情报'});
+  const origin = host.getOrigin();
+  const label = '观察者情报';
+  const proxy = createDaemonProxy({ ...config, origin, label, routes });
+  const handler = createControlPage({
+    origin, mount, assets, label, proxy, client: new URL('../client/', import.meta.url),
+    navigation: registerNavigation(ctx, 'observer'),
+  });
   ctx.effect(() => host.register({kind: 'prefix', path: mount, handler}));
 }
