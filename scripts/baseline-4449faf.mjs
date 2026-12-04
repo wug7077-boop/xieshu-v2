@@ -14,11 +14,12 @@ const baseline = '4449fafa2b2ecc7e3fa64d185321b98f9a6c9486';
 const { values } = parseArgs({
   options: {
     smoke: { type: 'boolean' }, samples: { type: 'string' }, product: { type: 'string' },
+    'allow-dirty': { type: 'boolean' },
     'hooks-only': { type: 'boolean' }, 'independence-only': { type: 'boolean' }, help: { type: 'boolean' },
   },
 });
 if (values.help) {
-  console.log('node scripts/baseline-4449faf.mjs [--smoke | --samples N] [--hooks-only | --independence-only] [--product <checkout>]');
+  console.log('node scripts/baseline-4449faf.mjs [--smoke | --samples N] [--hooks-only | --independence-only] [--product <checkout>] [--allow-dirty]');
   console.log('默认每组 120 个样本。--smoke 每组 1 个样本。独立性验证需要 Linux、bwrap 与 Temporal CLI。');
   process.exit(0);
 }
@@ -67,8 +68,12 @@ async function verifyIndependence() {
 
 try {
   const reportPath = path.join(scratch, 'baseline.json');
+  const dirty = Boolean(await git('status', '--porcelain', '--untracked-files=normal'));
+  if (dirty && !values['allow-dirty']) {
+    throw new Error(`产品检出存在未提交改动：${product}。如需采样当前工作区，请传入 --allow-dirty`);
+  }
   const revision = await git('rev-parse', '--verify', 'HEAD');
-  const result = { formatVersion: 1, baseline, revision, reportPath };
+  const result = { formatVersion: 1, baseline, revision, dirty, reportPath };
   if (!values['independence-only']) {
     const { measureHooks } = await import('./baseline-4449faf-hooks.mjs');
     result.hooks = await measureHooks({ product, scratch: isolated, samples });

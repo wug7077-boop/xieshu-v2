@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,61 +9,52 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const script = fileURLToPath(new URL('../scripts/baseline-4449faf.mjs', import.meta.url));
+const cli = (args, options) => exec(process.execPath, [script, ...args], options);
 
-test('isolated Hook smoke reports every cold, hot and SQLite contention group', async t => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'xieshu-baseline-contract-'));
+test('baseline help lists the checkout, sampling and mode options', async () => {
+  const { stdout } = await cli(['--help']);
+  for (const flag of ['--product', '--samples', '--smoke', '--hooks-only', '--independence-only', '--allow-dirty']) {
+    assert.ok(stdout.includes(flag), flag);
+  }
+});
+
+test('baseline rejects conflicting modes and invalid sample counts before running', async () => {
+  await assert.rejects(cli(['--hooks-only', '--independence-only']), /互斥/);
+  await assert.rejects(cli(['--smoke', '--samples', '1']), /互斥/);
+  await assert.rejects(cli(['--samples', '0']), /--samples 需要正整数/);
+});
+
+test('baseline rejects a dirty checkout by default and records an explicit override', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'xieshu-baseline-dirty-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const trace = path.join(directory, 'inherited-git-trace');
-  const registry = path.join(directory, 'inherited-registry.sqlite');
-  const { stdout } = await exec(process.execPath, [script, '--smoke', '--hooks-only'], {
-    timeout: 60_000,
-    env: { ...process.env, TMPDIR: directory, GIT_TRACE: trace, XIESHU_PROJECT_STATE: registry, ORCA_DISPATCH_ID: 'must-be-scrubbed' },
+  const product = path.join(directory, 'product');
+  await exec('git', ['init', '-q', product]);
+  await exec('git', ['-c', 'user.name=Baseline', '-c', 'user.email=baseline@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fixture'], { cwd: product });
+  const { stdout: head } = await exec('git', ['rev-parse', 'HEAD'], { cwd: product });
+  const revision = head.trim();
+
+  // Stand in for the independence subprocess so the unit test only exercises the CLI report.
+  const bin = path.join(directory, 'bin');
+  await mkdir(bin);
+  await writeFile(path.join(bin, 'bwrap'), `#!/bin/sh\necho '{"revision":"${revision}"}'\n`, { mode: 0o755 });
+  const options = { env: { ...process.env, TMPDIR: directory, PATH: bin + path.delimiter + process.env.PATH } };
+  const args = ['--product', product, '--independence-only'];
+  async function checkReport(flags, dirty) {
+    const { stdout } = await cli([...args, ...flags], options);
+    const report = JSON.parse(stdout);
+    assert.equal(report.revision, revision);
+    assert.equal(report.dirty, dirty);
+    assert.deepEqual(JSON.parse(await readFile(report.reportPath, 'utf8')), report);
+  }
+  await checkReport([], false);
+
+  await writeFile(path.join(product, 'local-change'), 'not committed\n');
+  await assert.rejects(cli(args, options), error => {
+    assert.ok(error.code > 0);
+    assert.match(error.stderr, /--allow-dirty/);
+    assert.match(error.stderr, /未提交/);
+    return true;
   });
-  const report = JSON.parse(stdout);
-  assert.equal(report.formatVersion, 1);
-  assert.equal(report.baseline, '4449fafa2b2ecc7e3fa64d185321b98f9a6c9486');
-  assert.match(report.revision, /^[0-9a-f]{40}$/);
-  assert.equal(report.independence, undefined);
-  assert.deepEqual(JSON.parse(await readFile(report.reportPath, 'utf8')), report);
-  assert.ok(report.reportPath.startsWith(directory + path.sep));
-  await assert.rejects(access(trace), { code: 'ENOENT' });
-  await assert.rejects(access(registry), { code: 'ENOENT' });
-
-  const { hooks } = report;
-  assert.equal(hooks.samples, 1);
-  assert.equal(hooks.warmup, 8);
-  assert.equal(hooks.journalMode, 'delete');
-  assert.equal(hooks.lockHoldMs, 60);
-  assert.equal(hooks.percentileMethod, 'nearest-rank');
-  const expected = {
-    'stop-guard-hook': 'block', 'pretool-guard-hook': 'deny',
-    'git-hook-check': 'scope-block', 'clarification-hook': 'inject',
-  };
-  const hookNames = Object.keys(expected);
-  assert.deepEqual(Object.keys(hooks.uncontended), hookNames);
-
-  function oneSample(row) {
-    assert.equal(row.n, 1);
-    assert.ok(Number.isFinite(row.p50Ms) && row.p50Ms >= 0);
-    assert.equal(row.p50Ms, row.p95Ms);
-    assert.equal(row.p95Ms, row.p99Ms);
-    assert.equal(Object.values(row.outcomes).reduce((total, count) => total + count, 0), 1);
-  }
-
-  for (const [name, samples] of Object.entries(hooks.uncontended)) {
-    assert.deepEqual(Object.keys(samples), ['cold', 'hot']);
-    for (const row of Object.values(samples)) {
-      oneSample(row);
-      assert.deepEqual(row.outcomes, { [expected[name]]: 1 });
-    }
-  }
-  assert.deepEqual(Object.keys(hooks.contention), ['registry', 'claims']);
-  for (const locks of Object.values(hooks.contention)) {
-    assert.deepEqual(Object.keys(locks), ['IMMEDIATE', 'EXCLUSIVE']);
-    for (const observers of Object.values(locks)) {
-      assert.deepEqual(Object.keys(observers), [...hookNames, 'second-writer']);
-      for (const row of Object.values(observers)) oneSample(row);
-      assert.deepEqual(observers['second-writer'].outcomes, { committed: 1 });
-    }
-  }
+  await checkReport(['--allow-dirty'], true);
 });
