@@ -590,6 +590,44 @@ test('发现 6：外部登记库的控制面路径按实际 registry.sqlite 定�
   assert.equal(denied(pretool(f, 'git commit -m x')), false);
 });
 
+test('unreadable claims respect PreTool opt-out and preserve the failure reason when both databases fail', async t => {
+  const f = fixture(t);
+  await f.bind();
+  const claims = path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
+  const options = {cwd: f.tree, filename: f.registry, agent: 'claude', readTimeoutMs: 10,
+    stdinText: JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.tree,
+      tool_name: 'Bash', tool_input: {command: 'git commit --no-verify'}})};
+  const assertPass = reason => {
+    assert.equal(runPreToolGuardHook(options).action, 'pass');
+    assert.deepEqual(readPreToolGuardCoverage(options), {covered: false, reason});
+  };
+
+  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
+  const lock = new DatabaseSync(claims);
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    assertPass('guard-disabled');
+  } finally { lock.close(); }
+  writeFileSync(claims, 'invalid SQLite database');
+  assertPass('guard-disabled');
+  assert.deepEqual(invoke(f, options.stdinText), {});
+
+  await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
+  git(f.source, 'remote', 'remove', 'origin');
+  assertPass('origin-mismatch');
+  git(f.source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
+  const store = openProjectStore(f.registry);
+  try {
+    store.put({...store.get(repository), state: 'removed'});
+  } finally { store.close(); }
+  assertPass('project-not-registered');
+  writeFileSync(f.registry, 'invalid SQLite database');
+  assert.equal(runPreToolGuardHook(options).action, 'deny');
+  assert.deepEqual(readPreToolGuardCoverage(options), {covered: false, reason: 'claims-unreadable'});
+  rmSync(f.registry);
+  assertPass('project-not-registered');
+});
+
 test('发现 9：覆盖状态只读回读区分相位、角色、缺绑定与未登记', async t => {
   const f = fixture(t);
   const read = (options = {}) => readPreToolGuardCoverage({cwd: f.tree, filename: f.registry, ...options});

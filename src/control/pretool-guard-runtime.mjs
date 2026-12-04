@@ -15,12 +15,13 @@ export const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const digest = value => createHash('sha256').update(value).digest('hex');
 const pass = () => ({action: 'pass'});
 
-function git(cwd, args, {missing = false} = {}) {
+function git(cwd, args, {missing = false, missingOrigin = false} = {}) {
   try {
     return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
       cwd, encoding: 'utf8', timeout: 400, stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch (error) {
+    if (missingOrigin && error.status === 2) return '';
     if (missing && error.status === 1 && !error.stderr) return '';
     throw error;
   }
@@ -123,20 +124,26 @@ export function runPreToolGuardHook({
 function guardIdentity(location, filename, timeout) {
   const skipped = reason => ({covered: false, reason});
   const result = readBinding(location, timeout);
-  if (result.status === 'unreadable') return skipped('claims-unreadable');
+  const claimsUnreadable = result.status === 'unreadable';
   const binding = result.value;
-  if (!binding) return skipped('no-active-claim');
-  if (!binding.binding) return skipped('missing-binding');
-  if (!['delivery', 'slice', 'governance'].includes(binding.binding.role)) return skipped('role-not-covered');
-  const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
-  if (!repository) return skipped('origin-mismatch');
-  if (binding.claim.repository && binding.claim.repository.toLowerCase() !== repository) return skipped('origin-mismatch');
-  const registry = registryPath(location, filename);
-  if (!registry) return skipped('project-not-registered');
+  if (!claimsUnreadable) {
+    if (!binding) return skipped('no-active-claim');
+    if (!binding.binding) return skipped('missing-binding');
+    if (!['delivery', 'slice', 'governance'].includes(binding.binding.role)) return skipped('role-not-covered');
+  }
+  let repository, registry;
+  try {
+    repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin'], {missingOrigin: true}));
+    if (!repository || binding?.claim.repository && binding.claim.repository.toLowerCase() !== repository) return skipped('origin-mismatch');
+    registry = registryPath(location, filename);
+  } catch {
+    return skipped(claimsUnreadable ? 'claims-unreadable' : 'unmanaged-tree');
+  }
   const state = readHookRegistry(registry, repository, 'agent-pretool-guard', {timeout});
-  if (state.status === 'unreadable') return skipped('registry-unreadable');
+  if (state.status === 'unreadable') return skipped(claimsUnreadable ? 'claims-unreadable' : 'registry-unreadable');
   if (!state.value?.registered) return skipped('project-not-registered');
   if (!state.value.pluginEnabled) return skipped('guard-disabled');
+  if (claimsUnreadable) return skipped('claims-unreadable');
   return {covered: true, location: location.top, repository, registry,
     role: binding.binding.role, phase: binding.claim.phase};
 }

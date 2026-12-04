@@ -19,6 +19,7 @@ const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
 const antigravityKey = 'xieshu-stop-guard';
 const allow = { action: 'allow' };
+const unreadableClaims = { action: 'block', reason: '无法核对任务写者绑定（claims-unreadable），请恢复读取后重试。' };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const stopHookDefinition = {
   key: 'stop-guard',
@@ -30,12 +31,13 @@ const stopHookDefinition = {
   legacyCommands: (agent, {portable}) => portable ? [legacyPortableStopCommand(agent)] : [],
 };
 
-function git(cwd, args, { missing = false } = {}) {
+function git(cwd, args, { missing = false, missingOrigin = false } = {}) {
   try {
     return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
       cwd, encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
+    if (missingOrigin && error.status === 2) return '';
     if (missing && error.status === 1 && !error.stderr) return '';
     throw error;
   }
@@ -177,6 +179,7 @@ function updateCounter(gitDir, key, facts, warn) {
 export async function runStopGuardHook({
   stdinText, agent, scope = 'directory', filename, env = process.env, cwd = process.cwd(), warn = console.warn, readTimeoutMs,
 }) {
+  let claimsUnreadable = false;
   try {
     const payload = parseStopPayload(stdinText, agent);
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
@@ -186,18 +189,18 @@ export async function runStopGuardHook({
       env, cwd, workspaceCwd: payload.cwd, workspaceGitCommonDir: location.commonDir,
     })) return allow;
     const claims = readBinding(location, readTimeoutMs);
-    if (claims.status === 'unreadable') return { action: 'block', reason: '无法核对任务写者绑定（claims-unreadable），请恢复读取后重试。' };
+    claimsUnreadable = claims.status === 'unreadable';
     const binding = claims.value;
     const expectedId = binding && stopGuardExpectedId(binding);
-    if (!expectedId) return allow;
+    if (!claimsUnreadable && !expectedId) return allow;
 
-    const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
-    if (!repository || binding.repository && binding.repository.toLowerCase() !== repository) return allow;
+    const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin'], {missingOrigin: true}));
+    if (!repository || binding?.repository && binding.repository.toLowerCase() !== repository) return allow;
     const registry = stopHookRegistry({controlRoot, workspaceGitCommonDir: location.commonDir, env, filename});
-    if (!registry) return allow;
     const project = readHookRegistry(registry, repository, 'agent-stop-guard', {timeout: readTimeoutMs});
+    if (project.status !== 'unreadable' && (!project.value?.registered || !project.value.pluginEnabled)) return allow;
+    if (claimsUnreadable) return unreadableClaims;
     if (project.status === 'unreadable') return { action: 'block', reason: '无法核对项目登记与交卷自检开关（registry-unreadable），请恢复读取后重试。' };
-    if (!project.value?.registered || !project.value.pluginEnabled) return allow;
 
     const text = payload.assistantText ?? transcriptText(payload.transcriptPath, agent);
     const head = git(location.top, ['rev-parse', '--verify', 'HEAD']).trimEnd();
@@ -206,7 +209,7 @@ export async function runStopGuardHook({
       expectedId, head, baseSha: binding.baseSha, status, text, continuation: payload.continuation,
     }, warn);
   } catch {
-    return allow;
+    return claimsUnreadable ? unreadableClaims : allow;
   }
 }
 
