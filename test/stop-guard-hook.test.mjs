@@ -360,8 +360,10 @@ test('Stop hook quietly skips bound worktrees with removed or missing registrati
   finally { store.close(); }
   assertReadOnlyAllow();
   const database = new DatabaseSync(f.filename);
-  try { database.prepare('DELETE FROM projects WHERE repository=?').run(repository); }
-  finally { database.close(); }
+  try {
+    database.prepare('DELETE FROM containers WHERE project_id=(SELECT project_id FROM projects WHERE repository=?)').run(repository);
+    database.prepare('DELETE FROM projects WHERE repository=?').run(repository);
+  } finally { database.close(); }
   assertReadOnlyAllow();
 });
 
