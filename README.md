@@ -301,6 +301,8 @@ TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 
 项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载同步关闭澄清、项目级 Git 钩子、Stop 和工具执行前护栏四项开关，并清理可安全移除的托管项与源仓里的项目级钩子，保留共享底座和原工单准入策略。重新注入会恢复四项开关。
 
+卸载期间，登记库会拒绝对应作用域的新任务。若卸载进程意外退出或在写入阶段失败，后续准入和普通注入持续报告 `uninstall-recovery-required`。操作员须先确认原进程已退出、源仓没有仍在执行的 Git 子进程或钩子写入，再从控制端运行 `npm run project -- injection apply owner/repo --recover-stale-lease`。共享底座卸载中断时，用 `--user` 替代仓名。命令会在原作用域重装，项目级恢复也会清理遗留的 `git-hooks.lock`。重装与回读成功后恢复准入。
+
 全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭四项开关且没有在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
 
 ### 文档治理检查与补齐

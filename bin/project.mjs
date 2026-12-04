@@ -29,7 +29,7 @@ const usage = `项目管理
   npm run project -- status [owner/repo]
   npm run project -- repositories
   npm run project -- doctor <owner/repo>
-  npm run project -- injection status|plan|apply [<owner/repo> | --user] [--uninstall] [--plan-id <仅 apply，确认完整计划 ID>]
+  npm run project -- injection status|plan|apply [<owner/repo> | --user] [--uninstall] [--plan-id <仅 apply，确认完整计划 ID>] [--recover-stale-lease]
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
   npm run project -- issue-preview <owner/repo> <Issue 编号>
@@ -77,6 +77,7 @@ const {positionals, values} = communication ? {positionals: [], values: {}} : pa
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
+  'recover-stale-lease': {type: 'boolean'},
   'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'}, model: {type: 'string'}, agent: {type: 'string'},
 }});
 const [action, target, third, fourth] = positionals;
@@ -223,6 +224,9 @@ async function start(filename, project) {
 }
 
 try {
+  if (values['recover-stale-lease'] && (action !== 'injection' || target !== 'apply' || values.uninstall)) {
+    throw new Error('--recover-stale-lease 仅用于确认遗留 Git 进程已退出后的 injection apply 重装');
+  }
   if (communication) {
     const {communicationCommand} = await import('../src/control/communication-cli.mjs');
     const result = await communicationCommand(process.argv.slice(3));
@@ -287,7 +291,7 @@ try {
     if (positionals.length !== (values.user ? 2 : 3) || (!values.user && !isValidRepository(third))) throw new Error(usage);
     const {projectInjection} = await import('../src/control/project-injection.mjs');
     const result = await projectInjection(target, {repository: third, user: values.user, uninstall: values.uninstall,
-      planId: values['plan-id']});
+      planId: values['plan-id'], recoverStaleLease: values['recover-stale-lease']});
     print(result);
     if (target === 'apply' && (result.expired || result.blockers.length || result.results.some(item => item.status === 'failed'))) {
       process.exitCode = 1;

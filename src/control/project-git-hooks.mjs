@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { ownerIsDead } from './project-store.mjs';
 
 const plugin = 'project-git-hooks';
 const projectStates = ['active', 'paused'];
@@ -98,14 +99,32 @@ async function observe(git, repoPath, common, directory) {
   };
 }
 
-async function change(action, git, repoPath, common, directory) {
-  const lock = path.join(common, 'xieshu-v2', 'git-hooks.lock');
-  await mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
+async function acquireHookLock(lock, recoverStaleLock) {
+  const owner = path.join(lock, 'owner');
+  const busy = () => new Error('源仓正在执行另一项项目级 Git 钩子操作（锁目录 ' + lock + '）');
   try { await mkdir(lock, { mode: 0o700 }); }
   catch (error) {
-    if (error.code === 'EEXIST') throw new Error('源仓正在执行另一项项目级 Git 钩子操作（锁目录 ' + lock + '）');
+    if (error.code !== 'EEXIST') throw error;
+    if (!recoverStaleLock || !(await lstat(lock)).isDirectory()) throw busy();
+    const previous = await ifPresent(() => readlink(owner));
+    if (previous !== undefined) {
+      if (!ownerIsDead(Number(previous))) throw busy();
+      await unlink(owner);
+    }
+  }
+  // Atomically publish the PID before touching any files. Direct git-hooks calls
+  // share this lock even though they run outside an injection lease.
+  try { await symlink(String(process.pid), owner); }
+  catch (error) {
+    if (error.code === 'EEXIST') throw busy();
     throw error;
   }
+}
+
+async function change(action, git, repoPath, common, directory, recoverStaleLock) {
+  const lock = path.join(common, 'xieshu-v2', 'git-hooks.lock');
+  await mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
+  await acquireHookLock(lock, recoverStaleLock);
   const staged = path.join(lock, 'file');
   const replace = async (name, content, mode) => {
     await writeFile(staged, content, { mode, flag: 'wx' });
@@ -117,6 +136,7 @@ async function change(action, git, repoPath, common, directory) {
   };
   const leftBehind = error => { if (!['ENOENT', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) throw error; };
   try {
+    if (recoverStaleLock) await rm(staged, { force: true });
     const before = await observe(git, repoPath, common, directory);
     if (action === 'install') {
       if (before.installation.conflict) throw Object.assign(new Error(before.reason), { reason: 'hook-conflict' });
@@ -143,9 +163,11 @@ async function change(action, git, repoPath, common, directory) {
       try { await rmdir(path.join(common, 'xieshu-v2')); }
       catch (error) { leftBehind(error); }
     }
-    return observe(git, repoPath, common, directory);
+    return await observe(git, repoPath, common, directory);
   } finally {
-    await rm(lock, { recursive: true, force: true });
+    await rm(staged, { force: true });
+    await unlink(path.join(lock, 'owner'));
+    await rmdir(lock);
     // 拒绝或失败后不留下空的协枢目录；仍被 claims 库占用的目录原样保留。
     await rmdir(path.dirname(lock)).catch(() => {});
   }
@@ -155,7 +177,7 @@ async function change(action, git, repoPath, common, directory) {
  * 项目级 Git 钩子：在源仓 Git 公共目录安装一套自包含的 pre-commit 与 pre-push，core.hooksPath 以绝对路径指向它。
  * 钩子只拦带任务绑定的受管任务树；status 只读，install 与 uninstall 只改动源仓公共目录。
  */
-export async function projectGitHooks(action, registration, { run = command, enabled } = {}) {
+export async function projectGitHooks(action, registration, { run = command, enabled, recoverStaleLock = false } = {}) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('未知项目级 Git 钩子操作');
   if (!registration || !projectStates.includes(registration.state)) throw new Error('需要已验收的接入项目');
   const { repository } = registration.profile;
@@ -169,7 +191,7 @@ export async function projectGitHooks(action, registration, { run = command, ena
   const common = await realpath((await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trimEnd());
   const directory = path.join(common, 'xieshu-v2', 'git-hooks');
   const status = action === 'status' ? await observe(git, repoPath, common, directory)
-    : await change(action, git, repoPath, common, directory);
+    : await change(action, git, repoPath, common, directory, action === 'install' && recoverStaleLock === true);
   return { repository, enabled: pluginEnabled, ...status,
     // 开关停用后不再安装，新派工也不登记任务绑定；已写入的绑定在钩子卸载前仍然生效。
     ...(!pluginEnabled && !status.installation.managed && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };

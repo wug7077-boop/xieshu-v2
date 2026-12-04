@@ -1,6 +1,5 @@
-import { closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { existsSync, realpathSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,18 +58,19 @@ function registrations(filename) {
   }));
 }
 
-// All projects in a registry can update the same user hooks. flock locks the inherited
-// open file description, so closing our fd (also on process exit) releases ownership.
-// Keep the sidecar inode in place so queued callers always contend on the same lock.
-async function withInjectionLock(filename, action) {
-  mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
-  const fd = openSync(filename + '.injection.lock', 'a', 0o600);
-  try {
-    const child = spawn('/usr/bin/flock', ['-x', '3'], {stdio: ['ignore', 'ignore', 'inherit', fd]});
-    const [code] = await once(child, 'exit');
-    if (code !== 0) throw new Error('无法锁定项目注入登记库');
-    return await action();
-  } finally { closeSync(fd); }
+// All projects in one registry share user hooks. Wait outside SQLite so the
+// previous holder can finish and a queued caller can recheck its plan.
+async function acquireLease(store, options) {
+  const deadline = performance.now() + 5000;
+  for (;;) {
+    const lease = store.acquireInjectionLease(options);
+    if (!lease.blocked) return lease;
+    if (lease.blocked !== 'injection-busy' || options.recoverStaleLease ||
+        performance.now() >= deadline) {
+      throw Object.assign(new Error(lease.blocked), {reason: lease.blocked});
+    }
+    await delay(25);
+  }
 }
 
 function remoteItems(snapshot) {
@@ -284,7 +284,7 @@ function globalFiles(settings, uninstall, blocked) {
  * 项目级 Git 钩子是一条仓级条目：状态读自源仓公共目录。它不随工作树 writer claim 或在途任务软阻断，
  * 只受硬阻断与源仓的外部 hook 冲突约束；enabled 是本次计划之后的插件开关状态。
  */
-async function gitHookItems(project, source, {settings, run, uninstall, blocked, enabled}) {
+async function gitHookItems(project, source, {settings, run, uninstall, blocked, enabled, recovering}) {
   if (!source.directory) return [planned(entry('git-hooks', 'repository', 'unknown', source.reason,
     {repair: '在 Orca 核对已登记源仓及 Git origin'}), 'skip', source.reason)];
   let current;
@@ -297,12 +297,12 @@ async function gitHookItems(project, source, {settings, run, uninstall, blocked,
     {path: current.hooksPath, repair: '核对源仓 .git/hooks 与 core.hooksPath 后运行 injection plan / apply'});
   const safeguard = blocked ?? (current.installation.conflict ? current.reason : null);
   // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
-  const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' ? null : 'install';
+  const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' && !recovering ? null : 'install';
   return [change && !safeguard ? planned(item, change, current.reason, async () => {
     const on = withStore(settings.filename, true, store => pluginEnabled(store, project.profile.repository, gitHooksPlugin));
     const latest = await projectGitHooks('status', project, {run, enabled: on});
     if (latest.installation.conflict) throw new Error(latest.reason);
-    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on});
+    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, recoverStaleLock: recovering});
   }) : planned(item, 'skip', safeguard ?? current.reason)];
 }
 
@@ -349,8 +349,11 @@ async function projectItems(project, context, source, blocked) {
   return items;
 }
 
-async function build({repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance, observe}) {
+async function build({repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance, observe, recovering, busyRepositories = []}) {
   const rows = registrations(settings.filename);
+  for (const row of rows) {
+    if (busyRepositories.includes(repositoryKey(row.project.profile.repository))) row.busy = true;
+  }
   const registration = !user && rows.find(({project}) => repositoryKey(project.profile.repository) === repositoryKey(repository));
   const project = registration?.project;
   if (!user && !project) throw new Error('项目尚未登记');
@@ -360,7 +363,7 @@ async function build({repository, user, run, uninstall, settings, snapshot, read
   let blocked;
   if (!observe && project && !projectStates.includes(project.state)) blocked = '需要已验收的项目';
   if (!observe && project?.state === 'paused' && !uninstall) blocked = '项目已暂停，先完成接入验收再补齐本地项';
-  if (!observe && project && uninstall && !blocked) {
+  if (!observe && project && (uninstall || recovering) && !blocked) {
     blocked = registration.busy ? '仍有在途任务或待发布切片' :
       await writerBlocker(repository, source.directory, readWriters);
   }
@@ -377,7 +380,7 @@ async function build({repository, user, run, uninstall, settings, snapshot, read
   const trustPath = codexTrustConfigPath(settings.home, settings.env);
   const config = readCodexHookTrust(trustPath, settings);
   const codexTrust = {path: trustPath, config, enabled: codexHooksEnabled(config, source?.directory)};
-  const context = {plugins: registration?.plugins, run, uninstall, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
+  const context = {plugins: registration?.plugins, run, uninstall, recovering, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
@@ -442,13 +445,28 @@ function present(plan, action, uninstall) {
   return report;
 }
 
+function recoveryVerified(report, results, readback, user) {
+  if (report.expired || report.blockers.length || results.some(row => row.status === 'failed')) return false;
+  // The Git install also cleans the old lock, even if core.hooksPath already looks correct.
+  if (!user && !results.some(row => row.id === 'git-hooks' && row.status === 'applied')) return false;
+  // User trust and remote CI are observations outside the installer's control.
+  const applied = new Set(results.map(row => row.id));
+  const required = readback.items.filter(item => applied.has(item.id) || (user
+    ? item.scope === 'user' && item.id !== 'user-codex-hook-trust'
+    : item.id === 'git-hooks' || pluginIds.includes(item.id)));
+  return required.every(item => (item.configurationStatus ?? item.status) === 'pass');
+}
+
 /** The status, planning and mutation paths project the same inventory. */
 export async function projectInjection(action, {
-  repository, user = false, uninstall = false, planId, filename, snapshot, run = command, home,
+  repository, user = false, uninstall = false, recoverStaleLease = false, planId, filename, snapshot, run = command, home,
   root = controlRoot, env = process.env, health = projectHealth, readWriters = listActiveWriters, readGovernance = readLocalDocumentGovernance,
 } = {}) {
   if (!['status', 'plan', 'apply'].includes(action) || Boolean(repository) === user ||
       action === 'status' && uninstall) throw new Error('请选择一个注入操作和作用域');
+  if (recoverStaleLease && (action !== 'apply' || uninstall || recoverStaleLease !== true)) {
+    throw new Error('显式恢复需要使用 injection apply 安装');
+  }
   if (planId !== undefined && (action !== 'apply' || typeof planId !== 'string' || !/^[a-f0-9]{64}$/.test(planId))) {
     throw new Error('请提供要确认的完整注入计划 ID');
   }
@@ -456,44 +474,59 @@ export async function projectInjection(action, {
   const settings = {home, controlRoot: path.resolve(root), filename, env};
   const exists = existsSync(filename);
   if (!user && !exists) throw new Error('项目尚未登记');
-  if (!user && !snapshot) {
-    const read = openProjectStore(filename, {readOnly: true});
-    let project;
-    try { project = read.get(repository); } finally { read.close(); }
+  const context = {repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance};
+  async function loadSnapshot() {
+    if (user || snapshot) return;
+    const project = withStore(filename, true, store => store.get(repository));
     if (!project) throw new Error('项目尚未登记');
-    if (project.state !== 'removed') snapshot = await health(project);
+    if (project.state !== 'removed') context.snapshot = await health(project);
   }
 
-  const context = {repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance};
-  if (action !== 'apply') return present(await build({...context, observe: action === 'status'}), action, uninstall);
-  return withInjectionLock(exists ? realpathSync(filename) : filename, async () => {
-    // Initialize a new (or legacy) registry before reading its inventory.
-    openProjectStore(filename).close();
-    const plan = await build(context);
-    const report = present(plan, 'apply', uninstall);
-    const results = [];
-    if (planId !== undefined && report.planId !== planId) report.expired = true;
-    else if (!plan.blockers.length) {
-      for (const item of plan.items) {
-        if (!item.apply) continue;
-        const result = {id: item.item.id, scope: item.item.scope, change: item.change};
-        try {
-          const after = await item.apply();
-          if (after?.positionBlocker) {
-            results.push({...result, status: 'failed', reason: after.positionBlocker});
+  if (action !== 'apply') {
+    await loadSnapshot();
+    return present(await build({...context, observe: action === 'status'}), action, uninstall);
+  }
+
+  const store = openProjectStore(filename);
+  try {
+    const lease = await acquireLease(store, {repository, intent: uninstall ? 'uninstall' : 'install', recoverStaleLease});
+    let needsRecovery = lease.recovering;
+    try {
+      await loadSnapshot();
+      const plan = await build({...context, recovering: lease.recovering, busyRepositories: lease.busyRepositories});
+      const report = present(plan, 'apply', uninstall);
+      const results = [];
+      if (planId !== undefined && report.planId !== planId) report.expired = true;
+      else if (lease.leaseId && !plan.blockers.length) {
+        for (const item of plan.items) {
+          if (!item.apply) continue;
+          const result = {id: item.item.id, scope: item.item.scope, change: item.change};
+          if (uninstall) needsRecovery = true;
+          try {
+            const after = await item.apply();
+            if (after?.positionBlocker) {
+              results.push({...result, status: 'failed', reason: after.positionBlocker});
+              if (uninstall) break;
+              continue;
+            }
+            if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
+                (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
+            results.push({...result, status: 'applied'});
+          } catch (error) {
+            results.push({...result, status: 'failed', reason: error.message});
             if (uninstall) break;
-            continue;
           }
-          if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
-              (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
-          results.push({...result, status: 'applied'});
-        } catch (error) {
-          results.push({...result, status: 'failed', reason: error.message});
-          if (uninstall) break;
         }
       }
+      const readback = present(await build({...context, uninstall: false, observe: true}), 'status', false);
+      if (lease.recovering && !recoveryVerified(report, results, readback, user)) {
+        throw Object.assign(new Error('uninstall-recovery-required: 安装回读未通过'), {reason: 'uninstall-recovery-required'});
+      }
+      needsRecovery = uninstall && needsRecovery && results.some(row => row.status === 'failed');
+      return {...report, results, readback, ...(needsRecovery && {reason: 'uninstall-recovery-required'})};
+    } finally {
+      if (needsRecovery) store.requireInjectionRecovery(lease.leaseId);
+      else if (lease.leaseId) store.releaseInjectionLease(lease.leaseId);
     }
-    const readback = present(await build({...context, uninstall: false, observe: true}), 'status', false);
-    return {...report, results, readback};
-  });
+  } finally { store.close(); }
 }

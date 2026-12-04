@@ -32,6 +32,14 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   const store = openProjectStore(storePath);
   const repository = profile.repository;
   const expectedDigest = projectDigest(profile);
+  function whileAdmitted(action) {
+    const result = store.transaction(() => {
+      const blocked = store.uninstallAdmissionBlocker(repository);
+      return blocked ? {blocked} : action();
+    });
+    if (result?.blocked) throw new Error(result.blocked);
+    return result;
+  }
   function registered() {
     const current = store.get(repository);
     if (current && projectDigest(current.profile) !== expectedDigest) throw new Error('项目清单与已登记版本不符');
@@ -71,7 +79,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     const recoveryMode = project => previous.managed.pathPolicy ? 'required' : issueModeFor(profile, project);
     const mode = recoveryMode(current);
     const request = await intake(mode);
-    return store.transaction(() => {
+    return whileAdmitted(() => {
       const updated = registered();
       const reserved = updated && known(updated);
       if (!reserved) throw new Error('旧预留已变化，请按原操作键核对');
@@ -93,9 +101,11 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   const governance = operation.type === 'documentGovernance';
   const canStart = current => current.state === 'active' || (governance && current.state === 'installing') || isContinuation(current);
   try {
-    const current = registered();
+    const {current, previous} = whileAdmitted(() => {
+      const current = registered();
+      return {current, previous: current && known(current)};
+    });
     if (!current) return undefined;
-    const previous = known(current);
     if (previous) return await recoverReservation(previous, current);
     if (!canStart(current)) {
       throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
@@ -112,7 +122,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       throw new Error(incompleteIssueMessage(approval, error.issueObservation), {cause: error});
     }
     const snapshot = governance ? null : await health(current);
-    const result = store.transaction(() => {
+    const result = whileAdmitted(() => {
       const updated = registered();
       if (updated?.onboardPlan !== current.onboardPlan || updated.workflowBlob !== current.workflowBlob) {
         throw new Error('检查期间已登记项目发生变化');
@@ -145,7 +155,6 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       store.putOperation(repository, pinnedReservation);
       return pinnedReservation;
     });
-    if (result.blocked) throw new Error(result.blocked);
     return await recoverReservation(result, current);
   } finally { store.close(); }
 }
