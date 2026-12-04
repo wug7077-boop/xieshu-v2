@@ -1,7 +1,7 @@
 # 工单切片总览：协枢 V2 平台化架构（双人盲测融合终版 · 6 切片）
 
-- **所属主题**：[spec.md](../spec.md) · [design.md](../design.md) · [discussion-report.md](../discussion-report.md)
-- **渐进实施计划**：[rollout-plan.md](rollout-plan.md)（将下方 6 张切片拆细为 `0.1` 只读摸底 + **15 个步步必测、零回归微步**，并约定**重构暴露存量缺陷的报告与分级修复机制**）
+- **所属主题**：[spec.md](../spec.md) · [design.md](../design.md) · [discussion-report.md](../discussion-report.md) · [4449faf 实跑基线报告](../research/baseline-4449faf-live/report.md)
+- **渐进实施计划**：[rollout-plan.md](rollout-plan.md)（已完成 `0.1` 代码与实跑基线摸底；将 6 张切片细化为 **16 个步步必测、零回归微步**，在阶段 1 后插入 **阶段 1.5 前置排雷 `P0-A`/`P0-B`** 修清实跑复现的事务与 Hook fail-open 缺陷，滚动建单并由 **Codex Worker** 执行）
 - **基线提交**：`main` @ `4449faf`（`#203` 统一唤醒网关 `wake-gateway.mjs` / `wake-outbox.mjs` / `controller-wake-client.mjs` 已合入，不再构成阻塞）
 - **通用退出标准（每张行为切片均须通过）**：`npm run check:architecture` + 全量单测 + 存量历史重放（含 78 事件、旧轮询、模糊反馈、旧 `intake/continuation` 与 `#203` 两份 pre-gateway 历史）+ 集成回归 + 候选版 16 场景 `npm run experiment`，且保持 `npm run task` 脱离 4328 独立运行。
 
