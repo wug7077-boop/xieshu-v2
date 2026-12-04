@@ -323,6 +323,38 @@ test('锁目录已存在时拒绝操作并指出锁目录的完整路径，原�
   assert.equal((await hooks('install')).status, 'pass');
 });
 
+test('显式恢复遇到活的独立 Git 钩子操作仍然拒绝', async t => {
+  const { hooks, run } = await fixture(t);
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const active = hooks('install', { run: async (...args) => {
+    if (args[1].includes('--replace-all')) {
+      paused.resolve();
+      await resume.promise;
+    }
+    return run(...args);
+  } });
+  try {
+    await Promise.race([paused.promise, active]);
+    await assert.rejects(hooks('install', { recoverStaleLock: true }), /另一项项目级 Git 钩子操作/);
+  } finally { resume.resolve(); }
+  assert.equal((await active).status, 'pass');
+});
+
+test('显式恢复清理锁中遗留的暂存文件，遇到未知内容时保留并报错', async t => {
+  const { hooks, common } = await fixture(t);
+  const lock = path.join(common, 'xieshu-v2', 'git-hooks.lock');
+  await mkdir(lock, { recursive: true });
+  const foreign = path.join(lock, 'unknown');
+  await writeFile(foreign, 'preserve');
+  await assert.rejects(hooks('install', { recoverStaleLock: true }), { code: 'ENOTEMPTY' });
+  assert.equal(await readFile(foreign, 'utf8'), 'preserve');
+  await rm(foreign);
+  await writeFile(path.join(lock, 'file'), 'partial write');
+  assert.equal((await hooks('install', { recoverStaleLock: true })).status, 'pass');
+  await absent(lock);
+});
+
 test('检查器闭包清单内各模块的相对导入都落在清单内：装进源仓的检查器不依赖控制树', async t => {
   const { hooks } = await fixture(t);
   await hooks('install');

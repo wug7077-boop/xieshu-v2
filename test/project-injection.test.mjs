@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
 import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
+import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { hasActiveRepoStopGuard, manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
@@ -127,7 +128,7 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false, source
   };
   const run = async (program, args, cwd) => program === 'git' ? git(cwd, ...args)
     : JSON.stringify({ok: true, result: call(args)});
-  const profile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'check', syncPaths: ['README.md']};
+  const profile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'check', allowedPaths: ['README.md']};
   const registration = {state: 'active', profile, repositoryId: 10, onboardPlan: 'fixture'};
   const update = action => {
     const store = openProjectStore(filename);
@@ -149,6 +150,198 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false, source
     projectInjection(action, {...config, ...(user ? {user} : {repository}), ...options});
   return {home, main, target, tree, filename, registration, git, run, update, injection, env, directory};
 }
+
+function admit(f, id, health = async () => ({checks: []})) {
+  return admitProjectTask(f.registration.profile, {type: 'autoSinglePr', id}, {filename: f.filename, health});
+}
+
+function injectionLease(f) {
+  const db = new DatabaseSync(f.filename, {readOnly: true});
+  try {
+    return db.prepare('SELECT lease_id, intent, repository, state, owner_pid FROM injection_leases').get();
+  } finally { db.close(); }
+}
+
+test('an uninstall excludes admissions already checking health and new admissions until its Git writes finish', async t => {
+  const f = await fixture(t);
+  await f.injection('apply');
+  const healthEntered = Promise.withResolvers();
+  const healthRelease = Promise.withResolvers();
+  const inFlight = admit(f, 'first', async () => {
+    healthEntered.resolve();
+    await healthRelease.promise;
+    return {checks: []};
+  });
+  await healthEntered.promise;
+  const gitEntered = Promise.withResolvers();
+  const gitRelease = Promise.withResolvers();
+  const uninstall = f.injection('apply', {uninstall: true, run: async (program, args, cwd) => {
+    if (program === 'git' && args.includes('--unset-all')) {
+      gitEntered.resolve();
+      await gitRelease.promise;
+    }
+    return f.run(program, args, cwd);
+  }});
+  try {
+    // Race against completion so a broken fixture fails instead of hanging.
+    assert.equal(await Promise.race([gitEntered.promise, uninstall]), undefined);
+    healthRelease.resolve();
+    await assert.rejects(inFlight, /uninstall-active/);
+    await assert.rejects(admit(f, 'second'), /uninstall-active/);
+    const database = new DatabaseSync(f.filename, {timeout: 100});
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      database.exec('UPDATE injection_leases SET created_at = 1, updated_at = 1');
+      database.exec('COMMIT');
+    } finally { database.close(); }
+    const lease = injectionLease(f);
+    assert.equal(lease.owner_pid, process.pid);
+    assert.equal(lease.state, 'active');
+    assert.equal(lease.intent, 'uninstall');
+    assert.equal(lease.repository, repository);
+    for (const recoverStaleLease of [true, false]) {
+      await assert.rejects(f.injection('apply', {recoverStaleLease}), /injection-busy/);
+    }
+    assert.deepEqual(injectionLease(f), lease);
+    assert.equal(f.update(store => store.operations(repository).some(row => ['first', 'second'].includes(row.id))), false);
+  } finally {
+    healthRelease.resolve();
+    gitRelease.resolve();
+    await inFlight.catch(() => {});
+    await uninstall;
+  }
+  const report = await uninstall;
+  assert.deepEqual(report.results.filter(row => row.status === 'failed'), []);
+  assert.equal(injectionLease(f), undefined);
+  assert.ok(await admit(f, 'first'));
+});
+
+test('an accepted operation blocks uninstall before writes and leaves no lease', async t => {
+  const f = await fixture(t);
+  await f.injection('apply');
+  assert.ok(await admit(f, 'first'));
+  const removal = await f.injection('apply', {uninstall: true, run: (...args) => {
+    assert.equal(injectionLease(f), undefined);
+    return f.run(...args);
+  }});
+  assert.match(removal.blockers[0].reasons.join(' '), /在途/);
+  assert.deepEqual(removal.results, []);
+  assert.equal(gitHook(removal.readback).status, 'pass');
+  assert.equal(injectionLease(f), undefined);
+  assert.ok(await admit(f, 'second'));
+});
+
+async function killedApply(f, uninstall) {
+  const options = {repository, filename: f.filename, home: f.home, snapshot: {checks: []}, uninstall};
+  const repoList = await f.run('orca', ['repo', 'list']);
+  const script = `
+    import { command } from './src/agents/native-orca.mjs';
+    import { projectInjection } from './src/control/project-injection.mjs';
+    const [options, repoList] = JSON.parse(process.argv[1]);
+    await projectInjection('apply', {...options, run: async (program, args, cwd) => {
+      if (program !== 'git') {
+        if (!options.uninstall) process.kill(process.pid, 'SIGKILL');
+        return repoList;
+      }
+      const output = await command(program, args, cwd);
+      if (args.includes('--unset-all')) process.kill(process.pid, 'SIGKILL');
+      return output;
+    }});
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify([options, repoList])],
+    {env: f.env, encoding: 'utf8', timeout: 60000});
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  assert.throws(() => process.kill(child.pid, 0), {code: 'ESRCH'});
+  return child.pid;
+}
+
+test('SIGKILL during uninstall keeps admission closed until explicit recovery repairs and verifies Git hooks', async t => {
+  const f = await fixture(t);
+  await f.injection('apply');
+  const ownerPid = await killedApply(f, true);
+  const lock = path.join(f.main, '.git', 'xieshu-v2', 'git-hooks.lock');
+  assert.equal((await stat(lock)).isDirectory(), true);
+  await assert.rejects(admit(f, 'after-crash'), /uninstall-recovery-required/);
+  await assert.rejects(f.injection('apply'), /uninstall-recovery-required/);
+  assert.equal(injectionLease(f).owner_pid, ownerPid);
+  assert.equal(injectionLease(f).state, 'recovery-required');
+  assert.equal((await stat(lock)).isDirectory(), true);
+  const orca = path.join(f.directory, 'orca-fixture');
+  const repoList = await f.run('orca', ['repo', 'list']);
+  await writeFile(orca, '#!/usr/bin/env node\nconsole.log(' + JSON.stringify(repoList) + ');\n', {mode: 0o700});
+  const {stdout} = await exec(process.execPath, ['bin/project.mjs', 'injection', 'apply', repository, '--recover-stale-lease'],
+    {env: {...f.env, ORCA_CLI_COMMAND: orca, XIESHU_PROJECT_STATE: f.filename}});
+  const recovery = JSON.parse(stdout);
+  assert.deepEqual(recovery.results.filter(row => row.status === 'failed'), []);
+  assert.equal(gitHook(recovery.readback).status, 'pass');
+  await assert.rejects(stat(lock), {code: 'ENOENT'});
+  assert.equal(injectionLease(f), undefined);
+  assert.ok(await admit(f, 'after-crash'));
+});
+
+test('uninstall write failure requires recovery and a live owner cannot be replaced', async t => {
+  const f = await fixture(t);
+  await f.injection('apply');
+  const removal = await f.injection('apply', {uninstall: true, run: async (program, args, cwd) => {
+    if (program === 'git' && args.includes('--unset-all')) throw new Error('fixture Git write failed');
+    return f.run(program, args, cwd);
+  }});
+  assert.ok(removal.results.some(row => row.id === 'git-hooks' && row.status === 'failed' &&
+    row.reason.includes('fixture Git write failed')));
+  const lease = injectionLease(f);
+  assert.equal(lease.state, 'recovery-required');
+  assert.equal(lease.owner_pid, process.pid);
+  await assert.rejects(admit(f, 'after-write-failure'), /uninstall-recovery-required/);
+  await assert.rejects(f.injection('apply', {recoverStaleLease: true}), /uninstall-recovery-required/);
+  assert.deepEqual(injectionLease(f), lease);
+});
+
+test('explicit recovery keeps the uninstall fence when source readback fails after reinstall', async t => {
+  const f = await fixture(t);
+  await f.injection('apply');
+  await killedApply(f, true);
+  let installed = false;
+  await assert.rejects(f.injection('apply', {recoverStaleLease: true, run: async (program, args, cwd) => {
+    if (installed && program !== 'git') throw new Error('fixture source unavailable during readback');
+    const value = await f.run(program, args, cwd);
+    if (program === 'git' && args.includes('--replace-all')) installed = true;
+    return value;
+  }}), /uninstall-recovery-required/);
+  assert.equal(installed, true);
+  assert.equal(gitHook(await f.injection('status')).status, 'pass');
+  assert.equal(injectionLease(f).state, 'recovery-required');
+  await assert.rejects(admit(f, 'after-failed-readback'), /uninstall-recovery-required/);
+});
+
+test('an abandoned user uninstall blocks project admission until the user scope is explicitly recovered', async t => {
+  const f = await fixture(t);
+  const script = `
+    import { openProjectStore } from './src/control/project-store.mjs';
+    const store = openProjectStore(process.argv[1]);
+    store.acquireInjectionLease({intent: 'uninstall'});
+    process.kill(process.pid, 'SIGKILL');
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, f.filename], {encoding: 'utf8'});
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  await assert.rejects(admit(f, 'after-user-crash'), /uninstall-recovery-required/);
+  await assert.rejects(f.injection('apply', {recoverStaleLease: true}), /uninstall-recovery-required/);
+  assert.equal(injectionLease(f).repository, null);
+  const {stdout} = await exec(process.execPath, ['bin/project.mjs', 'injection', 'apply', '--user', '--recover-stale-lease'],
+    {env: {...f.env, XIESHU_PROJECT_STATE: f.filename}});
+  assert.equal(item(JSON.parse(stdout).readback, 'cli').status, 'pass');
+  assert.equal(injectionLease(f), undefined);
+  assert.ok(await admit(f, 'after-user-crash'));
+});
+
+test('a dead install owner can be replaced by an ordinary idempotent apply', async t => {
+  const f = await fixture(t);
+  const ownerPid = await killedApply(f, false);
+  assert.equal(injectionLease(f).owner_pid, ownerPid);
+  assert.equal(injectionLease(f).intent, 'install');
+  const install = await f.injection('apply');
+  assert.equal(gitHook(install.readback).status, 'pass');
+  assert.equal(injectionLease(f), undefined);
+});
 
 test('default injection previews, applies and reads back all layers idempotently; project uninstall releases even an active reference', async t => {
   const f = await fixture(t);

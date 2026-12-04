@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -8,6 +9,17 @@ import { wakeForEvent } from './wake-outbox.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const repositoryKey = repository => repository.toLowerCase();
+
+export function ownerIsDead(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    // Permission errors and unknown failures do not prove the owner has exited.
+    return error.code === 'ESRCH';
+  }
+}
 
 export async function projectStorePath({required = true} = {}) {
   if (process.env.XIESHU_PROJECT_STATE) {
@@ -31,6 +43,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS operations(repository TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(repository,id));
+    CREATE TABLE IF NOT EXISTS injection_leases(
+      lease_key TEXT PRIMARY KEY CHECK(lease_key='registry'), lease_id TEXT NOT NULL UNIQUE,
+      intent TEXT NOT NULL CHECK(intent IN ('install','uninstall')), repository TEXT,
+      state TEXT NOT NULL CHECK(state IN ('active','recovery-required')), owner_pid INTEGER NOT NULL CHECK(owner_pid>0),
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS flow_plugins(id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(id,scope));
     CREATE TABLE IF NOT EXISTS issue_approval_decisions(decision_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
@@ -73,6 +90,9 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   `);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  const injectionLease = () => db.prepare("SELECT * FROM injection_leases WHERE lease_key='registry'").get();
+  const requireRecovery = (id, pid) => db.prepare(`UPDATE injection_leases SET state='recovery-required', updated_at=?
+    WHERE lease_id=? AND owner_pid=? AND intent='uninstall'`).run(Date.now(), id, pid);
   // 较早的登记库没有工作树表：只读打开时按空表读取，写入时上面已建表。
   const worktreeRows = (table, repo) => {
     if (readOnly && !hasTable(table)) return [];
@@ -104,6 +124,57 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     },
     operation: (repo, id) => decode(db.prepare('SELECT data FROM operations WHERE repository=? AND id=?').get(repositoryKey(repo), id)),
     operations: repo => db.prepare('SELECT data FROM operations WHERE repository=? ORDER BY id').all(repositoryKey(repo)).map(decode),
+    // All projects in this registry share user hooks, so every apply takes the same lease key.
+    acquireInjectionLease({repository, intent, recoverStaleLease = false}) {
+      const repo = repository ? repositoryKey(repository) : null;
+      return this.transaction(() => {
+        const previous = injectionLease();
+        let recovering = false;
+        if (previous) {
+          const dead = ownerIsDead(previous.owner_pid);
+          if (previous.intent === 'uninstall' && (dead || previous.state === 'recovery-required')) {
+            if (previous.state !== 'recovery-required') requireRecovery(previous.lease_id, previous.owner_pid);
+            if (!dead || !recoverStaleLease || intent !== 'install' || previous.repository !== repo) {
+              return {blocked: 'uninstall-recovery-required'};
+            }
+            recovering = true;
+          } else {
+            if (!dead) return {blocked: 'injection-busy'};
+            if (intent !== 'install' || previous.repository !== repo) return {blocked: 'install-retry-required'};
+          }
+        }
+        if (intent === 'uninstall') {
+          const query = "SELECT DISTINCT repository FROM operations WHERE json_extract(data,'$.state') IS NOT 'done'";
+          const rows = repo ? db.prepare(query + ' AND repository=?').all(repo) : db.prepare(query).all();
+          if (rows.length) return {busyRepositories: rows.map(row => row.repository)};
+        }
+        const leaseId = randomUUID();
+        const now = Date.now();
+        db.prepare(`INSERT OR REPLACE INTO injection_leases
+          (lease_key,lease_id,intent,repository,state,owner_pid,created_at,updated_at)
+          VALUES ('registry',?,?,?,?,?,?,?)`).run(leaseId, recovering ? 'uninstall' : intent, repo,
+          recovering ? 'recovery-required' : 'active', process.pid, now, now);
+        return {leaseId, recovering};
+      });
+    },
+    // Called in the same transaction as the operation reservation. Return the blocker
+    // so that an observed death is committed before admission reports the refusal.
+    uninstallAdmissionBlocker(repository) {
+      const lease = injectionLease();
+      if (lease?.intent !== 'uninstall' || lease.repository && lease.repository !== repositoryKey(repository)) return null;
+      if (lease.state === 'recovery-required') return 'uninstall-recovery-required';
+      if (!ownerIsDead(lease.owner_pid)) return 'uninstall-active';
+      requireRecovery(lease.lease_id, lease.owner_pid);
+      return 'uninstall-recovery-required';
+    },
+    requireInjectionRecovery(leaseId) {
+      if (requireRecovery(leaseId, process.pid).changes !== 1) throw new Error('卸载租约已变化');
+    },
+    releaseInjectionLease(leaseId) {
+      if (db.prepare('DELETE FROM injection_leases WHERE lease_id=? AND owner_pid=?').run(leaseId, process.pid).changes !== 1) {
+        throw new Error('注入租约已变化');
+      }
+    },
     putOperation(repo, operation) {
       db.prepare('INSERT OR REPLACE INTO operations VALUES(?,?,?)').run(repositoryKey(repo), operation.id, JSON.stringify(operation));
     },
