@@ -479,8 +479,10 @@ const missingLegacyInstances = legacyAssignments + `
     AND (c.state NOT IN ('draining','tombstone') OR
       (i.instance_id IS NOT NULL AND i.legacy_thread_id IS x.thread_id AND i.legacy_workflow_id IS x.workflow_id
         AND (i.state=x.state OR x.state='closed')))
-    AND NOT EXISTS (SELECT 1 FROM instances owner WHERE owner.project_id=x.project_id
-      AND owner.container_id=x.thread_container AND owner.instance_id=x.thread_owner AND owner.state IN ('draining','tombstone'))
+    AND NOT EXISTS (SELECT 1 FROM instances owner JOIN containers parent USING(project_id,container_id)
+      WHERE owner.project_id=x.project_id AND owner.legacy_thread_id=x.thread_id
+        AND (owner.container_id<>x.container_id OR owner.instance_id<>x.instance_id)
+        AND (owner.state IN ('draining','tombstone') OR parent.state IN ('draining','tombstone')))
     AND (i.instance_id IS NULL OR i.legacy_workflow_id IS NOT x.workflow_id
     OR i.legacy_thread_id IS NOT x.thread_id OR i.external_ref IS NOT x.ref
     OR (x.workflow_id IS NOT NULL AND i.state <> x.state)

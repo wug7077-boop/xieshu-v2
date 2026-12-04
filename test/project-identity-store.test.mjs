@@ -353,3 +353,25 @@ test('两个纯基础项目仅在独立任务出现时创建任务容器，兼�
   }
   assert.deepEqual(foreignKeyCheck(filename), []);
 });
+
+test('旧进程迟到的 intake 在重开时保留 draining writer 的工单线程并阻断归档', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.save(project(repo));
+  const threadId = issueTaskId(repo, 304);
+  store.putOperation(repo, {id: threadId, type: 'writer', state: 'reserved'});
+  store.putCommunicationThread({repository: repo, threadId, issue: 304, sessionId: 'agent'});
+  const writer = store.instanceByLegacyThreadId(projectId, threadId);
+  const {generation} = store.beginInstanceDrain(writer);
+  store.putOperation(repo, {id: threadId, type: 'writer', state: 'done'});
+
+  const legacy = connect(t, new DatabaseSync(filename));
+  const id = threadId + '-intake';
+  legacy.prepare('INSERT INTO operations VALUES (?,?,?)').run(repo, id, JSON.stringify({id, type: 'issueTaskIntake', state: 'reserved'}));
+  const reopened = connect(t, openProjectStore(filename));
+  assert.equal(reopened.instanceByLegacyThreadId(projectId, threadId).instanceId, writer.instanceId);
+  assert.deepEqual(reopened.completeInstanceTombstone(writer, generation), {
+    tombstone: null, blockers: [{kind: 'operation', id}],
+  });
+  assert.equal(reopened.instanceByLegacyThreadId(projectId, threadId).state, 'draining');
+});
