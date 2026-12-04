@@ -126,6 +126,17 @@ test('binds an issue and its delivery task to one thread and keeps one subject p
   assert.equal((await service.service()).store, filename);
 });
 
+test('resolves a legacy bare task thread by its bound session when a scoped task thread also exists', async t => {
+  const {service, store} = await fixture(t);
+  const task = 'release-1';
+  const scoped = communicationThreadId(REPO, {task});
+  store.putCommunicationThread({...scoped, sessionId: SESSION_A, boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0});
+  store.putCommunicationThread({...scoped, threadId: task, sessionId: SESSION_B,
+    boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0});
+
+  assert.equal(service.bind({repository: REPO, task, session: SESSION_B}).threadId, task);
+});
+
 test('one issue has independent threads, sessions and instances in two containers', async t => {
   const {service, store, filename} = await fixture(t);
   const {projectId} = store.projectIdentity(REPO);

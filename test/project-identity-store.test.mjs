@@ -253,6 +253,27 @@ test('后补工单入口在原事务归并 writer 与线程实例，并迁移资
   assert.deepEqual(foreignKeyCheck(filename), []);
 });
 
+test('writer 实例的显式三元组线程在重开可写库后保留 legacy_thread_id', t => {
+  const filename = registry(t);
+  const store = openProjectStore(filename);
+  const {projectId} = store.save(project(repo));
+  const workflowId = 'release-writer';
+  store.putOperation(repo, {id: 'writer', type: 'writer', workflowId});
+  store.backfillIdentities();
+  const writer = store.instanceByLegacyWorkflowId(projectId, workflowId);
+  const thread = communicationThreadId(repo, {projectId, containerId: writer.containerId,
+    instanceId: writer.instanceId, task: workflowId});
+  const {threadId} = thread;
+  store.putCommunicationThread({...thread, sessionId: 'agent'});
+  assert.equal(store.instanceByLegacyWorkflowId(projectId, workflowId).legacyThreadId, threadId);
+  store.close();
+
+  const reopened = connect(t, openProjectStore(filename));
+  const rebound = reopened.instanceByLegacyWorkflowId(projectId, workflowId);
+  assert.equal(rebound.legacyThreadId, threadId);
+  assert.deepEqual(reopened.instanceByLegacyThreadId(projectId, threadId), rebound);
+});
+
 
 test('同名的仓库作用域线程和旧进程补写的裸任务线程在重开后各保留归属', t => {
   const filename = registry(t);

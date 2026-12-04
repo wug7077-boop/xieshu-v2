@@ -95,11 +95,11 @@ export async function readWorktreeWriter(worktreePath, binding) {
 }
 
 /** Inspect all active claims in the source repository, including Workflow-owned writers. */
-export async function listActiveWriters(repoPath, repository) {
+export async function listActiveWriters(repoPath, repository, {requireDatabase = false} = {}) {
   const file = databasePath(await gitPath(repoPath, '--git-common-dir'));
   try { await stat(file); }
   catch (error) {
-    if (error.code === 'ENOENT') return [];
+    if (!requireDatabase && error.code === 'ENOENT') return [];
     throw error;
   }
   const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});

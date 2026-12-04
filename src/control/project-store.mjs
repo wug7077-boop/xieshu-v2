@@ -134,6 +134,79 @@ const identitySchema = `
   CREATE INDEX IF NOT EXISTS lifecycle_tombstones_project_idx ON lifecycle_tombstones(project_id, status);
 `;
 
+const fencedState = state => state === 'draining' || state === 'tombstone';
+const lifecycleConflict = message => Object.assign(new Error(message), {status: 409});
+
+// Call under the same registry write transaction as the new binding/admission.
+function assertScopeOpen(db, {projectId, containerId, instanceId}) {
+  const container = db.prepare('SELECT state FROM containers WHERE project_id=? AND container_id=?').get(projectId, containerId);
+  if (fencedState(container?.state)) throw lifecycleConflict(`容器 ${containerId} 已进入 ${container.state}`);
+  if (instanceId != null) {
+    const instance = db.prepare('SELECT state FROM instances WHERE project_id=? AND container_id=? AND instance_id=?')
+      .get(projectId, containerId, instanceId);
+    if (fencedState(instance?.state)) throw lifecycleConflict(`实例 ${instanceId} 已进入 ${instance.state}`);
+  }
+}
+
+// Resolve both prospective and recorded operations by the same scope rules.
+// Before the first workflow backfill a legacy thread can already own an instance.
+const operationScopes = `workflow_ids AS (
+    SELECT *, coalesce(json_extract(data,'$.workflowId'),id) AS workflow_id FROM scoped_operations
+  ), operation_subjects AS (
+    SELECT *, CASE WHEN substr(workflow_id,-7)='-intake' AND
+      (json_extract(data,'$.type')='issueTaskIntake' OR (json_extract(data,'$.type')='parallelSliceCollection' AND
+       (coalesce(json_extract(data,'$.intakeRequest.issue'),json_extract(data,'$.issue')) IS NOT NULL
+        OR matches_issue_intake(repository,workflow_id))))
+      THEN substr(workflow_id,1,length(workflow_id)-7) ELSE workflow_id END AS subject
+    FROM workflow_ids
+  ), owners AS (
+    SELECT o.id, coalesce(json_extract(o.data,'$.containerId'),w.container_id,t.container_id,$defaultContainerId) AS containerId,
+      coalesce(json_extract(o.data,'$.instanceId'),w.instance_id,t.instance_id) AS instanceId
+    FROM operation_subjects o LEFT JOIN instances w ON w.project_id=$projectId AND w.legacy_workflow_id=o.workflow_id
+    LEFT JOIN instances t ON w.instance_id IS NULL AND t.project_id=$projectId AND t.legacy_thread_id=(
+      SELECT c.thread_id FROM communication_threads c
+      WHERE c.repository=o.repository AND json_extract(c.data,'$.instanceId') IS NULL
+        AND coalesce(json_extract(c.data,'$.task'),c.thread_id)=o.subject
+      ORDER BY (json_extract(c.data,'$.task')=c.thread_id), c.thread_id LIMIT 1)
+  )`;
+
+function lifecycleBlockers(db, {projectId, containerId, instanceId = null}) {
+  // Old operation rows belong to their registered workflow, or the default
+  // single-PR container before backfill. Thread aliases are project-scoped.
+  const query = `WITH scoped_operations AS (
+      SELECT * FROM operations WHERE repository=(SELECT repository FROM project_identities WHERE project_id=$projectId)
+        AND json_extract(data,'$.state') IS NOT 'done'
+    ), ${operationScopes}, children AS (
+      SELECT * FROM instances WHERE project_id=$projectId AND container_id=$containerId
+        AND ($instanceId IS NULL OR instance_id=$instanceId)
+    ), threads AS (
+      SELECT legacy_thread_id AS thread_id FROM children WHERE legacy_thread_id IS NOT NULL
+      UNION SELECT t.thread_id FROM communication_threads t JOIN project_identities p USING(repository)
+        LEFT JOIN instances i ON i.project_id=p.project_id AND i.legacy_thread_id=t.thread_id
+        WHERE p.project_id=$projectId
+          AND coalesce(json_extract(t.data,'$.containerId'),i.container_id,
+            CASE WHEN EXISTS (SELECT 1 FROM containers d WHERE d.project_id=p.project_id AND d.container_id=$defaultContainerId)
+              THEN $defaultContainerId WHEN json_extract(t.data,'$.task') IS NOT NULL THEN $taskContainerId END)=$containerId
+          AND ($instanceId IS NULL OR coalesce(json_extract(t.data,'$.instanceId'),i.instance_id)=$instanceId)
+    )
+    SELECT 'instance' AS kind, instance_id AS id FROM children WHERE $instanceId IS NULL AND state IN ('active','draining')
+    UNION ALL SELECT 'resource_binding', binding_id FROM resource_bindings
+      WHERE project_id=$projectId AND container_id=$containerId AND ($instanceId IS NULL OR instance_id=$instanceId)
+        AND state <> 'released'
+    UNION ALL SELECT 'operation', id FROM owners WHERE containerId=$containerId
+      AND ($instanceId IS NULL OR instanceId=$instanceId)
+    UNION ALL SELECT 'wake_outbox', operation_key FROM wake_outbox
+      WHERE thread_id IN threads AND status NOT IN ('settled','superseded')
+    UNION ALL SELECT 'communication_message_wakes', event_id FROM communication_message_wakes
+      WHERE done=0 AND json_extract(data,'$.threadId') IN threads`;
+  try {
+    return db.prepare(query).all({projectId, containerId, instanceId, defaultContainerId, taskContainerId})
+      .map(({kind, id}) => ({kind, id}));
+  } catch (error) {
+    return [{kind: 'registry', error: error.message}];
+  }
+}
+
 function identityStore(db, atomic) {
   const column = field => field === 'config' ? 'config_json' : field.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
   const predicate = fields => fields.map(field => column(field) + '=?').join(' AND ');
@@ -182,22 +255,112 @@ function identityStore(db, atomic) {
     'pinnedConfigDigest', 'legacyWorkflowId', 'legacyThreadId', 'data']);
   const bindings = records('resource_bindings', ['bindingId'], [...instanceKey, 'resourceKind', 'resourceKey', 'state', 'data']);
   const tombstones = records('lifecycle_tombstones', ['tombstoneId'], ['entityKind', 'projectId', 'containerId', 'instanceId', 'generation', 'status', 'data']);
+  function entity(kind, scope) {
+    if (kind === 'container' && scope.instanceId != null || kind === 'instance' && !scope.instanceId) {
+      throw new TypeError('排空目标作用域不匹配');
+    }
+    const row = kind === 'container' ? containers.get(scope.projectId, scope.containerId) :
+      instances.get(scope.projectId, scope.containerId, scope.instanceId);
+    if (!row) throw Object.assign(new Error('排空目标不存在'), {status: 404});
+    return row;
+  }
+  const saveEntity = (kind, row) => (kind === 'container' ? containers : instances).put(row);
+  function begin(kind, scope) {
+    return atomic(() => {
+      const row = entity(kind, scope);
+      if (fencedState(row.state)) return row;
+      if (!['active','paused'].includes(row.state)) throw lifecycleConflict('排空目标状态已变化');
+      return saveEntity(kind, {projectId: row.projectId, containerId: row.containerId, instanceId: row.instanceId,
+        state: 'draining', generation: row.generation + 1});
+    });
+  }
+  function tombstoneFor({projectId, containerId, instanceId = null}) {
+    return decode(db.prepare(`SELECT * FROM lifecycle_tombstones WHERE entity_kind=? AND project_id=?
+      AND container_id=? AND instance_id IS ? ORDER BY generation DESC LIMIT 1`)
+      .get(instanceId == null ? 'container' : 'instance', projectId, containerId, instanceId));
+  }
+  function complete(kind, scope, expectedGeneration, {requiresCleanup = false} = {}) {
+    return atomic(() => {
+      const row = entity(kind, scope);
+      if (row.state !== 'draining' || row.generation !== expectedGeneration) throw lifecycleConflict('排空目标状态或代际已变化');
+      const blockers = lifecycleBlockers(db, scope);
+      if (blockers.length) return {blockers, tombstone: null};
+      saveEntity(kind, {projectId: row.projectId, containerId: row.containerId, instanceId: row.instanceId, state: 'tombstone'});
+      const tombstone = tombstones.put({tombstoneId: randomUUID(), entityKind: kind, projectId: row.projectId,
+        containerId: row.containerId, instanceId: row.instanceId ?? null, generation: expectedGeneration, status: 'pending',
+        data: {requiresCleanup}});
+      return {blockers, tombstone};
+    });
+  }
+  function putEntity(kind, record) {
+    return atomic(() => {
+      const previous = kind === 'container' ? containers.get(record.projectId, record.containerId) :
+        instances.get(record.projectId, record.containerId, record.instanceId);
+      if (fencedState(previous?.state) || fencedState(record.state)) {
+        throw lifecycleConflict('排空目标已封闭');
+      }
+      if (kind === 'instance' && (!previous ||
+          (record.state === 'active' && previous.state !== 'active') ||
+          (record.legacyThreadId != null && previous.legacyThreadId !== record.legacyThreadId))) {
+        assertScopeOpen(db, record);
+      }
+      return saveEntity(kind, record);
+    });
+  }
+  function deleteEntity(records, ...ids) {
+    return atomic(() => {
+      if (fencedState(records.get(...ids)?.state)) throw lifecycleConflict('排空目标已封闭');
+      return records.remove(...ids);
+    });
+  }
+  function putResourceBinding(record) {
+    return atomic(() => {
+      const previous = bindings.get(record.bindingId);
+      // A release is what lets an existing drain finish. It cannot simultaneously rebind the resource.
+      const updated = {...previous, ...record};
+      if (!previous || updated.state !== 'released' || [...instanceKey, 'resourceKind', 'resourceKey']
+          .some(key => updated[key] !== previous[key])) assertScopeOpen(db, updated);
+      return bindings.put(record);
+    });
+  }
   return {
     projectIdentity: repo => decode(db.prepare('SELECT * FROM project_identities WHERE repository=?').get(repositoryKey(repo))),
     container: containers.get,
     containers: projectId => containers.list(['projectId'], projectId),
-    putContainer: containers.put,
-    deleteContainer: containers.remove,
+    repositoryForProject: id => db.prepare('SELECT repository FROM project_identities WHERE project_id=?').get(id)?.repository,
+    beginContainerDrain: scope => begin('container', scope),
+    beginInstanceDrain: scope => begin('instance', scope),
+    completeContainerTombstone: (scope, generation, options) => complete('container', scope, generation, options),
+    completeInstanceTombstone: (scope, generation, options) => complete('instance', scope, generation, options),
+    lifecycleBlockers: scope => lifecycleBlockers(db, scope),
+    lifecycleTombstoneFor: tombstoneFor,
+    completeLifecycleTombstone: id => atomic(() => {
+      const row = tombstones.get(id);
+      if (!row) throw Object.assign(new Error('墓碑不存在'), {status: 404});
+      return row.status === 'completed' ? row : tombstones.put({tombstoneId: id, status: 'completed'});
+    }),
+    assertProjectTaskAdmissible(repository, operation) {
+      const project = db.prepare('SELECT project_id FROM project_identities WHERE repository=?').get(repositoryKey(repository));
+      if (!project) return;
+      const projectId = project.project_id;
+      const owner = db.prepare(`WITH scoped_operations AS (SELECT $repository AS repository, $id AS id, $data AS data),
+        ${operationScopes} SELECT containerId, instanceId FROM owners`).get({
+        projectId, repository: repositoryKey(repository), defaultContainerId, id: operation.id, data: JSON.stringify(operation),
+      });
+      assertScopeOpen(db, {projectId, ...owner});
+    },
+    putContainer: record => putEntity('container', record),
+    deleteContainer: (...ids) => deleteEntity(containers, ...ids),
     instance: instances.get,
     instances: (projectId, containerId) => instances.list(containerKey, projectId, containerId),
     instancesByExternalRef: (projectId, ref) => instances.list(['projectId', 'externalRef'], projectId, ref),
     instanceByLegacyWorkflowId: (projectId, id) => instances.one(['projectId', 'legacyWorkflowId'], projectId, id),
     instanceByLegacyThreadId: (projectId, id) => instances.one(['projectId', 'legacyThreadId'], projectId, id),
-    putInstance: instances.put,
-    deleteInstance: instances.remove,
+    putInstance: record => putEntity('instance', record),
+    deleteInstance: (...ids) => deleteEntity(instances, ...ids),
     resourceBinding: bindings.get,
     resourceBindings: (projectId, containerId, instanceId) => bindings.list(instanceKey, projectId, containerId, instanceId),
-    putResourceBinding: bindings.put,
+    putResourceBinding,
     deleteResourceBinding: bindings.remove,
     lifecycleTombstone: tombstones.get,
     lifecycleTombstones: projectId => tombstones.list(['projectId'], projectId),
@@ -238,7 +401,7 @@ function ensureProjectIdentity(db, project, now, containers = profileContainers(
 
 // The writer and intake rows can share a workflow. Group before linking the thread
 // so neither insertion order nor a writer release decides the state of the workflow.
-const missingLegacyInstances = `
+const legacyAssignments = `
   WITH registered AS (
     SELECT p.repository, p.project_id, d.container_id FROM project_identities p JOIN containers d USING(project_id)
     WHERE ($repository IS NULL OR p.repository=$repository) AND
@@ -269,22 +432,29 @@ const missingLegacyInstances = `
       THEN substr(workflow_id,1,length(workflow_id)-7) ELSE workflow_id END AS subject_id
     FROM workflows
   ), ranked AS (
-    SELECT *, row_number() OVER (PARTITION BY repository,subject_id
-      ORDER BY (workflow_id <> subject_id) DESC, workflow_id) AS priority
-    FROM subjects
+    SELECT s.*, explicit.thread_id AS explicit_thread, explicit.data AS explicit_data,
+      row_number() OVER (PARTITION BY s.repository,subject_id
+        ORDER BY (workflow_id <> subject_id) DESC, workflow_id) AS priority
+    FROM subjects s JOIN registered p ON p.repository=s.repository
+    LEFT JOIN instances i ON i.project_id=p.project_id AND i.legacy_workflow_id=s.workflow_id
+    LEFT JOIN communication_threads explicit ON explicit.thread_id=i.legacy_thread_id AND explicit.repository=s.repository
+      AND json_extract(explicit.data,'$.projectId')=i.project_id
+      AND json_extract(explicit.data,'$.containerId')=i.container_id AND json_extract(explicit.data,'$.instanceId')=i.instance_id
   ), expected AS (
-    SELECT r.repository, r.workflow_id, t.thread_id, r.digest,
+    SELECT r.repository, r.workflow_id, coalesce(r.explicit_thread,t.thread_id) AS thread_id, r.digest,
       CASE WHEN r.all_done THEN 'closed' ELSE 'active' END AS state,
-      coalesce('issue:' || json_extract(t.data,'$.issue'), 'issue:' || r.issue,
+      coalesce('issue:' || json_extract(r.explicit_data,'$.issue'), 'task:' || json_extract(r.explicit_data,'$.task'),
+        'issue:' || json_extract(t.data,'$.issue'), 'issue:' || r.issue,
         'task:' || coalesce(json_extract(t.data,'$.task'), r.subject_id)) AS ref
     FROM ranked r LEFT JOIN ranked_threads t
-      ON t.repository=r.repository AND t.subject=r.subject_id AND r.priority=1 AND t.priority=1
+      ON t.repository=r.repository AND t.subject=r.subject_id AND r.priority=1 AND t.priority=1 AND r.explicit_thread IS NULL
     UNION ALL
     SELECT t.repository, NULL, t.thread_id, NULL, 'active',
       coalesce('issue:' || json_extract(t.data,'$.issue'),
         'task:' || coalesce(json_extract(t.data,'$.task'),t.thread_id))
     FROM ranked_threads t
-    WHERE t.priority>1 OR NOT EXISTS (SELECT 1 FROM ranked r WHERE r.repository=t.repository AND r.subject_id=t.subject)
+    WHERE t.priority>1 OR NOT EXISTS (SELECT 1 FROM ranked r WHERE r.repository=t.repository AND r.subject_id=t.subject
+      AND r.priority=1 AND r.explicit_thread IS NULL)
   ), targets AS (
     SELECT e.*, p.project_id,
       coalesce(w.container_id,t.container_id,p.container_id) AS container_id,
@@ -300,13 +470,21 @@ const missingLegacyInstances = `
       ELSE 'legacy-unlinked:' || lower(hex(randomblob(16))) END) AS instance_id
     FROM targets x LEFT JOIN instances occupied ON occupied.project_id=x.project_id
       AND occupied.container_id=x.container_id AND occupied.instance_id=x.suggested_id
-  )
+  )`;
+
+const missingLegacyInstances = legacyAssignments + `
   SELECT x.*, i.legacy_thread_id AS previous_thread_id FROM assigned x
-  LEFT JOIN instances i USING(project_id,container_id,instance_id)
-  WHERE i.instance_id IS NULL OR i.legacy_workflow_id IS NOT x.workflow_id
+  JOIN containers c USING(project_id,container_id) LEFT JOIN instances i USING(project_id,container_id,instance_id)
+  WHERE coalesce(i.state,'') NOT IN ('draining','tombstone')
+    AND (c.state NOT IN ('draining','tombstone') OR
+      (i.instance_id IS NOT NULL AND i.legacy_thread_id IS x.thread_id AND i.legacy_workflow_id IS x.workflow_id
+        AND (i.state=x.state OR x.state='closed')))
+    AND NOT EXISTS (SELECT 1 FROM instances owner WHERE owner.project_id=x.project_id
+      AND owner.container_id=x.thread_container AND owner.instance_id=x.thread_owner AND owner.state IN ('draining','tombstone'))
+    AND (i.instance_id IS NULL OR i.legacy_workflow_id IS NOT x.workflow_id
     OR i.legacy_thread_id IS NOT x.thread_id OR i.external_ref IS NOT x.ref
     OR (x.workflow_id IS NOT NULL AND i.state <> x.state)
-    OR (x.digest IS NOT NULL AND i.pinned_config_digest IS NOT x.digest)`;
+    OR (x.digest IS NOT NULL AND i.pinned_config_digest IS NOT x.digest))`;
 
 function identityBackfill(db, apply = false) {
   const now = new Date().toISOString();
@@ -661,17 +839,39 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     putCommunicationThread(thread) {
       return atomic(() => {
         const repository = repositoryKey(thread.repository);
-        const prior = db.prepare('SELECT repository FROM communication_threads WHERE thread_id=?').get(thread.threadId);
+        const prior = db.prepare('SELECT repository, data FROM communication_threads WHERE thread_id=?').get(thread.threadId);
         if (prior && prior.repository !== repository) throw new TypeError('Thread belongs to another repository');
+        if (prior) {
+          const previous = decode(prior);
+          if (['projectId', 'containerId', 'instanceId'].some(key => previous[key] !== thread[key])) {
+            throw lifecycleConflict('线程已绑定其他作用域');
+          }
+          if (previous.sessionId !== thread.sessionId) {
+            const identity = this.projectIdentity(repository);
+            if (identity) {
+              const owner = this.instanceByLegacyThreadId(identity.projectId, thread.threadId);
+              const containerId = thread.containerId ?? owner?.containerId ??
+                (this.container(identity.projectId, defaultContainerId) ? defaultContainerId : taskContainerId);
+              assertScopeOpen(db, {projectId: identity.projectId, containerId, instanceId: thread.instanceId ?? owner?.instanceId});
+            }
+          }
+        }
         db.prepare(`INSERT INTO communication_threads VALUES(?,?,?,?) ON CONFLICT(thread_id) DO UPDATE
           SET session_id=excluded.session_id, data=excluded.data`)
           .run(thread.threadId, repository, thread.sessionId, JSON.stringify(thread));
         if (prior) return;
-        if (thread.instanceId === undefined) {
+        if (thread.instanceId == null) {
+          // Resolve the legacy subject exactly as backfill does, including a
+          // workflow that already lives in a named (non-default) container.
+          const assignment = db.prepare(legacyAssignments + `
+            SELECT project_id AS projectId, container_id AS containerId, instance_id AS instanceId FROM assigned
+            WHERE thread_id=$threadId`).get({repository, defaultContainerId, taskContainerId, threadId: thread.threadId});
+          if (assignment) assertScopeOpen(db, assignment);
           backfillLegacyInstances(db, true, new Date().toISOString(), repository);
           return;
         }
         const now = new Date().toISOString();
+        assertScopeOpen(db, thread);
         const ref = thread.issue ? 'issue:' + thread.issue : 'task:' + thread.task;
         const bound = db.prepare(`INSERT INTO instances(project_id,container_id,instance_id,external_ref,legacy_thread_id,created_at,updated_at)
           SELECT project_id,?,?,?,?,?,? FROM project_identities WHERE repository=? AND project_id=?
