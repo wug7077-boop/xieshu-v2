@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { approveIssue, assertApprovedIssueCard, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -186,6 +187,38 @@ test('the issue conversation moves to the workbench only when its bound session 
   const superseded = await approveIssue(repo, issue, next.revision, 'quiet', {filename, session, now});
   assert.deepEqual([superseded.decisionId, superseded.conversation, finalization()],
     ['quiet', {threadId, entry: 'workbench', workbench}, lastConfirmation]);
+  const supplemented = await approveIssue(repo, issue, next.revision, 'maintainer', {filename, session, now,
+    request: async () => { throw new Error('retry must not reread GitHub'); }});
+  assert.equal(supplemented.conversation.entry, 'workbench');
+  assert.equal(finalization().decisionId, 'maintainer');
+});
+
+test('approval and original-session finalization roll back together (AC2)', async t => {
+  const filename = await fixture(t);
+  const session = '11111111-1111-4111-8111-111111111111';
+  const threadId = issueTaskId(repo, issue);
+  const now = () => '2026-11-28T00:00:00.000Z';
+  const inStore = work => {
+    const store = openProjectStore(filename);
+    try { return work(store); } finally { store.close(); }
+  };
+  inStore(store => {
+    store.put({profile: {repository: repo}, state: 'active'});
+    store.putCommunicationThread({threadId, repository: repo, issue, task: null, sessionId: session, boundAt: now(), readSequence: 0});
+  });
+  const {card} = await previewIssue(repo, issue, {request: issueRequest()});
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec(`CREATE TRIGGER reject_finalization BEFORE INSERT ON communication_threads
+      WHEN NEW.thread_id = '${threadId}' BEGIN SELECT RAISE(ABORT, 'injected finalization failure'); END`);
+  } finally { db.close(); }
+
+  await assert.rejects(approveIssue(repo, issue, card.revision, 'atomic-failure', {
+    filename, session, now, request: issueRequest(),
+  }), /injected finalization failure/);
+  assert.equal(await readIssueApproval(repo, issue, {filename}), null);
+  assert.equal(inStore(store => store.issueApprovalDecision('atomic-failure')), null);
+  assert.equal(inStore(store => store.communicationThread(threadId).finalization), undefined);
 });
 
 test('reservation-lock check reports revisions, field-level changes, and recovery commands', async t => {
