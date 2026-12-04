@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createClarificationDraft } from './clarification-draft.mjs';
 import { issueTaskId } from './issue-task.mjs';
 import { isValidRepository } from './project.mjs';
@@ -61,17 +62,34 @@ function identifier(value, label) {
   return value;
 }
 
-// 事项线程绑定已登记仓库和唯一的任务主会话。Issue 与它的交付任务共用 issueTaskId，独立任务以任务 ID 为线程。
-export function communicationThreadId(repository, { issue, task } = {}) {
+// A dot reserves a namespace outside both legacy task names and issueTaskId.
+function scopedThreadId(kind, tuple) {
+  return kind + '.' + createHash('sha256').update(JSON.stringify(tuple)).digest('hex');
+}
+
+export function communicationThreadId(repository, { issue, task, projectId, containerId, instanceId } = {}) {
   if (!isValidRepository(repository)) throw communicationError(400, 'invalid-repository', '仓库须为有效的 owner/repo');
   const owner = repository.toLowerCase();
-  if (Number.isSafeInteger(issue) && issue > 0 && task === undefined) {
-    return { threadId: issueTaskId(owner, issue), repository: owner, issue, task: null };
+  const hasIssue = Number.isSafeInteger(issue) && issue > 0 && task === undefined;
+  const hasTask = typeof task === 'string' && TASK_ID_PATTERN.test(task) && issue === undefined;
+  if (!hasIssue && !hasTask) throw communicationError(400, 'invalid-subject', '事项须指定一个工单编号或一个独立任务 ID');
+
+  const tuple = [projectId, containerId, instanceId];
+  if (tuple.some(value => value !== undefined)) {
+    if (!tuple.every(value => typeof value === 'string' && value.trim() && value === value.trim())) {
+      throw communicationError(400, 'invalid-instance', '实例须同时指定 projectId、containerId 与 instanceId');
+    }
+    return { threadId: scopedThreadId('instance', tuple), repository: owner, issue: issue ?? null, task: task ?? null,
+      projectId, containerId, instanceId };
   }
-  if (typeof task === 'string' && TASK_ID_PATTERN.test(task) && issue === undefined) {
-    return { threadId: task, repository: owner, issue: null, task };
+  if (hasIssue) return { threadId: issueTaskId(owner, issue), repository: owner, issue, task: null };
+
+  // The delivery task name is also a CLI alias for the default issue thread.
+  const issueNumber = Number(/^issue-([1-9]\d*)-[a-f0-9]{24}$/.exec(task)?.[1]);
+  if (Number.isSafeInteger(issueNumber) && issueTaskId(owner, issueNumber) === task) {
+    return { threadId: task, repository: owner, issue: issueNumber, task: null };
   }
-  throw communicationError(400, 'invalid-subject', '事项须指定一个工单编号或一个独立任务 ID');
+  return { threadId: scopedThreadId('task', [owner, task]), repository: owner, issue: null, task };
 }
 
 export function communicationSubject(thread) {
@@ -109,7 +127,7 @@ export function validateDecisionKey(key) {
 }
 
 export function validThreadId(threadId) {
-  return typeof threadId === 'string' && TASK_ID_PATTERN.test(threadId);
+  return typeof threadId === 'string' && (TASK_ID_PATTERN.test(threadId) || /^(task|instance)\.[a-f0-9]{64}$/.test(threadId));
 }
 
 export function normalizeReference(reference) {
@@ -126,7 +144,7 @@ export function parseReference(value) {
 }
 
 export function normalizeIssueDraft(input) {
-  onlyFields(input, ['repository', 'issue', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
+  onlyFields(input, ['repository', 'issue', 'projectId', 'containerId', 'instanceId', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
   const source = onlyFields(input.draft, ['title', 'context', 'goal', 'boundaries', 'examples', 'items'], '草稿');
   if (Array.isArray(source.items)) {
     for (const item of source.items) onlyFields(item, ['id', 'status', 'text'], '草稿条目');
@@ -301,13 +319,23 @@ export function requestStage(request, readSequence) {
   return request.resolution.sequence <= readSequence ? 'read' : 'saved';
 }
 
+// Keep generated shell commands on the bound instance even when multiple businesses share an issue.
+export function communicationTargetArgs(thread) {
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const argument = String(thread.issue ?? thread.task);
+  const value = TASK_ID_PATTERN.test(argument) ? argument : quote(argument);
+  const subject = thread.issue === null ? `--task ${value}` : `--issue ${value}`;
+  if (thread.instanceId === undefined) return subject;
+  return `${subject} --project-id ${quote(thread.projectId)} --container-id ${quote(thread.containerId)} --instance-id ${quote(thread.instanceId)}`;
+}
+
 // 会话 Hook 注入的上下文：读回的用户沟通、仍在待答的请求、当前入口与回传命令。
 // channel 是本事项普通留言和答复的当前入口；workbenchControl 表示全局管控开启，调查审批卡仍在工作台办理。
 export function buildCommunicationContext({ thread, channel, workbenchControl = channel === 'workbench', controlRoot, pending = [], openRequests = [], includeEventActions = true }) {
   if (!pending.length && !(channel === 'main-agent' && openRequests.length)) return '';
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const prefix = controlRoot ? `npm --prefix ${quote(controlRoot)} run --silent project --` : 'npm run --silent project --';
-  const target = thread.issue === null ? `--task ${thread.task}` : `--issue ${thread.issue}`;
+  const target = communicationTargetArgs(thread);
   // 工单定稿回执经原会话确认之前，管控虽已开启，普通沟通仍由原会话受理。
   const beforeFinal = channel === 'main-agent' && workbenchControl;
   const lines = [

@@ -8,7 +8,7 @@ import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFo
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { sliceActivities } from '../agents/slice-activities.mjs';
-import { parseProject, projectDigest } from '../domain/project.mjs';
+import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { issueRevision, sliceIssueAcceptance } from '../domain/issue-card.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
@@ -23,7 +23,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 
 async function prepare(taskId, planPath, profilePath, issue) {
   const planFile = await realpath(planPath);
-  const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
+  const project = requireSinglePrProfile(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issue === undefined ? taskId : issueTaskId(project.repository, issue) + '-intake';
   const plans = parseSlicePlan(workflowId, JSON.parse(await readFile(planFile, 'utf8')), project);
   if (issue !== undefined && plans[0].allowedPaths.some(file => plans[1].allowedPaths.includes(file))) {

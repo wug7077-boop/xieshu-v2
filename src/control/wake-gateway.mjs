@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {issueContinuationOrca} from '../agents/issue-continuation-orca.mjs';
-import {communicationError, validateOperationKey} from '../domain/communication.mjs';
+import {communicationError, communicationTargetArgs, validateOperationKey} from '../domain/communication.mjs';
 import {investigationWakeHold, investigationWakeMail, reconcileInvestigation} from './investigation-wake.mjs';
 import {enqueueWake, wakeSources} from './wake-outbox.mjs';
 
@@ -176,10 +176,11 @@ export function wakeGateway(store, filename, {
 
   function mailFor(candidates) {
     const rows = pendingSources(store, candidates);
-    const {repository, issue, task, threadId} = rows[0];
+    const {repository, threadId} = rows[0];
+    const thread = store.communicationThread(threadId);
     const url = typeof api === 'function' ? api() : api;
     const cli = 'XIESHU_PROJECT_STATE=' + quote(filename) + ' ' + [process.execPath, projectCli, 'communication'].map(quote).join(' ');
-    const target = [repository, ...(issue ? ['--issue', issue] : ['--task', task]), ...(url ? ['--api', url] : [])].map(quote).join(' ');
+    const target = [quote(repository), communicationTargetArgs(thread), ...(url ? ['--api', quote(url)] : [])].join(' ');
     const latestUser = Math.max(0, ...rows.filter(row => ['input.resolved','message.recorded'].includes(row.kind)).map(row => row.sequence));
     const details = [];
     for (const row of rows) {

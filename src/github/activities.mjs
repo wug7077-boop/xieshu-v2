@@ -12,10 +12,10 @@ import { classifyInitialPublicationDetail, classifyInitialPublicationList, match
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
 import { matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
-import { allowsChangedPaths, isValidBranch, parseProject, projectDigest } from '../domain/project.mjs';
+import { allowsChangedPaths, isValidBranch, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 
 const exec = promisify(execFile);
-const BUILTIN_PILOT = parseProject({
+const BUILTIN_PILOT = requireSinglePrProfile({
   repository: 'wug7077-boop/xieshu-v2-pilot',
   baseBranch: 'main',
   workflow: 'pilot.yml',
@@ -25,7 +25,7 @@ const BUILTIN_PILOT = parseProject({
 const BUILTIN_PILOT_DIGEST = projectDigest(BUILTIN_PILOT);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const pilotProject = process.env.XIESHU_PROJECT_SNAPSHOT
-  ? parseProject(JSON.parse(process.env.XIESHU_PROJECT_SNAPSHOT))
+  ? requireSinglePrProfile(JSON.parse(process.env.XIESHU_PROJECT_SNAPSHOT))
   : BUILTIN_PILOT;
 const localDelivery = Symbol('local-delivery');
 

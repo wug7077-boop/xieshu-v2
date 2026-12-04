@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { bindPathPolicy } from '../domain/path-policy.mjs';
-import { projectDigest } from '../domain/project.mjs';
+import { projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
@@ -160,12 +160,14 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
 }
 
 export async function admitProjectTask(profile, operation, options) {
-  return (await reserveProjectTask(profile, operation, options))?.managed;
+  const singlePr = ['autoSinglePr', 'issueTaskIntake', 'writer', 'parallelSliceCollection', 'slicePrDelivery'].includes(operation.type);
+  return (await reserveProjectTask(singlePr ? requireSinglePrProfile(profile) : profile, operation, options))?.managed;
 }
 
 /** A managed first start commits the exact Temporal input alongside its operation key.
  * A lost start receipt or a competing starter therefore needs no new GitHub observation. */
-export async function reserveIssueIntake(project, binding, {readIssue = readIssueForIntake, resolveContinuationStarter, ...options} = {}) {
+export async function reserveIssueIntake(profile, binding, {readIssue = readIssueForIntake, resolveContinuationStarter, ...options} = {}) {
+  const project = requireSinglePrProfile(profile);
   const id = binding.workflowId + '-intake';
   const operation = {id, workflowId: id, type: 'issueTaskIntake'};
   async function prepare(mode, {newManaged = false} = {}) {

@@ -110,7 +110,8 @@ test('binds an issue and its delivery task to one thread and keeps one subject p
     await service.bind({ repository: REPO, issue: 7, session: SESSION_A }));
   assert.throws(() => service.bind({ repository: REPO, issue: 7, session: SESSION_B }), { status: 409, code: 'thread-bound' });
   assert.throws(() => service.bind({ repository: REPO, task: 'retry-config', session: SESSION_A }), { status: 409, code: 'session-bound' });
-  assert.equal((await service.bind({ repository: REPO, task: 'retry-config', session: SESSION_B })).threadId, 'retry-config');
+  const independent = communicationThreadId(REPO, {task: 'retry-config'}).threadId;
+  assert.equal((await service.bind({ repository: REPO, task: 'retry-config', session: SESSION_B })).threadId, independent);
 
   store.put({ profile: { repository: 'acme/retired' }, state: 'removed' });
   assert.throws(() => service.bind({ repository: 'acme/missing', issue: 1, session: OUTSIDER }), { status: 403, code: 'repository-not-registered' });
@@ -118,11 +119,67 @@ test('binds an issue and its delivery task to one thread and keeps one subject p
   assert.throws(() => service.bind({ repository: REPO, issue: 1, task: 'x', session: OUTSIDER }), { status: 400, code: 'invalid-subject' });
   assert.throws(() => service.bind({ repository: REPO, issue: 1, session: 'not-a-uuid' }), { status: 400, code: 'invalid-session' });
   assert.deepEqual((await service.threads({ session: SESSION_A })).map(row => [row.threadId, row.openRequests, row.unread]), [[issueTaskId(REPO, 7), 0, 0]]);
-  assert.deepEqual((await service.threads({ repository: REPO })).map(row => row.threadId).sort(), [issueTaskId(REPO, 7), 'retry-config'].sort());
+  assert.deepEqual((await service.threads({ repository: REPO })).map(row => row.threadId).sort(), [issueTaskId(REPO, 7), independent].sort());
   assert.throws(() => service.threads({}), { status: 400, code: 'invalid-query' });
   assert.throws(() => service.threads({ repository: 'acme/missing' }), { status: 403, code: 'repository-not-registered' });
   assert.equal((await service.service()).channel, 'workbench');
   assert.equal((await service.service()).store, filename);
+});
+
+test('one issue has independent threads, sessions and instances in two containers', async t => {
+  const {service, store, filename} = await fixture(t);
+  const {projectId} = store.projectIdentity(REPO);
+  const issue = 7;
+  const instanceId = 'run-1';
+  const bind = (containerId, session) => service.bind({repository: REPO, issue, projectId, containerId, instanceId, session});
+  const threads = ['single-pr', 'read-only'].map((containerId, i) => {
+    store.putContainer({projectId, containerId, businessType: containerId, name: 'test'});
+    return bind(containerId, [SESSION_A, SESSION_B][i]);
+  });
+  assert.notEqual(threads[0].threadId, threads[1].threadId);
+  for (const {threadId, sessionId, containerId} of threads) {
+    assert.equal(bind(containerId, sessionId).threadId, threadId);
+    const row = store.instanceByLegacyThreadId(projectId, threadId);
+    assert.deepEqual([row.containerId, row.instanceId, row.externalRef], [containerId, instanceId, 'issue:7']);
+    service.message(threadId, {operationKey: 'start', text: containerId}, agent(sessionId));
+    assert.throws(() => service.bind({repository: REPO, issue: 8, session: sessionId, projectId, containerId, instanceId}),
+      {code: 'thread-subject-conflict'});
+  }
+  const reopened = openProjectStore(filename);
+  t.after(() => reopened.close());
+  assert.equal(reopened.instancesByExternalRef(projectId, 'issue:7').length, 2);
+  for (const {threadId, sessionId, containerId} of threads) {
+    assert.equal(reopened.communicationThreadBySession(sessionId).threadId, threadId);
+    assert.deepEqual(reopened.communicationEvents(threadId).map(event => event.message.text), [containerId]);
+  }
+  assert.throws(() => service.bind({repository: REPO, issue, session: OUTSIDER, containerId: 'read-only'}),
+    {code: 'invalid-instance'});
+});
+
+test('the same independent task name coexists in two repositories and resolves a legacy bare task only in its owner', async t => {
+  const {service, store} = await fixture(t);
+  const repos = ['org-a/app', 'org-b/app'];
+  const task = 'release-1';
+  const threads = repos.map((repository, i) => {
+    store.put({state: 'active', profile: {repository, baseBranch: 'main'}});
+    return service.bind({repository, task, session: [SESSION_A, SESSION_B][i]});
+  });
+  assert.notEqual(threads[0].threadId, threads[1].threadId);
+  for (const {threadId, repository, sessionId} of threads) {
+    const {projectId} = store.projectIdentity(repository);
+    assert.equal(store.instanceByLegacyThreadId(projectId, threadId).externalRef, 'task:release-1');
+    assert.equal(store.communicationThread(threadId).repository, repository);
+    assert.equal(service.resolveSubject({repository, task}).threadId, threadId);
+    service.message(threadId, {operationKey: 'start', text: repository}, agent(sessionId));
+    assert.deepEqual(store.communicationEvents(threadId).map(event => event.message.text), [repository]);
+  }
+
+  const legacyTask = 'old-release';
+  store.putCommunicationThread({repository: repos[0], task: legacyTask, issue: null, threadId: legacyTask,
+    sessionId: OUTSIDER, boundAt: '2026-11-01T00:00:00Z', readSequence: 0});
+  assert.equal(service.resolveSubject({repository: repos[0], task: legacyTask}).threadId, legacyTask);
+  assert.equal(service.bind({repository: repos[0], task: legacyTask, session: OUTSIDER}).threadId, legacyTask);
+  assert.notEqual(service.resolveSubject({repository: repos[1], task: legacyTask}).threadId, legacyTask);
 });
 
 test('launch announcement preserves the existing main session and replays once per intake run', async t => {

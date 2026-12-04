@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePathAllowlist, parseProject, projectDigest, allowsChangedPaths } from '../src/domain/project.mjs';
+import { parsePathAllowlist, parseProject, projectDigest, allowsChangedPaths, requireSinglePrProfile, singlePrContainerConfig } from '../src/domain/project.mjs';
 import { readProject } from '../src/control/read-project.mjs';
 
 const valid = () => ({
@@ -122,4 +123,58 @@ test('accepts exact Actions job display names and GitHub repository punctuation'
   const profile = parseProject({...valid(), repository:'example/.github', job:'Delivery checks (Node 24)'});
   assert.equal(profile.job, 'Delivery checks (Node 24)');
   assert.throws(() => parseProject({...valid(),repository:'example/..'}));
+});
+
+test('legacy delivery profile bytes and digest match the registered baseline', () => {
+  for (const [name, digest] of [
+    ['pilot', '43d2c902036bd66b3fd3357eb0ba6bfe3b8aebc1871c2624a7b5d9448d80faea'],
+    ['product', '7ecd33cca4e02d2aefcf808342852ee4b98141a3c99aeccaa116fe3d14c65fa4'],
+  ]) {
+    const input = JSON.parse(readFileSync(new URL('../profiles/' + name + '.json', import.meta.url)));
+    const expected = {repository: input.repository, baseBranch: input.baseBranch, workflow: input.workflow,
+      job: input.job, allowedPaths: [...input.allowedPaths].sort()};
+    assert.equal(JSON.stringify(parseProject(input)), JSON.stringify(expected));
+    assert.equal(projectDigest(input), digest);
+    assert.equal(projectDigest({...input, issueAdmission: 'required'}), digest);
+  }
+});
+
+test('basic and read-only projects are canonical without a delivery profile', () => {
+  const basic = {repository: 'acme/app', baseBranch: 'main'};
+  assert.deepEqual(parseProject(basic), basic);
+  const containers = {'read-only': {scope: ['docs'], mode: 'review'}};
+  const project = parseProject({...basic, containers});
+  assert.deepEqual(project, {...basic, containers});
+  assert.notEqual(projectDigest(project), projectDigest(basic));
+  assert.equal(projectDigest(project), projectDigest({...basic, containers: {'read-only': {mode: 'review', scope: ['docs']}}}));
+  assert.ok(Object.isFrozen(project.containers['read-only'].scope));
+  assert.equal(singlePrContainerConfig(project), null);
+  assert.throws(() => requireSinglePrProfile(project), /single-pr/);
+  assert.equal(allowsChangedPaths(project, ['docs']), false);
+});
+
+test('container form and policy aliases produce the legacy single-PR view', () => {
+  const {repository, baseBranch, workflow, job, allowedPaths} = valid();
+  const base = {repository, baseBranch};
+  const config = {workflow, job, pathAllowlist: {enabled: false, paths: allowedPaths}, issuePolicy: 'required'};
+  const expected = parseProject({...valid(), issueAdmission: 'required'});
+  for (const input of [{...base, ...config}, {...base, containers: {'single-pr': config}}]) {
+    assert.deepEqual(requireSinglePrProfile(input), expected);
+    assert.equal(projectDigest(input), projectDigest(expected));
+  }
+  assert.deepEqual(parseProject({...valid(), issuePolicy: 'off', pathAllowlist: ['ignored']}), parseProject(valid()));
+  assert.deepEqual(parseProject({...base, containers: {'single-pr': config, review: {}}}), {...expected, containers: {review: {}}});
+});
+
+test('rejects incomplete or invalid delivery configs in both layouts', () => {
+  const {repository, baseBranch, workflow, job, allowedPaths} = valid();
+  for (const config of [{workflow}, {workflow, job}, {issuePolicy: 'required'}, {workflow, job, allowedPaths, extra: 1},
+    {workflow, job, pathAllowlist: {paths: []}}, {workflow, job, allowedPaths, pathAllowlist: 'bad'},
+    {workflow, job, allowedPaths, issuePolicy: false}]) {
+    for (const input of [{repository, baseBranch, ...config}, {repository, baseBranch, containers: {'single-pr': config}}]) {
+      assert.throws(() => parseProject(input), TypeError);
+    }
+  }
+  assert.throws(() => parseProject({repository, baseBranch, containers: {'single-pr': null}}), TypeError);
+  assert.throws(() => parseProject({...valid(), containers: {'single-pr': {workflow, job, allowedPaths}}}), TypeError);
 });

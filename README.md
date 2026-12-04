@@ -219,7 +219,7 @@ npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清
 
 ## 项目接入、巡检与卸载
 
-用项目清单草案选择 GitHub 仓库、目标分支、workflow 文件名、必需 job 的显示名和允许修改的精确路径。计划会优先复用清单选中的现有 CI。缺少 workflow 时，`--node-version` 可为已有 `npm test` 和锁文件的 npm 仓库生成引导 CI。另指定 `--control-repo` 和 `--control-branch` 可将清单作为独立 PR 登记在控制仓的 `profiles/managed/`，否则登记在本机可信控制端。
+基础项目清单只需 `repository` 和 `baseBranch`。接入单 PR 交付时，还需配置 `workflow`、`job` 和 `allowedPaths`。这些字段可沿用原有根级格式，也可放入 `containers["single-pr"]`。计划会优先复用清单选中的现有 CI。缺少 workflow 时，`--node-version` 可为已有 `npm test` 和锁文件的 npm 仓库生成引导 CI。另指定 `--control-repo` 和 `--control-branch` 可将清单作为独立 PR 登记在控制仓的 `profiles/managed/`，否则登记在本机可信控制端。
 
 ```bash
 npm run project -- plan onboard /path/to/draft.json --node-version 24

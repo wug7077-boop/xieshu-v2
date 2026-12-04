@@ -2,7 +2,7 @@ import { communicationSession } from '../agents/communication-session.mjs';
 import { fileURLToPath } from 'node:url';
 import { stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { buildCommunicationContext, projectCommunication } from '../domain/communication.mjs';
+import { buildCommunicationContext, communicationTargetArgs, projectCommunication } from '../domain/communication.mjs';
 import { formatHookOutput } from '../domain/clarification-hook.mjs';
 import { observerDigest } from '../domain/issue-observer.mjs';
 import { isConfirmedDeliveryWorker, runCommunicationScheduleGuard } from './communication-schedule-guard.mjs';
@@ -89,12 +89,12 @@ async function nativeResumeKey(payload) {
 }
 
 function observerContext(thread, check, controlRoot) {
-  const read = `npm --prefix ${shell(controlRoot)} run --silent project -- communication observations ${thread.repository} --issue ${thread.issue}`;
+  const read = `npm --prefix ${shell(controlRoot)} run --silent project -- communication observations ${thread.repository} ${communicationTargetArgs(thread)}`;
   return `[xieshu:observer:private] 工单恢复核对 ${check.id}。只供本单主 Agent 核对及处置。回读结论、未结事项和原回执：${read}`;
 }
 
 function continuationContext(thread, controlRoot) {
-  return `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${shell(controlRoot)} run --silent project -- communication continuation ${thread.repository} --issue ${thread.issue}`;
+  return `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${shell(controlRoot)} run --silent project -- communication continuation ${thread.repository} ${communicationTargetArgs(thread)}`;
 }
 
 export async function deliverPending(client, session, options) {
@@ -162,7 +162,7 @@ async function archiveNativeReply(client, delivery, payload, agent, turn, journa
 function stopInstructions(delivery) {
   const {thread, driveState} = delivery;
   const prefix = `npm --prefix ${shell(DEFAULT_CONTROL_ROOT)} run --silent project --`;
-  const target = `${thread.repository} ${thread.issue === null ? `--task ${thread.task}` : `--issue ${thread.issue}`}`;
+  const target = `${thread.repository} ${communicationTargetArgs(thread)}`;
   const communication = (action, args = '') => `${prefix} communication ${action} ${target}${args}`;
   const lines = ['协枢仍有本轮应办理的事项。继续推进到合法交接点。'];
   if (delivery.continuationManaged) lines.push(continuationContext(thread, DEFAULT_CONTROL_ROOT));

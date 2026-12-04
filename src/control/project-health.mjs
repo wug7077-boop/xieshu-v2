@@ -8,7 +8,7 @@ import { requiredJob } from '../github/candidate-check.mjs';
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, workflowMetadata } from '../github/project-checks.mjs';
 import { githubStatus, readRepoFile, refTip } from '../github/project-remote.mjs';
-import { projectDigest } from '../domain/project.mjs';
+import { projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 
 const item = (name, status, detail, evidence, injectionStatus) =>
   ({name, status, detail, ...(evidence && {evidence}), ...(injectionStatus && {injectionStatus})});
@@ -31,7 +31,8 @@ export async function profileOnBase(change, profile, request = api) {
 }
 
 export async function inspectWiring(project, request = api) {
-  const {profile, repositoryId, workflowBlob, profileChange} = project;
+  const {repositoryId, workflowBlob, profileChange} = project;
+  const profile = requireSinglePrProfile(project.profile);
   const observed = await observeProject(profile, request);
   const {repo, file, baseSha} = observed;
   const evidence = {baseSha, workflowBlob: file?.sha ?? null, workflowPath: '.github/workflows/' + profile.workflow};
@@ -166,7 +167,8 @@ export async function projectHealth(project, {request = api, address = process.e
   findOrca = sourceRepo, inspectTemporal = temporalCheck, inspectSender = inspectWakeSender} = {}) {
   const {profile} = project;
   const checks = await Promise.all([
-    check('项目接入', async () => (await inspectWiring(project, request)).report),
+    profile.workflow ? check('项目接入', async () => (await inspectWiring(project, request)).report) :
+      item('项目接入', 'unconfigured', '项目未配置单 PR 容器'),
     check('GitHub 访问', () => accessCheck(profile, request)),
     check('Orca', async () => {
       const repo = await findOrca(profile.repository, command);
@@ -175,7 +177,8 @@ export async function projectHealth(project, {request = api, address = process.e
     }),
     check('4330 唤醒发件身份', () => inspectSender(profile.repository)).then(report => ({...report, blocking: false})),
     check('Temporal', () => inspectTemporal(address)),
-    check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})),
+    profile.workflow ? check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})) :
+      {...item('项目 CI', 'unconfigured', '项目未配置单 PR 容器'), blocking: false},
     check('项目依赖', () => dependencyCheck(project, request)).then(report => ({...report, blocking: false})),
   ]);
   return {checkedAt: new Date().toISOString(), checks};

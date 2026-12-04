@@ -118,6 +118,27 @@ export function communicationService(store, { now = () => new Date().toISOString
     }
   }
 
+  function resolveSubject(input) {
+    const subject = communicationThreadId(input.repository, input);
+    if (subject.instanceId) {
+      if (store.projectIdentity(subject.repository)?.projectId !== subject.projectId ||
+          !store.container(subject.projectId, subject.containerId)) {
+        throw communicationError(404, 'container-not-found', '该仓库未登记指定的项目和容器');
+      }
+      const bound = store.communicationThread(subject.threadId);
+      if (bound && (bound.issue !== subject.issue || bound.task !== subject.task || bound.repository !== subject.repository)) {
+        throw communicationError(409, 'thread-subject-conflict', '实例已绑定其他事项');
+      }
+      return subject;
+    }
+    if (!subject.task || store.communicationThread(subject.threadId)) return subject;
+    const legacy = store.communicationThread(subject.task);
+    if (legacy?.repository === subject.repository && legacy.task === subject.task && legacy.issue === null) {
+      return {...subject, threadId: legacy.threadId};
+    }
+    return subject;
+  }
+
   function threadFor(threadId) {
     const thread = store.communicationThread(threadId);
     if (!thread) throw communicationError(404, 'thread-not-found', '事项尚未绑定任务主会话');
@@ -294,6 +315,7 @@ export function communicationService(store, { now = () => new Date().toISOString
     observer,
     grant: key => store.communicationGrant(key),
     binding: id => threadFor(id),
+    resolveSubject,
     permitsControllerRun,
     service() {
       return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(),
@@ -317,10 +339,13 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.communicationThreads(repository).map(summary);
     },
 
-    bind({ repository, issue, task, session }) {
-      const subject = communicationThreadId(repository, { issue, task });
-      const sessionId = normalizeSessionId(session);
-      return store.transaction(() => bindThread(subject, sessionId));
+    bind(input, authorize) {
+      const sessionId = normalizeSessionId(input.session);
+      return store.transaction(() => {
+        const subject = resolveSubject(input);
+        authorize?.(subject);
+        return bindThread(subject, sessionId);
+      });
     },
 
     reserveLaunchOwner({repository, issue, workflowId}, starter) {
@@ -375,10 +400,10 @@ export function communicationService(store, { now = () => new Date().toISOString
     submitDraft(input, actor) {
       const content = normalizeIssueDraft(input);
       const operationKey = validateOperationKey(input.operationKey);
-      const subject = communicationThreadId(input.repository, { issue: input.issue });
       if (actor?.role !== 'agent') throw communicationError(403, 'agent-required', '草稿须由获授该事项的任务主会话提交');
       const sessionId = normalizeSessionId(actor.session);
       return store.transaction(() => {
+        const subject = resolveSubject(input);
         const thread = bindThread(subject, sessionId);
         if (thread.issue !== subject.issue) {
           throw communicationError(409, 'thread-subject-conflict', '已有线程属于独立任务，无法提交工单草稿');
