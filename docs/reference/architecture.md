@@ -150,7 +150,32 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 
 前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中保存连续阻断次数，以及最近一次阻断的 HEAD、Git porcelain 状态和交卷末行的 SHA-256 指纹。相同指纹重复触发时仍返回阻断，沿用原计数。累计两次阻断后，再遇到不同指纹的违规状态时放行并向 stderr 报告结构化告警。合规交卷或报告阻塞会清除计数。来自其他 Stop 钩子的续办若没有本钩子的记录，则直接放行。候选发现仍由原 Workflow 从原会话读取。功能测试只核对只读与拒绝语义；单次调用 P95 低于 200 毫秒的指标只在负载可控的运行器（CI，或设置 `XIESHU_STOP_GUARD_LATENCY=1`）上重复五轮取中位数测量。 [领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装方式](dsh-plugins.md#流程插件)
 
-每个 PR 运行 `npm run check:architecture`。检查启用 ESM `exports` 运行时解析（`exportsFields: ['exports']` 与 `conditionNames: ['import', 'require', 'node', 'default']`，不含 `types`），覆盖领域到外部 I/O 或实现、Workflow 到外部适配器、工作台到交付写入或绕过服务注入的实现、只读记录服务到试验启动或交付写入、CI 全景插件到交付适配器或仓库写入通道、项目管理类插件与任务对话页面到交付实现或控制端命令、全巡航范围（`src`、`bin`、`packages`）内跨包导入其他 workspace 包未由 `package.json#exports` 公开的文件（`workspace-package-exports-only`），以及所有无法解析的导入边（`no-unresolved-imports`，覆盖包名私有子路径与依赖导出失配）。检查沿仓库内可静态解析的导入链追踪到目标，报出起点引用的文件行号、规则名、依赖路径及说明。Node 内置模块和第三方包按配置中的模块名匹配。运行时拼接的模块名、全局调用和模块内部行为由评审和行为测试核对。当前无需存量例外，包间循环依赖与公开接口设计由评审核对。[依赖规则](../../.dependency-cruiser.cjs) · [越界反例](../../test/architecture.test.mjs) · [插件装配与验收](dsh-plugins.md#如何验收)
+每个 PR 运行 `npm run check:architecture`，从 `src/`、`bin/` 和 `packages/` 解析静态导入。越界报告给出起点引用的行号、规则名及到目标的依赖路径。
+
+| 规则 | 受检边界 |
+|---|---|
+| `domain-explicit-input`（C0） | 领域规则与 `src/platform/contracts/` 接收显式输入，禁止经依赖链访问 Node I/O、外部客户端、引擎、控制端、`bin/`、`packages/`、DSH/Cordis 或 Temporal。 |
+| `workflow-activity-boundary`（C1） | `src/engine/` 内的 Workflow 经 Activity 请求外部操作，禁止触达 I/O、交付适配器和命令、外部客户端、`packages/`、DSH/Cordis 或 Workflow SDK 以外的 Temporal 包。 |
+| `backend-no-workbench`（C2） | `src/` 和非工作台入口（`project`、`delivery`、`run-task`、`issue-task-controller`、`governance-worker-process`、`xieshu` 及 `*-hook`）禁止触达 DSH/Cordis 或 4328 工作台 bundle。 |
+| `business-isolation-<业务目录名>`（C2） | `src/business/<A>/` 只能访问本业务的内部模块。跨业务协作经共享契约。 |
+| `browser-client-boundary`（C3） | 任一 `packages/*/client/` 浏览器入口均禁止触达任何包的 `src/`、`daemon-client`、`workbench-shell` 和 `project-console` 的服务端模块、仓库 `src/`、`bin/` 或 Node I/O。 |
+| `hook-lightweight-dependencies`（C4） | Stop、PreTool、Git 检查器、澄清与任务通信五个 Hook 的传递导入链禁止触达 DSH/Cordis、`@temporalio/*`、`@octokit/*`、`marked`、`yaml` 或 `packages/`。 |
+| `git-hook-no-npm`（C4） | `src/agents/git-hook-check.mjs` 及其依赖链只使用本地模块与 Node 内置模块。 |
+| `hook-reviewed-closure`（C4） | 检查器按入口核对[已审闭包清单](../../scripts/hook-closure-baseline.json)，允许删除依赖。新增本地文件、内置模块或 npm 模块须经审查并更新相应清单。 |
+| `records-read-only` | 记录服务禁止触达试验启动器和交付写入入口。 |
+| `workbench-observes-delivery` | 工作台经注入的服务观察记录或启动固定试验，禁止触达交付适配器、引擎与服务实现。 |
+| `ci-panorama-read-only` | CI 全景插件禁止触达交付适配器、外部客户端、受限工作台包及试验或交付入口。 |
+| `project-tools-use-controller-command` | 项目管理类插件与任务对话页面禁止触达交付实现、控制端命令、外部客户端、引擎或试验服务实现。 |
+| `daemon-client-boundary` | 服务端代理库禁止触达 agents、GitHub、控制端、引擎、CLI、外部客户端或 DSH/Cordis。 |
+| `issue-observer-no-communication` | 工单观察插件禁止触达任务对话插件。两者复用页面壳与代理库。 |
+| `workspace-package-exports-only` | 跨包导入的目标必须由目标 workspace 包的 `package.json#exports` 公开。 |
+| `no-unresolved-imports` | 所有导入都必须可解析，含按包名导入的私有子路径。 |
+
+五个 Hook 的清单按登记基准 `671e688` 冻结。含入口的本地模块上限依次为 Stop 22、PreTool 13、Git 检查器 4、澄清 22、任务通信 30。检查器同时核对各入口可用的内置模块，以及允许使用 `smol-toml` 的入口可达的包内文件。闭包违例报告标出引入未审模块的源文件行号和从 Hook 入口到该模块的路径。
+
+契约、Workflow、后端与浏览器的检查会继续解析第三方包中的静态导入。Workflow 将受支持的 `@temporalio/workflow` SDK 作为沙箱边界。既有 `src/domain/` 规则沿仓库内导入链审计到第三方包入口。
+
+检查按 ESM 运行时导出解析（`exportsFields: ['exports']`，条件为 `import`、`require`、`node`、`default`）。运行时拼接的模块名、全局调用、模块内部行为及包间循环依赖仍由评审和行为测试核对。 [依赖规则](../../.dependency-cruiser.cjs) · [检查入口](../../scripts/check-architecture.mjs) · [越界反例](../../test/architecture.test.mjs) · [浏览器凭据检查](../../test/browser-credentials.test.mjs)
 
 ## 旧仓仍可复用的业务规则
 

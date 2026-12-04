@@ -273,3 +273,219 @@ test('allows cross-package imports through package.json exports and intra-packag
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /架构检查通过/);
 });
+
+function installedPackages(...names) {
+  return Object.fromEntries(names.map(name => [`node_modules/${name}/index.js`, 'module.exports = {};\n']));
+}
+
+function expectViolation(result, file, line, rule) {
+  assert.equal(result.status, 1, result.output);
+  assert.ok(result.output.includes(`${file}:${line} [${rule}]`), result.output);
+}
+
+test('C0 and C1 reject IO and runtime adapters from contracts and Workflows', async t => {
+  const root = await createProject(t, {
+    ...installedPackages('@temporalio/workflow', '@deepseek-ai/cordis', '@cordisjs/core', 'cordis'),
+    'src/platform/contracts/types.mjs': [
+      "import './helper.mjs';",
+      "import '@temporalio/workflow';",
+      "import '../../control/adapter.mjs';",
+      "import '../../engine/workflow.ts';",
+      "import '@cordisjs/core';",
+    ].join('\n'),
+    'src/platform/contracts/helper.mjs': "import 'node:fs/promises';",
+    'src/control/adapter.mjs': 'export {};',
+    'src/engine/workflow.ts': [
+      "import '../../packages/future-bundle/index.mjs';",
+      "import '@deepseek-ai/cordis';",
+      "import 'cordis';",
+    ].join('\n'),
+    'packages/future-bundle/index.mjs': 'export {};',
+  });
+
+  const result = check(root);
+  for (const line of [1, 2, 3, 4, 5]) {
+    expectViolation(result, 'src/platform/contracts/types.mjs', line, 'domain-explicit-input');
+  }
+  for (const line of [1, 2, 3]) {
+    expectViolation(result, 'src/engine/workflow.ts', line, 'workflow-activity-boundary');
+  }
+});
+
+test('C0–C2 reject Node IO and Cordis hidden inside npm dependencies', async t => {
+  const root = await createProject(t, {
+    'src/platform/contracts/types.mjs': "\nimport 'io-helper';",
+    'src/engine/workflow.ts': "\nimport 'io-helper';",
+    'src/control/adapter.mjs': "\nimport 'adapter-wrapper';",
+    'node_modules/io-helper/index.js': "require('node:fs/promises');",
+    'node_modules/adapter-wrapper/index.js': "require('cordis');",
+    'node_modules/adapter-wrapper/node_modules/cordis/index.js': 'module.exports = {};',
+  });
+
+  const result = check(root);
+  expectViolation(result, 'src/platform/contracts/types.mjs', 2, 'domain-explicit-input');
+  expectViolation(result, 'src/engine/workflow.ts', 2, 'workflow-activity-boundary');
+  expectViolation(result, 'src/control/adapter.mjs', 2, 'backend-no-workbench');
+  assert.match(result.output, /node_modules\/adapter-wrapper\/index\.js.*node_modules\/adapter-wrapper\/node_modules\/cordis/);
+});
+
+test('C2 rejects DSH, Cordis and UI bundles from backend and control commands', async t => {
+  const commands = ['project', 'delivery', 'run-task', 'issue-task-controller', 'governance-worker-process', 'xieshu', 'future-hook'];
+  const root = await createProject(t, {
+    ...installedPackages('@deepseek-ai/cordis', '@cordisjs/core', 'cordis'),
+    ...Object.fromEntries(commands.map(name => [`bin/${name}.mjs`, "\nimport '@deepseek-ai/cordis';"])),
+    'src/control/probe.mjs': [
+      "import '@deepseek-ai/cordis';",
+      "import '@cordisjs/core';",
+      "import 'cordis';",
+      "import '../../packages/communication/src/http.mjs';",
+      "import '../../packages/new-ui/client/page.js';",
+      "import '../../packages/new-ui/src/register.mjs';",
+    ].join('\n'),
+    'packages/communication/src/http.mjs': 'export {};',
+    'packages/new-ui/client/page.js': 'export {};',
+    'packages/new-ui/src/register.mjs': 'export {};',
+  });
+
+  const result = check(root);
+  for (const name of commands) expectViolation(result, `bin/${name}.mjs`, 2, 'backend-no-workbench');
+  for (const line of [1, 2, 3, 4, 5, 6]) expectViolation(result, 'src/control/probe.mjs', line, 'backend-no-workbench');
+});
+
+test('C2 rejects imports into another business through a shared helper', async t => {
+  const root = await createProject(t, {
+    'src/business/a/index.mjs': "import '../b/private.mjs';\nimport '../../shared/helper.mjs';",
+    'src/business/b/private.mjs': 'export {};',
+    'src/shared/helper.mjs': "import '../business/c/private.mjs';",
+    'src/business/c/private.mjs': 'export {};',
+    'src/business/a.b/index.mjs': "import '../axb/private.mjs';",
+    'src/business/axb/private.mjs': 'export {};',
+  });
+
+  const result = check(root);
+  expectViolation(result, 'src/business/a/index.mjs', 1, 'business-isolation-a');
+  expectViolation(result, 'src/business/a/index.mjs', 2, 'business-isolation-a');
+  expectViolation(result, 'src/business/a.b/index.mjs', 1, 'business-isolation-a.b');
+});
+
+test('C3 catches same-package HTTP imports and server or IO dependencies behind a browser helper', async t => {
+  const file = 'packages/communication/client/communication.js';
+  const root = await createProject(t, {
+    [file]: [
+      '// browser entry',
+      "import '../src/http.mjs';",
+      "import '../../another-plugin/src/http.mjs';",
+      "import '../../daemon-client/index.mjs';",
+      "import '../../workbench-shell/control-page.mjs';",
+      "import '../../../src/control/project.mjs';",
+      "import '../../../bin/tool.mjs';",
+      "import './helper.js';",
+    ].join('\n'),
+    'packages/communication/src/http.mjs': 'export {};',
+    'packages/another-plugin/src/http.mjs': 'export {};',
+    'packages/daemon-client/index.mjs': 'export {};',
+    'packages/workbench-shell/control-page.mjs': 'export {};',
+    'src/control/project.mjs': 'export {};',
+    'bin/tool.mjs': 'export {};',
+    'packages/communication/client/helper.js': "import 'node:fs/promises';",
+  });
+
+  const result = check(root);
+  for (const line of [2, 3, 4, 5, 6, 7, 8]) expectViolation(result, file, line, 'browser-client-boundary');
+});
+
+test('C3 follows browser npm dependencies to Node IO', async t => {
+  const file = 'packages/communication/client/communication.js';
+  const root = await createProject(t, {
+    [file]: "\nimport 'renderer';",
+    'node_modules/renderer/index.js': "require('node:fs/promises');",
+  });
+
+  const result = check(root);
+  expectViolation(result, file, 2, 'browser-client-boundary');
+  assert.match(result.output, /node_modules\/renderer\/index\.js.*fs\/promises/);
+});
+
+test('C0–C3 allow contracts with explicit inputs, Workflow SDK, in-domain modules and browser helpers', async t => {
+  const root = await createProject(t, {
+    ...installedPackages('@temporalio/workflow', 'cordis', 'renderer'),
+    'src/platform/contracts/input.mjs': 'export const valid = x => x != null;',
+    'src/domain/decision.mjs': "export { valid } from '../platform/contracts/input.mjs';",
+    'src/engine/workflow.ts': "import '../domain/decision.mjs';\nimport '@temporalio/workflow';",
+    'src/business/a/service.mjs': "import './private.mjs';\nimport '../../platform/contracts/input.mjs';",
+    'src/business/a/private.mjs': 'export {};',
+    'src/control/controller.mjs': "import '../business/a/service.mjs';",
+    'bin/project.mjs': "import '../src/control/controller.mjs';",
+    'bin/workbench.mjs': "import 'cordis';",
+    'packages/communication/client/communication.js': "import './render.js';",
+    'packages/communication/client/render.js': "import 'renderer';",
+  });
+
+  const result = check(root);
+  assert.equal(result.status, 0, result.output);
+});
+
+const hookEntries = [
+  'bin/stop-guard-hook.mjs',
+  'bin/pretool-guard-hook.mjs',
+  'src/agents/git-hook-check.mjs',
+  'bin/clarification-hook.mjs',
+  'bin/communication-hook.mjs',
+];
+
+test('C4 rejects a new local dependency at every audited Hook, even in a smaller closure', async t => {
+  const files = { 'src/shared/new-helper.mjs': 'export {};' };
+  for (const entry of hookEntries) {
+    const specifier = path.posix.relative(path.posix.dirname(entry), 'src/shared/new-helper.mjs');
+    files[entry] = `// smaller closure with an unreviewed module\nawait import('${specifier}');`;
+  }
+
+  const result = check(await createProject(t, files));
+  for (const entry of hookEntries) expectViolation(result, entry, 2, 'hook-reviewed-closure');
+});
+
+test('C4 audits the import that expands a Hook closure and reports the entry reaching it', async t => {
+  const entry = 'bin/stop-guard-hook.mjs';
+  const helper = 'src/control/stop-guard-hook.mjs';
+  const packages = ['@temporalio/worker', '@octokit/rest', '@deepseek-ai/cordis', '@cordisjs/core', 'cordis', 'marked', 'yaml'];
+  const root = await createProject(t, {
+    ...installedPackages(...packages, 'new-transitive-dependency'),
+    'node_modules/smol-toml/package.json': JSON.stringify({ exports: './dist/index.js' }),
+    'node_modules/smol-toml/dist/index.js': "\nimport 'new-transitive-dependency';",
+    [entry]: "\nimport '../src/control/stop-guard-hook.mjs';",
+    [helper]: [
+      ...packages.map(name => `import '${name}';`),
+      "import '../../packages/new-plugin/index.mjs';",
+      "import 'node:dgram';",
+      "import 'smol-toml';",
+    ].join('\n'),
+    'packages/new-plugin/index.mjs': 'export {};',
+    'src/agents/git-hook-check.mjs': "\nimport 'smol-toml';",
+  });
+
+  const result = check(root);
+  for (let line = 1; line <= packages.length + 2; line++) {
+    expectViolation(result, helper, line, 'hook-reviewed-closure');
+  }
+  expectViolation(result, entry, 2, 'hook-lightweight-dependencies');
+  expectViolation(result, 'node_modules/smol-toml/dist/index.js', 2, 'hook-reviewed-closure');
+  expectViolation(result, 'src/agents/git-hook-check.mjs', 2, 'git-hook-no-npm');
+  assert.match(result.output, /bin\/stop-guard-hook\.mjs.*src\/control\/stop-guard-hook\.mjs.*@temporalio\/worker/);
+});
+
+test('C4 allows reviewed dependencies to remain or disappear independently for each Hook', async t => {
+  const root = await createProject(t, {
+    'node_modules/smol-toml/package.json': JSON.stringify({ exports: './dist/index.js' }),
+    'node_modules/smol-toml/dist/index.js': 'export {};',
+    'bin/stop-guard-hook.mjs': "import '../src/control/stop-guard-hook.mjs';",
+    'src/control/stop-guard-hook.mjs': "import 'smol-toml';",
+    'bin/pretool-guard-hook.mjs': "import 'node:util';",
+    'src/agents/git-hook-check.mjs': "import 'node:child_process';",
+    'bin/clarification-hook.mjs': "import 'node:util';",
+    'bin/communication-hook.mjs': "import '../src/control/communication-hook.mjs';",
+    'src/control/communication-hook.mjs': 'export {};',
+  });
+
+  const result = check(root);
+  assert.equal(result.status, 0, result.output);
+});

@@ -1,0 +1,189 @@
+{
+  "packages": {
+    "smol-toml": [
+      "node_modules/smol-toml/dist/date.js",
+      "node_modules/smol-toml/dist/error.js",
+      "node_modules/smol-toml/dist/extract.js",
+      "node_modules/smol-toml/dist/index.js",
+      "node_modules/smol-toml/dist/parse.js",
+      "node_modules/smol-toml/dist/primitive.js",
+      "node_modules/smol-toml/dist/stringify.js",
+      "node_modules/smol-toml/dist/struct.js",
+      "node_modules/smol-toml/dist/util.js"
+    ]
+  },
+  "hooks": {
+    "bin/stop-guard-hook.mjs": {
+      "local": [
+        "src/agents/native-orca.mjs",
+        "src/agents/orca-model-catalog.mjs",
+        "src/control/codex-hook-file.mjs",
+        "src/control/codex-hook-trust.mjs",
+        "src/control/flow-plugins.mjs",
+        "src/control/global-trigger.mjs",
+        "src/control/node-runtime.mjs",
+        "src/control/project-store.mjs",
+        "src/control/session-hook-config.mjs",
+        "src/control/stop-guard-hook.mjs",
+        "src/control/timeout-command.mjs",
+        "src/control/wake-outbox.mjs",
+        "src/domain/clarification-draft.mjs",
+        "src/domain/clarification-hook.mjs",
+        "src/domain/clarification-json-stream.mjs",
+        "src/domain/communication.mjs",
+        "src/domain/issue-review.mjs",
+        "src/domain/issue-task.mjs",
+        "src/domain/main-agent-drive.mjs",
+        "src/domain/project.mjs",
+        "src/domain/stop-guard-hook.mjs"
+      ],
+      "builtins": [
+        "child_process",
+        "crypto",
+        "fs",
+        "module",
+        "node:sqlite",
+        "os",
+        "path",
+        "url",
+        "util"
+      ],
+      "packages": [
+        "smol-toml"
+      ]
+    },
+    "bin/pretool-guard-hook.mjs": {
+      "local": [
+        "src/control/codex-hook-file.mjs",
+        "src/control/codex-hook-trust.mjs",
+        "src/control/global-trigger.mjs",
+        "src/control/node-runtime.mjs",
+        "src/control/pretool-guard-hook.mjs",
+        "src/control/session-hook-config.mjs",
+        "src/control/timeout-command.mjs",
+        "src/domain/clarification-draft.mjs",
+        "src/domain/clarification-hook.mjs",
+        "src/domain/clarification-json-stream.mjs",
+        "src/domain/pretool-guard-hook.mjs",
+        "src/domain/project.mjs"
+      ],
+      "builtins": [
+        "child_process",
+        "crypto",
+        "fs",
+        "node:sqlite",
+        "os",
+        "path",
+        "url",
+        "util"
+      ],
+      "packages": [
+        "smol-toml"
+      ]
+    },
+    "src/agents/git-hook-check.mjs": {
+      "local": [
+        "src/domain/issue-task.mjs",
+        "src/domain/path-policy.mjs",
+        "src/domain/project.mjs"
+      ],
+      "builtins": [
+        "child_process",
+        "crypto",
+        "fs",
+        "node:sqlite",
+        "path"
+      ],
+      "packages": []
+    },
+    "bin/clarification-hook.mjs": {
+      "local": [
+        "src/agents/communication-session.mjs",
+        "src/agents/native-orca.mjs",
+        "src/agents/orca-model-catalog.mjs",
+        "src/control/clarification-hook.mjs",
+        "src/control/codex-hook-file.mjs",
+        "src/control/codex-hook-trust.mjs",
+        "src/control/flow-plugins.mjs",
+        "src/control/global-trigger.mjs",
+        "src/control/node-runtime.mjs",
+        "src/control/project-store.mjs",
+        "src/control/session-hook-config.mjs",
+        "src/control/timeout-command.mjs",
+        "src/control/wake-outbox.mjs",
+        "src/domain/clarification-draft.mjs",
+        "src/domain/clarification-hook.mjs",
+        "src/domain/clarification-json-stream.mjs",
+        "src/domain/communication.mjs",
+        "src/domain/issue-review.mjs",
+        "src/domain/issue-task.mjs",
+        "src/domain/main-agent-drive.mjs",
+        "src/domain/project.mjs"
+      ],
+      "builtins": [
+        "child_process",
+        "crypto",
+        "fs",
+        "module",
+        "node:sqlite",
+        "os",
+        "path",
+        "url",
+        "util"
+      ],
+      "packages": [
+        "smol-toml"
+      ]
+    },
+    "bin/communication-hook.mjs": {
+      "local": [
+        "src/agents/communication-session.mjs",
+        "src/agents/native-orca.mjs",
+        "src/agents/orca-model-catalog.mjs",
+        "src/control/codex-hook-file.mjs",
+        "src/control/codex-hook-trust.mjs",
+        "src/control/communication-access.mjs",
+        "src/control/communication-hook.mjs",
+        "src/control/communication-http.mjs",
+        "src/control/communication-native-turn.mjs",
+        "src/control/communication-schedule-guard.mjs",
+        "src/control/communication-transcript.mjs",
+        "src/control/flow-plugins.mjs",
+        "src/control/global-trigger.mjs",
+        "src/control/node-runtime.mjs",
+        "src/control/project-store.mjs",
+        "src/control/session-hook-config.mjs",
+        "src/control/stop-guard-hook.mjs",
+        "src/control/timeout-command.mjs",
+        "src/control/wake-outbox.mjs",
+        "src/domain/clarification-draft.mjs",
+        "src/domain/clarification-hook.mjs",
+        "src/domain/clarification-json-stream.mjs",
+        "src/domain/communication.mjs",
+        "src/domain/issue-observer.mjs",
+        "src/domain/issue-review.mjs",
+        "src/domain/issue-task.mjs",
+        "src/domain/main-agent-drive.mjs",
+        "src/domain/project.mjs",
+        "src/domain/stop-guard-hook.mjs"
+      ],
+      "builtins": [
+        "child_process",
+        "crypto",
+        "events",
+        "fs",
+        "fs/promises",
+        "http",
+        "module",
+        "node:sqlite",
+        "os",
+        "path",
+        "url",
+        "util"
+      ],
+      "packages": [
+        "smol-toml"
+      ]
+    }
+  }
+}

@@ -96,7 +96,7 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 
 ### 任务对话
 
-`@xieshu-v2/communication` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`，在 `/xieshu/communication/` 提供任务对话页面。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile communication` 单独启动或加 `--communication` 与其他独立 profile 组合。宿主为 `xieshu-v2-communication` 配置可选的 `api`，即控制端沟通接口的本机回环地址，默认 `http://127.0.0.1:4330`；启动器取环境变量 `XIESHU_COMMUNICATION_API`。[独立 profile](../../profiles/dsh/communication.json) · [工作台启动器](../../bin/workbench.mjs)
+`@xieshu-v2/communication` bundle 只注入本机 `webServer`，通过 `@xieshu-v2/workbench-shell` 注册导航和页面壳，在 `/xieshu/communication/` 提供任务对话页面。插件的服务端路由通过 `@xieshu-v2/daemon-client` 访问控制端沟通接口。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile communication` 单独启动或加 `--communication` 与其他独立 profile 组合。宿主为 `xieshu-v2-communication` 配置可选的 `api`，即控制端沟通接口的本机回环地址，默认 `http://127.0.0.1:4330`；启动器取环境变量 `XIESHU_COMMUNICATION_API`。[独立 profile](../../profiles/dsh/communication.json) · [工作台启动器](../../bin/workbench.mjs)
 
 沟通事件、事项绑定与幂等由控制端的 `communication serve` 持有。宿主停用后，原主会话仍可经命令行和会话 Hook 往返。页面经 `api/` 下的同源代理读取服务信息、事项线程和事件，发送消息、草稿条目修改提议、答复和调查批准。请求须满足本机回环地址、同源 `Origin` 与 `application/json`（不超过 64 KiB）。代理附加工作台的用户入口身份。提交草稿、提问、撤回和确认已读由获授的原主会话办理，独立任务的绑定由操作端办理。控制端不可达时页面保留，读写都带回启动命令。
 
