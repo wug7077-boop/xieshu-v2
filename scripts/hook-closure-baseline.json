@@ -15,25 +15,18 @@
   "hooks": {
     "bin/stop-guard-hook.mjs": {
       "local": [
-        "src/agents/native-orca.mjs",
-        "src/agents/orca-model-catalog.mjs",
         "src/control/codex-hook-file.mjs",
         "src/control/codex-hook-trust.mjs",
-        "src/control/flow-plugins.mjs",
         "src/control/global-trigger.mjs",
+        "src/control/hook-registry-read.mjs",
         "src/control/node-runtime.mjs",
-        "src/control/project-store.mjs",
         "src/control/session-hook-config.mjs",
         "src/control/stop-guard-hook.mjs",
         "src/control/timeout-command.mjs",
-        "src/control/wake-outbox.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
-        "src/domain/communication.mjs",
-        "src/domain/issue-review.mjs",
         "src/domain/issue-task.mjs",
-        "src/domain/main-agent-drive.mjs",
         "src/domain/project.mjs",
         "src/domain/stop-guard-hook.mjs"
       ],
@@ -41,7 +34,6 @@
         "child_process",
         "crypto",
         "fs",
-        "module",
         "node:sqlite",
         "os",
         "path",
@@ -54,13 +46,8 @@
     },
     "bin/pretool-guard-hook.mjs": {
       "local": [
-        "src/control/codex-hook-file.mjs",
-        "src/control/codex-hook-trust.mjs",
-        "src/control/global-trigger.mjs",
-        "src/control/node-runtime.mjs",
-        "src/control/pretool-guard-hook.mjs",
-        "src/control/session-hook-config.mjs",
-        "src/control/timeout-command.mjs",
+        "src/control/hook-registry-read.mjs",
+        "src/control/pretool-guard-runtime.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
@@ -77,9 +64,7 @@
         "url",
         "util"
       ],
-      "packages": [
-        "smol-toml"
-      ]
+      "packages": []
     },
     "src/agents/git-hook-check.mjs": {
       "local": [
@@ -100,31 +85,23 @@
       "local": [
         "src/agents/communication-session.mjs",
         "src/agents/native-orca.mjs",
-        "src/agents/orca-model-catalog.mjs",
         "src/control/clarification-hook.mjs",
         "src/control/codex-hook-file.mjs",
         "src/control/codex-hook-trust.mjs",
-        "src/control/flow-plugins.mjs",
         "src/control/global-trigger.mjs",
+        "src/control/hook-registry-read.mjs",
         "src/control/node-runtime.mjs",
-        "src/control/project-store.mjs",
         "src/control/session-hook-config.mjs",
         "src/control/timeout-command.mjs",
-        "src/control/wake-outbox.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
-        "src/domain/communication.mjs",
-        "src/domain/issue-review.mjs",
-        "src/domain/issue-task.mjs",
-        "src/domain/main-agent-drive.mjs",
         "src/domain/project.mjs"
       ],
       "builtins": [
         "child_process",
         "crypto",
         "fs",
-        "module",
         "node:sqlite",
         "os",
         "path",

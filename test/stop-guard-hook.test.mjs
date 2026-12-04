@@ -12,7 +12,7 @@ import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { manageStopGuardHooks, planStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
+import { manageStopGuardHooks, planStopGuardHooks, runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
@@ -20,6 +20,8 @@ import { communicationService } from '../src/control/communication.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
 } from '../src/domain/stop-guard-hook.mjs';
+
+import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const script = path.join(root, 'bin', 'stop-guard-hook.mjs');
@@ -249,7 +251,7 @@ test('CLI reads only final assistant transcript content using each runtime proto
   assert.equal(JSON.parse(released.stderr).event, 'consecutive-block-limit');
 });
 
-test('CLI silently skips unmanaged trees, disabled plugin, malformed input and unavailable state', async t => {
+test('CLI silently skips unmanaged trees, disabled plugin, malformed input and missing state', async t => {
   const f = fixture(t);
   await f.bind();
   const silent = (input, agent, filename) => assert.deepEqual(cli(f, input, agent, { filename }), { output: {}, stderr: '' });
@@ -259,9 +261,6 @@ test('CLI silently skips unmanaged trees, disabled plugin, malformed input and u
   silent('{malformed');
   silent(payload(f, '', { session_id: 42 }));
   silent(payload(f, ''), 'codex', path.join(f.dir, 'missing.sqlite'));
-  const corrupt = path.join(f.dir, 'corrupt.sqlite');
-  writeFileSync(corrupt, 'not SQLite');
-  silent(payload(f, ''), 'codex', corrupt);
   git(f.tree, 'branch', '-m', 'xieshu/clarification/research');
   silent(payload(f, ''));
   git(f.tree, 'branch', '-m', 'xieshu/' + workflowId);
@@ -274,6 +273,41 @@ test('CLI silently skips unmanaged trees, disabled plugin, malformed input and u
   assert.equal(listed.plugins.find(row => row.id === 'agent-stop-guard').enabled, true);
   assert.equal(cli(f, payload(f, '')).output.decision, 'block');
 });
+
+for (const database of ['claims', 'registry']) {
+  test(`Stop waits for a short ${database} lock and preserves its counter on read failure`, async t => {
+    const f = fixture(t);
+    await f.bind();
+    const filename = database === 'registry' ? f.filename : path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
+    await withExclusiveLock(filename, 350, () => {
+      const {output} = cli(f, payload(f, ''));
+      assert.equal(output.decision, 'block');
+      assert.match(output.reason, /XIESHU_CANDIDATE/);
+    });
+    const counters = path.join(f.gitDir, 'xieshu-stop-guard');
+    const [name] = readdirSync(counters);
+    const counter = path.join(counters, name);
+    const before = readFileSync(counter);
+    const input = payload(f, 'changed');
+    const unavailable = new RegExp(database + '-unreadable');
+
+    const locked = new DatabaseSync(filename);
+    try {
+      locked.exec('BEGIN EXCLUSIVE');
+      const decision = await runStopGuardHook({stdinText: JSON.stringify(input), agent: 'codex',
+        filename: f.filename, readTimeoutMs: 10});
+      assert.equal(decision.action, 'block');
+      assert.match(decision.reason, unavailable);
+    } finally { locked.close(); }
+    writeFileSync(filename, 'corrupt file');
+    const result = cli(f, input);
+    assert.equal(result.output.decision, 'block');
+    assert.match(result.output.reason, unavailable);
+    assert.deepEqual(readdirSync(counters), [name]);
+    assert.deepEqual(readFileSync(counter), before);
+    assert.equal(git(f.tree, 'status', '--porcelain=v1'), '');
+  });
+}
 
 test('Stop hook quietly skips bound worktrees with removed or missing registrations', async t => {
   const f = fixture(t);

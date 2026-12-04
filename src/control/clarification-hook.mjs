@@ -11,7 +11,6 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { communicationSession } from '../agents/communication-session.mjs';
 import {
@@ -23,8 +22,7 @@ import {
   parseGitHubRemote,
   parseHookPayload,
 } from '../domain/clarification-hook.mjs';
-import { isRequirementClarificationEnabled, operatorInteractionChannel } from './flow-plugins.mjs';
-import { openProjectStore } from './project-store.mjs';
+import { hasTable, hookDatabaseMissing, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
 import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
 
 const DEFAULT_CONTROL_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -70,6 +68,7 @@ function readGitFacts(workspaceCwd) {
   if (!top) return null;
   const gitDir = runGit(['rev-parse', '--path-format=absolute', '--absolute-git-dir'], top);
   const gitCommonDir = runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], top);
+  if (!gitDir || !gitCommonDir) return null;
   const branch = runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], top);
   const remoteUrl = runGit(['remote', 'get-url', 'origin'], top);
   return {
@@ -93,33 +92,24 @@ export function defaultClarificationHookRegistry(controlRoot, workspaceGitCommon
   const controlCommon = runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], controlRoot);
   if (controlCommon) {
     const candidate = path.join(safeRealpath(controlCommon), 'xieshu-v2', 'projects', 'registry.sqlite');
-    if (existsSync(candidate)) return candidate;
+    if (!hookDatabaseMissing(candidate)) return candidate;
   }
   if (workspaceGitCommonDir) {
     const fallback = path.join(workspaceGitCommonDir, 'xieshu-v2', 'projects', 'registry.sqlite');
-    if (existsSync(fallback)) return fallback;
+    if (!hookDatabaseMissing(fallback)) return fallback;
   }
   return null;
 }
 
-function hasActiveDeliveryWriterClaim(gitCommonDir, gitDir) {
-  if (!gitCommonDir || !gitDir) return false;
+function readDeliveryWriterClaim({ gitCommonDir, gitDir }, timeout) {
   const claimsFile = path.join(gitCommonDir, 'xieshu-v2', 'writer-claims.sqlite');
-  if (!existsSync(claimsFile)) return false;
-  const gitDirKey = createHash('sha256').update(gitDir).digest('hex');
-  const db = new DatabaseSync(claimsFile, { readOnly: true, timeout: 2000 });
-  try {
-    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_operations'").get();
-    if (!table) return false;
-    const row = db.prepare(
+  return readHookDatabase(claimsFile, { timeout }, db => {
+    if (!hasTable(db, 'writer_operations')) return false;
+    const gitDirKey = createHash('sha256').update(gitDir).digest('hex');
+    return Boolean(db.prepare(
       "SELECT 1 FROM writer_operations WHERE git_dir_key=? AND phase IN ('reserved','attempted','confirmed') LIMIT 1",
-    ).get(gitDirKey);
-    return Boolean(row);
-  } catch {
-    return false;
-  } finally {
-    db.close();
-  }
+    ).get(gitDirKey));
+  });
 }
 
 function readTranscriptRange(fd, start, length) {
@@ -221,62 +211,55 @@ function hasDirtyTopicFiles(treePath, topic) {
     '.scratch/' + topic], treePath) !== '';
 }
 
-async function inspectStoreFacts(storePath, repository, gitFacts, sessions, env) {
-  if (!storePath || !existsSync(storePath)) return {};
-  const store = openProjectStore(storePath, { readOnly: true });
-  try {
-    const project = store.get(repository);
-    if (!project || project.state === 'removed') return {};
-    const pluginEnabled = isRequirementClarificationEnabled(store, repository);
-
-    const topics = store.clarificationTopics(repository);
-    const openRecords = topics.filter(record => record && !record.closure);
-    // 原生终端会话的载荷不带 Orca 会话 ID：仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
-    if (openRecords.some(record => record.sessionId && !sessions.has(record.sessionId))) {
-      const native = await communicationSession(env).catch(() => undefined);
-      if (native) sessions.add(native);
-    }
-
-    const decisions = store.investigationDecisions();
-    const isInvestigationTarget = decisions.some(decision => {
-      if (decision?.binding?.repository?.toLowerCase() !== repository) return false;
-      const target = decision.binding?.targetTree;
-      if (target?.path && safeRealpath(target.path) === gitFacts.top) return true;
-      if (target?.gitDir && safeRealpath(target.gitDir) === gitFacts.gitDir) return true;
-      if (decision.delivery?.sessionId && sessions.has(decision.delivery.sessionId)) return true;
-      return false;
-    });
-
-    // 显式启动：本会话已启动的主题视作当前主题；主题工作树仍然按树和分支匹配。
-    const treeMatched = openRecords.find(record => (
-      (record.tree?.path && safeRealpath(record.tree.path) === gitFacts.top)
-      || (record.tree?.gitDir && safeRealpath(record.tree.gitDir) === gitFacts.gitDir)
-      || gitFacts.branch === `xieshu/clarification/${record.topic}`
-    ));
-    const sessionMatched = openRecords.find(record => record.sessionId && sessions.has(record.sessionId));
-    const matchedCurrent = treeMatched ?? sessionMatched;
-    return {
-      projectRegistered: true,
-      pluginEnabled,
-      interactionChannel: operatorInteractionChannel(store),
-      isInvestigationTarget,
-      currentTopic: matchedCurrent ? {
-        topic: matchedCurrent.topic,
-        title: matchedCurrent.draft?.title ?? '',
-        needsClarification: Boolean(matchedCurrent.needsClarification),
-        bySession: matchedCurrent === sessionMatched,
-        hasDraft: Boolean(matchedCurrent.version),
-        hasDirtyTopicFiles: hasDirtyTopicFiles(matchedCurrent.tree?.path, matchedCurrent.topic),
-      } : null,
-      openTopics: openRecords.filter(record => !record.sessionId || sessions.has(record.sessionId)).map(record => ({
-        topic: record.topic,
-        title: record.draft?.title ?? '',
-        needsClarification: Boolean(record.needsClarification),
-      })),
-    };
-  } finally {
-    store.close();
+async function inspectStoreFacts({ topics, decisions, interactionChannel, pluginEnabled }, repository, gitFacts, sessions, env) {
+  const openRecords = topics.filter(record => record && !record.closure);
+  // 原生终端会话的载荷不带 Orca 会话 ID：仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
+  if (openRecords.some(record => record.sessionId && !sessions.has(record.sessionId))) {
+    const native = await communicationSession(env).catch(() => undefined);
+    if (native) sessions.add(native);
   }
+
+  const isInvestigationTarget = decisions.some(decision => {
+    if (decision?.binding?.repository?.toLowerCase() !== repository) return false;
+    const target = decision.binding?.targetTree;
+    if (target?.path && safeRealpath(target.path) === gitFacts.top) return true;
+    if (target?.gitDir && safeRealpath(target.gitDir) === gitFacts.gitDir) return true;
+    if (decision.delivery?.sessionId && sessions.has(decision.delivery.sessionId)) return true;
+    return false;
+  });
+
+  // 显式启动：本会话已启动的主题视作当前主题；主题工作树仍然按树和分支匹配。
+  const treeMatched = openRecords.find(record => (
+    (record.tree?.path && safeRealpath(record.tree.path) === gitFacts.top)
+    || (record.tree?.gitDir && safeRealpath(record.tree.gitDir) === gitFacts.gitDir)
+    || gitFacts.branch === `xieshu/clarification/${record.topic}`
+  ));
+  const sessionMatched = openRecords.find(record => record.sessionId && sessions.has(record.sessionId));
+  const matchedCurrent = treeMatched ?? sessionMatched;
+  return {
+    projectRegistered: true,
+    pluginEnabled,
+    interactionChannel,
+    isInvestigationTarget,
+    currentTopic: matchedCurrent ? {
+      topic: matchedCurrent.topic,
+      title: matchedCurrent.draft?.title ?? '',
+      needsClarification: Boolean(matchedCurrent.needsClarification),
+      bySession: matchedCurrent === sessionMatched,
+      hasDraft: Boolean(matchedCurrent.version),
+      hasDirtyTopicFiles: hasDirtyTopicFiles(matchedCurrent.tree?.path, matchedCurrent.topic),
+    } : null,
+    openTopics: openRecords.filter(record => !record.sessionId || sessions.has(record.sessionId)).map(record => ({
+      topic: record.topic,
+      title: record.draft?.title ?? '',
+      needsClarification: Boolean(record.needsClarification),
+    })),
+  };
+}
+
+function skip(reason) {
+  const output = {};
+  return { decision: { action: 'skip', reason, output }, output };
 }
 
 export async function runClarificationHook({
@@ -286,6 +269,7 @@ export async function runClarificationHook({
   env = process.env,
   cwd = process.cwd(),
   filename,
+  readTimeoutMs,
   controlRoot = DEFAULT_CONTROL_ROOT,
 } = {}) {
   const resolvedControlRoot = safeRealpath(controlRoot);
@@ -310,15 +294,21 @@ export async function runClarificationHook({
     codexRegistry: storePath && userHookCodexRegistry({runtimeStatePath: storePath, filename, env,
       workspaceGitCommonDir: gitFacts.gitCommonDir, resolveRegistry: clarificationHookRegistry}),
   })) {
-    const output = {};
-    return { decision: { action: 'skip', reason: 'active-repository-hook', output }, output };
+    return skip('active-repository-hook');
   }
-  const storeFacts = gitFacts && repository
-    ? await inspectStoreFacts(storePath, repository, gitFacts, sessionCandidates(parsed.sessionId, env.ORCA_AGENT_SESSION_ID), env)
-    : {};
-  const hasActiveWriterClaim = storeFacts.projectRegistered
-    ? hasActiveDeliveryWriterClaim(gitFacts.gitCommonDir, gitFacts.gitDir)
-    : false;
+  const registry = storePath && readHookRegistry(storePath, repository, 'requirement-clarification', {
+    timeout: readTimeoutMs,
+  });
+  if (registry?.status === 'unreadable') return skip('registry-unreadable');
+  let storeFacts = {};
+  let hasActiveWriterClaim = false;
+  if (registry?.value?.registered) {
+    const claim = readDeliveryWriterClaim(gitFacts, readTimeoutMs);
+    if (claim.status === 'unreadable') return skip('claims-unreadable');
+    hasActiveWriterClaim = claim.value === true;
+    const sessions = sessionCandidates(parsed.sessionId, env.ORCA_AGENT_SESSION_ID);
+    storeFacts = await inspectStoreFacts(registry.value, repository, gitFacts, sessions, env);
+  }
   const facts = {
     parsed,
     env,

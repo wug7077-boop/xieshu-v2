@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
@@ -12,6 +13,7 @@ import { manageClarificationHooks, planClarificationHooks, runClarificationHook 
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { createOversizedClarificationScanner } from '../src/domain/clarification-hook.mjs';
+import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hookCli = path.join(root, 'bin/clarification-hook.mjs');
@@ -501,6 +503,81 @@ test('原生终端会话沿 Orca 核对当前会话后恢复显式启动的主�
   assert.deepEqual(run({ ORCA_WORKTREE_ID: 'repo::other' }), {});
 });
 
+async function claimWriterTree(repoDir, tree, repository) {
+  const gitDir = git(tree, 'rev-parse', '--path-format=absolute', '--absolute-git-dir');
+  const claims = await openWriterClaims(repoDir);
+  try {
+    const acquired = claims.acquire({
+      repository,
+      workspaceIdentity: 'wt2:local:writer-1',
+      gitDir,
+      workflowId: 'issue-88',
+      sliceId: 'slice-a',
+      operationId: 'op-88',
+      scopeDigest: 'a'.repeat(64),
+    });
+    assert.equal(acquired.status, 'acquired');
+  } finally {
+    claims.close();
+  }
+}
+
+for (const source of ['claims', 'registry']) {
+  test(`clarification skips a claimed feature tree when ${source} is locked or corrupt`, async t => {
+    const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
+    const tree = path.join(temp, 'feature-tree');
+    git(repoDir, 'worktree', 'add', '-b', 'feature/export', tree);
+    const store = openProjectStore(statePath);
+    try {
+      store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
+      store.putClarificationTopic({ repository, topic: 'export', sessionId: NATIVE });
+    } finally {
+      store.close();
+    }
+    await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+    const stdinText = JSON.stringify({ cwd: tree, hook_event_name: 'UserPromptSubmit', prompt: '继续梳理导出需求' });
+    const run = readTimeoutMs => runClarificationHook({
+      filename: statePath, readTimeoutMs, agent: 'claude', env: { ORCA_AGENT_SESSION_ID: NATIVE },
+      stdinText,
+    });
+    assert.equal((await run()).decision.action, 'inject');
+    await claimWriterTree(repoDir, tree, repository);
+
+    const filename = source === 'registry' ? statePath : path.join(repoDir, '.git/xieshu-v2/writer-claims.sqlite');
+    await withExclusiveLock(filename, 350, async () => {
+      assert.equal((await run()).decision.reason, 'delivery-writer-worktree');
+    });
+    if (source === 'claims') {
+      await withExclusiveLock(filename, 2300, async () => {
+        const result = await run();
+        assert.equal(result.decision.reason, 'claims-unreadable');
+        assert.deepEqual(result.output, {});
+      });
+    }
+    const assertSkipped = async () => {
+      const result = await run(20);
+      assert.equal(result.decision.action, 'skip');
+      assert.equal(result.decision.reason, `${source}-unreadable`);
+      assert.deepEqual(result.output, {});
+    };
+    const holder = new DatabaseSync(filename);
+    try {
+      holder.exec('BEGIN EXCLUSIVE');
+      await assertSkipped();
+    } finally {
+      holder.close();
+    }
+    writeFileSync(filename, 'invalid SQLite file');
+    await assertSkipped();
+    const cli = spawnSync(process.execPath, [hookCli, '--agent', 'claude'], {
+      env: orcaEnv({ XIESHU_PROJECT_STATE: statePath }), input: stdinText, encoding: 'utf8',
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.deepEqual(JSON.parse(cli.stdout), {});
+    assert.match(cli.stderr, new RegExp(`^clarification-hook: ${source}-unreadable$`, 'm'));
+  });
+}
+
 test('hook excludes delivery worker branches, active writer-claim worktrees, smoke/investigation trees, and dispatched workers while allowing topic clarification trees', async t => {
   const { temp, repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
   const head = git(repoDir, 'rev-parse', 'HEAD');
@@ -513,22 +590,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
 
   const writerClaimTree = path.join(temp, 'custom-writer-tree');
   git(repoDir, 'worktree', 'add', '-b', 'feat/slice-a', writerClaimTree, head);
-  const writerGitDir = git(writerClaimTree, 'rev-parse', '--path-format=absolute', '--absolute-git-dir');
-  const claims = await openWriterClaims(repoDir);
-  try {
-    const acquired = claims.acquire({
-      repository,
-      workspaceIdentity: 'wt2:local:writer-1',
-      gitDir: writerGitDir,
-      workflowId: 'issue-88',
-      sliceId: 'slice-a',
-      operationId: 'op-88',
-      scopeDigest: 'a'.repeat(64),
-    });
-    assert.equal(acquired.status, 'acquired');
-  } finally {
-    claims.close();
-  }
+  await claimWriterTree(repoDir, writerClaimTree, repository);
 
   const targetInvestigationTree = path.join(temp, 'b-target-tree');
   git(repoDir, 'worktree', 'add', '-b', 'review/b-readonly', targetInvestigationTree, head);
