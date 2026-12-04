@@ -67,7 +67,7 @@ module.exports = {
       from: { path: '^src/domain/' },
       to: { reachable: true, path: [
         ioModules, externalClients, deliveryAdapters, deliveryCommands,
-        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer)/',
+        '^src/engine/', '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer|daemon-client)/',
         '^(node_modules/)?(@deepseek-ai/|@temporalio/workflow(/|$))',
       ] },
     },
@@ -102,7 +102,7 @@ module.exports = {
       from: { path: '^packages/ci-panorama/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
-        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer)/',
+        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer|daemon-client)/',
         '^bin/(experiment|run-task|delivery)\\.mjs$',
       ] },
     },
@@ -114,6 +114,23 @@ module.exports = {
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },
+    },
+    {
+      name: 'daemon-client-boundary',
+      severity: 'error',
+      comment: 'daemon-client 只承载可信服务端到控制端的代理能力，不得依赖交付实现、CLI、外部客户端或 DSH/Cordis。',
+      from: { path: '^packages/daemon-client/' },
+      to: { reachable: true, path: [
+        '^src/(agents|github|control|engine)/', '^bin/', externalClients,
+        '^(node_modules/)?(@deepseek-ai/|@cordisjs/|cordis(/|$))',
+      ] },
+    },
+    {
+      name: 'issue-observer-no-communication',
+      severity: 'error',
+      comment: 'issue-observer 与 communication 通过 workbench-shell 和 daemon-client 组合，不建立插件间横向依赖。',
+      from: { path: '^packages/issue-observer/' },
+      to: { reachable: true, path: '^packages/communication/' },
     },
     {
       name: 'workspace-package-exports-only',

@@ -5,9 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./navigation.mjs",
+    "./control-page": "./control-page.mjs",
     "./package.json": "./package.json"
   },
   "files": [
+    "control-page.mjs",
     "navigation.mjs",
     "shell.css"
   ]

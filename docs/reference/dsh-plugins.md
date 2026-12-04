@@ -126,7 +126,7 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 ### 观察者情报
 
-`@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用工作台导航和任务对话的本机认证代理，仅提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。
+`@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用 `@xieshu-v2/workbench-shell/control-page` 页面壳，并通过 `@xieshu-v2/daemon-client` 使用本机认证代理；它不依赖 `@xieshu-v2/communication`。页面提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。
 
 控制端沿已绑定会话的唯一 Orca 位置核对仓库与工作树。原会话在同仓项目主树提交草稿时，沿该主树枚举类型。工单工作树须与 Issue 对应。类型列表取自 `orca agent installed --worktree <selector> --json`。本机的只读运行支持 Codex 和 Claude，页面列出 Orca 返回的全部类型并标注当前可用性。缺少工作树、列表为空或读取失败时，页面仍回读已保存配置与历史。恢复和拟交付准备由沟通控制端调用，观察结果只进入原主会话的私有收件和情报页回看。
 
@@ -146,7 +146,7 @@ S14a 和 S14b 回读发布父任务与单 PR 子 Workflow。固定试验归档�
 
 ## 如何装配
 
-0. **共用工作台外壳。** 普通包 `@xieshu-v2/workbench-shell` 导出导航入口、`withNavigation()` 和 `readShellCss()`。各工作台插件各自声明它作为 npm 依赖，在自己的前缀下提供同一份 CSS；它不注入 DSH 服务，也不引入跨插件的模块依赖。
+0. **共用工作台外壳与代理客户端。** 普通包 `@xieshu-v2/workbench-shell` 导出导航入口、`withNavigation()`、`readShellCss()`，以及服务端专用 `./control-page` 子入口。页面壳负责同源 HTTP 校验、安全响应头、静态资源和受限 JSON 正文解析，不读取机器凭据或请求控制端。普通 ESM 包 `@xieshu-v2/daemon-client` 负责回环控制端校验、机器凭据绑定和受限代理；它不依赖 DSH/Cordis。`communication` 与 `issue-observer` 分别组合这两个包和各自路由，不互相依赖。
 1. **声明包和配置层。** 仓库用 npm workspaces 管理 `packages/*`。可装配包在 `package.json` 指定入口、`dsh.bundle.patch`、`engines.dsh` 和宿主 peer 依赖。`files` 包含入口、patch 和所需静态资源。普通库只声明 npm 导出。跨包依赖须经 `package.json#exports` 公开入口，未公开包内文件与无法解析的导入均由 `npm run check:architecture` 常驻门禁拦截。依赖版本以包清单和锁文件为准。[工作台包清单](../../packages/experiment-workbench/package.json) · [普通库清单](../../packages/experiment-trace/package.json)
 2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../../profiles/dsh/observe.json) · [试验 profile](../../profiles/dsh/experiment.json) · [工作台 patch](../../packages/experiment-workbench/cordis.patch.yml) · [启动器](../../bin/workbench.mjs)
 3. **显式提供与消费服务。** 记录 bundle 同时提供 `experimentRecords` 和 `deliveryRecords`，分别供轮次查询和真实交付查询使用。`experimentRecords.deliveries` 保留为同一个真实交付服务的兼容入口。工作台以 `inject = ['experimentRecords', 'deliveryRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
@@ -161,10 +161,12 @@ npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile flow-plugins --dump-config
 npm run workbench -- --profile communication --dump-config
+npm run workbench -- --profile observer --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
+node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
 node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
