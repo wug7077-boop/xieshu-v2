@@ -546,14 +546,7 @@ for (const source of ['claims', 'registry']) {
     const filename = source === 'registry' ? statePath : path.join(repoDir, '.git/xieshu-v2/writer-claims.sqlite');
     await withExclusiveLock(filename, 350, async () => {
       assert.equal((await run()).decision.reason, 'delivery-writer-worktree');
-    });
-    if (source === 'claims') {
-      await withExclusiveLock(filename, 2300, async () => {
-        const result = await run();
-        assert.equal(result.decision.reason, 'claims-unreadable');
-        assert.deepEqual(result.output, {});
-      });
-    }
+    }, {mock: t.mock});
     const assertSkipped = async () => {
       const result = await run(20);
       assert.equal(result.decision.action, 'skip');
@@ -563,6 +556,11 @@ for (const source of ['claims', 'registry']) {
     const holder = new DatabaseSync(filename);
     try {
       holder.exec('BEGIN EXCLUSIVE');
+      if (source === 'claims') {
+        const result = await run();
+        assert.equal(result.decision.reason, 'claims-unreadable');
+        assert.deepEqual(result.output, {});
+      }
       await assertSkipped();
     } finally {
       holder.close();

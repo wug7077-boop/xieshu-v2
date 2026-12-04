@@ -309,6 +309,40 @@ for (const database of ['claims', 'registry']) {
   });
 }
 
+test('unreadable claims respect Stop opt-out and still block when both databases fail', async t => {
+  const f = fixture(t);
+  await f.bind();
+  const claims = path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
+  const input = payload(f, 'unfinished');
+  const silent = {output: {}, stderr: ''};
+  await setFlowPluginEnabled('agent-stop-guard', false, {filename: f.filename, repository});
+  const lock = new DatabaseSync(claims);
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    const result = await runStopGuardHook({stdinText: JSON.stringify(input), agent: 'codex',
+      filename: f.filename, readTimeoutMs: 10});
+    assert.equal(result.action, 'allow');
+  } finally { lock.close(); }
+
+  writeFileSync(claims, 'corrupt claims');
+  assert.deepEqual(cli(f, input), silent);
+  await setFlowPluginEnabled('agent-stop-guard', true, {filename: f.filename, repository});
+  git(f.source, 'remote', 'remove', 'origin');
+  assert.deepEqual(cli(f, input), silent);
+  git(f.source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
+  const store = openProjectStore(f.filename);
+  try {
+    store.put({...store.get(repository), state: 'removed'});
+  } finally { store.close(); }
+  assert.deepEqual(cli(f, input), silent);
+  writeFileSync(f.filename, 'corrupt registry');
+  const bothUnreadable = cli(f, input).output;
+  assert.equal(bothUnreadable.decision, 'block');
+  assert.match(bothUnreadable.reason, /claims-unreadable/);
+  rmSync(f.filename);
+  assert.deepEqual(cli(f, input), silent);
+});
+
 test('Stop hook quietly skips bound worktrees with removed or missing registrations', async t => {
   const f = fixture(t);
   await f.bind();
