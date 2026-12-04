@@ -347,6 +347,18 @@ S14a 和 S14b 分别以 `split` 和 `combined` 发布一组已验收的切片。
 
 GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
 
+### 平台化隔离基线
+
+```bash
+node scripts/baseline-4449faf.mjs --smoke
+node scripts/baseline-4449faf.mjs --samples 120
+node scripts/baseline-4449faf.mjs --independence-only
+```
+
+基线脚本将 JSON 摘要及 S11 回读证据写入临时目录，摘要中的 `reportPath` 和 `evidenceDir` 指向文件位置。正式采样每组默认 120 次，冒烟每组 1 次。冷路径从独立 Node 进程启动，热路径预加载后预热 8 次，报告 nearest-rank p50、p95、p99 和判定次数。锁竞争在两份夹具库上分别持有 60ms 的 SQLite `IMMEDIATE` 与 `EXCLUSIVE` 写事务，并采样四类 Hook 和第二个写者。
+
+只采样 Hook 可加 `--hooks-only`。独立性探针需要 Linux、Bubblewrap（`bwrap`）和 Temporal CLI，可用 `TEMPORAL_CLI` 选择二进制。探针在私有回环网络中复用 S11，核验 4328 在运行前后均无监听，通过 `npm run task -- --issue 17` 真实启动本地 Temporal 工单和交付 Run，使用 Orca、GitHub 替身及临时 Git 远端。两种探针都使用隔离配置。用 `--product <已安装依赖的检出目录>` 可采样另一个提交，例如 `4449faf`。
+
 ## 门禁管理工作台
 
 「门禁管理」按交付 Run 核对全部七条门禁。页面顶部选择接入项目，下面两个视图共用项目、视图和交付 Run（Workflow 与 Run）的地址参数；刷新、前进后退与深链接按这些参数恢复选择。工作树不写入地址：页面按交付记录里的分支和工作树指纹，在本项目工作树列表里唯一比对原工作树。
