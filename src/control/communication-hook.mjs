@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { buildCommunicationContext, projectCommunication } from '../domain/communication.mjs';
 import { formatHookOutput } from '../domain/clarification-hook.mjs';
 import { observerDigest } from '../domain/issue-observer.mjs';
-import { runCommunicationScheduleGuard } from './communication-schedule-guard.mjs';
+import { isConfirmedDeliveryWorker, runCommunicationScheduleGuard } from './communication-schedule-guard.mjs';
 import { communicationClient } from './communication-http.mjs';
 import { antigravityTurn, finalText, transcriptReply } from './communication-transcript.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
@@ -299,7 +299,6 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         return {output:{}};
       }
       if (payload.cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
-        const {isConfirmedDeliveryWorker} = await import('./stop-guard-hook.mjs');
         if (isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
       }
       if (nativeReply && stop.entry === 'main-agent') {

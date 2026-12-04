@@ -19,11 +19,14 @@ try {
     },
   });
   const stdinText = await readStdin();
-  const { output } = await runClarificationHook({
+  const { decision, output } = await runClarificationHook({
     stdinText,
     agent: typeof values.agent === 'string' ? values.agent : undefined,
     scope: values.scope,
   });
+  if (decision.reason === 'claims-unreadable' || decision.reason === 'registry-unreadable') {
+    process.stderr.write(`clarification-hook: ${decision.reason}\n`);
+  }
   process.stdout.write(JSON.stringify(output ?? {}) + '\n');
 } catch {
   process.stdout.write('{}\n');

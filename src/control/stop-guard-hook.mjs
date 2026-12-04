@@ -1,22 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
+  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
   renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { issueTaskId } from '../domain/issue-task.mjs';
-import { REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs';
+import { issueTaskId, legacyWriterRole, REVIEW_WORKSPACE_ROLE } from '../domain/issue-task.mjs';
 import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
   stopGuardExpectedId, stopGuardLastLine, STOP_BLOCK_LIMIT,
 } from '../domain/stop-guard-hook.mjs';
-import { isFlowPluginEnabled } from './flow-plugins.mjs';
-import { openProjectStore } from './project-store.mjs';
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
+import { hasTable, hookDatabaseMissing, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
+import { hasActiveRepoSessionHook, linkedSessionHookLocation, manageSessionHooks, planSessionHooks, userHookCodexRegistry } from './session-hook-config.mjs';
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
@@ -44,58 +41,30 @@ function git(cwd, args, { missing = false } = {}) {
   }
 }
 
-function gitLocation(cwd) {
-  const [gitDir, common, top, ref] = git(cwd, [
-    'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel',
-    '--symbolic-full-name', 'HEAD',
-  ]).trimEnd().split('\n');
-  const privateDir = realpathSync.native(gitDir);
-  const commonDir = realpathSync.native(common);
-  if (path.dirname(privateDir) !== path.join(commonDir, 'worktrees') ||
-      ref?.startsWith('refs/heads/xieshu/clarification/')) return null;
-  return { gitDir: privateDir, commonDir, top };
-}
-
 /** 交卷自检的任务绑定只读 confirmed 的 writer claim：有任务绑定时角色与建树基准取自绑定，没有绑定的 claim 沿用原推断。 */
-function readBinding({ gitDir, commonDir }) {
+function readBinding({ gitDir, commonDir }, timeout) {
   const filename = path.join(commonDir, 'xieshu-v2', 'writer-claims.sqlite');
-  if (!existsSync(filename)) return null;
-  const db = new DatabaseSync(filename, { readOnly: true, timeout: 100 });
-  try {
+  return readHookDatabase(filename, {timeout}, db => {
+    if (!hasTable(db, 'writer_operations')) return null;
     const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId, session_id AS sessionId
       FROM writer_operations WHERE git_dir_key=? AND phase='confirmed'`).get(digest(gitDir));
     if (!claim) return null;
     // 尚未被新版本打开过的 claims 库没有绑定表：其中的 claim 不带任务绑定。
-    const bound = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_bindings'").get();
-    const binding = bound && db.prepare('SELECT role, base_sha AS baseSha FROM writer_bindings WHERE operation_id=?')
+    const binding = hasTable(db, 'writer_bindings') && db.prepare('SELECT role, base_sha AS baseSha FROM writer_bindings WHERE operation_id=?')
       .get(claim.operationId);
     if (binding) return { ...claim, role: binding.role, baseSha: binding.baseSha };
-    // A parallel slice can itself use one of these names.
-    const role = !claim.operationId.startsWith('slice-') && ['delivery', 'governance', REVIEW_WORKSPACE_ROLE].includes(claim.sliceId)
-      ? claim.sliceId : 'slice';
-    return { ...claim, role };
-  } finally {
-    db.close();
-  }
-}
-
-export function isConfirmedDeliveryWorker(cwd, sessionId) {
-  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
-  try {
-    const location = gitLocation(cwd);
-    const binding = location && readBinding(location);
-    return binding?.role === 'delivery' && binding.sessionId?.toLowerCase() === sessionId;
-  } catch {
-    return false;
-  }
+    return { ...claim, role: legacyWriterRole(claim.operationId, claim.sliceId) };
+  });
 }
 
 /** 诊断与 Stop 使用同一份 confirmed claim 读法。 */
 export function inspectStopGuardBinding(tree, repository) {
   try {
-    const location = gitLocation(tree.path);
+    const location = linkedSessionHookLocation(tree.path);
     if (!location) return { status: 'unavailable', detail: '所选工作树不属于交卷自检范围' };
-    const binding = readBinding(location);
+    const claims = readBinding(location);
+    if (claims.status === 'unreadable') return { status: 'unknown', detail: '无法读取工作树任务绑定（claims-unreadable）' };
+    const binding = claims.value;
     if (binding?.role === REVIEW_WORKSPACE_ROLE) return { status: 'unavailable', detail: 'Reviewer 工作树沿原委托提交审查结论' };
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return { status: 'invalid', detail: '缺少有效的工作树任务绑定或已确认的 writer claim' };
@@ -127,7 +96,7 @@ export function defaultStopHookRegistry(root, workspaceGitCommonDir) {
   const relative = path.join('xieshu-v2', 'projects', 'registry.sqlite');
   const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
   const primary = common && path.join(common, relative);
-  return primary && existsSync(primary) ? primary : path.join(workspaceGitCommonDir, relative);
+  return primary && !hookDatabaseMissing(primary) ? primary : path.join(workspaceGitCommonDir, relative);
 }
 
 export function usesDefaultStopRegistry(cwd, statePath) {
@@ -136,16 +105,6 @@ export function usesDefaultStopRegistry(cwd, statePath) {
     return defaultStopHookRegistry(controlRoot, commonDir) === statePath;
   } catch {
     return false;
-  }
-}
-
-function hasRegisteredProject(filename, repository) {
-  const store = openProjectStore(filename, { readOnly: true });
-  try {
-    const project = store.get(repository);
-    return Boolean(project && project.state !== 'removed');
-  } finally {
-    store.close();
   }
 }
 
@@ -216,25 +175,29 @@ function updateCounter(gitDir, key, facts, warn) {
 }
 
 export async function runStopGuardHook({
-  stdinText, agent, scope = 'directory', filename, env = process.env, cwd = process.cwd(), warn = console.warn,
+  stdinText, agent, scope = 'directory', filename, env = process.env, cwd = process.cwd(), warn = console.warn, readTimeoutMs,
 }) {
   try {
     const payload = parseStopPayload(stdinText, agent);
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
-    const location = gitLocation(payload.cwd);
+    const location = linkedSessionHookLocation(payload.cwd);
     if (!location) return allow;
     if (scope === 'user' && hasActiveRepoStopGuard(location.top, agent, filename, {
       env, cwd, workspaceCwd: payload.cwd, workspaceGitCommonDir: location.commonDir,
     })) return allow;
-    const binding = readBinding(location);
+    const claims = readBinding(location, readTimeoutMs);
+    if (claims.status === 'unreadable') return { action: 'block', reason: '无法核对任务写者绑定（claims-unreadable），请恢复读取后重试。' };
+    const binding = claims.value;
     const expectedId = binding && stopGuardExpectedId(binding);
     if (!expectedId) return allow;
 
     const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin']));
     if (!repository || binding.repository && binding.repository.toLowerCase() !== repository) return allow;
     const registry = stopHookRegistry({controlRoot, workspaceGitCommonDir: location.commonDir, env, filename});
-    if (!registry || !existsSync(registry) || !hasRegisteredProject(registry, repository) ||
-        !await isFlowPluginEnabled('agent-stop-guard', { filename: registry, repository })) return allow;
+    if (!registry) return allow;
+    const project = readHookRegistry(registry, repository, 'agent-stop-guard', {timeout: readTimeoutMs});
+    if (project.status === 'unreadable') return { action: 'block', reason: '无法核对项目登记与交卷自检开关（registry-unreadable），请恢复读取后重试。' };
+    if (!project.value?.registered || !project.value.pluginEnabled) return allow;
 
     const text = payload.assistantText ?? transcriptText(payload.transcriptPath, agent);
     const head = git(location.top, ['rev-parse', '--verify', 'HEAD']).trimEnd();

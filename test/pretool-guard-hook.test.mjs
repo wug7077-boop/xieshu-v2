@@ -5,15 +5,17 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import {
   managePretoolGuardHooks, planPretoolGuardHooks, readPreToolGuardCoverage,
-  pretoolHookDefinition,
+  pretoolHookDefinition, runPreToolGuardHook,
 } from '../src/control/pretool-guard-hook.mjs';
 import {
   evaluatePreToolGuard, formatPreToolOutput, parsePreToolPayload, splitShellCommands,
@@ -105,8 +107,8 @@ function fixture(t, {bound = true} = {}) {
   };
 }
 
-function invoke(f, text, {agent = 'claude', scope, filename = f.registry, program = script, env = {}} = {}) {
-  const args = [program, '--agent', agent];
+function invoke(f, text, {agent = 'claude', scope, filename = f.registry, program = script, env = {}, execArgv = []} = {}) {
+  const args = [...execArgv, program, '--agent', agent];
   if (scope) args.push('--scope', scope);
   const result = spawnSync(process.execPath, args, {
     cwd: f.tree, input: text, encoding: 'utf8', timeout: 5000,
@@ -473,6 +475,74 @@ test('AC3 unbound, role-restricted, mismatched origin and disabled plugin trees 
   await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
   assert.ok(denied(pretool(f, 'git commit --no-verify')));
 });
+
+test('PreTool opens the project and plugin registry once in read-only mode', async t => {
+  const f = fixture(t);
+  await f.bind();
+  const observer = path.join(f.dir, 'observe-registry.cjs');
+  writeFileSync(observer, String.raw`
+    const sqlite = require('node:sqlite');
+    const {appendFileSync} = require('node:fs');
+    sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
+      constructor(filename, options) {
+        super(filename, options);
+        if (filename === process.env.XIESHU_PROJECT_STATE) {
+          appendFileSync(__dirname + '/registry-opens', JSON.stringify(options) + '\n');
+        }
+      }
+    };
+  `);
+  const input = JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.tree,
+    tool_name: 'Bash', tool_input: {command: 'git commit --no-verify'}});
+  assert.ok(denied(invoke(f, input, {execArgv: ['--require', observer]})));
+  const opens = readFileSync(path.join(f.dir, 'registry-opens'), 'utf8').trimEnd().split('\n');
+  assert.equal(opens.length, 1);
+  assert.equal(JSON.parse(opens[0]).readOnly, true);
+});
+
+for (const [database, unreadable] of [['claims', 'claims-unreadable'], ['registry', 'registry-unreadable']]) {
+  test(`PreTool waits for a 350ms exclusive ${database} lock and enforces the tool rule`, async t => {
+    const f = fixture(t);
+    await f.bind();
+    const filename = database === 'registry' ? f.registry : path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
+    await withExclusiveLock(filename, 350, () => {
+      const output = pretool(f, 'git commit --no-verify');
+      assert.ok(denied(output));
+      assert.doesNotMatch(output.hookSpecificOutput.permissionDecisionReason, /guard-state-unavailable/);
+    });
+  });
+
+  test(`PreTool reports ${unreadable} on timeout or corruption, and skips absent files/tables`, async t => {
+    const f = fixture(t);
+    await f.bind();
+    const filename = database === 'registry' ? f.registry : path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
+    const options = {cwd: f.tree, filename: f.registry, readTimeoutMs: 20, agent: 'claude',
+      stdinText: JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.tree, tool_name: 'Bash', tool_input: {command: 'pwd'}})};
+    function assertUnavailable() {
+      const decision = runPreToolGuardHook(options);
+      assert.equal(decision.action, 'deny');
+      assert.equal(decision.rule, 'guard-state-unavailable');
+      assert.ok(decision.reason.includes(unreadable));
+      assert.deepEqual(readPreToolGuardCoverage(options), {covered: false, reason: unreadable});
+    }
+    const lock = new DatabaseSync(filename);
+    try {
+      lock.exec('BEGIN EXCLUSIVE');
+      assertUnavailable();
+    } finally { lock.close(); }
+
+    writeFileSync(filename, 'invalid SQLite database');
+    assertUnavailable();
+    assert.deepEqual(invoke(f, '{bad'), {});
+
+    rmSync(filename);
+    assert.equal(runPreToolGuardHook(options).action, 'pass');
+    assert.equal(existsSync(filename), false);
+    const empty = new DatabaseSync(filename);
+    empty.close();
+    assert.equal(runPreToolGuardHook(options).action, 'pass');
+  });
+}
 
 test('发现 1-5：换行、here-string、粘连取值、裸读与 ${HOME} 的原反例全部回归', () => {
   const denies = [

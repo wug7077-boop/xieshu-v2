@@ -1,12 +1,38 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { communicationSession } from '../agents/communication-session.mjs';
 import { machineCredential } from './communication-access.mjs';
 import { communicationClient } from './communication-http.mjs';
-import { isConfirmedDeliveryWorker } from './stop-guard-hook.mjs';
+import { legacyWriterRole } from '../domain/issue-task.mjs';
+import { linkedSessionHookLocation } from './session-hook-config.mjs';
 
 const workerDeliveryPhases = new Set([
   'discovering-candidate', 'awaiting-repair-candidate', 'awaiting-base-sync', 'awaiting-review',
 ]);
+
+// Communication only defers to a confirmed writer belonging to the current session.
+export function isConfirmedDeliveryWorker(cwd, sessionId) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
+  try {
+    const location = linkedSessionHookLocation(cwd);
+    if (!location) return false;
+    const file = path.join(location.commonDir, 'xieshu-v2', 'writer-claims.sqlite');
+    const db = new DatabaseSync(file, {readOnly: true, timeout: 100});
+    try {
+      db.exec('BEGIN');
+      const gitDirKey = createHash('sha256').update(location.gitDir).digest('hex');
+      const claim = db.prepare(`SELECT operation_id, slice_id, session_id FROM writer_operations
+        WHERE git_dir_key=? AND phase='confirmed'`).get(gitDirKey);
+      if (!claim || claim.session_id?.toLowerCase() !== sessionId) return false;
+      const hasBindings = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_bindings'").get();
+      const binding = hasBindings && db.prepare('SELECT role FROM writer_bindings WHERE operation_id=?').get(claim.operation_id);
+      return (binding ? binding.role : legacyWriterRole(claim.operation_id, claim.slice_id)) === 'delivery';
+    } finally { db.close(); }
+  } catch {
+    return false;
+  }
+}
 
 async function waitingForWorker(stop, client) {
   const {state, phase, waiting} = stop.driveState ?? {};

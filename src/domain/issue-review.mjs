@@ -8,7 +8,7 @@ export function isIssueReviewAgent(value) {
 }
 
 export const REVIEW_REPORT_SUBJECT = '协枢 Reviewer 结论';
-export const REVIEW_WORKSPACE_ROLE = 'issue-review';
+export { REVIEW_WORKSPACE_ROLE } from './issue-task.mjs';
 export const REVIEW_CRITERION_LIMIT = 300;
 export const REVIEW_TEXT_LIMIT = 1000;
 export const REVIEW_LIST_LIMIT = 30;
