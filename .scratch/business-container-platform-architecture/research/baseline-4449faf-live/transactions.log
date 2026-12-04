@@ -1,0 +1,2 @@
+{"injection":{"readAllowed":true,"contenderWhileOrcaWaits":{"ms":103.34493599999996,"errcode":5,"text":"database is locked"},"contenderAfterRelease":"acquired","planExpired":true}}
+{"approval":{"intermediate":{"approval":"fixture-decision","finalization":null},"retriedEntry":"workbench","finalization":"fixture-decision"}}

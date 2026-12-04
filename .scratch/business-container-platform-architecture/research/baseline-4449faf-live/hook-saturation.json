@@ -1,0 +1,29 @@
+{
+  "claims/EXCLUSIVE-10300ms git-hook-check": {
+    "n": 1,
+    "p50": 10041.183,
+    "p95": 10041.183,
+    "p99": 10041.183,
+    "outcomes": {
+      "database-block": 1
+    }
+  },
+  "unlocked clarification-hook-on-claimed-feature": {
+    "n": 1,
+    "p50": 42.038,
+    "p95": 42.038,
+    "p99": 42.038,
+    "outcomes": {
+      "skip:delivery-writer-worktree": 1
+    }
+  },
+  "claims/EXCLUSIVE-2300ms clarification-hook-on-claimed-feature": {
+    "n": 1,
+    "p50": 2083.114,
+    "p95": 2083.114,
+    "p99": 2083.114,
+    "outcomes": {
+      "inject:plugin-enabled": 1
+    }
+  }
+}

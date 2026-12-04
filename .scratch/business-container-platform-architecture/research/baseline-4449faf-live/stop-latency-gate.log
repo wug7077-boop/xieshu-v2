@@ -1,0 +1,26 @@
+✖ Stop 门禁单次调用的 P95 低于 200 毫秒 (6995.20652ms)
+ℹ 每轮 10 次 Stop CLI 调用，各轮 P95 152.0 / 189.8 / 215.9 / 233.0 / 252.3 ms，中位数 215.9 ms，load average 14.83 / 16.43 / 13.74
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7188.255924
+
+✖ failing tests:
+
+test at test/stop-guard-hook.test.mjs:463:1
+✖ Stop 门禁单次调用的 P95 低于 200 毫秒 (6995.20652ms)
+  AssertionError [ERR_ASSERTION]: P95 中位数 215.9 ms
+      at TestContext.<anonymous> (file:///home/wuguoqiang/orca/workspaces/xieshu-v2/investigation-baseline-4449faf/test/stop-guard-hook.test.mjs:486:14)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }

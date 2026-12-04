@@ -1,0 +1,326 @@
+{
+  "cold stop-guard-hook": {
+    "n": 120,
+    "p50": 143.172,
+    "p95": 340.439,
+    "p99": 382.156,
+    "outcomes": {
+      "block": 120
+    }
+  },
+  "hot stop-guard-hook": {
+    "n": 120,
+    "p50": 51.836,
+    "p95": 119.607,
+    "p99": 165.118,
+    "outcomes": {
+      "block": 120
+    }
+  },
+  "cold pretool-guard-hook": {
+    "n": 120,
+    "p50": 125.123,
+    "p95": 226.283,
+    "p99": 272.867,
+    "outcomes": {
+      "deny": 120
+    }
+  },
+  "hot pretool-guard-hook": {
+    "n": 120,
+    "p50": 16.395,
+    "p95": 33.892,
+    "p99": 41.594,
+    "outcomes": {
+      "deny": 120
+    }
+  },
+  "cold git-hook-check": {
+    "n": 120,
+    "p50": 131.516,
+    "p95": 272.938,
+    "p99": 314.578,
+    "outcomes": {
+      "scope-block": 120
+    }
+  },
+  "hot git-hook-check": {
+    "n": 120,
+    "p50": 31.646,
+    "p95": 64.239,
+    "p99": 71.131,
+    "outcomes": {
+      "scope-block": 120
+    }
+  },
+  "cold clarification-hook": {
+    "n": 120,
+    "p50": 137.21,
+    "p95": 259.597,
+    "p99": 379.379,
+    "outcomes": {
+      "inject": 120
+    }
+  },
+  "hot clarification-hook": {
+    "n": 120,
+    "p50": 33.882,
+    "p95": 73.624,
+    "p99": 106.921,
+    "outcomes": {
+      "inject": 120
+    }
+  },
+  "registry/IMMEDIATE stop-guard-hook": {
+    "n": 120,
+    "p50": 61.503,
+    "p95": 126.941,
+    "p99": 138.62,
+    "outcomes": {
+      "block": 120
+    }
+  },
+  "registry/IMMEDIATE pretool-guard-hook": {
+    "n": 120,
+    "p50": 17.25,
+    "p95": 39.271,
+    "p99": 71.287,
+    "outcomes": {
+      "deny": 120
+    }
+  },
+  "registry/IMMEDIATE git-hook-check": {
+    "n": 120,
+    "p50": 23.185,
+    "p95": 59.035,
+    "p99": 72.64,
+    "outcomes": {
+      "scope-block": 120
+    }
+  },
+  "registry/IMMEDIATE clarification-hook": {
+    "n": 120,
+    "p50": 37.553,
+    "p95": 93.079,
+    "p99": 131.381,
+    "outcomes": {
+      "inject": 120
+    }
+  },
+  "registry/IMMEDIATE second-writer": {
+    "n": 120,
+    "p50": 95.014,
+    "p95": 107.454,
+    "p99": 119.584,
+    "outcomes": {
+      "committed": 120
+    }
+  },
+  "registry/EXCLUSIVE stop-guard-hook": {
+    "n": 120,
+    "p50": 118.342,
+    "p95": 189.635,
+    "p99": 248.093,
+    "outcomes": {
+      "block": 120
+    }
+  },
+  "registry/EXCLUSIVE pretool-guard-hook": {
+    "n": 120,
+    "p50": 65.523,
+    "p95": 85.911,
+    "p99": 89.722,
+    "outcomes": {
+      "deny": 120
+    }
+  },
+  "registry/EXCLUSIVE git-hook-check": {
+    "n": 120,
+    "p50": 37.616,
+    "p95": 90.713,
+    "p99": 102.135,
+    "outcomes": {
+      "scope-block": 120
+    }
+  },
+  "registry/EXCLUSIVE clarification-hook": {
+    "n": 120,
+    "p50": 84.028,
+    "p95": 110.664,
+    "p99": 125.584,
+    "outcomes": {
+      "inject": 120
+    }
+  },
+  "registry/EXCLUSIVE second-writer": {
+    "n": 120,
+    "p50": 95.203,
+    "p95": 103.503,
+    "p99": 113.281,
+    "outcomes": {
+      "committed": 120
+    }
+  },
+  "claims/IMMEDIATE stop-guard-hook": {
+    "n": 120,
+    "p50": 67.748,
+    "p95": 131.302,
+    "p99": 146.432,
+    "outcomes": {
+      "block": 120
+    }
+  },
+  "claims/IMMEDIATE pretool-guard-hook": {
+    "n": 120,
+    "p50": 18.568,
+    "p95": 33.846,
+    "p99": 44.504,
+    "outcomes": {
+      "deny": 120
+    }
+  },
+  "claims/IMMEDIATE git-hook-check": {
+    "n": 120,
+    "p50": 23.306,
+    "p95": 54.278,
+    "p99": 68.311,
+    "outcomes": {
+      "scope-block": 120
+    }
+  },
+  "claims/IMMEDIATE clarification-hook": {
+    "n": 120,
+    "p50": 44.98,
+    "p95": 65.984,
+    "p99": 75.441,
+    "outcomes": {
+      "inject": 120
+    }
+  },
+  "claims/IMMEDIATE second-writer": {
+    "n": 120,
+    "p50": 93.266,
+    "p95": 103.519,
+    "p99": 105.259,
+    "outcomes": {
+      "committed": 120
+    }
+  },
+  "claims/EXCLUSIVE stop-guard-hook": {
+    "n": 120,
+    "p50": 135.14,
+    "p95": 175.556,
+    "p99": 226.847,
+    "outcomes": {
+      "block": 120
+    }
+  },
+  "claims/EXCLUSIVE pretool-guard-hook": {
+    "n": 120,
+    "p50": 86.741,
+    "p95": 106.705,
+    "p99": 126.796,
+    "outcomes": {
+      "deny": 120
+    }
+  },
+  "claims/EXCLUSIVE git-hook-check": {
+    "n": 120,
+    "p50": 102.298,
+    "p95": 153.042,
+    "p99": 173.988,
+    "outcomes": {
+      "scope-block": 120
+    }
+  },
+  "claims/EXCLUSIVE clarification-hook": {
+    "n": 120,
+    "p50": 71.145,
+    "p95": 106.021,
+    "p99": 139.907,
+    "outcomes": {
+      "inject": 120
+    }
+  },
+  "claims/EXCLUSIVE second-writer": {
+    "n": 120,
+    "p50": 96.394,
+    "p95": 111.468,
+    "p99": 126.997,
+    "outcomes": {
+      "committed": 120
+    }
+  },
+  "registry/EXCLUSIVE-350ms stop-guard-hook": {
+    "n": 1,
+    "p50": 443.068,
+    "p95": 443.068,
+    "p99": 443.068,
+    "outcomes": {
+      "block": 1
+    }
+  },
+  "claims/EXCLUSIVE-350ms stop-guard-hook": {
+    "n": 1,
+    "p50": 113.441,
+    "p95": 113.441,
+    "p99": 113.441,
+    "outcomes": {
+      "allow": 1
+    }
+  },
+  "registry/EXCLUSIVE-350ms pretool-guard-hook": {
+    "n": 1,
+    "p50": 238.987,
+    "p95": 238.987,
+    "p99": 238.987,
+    "outcomes": {
+      "pass": 1
+    }
+  },
+  "claims/EXCLUSIVE-350ms pretool-guard-hook": {
+    "n": 1,
+    "p50": 220.008,
+    "p95": 220.008,
+    "p99": 220.008,
+    "outcomes": {
+      "pass": 1
+    }
+  },
+  "registry/EXCLUSIVE-350ms git-hook-check": {
+    "n": 1,
+    "p50": 32.929,
+    "p95": 32.929,
+    "p99": 32.929,
+    "outcomes": {
+      "scope-block": 1
+    }
+  },
+  "claims/EXCLUSIVE-350ms git-hook-check": {
+    "n": 1,
+    "p50": 478.371,
+    "p95": 478.371,
+    "p99": 478.371,
+    "outcomes": {
+      "scope-block": 1
+    }
+  },
+  "registry/EXCLUSIVE-350ms clarification-hook": {
+    "n": 1,
+    "p50": 410.915,
+    "p95": 410.915,
+    "p99": 410.915,
+    "outcomes": {
+      "inject": 1
+    }
+  },
+  "claims/EXCLUSIVE-350ms clarification-hook": {
+    "n": 1,
+    "p50": 423.516,
+    "p95": 423.516,
+    "p99": 423.516,
+    "outcomes": {
+      "inject": 1
+    }
+  }
+}

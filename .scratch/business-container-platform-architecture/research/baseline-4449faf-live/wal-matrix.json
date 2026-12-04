@@ -1,0 +1,4930 @@
+{
+  "uid": 1000,
+  "node": "v24.19.0",
+  "sqliteVersion": "3.53.3",
+  "fixture": "/tmp/xieshu-task_57ed8ace7720/wal-fixtures-XHF8o2",
+  "journalModes": [
+    "delete",
+    "wal"
+  ],
+  "firstCreate": [
+    {
+      "name": "registry.sqlite",
+      "mode": "700",
+      "file": {
+        "mode": "644",
+        "bytes": 8192
+      },
+      "result": {
+        "open": "ok",
+        "write": "created"
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "700",
+      "file": {
+        "mode": "644",
+        "bytes": 8192
+      },
+      "result": {
+        "open": "ok",
+        "write": "created"
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "500",
+      "file": null,
+      "result": {
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "500",
+      "file": null,
+      "result": {
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "555",
+      "file": null,
+      "result": {
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "555",
+      "file": null,
+      "result": {
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      }
+    }
+  ],
+  "rows": [
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "dirtyJournalHeader": "d9d505f920a163d7",
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 776,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "dirtyJournalHeader": "d9d505f920a163d7",
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 776,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 2570,
+          "errstr": "disk I/O error",
+          "message": "disk I/O error"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "dirtyJournalHeader": "d9d505f920a163d7",
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 776,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 2570,
+          "errstr": "disk I/O error",
+          "message": "disk I/O error"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 0
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-committed-no-shm",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-committed-sidecars-ro",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 8,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "last-reader-after-writer",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterReader": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-committed-no-shm",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-committed-sidecars-ro",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 8,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "last-reader-after-writer",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterReader": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-committed-no-shm",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-committed-sidecars-ro",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 8,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      }
+    },
+    {
+      "name": "registry.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "last-reader-after-writer",
+      "database": {
+        "mode": "644",
+        "bytes": 884736
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 1
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterReader": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 1
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "dirtyJournalHeader": "d9d505f920a163d7",
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 776,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "700",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "dirtyJournalHeader": "d9d505f920a163d7",
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 776,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 2570,
+          "errstr": "disk I/O error",
+          "message": "disk I/O error"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "500",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "dirtyJournalHeader": "d9d505f920a163d7",
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 776,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 2570,
+          "errstr": "disk I/O error",
+          "message": "disk I/O error"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": {
+          "mode": "644",
+          "bytes": 692744
+        }
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "delete",
+      "directoryMode": "555",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 0
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-committed-no-shm",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "crash-committed-sidecars-ro",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 8,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "700",
+      "state": "last-reader-after-writer",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterReader": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-committed-no-shm",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "crash-committed-sidecars-ro",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 8,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "500",
+      "state": "last-reader-after-writer",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterReader": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "clean-first-open",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadOnly": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 1544,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "live-rw-after-commit",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-uncommitted",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 1,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 642752
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-committed",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 667472
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-committed-no-shm",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 14,
+          "errstr": "unable to open database file",
+          "message": "unable to open database file"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 663352
+        },
+        "shm": null,
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "crash-committed-sidecars-ro",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "error": {
+          "code": "ERR_SQLITE_ERROR",
+          "errcode": 8,
+          "errstr": "attempt to write a readonly database",
+          "message": "attempt to write a readonly database"
+        }
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": {
+          "mode": "444",
+          "bytes": 663352
+        },
+        "shm": {
+          "mode": "444",
+          "bytes": 32768
+        },
+        "journal": null
+      }
+    },
+    {
+      "name": "writer-claims.sqlite",
+      "mode": "wal",
+      "directoryMode": "555",
+      "state": "last-reader-after-writer",
+      "database": {
+        "mode": "644",
+        "bytes": 704512
+      },
+      "before": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "ro": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        }
+      },
+      "afterReadOnly": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "rw": {
+        "open": "ok",
+        "read": {
+          "marker": 2,
+          "productRows": 0
+        },
+        "write": "committed"
+      },
+      "afterReadWrite": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterLastWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 8272
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterWriter": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "afterReader": {
+        "wal": {
+          "mode": "644",
+          "bytes": 4152
+        },
+        "shm": {
+          "mode": "644",
+          "bytes": 32768
+        },
+        "journal": null
+      },
+      "recovered": {
+        "open": "ok",
+        "read": {
+          "marker": 3,
+          "productRows": 0
+        }
+      },
+      "afterRecovery": {
+        "wal": null,
+        "shm": null,
+        "journal": null
+      }
+    }
+  ]
+}
