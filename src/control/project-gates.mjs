@@ -7,7 +7,7 @@ export function projectGates(registration, operations, registry) {
     throw new Error('需要已验收的接入项目');
   }
   const {profile, pathPolicy} = registration;
-  const {repository, workflow, job, allowedPaths} = profile;
+  const {repository, workflow, job, allowedPaths = []} = profile;
   const tasks = operations.flatMap(operation => {
     if (!['issueTaskIntake', 'parallelSliceCollection'].includes(operation.type) || operation.repository !== repository ||
         operation.onboardPlan !== registration.onboardPlan) return [];

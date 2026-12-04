@@ -96,9 +96,9 @@ Stop 在原会话内推进未完成项，合法停靠后的跨空闲投递仍由
 
 项目管理属于可信控制端。单个控制端在共享的 SQLite 注册表中保存经操作员确认的计划、项目清单版本和接单记录，按 GitHub 仓库身份核对外部写入。目标仓引导和可选控制仓清单分别发布普通管理 PR，由维护者审核。计划和文件范围固定，管理分支以原计划派生，GitHub 回执丢失时先按同源分支与标记找回。合并和生效分别回读。
 
-注册表保留旧进程读写的两列 `projects(repository, data)`。新进程调用 `save(project)`（原入口 `put`）时，在同一同步事务内按仓库更新项目资料、维护独立的 `project_identities` 身份根与默认单 PR 容器。旧进程仍可执行 `INSERT OR REPLACE INTO projects VALUES(?,?)`。仓库已分配的 `project_id` 在资料更新后保持稳定。
+注册表保留旧进程读写的两列 `projects(repository, data)`。新进程调用 `save(project)`（原入口 `put`）时，在同一同步事务内按仓库更新项目资料、维护独立的 `project_identities` 身份根，并按项目配置登记业务容器。基础项目只需 `repository` 与 `baseBranch`，只有配置了单 PR 业务的项目才需要默认单 PR 容器。旧进程仍可执行 `INSERT OR REPLACE INTO projects VALUES(?,?)`。仓库已分配的 `project_id` 在资料更新后保持稳定。
 
-每个项目可拥有多个命名配置（`containers`），每个容器可拥有多个业务实例（`instances`），实例的外部资源登记在 `resource_bindings`。三层父子引用使用 `ON DELETE RESTRICT`，实例和资源绑定以包含父级身份的复合键确定归属。删除父项前须先处理子项。`lifecycle_tombstones` 记录待清理与已完成的墓碑。工作流与沟通线程的旧键在各项目内唯一，反查时须同时提供项目身份。
+每个项目可拥有多个命名配置（`containers`），每个容器可拥有多个业务实例（`instances`），实例的外部资源登记在 `resource_bindings`。三层父子引用使用 `ON DELETE RESTRICT`，实例和资源绑定以包含父级身份的复合键确定归属。删除父项前须先处理子项。`lifecycle_tombstones` 记录待清理与已完成的墓碑。工作流与沟通线程的旧键在各项目内唯一，反查时须同时提供项目身份。默认单 PR 工单沿用原工单线程键。显式指定项目、容器与实例时，三者共同确定线程；独立任务的默认线程键包含仓库作用域。已登记的裸任务键仍可按原仓库读回。
 
 `openProjectStore` 的每个连接均启用 `PRAGMA foreign_keys = ON`。可写打开先查询目标表、索引和旧记录的回填状态，发现缺项或漂移才取得写事务并复核。已迁移的库在另一连接持有 RESERVED 写锁时仍可按默认模式打开查询。显式运行 `backfillProjectIdentity(filename)` 可在旧进程写入后再次对齐；对同一工作流的所有操作，仅当全部完成才将实例记为关闭。调用 `foreignKeyCheck(filename)` 只读执行 `PRAGMA foreign_key_check`，结果为空数组表示没有外键违例。
 

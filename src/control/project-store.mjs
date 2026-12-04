@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../agents/native-orca.mjs';
+import { issueTaskId } from '../domain/issue-task.mjs';
+import { parseProject, singlePrContainerConfig } from '../domain/project.mjs';
 
 import { wakeForEvent } from './wake-outbox.mjs';
 
@@ -205,38 +207,65 @@ function identityStore(db, atomic) {
 }
 
 const defaultContainerId = 'single-pr-default';
+const taskContainerId = 'standalone-task';
 
-function defaultConfig({baseBranch, workflow, job, allowedPaths}) {
-  return JSON.stringify({baseBranch, workflow, job, allowedPaths});
+function profileContainers(profile) {
+  const containers = [];
+  const singlePr = singlePrContainerConfig(profile);
+  if (singlePr) containers.push({containerId: defaultContainerId, businessType: 'single-pr',
+    config: JSON.stringify({baseBranch: profile.baseBranch, ...singlePr})});
+  for (const [businessType, config] of Object.entries(profile.containers ?? {})) {
+    if (businessType !== 'single-pr') containers.push({containerId: businessType, businessType, config: JSON.stringify(config)});
+  }
+  return containers;
 }
 
-function ensureProjectIdentity(db, project, now) {
+function ensureProjectIdentity(db, project, now, containers = profileContainers(project.profile)) {
   const repository = repositoryKey(project.profile.repository);
   db.prepare(`INSERT INTO project_identities(project_id, repository, created_at, updated_at)
     VALUES(?,?,?,?) ON CONFLICT(repository) DO NOTHING`)
     .run(project.projectId ?? 'project:' + repository, repository, now, now);
   const {project_id: projectId} = db.prepare('SELECT project_id FROM project_identities WHERE repository=?').get(repository);
-  db.prepare(`INSERT INTO containers(project_id, container_id, business_type, name, config_json, created_at, updated_at)
-    VALUES(?,?,'single-pr','default',?,?,?) ON CONFLICT(project_id,container_id) DO UPDATE
+  const saveContainer = db.prepare(`INSERT INTO containers(project_id, container_id, business_type, name, config_json, created_at, updated_at)
+    VALUES(?,?,?,'default',?,?,?) ON CONFLICT(project_id,container_id) DO UPDATE
     SET business_type=excluded.business_type, config_json=excluded.config_json, updated_at=excluded.updated_at
-    WHERE containers.business_type <> excluded.business_type OR containers.config_json <> excluded.config_json`)
-    .run(projectId, defaultContainerId, defaultConfig(project.profile), now, now);
+    WHERE containers.business_type <> excluded.business_type OR containers.config_json <> excluded.config_json`);
+  for (const {containerId, businessType, config} of containers) {
+    saveContainer.run(projectId, containerId, businessType, config, now, now);
+  }
   return projectId;
 }
 
 // The writer and intake rows can share a workflow. Group before linking the thread
 // so neither insertion order nor a writer release decides the state of the workflow.
 const missingLegacyInstances = `
-  WITH workflows AS (
+  WITH registered AS (
+    SELECT p.repository, p.project_id, d.container_id FROM project_identities p JOIN containers d USING(project_id)
+    WHERE ($repository IS NULL OR p.repository=$repository) AND
+      (d.container_id=$defaultContainerId OR (d.container_id=$taskContainerId AND NOT EXISTS
+        (SELECT 1 FROM containers s WHERE s.project_id=p.project_id AND s.container_id=$defaultContainerId)))
+  ), legacy_threads AS (
+    SELECT t.*, p.project_id, coalesce(json_extract(t.data,'$.task'), t.thread_id) AS subject
+    FROM communication_threads t JOIN registered p USING(repository) WHERE json_extract(t.data,'$.instanceId') IS NULL
+      AND (p.container_id=$defaultContainerId OR json_extract(t.data,'$.task') IS NOT NULL)
+  ), ranked_threads AS (
+    SELECT t.*, row_number() OVER (PARTITION BY t.repository,t.subject
+      ORDER BY (i.legacy_workflow_id IS NULL), (t.thread_id=t.subject), t.thread_id) AS priority
+    FROM legacy_threads t LEFT JOIN instances i ON i.project_id=t.project_id AND i.legacy_thread_id=t.thread_id
+  ), workflows AS (
     SELECT o.repository, coalesce(json_extract(o.data,'$.workflowId'),o.id) AS workflow_id,
-      max(json_extract(o.data,'$.type') IN ('issueTaskIntake','parallelSliceCollection')) AS is_intake,
+      max(json_extract(o.data,'$.type')='issueTaskIntake') AS is_intake,
+      max(json_extract(o.data,'$.type')='parallelSliceCollection') AS is_slice,
       min(coalesce(json_extract(o.data,'$.state'),'')='done') AS all_done,
       min(coalesce(json_extract(o.data,'$.intakeRequest.issue'),json_extract(o.data,'$.issue'))) AS issue,
       min(json_extract(o.data,'$.profileDigest')) AS digest
-    FROM operations o JOIN projects p USING(repository)
+    FROM operations o JOIN registered p USING(repository)
+    WHERE p.container_id=$defaultContainerId OR EXISTS (SELECT 1 FROM legacy_threads t WHERE t.repository=o.repository
+      AND t.subject=coalesce(json_extract(o.data,'$.workflowId'),o.id))
     GROUP BY o.repository, workflow_id
   ), subjects AS (
-    SELECT *, CASE WHEN is_intake AND substr(workflow_id,-7)='-intake'
+    SELECT *, CASE WHEN substr(workflow_id,-7)='-intake' AND
+      (is_intake OR (is_slice AND (issue IS NOT NULL OR matches_issue_intake(repository,workflow_id))))
       THEN substr(workflow_id,1,length(workflow_id)-7) ELSE workflow_id END AS subject_id
     FROM workflows
   ), ranked AS (
@@ -248,24 +277,31 @@ const missingLegacyInstances = `
       CASE WHEN r.all_done THEN 'closed' ELSE 'active' END AS state,
       coalesce('issue:' || json_extract(t.data,'$.issue'), 'issue:' || r.issue,
         'task:' || coalesce(json_extract(t.data,'$.task'), r.subject_id)) AS ref
-    FROM ranked r LEFT JOIN communication_threads t
-      ON t.repository=r.repository AND t.thread_id=r.subject_id AND r.priority=1
+    FROM ranked r LEFT JOIN ranked_threads t
+      ON t.repository=r.repository AND t.subject=r.subject_id AND r.priority=1 AND t.priority=1
     UNION ALL
     SELECT t.repository, NULL, t.thread_id, NULL, 'active',
       coalesce('issue:' || json_extract(t.data,'$.issue'),
         'task:' || coalesce(json_extract(t.data,'$.task'),t.thread_id))
-    FROM communication_threads t JOIN projects p USING(repository)
-    WHERE NOT EXISTS (SELECT 1 FROM ranked r WHERE r.repository=t.repository AND r.subject_id=t.thread_id)
+    FROM ranked_threads t
+    WHERE t.priority>1 OR NOT EXISTS (SELECT 1 FROM ranked r WHERE r.repository=t.repository AND r.subject_id=t.subject)
   ), targets AS (
     SELECT e.*, p.project_id,
-      coalesce(w.container_id,t.container_id,?) AS container_id,
-      coalesce(w.instance_id,t.instance_id,'legacy-workflow:' || e.workflow_id,'legacy-thread:' || e.thread_id) AS instance_id
-    FROM expected e JOIN project_identities p USING(repository)
+      coalesce(w.container_id,t.container_id,p.container_id) AS container_id,
+      coalesce(w.instance_id,t.instance_id) AS linked_id,
+      coalesce('legacy-workflow:' || e.workflow_id,'legacy-thread:' || e.thread_id) AS suggested_id,
+      t.instance_id AS thread_owner, t.container_id AS thread_container
+    FROM expected e JOIN registered p USING(repository)
     LEFT JOIN instances w ON w.project_id=p.project_id AND w.legacy_workflow_id=e.workflow_id
     LEFT JOIN instances t ON t.project_id=p.project_id AND t.legacy_thread_id=e.thread_id
       AND t.legacy_workflow_id IS NULL
+  ), assigned AS (
+    SELECT x.*, coalesce(x.linked_id, CASE WHEN occupied.instance_id IS NULL THEN suggested_id
+      ELSE 'legacy-unlinked:' || lower(hex(randomblob(16))) END) AS instance_id
+    FROM targets x LEFT JOIN instances occupied ON occupied.project_id=x.project_id
+      AND occupied.container_id=x.container_id AND occupied.instance_id=x.suggested_id
   )
-  SELECT x.*, i.legacy_thread_id AS previous_thread_id FROM targets x
+  SELECT x.*, i.legacy_thread_id AS previous_thread_id FROM assigned x
   LEFT JOIN instances i USING(project_id,container_id,instance_id)
   WHERE i.instance_id IS NULL OR i.legacy_workflow_id IS NOT x.workflow_id
     OR i.legacy_thread_id IS NOT x.thread_id OR i.external_ref IS NOT x.ref
@@ -276,18 +312,40 @@ function identityBackfill(db, apply = false) {
   const now = new Date().toISOString();
   let changed = false;
   const projects = db.prepare(`SELECT p.repository, json_extract(p.data,'$.profile') AS profile,
-    json_extract(p.data,'$.projectId') AS assigned_id, i.project_id, c.business_type, c.config_json
-    FROM projects p LEFT JOIN project_identities i USING(repository)
-    LEFT JOIN containers c ON c.project_id=i.project_id AND c.container_id=?`).all(defaultContainerId);
+    json_extract(p.data,'$.projectId') AS assigned_id, i.project_id
+    FROM projects p LEFT JOIN project_identities i USING(repository)`).all();
+  const currentConfig = db.prepare(`SELECT 1 FROM containers WHERE project_id=? AND container_id=?
+    AND business_type=? AND config_json=?`);
   for (const row of projects) {
     const profile = JSON.parse(row.profile);
-    if (row.business_type === 'single-pr' && row.config_json === defaultConfig(profile)) continue;
+    const containers = profileContainers(profile);
+    if (row.project_id && containers.every(c =>
+      currentConfig.get(row.project_id, c.containerId, c.businessType, c.config))) continue;
     if (!apply) return true;
-    ensureProjectIdentity(db, {profile: {...profile, repository: row.repository}, projectId: row.assigned_id}, now);
+    ensureProjectIdentity(db, {profile: {...profile, repository: row.repository}, projectId: row.assigned_id}, now, containers);
     changed = true;
   }
-  if (!apply) return !!db.prepare(missingLegacyInstances + ' LIMIT 1').get(defaultContainerId);
-  const changes = db.prepare(missingLegacyInstances).all(defaultContainerId);
+  return backfillLegacyInstances(db, apply, now) || changed;
+}
+
+function backfillLegacyInstances(db, apply, now, repository = null) {
+  const scope = {defaultContainerId, taskContainerId, repository};
+  // A project without a single-PR business acquires a task container only
+  // after its first standalone thread, including rows written by old processes.
+  const missingTaskContainers = `SELECT DISTINCT p.project_id FROM project_identities p
+    JOIN communication_threads t USING(repository) WHERE ($repository IS NULL OR p.repository=$repository)
+      AND json_extract(t.data,'$.instanceId') IS NULL AND json_extract(t.data,'$.task') IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM containers d WHERE d.project_id=p.project_id
+        AND d.container_id IN ($defaultContainerId,$taskContainerId))`;
+  const missing = db.prepare(missingTaskContainers).all(scope);
+  if (missing.length && !apply) return true;
+  for (const {project_id} of missing) {
+    db.prepare(`INSERT INTO containers(project_id,container_id,business_type,name,created_at,updated_at)
+      VALUES(?,?,?,'default',?,?)`).run(project_id, taskContainerId, taskContainerId, now, now);
+  }
+  if (!apply) return !!db.prepare(missingLegacyInstances + ' LIMIT 1').get(scope);
+  const changes = db.prepare(missingLegacyInstances).all(scope);
+  if (!changes.length) return false;
   const save = db.prepare(`INSERT INTO instances(project_id,container_id,instance_id,external_ref,state,
     pinned_config_digest,legacy_workflow_id,legacy_thread_id,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,container_id,instance_id) DO UPDATE SET
@@ -304,11 +362,24 @@ function identityBackfill(db, apply = false) {
       release.run(row.project_id, row.container_id, row.instance_id);
     }
   }
+  // A writer-only row and a thread-only row may both predate the intake
+  // registration. Preserve the writer identity and transfer the thread's children.
+  for (const row of changes) {
+    if (row.thread_owner && (row.thread_owner !== row.instance_id || row.thread_container !== row.container_id)) {
+      const previous = [row.project_id, row.thread_container, row.thread_owner];
+      for (const table of ['resource_bindings', 'lifecycle_tombstones']) {
+        db.prepare(`UPDATE ${table} SET container_id=?, instance_id=?
+          WHERE project_id=? AND container_id=? AND instance_id=?`)
+          .run(row.container_id, row.instance_id, ...previous);
+      }
+      db.prepare('DELETE FROM instances WHERE project_id=? AND container_id=? AND instance_id=?').run(...previous);
+    }
+  }
   for (const row of changes) {
     save.run(row.project_id, row.container_id, row.instance_id, row.ref, row.state, row.digest,
       row.workflow_id, row.thread_id, now, now);
   }
-  return changed || changes.length > 0;
+  return changes.length > 0;
 }
 
 
@@ -367,6 +438,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
   try {
     db.exec('PRAGMA foreign_keys = ON');
+    db.function('matches_issue_intake', {deterministic: true}, (repository, workflowId) => {
+      const issue = /^issue-([1-9]\d*)-/.exec(workflowId)?.[1];
+      return Number(Boolean(issue && workflowId === issueTaskId(repository, issue) + '-intake'));
+    });
     if (!readOnly) migrateRegistry(db);
   } catch (error) {
     db.close();
@@ -387,6 +462,9 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   const decodeProject = row => row ? {...decode(row), projectId: row.project_id} : null;
   function save({projectId, ...project}) {
     return atomic(() => {
+      if (['containers', 'issuePolicy', 'pathAllowlist'].some(key => Object.hasOwn(project.profile, key))) {
+        project.profile = parseProject(project.profile);
+      }
       db.prepare(`INSERT INTO projects(repository, data) VALUES(?,?)
         ON CONFLICT(repository) DO UPDATE SET data=excluded.data`)
         .run(repositoryKey(project.profile.repository), JSON.stringify(project));
@@ -581,8 +659,29 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         .all(repositoryKey(repo)).map(decode);
     },
     putCommunicationThread(thread) {
-      db.prepare('INSERT OR REPLACE INTO communication_threads VALUES(?,?,?,?)')
-        .run(thread.threadId, repositoryKey(thread.repository), thread.sessionId, JSON.stringify(thread));
+      return atomic(() => {
+        const repository = repositoryKey(thread.repository);
+        const prior = db.prepare('SELECT repository FROM communication_threads WHERE thread_id=?').get(thread.threadId);
+        if (prior && prior.repository !== repository) throw new TypeError('Thread belongs to another repository');
+        db.prepare(`INSERT INTO communication_threads VALUES(?,?,?,?) ON CONFLICT(thread_id) DO UPDATE
+          SET session_id=excluded.session_id, data=excluded.data`)
+          .run(thread.threadId, repository, thread.sessionId, JSON.stringify(thread));
+        if (prior) return;
+        if (thread.instanceId === undefined) {
+          backfillLegacyInstances(db, true, new Date().toISOString(), repository);
+          return;
+        }
+        const now = new Date().toISOString();
+        const ref = thread.issue ? 'issue:' + thread.issue : 'task:' + thread.task;
+        const bound = db.prepare(`INSERT INTO instances(project_id,container_id,instance_id,external_ref,legacy_thread_id,created_at,updated_at)
+          SELECT project_id,?,?,?,?,?,? FROM project_identities WHERE repository=? AND project_id=?
+          ON CONFLICT(project_id,container_id,instance_id) DO UPDATE
+          SET external_ref=excluded.external_ref, legacy_thread_id=excluded.legacy_thread_id, updated_at=excluded.updated_at
+          WHERE (instances.legacy_thread_id IS NULL OR instances.legacy_thread_id=excluded.legacy_thread_id)
+            AND (instances.external_ref IS NULL OR instances.external_ref=excluded.external_ref)`)
+          .run(thread.containerId, thread.instanceId, ref, thread.threadId, now, now, repository, thread.projectId);
+        if (!bound.changes) throw new TypeError('Thread subject does not match the project or instance');
+      });
     },
     threadDriveSnapshot(threadId) {
       if (readOnly && !hasTable('thread_drive_snapshots')) return null;

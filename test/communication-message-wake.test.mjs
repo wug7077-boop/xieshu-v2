@@ -125,6 +125,27 @@ test('a finalized workbench message wakes the bound idle session before intake a
   assert.equal(f.store.wakeOutbox(f.threadId, 'event-' + first.eventId).attempt.messageId, 'msg_first');
 });
 
+test('wake read and acknowledgment commands target the same named instance as the event', async t => {
+  const f = await fixture(t);
+  const {projectId} = f.store.projectIdentity(repository);
+  const sessionId = '22222222-2222-4222-8222-222222222222';
+  f.store.putContainer({projectId, containerId: 'review', businessType: 'read-only', name: 'review'});
+  const thread = f.service.bind({repository, task: 'release', session: sessionId,
+    projectId, containerId: 'review', instanceId: 'run-2'});
+  f.service.message(thread.threadId, {operationKey: 'follow-up', text: '请确认验收结果'}, user);
+  const mails = [];
+  await wakeGateway(f.store, f.file, {transport: {
+    senderAvailable: async () => true, locate: async () => ({state: 'idle', workspaceIdentity}),
+    send: async (owner, mail) => { mails.push({owner, mail}); return {messageId: 'msg_review'}; },
+  }}).poll();
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].owner, sessionId);
+  for (const verb of ['read', 'ack']) {
+    const line = mails[0].mail.body.split('\n').find(line => line.includes(' ' + verb + ' '));
+    assert.ok(line?.includes(`--task release --project-id '${projectId}' --container-id 'review' --instance-id 'run-2'`));
+  }
+});
+
 test('an in-flight intake batches answers with messages and reconciles one receipt after restart', async t => {
   const f = await fixture(t);
   const intake = f.threadId + '-intake';

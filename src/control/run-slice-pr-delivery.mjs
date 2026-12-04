@@ -9,7 +9,7 @@ import { NativeConnection, Worker } from '@temporalio/worker';
 import { command } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { readWorktreeWriter } from '../agents/writer-claims.mjs';
-import { parseProject, projectDigest } from '../domain/project.mjs';
+import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 import { decodePayload, loadSliceDeliverySource } from './slice-delivery-source.mjs';
@@ -26,7 +26,7 @@ function requireOutside(resource, file) {
 }
 
 async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath, integrationIdentity, integrationBase}) {
-  const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
+  const project = requireSinglePrProfile(JSON.parse(await readFile(profilePath, 'utf8')));
   const profileDigest = projectDigest(project);
   const {slices, issue} = await loadSliceDeliverySource(client, sourceWorkflowId, sourceRunId, project);
   const workflowId = 'slice-pr-' + digest([sourceWorkflowId, sourceRunId]).slice(0, 32);

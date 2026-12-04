@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { activityInfo, heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { parseProject, projectDigest } from '../domain/project.mjs';
+import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
@@ -192,7 +192,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
   if (acceptance !== undefined && acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
   if (acceptance && coordinationOnly) throw new Error('只读验收不能用于父单协调');
   const profilePath = await realpath(filename);
-  const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
+  const project = requireSinglePrProfile(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issueTaskId(project.repository, issue);
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});

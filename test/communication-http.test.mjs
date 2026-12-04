@@ -450,6 +450,67 @@ test('structured UUID or unique native Orca terminal and pane receipts identify 
   await assert.rejects(lookup(terminal,[row],true));
 });
 
+test('new client on an older controller resolves bare tasks only from the authenticated owner', async t => {
+  const requests = [];
+  const old = http.createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    if (req.url.startsWith('/v1/thread-subject?')) {
+      res.writeHead(404).end(JSON.stringify({code: 'not-found', error: '接口路径不存在'}));
+    } else {
+      assert.equal(req.url, '/v1/threads?session=' + session);
+      res.end(JSON.stringify({threads: [{threadId: 'release-1', task: 'release-1', issue: null, repository}]}));
+    }
+  });
+  old.listen(0, '127.0.0.1');
+  await once(old, 'listening');
+  t.after(() => new Promise(resolve => old.close(resolve)));
+  const client = communicationClient('http://127.0.0.1:' + old.address().port, {token: 'a'.repeat(64), session});
+  assert.equal((await client.resolveSubject({repository, task: 'release-1'})).threadId, 'release-1');
+  await assert.rejects(client.resolveSubject({repository: 'other/demo', task: 'release-1'}), {code: 'thread-not-found'});
+  await assert.rejects(client.resolveSubject({repository, task: 'different-task'}), {code: 'thread-not-found'});
+  await assert.rejects(client.resolveSubject({repository, task: 'release-1', projectId: 'p', containerId: 'c', instanceId: 'i'}),
+    {code: 'not-found'});
+  assert.deepEqual(requests.map(([method]) => method), Array(7).fill('GET'));
+});
+
+test('CLI resolves a legacy task in its repository and selects the requested instance for the same issue', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-subjects-'));
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const state = path.join(home, 'registry.sqlite');
+  const store = openProjectStore(state);
+  t.after(() => store.close());
+  store.put({state: 'active', profile: {repository, baseBranch: 'main'}});
+  const {projectId} = store.projectIdentity(repository);
+  store.putContainer({projectId, containerId: 'acceptance', name: 'checks', businessType: 'read-only'});
+  const oldSession = '33333333-3333-4333-8333-333333333333';
+  const oldThread = {repository, threadId: 'release-1', task: 'release-1', issue: null,
+    sessionId: oldSession, boundAt: '2026-11-01T00:00:00Z', readSequence: 0};
+  store.putCommunicationThread(oldThread);
+  const server = await listenCommunication(communicationService(store), {port: 0});
+  t.after(() => server.close());
+  const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: state, XIESHU_COMMUNICATION_API: server.url};
+  const operator = grantAccess(store, {repository, role: 'operator', env, api: server.url});
+  env.XIESHU_OPERATOR_CREDENTIAL = operator.file;
+  const cli = (action, args, sessionId) => command(['bin/project.mjs', 'communication', action, repository, ...args],
+    {...env, ORCA_AGENT_SESSION_ID: sessionId});
+  const issue = ['--issue', '7'];
+  const scoped = [...issue, '--project-id', projectId, '--container-id', 'acceptance', '--instance-id', 'run-7'];
+  const main = await cli('bind', [...issue, '--session', session]);
+  const checks = await cli('bind', [...scoped, '--session', other]);
+  assert.equal(main.threadId, issueTaskId(repository, 7));
+  assert.notEqual(checks.threadId, main.threadId);
+  for (const [args, sessionId, text] of [[issue, session, 'delivery'], [scoped, other, 'acceptance'],
+    [['--task', 'release-1'], oldSession, 'legacy']]) {
+    await cli('grant', [...args, '--role', 'agent', '--session', sessionId]);
+    await cli('message', [...args, '--operation-key', 'start', '--text', text], sessionId);
+    const view = await cli('show', args, sessionId);
+    assert.deepEqual(view.events.map(event => event.message.text), [text]);
+    assert.equal(view.thread.sessionId, sessionId);
+    if (sessionId === oldSession) assert.equal(view.thread.threadId, oldThread.threadId);
+  }
+  await assert.rejects(cli('show', scoped, session), /未获该仓库、事项或操作授权/);
+});
+
 test('trusted CLI bindings, principal-scoped API, installed native hooks, restart and explicit acknowledgement',async t => {
   const home = await mkdtemp(path.join(os.tmpdir(),'communication-native-'));
   const state = path.join(home,'registry.sqlite');

@@ -8,7 +8,7 @@ import { activityInfo, ApplicationFailure } from '@temporalio/activity';
 import { bindDeliveryWriter } from '../agents/delivery-writer-binding.mjs';
 import { command } from '../agents/native-orca.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
-import { projectDigest } from '../domain/project.mjs';
+import { projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, managedProjectPin } from './project-admission.mjs';
@@ -22,7 +22,7 @@ export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
 
 export async function runBoundTask({ id, receipt, profilePath, issue, childRunId, intakeRunId, automaticReview = false, observeDelivery }) {
   const tree = receipt?.result?.worktree;
-  const project = await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path});
+  const project = requireSinglePrProfile(await readProject(profilePath ?? pilotFile, {worktreePath:tree?.path}));
   const managed = childRunId ? await managedProjectPin(project, id + '-intake') : undefined;
   const input = taskBinding(receipt, project, id, issue, managed?.pathPolicy?.digest, managed?.pathPolicy?.mode);
   const writerBinding = await bindDeliveryWriter(tree.path, input, receipt);

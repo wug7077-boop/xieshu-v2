@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { backfillProjectIdentity, foreignKeyCheck, openProjectStore } from '../src/control/project-store.mjs';
+import { communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
 const repo = 'acme/one';
@@ -198,4 +199,136 @@ test('同 workflow 所有 writer 共同决定状态，两个项目均可用原 w
   reopened.backfillIdentities();
   assert.equal(byWorkflow(repo).state, 'active');
   assert.deepEqual(reopened.foreignKeyCheck(), []);
+});
+
+test('基础项目回填保持无默认容器，只读配置可以登记实例', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const profile = {repository: repo, baseBranch: 'main'};
+  const {projectId} = store.save({profile});
+  store.putOperation(repo, {id: 'old', type: 'writer'});
+  backfillProjectIdentity(filename);
+  assert.deepEqual(store.containers(projectId), []);
+  store.save({profile: {...profile, containers: {'read-only': {}}}});
+  backfillProjectIdentity(filename);
+  assert.deepEqual(store.containers(projectId).map(c => c.containerId), ['read-only']);
+  assert.deepEqual(store.foreignKeyCheck(), []);
+});
+
+test('独立切片 release-intake 保留全名，回填与同名任务线程归入同一实例', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.save(project(repo));
+  const workflowId = 'release-intake';
+  store.putOperation(repo, {id: workflowId, workflowId, type: 'parallelSliceCollection'});
+  store.putCommunicationThread({threadId: workflowId, task: workflowId, repository: repo, sessionId: 'solo'});
+  backfillProjectIdentity(filename);
+  const instance = store.instanceByLegacyWorkflowId(projectId, workflowId);
+  assert.equal(instance.externalRef, 'task:release-intake');
+  assert.deepEqual(store.instanceByLegacyThreadId(projectId, workflowId), instance);
+  assert.equal(store.instances(projectId, defaultContainer).length, 1);
+});
+
+test('后补工单入口在原事务归并 writer 与线程实例，并迁移资源归属', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.save(project(repo));
+  const threadId = issueTaskId(repo, 302);
+  const workflowId = threadId + '-intake';
+  store.putOperation(repo, {id: 'writer', type: 'writer', workflowId});
+  store.putCommunicationThread({repository: repo, threadId, issue: 302, sessionId: 'agent'});
+  store.backfillIdentities();
+  const writer = store.instanceByLegacyWorkflowId(projectId, workflowId);
+  const thread = store.instanceByLegacyThreadId(projectId, threadId);
+  assert.notEqual(thread.instanceId, writer.instanceId);
+  store.putResourceBinding({...thread, bindingId: 'pr', resourceKind: 'pull', resourceKey: '42'});
+  store.putOperation(repo, {id: 'intake', type: 'issueTaskIntake', workflowId});
+  backfillProjectIdentity(filename);
+  const merged = store.instanceByLegacyWorkflowId(projectId, workflowId);
+  assert.deepEqual(merged, store.instanceByLegacyThreadId(projectId, threadId));
+  assert.equal(store.resourceBinding('pr').instanceId, merged.instanceId);
+  assert.deepEqual(store.instances(projectId, defaultContainer), [merged]);
+  backfillProjectIdentity(filename);
+  assert.deepEqual(store.instanceByLegacyThreadId(projectId, threadId), merged);
+  assert.deepEqual(foreignKeyCheck(filename), []);
+});
+
+
+test('同名的仓库作用域线程和旧进程补写的裸任务线程在重开后各保留归属', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.save(project(repo));
+  const task = 'release-1';
+  const subject = communicationThreadId(repo, {task});
+  const scoped = {...subject, sessionId: 'new-agent'};
+  store.putCommunicationThread(scoped);
+  store.putOperation(repo, {id: 'writer', workflowId: task, type: 'writer'});
+  backfillProjectIdentity(filename);
+  const owner = store.instanceByLegacyThreadId(projectId, scoped.threadId);
+  assert.deepEqual(store.instanceByLegacyWorkflowId(projectId, task), owner);
+
+  const db = connect(t, new DatabaseSync(filename));
+  const bare = {...scoped, threadId: task, sessionId: 'old-agent'};
+  db.prepare('INSERT INTO communication_threads VALUES(?,?,?,?)').run(task, repo, bare.sessionId, JSON.stringify(bare));
+  backfillProjectIdentity(filename);
+  const old = store.instanceByLegacyThreadId(projectId, task);
+  assert.equal(old.externalRef, 'task:release-1');
+  assert.notEqual(old.instanceId, owner.instanceId);
+  backfillProjectIdentity(filename);
+  assert.deepEqual(store.instanceByLegacyWorkflowId(projectId, task), owner);
+  assert.deepEqual(store.instanceByLegacyThreadId(projectId, task), old);
+  assert.deepEqual(store.foreignKeyCheck(), []);
+});
+
+test('从旧库拆开误绑到 release 线程的独立切片，保留两个线程的反查', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.save(project(repo));
+  const db = connect(t, new DatabaseSync(filename));
+  const insert = db.prepare('INSERT INTO communication_threads VALUES(?,?,?,?)');
+  for (const task of ['release', 'release-intake']) {
+    insert.run(task, repo, task, JSON.stringify({repository: repo, threadId: task, task, sessionId: task}));
+  }
+  store.putOperation(repo, {id: 'release-intake', type: 'parallelSliceCollection'});
+  // In 2.1 the thread-first legacy row got both the wrong alias and this primary key.
+  store.putInstance({projectId, containerId: defaultContainer, instanceId: 'legacy-thread:release',
+    legacyWorkflowId: 'release-intake', legacyThreadId: 'release', externalRef: 'task:release'});
+  backfillProjectIdentity(filename);
+  const release = store.instanceByLegacyThreadId(projectId, 'release');
+  const intake = store.instanceByLegacyThreadId(projectId, 'release-intake');
+  assert.equal(release.legacyWorkflowId, null);
+  assert.equal(intake.legacyWorkflowId, 'release-intake');
+  assert.notEqual(release.instanceId, intake.instanceId);
+  backfillProjectIdentity(filename);
+  assert.deepEqual(store.instanceByLegacyThreadId(projectId, 'release'), release);
+  assert.deepEqual(store.instanceByLegacyWorkflowId(projectId, 'release-intake'), intake);
+  assert.deepEqual(store.foreignKeyCheck(), []);
+});
+
+test('两个纯基础项目仅在独立任务出现时创建任务容器，兼容旧进程的裸任务线程', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const db = connect(t, new DatabaseSync(filename));
+  const task = 'release-1';
+  for (const repository of [repo, other]) {
+    const {projectId} = store.save({profile: {repository, baseBranch: 'main'}});
+    assert.deepEqual(store.containers(projectId), []);
+    const subject = communicationThreadId(repository, {task});
+    const thread = {...subject, sessionId: repository};
+    // One active old process inserted a bare row, the other uses the new scoped key.
+    if (repository === repo) {
+      thread.threadId = task;
+      db.prepare('INSERT INTO communication_threads VALUES(?,?,?,?)').run(task, repository, repository, JSON.stringify(thread));
+      backfillProjectIdentity(filename);
+    } else {
+      store.putCommunicationThread(thread);
+    }
+    assert.deepEqual(store.containers(projectId).map(c => c.businessType), ['standalone-task']);
+    const owner = store.instanceByLegacyThreadId(projectId, thread.threadId);
+    assert.equal(owner.externalRef, 'task:release-1');
+    store.save(project(repository));
+    backfillProjectIdentity(filename);
+    assert.deepEqual(store.instanceByLegacyThreadId(projectId, thread.threadId), owner);
+  }
+  assert.deepEqual(foreignKeyCheck(filename), []);
 });

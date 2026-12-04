@@ -6,7 +6,7 @@ import { digest, grantAccess, machineCredential } from './communication-access.m
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import {
-  COMMUNICATION_SCHEMA_VERSION, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
+  COMMUNICATION_SCHEMA_VERSION, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
 } from '../domain/communication.mjs';
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient, listenCommunication } from './communication-http.mjs';
 import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
@@ -55,11 +55,13 @@ const usage = `沟通事件
   npm run project -- communication answer <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> (--text <文本> | --option <选项>)
   npm run project -- communication close <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> --reason withdrawn|replaced|target-invalid
                                  [--replacement <请求 ID>] [--detail <说明>]
+  选择具体业务实例时，同时提供 --project-id、--container-id 与 --instance-id。
   写入可用 --operation-key 指定操作键；--api 指定控制端地址，默认取 XIESHU_COMMUNICATION_API 或 http://127.0.0.1:4330。
   任务主会话 ID 默认取环境变量 ORCA_AGENT_SESSION_ID。--text - 与 --question - 从标准输入读取。`;
 
 const options = {
   help: { type: 'boolean' }, issue: { type: 'string' }, task: { type: 'string' }, session: { type: 'string' },
+  'project-id': {type: 'string'}, 'container-id': {type: 'string'}, 'instance-id': {type: 'string'},
   'wake-key': {type: 'string'}, 'message-id': {type: 'string'}, delegation: {type: 'string'},
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
@@ -164,7 +166,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   }
   if (!repository || positionals.length !== 2) throw new Error(usage);
   if (issue !== undefined) {
-    if (values.issue !== undefined || values.task !== undefined || values.session !== undefined) {
+    if (['issue', 'task', 'session', 'project-id', 'container-id', 'instance-id'].some(key => values[key] !== undefined)) {
       throw new Error('工单与会话由 xieshu 入口和当前 Orca 会话确定');
     }
     values.issue = issue;
@@ -178,20 +180,18 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
     return results;
   }
   const api = values.api ?? env.XIESHU_COMMUNICATION_API;
+  const target = {repository, issue: values.issue === undefined ? undefined : integer(values.issue, '工单编号'),
+    task: values.task, projectId: values['project-id'], containerId: values['container-id'], instanceId: values['instance-id']};
   if (action === 'grant') {
     const store = openProjectStore(await projectStorePath());
     try {
-      const subject = values.issue || values.task ? communicationThreadId(repository,{
-        issue:values.issue && integer(values.issue,'工单编号'),task:values.task
-      }) : {};
+      const subject = Object.entries(target).some(([key, value]) => key !== 'repository' && value !== undefined)
+        ? communicationService(store).resolveSubject(target) : {};
       return grantAccess(store,{role:values.role,repository:repository.toLowerCase(),threadId:subject.threadId,
         issue:subject.issue ?? undefined,session:values.session,api:api ?? DEFAULT_COMMUNICATION_API,env});
     } finally { store.close(); }
   }
-  const subject = communicationThreadId(repository, {
-    issue: values.issue === undefined ? undefined : integer(values.issue, '工单编号'),
-    task: values.task,
-  });
+  const subject = communicationThreadId(repository, target);
   const binding = action === 'bind';
   const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
   const operator = ['re-nudge', 'continuation-register', 'continuation-mode'].includes(action) ||
@@ -212,7 +212,8 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
     if (!session) throw new Error(`需要任务主会话 ID：传入 --session，或在绑定的主会话中运行（环境变量 ORCA_AGENT_SESSION_ID）。\n${usage}`);
     return { role: 'agent', session: normalizeSessionId(session) };
   };
-  const { threadId } = subject;
+  const { threadId } = (subject.task || subject.instanceId) && !binding
+    ? await client.resolveSubject(target) : subject;
 
   switch (action) {
     case 're-nudge':
@@ -223,7 +224,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
       if (role !== 'agent') return status;
       const root = fileURLToPath(new URL('../../', import.meta.url)).replaceAll("'", "'\\''");
       const prefix = `npm --prefix '${root}' run --silent project -- communication`;
-      const target = `${subject.repository} --issue ${subject.issue}`;
+      const target = `${subject.repository} ${communicationTargetArgs(subject)}`;
       return { ...status, instructions: [
         `${prefix} continuation-claim ${target} --item <待办 ID>`,
         '已认领项沿原操作键和业务回执核对，勿重复办理。用户答复先 read、ack，回传时以 --reply-to 关联答复事件。',
@@ -265,12 +266,11 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
       if (!subject.issue || role !== 'agent') throw new Error('观察提示须由绑定的主会话用 --issue 回读');
       return client.observerInbox(threadId);
     case 'bind':
-      return client.bind({ repository: subject.repository, issue: subject.issue ?? undefined, task: subject.task ?? undefined,
-        session: agent().session });
+      return client.bind({ ...target, session: agent().session });
     case 'submit-draft': {
       if (!subject.issue || role !== 'agent') throw new Error('草稿须由已授权的工单主会话用 --issue 提交');
       const input = onlyFields(JSON.parse(await readStdin()), ['expectedVersion', 'draft', 'replyTo'], '草稿提交');
-      return client.submitDraft({ ...input, repository: subject.repository, issue: subject.issue, operationKey: operationKey() });
+      return client.submitDraft({ ...input, ...target, issue: subject.issue, task: undefined, operationKey: operationKey() });
     }
     case 'show':
       // 在任务主会话里运行时带上会话身份，控制端据此拒绝读取别的会话承接的对话。

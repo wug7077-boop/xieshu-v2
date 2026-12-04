@@ -1,6 +1,6 @@
 import { parsePathPolicy } from '../domain/path-policy.mjs';
 import { createHash } from 'node:crypto';
-import { parsePathAllowlist, parseProject, projectDigest } from '../domain/project.mjs';
+import { parsePathAllowlist, parseProject, projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, proveCandidate } from '../github/project-checks.mjs';
 import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
@@ -128,7 +128,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return store.transaction(() => {
       const project = requireProject(repository);
       if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置路径白名单');
-      const paths = supplied ?? project.pathAllowlist?.paths ?? project.profile.allowedPaths;
+      const paths = supplied ?? project.pathAllowlist?.paths ?? requireSinglePrProfile(project.profile).allowedPaths;
       if (enabled && !paths.length) fail('启用路径白名单时清单不能为空');
       store.put({...project, pathAllowlist: {enabled, paths}});
       return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
@@ -153,7 +153,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
   }
 
   async function planOnboard(profileInput, {nodeVersion, control, dependencyWorkflow} = {}) {
-    const profile = parseProject(profileInput);
+    const profile = requireSinglePrProfile(profileInput);
     const observed = await observeProject(profile, request);
     const {repo, baseSha, file} = observed;
     if (repo.archived || repo.disabled) fail('目标仓库已归档或停用');
@@ -240,7 +240,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
         changes.push(changeFor(change.repository, change.repositoryId, change.baseBranch, tip, change.path, original, null));
       }
     }
-    if (!project.workflowChange) retained.push({repository, path: workflowPath(project.profile), reason: 'reused'});
+    if (!project.workflowChange && project.profile.workflow) retained.push({repository, path: workflowPath(project.profile), reason: 'reused'});
     return rememberPlan({kind: 'offboard', profile: project.profile, fromPlan: project.onboardPlan, changes, retained});
   }
 

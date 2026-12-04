@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { parseProject } from '../domain/project.mjs';
+import { requireSinglePrProfile } from '../domain/project.mjs';
 import { admitProjectTask, finishProjectWriter } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 import { releaseWorkspaceWriter, startWorkspaceWriter, writerStatus, writerWorkspace } from '../agents/workspace-writer.mjs';
@@ -11,7 +11,7 @@ export async function runWriter(args) {
   if (args.length !== counts[action]) {
     throw new Error('用法：writer start|status|release <项目清单> <工作树 identity> [Workflow ID 切片 ID 操作 ID [简报文件]]');
   }
-  const project = parseProject(JSON.parse(await readFile(profilePath, 'utf8')));
+  const project = requireSinglePrProfile(JSON.parse(await readFile(profilePath, 'utf8')));
   const target = await writerWorkspace(project, identity);
   const checked = await readProject(profilePath, {worktreePath: target.tree.path});
   if (JSON.stringify(project) !== JSON.stringify(checked)) throw new Error('核对工作树期间项目清单已变化');

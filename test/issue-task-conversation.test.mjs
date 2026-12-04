@@ -16,7 +16,7 @@ const OWNER = '44444444-4444-4444-8444-444444444444';
 const baseSha = '1'.repeat(40);
 const repo = { id: 'repo-1', kind: 'git', path: '/sources/demo',
   gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/acme/demo' } };
-const project = { repository: REPO, baseBranch: 'main', allowedPaths: ['src/sum.mjs'] };
+const project = { repository: REPO, baseBranch: 'main', workflow: 'checks.yml', job: 'tests', allowedPaths: ['src/sum.mjs'] };
 
 function fakeRun() {
   return async (executable, args, cwd) => {

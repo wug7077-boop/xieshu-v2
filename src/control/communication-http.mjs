@@ -105,8 +105,8 @@ export function createCommunicationServer(service, { delegations, continuation, 
         onlyQuery(query, []);
         if (grant.role !== 'agent') denied();
         const actor = actorFor(grant, entry, 'submit-draft');
-        const body = onlyFields(await readJson(req), ['repository', 'issue', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
-        const subject = communicationThreadId(body.repository, { issue: body.issue });
+        const body = onlyFields(await readJson(req), ['repository', 'issue', 'projectId', 'containerId', 'instanceId', 'operationKey', 'expectedVersion', 'draft', 'replyTo'], '草稿提交');
+        const subject = communicationThreadId(body.repository, body);
         if (!grant.scopes.some(scope => scope.repository === subject.repository && scope.threadId === subject.threadId)) denied();
         return send(200, service.submitDraft(body, actor));
       }
@@ -120,6 +120,23 @@ export function createCommunicationServer(service, { delegations, continuation, 
         if (stop && !permits(grant, stop.thread.repository, stop.thread.threadId)) denied();
         return send(200, {stop});
       }
+      function authorizeTarget(input) {
+        const target = communicationThreadId(input.repository, input);
+        if (!permits(grant, target.repository, target.threadId) &&
+            (target.instanceId || !target.task || !permits(grant, target.repository, target.task))) denied();
+      }
+      function authorizeSubject(subject) {
+        if (!permits(grant, subject.repository, subject.threadId)) denied();
+      }
+      if (resource === 'thread-subject' && parts.length === 2) {
+        if (!read) throw methodNotAllowed('GET, HEAD');
+        onlyQuery(query, ['repository', 'issue', 'task', 'projectId', 'containerId', 'instanceId']);
+        if (query.issue !== undefined) query.issue = integerQuery(query, 'issue', {min: 1});
+        authorizeTarget(query);
+        const subject = service.resolveSubject(query);
+        authorizeSubject(subject);
+        return send(200, {threadId: subject.threadId});
+      }
       if (resource !== 'threads') throw notFound();
       if (threadId === undefined) {
         if (read) {
@@ -131,10 +148,9 @@ export function createCommunicationServer(service, { delegations, continuation, 
         }
         if (method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
         if (grant.role !== 'operator') denied();
-        const body = onlyFields(await readJson(req), ['repository','issue','task','session'],'绑定');
-        const subject = communicationThreadId(body.repository,body);
-        if (!permits(grant,subject.repository,subject.threadId)) denied();
-        return send(200,service.bind(body));
+        const body = onlyFields(await readJson(req), ['repository','issue','task','projectId','containerId','instanceId','session'],'绑定');
+        authorizeTarget(body);
+        return send(200, service.bind(body, authorizeSubject));
       }
       if (!validThreadId(threadId)) throw notFound();
       if (!grant.scopes.some(s => !s.threadId || s.threadId === threadId)) denied();
@@ -371,6 +387,20 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     renudge: (id, body) => call('POST', thread(id) + '/re-nudge', {body}),
     service: () => call('GET', '/service'),
     threads: (query, actor) => call('GET', '/threads', { query, actor }),
+    async resolveSubject(query) {
+      try {
+        return await call('GET', '/thread-subject', {query});
+      } catch (error) {
+        if (error.status !== 404 || error.code !== 'not-found' || !query.task || query.instanceId !== undefined) throw error;
+      }
+      // An older controller has only the authenticated thread list. Match the stored owner before using a bare ID.
+      const repository = query.repository.toLowerCase();
+      const result = await call('GET', '/threads', {query: session ? {session} : {repository}});
+      const legacy = result.threads.find(row => row.repository === repository && row.threadId === query.task &&
+        row.task === query.task && row.issue === null);
+      if (!legacy) throw communicationError(404, 'thread-not-found', '事项尚未绑定任务主会话');
+      return {threadId: legacy.threadId};
+    },
     bind: body => call('POST', '/threads', { body }),
     submitDraft: body => call('POST', '/issue-drafts', { body }),
     view: (id, actor) => call('GET', thread(id), { actor }),
