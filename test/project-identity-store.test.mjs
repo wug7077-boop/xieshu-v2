@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { backfillProjectIdentity, foreignKeyCheck, openProjectStore } from '../src/control/project-store.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+
+const repo = 'acme/one';
+const other = 'acme/two';
+const defaultContainer = 'single-pr-default';
+const project = repository => ({state: 'active', profile: {repository, baseBranch: 'main',
+  workflow: 'check.yml', job: 'checks', allowedPaths: ['src']}});
+const fk = {errcode: 787, message: /FOREIGN KEY constraint failed/};
+
+function registry(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'xieshu-identity-'));
+  t.after(() => rmSync(dir, {force: true, recursive: true}));
+  return path.join(dir, 'registry.sqlite');
+}
+
+function connect(t, connection) {
+  t.after(() => connection.close());
+  return connection;
+}
+
+test('旧两列登记库升级后原连接仍能重放，保存与回填保持身份稳定', t => {
+  const filename = registry(t);
+  const legacy = connect(t, new DatabaseSync(filename));
+  legacy.exec('PRAGMA foreign_keys = ON; CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL)');
+  const replace = legacy.prepare('INSERT OR REPLACE INTO projects VALUES(?,?)');
+  replace.run(repo, JSON.stringify(project(repo)));
+
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.projectIdentity(repo);
+  assert.ok(projectId);
+  assert.equal(store.container(projectId, defaultContainer).businessType, 'single-pr');
+  assert.deepEqual(legacy.prepare('PRAGMA table_info(projects)').all().map(r => r.name), ['repository', 'data']);
+  const paused = {...project(repo), state: 'paused'};
+  replace.run(repo, JSON.stringify(paused));
+  assert.deepEqual(store.get(repo), paused);
+  store.save({...project(repo), projectId: 'replacement'});
+  assert.equal(store.projectIdentity(repo).projectId, projectId);
+  assert.equal(store.get(repo).state, 'active');
+
+  // A project created by a process still running the old SQL appears on the next writable open.
+  replace.run(other, JSON.stringify(project(other)));
+  const upgraded = connect(t, openProjectStore(filename));
+  const otherId = upgraded.projectIdentity(other).projectId;
+  assert.notEqual(otherId, projectId);
+  assert.equal(upgraded.container(otherId, defaultContainer).businessType, 'single-pr');
+
+  legacy.exec(`CREATE TRIGGER fail_identity BEFORE INSERT ON project_identities
+    WHEN NEW.repository='acme/rollback' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`);
+  assert.throws(() => store.save(project('acme/rollback')), /fixture failure/);
+  assert.equal(store.get('acme/rollback'), null);
+  assert.deepEqual(store.foreignKeyCheck(), []);
+});
+
+test('三级 RESTRICT 删除和错配外键均被拒绝，命名容器和按项目唯一的别名可读写', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const db = connect(t, new DatabaseSync(filename, {readOnly: true}));
+  for (const name of [repo, other]) store.put(project(name));
+  const {projectId} = store.projectIdentity(repo);
+  const otherId = store.projectIdentity(other).projectId;
+  const container = {projectId, containerId: 'review', businessType: 'single-pr', name: 'review'};
+  const instance = {projectId, containerId: 'review', instanceId: 'one', externalRef: 'issue:2',
+    legacyWorkflowId: 'flow', legacyThreadId: 'thread'};
+  const binding = {projectId, containerId: 'review', instanceId: 'one', bindingId: 'local', resourceKind: 'pr', resourceKey: '41'};
+  store.putContainer(container);
+  store.putInstance(instance);
+  store.putResourceBinding(binding);
+  for (const table of ['containers', 'instances', 'resource_bindings']) {
+    assert.ok(db.prepare(`PRAGMA foreign_key_list(${table})`).all().every(r => r.on_delete === 'RESTRICT'));
+  }
+  assert.throws(() => store.deleteProject(projectId), fk);
+  assert.throws(() => store.deleteContainer(projectId, 'review'), fk);
+  assert.throws(() => store.deleteInstance(projectId, 'review', 'one'), fk);
+  assert.throws(() => store.putInstance({...instance, projectId: otherId}), fk);
+  assert.throws(() => store.putResourceBinding({...binding, containerId: defaultContainer}), fk);
+  assert.throws(() => store.putContainer({...container, containerId: 'duplicate'}), /UNIQUE/);
+  assert.throws(() => store.putContainer({...container, state: 'closed'}), /CHECK/);
+  assert.throws(() => store.putInstance({...instance, state: 'paused'}), /CHECK/);
+  assert.throws(() => store.putInstance({...instance, instanceId: 'duplicate', legacyThreadId: null}), /UNIQUE/);
+  assert.throws(() => store.putInstance({...instance, instanceId: 'duplicate', legacyWorkflowId: null}), /UNIQUE/);
+  store.putInstance({...instance, projectId: otherId, containerId: defaultContainer});
+  assert.equal(store.instanceByLegacyThreadId(otherId, 'thread').projectId, otherId);
+  store.putContainer({...container, generation: 2, state: 'paused'});
+  assert.equal(store.container(projectId, 'review').state, 'paused');
+  store.putInstance({...instance, state: 'closed'});
+  assert.equal(store.instance(projectId, 'review', 'one').state, 'closed');
+  const tombstone = {...binding, entityKind: 'resource_binding', tombstoneId: 'cleanup', generation: 1, status: 'pending'};
+  store.putLifecycleTombstone(tombstone);
+  store.deleteResourceBinding('local');
+  store.deleteInstance(projectId, 'review', 'one');
+  store.deleteContainer(projectId, 'review');
+  store.putLifecycleTombstone({...tombstone, status: 'completed'});
+  assert.equal(store.lifecycleTombstone('cleanup').status, 'completed');
+  assert.deepEqual(store.foreignKeyCheck(), []);
+});
+
+test('按需修复默认容器的业务类型和缺失的旧键索引', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  store.put(project(repo));
+  const {projectId} = store.projectIdentity(repo);
+  const db = connect(t, new DatabaseSync(filename));
+  db.prepare("UPDATE containers SET business_type='review' WHERE project_id=? AND container_id=?")
+    .run(projectId, defaultContainer);
+  backfillProjectIdentity(filename);
+  assert.equal(store.container(projectId, defaultContainer).businessType, 'single-pr');
+
+  // Starting fully populated, remove only an index to isolate schema detection from data drift.
+  const alias = db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type='index' AND tbl_name='instances'
+    AND sql LIKE '%WHERE legacy_workflow_id IS NOT NULL%'`).get();
+  assert.ok(alias);
+  db.exec(`DROP INDEX "${alias.name}"`);
+  connect(t, openProjectStore(filename));
+  assert.equal(db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(alias.name).sql, alias.sql);
+  assert.deepEqual(foreignKeyCheck(filename), []);
+});
+
+test('另一连接持有 RESERVED 锁时默认模式可打开已回填的库并查询', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const op = {id: 'writer', workflowId: 'work', state: 'reserved', type: 'writer'};
+  store.put(project(repo));
+  store.putOperation(repo, op);
+  store.backfillIdentities();
+  const writer = connect(t, new DatabaseSync(filename));
+  writer.exec('BEGIN IMMEDIATE');
+  try {
+    for (const options of [undefined, {readOnly: true}]) {
+      const query = connect(t, openProjectStore(filename, options));
+      assert.equal(query.foreignKeysEnabled(), true);
+      assert.deepEqual(query.get(repo), project(repo));
+      assert.deepEqual(query.operation(repo, op.id), op);
+    }
+  } finally { writer.exec('ROLLBACK'); }
+});
+
+for (const type of ['parallelSliceCollection', 'issueTaskIntake']) {
+  for (const threadFirst of [true, false]) {
+    test(`${type} 工单${threadFirst ? '先建线程' : '先建操作'}，中途回填后仍归入原实例`, t => {
+      const filename = registry(t);
+      const store = connect(t, openProjectStore(filename));
+      store.put(project(repo));
+      const {projectId} = store.projectIdentity(repo);
+      const threadId = issueTaskId(repo, 300);
+      const workflowId = threadId + '-intake';
+      const putThread = () => store.putCommunicationThread({threadId, repository: repo, sessionId: 'session', issue: 300});
+      const putOperation = () => store.putOperation(repo, {id: workflowId, workflowId, type, repository: repo, state: 'reserved'});
+      const readThread = () => store.instanceByLegacyThreadId(projectId, threadId);
+      const readWorkflow = () => store.instanceByLegacyWorkflowId(projectId, workflowId);
+      (threadFirst ? putThread : putOperation)();
+      store.backfillIdentities();
+      const {instanceId} = (threadFirst ? readThread : readWorkflow)();
+      (threadFirst ? putOperation : putThread)();
+      const reopened = connect(t, openProjectStore(filename));
+      assert.equal(readThread().instanceId, instanceId);
+      assert.deepEqual(readWorkflow(), readThread());
+      const db = connect(t, new DatabaseSync(filename, {readOnly: true}));
+      const rows = () => db.prepare('SELECT * FROM instances').all();
+      const before = rows();
+      assert.equal(before.length, 1);
+      reopened.backfillIdentities();
+      reopened.backfillIdentities();
+      assert.deepEqual(rows(), before);
+      assert.deepEqual(reopened.foreignKeyCheck(), []);
+    });
+  }
+}
+
+test('同 workflow 所有 writer 共同决定状态，两个项目均可用原 workflow 反查', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const workflowId = 'explicit-task';
+  const active = {id: 'a', workflowId, type: 'writer', state: 'reserved'};
+  const done = {...active, id: 'b', state: 'done'};
+  for (const [repository, writers] of [[repo, [done, active]], [other, [active, done]]]) {
+    store.put(project(repository));
+    for (const op of writers) store.putOperation(repository, op);
+  }
+  store.backfillIdentities();
+  const byWorkflow = repository => store.instanceByLegacyWorkflowId(store.projectIdentity(repository).projectId, workflowId);
+  for (const repository of [repo, other]) {
+    assert.equal(byWorkflow(repository).state, 'active');
+    assert.equal(byWorkflow(repository).projectId, store.projectIdentity(repository).projectId);
+  }
+  store.putOperation(repo, {...active, state: 'done'});
+  // Opening sees a stale state even though every table, index and legacy alias already exists.
+  const reopened = connect(t, openProjectStore(filename));
+  assert.equal(byWorkflow(repo).state, 'closed');
+  assert.equal(byWorkflow(other).state, 'active');
+  reopened.putOperation(repo, active);
+  reopened.backfillIdentities();
+  assert.equal(byWorkflow(repo).state, 'active');
+  assert.deepEqual(reopened.foreignKeyCheck(), []);
+});
