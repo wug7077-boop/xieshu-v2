@@ -138,36 +138,53 @@ const fencedState = state => state === 'draining' || state === 'tombstone';
 const lifecycleConflict = message => Object.assign(new Error(message), {status: 409});
 
 // Call under the same registry write transaction as the new binding/admission.
-function assertScopeOpen(db, {projectId, containerId, instanceId}) {
+function assertScopeOpen(db, {projectId, containerId, instanceId}, {recovering = false} = {}) {
+  const blocked = state => fencedState(state) && !(recovering && state === 'draining');
   const container = db.prepare('SELECT state FROM containers WHERE project_id=? AND container_id=?').get(projectId, containerId);
-  if (fencedState(container?.state)) throw lifecycleConflict(`容器 ${containerId} 已进入 ${container.state}`);
+  if (blocked(container?.state)) throw lifecycleConflict(`容器 ${containerId} 已进入 ${container.state}`);
   if (instanceId != null) {
     const instance = db.prepare('SELECT state FROM instances WHERE project_id=? AND container_id=? AND instance_id=?')
       .get(projectId, containerId, instanceId);
-    if (fencedState(instance?.state)) throw lifecycleConflict(`实例 ${instanceId} 已进入 ${instance.state}`);
+    if (blocked(instance?.state)) throw lifecycleConflict(`实例 ${instanceId} 已进入 ${instance.state}`);
   }
 }
+
+// A completed intake still identifies the subject of a writer for its workflow.
+const issueIntake = `json_extract(data,'$.type')='issueTaskIntake' OR (json_extract(data,'$.type')='parallelSliceCollection' AND
+    (coalesce(json_extract(data,'$.intakeRequest.issue'),json_extract(data,'$.issue')) IS NOT NULL
+      OR matches_issue_intake(repository,workflow_id)))`;
 
 // Resolve both prospective and recorded operations by the same scope rules.
 // Before the first workflow backfill a legacy thread can already own an instance.
 const operationScopes = `workflow_ids AS (
     SELECT *, coalesce(json_extract(data,'$.workflowId'),id) AS workflow_id FROM scoped_operations
+  ), workflow_history AS (
+    SELECT repository, data, coalesce(json_extract(data,'$.workflowId'),id) AS workflow_id FROM operations
+    WHERE repository IN (SELECT repository FROM scoped_operations)
   ), operation_subjects AS (
     SELECT *, CASE WHEN substr(workflow_id,-7)='-intake' AND
-      (json_extract(data,'$.type')='issueTaskIntake' OR (json_extract(data,'$.type')='parallelSliceCollection' AND
-       (coalesce(json_extract(data,'$.intakeRequest.issue'),json_extract(data,'$.issue')) IS NOT NULL
-        OR matches_issue_intake(repository,workflow_id))))
+      (${issueIntake} OR (json_extract(data,'$.type')='writer' AND (repository,workflow_id) IN
+        (SELECT repository,workflow_id FROM workflow_history WHERE ${issueIntake})))
       THEN substr(workflow_id,1,length(workflow_id)-7) ELSE workflow_id END AS subject
     FROM workflow_ids
-  ), owners AS (
-    SELECT o.id, coalesce(json_extract(o.data,'$.containerId'),w.container_id,t.container_id,$defaultContainerId) AS containerId,
-      coalesce(json_extract(o.data,'$.instanceId'),w.instance_id,t.instance_id) AS instanceId
+  ), linked_operations AS (
+    SELECT o.id, o.data, w.container_id AS workflow_container, w.instance_id AS workflow_instance,
+      t.container_id AS thread_container, t.instance_id AS thread_instance
     FROM operation_subjects o LEFT JOIN instances w ON w.project_id=$projectId AND w.legacy_workflow_id=o.workflow_id
-    LEFT JOIN instances t ON w.instance_id IS NULL AND t.project_id=$projectId AND t.legacy_thread_id=(
+    LEFT JOIN instances t ON t.project_id=$projectId AND
+      (w.instance_id IS NULL OR (w.legacy_thread_id IS NULL AND o.subject<>o.workflow_id
+        AND json_extract(o.data,'$.type')='writer' AND json_extract(o.data,'$.containerId') IS NULL
+        AND json_extract(o.data,'$.instanceId') IS NULL)) AND t.legacy_thread_id=(
       SELECT c.thread_id FROM communication_threads c
       WHERE c.repository=o.repository AND json_extract(c.data,'$.instanceId') IS NULL
         AND coalesce(json_extract(c.data,'$.task'),c.thread_id)=o.subject
       ORDER BY (json_extract(c.data,'$.task')=c.thread_id), c.thread_id LIMIT 1)
+  ), owners AS (
+    SELECT id, coalesce(json_extract(data,'$.containerId'),workflow_container,thread_container,$defaultContainerId) AS containerId,
+      coalesce(json_extract(data,'$.instanceId'),workflow_instance,thread_instance) AS instanceId FROM linked_operations
+    -- Draining postpones backfill's merge of a writer-only workflow with its issue thread.
+    UNION ALL SELECT id, thread_container, thread_instance FROM linked_operations
+      WHERE workflow_instance IS NOT NULL AND thread_instance IS NOT NULL
   )`;
 
 function lifecycleBlockers(db, {projectId, containerId, instanceId = null}) {
@@ -183,17 +200,19 @@ function lifecycleBlockers(db, {projectId, containerId, instanceId = null}) {
       SELECT legacy_thread_id AS thread_id FROM children WHERE legacy_thread_id IS NOT NULL
       UNION SELECT t.thread_id FROM communication_threads t JOIN project_identities p USING(repository)
         LEFT JOIN instances i ON i.project_id=p.project_id AND i.legacy_thread_id=t.thread_id
+        LEFT JOIN instances w ON w.project_id=p.project_id AND w.legacy_workflow_id=t.thread_id
+          AND w.legacy_thread_id IS NULL AND i.instance_id IS NULL AND json_extract(t.data,'$.instanceId') IS NULL
         WHERE p.project_id=$projectId
-          AND coalesce(json_extract(t.data,'$.containerId'),i.container_id,
+          AND coalesce(json_extract(t.data,'$.containerId'),i.container_id,w.container_id,
             CASE WHEN EXISTS (SELECT 1 FROM containers d WHERE d.project_id=p.project_id AND d.container_id=$defaultContainerId)
               THEN $defaultContainerId WHEN json_extract(t.data,'$.task') IS NOT NULL THEN $taskContainerId END)=$containerId
-          AND ($instanceId IS NULL OR coalesce(json_extract(t.data,'$.instanceId'),i.instance_id)=$instanceId)
+          AND ($instanceId IS NULL OR coalesce(json_extract(t.data,'$.instanceId'),i.instance_id,w.instance_id)=$instanceId)
     )
     SELECT 'instance' AS kind, instance_id AS id FROM children WHERE $instanceId IS NULL AND state IN ('active','draining')
     UNION ALL SELECT 'resource_binding', binding_id FROM resource_bindings
       WHERE project_id=$projectId AND container_id=$containerId AND ($instanceId IS NULL OR instance_id=$instanceId)
         AND state <> 'released'
-    UNION ALL SELECT 'operation', id FROM owners WHERE containerId=$containerId
+    UNION ALL SELECT DISTINCT 'operation', id FROM owners WHERE containerId=$containerId
       AND ($instanceId IS NULL OR instanceId=$instanceId)
     UNION ALL SELECT 'wake_outbox', operation_key FROM wake_outbox
       WHERE thread_id IN threads AND status NOT IN ('settled','superseded')
@@ -339,15 +358,15 @@ function identityStore(db, atomic) {
       if (!row) throw Object.assign(new Error('墓碑不存在'), {status: 404});
       return row.status === 'completed' ? row : tombstones.put({tombstoneId: id, status: 'completed'});
     }),
-    assertProjectTaskAdmissible(repository, operation) {
+    assertProjectTaskAdmissible(repository, operation, options) {
       const project = db.prepare('SELECT project_id FROM project_identities WHERE repository=?').get(repositoryKey(repository));
       if (!project) return;
       const projectId = project.project_id;
-      const owner = db.prepare(`WITH scoped_operations AS (SELECT $repository AS repository, $id AS id, $data AS data),
-        ${operationScopes} SELECT containerId, instanceId FROM owners`).get({
+      const owners = db.prepare(`WITH scoped_operations AS (SELECT $repository AS repository, $id AS id, $data AS data),
+        ${operationScopes} SELECT containerId, instanceId FROM owners`).all({
         projectId, repository: repositoryKey(repository), defaultContainerId, id: operation.id, data: JSON.stringify(operation),
       });
-      assertScopeOpen(db, {projectId, ...owner});
+      for (const owner of owners) assertScopeOpen(db, {projectId, ...owner}, options);
     },
     putContainer: record => putEntity('container', record),
     deleteContainer: (...ids) => deleteEntity(containers, ...ids),

@@ -6,13 +6,24 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { drainContainer, drainInstance, resumeLifecycleTombstone } from '../src/control/lifecycle-drain.mjs';
-import { admitProjectTask } from '../src/control/project-admission.mjs';
+import { admitProjectTask, reserveIssueIntake } from '../src/control/project-admission.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const profile = {repository: 'acme/drain', baseBranch: 'main', workflow: 'ci.yml', job: 'check', allowedPaths: ['src']};
 const clear = {probeTemporal: async () => [], probeWriterClaims: async () => []};
 const conflict = {status: 409};
+
+function registeredSourceRun(sourcePath) {
+  return async (_program, args, cwd) => {
+    if (args[0] === 'repo') return JSON.stringify({ok: true, result: {repos: [{id: 'registered-source',
+      kind: 'git', path: sourcePath, gitRemoteIdentity: {remoteName: 'origin',
+        canonicalKey: 'github.com/acme/drain'}}]}});
+    assert.equal(cwd, sourcePath);
+    return 'https://github.com/acme/drain.git\n';
+  };
+}
 
 function registry(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'lifecycle-drain-'));
@@ -24,7 +35,7 @@ function registry(t) {
     return store;
   }
   t.after(() => { store.close(); rmSync(root, {recursive: true, force: true}); });
-  store.put({profile, state: 'active', onboardPlan: 'registered', workflowBlob: 'ci'});
+  store.put({profile, repositoryId: 'registered-repo', state: 'active', onboardPlan: 'registered', workflowBlob: 'ci'});
   const {projectId} = store.projectIdentity(profile.repository);
   const container = {projectId, containerId: 'single-pr-default'};
   const instance = {...container, instanceId: 'release'};
@@ -84,6 +95,34 @@ test('draining container rejects fresh and late reservations and scoped writes w
   assert.equal(store.beginContainerDrain(container).generation, generation);
 });
 
+for (const scope of ['container', 'instance']) {
+  test(`draining ${scope} recovers the original intake reservation and rejects a new operation key`, async t => {
+    const {filename, store, container, instance} = registry(t);
+    const binding = {repository: profile.repository, workflowId: 'release', issue: 306};
+    const id = binding.workflowId + '-intake';
+    const operation = {id, workflowId: id, type: 'issueTaskIntake'};
+    store.putInstance({...instance, legacyWorkflowId: id});
+    const managed = await admitProjectTask(profile, operation, {filename, health: async () => ({checks: []})});
+    const drain = () => scope === 'container' ? drainContainer(store, container, clear) : drainInstance(store, instance, clear);
+    verifyBlocked(await drain(), 'operation');
+
+    // Recover a pre-snapshot reservation, then reuse the pinned input on retry.
+    const reserve = readIssue => reserveIssueIntake(profile, binding, {filename, readIssue});
+    const recovered = await reserve(async () => ({observed: {title: 'Issue 306'}}));
+    assert.deepEqual(recovered.managed, managed);
+    assert.equal(recovered.request.issueTitle, 'Issue 306');
+    assert.deepEqual(await reserve(assert.fail), recovered);
+    assert.deepEqual(await admitProjectTask(profile, operation, {filename, existingIntake: true}), managed);
+    await assert.rejects(admitProjectTask(profile, {...operation, id: 'late'}, {filename, health: assert.fail}), conflict);
+    assert.equal(store.operation(profile.repository, 'late'), null);
+
+    store.putOperation(profile.repository, {...store.operation(profile.repository, id), state: 'done'});
+    if (scope === 'container') assert.equal((await drainInstance(store, instance, clear)).state, 'tombstone');
+    assert.equal((await drain()).state, 'tombstone');
+    await assert.rejects(admitProjectTask(profile, operation, {filename, existingIntake: true}), conflict);
+  });
+}
+
 test('instance drain fences bindings and thread creation through draining and tombstone', async t => {
   const {store, instance, thread, binding} = registry(t);
   store.putInstance(instance);
@@ -132,7 +171,7 @@ test('source Git writer claims block in each active phase and an unreadable clai
   const {root, store, container} = registry(t);
   const repoPath = path.join(root, 'source');
   execFileSync('git', ['init', '-q', repoPath]);
-  const options = {repoPath, probeTemporal: clear.probeTemporal};
+  const options = {repoPath, probeTemporal: clear.probeTemporal, run: registeredSourceRun(repoPath)};
   const claimsFile = path.join(repoPath, '.git', 'xieshu-v2', 'writer-claims.sqlite');
   verifyBlocked(await drainContainer(store, container, options), 'writer_claims');
   assert.equal(existsSync(claimsFile), false);
@@ -155,6 +194,31 @@ test('source Git writer claims block in each active phase and an unreadable clai
     assert.equal(claims.release(claim).status, 'released');
   } finally { claims.close(); }
   assert.equal((await drainContainer(store, container, options)).state, 'tombstone');
+});
+
+test('writer claims use the registered source repo and reject a conflicting explicit path', async t => {
+  const {root, store, container} = registry(t);
+  const sourcePath = path.join(root, 'registered-source');
+  const clonePath = path.join(root, 'unregistered-clone');
+  execFileSync('git', ['init', '-q', sourcePath]);
+  execFileSync('git', ['init', '-q', clonePath]);
+  const run = registeredSourceRun(sourcePath);
+  (await openWriterClaims(clonePath)).close();
+  const claims = await openWriterClaims(sourcePath);
+  const claim = {repository: profile.repository, workspaceIdentity: 'wt2:local:clone', workflowId: 'release',
+    sliceId: 'A', operationId: 'launch', scopeDigest: 'b'.repeat(64), gitDir: path.join(sourcePath, '.git')};
+  try {
+    assert.equal(claims.acquire(claim).status, 'acquired');
+    const conflicting = await drainContainer(store, container, {probeTemporal: clear.probeTemporal,
+      repoPath: clonePath, run});
+    verifyBlocked(conflicting, 'writer_claims');
+    assert.ok(conflicting.blockers.some(blocker => blocker.kind === 'writer_claims' &&
+      blocker.error?.includes('显式源仓路径与 Orca 登记源仓不一致')));
+    const registeredResult = await drainContainer(store, container, {probeTemporal: clear.probeTemporal, run});
+    verifyBlocked(registeredResult, 'writer_claims');
+    assert.ok(registeredResult.blockers.some(blocker => blocker.kind === 'writer_claims' &&
+      blocker.record?.workflowId === claim.workflowId));
+  } finally { claims.close(); }
 });
 
 test('local operations, both kinds of wake and unreleased bindings each hold the instance in draining', async t => {
@@ -246,7 +310,7 @@ test('pending tombstone survives a cleanup failure and writable reopen, preservi
   for (const filename of [queue, session]) writeFileSync(filename, 'shared');
   const snapshots = [head, claims, queue, session].map(filename => [filename, readFileSync(filename)]);
   store.putInstance({...instance, state: 'closed'});
-  const options = {repoPath, probeTemporal: clear.probeTemporal};
+  const options = {repoPath, probeTemporal: clear.probeTemporal, run: registeredSourceRun(repoPath)};
   const metadata = path.join(root, 'managed-metadata');
   writeFileSync(metadata, 'owned');
   const attempted = [];
@@ -279,4 +343,81 @@ test('pending tombstone survives a cleanup failure and writable reopen, preservi
   for (const [filename, content] of snapshots) assert.deepEqual(readFileSync(filename), content);
   assert.equal(restarted.container(container.projectId, container.containerId).state, 'tombstone');
   assert.deepEqual(restarted.foreignKeyCheck(), []);
+});
+
+for (const type of ['issueTaskIntake', 'parallelSliceCollection']) {
+  test(`a completed ${type} identifies a draining issue thread's intake writers`, async t => {
+    const {filename, store, container} = registry(t);
+    const {repository} = profile;
+    const threadId = issueTaskId(repository, 306);
+    const workflowId = threadId + '-intake';
+    store.putCommunicationThread({repository, threadId, issue: 306, sessionId: 'issue-session'});
+    const instance = store.instanceByLegacyThreadId(container.projectId, threadId);
+    const {generation} = store.beginInstanceDrain(instance);
+    store.putOperation(repository, {id: workflowId, type, state: 'done'});
+    const writer = {id: 'fresh-writer', workflowId, type: 'writer'};
+    await assert.rejects(admitProjectTask(profile, writer, {filename, health: async () => ({checks: []})}), conflict);
+    assert.equal(store.operation(repository, writer.id), null);
+    assert.deepEqual(store.lifecycleBlockers(instance), []);
+
+    // An older writer bypasses admission after the phase-two read.
+    const late = {...writer, id: 'legacy-writer', state: 'reserved'};
+    store.putOperation(repository, late);
+    const blockers = [{kind: 'operation', id: late.id}];
+    assert.deepEqual(store.completeInstanceTombstone(instance, generation), {tombstone: null, blockers});
+    assert.deepEqual(await drainInstance(store, instance, clear), {state: 'draining', blockers});
+    store.putOperation(repository, {...late, state: 'done'});
+    assert.equal((await drainInstance(store, instance, clear)).state, 'tombstone');
+  });
+}
+
+test('a late intake still fences writers when draining postpones merging two legacy instances', async t => {
+  const {filename, store, container} = registry(t);
+  const {repository} = profile;
+  const threadId = issueTaskId(repository, 306);
+  const workflowId = threadId + '-intake';
+  const earlier = {id: 'earlier', workflowId, type: 'writer', state: 'reserved'};
+  store.putOperation(repository, earlier);
+  store.putCommunicationThread({repository, threadId, issue: 306, sessionId: 'issue-session'});
+  const thread = store.instanceByLegacyThreadId(container.projectId, threadId);
+  const workflow = store.instanceByLegacyWorkflowId(container.projectId, workflowId);
+  assert.notEqual(thread.instanceId, workflow.instanceId);
+  const {generation} = store.beginInstanceDrain(thread);
+  store.putOperation(repository, {id: workflowId, type: 'issueTaskIntake', state: 'done'});
+  await assert.rejects(admitProjectTask(profile, {...earlier, id: 'late'},
+    {filename, health: async () => ({checks: []})}), conflict);
+  const blockers = [{kind: 'operation', id: earlier.id}];
+  assert.deepEqual(store.lifecycleBlockers(workflow), blockers);
+  assert.deepEqual(store.completeInstanceTombstone(thread, generation), {tombstone: null, blockers});
+  store.putOperation(repository, {...earlier, state: 'done'});
+  assert.equal((await drainInstance(store, thread, clear)).state, 'tombstone');
+});
+
+test('legacy wakes on a late bare workflow thread keep its instance draining', async t => {
+  const {filename, store, instance} = registry(t);
+  const threadId = 'legacy-flow';
+  store.putInstance({...instance, legacyWorkflowId: threadId});
+  const {generation, legacyThreadId} = store.beginInstanceDrain(instance);
+  assert.equal(legacyThreadId, null);
+  assert.deepEqual(store.lifecycleBlockers(instance), []);
+  const legacy = new DatabaseSync(filename);
+  const raw = {threadId, repository: profile.repository, sessionId: 'legacy', task: threadId};
+  const wake = {threadId, operationKey: 'late', status: 'deferred'};
+  const message = {threadId, eventId: 'message', done: false};
+  try {
+    legacy.prepare('INSERT INTO communication_threads VALUES(?,?,?,?)')
+      .run(threadId, raw.repository, raw.sessionId, JSON.stringify(raw));
+    legacy.prepare('INSERT INTO wake_outbox VALUES(?,?,?,?)')
+      .run(threadId, wake.operationKey, wake.status, JSON.stringify(wake));
+    legacy.prepare('INSERT INTO communication_message_wakes VALUES(?,?,?)')
+      .run(message.eventId, 0, JSON.stringify(message));
+  } finally { legacy.close(); }
+
+  const expected = [{kind: 'wake_outbox', id: wake.operationKey}, {kind: 'communication_message_wakes', id: message.eventId}];
+  assert.deepEqual(store.completeInstanceTombstone(instance, generation), {blockers: expected, tombstone: null});
+  assert.deepEqual(await drainInstance(store, instance, clear), {state: 'draining', blockers: expected});
+  store.putWakeOutbox({...wake, status: 'settled'});
+  verifyBlocked(await drainInstance(store, instance, clear), 'communication_message_wakes');
+  store.putCommunicationMessageWake({...message, done: true});
+  assert.equal((await drainInstance(store, instance, clear)).state, 'tombstone');
 });
