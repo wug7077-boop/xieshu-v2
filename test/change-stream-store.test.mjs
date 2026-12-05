@@ -12,7 +12,6 @@ function database(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'change-stream-'));
   const filename = path.join(root, 'registry.sqlite');
   const sql = new DatabaseSync(filename);
-  sql.exec('PRAGMA journal_mode=WAL');
   const store = openProjectStore(filename);
   t.after(() => {
     store.close();
@@ -48,11 +47,13 @@ test('an aborted short command rolls back the receipt, domain write and change s
 });
 
 test('a writer committing during snapshot authorization is visible after the snapshot watermark', t => {
-  const {filename, store} = database(t);
+  const {filename, store, sql} = database(t);
   store.save({profile: {repository}, state: 'active'});
   store.pruneChanges(0);
   const writer = openProjectStore(filename);
   t.after(() => writer.close());
+  // WAL is confined to this fixture so both connections can interleave synchronously.
+  sql.exec('PRAGMA journal_mode=WAL');
   const {projectId} = store.projectIdentity(repository);
   const container = {projectId, containerId: 'new-during-read', name: 'new-during-read', businessType: 'single-pr'};
   let wrote = false;

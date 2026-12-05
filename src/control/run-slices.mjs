@@ -54,7 +54,7 @@ async function prepare(taskId, planPath, profilePath, issue) {
 }
 
 export async function sliceClaimBinding({repository, workflowId}, slice, allowedPaths, floor, filename) {
-  if (!await isFlowPluginEnabled('project-git-hooks', {repository, containerId: 'single-pr-default', filename})) return undefined;
+  if (!floor && !await isFlowPluginEnabled('project-git-hooks', {repository, containerId: 'single-pr-default', filename})) return undefined;
   return {role: 'slice', baseSha: slice.baseSha,
     pathPolicy: bindWorktreeScope(repository, workflowId + '/' + slice.id, allowedPaths, floor)};
 }
@@ -137,8 +137,8 @@ export async function runSlices(args, {issue} = {}) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/parallel-slices.ts', import.meta.url)),
-      activities: sliceActivities({...configured, runId,
-        // 钩子开关不进 Workflow 输入：续办时原请求须与登记逐字相同。停用时切片 claim 不带任务绑定。
+      activities: sliceActivities({...configured, runId, pathFloor: managed?.pathFloor,
+        // 续办沿登记库固定的 Floor。安装需求关闭时，已共享的钩子仍可读取任务绑定。
         claimBinding: slice => sliceClaimBinding(configured.request, slice, configured.plans.get(slice.id).allowedPaths,
           managed?.pathFloor)})});
     const stop = () => worker.shutdown();

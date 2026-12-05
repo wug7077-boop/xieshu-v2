@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 
-import { planIssueWorktree, prepareIssueWorktree } from '../src/agents/issue-worktree.mjs';
+import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../src/agents/issue-worktree.mjs';
 import { configuredAgent } from '../src/agents/native-orca.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
@@ -456,17 +456,25 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
   }}), /interrupted before launch/);
   const retry = {...options, recover: true};
   await assert.rejects(prepareIssueWorktree(plan, {...retry, run: (program, args, cwd) => {
-    if (args[0] === 'agent' && args[1] === 'launch') return JSON.stringify({ok: false, error: {code: 'permission_denied', message: 'launch refused'}});
+    if (args[0] === 'agent' && args[1] === 'launch') {
+      const {awaitingReceipt, operationKey} = store.resourceBinding(plan.operationId).data;
+      assert.deepEqual([awaitingReceipt, operationKey], [true, plan.operationId]);
+      return JSON.stringify({ok: false, error: {code: 'runtime_unavailable', message: 'receipt lost',
+        data: {operationId: 'native-launch-id'}}});
+    }
     return f.run(program, args, cwd);
-  }}), /launch refused/);
-  const receipt = await prepareIssueWorktree(plan, retry);
+  }}), {operationId: 'native-launch-id'});
+  const receipt = await prepareIssueWorktree(plan, {...retry, run: (program, args, cwd) => {
+    if (args[0] === 'agent' && args[1] === 'launch') assert.equal(args[args.indexOf('--retry-launch') + 1], 'native-launch-id');
+    return f.run(program, args, cwd);
+  }});
   assert.equal(store.resourceBinding(plan.operationId).data.sessionId, receipt.result.launch.outcome.sessionId);
   await assert.rejects(prepareIssueWorktree(plan, retry), /待核对/);
   assert.equal(f.events.filter(event => event === 'launch').length, 1);
   const [row] = store.resourceBindings(projectId, 'accept', 'test');
   assert.equal(row.resourceKind, 'readonly-workspace');
   assert.equal(row.resourceKey, receipt.result.worktree.identity.key);
-  assert.equal(reserveReadonlyLaunch({workspaceIdentity: row.resourceKey, gitDir: f.gitDir}), false);
+  assert.equal(reserveReadonlyLaunch({workspaceIdentity: row.resourceKey, gitDir: f.gitDir, operationKey: plan.operationId}), false);
   await assert.rejects(bindDeliveryWriter(receipt.result.worktree.path, {}, receipt), /只读/);
   const source = new DatabaseSync(path.join(f.source, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
   t.after(() => source.close());
@@ -482,10 +490,69 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
   assert.equal(source.prepare('SELECT count(*) AS n FROM writer_operations').get().n, 0);
   const request = {workflowId: plan.workflowId, repository: plan.repository, acceptance: 'read-only'};
   const draining = store.beginInstanceDrain(scope);
-  releaseReadonlyIssueWorkspaces(filename, request);
-  releaseReadonlyIssueWorkspaces(filename, request);
+  for (const state of ['attached', 'incomplete', 'detached']) {
+    const run = (_program, args) => JSON.stringify({ok: true, result: args[1] === 'list'
+      ? {agents: state === 'attached' ? [{orcaSessionId: sessionId, state: 'working'}] : [], truncated: state === 'incomplete'}
+      : {orcaSessionId: sessionId, places: []}});
+    await releaseReadonlyIssueWorkspaces(filename, request, {sessionDetached: row => readonlySessionDetached(row, run)});
+    if (state !== 'detached') {
+      assert.equal(store.resourceBinding(plan.operationId).state, 'active');
+      assert.equal(markerCount(), 1);
+      assert.deepEqual(store.acquireInjectionLease({repository: plan.repository, intent: 'uninstall'}),
+        {busyRepositories: [plan.repository]});
+    }
+  }
+  await releaseReadonlyIssueWorkspaces(filename, request);
   assert.equal(store.resourceBinding(plan.operationId).state, 'released');
   assert.equal(markerCount(), 0);
   assert.deepEqual(store.completeInstanceTombstone(scope, draining.generation).blockers, []);
   assert.equal(store.instance(scope.projectId, scope.containerId, scope.instanceId).state, 'tombstone');
+});
+
+test('SIGKILL after committing the original launch intent keeps the guard until the same session is read back', async t => {
+  const {openProjectStore} = await import('../src/control/project-store.mjs');
+  const {withReadonlyLaunch, releaseReadonlyIssueWorkspaces} = await import('../src/control/run-issue-task.mjs');
+  const f = await claimedTree(t);
+  const plan = {...f.plan, role: 'read-only-acceptance'};
+  const filename = path.join(f.source, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put({profile: {repository: plan.repository}, state: 'active'});
+  const scope = {projectId, containerId: 'accept', instanceId: 'crash'};
+  store.putContainer({...scope, name: 'accept', businessType: 'accept'});
+  store.putInstance({...scope, legacyWorkflowId: plan.workflowId + '-intake'});
+  const reserveReadonlyLaunch = resource => store.reserveReadonlyWorkspace({...scope, bindingId: plan.operationId, ...resource});
+  const options = {run: f.run, reserveReadonlyLaunch,
+    withReadonlyLaunch: launch => withReadonlyLaunch(filename, plan.operationId, launch)};
+  const controller = new URL('../src/control/run-issue-task.mjs', import.meta.url).href;
+  await assert.rejects(prepareIssueWorktree(plan, {...options, withReadonlyLaunch() {
+    const crashed = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { withReadonlyLaunch } from ${JSON.stringify(controller)};
+      const [registry, key] = process.argv.slice(1);
+      await withReadonlyLaunch(registry, key, (_, mark) => {
+        mark(key);
+        process.kill(process.pid, 'SIGKILL');
+      });
+    `, filename, plan.operationId], {timeout: 10_000, encoding: 'utf8'});
+    assert.equal(crashed.signal, 'SIGKILL', crashed.stderr);
+    throw new Error('lost native response');
+  }}), /lost native response/);
+  const attempt = store.resourceBinding(plan.operationId);
+  assert.equal(attempt.data.operationKey, plan.operationId);
+  assert.equal(attempt.data.awaitingReceipt, true);
+  await assert.rejects(prepareIssueWorktree(plan, {...options, recover: true}), /等待原会话回执/);
+  await releaseReadonlyIssueWorkspaces(filename, {...plan, acceptance: 'read-only'});
+  assert.equal(store.resourceBinding(plan.operationId).state, 'active');
+  const {result: {worktree}} = JSON.parse(await f.run('orca', ['worktree', 'show'], f.source));
+  const agent = {orcaSessionId: sessionId, agent: configuredAgent(), kind: 'chat', worktreeId: worktree.id};
+  const receipt = await prepareIssueWorktree(plan, {...options, recover: true, run: (program, args, cwd) => {
+    const result = args[0] === 'agent' && {
+      list: {agents: [agent]}, show: {orcaSessionId: sessionId, places: [agent]},
+      read: {...agent, entries: [{kind: 'message', role: 'user', text: plan.prompt}]},
+    }[args[1]];
+    return result ? JSON.stringify({ok: true, result}) : f.run(program, args, cwd);
+  }});
+  assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+  assert.equal(store.resourceBinding(plan.operationId).data.awaitingReceipt, false);
+  assert.equal(f.events.filter(event => event === 'launch').length, 0, 'never starts a second native session');
 });

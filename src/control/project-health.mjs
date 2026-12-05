@@ -7,13 +7,23 @@ import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { requiredJob } from '../github/candidate-check.mjs';
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, workflowMetadata } from '../github/project-checks.mjs';
-import { githubStatus, readRepoFile, refTip } from '../github/project-remote.mjs';
+import { githubStatus, readRepoFile, refTip, repositoryInfo } from '../github/project-remote.mjs';
 import { projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 
 const item = (name, status, detail, evidence, injectionStatus) =>
   ({name, status, detail, ...(evidence && {evidence}), ...(injectionStatus && {injectionStatus})});
 const sha = /^[a-f0-9]{40}$/;
 export const isReadinessBlocker = check => check.blocking !== false && check.status !== 'pass';
+
+export async function observeBasicProject(profile, request = api) {
+  const {repository, baseBranch} = profile;
+  const [repo, baseSha] = await Promise.all([repositoryInfo(repository, request), refTip(repository, baseBranch, request)]);
+  if (!Number.isSafeInteger(repo?.id) || repo.full_name?.toLowerCase() !== repository.toLowerCase() ||
+      repo.archived || repo.disabled || !sha.test(baseSha ?? '')) {
+    throw new Error('无法核对未停用的 GitHub 仓库及目标分支');
+  }
+  return {repositoryId: repo.id, baseSha};
+}
 
 async function check(name, action) {
   try { return await action(); }
@@ -168,8 +178,16 @@ export async function projectHealth(project, {request = api, address = process.e
   const {profile} = project;
   const checks = await Promise.all([
     profile.workflow ? check('项目接入', async () => (await inspectWiring(project, request)).report) :
-      item('项目接入', 'unconfigured', '项目未配置单 PR 容器'),
-    check('GitHub 访问', () => accessCheck(profile, request)),
+      check('项目接入', async () => {
+        const observed = await observeBasicProject(profile, request);
+        return observed.repositoryId === project.repositoryId
+          ? item('项目接入', 'pass', '只读验收的仓库与目标分支一致', observed)
+          : item('项目接入', 'blocked', '登记后的 GitHub 仓库身份已变化', observed);
+      }),
+    profile.workflow ? check('GitHub 访问', () => accessCheck(profile, request)) :
+      check('GitHub 访问', async () => Array.isArray(await request(profile.repository, 'issues?state=open&per_page=1'))
+        ? item('GitHub 访问', 'pass', '可读取工单')
+        : item('GitHub 访问', 'unknown', '无法核实工单读取权限')),
     check('Orca', async () => {
       const repo = await findOrca(profile.repository, command);
       return item('Orca', 'pass', '已核对本机 Orca 源仓库及 Git origin', {repositoryId: repo.id, path: repo.path});

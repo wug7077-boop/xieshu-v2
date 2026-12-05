@@ -3,7 +3,7 @@
 // 只读验收不启动交付子 Run，因此没有推送、没有 PR；默认入口仍启动单 PR 交付子 Run 并等待有效候选。
 // 用法：TEMPORAL_CLI=<temporal> node test/integration/read-only-acceptance.mjs
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -11,10 +11,17 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import proto from '@temporalio/proto';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
+import { acceptanceDefinition, acceptanceSubject } from '../../src/business/acceptance/index.mjs';
+import { communicationService } from '../../src/control/communication.mjs';
+import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
+import { issueDelegationClient } from '../../src/control/issue-delegation-client.mjs';
+import { openProjectStore } from '../../src/control/project-store.mjs';
+import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const intakeWorkflow = path.resolve(here, '../../src/engine/issue-intake.ts');
@@ -22,6 +29,7 @@ const deliveryWorkflow = path.resolve(here, '../../src/engine/auto-workflow.ts')
 const cli = process.env.TEMPORAL_CLI || 'temporal';
 const baseSha = '0'.repeat(40);
 const failures = [];
+const control = fileURLToPath(new URL('../../', import.meta.url));
 
 async function startServer() {
   const port = await new Promise((resolve, reject) => {
@@ -102,9 +110,119 @@ function intakeMocks(binding, world) {
   };
 }
 
+async function scopedAcceptance(server, {cancelled = false} = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scoped-acceptance-'));
+  const repository = cancelled ? 'example/acceptance-cancelled' : 'example/acceptance-report';
+  const issue = 17;
+  const source = path.join(root, 'base');
+  const profile = path.join(root, 'project.json');
+  const filename = path.join(root, 'registry.sqlite');
+  const home = path.join(root, 'communication');
+  const bin = path.join(root, 'bin');
+  const env = {...process.env, ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding: 'utf8'}).trim(),
+    XIESHU_ACCEPTANCE_TRIAL: repository, XIESHU_ORCA_AGENT: 'claude', XIESHU_MANUAL_CONTINUATION: '1',
+    TEMPORAL_ADDRESS: server.address, XIESHU_PROJECT_STATE: filename, XIESHU_COMMUNICATION_HOME: home,
+    ORCA_CLI_COMMAND: path.join(bin, 'orca'), PATH: bin + path.delimiter + process.env.PATH,
+    XIESHU_STATE_DIR: path.join(root, 'tasks')};
+  let child, exited, listening, store, records;
+  let stdout = '', stderr = '';
+  const git = (...args) => execFileSync(env.ISSUE_TRIAL_GIT, args, {stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8'}).trim();
+  function start() {
+    stdout = stderr = '';
+    child = spawn(process.execPath, ['bin/run-task.mjs', '--issue', String(issue), profile, '--accept', 'read-only'],
+      {cwd: control, env, stdio: ['ignore', 'pipe', 'pipe']});
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    exited = once(child, 'close');
+  }
+  function command(...args) {
+    return JSON.parse(execFileSync(process.execPath, ['bin/project.mjs', ...args], {cwd: control, env, encoding: 'utf8'}));
+  }
+  try {
+    git('init', '-q', '-b', 'main', source);
+    git('-C', source, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'Starting commit');
+    git('-C', source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
+    git('-C', source, 'update-ref', 'refs/remotes/origin/main', git('-C', source, 'rev-parse', 'HEAD'));
+    await fs.mkdir(bin);
+    for (const name of ['gh', 'orca', 'git']) {
+      const script = path.join(bin, name);
+      await fs.copyFile(new URL('./issue-intake-transport.mjs', import.meta.url), script);
+      await fs.chmod(script, 0o755);
+    }
+    await fs.writeFile(profile, JSON.stringify({repository, baseBranch: 'main',
+      ...(cancelled && {containers: {acceptance: {}}})}));
+    assert.equal(command('apply', command('plan', 'onboard', profile).id).state, 'active');
+    store = openProjectStore(filename);
+    const {projectId} = store.projectIdentity(repository);
+    const scope = acceptanceSubject(repository, projectId, issue);
+    const {threadId, containerId, instanceId} = scope;
+    listening = await listenCommunication(communicationService(store), {port: 0, delegations: issueDelegationClient(store)});
+    env.XIESHU_COMMUNICATION_API = listening.url;
+    start();
+    const handle = server.client.workflow.getHandle(threadId + '-intake');
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(stderr.split('\n').slice(-8).join('\n'));
+      return store.communicationThread(threadId);
+    }, '原验收会话接入');
+    const thread = store.communicationThread(threadId);
+    assert.deepEqual([thread.projectId, thread.containerId, thread.instanceId], [projectId, containerId, instanceId]);
+    const workspace = store.resourceBindings(projectId, containerId, instanceId)[0];
+    assert.equal(workspace.resourceKind, 'readonly-workspace');
+    const {token} = JSON.parse(await fs.readFile(path.join(home, thread.sessionId + '.json')));
+    const agent = communicationClient(listening.url, {token, session: thread.sessionId});
+    assert.deepEqual((await agent.view(threadId)).thread.capabilities, acceptanceDefinition.capabilities);
+    await assert.rejects(agent.delegate(threadId, {}),
+      {code: 'delegation-not-authorized'});
+    await until(async () => (await handle.query('issueStatus')).phase === 'read-only-acceptance', '验收等待回读');
+    assert.equal((await handle.executeUpdate('delegateIssueWork', {args: [{}]})).status, 'blocked');
+    if (cancelled) {
+      await handle.terminate();
+      assert.equal((await exited)[0], 1, 'terminated run reports its failure');
+    } else {
+      const report = await agent.message(threadId, {operationKey: 'acceptance-conclusion', text: 'AC1 已逐项核对，证据位于本次 Run。'});
+      assert.equal((await handle.result()).acceptance.eventId, report.eventId);
+      assert.equal((await exited)[0], 0, stderr);
+      assert.match(stdout, /"status":"read-back"/);
+      assert.equal(store.instance(projectId, containerId, instanceId).data.report.eventId, report.eventId);
+    }
+    assert.equal(store.instance(projectId, containerId, instanceId).state, 'closed');
+    const claims = new DatabaseSync(path.join(source, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
+    try {
+      const countMarkers = () => claims.prepare('SELECT count(*) AS n FROM readonly_workspaces').get().n;
+      assert.equal(countMarkers(), 1, 'Orca is still attached after Workflow end');
+      assert.equal(claims.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('writer_operations','writer_bindings')").get().n, 0);
+      await fs.writeFile(path.join(root, 'delivery-panel-closed'), '');
+      start();
+      assert.equal((await exited)[0], cancelled ? 1 : 0, stderr);
+      assert.equal(store.resourceBinding(workspace.bindingId).state, 'released');
+      assert.equal(countMarkers(), 0, 'rerunning the same command verifies detachment and releases both sides');
+    } finally { claims.close(); }
+    const transport = (await fs.readFile(path.join(root, 'transport.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(transport.filter(row => row.action === 'agent-launch-request').length, 1);
+    assert.ok(!transport.some(row => ['git-push', 'create-pr', 'merge-pr'].includes(row.action)));
+    const history = await handle.fetchHistory();
+    assert.ok(history.events.every(event => !event.startChildWorkflowExecutionInitiatedEventAttributes));
+    records = createLiveDeliverySource({address: server.address});
+    await until(async () => (await records.list()).some(row => row.workflowId === threadId), '在线记录识别独立验收 Run');
+    assert.deepEqual((await records.read(threadId)).capabilities, acceptanceDefinition.capabilities);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await exited;
+    }
+    await records?.close();
+    await listening?.close();
+    store?.close();
+    await fs.rm(root, {recursive: true, force: true});
+  }
+}
+
 async function main() {
   const server = await startServer();
   try {
+    await run('基础项目 CLI 登记独立验收，报告回读结案后由原会话分离释放', () => scopedAcceptance(server));
+    await run('终止基础项目验收 Run 时仍保护附着会话，分离后沿原命令释放', () => scopedAcceptance(server, {cancelled: true}));
     await run('只读验收：建树和会话派发后回读任务对话即结案，零推送零 PR', async () => {
       const world = { launches: 0, attaches: 0, baselines: 0, conclusionReads: 0, watches: [], delegations: 0 };
       const baseline = { sessionId: 'session-main', sequence: 4 };
@@ -157,6 +275,7 @@ async function main() {
         assert.equal(history.events.filter(event =>
           ['pushInitialCandidate', 'publishCandidate', 'mergeCandidate'].includes(
             event.activityTaskScheduledEventAttributes?.activityType?.name)).length, 0, '没有推送或建 PR 活动');
+        await Worker.runReplayHistory({workflowsPath: intakeWorkflow}, await handle.fetchHistory(), handle.workflowId);
       } finally {
         await worker.stop();
       }

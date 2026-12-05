@@ -84,7 +84,8 @@ async function runSuite(cwd, runner, capture, logFile, args = [], revision) {
   let child, timer, forceStop;
   try {
     child = spawn(process.execPath,[runner, ...args],{cwd,detached, stdio:['ignore',log.fd,log.fd],
-      env:{PATH:process.env.PATH, HOME:home, LANG:'C.UTF-8', TEMPORAL_CLI:temporal, XIESHU_LAB_CAPTURE_DIR:capture, ...(revision && { XIESHU_EXPERIMENT_REVISION: revision })}});
+      env:{PATH:process.env.PATH, HOME:home, TMPDIR:os.tmpdir(), LANG:'C.UTF-8', TEMPORAL_CLI:temporal,
+        XIESHU_LAB_CAPTURE_DIR:capture, ...(revision && { XIESHU_EXPERIMENT_REVISION: revision })}});
     timer = setTimeout(() => {
       const group = detached ? -child.pid : child.pid;
       try { process.kill(group, 'SIGTERM'); } catch {}

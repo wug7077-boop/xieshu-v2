@@ -112,6 +112,10 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 
 工作台经独立沟通服务提交用户留言、答复与调查批准。任务对话时间线也展示 Worker 报告、审查结论、交付状态与认领超时告警。告警列出送达时间和到期的待办。主会话部分认领后，卡片显示剩余待办并保留重发按钮。主会话写入普通办理结果后，尚待派发的独立调查仍保留在告警里。操作员在当前工作台入口点「手动重发一次」经同一网关补发，重复点击沿告警操作键核对。控制端重启后由 SQLite 恢复尝试记录。工作台的服务状态只返回该角色所需的信息。
 
+`src/business/acceptance/` 的实例与单 PR 实例可并列出现在同一 Issue 下。控制端为通信线程、容器与实例投影 `businessType` 和 `capabilities`。「任务对话」标出只读验收、能力摘要及报告事件，合并回执与写入操作由业务能力控制。「真实交付」按独立 Run 回读验收记录。超时卡生成的 `communication read` 命令保留 `--project-id`、`--container` 与 `--instance`。观察者下拉框的选项、直达链接与配置保存以 `threadId` 为键。装卸 `xieshu-v2-communication` 与 `xieshu-v2-flow-plugins` 只影响 DSH 路由，两个业务的在途状态、工作树绑定和对话仍可回读。[业务定义](../../src/business/acceptance/definition.mjs) · [宿主装卸验证](../../test/communication-workbench.test.mjs)
+
+页面代理使用控制端的登记与对话读模型。登记库 `registry.sqlite` 使用 DELETE rollback，非 root 冷启动可从 `0500` 与 `0555` 目录只读连接。冷启动的 WAL 需要写入 sidecar，在这两种权限下报 SQLite `1544/14`。源仓 `writer-claims.sqlite` 也保持 DELETE，Git Hook 读取和写者短事务在并发矩阵中无 `SQLITE_BUSY`。两库的写入以同步短事务提交，宿主网络等待留在事务外。[日志模式定夺](architecture.md#项目接入和退出) · [实测矩阵](../../test/sqlite-journal-matrix.test.mjs)
+
 原会话安装独立的沟通 Hook。三端在 SessionStart 投递任务上下文并保留读点。同次启动内，Claude Code、Codex 的首条 UserPromptSubmit 和 Antigravity 的首条 PreInvocation 仅在待办或摘要变化时再次注入。恢复会话时的一次性观察提示单独投递。Stop 后下一回合恢复正常投递；Stop 提示累计确认前会展示确认范围内的未读事件，内容未展示完整时提示回读。原会话实际收到后显式确认并关联回传。Stop 从同一 4330 控制端的本地只读投影取得推进态。Claude Code 和 Codex 的 SessionEnd、Claude Code 的 StopFailure 和 Codex 的 Interrupt 接续记录原生退出或中断。控制端按机器凭据核对仓库、事项及原生会话。工作台代理单独获授用户入口权限，扩展可用事项级只读凭据按稳定决定键回读同一原请求和答复。[接入与取证](../how-to/operator-communication.md) · [Claude Code Hooks](https://code.claude.com/docs/en/hooks) · [Codex Hooks](https://developers.openai.com/codex/hooks)
 
 已登记自动续办的工单同样按 `driveState` 守门。待办在会话内触发 Stop 纠偏，停靠后的投递由 4330 网关办理。任务对话头部展示当前推进态及等待原因，异常停止时列表高亮并可从头部定位到时间线中的 `agent.stopped` 事件。`agent.paused` 卡保留主 Agent 向用户申报的原因。续办控制命令通过独立沟通接口鉴权，工作台代理沿当前用户入口提交答复。装配时让 Worker、沟通控制端与 Hook 使用同一候选版本，并在原工作树重跑 `communication install-hooks` 接入原生结束事件。工作台宿主生命周期与续办 Worker 独立。 [停靠与告警](../how-to/operator-communication.md#主-agent-停靠与异常报告)
@@ -168,6 +172,7 @@ npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
+node --test test/business-acceptance.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
 node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs

@@ -134,6 +134,15 @@ function expectRule(expected, commands, {facts: used = facts, agent = 'claude'} 
   }
 }
 
+test('read-only worktrees deny Git file output, including long-option abbreviations', () => {
+  const readonly = {...facts, readonly: true};
+  expectRule('read-only-workspace', [
+    'git diff --output=out', 'git log --output out', 'git show --output="file with spaces"',
+    'git -C . diff --out=out', 'sh -c "git show --output out"',
+  ], {facts: readonly});
+  expectRule('pass', ['git diff -- --output', 'git log --format=oneline', 'git show HEAD:docs/a'], {facts: readonly});
+});
+
 test('AC1 parse and shell splitting separate quoted strings, assignments and redirections', () => {
   assert.equal(parsePreToolPayload('{bad', 'claude').malformed, true);
   assert.equal(parsePreToolPayload(JSON.stringify({hook_event_name: 'Stop', cwd: '/x'}), 'claude'), null);

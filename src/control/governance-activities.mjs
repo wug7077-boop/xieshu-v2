@@ -6,7 +6,7 @@ import { governanceDisplayName, worktreeMarker } from '../domain/worktree-naming
 import { governanceTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { repositoryInfo, refTip } from '../github/project-remote.mjs';
 import { singlePrPathFloor } from './project-store.mjs';
-import { bindWorktreeScope } from '../domain/path-policy.mjs';
+import { bindWorktreeScope, evaluateCommitPaths, nulPaths } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
 import { isFlowPluginEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 
@@ -26,6 +26,14 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
   const diffLimit = 4000;
   const diffFiles = 16;
   const diffOmitted = '… 计划外改动超过 ' + diffFiles + ' 个文件，此文件的差异未记录，请在本地候选中查看。';
+
+  function checkPathFloor(task, changed) {
+    if (!task.pathFloor) return;
+    const policy = bindWorktreeScope(task.repository, task.id, undefined, task.pathFloor);
+    const {outside, sensitive} = evaluateCommitPaths(changed, policy);
+    const blocked = [...new Set([...outside, ...sensitive.map(entry => entry.path)])];
+    check(!blocked.length, '治理改动超出登记的路径 Floor：' + blocked.join('、'));
+  }
 
   async function bind(task, tree) {
     check(tree?.identity?.key && tree.branch === 'refs/heads/' + task.branch &&
@@ -103,6 +111,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
           check(!staged,'工作树已有暂存改动。');
           return {status:'ok',count:0};
         }
+        checkPathFloor(task, task.scriptPaths);
         await withGovernancePatch(task.scriptPatch,async filename=>{
           if (staged) {
             check(same(paths(staged),task.scriptPaths),'暂存路径与原脚本计划不一致。');
@@ -120,7 +129,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       const target = await bind(task,{...workspace,identity:{key:workspace.identity},branch:'refs/heads/'+workspace.branch,
         baseRef:baseRef(task),comment:marker(task)});
       const floor = task.pathFloor ?? (store && singlePrPathFloor(store, store.get(task.repository)));
-      const binding = await gitHooksEnabled(task, store) ? {role: 'governance', baseSha: task.baseSha,
+      const binding = (task.pathFloor || await gitHooksEnabled(task, store)) ? {role: 'governance', baseSha: task.baseSha,
         pathPolicy: bindWorktreeScope(task.repository, task.id, undefined, floor ?? undefined)} : undefined;
       const launch = await writer(target,{workflowId:task.id,sliceId:'governance',operationId:task.planId,binding},task.prompt,run);
       if (launch.status==='confirmed') return {status:'ok',sessionId:launch.holder.sessionId};
@@ -146,6 +155,12 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
           const [record,file] = pairs.slice(i,i+2);
           check(/^:\d{6} (?:100644|000000) [a-f0-9]{40} [a-f0-9]{40} [AMD]$/.test(record),'候选含不支持文件类型的改动。');
           changed.push(file);
+        }
+        checkPathFloor(task, changed);
+        if (task.pathFloor) {
+          const history = await git(workspace,'--no-replace-objects','log','--full-history','--no-show-signature','--no-notes',
+            '--format=','--diff-merges=combined','--no-renames','--name-only','-z',task.baseSha + '..' + sha,'--');
+          checkPathFloor(task, nulPaths(history));
         }
         check(changed.length>0 && !(await git(workspace,'status','--porcelain=v1','-z','--untracked-files=all')),
           '候选为空或工作树仍有未提交改动。');

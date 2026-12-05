@@ -13,6 +13,7 @@ import { communicationService, continuationCommunicationFacts } from './communic
 import { recordDriveObservation } from './communication-drive.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
+import { acceptanceScope } from '../business/acceptance/index.mjs';
 
 const unavailable = { state: 'unavailable' };
 const signature = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -28,6 +29,7 @@ export async function resolveIssueContinuationStarter(repository, orca) {
 export function issueContinuationActivities({ request, runId, client, filename, address,
   orca = issueContinuationOrca(), env = process.env, wakeGateway = controllerWakeClient(request.workflowId, env) }) {
   const { repository, issue, workflowId, profileDigest, coordinationOnly } = request;
+  const scope = acceptanceScope(request);
   const intakeId = workflowId + '-intake';
   const verifiedSources = new Set();
 
@@ -95,7 +97,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     }
     const api = normalizeCommunicationApi(env.XIESHU_COMMUNICATION_API || DEFAULT_COMMUNICATION_API);
     const bind = (coordinatorSession, expectedSession) => withStore(store => communicationService(store).bindLaunchedIssue({
-      repository, issue, session: input.sessionId, runId, coordinatorSession, expectedSession,
+      ...scope, repository, issue, workflowId, session: input.sessionId, runId, coordinatorSession, expectedSession,
     }, {api, env}));
     if (!request.startupContinuation) {
       bind();
@@ -280,7 +282,11 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     return withStore(store => {
       const thread = store?.communicationThread(workflowId);
       if (!thread?.sessionId) return null;
-      return { sessionId: thread.sessionId, sequence: store.communicationLastSequence(workflowId) };
+      if (!scope.instanceId) return { sessionId: thread.sessionId, sequence: store.communicationLastSequence(workflowId) };
+      const launch = store.communicationEvents(workflowId).find(event =>
+        event.type === 'message.recorded' && event.actor.role === 'control' && event.operationKey === 'issue-start:' + runId);
+      if (!launch) throw new Error('缺少原验收会话的对话接入回执');
+      return {sessionId: thread.sessionId, sequence: launch.sequence};
     });
   }
 

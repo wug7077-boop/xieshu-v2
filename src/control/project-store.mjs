@@ -413,6 +413,9 @@ function identityStore(db, atomic) {
     mkdirSync(dir, {recursive: true, mode: 0o700});
     db.prepare('ATTACH DATABASE ? AS claims').run(path.join(dir, 'writer-claims.sqlite'));
     try {
+      if (db.prepare('PRAGMA claims.journal_mode').get().journal_mode !== 'delete') {
+        throw new Error('写者库必须使用 DELETE 日志模式');
+      }
       return atomic(() => {
         db.exec('CREATE TABLE IF NOT EXISTS claims.readonly_workspaces (git_dir_key TEXT PRIMARY KEY, binding_id TEXT NOT NULL) STRICT');
         return action(createHash('sha256').update(gitDir).digest('hex'));
@@ -472,16 +475,21 @@ function identityStore(db, atomic) {
     resourceBinding: bindings.get,
     resourceBindings: (projectId, containerId, instanceId) => bindings.list(instanceKey, projectId, containerId, instanceId),
     putResourceBinding,
-    reserveReadonlyWorkspace({projectId, containerId, instanceId, bindingId, workspaceIdentity, gitDir}) {
+    reserveReadonlyWorkspace({projectId, containerId, instanceId, bindingId, workspaceIdentity, gitDir, operationKey = bindingId}) {
       if (typeof workspaceIdentity !== 'string' || !workspaceIdentity.trim() || !path.isAbsolute(gitDir)) {
         throw new TypeError('缺少只读工作树身份');
       }
+      if (typeof operationKey !== 'string' || !operationKey) throw new TypeError('缺少只读启动操作键');
       gitDir = realpathSync.native(gitDir);
       return withReadonlyClaims(gitDir, key => {
         const record = {projectId, containerId, instanceId, bindingId, resourceKind: 'readonly-workspace',
           resourceKey: workspaceIdentity, state: 'active'};
         const prior = bindings.get(bindingId);
-        if (prior && (Object.entries(record).some(([field, value]) => prior[field] !== value) || prior.data.gitDir !== gitDir)) {
+        if (!prior && instances.get(projectId, containerId, instanceId)?.state !== 'active') {
+          throw lifecycleConflict('只读验收实例已停止接入工作树');
+        }
+        if (prior && (Object.entries(record).some(([field, value]) => prior[field] !== value) ||
+            prior.data.gitDir !== gitDir || (prior.data.operationKey && prior.data.operationKey !== operationKey))) {
           throw lifecycleConflict('只读工作树绑定已变化');
         }
         const marker = db.prepare('SELECT binding_id FROM claims.readonly_workspaces WHERE git_dir_key=?').get(key);
@@ -491,7 +499,7 @@ function identityStore(db, atomic) {
           throw lifecycleConflict('工作树已有活跃 writer');
         }
         if (!marker) db.prepare('INSERT INTO claims.readonly_workspaces VALUES (?,?)').run(key, bindingId);
-        if (!prior) putResourceBinding({...record, data: {gitDir}});
+        if (!prior) putResourceBinding({...record, data: {gitDir, operationKey}});
         return !prior;
       });
     },
@@ -500,8 +508,21 @@ function identityStore(db, atomic) {
         const row = bindings.get(bindingId);
         if (row?.resourceKind !== 'readonly-workspace' || row.state !== 'active') throw lifecycleConflict('只读工作树未登记');
         if (row.data.ownerPid && !ownerIsDead(row.data.ownerPid)) throw lifecycleConflict('只读会话正在启动');
-        bindings.put({bindingId, data: {...row.data, ownerPid: process.pid}});
-        return row.data;
+        // Before 4.2 a dead owner could already have issued the native launch.
+        const data = row.data.ownerPid && !row.data.operationKey ? {...row.data, awaitingReceipt: true} : row.data;
+        bindings.put({bindingId, data: {...data, ownerPid: process.pid}});
+        return data;
+      });
+    },
+    markReadonlyLaunchAttempt(bindingId, operationKey) {
+      return atomic(() => {
+        const row = bindings.get(bindingId);
+        if (row?.data.ownerPid !== process.pid || row.state !== 'active' ||
+            (row.data.operationKey !== undefined && row.data.operationKey !== operationKey) ||
+            instances.get(row.projectId, row.containerId, row.instanceId)?.state === 'closed') {
+          throw lifecycleConflict('只读会话启动归属或操作键已变化');
+        }
+        bindings.put({bindingId, data: {...row.data, operationKey, awaitingReceipt: true}});
       });
     },
     finishReadonlyLaunch(bindingId, receipt) {
@@ -512,13 +533,17 @@ function identityStore(db, atomic) {
         bindings.put({bindingId, data: {...data, ...receipt}});
       });
     },
-    releaseReadonlyWorkspace(bindingId) {
+    releaseReadonlyWorkspace(bindingId, observed) {
       const row = bindings.get(bindingId);
       if (row?.resourceKind !== 'readonly-workspace') throw lifecycleConflict('只读工作树未登记');
       if (row.state === 'released') return row;
       return withReadonlyClaims(row.data.gitDir, key => {
         const latest = bindings.get(bindingId);
-        if (latest.data.ownerPid && !ownerIsDead(latest.data.ownerPid)) throw lifecycleConflict('只读会话正在启动，结束后重试释放');
+        if (latest.state !== 'active') return latest;
+        const {ownerPid, operationKey, awaitingReceipt, sessionId, nativeOperationId} = latest.data;
+        const unstarted = operationKey && !awaitingReceipt && !nativeOperationId && !sessionId;
+        const detached = sessionId && observed?.sessionId === sessionId && observed.detached === true;
+        if (ownerPid && !ownerIsDead(ownerPid) || !unstarted && !detached) return latest;
         db.prepare('DELETE FROM claims.readonly_workspaces WHERE git_dir_key=? AND binding_id=?').run(key, bindingId);
         return putResourceBinding({bindingId, state: 'released'});
       });
@@ -617,8 +642,9 @@ const legacyAssignments = `
       min(coalesce(json_extract(o.data,'$.intakeRequest.issue'),json_extract(o.data,'$.issue'))) AS issue,
       min(json_extract(o.data,'$.profileDigest')) AS digest
     FROM operations o JOIN registered p USING(repository)
-    WHERE p.container_id=$defaultContainerId OR EXISTS (SELECT 1 FROM legacy_threads t WHERE t.repository=o.repository
-      AND t.subject=coalesce(json_extract(o.data,'$.workflowId'),o.id))
+    WHERE json_extract(o.data,'$.instanceId') IS NULL AND (p.container_id=$defaultContainerId OR EXISTS
+      (SELECT 1 FROM legacy_threads t WHERE t.repository=o.repository
+        AND t.subject=coalesce(json_extract(o.data,'$.workflowId'),o.id)))
     GROUP BY o.repository, workflow_id
   ), subjects AS (
     SELECT *, CASE WHEN substr(workflow_id,-7)='-intake' AND
@@ -872,7 +898,8 @@ function changeStore(db, atomic) {
     return state;
   }
 
-  function readChanges({afterSeq = 0, repository, threadId, permits = () => true, authorize = () => permits, limit = 100} = {}) {
+  function readChanges({afterSeq = 0, repository, threadId, permits = () => true, authorize = () => permits,
+    limit = 100, projectPage = page => page} = {}) {
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isSafeInteger(limit) || limit < 1) {
       throw new TypeError('变更游标或页长无效');
     }
@@ -885,7 +912,7 @@ function changeStore(db, atomic) {
       const first = db.prepare('SELECT MIN(change_seq) AS seq FROM change_stream').get().seq;
       const trimmedThrough = first === null ? latest : first - 1;
       if (afterSeq < trimmedThrough) {
-        return {kind: 'snapshot', watermark: latest, snapshot: snapshot(repository, threadId, permitsRow)};
+        return projectPage({kind: 'snapshot', watermark: latest, snapshot: snapshot(repository, threadId, permitsRow)});
       }
       const where = ['change_seq>?'];
       const args = [afterSeq];
@@ -894,8 +921,8 @@ function changeStore(db, atomic) {
       const rows = db.prepare(`SELECT change_seq AS changeSeq,repository,thread_id AS threadId,project_id AS projectId,
         container_id AS containerId,instance_id AS instanceId,entity_kind AS entityKind,event_type AS eventType,data,
         created_at AS createdAt FROM change_stream WHERE ${where.join(' AND ')} ORDER BY change_seq LIMIT ?`).all(...args, limit);
-      return {kind: 'delta', watermark: rows.length === limit ? rows.at(-1).changeSeq : Math.max(afterSeq, latest),
-        events: rows.filter(row => permitsRow(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))};
+      return projectPage({kind: 'delta', watermark: rows.length === limit ? rows.at(-1).changeSeq : Math.max(afterSeq, latest),
+        events: rows.filter(row => permitsRow(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))});
     } finally {
       if (!nested) db.exec('ROLLBACK'); // A read transaction has nothing to commit.
     }
@@ -933,6 +960,12 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
   try {
     db.exec('PRAGMA foreign_keys = ON');
+    // Keep rollback journals: a cold read-only connection must also work from
+    // an unwritable registry directory without WAL/SHM sidecars.
+    if (!readOnly && filename !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete' &&
+        db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') {
+      throw new Error('登记库必须使用 DELETE 日志模式');
+    }
     db.function('matches_issue_intake', {deterministic: true}, (repository, workflowId) => {
       const issue = /^issue-([1-9]\d*)-/.exec(workflowId)?.[1];
       return Number(Boolean(issue && workflowId === issueTaskId(repository, issue) + '-intake'));
@@ -945,6 +978,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  const readonlyProjects = `SELECT DISTINCT repository FROM resource_bindings JOIN project_identities USING(project_id)
+    WHERE resource_kind='readonly-workspace' AND state='active'`;
   const injectionLease = () => db.prepare("SELECT * FROM injection_leases WHERE lease_key='registry'").get();
   const requireRecovery = (id, pid) => db.prepare(`UPDATE injection_leases SET state='recovery-required', updated_at=?
     WHERE lease_id=? AND owner_pid=? AND intent='uninstall'`).run(Date.now(), id, pid);
@@ -1024,8 +1059,9 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
           }
         }
         if (intent === 'uninstall') {
-          const query = "SELECT DISTINCT repository FROM operations WHERE json_extract(data,'$.state') IS NOT 'done'";
-          const rows = repo ? db.prepare(query + ' AND repository=?').all(repo) : db.prepare(query).all();
+          const work = "SELECT repository FROM operations WHERE json_extract(data,'$.state') IS NOT 'done'";
+          const query = `SELECT repository FROM (${work} UNION ${readonlyProjects})`;
+          const rows = repo ? db.prepare(query + ' WHERE repository=?').all(repo) : db.prepare(query).all();
           if (rows.length) return {busyRepositories: rows.map(row => row.repository)};
         }
         const leaseId = randomUUID();
@@ -1044,7 +1080,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     // so that an observed death is committed before admission reports the refusal.
     uninstallAdmissionBlocker(repository) {
       const lease = injectionLease();
-      if (lease?.intent !== 'uninstall' || lease.repository && lease.repository !== repositoryKey(repository)) return null;
+      if (lease?.intent !== 'uninstall' ||
+          (repository && lease.repository && lease.repository !== repositoryKey(repository))) return null;
       if (lease.state === 'recovery-required') return 'uninstall-recovery-required';
       if (!ownerIsDead(lease.owner_pid)) return 'uninstall-active';
       requireRecovery(lease.lease_id, lease.owner_pid);
@@ -1061,6 +1098,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     putOperation(repo, operation) {
       db.prepare('INSERT OR REPLACE INTO operations VALUES(?,?,?)').run(repositoryKey(repo), operation.id, JSON.stringify(operation));
     },
+    hasActiveReadonlyWorkspace(repository) {
+      if (readOnly && !hasTable('resource_bindings')) return false;
+      return Boolean(db.prepare(readonlyProjects + ' AND repository=?').get(repositoryKey(repository)));
+    },
     flowPlugin(id, scope = 'global') {
       if (readOnly && !hasTable('flow_plugins')) return null;
       return decode(db.prepare('SELECT data FROM flow_plugins WHERE id=? AND scope=?').get(id, scope));
@@ -1072,7 +1113,7 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       const containers = this.containers(projectId);
       const enabled = !withdrawProject && (this.flowPlugin('project-git-hooks', 'repository:' + key)?.enabled ?? true);
       const demanders = [];
-      let busy = this.operations(key).some(operation => operation.state !== 'done');
+      let busy = this.operations(key).some(operation => operation.state !== 'done') || this.hasActiveReadonlyWorkspace(key);
       for (const container of containers) {
         const {containerId} = container;
         const setting = this.flowPlugin('project-git-hooks', containerPluginScope(key, containerId));

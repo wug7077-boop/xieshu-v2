@@ -639,6 +639,7 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   const container = registry.container(projectId, 'single-pr-default');
   registry.putContainer({...container, config: {...container.config, guardFloor: floor}});
   registry.close();
+  await setFlowPluginEnabled('project-git-hooks', false, {repository, containerId: 'single-pr-default', filename});
   for (const type of ['documentGovernance', 'parallelSliceCollection']) {
     const request = {id: type, workflowId: type, type};
     const managed = await admitProjectTask(profile, request, {filename, health: async () => ({checks: []})});
@@ -678,6 +679,65 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   assert.equal(firstJson(warned).status, 'warning');
   await stage(sibling.path, 'bad', 'bad \n');
   ok(git(sibling.path, 'commit', '-m', 'Manual writer tree stays unmanaged'));
+});
+
+test('slice and governance candidate readback enforce the fixed Floor without Git hooks', async t => {
+  const {asyncLocalStorage} = await import('@temporalio/activity');
+  const {sliceActivities} = await import('../src/agents/slice-activities.mjs');
+  const tree = await fixture(t);
+  const {main, target} = tree;
+  const baseSha = ok(git(main, 'rev-parse', 'HEAD'));
+  const workspaceIdentity = 'wt2:local:floor';
+  const floor = {deny: ['private'], allow: ['tracked', 'private']};
+  const {path: worktree, gitDir} = target;
+  const branch = 'target';
+  const writerTarget = {tree: {id: 'tree', path: worktree, branch: 'refs/heads/' + branch},
+    resource: {repository, workspaceIdentity, gitDir}};
+  const workflowId = 'floor-slice';
+  const runId = 'run';
+  const slice = {id: 'left', operationId: 'floor-slice-left', workspaceIdentity, baseSha};
+  const owner = {...writerTarget.resource, workflowId, sliceId: slice.id,
+    operationId: slice.operationId, scopeDigest: 'a'.repeat(64)};
+  const writers = await openWriterClaims(main, {registryFilename: path.join(tree.root, 'inactive.sqlite')});
+  let gitDirKey;
+  try {
+    assert.equal(writers.acquire(owner).status, 'acquired');
+    assert.equal(writers.beginLaunch(owner).status, 'launch');
+    ({gitDirKey} = writers.confirmLaunch(owner, sessionId).holder);
+  } finally { writers.close(); }
+  const policyless = {request: {repository, workflowId, slices: [slice]}, runId,
+    project: {repository, baseBranch: 'main', workflow: 'checks.yml', job: 'checks'},
+    plans: new Map([[slice.id, {allowedPaths: ['tracked', 'private']}]]),
+    targets: new Map([[slice.id, writerTarget]])};
+  const binding = {workspaceIdentity, branch, sessionId, gitDirKey};
+  let sha;
+  const dependencies = {readWorkspace: async () => writerTarget, observeReport: async () =>
+    ({reportId: 'floor-test', reportFor: workflowId + '/' + slice.id, sha, head: sha})};
+  const collect = pathFloor => asyncLocalStorage.run({info: {workflowExecution: {workflowId, runId}}},
+    () => sliceActivities({...policyless, pathFloor}, dependencies).readSliceCandidate(slice, binding, []));
+  const task = {id: 'governance-floor', repository, baseSha, pathFloor: floor};
+  const governance = governanceActivities({observe: async () => ({done: true, head: sha, report: {reportFor: task.id, sha}}),
+    readLocal: async () => ({report: {baseSha: sha, changes: []}})});
+  const governanceCandidate = () => governance.readGovernanceCandidate({...task, allowedPaths: ['tracked', 'private']},
+    {identity: workspaceIdentity, branch, path: worktree}, sessionId);
+  await stage(worktree, 'private', 'outside the Floor\n');
+  ok(git(worktree, 'commit', '-m', 'outside Floor'));
+  sha = head(target);
+  assert.equal((await collect()).status, 'accepted', 'the existing slice allowlist includes this file');
+  assert.equal((await collect(floor)).reason, 'candidate-outside-allowed-paths');
+  assert.match((await governanceCandidate()).reason, /路径 Floor.*private/);
+  ok(git(worktree, 'rm', 'private'));
+  await stage(worktree, 'tracked', 'within the Floor\n');
+  ok(git(worktree, 'commit', '-m', 'restore the forbidden path'));
+  sha = head(target);
+  assert.equal((await collect(floor)).reason, 'candidate-outside-allowed-paths');
+  assert.match((await governanceCandidate()).reason, /路径 Floor.*private/);
+  ok(git(worktree, 'reset', '--hard', baseSha));
+  await stage(worktree, 'tracked', 'only allowed change\n');
+  ok(git(worktree, 'commit', '-m', 'inside Floor'));
+  sha = head(target);
+  assert.deepEqual((await collect(floor)).candidate?.allowedPaths, ['tracked']);
+  assert.equal((await governanceCandidate()).status, 'ok');
 });
 test('控制端 CLI 按仓库查询、安装与卸载项目级 Git 钩子，参数不符时不落到具体操作', async t => {
   const { main, root } = await fixture(t);
@@ -804,7 +864,7 @@ test('只读身份与损坏策略在已安装 Git 钩子和 PreTool 入口失效
   store.putContainer({...scope, businessType: 'test', name: 'review'});
   store.putInstance(scope);
   const bindingId = 'review';
-  store.reserveReadonlyWorkspace({...scope, bindingId, workspaceIdentity: 'accept', gitDir: tree.target.gitDir});
+  store.reserveReadonlyWorkspace({...scope, bindingId, operationKey: bindingId, workspaceIdentity: 'accept', gitDir: tree.target.gitDir});
   const {hooksPath} = await tree.hooks('install', {filename});
   const token = (await readFile(path.join(hooksPath, 'push-token'), 'utf8')).trim();
   const hook = name => spawnSync(path.join(hooksPath, name), [], {cwd: tree.target.path, encoding: 'utf8',
@@ -822,6 +882,7 @@ test('只读身份与损坏策略在已安装 Git 钩子和 PreTool 入口失效
   };
   denied();
   assert.equal(pretool('Bash', {command: 'git status --short'}), undefined);
+  assert.equal(pretool('Bash', {command: 'git diff --output=tracked'}), 'deny');
   assert.equal(pretool('Bash', {command: 'git commit -m update'}), 'deny');
   const writers = await openWriterClaims(tree.main, {registryFilename: path.join(tree.root, 'independent.sqlite')});
   try {
@@ -831,7 +892,8 @@ test('只读身份与损坏策略在已安装 Git 钩子和 PreTool 入口失效
   store.releaseReadonlyWorkspace(bindingId);
   const policy = bindWorktreeScope(repository, task, ['tracked'], {deny: ['private/'], allow: ['tracked']});
   const owner = await claim(tree, tree.target, {binding: bindingOf(policy, head(tree.target))});
-  assert.throws(() => store.reserveReadonlyWorkspace({...scope, bindingId: 'second', workspaceIdentity: 'other', gitDir: tree.target.gitDir}), /活跃 writer/);
+  assert.throws(() => store.reserveReadonlyWorkspace({...scope, bindingId: 'second', operationKey: 'second',
+    workspaceIdentity: 'other', gitDir: tree.target.gitDir}), /活跃 writer/);
   const db = new DatabaseSync(claimsFile(tree));
   t.after(() => db.close());
   const {digest, ...snapshot} = policy;

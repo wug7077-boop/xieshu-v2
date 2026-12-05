@@ -508,6 +508,8 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
     assert.deepEqual(view.events.map(event => event.message.text), [text]);
     assert.equal(view.thread.sessionId, sessionId);
   }
+  const aliases = [...issue, '--project-id', projectId, '--container', 'acceptance', '--instance', 'run-7'];
+  assert.equal((await cli('read', aliases, other)).threadId, checks.threadId);
 
   const taskArgs = ['--task', oldThread.task];
   await cli('grant', [...taskArgs, '--role', 'agent', '--session', oldSession]);

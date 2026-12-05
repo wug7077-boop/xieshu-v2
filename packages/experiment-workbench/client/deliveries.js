@@ -272,7 +272,8 @@ function renderRecord() {
     eventCount,
     githubReadback,
   } = record;
-  byId("task-heading").textContent = workflowId;
+  const readonly = record.capabilities?.includes("read-only-workspace");
+  byId("task-heading").textContent = readonly ? "只读验收 · Issue #" + record.issue : workflowId;
   const completion = events.find(
     (e) => e.eventType === "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
   );
@@ -304,6 +305,10 @@ function renderRecord() {
     addFact(bound, "关联工单", factWithEvent(issue, hasStart ? 1 : null));
   }
   if (record.registration) addFact(bound, "登记 Workflow", record.temporalWorkflowId);
+  if (readonly) {
+    const labels = {"read-only-workspace": "只读工作树", "communication-thread": "任务对话", "acceptance-report": "验收报告"};
+    addFact(bound, "验收能力", record.capabilities.map(capability => labels[capability] ?? capability).join("、"));
+  }
   if (record.slicePrDelivery || record.slicePrChild) {
     addFact(bound, "发布方式", publicationMode[record.mode]);
     addFact(bound, "原切片归集", workflowLink(record.sourceWorkflowId, record.sourceRunId, "查看归集 Run"));
@@ -316,6 +321,7 @@ function renderRecord() {
   addFact(bound, "运行 ID", runId);
   const delivery = byId("candidate-facts");
   delivery.replaceChildren();
+  delivery.parentElement.hidden = record.capabilities?.includes("pr-merge") === false;
   delivery.previousElementSibling.textContent = record.slicePrDelivery ? "交付子 Run"
     : record.sliceCollection ? "切片候选" : "候选与合并";
   if (record.sliceCollection) {
@@ -925,6 +931,7 @@ function taskSummary(row, status) {
   return [
     row.repository,
     row.issue && `Issue #${row.issue}`,
+    row.capabilities?.includes("read-only-workspace") && "只读验收",
     row.sliceCollection && "双切片父任务",
     row.slicePrDelivery && publicationMode[row.mode],
     row.slicePrChild && "发布子任务",

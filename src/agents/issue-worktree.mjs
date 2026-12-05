@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { check, command, configuredAgent, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
-import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
+import { inspectWorkspace, startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { applyWorktreeDisplayName } from './worktree-name.mjs';
+import { communicationTargetArgs } from '../domain/communication.mjs';
 import { issueCardBrief } from '../domain/issue-card.mjs';
 import { worktreeMarker } from '../domain/worktree-naming.mjs';
 
@@ -52,7 +53,7 @@ function issueDeliveryBrief(workflowId, baseSha) {
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
   displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance, taskConversation,
-  resolveConversation = () => taskConversation,
+  resolveConversation = () => taskConversation, containerId, instanceId, projectId,
 }, { run = command } = {}) {
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
@@ -62,17 +63,17 @@ export async function planIssueWorktree({
   const issueUrl = `https://github.com/${repository}/issues/${issue}`;
   const communication = communicationControlRoot &&
     `npm --prefix '${communicationControlRoot.replaceAll("'", "'\\''")}' run --silent project -- communication`;
-  const thread = `${repository} --issue ${issue}`;
+  const thread = `${repository} ${communicationTargetArgs({issue, containerId, instanceId, projectId})}`;
   const readOnly = acceptance === 'read-only';
   const introduction = [
     readOnly
       ? `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。本次是只读验收：只读取与核对，不修改工作树文件、不提交、不推送、不创建 PR。`
       : `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
-    pathMode === 'strict' ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') +
+    ...(!readOnly ? [pathMode === 'strict' ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') +
         '。超出范围的改动会在发布前被拒绝。提交前提示敏感路径，发布门禁会拦截敏感历史。'
       : pathPolicyDigest ? '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。'
       : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
-      : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`,
+      : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`] : []),
     ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
   ];
   const instructions = readOnly
@@ -171,12 +172,13 @@ async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, 
     await noteNaming?.(tree, naming);
   }
   const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
-  const target = await writerWorkspace(project, tree.identity.key, run);
+  const readOnly = plan.role === 'read-only-acceptance';
+  const target = await (readOnly ? inspectWorkspace : writerWorkspace)(project, tree.identity.key, run);
   checkTree(plan, target.tree);
-  if (plan.role === 'read-only-acceptance') {
-    check(reserveReadonlyLaunch, '只读验收须在登记库绑定工作树');
-    reserveReadonlyLaunch(target.resource);
-    const launchOrRecover = async (state = {}) => {
+  if (readOnly) {
+    check(reserveReadonlyLaunch && withReadonlyLaunch, '只读验收须在登记库绑定工作树与启动意图');
+    reserveReadonlyLaunch({...target.resource, operationKey: plan.operationId});
+    return withReadonlyLaunch(async (state, markAttempt) => {
       const {result: sessions} = await orca(run, ['agent', 'list', '--worktree', 'identity:' + tree.identity.key], plan.repoPath);
       check(!sessions.truncated && Array.isArray(sessions.agents), '未能完整核对只读验收树会话');
       if (sessions.agents.length || state.sessionId) {
@@ -184,21 +186,21 @@ async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, 
         check(!state.sessionId || receipt.result.launch.outcome.sessionId === state.sessionId, '原只读会话已变化');
         return {...receipt, role: plan.role};
       }
+      check(!state.nativeOperationId || !nativeOperationId || state.nativeOperationId === nativeOperationId,
+        '原只读会话的 Orca 操作键已变化');
       const retry = state.nativeOperationId ?? nativeOperationId;
       check(!state.awaitingReceipt || retry, '只读会话已发起，等待原会话回执');
-      const {result: launch} = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + tree.identity.key,
-        '--agent', configuredAgent(), '--surface', 'chat', '--prompt', plan.prompt, ...(retry ? ['--retry-launch', retry] : [])], plan.repoPath).catch(error => {
-        // A transport failure can precede the session appearing in a complete listing.
-        if (!error.nativeCode && !error.operationId) error.awaitingReceipt = true;
-        throw error;
-      });
+      const args = ['agent', 'launch', '--worktree', 'identity:' + tree.identity.key,
+        '--agent', configuredAgent(), '--surface', 'chat', '--prompt', plan.prompt, ...(retry ? ['--retry-launch', retry] : [])];
+      markAttempt(plan.operationId);
+      const {result: launch} = await orca(run, args, plan.repoPath);
       if (launch.worktreeId !== tree.id || launch.outcome?.kind !== 'structured' ||
-          !sessionIdFormat.test(launch.outcome.sessionId) || launch.prompt?.outcome !== 'journaled') {
-        throw Object.assign(new Error('只读会话回执待核对'), {operationId: launch.operationId, awaitingReceipt: true});
+          !sessionIdFormat.test(launch.outcome.sessionId) || launch.prompt?.outcome !== 'journaled' ||
+          (retry && launch.operationId && launch.operationId !== retry)) {
+        throw Object.assign(new Error('只读会话回执待核对'), {operationId: retry ?? launch.operationId});
       }
       return {ok: true, role: plan.role, result: {worktree: tree, launch, naming}};
-    };
-    return withReadonlyLaunch ? withReadonlyLaunch(launchOrRecover) : launchOrRecover();
+    });
   }
   // 任务绑定由控制端按原建树基准给出，随 claim 首次登记写入；是否绑定由控制端决定，这里不读取开关。
   const owner = {workflowId: plan.workflowId, sliceId: 'delivery', operationId: plan.operationId, binding: binding?.(tree.head)};
@@ -212,6 +214,18 @@ async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, 
     ...((recover || tree.head !== observedHead || tree.head !== plan.baseSha) && {recovery: {
       source: writer.confirmationSource, operationId: plan.operationId, observedHead, plannedHead: plan.baseSha,
       initialHeadSource: 'git-branch-creation-reflog'}})};
+}
+
+/** A completed reply does not detach a chat. Confirm both native inventories. */
+export async function readonlySessionDetached({resourceKey, data: {sessionId}}, run = command) {
+  if (!sessionIdFormat.test(sessionId)) return false;
+  const read = (program, args, cwd) => run(program, args, cwd, {timeout: 5000});
+  try {
+    const {result: listing} = await orca(read, ['agent', 'list', '--worktree', 'identity:' + resourceKey]);
+    if (listing.truncated || !Array.isArray(listing.agents) || listing.agents.length) return false;
+    const {result: location} = await orca(read, ['agent', 'show', 'orca_session_id:' + sessionId]);
+    return location.orcaSessionId === sessionId && Array.isArray(location.places) && location.places.length === 0;
+  } catch { return false; }
 }
 
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */

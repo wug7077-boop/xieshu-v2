@@ -114,6 +114,27 @@ test('managed admission toggles new Issue work and preserves original reservatio
   assert.deepEqual(writes, []);
 });
 
+test('activation rechecks the registry uninstall lease after external readiness checks', async t => {
+  const {store, service, request} = await fixture(t);
+  const {repository} = profile;
+  const plan = await service.planOnboard(profile);
+  await service.apply(plan.id);
+  let leaseId;
+  const lifecycle = projectLifecycle(store, {request, health: async () => {
+    leaseId ??= store.acquireInjectionLease({intent: 'uninstall', repository}).leaseId;
+    return health;
+  }});
+  await assert.rejects(lifecycle.verify(repository, 4, candidate), {code: 'uninstall-active'});
+  assert.equal(store.get(repository).state, 'installing');
+  store.releaseInjectionLease(leaseId);
+  ({leaseId} = store.acquireInjectionLease({intent: 'uninstall', repository: 'example/shared-source'}));
+  store.requireInjectionRecovery(leaseId);
+  await assert.rejects(lifecycle.verify(repository, 4, candidate), {code: 'uninstall-recovery-required'});
+  assert.equal(store.get(repository).state, 'installing');
+  store.releaseInjectionLease(leaseId);
+  assert.equal((await service.verify(repository, 4, candidate)).state, 'active');
+});
+
 test('each project keeps its own allowlist and every new Issue task pins the setting at registration', async t => {
   const {filename, store, service} = await fixture(t);
   const {repository} = profile;

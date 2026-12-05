@@ -6,7 +6,8 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import path from 'node:path';
 
 const root = process.env.ISSUE_TRIAL_DIR;
-const repository = 'example/intake-trial';
+const acceptanceTrial = process.env.XIESHU_ACCEPTANCE_TRIAL;
+const repository = acceptanceTrial || 'example/intake-trial';
 const repoId = '09f494a1-80e8-4fd0-a623-b06e1c5aa836';
 const sessionId = 'fd8653ec-8e39-49bd-94b6-06e13d3b742f';
 const issue = 17;
@@ -22,7 +23,7 @@ const reviewerCoordinator = reviewTrial ? process.env.ORCA_AGENT_SESSION_ID : se
 const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
 const workerRole = dualTrial ? 'candidate' : 'review';
 const reported = evidenceReplies.length > 0 || existsSync(path.join(root, 'report-candidate'));
-const deliveryPanelClosed = reviewTrial && existsSync(path.join(root, 'delivery-panel-closed'));
+const deliveryPanelClosed = (reviewTrial || acceptanceTrial) && existsSync(path.join(root, 'delivery-panel-closed'));
 const parent = path.join(root, 'base');
 const checkout = path.join(root, 'issue-tree');
 const ledger = path.join(root, 'transport.jsonl');
@@ -149,7 +150,7 @@ async function launchSession(worktree) {
   const launch = { worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { delivery: 'submit', outcome: 'journaled', messageId: 'original-issue-brief' } };
   writeFileSync(snapshot, JSON.stringify({worktree, launch, prompt}));
   record({ action: 'tree-and-session-created', identity: worktree.identity.key, sessionId, head: worktree.head });
-  if (pathTrial || evidenceTrial) return launch;
+  if (pathTrial || evidenceTrial || acceptanceTrial) return launch;
   // The checkout can advance while the controller is offline.
   writeFileSync(path.join(checkout, 'example.mjs'), 'export const example = 1;\n');
   git(checkout, 'add', 'example.mjs');

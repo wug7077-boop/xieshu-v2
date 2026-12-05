@@ -20,6 +20,7 @@ const HASH = /^[a-f\d]{64}$/i;
 const REPOSITORY = /^[a-zA-Z0-9][\w-]*\/[a-zA-Z0-9][\w.-]*$/;
 const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
 const RPC_DEADLINE_MS = 4_000;
+const readonlyCapabilities = Object.freeze(['read-only-workspace', 'communication-thread', 'acceptance-report']);
 
 function problem(status, message) {
   return Object.assign(new Error(message), { status });
@@ -54,8 +55,17 @@ function inputFor(info, history, expectedId) {
     if (!input || typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
         typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
         !Number.isSafeInteger(input.issue) || input.issue <= 0 || !HASH.test(input.profileDigest)) return null;
-    const key = createHash('sha256').update(input.repository.toLowerCase()).digest('hex').slice(0, 24);
-    const deliveryId = 'issue-' + input.issue + '-' + key;
+    let deliveryId;
+    if (input.businessType === 'acceptance') {
+      if (input.acceptance !== 'read-only' || typeof input.projectId !== 'string' || !input.projectId.trim() ||
+          input.projectId.trim() !== input.projectId || input.bindTaskConversation !== true || input.coordinationOnly ||
+          input.containerId !== 'acceptance' || input.instanceId !== 'issue:' + input.issue) return null;
+      const tuple = [input.projectId, input.containerId, input.instanceId];
+      deliveryId = 'instance.' + createHash('sha256').update(JSON.stringify(tuple)).digest('hex');
+    } else {
+      const key = createHash('sha256').update(input.repository.toLowerCase()).digest('hex').slice(0, 24);
+      deliveryId = 'issue-' + input.issue + '-' + key;
+    }
     return input.workflowId === deliveryId && deliveryId === expectedId && info.workflowId === deliveryId + '-intake' &&
       info.taskQueue === 'xieshu-v2-' + info.workflowId && start?.workflowType?.name === info.type &&
       start.taskQueue?.name === info.taskQueue ? input : null;
@@ -104,7 +114,9 @@ function safeRows(history) {
 }
 
 function runSummary(info) {
+  const acceptance = info.type === 'issueTaskIntake' && info.input?.acceptance === 'read-only';
   return { runId: info.runId, status: info.status.name, startedAt: timestamp(info.startTime),
+    ...(acceptance && {businessType: 'acceptance', capabilities: readonlyCapabilities}),
     ...(info.type === 'issueTaskIntake' && { registration: true }),
     ...(info.type === sliceCollectionType && { sliceCollection: true }),
     ...(info.type === slicePrType && { slicePrDelivery: true, mode: info.mode }),
@@ -270,9 +282,9 @@ export function createLiveDeliverySource({
         const phase = description.status.name === 'RUNNING'
           ? (intakePhases.has(state?.phase) ? state.phase : last?.fields.phase)
           : null;
-        return { workflowId: id, temporalWorkflowId: selected.workflowId, runId: selected.runId, registration: true,
+        return { workflowId: id, temporalWorkflowId: selected.workflowId, ...runSummary({...selected, status: description.status}),
           runs: rows.map(runSummary), repository: input.repository, targetBranch: input.baseBranch, issue: input.issue,
-          status: description.status.name, startedAt: timestamp(selected.startTime), phase, queryStatus,
+          phase, queryStatus,
           evidenceSource: 'live', events: timeline.filter(row => row.highlighted).map(row => ({eventId: row.eventId, eventType: row.eventType, ...row.fields})),
           eventCount: history.events.length, timeline: orderedTimeline(timeline), binding: null, pr: null };
       }

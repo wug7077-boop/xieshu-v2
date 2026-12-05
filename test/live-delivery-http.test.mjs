@@ -279,6 +279,24 @@ function deliveryData() {
   };
 }
 
+test('真实交付页按能力切换同工单的只读验收和单 PR 实例', async () => {
+  const source = deliveryData();
+  const explicit = 'instance.' + 'e'.repeat(64);
+  source.rows[0].issue = 17;
+  source.rows.unshift({workflowId: explicit, runId, repository: pilot, issue: 17, businessType: 'acceptance',
+    capabilities: ['read-only-workspace', 'communication-thread', 'acceptance-report'], phase: 'read-only-acceptance'});
+  const page = await openPage(source, registered(pilot), '?delivery=' + explicit);
+  const current = view(page);
+  assert.equal(current.byId('task-heading').textContent, '只读验收 · Issue #17');
+  assert.match(current.byId('binding-facts').textContent, /只读工作树、任务对话、验收报告/);
+  assert.equal(current.byId('candidate-facts').parentElement.hidden, true);
+  const delivery = current.byId('delivery-list').querySelectorAll('a[data-workflow]')
+    .find(link => link.dataset.workflow === 'task-0');
+  const switched = view(await openPage(source, registered(pilot), new URL(delivery.href).search));
+  assert.equal(switched.byId('task-heading').textContent, 'task-0');
+  assert.equal(switched.byId('candidate-facts').parentElement.hidden, false);
+});
+
 test('真实交付页分别链接候选和合并前测试的具体轮次，并区分请求与已执行的 SHA', async () => {
   const source = deliveryData();
   const read = source.read;

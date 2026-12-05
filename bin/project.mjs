@@ -26,6 +26,7 @@ const usage = `项目管理
                                                  [--dependency-workflow <file.yml>]
   npm run project -- apply <完整计划 ID> [--repository <owner/repo>]
   npm run project -- verify <owner/repo> <PR 编号> <完整 SHA> [--workflow-blob <已审核的文件 blob SHA>]
+  npm run project -- verify <owner/repo>  # 基础项目
   npm run project -- status [owner/repo]
   npm run project -- repositories
   npm run project -- doctor <owner/repo>
@@ -151,6 +152,10 @@ async function start(filename, project) {
       if (target) return print(await project.apply(target, values.repository));
       break;
     case 'verify ':
+      if (target && third === undefined && fourth === undefined && values['workflow-blob'] === undefined) {
+        const result = await project.verify(target);
+        return print({...result, profilePath: await materializeProfile(filename, result)});
+      }
       if (target && third && fourth && /^[1-9]\d*$/.test(third)) {
         const result = await project.verify(target, Number(third), fourth, {workflowBlob: values['workflow-blob']});
         return print({...result, profilePath: await materializeProfile(filename, result)});

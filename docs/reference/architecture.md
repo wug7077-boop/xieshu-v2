@@ -98,11 +98,17 @@ Stop 在原会话内推进未完成项，合法停靠后的跨空闲投递仍由
 
 注册表保留旧进程读写的两列 `projects(repository, data)`。新进程调用 `save(project)`（原入口 `put`）时，在同一同步事务内按仓库更新项目资料、维护独立的 `project_identities` 身份根，并按项目配置登记业务容器。基础项目只需 `repository` 与 `baseBranch`，只有配置了单 PR 业务的项目才需要默认单 PR 容器。旧进程仍可执行 `INSERT OR REPLACE INTO projects VALUES(?,?)`。仓库已分配的 `project_id` 在资料更新后保持稳定。
 
+基础项目的接入计划按 GitHub 仓库 ID 和目标分支提交确认，确认计划后即可接单。项目从接入验收或暂停恢复到 `active` 时，在保存状态的同一个短事务核对登记库的 `injection_leases`。项目可能共用同一 Git 公共目录或用户级 Hook，登记库中存在 `active` 或 `recovery-required` 卸载租约时，新的需求者须等原卸载或恢复确认后再激活。
+
 每个项目可拥有多个命名配置（`containers`），每个容器可拥有多个业务实例（`instances`），实例的外部资源登记在 `resource_bindings`。三层父子引用使用 `ON DELETE RESTRICT`，实例和资源绑定以包含父级身份的复合键确定归属。删除父项前须先处理子项。`lifecycle_tombstones` 记录待清理与已完成的墓碑。工作流与沟通线程的旧键在各项目内唯一，反查时须同时提供项目身份。默认单 PR 工单沿用原工单线程键。显式指定项目、容器与实例时，三者共同确定线程；独立任务的默认线程键包含仓库作用域。已登记的裸任务键仍可按原仓库读回。
+
+第二业务 `src/business/acceptance/` 声明 `read-only-workspace`、`communication-thread`、`acceptance-report`。配置 `containers.acceptance` 可在项目接入时创建容器，基础清单也可在首次验收准入时创建。验收实例以项目、验收容器和 Issue 实例键生成独立线程与 Workflow ID，同一 Issue 的单 PR 交付继续使用原键。新验收沿用 `issueTaskIntake` Workflow 和原 Activity 名称，历史只读验收沿原登记和回执重放。验收由绑定会话的报告事件结案，不申请 writer，也不会调度交付子 Run。通信读模型和工作台按实例与容器的能力选择页面内容。[业务定义](../../src/business/acceptance/definition.mjs)
 
 控制端调用 `drainContainer` 或 `drainInstance` 时，登记库在短写事务内将目标置为 `draining` 并提升代际，此后新准入、实例、资源和线程绑定受该作用域约束。引擎在事务外调用只读 Temporal 探针并核对源仓写权库；探针须返回在途 Run 数组，缺少探针、查询失败或源仓写权库不可读均留下 blocker。登记库同时核对未办结操作、子实例、待发唤醒与未释放的绑定。结清后，第二个短写事务复核代际和本地记录，原子保存目标状态及 `pending` 墓碑。受管元数据收尾钩子在事务外按墓碑 ID 幂等执行，完成后记为 `completed`。中断后上层可用同一 ID 调用 `resumeLifecycleTombstone` 接续；共享仓库、队列、会话和数据库均保留。 [删前栅栏](../../src/control/lifecycle-drain.mjs)
 
 `openProjectStore` 的每个连接均启用 `PRAGMA foreign_keys = ON`。可写打开先查询目标表、索引和旧记录的回填状态，发现缺项或漂移才取得写事务并复核。已迁移的库在另一连接持有 RESERVED 写锁时仍可按默认模式打开查询。显式运行 `backfillProjectIdentity(filename)` 可在旧进程写入后再次对齐；对同一工作流的所有操作，仅当全部完成才将实例记为关闭。调用 `foreignKeyCheck(filename)` 只读执行 `PRAGMA foreign_key_check`，结果为空数组表示没有外键违例。
+
+部署态 `registry.sqlite` 和源仓 `writer-claims.sqlite` 均使用 `journal_mode=delete`（rollback journal）。只读验收的资源绑定和源仓标记经 `ATTACH` 在同一同步事务提交。非 root 的实测矩阵中，干净关闭后的 DELETE 库在 `0700`、`0500`、`0555` 目录首次只读连接均成功；没有现成 WAL/SHM 文件时，WAL 在两个只读目录返回 SQLite `1544`（部分环境报 `14`）。两种模式均在短写锁竞争下完成并发读取和写入，并在 SIGKILL 后恢复已提交数据。rollback 库存在热日志时，只读连接拒绝读取，可信写端恢复后方可读回。源仓写权库的并发申请、释放与 Git Hook 读取无 `SQLITE_BUSY`。生产连接按实际库状态恢复，事务中不跨异步操作。[日志模式矩阵](../../test/sqlite-journal-matrix.test.mjs)
 
 沟通写命令在登记库的同一短同步写事务（`BEGIN IMMEDIATE`）中核对操作键、执行领域变更并写入 `command_receipts`。回执按作用域、调用主体和操作键唯一标识，保存命令类型、规范化载荷的摘要及原回执。同键重试先核对类型和摘要，匹配时取回原结果，即使对象版本已经推进也不会重复追加事件。类型或摘要变化返回 HTTP 409（`idempotency-payload-mismatch`）。新操作继续核对其版本前提和待答状态。
 
@@ -164,8 +170,8 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 | 工作树 | 身份与权限 |
 |---|---|
-| 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer，启用项目级钩子时将角色、基准和路径策略写入原 `writer_bindings`。 |
-| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，绑定实例、操作键、原生工作树身份和 Git 私有目录。同一同步事务在源仓 `writer-claims.sqlite` 的 `readonly_workspaces` 写入 Git 私有目录摘要。Git 钩子据此拒绝提交和推送，PreTool 拒绝编辑与危险写，writer 申请在资源侧拒绝。启动重试核对已确认会话和 Orca 操作键，任务对话回执结案后释放两端登记。 |
+| 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer。切片和治理有固定 Floor 时总会写入原 `writer_bindings`，共享钩子继续核对；候选读取按固定 Floor 检查实际改动及候选提交历史。治理脚本的暂存路径也受该限制。 |
+| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。Git Hook 拒绝提交和推送，PreTool 拒绝编辑及 `git diff/log/show --output` 等写入，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键；回执待核对时沿原工作树、原启动简报或 Orca 的重试键接回。结案或取消后，仅在确认原会话已分离时释放两端登记。 |
 | 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
 
 ### L1 共享 Git 钩子
