@@ -1,6 +1,6 @@
 # 三层职责和迁移边界
 
-本页维护 V2 架构约定与可复用的 V1 规则。职责或实现边界改变时，随代码更新对应条目。验收结果和待办由[实施进度](../other/progress.md)维护，早期选型依据见[重设计原提案](../history/redesign-proposal.md)。
+本页维护 V2 架构约定与可复用的 V1 规则。职责或实现边界改变时，随代码更新对应条目。平台化决策与分层取舍见 [ADR-0001](../adr/0001-thin-kernel-event-bus-spi.md) 和[配套设计](../explanation/design/thin-kernel-event-bus-spi.md)。早期选型依据见[重设计原提案](../history/redesign-proposal.md)。
 
 ## 技术栈与架构约束
 
@@ -103,6 +103,12 @@ Linux 的受管单工单入口 `xieshu task` 读取项目清单和可核对的 O
 Temporal 默认地址保存在本机项目登记中，供首次开工读取。环境变量可为新工单指定单次地址，既有登记继续使用它固定的地址。启动回执和 `xieshu approval-path` 使用同一批准文件路径规则，后者只按工单原登记的状态目录回读。
 
 用户服务随用户管理器启动，进程异常退出后由 systemd 重启。每次启动沿工单的原登记接回同一组 Run，并复用已有操作键。登记正常返回终态后取消单元的自动启用。通过 `systemctl --user status <单元名>` 和 `journalctl --user -u <单元名>` 回读宿主进程，通过真实交付记录核对 Workflow 与候选进展。自动启动取证以用户管理器已启动且 Temporal 可达为前提。[调研与来源](../explanation/research/issue-controller-supervision.md)
+
+### 独立外部 IM 连接器
+
+4330 以纯 ESM 独立运行。可选的 `bin/im-connector.mjs` 与 `src/adapters/channels/` 在另一低权进程运行，通过固定回环 origin 和事项级 `source` Bearer 授权查询及提交普通留言。签名、租户、外部主体、目标绑定和行为许可均在接入端核对。连接器进程仅需自己的配置与数据目录权限，独立启停。 [部署与 webhook 协议](../how-to/operator-communication.md#独立外部-im-连接器)
+
+连接器用 `Last-Event-ID` 消费 4330 的变更流，将增量游标和 `channel_outbox` 意图写入同一短同步事务。快照分批暂存，水位和发布标记同事务提交。出站派发与原键核对均在事务外完成。外部已读只更新连接器自己的出站行。`wake_outbox`、沟通已读位置、续办认领和业务审批继续由 4330 与原 Run 按各自流程办理。 [两条出站路径](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
 
 ### 工单主会话自动续办
 
