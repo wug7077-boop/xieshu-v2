@@ -105,6 +105,10 @@ export function wakeGateway(store, filename, {
   const stamp = () => new Date(now()).toISOString();
   const response = row => publicStatus(row, claimTimeoutMs);
 
+  function setHealth(state, coordinatorHandle) {
+    snapshot = {state, checkedAt: stamp(), ...(state !== 'sender-unavailable' && coordinatorHandle && {coordinatorHandle})};
+  }
+
   function save(row) {
     store.putWakeOutbox(row);
     if (!row.decisionId) return;
@@ -315,11 +319,11 @@ export function wakeGateway(store, filename, {
     const target = sender ? await transport.locate(first.repository, first.sessionId, identity, {history: false}) : null;
     const state = !sender ? 'sender-unavailable' : target.state === 'idle' ? 'ready'
       : target.state === 'busy' ? 'session-busy' : 'session-unavailable';
-    snapshot = {state, checkedAt: stamp()};
+    setHealth(state, snapshot.coordinatorHandle);
     if (state === 'ready') await refreshMergedDelivery?.(threadId);
     // The sender might have died during session lookup or merge reconciliation.
     const ready = state === 'ready' && await transport.senderAvailable();
-    if (!ready && state === 'ready') snapshot = {state: 'sender-unavailable', checkedAt: stamp()};
+    if (!ready && state === 'ready') setHealth('sender-unavailable');
     const reserved = store.transaction(() => {
       const rows = activeRows(threadId).filter(row => !row.workspaceIdentity || !identity || row.workspaceIdentity === identity);
       const coverage = new Map();
@@ -384,7 +388,7 @@ export function wakeGateway(store, filename, {
       if (error.nativeCode === 'no_active_sender_terminal' && !error.receipt?.requestId) {
         // Orca rejected the emitter before accepting a request. The terminal can
         // disappear between its successful preflight and the native mutation.
-        snapshot = {state: 'sender-unavailable', checkedAt: stamp()};
+        setHealth('sender-unavailable');
         store.transaction(() => {
           for (const row of activeRows(threadId).filter(r => r.batchKey === reserved.batchKey && r.status === 'uncertain')) {
             const {attempt, batchKey, ...pending} = row;
@@ -401,7 +405,8 @@ export function wakeGateway(store, filename, {
   let active;
   async function cycle() {
     const sender = await transport.senderAvailable();
-    snapshot = {state: sender ? 'ready' : 'sender-unavailable', checkedAt: stamp()};
+    const coordinatorHandle = sender ? await transport.senderTerminalHandle?.() : undefined;
+    setHealth(sender ? 'ready' : 'sender-unavailable', coordinatorHandle);
     try { await collectWakeReports?.(); } catch (error) { onError(error); }
     await migrate();
     for (const threadId of unique(store.pendingWakeOutbox().map(row => row.threadId))) {

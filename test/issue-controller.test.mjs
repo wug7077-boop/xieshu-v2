@@ -51,6 +51,7 @@ console.log(${JSON.stringify(profile)});
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.XIESHU_COMMUNICATION_HOME;
   delete env.XIESHU_DELIVERY_ENGINE;
+  delete env.XIESHU_ORCA_COORDINATOR_HANDLE;
   const manager = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -211,6 +212,15 @@ test('the service omits malformed Orca chat identity', linux, t => {
   const result = f.run({ORCA_AGENT_SESSION_ID: 'invalid'});
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(readFileSync(f.unit, 'utf8'), /ORCA_AGENT_SESSION_ID/);
+});
+
+test('#309 the controller unit forwards the configured Orca coordinator handle', linux, t => {
+  const f = fixture(t);
+  const result = f.run({XIESHU_ORCA_COORDINATOR_HANDLE: 'term_service-309', ORCA_TERMINAL_HANDLE: 'term_launcher'});
+  assert.equal(result.status, 0, result.stderr);
+  const spec = readFileSync(f.unit, 'utf8');
+  assert.match(spec, /Environment="XIESHU_ORCA_COORDINATOR_HANDLE=term_service-309"/);
+  assert.doesNotMatch(spec, /ORCA_TERMINAL_HANDLE|term_launcher/);
 });
 
 test('the same task retains its first controller configuration and rejects a different Temporal address', linux, t => {

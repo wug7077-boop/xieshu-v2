@@ -41,11 +41,14 @@ test('the communication service sends from its own Orca terminal without inherit
     process.env[key] = value;
   }
   const sent = [];
+  let terminalReads = 0;
   const terminal = {handle: identity.ORCA_TERMINAL_HANDLE, connected: true, writable: true, orphaned: false,
     worktreeId: 'worktree', tabId: 'tab', leafId: 'leaf'};
-  const run = async (_program, args, _cwd, {environment}) => {
+  const run = async (_program, args, _cwd, {environment, timeout}) => {
     if (args[0] === 'terminal') {
+      terminalReads++;
       assert.deepEqual(args.slice(0, 4), ['terminal', 'show', '--terminal', identity.ORCA_TERMINAL_HANDLE]);
+      assert.equal(timeout, 5000);
       return JSON.stringify({ok: true, result: {terminal}});
     }
     assert.deepEqual(args.slice(0, 2), ['orchestration', 'send']);
@@ -54,13 +57,22 @@ test('the communication service sends from its own Orca terminal without inherit
   };
   const mail = {subject: '留言', body: '读取原事件'};
   const sender = issueContinuationOrca(run, {fromTerminal: true});
+  assert.equal(await sender.senderTerminalHandle(), identity.ORCA_TERMINAL_HANDLE);
   assert.equal(await sender.senderAvailable(), true);
-  for (const [field, bad] of [['handle','other'], ['connected',false], ['writable',false], ['orphaned',true]]) {
+  for (const [field, bad] of [['handle','other'], ['connected',false], ['writable',false], ['orphaned',true],
+    ['worktreeId',undefined], ['tabId',undefined], ['leafId',undefined]]) {
     const valid = terminal[field];
     terminal[field] = bad;
+    assert.equal(await sender.senderTerminalHandle(), null);
     assert.equal(await sender.senderAvailable(), false);
     terminal[field] = valid;
   }
+  const verifiedReads = terminalReads;
+  assert.equal(await issueContinuationOrca(run).senderTerminalHandle(), null);
+  process.env.ORCA_TERMINAL_HANDLE = 'orca_session_id:' + session;
+  assert.equal(await sender.senderTerminalHandle(), null);
+  assert.equal(terminalReads, verifiedReads);
+  process.env.ORCA_TERMINAL_HANDLE = identity.ORCA_TERMINAL_HANDLE;
   await sender.send(session, mail);
   assert.equal(issueContinuationOrca(run).send, undefined);
   const worker = Object.fromEntries(Object.keys(identity).map(key => [key, undefined]));

@@ -1,4 +1,4 @@
-import { command, orca } from './native-orca.mjs';
+import { command, liveOrcaTerminalHandle, orca, orcaTerminalEnvironment } from './native-orca.mjs';
 import { findOrcaStatusMessage } from './orca-mail.mjs';
 
 const address = sessionId => 'orca_session_id:' + sessionId;
@@ -6,12 +6,9 @@ const lost = { state: 'unavailable', reason: '原 Orca 结构化会话不可达�
 
 export function issueContinuationOrca(run = command, { fromTerminal = false } = {}) {
   function invoke(program, args, cwd, options) {
-    const environment = { ...process.env };
     // A Worker must not inherit its launcher's identity. The communication
     // service starts in a dedicated Orca terminal and sends from that terminal.
-    for (const key of ['ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION']) {
-      delete environment[key];
-    }
+    const environment = orcaTerminalEnvironment();
     if (!fromTerminal) delete environment.ORCA_TERMINAL_HANDLE;
     return run(program, args, cwd, { ...options, environment });
   }
@@ -43,15 +40,12 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
     }
   }
 
+  async function senderTerminalHandle() {
+    return fromTerminal ? liveOrcaTerminalHandle(process.env.ORCA_TERMINAL_HANDLE, invoke) : null;
+  }
+
   async function senderAvailable() {
-    const handle = process.env.ORCA_TERMINAL_HANDLE;
-    if (!fromTerminal || !handle) return false;
-    try {
-      const {result} = await read(['terminal', 'show', '--terminal', handle]);
-      const terminal = result.terminal ?? result;
-      return Boolean(terminal.handle === handle && terminal.worktreeId && terminal.tabId != null && terminal.leafId != null &&
-        terminal.connected === true && terminal.writable === true && terminal.orphaned === false);
-    } catch { return false; }
+    return Boolean(await senderTerminalHandle());
   }
 
   async function send(sessionId, mail) {
@@ -79,5 +73,5 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
     return {};
   }
 
-  return { locate, receipt, ...(fromTerminal && {senderAvailable, send}) };
+  return { locate, receipt, senderTerminalHandle, ...(fromTerminal && {senderAvailable, send}) };
 }

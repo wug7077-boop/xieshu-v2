@@ -120,6 +120,8 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 原登记 Workflow 持有续办条件、证据和认领结果。观察 Activity 继续读取绑定的交付、子 Run 与通信读点。投递 Activity 沿原操作键请求独立沟通服务（4330），后台工单控制进程持有事项级 `controller` 凭据。HTTP 同时核对角色、事项授权和原登记 Run。启动控制端时若显式指定的凭据目录与既有受管 unit 不同，核对单元归属后更新目录并重新加载服务。令牌保存在工单的凭据文件中。
 
+Orca 1.4.290 起，后台派工和自动派审用可写的 Orca 终端作为协调者。`GET /v1/service` 仅向 `operator` 和 `controller` 返回 `senderHealth`，专属发件终端可用时附带 `coordinatorHandle`。控制端可通过 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定终端，也可用事项凭据读取 4330 的终端句柄，两种来源都在派工前用 `terminal show` 核对。控制端用 `run-create` 为每条终端委托创建独立 Run，在 writer 标记 `attempted` 前保存协调终端与 Run ID。终端不可用或创建 Run 失败时，v2 派审返回 `read-unavailable`，v1 派审和手动委托保留 `pending-reconciliation`。派工回执不明时沿已保存的 Run 核对原派发，审查结果从该 Run 的邮箱收取。 [操作与恢复](../how-to/operator-communication.md#后台派工的-orca-协调终端)
+
 4330 在业务事件的 SQLite 事务内登记 `wake_outbox`。后台每 3.5 秒核收活跃委托的 Orca 邮箱，按原 Run、派发和发件会话校验 Worker 报告及审查结论。仍在派发中的 Worker 报告 `stuck` 后，后台继续采集其恢复和交卷报告。控制进程同步已绑定交付的候选、检查及终态变化。同线程事件在投递前合批。错开到达的续办请求按待办 ID 核对已有通知，若主会话在续办请求到达前确认已读，网关仍用该答复的已送达回执核对同一待办。网关查专属终端和目标会话的状态，持久化唯一发送意图后，以专属终端身份发件。遇到不明回执，先查已消费待办和原 Orca 请求。每条已送达待办按自己的认领时限（默认 300 秒）进入 `claim-overdue`。同一次核对中到期的同批成员共用一张告警卡，告警与状态在同一事务写入。认领、已读和对应回复均可提供消费证据。旧 Workflow 按补丁标记重放，超时比较复用既有观察周期。
 
 暂停、绑定失效和会话暂不可达都保留待办及可回读原因。候选换版保留旧证据。合并、部署和开工各沿原授权办理。 [操作与恢复](../how-to/operator-communication.md#工单主会话自动续办)

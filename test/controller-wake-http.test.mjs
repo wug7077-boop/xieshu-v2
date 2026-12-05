@@ -8,7 +8,7 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { communicationService } from '../src/control/communication.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationCommand } from '../src/control/communication-cli.mjs';
-import { controllerWakeClient } from '../src/control/controller-wake-client.mjs';
+import { controllerWakeClient, issueCoordinatorSettings } from '../src/control/controller-wake-client.mjs';
 import { inspectWakeSender } from '../src/control/project-health.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -18,6 +18,8 @@ test('controller token requires issue and original Run, has only gateway operati
   const repository = 'example/task';
   const threadId = issueTaskId(repository, 31);
   const other = issueTaskId(repository, 32);
+  const session = '11111111-1111-4111-8111-111111111111';
+  const terminal = 'term_service';
   const env = {XIESHU_COMMUNICATION_HOME: home};
   const db = openProjectStore(path.join(home, 'registry.sqlite'));
   const service = communicationService(db, {storePath: 'private-registry'});
@@ -30,6 +32,7 @@ test('controller token requires issue and original Run, has only gateway operati
   const gateway = wakeGateway(db, 'private-registry', {recordWakeOverdue: service.recordWakeOverdue, now: () => clock,
     transport: {
       senderAvailable: async () => state !== 'sender-unavailable',
+      senderTerminalHandle: async () => terminal,
       locate: async () => ({state: {'session-unavailable':'unavailable','session-busy':'busy', ready:'idle'}[state],
         workspaceIdentity: 'original-workspace'}),
       send: async (session, mail) => { calls.push([session, mail]); return {messageId: 'msg_' + calls.length}; },
@@ -42,15 +45,24 @@ test('controller token requires issue and original Run, has only gateway operati
   grant('controller', {issue: 31, threadId});
   grant('controller', {issue: 32, threadId: other});
   grant('workbench', {});
+  grant('reader', {});
+  grant('source', {});
   env.XIESHU_OPERATOR_CREDENTIAL = grant('operator', {}).file;
-  const client = (role, key) => communicationClient(listening.url, {token: machineCredential(role, key, env).token});
+  const client = (role, key) => communicationClient(listening.url,
+    {token: machineCredential(role, key, env).token, ...(role === 'agent' && {session: key})});
   const scoped = client('controller', threadId);
   const workbench = client('workbench');
   const controller = controllerWakeClient(threadId, env);
+  const foreground = issueCoordinatorSettings(threadId, {...env, ORCA_AGENT_SESSION_ID: session});
+  const background = issueCoordinatorSettings(threadId,
+    {...env, ORCA_AGENT_SESSION_ID: session, XIESHU_ISSUE_CONTROLLER_STARTER: 'null'});
+  assert.equal(foreground.orcaCallerSessionId, session);
+  assert.equal(background.orcaCallerSessionId, undefined);
   const intakeRunId = 'original';
   const body = {intakeRunId, operationKey: 'attempt-1', itemIds: ['delivery:example']};
   const denied = promise => assert.rejects(promise, {status: 403});
-  service.bind({repository, issue: 31, session: '11111111-1111-4111-8111-111111111111'});
+  service.bind({repository, issue: 31, session});
+  grant('agent', {threadId, issue: 31, session});
   await denied(controller.submit(body));
   db.putOperation(repository, reservation);
   await denied(client('controller', other).submitWake(threadId, body));
@@ -73,15 +85,21 @@ test('controller token requires issue and original Run, has only gateway operati
   assert.equal((await controller.sync(observed)).eventId, first.eventId);
   assert.equal(db.communicationEvents(threadId).at(-1).type, 'delivery.changed');
   assert.equal(db.pendingWakeOutbox(threadId).length, 2);
-  assert.equal((await workbench.service()).senderHealth, undefined);
   for (state of ['sender-unavailable','session-unavailable','session-busy','ready']) {
     await gateway.poll();
     assert.equal(calls.length, state === 'ready' ? 1 : 0);
-    for (const authorized of [scoped,client('operator')]) {
+    const expected = state === 'sender-unavailable' ? null : terminal;
+    for (const authorized of [controller, client('operator')]) {
       const info = await authorized.service();
       assert.equal(info.senderHealth.state, state);
+      assert.equal(Object.hasOwn(info.senderHealth, 'coordinatorHandle'), expected !== null);
+      assert.equal(info.senderHealth.coordinatorHandle, expected ?? undefined);
       assert.equal(info.store, undefined);
     }
+    for (const restricted of [workbench, client('reader'), client('source'), client('agent', session)]) {
+      assert.equal((await restricted.service()).senderHealth, undefined);
+    }
+    assert.equal(await background.resolveCoordinatorHandle(), expected);
     assert.equal((await inspectWakeSender(repository, env)).detail, state);
   }
   assert.equal((await wake()).messageId, 'msg_1');

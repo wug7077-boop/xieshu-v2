@@ -14,7 +14,8 @@ import { validateDeliveryEngine } from './delivery-engine.mjs';
 
 const forwardedSettings = [
   'PATH', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'ORCA_CLI_COMMAND',
-  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_DELIVERY_ENGINE', 'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
+  'XIESHU_ORCA_AGENT', 'XIESHU_ORCA_COORDINATOR_HANDLE', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_DELIVERY_ENGINE',
+  'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
 ];
 const running = new Set(['active', 'activating', 'reloading']);
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -199,7 +200,7 @@ export async function startIssueController({repository, issue, root, profile, re
     const callerSession = env.ORCA_AGENT_SESSION_ID;
     const settings = {
       ...Object.fromEntries(forwardedSettings.filter(key => env[key] !== undefined).map(key => [key, env[key]])),
-      // Orca 以调用环境识别聊天会话。审核派发沿用首次启动者身份，即使自动续办未启用。
+      // 保留原启动者记录。后台派工的 Orca 调用身份由协调终端提供。
       ...(sessionIdFormat.test(callerSession ?? '') && {ORCA_AGENT_SESSION_ID: callerSession}),
       TEMPORAL_ADDRESS: address, XIESHU_PROJECT_STATE: registry, XIESHU_STATE_DIR: stateRoot,
       XIESHU_ISSUE_CONTROLLER_STARTER: JSON.stringify(starter ?? null),

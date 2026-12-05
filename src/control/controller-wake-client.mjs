@@ -12,8 +12,23 @@ export function controllerWakeClient(threadId, env = process.env) {
     return communicationClient(credential.api, {token: credential.token});
   }
   return {
+    service: () => client().service(),
     submit: body => client().submitWake(threadId, body),
     get: query => client().getWake(threadId, query),
     sync: body => client().syncDelivery(threadId, body),
+  };
+}
+
+export function issueCoordinatorSettings(threadId, env = process.env) {
+  return {
+    // A managed controller unit can carry the original launcher's saved chat ID.
+    orcaCallerSessionId: env.XIESHU_ISSUE_CONTROLLER_STARTER === undefined ? env.ORCA_AGENT_SESSION_ID : undefined,
+    orcaCoordinatorHandle: env.XIESHU_ORCA_COORDINATOR_HANDLE || env.ORCA_TERMINAL_HANDLE,
+    async resolveCoordinatorHandle() {
+      try {
+        const {senderHealth} = await controllerWakeClient(threadId, env).service();
+        return senderHealth?.state === 'sender-unavailable' ? null : senderHealth?.coordinatorHandle ?? null;
+      } catch { return null; }
+    },
   };
 }
