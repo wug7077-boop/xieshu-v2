@@ -3,6 +3,13 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
+const runtimeKeys = new Set([
+  'PATH', 'HOME', 'TMPDIR', 'USER', 'LANG', 'SHELL', 'TEMPORAL_ADDRESS',
+  'SSH_AUTH_SOCK', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME',
+  'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
+  'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN',
+]);
+const runtimePrefixes = ['XIESHU_', 'GH_', 'GIT_', 'ORCA_', 'NODE_', 'LC_'];
 
 export function projectCommands(config) {
   const { repository, statePath, temporalAddress } = config ?? {};
@@ -16,7 +23,9 @@ export function projectCommands(config) {
   const active = new Set();
   let accepting = true;
   const env = () => ({
-    ...process.env,
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      runtimeKeys.has(key) || runtimePrefixes.some(prefix => key.startsWith(prefix)),
+    )),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
     ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
   });

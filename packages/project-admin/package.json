@@ -18,6 +18,7 @@
     }
   },
   "dependencies": {
+    "@xieshu-v2/daemon-client": "0.1.0",
     "@xieshu-v2/workbench-shell": "0.1.0",
     "@xieshu-v2/project-console": "0.1.0"
   },

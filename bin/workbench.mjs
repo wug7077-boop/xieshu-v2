@@ -116,10 +116,15 @@ try {
           },
         },
       ];
+  const controlConfig = {
+    api: process.env.XIESHU_COMMUNICATION_API || 'http://127.0.0.1:4330',
+    credentialFile: process.env.XIESHU_WORKBENCH_CREDENTIAL,
+  };
   if (enableProjectAdmin) {
     patch.push({
       id: 'xieshu-v2-project-admin',
       config: {
+        ...controlConfig,
         repository: root,
         ...(temporalAddress && { temporalAddress }),
       },
@@ -137,7 +142,7 @@ try {
   if (enableFlowPlugins) {
     patch.push({
       id: 'xieshu-v2-flow-plugins',
-      config: { repository: root },
+      config: { repository: root, ...controlConfig },
     });
   }
   if (enableCommunication) {

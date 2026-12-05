@@ -11,6 +11,7 @@ let currentRepository = '';
 let listRequestId = 0;
 let repositoryViewId = 0;
 const pending = new Set();
+const toggleAttempts = new Map();
 
 function pluginKey(plugin) {
   return `${plugin.scope}:${plugin.id}`;
@@ -317,6 +318,12 @@ async function updatePlugin(plugin, change) {
   pending.add(key);
   render();
   showFeedback('');
+  let operationKey;
+  if (Object.hasOwn(change, 'enabled')) {
+    const previous = toggleAttempts.get(key);
+    operationKey = previous?.enabled === change.enabled ? previous.operationKey : crypto.randomUUID();
+    toggleAttempts.set(key, { enabled: change.enabled, operationKey });
+  }
   try {
     const response = await fetch('api/plugins', {
       method: 'POST',
@@ -324,10 +331,12 @@ async function updatePlugin(plugin, change) {
       body: JSON.stringify({
         id: plugin.id,
         ...change,
+        operationKey,
         ...(repository && { repository }),
       }),
     });
     const data = await response.json();
+    if (operationKey && response.status < 500) toggleAttempts.delete(key);
     if (!response.ok) throw new Error(data.error || '更新流程插件失败');
     if (viewId === repositoryViewId && viewRepository === currentRepository) {
       plugins = plugins.map(item => (item.id === data.id && item.scope === plugin.scope ? data : item));
@@ -337,7 +346,8 @@ async function updatePlugin(plugin, change) {
     }
   } catch (error) {
     if (viewId === repositoryViewId && viewRepository === currentRepository) {
-      showFeedback(error.message || '更新流程插件失败', 'error');
+      const receipt = operationKey && toggleAttempts.has(key) ? ' · 待核操作键 ' + operationKey : '';
+      showFeedback((error.message || '更新流程插件失败') + receipt, 'error');
     }
   } finally {
     pending.delete(key);

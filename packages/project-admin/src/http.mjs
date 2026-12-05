@@ -36,7 +36,7 @@ async function handleApi(req, res, origin, controller, json, hasGovernance) {
     res.writeHead(307, { location: '/xieshu/governance/api/governance-dispatch' });
     return res.end();
   }
-  return json(200, await controller.execute(command));
+  return json(200, await controller.execute(command, req.headers.origin));
 }
 
 export function createHandler(origin, controller, navigation = () => ['projects']) {
@@ -117,11 +117,12 @@ export function createHandler(origin, controller, navigation = () => ['projects'
         : '';
       return send(asset[1], withNavigation(text.replace('<!-- governance-link -->', link), pages));
     } catch (error) {
-      const status = [400, 403, 413, 415, 422, 503].includes(error.status)
+      const status = [400, 401, 403, 404, 409, 413, 415, 422, 502, 503].includes(error.status)
         ? error.status
         : 500;
       return json(status, {
         error: status === 500 ? '读取项目管理失败' : error.message,
+        ...(error.operationKey !== undefined && { code: error.code, operationKey: error.operationKey }),
       });
     }
   };

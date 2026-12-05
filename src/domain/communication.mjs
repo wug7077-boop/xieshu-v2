@@ -67,9 +67,13 @@ function scopedThreadId(kind, tuple) {
   return kind + '.' + createHash('sha256').update(JSON.stringify(tuple)).digest('hex');
 }
 
-export function communicationThreadId(repository, { issue, task, projectId, containerId, instanceId } = {}) {
+export function communicationRepository(repository) {
   if (!isValidRepository(repository)) throw communicationError(400, 'invalid-repository', '仓库须为有效的 owner/repo');
-  const owner = repository.toLowerCase();
+  return repository.toLowerCase();
+}
+
+export function communicationThreadId(repository, { issue, task, projectId, containerId, instanceId } = {}) {
+  const owner = communicationRepository(repository);
   const hasIssue = Number.isSafeInteger(issue) && issue > 0 && task === undefined;
   const hasTask = typeof task === 'string' && TASK_ID_PATTERN.test(task) && issue === undefined;
   if (!hasIssue && !hasTask) throw communicationError(400, 'invalid-subject', '事项须指定一个工单编号或一个独立任务 ID');

@@ -1,3 +1,4 @@
+import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbench-control.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -74,6 +75,9 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const registry = openProjectStore(statePath);
   registry.put({ profile: { repository: 'acme/demo' }, state: 'active' });
   registry.close();
+  await instance.dispose();
+  Object.assign(config, await liveWorkbenchControl(t, statePath, 'acme/demo'));
+  instance = await ctx.plugin(flowPlugins, config);
   assert.deepEqual(await (await fetch(origin + mount + 'api/repositories')).json(), {
     repositories: ['acme/demo'],
   });
@@ -102,9 +106,17 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   for (const query of ['agent=other', 'agent=', 'agent=claude&agent=codex', 'extra=codex']) {
     assert.equal((await fetch(origin + mount + 'api/review-models?repository=acme%2Fdemo&' + query)).status, 400);
   }
-  const cardModel = worktreePage(url => url.startsWith('api/review-models?')
-    ? Promise.resolve(Response.json({ source: 'unavailable', models: [] }))
-    : fetch(origin + mount + url));
+  const attempts = [];
+  const cardModel = worktreePage(async (url, options) => {
+    if (url.startsWith('api/review-models?')) return Response.json({ source: 'unavailable', models: [] });
+    const response = await fetch(origin + mount + url, { ...options, headers: { ...options?.headers, Origin: origin } });
+    if (options?.method === 'POST') {
+      assert.equal(response.status, 200);
+      attempts.push(JSON.parse(options.body).operationKey);
+      if (attempts.length === 1) return Response.json({ error: '控制端超时', operationKey: attempts[0] }, { status: 503 });
+    }
+    return response;
+  });
   await runInNewContext(await (await fetch(origin + mount + 'flow-plugins.js')).text(), cardModel);
   const card = () => cardModel.byId.get('plugin-list').children.find(item => item.dataset.pluginId === verification.id);
   const footer = () => card().children.at(-1);
@@ -119,6 +131,16 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal(target.pathname, '/xieshu/experiments/deliveries');
   assert.deepEqual(Object.fromEntries(target.searchParams), {repo: 'acme/demo'});
   assert.equal(cardModel.text(card()).includes('停止'), false);
+  // 办理成功但首份回执丢失时，页面显示待核操作键；再次点击会沿同键回读。
+  const toggle = () => cardModel.byId.get('plugin-list').children
+    .find(item => item.dataset.pluginId === dual.id).children.at(-1).children.at(-1).listeners.click[0]();
+  await toggle();
+  assert.equal(cardModel.byId.get('feedback').textContent, '控制端超时 · 待核操作键 ' + attempts[0]);
+  await toggle();
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[0], /^[0-9a-f-]{36}$/);
+  assert.equal(attempts[1], attempts[0]);
+  assert.equal(await isFlowPluginEnabled(dual.id, { filename: statePath, repository: 'acme/demo' }), true);
   const verificationToggle = await fetch(api, {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -168,7 +190,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
     { id: 'issue-revision-admission', enabled: true, repository: 'invalid' },
-  )).status, 422);
+  )).status, 400);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
     { id: 'issue-revision-admission', enabled: false },
@@ -262,7 +284,7 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
     { id: 'project-git-hooks', enabled: false, repository: 'acme/other' },
-  )).status, 422);
+  )).status, 403);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
     { id: 'project-git-hooks', enabled: false, repository: 'acme/demo' },
@@ -335,7 +357,7 @@ async function untilFile(pathname) {
   throw new Error('控制端尚未开始处理已接受的命令');
 }
 
-test('unloading flow-plugins closes routes while waiting for an accepted toggle command to finish', async t => {
+test('unloading flow-plugins closes routes while waiting for an accepted configure command to finish', async t => {
   const { temp, ctx, origin } = await host(t);
   const started = path.join(temp, 'started');
   const release = path.join(temp, 'release');
@@ -346,12 +368,12 @@ test('unloading flow-plugins closes routes while waiting for an accepted toggle 
     `
     import { existsSync, writeFileSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
-    if (process.argv[2] !== 'flow-plugins' || process.argv[3] !== 'disable') process.exit(2);
+    if (process.argv[2] !== 'flow-plugins' || process.argv[3] !== 'configure') process.exit(2);
     writeFileSync('started', process.argv[4]);
     for (let i = 0; i < 200 && !existsSync('release'); i++) await delay(25);
     if (!existsSync('release')) process.exit(3);
-    writeFileSync('done', 'disabled');
-    console.log(JSON.stringify({ id: process.argv[4], enabled: false, updatedAt: '2026-11-26T00:00:00.000Z' }));
+    writeFileSync('done', 'configured');
+    console.log(JSON.stringify({ id: process.argv[4], model: 'sonnet', updatedAt: '2026-11-26T00:00:00.000Z' }));
   `,
   );
 
@@ -360,10 +382,10 @@ test('unloading flow-plugins closes routes while waiting for an accepted toggle 
   const inflight = fetch(endpoint, {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: 'orca-issue-display-name', enabled: false }),
+    body: JSON.stringify({ id: 'issue-review', repository: 'acme/demo', model: 'sonnet' }),
   });
   try {
-    assert.equal(await untilFile(started), 'orca-issue-display-name');
+    assert.equal(await untilFile(started), 'issue-review');
     let disposed = false;
     const disposing = instance.dispose().then(() => { disposed = true; });
     await delay(30);
@@ -371,12 +393,12 @@ test('unloading flow-plugins closes routes while waiting for an accepted toggle 
     assert.ok([404, 503].includes((await fetch(endpoint)).status));
     await writeFile(release, '');
     assert.deepEqual(await (await inflight).json(), {
-      id: 'orca-issue-display-name',
-      enabled: false,
+      id: 'issue-review',
+      model: 'sonnet',
       updatedAt: '2026-11-26T00:00:00.000Z',
     });
     await disposing;
-    assert.equal(await readFile(done, 'utf8'), 'disabled');
+    assert.equal(await readFile(done, 'utf8'), 'configured');
     assert.equal((await fetch(endpoint)).status, 404);
   } finally {
     await writeFile(release, '');
@@ -413,7 +435,7 @@ function worktreePage(fetch) {
     querySelectorAll: selector => (selector === '[data-filter]' ? filters : []),
   };
   const text = node => [node.textContent ?? '', ...node.children.map(text)].join('');
-  return { document, fetch, byId, filters, text };
+  return { document, fetch, crypto: globalThis.crypto, byId, filters, text };
 }
 
 test('候选审查按 Agent 加载目录，忽略旧请求并回显保存的 Agent 和模型', async t => {
@@ -595,7 +617,8 @@ console.log(JSON.stringify({ ok: true, result }));
     if (inherited === undefined) delete process.env.ORCA_CLI_COMMAND;
     else process.env.ORCA_CLI_COMMAND = inherited;
   });
-  const instance = await ctx.plugin(flowPlugins, { repository: root, statePath });
+  const instance = await ctx.plugin(flowPlugins, { repository: root, statePath,
+    ...await liveWorkbenchControl(t, statePath, repository) });
 
   const page = await fetch(origin + mount + 'worktrees');
   assert.equal(page.status, 200);
@@ -714,4 +737,9 @@ console.log(JSON.stringify({ ok: true, result }));
   await instance.dispose();
   assert.equal((await fetch(origin + mount + 'worktrees')).status, 404);
   assert.equal((await fetch(endpoint)).status, 404);
+});
+
+test('插件开关在控制端超时或停机时返回 503 和原操作键，零子进程', async t => {
+  await checkUnavailableControl(t, await host(t), flowPlugins, mount + 'api/plugins',
+    { id: 'dual-candidate', enabled: true, repository: 'test/repo' }, '/v1/flow-plugins/state');
 });

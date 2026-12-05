@@ -121,25 +121,27 @@ export const FLOW_PLUGIN_CATALOG = Object.freeze([
 
 const catalogById = new Map(FLOW_PLUGIN_CATALOG.map(entry => [entry.id, entry]));
 
+const invalidPlugin = message => Object.assign(new Error(message), {status: 422, code: 'invalid-flow-plugin'});
+
 function resolveEntry(id) {
   if (typeof id !== 'string' || !FLOW_PLUGIN_ID_PATTERN.test(id) || !catalogById.has(id)) {
-    throw new Error('未知流程插件：' + String(id ?? ''));
+    throw invalidPlugin('未知流程插件：' + String(id ?? ''));
   }
   return catalogById.get(id);
 }
 
 function validateScope(scope) {
   if (scope !== GLOBAL_SCOPE) {
-    throw new Error('当前仅支持全局作用域（global）');
+    throw invalidPlugin('当前仅支持全局作用域（global）');
   }
   return scope;
 }
 
 function repositoryScope(repository) {
   if (typeof repository !== 'string' || !repository.trim()) {
-    throw new Error('仓库级流程插件需要指定已登记仓库');
+    throw invalidPlugin('仓库级流程插件需要指定已登记仓库');
   }
-  if (!isValidRepository(repository)) throw new Error('仓库须为有效的 owner/repo');
+  if (!isValidRepository(repository)) throw invalidPlugin('仓库须为有效的 owner/repo');
   return `${REPOSITORY_SCOPE}:${repositoryKey(repository)}`;
 }
 
@@ -220,45 +222,48 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
   };
 }
 
-export async function setFlowPluginEnabled(
+export function prepareFlowPluginState(
   id,
   enabled,
-  { filename, scope = GLOBAL_SCOPE, repository, now = () => new Date().toISOString() } = {},
+  { scope = GLOBAL_SCOPE, repository, now = () => new Date().toISOString() } = {},
 ) {
   const entry = resolveEntry(id);
   if (typeof enabled !== 'boolean') {
-    throw new Error('流程插件启停状态须为布尔值');
+    throw invalidPlugin('流程插件启停状态须为布尔值');
   }
   if (entry.mandatory) {
     const resolvedScope = entry.scope === REPOSITORY_SCOPE
       ? repositoryScope(repository)
       : validateScope(scope);
-    if (enabled) return projectPluginState(entry, undefined, resolvedScope);
-    throw new Error(`流程插件「${entry.name}」始终启用，不能停用`);
+    if (enabled) return () => projectPluginState(entry, undefined, resolvedScope);
+    throw invalidPlugin(`流程插件「${entry.name}」始终启用，不能停用`);
   }
   if (entry.scope === GLOBAL_SCOPE && repository !== undefined) {
-    throw new Error('全局流程插件不能带仓库参数切换');
+    throw invalidPlugin('全局流程插件不能带仓库参数切换');
   }
   const resolvedScope = entry.scope === REPOSITORY_SCOPE
     ? repositoryScope(repository)
     : GLOBAL_SCOPE;
   if (entry.scope === GLOBAL_SCOPE) validateScope(scope);
-  const storePath = filename ?? await projectStorePath();
-  const store = openProjectStore(storePath);
-  try {
-    const record = store.transaction(() => {
-      // 启停都落到具体仓库：未登记的仓库没有可切换的对象，静默写入会留下无人使用的开关。
-      if (entry.scope === REPOSITORY_SCOPE) {
-        const project = store.get(repository);
-        if (!project || (enabled && id === 'requirement-clarification' && project.state === 'removed')) {
-          throw new Error((enabled ? '启用' : '停用') + '仓库级流程插件前，目标仓库必须已登记');
-        }
+  return store => {
+    if (entry.scope === REPOSITORY_SCOPE) {
+      const project = store.get(repository);
+      if (!project || (enabled && id === 'requirement-clarification' && project.state === 'removed')) {
+        throw invalidPlugin((enabled ? '启用' : '停用') + '仓库级流程插件前，目标仓库必须已登记');
       }
-      const next = { ...store.flowPlugin(entry.id, resolvedScope), id: entry.id, scope: resolvedScope, enabled, updatedAt: now() };
-      store.putFlowPlugin(next);
-      return next;
-    });
+    }
+    const record = {...store.flowPlugin(entry.id, resolvedScope), id: entry.id, scope: resolvedScope, enabled, updatedAt: now()};
+    store.putFlowPlugin(record);
     return projectPluginState(entry, record, resolvedScope);
+  };
+}
+
+export async function setFlowPluginEnabled(id, enabled, {filename, ...options} = {}) {
+  const apply = prepareFlowPluginState(id, enabled, options);
+  if (catalogById.get(id).mandatory) return apply();
+  const store = openProjectStore(filename ?? await projectStorePath());
+  try {
+    return store.transaction(() => apply(store));
   } finally {
     store.close();
   }

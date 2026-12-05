@@ -1,3 +1,4 @@
+import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbench-control.mjs';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
@@ -344,12 +345,12 @@ test('unloading closes project routes while an accepted command finishes in the 
     `
     import { existsSync, writeFileSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
-    if (process.argv[2] !== 'pause') process.exit(2);
+    if (process.argv[2] !== 'doctor') process.exit(2);
     writeFileSync('started', process.argv[3]);
     for (let i=0; i<200 && !existsSync('release'); i++) await delay(25);
     if (!existsSync('release')) process.exit(3);
-    writeFileSync('done', 'paused');
-    console.log(JSON.stringify({state:'paused'}));
+    writeFileSync('done', 'inspected');
+    console.log(JSON.stringify({state:'inspected'}));
   `,
   );
   const instance = await ctx.plugin(projectAdmin, { repository: temp });
@@ -358,7 +359,7 @@ test('unloading closes project routes while an accepted command finishes in the 
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      action: 'pause',
+      action: 'doctor',
       repository: pilot,
       confirmed: true,
     }),
@@ -373,9 +374,9 @@ test('unloading closes project routes while an accepted command finishes in the 
     assert.equal(disposed, false);
     assert.ok([404, 503].includes((await fetch(endpoint)).status));
     await writeFile(release, '');
-    assert.deepEqual(await (await accepted).json(), { state: 'paused' });
+    assert.deepEqual(await (await accepted).json(), { state: 'inspected' });
     await disposing;
-    assert.equal(await readFile(done, 'utf8'), 'paused');
+    assert.equal(await readFile(done, 'utf8'), 'inspected');
     assert.equal((await fetch(endpoint)).status, 404);
   } finally {
     await writeFile(release, '');
@@ -407,4 +408,28 @@ test('治理进度查询只回读，旧派发入口按原仓库、计划和基�
   assert.deepEqual((await response.json()).args, expected);
   const calls = await readFile(path.join(temp, 'calls'), 'utf8');
   assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['governance-progress', repo], expected]);
+});
+
+test('项目暂停通过工作台 HTTP 写入项目登记，重试返回原回执', async t => {
+  const { ctx, temp, origin } = await host(t);
+  const statePath = path.join(temp, 'projects.sqlite');
+  seed(statePath);
+  const control = await liveWorkbenchControl(t, statePath, pilot);
+  await ctx.plugin(projectAdmin, { repository: temp, ...control });
+  const command = { action: 'pause', repository: pilot, confirmed: true, operationKey: 'pause-project' };
+  const submit = () => fetch(origin + mount + 'api/projects', {
+    method: 'POST', headers: { Origin: origin, 'content-type': 'application/json' }, body: JSON.stringify(command),
+  });
+  const first = await submit();
+  assert.equal(first.status, 200);
+  const result = await first.json();
+  assert.equal(result.state, 'paused');
+  const store = openProjectStore(statePath);
+  try { assert.equal(store.get(pilot).state, 'paused'); } finally { store.close(); }
+  assert.deepEqual(await (await submit()).json(), result);
+});
+
+test('项目暂停在控制端超时或停机时返回 503 和原操作键，零子进程', async t => {
+  await checkUnavailableControl(t, await host(t), projectAdmin, mount + 'api/projects',
+    { action: 'pause', confirmed: true, repository: 'test/repo' }, '/v1/projects/pause');
 });

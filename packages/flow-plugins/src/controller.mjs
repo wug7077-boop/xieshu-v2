@@ -1,8 +1,9 @@
+import { createDaemonCommand } from '@xieshu-v2/daemon-client';
 import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/project-console';
 
 const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const mandatoryPluginIds = new Set(['delivery-verification']);
-const allowedKeys = new Set(['id', 'enabled', 'repository', 'model', 'agent']);
+const allowedKeys = new Set(['id', 'enabled', 'repository', 'model', 'agent', 'operationKey']);
 
 function reviewAgent(value) {
   if (!['claude', 'codex', 'antigravity'].includes(value)) badRequest('审查 Agent 须为 claude、codex 或 antigravity');
@@ -10,9 +11,11 @@ function reviewAgent(value) {
 }
 
 export function flowPluginsController(config) {
-  const { run, dispose } = projectCommands(config);
+  const commands = projectCommands(config);
+  const { run } = commands;
+  const write = createDaemonCommand(config, 'flow-plugins/state');
 
-  function update(body) {
+  function update(body, requestOrigin) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       badRequest('流程插件请求格式错误');
     }
@@ -23,7 +26,7 @@ export function flowPluginsController(config) {
       badRequest('流程插件 ID 不合法');
     }
     if (Object.hasOwn(body, 'model') || Object.hasOwn(body, 'agent')) {
-      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') ||
+      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') || Object.hasOwn(body, 'operationKey') ||
           (Object.hasOwn(body, 'model') && typeof body.model !== 'string')) {
         badRequest('审查设置仅适用于候选独立审查');
       }
@@ -41,10 +44,7 @@ export function flowPluginsController(config) {
     if (body.repository !== undefined && (typeof body.repository !== 'string' || !body.repository)) {
       badRequest('仓库须为 owner/repo');
     }
-    return run([
-      'flow-plugins', body.enabled ? 'enable' : 'disable', body.id,
-      ...(body.repository === undefined ? [] : ['--repository', body.repository]),
-    ]);
+    return write.run(body, requestOrigin);
   }
 
   // 「调查详情」只回读清单和单份预览；批准由任务对话页提交给沟通控制端。
@@ -72,6 +72,6 @@ export function flowPluginsController(config) {
     worktrees: () => run(['worktree-inventory']),
     update,
     investigation,
-    dispose,
+    dispose: () => Promise.all([commands.dispose(), write.dispose()]),
   };
 }

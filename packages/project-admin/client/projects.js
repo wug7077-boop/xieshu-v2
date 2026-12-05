@@ -34,6 +34,7 @@ let planning = false;
 let operating = false;
 let approvedPlan;
 let operatorAction;
+const pauseAttempts = new Map();
 
 function add(parent, tag, value = '', className) {
   const node = document.createElement(tag);
@@ -90,7 +91,7 @@ async function request(body, endpoint = 'api/projects') {
       : {},
   );
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error);
+  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
   return data;
 }
 
@@ -706,8 +707,14 @@ async function executeOperator(input) {
   const status = q('#operator-notice');
   status.dataset.state = 'ok';
   status.textContent = '正在办理 ' + input.repository + '…';
+  let operationKey;
+  if (input.action === 'pause') {
+    operationKey = pauseAttempts.get(input.repository) ?? crypto.randomUUID();
+    pauseAttempts.set(input.repository, operationKey);
+  }
   try {
-    const changed = await request({ ...input, confirmed: true });
+    const changed = await request({ ...input, confirmed: true, operationKey });
+    if (operationKey) pauseAttempts.delete(input.repository);
     planner.close();
     selectRepository(input.repository);
     q('#filter').value = '';
@@ -729,7 +736,9 @@ async function executeOperator(input) {
     );
   } catch (error) {
     status.dataset.state = 'error';
-    status.textContent = error.message;
+    if (operationKey && error.status < 500) pauseAttempts.delete(input.repository);
+    const receipt = pauseAttempts.has(input.repository) && operationKey ? ' · 待核操作键 ' + operationKey : '';
+    status.textContent = error.message + receipt;
   } finally {
     operating = false;
     for (const button of buttons) button.disabled = false;

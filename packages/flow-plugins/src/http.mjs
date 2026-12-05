@@ -68,7 +68,7 @@ export function createHandler(origin, controller, navigation) {
           return json(405, { error: '不支持该操作' });
         }
         const body = await readCommand(req, origin);
-        return json(200, await controller.update(body));
+        return json(200, await controller.update(body, req.headers.origin));
       }
       if (route === 'api/repositories') {
         if (search) return json(400, { error: '仓库列表接口不接受查询参数' });
@@ -114,8 +114,11 @@ export function createHandler(origin, controller, navigation) {
       const content = await readFile(new URL('../client/' + file, import.meta.url), 'utf8');
       return send(200, type, type === 'text/html' ? withNavigation(content, navigation()) : content);
     } catch (error) {
-      const status = [400, 403, 413, 415, 422, 503].includes(error.status) ? error.status : 500;
-      return json(status, { error: status === 500 ? '读取流程插件失败' : error.message });
+      const status = [400, 401, 403, 404, 409, 413, 415, 422, 502, 503].includes(error.status) ? error.status : 500;
+      return json(status, {
+        error: status === 500 ? '读取流程插件失败' : error.message,
+        ...(error.operationKey !== undefined && { code: error.code, operationKey: error.operationKey }),
+      });
     }
   };
 }

@@ -2,6 +2,7 @@ import { authenticate, actorFor, permits, digest } from './communication-access.
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import {
+  communicationRepository,
   communicationThreadId,
   communicationError,
   normalizeSessionId,
@@ -66,6 +67,12 @@ function eventCursor(value) {
   return Number(value);
 }
 
+function permitsGlobalPlugins(grant, service) {
+  if (!['operator', 'workbench'].includes(grant.role)) return false;
+  const registeredRepos = service.service().repositories;
+  return registeredRepos.length > 0 && registeredRepos.every(repo => permits(grant, repo.toLowerCase()));
+}
+
 function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs, subscriptions}) {
   onlyQuery(query, ['afterSeq', 'repository', 'threadId']);
   let afterSeq = eventCursor(req.headers['last-event-id'] ?? query.afterSeq);
@@ -112,8 +119,11 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
         // Resolve the credential and project membership on the same SQLite snapshot as this page.
         const current = authenticate(req.headers, service.grant);
         authorizeScope(current);
-        return (repo, id) => permits(current, repo, id) && service.isRegistered(repo) &&
-          (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));
+        return (repo, id) => {
+          if (repo === 'global') return !repository && !threadId && permitsGlobalPlugins(current, service);
+          return permits(current, repo, id) && service.isRegistered(repo) &&
+            (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));
+        };
       }});
       const advanced = page.watermark > afterSeq;
       if (page.kind === 'snapshot') {
@@ -149,7 +159,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 }
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
-export function createCommunicationServer(service, { delegations, continuation, wakeGateway, pollIntervalMs = 500, heartbeatIntervalMs = 15_000 } = {}) {
+export function createCommunicationServer(service, { delegations, continuation, wakeGateway, workbenchCommands, pollIntervalMs = 500, heartbeatIntervalMs = 15_000 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -191,6 +201,30 @@ export function createCommunicationServer(service, { delegations, continuation, 
       }
       if (grant.role === 'controller' && !(resource === 'threads' && threadId && parts.length === 4 &&
           ['wakes','delivery-observations'].includes(sub))) denied();
+      const controlCommand = resource + '/' + threadId;
+      if (parts.length === 3 && ['flow-plugins/state', 'projects/pause'].includes(controlCommand)) {
+        if (!['workbench', 'operator'].includes(grant.role) || entry) denied();
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        onlyQuery(query, []);
+        const fields = resource === 'flow-plugins' ? ['id', 'enabled', 'repository', 'operationKey'] : ['repository', 'operationKey'];
+        const body = onlyFields(await readJson(req), fields, '工作台控制命令');
+        if (body.operationKey !== undefined) validateOperationKey(body.operationKey);
+        const globalPlugin = resource === 'flow-plugins' && body.repository === undefined;
+        if (!globalPlugin) body.repository = communicationRepository(body.repository);
+        if (resource === 'flow-plugins' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {
+          throw communicationError(400, 'invalid-body', '插件启停需要插件 ID 和布尔值 enabled');
+        }
+        function authorize() {
+          const current = authenticate(req.headers, service.grant);
+          if (current.id !== grant.id || current.role !== grant.role) denied();
+          if (globalPlugin) {
+            if (!permitsGlobalPlugins(current, service)) denied();
+          } else if (!permits(current, body.repository) || !service.isRegistered(body.repository)) denied();
+        }
+        authorize();
+        if (!workbenchCommands) throw communicationError(503, 'command-unavailable', '工作台控制命令未装配');
+        return send(200, await workbenchCommands(controlCommand, body, grant, authorize));
+      }
       if (resource === 'events' && parts.length === 2) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         if (!server.listening) throw communicationError(503, 'service-closing', '控制端正在关闭');

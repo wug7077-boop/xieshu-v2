@@ -1,3 +1,4 @@
+import { createDaemonCommand } from '@xieshu-v2/daemon-client';
 import { projectCommands, badRequest, validateRepository } from '@xieshu-v2/project-console';
 
 const injectionActions = new Map([
@@ -26,8 +27,10 @@ function injectionArgs(command, body) {
 }
 
 export function projectAdmin(config) {
-  const { run, dispose } = projectCommands(config);
-  function execute(body) {
+  const commands = projectCommands(config);
+  const { run } = commands;
+  const write = createDaemonCommand(config, 'projects/pause');
+  function execute(body, requestOrigin) {
     const injection = injectionActions.get(body?.action);
     if (injection) return run(injectionArgs(injection, body));
     const repo = validateRepository(body?.repository);
@@ -42,7 +45,7 @@ export function projectAdmin(config) {
     if (body.action === 'doctor') return run(['doctor', repo]);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
       if (body.confirmed !== true) badRequest('请确认当前项目操作');
-      if (body.action === 'pause') return run(['pause', repo]);
+      if (body.action === 'pause') return write.run({ repository: repo, operationKey: body.operationKey }, requestOrigin);
       if (body.action === 'apply') {
         if (
           typeof body.planId !== 'string' ||
@@ -89,6 +92,6 @@ export function projectAdmin(config) {
     list: () => run(['status']),
     listRepositories: () => run(['repositories']),
     execute,
-    dispose,
+    dispose: () => Promise.all([commands.dispose(), write.dispose()]),
   };
 }

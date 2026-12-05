@@ -165,6 +165,9 @@ const streamSources = [
   {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
     project: projectIdentity,
     data: `json_object('projectId',${projectIdentity},'repository',src.repository,'state',json_extract(src.data,'$.state'))`},
+  {table: 'flow_plugins', list: 'flowPlugins', kind: 'flow-plugin',
+    repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) END",
+    data: "json_object('id',src.id,'scope',src.scope,'enabled',src.data->'$.enabled','updatedAt',json_extract(src.data,'$.updatedAt'))"},
   {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id',
     data: "json_object('projectId',src.project_id,'containerId',src.container_id,'businessType',src.business_type," +
@@ -704,6 +707,14 @@ function commandStore(db, atomic) {
     return {...record, receipt: JSON.parse(receipt_json)};
   }
 
+  function matchingCommandReceipt(command, digest = payloadDigest(command.payload, command.expectedVersion)) {
+    const previous = commandReceipt(command);
+    if (previous && (previous.commandType !== command.commandType || previous.payloadDigest !== digest)) {
+      throw Object.assign(new Error('操作键已用于不同的命令或载荷'), {status: 409, code: 'idempotency-payload-mismatch'});
+    }
+    return previous;
+  }
+
   function executeCommand(command, apply, replay = receipt => receipt) {
     return atomic(() => {
       const {scopeKey, actorScope, operationKey, commandType, payload, expectedVersion, currentVersion, shouldRecord} = command;
@@ -711,13 +722,8 @@ function commandStore(db, atomic) {
         throw new TypeError('校验版本需要同步读取当前版本');
       }
       const digest = payloadDigest(payload, expectedVersion);
-      const previous = commandReceipt(command);
-      if (previous) {
-        if (previous.commandType !== commandType || previous.payloadDigest !== digest) {
-          throw Object.assign(new Error('操作键已用于不同的命令或载荷'), {status: 409, code: 'idempotency-payload-mismatch'});
-        }
-        return replay(previous.receipt);
-      }
+      const previous = matchingCommandReceipt(command, digest);
+      if (previous) return replay(previous.receipt);
       if (expectedVersion !== undefined) {
         const version = currentVersion();
         if (typeof version?.then === 'function') throw new TypeError('校验版本需要同步读取当前版本');
@@ -736,7 +742,7 @@ function commandStore(db, atomic) {
       return receipt;
     });
   }
-  return {commandReceipt, executeCommand};
+  return {commandReceipt, matchingCommandReceipt, executeCommand};
 }
 
 // Capture both the resume boundary and state on one deferred SQLite read snapshot.
@@ -959,7 +965,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       return rows.map(decode);
     },
     putFlowPlugin(record) {
-      db.prepare('INSERT OR REPLACE INTO flow_plugins VALUES(?,?,?)')
+      db.prepare(`INSERT INTO flow_plugins VALUES(?,?,?)
+        ON CONFLICT(id,scope) DO UPDATE SET data=excluded.data`)
         .run(record.id, record.scope ?? 'global', JSON.stringify(record));
     },
     clarificationTopic(repo, topic) {
