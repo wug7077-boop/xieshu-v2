@@ -1,4 +1,4 @@
-import { isSequence, isText } from './protocol.mjs';
+import { isSequence, isText, SNAPSHOT_BATCH_SIZE } from './protocol.mjs';
 
 const renderVersion = 'v1';
 
@@ -9,26 +9,59 @@ export function createChangeConsumer(store, {source, tenant, targets}) {
     subscriptions.get(binding.threadId).push({target, repository: binding.repository});
   }
 
-  function render(repository, event, changeSeq) {
-    if (!isText(event?.eventId) || !isText(event.type) || !isSequence(event.sequence) || event.sequence === 0) return [];
+  function* render(repository, event, changeSeq) {
+    if (!isText(event?.eventId) || !isText(event.type) || !isSequence(event.sequence) || event.sequence === 0) return;
     const {threadId, eventId, type, sequence} = event;
-    return (subscriptions.get(threadId) ?? []).filter(binding => binding.repository === repository).map(({target}) => ({
-      target, eventKey: eventId, renderVersion, changeSeq, threadId, repository,
+    for (const binding of subscriptions.get(threadId) ?? []) {
+      if (binding.repository !== repository) continue;
+      const {target} = binding;
       // Share a notification of the timeline event without its text, session IDs, or control actions.
-      payload: {channel: source, tenant, target, repository, threadId, eventId, type, sequence},
-    }));
+      yield {
+        target, eventKey: eventId, renderVersion, changeSeq, threadId, repository,
+        payload: {channel: source, tenant, target, repository, threadId, eventId, type, sequence},
+      };
+    }
+  }
+
+  function* snapshotBatches({threads, events}, watermark) {
+    const repositories = new Map();
+    let visited = 0;
+    for (const thread of threads) {
+      repositories.set(thread.threadId, thread.repository);
+      if (++visited === SNAPSHOT_BATCH_SIZE) {
+        yield [];
+        visited = 0;
+      }
+    }
+    let batch = [];
+    visited = 0;
+    for (const event of events) {
+      for (const item of render(repositories.get(event.threadId), event, watermark)) {
+        batch.push(item);
+        if (batch.length === SNAPSHOT_BATCH_SIZE) {
+          yield batch;
+          batch = [];
+          visited = 0;
+        }
+      }
+      // Yield even if this part of the authorized history has no subscriptions.
+      if (++visited === SNAPSHOT_BATCH_SIZE) {
+        yield batch;
+        batch = [];
+        visited = 0;
+      }
+    }
+    if (batch.length) yield batch;
   }
 
   return {
     onEvent({changeSeq, repository, threadId, entityKind, eventType, data}) {
       const createdEvent = entityKind === 'communication-event' && eventType === data?.type && threadId === data?.threadId;
-      const outboxItems = createdEvent ? render(repository, data, changeSeq) : [];
+      const outboxItems = createdEvent ? [...render(repository, data, changeSeq)] : [];
       store.recordConsumedEvents(source, tenant, {lastChangeSeq: changeSeq, outboxItems});
     },
-    onSnapshot({watermark, snapshot}) {
-      const repositories = new Map(snapshot.threads.map(thread => [thread.threadId, thread.repository]));
-      const outboxItems = snapshot.events.flatMap(event => render(repositories.get(event.threadId), event, watermark));
-      store.recordConsumedEvents(source, tenant, {lastChangeSeq: watermark, snapshotWatermark: watermark, outboxItems});
+    onSnapshot({watermark, snapshot}, {signal} = {}) {
+      return store.recordSnapshot(source, tenant, {watermark, batches: snapshotBatches(snapshot, watermark), signal});
     },
   };
 }

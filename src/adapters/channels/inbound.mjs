@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { channelKey } from './config.mjs';
 import { channelError, isRecord, isText, sha256 } from './protocol.mjs';
 
@@ -50,6 +51,12 @@ function authorizedTarget(binding, payload) {
 
 export function createInboundHandler({channels, store, client, now = Date.now}) {
   const active = new Map();
+  const {fingerprint, principal} = client.credential ?? {};
+  const canComment = [...channels.values()].some(channel =>
+    [...channel.targets.values()].some(target => target.allowedActions.has('comment')));
+  if (canComment && (!isText(principal) || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint))) {
+    throw new TypeError('Comment targets require a source credential and its 4330 principal ID');
+  }
 
   async function withinBinding(target, signal) {
     const {threads} = await client.listThreads({repository: target.repository}, {signal});
@@ -73,27 +80,42 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
     return finished.httpStatus ? resultOf(finished) : pendingReceipt(finished);
   }
 
-  async function reconcileComment(row, {threadId}, {text, replyTo}, signal) {
+  function matchesComment(event, row, {threadId}, {text, replyTo}) {
+    return event?.operationKey === row.operationKey && event.threadId === threadId &&
+      event.type === 'message.recorded' && event.actor?.role === 'source' && event.actor.principal === principal &&
+      isDeepStrictEqual(event.message, {text: text.trim(), replyTo: replyTo ?? null, references: []});
+  }
+
+  function cachedComment(row, target, payload) {
+    // Older rows have no token binding. A confirmed receipt can still prove its owner and message.
+    if (row.credentialFingerprint === fingerprint ||
+        (row.credentialFingerprint === null && matchesComment(row.response, row, target, payload))) {
+      return resultOf(row);
+    }
+    return pendingReceipt(row);
+  }
+
+  async function reconcileComment(row, target, payload, signal) {
+    const {threadId} = target;
     let history;
     try {
       history = await client.threadEvents(threadId, 0, {signal});
     } catch {
       return pendingReceipt(row);
     }
-    const match = history.events.find(event => event.operationKey === row.operationKey && event.threadId === threadId &&
-      event.type === 'message.recorded' && event.actor?.role === 'source' &&
-      event.message?.text === text.trim() && event.message.replyTo === (replyTo ?? null));
+    const match = history.events.find(event => matchesComment(event, row, target, payload));
     if (!match) return pendingReceipt(row);
     const {eventId, sequence, type, at, operationKey, actor, message} = match;
     const response = {threadId, eventId, sequence, type, at, operationKey, actor, duplicate: true, message};
-    return resultOf(store.transitionInbox(row, {status: 'applied', httpStatus: 200, response}));
+    const finished = store.transitionInbox(row, {status: 'applied', httpStatus: 200, response, credentialFingerprint: fingerprint});
+    return cachedComment(finished, target, payload);
   }
 
   async function comment(reservation, target, payload, signal) {
     const at = now();
     // Cover the binding query and POST deadlines. An expired claim can only be read back.
     const row = store.claimInbox(reservation.operationKey, at, at + 30_000);
-    if (row.status === 'applied' || row.status === 'rejected') return resultOf(row);
+    if (row.status === 'applied' || row.status === 'rejected') return cachedComment(row, target, payload);
     if (row.status === 'uncertain') return reconcileComment(row, target, payload, signal);
     if (!row.claimed) return pendingReceipt(row);
 
@@ -115,6 +137,10 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
         text: payload.text, replyTo: payload.replyTo}, {signal});
     } catch (error) {
       if (isRejection(error)) return rejectComment(row, error);
+      store.transitionInbox(row, {status: 'uncertain'});
+      return pendingReceipt(row);
+    }
+    if (!matchesComment(response, row, target, payload)) {
       store.transitionInbox(row, {status: 'uncertain'});
       return pendingReceipt(row);
     }
@@ -145,8 +171,8 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
       throw channelError(400, 'invalid-comment', 'Comment requires an external message ID, text, and an optional reply sequence');
     }
     const row = store.reserveInbox({source, tenant: binding.tenant, externalMessageId, payloadDigest: sha256(rawBody),
-      action: payload.action, repository: target.repository, threadId: target.threadId});
-    if (row.status === 'applied' || row.status === 'rejected') return resultOf(row);
+      action: payload.action, repository: target.repository, threadId: target.threadId, credentialFingerprint: fingerprint});
+    if (row.status === 'applied' || row.status === 'rejected') return cachedComment(row, target, payload);
     let attempt = active.get(row.operationKey);
     if (!attempt) {
       attempt = comment(row, target, payload, signal).finally(() => active.delete(row.operationKey));

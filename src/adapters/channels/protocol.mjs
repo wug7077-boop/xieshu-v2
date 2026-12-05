@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+export const SNAPSHOT_BATCH_SIZE = 200;
+
 export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const isText = value => typeof value === 'string' && value.trim().length > 0;
 export const isSequence = value => Number.isSafeInteger(value) && value >= 0;

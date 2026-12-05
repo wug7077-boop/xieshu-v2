@@ -27,7 +27,7 @@ async function main() {
     throw new Error('Configure exactly one of sourceToken and sourceTokenFile');
   }
   const token = config.sourceToken ?? readFileSync(resolve(directory, config.sourceTokenFile), 'utf8').trim();
-  const client = createCommunicationClient({api: config.api, token});
+  const client = createCommunicationClient({api: config.api, token, sourcePrincipal: config.sourcePrincipal});
   const provider = config.provider && createHttpProvider(config.provider);
   const store = openChannelStore(resolve(directory, config.stateDirectory ?? '.', 'channel-connector.sqlite'));
   let connector;

@@ -123,8 +123,28 @@
 操作员为每个连接器部署在控制端准备专用的 `XIESHU_COMMUNICATION_HOME` 私有目录。仅为该连接器配置中的已绑定线程逐条授权，每次明确指定 `--issue` 或 `--task`。同一目录内的重复授权会把所有范围合并到同一个 `source.json` token，因此不同连接器必须使用各自的目录。只把 `source.json` 的 `token` 值复制到连接器自己的 `0600` 文本文件，凭据目录留在控制端。
 
 ```sh
-XIESHU_COMMUNICATION_HOME=/var/lib/xieshu/im-grants/team-a \
+GRANT_HOME=/var/lib/xieshu/im-grants/team-a
+XIESHU_COMMUNICATION_HOME="$GRANT_HOME" \
   npm run project -- communication grant "$REPO" --role source --issue "$ISSUE"
+```
+
+允许留言的部署还需在配置填入该授权记录的 `sourcePrincipal`。操作员可在控制端用 token 摘要只读查询，`XIESHU_PROJECT_STATE` 指向当前 4330 的 `registry.sqlite`。查询只输出主体 ID。连接器进程使用配置中的 ID，无需访问登记库和操作员凭据目录。
+
+```sh
+node --input-type=module - "$XIESHU_PROJECT_STATE" "$GRANT_HOME/source.json" <<'NODE'
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const [registry, grantFile] = process.argv.slice(2);
+const {token} = JSON.parse(readFileSync(grantFile, 'utf8'));
+const digest = createHash('sha256').update(token).digest('hex');
+const db = new DatabaseSync(registry, {readOnly: true});
+const row = db.prepare("SELECT json_extract(data,'$.id') AS id FROM communication_grants " +
+  "WHERE digest=? AND json_extract(data,'$.role')='source'").get(digest);
+db.close();
+if (!row?.id) throw new Error('Source principal not found');
+console.log(row.id);
+NODE
 ```
 
 ```sh
@@ -135,6 +155,7 @@ node bin/im-connector.mjs --config /etc/xieshu-im/config.json --port 4331
 {
   "api": "http://127.0.0.1:4330",
   "sourceTokenFile": "source.token",
+  "sourcePrincipal": "<本 token 对应的 4330 主体 ID>",
   "stateDirectory": "/var/lib/xieshu-im",
   "channels": [{
     "source": "chat",
@@ -155,7 +176,7 @@ node bin/im-connector.mjs --config /etc/xieshu-im/config.json --port 4331
 
 向 `POST /webhook/chat` 提交 `application/json`，正文包含 `tenant`、`externalUserId`、`externalTargetId` 与 `action`。普通留言还须提供稳定的 `externalMessageId` 和 `text`，可带 `replyTo` 事件序号。配置决定仓库、线程与目标动作。`readonly` 主体只可查询；`comment` 主体仍须获得目标的留言许可。
 
-`x-xieshu-timestamp` 为 Unix 秒，默认容许前后 300 秒，可用 `maxSkewSeconds` 调整。`x-xieshu-nonce` 使用 1–128 位字母、数字、下划线或连字符。`x-xieshu-signature` 中的 `sha256=<hex>` 签名覆盖 `timestamp.nonce.` 后紧接的原始正文。查询 nonce 在签名有效期内只能使用一次，重放返回 409。留言回执不明时，用相同正文和外部消息 ID 回读原留言，时间戳与 nonce 可更新。原留言仍不可核实时返回 503，保持待核状态。相同消息 ID 的载荷变化返回 409。
+`x-xieshu-timestamp` 为 Unix 秒，默认容许前后 300 秒，可用 `maxSkewSeconds` 调整。`x-xieshu-nonce` 使用 1–128 位字母、数字、下划线或连字符。`x-xieshu-signature` 中的 `sha256=<hex>` 签名覆盖 `timestamp.nonce.` 后紧接的原始正文。查询 nonce 在签名有效期内只能使用一次，重放返回 409。留言回执不明时，用相同正文和外部消息 ID 回读原留言，时间戳与 nonce 可更新。原留言仍不可核实时返回 503，保持待核状态。回读须匹配原操作键、4330 主体和完整的规范化留言。相同消息 ID 的载荷或 token 指纹变化返回 409。升级时，缺少凭据指纹的旧记录只有在原事件或回执能证明主体及内容时才返回成功。
 
 可选的出站桥接服务接收 `POST <provider.url>/messages` 的 `{operationKey, payload}`，经 `GET <provider.url>/messages/<operationKey>` 只读核对原键。桥接结果用 JSON 表达，例如 `{"status":"delivered","providerMessageKey":"provider-id"}`、`{"status":"rejected","error":{"code":"target-closed"}}` 或 `{"status":"unreconcilable"}`；核对 404 在尝试预算内会继续用原键查询。供应商明确无法核对或预算耗尽后，状态转为 `manual-required`。可用 `provider.token` 为桥接服务配置独立 Bearer。省略 `provider` 时通知意图保留在队列。关闭连接器后，4330 与 4328 继续办理各自的读写。 [事件总线与出站状态](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
 

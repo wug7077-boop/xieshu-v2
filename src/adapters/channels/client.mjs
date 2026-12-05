@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { channelError, isRecord, isSequence, isThreadId, loopbackOrigin } from './protocol.mjs';
+import { channelError, isRecord, isSequence, isThreadId, loopbackOrigin, sha256 } from './protocol.mjs';
 
 function threadPath(threadId) {
   if (!isThreadId(threadId)) throw new TypeError('Invalid communication thread ID');
@@ -56,10 +56,14 @@ async function* eventFrames(body, onChunk) {
 }
 
 export function createCommunicationClient({
-  api = 'http://127.0.0.1:4330', token, timeoutMs = 5000, streamIdleMs = 30_000,
+  api = 'http://127.0.0.1:4330', token, sourcePrincipal, timeoutMs = 5000, streamIdleMs = 30_000,
 } = {}) {
   const origin = loopbackOrigin(api);
   if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw new TypeError('Expected a 64-hex source token');
+  if (sourcePrincipal !== undefined && (typeof sourcePrincipal !== 'string' || !/^[0-9a-f]{24}$/.test(sourcePrincipal))) {
+    throw new TypeError('Expected a 24-hex source principal ID');
+  }
+  const credential = Object.freeze({fingerprint: sha256(token), principal: sourcePrincipal});
   if (![timeoutMs, streamIdleMs].every(ms => Number.isSafeInteger(ms) && ms > 0 && ms <= 2 ** 31 - 1)) {
     throw new TypeError('Invalid communication timeout');
   }
@@ -92,6 +96,7 @@ export function createCommunicationClient({
   }
 
   return {
+    credential,
     service: () => call('/v1/service'),
     listThreads: ({repository}, {signal} = {}) => call('/v1/threads?' + new URLSearchParams({repository}), {signal}),
     viewThread: (threadId, {signal} = {}) => call(threadPath(threadId), {signal}),
@@ -135,7 +140,7 @@ export function createCommunicationClient({
                 !Array.isArray(message.snapshot.threads) || !Array.isArray(message.snapshot.events)) {
               throw new Error('Invalid communication snapshot watermark or state');
             }
-            await onSnapshot(message);
+            await onSnapshot(message, {signal: streamSignal});
           }
         }
       } finally {

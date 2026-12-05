@@ -9,10 +9,10 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as immediate, setTimeout as delay } from 'node:timers/promises';
 import { createCommunicationClient } from '../src/adapters/channels/client.mjs';
 import { createImConnectorServer } from '../src/adapters/channels/connector.mjs';
-import { createOutboxDispatcher } from '../src/adapters/channels/outbox.mjs';
+import { createChangeConsumer, createOutboxDispatcher } from '../src/adapters/channels/outbox.mjs';
 import { sha256 } from '../src/adapters/channels/protocol.mjs';
 import { inboxOperationKey, openChannelStore } from '../src/adapters/channels/store.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
@@ -127,11 +127,14 @@ test('webhooks verify the raw bytes and keep forbidden actions outside the commu
   const calls = [];
   const client = {
     listThreads(query) { calls.push(query); return {threads: [{repository: repo, threadId}]}; },
+    credential: {fingerprint: sha256(token), principal: 'a'.repeat(24)},
     threadEvents(id) { calls.push(id); return {threadId: id, events: []}; },
     async postComment(threadId, command) {
       calls.push({threadId, ...command});
       await delay(20);
-      return {eventId: 'original', ...command};
+      return {eventId: 'original', threadId, operationKey: command.operationKey, type: 'message.recorded',
+        actor: {role: 'source', principal: this.credential.principal},
+        message: {text: command.text, replyTo: command.replyTo, references: []}};
     },
     streamChanges: async () => {},
   };
@@ -156,10 +159,13 @@ test('webhooks verify the raw bytes and keep forbidden actions outside the commu
   const responses = await Promise.all([
     webhook(url, {}, {rawBody}), webhook(url, {}, {rawBody, nonce: 'redelivery'}),
   ]);
-  const sent = {threadId, operationKey: inboxOperationKey(channel, tenant, 'message-1'), text: '留言🙂', replyTo: 1};
+  const sent = {threadId, operationKey: inboxOperationKey(channel, tenant, 'message-1', sha256(token)), text: '留言🙂', replyTo: 1};
   for (const response of responses) {
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {eventId: 'original', operationKey: sent.operationKey, text: sent.text, replyTo: 1});
+    const receipt = await response.json();
+    assert.equal(receipt.eventId, 'original');
+    assert.equal(receipt.operationKey, sent.operationKey);
+    assert.deepEqual(receipt.message, {text: sent.text, replyTo: 1, references: []});
   }
   assert.deepEqual(calls, [{repository: repo}, sent]);
   const mismatch = await webhook(url, {}, {rawBody: rawBody.replace('留言', '另一个留言')});
@@ -205,7 +211,7 @@ test('communication client connects directly, bounds requests, rejects redirects
   assert.throws(() => createCommunicationClient({api, token: 'bad'}), /source token/);
   assert.doesNotThrow(() => createCommunicationClient({api: 'http://[::1]:4330', token}));
   const client = createCommunicationClient({api, token});
-  assert.deepEqual(Object.keys(client).sort(), ['listThreads', 'postComment', 'service', 'streamChanges', 'threadEvents', 'viewThread']);
+  assert.deepEqual(Object.keys(client).sort(), ['credential', 'listThreads', 'postComment', 'service', 'streamChanges', 'threadEvents', 'viewThread']);
   assert.throws(() => client.viewThread('..'), /thread ID/);
   await assert.rejects(client.service(), {code: 'communication-redirect'});
   await client.listThreads({repository: repo}, {body: {attempt: 'write'}});
@@ -256,11 +262,11 @@ test('cursor and intents commit together, including replay, conflict and snapsho
   const record = (lastChangeSeq, outboxItems, snapshotWatermark) =>
     store.recordConsumedEvents(channel, tenant, {lastChangeSeq, snapshotWatermark, outboxItems});
   record(10, [item('one', 10)]);
-  assert.throws(() => record(12, [item('two', 11), item('one', 12, {payload: {changed: true}})], 12),
+  await assert.rejects(record(12, [item('two', 11), item('one', 12, {payload: {changed: true}})], 12),
     {status: 409, code: 'outbox-payload-conflict'});
   assert.deepEqual({...store.cursor(channel, tenant)}, {lastChangeSeq: 10, snapshotWatermark: 0});
   assert.deepEqual(allRows(inspector, 'channel_outbox').map(row => row.event_key), ['one']);
-  record(12, [item('one', 12), item('two', 12), item('one', 12, {renderVersion: 'v2'})], 12);
+  await record(12, [item('one', 12), item('two', 12), item('one', 12, {renderVersion: 'v2'})], 12);
   record(10, [item('one', 10)]);
   assert.deepEqual({...store.cursor(channel, tenant)}, {lastChangeSeq: 12, snapshotWatermark: 12});
   const rows = allRows(inspector, 'channel_outbox');
@@ -289,19 +295,48 @@ test('a multi-batch snapshot stays hidden across interruption and publishes with
   });
   sql.exec(`CREATE TRIGGER interrupt_publication BEFORE INSERT ON channel_snapshot_publications
     BEGIN SELECT RAISE(ABORT, 'simulated crash before publication'); END;`);
-  assert.throws(() => record(intents), /simulated crash before publication/);
+  await assert.rejects(record(intents), /simulated crash before publication/);
   assert.equal(allRows(sql, 'channel_outbox').length, 401);
   assert.deepEqual({...store.cursor(channel, tenant)}, {lastChangeSeq: 0, snapshotWatermark: 0});
   assert.equal(store.claimPending(Date.now(), Date.now() + 1000), undefined);
   store.close();
   store = openChannelStore(filename);
   sql.exec('DROP TRIGGER interrupt_publication');
-  record(intents.slice(1));
+  await record(intents.slice(1));
   assert.deepEqual({...store.cursor(channel, tenant)}, {lastChangeSeq: 50, snapshotWatermark: 50});
   const visible = sql.prepare(`SELECT event_key FROM channel_outbox
     JOIN channel_snapshot_publications ON snapshot_id=id ORDER BY event_key`).all();
   assert.deepEqual(visible.map(row => row.event_key), intents.slice(1).map(intent => intent.eventKey).sort());
   assert.ok(store.claimPending(Date.now(), Date.now() + 1000));
+});
+
+test('snapshot rendering and staging yield before publishing the watermark', async t => {
+  const filename = path.join(await directory(t), 'channel-connector.sqlite');
+  const store = openChannelStore(filename);
+  const sql = new DatabaseSync(filename);
+  t.after(() => { sql.close(); store.close(); });
+  const threadId = 'first-thread';
+  const consumer = createChangeConsumer(store, {source: channel, tenant, targets: new Map([
+    [externalTargetId, {repository: repo, threadId}],
+  ])});
+  const count = () => sql.prepare('SELECT count(*) AS count FROM channel_outbox').get().count;
+  const snapshot = {threads: [{threadId, repository: repo}],
+    events: Array.from({length: 401}, (_, index) => ({threadId, eventId: 'event-' + index,
+      type: 'message.recorded', sequence: index + 1}))};
+  const duringStaging = immediate().then(() => ({
+    count: count(), cursor: store.cursor(channel, tenant).lastChangeSeq,
+    next: store.claimPending(Date.now(), Date.now() + 1000),
+  }));
+  const [observed] = await Promise.all([duringStaging, consumer.onSnapshot({watermark: 500, snapshot})]);
+  assert.deepEqual(observed, {count: 200, cursor: 0, next: undefined});
+  assert.equal(count(), 401);
+  assert.equal(store.cursor(channel, tenant).snapshotWatermark, 500);
+
+  const superseded = consumer.onSnapshot({watermark: 501, snapshot});
+  const rejected = assert.rejects(superseded, {status: 409, code: 'snapshot-superseded'});
+  await consumer.onSnapshot({watermark: 502, snapshot});
+  await rejected;
+  assert.equal(store.cursor(channel, tenant).snapshotWatermark, 502);
 });
 
 test('outbox handles timeout, rejection, restart and bounded reconciliation without resending', async t => {
@@ -410,13 +445,14 @@ async function live4330(t, {repoWide = false} = {}) {
     return JSON.parse(await readFile(file, 'utf8')).token;
   };
   const source = await credential('source', repoWide ? undefined : primary);
+  const principal = token => store.communicationGrant(sha256(token)).id;
   const workbench = await credential('workbench', primary);
   const raw = (method, route, body, auth = source) => fetch(api + route, {method,
     headers: {authorization: 'Bearer ' + auth, ...(body !== undefined && {'content-type': 'application/json'})},
     body: body === undefined ? undefined : JSON.stringify(body)});
   const post = (id, operationKey, text = operationKey, auth) => raw('POST', '/v1/threads/' + id + '/messages', {operationKey, text}, auth);
-  return {root, store, sql, service, requests, feeds, api, source, workbench, primary, sibling, foreign, raw, post, credential,
-    client: createCommunicationClient({api, token: source}),
+  return {root, store, sql, service, requests, feeds, api, source, workbench, primary, sibling, foreign, raw, post, credential, principal,
+    client: createCommunicationClient({api, token: source, sourcePrincipal: principal(source)}),
     seq: () => sql.prepare("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get().seq,
     localMessage: (id, operationKey) => service.message(id, {operationKey, text: operationKey}, {role: 'source', principal: 'fixture'}),
   };
@@ -493,7 +529,7 @@ test('real 4330 source grant denies privileged routes and coordinates concurrent
     assert.equal(conflict.status, 409);
     assert.equal((await conflict.json()).code, 'idempotency-payload-mismatch');
   }
-  const upstreamConflict = await f.post(f.primary, inboxOperationKey(channel, tenant, 'occupied'), 'original key owner');
+  const upstreamConflict = await f.post(f.primary, inboxOperationKey(channel, tenant, 'occupied', sha256(f.source)), 'original key owner');
   assert.equal(upstreamConflict.status, 200);
   const occupied = await upstreamConflict.json();
   for (let retry = 0; retry < 2; retry++) {
@@ -557,6 +593,56 @@ test('dedicated operator credential homes give each connector a different thread
   }
 });
 
+test('overlapping source grants isolate operation keys and uncertain readback', {timeout: 10_000}, async t => {
+  const f = await live4330(t);
+  const tokenB = await f.credential('source', f.primary, 'overlapping-connector-b');
+  const principalB = f.principal(tokenB);
+  const storeA = openChannelStore(':memory:');
+  const storeB = openChannelStore(':memory:');
+  const settings = config(f.primary, f.sibling);
+  const a = createImConnectorServer({config: settings, store: storeA, client: f.client});
+  const b = createImConnectorServer({config: settings, store: storeB, client: createCommunicationClient({
+    api: f.api, token: tokenB, sourcePrincipal: principalB,
+  })});
+  t.after(async () => { await Promise.all([a.stop(), b.stop()]); storeA.close(); storeB.close(); });
+  const [endpointA, endpointB] = await Promise.all([a.start({port: 0}), b.start({port: 0})]);
+  const appliedA = await webhook(endpointA.url);
+  assert.equal(appliedA.status, 200);
+  const receiptA = await appliedA.json();
+  const operationKeyB = inboxOperationKey(channel, tenant, 'message-1', sha256(tokenB));
+  assert.notEqual(receiptA.operationKey, operationKeyB);
+
+  // 4330 allows distinct source principals to use the same operation key. Even an exact foreign event proves nothing.
+  const impostor = await f.post(f.primary, operationKeyB, receiptA.message.text, f.source);
+  assert.equal(impostor.status, 200);
+  assert.deepEqual((await impostor.json()).actor, receiptA.actor);
+
+  let commitOriginal;
+  const message = f.service.message;
+  f.service.message = (...args) => {
+    const [threadId, input, actor] = args;
+    if (threadId === f.primary && input.operationKey === operationKeyB && actor.principal === principalB) {
+      assert.equal(commitOriginal, undefined);
+      commitOriginal = () => message(...args);
+      throw communicationError(503, 'fixture-reply-lost', 'Reply lost while the original POST is still outstanding');
+    }
+    return message(...args);
+  };
+  const initial = await webhook(endpointB.url);
+  assert.equal(initial.status, 503);
+  assert.equal((await initial.json()).operationKey, operationKeyB);
+  const foreignReadback = await webhook(endpointB.url, {}, {nonce: 'foreign-readback'});
+  assert.equal(foreignReadback.status, 503);
+  assert.equal((await foreignReadback.json()).operationKey, operationKeyB);
+  const own = await commitOriginal();
+  const recovered = await webhook(endpointB.url, {}, {nonce: 'original-readback'});
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(await recovered.json(), {...own, duplicate: true});
+  const postsB = f.requests.filter(req => req.method === 'POST' &&
+    req.url === '/v1/threads/' + f.primary + '/messages' && req.auth === 'Bearer ' + tokenB);
+  assert.equal(postsB.length, 1);
+});
+
 test('one inbox claim owns the POST across connectors sharing a SQLite file', {timeout: 10_000}, async t => {
   const f = await live4330(t);
   const filename = path.join(f.root, 'im', 'channel-connector.sqlite');
@@ -592,7 +678,8 @@ test('one inbox claim owns the POST across connectors sharing a SQLite file', {t
   const options = {rawBody: JSON.stringify({tenant, externalTargetId, externalUserId, externalMessageId,
     action: 'comment', text: 'plain comment'})};
   const row = first.reserveInbox({source: channel, tenant, externalMessageId,
-    payloadDigest: sha256(options.rawBody), action: 'comment', repository: repo, threadId: f.primary});
+    payloadDigest: sha256(options.rawBody), action: 'comment', repository: repo, threadId: f.primary,
+    credentialFingerprint: sha256(f.source)});
   const at = Date.now() - 60_000;
   assert.equal(first.claimInbox(row.operationKey, at, at + 30_000).claimed, true);
   const missing = await webhook(peer.url, {}, options);
@@ -734,7 +821,7 @@ test('standalone process uses its own source token, database and provider bridge
     const filename = path.join(home, 'config.json');
     await writeFile(path.join(home, 'source.token'), f.source + '\n', {mode: 0o600});
     await writeFile(filename, JSON.stringify({...notificationConfig(f.primary, f.sibling), api: f.api,
-      sourceTokenFile: 'source.token', provider: {url: providerUrl}}), {mode: 0o600});
+      sourceTokenFile: 'source.token', sourcePrincipal: f.principal(f.source), provider: {url: providerUrl}}), {mode: 0o600});
 
     const entry = path.resolve('bin/im-connector.mjs');
     const permissions = ['--permission', '--allow-fs-read=' + entry,
