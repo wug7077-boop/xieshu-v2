@@ -70,6 +70,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     if (!previous) return undefined;
     if (previous.onboardPlan !== current.onboardPlan) throw new Error('原操作属于历史接入版本，请使用新的任务 ID');
     if (previous.type !== operation.type || previous.address !== address) throw new Error('原操作的启动类型或 Temporal 地址不同');
+    if ((previous.engineVersion === 'v2') !== (operation.engineVersion === 'v2')) throw new Error('原操作的引擎版本不同');
     if (current.state === 'removed' || current.state === 'removing' || (previous.state === 'done' && operation.type === 'writer')) {
       throw new Error('该项目或写入操作已结束');
     }
@@ -198,7 +199,8 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
   if (acceptance && (binding.acceptance !== 'read-only' || binding.coordinationOnly)) throw new Error('验收实例仅支持只读验收');
   const project = acceptance ? parseProject(profile) : requireSinglePrProfile(profile);
   const id = binding.workflowId + '-intake';
-  const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding)};
+  const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
+    ...(binding.engineVersion === 'v2' && {engineVersion: 'v2'})};
   async function prepare(mode, {newManaged = false} = {}) {
     const {observed, card} = await readIssue(project, binding.issue, {mode});
     const request = {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
@@ -211,6 +213,7 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
   const reserve = () => reserveProjectTask(project, operation, {...options, intake: prepare});
   let reservation = await reserve();
   if (acceptance && !reservation) throw new Error('只读验收需要已接入项目与任务对话');
+  if (binding.engineVersion === 'v2' && !reservation) throw new Error('v2 交付需要已接入项目和本地登记库');
   if (!reservation) {
     const request = await prepare(project.issueAdmission);
     // Enrollment can finish while an unmanaged Issue is being read.
@@ -218,7 +221,8 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
     if (!reservation) return {request};
   }
   const {managed, intakeRequest: request} = reservation;
-  if (!Object.keys(binding).every(key => request[key] === binding[key])) {
+  if (!Object.keys(binding).every(key => key === 'gateManifest'
+    ? request.gateManifest?.manifestDigest === binding.gateManifest.manifestDigest : request[key] === binding[key])) {
     throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
   }
   return {managed, request};

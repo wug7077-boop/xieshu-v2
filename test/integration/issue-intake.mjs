@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
+import { readWorktreeWriter } from '../../src/agents/writer-claims.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { admitProjectTask } from '../../src/control/project-admission.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -31,8 +32,12 @@ let passed = false;
 async function until(what, probe, timeout = 90_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    const value = await probe();
-    if (value) return value;
+    try {
+      const value = await probe();
+      if (value) return value;
+    } catch (error) {
+      if (error.cause?.code !== 9 || !error.cause.details?.includes('no poller seen for task queue recently')) throw error;
+    }
     await delay(250);
   }
   throw Error('Timed out waiting for ' + what);
@@ -403,6 +408,119 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
   }
 }
 
+async function checkVersionedDelivery({client, launch, registry, revision, env}) {
+  const {setFlowPluginEnabled} = await import('../../src/control/flow-plugins.mjs');
+  const {REVIEW_REPORT_SUBJECT} = await import('../../src/domain/issue-review.mjs');
+  await setFlowPluginEnabled('issue-review', true, {repository, filename: registry});
+  await writeFile(path.join(root, 'issue-body.md'), '## Problem Statement\nUse the versioned delivery core\n## Implementation Decisions\nChange example.mjs only\n## Testing Decisions\n- AC1: publish the verified candidate\n## Solution\nUse the existing adapter');
+  await rm(path.join(root, 'hold-response'));
+  const recoveryTrial = process.env.XIESHU_REVIEW_RECOVERY_TRIAL;
+  const preload = path.join(root, 'review-reservation-fault.mjs');
+  const busyMarker = path.join(root, 'review-reservation-busy');
+  await writeFile(preload, `import { DatabaseSync } from 'node:sqlite';
+import { existsSync, writeFileSync } from 'node:fs';
+const original = DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec = function(sql) {
+  const marker = ${JSON.stringify(busyMarker)};
+  if (sql === 'BEGIN IMMEDIATE' && new Error().stack.includes('at reserve (') &&
+      new Error().stack.includes('/issue-delegation.mjs:') && !existsSync(marker)) {
+    writeFileSync(marker, 'busy');
+    throw Object.assign(new Error('Injected busy at review reservation BEGIN IMMEDIATE'), {errcode: 5});
+  }
+  return original.call(this, sql);
+};
+`);
+  const child = launch(17, 'v2-first.log', {...env,
+    ...(!recoveryTrial && {NODE_OPTIONS: [env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ')})});
+  const store = openProjectStore(registry);
+  try {
+    const threadId = issueTaskId(repository, 17);
+    const workflowId = threadId + '-intake';
+    const reservation = await until('original v2 Run reservation', () => {
+      const row = store.operation(repository, workflowId);
+      return row?.runId && row;
+    });
+    assert.equal(reservation.engineVersion, 'v2');
+    assert.equal(reservation.intakeRequest.engineVersion, 'v2');
+    const handle = client.workflow.getHandle(workflowId, reservation.runId);
+    await until('writer workspace', async () => (await trace()).some(row => row.action === 'tree-and-session-created'));
+    await writeFile(path.join(root, 'report-candidate'), '');
+    if (recoveryTrial === 'paused') {
+      await until('recovered substage is blocked while paused', async () => {
+        const state = await handle.query('state');
+        return state.verdict === 'read-unavailable' && state.reason === 'delivery-project-paused';
+      });
+      assert.equal((await trace()).filter(row => row.action === 'review-start').length, 0);
+      assert.equal(store.get(repository).state, 'paused');
+      store.put({...store.get(repository), state: 'active'});
+    }
+    if (recoveryTrial === 'plugin-toggle') {
+      await until('review dispatch backs off while the plugin is disabled', async () => {
+        const state = await handle.query('state');
+        return state.verdict === 'wait' && state.reason === 'review-disabled';
+      });
+      assert.ok((await trace()).some(row => row.action === 'review-plugin-disabled-before-launch'));
+      assert.ok(!(await trace()).some(row => row.action === 'review-start'));
+      const [delegation] = store.issueDelegations(threadId);
+      const {operation} = await readWorktreeWriter(delegation.target.path, {repository, workspaceIdentity: delegation.target.identity});
+      assert.equal(operation.operationId, delegation.operationId);
+      assert.equal(operation.launchState, 'reserved');
+      await setFlowPluginEnabled('issue-review', true, {repository, filename: registry});
+    }
+    const review = await until('original v2 review assignment', () => store.issueDelegations(threadId)
+      .find(record => record.assignee && record.deliveryGateKey));
+    const {runId, taskId, dispatchId, sessionId} = review.assignee;
+    const sha = review.scope.baseSha;
+    const firstTree = (await trace()).find(row => row.action === 'review-tree');
+    if (recoveryTrial === 'stale-head') {
+      assert.notEqual(sha, firstTree.sha);
+      assert.ok(!(await trace()).some(row => row.action === 'review-start' && row.sha === firstTree.sha));
+    }
+    if (!recoveryTrial) {
+      assert.equal(await readFile(busyMarker, 'utf8'), 'busy');
+      assert.ok(store.transitionEvents(threadId, reservation.runId).some(row =>
+        row.payload.state.verdict === 'read-unavailable' && row.payload.state.reason === 'review-reservation-unavailable'));
+      assert.equal(store.gateIntents({instanceId: reservation.runId, stage: 'pre-publish', targetSha: sha})
+        .filter(intent => intent.gateId === 'review-dispatch').length, 1);
+    }
+    await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify([{
+      id: 'v2-review-mail', sequence: 1, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+      body: JSON.stringify({delegationId: review.operationId, sessionId, sha, findings: [],
+        checks: [{criterion: 'AC1', result: 'passed', evidence: sha + ':example.mjs'}]}),
+    }]));
+    const published = await until('publication with 4330 unavailable', async () => {
+      const state = await handle.query('state');
+      return state.publicationConfirmed && state.pr === 37 && state;
+    });
+    assert.equal(published.sha, sha);
+    assert.equal(store.threadDriveSnapshot(threadId), null);
+    assert.equal(store.transitionEvents(threadId, reservation.runId).length, published.publishedSequence);
+    await killGroup(child);
+
+    // Removing the opt-in after first start must resume the original version and Run.
+    launch(17, 'v2-resumed.log', {...env, XIESHU_DELIVERY_ENGINE: ''});
+    const resumed = await until('same v2 Run resumed without the opt-in', () => cliBinding('v2-resumed.log', row => row.engineVersion === 'v2'));
+    assert.equal(resumed.runId, reservation.runId);
+    const runs = await executions(client);
+    assert.deepEqual(runs, [{id: workflowId, runId: reservation.runId, type: 'deliveryCoreV2'}]);
+    const history = await handle.fetchHistory();
+    const activities = history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType?.name ?? []);
+    assert.ok(activities.includes('watchGate') || activities.includes('evaluateGate'));
+    assert.ok(!activities.includes('watchIssueContinuation'));
+    const ledger = await trace();
+    assert.equal(ledger.filter(row => row.action === 'create-pr').length, 1);
+    assert.equal(ledger.filter(row => row.action === 'review-tree').length, recoveryTrial === 'stale-head' ? 2 : 1);
+    assert.equal(ledger.filter(row => row.action === 'review-start').length, 1);
+    const report = {status: 'passed', controllerCommit: revision, engineVersion: 'v2', runId: reservation.runId,
+      pr: 37, sha, reviewRecovery: recoveryTrial || 'reservation-busy', transitionCount: published.publishedSequence,
+      communicationApi: env.XIESHU_COMMUNICATION_API};
+    await Promise.all([json('report.json', report), json('delivery-history.json', history), json('transport.json', ledger)]);
+    console.log(JSON.stringify(report));
+  } finally { store.close(); }
+}
+
 async function trial() {
   const checkout = path.join(root, 'base');
   const bin = path.join(root, 'bin');
@@ -433,7 +551,8 @@ async function trial() {
   const profile = path.join(root, 'project.json');
   const delegationTrial = process.env.XIESHU_ISSUE_DELEGATION_TRIAL === '1';
   const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
-  const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
+  const v2Trial = process.env.XIESHU_ISSUE_CORE_V2_TRIAL === '1';
+  const reviewTrial = v2Trial || ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
   const managed = Boolean(pathTrial || evidenceFixture) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
@@ -469,8 +588,10 @@ async function trial() {
     XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
     XIESHU_COMMUNICATION_API: 'http://127.0.0.1:4330',
     XIESHU_PROJECT_STATE: registry,
-    ...(evidenceFixture && {XIESHU_MANUAL_CONTINUATION: '1', XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1'}) };
-  const launch = (issue, log) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile], { cwd: control, env }, log);
+    ...((evidenceFixture || v2Trial) && {XIESHU_MANUAL_CONTINUATION: '1', XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1'}),
+    ...(v2Trial && {XIESHU_ISSUE_REVIEW_TRIAL: '1', XIESHU_DELIVERY_ENGINE: 'v2', PILOT_WORKFLOW_ID: issueTaskId(repository, 17)}) };
+  const launch = (issue, log, workerEnv = env) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile],
+    { cwd: control, env: workerEnv }, log);
   async function project(log, ...args) {
     const process = start('npm', ['run', '--silent', 'project', '--', ...args], {cwd: control, env}, log);
     const result = await process.done;
@@ -481,6 +602,7 @@ async function trial() {
 
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
+  if (v2Trial) return checkVersionedDelivery({client, launch, registry, revision, env});
   if (pathTrial) return runPathTrial({pathTrial, launch, project, client, initialHead, revision, registry, profileValue, address, checkout});
   if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry, address});
   if (evidenceFixture) return evidenceFixture.runIssueEvidenceTrial({mode: evidenceMode, output, root, repository, initialHead,

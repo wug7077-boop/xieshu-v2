@@ -1,0 +1,417 @@
+import { createHash } from 'node:crypto';
+import { mkdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { Context } from '@temporalio/activity';
+import { bindDeliveryWriter, checkFeedbackWriter } from '../agents/delivery-writer-binding.mjs';
+import { command } from '../agents/native-orca.mjs';
+import { readCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
+import { evaluateReviewFeedback, parseGateManifest } from '../domain/delivery-core.mjs';
+import { taskApprovalFile } from '../domain/issue-task.mjs';
+import { api } from '../github/api.mjs';
+import { githubActivitiesFor } from '../github/activities.mjs';
+import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
+import { deliveryCoreActivities } from './delivery-core-activities.mjs';
+import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { advanceDeliveryCandidateReview, reconcileDeliveryCandidateReview } from './issue-delegation.mjs';
+import { issueReviewStatus, independentReviewer } from './issue-review.mjs';
+import { collectIssueWorkerMail, sameReportAssignment } from './issue-worker-mail.mjs';
+import { openProjectStore } from './project-store.mjs';
+
+const SHA = /^[a-f0-9]{40}$/;
+const digest = payload => createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+const pin = (timing, id, kind) => ({timing, id, kind, implementationVersion: 'v1', paramsDigest: digest([id, 'v1'])});
+// Keep implementation pins registered as long as any Run can still resume on them.
+const firstManifest = parseGateManifest([
+  pin('pre-publish', 'candidate-base', 'readonly'),
+  pin('pre-publish', 'review-dispatch', 'side-effect'),
+  pin('pre-publish', 'candidate-review', 'readonly'),
+  pin('pre-publish', 'push-initial-candidate', 'side-effect'),
+  pin('pre-publish', 'publish-candidate', 'side-effect'),
+  pin('candidate', 'publication-readback', 'readonly'),
+  pin('candidate', 'candidate-verification', 'readonly'),
+  pin('pre-merge', 'merge-review', 'readonly'),
+  pin('pre-merge', 'verification-rerun', 'side-effect'),
+  pin('pre-merge', 'verified-rerun', 'readonly'),
+  pin('pre-merge', 'merge-candidate', 'side-effect'),
+  pin('feedback', 'author-feedback', 'side-effect'),
+]);
+
+// The v2 rerun observer preserves a transport failure as a separate fact.
+const upgradedRerun = {...firstManifest.entries.find(gate => gate.id === 'verified-rerun'),
+  implementationVersion: 'v2', paramsDigest: digest(['verified-rerun', 'v2'])};
+export const issueDeliveryManifest = parseGateManifest(firstManifest.entries.map(gate =>
+  gate.id === upgradedRerun.id ? upgradedRerun : gate));
+const implementationPins = [...firstManifest.entries, upgradedRerun];
+
+const applied = receipt => ({status: 'applied', receipt});
+const pending = () => ({status: 'pending'});
+const rejected = (verdict, reason) => ({status: 'rejected', error: {verdict, reason}});
+
+function readback(receipt, accepts, project = value => value) {
+  if (receipt?.status === 'confirmed' && accepts(receipt)) return applied(project(receipt));
+  if (receipt?.reason?.includes('unavailable')) throw new Error(receipt.reason);
+  return pending();
+}
+
+function effectError(error) {
+  if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite'].includes(error?.constructor?.name)) {
+    return rejected('read-unavailable', error.message);
+  }
+  if (['SensitivePathsBlocked', 'BaseBranchDiverged', 'MergeVerificationChangedBeforeWrite'].includes(error?.type) ||
+      error?.conflictReason === 'base-diverged') return rejected('reject-to-author', error.message);
+  if (error?.conflictReason) return rejected('block-for-human', error.conflictReason);
+  // No certainty about the external write boundary. The executor will read back the same intent.
+  throw error;
+}
+
+export function issueDeliveryCoreActivities({request, project, managed, filename, runId, attachIssueConversation}) {
+  const threadId = request.workflowId;
+  const workflowId = threadId + '-intake';
+  const policyDigest = request.pathPolicyDigest ?? request.profileDigest;
+  const approvalFile = taskApprovalFile(request.stateRoot, threadId);
+  const receiptDir = path.join(path.dirname(approvalFile), 'feedback');
+
+  function checkRun() {
+    const owner = Context.current().info.workflowExecution;
+    if (owner.workflowId !== workflowId || owner.runId !== runId) throw new Error('交付适配器与原登记 Run 不符');
+  }
+  function withStore(action, options) {
+    const store = openProjectStore(filename, options);
+    try { return action(store); }
+    finally { store.close(); }
+  }
+  async function withAsyncStore(action) {
+    const store = openProjectStore(filename);
+    try { return await action(store); }
+    finally { store.close(); }
+  }
+  function taskPath(task) {
+    const {input, receipt} = task;
+    if (input.workflowId !== threadId || input.repository !== project.repository || input.issue !== request.issue ||
+        input.profileDigest !== request.profileDigest || input.pathPolicyDigest !== request.pathPolicyDigest ||
+        input.branch !== receipt.result.worktree.branch.slice('refs/heads/'.length) ||
+        input.workspaceIdentity !== receipt.result.worktree.identity.key || input.sessionId !== receipt.result.launch.outcome.sessionId) {
+      throw new Error('交付工作树与原工单绑定不符');
+    }
+    return receipt.result.worktree.path;
+  }
+  function registration(task) {
+    return {intake: request, binding: task.input, runId, enableHooks: task.plan.enableGitHooks === true,
+      orcaCallerSessionId: process.env.ORCA_AGENT_SESSION_ID};
+  }
+  async function currentBase() {
+    const {commit} = await api(project.repository, 'branches/' + encodeURIComponent(project.baseBranch));
+    if (!SHA.test(commit?.sha ?? '')) throw new Error('无法确认目标分支 SHA');
+    return commit.sha;
+  }
+  async function assertMayWrite(context) {
+    const authorization = () => withStore(store => {
+      const row = store.operation(project.repository, workflowId);
+      const registered = store.get(project.repository);
+      if (!registered || row?.onboardPlan !== registered.onboardPlan ||
+          row?.engineVersion !== 'v2' || row.runId !== runId || row.state !== 'reserved') {
+        return rejected('block-for-human', 'delivery-authorization-unavailable');
+      }
+      if (registered.state === 'paused') return rejected('read-unavailable', 'delivery-project-paused');
+      return registered.state === 'active' ? null : rejected('block-for-human', 'delivery-authorization-unavailable');
+    }, {readOnly: true});
+    const held = authorization();
+    if (held) return held;
+    if (await currentBase() !== context.target.baseSha) return rejected('block-for-human', 'delivery-base-changed');
+    const tree = taskPath(context.task);
+    await bindDeliveryWriter(tree, context.task.input, context.task.receipt);
+    if ((await command('git', ['rev-parse', 'HEAD'], tree)).trim() !== context.target.sha) {
+      return rejected('block-for-human', 'delivery-head-changed');
+    }
+    return authorization();
+  }
+  function githubFor(context) {
+    const {task, target} = context;
+    const {input} = task;
+    return githubActivitiesFor(() => ({project, managed, approvalFile, pathPolicy: managed.pathPolicy,
+      workflowId: threadId, workspaceIdentity: input.workspaceIdentity, branch: input.branch, sessionId: input.sessionId,
+      candidateSha: target.sha, worktreePath: taskPath(task), allowMovedLocalHead: true}));
+  }
+
+  async function reviewFeedback(context, operationId) {
+    const {target} = context;
+    const store = openProjectStore(filename, {readOnly: true});
+    try {
+      const thread = store.communicationThread(threadId);
+      const records = store.issueDelegations(threadId);
+      if (!isIssueReviewEnabled(store, target.repository)) return {verdict: 'block-for-human', reason: 'review-disabled'};
+      const record = records.find(record => record.operationId === operationId &&
+        record.owner.runId === runId && record.owner.mainSessionId === thread?.sessionId);
+      if (!record?.assignee || record.scope.baseSha !== target.sha || record.scope.review?.diffBaseSha !== target.baseSha ||
+          !independentReviewer(records, record, record.assignee.sessionId)) return {verdict: 'wait', reason: 'review-target-changed'};
+      let review = issueReviewStatus(store, records, record, target.sha);
+      let conclusion = review.status === 'completed' ? record.reviewReceipt.conclusion : undefined;
+      if (review.status !== 'completed') {
+        // A 4330 outage must not hide a valid report in the original Orca Run inbox.
+        const receipt = await collectIssueWorkerMail(store, thread, {}, (_assignment, observed) => {
+          conclusion ??= observed;
+          return {duplicate: false};
+        }, {operationId});
+        if (!conclusion && (receipt.unavailable || receipt.incomplete)) return {verdict: 'read-unavailable', reason: 'review-mail-unavailable'};
+        if (conclusion) {
+          const latestThread = store.communicationThread(threadId);
+          const latestRecords = store.issueDelegations(threadId);
+          if (latestThread?.sessionId !== thread.sessionId ||
+              !latestRecords.some(latest => latest.status !== 'withdrawn' && sameReportAssignment(latest, record)) ||
+              !independentReviewer(latestRecords, record, record.assignee.sessionId)) {
+            return {verdict: 'wait', reason: 'review-target-changed'};
+          }
+          review = {...review, status: 'completed'};
+        }
+      }
+      return {...evaluateReviewFeedback(target, {...review, findings: conclusion?.findings}),
+        ...(conclusion?.findings?.length && {summary: conclusion.findings.map(f => f.path + ':' + f.line + ' ' + f.impact).join('\n')})};
+    } finally { store.close(); }
+  }
+
+  function checkVerdict(context, result) {
+    if (result.status === 'read-unavailable') return {verdict: 'read-unavailable', reason: 'verification-read-unavailable'};
+    if (result.head !== context.target.sha) return {verdict: 'wait', reason: 'verification-target-changed'};
+    if (result.status === 'failed') return {verdict: 'reject-to-author', reason: result.summary ?? 'verification-failed'};
+    if (result.status === 'stale') return {verdict: 'block-for-human', reason: result.summary ?? 'verification-stale'};
+    if (result.status !== 'passed' || result.verification?.baseSha !== context.target.baseSha) {
+      return {verdict: 'wait', reason: result.summary ?? 'verification-pending'};
+    }
+    return {verdict: 'pass', receipt: result.verification};
+  }
+
+  function repairFor(context) {
+    const previous = context.previousPublication;
+    return previous?.pr && previous.sha !== context.target.sha ? {pr: previous.pr, previousSha: previous.sha} : undefined;
+  }
+
+  const reads = {
+    async 'candidate-base'(context) {
+      const {task, target} = context;
+      if (await currentBase() !== target.baseSha) return {verdict: 'wait', reason: 'base-observation-changed'};
+      try {
+        await command('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', target.baseSha, target.sha], taskPath(task));
+      } catch (error) {
+        if ([1, 128].includes(error.code)) return {verdict: 'reject-to-author', reason: 'candidate-must-sync-base'};
+        throw error;
+      }
+      return withStore(store => isIssueReviewEnabled(store, target.repository) ? {verdict: 'pass'} :
+        {verdict: 'wait', reason: 'review-disabled'}, {readOnly: true});
+    },
+    'candidate-review': context => reviewFeedback(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId),
+    'merge-review': context => reviewFeedback(context, context.review?.operationId),
+    async 'publication-readback'(context) {
+      const {target, task} = context;
+      const receipt = await githubFor(context).confirmCreatedPublication(task.input, target.sha, target.pr);
+      if (receipt.status === 'confirmed' && receipt.pr === target.pr && receipt.head === target.sha &&
+          receipt.remoteHead === target.sha) return {verdict: 'pass'};
+      if (receipt.status === 'conflict') return {verdict: 'block-for-human', reason: receipt.reason};
+      return {verdict: 'read-unavailable', reason: receipt.reason};
+    },
+    async 'candidate-verification'(context) {
+      const {target, task} = context;
+      return checkVerdict(context, await githubFor(context).inspectCandidate(task.input, target.pr, target.sha));
+    },
+    async 'verified-rerun'(context) {
+      const {target, task, verification} = context;
+      return checkVerdict(context, await githubFor(context).inspectVerificationRerun(task.input, target.pr, target.sha, verification,
+        {preserveReadFailure: context.gate.implementationVersion === 'v2'}));
+    },
+  };
+  const effects = {
+    'review-dispatch': {
+      async dispatch(key, context) {
+        const result = await withAsyncStore(store => advanceDeliveryCandidateReview(store, registration(context.task),
+          {sha: context.target.sha, reportId: context.target.reportId, diffBaseSha: context.target.baseSha},
+          {operationKey: key, async beforeReviewLaunch() {
+            let hold;
+            try { hold = await assertMayWrite(context); }
+            catch (error) { hold = rejected('read-unavailable', error.message); }
+            if (hold) throw Object.assign(new Error(hold.error.reason), {
+              reviewGateRefusal: {status: hold.error.verdict, reason: hold.error.reason},
+            });
+          }}));
+        if (result.status === 'assigned') return applied({operationId: result.operationId});
+        if (result.status === 'read-unavailable') return rejected('read-unavailable', result.reason ?? 'review-read-unavailable');
+        if (result.status === 'block-for-human') return rejected(result.status, result.reason);
+        if (result.status === 'review-disabled') return rejected('read-unavailable', result.status);
+        if (result.status === 'candidate-changed') return rejected('block-for-human', result.status);
+        return pending();
+      },
+      async reconcile(key, context) {
+        const receipt = await withAsyncStore(store => reconcileDeliveryCandidateReview(store, registration(context.task), key));
+        if (receipt?.status === 'unsent') return {status: 'unsent', reason: 'review-substage-unsent'};
+        return receipt ? applied(receipt) : pending();
+      },
+    },
+    'push-initial-candidate': {
+      async dispatch(_key, context) {
+        const {task, target} = context;
+        if (target.pr) return applied({head: target.sha, observedPr: target.pr});
+        const receipt = await githubFor(context).pushInitialCandidate(task.input, target.sha);
+        return receipt.head === target.sha ? applied(receipt) : pending();
+      },
+      async reconcile(_key, context) {
+        const {task, target} = context;
+        if (target.pr) return applied({head: target.sha, observedPr: target.pr});
+        const receipt = await githubFor(context).reconcileInitialPush(task.input, target.sha);
+        return readback(receipt, observed => observed.remoteHead === target.sha, () => ({head: target.sha}));
+      },
+    },
+    'publish-candidate': {
+      async dispatch(key, context) {
+        const {task, target, previousPublication} = context;
+        if (previousPublication?.sha === target.sha && target.pr) return this.reconcile(key, context);
+        const github = githubFor(context);
+        const initial = !context.previousPublication && !target.pr;
+        const prepared = context.stageOutcomes['push-initial-candidate']?.receipt;
+        const receipt = await github.publishCandidate(task.input, target.sha, repairFor(context),
+          initial ? {...prepared, recordCreatedPr: true} : undefined);
+        if (receipt.status === 'created') {
+          // Persist the exact PR from the create reply even if the follow-up read is temporarily unavailable.
+          return applied({pr: receipt.pr, head: target.sha, needsReadback: true});
+        }
+        return receipt.head === target.sha && Number.isSafeInteger(receipt.pr) && receipt.pr > 0 &&
+          (target.pr === null || target.pr === receipt.pr) ? applied(receipt) : pending();
+      },
+      async reconcile(_key, context) {
+        const {task, target} = context;
+        const github = githubFor(context);
+        const repair = repairFor(context);
+        const receipt = await (repair ? github.reconcilePublication(task.input, target.sha, repair) :
+          target.pr ? github.confirmCreatedPublication(task.input, target.sha, target.pr) :
+            github.reconcileInitialPublication(task.input, target.sha));
+        return readback(receipt, observed => observed.head === target.sha && observed.remoteHead === target.sha &&
+          observed.pr > 0 && (target.pr === null || observed.pr === target.pr), ({pr, head}) => ({pr, head}));
+      },
+    },
+    'verification-rerun': {
+      async dispatch(_key, context) {
+        const {task, target, verification, approval} = context;
+        if (!verification || verification.baseSha !== target.baseSha) return rejected('block-for-human', 'verification-baseline-mismatch');
+        return applied(await githubFor(context).requestVerificationRerun(task.input, approval, target.pr, target.sha, verification));
+      },
+      async reconcile(_key, context) {
+        const {task, target, verification} = context;
+        const receipt = await githubFor(context).reconcileVerificationRequest(task.input, target.pr, target.sha, verification);
+        return receipt ? applied(receipt) : pending();
+      },
+    },
+    'merge-candidate': {
+      async dispatch(_key, context) {
+        const {task, target, approval, verification} = context;
+        const receipt = await githubFor(context).mergeCandidate({...task.input, approval, verification}, target.pr, target.sha,
+          {beforeWrite: async () => {
+            if ((await reviewFeedback(context, context.review?.operationId)).verdict !== 'pass') {
+              throw Object.assign(new Error('合并前审查证据已变化'), {conflictReason: 'review-changed-before-merge'});
+            }
+          }});
+        return SHA.test(receipt.mergeSha ?? '') ? applied(receipt) : pending();
+      },
+      async reconcile(_key, context) {
+        const {task, target, approval} = context;
+        const receipt = await githubFor(context).reconcileMerge(task.input, approval);
+        return readback(receipt, observed => observed.pr === target.pr && observed.head === target.sha &&
+          SHA.test(observed.mergeSha ?? ''), ({mergeSha}) => ({mergeSha}));
+      },
+    },
+    'author-feedback': {
+      async dispatch(key, context) {
+        const {task} = context;
+        const worktreePath = taskPath(task);
+        const expected = await bindDeliveryWriter(worktreePath, task.input, task.receipt);
+        const result = await sendFeedback(task.input, feedbackFor(key, context), {worktreePath, receiptDir,
+          checkWriter: () => checkFeedbackWriter(worktreePath, task.input, expected)});
+        return result.status === 'confirmed' ? applied(result) : pending();
+      },
+      async reconcile(key, context) {
+        const {task} = context;
+        const result = await reconcileFeedback(task.input, feedbackFor(key, context), {worktreePath: taskPath(task), receiptDir});
+        return result.status === 'confirmed' ? applied(result) : pending();
+      },
+    },
+  };
+
+  function feedbackFor(key, {target, feedback, task, round}) {
+    const reason = feedback?.reason;
+    return {key, sha: target.sha, pr: target.pr, checkUrl: null, summary: feedback?.summary ?? reason ?? '候选门禁拒绝',
+      ...(reason === 'candidate-must-sync-base' && {baseDrift: {sha: target.sha, baseSha: task.input.baseSha,
+        remoteBaseSha: target.baseSha, baseBranch: project.baseBranch, round}})};
+  }
+
+  const providers = implementationPins.map(gate => {
+    const {id, kind} = gate;
+    if (kind === 'side-effect') return {...gate, provider: id,
+      async dispatch(key, context) {
+        let hold;
+        try { hold = await assertMayWrite(context); }
+        catch (error) { return rejected('read-unavailable', error.message); }
+        if (hold) return hold;
+        try { return await effects[id].dispatch(key, context); }
+        catch (error) { return effectError(error); }
+      },
+      reconcile: (key, context) => effects[id].reconcile(key, context),
+    };
+    async function evaluate(context) {
+      const result = await reads[id](context);
+      const {repository, pr, branch, sha, baseSha, policyDigest} = context.target;
+      return {...result, repository, pr, branch, sha, baseSha, policyDigest,
+        evidenceId: digest([repository, pr, branch, sha, baseSha, policyDigest, id, result]), expiresAt: Date.now() + 60_000};
+    }
+    async function watch(context) {
+      const read = async () => {
+        const {expiresAt, ...observed} = await evaluate(context);
+        return observed;
+      };
+      const {expiresAt, ...prior} = context.prior;
+      await watchForChange(read, prior, {intervalMs: CHECK_INTERVAL_MS});
+      return evaluate(context);
+    }
+    return {...gate, evaluate, watch};
+  });
+
+  return {
+    ...deliveryCoreActivities({filename, workflowId, threadId, repository: request.repository, runId,
+      manifest: request.gateManifest, providers}),
+    async bindDeliveryCore(task) {
+      checkRun();
+      const tree = taskPath(task);
+      await bindDeliveryWriter(tree, task.input, task.receipt);
+      await mkdir(path.dirname(approvalFile), {recursive: true, mode: 0o700});
+      const relative = path.relative(await realpath(tree), await realpath(path.dirname(approvalFile)));
+      if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+        throw new Error('状态和人工决定目录必须位于候选工作区之外');
+      }
+      await attachIssueConversation({workflowId: threadId, sessionId: task.input.sessionId});
+      return withStore(store => store.transaction(() => {
+        const thread = store.communicationThread(threadId);
+        const reservation = store.operation(request.repository, workflowId);
+        if (!thread || thread.repository !== request.repository.toLowerCase() || thread.issue !== request.issue ||
+            reservation?.engineVersion !== 'v2' || reservation.runId !== runId ||
+            (thread.continuation && (thread.continuation.intakeRunId !== runId || thread.continuation.sessionId !== thread.sessionId))) {
+          throw new Error('续办会话不属于原 v2 工单 Run');
+        }
+        if (!thread.continuation) {
+          store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: thread.sessionId,
+            ...(thread.sessionId === task.input.sessionId && {workspaceIdentity: task.input.workspaceIdentity})}});
+        }
+        return {sessionId: thread.sessionId};
+      }));
+    },
+    async watchDeliveryTarget(task, prior) {
+      checkRun();
+      const tree = taskPath(task);
+      let latest;
+      await watchForChange(async () => {
+        const candidate = await readCandidate(task.input, task.input.baseSha, tree);
+        if (!candidate && !prior) return null;
+        const sha = candidate?.sha ?? (await command('git', ['rev-parse', 'HEAD'], tree)).trim();
+        const reportId = candidate?.reportId ?? (sha === prior?.sha ? prior.reportId : undefined);
+        latest = {repository: request.repository, pr: prior?.pr ?? null, branch: task.input.branch,
+          sha, reportId, baseSha: await currentBase(), policyDigest};
+        return latest;
+      }, prior, {intervalMs: CANDIDATE_INTERVAL_MS});
+      return latest ?? null;
+    },
+  };
+}

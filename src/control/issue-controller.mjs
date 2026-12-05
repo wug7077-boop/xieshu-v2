@@ -12,7 +12,7 @@ import { openProjectStore } from './project-store.mjs';
 
 const forwardedSettings = [
   'PATH', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'ORCA_CLI_COMMAND',
-  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
+  'XIESHU_ORCA_AGENT', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_DELIVERY_ENGINE', 'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
 ];
 const running = new Set(['active', 'activating', 'reloading']);
 const digest = data => createHash('sha256').update(data).digest('hex');

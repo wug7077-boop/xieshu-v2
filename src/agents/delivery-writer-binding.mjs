@@ -30,7 +30,7 @@ export async function bindDeliveryWriter(worktreePath, input, receipt) {
 }
 
 /** Each send must still be authorized by the owner captured at worker start. */
-export async function checkFeedbackWriter(worktreePath, input) {
+export async function checkFeedbackWriter(worktreePath, input, expected) {
   const saved = process.env.XIESHU_WRITER_BINDING;
-  await currentBinding(worktreePath, input, saved === undefined ? undefined : JSON.parse(saved));
+  await currentBinding(worktreePath, input, expected ?? (saved === undefined ? undefined : JSON.parse(saved)));
 }

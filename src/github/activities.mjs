@@ -167,9 +167,9 @@ function boundDelivery(input, sha) {
   check(typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0, '缺少工作区身份');
   check(local ? input.sessionId === local.sessionId : (!input.sessionId || input.sessionId === process.env.PILOT_SESSION_ID), '会话绑定不符');
   if (local) check(sha === local.candidateSha || sha === local.repairSha, '交付候选必须匹配原切片、返修或整合 SHA');
-  const pathPolicy = local ? undefined : JSON.parse(process.env.XIESHU_MANAGED_PROJECT ?? 'null')?.pathPolicy;
+  const pathPolicy = local ? local.pathPolicy : JSON.parse(process.env.XIESHU_MANAGED_PROJECT ?? 'null')?.pathPolicy;
   if (input.pathPolicyDigest !== undefined || input.pathMode !== undefined || pathPolicy !== undefined) {
-    check(!local && !input.sliceDelivery && Number.isSafeInteger(input.issue) && input.issue > 0 &&
+    check(!input.sliceDelivery && Number.isSafeInteger(input.issue) && input.issue > 0 &&
       issueTaskId(repository, input.issue) === workflowId && branch === 'xieshu/' + workflowId &&
       matchesPathPolicyBinding(pathPolicy, repository, workflowId, input.pathPolicyDigest),
       '普通工单路径门禁与原登记版本不符');
@@ -601,7 +601,7 @@ export async function reconcilePublication(input, sha, repair) {
     if (branchRead.status === 'rejected') throw branchRead.reason;
     if (prRead.status === 'rejected') throw prRead.reason;
     check(head !== sha || remoteHead === sha, '原 PR 和远端分支不一致', 'unexpected-head');
-    check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
+    if (!input[localDelivery]?.allowMovedLocalHead) check(await git('rev-parse', 'HEAD') === sha, '本地工作树候选已经变化');
     if (head !== sha || remoteHead !== sha) {
       return { status: 'pending', pr, head, remoteHead, reason: 'previous-head-visible' };
     }
@@ -713,7 +713,15 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
     expectedAttempt: verification.attempt + 1};
 }
 
-export async function inspectVerificationRerun(input, pr, sha, verification) {
+// Read the exact rerun attempt following a lost POST receipt.
+async function reconcileVerificationRequest(input, pr, sha, verification) {
+  const context = await trustedContext(input, sha);
+  const run = await verifyRunBinding(input, context, pr, sha, verification);
+  if (run.run_attempt !== verification.attempt + 1) return null;
+  return {runId: run.id, previousAttempt: verification.attempt, expectedAttempt: run.run_attempt};
+}
+
+export async function inspectVerificationRerun(input, pr, sha, verification, {preserveReadFailure = false} = {}) {
   const context = await trustedContext(input, sha);
   try {
     const run = await verifyRunBinding(input, context, pr, sha, verification);
@@ -734,7 +742,7 @@ export async function inspectVerificationRerun(input, pr, sha, verification) {
   } catch (error) {
     if (error?.conflictReason) return {status: 'stale', head: sha,
       summary: 'PR、候选或目标基线已变化，请更新分支后重新验证。'};
-    return {status: 'pending', head: sha};
+    return {status: preserveReadFailure ? 'read-unavailable' : 'pending', head: sha};
   }
 }
 
@@ -886,7 +894,7 @@ export async function verifyLocalRepair(input, binding, sha, previousSha) {
 export function githubActivitiesFor(resolve) {
   const activities = {pushInitialCandidate, reconcileInitialPush, publishCandidate, confirmCreatedPublication,
     reconcileInitialPublication, reconcilePublication, inspectCandidate, requestVerificationRerun,
-    inspectVerificationRerun, mergeCandidate, reconcileMerge};
+    inspectVerificationRerun, reconcileVerificationRequest, mergeCandidate, reconcileMerge};
   return Object.fromEntries(Object.entries(activities).map(([name, activity]) => [
     name, async (input, ...args) => activity({...input, [localDelivery]: await resolve(input)}, ...args),
   ]));
