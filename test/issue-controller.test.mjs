@@ -44,7 +44,7 @@ console.log(${JSON.stringify(profile)});
   execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git']);
   const env = {
     ...process.env, PATH: launcher + path.delimiter + process.env.PATH,
-    XDG_CONFIG_HOME: config, XIESHU_PROJECT_STATE: projectState, TEMPORAL_ADDRESS: address,
+    HOME: root, XDG_CONFIG_HOME: config, XIESHU_PROJECT_STATE: projectState, TEMPORAL_ADDRESS: address,
     XIESHU_MANUAL_CONTINUATION: '1', GH_TOKEN: 'fixture-token-that-must-not-be-persisted',
   };
   delete env.XIESHU_STATE_DIR;
@@ -321,6 +321,24 @@ test('a detached controller installs its issue-scoped credential and only forwar
   assert.equal(f.run(args).status, 0);
   assert.deepEqual(JSON.parse(readFileSync(file)), credential);
   assert.equal(readFileSync(f.unit, 'utf8'), spec);
+});
+
+test('#309 a manual-continuation controller provisions and restores its discovery credential', linux, t => {
+  const f = fixture(t);
+  const directory = path.join(f.root, 'manual "100%"');
+  const api = 'http://127.0.0.1:4331';
+  const settings = {XIESHU_COMMUNICATION_HOME: directory, XIESHU_COMMUNICATION_API: api};
+  const first = f.run(settings);
+  assert.equal(first.status, 0, first.stderr);
+  const unit = readFileSync(f.unit, 'utf8');
+  assert.match(unit, /XIESHU_MANUAL_CONTINUATION=1/);
+  const file = path.join(directory, 'controllers', workflowId, 'controller.json');
+  assert.equal(JSON.parse(readFileSync(file)).api, api);
+  rmSync(file);
+  const relaunched = f.run();
+  assert.equal(relaunched.status, 0, relaunched.stderr);
+  assert.equal(JSON.parse(readFileSync(file)).api, api);
+  assert.equal(readFileSync(f.unit, 'utf8'), unit);
 });
 
 test('upgrading an existing controller adopts a custom credential home on active and inactive units', linux, t => {

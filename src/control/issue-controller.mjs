@@ -78,6 +78,12 @@ async function ownedFile(filename, owner) {
   }
 }
 
+function readUnitSetting(contents, key) {
+  const prefix = 'Environment="' + key + '=';
+  const line = contents?.split('\n').find(line => line.startsWith(prefix));
+  return line && JSON.parse('"' + line.slice(prefix.length)).replaceAll('%%', '%');
+}
+
 function withUnitSetting(contents, owner, key, value) {
   const lines = contents.slice(contents.indexOf('\n') + 1).split('\n');
   const current = lines.findIndex(line => line.startsWith('Environment="' + key + '='));
@@ -153,14 +159,16 @@ export async function startIssueController({repository, issue, root, profile, re
   const observed = await observe();
   let state = observed.state;
   const autoRestart = state === 'activating' && observed.subState === 'auto-restart';
-  if (env.XIESHU_MANUAL_CONTINUATION !== '1') {
-    const store = openProjectStore(registry);
-    try {
-      grantAccess(store, {role: 'controller', repository: repository.toLowerCase(), threadId: workflowId, issue,
-        api: normalizeCommunicationApi(env.XIESHU_COMMUNICATION_API ?? DEFAULT_COMMUNICATION_API), env});
-    } finally { store.close(); }
-  }
   const existing = await ownedFile(filename, owner);
+  const credentialEnv = {...env,
+    XIESHU_COMMUNICATION_HOME: env.XIESHU_COMMUNICATION_HOME ?? readUnitSetting(existing, 'XIESHU_COMMUNICATION_HOME')};
+  const credentialApi = (existing ? readUnitSetting(existing, 'XIESHU_COMMUNICATION_API') : env.XIESHU_COMMUNICATION_API)
+    ?? DEFAULT_COMMUNICATION_API;
+  const store = openProjectStore(registry);
+  try {
+    grantAccess(store, {role: 'controller', repository: repository.toLowerCase(), threadId: workflowId, issue,
+      api: normalizeCommunicationApi(credentialApi), env: credentialEnv});
+  } finally { store.close(); }
   if (existing) {
     let updated = existing;
     if (env.XIESHU_COMMUNICATION_HOME !== undefined) {

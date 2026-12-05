@@ -304,7 +304,7 @@ JSON
 
 使用 Orca 1.4.290 或更高版本时，后台控制端用事项级 `controller` 凭据读取 4330 的 `GET /v1/service`，并校验 `senderHealth.coordinatorHandle` 对应的专属发件终端仍连接且可写。首次启动控制服务时可设置 `XIESHU_ORCA_COORDINATOR_HANDLE=term_…` 指定另一个在线终端。指定的终端优先，Orca 前台聊天则可沿用当前会话身份。终端派发用 `run-create` 为每条委托创建独立 Run，回执核对和 Worker 收件都沿原 `run:<Run ID>` 办理。
 
-若 v2 派审显示 `read-unavailable`，或 v1 派审及手动委托显示 `pending-reconciliation` 并提示协调终端不可用，先通过 `xieshu doctor` 核对 4330 的发件状态或检查显式指定的终端。终端恢复后，v2 沿原门禁继续，手动委托沿原 `key` 重试。
+受管控制服务即使启用 `XIESHU_MANUAL_CONTINUATION=1`，也会配置用于协调终端发现的事项凭据。若 v2 派审显示 `read-unavailable`，或 v1 派审及手动委托显示 `pending-reconciliation` 并提示协调终端不可用，先通过 `xieshu doctor` 核对 4330 的发件状态或检查显式指定的终端。终端恢复后，v2 沿原门禁继续，手动委托沿原 `key` 重试。派工仍处于预留时，可在替代终端上固定新 Run。派工回执不明时沿原 Run 核对。
 
 ### 派工查重的上游核对
 

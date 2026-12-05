@@ -102,6 +102,65 @@ async function fixture(t) {
   };
 }
 
+test('#309 blocked report collection clears sender health until the unified probe finishes', async t => {
+  const f = await fixture(t);
+  let handle = 'term_original';
+  let collection;
+  let checked;
+  let probes = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    collectWakeReports() { checked?.resolve(); return collection?.promise; },
+    transport: {
+      async senderAvailable() { assert.fail('use the unified terminal probe'); },
+      async senderTerminalHandle() { probes++; return handle; },
+    },
+  });
+  assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+  await gateway.poll();
+  assert.equal(gateway.health().coordinatorHandle, 'term_original');
+  collection = Promise.withResolvers();
+  checked = Promise.withResolvers();
+  const poll = gateway.poll();
+  await checked.promise;
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  handle = null;
+  collection.resolve();
+  await poll;
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  handle = 'term_replacement';
+  await gateway.poll();
+  assert.equal(gateway.health().state, 'ready');
+  assert.equal(gateway.health().coordinatorHandle, handle);
+  assert.equal(probes, 3);
+});
+
+test('#309 a mid-cycle terminal loss clears health and defers delivery until recovery', async t => {
+  const f = await fixture(t);
+  f.service.message(f.threadId, {operationKey: 'terminal-loss', text: '需要关注'}, user);
+  let handle = 'term_original';
+  let disconnect = true;
+  const sends = [];
+  const gateway = wakeGateway(f.store, f.file, {
+    refreshMergedDelivery() { if (disconnect) handle = null; },
+    transport: {
+      async senderTerminalHandle() { return handle; },
+      async locate() { return {state: 'idle', workspaceIdentity}; },
+      async send() { sends.push(handle); return {messageId: 'msg_recovered'}; },
+    },
+  });
+  await gateway.poll();
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  assert.deepEqual(sends, []);
+  disconnect = false;
+  handle = 'term_replacement';
+  await gateway.poll();
+  assert.equal(gateway.health().coordinatorHandle, handle);
+  assert.deepEqual(sends, [handle]);
+});
+
 test('a finalized workbench message wakes the bound idle session before intake and replays without a duplicate', async t => {
   const f = await fixture(t);
   const input = {operationKey: 'first-note', text: '用户正文不得进入唤醒指令'};

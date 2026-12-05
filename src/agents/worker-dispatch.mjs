@@ -68,6 +68,27 @@ export async function createOrcaRun(coordinator, objective, cwd, run = command) 
   return runId;
 }
 
+export async function recoverOrcaRun(coordinator, objective, cwd, run = command) {
+  let cursor, match;
+  const cursors = new Set();
+  do {
+    const args = ['orchestration', 'run-list', '--full', '--limit', '100'];
+    if (cursor) args.push('--cursor', cursor);
+    const {result} = await orca(run, args, cwd);
+    assert(Array.isArray(result.runs), 'Orca Run 清单不可核对');
+    for (const entry of result.runs) {
+      if (entry.objective !== objective || entry.coordinator_handle !== coordinator) continue;
+      assert(typeof entry.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(entry.id) &&
+        (!match || match === entry.id), '原委托的 Orca Run 无法唯一确认');
+      match = entry.id;
+    }
+    cursor = result.nextCursor;
+    assert((!cursor && !result.truncated) || (typeof cursor === 'string' && cursor && !cursors.has(cursor)), 'Orca Run 清单不完整');
+    cursors.add(cursor);
+  } while (cursor);
+  return match;
+}
+
 /** Start exactly one Orca worker using the frozen brief from the intent. */
 export async function startOrcaWorker(intent, run = command) {
   validateIntent(intent);

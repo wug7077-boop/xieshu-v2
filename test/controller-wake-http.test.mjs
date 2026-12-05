@@ -31,8 +31,8 @@ test('controller token requires issue and original Run, has only gateway operati
   let clock = Date.now();
   const gateway = wakeGateway(db, 'private-registry', {recordWakeOverdue: service.recordWakeOverdue, now: () => clock,
     transport: {
-      senderAvailable: async () => state !== 'sender-unavailable',
-      senderTerminalHandle: async () => terminal,
+      senderAvailable: async () => assert.fail('use the verified handle probe'),
+      senderTerminalHandle: async () => state === 'sender-unavailable' ? null : terminal,
       locate: async () => ({state: {'session-unavailable':'unavailable','session-busy':'busy', ready:'idle'}[state],
         workspaceIdentity: 'original-workspace'}),
       send: async (session, mail) => { calls.push([session, mail]); return {messageId: 'msg_' + calls.length}; },
