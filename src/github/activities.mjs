@@ -683,15 +683,22 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
     approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
   const approvalEvidence = await persistedMergeApproval(input, approval);
   check(approvalEvidence === 'confirmed', '原始用户决定未确认');
-  const initialRun = await verifyRunBinding(input, context, pr, sha, verification);
-  check(initialRun.run_attempt === verification.attempt, '验证运行尝试已变化，禁止重复重测');
-  const baseline = await readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
-    workflow: context.project.workflow, jobName: context.project.job, pr, sha},
-  {head: sha, checkUrl: initialRun.html_url}, api,
-  {requireVerification: true, runId: verification.runId, expectedAttempt: verification.attempt, requireLatestRun: true,
-    frozenBaseSha: verification.baseSha});
-  check(baseline.status === 'passed' && baseline.verification?.baseSha === verification.baseSha &&
-    baseline.verification?.testedSha === verification.testedSha, '初次验证凭据已失效，不能请求重测');
+  try {
+    const initialRun = await verifyRunBinding(input, context, pr, sha, verification);
+    check(initialRun.run_attempt === verification.attempt, '验证运行尝试已变化，禁止重复重测');
+    const baseline = await readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
+      workflow: context.project.workflow, jobName: context.project.job, pr, sha},
+    {head: sha, checkUrl: initialRun.html_url}, api,
+    {requireVerification: true, runId: verification.runId, expectedAttempt: verification.attempt, requireLatestRun: true,
+      frozenBaseSha: verification.baseSha});
+    check(baseline.status === 'passed' && baseline.verification?.baseSha === verification.baseSha &&
+      baseline.verification?.testedSha === verification.testedSha, '初次验证凭据已失效，不能请求重测');
+  } catch (error) {
+    if (error?.conflictReason) throw error;
+    // This failure happened before any POST. Keep it out of next-attempt readback.
+    throw ApplicationFailure.create({message: 'GitHub 重测前置读取暂不可用，尚未发送重测请求',
+      type: 'VerificationRerunReadUnavailable', nonRetryable: true, cause: error});
+  }
   try {
     await run('gh', ['api', '--hostname', 'github.com',
       `repos/${context.repository}/actions/runs/${verification.runId}/rerun`, '--method', 'POST']);
