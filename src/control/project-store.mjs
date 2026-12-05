@@ -146,6 +146,21 @@ const threadScope = {
   container: "(SELECT json_extract(data,'$.containerId') FROM communication_threads WHERE thread_id=src.thread_id)",
   instance: "(SELECT json_extract(data,'$.instanceId') FROM communication_threads WHERE thread_id=src.thread_id)",
 };
+const legacyAcceptance = (repository, workflow) => `EXISTS (SELECT 1 FROM operations o WHERE o.repository=${repository}
+  AND o.id=${workflow} AND json_extract(o.data,'$.intakeRequest.acceptance')='read-only')`;
+const instanceBusiness = `CASE WHEN ${legacyAcceptance(projectOwner, 'src.legacy_workflow_id')} THEN 'acceptance'
+  ELSE (SELECT business_type FROM containers c WHERE c.project_id=src.project_id AND c.container_id=src.container_id) END`;
+const instanceData = `json_object('projectId',src.project_id,'containerId',src.container_id,'instanceId',src.instance_id,
+  'state',src.state,'generation',src.generation,'externalRef',src.external_ref,'legacyThreadId',src.legacy_thread_id,
+  'businessType',${instanceBusiness})`;
+const instanceWithReport = `json_set(${instanceData},'$.acceptanceReport',src.data->'$.report')`;
+const reportChanged = `(src.data->'$.report') IS NOT (OLD.data->'$.report')`;
+const threadBusiness = `CASE WHEN json_extract(src.data,'$.instanceId') IS NULL
+  AND ${legacyAcceptance('src.repository', "src.thread_id||'-intake'")} THEN 'acceptance'
+  ELSE coalesce((SELECT c.business_type FROM project_identities p JOIN containers c USING(project_id)
+    WHERE p.repository=src.repository AND c.container_id=coalesce(json_extract(src.data,'$.containerId'),
+      (SELECT i.container_id FROM instances i WHERE i.project_id=p.project_id AND i.legacy_thread_id=src.thread_id))),
+    CASE WHEN json_extract(src.data,'$.issue') IS NOT NULL THEN 'single-pr' ELSE 'task' END) END`;
 const streamSources = [
   {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
     project: projectIdentity,
@@ -159,8 +174,11 @@ const streamSources = [
       "'name',src.name,'state',src.state,'generation',src.generation)"},
   {table: 'instances', list: 'instances', kind: 'instance', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id', instance: 'src.instance_id',
-    data: "json_object('projectId',src.project_id,'containerId',src.container_id,'instanceId',src.instance_id," +
-      "'state',src.state,'generation',src.generation,'externalRef',src.external_ref,'legacyThreadId',src.legacy_thread_id)"},
+    data: instanceData, snapshotData: instanceWithReport,
+    updated: {
+      thread: `CASE WHEN ${reportChanged} THEN src.legacy_thread_id END`,
+      data: `CASE WHEN ${reportChanged} THEN ${instanceWithReport} ELSE ${instanceData} END`,
+    }},
   {table: 'resource_bindings', list: 'bindings', kind: 'resource-binding', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id', instance: 'src.instance_id',
     data: "json_object('projectId',src.project_id,'containerId',src.container_id,'instanceId',src.instance_id," +
@@ -171,7 +189,7 @@ const streamSources = [
       "'tombstoneId',src.tombstone_id,'entityKind',src.entity_kind,'status',src.status,'generation',src.generation)"},
   {table: 'communication_threads', list: 'threads', kind: 'thread', repository: 'src.repository',
     thread: 'src.thread_id', project: "json_extract(src.data,'$.projectId')", container: "json_extract(src.data,'$.containerId')",
-    instance: "json_extract(src.data,'$.instanceId')", data: 'src.data', inserted: "'thread.bound'"},
+    instance: "json_extract(src.data,'$.instanceId')", data: `json_set(src.data,'$.businessType',${threadBusiness})`, inserted: "'thread.bound'"},
   {table: 'thread_drive_snapshots', list: 'driveSnapshots', kind: 'thread-drive', repository: threadOwner,
     ...threadScope, data: "json_object('threadId',src.thread_id,'observedAt',src.updated_at," +
       "'revision',json_extract(src.data,'$.revision'),'terminal',json_extract(src.data,'$.terminal'))"},
@@ -181,7 +199,8 @@ const streamSources = [
 
 function streamTriggers(source) {
   return ['INSERT', 'UPDATE', 'DELETE'].map(verb => {
-    const {table, kind, repository, thread, project, container, instance, data} = source;
+    const {table, kind, repository, thread, project, container, instance, data} =
+      verb === 'UPDATE' ? {...source, ...source.updated} : source;
     const type = {INSERT: source.inserted ?? `'${kind}.created'`, UPDATE: `'${kind}.updated'`, DELETE: `'${kind}.deleted'`}[verb];
     const values = [repository, thread, project, container, instance, `'${kind}'`, type, data].map(v => v ?? 'NULL').join(',');
     // A legacy orphan has no authorizable owner. Its repair can subsequently emit a scoped row.
@@ -522,7 +541,7 @@ function identityStore(db, atomic) {
             instances.get(row.projectId, row.containerId, row.instanceId)?.state === 'closed') {
           throw lifecycleConflict('只读会话启动归属或操作键已变化');
         }
-        bindings.put({bindingId, data: {...row.data, operationKey, awaitingReceipt: true}});
+        bindings.put({bindingId, data: {...row.data, operationKey, awaitingReceipt: true, launchAttemptId: randomUUID()}});
       });
     },
     finishReadonlyLaunch(bindingId, receipt) {
@@ -542,7 +561,8 @@ function identityStore(db, atomic) {
         if (latest.state !== 'active') return latest;
         const {ownerPid, operationKey, awaitingReceipt, sessionId, nativeOperationId} = latest.data;
         const unstarted = operationKey && !awaitingReceipt && !nativeOperationId && !sessionId;
-        const detached = sessionId && observed?.sessionId === sessionId && observed.detached === true;
+        const detached = (sessionId || awaitingReceipt) && observed?.detached === true &&
+          JSON.stringify(observed.launch) === JSON.stringify(latest.data);
         if (ownerPid && !ownerIsDead(ownerPid) || !unstarted && !detached) return latest;
         db.prepare('DELETE FROM claims.readonly_workspaces WHERE git_dir_key=? AND binding_id=?').run(key, bindingId);
         return putResourceBinding({bindingId, state: 'released'});
@@ -889,7 +909,7 @@ function changeStore(db, atomic) {
       if (repository) { where.push(source.repository + '=?'); args.push(repository); }
       if (threadId) { where.push(source.thread + '=?'); args.push(threadId); }
       const query = `SELECT ${source.repository} AS repository, ${source.thread ?? 'NULL'} AS threadId,
-        ${source.data} AS data FROM ${source.table} src` + (where.length ? ' WHERE ' + where.join(' AND ') : '') +
+        ${source.snapshotData ?? source.data} AS data FROM ${source.table} src` + (where.length ? ' WHERE ' + where.join(' AND ') : '') +
         (source.table === 'communication_events' ? ' ORDER BY src.thread_id,src.sequence' : '');
       for (const row of db.prepare(query).iterate(...args)) {
         if (row.repository && permits(row.repository, row.threadId)) items.push(JSON.parse(row.data));
@@ -937,10 +957,23 @@ function registryNeedsSchema(db) {
   return requiredSchema.some(key => !existing.has(key));
 }
 
+function staleBusinessTriggers(db) {
+  const statements = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?");
+  return [['instances', "'businessType'"], ['communication_threads', '$.businessType']].flatMap(([table, marker]) =>
+    ['INSERT', 'UPDATE', 'DELETE'].map(verb => `stream_${table}_${verb}`).filter(name => {
+      const trigger = statements.get(name);
+      return trigger && !trigger.sql.includes(marker);
+    }));
+}
+
 function migrateRegistry(db) {
-  if (!registryNeedsSchema(db) && !identityBackfill(db)) return;
+  if (!registryNeedsSchema(db) && !staleBusinessTriggers(db).length && !identityBackfill(db)) return;
   atomicWrite(db, () => {
-    if (registryNeedsSchema(db)) db.exec(registryDDL);
+    const stale = staleBusinessTriggers(db);
+    if (stale.length || registryNeedsSchema(db)) {
+      for (const name of stale) db.exec('DROP TRIGGER ' + name);
+      db.exec(registryDDL);
+    }
     identityBackfill(db, true);
   });
 }

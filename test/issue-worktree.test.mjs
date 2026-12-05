@@ -509,6 +509,72 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
   assert.equal(store.instance(scope.projectId, scope.containerId, scope.instanceId).state, 'tombstone');
 });
 
+test('read-only acceptance rejects Antigravity before creating or launching a workspace', async t => {
+  const previous = process.env.XIESHU_ORCA_AGENT;
+  process.env.XIESHU_ORCA_AGENT = 'antigravity';
+  t.after(() => {
+    if (previous === undefined) delete process.env.XIESHU_ORCA_AGENT;
+    else process.env.XIESHU_ORCA_AGENT = previous;
+  });
+  const f = await claimedTree(t);
+  await assert.rejects(prepareIssueWorktree({...f.plan, role: 'read-only-acceptance'}, {
+    run: f.run, reserveReadonlyLaunch: () => {}, withReadonlyLaunch: callback => callback({}, () => {}),
+  }), /只读验收.*PreToolUse.*antigravity/);
+  assert.deepEqual(f.events, []);
+});
+
+test('terminal cleanup releases an unconfirmed launch only after a complete empty Orca listing', async t => {
+  const {openProjectStore} = await import('../src/control/project-store.mjs');
+  const {withReadonlyLaunch, releaseReadonlyIssueWorkspaces} = await import('../src/control/run-issue-task.mjs');
+  const f = await claimedTree(t);
+  const plan = {...f.plan, role: 'read-only-acceptance'};
+  const filename = path.join(f.source, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put({profile: {repository: plan.repository}, state: 'active'});
+  const scope = {projectId, containerId: 'accept', instanceId: 'cancelled'};
+  store.putContainer({...scope, name: 'accept', businessType: 'accept'});
+  store.putInstance({...scope, legacyWorkflowId: plan.workflowId + '-intake'});
+  const run = (program, args, cwd) => {
+    if (args[0] === 'agent' && args[1] === 'launch') throw new Error('lost native response');
+    return f.run(program, args, cwd);
+  };
+  await assert.rejects(prepareIssueWorktree(plan, {run,
+    reserveReadonlyLaunch: resource => store.reserveReadonlyWorkspace({...scope, bindingId: plan.operationId, ...resource}),
+    withReadonlyLaunch: launch => withReadonlyLaunch(filename, plan.operationId, launch),
+  }), /lost native response/);
+  const readBinding = () => store.resourceBinding(plan.operationId);
+  assert.equal(readBinding().data.awaitingReceipt, true);
+  assert.equal(readBinding().data.sessionId, undefined);
+  const claims = new DatabaseSync(path.join(f.source, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
+  t.after(() => claims.close());
+  const markerCount = () => claims.prepare('SELECT count(*) AS n FROM readonly_workspaces').get().n;
+  async function release(list, beforeResult) {
+    await releaseReadonlyIssueWorkspaces(filename, {...plan, acceptance: 'read-only'}, {
+      sessionDetached: row => readonlySessionDetached(row, (_program, args) => {
+        assert.deepEqual(args.slice(0, 4), ['agent', 'list', '--worktree', 'identity:' + row.resourceKey]);
+        beforeResult?.();
+        return JSON.stringify({ok: true, result: list});
+      }),
+    });
+  }
+  await release({agents: [{orcaSessionId: sessionId}]});
+  await release({agents: [], truncated: true});
+  assert.equal(readBinding().state, 'active');
+  assert.equal(markerCount(), 1);
+  await release({agents: []}, () => {
+    // A new attempt can complete without learning the session ID while readback is in flight.
+    store.beginReadonlyLaunch(plan.operationId);
+    store.markReadonlyLaunchAttempt(plan.operationId, plan.operationId);
+    store.finishReadonlyLaunch(plan.operationId, {});
+  });
+  assert.equal(readBinding().state, 'active');
+  assert.equal(markerCount(), 1);
+  await release({agents: []});
+  assert.equal(readBinding().state, 'released');
+  assert.equal(markerCount(), 0);
+});
+
 test('SIGKILL after committing the original launch intent keeps the guard until the same session is read back', async t => {
   const {openProjectStore} = await import('../src/control/project-store.mjs');
   const {withReadonlyLaunch, releaseReadonlyIssueWorkspaces} = await import('../src/control/run-issue-task.mjs');
@@ -541,7 +607,9 @@ test('SIGKILL after committing the original launch intent keeps the guard until 
   assert.equal(attempt.data.operationKey, plan.operationId);
   assert.equal(attempt.data.awaitingReceipt, true);
   await assert.rejects(prepareIssueWorktree(plan, {...options, recover: true}), /等待原会话回执/);
-  await releaseReadonlyIssueWorkspaces(filename, {...plan, acceptance: 'read-only'});
+  await releaseReadonlyIssueWorkspaces(filename, {...plan, acceptance: 'read-only'}, {
+    sessionDetached: row => readonlySessionDetached(row, () => { throw new Error('Orca is not available'); }),
+  });
   assert.equal(store.resourceBinding(plan.operationId).state, 'active');
   const {result: {worktree}} = JSON.parse(await f.run('orca', ['worktree', 'show'], f.source));
   const agent = {orcaSessionId: sessionId, agent: configuredAgent(), kind: 'chat', worktreeId: worktree.id};

@@ -51,7 +51,6 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
       }
 
       const plan = plans.get(slice.id);
-      const {allowedPaths} = scopeFor(slice);
       // 任务绑定由控制端注入的回调给出，随 claim 首次登记写入；是否绑定由回调决定，这里不读取开关。
       const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId,
         binding: await claimBinding?.(slice)};
@@ -59,7 +58,8 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
         '父工单 https://github.com/' + request.repository + '/issues/' + request.issue + '。',
         '按已确认的切片简报实施，提交以普通引用关联父工单。父工单由操作员整体验收后关闭。',
       ];
-      const prompt = [...issueContext, plan.brief, '允许变更路径：' + allowedPaths.join('、'),
+      // The first brief's bytes are the original writer scope digest, including when admission pins a Floor.
+      const prompt = [...issueContext, plan.brief, '允许变更路径：' + plan.allowedPaths.join('、'),
         ...issueCardBrief(request.issueCard, request.issueAcceptance?.[slice.id]),
         '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
         '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
@@ -102,7 +102,8 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
         if (error.code === 1) return reject('candidate-not-descendant');
         throw error;
       }
-      const changes = await command('git', ['diff', '--no-renames', '--name-only', '-z', slice.baseSha, report.sha], worktreePath);
+      const changes = await command('git', ['diff', '--no-renames', '--name-only', '-z',
+        '--ignore-submodules=none', slice.baseSha, report.sha], worktreePath);
       const paths = nulPaths(changes);
       const {policy, allowedPaths} = scopeFor(slice);
       if (!allowsChangedPaths({...project, allowedPaths}, paths)) {
@@ -110,7 +111,7 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
       }
       if (policy) {
         const history = await command('git', ['--no-replace-objects', 'log', '--full-history', '--no-show-signature',
-          '--no-notes', '--format=', '--diff-merges=combined', '--no-renames', '--name-only', '-z',
+          '--no-notes', '--format=', '--diff-merges=combined', '--no-renames', '--name-only', '-z', '--ignore-submodules=none',
           slice.baseSha + '..' + report.sha, '--'], worktreePath);
         if (evaluateCommitPaths(nulPaths(history), policy).status === 'blocked') return reject('candidate-outside-allowed-paths');
       }

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { communicationService } from '../src/control/communication.mjs';
+import { acceptanceSubject, finishAcceptanceInstance } from '../src/business/acceptance/index.mjs';
 
 const repository = 'acme/demo';
 
@@ -20,6 +22,43 @@ function database(t) {
   });
   return {filename, store, sql};
 }
+
+test('acceptance close emits its report once and leaves earlier SSE frames unchanged', t => {
+  const {filename, store, sql} = database(t);
+  const {projectId} = store.save({profile: {repository, baseBranch: 'main', containers: {acceptance: {}}}, state: 'active'});
+  const subject = acceptanceSubject(repository, projectId, 8);
+  const {containerId, instanceId, threadId} = subject;
+  // Model a registry with an existing 4.2 UPDATE trigger before the controller upgrade.
+  sql.exec(`DROP TRIGGER stream_instances_UPDATE;
+    CREATE TRIGGER stream_instances_UPDATE AFTER UPDATE ON instances BEGIN
+      INSERT INTO change_stream(repository,project_id,container_id,instance_id,entity_kind,event_type,data)
+        VALUES('acme/demo',NEW.project_id,NEW.container_id,NEW.instance_id,'instance','instance.updated',
+          json_object('projectId',NEW.project_id,'containerId',NEW.container_id,'instanceId',NEW.instance_id,'state',NEW.state));
+    END;`);
+  store.putInstance({projectId, containerId, instanceId, legacyThreadId: threadId, externalRef: 'issue:8'});
+  store.putCommunicationThread({...subject, sessionId: '22222222-2222-4222-8222-222222222222', boundAt: new Date().toISOString(), readSequence: 0});
+  const first = communicationService(store).readChanges({repository});
+  assert.ok(first.events.some(event => event.eventType === 'thread.bound'));
+  assert.ok(first.events.some(event => event.eventType === 'instance.created'));
+
+  const upgraded = openProjectStore(filename);
+  t.after(() => upgraded.close());
+  const report = {status: 'read-back', sequence: 5, eventId: 'accepted', operationKey: null};
+  finishAcceptanceInstance(upgraded, subject, report);
+  const service = communicationService(upgraded);
+  const reread = service.readChanges({repository});
+  assert.deepEqual(reread.events.filter(event => event.changeSeq <= first.watermark), first.events);
+  const delta = service.readChanges({repository, afterSeq: first.watermark});
+  assert.deepEqual(delta.events.map(event => [event.eventType, event.data.acceptanceReport]), [['instance.updated', report]]);
+  assert.deepEqual(service.readChanges({repository, threadId, afterSeq: first.watermark}).events, delta.events);
+  upgraded.putInstance({projectId, containerId, instanceId, externalRef: 'issue:8:verified'});
+  const later = service.readChanges({repository, afterSeq: delta.watermark});
+  assert.deepEqual(later.events.map(event => [event.eventType, event.data.acceptanceReport]), [['instance.updated', undefined]]);
+  upgraded.pruneChanges(0);
+  const {snapshot} = service.readChanges({repository});
+  assert.deepEqual(snapshot.instances.find(instance => instance.instanceId === instanceId).acceptanceReport, report);
+  assert.deepEqual(snapshot.threads.find(thread => thread.threadId === threadId).acceptanceReport, report);
+});
 
 test('an aborted short command rolls back the receipt, domain write and change sequence', t => {
   const {store} = database(t);

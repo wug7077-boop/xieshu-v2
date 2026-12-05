@@ -114,7 +114,7 @@ Stop 在原会话内推进未完成项，合法停靠后的跨空闲投递仍由
 
 4328 按用例选定写入通道。流程插件启停与暂停项目接单通过服务端 `@xieshu-v2/daemon-client` 分别请求 4330 的 `POST /v1/flow-plugins/state` 和 `POST /v1/projects/pause`。沟通控制端在 CLI 装配时注入处理器，只受理 `workbench`、`operator` 凭据，仓级操作在写入和重放回执前核对目标仓授权及登记状态，仓库未登记或已退出时返回 403。全局插件启停要求至少有一个未退出的登记仓库，且凭据对所有此类仓库均有仓级授权。状态、变更序列和可选操作键回执在同一短同步事务内提交。同键同载荷返回原结果，载荷冲突返回 409。控制端不可达或超时时，4328 返回带操作键的 503，禁止回退执行 CLI。插件目录、审查设置、注入和项目巡检等保留原命令入口。工作台调用项目 CLI 时按白名单传递运行环境，并限制每次执行为 60 秒。
 
-登记库用 `change_stream.change_seq` 为项目、容器、实例与线程等订阅读模型的变更统一排序。变更记录与源数据在同一事务提交，本地 CLI 与 4330 共享这条序列。4330 的 `GET /v1/events` 从 SQLite 分页轮询，每个 `change` 帧以该条的 `change_seq` 为 SSE ID。客户端可按 `repository`、`threadId` 限定范围，服务按授权过滤每条记录。`Last-Event-ID` 优先于 `afterSeq`，两者均表示已消费的非负整数游标。登记库的 `pruneChanges(keepLast)` 按全库最近的变更条数裁剪，传入零可清空增量历史。裁剪后无法补齐增量时，服务在一个读事务中取得授权快照及其水位，以该水位为 `snapshot` 帧 ID；后续只发送水位之后的变更。轮询间隔和网络发送均在事务外，断连即结束该连接的轮询。
+登记库用 `change_stream.change_seq` 为项目、容器、实例与线程等订阅读模型的变更统一排序。变更记录与源数据在同一事务提交，本地 CLI 与 4330 共享这条序列。4330 的 `GET /v1/events` 从 SQLite 分页轮询，每个 `change` 帧以该条的 `change_seq` 为 SSE ID，并按写入时保存的载荷回放。验收报告随写入报告的 `instance.updated` 帧发送，也可通过当前快照读回。客户端可按 `repository`、`threadId` 限定范围，服务按授权过滤每条记录。`Last-Event-ID` 优先于 `afterSeq`，两者均表示已消费的非负整数游标。登记库的 `pruneChanges(keepLast)` 按全库最近的变更条数裁剪，传入零可清空增量历史。裁剪后无法补齐增量时，服务在一个读事务中取得授权快照及其水位，以该水位为 `snapshot` 帧 ID；后续只发送水位之后的变更。轮询间隔和网络发送均在事务外，断连即结束该连接的轮询。
 
 文档治理页面由独立 DSH 插件提供，经固定项目 CLI 读取计划、确认派发和查询进度。工作台启动器管理治理 Worker，独立执行也可由 `governance-worker` 轮询原队列。页面的装卸和查询均不触发 Worker 启停。文档治理派发用已确认的目录迁移计划登记一个 Workflow。计划标识包含控制仓治理规范的共用段，派工简报和候选复查使用该计划固定的原文。回执丢失时按原分支、操作标记和基线核对独立 Orca 工作树。脚本把无冲突的变更暂存，已执行的补丁可用暂存路径和反向检查回读。Claude 复用工作树写入权与首发简报回执。候选须从原会话回报，完整 SHA 与工作树 HEAD 一致，工作树干净且只含受支持文件类型的改动，治理复查没有待处理项。迁移计划之外的文档改动不再拦截候选，路径和差异随本地候选记录，供维护者在派发进度中审阅。该 Workflow 在本地候选核对后结束。
 
@@ -170,8 +170,8 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 | 工作树 | 身份与权限 |
 |---|---|
-| 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer。切片和治理有固定 Floor 时总会写入原 `writer_bindings`，共享钩子继续核对；候选读取按固定 Floor 检查实际改动及候选提交历史。治理脚本的暂存路径也受该限制。 |
-| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。Git Hook 拒绝提交和推送，PreTool 拒绝编辑及 `git diff/log/show --output` 等写入，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键；回执待核对时沿原工作树、原启动简报或 Orca 的重试键接回。结案或取消后，仅在确认原会话已分离时释放两端登记。 |
+| 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer。切片和治理将固定 Floor 写入 `writer_bindings` 供共享钩子核对，并按它检查候选实际改动和提交历史，其中包含 Git 配置可能隐藏的子模块路径。切片沿用登记时的简报以匹配原写权操作摘要。治理脚本的暂存路径也受固定 Floor 限制。 |
+| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。只允许有 PreToolUse 护栏的 Claude 和 Codex 启动验收。Git Hook 拒绝提交和推送，PreTool 拒绝编辑及 `git diff/log/show --output` 等写入，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，回执待核对时沿原工作树、原启动简报或 Orca 的重试键接回。结案或取消后，控制端确认 Orca 工作树没有附着会话，并核对已知会话的位置。启动回执未返回时，以完整且为空的 Orca 工作树会话清单为证。在释放两端登记的事务内再次核对启动记录。 |
 | 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
 
 ### L1 共享 Git 钩子

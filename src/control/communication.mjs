@@ -370,7 +370,13 @@ export function communicationService(store, { now = () => new Date().toISOString
       return {...page, snapshot: {...snapshot, containers: snapshot.containers.map(containerView),
         instances: snapshot.instances.map(instanceView), threads: snapshot.threads.map(threadView)}};
     }
-    const views = {container: containerView, instance: instanceView, thread: threadView};
+    // A retained delta can only use facts captured at its own sequence.
+    const capturedBusiness = ({businessType, acceptanceReport, ...data}) => {
+      const type = businessType ?? (data.containerId === 'acceptance' ? 'acceptance'
+        : data.containerId === 'single-pr-default' || (!data.instanceId && data.issue != null) ? 'single-pr' : 'task');
+      return {...data, businessType: type, capabilities: businessCapabilities(type), ...(acceptanceReport && {acceptanceReport})};
+    };
+    const views = {container: containerView, instance: capturedBusiness, thread: capturedBusiness};
     return {...page, events: page.events.map(event => {
       const project = views[event.entityKind];
       return project ? {...event, data: project(event.data)} : event;

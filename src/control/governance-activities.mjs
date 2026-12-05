@@ -148,7 +148,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
         const sha = candidate.head;
         check(sha!==task.baseSha,'候选没有治理改动。');
         await git(workspace,'merge-base','--is-ancestor',task.baseSha,sha);
-        const diff = await git(workspace,'diff','--raw','--no-renames','--no-abbrev','-z',task.baseSha,sha);
+        const diff = await git(workspace,'diff','--raw','--no-renames','--no-abbrev','-z','--ignore-submodules=none',task.baseSha,sha);
         const pairs = diff.split('\0');
         const changed = [];
         for (let i=0;i<pairs.length-1;i+=2) {
@@ -159,7 +159,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
         checkPathFloor(task, changed);
         if (task.pathFloor) {
           const history = await git(workspace,'--no-replace-objects','log','--full-history','--no-show-signature','--no-notes',
-            '--format=','--diff-merges=combined','--no-renames','--name-only','-z',task.baseSha + '..' + sha,'--');
+            '--format=','--diff-merges=combined','--no-renames','--name-only','-z','--ignore-submodules=none',task.baseSha + '..' + sha,'--');
           checkPathFloor(task, nulPaths(history));
         }
         check(changed.length>0 && !(await git(workspace,'status','--porcelain=v1','-z','--untracked-files=all')),
@@ -170,7 +170,7 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
         // 差异随候选进入 Workflow 历史，总量有界：超出预算的文件只记路径。
         const unplanned = [];
         for (const [index,file] of changed.filter(file=>!task.allowedPaths.includes(file)).sort().entries()) {
-          const text = index < diffFiles ? await git(workspace,'diff','--no-renames','--no-color','--no-ext-diff','--no-textconv',
+          const text = index < diffFiles ? await git(workspace,'diff','--no-renames','--no-color','--no-ext-diff','--no-textconv','--ignore-submodules=none',
             task.baseSha,sha,'--',file) : '';
           unplanned.push({path:file,diff:!text ? diffOmitted : text.length>diffLimit ? text.slice(0,diffLimit)+'\n… 差异已截断' : text});
         }

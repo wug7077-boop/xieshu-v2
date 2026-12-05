@@ -155,9 +155,9 @@ export async function releaseReadonlyIssueWorkspaces(stateFile, request, {sessio
     if (!instance) return;
     for (const row of store.resourceBindings(instance.projectId, instance.containerId, instance.instanceId)) {
       if (row.resourceKind !== 'readonly-workspace' || row.state !== 'active') continue;
-      if (!row.data.sessionId) store.releaseReadonlyWorkspace(row.bindingId);
+      if (!row.data.sessionId && !row.data.awaitingReceipt) store.releaseReadonlyWorkspace(row.bindingId);
       else if (await sessionDetached(row)) {
-        store.releaseReadonlyWorkspace(row.bindingId, {sessionId: row.data.sessionId, detached: true});
+        store.releaseReadonlyWorkspace(row.bindingId, {launch: row.data, detached: true});
       }
     }
   } finally { store.close(); }

@@ -688,7 +688,7 @@ test('slice and governance candidate readback enforce the fixed Floor without Gi
   const {main, target} = tree;
   const baseSha = ok(git(main, 'rev-parse', 'HEAD'));
   const workspaceIdentity = 'wt2:local:floor';
-  const floor = {deny: ['private'], allow: ['tracked', 'private']};
+  const floor = {deny: ['private', 'modules/hidden'], allow: ['tracked', 'private', 'modules/hidden']};
   const {path: worktree, gitDir} = target;
   const branch = 'target';
   const writerTarget = {tree: {id: 'tree', path: worktree, branch: 'refs/heads/' + branch},
@@ -707,7 +707,7 @@ test('slice and governance candidate readback enforce the fixed Floor without Gi
   } finally { writers.close(); }
   const policyless = {request: {repository, workflowId, slices: [slice]}, runId,
     project: {repository, baseBranch: 'main', workflow: 'checks.yml', job: 'checks'},
-    plans: new Map([[slice.id, {allowedPaths: ['tracked', 'private']}]]),
+    plans: new Map([[slice.id, {allowedPaths: ['tracked', 'private', 'modules/hidden']}]]),
     targets: new Map([[slice.id, writerTarget]])};
   const binding = {workspaceIdentity, branch, sessionId, gitDirKey};
   let sha;
@@ -738,6 +738,65 @@ test('slice and governance candidate readback enforce the fixed Floor without Gi
   sha = head(target);
   assert.deepEqual((await collect(floor)).candidate?.allowedPaths, ['tracked']);
   assert.equal((await governanceCandidate()).status, 'ok');
+
+  ok(git(worktree, 'config', 'diff.ignoreSubmodules', 'all'));
+  ok(git(worktree, 'update-index', '--add', '--cacheinfo', '160000,' + baseSha + ',modules/hidden'));
+  ok(git(worktree, 'commit', '-m', 'add an ignored gitlink'));
+  sha = head(target);
+  assert.equal((await collect(floor)).reason, 'candidate-outside-allowed-paths');
+  assert.match((await governanceCandidate()).reason, /不支持文件类型/);
+  ok(git(worktree, 'update-index', '--force-remove', 'modules/hidden'));
+  ok(git(worktree, 'commit', '-m', 'remove the ignored gitlink'));
+  sha = head(target);
+  assert.equal((await collect(floor)).reason, 'candidate-outside-allowed-paths');
+  assert.match((await governanceCandidate()).reason, /路径 Floor.*modules\/hidden/);
+});
+
+test('slice dispatch resumes the 4.1 brief and continues to pass the fixed Floor to its writer', async t => {
+  const {asyncLocalStorage} = await import('@temporalio/activity');
+  const {createHash} = await import('node:crypto');
+  const {sliceActivities} = await import('../src/agents/slice-activities.mjs');
+  const {sliceClaimBinding} = await import('../src/control/run-slices.mjs');
+  const {main, target, root} = await fixture(t);
+  const baseSha = head(target);
+  const workflowId = 'original-slices';
+  const runId = 'run';
+  const slice = {id: 'a', operationId: 'original-a', workspaceIdentity: 'wt2:local:a', baseSha};
+  const plan = {allowedPaths: ['tracked', 'private'], brief: '原简报'};
+  const floor = {deny: ['private'], allow: ['tracked']};
+  const prompt = [
+    '原简报', '允许变更路径：tracked、private', '协枢任务 original-slices，切片 a，启动标记 original-a',
+    '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE original-slices/a <完整SHA>。',
+  ].join('\n');
+  const resource = {repository, workspaceIdentity: slice.workspaceIdentity, gitDir: target.gitDir};
+  const workspace = {resource, tree: {id: 'original-tree', path: target.path, branch: 'refs/heads/target'}, repo: {path: main}};
+  const owner = {...resource, workflowId, sliceId: slice.id, operationId: slice.operationId,
+    scopeDigest: createHash('sha256').update(prompt).digest('hex')};
+  const request = {repository, workflowId, slices: [slice]};
+  const binding = await sliceClaimBinding(request, slice, plan.allowedPaths, floor);
+  const writers = await openWriterClaims(main);
+  t.after(() => writers.close());
+  assert.equal(writers.acquire({...owner, binding}).status, 'acquired');
+  assert.equal(writers.beginLaunch(owner).status, 'launch');
+  assert.equal(writers.confirmLaunch(owner, sessionId).status, 'confirmed');
+  const orca = path.join(root, 'orca-fixture');
+  await writeFile(orca, `#!/bin/sh
+test "$1 $2" = 'agent list' || exit 1
+printf '%s\\n' '{"ok":true,"result":{"agents":[{"orcaSessionId":"${sessionId}","worktreeId":"original-tree"}]}}'
+`, {mode: 0o700});
+  const previous = process.env.ORCA_CLI_COMMAND;
+  process.env.ORCA_CLI_COMMAND = orca;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ORCA_CLI_COMMAND;
+    else process.env.ORCA_CLI_COMMAND = previous;
+  });
+  const activities = sliceActivities({request, project: {repository, baseBranch: 'main'}, runId, pathFloor: floor,
+    plans: new Map([[slice.id, plan]]), targets: new Map([[slice.id, workspace]]), claimBinding: () => binding},
+  {readWorkspace: async () => workspace});
+  const result = await asyncLocalStorage.run({info: {workflowExecution: {workflowId, runId}}}, () => activities.dispatchSlice(slice));
+  assert.equal(result.status, 'confirmed', JSON.stringify(result));
+  assert.deepEqual(binding.pathPolicy.allowlist, ['tracked']);
+  assert.equal(writers.inspect(owner).holder.scopeDigest, owner.scopeDigest);
 });
 test('控制端 CLI 按仓库查询、安装与卸载项目级 Git 钩子，参数不符时不落到具体操作', async t => {
   const { main, root } = await fixture(t);
