@@ -84,11 +84,11 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 首次普通受管工单登记时，`XIESHU_DELIVERY_ENGINE=v2` 将 `engineVersion: 'v2'`、有序门禁清单和摘要固定在预留与启动输入里。`deliveryCoreV2` 使用原 `<任务 ID>-intake` Run 持有工作树、候选、批准和续办。续办按历史与预留恢复版本。默认登记仍使用 `issueTaskIntake`，由它启动 `autoSinglePr`。只读验收、父单协调和切片沿各自既有入口办理。
 
-v2 Workflow 在 Temporal 沙箱内用纯规则核对门禁清单与目标。Activity 按清单里的实现版本及参数摘要选适配器。目标变化会取消旧观察，并按新目标重新评估证据。外写回执不明时，原 Run 保留该门禁的操作键并只读核对。`VerificationRerunReadUnavailable` 表示重测前读取失败，等待重新取得证据。`VerificationRerunUncertain` 表示需沿原重测运行和 attempt 核对。
+v2 Workflow 在 Temporal 沙箱内用纯规则核对门禁清单与目标。Activity 按清单里的实现版本及参数摘要选适配器。目标变化会取消旧观察，并按新目标重新评估证据。外写回执不明时，原 Run 保留该门禁的操作键。派审恢复按原操作标记核对工作树，只有持久记录证实尚未启动的子阶段才可继续派发。`VerificationRerunReadUnavailable` 表示重测前读取失败，等待重新取得证据。`VerificationRerunUncertain` 表示需沿原重测运行和 attempt 核对。
 
 Workflow 的跃迁以任务 ID 为 stream、原 Run ID 为 epoch，按连续序号写入控制端本地 `workflow_transition_events`。Activity 确认 SQLite 提交后才推进 `publishedSequence`。同序号同载荷返回原回执，绑定或载荷冲突显式失败。4330 恢复后按原 v2 预留和游标逐条补投影，遇到缺号暂停该流。每条投影用一个短同步事务推进游标、更新推进态并通过现有触发器写入 SSE 变更，必要时登记唤醒。v2 工单只由这一入口写推进态，无需每 Run 3.5 秒续办或唤醒观察。登记库只加新表，新旧进程可使用同一库。
 
-4330 先保存 `continuation_commands`，随后用稳定的 Temporal Update ID 将 `claimContinuation` 或 `finishContinuation` 提交给原 Run。原 Run 核对固定会话、认领键和线程里真实的结果事件序号，再记录裁决。重发相同命令复用回执，同键异载荷返回 409。网关送达记录供通知核对，办结依据是原 Run 核验的业务结果。
+4330 先保存 `continuation_commands` 和关联的规范化载荷，启动或轮询时恢复待办命令，随后用稳定的 Temporal Update ID 将 `claimContinuation` 或 `finishContinuation` 提交给原 Run。原 Run 核对固定会话、认领键和线程里真实的结果事件序号，再记录裁决。重发相同命令复用回执，同键异载荷返回 409。网关送达记录供通知核对，办结依据是原 Run 核验的业务结果。交付结束后停止发放待办，原 Run 为已认领工作保留有界的回传窗口，退出前明确记录未办结认领的处置。Worker 在核实同一 Run 已异常退出后补写终态，4330 据此结清原唤醒。旧协调 Run 按子单预留的引擎版本回读其原交付 Run。
 
 ### 工单控制进程
 

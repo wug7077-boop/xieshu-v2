@@ -143,20 +143,25 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     return registered;
   }
 
-  async function originalDelivery(workflow, sourceRun, sourceIssue) {
-    const handle = client.workflow.getHandle(workflow, sourceRun);
-    const key = workflow + '/' + sourceRun;
+  async function originalDelivery(workflow, sourceRun, sourceIssue, version) {
+    const v2 = version === 'v2';
+    const id = v2 ? workflow + '-intake' : workflow;
+    const handle = client.workflow.getHandle(id, sourceRun);
+    const key = id + '/' + sourceRun;
     if (!verifiedSources.has(key)) {
       const { history } = await client.workflow.workflowService.getWorkflowExecutionHistory({
         namespace: client.workflow.options.namespace,
-        execution: { workflowId: workflow, runId: sourceRun },
+        execution: { workflowId: id, runId: sourceRun },
         maximumPageSize: 1,
       });
       const started = history?.events?.[0]?.workflowExecutionStartedEventAttributes;
       const data = started?.input?.payloads?.[0]?.data;
       const input = data && JSON.parse(Buffer.from(data).toString());
-      if (started?.workflowType?.name !== 'autoSinglePr' || started?.parentWorkflowExecution?.workflowId !== workflow + '-intake' ||
-          (workflow === workflowId && started.parentWorkflowExecution.runId !== runId) ||
+      const correctWorkflow = v2
+        ? started?.workflowType?.name === 'deliveryCoreV2' && input?.engineVersion === 'v2' && started.taskQueue?.name === 'xieshu-v2-' + id
+        : started?.workflowType?.name === 'autoSinglePr' && started.parentWorkflowExecution?.workflowId === workflow + '-intake' &&
+          (workflow !== workflowId || started.parentWorkflowExecution.runId === runId);
+      if (!correctWorkflow ||
           input?.repository?.toLowerCase() !== repository.toLowerCase() || input.issue !== sourceIssue || input.workflowId !== workflow ||
           started.originalExecutionRunId !== sourceRun) return null;
       verifiedSources.add(key);
@@ -164,14 +169,14 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     return handle;
   }
 
-  async function deliveryFacts(workflow, sourceRun, sourceIssue) {
+  async function deliveryFacts(workflow, sourceRun, sourceIssue, version) {
     try {
       return await client.connection.withDeadline(Date.now() + 5000, async () => {
-        const handle = await originalDelivery(workflow, sourceRun, sourceIssue);
+        const handle = await originalDelivery(workflow, sourceRun, sourceIssue, version);
         if (!handle) return unavailable;
         const info = await handle.describe();
         if (info.status.name === 'RUNNING') {
-          const view = await handle.query('continuationEvidence');
+          const view = await handle.query(version === 'v2' ? 'state' : 'continuationEvidence');
           return { ...view, state: 'active', runId: sourceRun };
         }
         if (info.status.name !== 'COMPLETED') return { state: 'ended', runId: sourceRun, phase: info.status.name };
@@ -212,7 +217,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
         const op = store.operation(repository, id + '-intake');
         const valid = op?.type === 'issueTaskIntake' && op.workflowId === id + '-intake' &&
           op.onboardPlan === project.onboardPlan && op.address === address && op.state === 'reserved';
-        return { step, id, valid };
+        return {step, id, valid: valid && (op.engineVersion !== 'v2' || op.runId === step.childRunId), version: op?.engineVersion};
       });
       return { sources, revision: store.threadDriveSnapshot(workflowId)?.revision ?? 0,
         attempt: wake && store.issueContinuationAttempt(wake.id) };
@@ -222,8 +227,8 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     const [target, delivery, childEntries, status] = await Promise.all([
       locateSession && orca.locate(repository, registration.sessionId, registration.workspaceIdentity),
       terminalDelivery ?? (childRunId && deliveryFacts(workflowId, childRunId, issue)),
-      Promise.all(sources.map(async ({ step, id, valid }) =>
-        [step.id, valid ? await deliveryFacts(id, step.childRunId, step.childIssue) : unavailable])),
+      Promise.all(sources.map(async ({step, id, valid, version}) =>
+        [step.id, valid ? await deliveryFacts(id, step.childRunId, step.childIssue, version) : unavailable])),
       client.connection.withDeadline(Date.now() + 2000,
         () => client.workflow.getHandle(intakeId, runId).query('issueContinuation')).catch(() => null),
     ]);

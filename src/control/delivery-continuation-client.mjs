@@ -1,8 +1,9 @@
 import { Client, Connection } from '@temporalio/client';
 import { communicationError } from '../domain/communication.mjs';
+import { finishContinuation } from '../domain/delivery-core.mjs';
 import { digest } from './communication-access.mjs';
 
-async function onOriginalRun(reservation, action, command, updateId) {
+async function onOriginalRun(reservation, action, command, updateId, store) {
   const connection = await Connection.connect({address: reservation.address, connectTimeout: '3s'});
   try {
     const client = new Client({connection});
@@ -13,19 +14,31 @@ async function onOriginalRun(reservation, action, command, updateId) {
           info.taskQueue !== 'xieshu-v2-' + reservation.workflowId) {
         throw communicationError(409, 'continuation-owner-changed', '原 v2 工单 Run 无法确认');
       }
+      if (info.status.name !== 'RUNNING') {
+        const terminal = info.status.name === 'COMPLETED'
+          ? (await handle.result({followRuns: false})).continuation
+          : {...store.latestTransitionEvent(reservation.workflowId.slice(0, -'-intake'.length), reservation.runId)?.payload.continuation,
+            mode: 'closed', executionStatus: info.status.name};
+        if (action === 'read') return terminal;
+        // An Update already accepted by Temporal retains its original response.
+        const prior = await connection.withDeadline(Date.now() + 1500,
+          () => handle.getUpdateHandle(updateId).result()).catch(() => null);
+        if (prior) return prior;
+        if (action === 'finish' && terminal?.items) {
+          const response = finishContinuation(terminal, command, undefined);
+          if (response.status !== 'read-result') return response;
+        }
+        return {status: 'blocked', reason: 'continuation-run-closed', executionStatus: info.status.name};
+      }
       if (action !== 'read') {
-        // Read the same Update receipt even if the original Run closed after applying it.
-        if (info.status.name !== 'RUNNING') return handle.getUpdateHandle(updateId).result();
         return handle.executeUpdate(action === 'claim' ? 'claimContinuation' : 'finishContinuation', {updateId, args: [command]});
       }
-      if (info.status.name === 'COMPLETED') return (await handle.result({followRuns: false})).continuation;
-      if (info.status.name !== 'RUNNING') return {mode: 'closed', executionStatus: info.status.name};
       return handle.query('continuationState');
     });
   } finally { await connection.close(); }
 }
 
-export function deliveryContinuationClient(store, {open = onOriginalRun} = {}) {
+export function deliveryContinuationClient(store, {open = (reservation, action, command, updateId) => onOriginalRun(reservation, action, command, updateId, store)} = {}) {
   return async (reservation, binding, action, body, actor) => {
     if (!reservation.runId || reservation.runId !== binding.continuation?.intakeRunId ||
         binding.sessionId !== binding.continuation.sessionId) {
@@ -51,4 +64,31 @@ export function deliveryContinuationClient(store, {open = onOriginalRun} = {}) {
     const response = await open(reservation, key.action, command, updateId);
     return store.finishContinuationCommand(key, updateId, response.status === 'blocked' ? 'rejected' : 'applied', response);
   };
+}
+
+/** Resume committed requests after a daemon restart, using the original owner and Update ID. */
+export async function recoverDeliveryContinuationCommands(store, {open = (reservation, action, command, updateId) => onOriginalRun(reservation, action, command, updateId, store)} = {}) {
+  await Promise.all(store.pendingContinuationCommands().map(async row => {
+    const thread = store.communicationThread(row.threadId);
+    const workflowId = row.threadId + '-intake';
+    const reservation = thread && store.operation(thread.repository, workflowId);
+    const project = thread && store.get(thread.repository);
+    if (reservation?.engineVersion !== 'v2' || reservation.workflowId !== workflowId ||
+        reservation.onboardPlan !== project?.onboardPlan || reservation.address == null || reservation.state !== 'reserved' ||
+        reservation.runId !== row.runId || thread.continuation?.intakeRunId !== row.runId ||
+        thread.sessionId !== row.command.sessionId) {
+      store.finishContinuationCommand(row, row.updateId, 'rejected', {status: 'blocked', reason: 'continuation-owner-changed'});
+      return;
+    }
+    let response;
+    try { response = await open(reservation, row.action, row.command, row.updateId); }
+    catch (error) {
+      if (error.status !== 409) {
+        store.deferContinuationCommand(row.updateId);
+        return;
+      }
+      response = {status: 'blocked', reason: error.code ?? 'continuation-owner-changed'};
+    }
+    store.finishContinuationCommand(row, row.updateId, response.status === 'blocked' ? 'rejected' : 'applied', response);
+  }));
 }

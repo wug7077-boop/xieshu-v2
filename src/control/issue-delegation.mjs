@@ -10,7 +10,7 @@ import { check, command, configuredAgent, sessionIdFormat } from '../agents/nati
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
 import { observeOrcaWorker, startOrcaWorker } from '../agents/worker-dispatch.mjs';
-import { reconcileWorkspaceLaunch, startWorkspaceWriter, workspaceBinding, writerWorkspace } from '../agents/workspace-writer.mjs';
+import { startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
@@ -249,6 +249,10 @@ async function fulfillDelegation(ctx, record) {
   } catch (error) {
     reason ??= error.message;
   }
+  const latest = current();
+  if (record.deliveryGateKey && !latest.treeAttempted && !latest.target) {
+    return {...view(latest), status: 'read-unavailable', reason};
+  }
   return view(save({status: 'pending-reconciliation', reason}));
 }
 
@@ -303,7 +307,13 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   }
   const original = store.issueDelegations(threadId);
   const originalReview = fullReview && currentIssueReview(original, owner);
-  if (!prior(original, originalReview)) await proveCommit(ctx, scope);
+  if (!prior(original, originalReview)) {
+    try { await proveCommit(ctx, scope); }
+    catch (error) {
+      if (!ctx.deliveryGateKey || error.status !== undefined) throw error;
+      return {status: 'read-unavailable', reason: error.message};
+    }
+  }
   const record = store.transaction(() => {
     ctx.authorize();
     let acceptance;
@@ -427,8 +437,14 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
   let record = operationKey ? records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner))
     : deliveryIssueReview(records, ctx.owner, candidate?.sha);
   if (record?.status !== 'assigned' || !record.assignee) {
-    const parentTree = (await ctx.parent()).tree;
-    const observed = await observe(binding, undefined, parentTree.path);
+    let parentTree, observed;
+    try {
+      parentTree = (await ctx.parent()).tree;
+      observed = await observe(binding, undefined, parentTree.path);
+    } catch (error) {
+      if (!operationKey || record?.treeAttempted || record?.target) throw error;
+      return {status: 'read-unavailable', reason: error.message};
+    }
     if (!observed || observed.sha !== candidate?.sha || observed.reportId !== candidate.reportId) {
       return {status: 'candidate-changed'};
     }
@@ -436,42 +452,26 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
     const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
       objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
       review: {required: true, source: '交付会话已交卷'}});
-    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, { diffBaseSha }));
+    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {diffBaseSha}));
   }
   if (record.status === 'assigned' && !record.reviewReceipt) {
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
       recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {run, operationId: record.operationId});
   }
-  return {status: record.status, ...(operationKey && {operationId: record.operationId})};
+  return {status: record.status, ...(operationKey && {operationId: record.operationId, reason: record.reason})};
 }
 
-/** Recover only the existing Orca assignment. There is no tree/create or launch path here. */
+/** Resume only the original delegation and its independently reserved substages. */
 export async function reconcileDeliveryCandidateReview(store, registration, operationKey, {run = command} = {}) {
   const threadId = registration.binding.workflowId;
   const actor = {role: 'agent', session: store.communicationThread(threadId)?.sessionId};
   const ctx = delegationContext(store, registration, actor, run);
-  const records = store.issueDelegations(threadId);
-  const record = records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner));
-  if (!record?.target || record.status === 'withdrawn') return null;
+  const record = store.issueDelegations(threadId).find(item =>
+    item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner));
+  if (!record || record.status === 'withdrawn') return null;
   if (record.status === 'assigned' && record.assignee) return {operationId: record.operationId};
-  const bound = record.target;
-  const target = await writerWorkspace(ctx.profile, bound.identity, run);
-  check(isDeepStrictEqual(workspaceBinding(target), bound), '原审查工作树绑定已变化');
-  const intent = {operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, brief: record.brief,
-    coordinator: 'orca_session_id:' + (record.coordinatorSessionId ?? ctx.thread.sessionId), allowTerminal: true};
-  const holder = await reconcileWorkspaceLaunch(target, {workflowId: threadId, operationId: record.operationId,
-    sliceId: REVIEW_WORKSPACE_ROLE}, async () => {
-    const assignee = await observeOrcaWorker(intent, record.receipt, run);
-    check(independentReviewer(store.issueDelegations(threadId), record, assignee.sessionId), '审查会话必须独立');
-    return assignee;
-  });
-  if (!holder) return null;
-  return store.transaction(() => {
-    ctx.authorize();
-    const latest = store.issueDelegations(threadId).find(item => item.operationId === record.operationId);
-    if (latest?.deliveryGateKey !== operationKey || latest.status === 'withdrawn' ||
-        !isDeepStrictEqual(latest.target, bound)) return null;
-    if (!latest.assignee) store.putIssueDelegation({...latest, assignee: holder, status: 'assigned', reason: undefined});
-    return {operationId: latest.operationId};
-  });
+  // prepareDelegationTree uses the original marker and refuses another create after treeAttempted.
+  // startWorkspaceWriter uses its separate launch marker before it can hand off to Orca.
+  const recovered = await fulfillDelegation(ctx, record);
+  return recovered.status === 'assigned' ? {operationId: recovered.operationId} : null;
 }

@@ -19,7 +19,7 @@ const deliveryWaits = {
 
 const userInput = event => event.actor?.role === 'user' &&
   ['message.recorded', 'input.resolved', 'investigation.approved'].includes(event.type);
-const terminalReasons = { merged: '本事项已合并', closed: '本事项已结项', cancelled: '本事项已取消' };
+const terminalReasons = { merged: '本事项已合并', closed: '本事项已结项', cancelled: '本事项已取消', failed: '本事项执行失败' };
 
 function continuationPending(snapshot, fresh, replies, readSequence) {
   const {tracking, ready = []} = snapshot ?? {};

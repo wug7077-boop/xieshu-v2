@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { claimContinuation, evaluateGateAdmission, evaluateReviewFeedback, evaluateSeparatedGateStage,
   finishContinuation, gateFailureVerdict, parseGateManifest, transitionEvent } from '../src/domain/delivery-core.mjs';
 import { consumeDeliveryTransitions, DELIVERY_TRANSITION_CONSUMER } from '../src/control/delivery-transition-consumer.mjs';
+import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -129,4 +133,35 @@ test('projection pauses only the missing stream, resumes in sequence, and commit
   assert.deepEqual(changes.events.filter(change => change.entityKind === 'thread-drive').map(change => change.data.revision), [2, 3]);
   assert.equal(store.pendingWakeOutbox(v2.threadId).length, 0);
   assert.equal(consumeDeliveryTransitions(store), 0);
+});
+
+test('a confirmed abrupt termination fences the original stream and drains its outstanding wake', t => {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'xieshu-terminal-v2-'));
+  const filename = path.join(scratch, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => { store.close(); rmSync(scratch, {recursive: true, force: true}); });
+  const threadId = issueTaskId(repository, 23);
+  const workflowId = threadId + '-intake';
+  const owner = {threadId, workflowId, repository, runId};
+  store.put({profile: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['src/*']},
+    state: 'active', onboardPlan: 'original'});
+  store.putOperation(repository, {id: workflowId, workflowId, runId, engineVersion: 'v2',
+    type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'original'});
+  store.putCommunicationThread({threadId, repository, issue: 23, sessionId, continuation: {intakeRunId: runId}});
+  const initial = {...owner, stream: threadId, epoch: runId, sequence: 1, engineVersion: 'v2', kind: 'gate.evaluated',
+    payload: {state: {phase: 'checking-ci', verdict: 'block-for-human', target}, continuation: {sessionId, mode: 'active',
+      items: [{id: 'work', ready: true}, {id: 'claimed', ready: false, claim: {operationKey: 'original-claim'}}]}}};
+  store.appendTransitionEvent(initial);
+  consumeDeliveryTransitions(store);
+  assert.equal(store.pendingWakeOutbox(threadId).length, 1);
+  observeDeliveryTermination(filename, {...owner, runId: 'other-run'}, 'TERMINATED');
+  assert.equal(store.latestTransitionEvent(threadId, runId).sequence, 1);
+  observeDeliveryTermination(filename, owner, 'TERMINATED');
+  observeDeliveryTermination(filename, owner, 'TERMINATED');
+  assert.equal(store.latestTransitionEvent(threadId, runId).sequence, 2);
+  assert.equal(store.latestTransitionEvent(threadId, runId).payload.continuation.items[0].disposition, 'continuation-abandoned');
+  assert.throws(() => store.appendTransitionEvent({...initial, sequence: 3}), {code: 'delivery-transition-conflict'});
+  consumeDeliveryTransitions(store);
+  assert.equal(store.pendingWakeOutbox(threadId).length, 0);
+  assert.equal(store.threadDriveSnapshot(threadId).terminal, 'cancelled');
 });

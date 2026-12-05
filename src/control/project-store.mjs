@@ -74,6 +74,10 @@ const registrySchema = `
       operation_key TEXT NOT NULL, update_id TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('pending','applied','rejected')), result_json TEXT, updated_at TEXT NOT NULL,
       PRIMARY KEY(thread_id,run_id,action,operation_key));
+    CREATE TABLE IF NOT EXISTS continuation_command_payloads(
+      update_id TEXT PRIMARY KEY REFERENCES continuation_commands(update_id) ON DELETE CASCADE,
+      payload_json TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS continuation_commands_pending ON continuation_commands(status,updated_at);
     CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
@@ -949,6 +953,14 @@ function deliveryTransitionStore(db, atomic, hasTable) {
       WHERE stream=? AND epoch=? AND sequence>? ORDER BY sequence LIMIT ?`).all(stream, epoch, after, limit)
       .map(({payloadJson, ...row}) => ({...row, payload: JSON.parse(payloadJson)}));
   }
+  function latestTransitionEvent(stream, epoch) {
+    if (!hasTable('workflow_transition_events')) return null;
+    const row = db.prepare(`SELECT ${eventColumns} FROM workflow_transition_events
+      WHERE stream=? AND epoch=? ORDER BY sequence DESC LIMIT 1`).get(stream, epoch);
+    if (!row) return null;
+    const {payloadJson, ...metadata} = row;
+    return {...metadata, payload: JSON.parse(payloadJson)};
+  }
   function appendTransitionEvent(event) {
     const {stream, epoch, sequence, workflowId, runId, threadId, repository, engineVersion, kind, payload} = event;
     const json = JSON.stringify(payload);
@@ -961,6 +973,9 @@ function deliveryTransitionStore(db, atomic, hasTable) {
           throw Object.assign(lifecycleConflict('同一交付跃迁序号已有不同的绑定或载荷'), {code: 'delivery-transition-conflict'});
         }
         return {sequence};
+      }
+      if (latestTransitionEvent(stream, epoch)?.kind === 'delivery.terminal-observed') {
+        throw Object.assign(lifecycleConflict('原交付 Run 已记录终态'), {code: 'delivery-transition-conflict'});
       }
       db.prepare(`INSERT INTO workflow_transition_events(stream,epoch,sequence,workflow_id,run_id,thread_id,
         repository,engine_version,event_type,payload_json,payload_digest,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -1007,12 +1022,30 @@ function deliveryTransitionStore(db, atomic, hasTable) {
         if (prior.payloadDigest !== digest || prior.updateId !== updateId) {
           throw Object.assign(lifecycleConflict('原续办操作键已有不同载荷'), {code: 'continuation-command-conflict'});
         }
-        return prior;
-      }
-      db.prepare(`INSERT INTO continuation_commands VALUES(?,?,?,?,?,?,'pending',NULL,?)`)
+      } else db.prepare(`INSERT INTO continuation_commands VALUES(?,?,?,?,?,?,'pending',NULL,?)`)
         .run(threadId, runId, action, operationKey, updateId, digest, new Date().toISOString());
+      if (!prior || prior.status === 'pending') {
+        db.prepare('INSERT OR IGNORE INTO continuation_command_payloads(update_id,payload_json) VALUES(?,?)')
+          .run(updateId, JSON.stringify(payload));
+      }
       return continuationCommand(key);
     });
+  }
+  function pendingContinuationCommands(limit = 8) {
+    if (!hasTable('continuation_command_payloads')) return [];
+    return db.prepare(`SELECT c.thread_id AS threadId, c.run_id AS runId, c.action, c.operation_key AS operationKey,
+      c.update_id AS updateId, c.payload_digest AS payloadDigest, p.payload_json AS payloadJson
+      FROM continuation_commands c JOIN continuation_command_payloads p USING(update_id)
+      WHERE c.status='pending' ORDER BY c.updated_at,c.update_id LIMIT ?`).all(limit)
+      .map(({payloadJson, ...row}) => {
+        const command = JSON.parse(payloadJson);
+        if (payloadDigest(command) !== row.payloadDigest) throw new Error('续办命令载荷与摘要不符');
+        return {...row, command};
+      });
+  }
+  function deferContinuationCommand(updateId) {
+    db.prepare("UPDATE continuation_commands SET updated_at=? WHERE update_id=? AND status='pending'")
+      .run(new Date().toISOString(), updateId);
   }
   function finishContinuationCommand(key, updateId, status, result) {
     const {threadId, runId, action, operationKey} = key;
@@ -1025,8 +1058,8 @@ function deliveryTransitionStore(db, atomic, hasTable) {
       return saved.result;
     });
   }
-  return {appendTransitionEvent, transitionStreams, transitionEvents, transitionCursor, putTransitionCursor,
-    continuationCommand, reserveContinuationCommand, finishContinuationCommand};
+  return {appendTransitionEvent, transitionStreams, transitionEvents, latestTransitionEvent, transitionCursor, putTransitionCursor,
+    continuationCommand, reserveContinuationCommand, finishContinuationCommand, pendingContinuationCommands, deferContinuationCommand};
 }
 
 function commandStore(db, atomic) {

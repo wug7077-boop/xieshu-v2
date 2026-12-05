@@ -63,6 +63,10 @@ function workerResponse() {
     workers.push({tree, role});
     saveWorkers();
     record({action: role + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
+    if (process.env.XIESHU_ISSUE_CORE_V2_TRIAL === '1' && !existsSync(path.join(root, 'review-tree-reply-lost'))) {
+      writeFileSync(path.join(root, 'review-tree-reply-lost'), '');
+      throw Error('Fixture lost the reply after Orca created the review worktree');
+    }
     orca({worktree: tree});
     return true;
   }

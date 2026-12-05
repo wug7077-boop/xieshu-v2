@@ -721,7 +721,7 @@ async function reconcileVerificationRequest(input, pr, sha, verification) {
   return {runId: run.id, previousAttempt: verification.attempt, expectedAttempt: run.run_attempt};
 }
 
-export async function inspectVerificationRerun(input, pr, sha, verification) {
+export async function inspectVerificationRerun(input, pr, sha, verification, {preserveReadFailure = false} = {}) {
   const context = await trustedContext(input, sha);
   try {
     const run = await verifyRunBinding(input, context, pr, sha, verification);
@@ -742,7 +742,7 @@ export async function inspectVerificationRerun(input, pr, sha, verification) {
   } catch (error) {
     if (error?.conflictReason) return {status: 'stale', head: sha,
       summary: 'PR、候选或目标基线已变化，请更新分支后重新验证。'};
-    return {status: 'pending', head: sha};
+    return {status: preserveReadFailure ? 'read-unavailable' : 'pending', head: sha};
   }
 }
 

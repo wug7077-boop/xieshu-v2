@@ -185,6 +185,7 @@ export function finishContinuation(state, command, observed) {
     return item.result.sequence === command.sequence && item.result.outcome === command.outcome
       ? {status: 'settled', result: item.result} : blocked('continuation-result-conflict');
   }
+  if (item.disposition) return blocked(item.disposition);
   if (observed === undefined) return {status: 'read-result', claim: item.claim};
   if (observed?.sequence !== command.sequence || observed.operationKey !== item.claim.operationKey ||
       observed.sessionId !== state.sessionId || !text(observed.eventId)) return blocked('continuation-result-not-recorded');

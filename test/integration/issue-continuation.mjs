@@ -25,6 +25,7 @@ import { registerIssueTask, resolveIssueWorktreePlan } from '../../src/control/r
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { WORKBENCH_CONTROL } from '../../src/control/flow-plugins.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
 import { projectDigest } from '../../src/domain/project.mjs';
 
 const repository = 'example/continuation-trial';
@@ -410,6 +411,36 @@ try {
     await mode(parent, 'closed');
     summary.parents.push(reduceStatus((await parent.registration.handle.result()).continuation));
   }
+  // An opted-in child owns its original -intake Run. The legacy coordinator must
+  // observe its real terminal phase even when it differs from the planned merge.
+  const v2Issue = 197;
+  const v2Thread = issueTaskId(repository, v2Issue);
+  const v2Id = v2Thread + '-intake';
+  const v2Queue = 'xieshu-v2-' + v2Id;
+  const v2Worker = await Worker.create({connection: native, taskQueue: v2Queue,
+    workflowsPath: fileURLToPath(new URL('../../src/engine/delivery-core-v2.ts', import.meta.url)),
+    activities: {publishTransitionEvent: event => ({sequence: event.sequence})}});
+  const v2Stop = startWorker(v2Worker);
+  const v2 = await client.workflow.start('deliveryCoreV2', {workflowId: v2Id, taskQueue: v2Queue, args: [{
+    workflowId: v2Thread, repository, issue: v2Issue, baseBranch: 'main', engineVersion: 'v2',
+    gateManifest: parseGateManifest([]), target: {repository, pr, branch: 'fake-v2', sha: second, baseSha, policyDigest: 'fixture'},
+  }]});
+  assert.equal((await v2.result()).phase, 'closed');
+  await v2Stop();
+  store.putOperation(repository, {id: v2Id, workflowId: v2Id, runId: v2.firstExecutionRunId, engineVersion: 'v2',
+    type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'continuation-fixture', address});
+  const mixedParent = await setup(198, {coordinationOnly: true});
+  assert.equal((await enroll(mixedParent, {replies: false, steps: [
+    {id: 'v2-child', when: 'child-terminal', childIssue: v2Issue, childRunId: v2.firstExecutionRunId,
+      phase: 'merged', action: 'verify', next: '核对子单的终态回执'},
+  ]})).status, 'registered');
+  const mixedState = await waitFor(mixedParent, 'v1 parent verifies the exact v2 child terminal Run', current =>
+    current.items.find(item => item.id === 'child:v2-child')?.invalid === true);
+  assert.equal(mixedState.items[0].evidence.phase, 'closed');
+  assert.equal(mixedState.items[0].evidence.runId, v2.firstExecutionRunId);
+  await mode(mixedParent, 'closed');
+  await mixedParent.registration.handle.result();
+
   // Freeze both real intake plans before either simulated Orca launch can return a session.
   const starter = {id: randomUUID(), state: 'busy', identity: 'shared-workspace'};
   const gate = Promise.withResolvers();

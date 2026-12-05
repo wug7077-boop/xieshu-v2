@@ -22,7 +22,14 @@ function projectTransition(store, thread, event) {
     enqueueWake(store, thread, {operationKey: 'delivery-transition-' + key,
       kind: 'continuation', runId: event.runId, itemIds, pendingItemIds: itemIds});
   }
-  const terminal = ['merged', 'closed', 'cancelled'].includes(phase) ? phase : undefined;
+  const terminal = ['merged', 'closed', 'cancelled', 'failed'].includes(phase) ? phase : undefined;
+  if (terminal) {
+    for (const row of store.pendingWakeOutbox(thread.threadId)) {
+      if (row.kind === 'continuation' && row.runId === event.runId) {
+        store.putWakeOutbox({...row, status: 'settled', reason: 'delivery-ended'});
+      }
+    }
+  }
   if (phase === 'merged' && validSha(target?.sha) && validSha(mergeSha) && Number.isSafeInteger(target.pr) && target.pr > 0) {
     const mergedDelivery = {pr: target.pr, sha: target.sha, mergeSha};
     if (!thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery});
@@ -32,7 +39,7 @@ function projectTransition(store, thread, event) {
     observedAt: Date.parse(event.recordedAt), terminal, ready,
     delivery: {state: terminal ? 'ended' : 'active', phase, verdict, runId: event.runId, pr: target?.pr, sha: target?.sha},
     tracking: {mode: continuation.mode, items: continuation.items.filter(item => item.claim || item.result)
-      .map(({id, claim, result}) => ({id, claim, ...(result && {result: true})}))},
+      .map(({id, claim, result, disposition}) => ({id, claim, disposition, ...((result || disposition) && {result: true})}))},
   });
 }
 
@@ -57,7 +64,7 @@ export function consumeDeliveryTransitions(store, {limitPerStream = 128} = {}) {
         if (reservation?.engineVersion !== 'v2' || reservation.workflowId !== event.workflowId ||
             reservation.onboardPlan !== project?.onboardPlan || reservation.runId !== event.runId ||
             event.runId !== epoch || stream !== event.threadId || event.engineVersion !== 'v2' ||
-            (thread && (thread.repository !== event.repository || thread.continuation?.intakeRunId !== event.runId ||
+            (thread && (thread.repository !== event.repository.toLowerCase() || thread.continuation?.intakeRunId !== event.runId ||
               (event.payload.continuation.sessionId && thread.sessionId !== event.payload.continuation.sessionId)))) {
           store.putTransitionCursor({...cursor, blockedReason: 'original-v2-run-unconfirmed'});
           return false;

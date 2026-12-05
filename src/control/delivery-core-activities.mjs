@@ -97,7 +97,7 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
       return withStore(store => {
         const thread = store.communicationThread(threadId);
         const event = store.communicationEvent(threadId, sequence);
-        if (thread?.repository !== repository || thread.sessionId !== sessionId || thread.continuation?.intakeRunId !== runId ||
+        if (thread?.repository !== repository.toLowerCase() || thread.sessionId !== sessionId || thread.continuation?.intakeRunId !== runId ||
             event?.sequence !== sequence || event.threadId !== threadId || event.actor?.role !== 'agent' || event.actor.session !== sessionId ||
             event.operationKey !== claim.operationKey || !['message.recorded', 'draft.submitted'].includes(event.type)) return null;
         if (claim.answerSequence && ((event.message ?? event.draft)?.replyTo !== claim.answerSequence ||

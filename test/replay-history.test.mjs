@@ -318,7 +318,7 @@ test('replays a v2 lost dispatch receipt with original-key readback and no secon
     assert.deepEqual(writes.map(([context]) => context.gate.id), ['first-effect', 'second-effect']);
     assert.deepEqual(inputs('reconcileGateByOriginalKey').map(([, key]) => key), [writes[1][1], writes[1][1]]);
     assert.deepEqual(inputs('publishTransitionEvent').flatMap(([event]) => event.payload.state.verdict ?? []),
-      ['reconcile-required', 'read-unavailable', 'pass', 'pass']);
+      ['reconcile-required', 'read-unavailable', 'pass', 'pass', 'pass']);
   });
 });
 

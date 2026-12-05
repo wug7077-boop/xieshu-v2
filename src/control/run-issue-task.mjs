@@ -27,6 +27,7 @@ import { issueContinuationActivities, resolveIssueContinuationStarter } from './
 import { communicationService } from './communication.mjs';
 import { controllerWakeClient } from './controller-wake-client.mjs';
 import { issueDeliveryObservations } from './issue-delivery-observations.mjs';
+import { observeDeliveryTermination, terminalDeliveryPhase } from './delivery-terminal.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
@@ -126,7 +127,17 @@ function bindDeliveryRun(filename, repository, id, request, runId) {
 
 async function runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath, filename, client, address, orca}) {
   console.log(JSON.stringify({workflowId: request.workflowId, registration: handle.workflowId, runId, engineVersion: 'v2'}));
-  if ((await handle.describe()).status.name !== 'RUNNING') {
+  const owner = {workflowId: handle.workflowId, runId, threadId: request.workflowId, repository: request.repository};
+  const recordTerminal = status => {
+    const phase = terminalDeliveryPhase(status);
+    if (!phase) return false;
+    observeDeliveryTermination(filename, owner, status);
+    console.log(JSON.stringify({workflowId: request.workflowId, runId, phase, engineStatus: status}));
+    return true;
+  };
+  const initialStatus = (await handle.describe()).status.name;
+  if (initialStatus !== 'RUNNING') {
+    if (recordTerminal(initialStatus)) return;
     const result = await handle.result({followRuns: false});
     console.log(JSON.stringify(result));
     return;
@@ -154,6 +165,8 @@ async function runVersionedDelivery({handle, request, taskQueue, resumed, runId,
         return handle.result({followRuns: false});
       }, {promiseCompletionTimeout: '5s'});
       console.log(JSON.stringify(result));
+    } catch (error) {
+      if (!recordTerminal((await handle.describe()).status.name)) throw error;
     } finally {
       process.off('SIGINT', stop);
       process.off('SIGTERM', stop);

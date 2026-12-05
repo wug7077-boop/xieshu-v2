@@ -13,6 +13,7 @@ import { deliverPending, manageCommunicationHooks } from './communication-hook.m
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { consumeDeliveryTransitions } from './delivery-transition-consumer.mjs';
+import { recoverDeliveryContinuationCommands } from './delivery-continuation-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
@@ -131,10 +132,12 @@ async function serve(values) {
   }
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  let waking;
+  let waking, recovering;
   const pollWakes = () => {
     try { consumeDeliveryTransitions(store); }
     catch (error) { console.error('交付跃迁投影失败', error.message); }
+    recovering ??= recoverDeliveryContinuationCommands(store)
+      .catch(error => console.error('续办命令恢复失败', error.message)).finally(() => { recovering = undefined; });
     waking = gateway.poll().catch(error => console.error('任务唤醒核对失败', error.message));
   };
   pollWakes();
@@ -144,7 +147,7 @@ async function serve(values) {
   process.once('SIGTERM', stop);
   await once(listening.server, 'close');
   clearInterval(timer);
-  await waking;
+  await Promise.all([waking, recovering]);
   await observer.close();
   store.close();
   process.off('SIGINT', stop);

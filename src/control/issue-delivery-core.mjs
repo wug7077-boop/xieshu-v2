@@ -21,7 +21,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const digest = payload => createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 const pin = (timing, id, kind) => ({timing, id, kind, implementationVersion: 'v1', paramsDigest: digest([id, 'v1'])});
 // Keep implementation pins registered as long as any Run can still resume on them.
-const implementationPins = parseGateManifest([
+const firstManifest = parseGateManifest([
   pin('pre-publish', 'candidate-base', 'readonly'),
   pin('pre-publish', 'review-dispatch', 'side-effect'),
   pin('pre-publish', 'candidate-review', 'readonly'),
@@ -36,7 +36,12 @@ const implementationPins = parseGateManifest([
   pin('feedback', 'author-feedback', 'side-effect'),
 ]);
 
-export const issueDeliveryManifest = implementationPins;
+// The v2 rerun observer preserves a transport failure as a separate fact.
+const upgradedRerun = {...firstManifest.entries.find(gate => gate.id === 'verified-rerun'),
+  implementationVersion: 'v2', paramsDigest: digest(['verified-rerun', 'v2'])};
+export const issueDeliveryManifest = parseGateManifest(firstManifest.entries.map(gate =>
+  gate.id === upgradedRerun.id ? upgradedRerun : gate));
+const implementationPins = [...firstManifest.entries, upgradedRerun];
 
 const applied = receipt => ({status: 'applied', receipt});
 const pending = () => ({status: 'pending'});
@@ -160,6 +165,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   }
 
   function checkVerdict(context, result) {
+    if (result.status === 'read-unavailable') return {verdict: 'read-unavailable', reason: 'verification-read-unavailable'};
     if (result.head !== context.target.sha) return {verdict: 'wait', reason: 'verification-target-changed'};
     if (result.status === 'failed') return {verdict: 'reject-to-author', reason: result.summary ?? 'verification-failed'};
     if (result.status === 'stale') return {verdict: 'block-for-human', reason: result.summary ?? 'verification-stale'};
@@ -203,7 +209,8 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     },
     async 'verified-rerun'(context) {
       const {target, task, verification} = context;
-      return checkVerdict(context, await githubFor(context).inspectVerificationRerun(task.input, target.pr, target.sha, verification));
+      return checkVerdict(context, await githubFor(context).inspectVerificationRerun(task.input, target.pr, target.sha, verification,
+        {preserveReadFailure: context.gate.implementationVersion === 'v2'}));
     },
   };
   const effects = {
@@ -212,6 +219,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         const result = await withAsyncStore(store => advanceDeliveryCandidateReview(store, registration(context.task),
           {sha: context.target.sha, reportId: context.target.reportId, diffBaseSha: context.target.baseSha}, {operationKey: key}));
         if (result.status === 'assigned') return applied({operationId: result.operationId});
+        if (result.status === 'read-unavailable') return rejected('read-unavailable', result.reason ?? 'review-read-unavailable');
         if (['review-disabled', 'candidate-changed'].includes(result.status)) return rejected('block-for-human', result.status);
         return pending();
       },
@@ -315,7 +323,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         remoteBaseSha: target.baseSha, baseBranch: project.baseBranch, round}})};
   }
 
-  const providers = implementationPins.entries.map(gate => {
+  const providers = implementationPins.map(gate => {
     const {id, kind} = gate;
     if (kind === 'side-effect') return {...gate, provider: id,
       async dispatch(key, context) {
@@ -362,7 +370,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       return withStore(store => store.transaction(() => {
         const thread = store.communicationThread(threadId);
         const reservation = store.operation(request.repository, workflowId);
-        if (!thread || thread.repository !== request.repository || thread.issue !== request.issue ||
+        if (!thread || thread.repository !== request.repository.toLowerCase() || thread.issue !== request.issue ||
             reservation?.engineVersion !== 'v2' || reservation.runId !== runId ||
             (thread.continuation && (thread.continuation.intakeRunId !== runId || thread.continuation.sessionId !== thread.sessionId))) {
           throw new Error('续办会话不属于原 v2 工单 Run');
