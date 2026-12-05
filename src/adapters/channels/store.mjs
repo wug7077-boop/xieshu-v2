@@ -1,0 +1,203 @@
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { channelError, isSequence, isText, sha256 } from './protocol.mjs';
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS channel_inbox (
+    source TEXT NOT NULL, tenant TEXT NOT NULL, external_message_id TEXT NOT NULL,
+    operation_key TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL, action TEXT NOT NULL,
+    repository TEXT NOT NULL, thread_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','applied','rejected')),
+    http_status INTEGER, response_json TEXT, received_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (source, tenant, external_message_id)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS channel_cursors (
+    channel TEXT NOT NULL, tenant TEXT NOT NULL, last_change_seq INTEGER NOT NULL,
+    snapshot_watermark INTEGER NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (channel, tenant)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS channel_outbox (
+    channel TEXT NOT NULL, tenant TEXT NOT NULL, target TEXT NOT NULL, event_key TEXT NOT NULL,
+    render_version TEXT NOT NULL, operation_key TEXT PRIMARY KEY, change_seq INTEGER NOT NULL,
+    thread_id TEXT NOT NULL, repository TEXT NOT NULL, payload_json TEXT NOT NULL, payload_digest TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','dispatching','delivered','uncertain','manual-required','rejected')),
+    provider_message_key TEXT, delivered_at TEXT, read_at TEXT, reconcile_attempts INTEGER NOT NULL DEFAULT 0,
+    lease_until INTEGER, error_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (channel, tenant, target, event_key, render_version),
+    FOREIGN KEY (channel, tenant) REFERENCES channel_cursors(channel, tenant) ON DELETE RESTRICT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS channel_outbox_ready ON channel_outbox(status, created_at, operation_key);
+`;
+
+export const inboxOperationKey = (source, tenant, externalMessageId) =>
+  'im:' + sha256(JSON.stringify([source, tenant, externalMessageId]));
+
+function intentFor(channel, tenant, item) {
+  const {target, eventKey, renderVersion, payload} = item;
+  const operationKey = 'im-out:' + sha256(JSON.stringify([channel, tenant, target, eventKey, renderVersion]));
+  const payloadJson = JSON.stringify(payload);
+  return {...item, operationKey, payloadJson, payloadDigest: sha256(payloadJson)};
+}
+
+function receipt(row) {
+  return {status: row.status, operationKey: row.operation_key,
+    httpStatus: row.http_status, response: JSON.parse(row.response_json)};
+}
+
+export function openChannelStore(filename) {
+  if (filename !== ':memory:') {
+    mkdirSync(dirname(filename), {recursive: true, mode: 0o700});
+    closeSync(openSync(filename, 'a', 0o600));
+  }
+  const db = new DatabaseSync(filename, {timeout: 1000});
+  function atomic(action) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    if (filename !== ':memory:' && db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') {
+      throw new Error('Channel database requires DELETE journal mode');
+    }
+    atomic(() => db.exec(schema));
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  const getInbox = db.prepare('SELECT * FROM channel_inbox WHERE operation_key=?');
+  const insertInbox = db.prepare(`
+    INSERT INTO channel_inbox (source,tenant,external_message_id,operation_key,payload_digest,action,
+      repository,thread_id,status,received_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)`);
+  const finishInbox = db.prepare(`
+    UPDATE channel_inbox SET status=?,http_status=?,response_json=?,updated_at=?
+    WHERE operation_key=? AND status='pending' RETURNING *`);
+  const getCursor = db.prepare(`
+    SELECT last_change_seq AS lastChangeSeq, snapshot_watermark AS snapshotWatermark
+    FROM channel_cursors WHERE channel=? AND tenant=?`);
+  const putCursor = db.prepare(`
+    INSERT INTO channel_cursors VALUES (?,?,?,?,?) ON CONFLICT(channel,tenant) DO UPDATE SET
+      last_change_seq=max(last_change_seq,excluded.last_change_seq),
+      snapshot_watermark=max(snapshot_watermark,excluded.snapshot_watermark), updated_at=excluded.updated_at`);
+  const getIntent = db.prepare(`
+    SELECT payload_digest,repository,thread_id FROM channel_outbox
+    WHERE channel=? AND tenant=? AND target=? AND event_key=? AND render_version=?`);
+  const insertIntent = db.prepare(`
+    INSERT INTO channel_outbox (channel,tenant,target,event_key,render_version,operation_key,change_seq,
+      thread_id,repository,payload_json,payload_digest,status,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?) ON CONFLICT(channel,tenant,target,event_key,render_version) DO NOTHING`);
+  const recoverDispatches = db.prepare(`
+    UPDATE channel_outbox SET status='uncertain',lease_until=NULL,error_json='{"code":"dispatch-interrupted"}',updated_at=?
+    WHERE status='dispatching' AND lease_until<=?`);
+  const claimPending = db.prepare(`
+    UPDATE channel_outbox SET status='dispatching',lease_until=?,updated_at=? WHERE operation_key=(
+      SELECT operation_key FROM channel_outbox WHERE status='pending' ORDER BY created_at,operation_key LIMIT 1
+    ) RETURNING *`);
+  const expireReconciliations = db.prepare(`
+    UPDATE channel_outbox SET status='manual-required',lease_until=NULL,
+      error_json='{"code":"reconcile-attempts-exhausted"}',updated_at=?
+    WHERE status='uncertain' AND reconcile_attempts>=? AND (lease_until IS NULL OR lease_until<=?)`);
+  const claimReconciliation = db.prepare(`
+    UPDATE channel_outbox SET reconcile_attempts=reconcile_attempts+1,lease_until=?,updated_at=? WHERE operation_key=(
+      SELECT operation_key FROM channel_outbox WHERE status='uncertain' AND reconcile_attempts<?
+        AND (lease_until IS NULL OR lease_until<=?) ORDER BY created_at,operation_key LIMIT 1
+    ) RETURNING *`);
+  const finishOutbox = db.prepare(`
+    UPDATE channel_outbox SET status=?,provider_message_key=?,delivered_at=?,error_json=?,lease_until=?,updated_at=?
+    WHERE operation_key=? AND status=? AND lease_until=?`);
+  const recordRead = db.prepare(`
+    UPDATE channel_outbox SET read_at=? WHERE operation_key=? AND status='delivered' AND read_at IS NULL`);
+
+  return {
+    close: () => db.close(),
+
+    reserveInbox({source, tenant, externalMessageId, payloadDigest, action, repository, threadId}) {
+      const operationKey = inboxOperationKey(source, tenant, externalMessageId);
+      const now = new Date().toISOString();
+      return atomic(() => {
+        const row = getInbox.get(operationKey);
+        if (row) {
+          if (row.payload_digest !== payloadDigest || row.action !== action ||
+              row.thread_id !== threadId || row.repository !== repository) {
+            throw channelError(409, 'inbox-payload-conflict', 'External message ID already belongs to a different payload or binding');
+          }
+          return receipt(row);
+        }
+        insertInbox.run(source, tenant, externalMessageId, operationKey, payloadDigest, action, repository, threadId, now, now);
+        return {status: 'pending', operationKey};
+      });
+    },
+
+    finishInbox(operationKey, httpStatus, response) {
+      const encoded = JSON.stringify(response);
+      const status = httpStatus === 200 ? 'applied' : 'rejected';
+      const now = new Date().toISOString();
+      return atomic(() => receipt(finishInbox.get(status, httpStatus, encoded, now, operationKey) ?? getInbox.get(operationKey)));
+    },
+
+    cursor(channel, tenant) {
+      return getCursor.get(channel, tenant) ?? {lastChangeSeq: 0, snapshotWatermark: 0};
+    },
+
+    recordConsumedEvents(channel, tenant, {lastChangeSeq, snapshotWatermark = 0, outboxItems}) {
+      if (!isSequence(lastChangeSeq) || !isSequence(snapshotWatermark) || snapshotWatermark > lastChangeSeq ||
+          outboxItems.some(item => !isSequence(item.changeSeq) || item.changeSeq > lastChangeSeq)) {
+        throw new TypeError('Invalid channel cursor or intent sequence');
+      }
+      const intents = outboxItems.map(item => intentFor(channel, tenant, item));
+      const now = new Date().toISOString();
+      return atomic(() => {
+        putCursor.run(channel, tenant, lastChangeSeq, snapshotWatermark, now);
+        for (const item of intents) {
+          const {target, eventKey, renderVersion, operationKey, changeSeq, threadId, repository, payloadJson, payloadDigest} = item;
+          const inserted = insertIntent.run(channel, tenant, target, eventKey, renderVersion, operationKey, changeSeq,
+            threadId, repository, payloadJson, payloadDigest, now, now);
+          if (inserted.changes) continue;
+          const prior = getIntent.get(channel, tenant, target, eventKey, renderVersion);
+          if (prior.payload_digest !== payloadDigest || prior.thread_id !== threadId || prior.repository !== repository) {
+            throw channelError(409, 'outbox-payload-conflict', 'Notification key already owns a different payload or binding');
+          }
+        }
+      });
+    },
+
+    recoverDispatches(at) {
+      atomic(() => recoverDispatches.run(new Date(at).toISOString(), at));
+    },
+
+    claimPending(at, leaseUntil) {
+      return atomic(() => claimPending.get(leaseUntil, new Date(at).toISOString()));
+    },
+
+    claimReconciliation(at, leaseUntil, maxAttempts) {
+      const timestamp = new Date(at).toISOString();
+      return atomic(() => {
+        expireReconciliations.run(timestamp, maxAttempts, at);
+        return claimReconciliation.get(leaseUntil, timestamp, maxAttempts, at);
+      });
+    },
+
+    finishOutbox(row, {status, providerMessageKey = null, error = null, retryAt = null}) {
+      const now = new Date().toISOString();
+      const encoded = error === null ? null : JSON.stringify(error);
+      return atomic(() => finishOutbox.run(status, providerMessageKey, status === 'delivered' ? now : null, encoded, retryAt, now,
+        row.operation_key, row.status, row.lease_until).changes === 1);
+    },
+
+    recordReadReceipt(operationKey, readAt) {
+      if (!isText(readAt) || !Number.isFinite(Date.parse(readAt))) throw new TypeError('Invalid provider read timestamp');
+      return atomic(() => recordRead.run(new Date(readAt).toISOString(), operationKey).changes === 1);
+    },
+  };
+}

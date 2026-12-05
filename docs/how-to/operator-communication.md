@@ -116,6 +116,42 @@
    npm run project -- communication close <owner/repo> --issue <工单编号> --request <请求 ID> --reason replaced --replacement <新请求 ID>
    ```
 
+## 独立外部 IM 连接器
+
+使用独立低权系统账号启动连接器。仅给该账号读取发布代码、私有配置和自己的 token 文件，以及写入连接器状态目录的权限。4330 的登记库、操作员凭据和 Orca 会话由原账号保管。操作员在控制端用 `communication grant <owner/repo> --role source --issue <编号>` 为已绑定线程授权，取回执中的 `source` token 值放入连接器专用的 `0600` 文本文件。独立任务可用 `--task` 指定。相对路径以配置文件目录为准。
+
+```sh
+node bin/im-connector.mjs --config /etc/xieshu-im/config.json --port 4331
+```
+
+```json
+{
+  "api": "http://127.0.0.1:4330",
+  "sourceTokenFile": "source.token",
+  "stateDirectory": "/var/lib/xieshu-im",
+  "channels": [{
+    "source": "chat",
+    "tenant": "team-a",
+    "hmacSecret": "<为此渠道和租户单独生成的签名密钥>",
+    "targets": {
+      "room-1": {"repository": "owner/repo", "threadId": "<4330 的线程 ID>", "allowedActions": ["read", "comment"]}
+    },
+    "principals": {
+      "user-1": {"principalId": "person-1", "role": "comment", "allowedTargets": ["room-1"]}
+    }
+  }],
+  "provider": {"url": "https://im-bridge.example.com"}
+}
+```
+
+配置内也可改用 `sourceToken`，值为 64 位小写十六进制 token。省略 `stateDirectory` 时，`channel-connector.sqlite` 位于配置文件目录。进程只监听回环地址，`GET /health` 回报进程存活，外部入口可由本地反向代理转发。TLS 在外部入口终止。
+
+向 `POST /webhook/chat` 提交 `application/json`，正文包含 `tenant`、`externalUserId`、`externalTargetId` 与 `action`。普通留言还须提供稳定的 `externalMessageId` 和 `text`，可带 `replyTo` 事件序号。配置决定仓库、线程与目标动作。`readonly` 主体只可查询；`comment` 主体仍须获得目标的留言许可。
+
+`x-xieshu-timestamp` 为 Unix 秒，默认容许前后 300 秒，可用 `maxSkewSeconds` 调整。`x-xieshu-nonce` 使用 1–128 位字母、数字、下划线或连字符。`x-xieshu-signature` 中的 `sha256=<hex>` 签名覆盖 `timestamp.nonce.` 后紧接的原始正文。遇 503 用相同正文和外部消息 ID 重试，时间戳与 nonce 可更新。正文变化须使用新消息 ID。
+
+可选的出站桥接服务接收 `POST <provider.url>/messages` 的 `{operationKey, payload}`，经 `GET <provider.url>/messages/<operationKey>` 只读核对原键。桥接结果用 JSON 表达，例如 `{"status":"delivered","providerMessageKey":"provider-id"}`、`{"status":"rejected","error":{"code":"target-closed"}}` 或 `{"status":"unreconcilable"}`；核对 404 表示未找到。可用 `provider.token` 为桥接服务配置独立 Bearer。省略 `provider` 时通知意图保留在队列。关闭连接器后，4330 与 4328 继续办理各自的读写。 [事件总线与出站状态](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
+
 ## 怎样读状态
 
 页面上每个请求和答复都带当前状态，含义如下。

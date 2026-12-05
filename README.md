@@ -17,7 +17,7 @@
 ## 方案与进度
 
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
-- [当前实施进度](docs/other/progress.md)列出已验收的产品基线、真实试点、自动归档和下一项建议。
+- [ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)记录薄内核、事件总线与分离式门禁 SPI 的架构决策。
 - [技术栈与架构约束](docs/reference/architecture.md#技术栈与架构约束)规定运行环境、三层职责和 DSH 装配边界，并索引可复用的 V1 业务规则。
 - [三层重设计原提案](docs/history/redesign-proposal.md)保留选型依据、上游代码和四阶段验收条件。[首个单 PR 试点](docs/history/single-pr-pilot.md)和[流程调试模块评估](docs/history/flow-debug-assessment.md)记录了最初的实测与设计取舍。
 
@@ -474,6 +474,8 @@ node bin/project.mjs gate-diagnose smoke [<门禁 ID>]
 新增门禁只需在 provider 目录增加声明和实现，目录、页面和路由随之生成。[设计与复测](docs/explanation/design/gate-diagnostics.md)
 
 ## 任务对话工作台
+
+4330 沟通服务独立于 Cordis/DSH。可选的 `node bin/im-connector.mjs --config <path>` 用低权 `source` 凭据接入外部 IM，只提供查询和普通留言。连接器独立持有通知队列，停机时 4330、4328 和交付流程继续运行。 [连接器操作指南](docs/how-to/operator-communication.md#独立外部-im-连接器)
 
 每个已绑定的工单或独立任务有一位任务主 Agent。用户与它在同一条对话里留言、提问和答复，并能分辨答复是「已保存」「任务主 Agent 已读」还是「已回传结果」。沟通事件由独立的控制端进程保存，工作台只是入口之一：停用工作台宿主后，任务主会话仍可经命令行和会话 Hook 往返。
 
