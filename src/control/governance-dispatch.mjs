@@ -103,11 +103,11 @@ export async function startGovernanceDispatch(repository,planId,baseSha,{filenam
     const task = governanceTask(project,planning,id);
     const requestedAt = row?.requestedAt ?? new Date().toISOString();
     const record = {id,workflowId:id,type,planId,baseSha,requestedAt,repository:project.profile.repository};
-    await admitProjectTask(project.profile, record,
+    const managed = await admitProjectTask(project.profile, record,
       {filename,onboardPlan:project.onboardPlan,address});
     try {
       const started = await client.workflow.start(type,{workflowId:id,taskQueue:governanceTaskQueue(filename),
-        workflowIdReusePolicy:'REJECT_DUPLICATE',args:[task]});
+        workflowIdReusePolicy:'REJECT_DUPLICATE',args:[managed?.pathFloor ? {...task, pathFloor: managed.pathFloor} : task]});
       return dispatchState(record,{runId:started.firstExecutionRunId});
     } catch (error) {
       if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;

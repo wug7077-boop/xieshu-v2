@@ -1,8 +1,10 @@
+import { mergeGuardFloor } from '../domain/guard-floor.mjs';
+import { guardFloorViolation } from '../domain/path-policy.mjs';
 import { existsSync } from 'node:fs';
 import { readOrcaAgentModels } from '../agents/orca-model-catalog.mjs';
 import { DEFAULT_ISSUE_REVIEW_AGENT, isIssueReviewAgent, isIssueReviewModelId } from '../domain/issue-review.mjs';
 import { isValidRepository } from '../domain/project.mjs';
-import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
+import { containerPluginScope, openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
 export const GLOBAL_SCOPE = 'global';
 export const REPOSITORY_SCOPE = 'repository';
@@ -175,7 +177,7 @@ export function flowPluginCatalog() {
   return FLOW_PLUGIN_CATALOG;
 }
 
-export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE, repository } = {}) {
+export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE, repository, containerId } = {}) {
   const entry = resolveEntry(id);
   if (entry.mandatory) {
     if (entry.scope === REPOSITORY_SCOPE) repositoryScope(repository);
@@ -188,7 +190,8 @@ export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE, 
   if (!storePath || !existsSync(storePath)) return entry.defaultEnabled;
   const store = openProjectStore(storePath, { readOnly: true });
   try {
-    const stored = store.flowPlugin(entry.id, resolvedScope);
+    const override = containerId === undefined ? null : store.flowPlugin(entry.id, containerPluginScope(repository, containerId));
+    const stored = override ?? store.flowPlugin(entry.id, resolvedScope);
     return stored ? Boolean(stored.enabled) : entry.defaultEnabled;
   } finally {
     store.close();
@@ -225,18 +228,22 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
 export function prepareFlowPluginState(
   id,
   enabled,
-  { scope = GLOBAL_SCOPE, repository, now = () => new Date().toISOString() } = {},
+  { scope = GLOBAL_SCOPE, repository, containerId, now = () => new Date().toISOString() } = {},
 ) {
   const entry = resolveEntry(id);
   if (typeof enabled !== 'boolean') {
     throw invalidPlugin('流程插件启停状态须为布尔值');
+  }
+  if (containerId !== undefined) {
+    if (!containerId || typeof containerId !== 'string' || entry.scope !== REPOSITORY_SCOPE) throw invalidPlugin('需要仓库容器');
+    if (entry.id === 'agent-pretool-guard') mergeGuardFloor({container: {nodes: {'pretool-r1-r4': enabled}}});
   }
   if (entry.mandatory) {
     const resolvedScope = entry.scope === REPOSITORY_SCOPE
       ? repositoryScope(repository)
       : validateScope(scope);
     if (enabled) return () => projectPluginState(entry, undefined, resolvedScope);
-    throw invalidPlugin(`流程插件「${entry.name}」始终启用，不能停用`);
+    throw guardFloorViolation(`流程插件「${entry.name}」始终启用，不能停用`);
   }
   if (entry.scope === GLOBAL_SCOPE && repository !== undefined) {
     throw invalidPlugin('全局流程插件不能带仓库参数切换');
@@ -252,9 +259,18 @@ export function prepareFlowPluginState(
         throw invalidPlugin((enabled ? '启用' : '停用') + '仓库级流程插件前，目标仓库必须已登记');
       }
     }
-    const record = {...store.flowPlugin(entry.id, resolvedScope), id: entry.id, scope: resolvedScope, enabled, updatedAt: now()};
+    if (enabled && entry.id === 'project-git-hooks' && store.injectionLease()?.intent === 'uninstall') {
+      throw Object.assign(new Error('共享 Git Hook 正在卸载，暂不能启用需求'), {status: 409, code: 'uninstall-active'});
+    }
+    let targetScope = resolvedScope;
+    if (containerId !== undefined) {
+      const identity = store.projectIdentity(repository);
+      if (!identity || !store.container(identity.projectId, containerId)) throw invalidPlugin('容器未登记');
+      targetScope = containerPluginScope(repository, containerId);
+    }
+    const record = {...store.flowPlugin(entry.id, targetScope), id: entry.id, scope: targetScope, enabled, updatedAt: now()};
     store.putFlowPlugin(record);
-    return projectPluginState(entry, record, resolvedScope);
+    return projectPluginState(entry, record, targetScope);
   };
 }
 
@@ -342,8 +358,9 @@ export function isDualCandidateEnabled(store, repository) {
   return store.flowPlugin(DUAL_CANDIDATE, repositoryScope(repository))?.enabled ?? catalogById.get(DUAL_CANDIDATE).defaultEnabled;
 }
 
-export function isProjectGitHooksEnabled(store, repository) {
-  return store.flowPlugin('project-git-hooks', repositoryScope(repository))?.enabled ?? catalogById.get('project-git-hooks').defaultEnabled;
+export function isProjectGitHooksEnabled(store, repository, containerId) {
+  const override = containerId && store.flowPlugin('project-git-hooks', containerPluginScope(repository, containerId));
+  return override?.enabled ?? store.flowPlugin('project-git-hooks', repositoryScope(repository))?.enabled ?? catalogById.get('project-git-hooks').defaultEnabled;
 }
 
 export function operatorInteractionChannel(store) {

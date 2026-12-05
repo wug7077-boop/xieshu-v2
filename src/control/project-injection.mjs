@@ -53,7 +53,7 @@ function registrations(filename) {
   if (!existsSync(filename)) return [];
   return withStore(filename, true, store => store.projects().map(project => {
     const {repository} = project.profile;
-    return {project, busy: store.operations(repository).some(operationHeld),
+    return {project, gitHookDemand: store.gitHookDemand(repository).demanders.length > 0, busy: store.operations(repository).some(operationHeld),
       plugins: injectionPlugins.filter(plugin => pluginEnabled(store, repository, plugin))};
   }));
 }
@@ -284,25 +284,30 @@ function globalFiles(settings, uninstall, blocked) {
  * 项目级 Git 钩子是一条仓级条目：状态读自源仓公共目录。它不随工作树 writer claim 或在途任务软阻断，
  * 只受硬阻断与源仓的外部 hook 冲突约束；enabled 是本次计划之后的插件开关状态。
  */
-async function gitHookItems(project, source, {settings, run, uninstall, blocked, enabled, recovering}) {
+async function gitHookItems(project, source, {settings, run, uninstall, blocked, enabled, recovering, leaseId}) {
   if (!source.directory) return [planned(entry('git-hooks', 'repository', 'unknown', source.reason,
     {repair: '在 Orca 核对已登记源仓及 Git origin'}), 'skip', source.reason)];
   let current;
-  try { current = await projectGitHooks('status', project, {run, enabled}); }
+  try { current = await projectGitHooks('status', project, {run, enabled, filename: settings.filename,
+    previewUninstall: uninstall}); }
   catch (error) {
     return [planned(entry('git-hooks', 'repository', 'unknown', error.message,
       {repair: '核对源仓 .git/hooks 与 core.hooksPath 后重试'}), 'skip', error.message)];
   }
   const item = entry('git-hooks', 'repository', current.status, current.reason,
     {path: current.hooksPath, repair: '核对源仓 .git/hooks 与 core.hooksPath 后运行 injection plan / apply'});
-  const safeguard = blocked ?? (current.installation.conflict ? current.reason : null);
+  if (uninstall && current.installation.managed && (current.demanders.length || current.blockers.length)) {
+    const reason = current.blockers.join('；') || '共享 Git Hook 仍有需求者';
+    return [planned({...item, status: 'retained', reason, demanders: current.demanders, blockers: current.blockers}, 'skip', reason)];
+  }
+  const safeguard = blocked ?? (current.installation.conflict && !(uninstall && current.fingerprint) ? current.reason : null);
   // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
   const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' && !recovering ? null : 'install';
   return [change && !safeguard ? planned(item, change, current.reason, async () => {
     const on = withStore(settings.filename, true, store => pluginEnabled(store, project.profile.repository, gitHooksPlugin));
-    const latest = await projectGitHooks('status', project, {run, enabled: on});
-    if (latest.installation.conflict) throw new Error(latest.reason);
-    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, recoverStaleLock: recovering});
+    const latest = await projectGitHooks('status', project, {run, enabled: on, filename: settings.filename});
+    if (latest.installation.conflict && !(uninstall && latest.fingerprint)) throw new Error(latest.reason);
+    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, filename: settings.filename, recoverStaleLock: recovering, leaseId});
   }) : planned(item, 'skip', safeguard ?? current.reason)];
 }
 
@@ -335,7 +340,7 @@ async function projectItems(project, context, source, blocked) {
     const item = entry(plugin.id, 'repository', active ? 'pass' : 'disabled',
       project.state === 'removed' ? '项目已退出' : enabled ? '项目开关已启用' : '项目开关已停用',
       {repair: '运行 injection plan / apply 核对项目开关'});
-    items.push(enabled === uninstall && !blocked
+    items.push(enabled === uninstall && !blocked && !(plugin === gitHooksPlugin && !uninstall && context.gitHookDemand)
       ? planned(item, uninstall ? 'disable' : 'enable', item.reason, () =>
         withStore(settings.filename, false, store => store.putFlowPlugin({
           id: plugin.id, scope: targetScope(repository), enabled: !uninstall, updatedAt: new Date().toISOString(),
@@ -349,7 +354,7 @@ async function projectItems(project, context, source, blocked) {
   return items;
 }
 
-async function build({repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance, observe, recovering, busyRepositories = []}) {
+async function build({repository, user, run, uninstall, settings, snapshot, readWriters, readGovernance, observe, recovering, leaseId, busyRepositories = []}) {
   const rows = registrations(settings.filename);
   for (const row of rows) {
     if (busyRepositories.includes(repositoryKey(row.project.profile.repository))) row.busy = true;
@@ -380,7 +385,7 @@ async function build({repository, user, run, uninstall, settings, snapshot, read
   const trustPath = codexTrustConfigPath(settings.home, settings.env);
   const config = readCodexHookTrust(trustPath, settings);
   const codexTrust = {path: trustPath, config, enabled: codexHooksEnabled(config, source?.directory)};
-  const context = {plugins: registration?.plugins, run, uninstall, recovering, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
+  const context = {gitHookDemand: registration?.gitHookDemand, leaseId, plugins: registration?.plugins, run, uninstall, recovering, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
@@ -493,7 +498,7 @@ export async function projectInjection(action, {
     let needsRecovery = lease.recovering;
     try {
       await loadSnapshot();
-      const plan = await build({...context, recovering: lease.recovering, busyRepositories: lease.busyRepositories});
+      const plan = await build({...context, leaseId: lease.leaseId, recovering: lease.recovering, busyRepositories: lease.busyRepositories});
       const report = present(plan, 'apply', uninstall);
       const results = [];
       if (planId !== undefined && report.planId !== planId) report.expired = true;
@@ -511,7 +516,7 @@ export async function projectInjection(action, {
             }
             if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
                 (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
-            results.push({...result, status: 'applied'});
+            results.push(after?.status === 'retained' ? {...result, status: 'retained', demanders: after.demanders, blockers: after.blockers} : {...result, status: 'applied'});
           } catch (error) {
             results.push({...result, status: 'failed', reason: error.message});
             if (uninstall) break;

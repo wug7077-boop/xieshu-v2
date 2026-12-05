@@ -203,8 +203,21 @@ console.log(JSON.stringify({ok: true, result}));
   await ctx.plugin(precommit, {...config, projectNavigation:true});
   assert.deepEqual(await read(), installed);
 
+  const retained = await change('uninstall');
+  assert.equal(retained.status, 'retained');
+  assert.ok(retained.blockers.includes('仍有工作树 writer claim'));
+  const releasing = await openWriterClaims(fixture.main);
+  try { releasing.release(claim); } finally { releasing.close(); }
+  const switchHooks = (repository, enabled) => {
+    const store = openProjectStore(statePath);
+    try { store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + repository, enabled}); }
+    finally { store.close(); }
+  };
+  switchHooks(tunnel, false);
+  switchHooks(pilot, false);
   const removed = await change('uninstall');
-  assert.equal(removed.status, 'missing');
+  assert.equal(removed.status, 'disabled');
+  switchHooks(pilot, true);
   assert.equal(removed.hooksPathSetting, null);
   assert.equal(git(fixture.target, 'config', '--get', 'core.hooksPath').status, 1);
   await assert.rejects(readFile(path.join(hooksPath, 'pre-commit')), {code: 'ENOENT'});
@@ -241,7 +254,8 @@ console.log(JSON.stringify({ok: true, result}));
   assert.deepEqual(await read(), beforeHooks);
   assert.equal((await change('install')).status, 'pass');
   assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
-  assert.equal((await change('uninstall')).status, 'missing');
+  switchHooks(pilot, false);
+  assert.equal((await change('uninstall')).status, 'disabled');
   assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
 });
 

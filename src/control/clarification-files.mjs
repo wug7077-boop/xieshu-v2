@@ -1,8 +1,9 @@
+import { evaluateClarificationScope } from '../domain/guard-floor.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
-  renameSync, unlinkSync, writeFileSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync,
+  renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { isValidPath } from '../domain/project.mjs';
@@ -65,7 +66,7 @@ export function topicGit(root, args) {
   const env = {...process.env};
   for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_NAMESPACE',
     'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key];
-  return execFileSync('git', ['--no-replace-objects', ...args], {
+  return execFileSync('git', ['--no-replace-objects', '--literal-pathspecs', ...args], {
     cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024,
   });
 }
@@ -84,18 +85,34 @@ export function pinnedDraft(root, commit, relative, markdown) {
 }
 
 // 只提交这一个路径，不夹带协调者在主题树暂存的其他文件；磁盘内容与 HEAD 相同（含重入）时不产生提交。
-export function commitTopicFile(root, relative, message) {
+export function commitTopicFile(root, topic, relative, message) {
+  evaluateClarificationScope(topic, [relative]);
   const blob = topicGit(root, ['hash-object', '--no-filters', '--', relative]).trim();
   const entry = topicGit(root, ['ls-tree', 'HEAD', '--', relative]);
   if (!entry.startsWith('100644 blob ' + blob + '\t') && !entry.startsWith('100755 blob ' + blob + '\t')) {
-    // Some registered repos ignore .scratch. Only this file is force-added.
-    topicGit(root, ['add', '--force', '--', relative]);
-    topicGit(root, ['commit', '--only', '-m', message, '--', relative]);
+    const [head, privateDir, common] = topicGit(root, ['rev-parse', '--path-format=absolute', 'HEAD',
+      '--absolute-git-dir', '--git-common-dir']).trimEnd().split('\n');
+    // Run normal commit hooks against a detached candidate and its own index.
+    // Only publish the verified tree if the real branch still has its original tip.
+    const candidate = mkdtempSync(path.join(privateDir, 'clarification-commit-'));
+    try {
+      writeFileSync(path.join(candidate, 'commondir'), common + '\n');
+      writeFileSync(path.join(candidate, 'HEAD'), head + '\n');
+      const git = args => topicGit(root, ['--git-dir=' + candidate, '--work-tree=' + root, ...args]);
+      git(['read-tree', head]);
+      git(['add', '--force', '--', relative]);
+      git(['commit', '-m', message]);
+      const commit = git(['rev-parse', 'HEAD']).trim();
+      const changes = git(['diff-tree', '--no-renames', '--name-only', '-r', '-z', head, commit, '--']);
+      evaluateClarificationScope(topic, changes.split('\0').filter(Boolean));
+      topicGit(root, ['update-ref', '-m', message, 'HEAD', commit, head]);
+      topicGit(root, ['reset', '-q', commit, '--', relative]);
+    } finally { rmSync(candidate, {recursive: true, force: true}); }
   }
   return topicGit(root, ['rev-parse', '--verify', 'HEAD']).trim();
 }
 
-export function freezeDraft(root, relative, markdown) {
-  const commit = commitTopicFile(root, relative, '固定调查草稿 ' + relative);
+export function freezeDraft(root, topic, relative, markdown) {
+  const commit = commitTopicFile(root, topic, relative, '固定调查草稿 ' + relative);
   return pinnedDraft(root, commit, relative, markdown);
 }

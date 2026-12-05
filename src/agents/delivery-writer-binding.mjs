@@ -1,7 +1,7 @@
 import { readWorktreeWriter } from './writer-claims.mjs';
 
 async function currentBinding(worktreePath, input, expected) {
-  const {resource, operation} = await readWorktreeWriter(worktreePath, input);
+  const {resource, operation} = await readWorktreeWriter(worktreePath, input, {requireWritable: true});
   const binding = {...resource, workflowId: input.workflowId, sessionId: input.sessionId};
   if (operation && (operation.launchState !== 'confirmed' ||
       Object.entries(binding).some(([field, value]) => operation[field] !== value))) {
@@ -20,6 +20,7 @@ async function currentBinding(worktreePath, input, expected) {
 
 /** Capture the resource and owner before attaching a worker to its delivery queue. */
 export async function bindDeliveryWriter(worktreePath, input, receipt) {
+  if (receipt.role === 'read-only-acceptance') throw new Error('只读验收工作树不能绑定交付 writer');
   if (!Object.hasOwn(receipt, 'writer')) return currentBinding(worktreePath, input);
   const writer = receipt.writer;
   if (writer?.status !== 'confirmed' || !writer.holder?.operationId || !writer.holder?.sliceId) {

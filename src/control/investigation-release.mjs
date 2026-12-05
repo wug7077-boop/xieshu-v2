@@ -67,7 +67,7 @@ export async function previewInvestigation(ctx, input) {
     if (target.identity === record.tree.identity || target.path === record.tree.path) {
       throw new Error('请为调查选择独立于主 Agent 主题树的工作树');
     }
-    const draft = freezeDraft(record.tree.path, draftPath(ctx.topic), markdown);
+    const draft = freezeDraft(record.tree.path, ctx.topic, draftPath(ctx.topic), markdown);
     const userDecisions = record.draft.items.filter(item => item.status === 'open' && item.kind === 'fact-dependent')
       .map(item => ({id: item.id, question: item.userDecision || item.text}));
     const binding = {repository: ctx.repository, topic: ctx.topic, topicTree: record.tree, epoch: record.epoch,

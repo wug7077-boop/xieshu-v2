@@ -53,6 +53,12 @@ async function prepare(taskId, planPath, profilePath, issue) {
     targets: new Map(plans.map((plan, index) => [plan.id, targets[index]]))};
 }
 
+export async function sliceClaimBinding({repository, workflowId}, slice, allowedPaths, floor, filename) {
+  if (!await isFlowPluginEnabled('project-git-hooks', {repository, containerId: 'single-pr-default', filename})) return undefined;
+  return {role: 'slice', baseSha: slice.baseSha,
+    pathPolicy: bindWorktreeScope(repository, workflowId + '/' + slice.id, allowedPaths, floor)};
+}
+
 export async function runSlices(args, {issue} = {}) {
   const [taskId, planPath, profilePath] = issue === undefined ? args : [undefined, ...args];
   if (args.length !== (issue === undefined ? 3 : 2)) {
@@ -84,7 +90,8 @@ export async function runSlices(args, {issue} = {}) {
         }
       }
     }
-    if (!existing) await admit(issueMode);
+    let managed;
+    if (!existing) managed = await admit(issueMode);
     const started = existing ?? await client.workflow.start('parallelSliceCollection', {
       workflowId, taskQueue, args: [configured.request],
       workflowIdConflictPolicy: 'USE_EXISTING', workflowIdReusePolicy: 'REJECT_DUPLICATE',
@@ -115,7 +122,7 @@ export async function runSlices(args, {issue} = {}) {
         !isDeepStrictEqual(original, configured.request)) {
       throw new Error('原父任务的计划、项目或工作树绑定不同');
     }
-    if (existing) await admit();
+    if (existing) managed = await admit();
     // 切片沿用既有工作树：只记绑定，不改显示名；记录失败不影响任务。
     await noteWorktreeBindings(configured.request.slices.map(slice => ({ repository: configured.request.repository,
       identity: slice.workspaceIdentity, kind: 'slice', operationKey: slice.operationId, label: `切片 ${slice.id} · ${workflowId}` })));
@@ -132,10 +139,8 @@ export async function runSlices(args, {issue} = {}) {
       workflowsPath: fileURLToPath(new URL('../engine/parallel-slices.ts', import.meta.url)),
       activities: sliceActivities({...configured, runId,
         // 钩子开关不进 Workflow 输入：续办时原请求须与登记逐字相同。停用时切片 claim 不带任务绑定。
-        claimBinding: async slice => await isFlowPluginEnabled('project-git-hooks', {repository: configured.request.repository})
-          ? { role: 'slice', baseSha: slice.baseSha,
-            pathPolicy: bindWorktreeScope(configured.request.repository, workflowId + '/' + slice.id,
-              configured.plans.get(slice.id).allowedPaths) } : undefined})});
+        claimBinding: slice => sliceClaimBinding(configured.request, slice, configured.plans.get(slice.id).allowedPaths,
+          managed?.pathFloor)})});
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);

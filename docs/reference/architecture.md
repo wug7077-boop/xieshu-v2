@@ -158,7 +158,21 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 可信清单读取器解析配置和目标工作树的真实路径，并验证二者隔离，再把文件内容交给 `parseProject`。领域规则单独加载时只需要显式数据和确定性计算，如 `projectDigest` 的 SHA-256。[控制端读取器](../../src/control/read-project.mjs) · [领域规则](../../src/domain/project.mjs)
 
-项目级 Git 钩子每个项目一套，由仓级流程插件 `project-git-hooks` 控制，控制端在源仓 Git 公共目录安装：自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim，其余检出直接放行。绑定随派工登记 claim 首次写入：单工单与候选委托为 `delivery`，切片为 `slice`，文档治理为 `governance`，连同建树基准与该任务的路径策略；主检出、澄清树、审查树、手动 writer 树与没有绑定的存量 claim 不受管。`pre-commit` 按 Git 本次提交的索引核对：严格白名单下清单外的路径阻断，一般路径模式下敏感路径只提示，行尾空白与冲突标记阻断；`pre-push` 拒绝受管树内的直接推送，只认平台经环境变量传入的、与源仓公共目录 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝本次操作并提示重试。两条规则都在客户端执行，可用 `--no-verify` 跳过，平台的发布阻断与合并门禁不依赖它们。门禁管理工作台从项目登记回读当前及固定配置，从源仓回读钩子状态，从可选的真实交付记录服务回读发布、CI 和批准证据。 [项目级 Git 钩子](../../src/control/project-git-hooks.mjs) · [钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins.md#门禁管理)
+### 强制护栏与工作树角色
+
+平台和项目分别给出护栏下界（Floor）。拒绝集取并，严格允许集取交。容器的 `guardFloor` 可省略 `deny`、`allow`、`nodes` 继承下界；显式给出的拒绝清单必须包含所有继承项，严格允许清单必须是非空子集。交付、切片和治理在工具调用、提交、推送、交付验证阶段分别固定 `pretool-r1-r4`、`path-policy`、`block-direct-push`、`delivery-verification`。放宽覆盖或关闭适用的强制节点返回 HTTP 422，错误码为 `guard-floor-violation`。普通工单、切片收集和文档治理在准入时固定同一容器的有效路径下界。切片绑定再与本切片的允许路径取交，治理绑定也受固定下界约束。已识别受管绑定的策略缺失或摘要损坏时，Git 提交、推送与工具调用拒绝执行。[领域规则](../../src/domain/guard-floor.mjs)
+
+| 工作树 | 身份与权限 |
+|---|---|
+| 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer，启用项目级钩子时将角色、基准和路径策略写入原 `writer_bindings`。 |
+| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，绑定实例、操作键、原生工作树身份和 Git 私有目录。同一同步事务在源仓 `writer-claims.sqlite` 的 `readonly_workspaces` 写入 Git 私有目录摘要。Git 钩子据此拒绝提交和推送，PreTool 拒绝编辑与危险写，writer 申请在资源侧拒绝。启动重试核对已确认会话和 Orca 操作键，任务对话回执结案后释放两端登记。 |
+| 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
+
+### L1 共享 Git 钩子
+
+安装面按源仓实际的 Git 公共目录归并。每个活跃容器继承仓级 `project-git-hooks` 设置，也可独立设置安装需求；无容器的旧项目按项目计。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对。从取得卸载租约到物理卸载结束，仓级和容器级启用请求返回冲突。仓级停用时，活跃容器的显式需求可独立触发安装或修复。此时新 writer 的申请返回 busy，已越过锁检查的申请先完成短事务，卸载者再读取活跃清单。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。多个登记源的目录无法核对时也保留安装。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。[安装与卸载](../../src/control/project-git-hooks.mjs)
+
+项目级 Git 钩子由仓级流程插件 `project-git-hooks` 控制，控制端在源仓 Git 公共目录安装：自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim，其余检出直接放行。绑定随派工登记 claim 首次写入：单工单与候选委托为 `delivery`，切片为 `slice`，文档治理为 `governance`，连同建树基准与该任务的路径策略；主检出、澄清树、审查树、手动 writer 树与没有绑定的存量 claim 不受管。`pre-commit` 按 Git 本次提交的索引核对：严格白名单下清单外的路径阻断，一般路径模式下敏感路径只提示，行尾空白与冲突标记阻断；`pre-push` 拒绝受管树内的直接推送，只认平台经环境变量传入的、与源仓公共目录 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝本次操作并提示重试。两条规则都在客户端执行，可用 `--no-verify` 跳过，平台的发布阻断与合并门禁不依赖它们。门禁管理工作台从项目登记回读当前及固定配置，从源仓回读钩子状态，从可选的真实交付记录服务回读发布、CI 和批准证据。 [项目级 Git 钩子](../../src/control/project-git-hooks.mjs) · [钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins.md#门禁管理)
 
 Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，并按 Claude Code、Codex CLI 或 Antigravity 的协议给出放行或续办结果。用户级调用从工作树根目录只读检查同一 Agent 的仓级配置。发现启用的受管 Stop 条目时直接放行，把自检交给仓级钩子，并跳过会话计数。控制端从共享 Git 目录的 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃的已确认持有者；有任务绑定的 claim 取绑定里的角色与建树基准，与项目级 Git 钩子读同一份绑定，没有绑定的 claim 沿用按切片 ID 推断的角色。缺少建树基准的存量 claim 跳过零提交检查。主树、澄清分支、确认未绑定的树、仓级插件停用或登记库缺失时放行。无法读取写者库时按上文复核项目与开关；需要自检但无法核实状态时暂缓交卷。
 

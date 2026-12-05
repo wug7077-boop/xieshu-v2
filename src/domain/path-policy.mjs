@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { issueTaskId } from './issue-task.mjs';
-import { isValidPath, parsePathAllowlist } from './project.mjs';
+import { isValidPath, parsePathAllowlist, validStoredPathFloor } from './project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const safePath = value => isValidPath(value) && !value.includes('\uFFFD');
@@ -53,6 +53,7 @@ export function bindPathPolicy(repository, taskId, configured, allowlist) {
     rules: configured.rules, exceptions: configured.exceptions,
   });
   const snapshot = {repository, taskId, version, rules, exceptions: exceptions.filter(entry => entry.taskId === taskId)};
+  if (configured.floor !== undefined) snapshot.floor = mergePathPolicyFloor(configured.floor);
   if (allowlist !== undefined) {
     if (!allowlist || !pathModes.includes(allowlist.mode)) throw new Error('路径白名单模式须为 open 或 strict');
     snapshot.mode = allowlist.mode;
@@ -61,12 +62,20 @@ export function bindPathPolicy(repository, taskId, configured, allowlist) {
       if (!snapshot.allowlist.length) throw new Error('严格白名单须提供非空路径清单');
     }
   }
+  if (snapshot.floor?.allow) {
+    const allow = parsePathAllowlist(snapshot.floor.allow);
+    const effective = snapshot.mode === 'strict' ? snapshot.allowlist.filter(file => allow.includes(file)) : allow;
+    if (!effective.length) throw guardFloorViolation('严格白名单交集为空');
+    snapshot.mode = 'strict';
+    snapshot.allowlist = effective;
+  }
+  if (!validStoredPathFloor(snapshot)) throw guardFloorViolation('固定路径 Floor 无效或没有可写路径');
   return {...snapshot, digest: digest(snapshot)};
 }
 
 /** 不带项目敏感路径规则的工作树绑定：给出允许路径即固定为 strict 白名单，否则为 open。 */
-export function bindWorktreeScope(repository, taskId, allowedPaths) {
-  return bindPathPolicy(repository, taskId, {rules: [], exceptions: []},
+export function bindWorktreeScope(repository, taskId, allowedPaths, floor) {
+  return bindPathPolicy(repository, taskId, {rules: [], exceptions: [], floor},
     allowedPaths?.length ? {mode: 'strict', paths: allowedPaths} : {mode: 'open'});
 }
 
@@ -86,6 +95,7 @@ export function nulPaths(output) {
 export function sensitivePaths(policy, paths) {
   return [...new Set(paths)].sort().flatMap(path => {
     const parts = path.split('/');
+    if (policy.floor?.deny.some(prefix => matches({path: prefix}, path))) return [{path, rule: 'container.path-floor'}];
     if (parts[0].toLowerCase() === '.github' && parts[1]?.toLowerCase() === 'workflows') {
       return [{path, rule: 'platform.github-workflows'}];
     }
@@ -100,6 +110,44 @@ export function sensitivePaths(policy, paths) {
 export function evaluateCommitPaths(paths, binding) {
   if (!Array.isArray(paths)) throw new TypeError('提交路径须为数组');
   const sensitive = sensitivePaths(binding, paths);
-  const outside = binding.mode === 'strict' ? [...new Set(paths)].filter(path => !binding.allowlist.includes(path)) : [];
+  const outside = [...new Set(paths)].filter(path => binding.mode === 'strict' && !binding.allowlist.includes(path) ||
+    binding.floor?.deny.some(prefix => matches({path: prefix}, path)));
   return {status: outside.length ? 'blocked' : 'allowed', sensitive, outside};
+}
+
+export function guardFloorViolation(message) {
+  return Object.assign(new Error(message), {status: 422, code: 'guard-floor-violation'});
+}
+
+function floorSet(value, name) {
+  if (!Array.isArray(value) || !value.every(entry => typeof entry === 'string' && entry.length)) {
+    throw guardFloorViolation(name + ' 须为字符串数组');
+  }
+  return [...new Set(value)].sort();
+}
+
+/** Omitted sets inherit. A supplied container set declares its entire effective restriction. */
+export function mergePathPolicyFloor(projectPolicy = {}, containerOverride = {}) {
+  const deny = floorSet(projectPolicy.deny ?? [], 'deny');
+  const effectiveDeny = containerOverride.deny === undefined ? deny : floorSet(containerOverride.deny, 'deny');
+  if (deny.some(entry => !effectiveDeny.includes(entry))) throw guardFloorViolation('容器不能移除拒绝项');
+  const allow = projectPolicy.allow === undefined ? undefined : floorSet(projectPolicy.allow, 'allow');
+  const effectiveAllow = containerOverride.allow === undefined ? allow : floorSet(containerOverride.allow, 'allow');
+  if (effectiveAllow && (!effectiveAllow.length || allow && effectiveAllow.some(entry => !allow.includes(entry)))) {
+    throw guardFloorViolation('严格白名单须非空且只能收紧');
+  }
+  if (effectiveAllow?.every(file => effectiveDeny.some(prefix => matches({path: prefix}, file)))) {
+    throw guardFloorViolation('严格白名单中的路径全部被拒绝');
+  }
+  return {deny: effectiveDeny, ...(effectiveAllow && {allow: effectiveAllow})};
+}
+
+/** Validate the pin before any managed write, including controlled pushes. */
+export function evaluateManagedWrite({managed, role, policy, repository, taskId, expectedDigest}) {
+  if (role === 'read-only-acceptance') return {status: 'blocked', reason: 'read-only-workspace'};
+  if (!managed) return {status: 'unmanaged'};
+  try {
+    if (matchesPathPolicyBinding(policy, repository, taskId, expectedDigest)) return {status: 'allowed'};
+  } catch { /* Invalid stored shapes also fail closed. */ }
+  return {status: 'blocked', reason: 'invalid-pinned-policy'};
 }
