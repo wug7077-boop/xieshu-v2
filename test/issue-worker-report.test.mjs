@@ -160,7 +160,7 @@ test('AC1/AC2/AC4 AO reports use original native sender, recipient and delegatio
   await assert.rejects(other.collectWorkerReports(id), {status: 403, code: 'scope-denied'});
   await assert.rejects(user.collectWorkerReports(id), {status: 403, code: 'scope-denied'});
   assert.equal((await main.collectWorkerReports(id, {messageId: 'msg-10'})).duplicates, 1);
-  await assert.rejects(main.collectWorkerReports(id, {messageId: 'msg-11'}), {status: 409, code: 'operation-key-conflict'});
+  await assert.rejects(main.collectWorkerReports(id, {messageId: 'msg-11'}), {status: 409, code: 'idempotency-payload-mismatch'});
   const rejected = (await main.collectWorkerReports(id)).rejected;
   assert.deepEqual(rejected.slice(-8).map(error => error.code), ['wrong-report-candidate', 'wrong-report-candidate',
     'invalid-worker-report', 'invalid-worker-report', 'invalid-report-output', 'invalid-report-output',

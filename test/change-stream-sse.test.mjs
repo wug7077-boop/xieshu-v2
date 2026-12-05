@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { communicationService } from '../src/control/communication.mjs';
+import { digest, grantAccess, machineCredential } from '../src/control/communication-access.mjs';
+import { listenCommunication } from '../src/control/communication-http.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+
+const repo = 'acme/first';
+const otherRepo = 'acme/second';
+const session = '10000000-0000-4000-8000-000000000001';
+const session2 = '10000000-0000-4000-8000-000000000002';
+const session3 = '10000000-0000-4000-8000-000000000003';
+
+async function fixture(t) {
+  const home = await mkdtemp(path.join(tmpdir(), 'change-stream-'));
+  const filename = path.join(home, 'registry.sqlite');
+  const env = { ...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename };
+  const store = openProjectStore(filename);
+  const writer = openProjectStore(filename);
+  const sql = new DatabaseSync(filename);
+  const local = communicationService(writer);
+  for (const repository of [repo, otherRepo]) writer.put({state: 'active', profile: {repository}});
+  const bind = (repository, issue, session) => local.bind({repository, issue, session}).threadId;
+  const first = bind(repo, 1, session);
+  const sibling = bind(repo, 2, session2);
+  const foreign = bind(otherRepo, 3, session3);
+  const service = communicationService(store);
+  const server = await listenCommunication(service, {port: 0, pollIntervalMs: 5, heartbeatIntervalMs: 40});
+  t.after(async () => {
+    server.server.closeAllConnections();
+    await server.close();
+    store.close();
+    writer.close();
+    sql.close();
+    await rm(home, {recursive: true, force: true});
+  });
+  const credential = (role, threadId, principalSession) => {
+    grantAccess(writer, {role, repository: repo, threadId, session: principalSession, api: server.url, env});
+    return machineCredential(role, principalSession, env).token;
+  };
+  const message = (threadId, key) => local.message(threadId, {operationKey: key, text: key}, {role: 'source', principal: 'source'});
+  const seq = () => sql.prepare('SELECT max(change_seq) AS seq FROM change_stream').get().seq;
+  return {env, writer, sql, service, server, first, sibling, foreign, credential, message, seq};
+}
+
+async function subscribe(url, token, headers = {}) {
+  const req = http.get(url, {headers: {authorization: 'Bearer ' + token, ...headers}});
+  const [res] = await once(req, 'response');
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers['content-type'], 'text/event-stream; charset=utf-8');
+  const lines = createInterface({input: res, crlfDelay: Infinity})[Symbol.asyncIterator]();
+  async function next() {
+    const frame = {};
+    for (;;) {
+      const {value: line, done} = await lines.next();
+      if (done) throw Error('连接在下一帧之前结束');
+      if (!line && frame.event) return frame;
+      if (line.startsWith('id: ')) frame.id = Number(line.slice(4));
+      if (line.startsWith('event: ')) frame.event = line.slice(7);
+      if (line.startsWith('data: ')) frame.data = JSON.parse(line.slice(6));
+    }
+  }
+  return {next, close: () => res.destroy(), res};
+}
+
+test('4330 reads trusted project CLI commits and resumes across threads using Last-Event-ID', {timeout: 15000}, async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  const start = f.seq();
+  let polls = 0;
+  const read = f.service.readChanges;
+  f.service.readChanges = options => { polls++; return read(options); };
+  const url = f.server.url + '/v1/events?repository=' + repo;
+  const feed = await subscribe(url + '&afterSeq=' + start, token);
+  await promisify(execFile)(process.execPath, ['bin/project.mjs', 'issue-policy', repo, 'required'], {env: f.env});
+  const cli = await feed.next();
+  assert.equal(cli.event, 'change');
+  assert.equal(cli.id, f.seq());
+  assert.equal(cli.data.changeSeq, cli.id);
+  assert.equal(cli.data.entityKind, 'project');
+  assert.equal(cli.data.repository, repo);
+  assert.ok(cli.id > start);
+  feed.close();
+
+  const expected = [];
+  for (const [id, key] of [[f.first, 'one'], [f.sibling, 'two'], [f.first, 'three']]) {
+    f.message(id, key);
+    expected.push(f.seq());
+  }
+  const disconnected = new Promise(resolve => f.server.server.prependOnceListener('request', (_req, res) => res.once('close', resolve)));
+  const resumed = await subscribe(url + '&afterSeq=0', token, {'Last-Event-ID': String(cli.id)});
+  for (const [i, threadId] of [f.first, f.sibling, f.first].entries()) {
+    const frame = await resumed.next();
+    assert.equal(frame.id, expected[i]);
+    assert.equal(frame.data.threadId, threadId);
+    assert.equal(frame.data.eventType, 'message.recorded');
+  }
+  resumed.close();
+  await disconnected;
+  const stopped = polls;
+  f.sql.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE; COMMIT');
+  await delay(40);
+  assert.equal(polls, stopped);
+});
+
+test('expired cursor receives an authorized snapshot then only changes after its watermark', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader', f.first);
+  const url = f.server.url + '/v1/events';
+  f.message(f.first, 'snapshot-visible');
+  f.message(f.foreign, 'forbidden-other-repository');
+  f.message(f.sibling, 'forbidden-other-thread');
+  f.writer.pruneChanges(1);
+  const watermark = f.seq();
+  const feed = await subscribe(url, token);
+  const {id, event, data} = await feed.next();
+  assert.equal(event, 'snapshot');
+  assert.equal(id, watermark);
+  assert.equal(data.watermark, id);
+  assert.match(JSON.stringify(data.snapshot), /snapshot-visible/);
+  assert.doesNotMatch(JSON.stringify(data.snapshot), /forbidden-other|acme\/second/);
+  f.message(f.sibling, 'forbidden-other-thread-live');
+  f.message(f.foreign, 'forbidden-other-repository-live');
+  f.message(f.first, 'visible-live');
+  const change = await feed.next();
+  assert.equal(change.event, 'change');
+  assert.ok(change.id > watermark);
+  assert.equal(change.id, f.seq());
+  assert.equal(change.data.threadId, f.first);
+  assert.match(JSON.stringify(change.data), /visible-live/);
+  feed.close();
+});
+
+test('events validates filters, cursor and credentials before sending SSE headers', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader', f.first);
+  const agent = f.credential('agent', f.first, session);
+  const repoReader = f.credential('workbench');
+  const url = f.server.url + '/v1/events';
+  const status = async (query, credential = token, headers = {}) => {
+    const response = await fetch(url + query, {method: 'HEAD', headers: {authorization: 'Bearer ' + credential, ...headers}});
+    return response.status;
+  };
+  assert.equal(await status('', 'wrong'), 401);
+  assert.equal(await status('', agent, {'x-xieshu-session': session2}), 403);
+  assert.equal(await status('?repository=' + otherRepo), 403);
+  assert.equal(await status('?threadId=' + f.sibling), 403);
+  assert.equal(await status('?threadId=' + f.foreign, repoReader), 403);
+  assert.equal(await status('?repository=' + repo + '&threadId=' + f.foreign, repoReader), 403);
+  assert.equal(await status('?threadId=' + f.first), 200);
+  assert.equal(await status('?repository=' + repo), 403);
+  assert.equal(await status('?repository=' + repo, repoReader), 200);
+  for (const cursor of ['-1', '1.2', '1e2', '9007199254740992']) {
+    assert.equal(await status('?afterSeq=' + cursor), 400);
+  }
+  assert.equal(await status('?afterSeq=0', token, {'Last-Event-ID': 'bad'}), 400);
+
+  const feed = await subscribe(url + '?afterSeq=' + f.seq(), token);
+  const ended = new Promise(resolve => feed.res.once('close', resolve));
+  const key = digest(token);
+  f.writer.putCommunicationGrant(key, {...f.writer.communicationGrant(key), scopes: []});
+  f.message(f.first, 'after-revocation');
+  await ended;
+});
+
+test('unfiltered delta and snapshot omit all history of a removed project', async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  grantAccess(f.writer, {role: 'reader', repository: otherRepo, api: f.server.url, env: f.env});
+  const cursor = f.seq();
+  f.message(f.first, 'removed-history');
+  f.writer.put({state: 'removed', profile: {repository: repo}});
+  f.message(f.foreign, 'still-visible');
+
+  const url = f.server.url + '/v1/events?afterSeq=' + cursor;
+  const delta = await subscribe(url, token);
+  assert.equal((await delta.next()).id, f.seq());
+  delta.close();
+
+  f.writer.pruneChanges(0);
+  const expired = await subscribe(url, token);
+  const frame = await expired.next();
+  assert.equal(frame.event, 'snapshot');
+  assert.deepEqual(frame.data.snapshot.projects.map(project => project.repository), [otherRepo]);
+  assert.match(JSON.stringify(frame.data.snapshot), /still-visible/);
+  assert.doesNotMatch(JSON.stringify(frame.data.snapshot), /removed-history|acme\/first/);
+  expired.close();
+});
+
+test('a scope narrowed atomically with a write before the page read also restricts that page', async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  const key = digest(token);
+  const cursor = f.seq();
+  const read = f.service.readChanges;
+  f.service.readChanges = options => {
+    f.service.readChanges = read;
+    f.writer.transaction(() => {
+      f.writer.putCommunicationGrant(key, {...f.writer.communicationGrant(key), scopes: [{repository: repo, threadId: f.first}]});
+      f.message(f.sibling, 'after-scope-revocation');
+      f.message(f.first, 'still-authorized');
+    });
+    return read(options);
+  };
+  const feed = await subscribe(f.server.url + '/v1/events?afterSeq=' + cursor, token);
+  const frame = await feed.next();
+  assert.equal(frame.data.threadId, f.first);
+  assert.match(JSON.stringify(frame.data), /still-authorized/);
+  feed.close();
+});
+
+test('server.close ends active SSE subscriptions without waiting for either client', {timeout: 3000}, async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  const url = f.server.url + '/v1/events?afterSeq=' + f.seq();
+  const feeds = await Promise.all([subscribe(url, token), subscribe(url, token)]);
+  const ended = feeds.map(({res}) => once(res, 'end'));
+  await Promise.all([...ended, new Promise((resolve, reject) =>
+    f.server.server.close(error => error ? reject(error) : resolve()))]);
+});

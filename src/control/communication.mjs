@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   COMMUNICATION_SCHEMA_VERSION,
   communicationEntry,
@@ -111,9 +112,13 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 export function communicationService(store, { now = () => new Date().toISOString(), storePath, run, observer, readMerge } = {}) {
   const channel = () => operatorInteractionChannel(store);
 
-  function registered(repository) {
+  function isRegistered(repository) {
     const project = store.get(repository);
-    if (!project || project.state === 'removed') {
+    return Boolean(project && project.state !== 'removed');
+  }
+
+  function registered(repository) {
+    if (!isRegistered(repository)) {
       throw communicationError(403, 'repository-not-registered', '仓库未登记或已退出，不能办理沟通');
     }
   }
@@ -212,13 +217,25 @@ export function communicationService(store, { now = () => new Date().toISOString
         : '工作台管控已停用，请在主 Agent 会话答复，工作台不再受理新增答复', { channel: current });
   }
 
-  function replay(thread, actor, operationKey, type, content) {
-    const stored = store.communicationOperation(thread.threadId, operationKey, actor.principal);
-    if (!stored) return null;
-    if (stored.actor.role !== actor.role || stored.type !== type || JSON.stringify(stored.content, (key,value) => key === 'revision' ? undefined : value) !== JSON.stringify(content)) {
-      throw communicationError(409, 'operation-key-conflict', '操作键已用于不同的内容，请换用新的操作键');
-    }
-    return { ...receipt(stored), duplicate: true };
+  function command(thread, actor, operationKey, commandType, content, apply) {
+    const scopeKey = thread.threadId;
+    const actorScope = actor.principal ?? '';
+    // Principal-less system events predate machine grants and share the legacy operation-key namespace.
+    const payload = {role: actor.role, content};
+    return store.executeCommand({scopeKey, actorScope, operationKey, commandType, payload,
+      shouldRecord: result => Boolean(result?.eventId)}, () => {
+      // An upgraded registry may already contain this event from before command receipts existed.
+      const legacy = store.communicationOperation(scopeKey, operationKey, actor.principal);
+      if (!legacy) return apply();
+      // Older references included the revision pinned by the server. It was never client input.
+      const previousContent = legacy.content && JSON.parse(JSON.stringify(legacy.content),
+        (key, value) => key === 'revision' ? undefined : value);
+      if (legacy.type !== commandType || legacy.actor.role !== actor.role ||
+          !isDeepStrictEqual(previousContent, JSON.parse(JSON.stringify(content)))) {
+        throw communicationError(409, 'idempotency-payload-mismatch', '操作键已用于不同命令或内容');
+      }
+      return {...receipt(legacy, true), ...(commandType === 'draft.submitted' && {thread})};
+    }, stored => ({...stored, duplicate: true}));
   }
 
   function receipt(event, duplicate = false) {
@@ -283,14 +300,14 @@ export function communicationService(store, { now = () => new Date().toISOString
       const identity = report.key === undefined ? ['native', report] : ['ao', report.key];
       const operationKey = 'worker-report-' + createHash('sha256').update(JSON.stringify([operationId, identity])).digest('hex');
       const sender = {role: 'worker', session: assignee.sessionId};
-      const repeated = replay(thread, sender, operationKey, 'worker.reported', content);
-      if (repeated) return repeated;
-      const {runId, taskId, dispatchId, worktreeId} = assignee;
-      return receipt(append(thread, 'worker.reported', operationKey, sender, content, {report: {
-        ...content, owner, worktreeId, kind: scope.kind, baseSha: scope.baseSha, ...(slot && {slot, round}),
-        source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at,
-          ...(Number.isSafeInteger(mail.sequence) && {sequence: mail.sequence})},
-      }}));
+      return command(thread, sender, operationKey, 'worker.reported', content, () => {
+        const {runId, taskId, dispatchId, worktreeId} = assignee;
+        return receipt(append(thread, 'worker.reported', operationKey, sender, content, {report: {
+          ...content, owner, worktreeId, kind: scope.kind, baseSha: scope.baseSha, ...(slot && {slot, round}),
+          source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at,
+            ...(Number.isSafeInteger(mail.sequence) && {sequence: mail.sequence})},
+        }}));
+      });
     });
   }
 
@@ -318,7 +335,9 @@ export function communicationService(store, { now = () => new Date().toISOString
     observer,
     grant: key => store.communicationGrant(key),
     binding: id => threadFor(id),
+    isRegistered,
     resolveSubject,
+    readChanges: options => store.readChanges(options),
     permitsControllerRun,
     service() {
       return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(),
@@ -394,8 +413,8 @@ export function communicationService(store, { now = () => new Date().toISOString
             issue, session: thread.sessionId, api, env}, {inTransaction: true});
         }
         const content = normalizeMessage({text: '工单已派发到 Orca，任务对话已接入。'});
-        const launch = replay(thread, actor, operationKey, 'message.recorded', content) ??
-          receipt(append(thread, 'message.recorded', operationKey, actor, content, {message: content}));
+        const launch = command(thread, actor, operationKey, 'message.recorded', content, () =>
+          receipt(append(thread, 'message.recorded', operationKey, actor, content, {message: content})));
         return {...launch, sessionId: thread.sessionId};
       });
     },
@@ -411,22 +430,22 @@ export function communicationService(store, { now = () => new Date().toISOString
         if (thread.issue !== subject.issue) {
           throw communicationError(409, 'thread-subject-conflict', '已有线程属于独立任务，无法提交工单草稿');
         }
-        const repeated = replay(thread, actor, operationKey, 'draft.submitted', content);
-        if (repeated) return { ...repeated, thread };
-        const events = store.communicationEvents(thread.threadId);
-        const version = events.findLast(event => event.type === 'draft.submitted')?.draft.version ?? null;
-        if (content.expectedVersion !== version) {
-          throw communicationError(409, 'draft-version-changed', '草稿版本已变化，请回读后沿当前版本修订', { version });
-        }
-        if (content.replyTo !== null) {
-          const reply = events.find(event => event.sequence === content.replyTo);
-          if (reply?.actor.role !== 'user') {
-            throw communicationError(422, 'reply-not-found', '草稿修订须关联本事项内已有的用户消息或答复');
+        return command(thread, actor, operationKey, 'draft.submitted', content, () => {
+          const events = store.communicationEvents(thread.threadId);
+          const version = events.findLast(event => event.type === 'draft.submitted')?.draft.version ?? null;
+          if (content.expectedVersion !== version) {
+            throw communicationError(409, 'draft-version-changed', '草稿版本已变化，请回读后沿当前版本修订', { version });
           }
-        }
-        const draft = { version: (version ?? 0) + 1, ...content.draft, replyTo: content.replyTo };
-        const submitted = append(thread, 'draft.submitted', operationKey, actorOf(actor), content, { draft });
-        return { ...receipt(submitted), thread };
+          if (content.replyTo !== null) {
+            const reply = events.find(event => event.sequence === content.replyTo);
+            if (reply?.actor.role !== 'user') {
+              throw communicationError(422, 'reply-not-found', '草稿修订须关联本事项内已有的用户消息或答复');
+            }
+          }
+          const draft = { version: (version ?? 0) + 1, ...content.draft, replyTo: content.replyTo };
+          const submitted = append(thread, 'draft.submitted', operationKey, actorOf(actor), content, { draft });
+          return { ...receipt(submitted), thread };
+        });
       });
     },
 
@@ -514,8 +533,8 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.transaction(() => {
         const thread = threadFor(threadId);
         agentFor(thread, actor);
-        return replay(thread, actor, operationKey, 'agent.paused', pause) ??
-          receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause}));
+        return command(thread, actor, operationKey, 'agent.paused', pause, () =>
+          receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause})));
       });
     },
 
@@ -526,17 +545,17 @@ export function communicationService(store, { now = () => new Date().toISOString
         const thread = threadFor(threadId);
         agentFor(thread, actor);
         const system = {...actor, role: 'control'};
-        const repeated = replay(thread, system, operationKey, 'agent.stopped', content);
-        if (repeated) return repeated;
-        const {events, driveState, agentStopped} = readThread(thread);
-        if (agentStopped) return receipt(events.find(event => event.sequence === agentStopped.sequence), true);
-        if (driveState.state !== 'RUNNABLE' || driveState.fingerprint !== content.fingerprint) {
-          throw communicationError(409, 'drive-state-changed', '主 Agent 推进状态已变化', {driveState});
-        }
-        const lastPublicMessage = events.findLast(event => event.actor.role === 'agent' && event.actor.session === thread.sessionId && event.message);
-        const stoppage = {reason: content.reason, phase: driveState.phase, pending: driveState.pending,
-          lastSummary: lastPublicMessage?.message.text.slice(0, 500) ?? ''};
-        return receipt(append(thread, 'agent.stopped', operationKey, system, content, {stoppage}));
+        return command(thread, system, operationKey, 'agent.stopped', content, () => {
+          const {events, driveState, agentStopped} = readThread(thread);
+          if (agentStopped) return receipt(events.find(event => event.sequence === agentStopped.sequence), true);
+          if (driveState.state !== 'RUNNABLE' || driveState.fingerprint !== content.fingerprint) {
+            throw communicationError(409, 'drive-state-changed', '主 Agent 推进状态已变化', {driveState});
+          }
+          const lastPublicMessage = events.findLast(event => event.actor.role === 'agent' && event.actor.session === thread.sessionId && event.message);
+          const stoppage = {reason: content.reason, phase: driveState.phase, pending: driveState.pending,
+            lastSummary: lastPublicMessage?.message.text.slice(0, 500) ?? ''};
+          return receipt(append(thread, 'agent.stopped', operationKey, system, content, {stoppage}));
+        });
       });
     },
 
@@ -572,8 +591,8 @@ export function communicationService(store, { now = () => new Date().toISOString
       const actor = {role: 'control'};
       const key = 'claim-overdue-' + createHash('sha256').update(operationKey).digest('hex');
       const alert = {wakeKey: operationKey, deliveredAt, itemIds};
-      return replay(thread, actor, key, 'claim-overdue', alert) ??
-        receipt(append(thread, 'claim-overdue', key, actor, alert, {alert}));
+      return command(thread, actor, key, 'claim-overdue', alert, () =>
+        receipt(append(thread, 'claim-overdue', key, actor, alert, {alert})));
     },
 
     recordControllerObservation(threadId, {intakeRunId, operationKey, delivery}, actor) {
@@ -592,8 +611,8 @@ export function communicationService(store, { now = () => new Date().toISOString
       const content = {intakeRunId, delivery};
       return store.transaction(() => {
         if (!permitsControllerRun(threadId, intakeRunId)) throw communicationError(403, 'scope-denied', '交付状态与原登记 Run 不符');
-        return replay(thread, sender, operationKey, 'delivery.changed', content) ??
-          receipt(append(thread, 'delivery.changed', operationKey, sender, content, {delivery}));
+        return command(thread, sender, operationKey, 'delivery.changed', content, () =>
+          receipt(append(thread, 'delivery.changed', operationKey, sender, content, {delivery})));
       });
     },
 
@@ -640,10 +659,10 @@ export function communicationService(store, { now = () => new Date().toISOString
         const report = reportAt(thread, sequence);
         const receiver = {role: 'agent', session: thread.sessionId};
         const operationKey = 'worker-received-' + report.eventId;
-        return replay(thread, receiver, operationKey, 'worker.received', content) ??
+        return command(thread, receiver, operationKey, 'worker.received', content, () =>
           receipt(append(thread, 'worker.received', operationKey, receiver, content, {
             reception: {reportSequence: sequence, ...content},
-          }));
+          })));
       });
     },
 
@@ -657,20 +676,20 @@ export function communicationService(store, { now = () => new Date().toISOString
         const {reason, request, message} = content;
         const operationKey = reason === 'issue-ready' ? 'worker-notice-issue-ready' : `worker-notice-${reason}-${report.eventId}`;
         const type = request ? 'input.requested' : 'message.recorded';
-        const repeated = replay(thread, sender, operationKey, type, content);
-        if (repeated) return repeated;
-        if (reason === 'issue-ready') {
-          const hold = beforeDelivery(thread, actor, {operationKey, content: [sequence, content], proposed: message, observerReceipt});
-          if (hold) return hold;
-        }
-        if (request && store.communicationEvents(threadId).some(event => event.request?.decisionKey === operationKey)) {
-          throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
-        }
-        const notice = {reason, reportSequence: sequence, channel: channel()};
-        const payload = request
-          ? {request: {requestId: randomUUID(), ...request, decisionKey: operationKey}}
-          : {message: {...message, replyTo: sequence}};
-        return receipt(append(thread, type, operationKey, sender, content, {...payload, notice}));
+        return command(thread, sender, operationKey, type, content, () => {
+          if (reason === 'issue-ready') {
+            const hold = beforeDelivery(thread, actor, {operationKey, content: [sequence, content], proposed: message, observerReceipt});
+            if (hold) return hold;
+          }
+          if (request && store.communicationEvents(threadId).some(event => event.request?.decisionKey === operationKey)) {
+            throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
+          }
+          const notice = {reason, reportSequence: sequence, channel: channel()};
+          const payload = request
+            ? {request: {requestId: randomUUID(), ...request, decisionKey: operationKey}}
+            : {message: {...message, replyTo: sequence}};
+          return receipt(append(thread, type, operationKey, sender, content, {...payload, notice}));
+        });
       });
     },
 
@@ -685,28 +704,28 @@ export function communicationService(store, { now = () => new Date().toISOString
         if (content.draftItem && actor.role !== 'user') {
           throw communicationError(403, 'user-entry-required', '草稿修改提议须由当前用户入口提交');
         }
-        const repeated = replay(thread, actor, operationKey, 'message.recorded', content);
-        if (repeated) return repeated;
-        if (actor.role === 'user' && thread.mergedDelivery) {
-          throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
-        }
-        const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
-        if (actor.role === 'user') userEntry(thread, store.communicationEvents(threadId), actor);
-        if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
-          throw communicationError(422, 'reply-not-found', '回复的事件不存在');
-        }
-        if (settled.draftItem) {
-          const draft = settled.replyTo && store.communicationEvent(threadId, settled.replyTo)?.draft;
-          if (!draft?.items.some(item => item.id === settled.draftItem)) {
-            throw communicationError(422, 'draft-item-not-found', '提议修改的草稿条目不在所选版本');
+        return command(thread, actor, operationKey, 'message.recorded', content, () => {
+          if (actor.role === 'user' && thread.mergedDelivery) {
+            throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
           }
-        }
-        if (settled.delivery) {
-          const hold = beforeDelivery(thread, actor, {operationKey, content, proposed: settled, observerReceipt});
-          if (hold) return hold;
-        }
-        const recorded = append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled });
-        return receipt(recorded);
+          const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
+          if (actor.role === 'user') userEntry(thread, store.communicationEvents(threadId), actor);
+          if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
+            throw communicationError(422, 'reply-not-found', '回复的事件不存在');
+          }
+          if (settled.draftItem) {
+            const draft = settled.replyTo && store.communicationEvent(threadId, settled.replyTo)?.draft;
+            if (!draft?.items.some(item => item.id === settled.draftItem)) {
+              throw communicationError(422, 'draft-item-not-found', '提议修改的草稿条目不在所选版本');
+            }
+          }
+          if (settled.delivery) {
+            const hold = beforeDelivery(thread, actor, {operationKey, content, proposed: settled, observerReceipt});
+            if (hold) return hold;
+          }
+          const recorded = append(thread, 'message.recorded', operationKey, actorOf(actor), content, { message: settled });
+          return receipt(recorded);
+        });
       });
     },
 
@@ -716,54 +735,54 @@ export function communicationService(store, { now = () => new Date().toISOString
       return store.transaction(() => {
         const thread = threadFor(threadId);
         agentFor(thread, actor);
-        const repeated = replay(thread, actor, operationKey, 'input.requested', content);
-        if (repeated) return repeated;
-        if (content.decisionKey) {
-          const original = store.communicationEvents(threadId).find(event => event.request?.decisionKey === content.decisionKey);
-          if (original) {
-            if (JSON.stringify(original.content) !== JSON.stringify(content)) {
-              throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
+        return command(thread, actor, operationKey, 'input.requested', content, () => {
+          if (content.decisionKey) {
+            const original = store.communicationEvents(threadId).find(event => event.request?.decisionKey === content.decisionKey);
+            if (original) {
+              if (JSON.stringify(original.content) !== JSON.stringify(content)) {
+                throw communicationError(409, 'decision-key-conflict', '事项决定键已关联另一条问题，请回读原请求');
+              }
+              return receipt(original, true);
             }
-            return receipt(original, true);
           }
-        }
-        if (!shouldOpen()) return null;
-        const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
-        return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
+          if (!shouldOpen()) return null;
+          const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
+          return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
+        });
       });
     },
 
     answer(threadId, requestId, input, actor) {
       onlyFields(input, ['operationKey', 'answer'], '答复');
       const operationKey = validateOperationKey(input.operationKey);
-      let rejection;
       const result = store.transaction(() => {
         const thread = threadFor(threadId);
         const request = requestOf(threadId, requestId);
         const answer = normalizeAnswer(input.answer, request);
         const content = { requestId, answer };
-        const repeated = replay(thread, actor, operationKey, 'input.resolved', content);
-        if (repeated) return repeated;
-        userEntry(thread, store.communicationEvents(threadId), actor);
-        if (request.state !== 'open') {
-          throw communicationError(409, 'request-not-open', request.state === 'resolved'
-            ? '请求已答复，冲突答复不能再次终结请求' : '请求已关闭，过期答复不能终结请求', { state: request.state });
-        }
-        if (request.target) {
-          const state = referenceState(store, thread.repository, request.target);
-          if (!state || !state.current || state.revision !== request.target.revision) {
-            // 固定的正式记录已变化：结束等待并留下原因，这份过期答复不受理。
-            const closure = { requestId, reason: 'target-invalid', replacement: null, detail: '请求固定的正式记录已变化或失效，答复未受理' };
-            const closed = append(thread, 'input.closed', operationKey + '/close', { role: 'control' }, closure,
-              { closure: { requestId, requestSequence: request.sequence, ...closure } });
-            rejection = communicationError(409, 'target-invalid', closure.detail, { closure: publicEvent(closed) });
-            return null;
+        return command(thread, actor, operationKey, 'input.resolved', content, () => {
+          userEntry(thread, store.communicationEvents(threadId), actor);
+          if (request.state !== 'open') {
+            throw communicationError(409, 'request-not-open', request.state === 'resolved'
+              ? '请求已答复，冲突答复不能再次终结请求' : '请求已关闭，过期答复不能终结请求', { state: request.state });
           }
-        }
-        return receipt(append(thread, 'input.resolved', operationKey, actorOf(actor), content,
-          { resolution: { requestId, requestSequence: request.sequence, answer } }));
+          if (request.target) {
+            const state = referenceState(store, thread.repository, request.target);
+            if (!state || !state.current || state.revision !== request.target.revision) {
+              // 固定的正式记录已变化：结束等待并留下原因，这份过期答复不受理。
+              const closure = { requestId, reason: 'target-invalid', replacement: null, detail: '请求固定的正式记录已变化或失效，答复未受理' };
+              const closed = append(thread, 'input.closed', operationKey + '/close', { role: 'control' }, closure,
+                { closure: { requestId, requestSequence: request.sequence, ...closure } });
+              return {status: 409, code: 'target-invalid', eventId: closed.eventId, closure: publicEvent(closed)};
+            }
+          }
+          return receipt(append(thread, 'input.resolved', operationKey, actorOf(actor), content,
+            { resolution: { requestId, requestSequence: request.sequence, answer } }));
+        });
       });
-      if (rejection) throw rejection;
+      if (result.code === 'target-invalid') {
+        throw communicationError(result.status, result.code, result.closure.closure.detail, {closure: result.closure});
+      }
       return result;
     },
 
@@ -775,17 +794,17 @@ export function communicationService(store, { now = () => new Date().toISOString
         agentFor(thread, actor);
         const request = requestOf(threadId, requestId);
         const content = { requestId, ...closure };
-        const repeated = replay(thread, actor, operationKey, 'input.closed', content);
-        if (repeated) return repeated;
-        if (request.state !== 'open') {
-          throw communicationError(409, 'request-not-open', '请求已终结，不能再次关闭', { state: request.state });
-        }
-        if (closure.replacement && !projectCommunication(store.communicationEvents(threadId)).requests
-          .some(item => item.requestId === closure.replacement)) {
-          throw communicationError(422, 'replacement-not-found', '替换的新请求不在该事项的线程内');
-        }
-        return receipt(append(thread, 'input.closed', operationKey, actorOf(actor), content,
-          { closure: { requestId, requestSequence: request.sequence, ...closure } }));
+        return command(thread, actor, operationKey, 'input.closed', content, () => {
+          if (request.state !== 'open') {
+            throw communicationError(409, 'request-not-open', '请求已终结，不能再次关闭', { state: request.state });
+          }
+          if (closure.replacement && !projectCommunication(store.communicationEvents(threadId)).requests
+            .some(item => item.requestId === closure.replacement)) {
+            throw communicationError(422, 'replacement-not-found', '替换的新请求不在该事项的线程内');
+          }
+          return receipt(append(thread, 'input.closed', operationKey, actorOf(actor), content,
+            { closure: { requestId, requestSequence: request.sequence, ...closure } }));
+        });
       });
     },
 
