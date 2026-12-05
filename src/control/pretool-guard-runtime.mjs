@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasTable, hookDatabaseMissing, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
+import { validStoredPathFloor } from '../domain/project.mjs';
 import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
   evaluatePreToolGuard, formatPreToolOutput, parsePreToolPayload,
@@ -44,9 +45,13 @@ function gitLocation(cwd) {
 function readBinding({gitDir, commonDir}, timeout) {
   const filename = path.join(commonDir, 'xieshu-v2', 'writer-claims.sqlite');
   return readHookDatabase(filename, {timeout}, db => {
+    const key = digest(gitDir);
+    if (hasTable(db, 'readonly_workspaces') && db.prepare('SELECT 1 FROM readonly_workspaces WHERE git_dir_key=?').get(key)) {
+      return {readonly: true};
+    }
     if (!hasTable(db, 'writer_operations')) return null;
     const claim = db.prepare(`SELECT repository, workflow_id AS workflowId, slice_id AS sliceId, operation_id AS operationId, session_id AS sessionId, phase
-      FROM writer_operations WHERE git_dir_key=? AND phase IN ('reserved','attempted','confirmed')`).get(digest(gitDir));
+      FROM writer_operations WHERE git_dir_key=? AND phase IN ('reserved','attempted','confirmed')`).get(key);
     if (!claim) return null;
     if (!hasTable(db, 'writer_bindings')) return {claim, binding: null};
     const binding = db.prepare('SELECT role, base_sha AS baseSha, path_policy AS policy FROM writer_bindings WHERE operation_id=?').get(claim.operationId);
@@ -115,7 +120,7 @@ export function runPreToolGuardHook({
     }
     if (!identity.covered) return pass();
     const facts = guardFacts(location, identity.registry, {home, env});
-    return evaluatePreToolGuard({payload, facts});
+    return evaluatePreToolGuard({payload, facts: {...facts, readonly: identity.role === 'read-only-acceptance'}});
   } catch {
     return pass();
   }
@@ -128,12 +133,19 @@ function guardIdentity(location, filename, timeout) {
   const binding = result.value;
   if (!claimsUnreadable) {
     if (!binding) return skipped('no-active-claim');
+    if (binding.readonly) {
+      const registry = filename && path.isAbsolute(filename) ? filename : path.join(location.commonDir, 'xieshu-v2', 'projects', 'registry.sqlite');
+      return {covered: true, location: location.top, role: 'read-only-acceptance', registry};
+    }
     if (!binding.binding) return skipped('missing-binding');
-    if (!['delivery', 'slice', 'governance'].includes(binding.binding.role)) return skipped('role-not-covered');
+    if (!['delivery', 'slice', 'governance'].includes(binding.binding.role)) return skipped('invalid-pinned-policy');
     try {
       const {digest: pin, ...policy} = JSON.parse(binding.binding.policy);
       const {workflowId, sliceId, repository} = binding.claim;
-      if (pin !== digest(JSON.stringify(policy)) || policy.repository.toLowerCase() !== repository ||
+      if (pin !== digest(JSON.stringify(policy)) || !validStoredPathFloor(policy) ||
+          !Array.isArray(policy.rules) || !Array.isArray(policy.exceptions) ||
+          policy.version !== digest(JSON.stringify([1, policy.repository, policy.rules])) ||
+          policy.repository.toLowerCase() !== repository ||
           policy.taskId !== (binding.binding.role === 'slice' ? workflowId + '/' + sliceId : workflowId)) {
         return skipped('invalid-pinned-policy');
       }

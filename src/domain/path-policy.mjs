@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { issueTaskId } from './issue-task.mjs';
-import { isValidPath, parsePathAllowlist } from './project.mjs';
+import { isValidPath, parsePathAllowlist, validStoredPathFloor } from './project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const safePath = value => isValidPath(value) && !value.includes('\uFFFD');
@@ -69,12 +69,13 @@ export function bindPathPolicy(repository, taskId, configured, allowlist) {
     snapshot.mode = 'strict';
     snapshot.allowlist = effective;
   }
+  if (!validStoredPathFloor(snapshot)) throw guardFloorViolation('固定路径 Floor 无效或没有可写路径');
   return {...snapshot, digest: digest(snapshot)};
 }
 
 /** 不带项目敏感路径规则的工作树绑定：给出允许路径即固定为 strict 白名单，否则为 open。 */
-export function bindWorktreeScope(repository, taskId, allowedPaths) {
-  return bindPathPolicy(repository, taskId, {rules: [], exceptions: []},
+export function bindWorktreeScope(repository, taskId, allowedPaths, floor) {
+  return bindPathPolicy(repository, taskId, {rules: [], exceptions: [], floor},
     allowedPaths?.length ? {mode: 'strict', paths: allowedPaths} : {mode: 'open'});
 }
 

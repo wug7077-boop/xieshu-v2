@@ -247,11 +247,17 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
  * 项目级 Git 钩子：在源仓 Git 公共目录安装一套自包含的 pre-commit 与 pre-push，core.hooksPath 以绝对路径指向它。
  * 钩子只拦带任务绑定的受管任务树；status 只读，install 与 uninstall 只改动源仓公共目录。
  */
-export async function projectGitHooks(action, registration, { run = command, enabled, filename, previewUninstall = false, recoverStaleLock = false } = {}) {
+export async function projectGitHooks(action, registration, { run = command, enabled, filename, leaseId, previewUninstall = false, recoverStaleLock = false } = {}) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('未知项目级 Git 钩子操作');
   if (!registration || !projectStates.includes(registration.state)) throw new Error('需要已验收的接入项目');
   const { repository } = registration.profile;
-  const pluginEnabled = enabled ?? await isFlowPluginEnabled(plugin, { repository, filename });
+  filename ??= await projectStorePath();
+  let pluginEnabled = enabled ?? await isFlowPluginEnabled(plugin, { repository, filename });
+  if (!pluginEnabled && existsSync(filename)) {
+    const store = openProjectStore(filename, {readOnly: true});
+    try { pluginEnabled = Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length); }
+    finally { store.close(); }
+  }
   if (action === 'install' && registration.state !== 'active') throw new Error('项目已暂停，无法安装项目级 Git 钩子');
   if (action === 'install' && !pluginEnabled) {
     throw Object.assign(new Error('项目级 Git 钩子开关已停用，请先启用 ' + plugin), { reason: 'plugin-disabled' });
@@ -260,11 +266,36 @@ export async function projectGitHooks(action, registration, { run = command, ena
   const repoPath = (await sourceRepo(repository, run)).path;
   const common = await realpath((await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trimEnd());
   const directory = path.join(common, 'xieshu-v2', 'git-hooks');
-  const inspectDemand = async () => remainingDemand({filename: filename ?? await projectStorePath(), repository, repoPath,
+  const inspectDemand = async () => remainingDemand({filename, repository, repoPath,
     common, run, withdrawProject: action === 'status' && previewUninstall, settleAcquisitions: action === 'uninstall'});
   const retention = previewUninstall ? await inspectDemand() : {};
-  const status = action === 'status' ? await observe(git, repoPath, common, directory)
-    : await change(action, git, repoPath, common, directory, action === 'install' && recoverStaleLock === true, inspectDemand);
+  let status;
+  if (action === 'uninstall') {
+    const store = openProjectStore(filename);
+    let acquired;
+    try {
+      if (leaseId) {
+        const lease = store.injectionLease();
+        if (lease?.lease_id !== leaseId || lease.intent !== 'uninstall' || lease.owner_pid !== process.pid ||
+            lease.repository !== repository.toLowerCase()) throw new Error('共享 Git Hook 卸载租约已变化');
+      } else {
+        acquired = store.acquireInjectionLease({repository, intent: 'uninstall'});
+        if (acquired.blocked) throw Object.assign(new Error(acquired.blocked), {status: 409, code: acquired.blocked});
+      }
+      if (acquired?.busyRepositories) {
+        status = {...await observe(git, repoPath, common, directory), ...await inspectDemand(),
+          status: 'retained', reason: '仍有在途任务'};
+      } else {
+        status = await change(action, git, repoPath, common, directory, false, inspectDemand);
+      }
+    } finally {
+      try { if (acquired?.leaseId) store.releaseInjectionLease(acquired.leaseId); }
+      finally { store.close(); }
+    }
+  } else {
+    status = action === 'status' ? await observe(git, repoPath, common, directory) :
+      await change(action, git, repoPath, common, directory, recoverStaleLock === true, inspectDemand);
+  }
   return { repository, enabled: pluginEnabled, ...status, ...retention,
     // 开关停用后不再安装，新派工也不登记任务绑定；已写入的绑定在钩子卸载前仍然生效。
     ...(!pluginEnabled && !status.installation.managed && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };

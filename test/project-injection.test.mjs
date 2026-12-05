@@ -2990,7 +2990,10 @@ test('同一安装面的容器需求独立回读，最后一个需求退出后�
   const {projectId} = f.update(store => store.projectIdentity(repository));
   f.update(store => store.putContainer({projectId, containerId: 'second', businessType: 'test', name: 'second'}));
   await setFlowPluginEnabled('project-git-hooks', true, {filename: f.filename, repository, containerId: 'second'});
-  await f.injection('apply');
+  await setFlowPluginEnabled('project-git-hooks', false, {filename: f.filename, repository});
+  const install = await f.injection('apply');
+  assert.equal(gitHook(install.readback).status, 'pass');
+  assert.equal(f.update(store => store.flowPlugin('project-git-hooks', storeScope)).enabled, false);
   const installed = (await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim();
   const retained = await f.injection('apply', {uninstall: true});
   assert.deepEqual(gitHook(retained).demanders, [{repository, containerId: 'second'}]);

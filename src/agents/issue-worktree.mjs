@@ -154,7 +154,7 @@ async function setIssueDisplayName(plan, tree, run) {
   return {tree: naming.status === 'confirmed' ? {...tree, displayName: naming.displayName} : tree, naming};
 }
 
-async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, reserveReadonlyLaunch) {
+async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId) {
   let tree, observedHead, naming;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
@@ -175,15 +175,30 @@ async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, 
   checkTree(plan, target.tree);
   if (plan.role === 'read-only-acceptance') {
     check(reserveReadonlyLaunch, '只读验收须在登记库绑定工作树');
-    const {result: sessions} = await orca(run, ['agent', 'list', '--worktree', 'identity:' + tree.identity.key], plan.repoPath);
-    check(!sessions.truncated && Array.isArray(sessions.agents), '未能完整核对只读验收树会话');
-    const fresh = reserveReadonlyLaunch(target.resource);
-    if (!fresh || sessions.agents.length) return {...await recoverFromWorkspace(plan, run), role: plan.role};
-    const {result: launch} = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + tree.identity.key,
-      '--agent', configuredAgent(), '--surface', 'chat', '--prompt', plan.prompt], plan.repoPath);
-    check(launch.worktreeId === tree.id && launch.outcome?.kind === 'structured' &&
-      sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '只读会话回执待核对');
-    return {ok: true, role: plan.role, result: {worktree: tree, launch, naming}};
+    reserveReadonlyLaunch(target.resource);
+    const launchOrRecover = async (state = {}) => {
+      const {result: sessions} = await orca(run, ['agent', 'list', '--worktree', 'identity:' + tree.identity.key], plan.repoPath);
+      check(!sessions.truncated && Array.isArray(sessions.agents), '未能完整核对只读验收树会话');
+      if (sessions.agents.length || state.sessionId) {
+        const receipt = await recoverFromWorkspace(plan, run);
+        check(!state.sessionId || receipt.result.launch.outcome.sessionId === state.sessionId, '原只读会话已变化');
+        return {...receipt, role: plan.role};
+      }
+      const retry = state.nativeOperationId ?? nativeOperationId;
+      check(!state.awaitingReceipt || retry, '只读会话已发起，等待原会话回执');
+      const {result: launch} = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + tree.identity.key,
+        '--agent', configuredAgent(), '--surface', 'chat', '--prompt', plan.prompt, ...(retry ? ['--retry-launch', retry] : [])], plan.repoPath).catch(error => {
+        // A transport failure can precede the session appearing in a complete listing.
+        if (!error.nativeCode && !error.operationId) error.awaitingReceipt = true;
+        throw error;
+      });
+      if (launch.worktreeId !== tree.id || launch.outcome?.kind !== 'structured' ||
+          !sessionIdFormat.test(launch.outcome.sessionId) || launch.prompt?.outcome !== 'journaled') {
+        throw Object.assign(new Error('只读会话回执待核对'), {operationId: launch.operationId, awaitingReceipt: true});
+      }
+      return {ok: true, role: plan.role, result: {worktree: tree, launch, naming}};
+    };
+    return withReadonlyLaunch ? withReadonlyLaunch(launchOrRecover) : launchOrRecover();
   }
   // 任务绑定由控制端按原建树基准给出，随 claim 首次登记写入；是否绑定由控制端决定，这里不读取开关。
   const owner = {workflowId: plan.workflowId, sliceId: 'delivery', operationId: plan.operationId, binding: binding?.(tree.head)};
@@ -200,13 +215,13 @@ async function prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, 
 }
 
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
-export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, binding, noteNaming, reserveReadonlyLaunch } = {}) {
+export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch } = {}) {
   let observedOperationId = nativeOperationId;
   try {
     const agent = configuredAgent();
     const repo = await sourceRepo(plan.repository, run, plan.repoId);
     check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, reserveReadonlyLaunch);
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId);
     // Persisted plans from before writer claims used one native create-and-launch operation.
     check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run);

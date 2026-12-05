@@ -115,6 +115,37 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
     allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
 }
 
+export async function withReadonlyLaunch(stateFile, bindingId, launchOrRecover) {
+  const store = openProjectStore(stateFile);
+  try {
+    const state = store.beginReadonlyLaunch(bindingId);
+    let receipt;
+    try { receipt = await launchOrRecover(state); }
+    catch (error) {
+      store.finishReadonlyLaunch(bindingId, {
+        ...(error.operationId && {nativeOperationId: error.operationId}),
+        ...(error.awaitingReceipt && {awaitingReceipt: true}),
+      });
+      throw error;
+    }
+    store.finishReadonlyLaunch(bindingId, {sessionId: receipt.result.launch.outcome.sessionId});
+    return receipt;
+  } finally { store.close(); }
+}
+
+export function releaseReadonlyIssueWorkspaces(stateFile, request) {
+  if (!stateFile || request.acceptance !== 'read-only') return;
+  const store = openProjectStore(stateFile);
+  try {
+    const {projectId} = store.projectIdentity(request.repository);
+    const instance = store.instanceByLegacyWorkflowId(projectId, request.workflowId + '-intake');
+    if (!instance) return;
+    for (const row of store.resourceBindings(projectId, instance.containerId, instance.instanceId)) {
+      if (row.resourceKind === 'readonly-workspace' && row.state === 'active') store.releaseReadonlyWorkspace(row.bindingId);
+    }
+  } finally { store.close(); }
+}
+
 function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFile) {
   function checkRegistration() {
     const execution = activityInfo().workflowExecution;
@@ -133,6 +164,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       let noted = false;
       // 钩子开关已在建树计划里固定：未启用时 claim 不带任务绑定，提交与直推不拦，由发布门禁兜底。
       const receipt = await prepareIssueWorktree(request.acceptance === 'read-only' ? {...plan, role: 'read-only-acceptance'} : plan, { ...options,
+        withReadonlyLaunch: launch => withReadonlyLaunch(stateFile, 'readonly-workspace:' + plan.operationId, launch),
         reserveReadonlyLaunch(resource) {
           const store = openProjectStore(stateFile);
           try {
@@ -232,6 +264,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       syncInterval.unref();
     }
     const rememberTerminal = async result => {
+      releaseReadonlyIssueWorkspaces(store, request);
       recordDriveTerminal(store, {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
       if (observe && result?.phase) {
         observe.record({...result, state: 'ended'});
@@ -288,7 +321,13 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         await delay(1000);
       }
       return handle.result();
-    }, {promiseCompletionTimeout: '5s'});
+    }, {promiseCompletionTimeout: '5s'}).catch(async error => {
+      if (request.acceptance === 'read-only') {
+        const status = (await handle.describe()).status.name;
+        if (['CANCELLED', 'TERMINATED', 'FAILED', 'TIMED_OUT'].includes(status)) releaseReadonlyIssueWorkspaces(store, request);
+      }
+      throw error;
+    });
     await rememberTerminal(result);
   } finally {
     clearInterval(syncInterval);

@@ -250,3 +250,43 @@ test('只读验收角色没有 writer claim 或任务绑定', async t => {
     assert.deepEqual(await bindings(source), []);
   } finally { store.close(); }
 });
+
+test('writer start 遇到只读验收时拒绝写权并结清同操作已有的控制端预留', async t => {
+  const {openProjectStore} = await import('../src/control/project-store.mjs');
+  const {runWriter} = await import('../src/control/run-writer.mjs');
+  const {createHash} = await import('node:crypto');
+  const {writeFile} = await import('node:fs/promises');
+  const {root, source, checkout, checkoutGitDir} = await repository(t);
+  const {repository: repo, workspaceIdentity, workflowId, sliceId, operationId} = firstTemplate;
+  await exec('git', ['switch', '-c', 'accept'], {cwd: checkout});
+  await exec('git', ['remote', 'add', 'origin', 'https://github.com/' + repo], {cwd: source});
+  const filename = path.join(root, 'registry.sqlite');
+  const previous = process.env.XIESHU_PROJECT_STATE;
+  process.env.XIESHU_PROJECT_STATE = filename;
+  t.after(() => { if (previous === undefined) delete process.env.XIESHU_PROJECT_STATE; else process.env.XIESHU_PROJECT_STATE = previous; });
+  const profilePath = path.join(root, 'project.json');
+  const brief = path.join(root, 'brief');
+  const profile = {repository: repo, baseBranch: 'main', allowedPaths: ['tracked'], workflow: 'ci.yml', job: 'test'};
+  await writeFile(profilePath, JSON.stringify(profile));
+  await writeFile(brief, 'review');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put({profile, state: 'active'});
+  const scope = {projectId, containerId: 'single-pr-default', instanceId: 'acceptance'};
+  store.putInstance(scope);
+  store.reserveReadonlyWorkspace({...scope, bindingId: 'acceptance', workspaceIdentity, gitDir: checkoutGitDir});
+  const id = 'writer-' + createHash('sha256').update(JSON.stringify([workspaceIdentity, workflowId, sliceId, operationId])).digest('hex');
+  const run = async (program, args, cwd) => {
+    if (program === 'git') return (await exec('git', args, {cwd})).stdout;
+    const result = args[0] === 'repo' ? {repos: [{id: 'source', kind: 'git', path: source,
+      gitRemoteIdentity: {canonicalKey: 'github.com/' + repo, remoteName: 'origin'}}]} : {worktree: {id: 'accept',
+      repoId: 'source', projectId: 'github:' + repo, path: checkout, identity: {key: workspaceIdentity}, branch: 'refs/heads/accept'}};
+    return JSON.stringify({ok: true, result});
+  };
+  const start = () => runWriter(['start', profilePath, workspaceIdentity, workflowId, sliceId, operationId, brief], {run});
+  await assert.rejects(start(), {status: 422, code: 'guard-floor-violation'});
+  assert.equal(store.operation(repo, id), null);
+  store.putOperation(repo, {id, type: 'writer', state: 'reserved'});
+  await assert.rejects(start(), {status: 422, code: 'guard-floor-violation'});
+  assert.equal(store.operation(repo, id).state, 'done');
+});

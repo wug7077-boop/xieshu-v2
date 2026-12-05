@@ -346,6 +346,7 @@ async function claimedTree(t, { hooks = false } = {}) {
         baseRef: plan.baseRef, comment: 'xieshu-issue-intake ' + plan.operationId, displayName: plan.workflowId};
       return JSON.stringify({ok: true, result: {worktree: tree}});
     }
+    if (group === 'worktree' && action === 'list') return JSON.stringify({ok: true, result: {worktrees: tree ? [tree] : []}});
     if (group === 'worktree' && action === 'show') {
       if (state.failShows-- > 0) throw Object.assign(new Error('Orca 回读超时'), {killed: true});
       return JSON.stringify({ok: true, result: {worktree: tree}});
@@ -433,29 +434,58 @@ test('#123 AC5: 命名结果在建树后立即交给控制端落库，早于执�
   assert.equal(warn.mock.callCount(), 1);
 });
 
-test('只读建树在启动前独立登记身份，既不打开 claims 库也不能绑定为交付 writer', async t => {
+test('只读建树重用未启动的身份，确认后只回读，结束时解除两端绑定', async t => {
   const {openProjectStore} = await import('../src/control/project-store.mjs');
   const {bindDeliveryWriter} = await import('../src/agents/delivery-writer-binding.mjs');
   const f = await claimedTree(t);
   const plan = {...f.plan, role: 'read-only-acceptance'};
-  const store = openProjectStore(path.join(f.source, 'registry.sqlite'));
+  const {withReadonlyLaunch, releaseReadonlyIssueWorkspaces} = await import('../src/control/run-issue-task.mjs');
+  const filename = path.join(f.source, 'registry.sqlite');
+  const store = openProjectStore(filename);
   t.after(() => store.close());
   const {projectId} = store.put({profile: {repository: plan.repository}, state: 'active'});
   const scope = {projectId, containerId: 'accept', instanceId: 'test'};
   store.putContainer({...scope, name: 'accept', businessType: 'accept'});
-  store.putInstance(scope);
+  store.putInstance({...scope, legacyWorkflowId: plan.workflowId + '-intake'});
   const reserveReadonlyLaunch = resource => store.reserveReadonlyWorkspace({...scope, bindingId: plan.operationId, ...resource});
-  const receipt = await prepareIssueWorktree(plan, {run: f.run, reserveReadonlyLaunch});
+  const options = {run: f.run, reserveReadonlyLaunch,
+    withReadonlyLaunch: launch => withReadonlyLaunch(filename, plan.operationId, launch)};
+  await assert.rejects(prepareIssueWorktree(plan, {...options, reserveReadonlyLaunch(resource) {
+    reserveReadonlyLaunch(resource);
+    throw new Error('interrupted before launch');
+  }}), /interrupted before launch/);
+  const retry = {...options, recover: true};
+  await assert.rejects(prepareIssueWorktree(plan, {...retry, run: (program, args, cwd) => {
+    if (args[0] === 'agent' && args[1] === 'launch') return JSON.stringify({ok: false, error: {code: 'permission_denied', message: 'launch refused'}});
+    return f.run(program, args, cwd);
+  }}), /launch refused/);
+  const receipt = await prepareIssueWorktree(plan, retry);
+  assert.equal(store.resourceBinding(plan.operationId).data.sessionId, receipt.result.launch.outcome.sessionId);
+  await assert.rejects(prepareIssueWorktree(plan, retry), /待核对/);
+  assert.equal(f.events.filter(event => event === 'launch').length, 1);
   const [row] = store.resourceBindings(projectId, 'accept', 'test');
   assert.equal(row.resourceKind, 'readonly-workspace');
   assert.equal(row.resourceKey, receipt.result.worktree.identity.key);
   assert.equal(reserveReadonlyLaunch({workspaceIdentity: row.resourceKey, gitDir: f.gitDir}), false);
   await assert.rejects(bindDeliveryWriter(receipt.result.worktree.path, {}, receipt), /只读/);
-  await assert.rejects(access(path.join(f.source, '.git/xieshu-v2/writer-claims.sqlite')), {code: 'ENOENT'});
+  const source = new DatabaseSync(path.join(f.source, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
+  t.after(() => source.close());
+  const markerCount = () => source.prepare('SELECT count(*) AS n FROM readonly_workspaces').get().n;
+  assert.equal(markerCount(), 1);
   const {openWriterClaims} = await import('../src/agents/writer-claims.mjs');
   const writers = await openWriterClaims(f.source, {registryFilename: path.join(f.source, 'registry.sqlite')});
   try {
     assert.throws(() => writers.acquire({workspaceIdentity: 'other', gitDir: f.gitDir, scopeDigest: 'a'.repeat(64)}),
       {code: 'guard-floor-violation'});
   } finally { writers.close(); }
+  assert.equal(source.prepare('SELECT count(*) AS n FROM writer_bindings').get().n, 0);
+  assert.equal(source.prepare('SELECT count(*) AS n FROM writer_operations').get().n, 0);
+  const request = {workflowId: plan.workflowId, repository: plan.repository, acceptance: 'read-only'};
+  const draining = store.beginInstanceDrain(scope);
+  releaseReadonlyIssueWorkspaces(filename, request);
+  releaseReadonlyIssueWorkspaces(filename, request);
+  assert.equal(store.resourceBinding(plan.operationId).state, 'released');
+  assert.equal(markerCount(), 0);
+  assert.deepEqual(store.completeInstanceTombstone(scope, draining.generation).blockers, []);
+  assert.equal(store.instance(scope.projectId, scope.containerId, scope.instanceId).state, 'tombstone');
 });

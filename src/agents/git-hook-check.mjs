@@ -26,11 +26,16 @@ try {
     const db = new DatabaseSync(database, { readOnly: true, timeout: 10_000 });
     try {
       // 未写入任务绑定的版本建立的 claims 库没有绑定表：其中的工作树都不受管。
+      const key = createHash('sha256').update(realpathSync.native(gitDir)).digest('hex');
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='readonly_workspaces'").get() &&
+          db.prepare('SELECT 1 FROM readonly_workspaces WHERE git_dir_key=?').get(key)) {
+        throw new Error('只读验收工作树禁止提交与推送');
+      }
       const bound = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_bindings'").get();
       if (bound) {
         claim = db.prepare(`SELECT o.workflow_id AS workflowId, o.slice_id AS sliceId, o.repository, b.role, b.base_sha AS baseSha, b.path_policy AS pathPolicy
           FROM writer_operations o JOIN writer_bindings b ON b.operation_id=o.operation_id
-          WHERE o.git_dir_key=? AND o.phase IN ${active}`).get(createHash('sha256').update(realpathSync.native(gitDir)).digest('hex'));
+          WHERE o.git_dir_key=? AND o.phase IN ${active}`).get(key);
       }
     } finally {
       db.close();

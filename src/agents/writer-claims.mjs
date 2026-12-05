@@ -65,6 +65,13 @@ function databasePath(common) {
   return path.join(common, 'xieshu-v2', 'writer-claims.sqlite');
 }
 
+const hasTable = (db, table) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+function assertSourceWritable(db, gitDirKey) {
+  if (hasTable(db, 'readonly_workspaces') && db.prepare('SELECT 1 FROM readonly_workspaces WHERE git_dir_key=?').get(gitDirKey)) {
+    throw Object.assign(new Error('只读验收工作树不能获取 writer claim'), {status: 422, code: 'guard-floor-violation'});
+  }
+}
+
 /** Look up the most recent ownership state without creating a database for an unmanaged checkout. */
 export async function readWorktreeWriter(worktreePath, binding, {requireWritable = false} = {}) {
   const [common, gitDir] = await Promise.all([
@@ -82,6 +89,8 @@ export async function readWorktreeWriter(worktreePath, binding, {requireWritable
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout=10000');
+    if (requireWritable) assertSourceWritable(db, resource.gitDirKey);
+    if (!hasTable(db, 'writer_operations') && hasTable(db, 'readonly_workspaces')) return {resource, operation: null};
     // A released row fences old sessions even if their receipt predates writer metadata.
     const operation = db.prepare(`SELECT ${columns}, EXISTS (
         SELECT 1 FROM writer_operations retired WHERE retired.phase='released'
@@ -109,6 +118,7 @@ export async function listActiveWriters(repoPath, repository, {requireDatabase =
     // The filesystem fence excludes later acquisitions. Wait for any transaction that already passed it.
     if (settleAcquisitions) db.exec('BEGIN IMMEDIATE');
     const key = repository?.toLowerCase() ?? null;
+    if (!hasTable(db, 'writer_operations') && hasTable(db, 'readonly_workspaces')) return [];
     return db.prepare(`SELECT ${columns} FROM writer_operations
       WHERE (? IS NULL OR repository=?) AND phase IN ${active} ORDER BY operation_id`).all(key, key);
   } finally { db.close(); }
@@ -124,6 +134,7 @@ export async function listWriterDeclarations(repoPath, repository) {
   }
   const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
   try {
+    if (!hasTable(db, 'writer_operations') && hasTable(db, 'readonly_workspaces')) return [];
     return db.prepare(`SELECT ${columns} FROM writer_operations
       WHERE repository=? AND phase!='waiting' ORDER BY rowid`).all(repository.toLowerCase());
   } finally { db.close(); }
@@ -243,6 +254,7 @@ export async function openWriterClaims(repoPath, {registryFilename} = {}) {
     const requester = ownerOf(claim);
     db.exec('BEGIN IMMEDIATE');
     try {
+      if (action === 'acquire') assertSourceWritable(db, resource.gitDirKey);
       const [status, reason = null] = observed ?? decide(action, resource, requester, value, binding);
       const holder = receipt(current(resource));
       const recordedAt = new Date().toISOString();

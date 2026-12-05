@@ -628,6 +628,33 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   await setFlowPluginEnabled('project-git-hooks', true, { repository, filename });
   await governanceActivities({ run, writer, store: injected }).launchGovernanceClaude(governance, workspace);
   assert.deepEqual(owners.at(-1).binding, owners[0].binding);
+  const {admitProjectTask} = await import('../src/control/project-admission.mjs');
+  const {sliceClaimBinding} = await import('../src/control/run-slices.mjs');
+  const {evaluateCommitPaths} = await import('../src/domain/path-policy.mjs');
+  const floor = {deny: ['.github/workflows/', 'private'], allow: ['docs/a', 'private']};
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks',
+    allowedPaths: ['docs/a', 'docs/b', 'private']};
+  const registry = openProjectStore(filename);
+  const {projectId} = registry.put({...registration, profile});
+  const container = registry.container(projectId, 'single-pr-default');
+  registry.putContainer({...container, config: {...container.config, guardFloor: floor}});
+  registry.close();
+  for (const type of ['documentGovernance', 'parallelSliceCollection']) {
+    const request = {id: type, workflowId: type, type};
+    const managed = await admitProjectTask(profile, request, {filename, health: async () => ({checks: []})});
+    assert.deepEqual(managed.pathFloor, floor);
+    const slice = {id: 'A', baseSha: base};
+    let binding;
+    if (type === 'documentGovernance') {
+      await governanceActivities({run, writer, store: injected}).launchGovernanceClaude({...governance, pathFloor: managed.pathFloor}, workspace);
+      binding = owners.at(-1).binding;
+    } else {
+      binding = await sliceClaimBinding({repository, workflowId: type}, slice, ['docs/a', 'docs/b', 'private'], managed.pathFloor, filename);
+    }
+    assert.deepEqual(binding.pathPolicy.floor, floor);
+    assert.deepEqual(binding.pathPolicy.allowlist, ['docs/a', 'private']);
+    assert.deepEqual(evaluateCommitPaths(['docs/a', 'private', 'docs/b'], binding.pathPolicy).outside, ['private', 'docs/b']);
+  }
   // 真实的写入者登记：绑定随 claim 首次写入；手工启动的写入者没有绑定。
   const project = { repository, baseBranch: 'main' };
   const launch = async () => sessionId;
@@ -764,4 +791,88 @@ test('最后一个需求退出时，新 writer 不能抢入已核对的卸载窗
   assert.equal(result.status, 'missing');
   assert.deepEqual([observed.status, observed.reason], ['busy', 'git-hooks-uninstall']);
   assert.equal(writers.acquire(claim).status, 'acquired');
+});
+
+test('只读身份与损坏策略在已安装 Git 钩子和 PreTool 入口失效关闭，旧未绑定树继续放行', async t => {
+  const {createHash} = await import('node:crypto');
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put(registration);
+  const scope = {projectId, containerId: 'accept', instanceId: 'review'};
+  store.putContainer({...scope, businessType: 'test', name: 'review'});
+  store.putInstance(scope);
+  const bindingId = 'review';
+  store.reserveReadonlyWorkspace({...scope, bindingId, workspaceIdentity: 'accept', gitDir: tree.target.gitDir});
+  const {hooksPath} = await tree.hooks('install', {filename});
+  const token = (await readFile(path.join(hooksPath, 'push-token'), 'utf8')).trim();
+  const hook = name => spawnSync(path.join(hooksPath, name), [], {cwd: tree.target.path, encoding: 'utf8',
+    env: {...smokeGitEnv(), XIESHU_PUSH_TOKEN: token}});
+  const pretool = (tool_name, tool_input) => {
+    const child = spawnSync(process.execPath, [path.join(control, 'bin/pretool-guard-hook.mjs'), '--agent', 'claude'], {
+      cwd: tree.target.path, encoding: 'utf8', env: {...process.env, XIESHU_PROJECT_STATE: filename},
+      input: JSON.stringify({hook_event_name: 'PreToolUse', cwd: tree.target.path, tool_name, tool_input})});
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout).hookSpecificOutput?.permissionDecision;
+  };
+  const denied = () => {
+    for (const name of ['pre-commit', 'pre-push']) assert.equal(hook(name).status, 1, name);
+    assert.equal(pretool('Write', {file_path: path.join(tree.target.path, 'tracked'), content: 'change'}), 'deny');
+  };
+  denied();
+  assert.equal(pretool('Bash', {command: 'git status --short'}), undefined);
+  assert.equal(pretool('Bash', {command: 'git commit -m update'}), 'deny');
+  const writers = await openWriterClaims(tree.main, {registryFilename: path.join(tree.root, 'independent.sqlite')});
+  try {
+    assert.throws(() => writers.acquire({repository, workspaceIdentity: 'other', gitDir: tree.target.gitDir, workflowId: task,
+      sliceId: 'delivery', operationId: 'write', scopeDigest: 'a'.repeat(64)}), {status: 422, code: 'guard-floor-violation'});
+  } finally { writers.close(); }
+  store.releaseReadonlyWorkspace(bindingId);
+  const policy = bindWorktreeScope(repository, task, ['tracked'], {deny: ['private/'], allow: ['tracked']});
+  const owner = await claim(tree, tree.target, {binding: bindingOf(policy, head(tree.target))});
+  assert.throws(() => store.reserveReadonlyWorkspace({...scope, bindingId: 'second', workspaceIdentity: 'other', gitDir: tree.target.gitDir}), /活跃 writer/);
+  const db = new DatabaseSync(claimsFile(tree));
+  t.after(() => db.close());
+  const {digest, ...snapshot} = policy;
+  const corrupt = {...snapshot, floor: {deny: [], allow: []}};
+  const damaged = {...corrupt, digest: createHash('sha256').update(JSON.stringify(corrupt)).digest('hex')};
+  for (const value of ['', 'null', '{', JSON.stringify({...policy, digest: '0'.repeat(64)}), JSON.stringify(damaged)]) {
+    db.prepare('UPDATE writer_bindings SET path_policy=? WHERE operation_id=?').run(value, owner.operationId);
+    denied();
+  }
+  db.prepare('DELETE FROM writer_bindings WHERE operation_id=?').run(owner.operationId);
+  for (const name of ['pre-commit', 'pre-push']) assert.equal(hook(name).status, 0);
+  assert.equal(pretool('Write', {file_path: path.join(tree.target.path, 'tracked')}), undefined);
+});
+
+test('卸载最近一次需求扫描后到撤销配置之间，仓级和容器级启用均发生租约冲突', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'race.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put(registration);
+  const alias = 'acme/shared-alias';
+  store.put({state: 'active', profile: {repository: alias}});
+  store.putContainer({projectId, containerId: 'audit', name: 'audit', businessType: 'audit'});
+  await tree.hooks('install', {filename});
+  for (const repo of [repository, alias]) await setFlowPluginEnabled('project-git-hooks', false, {filename, repository: repo});
+  let interleavings = 0;
+  const run = async (program, args, cwd) => {
+    if (args.includes('--unset-all')) {
+      for (const scope of [{repository}, {repository: alias}, {repository, containerId: 'audit'}]) {
+        await assert.rejects(setFlowPluginEnabled('project-git-hooks', true, {filename, ...scope}), {status: 409, code: 'uninstall-active'});
+        interleavings++;
+      }
+    }
+    return tree.run(program, args, cwd);
+  };
+  await tree.hooks('uninstall', {filename, run});
+  assert.equal(interleavings, 3);
+  await setFlowPluginEnabled('project-git-hooks', true, {filename, repository, containerId: 'audit'});
+  const restored = await tree.hooks('install', {filename});
+  assert.equal(restored.status, 'pass');
+  await rm(path.join(restored.hooksPath, 'pre-commit'));
+  assert.equal((await tree.hooks('install', {filename})).status, 'pass');
+  assert.equal(store.flowPlugin('project-git-hooks', 'repository:' + repository).enabled, false);
 });

@@ -577,7 +577,8 @@ function evaluatePaths(payload, segments, facts) {
 /** 对一条已解析的 PreToolUse 调用执行 R1–R4；facts 由控制端提供归一化后的可信路径。 */
 export function evaluatePreToolGuard({payload, facts}) {
   if (!payload || payload.malformed || payload.event !== 'PreToolUse' || !facts) return pass();
-  const text = typeof payload.toolInput?.command === 'string' ? payload.toolInput.command : '';
+  const command = payload.toolInput?.command ?? payload.toolInput?.cmd;
+  const text = typeof command === 'string' ? command : '';
   let segments;
   try {
     segments = expandNested(splitShellCommands(text).map(normalizeSegment));
@@ -585,6 +586,15 @@ export function evaluatePreToolGuard({payload, facts}) {
     // 命令替换嵌套过深时无法完成判定，按拒绝处理；入口对异常一律放行，所以不能让 RangeError 传出去。
     if (!(error instanceof RangeError)) throw error;
     return deny('overflow', '命令嵌套过深，无法在执行前完成判定；请减少嵌套后重试');
+  }
+  if (facts.readonly) {
+    const writingTool = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'].includes(payload.toolName.split('.').at(-1));
+    const writingCommand = segments.some(segment => {
+      const git = gitCommand(segment);
+      return shellWriteTargets(segment, facts, facts.cwd).length ||
+        git && !['status', 'log', 'show', 'diff', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'grep', 'blame'].includes(git.sub);
+    });
+    if (writingTool || writingCommand) return deny('read-only-workspace', '只读验收工作树禁止写入');
   }
   // sh -c "…" 这类嵌套脚本与本层命令同等判定。
   for (const segment of segments) {

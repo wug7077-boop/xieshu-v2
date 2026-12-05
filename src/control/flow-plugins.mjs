@@ -259,6 +259,9 @@ export function prepareFlowPluginState(
         throw invalidPlugin((enabled ? '启用' : '停用') + '仓库级流程插件前，目标仓库必须已登记');
       }
     }
+    if (enabled && entry.id === 'project-git-hooks' && store.injectionLease()?.intent === 'uninstall') {
+      throw Object.assign(new Error('共享 Git Hook 正在卸载，暂不能启用需求'), {status: 409, code: 'uninstall-active'});
+    }
     let targetScope = resolvedScope;
     if (containerId !== undefined) {
       const identity = store.projectIdentity(repository);
@@ -355,8 +358,9 @@ export function isDualCandidateEnabled(store, repository) {
   return store.flowPlugin(DUAL_CANDIDATE, repositoryScope(repository))?.enabled ?? catalogById.get(DUAL_CANDIDATE).defaultEnabled;
 }
 
-export function isProjectGitHooksEnabled(store, repository) {
-  return store.flowPlugin('project-git-hooks', repositoryScope(repository))?.enabled ?? catalogById.get('project-git-hooks').defaultEnabled;
+export function isProjectGitHooksEnabled(store, repository, containerId) {
+  const override = containerId && store.flowPlugin('project-git-hooks', containerPluginScope(repository, containerId));
+  return override?.enabled ?? store.flowPlugin('project-git-hooks', repositoryScope(repository))?.enabled ?? catalogById.get('project-git-hooks').defaultEnabled;
 }
 
 export function operatorInteractionChannel(store) {

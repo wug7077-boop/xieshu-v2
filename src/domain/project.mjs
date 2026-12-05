@@ -26,13 +26,33 @@ export function isValidBranch(branch) {
   return true;
 }
 
-export function isValidPath(value) {
+function validRepoPath(value) {
   if (typeof value !== 'string' || value.length === 0 || value.startsWith('/') || value.includes('\\')) return false;
   if (/[\x00-\x1f\x7f:]/.test(value) || value.split('/').some((part) => part === '' || part === '.' || part === '..')) return false;
   const parts = value.split('/');
   if (parts.some((part) => part.toLowerCase() === '.git')) return false;
-  if (parts[0].toLowerCase() === '.github' && parts[1]?.toLowerCase() === 'workflows') return false;
   return true;
+}
+
+export function isValidPath(value) {
+  return validRepoPath(value) && !/^\.github\/workflows(?:\/|$)/i.test(value);
+}
+
+// Git and PreTool read the same normalized floor and effective whitelist.
+export function validStoredPathFloor(policy) {
+  const sortedSet = (values, valid) => Array.isArray(values) &&
+    values.every((value, i) => valid(value) && (!i || values[i - 1] < value));
+  if (policy.mode === 'strict') {
+    if (!sortedSet(policy.allowlist, isValidPath) || !policy.allowlist.length) return false;
+  } else if (Object.hasOwn(policy, 'allowlist') || policy.mode !== undefined && policy.mode !== 'open') return false;
+  if (!Object.hasOwn(policy, 'floor')) return true;
+  const floor = policy.floor;
+  if (!isRecord(floor) || Object.keys(floor).some(key => key !== 'allow' && key !== 'deny') ||
+      !sortedSet(floor.deny, value => typeof value === 'string' && validRepoPath(value.replace(/\/$/, '')))) return false;
+  if (Object.hasOwn(floor, 'allow') && (!sortedSet(floor.allow, isValidPath) || policy.mode !== 'strict' ||
+      !policy.allowlist.every(file => floor.allow.includes(file)))) return false;
+  return policy.mode !== 'strict' || policy.allowlist.some(file => !floor.deny.some(rule =>
+    rule.endsWith('/') ? file.startsWith(rule) || file === rule.slice(0, -1) : file === rule));
 }
 
 function isRecord(value) {

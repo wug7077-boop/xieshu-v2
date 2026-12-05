@@ -5,7 +5,7 @@ import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
-import { openProjectStore, projectStorePath, validateContainerFloor } from './project-store.mjs';
+import { openProjectStore, projectStorePath, singlePrPathFloor } from './project-store.mjs';
 
 function pinned(project) {
   return {repositoryId: project.repositoryId, workflowBlob: project.workflowBlob};
@@ -74,6 +74,16 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   // Called only on the no-Workflow start path. A legacy row proves the operation
   // key, but cannot establish which Issue card was used before the receipt was lost.
   async function recoverReservation(previous, current) {
+    if (['parallelSliceCollection', 'documentGovernance'].includes(operation.type) && !previous.managed?.pathFloor &&
+        singlePrPathFloor(store, current)) {
+      return whileAdmitted((updated, reserved) => {
+        if (reserved.managed?.pathFloor) return reserved;
+        const floor = singlePrPathFloor(store, updated);
+        const pinned = {...reserved, managed: {...reserved.managed, pathFloor: floor}};
+        store.putOperation(repository, pinned);
+        return pinned;
+      });
+    }
     if (!intake || previous.intakeRequest) return previous;
     function checkLegacyRecovery() {
       if (isIssueRevisionAdmissionEnabled(store, repository)) {
@@ -142,12 +152,12 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       const managed = pinned(updated);
       // A new ordinary task always pins its path policy, even without project rules: the
       // snapshot fixes the sensitive rules, the allowlist mode and its paths for this task.
+      const floor = singlePrPathFloor(store, updated);
+      if (floor && ['parallelSliceCollection', 'documentGovernance'].includes(operation.type)) managed.pathFloor = floor;
       if (operation.type === 'issueTaskIntake' && !legacyIntake) {
-        const config = store.container(store.projectIdentity(repository).projectId, 'single-pr-default')?.config;
         const policy = updated.pathPolicy ?? {rules: [], exceptions: []};
-        const floor = config?.guardFloor && validateContainerFloor(updated, config);
         managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
-          floor ? {...policy, floor: {deny: floor.deny, ...(floor.allow && {allow: floor.allow})}} : policy,
+          floor ? {...policy, floor} : policy,
           updated.pathAllowlist?.enabled ? {mode: 'strict', paths: updated.pathAllowlist.paths} : {mode: 'open'});
       }
       const reservation = {...operation, repository, managed, address, profileDigest: expectedDigest,
