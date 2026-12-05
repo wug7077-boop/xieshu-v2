@@ -374,21 +374,23 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     });
   }
 
-  async function pause(repository) {
-    const project = requireProject(repository);
+  async function pause(repository, commit = store.transaction) {
+    const reject = message => { throw Object.assign(new Error(message), {status: 422, code: 'pause-rejected'}); };
+    const project = store.get(repository);
+    if (!project) reject('项目尚未登记');
     let receipts = project.receipts;
     if (project.state === 'installing') {
-      if (!project.installSubmitted) fail('接入写入仍待确认，先用原计划核对回执');
+      if (!project.installSubmitted) reject('接入写入仍待确认，先用原计划核对回执');
       const changes = [project.workflowChange, project.profileChange].filter(change => change?.before === null);
       receipts = await Promise.all(changes.map(change => readChange(change, project.onboardPlan, request)));
       if (receipts.some(receipt => !['merged', 'closed'].includes(receipt?.state))) {
-        fail('引导 PR 仍开放或待核对，先在 GitHub 结束该 PR');
+        reject('引导 PR 仍开放或待核对，先在 GitHub 结束该 PR');
       }
     }
-    return store.transaction(() => {
-      const row = requireProject(repository);
-      if (!['active', 'installing', 'paused'].includes(row.state) || row.onboardPlan !== project.onboardPlan ||
-          row.state !== project.state) fail('项目状态已变化，重新核对后再暂停');
+    return commit(() => {
+      const row = store.get(repository);
+      if (!['active', 'installing', 'paused'].includes(row?.state) || row.onboardPlan !== project.onboardPlan ||
+          row.state !== project.state) reject('项目状态已变化，重新核对后再暂停');
       const result = {...row, state: 'paused', ...(project.state === 'installing' && {receipts})};
       store.put(result);
       return result;

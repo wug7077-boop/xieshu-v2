@@ -9,8 +9,8 @@ export const inject = ['webServer'];
 export function apply(ctx, config) {
   const host = ctx.webServer;
   if (!isLoopbackHost(host.host)) throw new Error('项目管理需要本机回环地址');
-  const controller = projectAdmin(config);
   const origin = host.getOrigin();
+  const controller = projectAdmin({ ...config, origin });
   const handler = createHandler(
     origin,
     controller,

@@ -15,6 +15,7 @@ import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
+import { workbenchCommands } from './workbench-commands.mjs';
 import { wakeGateway } from './wake-gateway.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
@@ -111,7 +112,7 @@ async function serve(values) {
     recordWakeOverdue: service.recordWakeOverdue});
   try {
     listening = await listenCommunication(service,
-      {port, wakeGateway: gateway, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
+      {port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
   } catch (error) {
     await observer.close();
     store.close();

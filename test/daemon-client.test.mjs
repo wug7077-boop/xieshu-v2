@@ -111,11 +111,11 @@ test('redirects and timeouts are unavailable, malformed JSON preserves upstream 
   const upstream = 'http://127.0.0.1:' + server.address().port;
   const { file } = await credential(t, upstream);
   const proxy = createDaemonProxy({ ...config, api: upstream, credentialFile: file,
-    routes: [['GET', /^redirect$/], ['GET', /^slow$/, 50], ['GET', /^invalid$/]] });
+    routes: [['GET', /^redirect$/], ['POST', 'slow', 50], ['GET', /^invalid$/]] });
   for (const route of ['redirect', 'slow']) {
-    const response = await proxy({ route, method: 'GET' });
+    const response = await proxy({ route, method: route === 'slow' ? 'POST' : 'GET', origin, readJson: () => ({}) });
     assert.equal(response.status, 503, route);
-    assert.equal(response.body.code, 'control-end-unavailable', route);
+    assert.equal(response.body.code, route === 'slow' ? 'control-end-timeout' : 'control-end-unavailable');
   }
   assert.ok(!requests.includes('/redirect-target'));
   const invalid = await proxy({ route: 'invalid', method: 'GET' });

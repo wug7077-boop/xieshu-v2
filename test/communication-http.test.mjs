@@ -9,6 +9,7 @@ import os from 'node:os';
 import test from 'node:test';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
+import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -995,4 +996,87 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   await assert.rejects(agent.submitDraft({...draft, operationKey: 'draft-stale'}), {status: 409, code: 'draft-version-changed'});
   assert.deepEqual(await agent.submitDraft(draft), {...submitted, duplicate: true});
   assert.equal(changes(), count);
+});
+
+test('workbench control writes enforce repository grants and record idempotent changes', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'workbench-control-writes-'));
+  const filename = path.join(home, 'registry.sqlite');
+  const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename};
+  const store = openProjectStore(filename);
+  const db = new DatabaseSync(filename);
+  t.after(async () => { db.close(); store.close(); await rm(home, {recursive: true, force: true}); });
+  store.put({state: 'active', profile: {repository}});
+  store.put({state: 'active', profile: {repository: 'other/repo'}});
+  const service = communicationService(store);
+  const server = await listenCommunication(service, {port: 0, workbenchCommands: workbenchCommands(store)});
+  t.after(() => server.close());
+  const credential = (role, repo, directory) => {
+    const accessEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, directory)};
+    grantAccess(store, {role, repository: repo, api: server.url, env: accessEnv});
+    return machineCredential(role, undefined, accessEnv).token;
+  };
+  const authorized = credential('workbench', repository, 'allowed');
+  const otherRepo = credential('workbench', 'other/repo', 'other');
+  const operator = credential('operator', repository, 'operator');
+  async function post(token, route, body) {
+    const response = await fetch(server.url + '/v1/' + route, {
+      method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    return {status: response.status, body: await response.json()};
+  }
+  const count = () => db.prepare('SELECT count(*) AS n FROM change_stream').get().n;
+  const start = count();
+  const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin-on'};
+  const firstPlugin = await post(authorized, 'flow-plugins/state', plugin);
+  assert.equal(firstPlugin.status, 200);
+  assert.equal(firstPlugin.body.enabled, true);
+  assert.deepEqual(await post(authorized, 'flow-plugins/state', plugin), firstPlugin);
+  assert.equal(count(), start + 1);
+  assert.equal(store.flowPlugin('issue-revision-admission', 'repository:' + repository).enabled, true);
+  const mismatch = await post(authorized, 'flow-plugins/state', {...plugin, enabled: false});
+  assert.equal(mismatch.status, 409);
+  assert.equal(mismatch.body.code, 'idempotency-payload-mismatch');
+  const operatorWrite = await post(operator, 'flow-plugins/state', {id: 'issue-revision-admission', enabled: false,
+    repository, operationKey: 'operator-disable'});
+  assert.equal(operatorWrite.status, 200);
+  assert.equal(operatorWrite.body.enabled, false);
+  assert.equal((await post(otherRepo, 'flow-plugins/state', {...plugin, id: 'unauthorized'})).status, 403);
+  assert.equal((await post(operator, 'flow-plugins/state', {...plugin, id: 'delivery-verification', enabled: false,
+    operationKey: 'required'})).status, 422);
+
+  const pause = {repository, operationKey: 'pause-project'};
+  const firstPause = await post(authorized, 'projects/pause', pause);
+  assert.equal(firstPause.status, 200);
+  assert.equal(firstPause.body.state, 'paused');
+  assert.equal(store.get(repository).state, 'paused');
+  assert.deepEqual(await post(authorized, 'projects/pause', pause), firstPause);
+  assert.equal(count(), start + 3);
+  assert.equal((await post(otherRepo, 'projects/pause', {repository})).status, 403);
+  assert.equal((await post(authorized, 'projects/pause', {repository: 'ungranted/repo'})).status, 403);
+  const readerEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, 'reader')};
+  grantAccess(store, {role: 'reader', repository, api: server.url, env: readerEnv});
+  assert.equal((await post(machineCredential('reader', undefined, readerEnv).token, 'projects/pause', {repository})).status, 403);
+  credential('workbench', 'other/repo', 'allowed');
+  const pauseConflict = await post(authorized, 'projects/pause', {repository: 'other/repo', operationKey: 'pause-project'});
+  assert.equal(pauseConflict.status, 409);
+  assert.equal(pauseConflict.body.code, 'idempotency-payload-mismatch');
+  db.exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
+    BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
+  assert.equal((await post(authorized, 'projects/pause', {repository: 'other/repo', operationKey: 'rollback'})).status, 500);
+  assert.equal(store.get('other/repo').state, 'active');
+  assert.equal(count(), start + 3);
+
+  const stream = await fetch(server.url + '/v1/events?afterSeq=' + start + '&repository=' + encodeURIComponent(repository), {
+    headers: {authorization: 'Bearer ' + authorized}, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(stream.status, 200);
+  let frames = '';
+  for await (const chunk of stream.body) {
+    frames += Buffer.from(chunk).toString();
+    if (frames.includes('"state":"paused"') && frames.endsWith('\n\n')) break;
+  }
+  const changes = frames.split('\n').filter(line => line.startsWith('data: '))
+    .map(line => JSON.parse(line.slice(6)));
+  assert.deepEqual(changes.map(change => change.entityKind), ['flow-plugin', 'flow-plugin', 'project']);
 });
