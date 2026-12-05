@@ -10,17 +10,17 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   t.after(() => rm(repository, { recursive: true, force: true }));
   await mkdir(path.join(repository, 'bin'));
   await writeFile(path.join(repository, 'bin/project.mjs'), `
-    const { ORCA_CLI_COMMAND, UNRELATED_SERVICE_TOKEN, TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE } = process.env;
-    console.log(JSON.stringify({ ORCA_CLI_COMMAND, UNRELATED_SERVICE_TOKEN, TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE }));
+    const { ORCA_CLI_COMMAND, GITHUB_TOKEN, UNRELATED_SERVICE_TOKEN, TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE } = process.env;
+    console.log(JSON.stringify({ ORCA_CLI_COMMAND, GITHUB_TOKEN, UNRELATED_SERVICE_TOKEN, TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE }));
   `);
   const previous = { ...process.env };
   t.after(() => { process.env = previous; });
-  process.env = { ...previous, ORCA_CLI_COMMAND: 'fixture-cli', UNRELATED_SERVICE_TOKEN: 'fixture',
+  process.env = { ...previous, ORCA_CLI_COMMAND: 'fixture-cli', GITHUB_TOKEN: 'fixture-github-token', UNRELATED_SERVICE_TOKEN: 'fixture',
     TEMPORAL_ADDRESS: 'inherited', XIESHU_PROJECT_STATE: 'inherited' };
   const statePath = path.join(repository, 'store');
   const { run, dispose } = projectCommands({ repository, statePath, temporalAddress: 'configured' });
   t.after(dispose);
   assert.deepEqual(await run(['doctor', 'test/repo']), {
-    ORCA_CLI_COMMAND: 'fixture-cli', TEMPORAL_ADDRESS: 'configured', XIESHU_PROJECT_STATE: statePath,
+    ORCA_CLI_COMMAND: 'fixture-cli', GITHUB_TOKEN: 'fixture-github-token', TEMPORAL_ADDRESS: 'configured', XIESHU_PROJECT_STATE: statePath,
   });
 });

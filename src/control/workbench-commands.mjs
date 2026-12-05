@@ -6,17 +6,19 @@ export function workbenchCommands(store) {
   const projects = projectLifecycle(store);
   return async (commandType, {operationKey, ...payload}, grant, authorize) => {
     const command = {scopeKey: 'workbench-commands', actorScope: grant.id, operationKey, commandType, payload};
-    const commit = apply => store.transaction(() => {
+    const withAuthorization = action => store.transaction(() => {
       authorize();
-      return operationKey === undefined ? apply() : store.executeCommand(command, apply);
+      return action();
     });
+    const commit = apply => withAuthorization(() =>
+      operationKey === undefined ? apply() : store.executeCommand(command, apply));
     if (commandType === 'flow-plugins/state') {
       return commit(() => prepareFlowPluginState(payload.id, payload.enabled, payload)(store));
     }
     if (commandType === 'projects/pause') {
       // A completed pause must replay even if the project has since entered another onboarding cycle.
       if (operationKey !== undefined) {
-        const previous = store.matchingCommandReceipt(command);
+        const previous = withAuthorization(() => store.matchingCommandReceipt(command));
         if (previous) return previous.receipt;
       }
       return projects.pause(payload.repository, commit);

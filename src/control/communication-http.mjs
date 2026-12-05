@@ -68,8 +68,9 @@ function eventCursor(value) {
 }
 
 function permitsGlobalPlugins(grant, service) {
-  return ['operator', 'workbench'].includes(grant.role) &&
-    grant.scopes.some(scope => !scope.threadId && service.isRegistered(scope.repository));
+  if (!['operator', 'workbench'].includes(grant.role)) return false;
+  const registeredRepos = service.service().repositories;
+  return registeredRepos.length > 0 && registeredRepos.every(repo => permits(grant, repo.toLowerCase()));
 }
 
 function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs, subscriptions}) {
@@ -216,7 +217,9 @@ export function createCommunicationServer(service, { delegations, continuation, 
         function authorize() {
           const current = authenticate(req.headers, service.grant);
           if (current.id !== grant.id || current.role !== grant.role) denied();
-          if (globalPlugin ? !permitsGlobalPlugins(current, service) : !permits(current, body.repository)) denied();
+          if (globalPlugin) {
+            if (!permitsGlobalPlugins(current, service)) denied();
+          } else if (!permits(current, body.repository) || !service.isRegistered(body.repository)) denied();
         }
         authorize();
         if (!workbenchCommands) throw communicationError(503, 'command-unavailable', '工作台控制命令未装配');

@@ -998,7 +998,7 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   assert.equal(changes(), count);
 });
 
-test('workbench control writes enforce repository grants and record idempotent changes', async t => {
+async function workbenchControlFixture(t) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'workbench-control-writes-'));
   const filename = path.join(home, 'registry.sqlite');
   const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename};
@@ -1015,9 +1015,6 @@ test('workbench control writes enforce repository grants and record idempotent c
     grantAccess(store, {role, repository: repo, api: server.url, env: accessEnv});
     return machineCredential(role, undefined, accessEnv).token;
   };
-  const authorized = credential('workbench', repository, 'allowed');
-  const otherRepo = credential('workbench', 'other/repo', 'other');
-  const operator = credential('operator', repository, 'operator');
   async function post(token, route, body) {
     const response = await fetch(server.url + '/v1/' + route, {
       method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
@@ -1025,6 +1022,14 @@ test('workbench control writes enforce repository grants and record idempotent c
     });
     return {status: response.status, body: await response.json()};
   }
+  return {home, env, store, db, server, credential, post};
+}
+
+test('workbench control writes enforce repository grants and record idempotent changes', async t => {
+  const {home, env, store, db, server, credential, post} = await workbenchControlFixture(t);
+  const authorized = credential('workbench', repository, 'allowed');
+  const otherRepo = credential('workbench', 'other/repo', 'other');
+  const operator = credential('operator', repository, 'operator');
   const count = () => db.prepare('SELECT count(*) AS n FROM change_stream').get().n;
   const start = count();
   const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin-on'};
@@ -1079,4 +1084,44 @@ test('workbench control writes enforce repository grants and record idempotent c
   const changes = frames.split('\n').filter(line => line.startsWith('data: '))
     .map(line => JSON.parse(line.slice(6)));
   assert.deepEqual(changes.map(change => change.entityKind), ['flow-plugin', 'flow-plugin', 'project']);
+});
+
+test('removed projects deny workbench writes and receipt replay', async t => {
+  const {store, credential, post} = await workbenchControlFixture(t);
+  const token = credential('workbench', repository, 'allowed');
+  const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin'};
+  const pause = {repository, operationKey: 'pause'};
+  assert.equal((await post(token, 'flow-plugins/state', plugin)).status, 200);
+  assert.equal((await post(token, 'projects/pause', pause)).status, 200);
+
+  store.put({state: 'removed', profile: {repository}});
+  for (const [route, body] of [
+    ['flow-plugins/state', plugin],
+    ['flow-plugins/state', {...plugin, enabled: false, operationKey: 'disable'}],
+    ['projects/pause', pause],
+    ['projects/pause', {...pause, operationKey: 'new-pause'}],
+  ]) {
+    const response = await post(token, route, body);
+    assert.equal(response.status, 403);
+    assert.equal(response.body.code, 'scope-denied');
+  }
+  assert.equal(store.flowPlugin(plugin.id, 'repository:' + repository).enabled, true);
+  assert.equal(store.get(repository).state, 'removed');
+});
+
+test('global plugin writes require grants on every registered repository', async t => {
+  const {store, credential, post} = await workbenchControlFixture(t);
+  const token = credential('workbench', repository, 'allowed');
+  const plugin = {id: 'workbench-control', enabled: false, operationKey: 'disable'};
+  const update = () => post(token, 'flow-plugins/state', plugin);
+  const denied = await update();
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.code, 'scope-denied');
+  credential('workbench', 'other/repo', 'allowed');
+  assert.equal((await update()).status, 200);
+  store.put({state: 'removed', profile: {repository}});
+  store.put({state: 'removed', profile: {repository: 'other/repo'}});
+  const empty = await update();
+  assert.equal(empty.status, 403);
+  assert.equal(empty.body.code, 'scope-denied');
 });
