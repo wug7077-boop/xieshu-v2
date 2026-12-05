@@ -22,13 +22,18 @@ function fixture(t) {
   const config = path.join(root, 'config');
   const projectState = path.join(root, 'registry.sqlite');
   const profile = path.join(root, 'profile.json');
+  const materialized = path.join(root, 'profile-materialized');
   const calls = path.join(root, 'systemctl.jsonl');
   const unit = path.join(config, 'systemd', 'user', 'xieshu-' + workflowId + '.service');
   const active = path.join(root, 'active');
+  const failed = path.join(root, 'failed');
   for (const dir of [launcher, config]) mkdirSync(dir);
   symlinkSync(path.join(source, 'src'), path.join(root, 'src'), 'dir');
   copyFileSync(path.join(source, 'bin/xieshu.mjs'), path.join(launcher, 'xieshu.mjs'));
-  writeFileSync(path.join(launcher, 'project.mjs'), 'console.log(' + JSON.stringify(profile) + ')');
+  writeFileSync(path.join(launcher, 'project.mjs'), `import {writeFileSync} from 'node:fs';
+writeFileSync(${JSON.stringify(materialized)}, '');
+console.log(${JSON.stringify(profile)});
+`);
   writeFileSync(path.join(launcher, 'run-task.mjs'), "console.error('controller launched inside caller'); process.exit(73);");
   writeFileSync(profile, '{}');
   writeFileSync(calls, '');
@@ -54,6 +59,9 @@ if (args.includes('show')) {
   if (process.env.TEST_SUPERVISOR_UNAVAILABLE) process.exit(1);
   if (fs.existsSync(${JSON.stringify(active)})) {
     console.log('LoadState=loaded\\nActiveState=active\\nFragmentPath=' + ${JSON.stringify(unit)});
+  } else if (fs.existsSync(${JSON.stringify(unit)})) {
+    const state = fs.existsSync(${JSON.stringify(failed)}) ? 'failed' : 'inactive';
+    console.log('LoadState=loaded\\nActiveState=' + state + '\\nFragmentPath=' + ${JSON.stringify(unit)});
   } else {
     console.log('LoadState=not-found\\nActiveState=inactive\\nSubState=dead\\nFragmentPath=');
   }
@@ -62,6 +70,11 @@ if (args.includes('show')) {
 } else if (args.includes('daemon-reload')) {
   if (process.env.TEST_SUPERVISOR_RELOAD_FAILURE) process.exit(1);
 } else if (args.includes('enable') && args.includes('--now')) {
+  if (process.env.TEST_SUPERVISOR_FAIL_START) {
+    fs.writeFileSync(${JSON.stringify(failed)}, '');
+    process.exit(1);
+  }
+  fs.rmSync(${JSON.stringify(failed)}, {force: true});
   const line = fs.readFileSync(${JSON.stringify(unit)}, 'utf8').split('\\n')
     .find(line => line.startsWith('Environment="XIESHU_COMMUNICATION_HOME='));
   const home = line && JSON.parse(line.slice('Environment='.length)).slice('XIESHU_COMMUNICATION_HOME='.length).replaceAll('%%', '%');
@@ -78,7 +91,7 @@ if (args.includes('show')) {
       return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), ...args],
         {cwd: root, env: {...env, ...overrides}, encoding: 'utf8'});
     },
-    unit, active,
+    unit, active, materialized,
     calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
     projectState, root,
   };
@@ -109,15 +122,32 @@ test('registered task installs an independent persistent controller before reach
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
 });
 
-test('managed launcher forwards the v1 override and refuses an unknown engine before installing a service', linux, t => {
+test('managed launcher refuses an unknown engine before materializing a profile and forwards v1', linux, t => {
   const f = fixture(t);
   const invalid = f.run({XIESHU_DELIVERY_ENGINE: 'v99'});
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /不支持的交付引擎版本：v99（仅支持 v1 或 v2）/);
+  assert.throws(() => readFileSync(f.materialized), {code: 'ENOENT'});
   assert.deepEqual(f.calls(), []);
   const rollback = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
   assert.equal(rollback.status, 0, rollback.stderr);
   assert.match(readFileSync(f.unit, 'utf8'), /^Environment="XIESHU_DELIVERY_ENGINE=v1"$/m);
+});
+
+test('retrying a failed first launch applies the rollback before a reservation exists', linux, t => {
+  const f = fixture(t);
+  const failed = f.run({XIESHU_DELIVERY_ENGINE: 'v2', TEST_SUPERVISOR_FAIL_START: '1'});
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /工单控制服务启动回执待核对/);
+  const original = readFileSync(f.unit, 'utf8');
+  const offset = f.calls().length;
+  const retry = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(f.calls().slice(offset).map(args => args[1]), ['show', 'daemon-reload', 'enable', 'show']);
+  const [header, ...lines] = readFileSync(f.unit, 'utf8').split('\n');
+  assert.notEqual(header, original.split('\n')[0]);
+  assert.equal(lines.join('\n'), original.split('\n').slice(1).join('\n')
+    .replace('Environment="XIESHU_DELIVERY_ENGINE=v2"', 'Environment="XIESHU_DELIVERY_ENGINE=v1"'));
 });
 
 test('the service retains the original Orca chat identity even in manual continuation mode', linux, t => {

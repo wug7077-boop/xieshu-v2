@@ -92,6 +92,44 @@ test('lost start response reuses the reserved input despite a new approval or to
   assert.equal(store.operations(profile.repository).length, 1);
 });
 
+for (const winningEngine of ['', 'v1']) {
+  const winningType = winningEngine === 'v1' ? 'issueTaskIntake' : 'deliveryCoreV2';
+  test(`concurrent default and rollback starts both use the ${winningType} reservation`, async t => {
+    const {store, profile, binding, filename, health, readIssue, observed} = await setup(t);
+    const starts = [];
+    const client = {workflow: {
+      getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
+      start: async (type, {args}) => {
+        starts.push({type, request: args[0]});
+        throw new Error('start receipt unavailable');
+      },
+    }};
+    const waiting = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const losingEngine = winningEngine === 'v1' ? '' : 'v1';
+    const loser = assert.rejects(registerIssueTask(client, binding, profile, {filename, readIssue,
+      engineVersion: losingEngine, health: async () => {
+        waiting.resolve();
+        return release.promise;
+      },
+    }), /start receipt unavailable/);
+    let winner;
+    try {
+      await waiting.promise;
+      observed.title = 'winning Issue snapshot';
+      await assert.rejects(registerIssueTask(client, binding, profile, {filename, readIssue, health,
+        engineVersion: winningEngine}), /start receipt unavailable/);
+      winner = store.operation(profile.repository, binding.workflowId + '-intake');
+    } finally {
+      release.resolve({checks: []});
+    }
+    await loser;
+    assert.equal(winner.intakeRequest.issueTitle, observed.title);
+    assert.deepEqual(starts, Array(2).fill({type: winningType, request: winner.intakeRequest}));
+    assert.deepEqual(store.operations(profile.repository), [winner]);
+  });
+}
+
 test('standalone intake falls back to v1 unless v2 was explicitly requested', async t => {
   const {filename, profile, binding, readIssue} = await setup(t);
   const missing = path.join(path.dirname(filename), 'missing.sqlite');

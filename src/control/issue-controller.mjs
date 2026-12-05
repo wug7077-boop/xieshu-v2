@@ -9,6 +9,7 @@ import { resolveIssueContinuationStarter } from './issue-continuation-activities
 import { grantAccess } from './communication-access.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
+import { issueTaskLocation } from './issue-task-entry.mjs';
 import { validateDeliveryEngine } from './delivery-engine.mjs';
 
 const forwardedSettings = [
@@ -76,12 +77,16 @@ async function ownedFile(filename, owner) {
   }
 }
 
-function withCommunicationHome(contents, owner, directory) {
+function withUnitSetting(contents, owner, key, value) {
   const lines = contents.slice(contents.indexOf('\n') + 1).split('\n');
-  const setting = 'Environment=' + unitWord('XIESHU_COMMUNICATION_HOME=' + directory);
-  const current = lines.findIndex(line => line.startsWith('Environment="XIESHU_COMMUNICATION_HOME='));
-  if (current >= 0) lines[current] = setting;
-  else lines.splice(lines.indexOf('[Service]') + 1, 0, setting);
+  const current = lines.findIndex(line => line.startsWith('Environment="' + key + '='));
+  if (value === undefined) {
+    if (current >= 0) lines.splice(current, 1);
+  } else {
+    const setting = 'Environment=' + unitWord(key + '=' + value);
+    if (current >= 0) lines[current] = setting;
+    else lines.splice(lines.indexOf('[Service]') + 1, 0, setting);
+  }
   const body = lines.join('\n');
   return owner + ' ' + digest(body) + '\n' + body;
 }
@@ -147,8 +152,19 @@ export async function startIssueController({repository, issue, root, profile, re
     } finally { store.close(); }
   }
   const existing = await ownedFile(filename, owner);
-  if (existing && env.XIESHU_COMMUNICATION_HOME !== undefined) {
-    const updated = withCommunicationHome(existing, owner, env.XIESHU_COMMUNICATION_HOME);
+  if (existing) {
+    let updated = existing;
+    if (env.XIESHU_COMMUNICATION_HOME !== undefined) {
+      updated = withUnitSetting(updated, owner, 'XIESHU_COMMUNICATION_HOME', env.XIESHU_COMMUNICATION_HOME);
+    }
+    if (!reservation && (state === null || state === 'inactive' || state === 'failed')) {
+      const store = openProjectStore(registry, {readOnly: true});
+      try {
+        if (!issueTaskLocation(store, repository, issue).reservation) {
+          updated = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', env.XIESHU_DELIVERY_ENGINE);
+        }
+      } finally { store.close(); }
+    }
     if (updated !== existing) {
       const staging = filename + '.' + randomUUID() + '.tmp';
       try {

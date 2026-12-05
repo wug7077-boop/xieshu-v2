@@ -28,7 +28,8 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
-  onboardPlan, legacyIntake = false, address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
+  onboardPlan, legacyIntake = false, adoptConcurrentEngine = false,
+  address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
@@ -70,7 +71,8 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     if (!previous) return undefined;
     if (previous.onboardPlan !== current.onboardPlan) throw new Error('原操作属于历史接入版本，请使用新的任务 ID');
     if (previous.type !== operation.type || previous.address !== address) throw new Error('原操作的启动类型或 Temporal 地址不同');
-    if ((previous.engineVersion === 'v2') !== (operation.engineVersion === 'v2')) throw new Error('原操作的引擎版本不同');
+    if ((previous.engineVersion === 'v2') !== (operation.engineVersion === 'v2') &&
+        !(adoptConcurrentEngine && previous.intakeRequest)) throw new Error('原操作的引擎版本不同');
     if (current.state === 'removed' || current.state === 'removing' || (previous.state === 'done' && operation.type === 'writer')) {
       throw new Error('该项目或写入操作已结束');
     }
@@ -195,7 +197,7 @@ export async function admitProjectTask(profile, operation, options) {
 /** A managed first start commits the exact Temporal input alongside its operation key.
  * A lost start receipt or a competing starter therefore needs no new GitHub observation. */
 export async function reserveIssueIntake(profile, binding, {readIssue = readIssueForIntake, resolveContinuationStarter,
-  selectBinding = () => binding, ...options} = {}) {
+  selectBinding, ...options} = {}) {
   const acceptance = binding.businessType === acceptanceDefinition.businessType;
   if (acceptance && (binding.acceptance !== 'read-only' || binding.coordinationOnly)) throw new Error('验收实例仅支持只读验收');
   const project = acceptance ? parseProject(profile) : requireSinglePrProfile(profile);
@@ -214,11 +216,12 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
 
   async function reserve() {
     const {registered, prior} = readIssueIntakeRegistration(filename, project.repository, id);
-    const input = await selectBinding({registered, prior});
+    let input = await selectBinding?.({registered, prior}) ?? binding;
     const v2 = input.engineVersion === 'v2';
     const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
       ...(v2 && {engineVersion: 'v2'})};
     const reservation = registered && await reserveProjectTask(project, operation, {...options, filename,
+      adoptConcurrentEngine: Boolean(selectBinding && !prior && !acceptance && !binding.coordinationOnly),
       intake: (mode, context) => prepare(input, mode, context)});
     if (!reservation) {
       if (acceptance) throw new Error('只读验收需要已接入项目与任务对话');
@@ -226,7 +229,11 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
       return undefined;
     }
     const {managed, intakeRequest: request} = reservation;
-    if (!Object.keys(input).every(key => key === 'gateManifest'
+    if (v2 !== (reservation.engineVersion === 'v2')) {
+      input = await selectBinding({registered, prior: reservation});
+    }
+    if ((request.engineVersion === 'v2') !== (reservation.engineVersion === 'v2') ||
+        !Object.keys(input).every(key => key === 'gateManifest'
       ? request.gateManifest?.manifestDigest === input.gateManifest.manifestDigest : request[key] === input[key])) {
       throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
     }
