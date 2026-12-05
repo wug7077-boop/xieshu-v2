@@ -45,6 +45,7 @@ function fixture(t) {
   delete env.XIESHU_STATE_DIR;
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.XIESHU_COMMUNICATION_HOME;
+  delete env.XIESHU_DELIVERY_ENGINE;
   const manager = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -104,7 +105,19 @@ test('registered task installs an independent persistent controller before reach
   assert.match(spec, /^WantedBy=default\.target$/m);
   assert.match(spec, /bin\/issue-task-controller\.mjs/);
   assert.doesNotMatch(spec, /fixture-token|ORCA_AGENT_SESSION_SPAWN_TOKEN/);
+  assert.doesNotMatch(spec, /XIESHU_DELIVERY_ENGINE/);
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('managed launcher forwards the v1 override and refuses an unknown engine before installing a service', linux, t => {
+  const f = fixture(t);
+  const invalid = f.run({XIESHU_DELIVERY_ENGINE: 'v99'});
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /不支持的交付引擎版本：v99（仅支持 v1 或 v2）/);
+  assert.deepEqual(f.calls(), []);
+  const rollback = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
+  assert.equal(rollback.status, 0, rollback.stderr);
+  assert.match(readFileSync(f.unit, 'utf8'), /^Environment="XIESHU_DELIVERY_ENGINE=v1"$/m);
 });
 
 test('the service retains the original Orca chat identity even in manual continuation mode', linux, t => {

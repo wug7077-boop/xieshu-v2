@@ -417,6 +417,49 @@ try {
     event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
   await saveFixture('outage-continuation', {restart: outage, close: closingOutage});
 
+  const readingCanceledFinish = Promise.withResolvers();
+  const releaseCanceledFinish = Promise.withResolvers();
+  await run(26, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},
+    async ({handle, threadId, runId}) => {
+      const item = await until('claim before canceling the Run', async () => (await handle.query('continuationState')).items[0]);
+      const thread = store.communicationThread(threadId);
+      const actor = {role: 'agent', session: thread.sessionId};
+      const continuation = issueContinuationClient(store);
+      const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
+      // No result message matches this sequence, so cutoff settlement cannot apply the command.
+      const finish = {id: item.id, operationKey: claim.operationKey, sequence: 1, outcome: 'completed'};
+      const firstAttempt = assert.rejects(continuation(thread, 'result', finish, actor), {status: 503});
+      try {
+        await readingCanceledFinish.promise;
+        await handle.cancel();
+        await assert.rejects(handle.result({followRuns: false}));
+        await firstAttempt;
+        const key = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
+        const pending = store.continuationCommand(key);
+        assert.equal(pending.status, 'pending');
+        const {events} = await handle.fetchHistory();
+        const accepted = events.find(event =>
+          event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === pending.updateId);
+        assert.ok(accepted);
+        const receipt = events.map(event => event.workflowExecutionUpdateCompletedEventAttributes).find(receipt =>
+          receipt?.acceptedEventId?.toString() === accepted.eventId.toString());
+        assert.match(receipt?.outcome?.failure?.message ?? '', /activity cancelled/i);
+        assert.equal(store.latestTransitionEvent(threadId, runId).payload.continuation.items[0].disposition, 'continuation-abandoned');
+
+        const terminal = await continuation(thread, 'result', finish, actor);
+        assert.deepEqual(terminal, {status: 'blocked', reason: 'continuation-abandoned'});
+        assert.equal(store.continuationCommand(key).status, 'rejected');
+        assert.deepEqual(store.continuationCommand(key).result, terminal);
+        assert.deepEqual(await continuation(thread, 'result', finish, actor), terminal);
+      } finally { releaseCanceledFinish.resolve(); }
+    }, activities => ({
+      async readContinuationResult(...args) {
+        readingCanceledFinish.resolve();
+        await releaseCanceledFinish.promise;
+        return activities.readContinuationResult(...args);
+      },
+    }), 'CANCELED');
+
   const verifyingFinish = Promise.withResolvers();
   const releaseEvidence = Promise.withResolvers();
   await run(25, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},

@@ -66,7 +66,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 ### 分离式门禁 SPI
 
-5.1 提供纯契约和控制端执行器。5.2 由显式启用的 `deliveryCoreV2` 装配分离式门禁。既有任务继续按原 Workflow 类型与 Activity 名称重放。
+5.1 提供纯契约和控制端执行器，5.2 在 `deliveryCoreV2` 装配分离式门禁，5.3 将其设为受管普通工单的默认交付核。旧 Workflow 类型和 Activity 名称永久保留注册，既有任务按原历史重放。
 
 `parseGateManifest` 按声明顺序冻结条目的 `timing`、唯一 `id`、`kind`、`implementationVersion` 和 `paramsDigest`，对字段顺序固定的投影计算 `manifestDigest`。阶段执行按 `timing` 选取门禁，先核对固定摘要、实现版本和参数摘要，再按清单顺序逐项推进。适配器按门禁 ID 注册。只读适配器的 `evaluate(context)` 与可选的 `watch(context)` 只读取证据。每项业务裁决携带 `repository`、`pr`、`branch`、`sha`、`baseSha`、`policyDigest`、`evidenceId` 和可选的 `expiresAt`。尚无 PR 时显式传 `null`。任一绑定变化或达到过期时间都会使证据失效。
 
@@ -82,7 +82,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 ### 5.2 版本隔离与原 Run 裁决
 
-首次普通受管工单登记时，`XIESHU_DELIVERY_ENGINE=v2` 将 `engineVersion: 'v2'`、有序门禁清单和摘要固定在预留与启动输入里。`deliveryCoreV2` 使用原 `<任务 ID>-intake` Run 持有工作树、候选、批准和续办。续办按历史与预留恢复版本。默认登记仍使用 `issueTaskIntake`，由它启动 `autoSinglePr`。只读验收、父单协调和切片沿各自既有入口办理。
+v2 首次登记将 `engineVersion: 'v2'`、有序门禁清单和摘要固定在本地预留与 Temporal 启动输入里。`deliveryCoreV2` 使用原 `<任务 ID>-intake` Run 持有工作树、候选、批准和续办。启动回执不明时使用原预留的版本与输入，已有 Run 时按原历史恢复。
 
 v2 Workflow 在 Temporal 沙箱内用纯规则核对门禁清单与目标。Activity 按清单里的实现版本及参数摘要选适配器。目标变化会取消旧观察，使用缓存观察前会核对目标、复核轮次和证据有效期。外写回执不明时，原 Run 保留该门禁的操作键。派审恢复沿原标记只读核对工作树和派发回执，确认子阶段尚未发送后，由派发入口核对项目状态、原 Run、候选 HEAD、基线和写入权。委托授权和审查开关在标记已尝试启动前核对。暂停派审时保留原预留，重新启用后继续核对。`VerificationRerunReadUnavailable` 表示重测前读取失败，等待重新取得证据。`VerificationRerunUncertain` 表示需沿原重测运行和 attempt 核对。
 
@@ -90,7 +90,11 @@ Workflow 的跃迁以任务 ID 为 stream、原 Run ID 为 epoch，按连续序�
 
 4330 先保存 `continuation_commands` 和关联的规范化载荷，启动或轮询时恢复待办命令，随后用稳定的 Temporal Update ID 将 `claimContinuation` 或 `finishContinuation` 提交给原 Run。原 Run 核对固定会话、认领键和线程里真实的结果事件序号，再记录裁决。重发相同命令复用回执，同键异载荷返回 409。网关送达记录供通知核对，办结依据是原 Run 核验的业务结果。门禁裁决或办事要求变化会更新待办标识并结清对应的旧唤醒。
 
-交付结束后停止发放待办，原 Run 为已认领工作保留有界的回传窗口。退出前，原 Run 从本地库核对已经提交的待办结命令与结果事件。首次办结的裁决和跃迁在同一事务提交，等价命令复用原办结结果，剩余认领明确记录为已放弃。Worker 在核实同一 Run 已异常退出后补写终态，4330 据此结清原唤醒。4330 从原 Run 的完整终态历史核对已完成的 Update 回执，沿已核实的终态处理被中断的 Update，暂时读取失败时保留待核对命令。旧协调 Run 按子单预留的引擎版本回读其原交付 Run。
+交付结束后停止发放待办，原 Run 为已认领工作保留有界的回传窗口。退出前，原 Run 从本地库核对已经提交的待办结命令与结果事件。首次办结的裁决和跃迁在同一事务提交，等价命令复用原办结结果，剩余认领明确记录为已放弃。Worker 在核实同一 Run 已异常退出后补写终态，4330 据此结清原唤醒。4330 核对原 Run 的完整终态历史，成功的 Update 回读原回执，未完成或已记载失败的 Update 沿已核实的终态结清。暂时读取失败时保留命令供重试。旧协调 Run 按子单预留的引擎版本回读其原交付 Run。
+
+### 5.3 受管工单默认交付引擎
+
+本地登记库已接入项目时，首次普通单 PR 工单默认启动 `deliveryCoreV2`，设置 `XIESHU_DELIVERY_ENGINE=v1` 即改用 `issueTaskIntake` → `autoSinglePr`。已有预留或 Run 按原登记恢复。仅使用试点清单的独立工单默认沿 v1，显式指定 `v2` 时要求本地项目登记。只读验收、父单协调和切片沿各自既有入口办理。手动派工 Update 与双候选轮次由 v1 登记 Run 受理。[派工入口和验收](../how-to/operator-communication.md#普通工单委托)
 
 ### 工单控制进程
 

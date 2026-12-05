@@ -9,6 +9,7 @@ import { resolveIssueContinuationStarter } from './issue-continuation-activities
 import { grantAccess } from './communication-access.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
+import { validateDeliveryEngine } from './delivery-engine.mjs';
 
 const forwardedSettings = [
   'PATH', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'ORCA_CLI_COMMAND',
@@ -102,6 +103,7 @@ async function installOnce(filename, owner, contents) {
 export async function startIssueController({repository, issue, root, profile, registry, reservation, env = process.env}, {
   run = command, locateStarter = repo => resolveIssueContinuationStarter(repo, issueContinuationOrca()),
 } = {}) {
+  validateDeliveryEngine(env.XIESHU_DELIVERY_ENGINE);
   const address = env.TEMPORAL_ADDRESS;
   if (!address) throw new Error('需要指定 TEMPORAL_ADDRESS');
   if (reservation?.address && reservation.address !== address) throw new Error('工单控制服务须使用原登记的 Temporal 地址');

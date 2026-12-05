@@ -3,7 +3,7 @@ import { communicationError } from '../domain/communication.mjs';
 import { finishContinuation } from '../domain/delivery-core.mjs';
 import { digest } from './communication-access.mjs';
 
-/** A closed Run can only return a receipt for an Update that completed in its history. */
+/** A closed Run can only return a successful Update receipt confirmed in its history. */
 export async function readClosedContinuationUpdate(handle, updateId) {
   const {events} = await handle.fetchHistory();
   const last = events.at(-1);
@@ -14,9 +14,12 @@ export async function readClosedContinuationUpdate(handle, updateId) {
   }
   const acceptedId = events.find(event =>
     event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === updateId)?.eventId?.toString();
-  const completed = events.some(({workflowExecutionUpdateCompletedEventAttributes: receipt}) => receipt &&
+  const completed = events.find(({workflowExecutionUpdateCompletedEventAttributes: receipt}) => receipt &&
     (receipt.meta?.updateId === updateId || (acceptedId && receipt.acceptedEventId?.toString() === acceptedId)));
   if (!completed) return null;
+  const {outcome} = completed.workflowExecutionUpdateCompletedEventAttributes;
+  if (outcome?.failure) return null;
+  if (!outcome?.success) throw new Error('未能确认原 Run 的 Update 回执');
   return handle.getUpdateHandle(updateId).result();
 }
 

@@ -194,7 +194,7 @@ C ask "$REPO" --issue "$ISSUE" --decision-key docs:retry-example --kind choice \
 
 ## 普通工单委托
 
-受管普通工单登记完成工作树绑定后，原主会话可经同一控制端派发并回读委托。它沿用开工时固定的项目、工单与路径授权。委托的 `key` 表示一项工作，重试保留原键和目标。下面的命令将回归测试委托给独立工作树中的 Orca Worker。
+受管普通工单使用 v1 并完成工作树绑定后，原主会话可经同一控制端派发并回读委托。新工单若需要 `delegate` 或双候选，在首次开工时设置 `XIESHU_DELIVERY_ENGINE=v1`。委托沿用开工时固定的项目、工单与路径授权，重试保留原 `key` 和目标。下面的命令将回归测试委托给独立工作树中的 Orca Worker。
 
 ```sh
 C delegate "$REPO" --issue "$ISSUE" <<'JSON'
@@ -318,7 +318,7 @@ JSON
 npm run project -- flow-plugins configure issue-review --repository owner/repo --agent claude --model sonnet
 ```
 
-原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整审查的 Agent、SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
+v1 的原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整审查的 Agent、SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
 
 ```sh
 C delegate "$REPO" --issue "$ISSUE" < review.json
@@ -393,11 +393,13 @@ npm run project -- communication continuation owner/repo --issue 81 --role opera
 操作端可用 `continuation-mode --mode paused|active|closed` 办理暂停、恢复、结项。会话不可达时保留原绑定，恢复可核对的同一 Orca 会话后继续观察。Worker 重启时沿原命令、项目登记库和 Temporal 地址恢复。投递回执不明时保持原唤醒键供核对，原会话恢复后可沿该待办人工认领。工作台关闭时，已保存的答复仍由 Worker 处理。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
 
 
-### 5.2 显式启用的 v2 工单
+### 受管项目的 v2 工单
+
+从 5.3 起，新开工的受管普通单 PR 工单默认使用 v2。首次开工时设置 `XIESHU_DELIVERY_ENGINE=v1` 可使用旧交付流程。已登记的工单沿原引擎续办。[默认引擎与回退](../reference/architecture.md#53-受管工单默认交付引擎)
 
 v2 的续办待办由原交付 Run 的跃迁生成。用同一套 `continuation`、`continuation-claim` 和 `continuation-result` 命令读取、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
 
-4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture.md#52-版本隔离与原-run-裁决)
+4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture.md#52-版本隔离与原-run-裁决)
 
 ## 主 Agent 停靠与异常报告
 

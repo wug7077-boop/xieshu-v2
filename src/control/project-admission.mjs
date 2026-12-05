@@ -194,38 +194,57 @@ export async function admitProjectTask(profile, operation, options) {
 
 /** A managed first start commits the exact Temporal input alongside its operation key.
  * A lost start receipt or a competing starter therefore needs no new GitHub observation. */
-export async function reserveIssueIntake(profile, binding, {readIssue = readIssueForIntake, resolveContinuationStarter, ...options} = {}) {
+export async function reserveIssueIntake(profile, binding, {readIssue = readIssueForIntake, resolveContinuationStarter,
+  selectBinding = () => binding, ...options} = {}) {
   const acceptance = binding.businessType === acceptanceDefinition.businessType;
   if (acceptance && (binding.acceptance !== 'read-only' || binding.coordinationOnly)) throw new Error('验收实例仅支持只读验收');
   const project = acceptance ? parseProject(profile) : requireSinglePrProfile(profile);
   const id = binding.workflowId + '-intake';
-  const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
-    ...(binding.engineVersion === 'v2' && {engineVersion: 'v2'})};
-  async function prepare(mode, {newManaged = false} = {}) {
+  const filename = options.filename ?? await projectStorePath({required: false});
+
+  async function prepare(input, mode, {newManaged = false} = {}) {
     const {observed, card} = await readIssue(project, binding.issue, {mode});
-    const request = {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
+    const request = {...input, issueTitle: observed.title, ...(card && {issueCard: card})};
     if (newManaged && !acceptance && !binding.coordinationOnly && resolveContinuationStarter) {
       const starter = await resolveContinuationStarter();
       request.startupContinuation = starter ? {starter} : {};
     }
     return request;
   }
-  const reserve = () => reserveProjectTask(project, operation, {...options, intake: prepare});
-  let reservation = await reserve();
-  if (acceptance && !reservation) throw new Error('只读验收需要已接入项目与任务对话');
-  if (binding.engineVersion === 'v2' && !reservation) throw new Error('v2 交付需要已接入项目和本地登记库');
-  if (!reservation) {
-    const request = await prepare(project.issueAdmission);
-    // Enrollment can finish while an unmanaged Issue is being read.
-    reservation = await reserve();
-    if (!reservation) return {request};
+
+  async function reserve() {
+    const {registered, prior} = readIssueIntakeRegistration(filename, project.repository, id);
+    const input = await selectBinding({registered, prior});
+    const v2 = input.engineVersion === 'v2';
+    const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
+      ...(v2 && {engineVersion: 'v2'})};
+    const reservation = registered && await reserveProjectTask(project, operation, {...options, filename,
+      intake: (mode, context) => prepare(input, mode, context)});
+    if (!reservation) {
+      if (acceptance) throw new Error('只读验收需要已接入项目与任务对话');
+      if (v2) throw new Error('v2 交付需要已接入项目和本地登记库');
+      return undefined;
+    }
+    const {managed, intakeRequest: request} = reservation;
+    if (!Object.keys(input).every(key => key === 'gateManifest'
+      ? request.gateManifest?.manifestDigest === input.gateManifest.manifestDigest : request[key] === input[key])) {
+      throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
+    }
+    return {managed, request};
   }
-  const {managed, intakeRequest: request} = reservation;
-  if (!Object.keys(binding).every(key => key === 'gateManifest'
-    ? request.gateManifest?.manifestDigest === binding.gateManifest.manifestDigest : request[key] === binding[key])) {
-    throw new Error('工单预留的原项目配置、操作主机或状态目录与本次不同');
-  }
-  return {managed, request};
+
+  const reservation = await reserve();
+  if (reservation) return reservation;
+  const request = await prepare(binding, project.issueAdmission);
+  // Enrollment can finish while an unmanaged Issue is being read. Select again before reserving.
+  return await reserve() ?? {request};
+}
+
+function readIssueIntakeRegistration(filename, repository, id) {
+  if (!filename || !existsSync(filename)) return {};
+  const store = openProjectStore(filename, {readOnly: true});
+  try { return {registered: Boolean(store.get(repository)), prior: store.operation(repository, id)}; }
+  finally { store.close(); }
 }
 
 export async function finishProjectWriter(profile, id) {
