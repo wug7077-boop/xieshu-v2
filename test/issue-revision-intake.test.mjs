@@ -130,6 +130,31 @@ for (const winningEngine of ['', 'v1']) {
   });
 }
 
+test('a competing parent coordination reservation cannot start through an ordinary caller', async t => {
+  const {store, profile, binding, filename, health, readIssue} = await setup(t);
+  const client = {workflow: {
+    getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
+    start: () => assert.fail('ordinary caller must reject before starting the parent Workflow'),
+  }};
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const ordinary = assert.rejects(registerIssueTask(client, binding, profile, {filename, readIssue,
+    engineVersion: '', health: async () => {
+      waiting.resolve();
+      return release.promise;
+    },
+  }), /工单预留的启动模式与本次不同/);
+  try {
+    await waiting.promise;
+    await reserveIssueIntake(profile, {...binding, coordinationOnly: true}, {filename, health, readIssue});
+  } finally {
+    release.resolve({checks: []});
+  }
+  await ordinary;
+  const [winner] = store.operations(profile.repository);
+  assert.equal(winner.intakeRequest.coordinationOnly, true);
+});
+
 test('standalone intake falls back to v1 unless v2 was explicitly requested', async t => {
   const {filename, profile, binding, readIssue} = await setup(t);
   const missing = path.join(path.dirname(filename), 'missing.sqlite');

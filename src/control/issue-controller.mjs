@@ -130,20 +130,28 @@ export async function startIssueController({repository, issue, root, profile, re
 
   async function observe() {
     let stdout;
-    try { stdout = await ctl(['show', '--property=LoadState,ActiveState,FragmentPath', '--', unit]); }
+    try { stdout = await ctl(['show', '--property=LoadState,ActiveState,SubState,FragmentPath', '--', unit]); }
     catch (error) { throw new Error('无法访问 systemd 用户服务管理器，请核对本机控制端', {cause: error}); }
     const values = new Map(stdout.trim().split('\n').map(line => {
       const separator = line.indexOf('=');
       return [line.slice(0, separator), line.slice(separator + 1)];
     }));
-    if (values.get('LoadState') === 'not-found') return null;
+    if (values.get('LoadState') === 'not-found') return {state: null};
     if (values.get('LoadState') !== 'loaded' || values.get('FragmentPath') !== filename || !await ownedFile(filename, owner)) {
       throw new Error('工单控制服务的来源或登记配置无法确认：' + unit);
     }
-    return values.get('ActiveState');
+    return {state: values.get('ActiveState'), subState: values.get('SubState')};
   }
 
-  let state = await observe();
+  function hasReservation() {
+    const store = openProjectStore(registry, {readOnly: true});
+    try { return Boolean(issueTaskLocation(store, repository, issue).reservation); }
+    finally { store.close(); }
+  }
+
+  const observed = await observe();
+  let state = observed.state;
+  const autoRestart = state === 'activating' && observed.subState === 'auto-restart';
   if (env.XIESHU_MANUAL_CONTINUATION !== '1') {
     const store = openProjectStore(registry);
     try {
@@ -157,13 +165,16 @@ export async function startIssueController({repository, issue, root, profile, re
     if (env.XIESHU_COMMUNICATION_HOME !== undefined) {
       updated = withUnitSetting(updated, owner, 'XIESHU_COMMUNICATION_HOME', env.XIESHU_COMMUNICATION_HOME);
     }
-    if (!reservation && (state === null || state === 'inactive' || state === 'failed')) {
-      const store = openProjectStore(registry, {readOnly: true});
-      try {
-        if (!issueTaskLocation(store, repository, issue).reservation) {
-          updated = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', env.XIESHU_DELIVERY_ENGINE);
+    if (!reservation && (autoRestart || state === null || state === 'inactive' || state === 'failed')) {
+      const withEngine = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', env.XIESHU_DELIVERY_ENGINE);
+      if (withEngine !== updated && !hasReservation()) {
+        if (autoRestart) {
+          await ctl(['stop', '--', unit]);
+          state = 'inactive';
         }
-      } finally { store.close(); }
+        // The pending retry may have reserved the issue before systemd stopped it.
+        if (!autoRestart || !hasReservation()) updated = withEngine;
+      }
     }
     if (updated !== existing) {
       const staging = filename + '.' + randomUUID() + '.tmp';
@@ -198,11 +209,11 @@ export async function startIssueController({repository, issue, root, profile, re
   try {
     await ctl(['enable', '--now', '--', filename]);
   } catch (error) {
-    const state = await observe();
+    const {state} = await observe();
     if (running.has(state)) return receipt(state);
     throw new Error('工单控制服务启动回执待核对，请查看用户日志：' + unit, {cause: error});
   }
-  const started = await observe();
+  const {state: started} = await observe();
   if (running.has(started) || started === 'inactive') return receipt(started);
   throw new Error('工单控制服务未就绪，请查看用户日志：' + unit);
 }

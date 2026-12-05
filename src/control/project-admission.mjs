@@ -229,6 +229,9 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
       return undefined;
     }
     const {managed, intakeRequest: request} = reservation;
+    if (Boolean(request.coordinationOnly) !== Boolean(binding.coordinationOnly) || request.acceptance !== binding.acceptance) {
+      throw new Error('工单预留的启动模式与本次不同');
+    }
     if (v2 !== (reservation.engineVersion === 'v2')) {
       input = await selectBinding({registered, prior: reservation});
     }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { machineCredential } from '../src/control/communication-access.mjs';
-import { issueControllerStarter } from '../src/control/issue-controller.mjs';
+import { issueControllerStarter, startIssueController } from '../src/control/issue-controller.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -60,18 +60,20 @@ if (args.includes('show')) {
   if (fs.existsSync(${JSON.stringify(active)})) {
     console.log('LoadState=loaded\\nActiveState=active\\nFragmentPath=' + ${JSON.stringify(unit)});
   } else if (fs.existsSync(${JSON.stringify(unit)})) {
-    const state = fs.existsSync(${JSON.stringify(failed)}) ? 'failed' : 'inactive';
-    console.log('LoadState=loaded\\nActiveState=' + state + '\\nFragmentPath=' + ${JSON.stringify(unit)});
+    const subState = fs.existsSync(${JSON.stringify(failed)}) ? fs.readFileSync(${JSON.stringify(failed)}, 'utf8') : 'dead';
+    const state = subState === 'auto-restart' ? 'activating' : subState === 'failed' ? 'failed' : 'inactive';
+    console.log('LoadState=loaded\\nActiveState=' + state + '\\nSubState=' + subState + '\\nFragmentPath=' + ${JSON.stringify(unit)});
   } else {
     console.log('LoadState=not-found\\nActiveState=inactive\\nSubState=dead\\nFragmentPath=');
   }
 } else if (args.includes('stop')) {
   fs.rmSync(${JSON.stringify(active)}, {force: true});
+  fs.rmSync(${JSON.stringify(failed)}, {force: true});
 } else if (args.includes('daemon-reload')) {
   if (process.env.TEST_SUPERVISOR_RELOAD_FAILURE) process.exit(1);
 } else if (args.includes('enable') && args.includes('--now')) {
   if (process.env.TEST_SUPERVISOR_FAIL_START) {
-    fs.writeFileSync(${JSON.stringify(failed)}, '');
+    fs.writeFileSync(${JSON.stringify(failed)}, process.env.TEST_SUPERVISOR_FAIL_START === 'auto-restart' ? 'auto-restart' : 'failed');
     process.exit(1);
   }
   fs.rmSync(${JSON.stringify(failed)}, {force: true});
@@ -91,7 +93,7 @@ if (args.includes('show')) {
       return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), ...args],
         {cwd: root, env: {...env, ...overrides}, encoding: 'utf8'});
     },
-    unit, active, materialized,
+    unit, active, materialized, profile, env,
     calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
     projectState, root,
   };
@@ -148,6 +150,45 @@ test('retrying a failed first launch applies the rollback before a reservation e
   assert.notEqual(header, original.split('\n')[0]);
   assert.equal(lines.join('\n'), original.split('\n').slice(1).join('\n')
     .replace('Environment="XIESHU_DELIVERY_ENGINE=v2"', 'Environment="XIESHU_DELIVERY_ENGINE=v1"'));
+});
+
+test('rollback stops a pending automatic restart before replacing the unit setting', linux, t => {
+  const f = fixture(t);
+  const initial = f.run({TEST_SUPERVISOR_FAIL_START: 'auto-restart'});
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.equal(JSON.parse(initial.stdout).controller, 'activating');
+  assert.doesNotMatch(readFileSync(f.unit, 'utf8'), /XIESHU_DELIVERY_ENGINE/);
+
+  const offset = f.calls().length;
+  const retry = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).controller, 'active');
+  const calls = f.calls().slice(offset);
+  assert.ok(calls[0].includes('--property=LoadState,ActiveState,SubState,FragmentPath'));
+  assert.deepEqual(calls.map(args => args[1]), ['show', 'stop', 'daemon-reload', 'enable', 'show']);
+  assert.match(readFileSync(f.unit, 'utf8'), /^Environment="XIESHU_DELIVERY_ENGINE=v1"$/m);
+});
+
+test('a reservation committed while stopping an automatic restart preserves the installed engine', linux, async t => {
+  const f = fixture(t);
+  const initial = f.run({TEST_SUPERVISOR_FAIL_START: 'auto-restart'});
+  assert.equal(initial.status, 0, initial.stderr);
+  const original = readFileSync(f.unit, 'utf8');
+  const receipt = await startIssueController({repository, issue: 42, root: f.root, profile: f.profile,
+    registry: f.projectState, env: {...f.env, XIESHU_DELIVERY_ENGINE: 'v1'},
+  }, {async run(program, args, cwd, {environment}) {
+    const result = execFileSync(program, args, {cwd, env: environment, encoding: 'utf8'});
+    if (args.includes('stop')) {
+      const store = openProjectStore(f.projectState);
+      const id = workflowId + '-intake';
+      try { store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', address, engineVersion: 'v2'}); }
+      finally { store.close(); }
+    }
+    return result;
+  }});
+  assert.ok(f.calls().some(args => args.includes('stop')));
+  assert.equal(receipt.controller, 'active');
+  assert.equal(readFileSync(f.unit, 'utf8'), original);
 });
 
 test('the service retains the original Orca chat identity even in manual continuation mode', linux, t => {
