@@ -240,6 +240,46 @@ test('communication client connects directly, bounds requests, rejects redirects
   assert.equal(received.find(request => request.path === '/v1/events').lastEventId, '8');
 });
 
+test('SSE does not count local snapshot and event handling against receive idle time', async t => {
+  const store = openChannelStore(':memory:');
+  t.after(() => store.close());
+  const threadId = 'first-thread';
+  const consumer = createChangeConsumer(store, {source: channel, tenant, targets: new Map([
+    [externalTargetId, {repository: repo, threadId}],
+  ])});
+  const events = Array.from({length: 401}, (_, index) => ({
+    threadId, eventId: 'snapshot-' + index, type: 'message.recorded', sequence: index + 1,
+  }));
+  const frame = (type, id, data) => 'id: ' + id + '\nevent: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n';
+  let feed;
+  const server = createServer((_req, res) => {
+    feed = res;
+    res.writeHead(200, {'content-type': 'text/event-stream'});
+    res.write(frame('snapshot', 500, {watermark: 500, snapshot: {threads: [{repository: repo, threadId}], events}}));
+  });
+  const api = await listen(server);
+  t.after(() => close(server));
+  const idleMs = 300;
+  const client = createCommunicationClient({api, token, streamIdleMs: idleMs});
+  let receivedChange = false;
+  await client.streamChanges({
+    async onSnapshot(snapshot, {signal}) {
+      await delay(idleMs + 100, undefined, {signal});
+      await consumer.onSnapshot(snapshot, {signal});
+      assert.equal(store.cursor(channel, tenant).snapshotWatermark, 500);
+      feed.write(frame('change', 501, {changeSeq: 501}));
+    },
+    async onEvent(event, {signal}) {
+      await delay(idleMs + 100, undefined, {signal});
+      assert.equal(event.changeSeq, 501);
+      receivedChange = true;
+      feed.end();
+    },
+  });
+  assert.equal(receivedChange, true);
+  assert.equal(store.claimPending(Date.now(), Date.now() + 1000)?.change_seq, 500);
+});
+
 function item(eventKey, changeSeq, overrides = {}) {
   return {target: externalTargetId, eventKey, renderVersion: 'v1', changeSeq, repository: repo,
     threadId: 'first-thread', payload: {type: 'message.recorded', eventId: eventKey}, ...overrides};
@@ -641,6 +681,41 @@ test('overlapping source grants isolate operation keys and uncertain readback', 
   const postsB = f.requests.filter(req => req.method === 'POST' &&
     req.url === '/v1/threads/' + f.primary + '/messages' && req.auth === 'Bearer ' + tokenB);
   assert.equal(postsB.length, 1);
+});
+
+test('legacy uncertain inbox rows never adopt a rotated source credential', async t => {
+  const f = await live4330(t);
+  const rotated = await f.credential('source', f.primary, 'rotated-source');
+  const filename = path.join(f.root, 'im', 'channel-connector.sqlite');
+  const store = openChannelStore(filename);
+  const sql = new DatabaseSync(filename);
+  const client = createCommunicationClient({api: f.api, token: rotated, sourcePrincipal: f.principal(rotated)});
+  const connector = createImConnectorServer({config: config(f.primary, f.sibling), store, client});
+  t.after(async () => { await connector.stop(); sql.close(); store.close(); });
+
+  const externalMessageId = 'legacy-uncertain';
+  const text = 'legacy comment';
+  const rawBody = JSON.stringify({tenant, externalTargetId, externalUserId, externalMessageId, action: 'comment', text});
+  const legacyKey = 'im:' + sha256(JSON.stringify([channel, tenant, externalMessageId]));
+  sql.prepare(`INSERT INTO channel_inbox (source,tenant,external_message_id,operation_key,payload_digest,
+    action,repository,thread_id,status,received_at,updated_at) VALUES (?,?,?,?,?,'comment',?,?,'uncertain',?,?)`)
+    .run(channel, tenant, externalMessageId, legacyKey, sha256(rawBody), repo, f.primary, 'before-upgrade', 'before-upgrade');
+
+  // A matching event under the new grant cannot prove ownership of the legacy operation.
+  const rotatedReceipt = await f.post(f.primary, legacyKey, text, rotated);
+  assert.equal(rotatedReceipt.status, 200);
+  const evidence = await rotatedReceipt.json();
+  assert.equal(evidence.actor.principal, f.principal(rotated));
+
+  const {url} = await connector.start({port: 0});
+  const before = f.requests.filter(req => req.url !== '/v1/events').length;
+  const response = await webhook(url, {}, {rawBody});
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).operationKey, legacyKey);
+  assert.equal(f.requests.filter(req => req.url !== '/v1/events').length, before);
+  const row = sql.prepare('SELECT status, credential_fingerprint, response_json FROM channel_inbox WHERE operation_key=?')
+    .get(legacyKey);
+  assert.deepEqual({...row}, {status: 'uncertain', credential_fingerprint: null, response_json: null});
 });
 
 test('one inbox claim owns the POST across connectors sharing a SQLite file', {timeout: 10_000}, async t => {

@@ -121,7 +121,7 @@ export function openChannelStore(filename) {
     UPDATE channel_inbox SET status='uncertain',lease_until=NULL,updated_at=?
     WHERE operation_key=? AND status='dispatching' AND lease_until<=?`);
   const transitionInbox = db.prepare(`
-    UPDATE channel_inbox SET status=?,lease_until=NULL,http_status=?,response_json=?,updated_at=?,credential_fingerprint=?
+    UPDATE channel_inbox SET status=?,lease_until=NULL,http_status=?,response_json=?,updated_at=?
     WHERE operation_key=? AND status=? AND lease_until IS ? AND credential_fingerprint IS ? RETURNING *`);
   const pruneNonces = db.prepare(`
     DELETE FROM channel_read_nonces WHERE rowid IN (
@@ -275,10 +275,10 @@ export function openChannelStore(filename) {
       });
     },
 
-    transitionInbox(row, {status, httpStatus = null, response = null, credentialFingerprint = row.credentialFingerprint}) {
+    transitionInbox(row, {status, httpStatus = null, response = null}) {
       const encoded = JSON.stringify(response);
       const now = new Date().toISOString();
-      return atomic(() => receipt(transitionInbox.get(status, httpStatus, encoded, now, credentialFingerprint, row.operationKey,
+      return atomic(() => receipt(transitionInbox.get(status, httpStatus, encoded, now, row.operationKey,
         row.status, row.leaseUntil, row.credentialFingerprint) ?? getInbox.get(row.operationKey)));
     },
 

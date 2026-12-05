@@ -96,6 +96,7 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
   }
 
   async function reconcileComment(row, target, payload, signal) {
+    if (row.credentialFingerprint === null) return pendingReceipt(row);
     const {threadId} = target;
     let history;
     try {
@@ -107,7 +108,7 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
     if (!match) return pendingReceipt(row);
     const {eventId, sequence, type, at, operationKey, actor, message} = match;
     const response = {threadId, eventId, sequence, type, at, operationKey, actor, duplicate: true, message};
-    const finished = store.transitionInbox(row, {status: 'applied', httpStatus: 200, response, credentialFingerprint: fingerprint});
+    const finished = store.transitionInbox(row, {status: 'applied', httpStatus: 200, response});
     return cachedComment(finished, target, payload);
   }
 

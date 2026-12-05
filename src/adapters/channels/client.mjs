@@ -23,14 +23,18 @@ async function requireSuccess(response) {
   throw channelError(status, body?.code ?? 'communication-http-error', 'Communication API rejected the request', body);
 }
 
-async function* eventFrames(body, onChunk) {
+async function* eventFrames(body, startReceive, finishReceive) {
   const decoder = new TextDecoder('utf-8', {fatal: true});
   let pending = '', trailingCR = false;
   let type, id, data = [];
+  startReceive();
   for await (const chunk of body) {
-    onChunk();
+    finishReceive();
     let text = decoder.decode(chunk, {stream: true});
-    if (!text) continue;
+    if (!text) {
+      startReceive();
+      continue;
+    }
     if (trailingCR && text.startsWith('\n')) text = text.slice(1);
     trailingCR = text.endsWith('\r');
     const lines = text.split(/\r\n|[\r\n]/);
@@ -52,6 +56,7 @@ async function* eventFrames(body, onChunk) {
       else if (field === 'event') type = value;
     }
     pending += tail;
+    startReceive();
   }
 }
 
@@ -114,6 +119,10 @@ export function createCommunicationClient({
         Math.min(timeoutMs, streamIdleMs));
       const streamSignal = signal ? AbortSignal.any([signal, connection.signal]) : connection.signal;
       let idle;
+      const startReceive = () => {
+        idle = setTimeout(() => connection.abort(new Error('Communication event stream is idle')), streamIdleMs);
+      };
+      const finishReceive = () => clearTimeout(idle);
       try {
         const response = await open('/v1/events', {
           extraHeaders: {accept: 'text/event-stream', 'last-event-id': String(lastEventId)}, signal: streamSignal,
@@ -123,8 +132,7 @@ export function createCommunicationClient({
           throw new Error('Communication API did not return an event stream');
         }
         clearTimeout(timeout);
-        idle = setTimeout(() => connection.abort(new Error('Communication event stream is idle')), streamIdleMs);
-        for await (const frame of eventFrames(response, () => idle.refresh())) {
+        for await (const frame of eventFrames(response, startReceive, finishReceive)) {
           streamSignal.throwIfAborted();
           if (frame.type !== 'change' && frame.type !== 'snapshot') continue;
           const sequence = Number(frame.id);
@@ -134,7 +142,7 @@ export function createCommunicationClient({
           }
           if (frame.type === 'change') {
             if (message.changeSeq !== sequence) throw new Error('Communication event ID disagrees with change sequence');
-            await onEvent(message);
+            await onEvent(message, {signal: streamSignal});
           } else {
             if (message.watermark !== sequence || !isRecord(message.snapshot) ||
                 !Array.isArray(message.snapshot.threads) || !Array.isArray(message.snapshot.events)) {
@@ -145,7 +153,7 @@ export function createCommunicationClient({
         }
       } finally {
         clearTimeout(timeout);
-        clearTimeout(idle);
+        finishReceive();
         connection.abort();
       }
     },
