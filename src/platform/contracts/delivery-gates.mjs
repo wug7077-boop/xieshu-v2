@@ -51,10 +51,10 @@ export function isGateEvidenceValid(result, target, now) {
   return Number.isFinite(expiry) && Number.isFinite(current) && current < expiry;
 }
 
-export function separatedGateOperationKey({instanceId, stage, provider, targetSha, baseSha, round}) {
-  const scope = [instanceId, stage, provider, targetSha, baseSha];
-  if (!scope.every(text) || !Number.isSafeInteger(round) || round < 0) throw new TypeError('副作用门禁操作键缺少有效绑定');
-  return `delivery-gate:${digest([...scope, round])}`;
+export function separatedGateOperationKey({instanceId, stage, provider, repository, pr, branch, targetSha, baseSha, policyDigest, round}) {
+  if (![instanceId, stage, provider].every(text) || !validTarget({repository, pr, branch, sha: targetSha, baseSha, policyDigest}) ||
+      !Number.isSafeInteger(round) || round < 0) throw new TypeError('副作用门禁操作键缺少有效绑定');
+  return `delivery-gate:${digest([instanceId, stage, provider, repository, pr, branch, targetSha, baseSha, policyDigest, round])}`;
 }
 
 export function normalizeGateOutcome(gate, outcome, target, now) {

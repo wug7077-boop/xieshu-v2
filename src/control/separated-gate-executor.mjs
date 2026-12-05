@@ -10,15 +10,16 @@ export function ensureIntent(store, binding) {
 }
 
 function effectBinding(context, provider) {
+  const {repository, pr, branch, sha: targetSha, baseSha, policyDigest} = context.target;
   return {instanceId: context.instanceId, gateId: context.gate.id, stage: context.stage, provider: provider.provider,
-    targetSha: context.target.sha, baseSha: context.target.baseSha, round: context.round};
+    repository, pr, branch, targetSha, baseSha, policyDigest, round: context.round};
 }
 
 function boundEffectContext(store, operationKey, provider, context) {
   const pinned = Object.freeze({...context, gate: Object.freeze({...context.gate}), target: Object.freeze({...context.target})});
   const prior = store.gateIntent(operationKey);
-  const binding = effectBinding(pinned, provider);
-  if (!prior || Object.entries(binding).some(([field, value]) => prior[field] !== value) ||
+  const {gateId, ...binding} = effectBinding(pinned, provider);
+  if (!prior || prior.gateId !== gateId || separatedGateOperationKey(binding) !== operationKey ||
       pinned.gate.kind !== 'side-effect' || pinned.gate.timing !== pinned.stage || !matchesPin(pinned.gate, provider)) {
     throw new Error('副作用门禁与原操作键绑定不匹配');
   }
@@ -148,13 +149,24 @@ export async function runSeparatedGateStage({store, manifest, expectedManifestDi
 
   const outcomes = Object.create(null);
   const passedReads = [];
+  let stopped = false;
   for (const {gate, provider, context} of plan) {
-    const now = clock();
-    if (passedReads.some(evidence => !isGateEvidenceValid(evidence, boundTarget, now))) break;
+    if (!stopped) {
+      const now = clock();
+      stopped = passedReads.some(evidence => !isGateEvidenceValid(evidence, boundTarget, now));
+    }
+    if (stopped) {
+      if (gate.kind === 'side-effect') {
+        const operationKey = separatedGateOperationKey(effectBinding(context, provider));
+        const intent = store.gateIntent(operationKey);
+        if (intent?.gateId === gate.id && intent.state === 'reconcile-required') outcomes[gate.id] = intentOutcome(intent);
+      }
+      continue;
+    }
     const result = gate.kind === 'readonly' ? await readGate(provider, 'evaluate', context) : await runEffectGate(store, provider, context);
     const outcome = outcomes[gate.id] = normalizeGateOutcome(gate, result, boundTarget, clock());
-    if (outcome.verdict !== 'pass') break;
-    if (gate.kind === 'readonly') passedReads.push(outcome);
+    stopped = outcome.verdict !== 'pass';
+    if (!stopped && gate.kind === 'readonly') passedReads.push(outcome);
   }
   return {...evaluateSeparatedGateStage(pinned, outcomes, boundTarget, clock()), manifestDigest: pinned.manifestDigest};
 }

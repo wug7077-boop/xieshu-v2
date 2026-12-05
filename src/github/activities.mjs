@@ -695,9 +695,9 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
       baseline.verification?.testedSha === verification.testedSha, '初次验证凭据已失效，不能请求重测');
   } catch (error) {
     if (error?.conflictReason) throw error;
-    // Use the existing readback path after the API's safe read retries are exhausted.
+    // This failure happened before any POST. Keep it out of next-attempt readback.
     throw ApplicationFailure.create({message: 'GitHub 重测前置读取暂不可用，尚未发送重测请求',
-      type: 'VerificationRerunUncertain', nonRetryable: true, cause: error});
+      type: 'VerificationRerunReadUnavailable', nonRetryable: true, cause: error});
   }
   try {
     await run('gh', ['api', '--hostname', 'github.com',

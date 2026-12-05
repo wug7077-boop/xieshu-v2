@@ -44,7 +44,8 @@ function registry(t) {
 }
 
 function bindingFor(gate, provider = gate.id, candidate = target) {
-  return {instanceId, gateId: gate.id, stage, provider, targetSha: candidate.sha, baseSha: candidate.baseSha, round: 1};
+  const {repository, pr, branch, sha: targetSha, baseSha, policyDigest} = candidate;
+  return {instanceId, gateId: gate.id, stage, provider, repository, pr, branch, targetSha, baseSha, policyDigest, round: 1};
 }
 
 function writeProbe(filename) {
@@ -181,6 +182,60 @@ test('a retry after A dispatched and B failed resumes B by key with no repeated 
     assert.equal(secondStore.gateIntent(newKey).state, 'confirmed');
     assert.deepEqual(calls.at(-2), ['dispatch A', newKey]);
   }
+});
+
+test('side-effect receipts bind the repository, PR, branch and policy even on identical commits', async t => {
+  const store = registry(t).open();
+  const review = gate('review', 'side-effect');
+  const manifest = parseGateManifest([review]);
+  const provider = {...review, provider: review.id,
+    dispatch: t.mock.fn(key => applied(key)), reconcile: t.mock.fn()};
+  const run = candidate => runSeparatedGateStage({store, manifest, providers: {review: provider}, instanceId, stage,
+    target: candidate, round: 1});
+  const original = (await run(target)).outcomes[0];
+  for (const drift of [{repository: 'acme/other'}, {pr: 18}, {branch: 'feature/other'}, {policyDigest: 'policy-2'}]) {
+    const result = (await run({...target, ...drift})).outcomes[0];
+    assert.equal(result.verdict, 'pass');
+    assert.notEqual(result.operationKey, original.operationKey);
+    assert.notDeepEqual(result.receipt, original.receipt);
+  }
+  assert.deepEqual((await run(target)).outcomes[0], original);
+  assert.equal(provider.dispatch.mock.callCount(), 5);
+  assert.equal(provider.reconcile.mock.callCount(), 0);
+
+  const context = {instanceId, stage, round: 1, gate: review, target: {...target, pr: 18}};
+  await assert.rejects(dispatchOnce(store, original.operationKey, provider, context), /绑定不匹配/);
+  await assert.rejects(reconcileByOriginalKey(store, original.operationKey, provider, context), /绑定不匹配/);
+});
+
+test('an earlier rejection leaves later stored reconciliation visible without provider calls or new intents', async t => {
+  const store = registry(t).open();
+  const check = gate('check');
+  const review = gate('review', 'side-effect');
+  const publish = gate('publish', 'side-effect');
+  const manifest = parseGateManifest([check, review, publish]);
+  const providers = {
+    check: {...check, evaluate: () => evidence()},
+    review: {...review, provider: review.id, dispatch: t.mock.fn(() => { throw new Error('lost reply'); }),
+      reconcile: t.mock.fn()},
+    publish: {...publish, provider: publish.id, dispatch: t.mock.fn(), reconcile: t.mock.fn()},
+  };
+  const run = (candidate = target) => runSeparatedGateStage({store, manifest, providers, instanceId, stage, target: candidate, round: 1});
+  const first = await run();
+  assert.equal(first.verdict, 'reconcile-required');
+  providers.check.evaluate = () => evidence('reject-to-author');
+  const before = store.gateIntents({instanceId, stage, targetSha: target.sha});
+  const blocked = await run();
+  assert.equal(blocked.verdict, 'reconcile-required');
+  assert.equal(blocked.operationKey, first.operationKey);
+  assert.deepEqual(blocked.outcomes.map(outcome => outcome.verdict), ['reject-to-author', 'reconcile-required', 'wait']);
+  providers.check.evaluate = ({target}) => evidence('reject-to-author', {pr: target.pr});
+  assert.equal((await run({...target, pr: 18})).verdict, 'reject-to-author');
+  assert.deepEqual(store.gateIntents({instanceId, stage, targetSha: target.sha}), before);
+  assert.equal(providers.review.dispatch.mock.callCount(), 1);
+  assert.equal(providers.review.reconcile.mock.callCount(), 0);
+  assert.equal(providers.publish.dispatch.mock.callCount(), 0);
+  assert.equal(providers.publish.reconcile.mock.callCount(), 0);
 });
 
 test('concurrent dispatch claims once and an overlapping negative read preserves confirmation', async t => {
@@ -341,7 +396,9 @@ import fs from 'node:fs';
 const config = JSON.parse(fs.readFileSync(process.env.GH_FIXTURE, 'utf8'));
 const endpoint = process.argv.find(arg => arg.startsWith('repos/'));
 if (config.failEndpoint && endpoint?.includes(config.failEndpoint)) {
-  fs.appendFileSync(process.env.GH_CALLS, JSON.stringify({method: 'GET', endpoint}) + '\\n');
+  const methodIndex = process.argv.indexOf('--method');
+  const method = methodIndex < 0 ? 'GET' : process.argv[methodIndex + 1];
+  fs.appendFileSync(process.env.GH_CALLS, JSON.stringify({method, endpoint}) + '\\n');
   console.error(config.failMessage);
   process.exit(1);
 }
@@ -361,7 +418,7 @@ await import(${JSON.stringify(transport)});
     await t.test(failEndpoint, async () => {
       await writeFile(callsPath, '');
       await writeFile(configPath, JSON.stringify({...config, failEndpoint, failMessage}));
-      await assert.rejects(request, {type: 'VerificationRerunUncertain', nonRetryable: true, message: /尚未发送重测请求/});
+      await assert.rejects(request, {type: 'VerificationRerunReadUnavailable', nonRetryable: true, message: /尚未发送重测请求/});
       const observed = await calls();
       assert.ok(observed.every(call => call.method === 'GET'));
       assert.ok(observed.filter(call => call.endpoint.includes(failEndpoint)).length > 1, 'safe reads are retried');
@@ -375,5 +432,16 @@ await import(${JSON.stringify(transport)});
     await writeFile(configPath, JSON.stringify({...config, checkStatus: 'failed'}));
     await assert.rejects(request, {type: 'Error', message: /初次验证凭据已失效/});
     assert.ok((await calls()).every(call => call.method === 'GET'));
+  });
+
+  await t.test('only an ambiguous POST failure uses VerificationRerunUncertain', async () => {
+    const failEndpoint = `/actions/runs/${runId}/rerun`;
+    for (const [failMessage, type] of [['unexpected EOF', 'VerificationRerunUncertain'], ['gh: HTTP 422', 'Error']]) {
+      await writeFile(callsPath, '');
+      await writeFile(configPath, JSON.stringify({...config, failEndpoint, failMessage}));
+      await assert.rejects(request, {type});
+      assert.deepEqual((await calls()).filter(call => call.method === 'POST'),
+        [{method: 'POST', endpoint: `repos/${input.repository}${failEndpoint}`}]);
+    }
   });
 });
