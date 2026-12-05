@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 // 极简页面模型：只实现任务对话脚本用到的部分，让脚本在 Node 里真实执行一遍。
 // 工作台宿主测试只走 HTTP，页面脚本里的运行期错误要靠这里暴露。
 // pages 列出宿主导航里已装配的页面入口，对应工作台外壳按已装配插件生成的导航。
-export async function openPage(routes, { search = '', hash = '', pages = [], investigationDetails = false } = {}) {
+export async function openPage(routes, { search = '', hash = '', pages = [], investigationDetails = false, observer = false } = {}) {
   const created = [];
   class Element {
     constructor(tag) {
@@ -87,7 +87,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
   const context = {
     document, URL, URLSearchParams, Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     location: { search, hash, href: 'http://127.0.0.1/xieshu/communication/' + search + hash },
-    history: { replaceState() {} },
+    history: { replaceState(_state, _title, url) { context.location.search = new URL(url, context.location.href).search; } },
     crypto: { randomUUID: () => `key-${++seed}` },
     setInterval: listener => intervals.push(listener),
     fetch: async (url, { method = 'GET', body } = {}) => {
@@ -106,7 +106,9 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
       }
     },
   };
-  const script = investigationDetails ? '../../packages/flow-plugins/client/investigations.js' : '../../packages/communication/client/communication.js';
+  context.window = context;
+  const script = investigationDetails ? '../../packages/flow-plugins/client/investigations.js'
+    : observer ? '../../packages/issue-observer/client/observer.js' : '../../packages/communication/client/communication.js';
   const source = await readFile(new URL(script, import.meta.url), 'utf8');
   if (investigationDetails) await runInNewContext('(async () => {\n' + source + '\n})()', context);
   else runInNewContext(source, context);

@@ -53,7 +53,8 @@ function registrations(filename) {
   if (!existsSync(filename)) return [];
   return withStore(filename, true, store => store.projects().map(project => {
     const {repository} = project.profile;
-    return {project, gitHookDemand: store.gitHookDemand(repository).demanders.length > 0, busy: store.operations(repository).some(operationHeld),
+    return {project, gitHookDemand: store.gitHookDemand(repository).demanders.length > 0,
+      busy: store.operations(repository).some(operationHeld) || store.hasActiveReadonlyWorkspace(repository),
       plugins: injectionPlugins.filter(plugin => pluginEnabled(store, repository, plugin))};
   }));
 }

@@ -71,7 +71,9 @@ async function setupTransport({root, env, sourcePlan, sourceReport, trees, failF
   await Promise.all([
     writeFile(nativeFile, JSON.stringify({...native, trees: [...native.trees, integration]})),
     writeFile(config, JSON.stringify({repository: sourceReport.repository, issue: sourceReport.issue, remote, ledger, pullsPath, numbers, failedSha})),
-    copyFile(new URL('./slice-pr-delivery-gh.cjs', import.meta.url), path.join(bin, 'gh')),
+    copyFile(new URL('./slice-pr-delivery-gh.cjs', import.meta.url), path.join(bin, 'gh.cjs')),
+    // Keep the module format explicit even if the temp directory inherits an ESM package scope.
+    writeFile(path.join(bin, 'gh'), '#!/bin/sh\nexec node "$0.cjs" "$@"\n'),
     writeFile(path.join(bin, 'git'), gitShim),
     writeFile(ledger, ''),
   ]);

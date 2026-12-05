@@ -4,7 +4,8 @@ import { parsePathAllowlist, parseProject, projectDigest, requireSinglePrProfile
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, proveCandidate } from '../github/project-checks.mjs';
 import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
-import { inspectOperations, inspectProjectWriters, inspectWiring, isReadinessBlocker, projectHealth } from './project-health.mjs';
+import { inspectOperations, inspectProjectWriters, inspectWiring, isReadinessBlocker, observeBasicProject,
+  projectHealth } from './project-health.mjs';
 
 const fail = message => { throw new Error(message); };
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -153,7 +154,14 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
   }
 
   async function planOnboard(profileInput, {nodeVersion, control, dependencyWorkflow} = {}) {
-    const profile = requireSinglePrProfile(profileInput);
+    const profile = parseProject(profileInput);
+    if (!profile.workflow) {
+      if (nodeVersion || control || dependencyWorkflow) fail('基础项目接入只登记仓库和目标分支，无需 CI 或控制仓参数');
+      const {repositoryId, baseSha} = await observeBasicProject(profile, request);
+      const current = store.get(profile.repository);
+      return rememberPlan({kind: 'onboard', profile, repositoryId, targetBase: baseSha,
+        ...(current?.state === 'removed' && {afterOffboardPlan: current.offboardPlan})});
+    }
     const observed = await observeProject(profile, request);
     const {repo, baseSha, file} = observed;
     if (repo.archived || repo.disabled) fail('目标仓库已归档或停用');
@@ -227,6 +235,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     const project = requireProject(repository);
     if (project.state !== 'paused') fail('请先暂停接单');
     if ((await updateOperations(repository)).length) fail('仍有在途任务、待发布切片或工作树写入占用');
+    if (store.hasActiveReadonlyWorkspace(repository)) fail('仍有只读验收工作树占用');
     const changes = [];
     const retained = [];
     for (const change of [project.workflowChange, project.profileChange].filter(Boolean)) {
@@ -264,6 +273,22 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     if (!plan) fail('需要先生成计划并确认完整计划 ID');
     const repository = plan.profile.repository;
     if (expectedRepository && !matches(repository, expectedRepository)) fail('确认的仓库与原计划不符');
+    if (plan.kind === 'onboard' && !plan.profile.workflow) {
+      const current = store.get(repository);
+      if (current?.onboardPlan === id) return current;
+      const {repositoryId, baseSha} = await observeBasicProject(plan.profile, request);
+      if (repositoryId !== plan.repositoryId || baseSha !== plan.targetBase) fail('仓库身份或目标分支已变化，请重新生成计划');
+      return activateProject(() => {
+        const row = store.get(repository);
+        if (row?.onboardPlan === id) return row;
+        if (row && (row.state !== 'removed' || row.offboardPlan !== plan.afterOffboardPlan)) {
+          fail('该仓库已有接入计划，需沿原计划继续');
+        }
+        return store.put({profile: plan.profile, repositoryId, state: 'active', onboardPlan: id,
+          installSubmitted: true, receipts: [],
+          previousPlans: row ? [...(row.previousPlans ?? []), row.onboardPlan, row.offboardPlan] : []});
+      });
+    }
     if (plan.kind === 'offboard') await updateOperations(repository);
     const initial = store.transaction(() => {
       const current = store.get(repository);
@@ -281,7 +306,8 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       }
       if (current?.offboardPlan === id) return current;
       if (current?.state !== 'paused' || current.onboardPlan !== plan.fromPlan ||
-          (store.operations(repository).some(held) || current.writers?.length)) fail('退出计划已失效或项目尚未排空');
+          (store.operations(repository).some(held) || current.writers?.length ||
+            store.hasActiveReadonlyWorkspace(repository))) fail('退出计划已失效或项目尚未排空');
       const row = {...current, state: 'removing', offboardPlan: id, removalReceipts: [], retained: plan.retained};
       store.put(row);
       return row;
@@ -340,6 +366,17 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
   async function verify(repository, pr, sha, {workflowBlob} = {}) {
     const project = requireProject(repository);
     if (!['installing', 'active', 'paused'].includes(project.state)) fail('当前项目阶段不能接入');
+    if (!project.profile.workflow) {
+      if (pr !== undefined || sha !== undefined || workflowBlob !== undefined) fail('基础项目验收只需提供仓库名');
+      const {repositoryId} = await observeBasicProject(project.profile, request);
+      if (repositoryId !== project.repositoryId) fail('登记后的 GitHub 仓库身份已变化');
+      return activateProject(() => {
+        const row = requireProject(repository);
+        if (row.onboardPlan !== project.onboardPlan || row.state !== project.state) fail('核对期间项目状态已变化');
+        return store.put({...row, state: 'active'});
+      });
+    }
+    if (pr === undefined || sha === undefined) fail('单 PR 项目验收需要 PR 编号和完整候选 SHA');
     if (workflowBlob !== undefined && (!project.evidence || !/^[a-f0-9]{40}$/.test(workflowBlob))) {
       fail('重新固定 workflow 需要已验收的项目和目标文件的完整 Git blob SHA');
     }
@@ -362,7 +399,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       });
       fail('流程配合检查未通过，请用 doctor 查看详情');
     }
-    return store.transaction(() => {
+    return activateProject(() => {
       const row = requireProject(repository);
       if (row.onboardPlan !== project.onboardPlan || row.state !== project.state || row.workflowBlob !== project.workflowBlob) {
         fail('核对期间项目状态或固定的 workflow 已变化');
@@ -372,6 +409,16 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       store.put(next);
       return next;
     });
+  }
+
+  function activateProject(action) {
+    const result = store.transaction(() => {
+      // Another project may share the Git common directory or the user hook installation.
+      const blocked = store.uninstallAdmissionBlocker();
+      return blocked ? {blocked} : {project: action()};
+    });
+    if (result.blocked) throw Object.assign(new Error(result.blocked), {status: 409, code: result.blocked});
+    return result.project;
   }
 
   async function pause(repository, commit = store.transaction) {

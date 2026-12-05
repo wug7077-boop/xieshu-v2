@@ -56,13 +56,14 @@ const usage = `沟通事件
   npm run project -- communication answer <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> (--text <文本> | --option <选项>)
   npm run project -- communication close <owner/repo> (--issue <编号> | --task <任务 ID>) --request <请求 ID> --reason withdrawn|replaced|target-invalid
                                  [--replacement <请求 ID>] [--detail <说明>]
-  选择具体业务实例时，同时提供 --project-id、--container-id 与 --instance-id。
+  选择具体业务实例时，同时提供 --project-id、--container（或 --container-id）与 --instance（或 --instance-id）。
   写入可用 --operation-key 指定操作键；--api 指定控制端地址，默认取 XIESHU_COMMUNICATION_API 或 http://127.0.0.1:4330。
   任务主会话 ID 默认取环境变量 ORCA_AGENT_SESSION_ID。--text - 与 --question - 从标准输入读取。`;
 
 const options = {
   help: { type: 'boolean' }, issue: { type: 'string' }, task: { type: 'string' }, session: { type: 'string' },
   'project-id': {type: 'string'}, 'container-id': {type: 'string'}, 'instance-id': {type: 'string'},
+  container: {type: 'string'}, instance: {type: 'string'},
   'wake-key': {type: 'string'}, 'message-id': {type: 'string'}, delegation: {type: 'string'},
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
@@ -166,6 +167,11 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
     return serve(values);
   }
   if (!repository || positionals.length !== 2) throw new Error(usage);
+  for (const name of ['container', 'instance']) {
+    if (values[name] === undefined) continue;
+    if (values[name + '-id'] !== undefined) throw Error(`--${name} 与 --${name}-id 只能指定一个`);
+    values[name + '-id'] = values[name];
+  }
   if (issue !== undefined) {
     if (['issue', 'task', 'session', 'project-id', 'container-id', 'instance-id'].some(key => values[key] !== undefined)) {
       throw new Error('工单与会话由 xieshu 入口和当前 Orca 会话确定');

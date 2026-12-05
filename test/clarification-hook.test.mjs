@@ -970,10 +970,17 @@ test('the user Codex launcher yields only to a trusted clarification command usi
     writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), workspace + approval(user.configPath, userHandler) +
       approval(installed.configPath, handler) + `enabled=${tomlEnabled}\n`);
   };
-  const invoke = (command, registryOverride, cwd, payloadCwd) => JSON.parse(execFileSync('sh', ['-c', command], {
-    cwd, env: {...env, ...(registryOverride && {XIESHU_PROJECT_STATE: registryOverride})},
-    input: JSON.stringify({cwd: payloadCwd, hook_event_name: 'UserPromptSubmit', prompt: '梳理需求'}), encoding: 'utf8',
-  }));
+  const invoke = (command, registryOverride, cwd, payloadCwd) => {
+    const payload = path.join(temp, 'user-prompt.json');
+    writeFileSync(payload, JSON.stringify({cwd: payloadCwd, hook_event_name: 'UserPromptSubmit', prompt: '梳理需求'}));
+    // A launcher may exit without reading the prompt when the repository script is absent.
+    const input = fs.openSync(payload, 'r');
+    try {
+      return JSON.parse(execFileSync('sh', ['-c', command], {cwd,
+        env: {...env, ...(registryOverride && {XIESHU_PROJECT_STATE: registryOverride})},
+        stdio: [input, 'pipe', 'pipe'], encoding: 'utf8'}));
+    } finally { fs.closeSync(input); }
+  };
   const run = (registryOverride, cwd = repoDir) => invoke(userCommand, registryOverride, cwd, cwd);
   const hasTopic = output => assert.match(output.hookSpecificOutput?.additionalContext ?? '', /registry-routing/);
 

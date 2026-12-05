@@ -80,17 +80,17 @@ npm run project -- issue-readback owner/repo 18
 
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](docs/agents/issue-tracker.md#修订定稿与首次开工核对)
 
-在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「真实交付」在工单登记后即可列出任务。绑定前可查看登记 Run 的阶段和事件，绑定后默认打开交付子 Run，显示原树分支、指纹及已发布的 PR。同一工单只占一行，切换 Run 可分别核对两段历史。交付 ID 可用于下文的批准和核对命令。
+在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「真实交付」在工单登记后即可列出任务。绑定前可查看登记 Run 的阶段和事件，绑定后默认打开交付子 Run，显示原树分支、指纹及已发布的 PR。一个单 PR 实例占一行，切换 Run 可分别核对两段历史。交付 ID 可用于下文的批准和核对命令。
 
 ### 只读验收
 
-有些工单只需核对现状、复演验收条件或给出结论，不需要产生候选。用 `--accept read-only` 显式选择只读验收：
+用 `--accept read-only` 为指定工单启动只读验收。已接入的项目可以直接使用原清单。只做验收的项目清单可写成 `{"repository":"owner/repo","baseBranch":"main"}`，也可显式配置 `containers.acceptance`。用 `npm run project -- plan onboard <清单>` 生成计划，再用 `npm run project -- apply <完整计划 ID>` 确认接入。基础项目重新启用接单时运行 `npm run project -- verify owner/repo`。本机源仓和会话 Hook 按项目注入文档装配。[项目注入](#受管项目注入)
 
 ```sh
 npm run task -- --issue 25 profiles/pilot.json --accept read-only
 ```
 
-登记要求项目已接入并登记任务对话。建树和会话派发完成后，原主会话把逐条验收结论作为一条消息发到任务对话；控制端成功回读到该消息即结案，返回 `phase: "closed"` 与回执事件序号。整个过程不启动交付子 Run，没有推送、没有 PR。派发简报要求只读核对、不修改文件、不提交、不推送，最终回复不写候选标记；只读验收也不受理派工。默认入口（不加 `--accept`）仍是单 PR 交付，仍须等待有效候选。
+同一 Issue 的只读验收与单 PR 交付各用自己的工作树、会话和任务对话。验收会话按简报中的实例坐标发送逐条结论，控制端回读到报告后返回 `phase: "closed"` 和回执事件序号。「任务对话」显示只读验收能力和报告，「真实交付」可回读原验收 Run。会话仍附着时保留工作树的只读保护。关闭或分离原 Orca 会话后，沿原命令重跑即可复核并释放保护。既有只读验收沿原登记续办。[只读工作树与回执](docs/reference/architecture.md#强制护栏与工作树角色)
 
 ### 在已有工作树启动或交接 Claude
 

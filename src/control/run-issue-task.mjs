@@ -1,4 +1,5 @@
 import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { hostname } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,11 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { activityInfo, heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
+import { parseProject, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
+import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubject,
+  finishAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
-import { planIssueWorktree, prepareIssueWorktree } from '../agents/issue-worktree.mjs';
+import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../agents/issue-worktree.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
@@ -76,8 +79,9 @@ export async function registerIssueTask(client, binding, project, options = {}) 
       !request || request.coordinationOnly !== binding.coordinationOnly || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
-  if (resumed) managed = await admitProjectTask(project, {id, workflowId: id, type: 'issueTaskIntake'},
+  if (resumed) managed = await admitProjectTask(project, {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(request)},
     {...options, existingIntake: true, legacyIntake: request.pathPolicyDigest === undefined});
+  if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
   if (request.pathPolicyDigest !== managed?.pathPolicy?.digest || request.pathMode !== managed?.pathPolicy?.mode) {
     throw new Error('工单路径门禁与原登记版本不符');
   }
@@ -86,6 +90,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
 
 // 开工提示按实际授权分支生成：线程已绑定原主会话时，交付 Worker 不是该会话，也不该被要求访问任务对话。
 function plannedTaskConversation(request, stateFile) {
+  if (request.businessType === acceptanceDefinition.businessType) return {owner: null};
   const starter = request.startupContinuation?.starter?.sessionId;
   if (!stateFile) return { owner: starter ?? null };
   const store = openProjectStore(stateFile);
@@ -106,13 +111,14 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   const issueTitle = await readTitle(request.repository, request.issue, {verifyRepository: true});
   const enableDisplayName = await pluginEnabled('orca-issue-display-name');
   // 钩子开关在建树计划里固定：之后的启停只影响新登记的工单。
-  const enableGitHooks = await pluginEnabled('project-git-hooks', {repository: request.repository, containerId: 'single-pr-default'});
+  const enableGitHooks = request.acceptance !== 'read-only' &&
+    await pluginEnabled('project-git-hooks', {repository: request.repository, containerId: 'single-pr-default'});
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
     enableDisplayName, enableGitHooks,
     ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url)),
       resolveConversation: () => taskConversation ?? plannedTaskConversation(request, stateFile)}),
-    allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths});
+    ...(request.acceptance !== 'read-only' && {allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths})});
 }
 
 export async function withReadonlyLaunch(stateFile, bindingId, launchOrRecover) {
@@ -120,28 +126,39 @@ export async function withReadonlyLaunch(stateFile, bindingId, launchOrRecover) 
   try {
     const state = store.beginReadonlyLaunch(bindingId);
     let receipt;
-    try { receipt = await launchOrRecover(state); }
+    try { receipt = await launchOrRecover(state, operationKey => store.markReadonlyLaunchAttempt(bindingId, operationKey)); }
     catch (error) {
       store.finishReadonlyLaunch(bindingId, {
         ...(error.operationId && {nativeOperationId: error.operationId}),
-        ...(error.awaitingReceipt && {awaitingReceipt: true}),
       });
       throw error;
     }
-    store.finishReadonlyLaunch(bindingId, {sessionId: receipt.result.launch.outcome.sessionId});
+    store.finishReadonlyLaunch(bindingId, {sessionId: receipt.result.launch.outcome.sessionId, awaitingReceipt: false});
     return receipt;
   } finally { store.close(); }
 }
 
-export function releaseReadonlyIssueWorkspaces(stateFile, request) {
+function readonlyInstance(store, request) {
+  const {projectId} = store.projectIdentity(request.repository);
+  if (request.businessType === acceptanceDefinition.businessType) {
+    if (projectId !== request.projectId) throw new Error('只读验收项目身份已变化');
+    return store.instance(projectId, request.containerId, request.instanceId);
+  }
+  return store.instanceByLegacyWorkflowId(projectId, request.workflowId + '-intake');
+}
+
+export async function releaseReadonlyIssueWorkspaces(stateFile, request, {sessionDetached = readonlySessionDetached} = {}) {
   if (!stateFile || request.acceptance !== 'read-only') return;
   const store = openProjectStore(stateFile);
   try {
-    const {projectId} = store.projectIdentity(request.repository);
-    const instance = store.instanceByLegacyWorkflowId(projectId, request.workflowId + '-intake');
+    const instance = readonlyInstance(store, request);
     if (!instance) return;
-    for (const row of store.resourceBindings(projectId, instance.containerId, instance.instanceId)) {
-      if (row.resourceKind === 'readonly-workspace' && row.state === 'active') store.releaseReadonlyWorkspace(row.bindingId);
+    for (const row of store.resourceBindings(instance.projectId, instance.containerId, instance.instanceId)) {
+      if (row.resourceKind !== 'readonly-workspace' || row.state !== 'active') continue;
+      if (!row.data.sessionId && !row.data.awaitingReceipt) store.releaseReadonlyWorkspace(row.bindingId);
+      else if (await sessionDetached(row)) {
+        store.releaseReadonlyWorkspace(row.bindingId, {launch: row.data, detached: true});
+      }
     }
   } finally { store.close(); }
 }
@@ -168,8 +185,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
         reserveReadonlyLaunch(resource) {
           const store = openProjectStore(stateFile);
           try {
-            const {projectId} = store.projectIdentity(plan.repository);
-            const instance = store.instanceByLegacyWorkflowId(projectId, request.workflowId + '-intake');
+            const instance = readonlyInstance(store, request);
             if (!instance) throw new Error('只读验收缺少登记实例');
             return store.reserveReadonlyWorkspace({...instance, bindingId: 'readonly-workspace:' + plan.operationId, ...resource});
           } finally { store.close(); }
@@ -186,7 +202,8 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
         await withNamingStore(store => saveIssueTreeNaming(store, request, plan, receipt));
       }
       const checked = await readProject(profilePath, {worktreePath: receipt.result.worktree.path});
-      if (projectDigest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
+      const digest = request.businessType === acceptanceDefinition.businessType ? acceptanceDigest : projectDigest;
+      if (digest(checked) !== request.profileDigest) throw new Error('项目清单已变化');
       const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest, request.pathMode);
       return {status: 'bound', binding: {input, receipt}};
     } catch (error) {
@@ -207,6 +224,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
     recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
     async delegateIssueWork(binding, {actor, delegation, candidateReview}, plan) {
       checkRegistration();
+      if (request.acceptance === 'read-only') return {status: 'blocked', reason: '只读验收不受理派工'};
       heartbeat();
       const timer = setInterval(heartbeat, 4000);
       let store;
@@ -228,17 +246,51 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
   };
 }
 
+function acceptanceBinding(project, issue, legacyId, filename) {
+  if (!filename || !existsSync(filename)) throw new Error('只读验收需要已接入项目与任务对话');
+  const store = openProjectStore(filename);
+  try {
+    const registered = store.projectIdentity(project.repository);
+    if (!registered) throw new Error('只读验收需要已接入项目与任务对话');
+    const {threadId, projectId, containerId, instanceId} = acceptanceSubject(project.repository, registered.projectId, issue);
+    const legacy = store.operation(project.repository, legacyId + '-intake');
+    if (legacy?.intakeRequest?.acceptance === 'read-only' && !store.operation(project.repository, threadId + '-intake')) {
+      return {workflowId: legacyId};
+    }
+    return {workflowId: threadId, businessType: acceptanceDefinition.businessType, projectId, containerId, instanceId};
+  } finally { store.close(); }
+}
+
+function rememberAcceptanceTerminal(filename, request, runId, result) {
+  const store = openProjectStore(filename);
+  try {
+    store.transaction(() => {
+      const id = request.workflowId + '-intake';
+      const operation = store.operation(request.repository, id);
+      if (operation?.businessType !== acceptanceDefinition.businessType || operation.runId && operation.runId !== runId) {
+        throw new Error('只读验收结案与原登记不符');
+      }
+      finishAcceptanceInstance(store, {...request, threadId: request.workflowId}, result?.acceptance);
+      store.putOperation(request.repository, {...operation, runId, state: 'done'});
+    });
+  } finally { store.close(); }
+}
+
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
 export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway} = {}) {
   if (acceptance !== undefined && acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
   if (acceptance && coordinationOnly) throw new Error('只读验收不能用于父单协调');
   const profilePath = await realpath(filename);
-  const project = requireSinglePrProfile(JSON.parse(await readFile(profilePath, 'utf8')));
-  const workflowId = issueTaskId(project.repository, issue);
+  const parsed = JSON.parse(await readFile(profilePath, 'utf8'));
+  const project = acceptance ? parseProject(parsed) : requireSinglePrProfile(parsed);
+  const legacyId = issueTaskId(project.repository, issue);
+  const configuredStore = acceptance && await projectStorePath({required: false});
+  const scoped = acceptance ? acceptanceBinding(project, issue, legacyId, configuredStore) : {workflowId: legacyId};
+  const {workflowId, businessType} = scoped;
   const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   await mkdir(stateRoot, {recursive: true, mode: 0o700});
-  const binding = {workflowId, issue, repository: project.repository, baseBranch: project.baseBranch,
-    profileDigest: projectDigest(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot),
+  const binding = {...scoped, issue, repository: project.repository, baseBranch: project.baseBranch,
+    profileDigest: (businessType ? acceptanceDigest : projectDigest)(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot),
     ...(coordinationOnly && {coordinationOnly: true}), ...(acceptance && {acceptance})};
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
@@ -252,10 +304,11 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         ? resolveIssueContinuationStarter(project.repository, orca)
         : continuationStarter ?? undefined,
     };
-    const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project, options);
-    const store = managed && await projectStorePath();
+    const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project,
+      {...options, ...(configuredStore && {filename: configuredStore})});
+    const store = managed && (configuredStore || await projectStorePath());
     const gateway = wakeGateway ?? controllerWakeClient(workflowId);
-    const observe = store && process.env.XIESHU_MANUAL_CONTINUATION !== '1' && request.bindTaskConversation &&
+    const observe = store && !businessType && process.env.XIESHU_MANUAL_CONTINUATION !== '1' && request.bindTaskConversation &&
       issueDeliveryObservations(store, {workflowId, repository: project.repository, intakeRunId: runId}, gateway);
     if (observe) {
       // Retry the same queued observations during idle approval or continuation waits.
@@ -264,7 +317,8 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       syncInterval.unref();
     }
     const rememberTerminal = async result => {
-      releaseReadonlyIssueWorkspaces(store, request);
+      if (businessType === acceptanceDefinition.businessType) rememberAcceptanceTerminal(store, request, runId, result);
+      await releaseReadonlyIssueWorkspaces(store, request);
       recordDriveTerminal(store, {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
       if (observe && result?.phase) {
         observe.record({...result, state: 'ended'});
@@ -324,11 +378,14 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     }, {promiseCompletionTimeout: '5s'}).catch(async error => {
       if (request.acceptance === 'read-only') {
         const status = (await handle.describe()).status.name;
-        if (['CANCELLED', 'TERMINATED', 'FAILED', 'TIMED_OUT'].includes(status)) releaseReadonlyIssueWorkspaces(store, request);
+        if (['CANCELLED', 'TERMINATED', 'FAILED', 'TIMED_OUT'].includes(status)) {
+          await rememberTerminal({phase: ['CANCELLED', 'TERMINATED'].includes(status) ? 'cancelled' : status.toLowerCase()});
+        }
       }
       throw error;
     });
     await rememberTerminal(result);
+    if (request.acceptance === 'read-only') console.log(JSON.stringify(result));
   } finally {
     clearInterval(syncInterval);
     if (native) await native.close();

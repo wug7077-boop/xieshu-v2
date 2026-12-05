@@ -37,7 +37,7 @@ function option(value, label, disabled = false) {
   return node;
 }
 
-const selected = () => threads.find(thread => String(thread.issue) === issue.value);
+const selected = () => threads.find(thread => thread.threadId === issue.value);
 const routeFor = thread => 'threads/' + encodeURIComponent(thread.threadId) + '/observer';
 const when = value => value ? dates.format(new Date(value)) : '时间未记录';
 const agentLabel = value => value ? `${value.name} · ${value.id}` : '未选择';
@@ -140,6 +140,7 @@ async function loadIssue(ticket = ++request) {
   const params = new URLSearchParams({repo: repository.value});
   if (!thread) return;
   params.set('issue', thread.issue);
+  params.set('thread', thread.threadId);
   window.history.replaceState(null, '', '?' + params);
   el('issue-link').href = `https://github.com/${thread.repository}/issues/${thread.issue}`;
   feedback('正在读取本单配置和核对记录…');
@@ -153,7 +154,7 @@ async function loadIssue(ticket = ++request) {
   }
 }
 
-async function loadIssues(wantedIssue) {
+async function loadIssues(wantedThread, wantedIssue) {
   const ticket = ++request;
   const repo = repository.value;
   issue.disabled = true;
@@ -167,9 +168,16 @@ async function loadIssues(wantedIssue) {
     const data = await api('threads?' + new URLSearchParams({repository: repo}));
     if (request !== ticket) return;
     threads = data.threads.filter(thread => thread.issue).sort((a, b) => b.issue - a.issue);
-    issue.replaceChildren(...threads.map(thread => option(thread.issue, '#' + thread.issue)));
+    issue.replaceChildren(...threads.map(thread => {
+      const label = thread.instanceId ? [thread.containerId, thread.instanceId].join(' / ') : thread.businessType;
+      return option(thread.threadId, '#' + thread.issue + (label ? ' · ' + label : ''));
+    }));
     issue.disabled = !threads.length;
-    if (threads.some(thread => String(thread.issue) === wantedIssue)) issue.value = wantedIssue;
+    if (wantedThread) issue.value = wantedThread;
+    else if (wantedIssue) {
+      const matches = threads.filter(thread => String(thread.issue) === wantedIssue);
+      issue.value = matches.length === 1 ? matches[0].threadId : '';
+    }
     if (!threads.length) {
       window.history.replaceState(null, '', '?' + new URLSearchParams({repo}));
       return feedback('该仓库暂无已绑定主会话的工单。');
@@ -191,7 +199,7 @@ async function loadRepositories() {
     if (repositories.includes(params.get('repo'))) repository.value = params.get('repo');
     repository.disabled = !repositories.length;
     if (!repositories.length) return feedback('当前凭据没有可配置的仓库。');
-    await loadIssues(params.get('issue'));
+    await loadIssues(params.get('thread'), params.get('issue'));
   } catch (error) {
     if (request === ticket) feedback(error.message, true);
   }

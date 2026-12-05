@@ -538,3 +538,58 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
   assert.match(page.node('timeline').textContent, /已登记手动补发/);
   assert.equal(page.node('timeline').querySelector('button'), null);
 });
+
+test('只读实例显示能力，隐藏写操作，认领超时命令带上完整实例坐标', async () => {
+  const explicit = 'instance.' + 'd'.repeat(64);
+  const summary = thread({threadId: explicit, projectId: 'project:acme/demo', containerId: 'acceptance', instanceId: 'issue:7',
+    businessType: 'acceptance', capabilities: ['read-only-workspace', 'communication-thread', 'acceptance-report'],
+    mergedDelivery: {mergeSha: 'a'.repeat(40)}, lastSequence: 3});
+  const body = {...investigationView({channel: 'workbench'}), thread: summary};
+  body.events[0] = {...preview, threadId: explicit, investigation: {...preview.investigation, executionMode: 'host-permissions'}};
+  body.events.push({eventId: 'alert-id', sequence: 3, type: 'claim-overdue', actor: {role: 'control'}, at: AT,
+    alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1']}, wakeStatus: 'settled'});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(summary),
+    [new RegExp(`^api/threads/${explicit}$`), () => ({body})],
+  ], {search: `?thread=${explicit}`});
+  const timeline = page.node('timeline');
+  assert.match(page.node('thread-meta').textContent, /只读验收 · 只读工作树、任务对话、验收报告/);
+  assert.doesNotMatch(page.node('thread-meta').textContent, /合并/);
+  assert.doesNotMatch(timeline.textContent, /批准宿主权限实跑|核对派发状态/);
+  assert.equal(timeline.querySelector('code').textContent,
+    "npm run project -- communication read acme/demo --issue 7 --project-id 'project:acme/demo' --container 'acceptance' --instance 'issue:7'");
+});
+
+test('观察者按 threadId 选择并只保存点击的同工单实例', async () => {
+  const explicit = 'instance.' + 'e'.repeat(64);
+  const other = {threadId: explicit, repository: 'acme/demo', issue: 7, containerId: 'acceptance', instanceId: 'issue:7'};
+  const options = Object.fromEntries([THREAD, explicit].map(id => [id, {enabled: false, agent: null}]));
+  const calls = [];
+  const runnable = {id: 'claude', name: 'Claude', runnable: true};
+  const page = await openPage([
+    [/^api\/service$/, () => ({body: {repositories: ['acme/demo']}})],
+    [/^api\/threads\?/, () => ({body: {threads: [thread({businessType: 'single-pr'}), other]}})],
+    ...[THREAD, explicit].flatMap(id => [
+      [new RegExp(`^api/threads/${id}/observer$`), () => ({body: {
+        config: options[id], agents: [runnable], selectionStatus: 'available', checks: [],
+      }})],
+      [new RegExp(`^api/threads/${id}/observer/config$`), body => {
+        calls.push([id, body]);
+        options[id] = {enabled: body.enabled, agent: runnable};
+        return {body: options[id]};
+      }],
+    ]),
+  ], {observer: true, search: `?repo=acme%2Fdemo&issue=7&thread=${explicit}`});
+  assert.equal(page.node('issue').value, explicit);
+  assert.deepEqual(page.node('issue').children.map(item => item.value), [THREAD, explicit]);
+  assert.notEqual(page.node('issue').children[0].textContent, page.node('issue').children[1].textContent);
+  page.node('agent').value = runnable.id;
+  await page.node('config').fire('submit');
+  await page.settle();
+  assert.deepEqual(calls, [[explicit, {enabled: true, agentId: runnable.id}]]);
+  assert.equal(options[THREAD].enabled, false);
+  page.node('issue').value = THREAD;
+  await page.node('issue').fire('change');
+  await page.settle();
+  assert.equal(new URLSearchParams(page.context.location.search).get('thread'), THREAD);
+});

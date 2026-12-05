@@ -2,6 +2,7 @@ import { Client, Connection } from '@temporalio/client';
 import { communicationError } from '../domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
 import { issueDelegationReadback, issueDelegationThread } from './issue-delegation.mjs';
+import { threadBusiness } from './communication.mjs';
 
 async function delegateOnIntake(reservation, command) {
   const connection = await Connection.connect({address: reservation.address, connectTimeout: '3s'});
@@ -31,6 +32,9 @@ export function issueDelegationClient(store, {delegate = delegateOnIntake} = {})
     read: (id, actor) => issueDelegationReadback(store, id, actor),
     async dispatch(id, body, actor) {
       const thread = issueDelegationThread(store, id, actor);
+      if (!threadBusiness(store, thread).capabilities.includes('code-write')) {
+        throw communicationError(403, 'delegation-not-authorized', '该业务没有代码派工权限');
+      }
       const delegation = normalizeIssueDelegation(body);
       const project = store.get(thread.repository);
       const reservation = store.operation(thread.repository, id + '-intake');

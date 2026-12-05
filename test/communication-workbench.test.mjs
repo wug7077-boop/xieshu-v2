@@ -6,11 +6,15 @@ import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as communication from '@xieshu-v2/communication';
+import * as flowPlugins from '@xieshu-v2/flow-plugins';
+import { acceptanceDefinition, acceptanceDigest, acceptanceSubject } from '../src/business/acceptance/index.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { reserveIssueIntake } from '../src/control/project-admission.mjs';
+import { fileURLToPath } from 'node:url';
 
 const mount = '/xieshu/communication/';
 const REPO = 'acme/demo';
@@ -158,4 +162,80 @@ test('rejects mounting the task dialog page on a non-loopback host or control en
     /本机回环地址/);
   assert.throws(() => communication.apply({ webServer: { host: '127.0.0.1', getOrigin: () => 'http://127.0.0.1:4328' } },
     { api: 'http://example.com:4330' }), /本机回环地址/);
+});
+
+test('unloading and reassembling both bundles preserves the acceptance and single-PR instances for the same Issue', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-workbench-in-flight-'));
+  const filename = path.join(temp, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  const service = communicationService(store);
+  const listening = await listenCommunication(service, {port: 0});
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await listening.close();
+    store.close();
+    await rm(temp, {recursive: true, force: true});
+  });
+  const profile = {repository: REPO, baseBranch: 'main', containers: {acceptance: {}},
+    workflow: 'ci.yml', job: 'checks', allowedPaths: ['src/a']};
+  const {projectId} = store.put({profile, state: 'active', repositoryId: 4, onboardPlan: 'plan'});
+  const issue = 7;
+  const {threadId: delivery} = service.bind({repository: REPO, issue, session: SESSION});
+  const deliveryId = delivery + '-intake';
+  store.putOperation(REPO, {id: deliveryId, workflowId: deliveryId, type: 'issueTaskIntake', state: 'reserved',
+    intakeRequest: {issue}});
+  const scope = acceptanceSubject(REPO, projectId, issue);
+  const {threadId, containerId, instanceId} = scope;
+  const session = '22222222-2222-4222-8222-222222222222';
+  const agent = {role: 'agent', session};
+  const env = {XIESHU_COMMUNICATION_HOME: temp};
+  await reserveIssueIntake(profile, {...scope, workflowId: threadId, acceptance: 'read-only', businessType: 'acceptance',
+    profileDigest: acceptanceDigest(profile)}, {filename, readIssue: () => ({observed: {title: '只读验收'}})});
+  assert.throws(() => service.bind({repository: REPO, issue, projectId, containerId, instanceId, session}), {code: 'thread-bound'});
+  store.putResourceBinding({projectId, containerId, instanceId, bindingId: 'acceptance-tree', resourceKind: 'readonly-workspace',
+    resourceKey: 'wt2:acceptance', data: {sessionId: session}});
+  service.bindLaunchedIssue({...scope, session, runId: 'fixture-acceptance-run'}, {api: listening.url, env});
+  service.request(threadId, {operationKey: 'same-key', kind: 'clarification', question: '验收问题'}, agent);
+  service.request(delivery, {operationKey: 'same-key', kind: 'clarification', question: '交付问题'}, {role: 'agent', session: SESSION});
+  const identities = () => store.instancesByExternalRef(projectId, 'issue:' + issue);
+  const persisted = () => ({
+    instances: identities(), operations: store.operations(REPO), threads: store.communicationThreads(REPO),
+    acceptanceTree: store.resourceBinding('acceptance-tree'),
+    events: [store.communicationEvents(delivery), store.communicationEvents(threadId)],
+  });
+  assert.deepEqual(identities().map(row => row.state), ['active', 'active']);
+  const before = persisted();
+  assert.equal(store.instancesByExternalRef(projectId, 'issue:' + issue).length, 2);
+  assert.equal(service.view(delivery).thread.businessType, 'single-pr');
+  assert.ok(service.view(delivery).thread.capabilities.includes('pr-merge'));
+  assert.deepEqual(service.view(threadId).thread.capabilities, acceptanceDefinition.capabilities);
+  const changes = service.readChanges({repository: REPO}).events;
+  for (const kind of ['container', 'instance', 'thread']) {
+    assert.ok(changes.some(event => event.entityKind === kind && event.data.businessType === 'acceptance' &&
+      event.data.capabilities.includes('acceptance-report')), kind);
+  }
+  const {file} = grantAccess(store, {role: 'workbench', repository: REPO, api: listening.url, env});
+  const configs = [{api: listening.url, credentialFile: file},
+    {repository: fileURLToPath(new URL('../', import.meta.url)), statePath: filename}];
+  await ctx.plugin(WebServer, {host: '127.0.0.1', port: 0});
+  const origin = ctx.webServer.getOrigin();
+  const api = origin + mount + 'api/';
+  const views = async () => Promise.all([delivery, threadId].map(async id => {
+    const response = await fetch(api + 'threads/' + id);
+    assert.equal(response.status, 200);
+    return response.json();
+  }));
+  const dialog = await ctx.plugin(communication, configs[0]);
+  const flows = await ctx.plugin(flowPlugins, configs[1]);
+  const first = await views();
+  await dialog.dispose();
+  await flows.dispose();
+  assert.equal((await fetch(api + 'service')).status, 404);
+  assert.equal((await fetch(origin + '/xieshu/flow-plugins/')).status, 404);
+  assert.deepEqual(persisted(), before);
+  await ctx.plugin(flowPlugins, configs[1]);
+  await ctx.plugin(communication, configs[0]);
+  assert.deepEqual(await views(), first);
+  assert.deepEqual(persisted(), before);
 });

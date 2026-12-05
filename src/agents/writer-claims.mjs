@@ -149,8 +149,12 @@ export async function openWriterClaims(repoPath, {registryFilename} = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   try {
-    db.exec(`PRAGMA busy_timeout=10000;
-      BEGIN IMMEDIATE;
+    db.exec('PRAGMA busy_timeout=10000');
+    if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete' &&
+        db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') {
+      throw new Error('写者库必须使用 DELETE 日志模式');
+    }
+    db.exec(`BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS writer_operations (
         operation_id TEXT PRIMARY KEY,
         repository TEXT NOT NULL, workspace_identity TEXT NOT NULL, git_dir_key TEXT NOT NULL,

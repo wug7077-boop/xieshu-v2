@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
 import { bindPathPolicy } from '../domain/path-policy.mjs';
-import { projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
+import { parseProject, projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
+import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubject,
+  reserveAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
@@ -31,7 +33,9 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
   const repository = profile.repository;
-  const expectedDigest = projectDigest(profile);
+  const acceptance = operation.businessType === acceptanceDefinition.businessType;
+  const digest = acceptance ? acceptanceDigest : projectDigest;
+  const expectedDigest = digest(profile);
   function whileAdmitted(action) {
     const result = store.transaction(() => {
       const current = registered();
@@ -47,7 +51,14 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   }
   function registered() {
     const current = store.get(repository);
-    if (current && projectDigest(current.profile) !== expectedDigest) throw new Error('项目清单与已登记版本不符');
+    if (current && digest(current.profile) !== expectedDigest) throw new Error('项目清单与已登记版本不符');
+    if (current && acceptance) {
+      const scope = acceptanceSubject(repository, store.projectIdentity(repository).projectId, operation.issue);
+      if (operation.workflowId !== scope.threadId + '-intake' ||
+          ['projectId', 'containerId', 'instanceId'].some(key => operation[key] !== scope[key])) {
+        throw new Error('只读验收实例归属与项目登记不符');
+      }
+    }
     if (onboardPlan !== undefined && current?.onboardPlan !== onboardPlan) throw new Error('项目接入版本已变化，请重新检查');
     if (issueMode !== undefined && issueMode !== issueModeFor(profile, current)) {
       throw new Error('工单准入设置已变化，请重新开工');
@@ -121,23 +132,23 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       throw new Error(current.state === 'paused' ? '项目已暂停接单' : '项目暂未接单：' + current.state);
     }
     const initialMode = issueModeFor(profile, current);
-    const firstIssue = operation.type === 'issueTaskIntake' && !existingIntake;
+    const firstIssue = operation.type === 'issueTaskIntake' && !acceptance && !existingIntake;
     const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
     let request;
     try {
-      request = intake && await intake('required', {newManaged: true});
+      request = intake && await intake(acceptance ? 'off' : 'required', {newManaged: true});
     } catch (error) {
       if (!revisionEnabled || !error.issueObservation) throw error;
       const approval = store.issueApproval(repository, error.issueObservation.issue);
       throw new Error(incompleteIssueMessage(approval, error.issueObservation), {cause: error});
     }
-    const snapshot = governance ? null : await health(current);
+    const snapshot = governance || acceptance ? null : await health(current);
     const result = whileAdmitted((updated, previous) => {
-      if (updated?.onboardPlan !== current.onboardPlan || updated.workflowBlob !== current.workflowBlob) {
+      if (updated?.onboardPlan !== current.onboardPlan || !acceptance && updated.workflowBlob !== current.workflowBlob) {
         throw new Error('检查期间已登记项目发生变化');
       }
       if (previous) return previous;
-      if (intake && initialMode !== issueModeFor(profile, updated)) {
+      if (intake && !acceptance && initialMode !== issueModeFor(profile, updated)) {
         throw new Error('工单准入设置已变化，请重新开工');
       }
       if (firstIssue && revisionEnabled !== isIssueRevisionAdmissionEnabled(store, repository)) {
@@ -149,12 +160,12 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
         (operation.type !== 'writer' || item.name !== 'Temporal'));
       if (!canStart(updated)) return {blocked: '项目已暂停接单'};
       if (blocked && !isContinuation(updated)) return {blocked: blocked.name + '：' + blocked.detail};
-      const managed = pinned(updated);
+      const managed = acceptance ? {repositoryId: updated.repositoryId} : pinned(updated);
       // A new ordinary task always pins its path policy, even without project rules: the
       // snapshot fixes the sensitive rules, the allowlist mode and its paths for this task.
-      const floor = singlePrPathFloor(store, updated);
+      const floor = acceptance ? undefined : singlePrPathFloor(store, updated);
       if (floor && ['parallelSliceCollection', 'documentGovernance'].includes(operation.type)) managed.pathFloor = floor;
-      if (operation.type === 'issueTaskIntake' && !legacyIntake) {
+      if (operation.type === 'issueTaskIntake' && !acceptance && !legacyIntake) {
         const policy = updated.pathPolicy ?? {rules: [], exceptions: []};
         managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
           floor ? {...policy, floor} : policy,
@@ -163,6 +174,10 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       const reservation = {...operation, repository, managed, address, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'};
       const pinnedReservation = request ? pinIntake(reservation, request) : reservation;
+      if (acceptance) {
+        if (!request) throw new Error('缺少只读验收的原登记');
+        reserveAcceptanceInstance(store, updated, {...operation, threadId: request.workflowId}, expectedDigest);
+      }
       store.putOperation(repository, pinnedReservation);
       return pinnedReservation;
     });
@@ -171,20 +186,23 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
 }
 
 export async function admitProjectTask(profile, operation, options) {
-  const singlePr = ['autoSinglePr', 'issueTaskIntake', 'writer', 'parallelSliceCollection', 'slicePrDelivery'].includes(operation.type);
+  const singlePr = operation.businessType !== acceptanceDefinition.businessType &&
+    ['autoSinglePr', 'issueTaskIntake', 'writer', 'parallelSliceCollection', 'slicePrDelivery'].includes(operation.type);
   return (await reserveProjectTask(singlePr ? requireSinglePrProfile(profile) : profile, operation, options))?.managed;
 }
 
 /** A managed first start commits the exact Temporal input alongside its operation key.
  * A lost start receipt or a competing starter therefore needs no new GitHub observation. */
 export async function reserveIssueIntake(profile, binding, {readIssue = readIssueForIntake, resolveContinuationStarter, ...options} = {}) {
-  const project = requireSinglePrProfile(profile);
+  const acceptance = binding.businessType === acceptanceDefinition.businessType;
+  if (acceptance && (binding.acceptance !== 'read-only' || binding.coordinationOnly)) throw new Error('验收实例仅支持只读验收');
+  const project = acceptance ? parseProject(profile) : requireSinglePrProfile(profile);
   const id = binding.workflowId + '-intake';
-  const operation = {id, workflowId: id, type: 'issueTaskIntake'};
+  const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding)};
   async function prepare(mode, {newManaged = false} = {}) {
     const {observed, card} = await readIssue(project, binding.issue, {mode});
     const request = {...binding, issueTitle: observed.title, ...(card && {issueCard: card})};
-    if (newManaged && !binding.coordinationOnly && resolveContinuationStarter) {
+    if (newManaged && !acceptance && !binding.coordinationOnly && resolveContinuationStarter) {
       const starter = await resolveContinuationStarter();
       request.startupContinuation = starter ? {starter} : {};
     }
@@ -192,6 +210,7 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
   }
   const reserve = () => reserveProjectTask(project, operation, {...options, intake: prepare});
   let reservation = await reserve();
+  if (acceptance && !reservation) throw new Error('只读验收需要已接入项目与任务对话');
   if (!reservation) {
     const request = await prepare(project.issueAdmission);
     // Enrollment can finish while an unmanaged Issue is being read.

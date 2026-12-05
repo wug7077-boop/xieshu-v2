@@ -336,6 +336,17 @@ const COMMIT_GLUED_VALUES = new Set(['u', 'S']);
 // --no-verify 及其唯一前缀缩写（--no-veri、--no-verif）；Git 对更短的 --no-v、--no-ver 报歧义，一并拒绝。
 const noVerify = word => /^--no-v(?:er(?:i(?:f(?:y)?)?)?)?(?![a-z])/i.test(word);
 
+const readonlyGit = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'grep', 'blame']);
+// Git also accepts unambiguous long-option prefixes. Arguments after -- are paths.
+function gitWritesInReadonly(git) {
+  if (!readonlyGit.has(git.sub)) return true;
+  for (const arg of git.args) {
+    if (arg === '--') break;
+    if (/^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?(?:=|$)/.test(arg)) return true;
+  }
+  return false;
+}
+
 function evaluateCommit(args) {
   for (let index = 0; index < args.length; index++) {
     const word = args[index];
@@ -592,7 +603,7 @@ export function evaluatePreToolGuard({payload, facts}) {
     const writingCommand = segments.some(segment => {
       const git = gitCommand(segment);
       return shellWriteTargets(segment, facts, facts.cwd).length ||
-        git && !['status', 'log', 'show', 'diff', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'grep', 'blame'].includes(git.sub);
+        git && gitWritesInReadonly(git);
     });
     if (writingTool || writingCommand) return deny('read-only-workspace', '只读验收工作树禁止写入');
   }
