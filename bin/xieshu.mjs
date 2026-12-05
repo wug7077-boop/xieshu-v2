@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../src/agents/native-orca.mjs';
 import { issueTaskLocation, projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
+import { validateDeliveryEngine } from '../src/control/delivery-engine.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { parseGitHubRemote } from '../src/domain/clarification-hook.mjs';
 
@@ -136,6 +137,7 @@ async function main([action, ...args]) {
   if (action === 'task') {
     const issue = args[0] === '--issue' && args.length === 2 ? args[1] : args.length === 1 ? args[0] : undefined;
     if (!issueNumber(issue)) throw new Error(usage);
+    validateDeliveryEngine(process.env.XIESHU_DELIVERY_ENGINE);
     return runTask(await registeredFromDirectory(), issue);
   }
   if (action === 'clarification') {

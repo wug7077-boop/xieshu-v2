@@ -18,6 +18,7 @@ import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
+import { DEFAULT_DELIVERY_ENGINE, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
@@ -44,6 +45,8 @@ async function findRegistration(client, id) {
 }
 
 export async function registerIssueTask(client, binding, project, options = {}) {
+  const {engineVersion = process.env.XIESHU_DELIVERY_ENGINE} = options;
+  const requestedEngine = validateDeliveryEngine(engineVersion);
   const id = binding.workflowId + '-intake';
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
@@ -51,13 +54,16 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   let resumed = true;
   let managed;
   if (!handle) {
-    const prior = readIntakeReservation(filename, project.repository, id);
-    const engine = prior ? prior.engineVersion : options.engineVersion;
-    const v2 = engine === 'v2' && !binding.coordinationOnly && !binding.acceptance;
-    const startBinding = v2 ? {...binding, engineVersion: 'v2',
-      gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest} : binding;
-    const reserved = await reserveIssueIntake(project, startBinding, options);
+    const reserved = await reserveIssueIntake(project, binding, {...options, filename,
+      async selectBinding({registered, prior}) {
+        const engine = prior ? prior.engineVersion : requestedEngine ?? (registered ? DEFAULT_DELIVERY_ENGINE : 'v1');
+        if (engine !== 'v2' || binding.coordinationOnly || binding.acceptance) return binding;
+        return {...binding, engineVersion: 'v2',
+          gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest};
+      },
+    });
     managed = reserved.managed;
+    const v2 = reserved.request.engineVersion === 'v2';
     if (binding.coordinationOnly && !managed) throw new Error('只有已接入项目的工单可以登记父单协调流程');
     // 只读验收的结束回执来自任务对话，登记前先拒绝无法回读的情形。
     if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
@@ -99,13 +105,6 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     throw new Error('工单路径门禁与原登记版本不符');
   }
   return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId, managed};
-}
-
-function readIntakeReservation(filename, repository, id) {
-  if (!filename || !existsSync(filename)) return null;
-  const store = openProjectStore(filename, {readOnly: true});
-  try { return store.operation(repository, id); }
-  finally { store.close(); }
 }
 
 function bindDeliveryRun(filename, repository, id, request, runId) {
@@ -365,6 +364,7 @@ function rememberAcceptanceTerminal(filename, request, runId, result) {
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
 export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway,
   engineVersion = process.env.XIESHU_DELIVERY_ENGINE} = {}) {
+  validateDeliveryEngine(engineVersion);
   if (acceptance !== undefined && acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
   if (acceptance && coordinationOnly) throw new Error('只读验收不能用于父单协调');
   const profilePath = await realpath(filename);

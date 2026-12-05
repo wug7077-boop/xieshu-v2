@@ -64,7 +64,9 @@ Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服
 已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
 
 
-阶段 5.2 可在已接入项目首次普通工单开工时使用 `XIESHU_DELIVERY_ENGINE=v2 xieshu task 17`，前台入口也接受同一环境变量。开工回执的 `registration` 是 v2 查询和批准用的 Workflow ID，形如 `<任务 ID>-intake`。批准文件仍由 `xieshu approval-path` 给出。v2 的 `approve` 回执确认接单，最终合并提交从该 Run 的状态读取。默认开工仍启动原登记和交付 Workflow，已登记工单按原版本恢复。[5.2 交付核](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
+从阶段 5.3 起，已接入项目的新普通单 PR 工单默认启动 `deliveryCoreV2`。首次开工可用 `XIESHU_DELIVERY_ENGINE=v1 xieshu task 17` 立即回退到 `issueTaskIntake` → `autoSinglePr`，前台入口也接受同一变量。已有本地预留或 Temporal 登记的工单始终沿原版本续办。未接入项目仍可用试点清单以前台方式启动 v1，显式指定 `v2` 需要已接入项目和本地登记库。[默认引擎与回退](docs/reference/architecture.md#53-受管工单默认交付引擎)
+
+v2 开工回执的 `registration` 是查询和批准用的 Workflow ID，形如 `<任务 ID>-intake`。批准文件仍由 `xieshu approval-path` 给出。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](#工作树盘点与补名)。
 
@@ -179,6 +181,8 @@ npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
 此命令只回读已绑定会话和原发送操作。`pending` 表示暂时没有可核实的消息回执，原任务继续等待，可在有新证据时再次核对。`confirmed` 返回原消息 ID，任务恢复等待同会话的返修候选。新候选仍需通过 CI，并取得对该 PR 和新 SHA 的批准。旧版本已经以 `reconciliation-required` 结束的执行仍可用 `get` 回看历史。
 
 在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际执行 Orca 候选读取与反馈发送适配器、GitHub 发布与合并适配器及候选门禁。这十个单 PR 回归使用本地数据模拟外部读写。同一入口随后运行工单续办集成试验 `test/integration/issue-continuation.mjs`：工单定稿回执经原会话确认前，工作台留言和答复返回 409；确认后入口切到工作台，续办待办与唤醒沿原登记 Run 办理。版本对照还运行 S11 工单入口的进程级试验，场景与取证范围见下文。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
+
+工单入口回归在回环端口 4328 和 4330 均无监听时验证受管工单默认开工、发布和原 Run 续办。若本机正在运行这两个服务，可在私有回环网络运行集成回归。
 
 ## 并行收集两个切片的候选
 

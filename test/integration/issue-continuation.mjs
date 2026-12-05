@@ -144,7 +144,7 @@ try {
     const actor = { role: 'agent', session: session.id };
     const registration = await registerIssueTask(client, { workflowId: id, repository, issue, baseBranch: 'main',
       profileDigest: projectDigest(profile), ...(coordinationOnly && { coordinationOnly: true }) }, profile,
-    { filename, address, health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }),
+    { filename, address, engineVersion: 'v1', health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }),
       ...(automatic && {resolveContinuationStarter: async () => ({sessionId: session.id, workspaceIdentity: session.identity})}) });
     if (automatic) {
       if (!starter) session.state = 'unavailable';

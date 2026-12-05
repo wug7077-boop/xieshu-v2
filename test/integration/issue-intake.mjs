@@ -5,7 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
 import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -408,7 +408,18 @@ async function checkReviewEntry({registry, handle, input, advancedHead, ref, env
   }
 }
 
+const offlinePorts = [4328, 4330];
+async function assertDeliveryPortsOffline() {
+  await Promise.all(offlinePorts.map(async port => {
+    const socket = createConnection({host: '127.0.0.1', port});
+    try { await assert.rejects(once(socket, 'connect'), {code: 'ECONNREFUSED'}, `Expected no listener on loopback port ${port}`); }
+    finally { socket.destroy(); }
+  }));
+}
+
 async function checkVersionedDelivery({client, launch, registry, revision, env}) {
+  assert.ok(!env.XIESHU_DELIVERY_ENGINE, 'The managed v2 trial exercises the default engine');
+  await assertDeliveryPortsOffline();
   const {setFlowPluginEnabled} = await import('../../src/control/flow-plugins.mjs');
   const {REVIEW_REPORT_SUBJECT} = await import('../../src/domain/issue-review.mjs');
   await setFlowPluginEnabled('issue-review', true, {repository, filename: registry});
@@ -499,9 +510,8 @@ DatabaseSync.prototype.exec = function(sql) {
     assert.equal(store.transitionEvents(threadId, reservation.runId).length, published.publishedSequence);
     await killGroup(child);
 
-    // Removing the opt-in after first start must resume the original version and Run.
-    launch(17, 'v2-resumed.log', {...env, XIESHU_DELIVERY_ENGINE: ''});
-    const resumed = await until('same v2 Run resumed without the opt-in', () => cliBinding('v2-resumed.log', row => row.engineVersion === 'v2'));
+    launch(17, 'v2-resumed.log', {...env, XIESHU_DELIVERY_ENGINE: 'v1'});
+    const resumed = await until('same v2 Run resumed with the v1 override', () => cliBinding('v2-resumed.log', row => row.engineVersion === 'v2'));
     assert.equal(resumed.runId, reservation.runId);
     const runs = await executions(client);
     assert.deepEqual(runs, [{id: workflowId, runId: reservation.runId, type: 'deliveryCoreV2'}]);
@@ -513,7 +523,9 @@ DatabaseSync.prototype.exec = function(sql) {
     assert.equal(ledger.filter(row => row.action === 'create-pr').length, 1);
     assert.equal(ledger.filter(row => row.action === 'review-tree').length, recoveryTrial === 'stale-head' ? 2 : 1);
     assert.equal(ledger.filter(row => row.action === 'review-start').length, 1);
+    await assertDeliveryPortsOffline();
     const report = {status: 'passed', controllerCommit: revision, engineVersion: 'v2', runId: reservation.runId,
+      startEngineOverride: env.XIESHU_DELIVERY_ENGINE ?? null, resumeEngineOverride: 'v1', offlinePorts,
       pr: 37, sha, reviewRecovery: recoveryTrial || 'reservation-busy', transitionCount: published.publishedSequence,
       communicationApi: env.XIESHU_COMMUNICATION_API};
     await Promise.all([json('report.json', report), json('delivery-history.json', history), json('transport.json', ledger)]);
@@ -588,8 +600,10 @@ async function trial() {
     XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
     XIESHU_COMMUNICATION_API: 'http://127.0.0.1:4330',
     XIESHU_PROJECT_STATE: registry,
-    ...((evidenceFixture || v2Trial) && {XIESHU_MANUAL_CONTINUATION: '1', XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1'}),
-    ...(v2Trial && {XIESHU_ISSUE_REVIEW_TRIAL: '1', XIESHU_DELIVERY_ENGINE: 'v2', PILOT_WORKFLOW_ID: issueTaskId(repository, 17)}) };
+    ...((evidenceFixture || v2Trial) && {XIESHU_MANUAL_CONTINUATION: '1'}),
+    ...(evidenceFixture && {XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1'}),
+    ...(managed && !v2Trial && {XIESHU_DELIVERY_ENGINE: process.env.XIESHU_DELIVERY_ENGINE || 'v1'}),
+    ...(v2Trial && {XIESHU_ISSUE_REVIEW_TRIAL: '1', PILOT_WORKFLOW_ID: issueTaskId(repository, 17)}) };
   const launch = (issue, log, workerEnv = env) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile],
     { cwd: control, env: workerEnv }, log);
   async function project(log, ...args) {
@@ -687,7 +701,9 @@ async function trial() {
   }
   await rm(path.join(root, 'hold-response'));
   if (blockConversation) await writeFile(env.XIESHU_COMMUNICATION_HOME, 'credential directory is blocked');
-  const restarted = launch(17, 'restarted.log');
+  const resumeEnv = {...env};
+  delete resumeEnv.XIESHU_DELIVERY_ENGINE;
+  const restarted = launch(17, 'restarted.log', resumeEnv);
   if (blockConversation) {
     const intake = client.workflow.getHandle(attached[0].registration);
     const blocked = await until('the task conversation awaiting recovery', async () => {
@@ -709,7 +725,7 @@ async function trial() {
     try { return await handle.query('state'); } catch { return null; }
   });
   assert.equal(state.phase, 'discovering-candidate');
-  const repeated = launch(17, 'repeated.log');
+  const repeated = launch(17, 'repeated.log', resumeEnv);
   const repeat = await until('the repeated CLI returning the existing binding',
     () => cliBinding('repeated.log', row => row.workflowId === child.id && row.workspace === ref.worktree.identity.key));
   // Wait until the restarted delivery actually observes its session through the real Activity.
@@ -749,7 +765,9 @@ async function trial() {
   assert.equal(after.filter(run => run.type === 'autoSinglePr').length, 1);
   const registration = before.find(run => run.id === startEvent.workflowExecutionStartedEventAttributes.parentWorkflowExecution?.workflowId);
   assert.ok(registration, 'The resumed delivery must be a child of the original registration');
+  assert.equal(registration.type, 'issueTaskIntake');
   assert.ok(after.some(run => run.id === registration.id && run.runId === registration.runId));
+  assert.ok(after.every(run => run.type !== 'deliveryCoreV2'));
   async function restart(whileOffline) {
     await Promise.all([killGroup(restarted), killGroup(repeated)]);
     await whileOffline();
@@ -852,6 +870,7 @@ async function trial() {
   assert.deepEqual(ledger.filter(row => row.action === 'create-pr'), [{ action: 'create-pr', pr: 37, sha: candidateSha, closes: ['Closes #17'] }]);
   assert.equal(delivered.sha, candidateSha);
   const evidence = { status: 'passed', controllerCommit: revision, repository, issue: 17, rejected: denied,
+    ...(managed && {startEngineOverride: env.XIESHU_DELIVERY_ENGINE, resumeEngineOverride: null}),
     registration, delivery: child, registrationBeforeInterrupt: before, concurrentRegistrations: attached, duplicateBinding: repeat, phase: state.phase,
     workspaceIdentity: input.workspaceIdentity, branch: input.branch, sessionId: input.sessionId, initialHead, advancedHead,
     creates: 1, sessions: 1, pr: delivered.pr, candidateSha: delivered.sha, createPullRequests: 1, phaseAfterPublication: delivered.phase, initialReadCheckpointEvent: String(initialHistory.events.find(event => event.activityTaskCompletedEventAttributes).eventId), temporalStartEvent: String(startEvent.eventId), precondition: 'native create applied; response held until both original CLI process groups were killed' };

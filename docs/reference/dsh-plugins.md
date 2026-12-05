@@ -60,7 +60,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 「交付验证」卡片在所有仓库显示为常驻启用。候选更新、批准后的完整重测和合并队列检查由交付 Workflow 与托管 CI 推进。选中仓库后可从卡片进入「真实交付」，核对该次运行的检查证据。控制端对停用请求返回错误。[触发与证据](../../README.md#交付验证)
 
-`dual-candidate` 默认停用，按仓库在流程插件目录或同名 CLI 命令启停。普通工单的原登记 Activity 在用户明确选双后固定本轮 A、B 计划，接续使用原计划及回执。CLI 的派工、归集和选择回执可独立于 DSH 办理，开关随原目录管理。 [独立试验和操作入口](../how-to/operator-communication.md#双候选轮次)
+`dual-candidate` 默认停用，按仓库在流程插件目录或同名 CLI 命令启停。v1 原登记 Activity 在用户明确选双后固定本轮 A、B 计划，接续使用原计划及回执。CLI 的派工、归集和选择回执可独立于 DSH 办理，开关随原目录管理。 [独立试验和操作入口](../how-to/operator-communication.md#双候选轮次)
 
 独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面、`api/plugins` 接口和「工作树」盘点页。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。
 
@@ -120,11 +120,11 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 
 已登记自动续办的工单同样按 `driveState` 守门。待办在会话内触发 Stop 纠偏，停靠后的投递由 4330 网关办理。任务对话头部展示当前推进态及等待原因，异常停止时列表高亮并可从头部定位到时间线中的 `agent.stopped` 事件。`agent.paused` 卡保留主 Agent 向用户申报的原因。续办控制命令通过独立沟通接口鉴权，工作台代理沿当前用户入口提交答复。装配时让 Worker、沟通控制端与 Hook 使用同一候选版本，并在原工作树重跑 `communication install-hooks` 接入原生结束事件。工作台宿主生命周期与续办 Worker 独立。 [停靠与告警](../how-to/operator-communication.md#主-agent-停靠与异常报告)
 
-受管项目普通开工时，可信控制端在启动交付子 Run 前为可核对的独立主会话登记默认候选 SHA 核对，工作台沿同一任务对话查看绑定和启动事件。首次发布待核对的候选可在交付 Run 结束后由原主会话办理。沟通接口继续向原主会话提供只读核对待办和办理回执，直到原登记结项。
+受管项目新普通单 PR 工单默认使用 `deliveryCoreV2`。工作台从任务对话查看绑定和启动事件，4330 按游标投影原 Run 写入本地登记库的跃迁和唤醒。首次开工可用 `XIESHU_DELIVERY_ENGINE=v1` 回退，既有工单沿原版本恢复。旧交付流程仍为可核对的独立主会话登记候选 SHA 核对，首次发布待核对的候选可在交付子 Run 结束后由原主会话办理。[原 Run 裁决](architecture.md#52-版本隔离与原-run-裁决)
 
 单工作树首发简报由正式开工入口生成。实施会话沿原会话回报逐项证据或阻塞，主 Agent 沿既有任务对话和定稿入口办理需维护者决定的行为。证据按原 Run 和候选完整 SHA 回读。 [任务卡约定](../agents/task-card.md)
 
-普通工单的候选数量沿任务对话原有的选择请求与答复办理。工作台呈现同一请求，原主会话凭据用于控制端的派工与委托回读。原工单登记 Run 经 Activity 执行派工。双候选流程可在 `runIssueTask` 装配 `dualCandidate(context, delegate)`，通过 `delegate('A')` 或 `delegate('B')` 使用原本单授权和委托记录。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
+使用 v1 的工单沿任务对话原有的选择请求与答复办理候选数量。工作台呈现同一请求，原主会话凭据用于控制端的派工与委托回读。原工单登记 Run 经 Activity 执行派工。双候选流程可在 `runIssueTask` 装配 `dualCandidate(context, delegate)`，通过 `delegate('A')` 或 `delegate('B')` 使用原本单授权和委托记录。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
 
 Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并记入本工单。页面经现有的线程读取接口显示报告、产物、主 Agent 核收与业务交付回执。用户问题和交付通知仍由原主会话经当前沟通入口发出。宿主卸载后，原主会话可继续收件和处置，受权读者可按委托回读。 [Worker 报告操作](../how-to/operator-communication.md#worker-报告与主-agent-核收)
 

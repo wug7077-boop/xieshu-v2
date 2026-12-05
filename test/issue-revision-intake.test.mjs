@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -65,17 +65,19 @@ test('lost start response reuses the reserved input despite a new approval or to
   const starts = [];
   const client = {workflow: {
     getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
-    start: async (_type, options) => {
+    start: async (type, options) => {
+      assert.equal(type, 'deliveryCoreV2');
       starts.push(options.args[0]);
       throw new Error('start receipt unavailable');
     },
   }};
   const starter = {sessionId: '11111111-1111-4111-8111-111111111111', workspaceIdentity: 'original-workspace'};
-  const register = (reader, resolveContinuationStarter) => registerIssueTask(client, binding, profile,
-    {filename, health, readIssue: reader, resolveContinuationStarter});
+  const register = (reader, resolveContinuationStarter, engineVersion = '') => registerIssueTask(client, binding, profile,
+    {filename, health, readIssue: reader, resolveContinuationStarter, engineVersion});
   await enable(true);
   const card = await approve('first');
   await assert.rejects(register(readIssue, async () => starter), /start receipt unavailable/);
+  assert.equal(starts[0].engineVersion, 'v2');
   assert.deepEqual(starts[0].issueCard, card);
   assert.deepEqual(starts[0].startupContinuation, {starter});
   assert.deepEqual(store.operation(profile.repository, binding.workflowId + '-intake').intakeRequest, starts[0]);
@@ -83,10 +85,92 @@ test('lost start response reuses the reserved input despite a new approval or to
   await approve('later');
   await enable(false);
   const noRead = () => assert.fail('a reserved operation must not read the Issue again');
-  await assert.rejects(register(noRead, () => assert.fail('reuse the originally reserved starter')), /start receipt unavailable/);
+  await assert.rejects(register(noRead, () => assert.fail('reuse the originally reserved starter'), 'v1'), /start receipt unavailable/);
   assert.deepEqual(starts, [starts[0], starts[0]]);
-  await assert.rejects(reserveIssueIntake(profile, {...binding, controllerHost: 'other'}, {filename, readIssue: noRead}), /预留的原项目配置/);
+  await assert.rejects(registerIssueTask(client, {...binding, controllerHost: 'other'}, profile,
+    {filename, readIssue: noRead, engineVersion: 'v1'}), /预留的原项目配置/);
   assert.equal(store.operations(profile.repository).length, 1);
+});
+
+for (const winningEngine of ['', 'v1']) {
+  const winningType = winningEngine === 'v1' ? 'issueTaskIntake' : 'deliveryCoreV2';
+  test(`concurrent default and rollback starts both use the ${winningType} reservation`, async t => {
+    const {store, profile, binding, filename, health, readIssue, observed} = await setup(t);
+    const starts = [];
+    const client = {workflow: {
+      getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
+      start: async (type, {args}) => {
+        starts.push({type, request: args[0]});
+        throw new Error('start receipt unavailable');
+      },
+    }};
+    const waiting = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const losingEngine = winningEngine === 'v1' ? '' : 'v1';
+    const loser = assert.rejects(registerIssueTask(client, binding, profile, {filename, readIssue,
+      engineVersion: losingEngine, health: async () => {
+        waiting.resolve();
+        return release.promise;
+      },
+    }), /start receipt unavailable/);
+    let winner;
+    try {
+      await waiting.promise;
+      observed.title = 'winning Issue snapshot';
+      await assert.rejects(registerIssueTask(client, binding, profile, {filename, readIssue, health,
+        engineVersion: winningEngine}), /start receipt unavailable/);
+      winner = store.operation(profile.repository, binding.workflowId + '-intake');
+    } finally {
+      release.resolve({checks: []});
+    }
+    await loser;
+    assert.equal(winner.intakeRequest.issueTitle, observed.title);
+    assert.deepEqual(starts, Array(2).fill({type: winningType, request: winner.intakeRequest}));
+    assert.deepEqual(store.operations(profile.repository), [winner]);
+  });
+}
+
+test('a competing parent coordination reservation cannot start through an ordinary caller', async t => {
+  const {store, profile, binding, filename, health, readIssue} = await setup(t);
+  const client = {workflow: {
+    getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
+    start: () => assert.fail('ordinary caller must reject before starting the parent Workflow'),
+  }};
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const ordinary = assert.rejects(registerIssueTask(client, binding, profile, {filename, readIssue,
+    engineVersion: '', health: async () => {
+      waiting.resolve();
+      return release.promise;
+    },
+  }), /工单预留的启动模式与本次不同/);
+  try {
+    await waiting.promise;
+    await reserveIssueIntake(profile, {...binding, coordinationOnly: true}, {filename, health, readIssue});
+  } finally {
+    release.resolve({checks: []});
+  }
+  await ordinary;
+  const [winner] = store.operations(profile.repository);
+  assert.equal(winner.intakeRequest.coordinationOnly, true);
+});
+
+test('standalone intake falls back to v1 unless v2 was explicitly requested', async t => {
+  const {filename, profile, binding, readIssue} = await setup(t);
+  const missing = path.join(path.dirname(filename), 'missing.sqlite');
+  const starts = [];
+  const client = {workflow: {
+    getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
+    start: async type => { starts.push(type); throw new Error('start attempted'); },
+  }};
+  await assert.rejects(registerIssueTask(client, binding, profile, {filename: missing, engineVersion: 'v2',
+    readIssue: () => assert.fail('explicit v2 must require registration before reading the Issue')}),
+  /v2 交付需要已接入项目和本地登记库/);
+  assert.deepEqual(starts, []);
+  await assert.rejects(registerIssueTask(client, binding, profile,
+    {filename: missing, engineVersion: '', readIssue}), /start attempted/);
+  assert.deepEqual(starts, ['issueTaskIntake']);
+  await assert.rejects(access(missing), {code: 'ENOENT'});
 });
 
 test('pilot admission is independent of general policy and applies only to the managed single-tree pilot', async t => {
@@ -128,9 +212,14 @@ test('a legacy reservation without a Run or input remains pending in the pilot',
       },
       fetchHistory: async () => history,
     }),
-    start: async (_type, {args}) => { starts.push(...args); throw new Error('start attempted'); },
+    start: async (type, {args}) => {
+      assert.equal(type, 'issueTaskIntake');
+      starts.push(...args);
+      throw new Error('start attempted');
+    },
   }};
-  const register = reader => registerIssueTask(client, binding, profile, {filename, readIssue: reader, health});
+  const register = (reader, engineVersion = '') => registerIssueTask(client, binding, profile,
+    {filename, readIssue: reader, health, engineVersion});
   const noRead = () => assert.fail('cannot reconstruct a pilot reservation by rereading the Issue');
   await enable(true);
   await assert.rejects(register(noRead), /旧预留待核对/);
@@ -156,7 +245,7 @@ test('a legacy reservation without a Run or input remains pending in the pilot',
 
   history = undefined;
   await enable(false);
-  await assert.rejects(register(readIssue), /start attempted/);
+  await assert.rejects(register(readIssue, 'v2'), /start attempted/);
   assert.equal(starts[0].issueCard.acceptanceItems.AC1, '告警');
   assert.deepEqual(store.operation(profile.repository, id).intakeRequest, starts[0]);
 });
