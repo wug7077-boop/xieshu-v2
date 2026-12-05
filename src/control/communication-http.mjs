@@ -66,7 +66,7 @@ function eventCursor(value) {
   return Number(value);
 }
 
-function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs}) {
+function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs, subscriptions}) {
   onlyQuery(query, ['afterSeq', 'repository', 'threadId']);
   let afterSeq = eventCursor(req.headers['last-event-id'] ?? query.afterSeq);
   const repository = query.repository?.toLowerCase();
@@ -79,7 +79,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
       throw error;
     }
   }
-  function authorize(current) {
+  function authorizeScope(current) {
     if (current.role === 'controller' || !current.scopes.some(scope =>
       (!repository || scope.repository === repository) && (!threadId || !scope.threadId || scope.threadId === threadId))) denied();
     if (repository && !threadId && !permits(current, repository, undefined)) denied();
@@ -89,7 +89,8 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
           (current.role === 'agent' && thread.sessionId !== current.session)) denied();
     }
   }
-  authorize(grant);
+  authorizeScope(grant);
+  res.shouldKeepAlive = false;
   res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8'});
   if (req.method === 'HEAD') return res.end();
   res.flushHeaders();
@@ -107,12 +108,12 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
   function poll() {
     if (res.destroyed) return;
     try {
-      const current = authenticate(req.headers, service.grant);
-      authorize(current);
-      const page = service.readChanges({afterSeq, repository, threadId, permits(repo, id) {
-        if (!permits(current, repo, id)) return false;
-        if (current.role !== 'agent') return true;
-        return Boolean(id && binding(id)?.sessionId === current.session);
+      const page = service.readChanges({afterSeq, repository, threadId, authorize() {
+        // Resolve the credential and project membership on the same SQLite snapshot as this page.
+        const current = authenticate(req.headers, service.grant);
+        authorizeScope(current);
+        return (repo, id) => permits(current, repo, id) && service.isRegistered(repo) &&
+          (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));
       }});
       const advanced = page.watermark > afterSeq;
       if (page.kind === 'snapshot') {
@@ -132,16 +133,25 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
       res.destroy();
     }
   }
-  res.once('close', () => {
+  function cleanup() {
     clearTimeout(timer);
     res.off('drain', poll);
-  });
+    subscriptions.delete(stop);
+  }
+  function stop() {
+    cleanup();
+    res.end();
+    res.destroy();
+  }
+  subscriptions.add(stop);
+  res.once('close', cleanup);
   poll();
 }
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, { delegations, continuation, wakeGateway, pollIntervalMs = 500, heartbeatIntervalMs = 15_000 } = {}) {
-  return createServer(async (req, res) => {
+  const subscriptions = new Set();
+  const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const send = (status, body) => {
@@ -183,7 +193,8 @@ export function createCommunicationServer(service, { delegations, continuation, 
           ['wakes','delivery-observations'].includes(sub))) denied();
       if (resource === 'events' && parts.length === 2) {
         if (!read) throw methodNotAllowed('GET, HEAD');
-        return streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs});
+        if (!server.listening) throw communicationError(503, 'service-closing', '控制端正在关闭');
+        return streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs, subscriptions});
       }
       if (resource === 'issue-drafts' && threadId === undefined) {
         if (method !== 'POST') throw methodNotAllowed('POST');
@@ -393,6 +404,13 @@ export function createCommunicationServer(service, { delegations, continuation, 
       return send(status, { error: error.message, ...details });
     }
   });
+  const close = server.close.bind(server);
+  server.close = callback => {
+    const result = close(callback);
+    for (const stop of subscriptions) stop();
+    return result;
+  };
+  return server;
 }
 
 export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', ...options } = {}) {

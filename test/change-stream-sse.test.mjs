@@ -172,3 +172,59 @@ test('events validates filters, cursor and credentials before sending SSE header
   f.message(f.first, 'after-revocation');
   await ended;
 });
+
+test('unfiltered delta and snapshot omit all history of a removed project', async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  grantAccess(f.writer, {role: 'reader', repository: otherRepo, api: f.server.url, env: f.env});
+  const cursor = f.seq();
+  f.message(f.first, 'removed-history');
+  f.writer.put({state: 'removed', profile: {repository: repo}});
+  f.message(f.foreign, 'still-visible');
+
+  const url = f.server.url + '/v1/events?afterSeq=' + cursor;
+  const delta = await subscribe(url, token);
+  assert.equal((await delta.next()).id, f.seq());
+  delta.close();
+
+  f.writer.pruneChanges(0);
+  const expired = await subscribe(url, token);
+  const frame = await expired.next();
+  assert.equal(frame.event, 'snapshot');
+  assert.deepEqual(frame.data.snapshot.projects.map(project => project.repository), [otherRepo]);
+  assert.match(JSON.stringify(frame.data.snapshot), /still-visible/);
+  assert.doesNotMatch(JSON.stringify(frame.data.snapshot), /removed-history|acme\/first/);
+  expired.close();
+});
+
+test('a scope narrowed atomically with a write before the page read also restricts that page', async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  const key = digest(token);
+  const cursor = f.seq();
+  const read = f.service.readChanges;
+  f.service.readChanges = options => {
+    f.service.readChanges = read;
+    f.writer.transaction(() => {
+      f.writer.putCommunicationGrant(key, {...f.writer.communicationGrant(key), scopes: [{repository: repo, threadId: f.first}]});
+      f.message(f.sibling, 'after-scope-revocation');
+      f.message(f.first, 'still-authorized');
+    });
+    return read(options);
+  };
+  const feed = await subscribe(f.server.url + '/v1/events?afterSeq=' + cursor, token);
+  const frame = await feed.next();
+  assert.equal(frame.data.threadId, f.first);
+  assert.match(JSON.stringify(frame.data), /still-authorized/);
+  feed.close();
+});
+
+test('server.close ends active SSE subscriptions without waiting for either client', {timeout: 3000}, async t => {
+  const f = await fixture(t);
+  const token = f.credential('reader');
+  const url = f.server.url + '/v1/events?afterSeq=' + f.seq();
+  const feeds = await Promise.all([subscribe(url, token), subscribe(url, token)]);
+  const ended = feeds.map(({res}) => once(res, 'end'));
+  await Promise.all([...ended, new Promise((resolve, reject) =>
+    f.server.server.close(error => error ? reject(error) : resolve()))]);
+});

@@ -541,12 +541,14 @@ test('closing records the reason and a settled request cannot be terminated agai
   const targeted = await service.request(threadId, { operationKey: 'targeted', kind: 'choice', question: '同意这份定稿吗？', options: ['同意', '不同意'], target: { kind: 'issue-approval', id: 'approve-1' } }, agent(SESSION_A));
   assert.deepEqual(targeted.request.target, { kind: 'issue-approval', id: 'approve-1', revision: 'a'.repeat(64) });
   store.putIssueApprovalDecision(approval('approve-2', 'c'), 'approve-1');
-  assert.throws(() => service.answer(threadId, targeted.request.requestId, { operationKey: 'stale', answer: { option: '同意' } }, workbench()), error => {
-    assert.equal(error.status, 409);
-    assert.equal(error.code, 'target-invalid');
-    assert.equal(error.closure.type, 'input.closed');
-    return true;
-  });
+  const answer = option => service.answer(threadId, targeted.request.requestId,
+    {operationKey: 'stale', answer: {option}}, workbench());
+  assert.throws(() => answer('同意'), {status: 409, code: 'target-invalid'});
+  const stored = store.commandReceipt({scopeKey: threadId, actorScope: workbench().principal ?? '', operationKey: 'stale'});
+  assert.equal(stored?.status, 409);
+  assert.equal(stored.receipt.closure.type, 'input.closed');
+  assert.throws(() => answer('同意'), {status: 409, code: 'target-invalid', closure: stored.receipt.closure});
+  assert.throws(() => answer('不同意'), {status: 409, code: 'idempotency-payload-mismatch'});
   const request = (await service.view(threadId)).requests.find(item => item.requestId === targeted.request.requestId);
   assert.equal(request.state, 'closed');
   assert.equal(request.stage, 'closed');

@@ -768,7 +768,7 @@ function changeStore(db, atomic) {
     return state;
   }
 
-  function readChanges({afterSeq = 0, repository, threadId, permits = () => true, limit = 100} = {}) {
+  function readChanges({afterSeq = 0, repository, threadId, permits = () => true, authorize = () => permits, limit = 100} = {}) {
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isSafeInteger(limit) || limit < 1) {
       throw new TypeError('变更游标或页长无效');
     }
@@ -777,10 +777,11 @@ function changeStore(db, atomic) {
     if (!nested) db.exec('BEGIN');
     try {
       const latest = highWater();
+      const permitsRow = authorize();
       const first = db.prepare('SELECT MIN(change_seq) AS seq FROM change_stream').get().seq;
       const trimmedThrough = first === null ? latest : first - 1;
       if (afterSeq < trimmedThrough) {
-        return {kind: 'snapshot', watermark: latest, snapshot: snapshot(repository, threadId, permits)};
+        return {kind: 'snapshot', watermark: latest, snapshot: snapshot(repository, threadId, permitsRow)};
       }
       const where = ['change_seq>?'];
       const args = [afterSeq];
@@ -790,7 +791,7 @@ function changeStore(db, atomic) {
         container_id AS containerId,instance_id AS instanceId,entity_kind AS entityKind,event_type AS eventType,data,
         created_at AS createdAt FROM change_stream WHERE ${where.join(' AND ')} ORDER BY change_seq LIMIT ?`).all(...args, limit);
       return {kind: 'delta', watermark: rows.length === limit ? rows.at(-1).changeSeq : Math.max(afterSeq, latest),
-        events: rows.filter(row => permits(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))};
+        events: rows.filter(row => permitsRow(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))};
     } finally {
       if (!nested) db.exec('ROLLBACK'); // A read transaction has nothing to commit.
     }

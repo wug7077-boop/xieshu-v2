@@ -112,9 +112,13 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 export function communicationService(store, { now = () => new Date().toISOString(), storePath, run, observer, readMerge } = {}) {
   const channel = () => operatorInteractionChannel(store);
 
-  function registered(repository) {
+  function isRegistered(repository) {
     const project = store.get(repository);
-    if (!project || project.state === 'removed') {
+    return Boolean(project && project.state !== 'removed');
+  }
+
+  function registered(repository) {
+    if (!isRegistered(repository)) {
       throw communicationError(403, 'repository-not-registered', '仓库未登记或已退出，不能办理沟通');
     }
   }
@@ -331,6 +335,7 @@ export function communicationService(store, { now = () => new Date().toISOString
     observer,
     grant: key => store.communicationGrant(key),
     binding: id => threadFor(id),
+    isRegistered,
     resolveSubject,
     readChanges: options => store.readChanges(options),
     permitsControllerRun,
@@ -750,7 +755,6 @@ export function communicationService(store, { now = () => new Date().toISOString
     answer(threadId, requestId, input, actor) {
       onlyFields(input, ['operationKey', 'answer'], '答复');
       const operationKey = validateOperationKey(input.operationKey);
-      let rejection;
       const result = store.transaction(() => {
         const thread = threadFor(threadId);
         const request = requestOf(threadId, requestId);
@@ -769,15 +773,16 @@ export function communicationService(store, { now = () => new Date().toISOString
               const closure = { requestId, reason: 'target-invalid', replacement: null, detail: '请求固定的正式记录已变化或失效，答复未受理' };
               const closed = append(thread, 'input.closed', operationKey + '/close', { role: 'control' }, closure,
                 { closure: { requestId, requestSequence: request.sequence, ...closure } });
-              rejection = communicationError(409, 'target-invalid', closure.detail, { closure: publicEvent(closed) });
-              return null;
+              return {status: 409, code: 'target-invalid', eventId: closed.eventId, closure: publicEvent(closed)};
             }
           }
           return receipt(append(thread, 'input.resolved', operationKey, actorOf(actor), content,
             { resolution: { requestId, requestSequence: request.sequence, answer } }));
         });
       });
-      if (rejection) throw rejection;
+      if (result.code === 'target-invalid') {
+        throw communicationError(result.status, result.code, result.closure.closure.detail, {closure: result.closure});
+      }
       return result;
     },
 
