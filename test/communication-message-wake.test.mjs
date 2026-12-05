@@ -41,11 +41,14 @@ test('the communication service sends from its own Orca terminal without inherit
     process.env[key] = value;
   }
   const sent = [];
+  let terminalReads = 0;
   const terminal = {handle: identity.ORCA_TERMINAL_HANDLE, connected: true, writable: true, orphaned: false,
     worktreeId: 'worktree', tabId: 'tab', leafId: 'leaf'};
-  const run = async (_program, args, _cwd, {environment}) => {
+  const run = async (_program, args, _cwd, {environment, timeout}) => {
     if (args[0] === 'terminal') {
+      terminalReads++;
       assert.deepEqual(args.slice(0, 4), ['terminal', 'show', '--terminal', identity.ORCA_TERMINAL_HANDLE]);
+      assert.equal(timeout, 5000);
       return JSON.stringify({ok: true, result: {terminal}});
     }
     assert.deepEqual(args.slice(0, 2), ['orchestration', 'send']);
@@ -54,13 +57,22 @@ test('the communication service sends from its own Orca terminal without inherit
   };
   const mail = {subject: '留言', body: '读取原事件'};
   const sender = issueContinuationOrca(run, {fromTerminal: true});
+  assert.equal(await sender.senderTerminalHandle(), identity.ORCA_TERMINAL_HANDLE);
   assert.equal(await sender.senderAvailable(), true);
-  for (const [field, bad] of [['handle','other'], ['connected',false], ['writable',false], ['orphaned',true]]) {
+  for (const [field, bad] of [['handle','other'], ['connected',false], ['writable',false], ['orphaned',true],
+    ['worktreeId',undefined], ['tabId',undefined], ['leafId',undefined]]) {
     const valid = terminal[field];
     terminal[field] = bad;
+    assert.equal(await sender.senderTerminalHandle(), null);
     assert.equal(await sender.senderAvailable(), false);
     terminal[field] = valid;
   }
+  const verifiedReads = terminalReads;
+  assert.equal(await issueContinuationOrca(run).senderTerminalHandle(), null);
+  process.env.ORCA_TERMINAL_HANDLE = 'orca_session_id:' + session;
+  assert.equal(await sender.senderTerminalHandle(), null);
+  assert.equal(terminalReads, verifiedReads);
+  process.env.ORCA_TERMINAL_HANDLE = identity.ORCA_TERMINAL_HANDLE;
   await sender.send(session, mail);
   assert.equal(issueContinuationOrca(run).send, undefined);
   const worker = Object.fromEntries(Object.keys(identity).map(key => [key, undefined]));
@@ -88,6 +100,94 @@ async function fixture(t) {
       service = communicationService(store);
     },
   };
+}
+
+test('#309 blocked report collection clears sender health until the unified probe finishes', async t => {
+  const f = await fixture(t);
+  let handle = 'term_original';
+  let collection;
+  let checked;
+  let probes = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    collectWakeReports() { checked?.resolve(); return collection?.promise; },
+    transport: {
+      async senderAvailable() { assert.fail('use the unified terminal probe'); },
+      async senderTerminalHandle() { probes++; return handle; },
+    },
+  });
+  assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+  await gateway.poll();
+  assert.equal(gateway.health().coordinatorHandle, 'term_original');
+  collection = Promise.withResolvers();
+  checked = Promise.withResolvers();
+  const poll = gateway.poll();
+  await checked.promise;
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  handle = null;
+  collection.resolve();
+  await poll;
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  handle = 'term_replacement';
+  await gateway.poll();
+  assert.equal(gateway.health().state, 'ready');
+  assert.equal(gateway.health().coordinatorHandle, handle);
+  assert.equal(probes, 3);
+});
+
+test('#309 a mid-cycle terminal loss clears health and defers delivery until recovery', async t => {
+  const f = await fixture(t);
+  f.service.message(f.threadId, {operationKey: 'terminal-loss', text: '需要关注'}, user);
+  let handle = 'term_original';
+  let disconnect = true;
+  const sends = [];
+  const gateway = wakeGateway(f.store, f.file, {
+    refreshMergedDelivery() { if (disconnect) handle = null; },
+    transport: {
+      async senderTerminalHandle() { return handle; },
+      async locate() { return {state: 'idle', workspaceIdentity}; },
+      async send() { sends.push(handle); return {messageId: 'msg_recovered'}; },
+    },
+  });
+  await gateway.poll();
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  assert.deepEqual(sends, []);
+  disconnect = false;
+  handle = 'term_replacement';
+  await gateway.poll();
+  assert.equal(gateway.health().coordinatorHandle, handle);
+  assert.deepEqual(sends, [handle]);
+});
+
+for (const state of ['busy', 'unavailable']) {
+  test(`#309 slow ${state} lookup rechecks a disconnected sender before publishing health`, async t => {
+    const f = await fixture(t);
+    f.service.message(f.threadId, {operationKey: 'slow-locate', text: '需要关注'}, user);
+    const locating = Promise.withResolvers();
+    const located = Promise.withResolvers();
+    let handle = 'term_original';
+    let time = Date.UTC(2026, 11, 6);
+    const gateway = wakeGateway(f.store, f.file, {
+      now: () => time,
+      transport: {
+        async senderTerminalHandle() { return handle; },
+        async locate() { locating.resolve(); return located.promise; },
+        async send() { assert.fail('target is not idle'); },
+      },
+    });
+    const poll = gateway.poll();
+    await locating.promise;
+    const before = gateway.health();
+    assert.equal(before.coordinatorHandle, handle);
+    handle = null;
+    time += 30_000;
+    located.resolve({state, workspaceIdentity});
+    await poll;
+    assert.deepEqual(gateway.health(), {state: 'sender-unavailable', checkedAt: new Date(time).toISOString()});
+    assert.notEqual(before.checkedAt, gateway.health().checkedAt);
+  });
 }
 
 test('a finalized workbench message wakes the bound idle session before intake and replays without a duplicate', async t => {

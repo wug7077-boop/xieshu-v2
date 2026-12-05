@@ -6,11 +6,11 @@ import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs
 import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
-import { check, command, configuredAgent, sessionIdFormat } from '../agents/native-orca.mjs';
+import { check, command, configuredAgent, liveOrcaTerminalHandle, sessionIdFormat } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
-import { observeOrcaWorker, startOrcaWorker } from '../agents/worker-dispatch.mjs';
-import { readWorkspaceLaunch, startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
+import { coordinatorHandleFormat, createOrcaRun, observeOrcaWorker, recoverOrcaRun, startOrcaWorker, terminalHandleFormat } from '../agents/worker-dispatch.mjs';
+import { nativeLaunchRefused, readWorkspaceLaunch, refusedWorkspaceLaunch, startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
@@ -18,6 +18,9 @@ import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled, issueReviewSettings
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
+
+const coordinatorUnavailable = 'Orca 后台派工需要可用协调终端（4330 发件终端不可用或未配置 XIESHU_ORCA_COORDINATOR_HANDLE）';
+const coordinatorPreparations = new Map();
 
 export function issueDelegationThread(store, threadId, actor) {
   const thread = store.communicationThread(threadId);
@@ -28,7 +31,7 @@ export function issueDelegationThread(store, threadId, actor) {
 }
 
 function view(record) {
-  const {brief, treeAttempted, target, ...rest} = record;
+  const {brief, treeAttempted, target, coordinator, coordinatorRunId, pendingRun, requireTerminalCoordinator, ...rest} = record;
   if (!target) return rest;
   const {gitDir, ...worktree} = target;
   return {...rest, worktree};
@@ -157,6 +160,35 @@ async function proveSelectedVersion(ctx, sha, source) {
   }
 }
 
+function callerCoordinator(ctx, record) {
+  if (sessionIdFormat.test(ctx.orcaCallerSessionId ?? '')) return 'orca_session_id:' + ctx.orcaCallerSessionId;
+  if (!ctx.resolveCoordinatorHandle) return 'orca_session_id:' + (record.coordinatorSessionId ?? ctx.thread.sessionId);
+}
+
+function runCreationUnsent(error) {
+  return Boolean(error && !error.receipt && (error.effectsApplied === false || error.requestSent === false ||
+    (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) && typeof error.syscall === 'string' &&
+      error.syscall.startsWith('spawn'))));
+}
+
+async function resolveCoordinator(ctx, record, cwd) {
+  const {orcaCoordinatorHandle} = ctx;
+  const candidates = new Set([record.coordinator, orcaCoordinatorHandle].filter(handle => terminalHandleFormat.test(handle ?? '')));
+  for (const handle of candidates) {
+    if (await liveOrcaTerminalHandle(handle, ctx.run, cwd)) return handle;
+  }
+  if (!candidates.size && !record.requireTerminalCoordinator) {
+    const chat = record.coordinator ?? callerCoordinator(ctx, record);
+    if (chat?.startsWith('orca_session_id:') && coordinatorHandleFormat.test(chat)) return chat;
+  }
+  let handle;
+  try { handle = await ctx.resolveCoordinatorHandle?.(); }
+  catch { /* The pre-launch check below handles an unavailable service. */ }
+  const verified = !candidates.has(handle) && await liveOrcaTerminalHandle(handle, ctx.run, cwd);
+  check(verified, coordinatorUnavailable);
+  return verified;
+}
+
 async function fulfillDelegation(ctx, record) {
   const {store, run} = ctx;
   const review = record.scope.review;
@@ -173,10 +205,14 @@ async function fulfillDelegation(ctx, record) {
       }
     }
   }
-  function save(fields) {
+  function save(fields, expectedPin) {
     return store.transaction(() => {
       const latest = current();
       if (latest.assignee || latest.status === 'withdrawn') return latest;
+      if (expectedPin) {
+        check(latest.coordinator === expectedPin.coordinator && latest.coordinatorRunId === expectedPin.coordinatorRunId &&
+          isDeepStrictEqual(latest.pendingRun, expectedPin.pendingRun), '协调 Run 前置状态已变化');
+      }
       check(!fields.target || !latest.target || isDeepStrictEqual(fields.target, latest.target),
         '原委托工作树身份已变化');
       const saved = {...latest, ...fields};
@@ -194,7 +230,7 @@ async function fulfillDelegation(ctx, record) {
     });
   }
 
-  let reason;
+  let reason, coordinatorPreparationFailed;
   try {
     const parent = await ctx.parent();
     const target = await prepareDelegationTree(ctx.profile, parent, record, claimTree, run,
@@ -203,8 +239,10 @@ async function fulfillDelegation(ctx, record) {
     const bound = workspaceBinding(target);
     save({target: bound});
     if (!ctx.readbackOnly && target.naming) await recordTreeNaming(ctx.store, delegationTreeNaming(record, parent, target, target.naming), target.naming.result);
-    const intent = {operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, brief: record.brief,
-      coordinator: 'orca_session_id:' + (record.coordinatorSessionId ?? ctx.thread.sessionId), allowTerminal: true};
+    let launchCoordinator;
+    const intent = latest => ({operationKey: record.operationId, target: bound, agent: record.agent, model: record.model,
+      brief: record.brief, coordinator: latest.coordinator ?? launchCoordinator ?? callerCoordinator(ctx, latest),
+      ...(latest.coordinatorRunId && {runId: latest.coordinatorRunId}), allowTerminal: true});
     // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
     const binding = record.scope.kind === 'candidate' && ctx.enableHooks
       ? {role: 'delivery', baseSha: record.scope.baseSha,
@@ -214,7 +252,8 @@ async function fulfillDelegation(ctx, record) {
     let assignee;
     async function observe() {
       try {
-        assignee = await observeOrcaWorker(intent, current().receipt, run);
+        const latest = current();
+        assignee = await observeOrcaWorker(intent(latest), latest.receipt, run);
         if (review) check(independentReviewer(store.issueDelegations(record.threadId), record, assignee.sessionId),
           'Reviewer 必须是独立于主 Agent 和执行者的会话');
         return assignee.sessionId;
@@ -224,37 +263,97 @@ async function fulfillDelegation(ctx, record) {
       }
     }
     async function launch() {
+      const launchIntent = intent(current());
+      let receipt;
       try {
-        const receipt = await startOrcaWorker(intent, run);
-        save({receipt});
+        receipt = await startOrcaWorker(launchIntent, run);
       } catch (error) {
         reason = error.message;
+        if (nativeLaunchRefused(error)) {
+          if (launchIntent.coordinator?.startsWith('orca_session_id:')) save({requireTerminalCoordinator: true});
+          throw refusedWorkspaceLaunch(error);
+        }
         if (error.receipt) save({receipt: error.receipt});
       }
+      if (receipt) save({receipt});
       return observe();
     }
 
     const owner = {workflowId: record.threadId, sliceId: review ? REVIEW_WORKSPACE_ROLE : 'issue-delegation',
       operationId: record.operationId, binding};
-    const beforeLaunch = async () => {
+
+    async function pinCoordinator(whileReserved) {
+      function updatePin(expected, fields) {
+        let saved;
+        whileReserved(() => {
+          saved = save(fields, expected);
+          check(!saved.assignee && saved.status !== 'withdrawn', '原委托已变更');
+        });
+        return saved;
+      }
+
+      let latest = current();
+      if (latest.pendingRun) {
+        const {coordinator, objective} = latest.pendingRun;
+        const coordinatorRunId = await recoverOrcaRun(coordinator, objective, bound.path, run);
+        // An empty list can overlap the original native mutation.
+        check(coordinatorRunId, '原 Orca Run 创建回执待核对');
+        latest = updatePin(latest, {coordinator, coordinatorRunId, pendingRun: undefined});
+      }
+      const coordinator = await resolveCoordinator(ctx, latest, bound.path);
+      if (!terminalHandleFormat.test(coordinator) || (latest.coordinator === coordinator && latest.coordinatorRunId)) return coordinator;
+      const objective = `xieshu:${record.threadId}:${record.operationId}`;
+      const pending = updatePin(latest, {pendingRun: {coordinator, objective}});
+      let coordinatorRunId;
+      try { coordinatorRunId = await createOrcaRun(coordinator, objective, bound.path, run); }
+      catch (error) {
+        if (runCreationUnsent(error)) updatePin(pending, {pendingRun: undefined});
+        throw error;
+      }
+      updatePin(pending, {coordinator, coordinatorRunId, pendingRun: undefined});
+      return coordinator;
+    }
+
+    const beforeLaunch = async whileReserved => {
+      // Concurrent retries can both see a reserved writer. Share the preparation
+      // in this process and let the durable writer claim admit one launch.
+      let preparation = coordinatorPreparations.get(record.operationId);
+      if (!preparation) {
+        preparation = pinCoordinator(whileReserved).finally(() => coordinatorPreparations.delete(record.operationId));
+        coordinatorPreparations.set(record.operationId, preparation);
+      }
+      try { launchCoordinator = await preparation; }
+      catch (error) {
+        coordinatorPreparationFailed = true;
+        throw error;
+      }
       const head = await run('git', ['rev-parse', '--verify', 'HEAD'], bound.path);
       check(head.trim() === record.scope.baseSha, '派工前委托工作树的 HEAD 已改变');
       if (ctx.beforeReviewLaunch) await ctx.beforeReviewLaunch();
       authorize();
     };
-    const writer = ctx.readbackOnly ? await readWorkspaceLaunch(target, owner, intent.brief, observe)
-      : await startWorkspaceWriter(target, owner, intent.brief, run, {launch, reconcile: observe, beforeLaunch});
+    const launchReady = () => {
+      const latest = current();
+      return Boolean(launchCoordinator) && latest.status !== 'withdrawn' && !latest.pendingRun &&
+        (!latest.requireTerminalCoordinator || terminalHandleFormat.test(launchCoordinator)) &&
+        (!terminalHandleFormat.test(launchCoordinator) ||
+          (latest.coordinator === launchCoordinator && Boolean(latest.coordinatorRunId)));
+    };
+    const writer = ctx.readbackOnly ? await readWorkspaceLaunch(target, owner, record.brief, observe)
+      : await startWorkspaceWriter(target, owner, record.brief, run, {launch, reconcile: observe, beforeLaunch, launchReady});
     if (writer.status === 'unsent') return writer;
     if (writer.status === 'confirmed') {
       if (!assignee) await observe();
       check(writer.holder.sessionId === assignee.sessionId, '原 Orca 承办会话与工作树写入权不一致');
       return view(save({assignee, status: 'assigned', reason: undefined}));
     }
+    if (writer.status === 'launch-refused' || writer.reason === 'launch-preparation-changed') coordinatorPreparationFailed = true;
     reason ??= writer.reason ?? writer.status;
   } catch (error) {
     if (error.reviewGateRefusal) return error.reviewGateRefusal;
     reason ??= error.message;
   }
+  if (coordinatorPreparationFailed && (record.deliveryGateKey || ctx.deliveryGateKey)) return {status: 'read-unavailable', reason};
   const latest = current();
   if (record.deliveryGateKey && !latest.treeAttempted && !latest.target) {
     return {...view(latest), status: 'read-unavailable', reason};
@@ -389,13 +488,14 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   return record.assignee ? view(record) : fulfillDelegation(ctx, record);
 }
 
-function delegationContext(store, {intake, binding, runId, enableHooks}, actor, run) {
+function delegationContext(store, {intake, binding, runId, enableHooks, orcaCallerSessionId, orcaCoordinatorHandle, resolveCoordinatorHandle}, actor, run) {
   const authorize = () => currentTask(store, intake.workflowId, actor, intake, binding);
   const {thread, profile, policy} = authorize();
   const owner = {mainSessionId: thread.sessionId, runId};
   // 显示名开关在本次委托固定：之后的启停只影响新的委托。
   let parent;
   return {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
+    orcaCallerSessionId, orcaCoordinatorHandle, resolveCoordinatorHandle,
     enableDisplayName: isWorktreeDisplayNameEnabled(store), parent: () => parent ??= delegationParent(profile, binding, run)};
 }
 
@@ -446,7 +546,8 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
   const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
   // Orca verifies the inherited caller identity independently of the Issue conversation owner.
-  const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId : actor.session;
+  const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId
+    : registration.resolveCoordinatorHandle ? undefined : actor.session;
   const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId, deliveryGateKey: operationKey, beforeReviewLaunch};
   if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
   const records = store.issueDelegations(ctx.thread.threadId);
@@ -474,7 +575,8 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
       recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {run, operationId: record.operationId});
   }
-  return {status: record.status, ...(operationKey && {operationId: record.operationId, reason: record.reason})};
+  return {status: record.status, ...(operationKey && record.operationId && {operationId: record.operationId}),
+    ...(record.reason && {reason: record.reason})};
 }
 
 /** Read the original receipt or prove the next substage has not crossed its write boundary. */

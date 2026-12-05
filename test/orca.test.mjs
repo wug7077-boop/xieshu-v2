@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
+import { orca } from '../src/agents/native-orca.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { observeBoundCandidate, readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
+import { createOrcaRun, startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
 
 const workflowId = 'pilot-workflow';
 const sessionId = '00000000-0000-4000-8000-000000000011';
@@ -18,6 +20,59 @@ const originalEnv = {};
 let root;
 let tree;
 let head;
+
+test('#309 native errors retain explicit pre-effect refusal from Orca', async () => {
+  const envelope = JSON.stringify({ok: false, error: {code: 'session_caller_chat_not_declarable',
+    message: 'A named chat is not a caller. No effects were applied.', data: {effectsApplied: false}}});
+  for (const run of [async () => envelope, async () => { throw Object.assign(new Error('nonzero exit'), {stdout: envelope}); }]) {
+    await assert.rejects(orca(run, ['orchestration', 'worker-start', '--from', 'orca_session_id:' + sessionId]),
+      {nativeCode: 'session_caller_chat_not_declarable', effectsApplied: false});
+  }
+});
+
+test('#309 creates a Run with a validated coordinator, objective and native receipt', async t => {
+  const objective = 'xieshu:issue-example:operation-example';
+  const handle = 'term_service-309';
+  const inherited = {ORCA_AGENT_SESSION_ID: sessionId, ORCA_AGENT_SESSION_SPAWN_TOKEN: 'stale-token',
+    ORCA_STRUCTURED_SESSION: '1', ORCA_TERMINAL_HANDLE: 'term_old'};
+  for (const [key, value] of Object.entries(inherited)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  function checkCaller(environment, expected) {
+    for (const key of Object.keys(inherited)) assert.equal(environment[key], expected[key]);
+  }
+  for (const [coordinator, result] of [[handle, {run: {id: 'run_terminal'}}],
+    ['orca_session_id:' + sessionId, {runId: 'run_chat'}]]) {
+    const run = async (_program, args, cwd, {environment = process.env} = {}) => {
+      assert.deepEqual(args, ['orchestration', 'run-create', '--from', coordinator, '--objective', objective, '--full',
+        '--json', '--environment', 'local']);
+      assert.equal(cwd, tree);
+      checkCaller(environment, coordinator === handle ? {} : inherited);
+      return JSON.stringify({ok: true, result});
+    };
+    assert.equal(await createOrcaRun(coordinator, objective, tree, run), result.runId ?? result.run.id);
+  }
+  const unexpected = async () => assert.fail('invalid input reached Orca');
+  await assert.rejects(createOrcaRun('chat-name', objective, tree, unexpected), /协调身份无效/);
+  await assert.rejects(createOrcaRun('term_service', ' ', tree, unexpected), /目标必填/);
+  await assert.rejects(createOrcaRun('term_service', objective, tree,
+    async () => JSON.stringify({ok: true, result: {runId: ' '}})), /有效的 Run ID/);
+  const runWorker = async (_program, args, cwd, {environment}) => {
+    assert.deepEqual(args.slice(0, 2), ['orchestration', 'worker-start']);
+    assert.deepEqual(args.slice(4, 8), ['--run', 'run_terminal', '--from', handle]);
+    assert.equal(cwd, tree);
+    checkCaller(environment, {});
+    return JSON.stringify({ok: true, result: {receipt: {runId: 'run_terminal', taskId: 'task_started'}}});
+  };
+  const receipt = await startOrcaWorker({operationKey: 'worker-operation', agent: 'codex', brief: '原冻结简报',
+    coordinator: handle, runId: 'run_terminal', target: {repoId: 'repo', id: 'repo::' + tree, path: tree, identity}}, runWorker);
+  assert.deepEqual(receipt, {runId: 'run_terminal', taskId: 'task_started'});
+});
 
 function git(args, cwd = tree) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();

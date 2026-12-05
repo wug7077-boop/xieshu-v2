@@ -5,15 +5,18 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { command } from '../src/agents/native-orca.mjs';
+import { readWorktreeWriter } from '../src/agents/writer-claims.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
+import { issueCoordinatorSettings } from '../src/control/controller-wake-client.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
-import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from '../src/control/issue-delegation.mjs';
+import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
+import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
 import { REVIEW_REPORT_SUBJECT, REVIEW_WORKSPACE_ROLE } from '../src/domain/issue-review.mjs';
@@ -25,6 +28,7 @@ const REPOSITORY = 'org/example';
 const MAIN = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
 const CONTROLLER_CALLER = '00000000-0000-4000-8000-000000000003';
+const COORDINATOR = 'term_service-4330';
 const profile = {repository: REPOSITORY, baseBranch: 'main', workflow: 'checks.yml', job: 'checks',
   allowedPaths: ['src/main.mjs']};
 const worker = {key: 'fixture-check', kind: 'test', objective: '核对主模块的回归用例', paths: ['src/main.mjs']};
@@ -32,7 +36,7 @@ const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', object
 const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
 // 钩子开关固定在建树计划里：由原工单登记的 Activity 交给派工入口。
-async function fixture(t, {enableHooks = false} = {}) {
+async function fixture(t, {enableHooks = false, background = false} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
   const git = (cwd, ...args) => command('git', args, cwd).then(value => value.trim());
   let listening, store;
@@ -84,7 +88,9 @@ async function fixture(t, {enableHooks = false} = {}) {
   }
 
   const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
-    terminal: false, mail: []};
+    terminal: false, mail: [], runs: [], runCurrent: [], inboxes: [], checkedTerminals: [], senderAvailable: true,
+    advertisedHandle: COORDINATOR, coordinatorTerminal: {handle: COORDINATOR, connected: true, writable: true,
+      orphaned: false, worktreeId: 'sender-tree', tabId: 'sender-tab', leafId: 'sender-leaf'}};
   const isB = start => start.brief.includes('本轮候选 B。');
   const reply = result => JSON.stringify({ok: true, result});
   const lookup = identity => trees.find(tree => 'identity:' + tree.identity.key === identity);
@@ -121,18 +127,56 @@ async function fixture(t, {enableHooks = false} = {}) {
           .map(start => ({orcaSessionId: start.sessionId, worktreeId: start.worktreeId, agent: start.agent,
             ...(start.paneKey ? {kind: 'terminal', paneKey: start.paneKey} : {kind: 'chat'})}))});
       }
+      case 'terminal show': {
+        state.checkedTerminals.push(option('--terminal'));
+        return reply({terminal: state.coordinatorTerminal});
+      }
+      case 'orchestration run-create': {
+        assert.equal(option('--from'), state.coordinatorTerminal.handle);
+        assert.ok(args.includes('--full'));
+        const target = trees.find(item => item.path === cwd);
+        const {threadId} = communicationThreadId(REPOSITORY, {issue: target.linkedIssue});
+        const record = store.issueDelegations(threadId).find(item => item.target?.id === target.id);
+        assert.equal(option('--objective'), `xieshu:${threadId}:${record.operationId}`);
+        const {operation} = await readWorktreeWriter(cwd, {repository: REPOSITORY, workspaceIdentity: target.identity.key});
+        assert.equal(operation.launchState, 'reserved');
+        assert.deepEqual(record.pendingRun, {coordinator: option('--from'), objective: option('--objective')});
+        if (state.runCreateError instanceof Error) throw state.runCreateError;
+        if (state.runCreateError) return JSON.stringify({ok: false, error: state.runCreateError});
+        if (state.failRunCreate) return JSON.stringify({ok: false, error: {code: 'no_active_sender_terminal',
+          message: '协调 Run 暂不可创建', data: {effectsApplied: false}}});
+        const runId = 'run_isolated_' + (state.runs.length + 1);
+        state.runs.push({runId, coordinator: option('--from'), operationId: record.operationId, objective: option('--objective')});
+        if (state.loseRunCreate) throw new Error('run-create 回执丢失');
+        return reply({run: {id: runId}});
+      }
+      case 'orchestration run-list':
+        assert.ok(args.includes('--full'));
+        return reply({runs: state.hideRuns ? [] :
+          state.runs.map(item => ({id: item.runId, coordinator_handle: item.coordinator, objective: item.objective}))});
       case 'orchestration worker-start': {
         const worktree = lookup(option('--worktree'));
         const brief = await readFile(option('--spec-file'), 'utf8');
         const coordinator = option('--from');
+        if (state.workerRefusal) return JSON.stringify({ok: false, error: state.workerRefusal});
         const agent = option('--agent');
         const model = args.includes('--model') ? option('--model') : null;
         assert.equal(cwd, worktree.path);
         const expectedCaller = state.controllerCaller && brief.includes('拟交付版本来源：交付会话已交卷')
           ? state.controllerCaller : worktree.linkedIssue === 1 ? MAIN : OTHER;
-        assert.equal(coordinator, 'orca_session_id:' + expectedCaller, 'Orca only accepts the actual controller caller');
+        let runId = 'orca-run-' + coordinator;
+        if (args.includes('--run')) {
+          runId = option('--run');
+          const seeded = state.runs.find(item => item.runId === runId);
+          assert.equal(coordinator, seeded.coordinator);
+          const {threadId} = communicationThreadId(REPOSITORY, {issue: worktree.linkedIssue});
+          const record = store.issueDelegations(threadId).find(item => item.operationId === seeded.operationId);
+          assert.deepEqual([record.coordinator, record.coordinatorRunId, record.target.id], [coordinator, runId, worktree.id]);
+        } else {
+          assert.equal(coordinator, 'orca_session_id:' + expectedCaller, 'Orca only accepts the actual controller caller');
+        }
         const id = state.starts.length + 11;
-        const start = {runId: 'orca-run-' + coordinator, taskId: 'task-' + id, dispatchId: 'dispatch-' + id,
+        const start = {runId, taskId: 'task-' + id, dispatchId: 'dispatch-' + id,
           sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent, model,
           ...(state.terminal && {requestId: 'request-' + id, paneKey: 'tab-1:leaf-' + id, assigneeHandle: 'term-' + id})};
         state.starts.push(start);
@@ -140,14 +184,18 @@ async function fixture(t, {enableHooks = false} = {}) {
         if (state.loseStart || (state.holdB && isB(start))) throw new Error('派工已生效但回执丢失');
         return reply({receipt: {runId: start.runId, taskId: start.taskId, dispatchId: start.dispatchId, requestId: start.requestId}});
       }
-      case 'orchestration run-current': return reply({run: {id: 'orca-run-' + option('--from')}});
+      case 'orchestration run-current':
+        state.runCurrent.push(option('--from'));
+        return reply({run: {id: 'orca-run-' + option('--from')}});
       case 'orchestration task-list':
+        if (state.readRefusal) return JSON.stringify({ok: false, error: state.readRefusal});
         if (state.holdReadback) throw new Error('原 Task 暂不可读');
         return reply({runId: option('--run'), tasks: state.starts.filter(start => start.runId === option('--run') && !(state.holdB && isB(start)))
           .map(start => ({id: start.taskId, run_id: start.runId, dispatch_id: start.dispatchId, spec: start.brief}))});
       case 'orchestration dispatch-show':
         return reply({dispatch: dispatchFor(state.starts.find(start => start.taskId === option('--task')))});
       case 'orchestration inbox':
+        state.inboxes.push(option('--terminal'));
         return reply({messages: state.mail.filter(item => 'run:' + item.run_id === option('--terminal'))});
       case 'orchestration request-show': {
         const start = state.starts.find(item => item.requestId === option('--request'));
@@ -185,24 +233,313 @@ async function fixture(t, {enableHooks = false} = {}) {
       }
     },
   });
-  listening = await listenCommunication(communicationService(store, {run}), {port: 0, delegations});
   const env = {XIESHU_COMMUNICATION_HOME: path.join(root, 'grants')};
   const id = communicationThreadId(REPOSITORY, {issue: 1}).threadId;
   const otherId = communicationThreadId(REPOSITORY, {issue: 2}).threadId;
+  const service = communicationService(store, {run});
+  const gateway = background ? wakeGateway(store, filename, {transport: {
+    senderTerminalHandle: async () => state.senderAvailable ? state.advertisedHandle : null,
+  }}) : undefined;
+  const listen = port => listenCommunication(service, {port, delegations, wakeGateway: gateway});
+  listening = await listen(0);
+  const url = listening.url;
+  if (background) {
+    for (const registration of contexts.values()) {
+      const {issue, workflowId: threadId} = registration.intake;
+      grantAccess(store, {role: 'controller', repository: REPOSITORY, issue, threadId, api: url, env});
+      Object.assign(registration, issueCoordinatorSettings(threadId, env));
+    }
+    await gateway.poll();
+  }
+  async function setServiceOnline(online) {
+    if (online) listening = await listen(Number(new URL(url).port));
+    else { await listening.close(); listening = undefined; }
+  }
   async function client(role, extra = {}) {
-    const {file} = grantAccess(store, {role, repository: REPOSITORY, api: listening.url, env, ...extra});
+    const {file} = grantAccess(store, {role, repository: REPOSITORY, api: url, env, ...extra});
     const {token} = JSON.parse(await readFile(file, 'utf8'));
-    return communicationClient(listening.url, {token, session: extra.session});
+    return communicationClient(url, {token, session: extra.session});
   }
   const main = await client('agent', {session: MAIN, threadId: id, issue: 1});
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
   const setDual = enabled => setFlowPluginEnabled('dual-candidate', enabled, {filename, repository: REPOSITORY});
   return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run,
-    registration: contexts.get(id + '-intake')};
+    gateway, setServiceOnline, registration: contexts.get(id + '-intake'), otherRegistration: contexts.get(otherId + '-intake')};
 }
 
 const fails = (promise, code) => assert.rejects(promise, {code});
+
+test('#309 unavailable 4330, unhealthy terminal and Run creation fail before the writer attempt', async t => {
+  const f = await fixture(t, {background: true});
+  const handoff = {sha: f.baseSha, reportId: 'delivery-report'};
+  const operationKey = 'v2-review-dispatch';
+  const advance = (registration = f.registration, key = operationKey) => advanceDeliveryCandidateReview(f.store,
+    registration, handoff, {run: f.run, observe: async () => handoff, operationKey: key || undefined});
+  const reconcile = () => reconcileDeliveryCandidateReview(f.store, f.registration, operationKey, {run: f.run});
+  const reason = 'Orca 后台派工需要可用协调终端（4330 发件终端不可用或未配置 XIESHU_ORCA_COORDINATOR_HANDLE）';
+  async function checkUnattempted(record) {
+    assert.equal(record.coordinatorRunId, undefined);
+    const {operation} = await readWorktreeWriter(record.target.path, {repository: REPOSITORY, workspaceIdentity: record.target.identity});
+    assert.equal(operation.launchState, 'reserved');
+    assert.deepEqual(f.state.starts, []);
+  }
+  async function checkUnavailable(expected = reason) {
+    assert.deepEqual(await advance(), {status: 'read-unavailable', reason: expected});
+    await checkUnattempted(f.store.issueDelegations(f.id)[0]);
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+  }
+
+  await f.setServiceOnline(false);
+  await checkUnavailable();
+  await f.setServiceOnline(true);
+  f.state.senderAvailable = false;
+  await f.gateway.poll();
+  await checkUnavailable();
+  assert.deepEqual(await advance(f.otherRegistration, null), {status: 'pending-reconciliation', reason});
+  const manual = await f.main.delegate(f.id, worker);
+  assert.deepEqual([manual.status, manual.reason], ['pending-reconciliation', reason]);
+  await checkUnattempted(f.store.issueDelegations(f.otherId)[0]);
+  await checkUnattempted(f.store.issueDelegations(f.id).find(item => item.operationId === manual.operationId));
+
+  f.state.senderAvailable = true;
+  f.state.advertisedHandle = 'orca_session_id:' + MAIN;
+  await f.gateway.poll();
+  await checkUnavailable();
+  assert.deepEqual(f.state.checkedTerminals, []);
+  f.state.advertisedHandle = COORDINATOR;
+  f.state.coordinatorTerminal.connected = false;
+  await f.gateway.poll();
+  await checkUnavailable();
+  assert.deepEqual(f.state.checkedTerminals, [COORDINATOR]);
+  f.state.coordinatorTerminal.connected = true;
+  f.state.failRunCreate = true;
+  await checkUnavailable('协调 Run 暂不可创建');
+  assert.deepEqual(f.state.runs, []);
+
+  f.state.failRunCreate = false;
+  const assigned = await advance();
+  assert.deepEqual(assigned, {status: 'assigned', operationId: f.store.issueDelegations(f.id)[0].operationId});
+  assert.deepEqual(await reconcile(), {operationId: assigned.operationId});
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts.length, 1);
+  assert.deepEqual(f.state.runCurrent, []);
+});
+
+test('#309 concurrent background reviews and manual delegation recover lost receipts from their own Runs', async t => {
+  const f = await fixture(t, {background: true});
+  const handoff = {sha: f.baseSha, reportId: 'delivery-report'};
+  const review = (registration, operationKey) => advanceDeliveryCandidateReview(f.store, registration, handoff,
+    {run: f.run, observe: async () => handoff, operationKey});
+  const v2Key = 'v2-review-dispatch';
+  const advance = [() => review(f.registration, v2Key), () => review(f.otherRegistration), () => f.main.delegate(f.id, worker)];
+  f.state.loseStart = true;
+  f.state.holdReadback = true;
+  assert.deepEqual((await Promise.all(advance.map(next => next()))).map(item => item.status), Array(3).fill('pending-reconciliation'));
+  const records = () => [...f.store.issueDelegations(f.id), ...f.store.issueDelegations(f.otherId)];
+  const pending = records();
+  assert.deepEqual(f.state.checkedTerminals, Array(3).fill(COORDINATOR));
+  assert.equal(new Set(pending.map(item => item.coordinatorRunId)).size, 3);
+  assert.ok(pending.every(item => item.coordinator === COORDINATOR && item.receipt === undefined));
+
+  f.state.holdReadback = false;
+  await restartCoordinator(f);
+  const v2 = pending.find(item => item.deliveryGateKey === v2Key);
+  assert.deepEqual(await reconcileDeliveryCandidateReview(f.store, f.registration, v2Key, {run: f.run}),
+    {operationId: v2.operationId});
+  assert.deepEqual((await Promise.all(advance.map(next => next()))).map(item => item.status), Array(3).fill('assigned'));
+  assert.equal(f.state.starts.length, 3);
+  assert.equal(f.state.runs.length, 3);
+  assert.deepEqual(f.state.runCurrent, []);
+  assert.deepEqual(f.state.checkedTerminals, Array(3).fill(COORDINATOR));
+  for (const record of records()) {
+    assert.equal(record.assignee.runId, record.coordinatorRunId);
+    assert.equal(record.coordinatorRunId, pending.find(item => item.operationId === record.operationId).coordinatorRunId);
+  }
+  for (const delegation of (await f.main.delegations(f.id)).delegations) {
+    assert.equal(Object.hasOwn(delegation, 'coordinator'), false);
+  }
+
+  for (const record of records().filter(item => item.scope.kind === 'review')) {
+    const {runId, taskId, dispatchId, sessionId} = record.assignee;
+    f.state.mail.push({id: 'review-mail-' + record.issue, sequence: record.issue, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+      body: JSON.stringify({delegationId: record.operationId, sessionId, sha: handoff.sha,
+        checks: [{criterion: 'AC1', result: '通过', evidence: '原候选测试通过'}], findings: []})});
+  }
+  f.state.inboxes.length = 0;
+  assert.equal((await advance[0]()).status, 'assigned');
+  assert.equal((await advance[1]()).status, 'assigned');
+  const reviews = records().filter(item => item.scope.kind === 'review');
+  assert.deepEqual(f.state.inboxes, reviews.map(item => 'run:' + item.coordinatorRunId));
+  for (const record of reviews) {
+    assert.equal(record.reviewReceipt.source.runId, record.coordinatorRunId);
+    assert.equal(record.reviewReceipt.source.messageId, 'review-mail-' + record.issue);
+  }
+});
+
+test('#309 an explicit terminal takes precedence and a reserved delegation keeps its pinned Run', async t => {
+  const f = await fixture(t, {background: true});
+  const handoff = {sha: f.baseSha, reportId: 'delivery-report'};
+  const operationKey = 'v2-review-dispatch';
+  const explicit = {...f.registration, orcaCoordinatorHandle: COORDINATOR, orcaCallerSessionId: CONTROLLER_CALLER,
+    resolveCoordinatorHandle: async () => assert.fail('unused service resolver')};
+  const advance = (registration, beforeReviewLaunch) => advanceDeliveryCandidateReview(f.store, registration, handoff,
+    {run: f.run, observe: async () => handoff, operationKey, beforeReviewLaunch});
+  const refusal = {status: 'read-unavailable', reason: 'authorization read temporarily unavailable'};
+  const beforeReviewLaunch = async () => { throw Object.assign(new Error(refusal.reason), {reviewGateRefusal: refusal}); };
+  assert.deepEqual(await advance(explicit, beforeReviewLaunch), refusal);
+  const [pinned] = f.store.issueDelegations(f.id);
+  assert.deepEqual([pinned.coordinator, pinned.coordinatorRunId], [COORDINATOR, f.state.runs[0].runId]);
+  assert.equal(f.state.starts.length, 0);
+  assert.deepEqual(await reconcileDeliveryCandidateReview(f.store, explicit, operationKey, {run: f.run}), {status: 'unsent'});
+
+  const assigned = await advance({...explicit, orcaCoordinatorHandle: 'term_different'});
+  assert.equal(assigned.status, 'assigned');
+  assert.deepEqual(f.state.checkedTerminals, [COORDINATOR, COORDINATOR]);
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts[0].runId, pinned.coordinatorRunId);
+});
+
+function backgroundReview(f) {
+  const handoff = {sha: f.baseSha, reportId: 'delivery-report'};
+  const key = 'v2-review-dispatch';
+  return {
+    advance: (registration = f.registration, beforeReviewLaunch) => advanceDeliveryCandidateReview(f.store, registration, handoff,
+      {run: f.run, observe: async () => handoff, operationKey: key, beforeReviewLaunch}),
+    reconcile: () => reconcileDeliveryCandidateReview(f.store, f.registration, key, {run: f.run}),
+    record: () => f.store.issueDelegations(f.id)[0],
+  };
+}
+
+async function restartCoordinator(f) {
+  f.state.advertisedHandle = 'term_restarted_4330';
+  f.state.coordinatorTerminal.handle = f.state.advertisedHandle;
+  await f.gateway.poll();
+}
+
+test('#309 a 4330 restart replaces a dead Run pin while the writer is still reserved', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, reconcile, record} = backgroundReview(f);
+  const refusal = {status: 'read-unavailable', reason: '待重新检查候选'};
+  assert.deepEqual(await advance(f.registration, async () => {
+    throw Object.assign(new Error(refusal.reason), {reviewGateRefusal: refusal});
+  }), refusal);
+  const old = record();
+  assert.equal(old.coordinator, COORDINATOR);
+  assert.deepEqual(await reconcile(), {status: 'unsent'});
+  await restartCoordinator(f);
+  assert.equal((await advance()).status, 'assigned');
+  assert.equal(record().coordinator, f.state.advertisedHandle);
+  assert.notEqual(record().coordinatorRunId, old.coordinatorRunId);
+  assert.deepEqual(f.state.starts.map(item => item.runId), [record().coordinatorRunId]);
+});
+
+for (const nativeCode of ['no_active_sender_terminal', 'session_caller_chat_not_declarable']) {
+  test(`#309 ${nativeCode} refusal leaves an unsent writer for the next attempt`, async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    const registration = nativeCode === 'session_caller_chat_not_declarable'
+      ? {...f.registration, orcaCallerSessionId: CONTROLLER_CALLER} : f.registration;
+    f.state.workerRefusal = {code: nativeCode, message: '原生派工未生效', data: {effectsApplied: false}};
+    assert.deepEqual(await advance(registration), {status: 'read-unavailable', reason: '原生派工未生效'});
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+    const rejected = record();
+    const {operation} = await readWorktreeWriter(rejected.target.path,
+      {repository: REPOSITORY, workspaceIdentity: rejected.target.identity});
+    assert.equal(operation.launchState, 'reserved');
+    assert.equal(rejected.receipt, undefined);
+    await restartCoordinator(f);
+    f.state.workerRefusal = undefined;
+    assert.equal((await advance(registration)).status, 'assigned');
+    assert.equal(record().coordinator, f.state.advertisedHandle);
+    assert.deepEqual(f.state.starts.map(item => item.runId), [record().coordinatorRunId]);
+  });
+}
+
+for (const [label, failure] of [
+  ['explicit requestSent false', {code: 'transport_unavailable', message: 'Orca 请求未发送', data: {requestSent: false}}],
+  ['local ENOENT', Object.assign(new Error('spawn orca-ide ENOENT'), {code: 'ENOENT', syscall: 'spawn orca-ide'})],
+]) {
+  test(`#309 ${label} permits retry of an unsent run-create`, async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    f.state.runCreateError = failure;
+    assert.deepEqual(await advance(), {status: 'read-unavailable', reason: failure.message});
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+    assert.equal(record().pendingRun, undefined);
+    assert.equal(f.state.runs.length, 0);
+    assert.equal(f.state.starts.length, 0);
+
+    f.state.runCreateError = undefined;
+    assert.equal((await advance()).status, 'assigned');
+    assert.equal(f.state.runs.length, 1);
+    assert.equal(f.state.starts.length, 1);
+    assert.equal(record().coordinatorRunId, f.state.starts[0].runId);
+  });
+}
+
+test('#309 a refusal with request and turn identifiers preserves the attempted writer', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, reconcile, record} = backgroundReview(f);
+  const receipt = {requestId: 'request_original', turnStart: 'turn_original'};
+  f.state.workerRefusal = {code: 'no_active_sender_terminal', message: '派工回执待核对',
+    data: {effectsApplied: false, receipt}};
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  const original = record();
+  assert.deepEqual(original.receipt, receipt);
+  const {operation} = await readWorktreeWriter(original.target.path,
+    {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+  assert.equal(operation.launchState, 'attempted');
+  assert.equal(await reconcile(), null);
+
+  f.state.workerRefusal = undefined;
+  await restartCoordinator(f);
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  assert.deepEqual(record().receipt, receipt);
+  assert.equal(record().coordinatorRunId, original.coordinatorRunId);
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts.length, 0);
+});
+
+test('#309 a lost run-create reply is recovered without creating a second Run', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, reconcile, record} = backgroundReview(f);
+  f.state.loseRunCreate = true;
+  assert.equal((await advance()).status, 'read-unavailable');
+  assert.deepEqual(await reconcile(), {status: 'unsent'});
+  assert.equal(record().pendingRun.coordinator, COORDINATOR);
+  assert.equal(f.state.runs.length, 1);
+  f.state.hideRuns = true;
+  assert.equal((await advance()).status, 'read-unavailable');
+  assert.equal(f.state.runs.length, 1);
+  f.state.hideRuns = false;
+  assert.equal((await advance()).status, 'assigned');
+  assert.equal(record().pendingRun, undefined);
+  assert.equal(record().coordinatorRunId, f.state.runs[0].runId);
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts.length, 1);
+});
+
+test('#309 a readback refusal preserves an attempted writer and its original Run', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, reconcile, record} = backgroundReview(f);
+  f.state.readRefusal = {code: 'consumer_fenced', message: '原生回读被拒绝', data: {effectsApplied: false}};
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  const original = record();
+  const {operation} = await readWorktreeWriter(original.target.path,
+    {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+  assert.equal(operation.launchState, 'attempted');
+  assert.equal(await reconcile(), null);
+  await restartCoordinator(f);
+  f.state.readRefusal = undefined;
+  assert.equal((await advance()).status, 'assigned');
+  assert.equal(record().coordinator, original.coordinator);
+  assert.equal(record().coordinatorRunId, original.coordinatorRunId);
+  assert.equal(f.state.starts.length, 1);
+  assert.equal(f.state.runs.length, 1);
+});
 
 test('#195 delivery and manual review use repository settings and reconcile the frozen dispatch', async t => {
   const f = await fixture(t);

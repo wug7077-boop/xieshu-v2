@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 export const sessionIdFormat = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+export const terminalHandleFormat = /^term_[A-Za-z0-9_-]+$/;
 const cli = () => process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca');
 const supportedAgents = /^(?:claude|antigravity|codex)$/;
 
@@ -15,6 +16,14 @@ export function configuredAgent() {
   const value = process.env.XIESHU_ORCA_AGENT?.trim() || 'claude';
   check(supportedAgents.test(value), '不支持的 Orca 执行 Agent：' + value);
   return value;
+}
+
+export function orcaTerminalEnvironment() {
+  const environment = {...process.env};
+  for (const key of ['ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION']) {
+    delete environment[key];
+  }
+  return environment;
 }
 
 export async function command(program, args, cwd, { timeout = 90_000, environment = process.env } = {}) {
@@ -34,6 +43,8 @@ function nativeFailure(envelope, args) {
   const error = new Error(detail?.message || 'Orca 未返回有效回执');
   if (/^[a-z][a-z0-9_]*$/.test(detail?.code ?? '')) error.nativeCode = detail.code;
   const data = detail?.data;
+  if (data?.effectsApplied === false) error.effectsApplied = false;
+  if (data?.requestSent === false) error.requestSent = false;
   const operationId = data?.operationId;
   if (typeof operationId === 'string' && operationId) error.operationId = operationId;
   const recovery = [data, data?.receipt, data?.result, data?.result?.receipt];
@@ -74,6 +85,17 @@ export async function orca(run, args, cwd) {
   const result = JSON.parse(text);
   if (result.ok !== true || !result.result) throw nativeFailure(result, args);
   return result;
+}
+
+export async function liveOrcaTerminalHandle(handle, run = command, cwd) {
+  if (typeof handle !== 'string' || !terminalHandleFormat.test(handle)) return null;
+  try {
+    const read = (program, args, directory) => run(program, args, directory, {timeout: 5000});
+    const {result} = await orca(read, ['terminal', 'show', '--terminal', handle], cwd);
+    const terminal = result.terminal ?? result;
+    return terminal.handle === handle && terminal.worktreeId && terminal.tabId != null && terminal.leafId != null &&
+      terminal.connected === true && terminal.writable === true && terminal.orphaned === false ? handle : null;
+  } catch { return null; }
 }
 
 export async function sourceRepo(repository, run, expectedId) {

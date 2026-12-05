@@ -231,8 +231,21 @@ export async function openWriterClaims(repoPath, {registryFilename} = {}) {
       case 'begin-launch':
         if (holder.launchState === 'confirmed') return ['confirmed'];
         if (holder.launchState === 'attempted') return ['reconcile', 'launch-already-attempted'];
+        if (value && !value()) return ['pending', 'launch-preparation-changed'];
         setPhase.run('attempted', operationId);
         return ['launch'];
+      case 'while-reserved':
+        if (holder.launchState !== 'reserved' || holder.scopeDigest !== value.scopeDigest) {
+          return ['conflict', 'launch-reservation-changed'];
+        }
+        value.update();
+        return ['reserved'];
+      case 'reset-refused-launch':
+        if (holder.launchState !== 'attempted' || holder.scopeDigest !== value || holder.nativeOperationId || holder.sessionId) {
+          return ['conflict', 'launch-attempt-changed'];
+        }
+        setPhase.run('reserved', operationId);
+        return ['launch-refused'];
       case 'remember-native-operation':
         if (holder.launchState === 'reserved') return ['conflict', 'launch-not-attempted'];
         if (holder.nativeOperationId && holder.nativeOperationId !== value) return ['conflict', 'native-operation-mismatch'];
@@ -286,7 +299,9 @@ export async function openWriterClaims(repoPath, {registryFilename} = {}) {
       assertWorkspaceWritable(registryFilename, claim.workspaceIdentity, realpathSync.native(claim.gitDir));
       return write('acquire', claim, claim.scopeDigest, undefined, bindingOf(claim, ownerOf(claim)));
     },
-    beginLaunch: claim => write('begin-launch', claim),
+    beginLaunch: (claim, ready) => write('begin-launch', claim, ready),
+    whileReserved: (claim, update) => write('while-reserved', claim, {scopeDigest: claim.scopeDigest, update}),
+    resetRefusedLaunch: claim => write('reset-refused-launch', claim, claim.scopeDigest),
     rememberNativeOperation: (claim, nativeOperationId) =>
       write('remember-native-operation', claim, identifier(nativeOperationId, 'nativeOperationId')),
     confirmLaunch: (claim, sessionId) => write('confirm-launch', claim, identifier(sessionId, 'sessionId')),

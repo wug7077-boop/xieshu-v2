@@ -55,13 +55,27 @@ function writerLaunch(target, prompt, run) {
   };
 }
 
+const launchReservationChanged = Symbol('launch-reservation-changed');
+const noLaunchEffects = Symbol('no-launch-effects');
+
+export function nativeLaunchRefused(error) {
+  return typeof error?.nativeCode === 'string' && /^[a-z][a-z0-9_]*$/.test(error.nativeCode) &&
+    error.effectsApplied === false && (!error.receipt || Object.keys(error.receipt).length === 0);
+}
+
+export function refusedWorkspaceLaunch(error) {
+  check(nativeLaunchRefused(error), '原生派工未证明本次调用无副作用');
+  return Object.assign(new Error(error.message, {cause: error}), {[noLaunchEffects]: true});
+}
+
 export async function startWorkspaceWriter(target, owner, prompt, run = command, {
-  launch = writerLaunch(target, prompt, run), beforeLaunch,
+  launch = writerLaunch(target, prompt, run), beforeLaunch, launchReady,
   reconcile = () => journaledSession(target.tree, target.repo.path, prompt, run),
 } = {}) {
   const claim = {...target.resource, ...owner, scopeDigest: createHash('sha256').update(prompt).digest('hex')};
   const store = await openWriterClaims(target.repo.path);
   try {
+    let ready = launchReady;
     const held = store.acquire(claim);
     if (!['acquired', 'resumed'].includes(held.status)) return held;
     if (held.holder.launchState === 'reserved') {
@@ -75,10 +89,22 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command,
           return store.note(claim, 'start', 'busy', 'existing-session-attached');
         }
       }
-      if (beforeLaunch) await beforeLaunch();
+      if (beforeLaunch) {
+        try {
+          await beforeLaunch(update => {
+            if (store.whileReserved(claim, update).status !== 'reserved') {
+              throw Object.assign(new Error('写入权已越过派工前置边界，沿原回执核对'), {[launchReservationChanged]: true});
+            }
+          });
+        } catch (error) {
+          if (!error?.[launchReservationChanged]) throw error;
+          // Another attempt crossed the boundary during preparation.
+          ready = () => false;
+        }
+      }
     }
 
-    const permit = store.beginLaunch(claim);
+    const permit = store.beginLaunch(claim, ready);
     if (permit.status === 'reconcile') {
       try {
         const sessionId = await reconcile();
@@ -103,6 +129,10 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command,
       check(sessionIdFormat.test(sessionId), '未确认原执行会话 ID');
       return {...store.confirmLaunch(claim, sessionId), confirmationSource: 'orca-launch-receipt'};
     } catch (error) {
+      if (error?.[noLaunchEffects]) {
+        const result = store.resetRefusedLaunch(claim);
+        if (result.status === 'launch-refused') return {...result, reason: error.message};
+      }
       if (error.operationId) store.rememberNativeOperation(claim, error.operationId);
       return store.note(claim, 'start', 'pending', 'launch-receipt-unconfirmed');
     }

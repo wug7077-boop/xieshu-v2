@@ -1,7 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { command, orca, sessionIdFormat } from './native-orca.mjs';
+import { command, orca, orcaTerminalEnvironment, sessionIdFormat, terminalHandleFormat } from './native-orca.mjs';
+
+export { terminalHandleFormat };
+export const coordinatorHandleFormat = /^(?:term_[A-Za-z0-9_-]+|orca_session_id:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i;
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -12,6 +15,8 @@ function validateIntent(intent) {
   assert(typeof intent.operationKey === 'string' && intent.operationKey.trim(), 'intent.operationKey 必填');
   assert(typeof intent.brief === 'string' && intent.brief.length > 0, 'intent.brief 必须是完整冻结简报');
   assert(typeof intent.agent === 'string' && intent.agent.trim(), 'intent.agent 必填');
+  assert(intent.coordinator == null || (typeof intent.coordinator === 'string' && coordinatorHandleFormat.test(intent.coordinator)),
+    'intent.coordinator 无效');
   assert(intent.runId == null || (typeof intent.runId === 'string' && intent.runId), 'intent.runId 无效');
   const target = intent.target;
   assert(target && typeof target === 'object' && typeof target.identity === 'string' && target.identity &&
@@ -43,9 +48,51 @@ function mergeIds(current, incoming, label) {
   return {...current, ...incoming};
 }
 
+function coordinatorRunner(coordinator, run) {
+  if (!terminalHandleFormat.test(coordinator ?? '')) return run;
+  return (program, args, cwd) => {
+    // An inherited caller takes precedence over --from in Orca.
+    const environment = orcaTerminalEnvironment();
+    delete environment.ORCA_TERMINAL_HANDLE;
+    return run(program, args, cwd, {environment});
+  };
+}
+
+export async function createOrcaRun(coordinator, objective, cwd, run = command) {
+  assert(typeof coordinator === 'string' && coordinatorHandleFormat.test(coordinator), 'Orca 协调身份无效');
+  assert(typeof objective === 'string' && objective.trim(), 'Orca Run 目标必填');
+  const {result} = await orca(coordinatorRunner(coordinator, run),
+    ['orchestration', 'run-create', '--from', coordinator, '--objective', objective, '--full'], cwd);
+  const runId = result.runId ?? result.run?.id;
+  assert(typeof runId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(runId), 'Orca 未返回有效的 Run ID');
+  return runId;
+}
+
+export async function recoverOrcaRun(coordinator, objective, cwd, run = command) {
+  let cursor, match;
+  const cursors = new Set();
+  do {
+    const args = ['orchestration', 'run-list', '--full', '--limit', '100'];
+    if (cursor) args.push('--cursor', cursor);
+    const {result} = await orca(run, args, cwd);
+    assert(Array.isArray(result.runs), 'Orca Run 清单不可核对');
+    for (const entry of result.runs) {
+      if (entry.objective !== objective || entry.coordinator_handle !== coordinator) continue;
+      assert(typeof entry.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(entry.id) &&
+        (!match || match === entry.id), '原委托的 Orca Run 无法唯一确认');
+      match = entry.id;
+    }
+    cursor = result.nextCursor;
+    assert((!cursor && !result.truncated) || (typeof cursor === 'string' && cursor && !cursors.has(cursor)), 'Orca Run 清单不完整');
+    cursors.add(cursor);
+  } while (cursor);
+  return match;
+}
+
 /** Start exactly one Orca worker using the frozen brief from the intent. */
 export async function startOrcaWorker(intent, run = command) {
   validateIntent(intent);
+  assert(!terminalHandleFormat.test(intent.coordinator ?? '') || intent.runId, 'Orca 终端派工必须指定原 Run ID');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-worker-'));
   const specFile = path.join(directory, 'brief.txt');
   try {
@@ -55,7 +102,7 @@ export async function startOrcaWorker(intent, run = command) {
     if (intent.coordinator) args.push('--from', intent.coordinator);
     args.push('--worktree', `identity:${intent.target.identity}`, '--agent', intent.agent, '--full');
     if (intent.model) args.push('--model', intent.model);
-    const {result} = await orca(run, args, intent.target.path);
+    const {result} = await orca(coordinatorRunner(intent.coordinator, run), args, intent.target.path);
     const ids = nativeIds(result, result.receipt, result.mutation, {
       runId: result.run?.id,
       taskId: result.task?.id,
@@ -197,7 +244,7 @@ async function recoverRunId(intent, ids, run) {
     assert(observed.dispatchId === recovered.dispatchId, '原 dispatchId 未对应 worker-show 记录，待核对');
     recovered = mergeIds(recovered, observed, 'worker-show');
   }
-  if (!recovered.runId && intent.coordinator) {
+  if (!recovered.runId && intent.coordinator && !terminalHandleFormat.test(intent.coordinator)) {
     const {result} = await orca(run, ['orchestration', 'run-current', '--from', intent.coordinator, '--full'], cwd);
     recovered = mergeIds(recovered, nativeIds({runId: result.run?.id}), 'run-current');
   }

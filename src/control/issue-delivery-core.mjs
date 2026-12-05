@@ -10,6 +10,7 @@ import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { api } from '../github/api.mjs';
 import { githubActivitiesFor } from '../github/activities.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
+import { issueCoordinatorSettings } from './controller-wake-client.mjs';
 import { deliveryCoreActivities } from './delivery-core-activities.mjs';
 import { isIssueReviewEnabled } from './flow-plugins.mjs';
 import { advanceDeliveryCandidateReview, reconcileDeliveryCandidateReview } from './issue-delegation.mjs';
@@ -97,7 +98,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   }
   function registration(task) {
     return {intake: request, binding: task.input, runId, enableHooks: task.plan.enableGitHooks === true,
-      orcaCallerSessionId: process.env.ORCA_AGENT_SESSION_ID};
+      ...issueCoordinatorSettings(task.input.workflowId)};
   }
   async function currentBase() {
     const {commit} = await api(project.repository, 'branches/' + encodeURIComponent(project.baseBranch));

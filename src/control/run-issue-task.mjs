@@ -26,7 +26,7 @@ import { issueControllerStarter } from './issue-controller.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { communicationService } from './communication.mjs';
-import { controllerWakeClient } from './controller-wake-client.mjs';
+import { controllerWakeClient, issueCoordinatorSettings } from './controller-wake-client.mjs';
 import { issueDeliveryObservations } from './issue-delivery-observations.mjs';
 import { observeDeliveryTermination, terminalDeliveryPhase } from './delivery-terminal.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
@@ -315,9 +315,9 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       let store;
       try {
         store = openProjectStore(await projectStorePath());
-        const registration = {intake: request, binding, runId, enableHooks: plan.enableGitHooks === true};
-        if (candidateReview) return await advanceDeliveryCandidateReview(store,
-          {...registration, orcaCallerSessionId: process.env.ORCA_AGENT_SESSION_ID}, candidateReview);
+        const registration = {intake: request, binding, runId, enableHooks: plan.enableGitHooks === true,
+          ...issueCoordinatorSettings(binding.workflowId)};
+        if (candidateReview) return await advanceDeliveryCandidateReview(store, registration, candidateReview);
         return await dispatchIssueDelegation(store, registration, actor, delegation);
       } catch (error) {
         if (error.status === undefined) throw error;

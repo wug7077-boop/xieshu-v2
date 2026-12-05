@@ -11,7 +11,9 @@ try {
   for (const [script, name, args, env] of [
     ['issue-intake.mjs', 'legacy-intake', [], {}],
     ['issue-intake.mjs', 'managed-default-v2', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1'}],
-    ['issue-intake.mjs', 'managed-rollback-v1', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'managed', XIESHU_DELIVERY_ENGINE: 'v1'}],
+    ['issue-intake.mjs', 'managed-rollback-v1', [], {
+      XIESHU_ISSUE_ADMISSION_TRIAL: 'managed', XIESHU_DELIVERY_ENGINE: 'v1', XIESHU_ISSUE_REVIEW_TRIAL: '1',
+    }],
     ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}],
     ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused', XIESHU_DELIVERY_ENGINE: ''}],
     ['issue-intake.mjs', 'review-plugin-toggle', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'plugin-toggle'}],

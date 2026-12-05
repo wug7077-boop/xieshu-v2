@@ -300,6 +300,12 @@ JSON
 
 `candidate-selected` 的 `selected` 是原工单登记 Run 的选择回执。回读对应轮次也返回该回执。原主会话把所选提交纳入原工作树，沿既有候选标记回报。协枢按实际交卷的完整 SHA [自动派审](#候选独立审查)，发布和批准继续匹配该 SHA。
 
+### 后台派工的 Orca 协调终端
+
+使用 Orca 1.4.290 或更高版本时，后台控制端用事项级 `controller` 凭据读取 4330 的 `GET /v1/service`，并校验 `senderHealth.coordinatorHandle` 对应的专属发件终端仍连接且可写。首次启动控制服务时可设置 `XIESHU_ORCA_COORDINATOR_HANDLE=term_…` 指定另一个在线终端。指定的终端优先，Orca 前台聊天则可沿用当前会话身份。终端派发用 `run-create` 为每条委托创建独立 Run，回执核对和 Worker 收件都沿原 `run:<Run ID>` 办理。
+
+受管控制服务即使启用 `XIESHU_MANUAL_CONTINUATION=1`，也会配置用于协调终端发现的事项凭据。若 v2 派审显示 `read-unavailable`，或 v1 派审及手动委托显示 `pending-reconciliation` 并提示协调终端不可用，先通过 `xieshu doctor` 核对 4330 的发件状态或检查显式指定的终端。终端恢复后，v2 沿原门禁继续，手动委托沿原 `key` 重试。派工仍处于预留时，可在替代终端上固定新 Run。派工回执不明时沿原 Run 核对。
+
 ### 派工查重的上游核对
 
 AO 固定版本 `224d5f4d9ed2765825e65bb32df7b01fdf384a5d` 要求派工前查看当前承办情况。协枢将这条检查落实在本单登记中，在 Orca 写入前固定委托范围和操作 ID。并发派工、原建树回执丢失和 Worker 启动回执丢失的回归用例均只有一次 Orca 派发。同一 Issue 的主会话继续自行派工。AO 的项目协调者统一增派、项目级盘点与 AO 宿主命令依赖其项目边界，本单的跨 Issue 调配留待 [#106](https://github.com/wug7077-boop/xieshu-v2/issues/106)。[AO 协调者派工规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L247-L275) · [AO Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350)

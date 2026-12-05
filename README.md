@@ -63,6 +63,7 @@ Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服
 
 已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
 
+Orca 1.4.290 起，后台派工和派审默认使用 4330 的专属 Orca 发件终端。可在首次启动控制服务前设置 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定在线终端。 [后台派工的 Orca 协调终端](docs/how-to/operator-communication.md#后台派工的-orca-协调终端)
 
 从阶段 5.3 起，已接入项目的新普通单 PR 工单默认启动 `deliveryCoreV2`。首次开工可用 `XIESHU_DELIVERY_ENGINE=v1 xieshu task 17` 立即回退到 `issueTaskIntake` → `autoSinglePr`，前台入口也接受同一变量。已有本地预留或 Temporal 登记的工单始终沿原版本续办。未接入项目仍可用试点清单以前台方式启动 v1，显式指定 `v2` 需要已接入项目和本地登记库。[默认引擎与回退](docs/reference/architecture.md#53-受管工单默认交付引擎)
 
