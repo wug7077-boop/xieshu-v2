@@ -71,6 +71,13 @@ const registrySchema = `
       PRIMARY KEY(repository,identity));
     CREATE TABLE IF NOT EXISTS worktree_bindings(repository TEXT NOT NULL, identity TEXT NOT NULL, kind TEXT NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(repository,identity,kind,operation_key));
+    CREATE TABLE IF NOT EXISTS gate_intents(
+      operation_key TEXT PRIMARY KEY, instance_id TEXT NOT NULL, gate_id TEXT NOT NULL, stage TEXT NOT NULL,
+      provider TEXT NOT NULL, target_sha TEXT NOT NULL, base_sha TEXT NOT NULL, round INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('intent-recorded','dispatched','confirmed','reconcile-required','failed')),
+      receipt_json TEXT, error_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS gate_intents_target_idx ON gate_intents(instance_id, stage, target_sha);
 `;
 
 const identitySchema = `
@@ -829,6 +836,76 @@ function atomicWrite(db, action) {
   }
 }
 
+const gateIntentColumns = `operation_key AS operationKey, instance_id AS instanceId, gate_id AS gateId, stage, provider,
+  target_sha AS targetSha, base_sha AS baseSha, round, state, receipt_json AS receiptJson, error_json AS errorJson,
+  created_at AS createdAt, updated_at AS updatedAt`;
+const gateIntentScope = ['instanceId', 'gateId', 'stage', 'provider', 'targetSha', 'baseSha', 'round'];
+const gateIntentSources = {
+  dispatched: ['intent-recorded'],
+  'reconcile-required': ['dispatched'],
+  confirmed: ['dispatched', 'reconcile-required'],
+  failed: ['dispatched', 'reconcile-required'],
+};
+
+function decodeGateIntent({receiptJson, errorJson, ...intent}) {
+  return {...intent, receipt: receiptJson === null ? null : JSON.parse(receiptJson),
+    error: errorJson === null ? null : JSON.parse(errorJson)};
+}
+
+function gateIntentStore(db, atomic, available) {
+  function gateIntent(operationKey) {
+    if (!available()) return null;
+    const row = db.prepare(`SELECT ${gateIntentColumns} FROM gate_intents WHERE operation_key=?`).get(operationKey);
+    return row ? decodeGateIntent(row) : null;
+  }
+
+  function gateIntents({instanceId, stage, targetSha}) {
+    if (!available()) return [];
+    return db.prepare(`SELECT ${gateIntentColumns} FROM gate_intents WHERE instance_id=? AND stage=? AND target_sha=?
+      ORDER BY created_at, operation_key`).all(instanceId, stage, targetSha).map(decodeGateIntent);
+  }
+
+  function write(action) {
+    // A dispatch marker must be durable before an adapter can start external I/O.
+    if (db.isTransaction) throw new Error('门禁意图必须在独立的写事务中提交');
+    return atomic(action);
+  }
+
+  function ensureGateIntent(binding) {
+    return write(() => {
+      const prior = gateIntent(binding.operationKey);
+      if (prior) {
+        if (gateIntentScope.some(field => prior[field] !== binding[field])) throw new Error('门禁意图操作键绑定不匹配');
+        return prior;
+      }
+      const now = new Date().toISOString();
+      db.prepare(`INSERT INTO gate_intents(operation_key, instance_id, gate_id, stage, provider, target_sha, base_sha,
+        round, state, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,'intent-recorded',?,?)`)
+        .run(binding.operationKey, ...gateIntentScope.map(field => binding[field]), now, now);
+      return gateIntent(binding.operationKey);
+    });
+  }
+
+  function transitionGateIntent(operationKey, state, {receipt = null, error = null} = {}) {
+    if (!Object.hasOwn(gateIntentSources, state)) throw new TypeError(`无效的门禁意图目标状态：${state}`);
+    const from = gateIntentSources[state];
+    const receiptJson = JSON.stringify(receipt) ?? 'null';
+    const errorJson = JSON.stringify(error) ?? 'null';
+    if (state === 'confirmed' && receiptJson === 'null') throw new TypeError('确认门禁意图需要回执');
+    return write(() => {
+      const {changes} = db.prepare(`UPDATE gate_intents SET state=?, receipt_json=?, error_json=?, updated_at=?
+        WHERE operation_key=? AND state IN (${from.map(() => '?').join(',')})`)
+        .run(state, receiptJson === 'null' ? null : receiptJson, errorJson === 'null' ? null : errorJson,
+          new Date().toISOString(), operationKey, ...from);
+      const intent = gateIntent(operationKey);
+      if (!intent) throw new Error('门禁意图不存在');
+      return {changed: changes === 1, intent};
+    });
+  }
+
+  return {gateIntent, gateIntents, ensureGateIntent, transitionGateIntent};
+}
+
 function payloadDigest(payload, expectedVersion) {
   // Sort object keys recursively while retaining JSON optional-field and array semantics.
   const canonical = JSON.stringify(payload, (_key, value) => {
@@ -1051,6 +1128,7 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     ...identityStore(db, atomic),
     ...commandStore(db, atomic),
     ...changeStore(db, atomic),
+    ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),
     projectByRepository: repo => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p

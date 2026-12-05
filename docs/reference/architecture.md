@@ -62,6 +62,24 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 新交付绑定在启动输入中固定 `verifyForMerge`。工作流保存当前候选的 Actions run 与 attempt。批准后只请求一次同一 run 的下一轮完整验证。请求回执不明时，观察活动按原 run 与预期 attempt 回读。工作流查询 `state.verification` 区分候选首验与合并前重测。重测（`run_attempt > 1`）时，CI 在 runner 内显式拉取远端最新目标分支和已批准的固定候选提交做本地合并（冲突直接失败）并执行完整检查，不依赖可能滞后的 `refs/pull/<PR>/merge`。GitHub 适配器核对仓库、PR、分支、指定 job、候选及目标分支实时提交（`GET branches/<base>`），不再因滞后的 `pulls/<pr>.base.sha` 误判；首次验证（`attempt === 1`）及远端存在的 `testedSha` 均严格校验远端双父合并提交 `(baseSha, sha)`，重测（`attempt > 1`）在 runner 本地生成的合并提交不在远端时，须在 run、attempt、必需 job、唯一回执及远端目标/候选提交均匹配时才放行，再进入原批准合并入口。托管端的严格分支保护负责读写之间的并发更新。[触发、回执和项目接入](../../README.md#交付验证)
 
+重测 POST 前，GitHub 读取运行身份和初次验证凭据。读取重试用尽后，Activity 以 `VerificationRerunUncertain` 返回到原运行的只读核对入口，并记录请求尚未发送。已经观察到的绑定变化、基线校验失败和明确的 POST 拒绝沿原失败路径处理。
+
+### 分离式门禁 SPI
+
+5.1 提供可独立调用的纯契约和控制端执行器。5.2 装配新的交付 Workflow。既有 `autoSinglePr` 历史及 Activity 路径继续使用原工作流定义。
+
+`parseGateManifest` 按声明顺序冻结条目的 `timing`、唯一 `id`、`kind`、`implementationVersion` 和 `paramsDigest`，对字段顺序固定的投影计算 `manifestDigest`。阶段执行按 `timing` 选取门禁，先核对固定摘要、实现版本和参数摘要，再按清单顺序逐项推进。适配器按门禁 ID 注册。只读适配器的 `evaluate(context)` 与可选的 `watch(context)` 只读取证据。每项业务裁决携带 `repository`、`pr`、`branch`、`sha`、`baseSha`、`policyDigest`、`evidenceId` 和可选的 `expiresAt`。尚无 PR 时显式传 `null`。任一绑定变化或达到过期时间都会使证据失效。
+
+阶段裁决依次区分 `reconcile-required`（外写效果待核对）、`read-unavailable`（证据无法读取或已失效）、`block-for-human`、`reject-to-author`、`wait` 和 `pass`。合并已知裁决时按此优先级，同级取清单中的首项。执行器在首个非 `pass` 处停下，后续未执行门禁返回 `wait`。`evaluateGateAdmission` 核对固定清单和目标绑定，`evaluateCandidatePublication` 和 `evaluateMergeReadback` 根据调用方提供的远端观察做纯判断。 [纯契约](../../src/platform/contracts/delivery-gates.mjs)
+
+副作用适配器提供单次发送的 `dispatch(operationKey, context)` 和只读的 `reconcile(operationKey, context)`。每个阶段的副作用适配器使用各自稳定的 `provider` 标识。操作键由实例、阶段、`provider`、候选 SHA、目标基线 SHA 和轮次确定。`registry.sqlite` 的 `gate_intents` 以原键保存绑定、状态和回执，支持按实例、阶段及候选 SHA 查找。
+
+1. `ensureIntent` 在短同步 `BEGIN IMMEDIATE` 事务中登记 `intent-recorded`，同键返回原记录。
+2. `dispatchOnce` 只允许成功把 `intent-recorded` 改为 `dispatched` 的调用者发出外写。事务提交后才调用适配器。`applied` 与可序列化回执形成 `confirmed`，明确的 `rejected` 形成 `failed`，其余回执不明或传输异常进入 `reconcile-required`。
+3. `reconcileByOriginalKey` 对 `dispatched` 或 `reconcile-required` 沿原键在事务外查询。查询证实 `applied` 后以短事务保存回执并确认。查询失败返回 `read-unavailable`，继续保留待核对状态。`not-found` 或 `not-applied` 作为观察结果返回，仍沿原键核对，以容纳读回与首次派发并发的窗口。
+
+重试整个阶段时，已确认门禁复用回执，明确失败交人工，待核对门禁只调用读取接口。候选 SHA、基线 SHA 或轮次变化会产生新键。 [控制端执行器](../../src/control/separated-gate-executor.mjs) · [登记库](../../src/control/project-store.mjs)
+
 ### 工单控制进程
 
 Linux 的受管单工单入口 `xieshu task` 读取项目清单和可核对的 Orca 发起会话。systemd 用户管理器按稳定的工单 ID 启用独立服务，再由该服务登记和轮询。单元固定 Temporal 地址、共享登记库、状态目录及启动时的可信控制端。既有登记沿原状态目录办理。重复开工和启动回执不明时核对同一单元的来源、配置和运行状态。
