@@ -144,7 +144,7 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。预览会列出接入项目缺失的共用规则。已有共用段出现差异时，派工简报附上本次规范，供 agent 核对差异并保留项目细则。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)
 
-返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../../test/integration/measured-activities.mjs) · [四场景驱动](../../test/integration/auto-workflow.integration.cjs) · [实施进度](../other/progress.md)
+返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../../test/integration/measured-activities.mjs) · [四场景驱动](../../test/integration/auto-workflow.integration.cjs)
 
 S12 的固定试验把本机资源账本、CLI 回执和 Orca 传输记录交给记录服务。工作台按来源展示事件号，可从持有者或拒绝步骤回读原始记录。工单登记中的写入权回执也带资源事件号。写入权的申请、核对与释放由交付端办理。
 

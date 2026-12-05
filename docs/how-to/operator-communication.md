@@ -118,7 +118,14 @@
 
 ## 独立外部 IM 连接器
 
-使用独立低权系统账号启动连接器。仅给该账号读取发布代码、私有配置和自己的 token 文件，以及写入连接器状态目录的权限。4330 的登记库、操作员凭据和 Orca 会话由原账号保管。操作员在控制端用 `communication grant <owner/repo> --role source --issue <编号>` 为已绑定线程授权，取回执中的 `source` token 值放入连接器专用的 `0600` 文本文件。独立任务可用 `--task` 指定。相对路径以配置文件目录为准。
+使用独立低权系统账号启动连接器。仅给该账号读取发布代码、私有配置和自己的 token 文件，以及写入连接器状态目录的权限。4330 的登记库、操作员凭据和 Orca 会话由原账号保管。相对路径以配置文件目录为准。
+
+操作员为每个连接器部署在控制端准备专用的 `XIESHU_COMMUNICATION_HOME` 私有目录。仅为该连接器配置中的已绑定线程逐条授权，每次明确指定 `--issue` 或 `--task`。同一目录内的重复授权会把所有范围合并到同一个 `source.json` token，因此不同连接器必须使用各自的目录。只把 `source.json` 的 `token` 值复制到连接器自己的 `0600` 文本文件，凭据目录留在控制端。
+
+```sh
+XIESHU_COMMUNICATION_HOME=/var/lib/xieshu/im-grants/team-a \
+  npm run project -- communication grant "$REPO" --role source --issue "$ISSUE"
+```
 
 ```sh
 node bin/im-connector.mjs --config /etc/xieshu-im/config.json --port 4331
@@ -148,9 +155,9 @@ node bin/im-connector.mjs --config /etc/xieshu-im/config.json --port 4331
 
 向 `POST /webhook/chat` 提交 `application/json`，正文包含 `tenant`、`externalUserId`、`externalTargetId` 与 `action`。普通留言还须提供稳定的 `externalMessageId` 和 `text`，可带 `replyTo` 事件序号。配置决定仓库、线程与目标动作。`readonly` 主体只可查询；`comment` 主体仍须获得目标的留言许可。
 
-`x-xieshu-timestamp` 为 Unix 秒，默认容许前后 300 秒，可用 `maxSkewSeconds` 调整。`x-xieshu-nonce` 使用 1–128 位字母、数字、下划线或连字符。`x-xieshu-signature` 中的 `sha256=<hex>` 签名覆盖 `timestamp.nonce.` 后紧接的原始正文。遇 503 用相同正文和外部消息 ID 重试，时间戳与 nonce 可更新。正文变化须使用新消息 ID。
+`x-xieshu-timestamp` 为 Unix 秒，默认容许前后 300 秒，可用 `maxSkewSeconds` 调整。`x-xieshu-nonce` 使用 1–128 位字母、数字、下划线或连字符。`x-xieshu-signature` 中的 `sha256=<hex>` 签名覆盖 `timestamp.nonce.` 后紧接的原始正文。查询 nonce 在签名有效期内只能使用一次，重放返回 409。留言回执不明时，用相同正文和外部消息 ID 回读原留言，时间戳与 nonce 可更新。原留言仍不可核实时返回 503，保持待核状态。相同消息 ID 的载荷变化返回 409。
 
-可选的出站桥接服务接收 `POST <provider.url>/messages` 的 `{operationKey, payload}`，经 `GET <provider.url>/messages/<operationKey>` 只读核对原键。桥接结果用 JSON 表达，例如 `{"status":"delivered","providerMessageKey":"provider-id"}`、`{"status":"rejected","error":{"code":"target-closed"}}` 或 `{"status":"unreconcilable"}`；核对 404 表示未找到。可用 `provider.token` 为桥接服务配置独立 Bearer。省略 `provider` 时通知意图保留在队列。关闭连接器后，4330 与 4328 继续办理各自的读写。 [事件总线与出站状态](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
+可选的出站桥接服务接收 `POST <provider.url>/messages` 的 `{operationKey, payload}`，经 `GET <provider.url>/messages/<operationKey>` 只读核对原键。桥接结果用 JSON 表达，例如 `{"status":"delivered","providerMessageKey":"provider-id"}`、`{"status":"rejected","error":{"code":"target-closed"}}` 或 `{"status":"unreconcilable"}`；核对 404 在尝试预算内会继续用原键查询。供应商明确无法核对或预算耗尽后，状态转为 `manual-required`。可用 `provider.token` 为桥接服务配置独立 Bearer。省略 `provider` 时通知意图保留在队列。关闭连接器后，4330 与 4328 继续办理各自的读写。 [事件总线与出站状态](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
 
 ## 怎样读状态
 

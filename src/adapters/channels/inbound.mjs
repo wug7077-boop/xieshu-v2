@@ -30,7 +30,7 @@ function authenticate(channels, source, headers, rawBody, at) {
   if (Math.abs(Math.floor(at / 1000) - Number(timestamp)) > binding.maxSkewSeconds) {
     throw channelError(401, 'timestamp-out-of-window', 'Webhook timestamp is outside its freshness window');
   }
-  return {binding, payload};
+  return {binding, payload, nonce, expiresAt: Math.min(Number(timestamp) + binding.maxSkewSeconds, Number.MAX_SAFE_INTEGER)};
 }
 
 function authorizedTarget(binding, payload) {
@@ -63,25 +63,73 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
       ![408, 425, 429].includes(error.status);
   }
 
-  async function comment(row, target, {text, replyTo}, signal) {
-    let response;
+  function pendingReceipt(row) {
+    return {status: 503, body: {code: 'communication-unavailable', operationKey: row.operationKey}};
+  }
+
+  function rejectComment(row, error) {
+    const response = error.response ?? {code: error.code, error: error.message};
+    const finished = store.transitionInbox(row, {status: 'rejected', httpStatus: error.status, response});
+    return finished.httpStatus ? resultOf(finished) : pendingReceipt(finished);
+  }
+
+  async function reconcileComment(row, {threadId}, {text, replyTo}, signal) {
+    let history;
+    try {
+      history = await client.threadEvents(threadId, 0, {signal});
+    } catch {
+      return pendingReceipt(row);
+    }
+    const match = history.events.find(event => event.operationKey === row.operationKey && event.threadId === threadId &&
+      event.type === 'message.recorded' && event.actor?.role === 'source' &&
+      event.message?.text === text.trim() && event.message.replyTo === (replyTo ?? null));
+    if (!match) return pendingReceipt(row);
+    const {eventId, sequence, type, at, operationKey, actor, message} = match;
+    const response = {threadId, eventId, sequence, type, at, operationKey, actor, duplicate: true, message};
+    return resultOf(store.transitionInbox(row, {status: 'applied', httpStatus: 200, response}));
+  }
+
+  async function comment(reservation, target, payload, signal) {
+    const at = now();
+    // Cover the binding query and POST deadlines. An expired claim can only be read back.
+    const row = store.claimInbox(reservation.operationKey, at, at + 30_000);
+    if (row.status === 'applied' || row.status === 'rejected') return resultOf(row);
+    if (row.status === 'uncertain') return reconcileComment(row, target, payload, signal);
+    if (!row.claimed) return pendingReceipt(row);
+
     try {
       await withinBinding(target, signal);
-      response = await client.postComment(target.threadId, {operationKey: row.operationKey, text, replyTo}, {signal});
     } catch (error) {
-      if (!isRejection(error)) {
-        return {status: 503, body: {code: 'communication-unavailable', operationKey: row.operationKey}};
-      }
-      const body = error.response ?? {code: error.code, error: error.message};
-      return resultOf(store.finishInbox(row.operationKey, error.status, body));
+      if (isRejection(error)) return rejectComment(row, error);
+      store.transitionInbox(row, {status: 'pending'});
+      return pendingReceipt(row);
     }
-    return resultOf(store.finishInbox(row.operationKey, 200, response));
+
+    if (now() >= row.leaseUntil) {
+      store.transitionInbox(row, {status: 'uncertain'});
+      return pendingReceipt(row);
+    }
+    let response;
+    try {
+      response = await client.postComment(target.threadId, {operationKey: row.operationKey,
+        text: payload.text, replyTo: payload.replyTo}, {signal});
+    } catch (error) {
+      if (isRejection(error)) return rejectComment(row, error);
+      store.transitionInbox(row, {status: 'uncertain'});
+      return pendingReceipt(row);
+    }
+    const finished = store.transitionInbox(row, {status: 'applied', httpStatus: 200, response});
+    return finished.status === 'applied' ? resultOf(finished) : pendingReceipt(finished);
   }
 
   return async function handleWebhook({source, headers, rawBody, signal}) {
-    const {binding, payload} = authenticate(channels, source, headers, rawBody, now());
+    const at = now();
+    const {binding, payload, nonce, expiresAt} = authenticate(channels, source, headers, rawBody, at);
     const target = authorizedTarget(binding, payload);
     if (payload.action === 'read') {
+      if (!store.consumeReadNonce(source, binding.tenant, nonce, expiresAt, Math.floor(at / 1000))) {
+        throw channelError(409, 'nonce-replayed', 'Read webhook nonce has already been used');
+      }
       try {
         await withinBinding(target, signal);
         return {status: 200, body: await client.threadEvents(target.threadId, 0, {signal})};
@@ -98,7 +146,7 @@ export function createInboundHandler({channels, store, client, now = Date.now}) 
     }
     const row = store.reserveInbox({source, tenant: binding.tenant, externalMessageId, payloadDigest: sha256(rawBody),
       action: payload.action, repository: target.repository, threadId: target.threadId});
-    if (row.status !== 'pending') return resultOf(row);
+    if (row.status === 'applied' || row.status === 'rejected') return resultOf(row);
     let attempt = active.get(row.operationKey);
     if (!attempt) {
       attempt = comment(row, target, payload, signal).finally(() => active.delete(row.operationKey));

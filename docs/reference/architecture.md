@@ -108,7 +108,7 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 4330 以纯 ESM 独立运行。可选的 `bin/im-connector.mjs` 与 `src/adapters/channels/` 在另一低权进程运行，通过固定回环 origin 和事项级 `source` Bearer 授权查询及提交普通留言。签名、租户、外部主体、目标绑定和行为许可均在接入端核对。连接器进程仅需自己的配置与数据目录权限，独立启停。 [部署与 webhook 协议](../how-to/operator-communication.md#独立外部-im-连接器)
 
-连接器用 `Last-Event-ID` 消费 4330 的变更流，将渠道游标、快照水位和 `channel_outbox` 意图写入同一短同步事务。出站派发与原键核对均在事务外完成。外部已读只更新连接器自己的出站行。`wake_outbox`、沟通已读位置、续办认领和业务审批继续由 4330 与原 Run 按各自流程办理。 [两条出站路径](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
+连接器用 `Last-Event-ID` 消费 4330 的变更流，将增量游标和 `channel_outbox` 意图写入同一短同步事务。快照分批暂存，水位和发布标记同事务提交。出站派发与原键核对均在事务外完成。外部已读只更新连接器自己的出站行。`wake_outbox`、沟通已读位置、续办认领和业务审批继续由 4330 与原 Run 按各自流程办理。 [两条出站路径](../explanation/design/thin-kernel-event-bus-spi.md#事件总线与两条出站路径)
 
 ### 工单主会话自动续办
 

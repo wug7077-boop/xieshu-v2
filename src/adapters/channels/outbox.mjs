@@ -88,10 +88,10 @@ export function createOutboxDispatcher({
         signal => provider.reconcile(row.operation_key, row, {signal}));
       const confirmation = delivered(result);
       if (confirmation) return confirmation;
-      if (result?.status === 'not-found' || result?.status === 'unreconcilable') {
+      if (result?.status === 'unreconcilable') {
         return {status: 'manual-required', error: {code: result.status, details: result.error}};
       }
-      error = {code: 'provider-receipt-unconfirmed'};
+      error = {code: result?.status === 'not-found' ? 'not-found' : 'provider-receipt-unconfirmed', details: result?.error};
     } catch (failure) {
       error = {code: 'provider-reconcile-unconfirmed', message: failure?.message};
     }

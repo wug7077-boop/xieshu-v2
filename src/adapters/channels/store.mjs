@@ -1,23 +1,34 @@
+import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { channelError, isSequence, isText, sha256 } from './protocol.mjs';
 
-const schema = `
+const inboxSchema = `
   CREATE TABLE IF NOT EXISTS channel_inbox (
     source TEXT NOT NULL, tenant TEXT NOT NULL, external_message_id TEXT NOT NULL,
     operation_key TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL, action TEXT NOT NULL,
     repository TEXT NOT NULL, thread_id TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending','applied','rejected')),
-    http_status INTEGER, response_json TEXT, received_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','dispatching','uncertain','applied','rejected')),
+    http_status INTEGER, response_json TEXT, received_at TEXT NOT NULL, updated_at TEXT NOT NULL, lease_until INTEGER,
     PRIMARY KEY (source, tenant, external_message_id)
   ) STRICT;
 
+  CREATE TABLE IF NOT EXISTS channel_read_nonces (
+    source TEXT NOT NULL, tenant TEXT NOT NULL, nonce TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY (source, tenant, nonce)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS channel_nonce_expiry ON channel_read_nonces(expires_at);
+`;
+
+const schema = inboxSchema + `
   CREATE TABLE IF NOT EXISTS channel_cursors (
     channel TEXT NOT NULL, tenant TEXT NOT NULL, last_change_seq INTEGER NOT NULL,
-    snapshot_watermark INTEGER NOT NULL, updated_at TEXT NOT NULL,
+    snapshot_watermark INTEGER NOT NULL, updated_at TEXT NOT NULL, staging_id TEXT,
     PRIMARY KEY (channel, tenant)
   ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS channel_snapshot_publications (id TEXT PRIMARY KEY) STRICT;
 
   CREATE TABLE IF NOT EXISTS channel_outbox (
     channel TEXT NOT NULL, tenant TEXT NOT NULL, target TEXT NOT NULL, event_key TEXT NOT NULL,
@@ -25,7 +36,7 @@ const schema = `
     thread_id TEXT NOT NULL, repository TEXT NOT NULL, payload_json TEXT NOT NULL, payload_digest TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('pending','dispatching','delivered','uncertain','manual-required','rejected')),
     provider_message_key TEXT, delivered_at TEXT, read_at TEXT, reconcile_attempts INTEGER NOT NULL DEFAULT 0,
-    lease_until INTEGER, error_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    lease_until INTEGER, error_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, snapshot_id TEXT,
     UNIQUE (channel, tenant, target, event_key, render_version),
     FOREIGN KEY (channel, tenant) REFERENCES channel_cursors(channel, tenant) ON DELETE RESTRICT
   ) STRICT;
@@ -44,7 +55,7 @@ function intentFor(channel, tenant, item) {
 
 function receipt(row) {
   return {status: row.status, operationKey: row.operation_key,
-    httpStatus: row.http_status, response: JSON.parse(row.response_json)};
+    leaseUntil: row.lease_until, httpStatus: row.http_status, response: JSON.parse(row.response_json)};
 }
 
 export function openChannelStore(filename) {
@@ -70,7 +81,21 @@ export function openChannelStore(filename) {
     if (filename !== ':memory:' && db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') {
       throw new Error('Channel database requires DELETE journal mode');
     }
-    atomic(() => db.exec(schema));
+    atomic(() => {
+      db.exec(schema);
+      const hasColumn = (table, name) => db.prepare('PRAGMA table_info(' + table + ')').all().some(column => column.name === name);
+      if (!hasColumn('channel_cursors', 'staging_id')) db.exec('ALTER TABLE channel_cursors ADD COLUMN staging_id TEXT');
+      if (!hasColumn('channel_outbox', 'snapshot_id')) db.exec('ALTER TABLE channel_outbox ADD COLUMN snapshot_id TEXT');
+      if (!hasColumn('channel_inbox', 'lease_until')) {
+        db.exec('ALTER TABLE channel_inbox RENAME TO previous_channel_inbox');
+        db.exec(inboxSchema);
+        // A pending row from the previous protocol may already have reached 4330.
+        db.exec(`INSERT INTO channel_inbox SELECT source,tenant,external_message_id,operation_key,payload_digest,
+          action,repository,thread_id,CASE WHEN status='pending' THEN 'uncertain' ELSE status END,
+          http_status,response_json,received_at,updated_at,NULL FROM previous_channel_inbox;
+          DROP TABLE previous_channel_inbox;`);
+      }
+    });
   } catch (error) {
     db.close();
     throw error;
@@ -80,30 +105,52 @@ export function openChannelStore(filename) {
   const insertInbox = db.prepare(`
     INSERT INTO channel_inbox (source,tenant,external_message_id,operation_key,payload_digest,action,
       repository,thread_id,status,received_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)`);
-  const finishInbox = db.prepare(`
-    UPDATE channel_inbox SET status=?,http_status=?,response_json=?,updated_at=?
+  const claimInbox = db.prepare(`
+    UPDATE channel_inbox SET status='dispatching',lease_until=?,updated_at=?
     WHERE operation_key=? AND status='pending' RETURNING *`);
+  const expireInbox = db.prepare(`
+    UPDATE channel_inbox SET status='uncertain',lease_until=NULL,updated_at=?
+    WHERE operation_key=? AND status='dispatching' AND lease_until<=?`);
+  const transitionInbox = db.prepare(`
+    UPDATE channel_inbox SET status=?,lease_until=NULL,http_status=?,response_json=?,updated_at=?
+    WHERE operation_key=? AND status=? AND lease_until IS ? RETURNING *`);
+  const pruneNonces = db.prepare(`
+    DELETE FROM channel_read_nonces WHERE rowid IN (
+      SELECT rowid FROM channel_read_nonces WHERE expires_at<? ORDER BY expires_at LIMIT 200
+    )`);
+  const putNonce = db.prepare(`
+    INSERT INTO channel_read_nonces VALUES (?,?,?,?)
+    ON CONFLICT(source,tenant,nonce) DO UPDATE SET expires_at=excluded.expires_at WHERE expires_at<?`);
   const getCursor = db.prepare(`
     SELECT last_change_seq AS lastChangeSeq, snapshot_watermark AS snapshotWatermark
     FROM channel_cursors WHERE channel=? AND tenant=?`);
   const putCursor = db.prepare(`
-    INSERT INTO channel_cursors VALUES (?,?,?,?,?) ON CONFLICT(channel,tenant) DO UPDATE SET
+    INSERT INTO channel_cursors (channel,tenant,last_change_seq,snapshot_watermark,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(channel,tenant) DO UPDATE SET
       last_change_seq=max(last_change_seq,excluded.last_change_seq),
       snapshot_watermark=max(snapshot_watermark,excluded.snapshot_watermark), updated_at=excluded.updated_at`);
+  const beginSnapshot = db.prepare('UPDATE channel_cursors SET staging_id=? WHERE channel=? AND tenant=?');
+  const activeSnapshot = db.prepare('SELECT staging_id FROM channel_cursors WHERE channel=? AND tenant=?');
+  const publishSnapshot = db.prepare('INSERT INTO channel_snapshot_publications VALUES (?)');
   const getIntent = db.prepare(`
     SELECT payload_digest,repository,thread_id FROM channel_outbox
     WHERE channel=? AND tenant=? AND target=? AND event_key=? AND render_version=?`);
   const insertIntent = db.prepare(`
     INSERT INTO channel_outbox (channel,tenant,target,event_key,render_version,operation_key,change_seq,
-      thread_id,repository,payload_json,payload_digest,status,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?) ON CONFLICT(channel,tenant,target,event_key,render_version) DO NOTHING`);
+      thread_id,repository,payload_json,payload_digest,status,created_at,updated_at,snapshot_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?) ON CONFLICT(channel,tenant,target,event_key,render_version) DO NOTHING`);
+  const adoptStagedIntent = db.prepare(`
+    UPDATE channel_outbox SET snapshot_id=? WHERE operation_key=? AND snapshot_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM channel_snapshot_publications WHERE id=snapshot_id)`);
   const recoverDispatches = db.prepare(`
     UPDATE channel_outbox SET status='uncertain',lease_until=NULL,error_json='{"code":"dispatch-interrupted"}',updated_at=?
     WHERE status='dispatching' AND lease_until<=?`);
+  const nextPending = db.prepare(`
+    SELECT operation_key FROM channel_outbox WHERE status='pending'
+    AND (snapshot_id IS NULL OR EXISTS (SELECT 1 FROM channel_snapshot_publications WHERE id=snapshot_id))
+    ORDER BY created_at,operation_key LIMIT 1`);
   const claimPending = db.prepare(`
-    UPDATE channel_outbox SET status='dispatching',lease_until=?,updated_at=? WHERE operation_key=(
-      SELECT operation_key FROM channel_outbox WHERE status='pending' ORDER BY created_at,operation_key LIMIT 1
-    ) RETURNING *`);
+    UPDATE channel_outbox SET status='dispatching',lease_until=?,updated_at=?
+    WHERE operation_key=? AND status='pending' RETURNING *`);
   const expireReconciliations = db.prepare(`
     UPDATE channel_outbox SET status='manual-required',lease_until=NULL,
       error_json='{"code":"reconcile-attempts-exhausted"}',updated_at=?
@@ -118,6 +165,20 @@ export function openChannelStore(filename) {
     WHERE operation_key=? AND status=? AND lease_until=?`);
   const recordRead = db.prepare(`
     UPDATE channel_outbox SET read_at=? WHERE operation_key=? AND status='delivered' AND read_at IS NULL`);
+
+  function insertIntents(channel, tenant, intents, now, snapshotId = null) {
+    for (const item of intents) {
+      const {target, eventKey, renderVersion, operationKey, changeSeq, threadId, repository, payloadJson, payloadDigest} = item;
+      const inserted = insertIntent.run(channel, tenant, target, eventKey, renderVersion, operationKey, changeSeq,
+        threadId, repository, payloadJson, payloadDigest, now, now, snapshotId);
+      if (inserted.changes) continue;
+      const prior = getIntent.get(channel, tenant, target, eventKey, renderVersion);
+      if (prior.payload_digest !== payloadDigest || prior.thread_id !== threadId || prior.repository !== repository) {
+        throw channelError(409, 'outbox-payload-conflict', 'Notification key already owns a different payload or binding');
+      }
+      adoptStagedIntent.run(snapshotId, operationKey);
+    }
+  }
 
   return {
     close: () => db.close(),
@@ -139,36 +200,72 @@ export function openChannelStore(filename) {
       });
     },
 
-    finishInbox(operationKey, httpStatus, response) {
+    claimInbox(operationKey, at, leaseUntil) {
+      const timestamp = new Date(at).toISOString();
+      return atomic(() => {
+        expireInbox.run(timestamp, operationKey, at);
+        const row = claimInbox.get(leaseUntil, timestamp, operationKey);
+        return {...receipt(row ?? getInbox.get(operationKey)), claimed: Boolean(row)};
+      });
+    },
+
+    transitionInbox(row, {status, httpStatus = null, response = null}) {
       const encoded = JSON.stringify(response);
-      const status = httpStatus === 200 ? 'applied' : 'rejected';
       const now = new Date().toISOString();
-      return atomic(() => receipt(finishInbox.get(status, httpStatus, encoded, now, operationKey) ?? getInbox.get(operationKey)));
+      return atomic(() => receipt(transitionInbox.get(status, httpStatus, encoded, now, row.operationKey,
+        row.status, row.leaseUntil) ?? getInbox.get(row.operationKey)));
+    },
+
+    consumeReadNonce(source, tenant, nonce, expiresAt, at) {
+      return atomic(() => {
+        pruneNonces.run(at);
+        return putNonce.run(source, tenant, nonce, expiresAt, at).changes === 1;
+      });
     },
 
     cursor(channel, tenant) {
       return getCursor.get(channel, tenant) ?? {lastChangeSeq: 0, snapshotWatermark: 0};
     },
 
-    recordConsumedEvents(channel, tenant, {lastChangeSeq, snapshotWatermark = 0, outboxItems}) {
-      if (!isSequence(lastChangeSeq) || !isSequence(snapshotWatermark) || snapshotWatermark > lastChangeSeq ||
+    recordConsumedEvents(channel, tenant, {lastChangeSeq, snapshotWatermark, outboxItems}) {
+      if (!isSequence(lastChangeSeq) ||
+          (snapshotWatermark !== undefined && (!isSequence(snapshotWatermark) || snapshotWatermark > lastChangeSeq)) ||
           outboxItems.some(item => !isSequence(item.changeSeq) || item.changeSeq > lastChangeSeq)) {
         throw new TypeError('Invalid channel cursor or intent sequence');
       }
       const intents = outboxItems.map(item => intentFor(channel, tenant, item));
       const now = new Date().toISOString();
-      return atomic(() => {
-        putCursor.run(channel, tenant, lastChangeSeq, snapshotWatermark, now);
-        for (const item of intents) {
-          const {target, eventKey, renderVersion, operationKey, changeSeq, threadId, repository, payloadJson, payloadDigest} = item;
-          const inserted = insertIntent.run(channel, tenant, target, eventKey, renderVersion, operationKey, changeSeq,
-            threadId, repository, payloadJson, payloadDigest, now, now);
-          if (inserted.changes) continue;
-          const prior = getIntent.get(channel, tenant, target, eventKey, renderVersion);
-          if (prior.payload_digest !== payloadDigest || prior.thread_id !== threadId || prior.repository !== repository) {
-            throw channelError(409, 'outbox-payload-conflict', 'Notification key already owns a different payload or binding');
-          }
+      if (snapshotWatermark === undefined) {
+        return atomic(() => {
+          putCursor.run(channel, tenant, lastChangeSeq, 0, now);
+          insertIntents(channel, tenant, intents, now);
+        });
+      }
+
+      const id = randomUUID();
+      atomic(() => {
+        if (!getCursor.get(channel, tenant)) putCursor.run(channel, tenant, 0, 0, now);
+        beginSnapshot.run(id, channel, tenant);
+      });
+      function requireActiveSnapshot() {
+        if (activeSnapshot.get(channel, tenant)?.staging_id !== id) {
+          throw channelError(409, 'snapshot-superseded', 'Another consumer started a newer snapshot');
         }
+      }
+      const batchSize = 200;
+      for (let offset = 0; offset < intents.length; offset += batchSize) {
+        const batch = intents.slice(offset, offset + batchSize);
+        atomic(() => {
+          requireActiveSnapshot();
+          insertIntents(channel, tenant, batch, now, id);
+        });
+      }
+      // One marker makes the entire generation eligible, regardless of the number of intents.
+      atomic(() => {
+        requireActiveSnapshot();
+        publishSnapshot.run(id);
+        putCursor.run(channel, tenant, lastChangeSeq, snapshotWatermark, now);
+        beginSnapshot.run(null, channel, tenant);
       });
     },
 
@@ -177,7 +274,9 @@ export function openChannelStore(filename) {
     },
 
     claimPending(at, leaseUntil) {
-      return atomic(() => claimPending.get(leaseUntil, new Date(at).toISOString()));
+      // Skip hidden generations under a read lock. Publication is irreversible, and the update arbitrates competing claimants.
+      const pending = nextPending.get();
+      if (pending) return atomic(() => claimPending.get(leaseUntil, new Date(at).toISOString(), pending.operation_key));
     },
 
     claimReconciliation(at, leaseUntil, maxAttempts) {

@@ -19,7 +19,7 @@ C0 约束纯领域依赖，C1 约束 Workflow 与 Activity，C2 隔离后端和�
 - 项目持有稳定仓库身份，命名容器持有业务配置，实例固定定义版本和策略摘要。旧键保留兼容入口。同一 Issue 可以关联单 PR 交付和只读验收实例，线程按各自实例归属。
 - 每条登记库连接开启外键。容器、实例与资源绑定通过外键限制删除。退出先写入 `draining`，事务外核验外部资源，在短事务中复核并落墓碑。依赖失联时停在 `draining`。注入分为持久计划、事务外执行与回执写入；符合条件的定稿和原会话确认在同一事务提交。
 - `registry.sqlite` 和源仓 `writer-claims.sqlite` 使用 `journal_mode=DELETE`。资源绑定与只读工作树标记跨库同步落地。实测矩阵覆盖无 sidecar 的只读冷启动、热日志恢复和写权竞争。[退出与日志矩阵](../../reference/architecture.md#项目接入和退出)
-- 控制端用线程、主体和操作键识别命令，载荷摘要不匹配返回 409。外部 IM 在自己的库按 `(source, tenant, external_message_id)` 去重，持久化原操作键。同一 ID 的逐字节重放返回缓存回执；5xx、超时和网络失败保留待核记录，允许拿同一键回读 4330 的已提交结果。
+- 控制端用线程、主体和操作键识别命令，载荷摘要不匹配返回 409。外部 IM 在自己的库按 `(source, tenant, external_message_id)` 去重，持久化原操作键。同一 ID 的逐字节重放返回缓存回执。SQLite 只允许一个进程领取首次 POST，回执不明和派发租约过期后都沿原键只读回查线程事件。查询请求的 nonce 按来源和租户登记到签名过期。每个连接器从独立的操作员凭据目录获得仅覆盖其配置线程的 token。
 
 ## 事件总线与两条出站路径
 
@@ -27,9 +27,9 @@ C0 约束纯领域依赖，C1 约束 Workflow 与 Activity，C2 隔离后端和�
 
 `wake_outbox` 留在登记库，根据业务规则唤醒原 Orca 会话。交付推进、续办认领和办结由原 Run 裁决。4328 查看原有投影。 [控制端与自动续办](../../reference/architecture.md#工单主会话自动续办)
 
-`channel-connector.sqlite` 由连接器持有，启用外键并使用 DELETE rollback。每个 `(channel, tenant)` 的消费者按服务端配置核对仓库、线程和外部目标，只从获授权的沟通时间线事件生成通知。通知使用事件 ID、类型和序号等元数据，正文、会话标识与控制操作留在原系统。游标、水位和该帧产生的意图同事务提交。
+`channel-connector.sqlite` 由连接器持有，启用外键并使用 DELETE rollback。每个 `(channel, tenant)` 的消费者按服务端配置核对仓库、线程和外部目标，只从获授权的沟通时间线事件生成通知。通知使用事件 ID、类型和序号等元数据，正文、会话标识与控制操作留在原系统。增量帧的游标与意图同事务提交。快照先分批暂存意图，一条发布标记与游标、水位同事务提交后，整批意图才可派发。进程中断后从上次已发布的游标恢复。
 
-通知的唯一键为 `(channel, tenant, target, event_key, render_version)`。快照重读与增量使用同一个事件 ID，复用原意图。派发先领取 `pending → dispatching`，再在事务外调用供应商。明确送达或拒绝后短事务写入回执。超时、缺消息键和派发进程中止进入 `uncertain`，只以原键查询。确认不存在、无法核对或达到次数上限进入 `manual-required`。外部已读回执只写该行的 `read_at`；Orca 已读位置、唤醒、续办和审批由各自的控制端路径办理。 [部署与 HTTP 协议](../../how-to/operator-communication.md#独立外部-im-连接器)
+通知的唯一键为 `(channel, tenant, target, event_key, render_version)`。快照重读与增量使用同一个事件 ID，复用原意图。派发先领取 `pending → dispatching`，再在事务外调用供应商。明确送达或拒绝后短事务写入回执。超时、缺消息键和派发进程中止进入 `uncertain`，只以原键查询。查询 404 在尝试预算内保留待核状态，明确无法核对或达到次数上限后进入 `manual-required`。外部已读回执只写该行的 `read_at`；Orca 已读位置、唤醒、续办和审批由各自的控制端路径办理。 [部署与 HTTP 协议](../../how-to/operator-communication.md#独立外部-im-连接器)
 
 ## 门禁与原 Run
 
