@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -133,6 +133,80 @@ const identitySchema = `
   );
   CREATE INDEX IF NOT EXISTS lifecycle_tombstones_project_idx ON lifecycle_tombstones(project_id, status);
 `;
+
+const streamSchema = `
+  CREATE TABLE IF NOT EXISTS command_receipts(
+    scope_key TEXT NOT NULL, actor_scope TEXT NOT NULL, operation_key TEXT NOT NULL, command_type TEXT NOT NULL,
+    payload_digest TEXT NOT NULL, status INTEGER NOT NULL, receipt_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(scope_key, actor_scope, operation_key)
+  );
+  CREATE TABLE IF NOT EXISTS change_stream(
+    change_seq INTEGER PRIMARY KEY AUTOINCREMENT, repository TEXT NOT NULL, thread_id TEXT,
+    project_id TEXT, container_id TEXT, instance_id TEXT, entity_kind TEXT NOT NULL, event_type TEXT NOT NULL,
+    data TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+  CREATE INDEX IF NOT EXISTS change_stream_repository_seq ON change_stream(repository,change_seq);
+  CREATE INDEX IF NOT EXISTS change_stream_thread_seq ON change_stream(thread_id,change_seq);
+`;
+
+// These SQL expressions describe the public subscription projection. Both snapshots and
+// changes use them, including when an older CLI writes directly to the migrated tables.
+// The row alias is replaced with NEW/OLD for triggers or src for the snapshot SELECT.
+const projectOwner = '(SELECT repository FROM project_identities WHERE project_id=src.project_id)';
+const threadOwner = '(SELECT repository FROM communication_threads WHERE thread_id=src.thread_id)';
+const projectIdentity = "(SELECT project_id FROM project_identities WHERE repository=src.repository)";
+const threadScope = {
+  thread: 'src.thread_id',
+  project: "(SELECT json_extract(data,'$.projectId') FROM communication_threads WHERE thread_id=src.thread_id)",
+  container: "(SELECT json_extract(data,'$.containerId') FROM communication_threads WHERE thread_id=src.thread_id)",
+  instance: "(SELECT json_extract(data,'$.instanceId') FROM communication_threads WHERE thread_id=src.thread_id)",
+};
+const streamSources = [
+  {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
+    project: projectIdentity,
+    data: `json_object('projectId',${projectIdentity},'repository',src.repository,'state',json_extract(src.data,'$.state'))`},
+  {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
+    project: 'src.project_id', container: 'src.container_id',
+    data: "json_object('projectId',src.project_id,'containerId',src.container_id,'businessType',src.business_type," +
+      "'name',src.name,'state',src.state,'generation',src.generation)"},
+  {table: 'instances', list: 'instances', kind: 'instance', repository: projectOwner,
+    project: 'src.project_id', container: 'src.container_id', instance: 'src.instance_id',
+    data: "json_object('projectId',src.project_id,'containerId',src.container_id,'instanceId',src.instance_id," +
+      "'state',src.state,'generation',src.generation,'externalRef',src.external_ref,'legacyThreadId',src.legacy_thread_id)"},
+  {table: 'resource_bindings', list: 'bindings', kind: 'resource-binding', repository: projectOwner,
+    project: 'src.project_id', container: 'src.container_id', instance: 'src.instance_id',
+    data: "json_object('projectId',src.project_id,'containerId',src.container_id,'instanceId',src.instance_id," +
+      "'bindingId',src.binding_id,'resourceKind',src.resource_kind,'resourceKey',src.resource_key,'state',src.state)"},
+  {table: 'lifecycle_tombstones', list: 'tombstones', kind: 'tombstone', repository: projectOwner,
+    project: 'src.project_id', container: 'src.container_id', instance: 'src.instance_id',
+    data: "json_object('projectId',src.project_id,'containerId',src.container_id,'instanceId',src.instance_id," +
+      "'tombstoneId',src.tombstone_id,'entityKind',src.entity_kind,'status',src.status,'generation',src.generation)"},
+  {table: 'communication_threads', list: 'threads', kind: 'thread', repository: 'src.repository',
+    thread: 'src.thread_id', project: "json_extract(src.data,'$.projectId')", container: "json_extract(src.data,'$.containerId')",
+    instance: "json_extract(src.data,'$.instanceId')", data: 'src.data', inserted: "'thread.bound'"},
+  {table: 'thread_drive_snapshots', list: 'driveSnapshots', kind: 'thread-drive', repository: threadOwner,
+    ...threadScope, data: "json_object('threadId',src.thread_id,'observedAt',src.updated_at," +
+      "'revision',json_extract(src.data,'$.revision'),'terminal',json_extract(src.data,'$.terminal'))"},
+  {table: 'communication_events', list: 'events', kind: 'communication-event', repository: threadOwner,
+    ...threadScope, data: "json_remove(src.data,'$.content')", inserted: "coalesce(json_extract(src.data,'$.type'),'communication-event.created')"},
+];
+
+function streamTriggers(source) {
+  return ['INSERT', 'UPDATE', 'DELETE'].map(verb => {
+    const {table, kind, repository, thread, project, container, instance, data} = source;
+    const type = {INSERT: source.inserted ?? `'${kind}.created'`, UPDATE: `'${kind}.updated'`, DELETE: `'${kind}.deleted'`}[verb];
+    const values = [repository, thread, project, container, instance, `'${kind}'`, type, data].map(v => v ?? 'NULL').join(',');
+    // A legacy orphan has no authorizable owner. Its repair can subsequently emit a scoped row.
+    return `
+      CREATE TRIGGER IF NOT EXISTS stream_${table}_${verb} AFTER ${verb} ON ${table}
+      BEGIN
+        INSERT INTO change_stream(repository,thread_id,project_id,container_id,instance_id,entity_kind,event_type,data)
+        SELECT ${values} WHERE ${repository} IS NOT NULL;
+      END;`.replaceAll('src.', verb === 'DELETE' ? 'OLD.' : 'NEW.');
+  }).join('');
+}
+
+const registryDDL = registrySchema + identitySchema + streamSchema + streamSources.map(streamTriggers).join('');
 
 const fencedState = state => state === 'draining' || state === 'tombstone';
 const lifecycleConflict = message => Object.assign(new Error(message), {status: 409});
@@ -583,8 +657,8 @@ function backfillLegacyInstances(db, apply, now, repository = null) {
 
 
 // Derive the SELECT-only inventory from the same DDL used for creation.
-const requiredSchema = Array.from((registrySchema + identitySchema)
-  .matchAll(/CREATE (?:UNIQUE )?(TABLE|INDEX) IF NOT EXISTS (\w+)/g),
+const requiredSchema = Array.from(registryDDL
+  .matchAll(/CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) IF NOT EXISTS (\w+)/g),
   ([, type, name]) => type.toLowerCase() + ':' + name);
 
 // Nested writes can roll back independently if a caller handles their error.
@@ -608,6 +682,123 @@ function atomicWrite(db, action) {
   }
 }
 
+function payloadDigest(payload, expectedVersion) {
+  // Sort object keys recursively while retaining JSON optional-field and array semantics.
+  const canonical = JSON.stringify(payload, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  const hash = createHash('sha256');
+  // Domain-separate the optional precondition from every possible JSON payload.
+  if (expectedVersion !== undefined) hash.update('version:' + JSON.stringify(expectedVersion) + '\0');
+  return hash.update(canonical).digest('hex');
+}
+
+function commandStore(db, atomic) {
+  function commandReceipt({scopeKey, actorScope, operationKey}) {
+    const row = db.prepare(`SELECT command_type AS commandType, payload_digest AS payloadDigest, status,
+      receipt_json, created_at AS createdAt FROM command_receipts
+      WHERE scope_key=? AND actor_scope=? AND operation_key=?`).get(scopeKey, actorScope, operationKey);
+    if (!row) return null;
+    const {receipt_json, ...record} = row;
+    return {...record, receipt: JSON.parse(receipt_json)};
+  }
+
+  function executeCommand(command, apply, replay = receipt => receipt) {
+    return atomic(() => {
+      const {scopeKey, actorScope, operationKey, commandType, payload, expectedVersion, currentVersion, shouldRecord} = command;
+      if (expectedVersion !== undefined && typeof currentVersion !== 'function') {
+        throw new TypeError('校验版本需要同步读取当前版本');
+      }
+      const digest = payloadDigest(payload, expectedVersion);
+      const previous = commandReceipt(command);
+      if (previous) {
+        if (previous.commandType !== commandType || previous.payloadDigest !== digest) {
+          throw Object.assign(new Error('操作键已用于不同的命令或载荷'), {status: 409, code: 'idempotency-payload-mismatch'});
+        }
+        return replay(previous.receipt);
+      }
+      if (expectedVersion !== undefined) {
+        const version = currentVersion();
+        if (typeof version?.then === 'function') throw new TypeError('校验版本需要同步读取当前版本');
+        if (version !== expectedVersion) {
+          throw Object.assign(new Error('目标版本已变化'), {status: 409, code: 'version-conflict'});
+        }
+      }
+      const receipt = apply();
+      if (typeof receipt?.then === 'function') throw new TypeError('命令必须同步完成');
+      if (!shouldRecord || shouldRecord(receipt)) {
+        db.prepare(`INSERT INTO command_receipts
+          (scope_key,actor_scope,operation_key,command_type,payload_digest,status,receipt_json,created_at)
+          VALUES(?,?,?,?,?,?,?,?)`).run(scopeKey, actorScope, operationKey, commandType, digest, receipt?.status ?? 200,
+          JSON.stringify(receipt), new Date().toISOString());
+      }
+      return receipt;
+    });
+  }
+  return {commandReceipt, executeCommand};
+}
+
+// Capture both the resume boundary and state on one deferred SQLite read snapshot.
+// Never hand a live statement/transaction to a network subscriber.
+function changeStore(db, atomic) {
+  const highWater = () => db.prepare("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq ?? 0;
+
+  function pruneChanges(keepLast) {
+    if (!Number.isSafeInteger(keepLast) || keepLast < 0) throw new TypeError('保留条数须为非负整数');
+    return atomic(() => db.prepare('DELETE FROM change_stream WHERE change_seq<=?').run(highWater() - keepLast).changes);
+  }
+
+  function snapshot(repository, threadId, permits) {
+    const state = {};
+    for (const source of streamSources) {
+      const items = state[source.list] = [];
+      if (threadId && !source.thread) continue;
+      const where = [];
+      const args = [];
+      if (repository) { where.push(source.repository + '=?'); args.push(repository); }
+      if (threadId) { where.push(source.thread + '=?'); args.push(threadId); }
+      const query = `SELECT ${source.repository} AS repository, ${source.thread ?? 'NULL'} AS threadId,
+        ${source.data} AS data FROM ${source.table} src` + (where.length ? ' WHERE ' + where.join(' AND ') : '') +
+        (source.table === 'communication_events' ? ' ORDER BY src.thread_id,src.sequence' : '');
+      for (const row of db.prepare(query).iterate(...args)) {
+        if (row.repository && permits(row.repository, row.threadId)) items.push(JSON.parse(row.data));
+      }
+    }
+    return state;
+  }
+
+  function readChanges({afterSeq = 0, repository, threadId, permits = () => true, limit = 100} = {}) {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+      throw new TypeError('变更游标或页长无效');
+    }
+    if (repository) repository = repositoryKey(repository);
+    const nested = db.isTransaction;
+    if (!nested) db.exec('BEGIN');
+    try {
+      const latest = highWater();
+      const first = db.prepare('SELECT MIN(change_seq) AS seq FROM change_stream').get().seq;
+      const trimmedThrough = first === null ? latest : first - 1;
+      if (afterSeq < trimmedThrough) {
+        return {kind: 'snapshot', watermark: latest, snapshot: snapshot(repository, threadId, permits)};
+      }
+      const where = ['change_seq>?'];
+      const args = [afterSeq];
+      if (repository) { where.push('repository=?'); args.push(repository); }
+      if (threadId) { where.push('thread_id=?'); args.push(threadId); }
+      const rows = db.prepare(`SELECT change_seq AS changeSeq,repository,thread_id AS threadId,project_id AS projectId,
+        container_id AS containerId,instance_id AS instanceId,entity_kind AS entityKind,event_type AS eventType,data,
+        created_at AS createdAt FROM change_stream WHERE ${where.join(' AND ')} ORDER BY change_seq LIMIT ?`).all(...args, limit);
+      return {kind: 'delta', watermark: rows.length === limit ? rows.at(-1).changeSeq : Math.max(afterSeq, latest),
+        events: rows.filter(row => permits(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))};
+    } finally {
+      if (!nested) db.exec('ROLLBACK'); // A read transaction has nothing to commit.
+    }
+  }
+
+  return {readChanges, pruneChanges};
+}
+
 function registryNeedsSchema(db) {
   const existing = new Set(db.prepare('SELECT type, name FROM sqlite_schema').all()
     .map(row => row.type + ':' + row.name));
@@ -617,7 +808,7 @@ function registryNeedsSchema(db) {
 function migrateRegistry(db) {
   if (!registryNeedsSchema(db) && !identityBackfill(db)) return;
   atomicWrite(db, () => {
-    if (registryNeedsSchema(db)) db.exec(registrySchema + identitySchema);
+    if (registryNeedsSchema(db)) db.exec(registryDDL);
     identityBackfill(db, true);
   });
 }
@@ -664,10 +855,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       if (['containers', 'issuePolicy', 'pathAllowlist'].some(key => Object.hasOwn(project.profile, key))) {
         project.profile = parseProject(project.profile);
       }
+      const id = ensureProjectIdentity(db, {...project, projectId}, new Date().toISOString());
       db.prepare(`INSERT INTO projects(repository, data) VALUES(?,?)
         ON CONFLICT(repository) DO UPDATE SET data=excluded.data`)
         .run(repositoryKey(project.profile.repository), JSON.stringify(project));
-      const id = ensureProjectIdentity(db, {...project, projectId}, new Date().toISOString());
       return {...project, projectId: id};
     });
   }
@@ -678,13 +869,17 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),
     backfillIdentities: () => migrateRegistry(db),
     ...identityStore(db, atomic),
+    ...commandStore(db, atomic),
+    ...changeStore(db, atomic),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),
     projectByRepository: repo => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE p.repository=?`).get(repositoryKey(repo))),
     deleteProject: id => atomic(() => {
-      const row = db.prepare('DELETE FROM project_identities WHERE project_id=? RETURNING repository').get(id);
-      return row ? db.prepare('DELETE FROM projects WHERE repository=?').run(row.repository).changes : 0;
+      const {changes} = db.prepare(`DELETE FROM projects WHERE repository=(
+        SELECT repository FROM project_identities WHERE project_id=?)`).run(id);
+      db.prepare('DELETE FROM project_identities WHERE project_id=?').run(id);
+      return changes;
     }),
     save,
     put: save,

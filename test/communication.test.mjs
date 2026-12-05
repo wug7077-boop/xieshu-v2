@@ -316,7 +316,7 @@ test('records a conversation in order and replays the same operation key once', 
   const repeated = await service.message(threadId, { operationKey: 'op-1', text: '请确认重试口径。' }, workbench());
   assert.equal(repeated.duplicate, true);
   assert.equal(repeated.eventId, greeting.eventId);
-  assert.throws(() => service.message(threadId, { operationKey: 'op-1', text: '另一个内容' }, workbench()), { status: 409, code: 'operation-key-conflict' });
+  assert.throws(() => service.message(threadId, { operationKey: 'op-1', text: '另一个内容' }, workbench()), { status: 409, code: 'idempotency-payload-mismatch' });
   assert.throws(() => service.message(threadId, { operationKey: 'op-3', text: '回复不存在的事件', replyTo: 9 }, agent(SESSION_A)), { status: 422, code: 'reply-not-found' });
   assert.throws(() => service.message(threadId, { operationKey: 'op-4', text: '' }, workbench()), { status: 400, code: 'invalid-text' });
   assert.throws(() => service.message(threadId, { operationKey: 'op-4', text: '消息', extra: 1 }, workbench()), { status: 400, code: 'unknown-field' });
@@ -716,4 +716,20 @@ test('hook outputs from both sources merge under each agent protocol', () => {
   const steps = { injectSteps: [{ systemMessage: { systemMessage: '乙' } }] };
   assert.deepEqual(mergeHookOutput({ injectSteps: [{ systemMessage: { systemMessage: '甲' } }] }, steps),
     { injectSteps: [{ systemMessage: { systemMessage: '甲' } }, { systemMessage: { systemMessage: '乙' } }] });
+});
+
+test('an event written before command receipts replays after upgrading the registry', async t => {
+  const {service, store} = await fixture(t);
+  const {threadId} = service.bind({repository: REPO, issue: 7, session: SESSION_A});
+  const actor = agent(SESSION_A);
+  const input = {operationKey: 'legacy-note', text: '沿原登记核对'};
+  const content = {references: [], replyTo: null, text: input.text};
+  store.appendCommunicationEvent({schemaVersion: 1, eventId: 'original-event', threadId, sequence: 1,
+    type: 'message.recorded', at: '2026-11-28T00:00:00.000Z', actor, operationKey: input.operationKey, content, message: content});
+  const repeated = service.message(threadId, input, actor);
+  assert.equal(repeated.eventId, 'original-event');
+  assert.equal(repeated.duplicate, true);
+  assert.throws(() => service.message(threadId, {...input, text: '改写旧事件'}, actor),
+    {status: 409, code: 'idempotency-payload-mismatch'});
+  assert.equal(store.communicationEvents(threadId).length, 1);
 });

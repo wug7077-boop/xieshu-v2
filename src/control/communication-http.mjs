@@ -58,8 +58,89 @@ function integerQuery(query, key, { min = 0 } = {}) {
   return Number(value);
 }
 
+function eventCursor(value) {
+  if (value === undefined) return 0;
+  if (typeof value !== 'string' || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw communicationError(400, 'invalid-sequence', '变更游标须为非负安全整数');
+  }
+  return Number(value);
+}
+
+function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs}) {
+  onlyQuery(query, ['afterSeq', 'repository', 'threadId']);
+  let afterSeq = eventCursor(req.headers['last-event-id'] ?? query.afterSeq);
+  const repository = query.repository?.toLowerCase();
+  const threadId = query.threadId;
+  const denied = () => { throw communicationError(403, 'scope-denied', '接入身份未获该变更范围授权'); };
+  function binding(id) {
+    try { return service.binding(id); }
+    catch (error) {
+      if (['thread-not-found', 'repository-not-registered'].includes(error.code)) return null;
+      throw error;
+    }
+  }
+  function authorize(current) {
+    if (current.role === 'controller' || !current.scopes.some(scope =>
+      (!repository || scope.repository === repository) && (!threadId || !scope.threadId || scope.threadId === threadId))) denied();
+    if (repository && !threadId && !permits(current, repository, undefined)) denied();
+    if (threadId) {
+      const thread = binding(threadId);
+      if (!thread || (repository && thread.repository !== repository) || !permits(current, thread.repository, threadId) ||
+          (current.role === 'agent' && thread.sessionId !== current.session)) denied();
+    }
+  }
+  authorize(grant);
+  res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8'});
+  if (req.method === 'HEAD') return res.end();
+  res.flushHeaders();
+
+  let timer;
+  let lastFrameAt = Date.now();
+  const schedule = ms => { timer = setTimeout(poll, ms); };
+  // 慢客户端的续读位置只推进到已交给 socket 的最后一帧，等 drain 后从库里取下一页。
+  function write(frame) {
+    lastFrameAt = Date.now();
+    if (res.write(frame)) return true;
+    res.once('drain', poll);
+    return false;
+  }
+  function poll() {
+    if (res.destroyed) return;
+    try {
+      const current = authenticate(req.headers, service.grant);
+      authorize(current);
+      const page = service.readChanges({afterSeq, repository, threadId, permits(repo, id) {
+        if (!permits(current, repo, id)) return false;
+        if (current.role !== 'agent') return true;
+        return Boolean(id && binding(id)?.sessionId === current.session);
+      }});
+      const advanced = page.watermark > afterSeq;
+      if (page.kind === 'snapshot') {
+        afterSeq = page.watermark;
+        if (!write(`id: ${afterSeq}\nevent: snapshot\ndata: ${JSON.stringify({watermark: afterSeq, snapshot: page.snapshot})}\n\n`)) return;
+      } else {
+        for (const event of page.events) {
+          afterSeq = event.changeSeq;
+          if (!write(`id: ${afterSeq}\nevent: change\ndata: ${JSON.stringify(event)}\n\n`)) return;
+        }
+        afterSeq = page.watermark;
+      }
+      if (Date.now() - lastFrameAt >= heartbeatIntervalMs && !write(': heartbeat\n\n')) return;
+      schedule(advanced ? 0 : pollIntervalMs);
+    } catch {
+      // 响应头已发送，授权撤回或短查失败时结束连接，客户端用最后收到的 id 重连。
+      res.destroy();
+    }
+  }
+  res.once('close', () => {
+    clearTimeout(timer);
+    res.off('drain', poll);
+  });
+  poll();
+}
+
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
-export function createCommunicationServer(service, { delegations, continuation, wakeGateway } = {}) {
+export function createCommunicationServer(service, { delegations, continuation, wakeGateway, pollIntervalMs = 500, heartbeatIntervalMs = 15_000 } = {}) {
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -100,6 +181,10 @@ export function createCommunicationServer(service, { delegations, continuation, 
       }
       if (grant.role === 'controller' && !(resource === 'threads' && threadId && parts.length === 4 &&
           ['wakes','delivery-observations'].includes(sub))) denied();
+      if (resource === 'events' && parts.length === 2) {
+        if (!read) throw methodNotAllowed('GET, HEAD');
+        return streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbeatIntervalMs});
+      }
       if (resource === 'issue-drafts' && threadId === undefined) {
         if (method !== 'POST') throw methodNotAllowed('POST');
         onlyQuery(query, []);
@@ -310,9 +395,9 @@ export function createCommunicationServer(service, { delegations, continuation, 
   });
 }
 
-export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', delegations, continuation, wakeGateway } = {}) {
+export async function listenCommunication(service, { port = DEFAULT_COMMUNICATION_PORT, host = '127.0.0.1', ...options } = {}) {
   if (!LOOPBACK_HOSTS.includes(host)) throw new Error('控制端沟通接口只监听本机回环地址');
-  const server = createCommunicationServer(service, { delegations, continuation, wakeGateway });
+  const server = createCommunicationServer(service, options);
   server.listen(port, host);
   await once(server, 'listening');
   return {

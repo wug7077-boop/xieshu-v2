@@ -163,7 +163,7 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.equal(stopped.stoppage.lastSummary, '已回传上一阶段的真实结果');
   const key = {operationKey: stopped.operationKey, fingerprint, reason: 'block-limit'};
   assert.equal((await agent.reportStop(threadId, key)).eventId, stopped.eventId);
-  await assert.rejects(agent.reportStop(threadId, {...key, reason: 'interrupted'}), {code: 'operation-key-conflict'});
+  await assert.rejects(agent.reportStop(threadId, {...key, reason: 'interrupted'}), {code: 'idempotency-payload-mismatch'});
   assert.equal((await user.threads({repository})).threads[0].agentStopped.sequence, stopped.sequence);
   assert.equal((await events()).agentStopped.sequence, stopped.sequence);
 
@@ -931,4 +931,68 @@ test('Antigravity 真实配置入口按回合核收沟通，内部回信不归�
     await client.message(threadId, {operationKey: 'handled-' + index, text: '上轮事项已办理',
       replyTo: stops[0].stoppage.pending[0].sequence});
   }
+});
+
+test('command receipts replay normalized HTTP writes and serialize answers from independent servers', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'command-receipts-'));
+  const filename = path.join(home, 'registry.sqlite');
+  const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename};
+  const store = openProjectStore(filename);
+  const db = new DatabaseSync(filename, {readOnly: true});
+  t.after(async () => { db.close(); store.close(); await rm(home, {recursive: true, force: true}); });
+  store.put({state: 'active', profile: {repository}});
+  const service = communicationService(store);
+  const thread = service.bind({repository, issue: 7, session});
+  const {threadId} = thread;
+  store.putCommunicationThread({...thread, finalization: {decisionId: 'launch'}});
+  const server = await listenCommunication(service, {port: 0});
+  t.after(() => server.close());
+  const client = (role, directory, url = server.url) => {
+    const access = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, directory)};
+    grantAccess(store, {role, repository, threadId, session: role === 'agent' ? session : undefined, api: url, env: access});
+    const {token} = machineCredential(role, session, access);
+    return communicationClient(url, {token, session: role === 'agent' ? session : undefined});
+  };
+  const user = client('workbench', 'user');
+  const agent = client('agent', 'agent');
+  const message = {operationKey: 'same-key', text: '内容'};
+  const first = await user.message(threadId, message);
+  const mismatch = {status: 409, code: 'idempotency-payload-mismatch'};
+  await assert.rejects(user.message(threadId, {...message, text: '改动'}), mismatch);
+  const changes = () => db.prepare('SELECT count(*) AS n FROM change_stream WHERE thread_id=?').get(threadId).n;
+  const initialCount = changes();
+  assert.deepEqual(await user.message(threadId, {...message, text: '  内容  '}), {...first, duplicate: true});
+  assert.equal(changes(), initialCount);
+  assert.equal(store.communicationEvents(threadId).length, 1);
+  const saved = db.prepare('SELECT payload_digest, receipt_json FROM command_receipts WHERE scope_key=? AND operation_key=?')
+    .get(threadId, message.operationKey);
+  assert.match(saved.payload_digest, /^[0-9a-f]{64}$/);
+  assert.deepEqual(JSON.parse(saved.receipt_json), first);
+
+  const ask = {operationKey: 'request', kind: 'choice', question: '选择一项', options: ['甲', '乙']};
+  const asked = await agent.request(threadId, ask);
+  await assert.rejects(agent.message(threadId, {operationKey: ask.operationKey, text: '另一命令'}), mismatch);
+  const second = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'],
+    {env, stdio: ['ignore', 'pipe', 'inherit']});
+  const exited = once(second, 'exit');
+  t.after(async () => { second.kill(); await exited; });
+  const [ready] = await Promise.race([once(second.stdout, 'data'), exited.then(([code]) => { throw Error('serve 提前退出 ' + code); })]);
+  const otherUser = client('workbench', 'second-user', JSON.parse(ready).url);
+  const compete = (sender, option) => sender.answer(threadId, asked.request.requestId,
+    {operationKey: 'answer', answer: {option}});
+  const attempts = await Promise.allSettled([compete(user, '甲'), compete(otherUser, '乙')]);
+  const successes = attempts.filter(a => a.status === 'fulfilled');
+  const failures = attempts.filter(a => a.status === 'rejected');
+  assert.equal(successes.length, 1);
+  assert.deepEqual(failures.map(({reason}) => [reason.status, reason.code]), [[409, 'request-not-open']]);
+  assert.deepEqual(store.communicationEvents(threadId).filter(e => e.type === 'input.resolved').map(e => e.eventId),
+    [successes[0].value.eventId]);
+
+  const draft = {repository, issue: 7, expectedVersion: null, operationKey: 'draft-1', draft: {title: '草稿', goal: '验收'}};
+  const submitted = await agent.submitDraft(draft);
+  assert.equal(submitted.draft.version, 1);
+  const count = changes();
+  await assert.rejects(agent.submitDraft({...draft, operationKey: 'draft-stale'}), {status: 409, code: 'draft-version-changed'});
+  assert.deepEqual(await agent.submitDraft(draft), {...submitted, duplicate: true});
+  assert.equal(changes(), count);
 });
