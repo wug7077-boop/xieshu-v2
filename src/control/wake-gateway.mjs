@@ -109,11 +109,11 @@ export function wakeGateway(store, filename, {
     snapshot = {state, checkedAt: stamp(), ...(state !== 'sender-unavailable' && coordinatorHandle && {coordinatorHandle})};
   }
 
-  async function probeSender() {
-    setHealth('sender-unavailable');
+  async function probeSender(targetState = 'ready') {
+    snapshot = {state: 'sender-unavailable'};
     const coordinatorHandle = transport.senderTerminalHandle ? await transport.senderTerminalHandle() : undefined;
     const available = transport.senderTerminalHandle ? Boolean(coordinatorHandle) : await transport.senderAvailable();
-    if (available) setHealth('ready', coordinatorHandle);
+    setHealth(available ? targetState : 'sender-unavailable', coordinatorHandle);
     return available;
   }
 
@@ -328,10 +328,10 @@ export function wakeGateway(store, filename, {
       ? await transport.locate(first.repository, first.sessionId, identity, {history: false}) : null;
     const state = !target ? 'sender-unavailable' : target.state === 'idle' ? 'ready'
       : target.state === 'busy' ? 'session-busy' : 'session-unavailable';
-    setHealth(state, snapshot.coordinatorHandle);
     if (state === 'ready') await refreshMergedDelivery?.(threadId);
     // The sender might have died during session lookup or merge reconciliation.
-    const ready = state === 'ready' && await probeSender();
+    const available = target && await probeSender(state);
+    const ready = available && state === 'ready';
     const reserved = store.transaction(() => {
       const rows = activeRows(threadId).filter(row => !row.workspaceIdentity || !identity || row.workspaceIdentity === identity);
       const coverage = new Map();
@@ -412,7 +412,7 @@ export function wakeGateway(store, filename, {
 
   let active;
   async function cycle() {
-    setHealth('sender-unavailable');
+    snapshot = {state: 'sender-unavailable'};
     try { await collectWakeReports?.(); } catch (error) { onError(error); }
     await probeSender();
     await migrate();

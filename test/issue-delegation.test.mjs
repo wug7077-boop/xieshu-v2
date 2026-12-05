@@ -141,6 +141,8 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
         const {operation} = await readWorktreeWriter(cwd, {repository: REPOSITORY, workspaceIdentity: target.identity.key});
         assert.equal(operation.launchState, 'reserved');
         assert.deepEqual(record.pendingRun, {coordinator: option('--from'), objective: option('--objective')});
+        if (state.runCreateError instanceof Error) throw state.runCreateError;
+        if (state.runCreateError) return JSON.stringify({ok: false, error: state.runCreateError});
         if (state.failRunCreate) return JSON.stringify({ok: false, error: {code: 'no_active_sender_terminal',
           message: '协调 Run 暂不可创建', data: {effectsApplied: false}}});
         const runId = 'run_isolated_' + (state.runs.length + 1);
@@ -455,6 +457,51 @@ for (const nativeCode of ['no_active_sender_terminal', 'session_caller_chat_not_
     assert.deepEqual(f.state.starts.map(item => item.runId), [record().coordinatorRunId]);
   });
 }
+
+for (const [label, failure] of [
+  ['explicit requestSent false', {code: 'transport_unavailable', message: 'Orca 请求未发送', data: {requestSent: false}}],
+  ['local ENOENT', Object.assign(new Error('spawn orca-ide ENOENT'), {code: 'ENOENT', syscall: 'spawn orca-ide'})],
+]) {
+  test(`#309 ${label} permits retry of an unsent run-create`, async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    f.state.runCreateError = failure;
+    assert.deepEqual(await advance(), {status: 'read-unavailable', reason: failure.message});
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+    assert.equal(record().pendingRun, undefined);
+    assert.equal(f.state.runs.length, 0);
+    assert.equal(f.state.starts.length, 0);
+
+    f.state.runCreateError = undefined;
+    assert.equal((await advance()).status, 'assigned');
+    assert.equal(f.state.runs.length, 1);
+    assert.equal(f.state.starts.length, 1);
+    assert.equal(record().coordinatorRunId, f.state.starts[0].runId);
+  });
+}
+
+test('#309 a refusal with request and turn identifiers preserves the attempted writer', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, reconcile, record} = backgroundReview(f);
+  const receipt = {requestId: 'request_original', turnStart: 'turn_original'};
+  f.state.workerRefusal = {code: 'no_active_sender_terminal', message: '派工回执待核对',
+    data: {effectsApplied: false, receipt}};
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  const original = record();
+  assert.deepEqual(original.receipt, receipt);
+  const {operation} = await readWorktreeWriter(original.target.path,
+    {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+  assert.equal(operation.launchState, 'attempted');
+  assert.equal(await reconcile(), null);
+
+  f.state.workerRefusal = undefined;
+  await restartCoordinator(f);
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  assert.deepEqual(record().receipt, receipt);
+  assert.equal(record().coordinatorRunId, original.coordinatorRunId);
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts.length, 0);
+});
 
 test('#309 a lost run-create reply is recovered without creating a second Run', async t => {
   const f = await fixture(t, {background: true});

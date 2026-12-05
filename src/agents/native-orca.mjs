@@ -44,6 +44,7 @@ function nativeFailure(envelope, args) {
   if (/^[a-z][a-z0-9_]*$/.test(detail?.code ?? '')) error.nativeCode = detail.code;
   const data = detail?.data;
   if (data?.effectsApplied === false) error.effectsApplied = false;
+  if (data?.requestSent === false) error.requestSent = false;
   const operationId = data?.operationId;
   if (typeof operationId === 'string' && operationId) error.operationId = operationId;
   const recovery = [data, data?.receipt, data?.result, data?.result?.receipt];

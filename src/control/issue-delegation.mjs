@@ -165,6 +165,12 @@ function callerCoordinator(ctx, record) {
   if (!ctx.resolveCoordinatorHandle) return 'orca_session_id:' + (record.coordinatorSessionId ?? ctx.thread.sessionId);
 }
 
+function runCreationUnsent(error) {
+  return Boolean(error && !error.receipt && (error.effectsApplied === false || error.requestSent === false ||
+    (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) && typeof error.syscall === 'string' &&
+      error.syscall.startsWith('spawn'))));
+}
+
 async function resolveCoordinator(ctx, record, cwd) {
   const {orcaCoordinatorHandle} = ctx;
   const candidates = new Set([record.coordinator, orcaCoordinatorHandle].filter(handle => terminalHandleFormat.test(handle ?? '')));
@@ -301,7 +307,7 @@ async function fulfillDelegation(ctx, record) {
       let coordinatorRunId;
       try { coordinatorRunId = await createOrcaRun(coordinator, objective, bound.path, run); }
       catch (error) {
-        if (nativeLaunchRefused(error) && !error.receipt?.runId) updatePin(pending, {pendingRun: undefined});
+        if (runCreationUnsent(error)) updatePin(pending, {pendingRun: undefined});
         throw error;
       }
       updatePin(pending, {coordinator, coordinatorRunId, pendingRun: undefined});

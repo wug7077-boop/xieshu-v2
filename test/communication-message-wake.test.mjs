@@ -161,6 +161,35 @@ test('#309 a mid-cycle terminal loss clears health and defers delivery until rec
   assert.deepEqual(sends, [handle]);
 });
 
+for (const state of ['busy', 'unavailable']) {
+  test(`#309 slow ${state} lookup rechecks a disconnected sender before publishing health`, async t => {
+    const f = await fixture(t);
+    f.service.message(f.threadId, {operationKey: 'slow-locate', text: '需要关注'}, user);
+    const locating = Promise.withResolvers();
+    const located = Promise.withResolvers();
+    let handle = 'term_original';
+    let time = Date.UTC(2026, 11, 6);
+    const gateway = wakeGateway(f.store, f.file, {
+      now: () => time,
+      transport: {
+        async senderTerminalHandle() { return handle; },
+        async locate() { locating.resolve(); return located.promise; },
+        async send() { assert.fail('target is not idle'); },
+      },
+    });
+    const poll = gateway.poll();
+    await locating.promise;
+    const before = gateway.health();
+    assert.equal(before.coordinatorHandle, handle);
+    handle = null;
+    time += 30_000;
+    located.resolve({state, workspaceIdentity});
+    await poll;
+    assert.deepEqual(gateway.health(), {state: 'sender-unavailable', checkedAt: new Date(time).toISOString()});
+    assert.notEqual(before.checkedAt, gateway.health().checkedAt);
+  });
+}
+
 test('a finalized workbench message wakes the bound idle session before intake and replays without a duplicate', async t => {
   const f = await fixture(t);
   const input = {operationKey: 'first-note', text: '用户正文不得进入唤醒指令'};
