@@ -11,6 +11,7 @@ try {
     ['issue-intake.mjs', 'versioned-intake', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1'}],
     ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}],
     ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused'}],
+    ['issue-intake.mjs', 'review-plugin-toggle', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'plugin-toggle'}],
     ['slice-pr-delivery.mjs', 'combined-pr', ['combined'], {}],
   ]) {
     const child = spawn(process.execPath, [path.join('test/integration', script), path.join(scratch, name), ...args],

@@ -24,6 +24,7 @@ type Result = {sequence: number; eventId: string; at: string; operationKey: stri
 type Item = {id: string; revision?: number; disposition?: string; next: string; ready: boolean; claim?: Claim; result?: Result};
 type Continuation = {runId: string; sessionId?: string; mode: 'unregistered' | 'active' | 'closed'; items: Item[]};
 type Response = {status: string; claim?: Claim; item?: Item; result?: Result; reason?: string};
+type FinishJournal = {updateId: string; commandKey: string; response: Response};
 type Input = {engineVersion: 'v2'; workflowId: string; repository: string; issue?: number; baseBranch: string;
   gateManifest: Manifest; target?: Candidate; sessionId?: string; coordinationOnly?: boolean};
 type GateContext = {instanceId: string; stage: string; round: number; target: Candidate; manifestDigest: string;
@@ -42,8 +43,9 @@ type Activities = {
   ensureGateIntent(context: GateContext): Promise<Outcome>;
   dispatchGateOnce(context: GateContext, operationKey: string): Promise<Outcome>;
   reconcileGateByOriginalKey(context: GateContext, operationKey: string): Promise<Outcome>;
-  publishTransitionEvent(event: ReturnType<typeof transitionEvent>, journal?: {updateId: string; commandKey: string; response: Response}): Promise<{sequence: number}>;
+  publishTransitionEvent(event: ReturnType<typeof transitionEvent>, journal?: FinishJournal): Promise<{sequence: number}>;
   sealContinuationFinishes(sessionId: string, items: Item[]): Promise<{command: Command; evidence: Omit<Result, 'outcome'>; updateId: string}[]>;
+  acknowledgeContinuationFinish(journal: FinishJournal): Promise<void>;
   readContinuationResult(sessionId: string, claim: Claim, sequence: number): Promise<Omit<Result, 'outcome'> | null>;
 };
 
@@ -103,8 +105,7 @@ export async function deliveryCoreV2(input: Input) {
     return next;
   }
 
-  async function persist(kind: string, patch: Partial<State>, nextContinuation = continuation,
-    journal?: {updateId: string; commandKey: string; response: Response}) {
+  async function persist(kind: string, patch: Partial<State>, nextContinuation = continuation, journal?: FinishJournal) {
     const sequence = state.publishedSequence + 1;
     const next = {...state, ...patch, publishedSequence: sequence};
     const receipt = await durable.publishTransitionEvent(transitionEvent(input.workflowId, runId, sequence, kind,
@@ -414,8 +415,13 @@ export async function deliveryCoreV2(input: Input) {
           if (replay.response) continue;
           const response = finishContinuation(continuation, command, evidence);
           if (response.status !== 'settled') continue;
-          await persist('continuation.finished', {}, {...continuation, items: continuation.items.map(item =>
-            item.id === command.id ? {...item, result: response.result} : item)}, {updateId, commandKey: command.commandKey, response});
+          const journal = {updateId, commandKey: command.commandKey, response};
+          if (continuation.items.find(item => item.id === command.id)?.result) {
+            await durable.acknowledgeContinuationFinish(journal);
+          } else {
+            await persist('continuation.finished', {}, {...continuation, items: continuation.items.map(item =>
+              item.id === command.id ? {...item, result: response.result} : item)}, journal);
+          }
           const record = {binding: replay.binding, response};
           byUpdateId.set(updateId, record);
           byOperation.set(replay.key, record);

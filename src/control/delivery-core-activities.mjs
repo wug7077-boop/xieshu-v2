@@ -60,6 +60,10 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
     return {sequence, eventId: event.eventId, at: event.at, operationKey: event.operationKey, sessionId};
   }
 
+  function acknowledgeFinish(store, {updateId, commandKey, response}) {
+    store.finishContinuationCommand({threadId, runId, action: 'finish', operationKey: commandKey}, updateId, 'applied', response);
+  }
+
   return {
     validateGateStage,
     async evaluateGate(context) {
@@ -102,8 +106,7 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
           if (!journal) return store.appendTransitionEvent(envelope);
           return store.transaction(() => {
             const receipt = store.appendTransitionEvent(envelope);
-            store.finishContinuationCommand({threadId, runId, action: 'finish', operationKey: journal.commandKey},
-              journal.updateId, 'applied', journal.response);
+            acknowledgeFinish(store, journal);
             return receipt;
           });
         });
@@ -111,6 +114,10 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
         if (error.status === 409) throw ApplicationFailure.nonRetryable(error.message, 'DeliveryTransitionConflict');
         throw error;
       }
+    },
+    acknowledgeContinuationFinish(journal) {
+      checkRun();
+      withStore(store => acknowledgeFinish(store, journal));
     },
     readContinuationResult(sessionId, claim, sequence) {
       checkRun();

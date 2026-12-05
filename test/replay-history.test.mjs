@@ -348,8 +348,8 @@ test('replays durable v2 transitions followed by claim and finish on the origina
     assert.ok(!events.some(event =>
       event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
     const [pending] = activityResults(events, 'sealContinuationFinishes');
-    assert.equal(pending.length, 1);
-    const [finish] = pending;
+    assert.equal(pending.length, 2);
+    const [finish, equivalent] = pending;
     const journaled = events.flatMap(event => {
       const activity = event.activityTaskScheduledEventAttributes;
       return activity?.activityType.name === 'publishTransitionEvent' && activity.input.payloads.length === 2
@@ -360,5 +360,14 @@ test('replays durable v2 transitions followed by claim and finish on the origina
     assert.equal(transition.kind, 'continuation.finished');
     assert.equal(journal.updateId, finish.updateId);
     assert.deepEqual(workflowResult(events.at(-1)).continuation.items[0].result, journal.response.result);
+    const acknowledgements = events.flatMap(event => {
+      const activity = event.activityTaskScheduledEventAttributes;
+      return activity?.activityType.name === 'acknowledgeContinuationFinish' ? [decodePayload(activity.input.payloads[0])] : [];
+    });
+    assert.equal(acknowledgements.length, 1);
+    const [acknowledged] = acknowledgements;
+    assert.equal(acknowledged.updateId, equivalent.updateId);
+    assert.equal(acknowledged.commandKey, equivalent.command.commandKey);
+    assert.deepEqual(acknowledged.response, journal.response);
   });
 });

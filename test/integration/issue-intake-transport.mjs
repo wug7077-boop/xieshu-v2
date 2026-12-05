@@ -84,7 +84,21 @@ function workerResponse() {
     const agent = assignment && {orcaSessionId: assignment.sessionId, agent: assignment.agent, kind: 'chat', worktreeId: tree.id};
     switch (verb + ' ' + args[0]) {
       case 'worktree show': orca({worktree: {...tree, head: git(tree.path, 'rev-parse', 'HEAD')}}); return true;
-      case 'agent list': orca({agents: agent ? [agent] : []}); return true;
+      case 'agent list': {
+        const marker = path.join(root, 'review-plugin-disabled');
+        if (worker.role === 'review' && !agent && process.env.XIESHU_REVIEW_RECOVERY_TRIAL === 'plugin-toggle' && !existsSync(marker)) {
+          const registry = new DatabaseSync(process.env.XIESHU_PROJECT_STATE, {timeout: 5000});
+          try {
+            const result = registry.prepare(`UPDATE flow_plugins SET data=json_set(data,'$.enabled',json('false'))
+              WHERE id='issue-review' AND scope=?`).run('repository:' + repository);
+            if (result.changes !== 1) throw Error('Expected the enabled review plugin for this repository');
+          } finally { registry.close(); }
+          writeFileSync(marker, '');
+          record({action: 'review-plugin-disabled-before-launch'});
+        }
+        orca({agents: agent ? [agent] : []});
+        return true;
+      }
       case 'agent show': orca({...agent, places: [agent]}); return true;
       case 'agent read':
         orca({...agent, entries: [{kind: 'message', role: 'user', text: 'Fixture dispatch\n=== TASK ===\n' + assignment.brief}]});

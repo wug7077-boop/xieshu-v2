@@ -3,12 +3,20 @@ import { communicationError } from '../domain/communication.mjs';
 import { finishContinuation } from '../domain/delivery-core.mjs';
 import { digest } from './communication-access.mjs';
 
-/** A confirmed closed Run's complete history proves whether Temporal accepted this ID. */
+/** A closed Run can only return a receipt for an Update that completed in its history. */
 export async function readClosedContinuationUpdate(handle, updateId) {
-  const history = await handle.fetchHistory();
-  const accepted = history.events.some(event =>
-    event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === updateId);
-  if (!accepted) return null;
+  const {events} = await handle.fetchHistory();
+  const last = events.at(-1);
+  if (!(last?.workflowExecutionCompletedEventAttributes || last?.workflowExecutionFailedEventAttributes ||
+        last?.workflowExecutionCanceledEventAttributes || last?.workflowExecutionTerminatedEventAttributes ||
+        last?.workflowExecutionTimedOutEventAttributes || last?.workflowExecutionContinuedAsNewEventAttributes)) {
+    throw new Error('未能确认原 Run 的完整终态历史');
+  }
+  const acceptedId = events.find(event =>
+    event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === updateId)?.eventId?.toString();
+  const completed = events.some(({workflowExecutionUpdateCompletedEventAttributes: receipt}) => receipt &&
+    (receipt.meta?.updateId === updateId || (acceptedId && receipt.acceptedEventId?.toString() === acceptedId)));
+  if (!completed) return null;
   return handle.getUpdateHandle(updateId).result();
 }
 
@@ -24,15 +32,15 @@ async function onOriginalRun(reservation, action, command, updateId, store) {
         throw communicationError(409, 'continuation-owner-changed', '原 v2 工单 Run 无法确认');
       }
       if (info.status.name !== 'RUNNING') {
+        if (action !== 'read') {
+          const prior = await connection.withDeadline(Date.now() + 1500, () => readClosedContinuationUpdate(handle, updateId));
+          if (prior) return prior;
+        }
         const terminal = info.status.name === 'COMPLETED'
           ? (await handle.result({followRuns: false})).continuation
           : {...store.latestTransitionEvent(reservation.workflowId.slice(0, -'-intake'.length), reservation.runId)?.payload.continuation,
             mode: 'closed', executionStatus: info.status.name};
         if (action === 'read') return terminal;
-        // An Update already accepted by Temporal retains its original response.
-        const prior = await connection.withDeadline(Date.now() + 1500,
-          () => readClosedContinuationUpdate(handle, updateId));
-        if (prior) return prior;
         if (action === 'finish' && terminal?.items) {
           const response = finishContinuation(terminal, command, undefined);
           if (response.status !== 'read-result') return response;

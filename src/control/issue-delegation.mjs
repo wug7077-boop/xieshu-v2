@@ -225,12 +225,6 @@ async function fulfillDelegation(ctx, record) {
     }
     async function launch() {
       try {
-        authorize();
-        if (!ctx.beforeReviewLaunch) {
-          const head = await run('git', ['rev-parse', '--verify', 'HEAD'], bound.path);
-          check(head.trim() === record.scope.baseSha, '派工前委托工作树的 HEAD 已改变');
-          authorize();
-        }
         const receipt = await startOrcaWorker(intent, run);
         save({receipt});
       } catch (error) {
@@ -242,11 +236,12 @@ async function fulfillDelegation(ctx, record) {
 
     const owner = {workflowId: record.threadId, sliceId: review ? REVIEW_WORKSPACE_ROLE : 'issue-delegation',
       operationId: record.operationId, binding};
-    const beforeLaunch = ctx.beforeReviewLaunch && (async () => {
+    const beforeLaunch = async () => {
       const head = await run('git', ['rev-parse', '--verify', 'HEAD'], bound.path);
       check(head.trim() === record.scope.baseSha, '派工前委托工作树的 HEAD 已改变');
-      await ctx.beforeReviewLaunch();
-    });
+      if (ctx.beforeReviewLaunch) await ctx.beforeReviewLaunch();
+      authorize();
+    };
     const writer = ctx.readbackOnly ? await readWorkspaceLaunch(target, owner, intent.brief, observe)
       : await startWorkspaceWriter(target, owner, intent.brief, run, {launch, reconcile: observe, beforeLaunch});
     if (writer.status === 'unsent') return writer;

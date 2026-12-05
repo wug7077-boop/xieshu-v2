@@ -196,7 +196,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         throw error;
       }
       return withStore(store => isIssueReviewEnabled(store, target.repository) ? {verdict: 'pass'} :
-        {verdict: 'block-for-human', reason: 'review-disabled'}, {readOnly: true});
+        {verdict: 'wait', reason: 'review-disabled'}, {readOnly: true});
     },
     'candidate-review': context => reviewFeedback(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId),
     'merge-review': context => reviewFeedback(context, context.review?.operationId),
@@ -234,7 +234,8 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         if (result.status === 'assigned') return applied({operationId: result.operationId});
         if (result.status === 'read-unavailable') return rejected('read-unavailable', result.reason ?? 'review-read-unavailable');
         if (result.status === 'block-for-human') return rejected(result.status, result.reason);
-        if (['review-disabled', 'candidate-changed'].includes(result.status)) return rejected('block-for-human', result.status);
+        if (result.status === 'review-disabled') return rejected('read-unavailable', result.status);
+        if (result.status === 'candidate-changed') return rejected('block-for-human', result.status);
         return pending();
       },
       async reconcile(key, context) {

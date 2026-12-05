@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
+import { readWorktreeWriter } from '../../src/agents/writer-claims.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { admitProjectTask } from '../../src/control/project-admission.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -452,6 +453,19 @@ DatabaseSync.prototype.exec = function(sql) {
       assert.equal((await trace()).filter(row => row.action === 'review-start').length, 0);
       assert.equal(store.get(repository).state, 'paused');
       store.put({...store.get(repository), state: 'active'});
+    }
+    if (recoveryTrial === 'plugin-toggle') {
+      await until('review dispatch backs off while the plugin is disabled', async () => {
+        const state = await handle.query('state');
+        return state.verdict === 'wait' && state.reason === 'review-disabled';
+      });
+      assert.ok((await trace()).some(row => row.action === 'review-plugin-disabled-before-launch'));
+      assert.ok(!(await trace()).some(row => row.action === 'review-start'));
+      const [delegation] = store.issueDelegations(threadId);
+      const {operation} = await readWorktreeWriter(delegation.target.path, {repository, workspaceIdentity: delegation.target.identity});
+      assert.equal(operation.operationId, delegation.operationId);
+      assert.equal(operation.launchState, 'reserved');
+      await setFlowPluginEnabled('issue-review', true, {repository, filename: registry});
     }
     const review = await until('original v2 review assignment', () => store.issueDelegations(threadId)
       .find(record => record.assignee && record.deliveryGateKey));

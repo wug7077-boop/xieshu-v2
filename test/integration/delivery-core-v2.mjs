@@ -20,6 +20,7 @@ import { communicationService } from '../../src/control/communication.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
 import { consumeDeliveryTransitions, DELIVERY_TRANSITION_CONSUMER } from '../../src/control/delivery-transition-consumer.mjs';
 import { readClosedContinuationUpdate, recoverDeliveryContinuationCommands } from '../../src/control/delivery-continuation-client.mjs';
+import { observeDeliveryTermination } from '../../src/control/delivery-terminal.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -381,14 +382,22 @@ try {
       await assert.rejects(offline(thread, 'claim', {id: item.id}, actor), {status: 503});
       const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Ready before 4330 outage'}, actor);
       const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
+      const equivalent = {...finish, commandKey: 'same-result-sent-again'};
       await assert.rejects(offline(thread, 'result', finish, actor), {status: 503});
-      const finishKey = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
-      assert.equal(store.continuationCommand(finishKey).status, 'pending');
+      await assert.rejects(offline(thread, 'result', equivalent, actor), {status: 503});
+      const finishKeys = [claim.operationKey, equivalent.commandKey].map(operationKey => ({threadId, runId, action: 'finish', operationKey}));
+      const pending = finishKeys.map(key => store.continuationCommand(key));
+      assert.deepEqual(pending.map(row => row.status), ['pending', 'pending']);
+      assert.notEqual(pending[0].updateId, pending[1].updateId);
       closeWithPending = true;
       await handle.signal('recheckIssueWorktree');
       const ended = await handle.result();
-      assert.equal(ended.continuation.items[0].result.eventId, result.eventId);
-      assert.equal(store.continuationCommand(finishKey).status, 'applied');
+      const settlement = ended.continuation.items[0].result;
+      assert.equal(settlement.eventId, result.eventId);
+      const applied = finishKeys.map(key => store.continuationCommand(key));
+      assert.deepEqual(applied.map(row => row.status), ['applied', 'applied']);
+      assert.deepEqual(applied.map(row => row.result), [settlement, settlement].map(result => ({status: 'settled', result})));
+      assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'continuation.finished').length, 1);
 
       const claimKey = {threadId, runId, action: 'claim', operationKey: item.id};
       const transient = issueContinuationClient(store, {
@@ -407,6 +416,45 @@ try {
   assert.ok(!closingOutage.events.some(event =>
     event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
   await saveFixture('outage-continuation', {restart: outage, close: closingOutage});
+
+  const verifyingFinish = Promise.withResolvers();
+  const releaseEvidence = Promise.withResolvers();
+  await run(25, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},
+    async ({handle, threadId, runId, workflowId, service}) => {
+      const item = await until('claim before terminating Run', async () => (await handle.query('continuationState')).items[0]);
+      const thread = store.communicationThread(threadId);
+      const actor = {role: 'agent', session: thread.sessionId};
+      const continuation = issueContinuationClient(store);
+      const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
+      const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Result before termination'}, actor);
+      const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
+      const firstAttempt = continuation(thread, 'result', finish, actor).catch(error => error);
+      try {
+        await verifyingFinish.promise;
+        await handle.terminate('Interrupt the accepted finish before its Activity completes');
+        const {status} = await handle.describe();
+        assert.equal(status.name, 'TERMINATED');
+        observeDeliveryTermination(filename, {workflowId, runId, threadId, repository}, status.name);
+        assert.equal((await firstAttempt).status, 503);
+
+        const key = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
+        const row = store.continuationCommand(key);
+        assert.equal(row.status, 'pending');
+        const {events} = await handle.fetchHistory();
+        assert.ok(events.some(event => event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === row.updateId));
+        assert.ok(!events.some(event => event.workflowExecutionUpdateCompletedEventAttributes?.meta?.updateId === row.updateId));
+        const terminal = await continuation(thread, 'result', finish, actor);
+        assert.deepEqual(terminal, {status: 'blocked', reason: 'continuation-abandoned'});
+        assert.equal(store.continuationCommand(key).status, 'rejected');
+        assert.deepEqual(await continuation(thread, 'result', finish, actor), terminal);
+      } finally { releaseEvidence.resolve(); }
+    }, activities => ({
+      async readContinuationResult(...args) {
+        verifyingFinish.resolve();
+        await releaseEvidence.promise;
+        return activities.readContinuationResult(...args);
+      },
+    }), 'TERMINATED');
 
   const early = gate('early-read');
   const expiring = gate('short-lived-rejection');
