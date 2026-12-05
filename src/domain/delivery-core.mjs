@@ -148,6 +148,10 @@ export function transitionEvent(stream, epoch, sequence, kind, payload) {
   return {stream, epoch, sequence, kind, payload};
 }
 
+export function deliveryWorkItemId(revision, stage, gateId, condition, next) {
+  return 'delivery:' + digest([revision, stage, gateId, condition, next]);
+}
+
 function blocked(reason) {
   return {status: 'blocked', reason};
 }

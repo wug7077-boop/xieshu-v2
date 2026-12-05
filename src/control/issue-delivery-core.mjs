@@ -105,20 +105,25 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     return commit.sha;
   }
   async function assertMayWrite(context) {
-    const allowed = withStore(store => {
+    const authorization = () => withStore(store => {
       const row = store.operation(project.repository, workflowId);
       const registered = store.get(project.repository);
-      return registered?.state === 'active' && row?.onboardPlan === registered.onboardPlan &&
-        row?.engineVersion === 'v2' && row.runId === runId && row.state === 'reserved';
+      if (!registered || row?.onboardPlan !== registered.onboardPlan ||
+          row?.engineVersion !== 'v2' || row.runId !== runId || row.state !== 'reserved') {
+        return rejected('block-for-human', 'delivery-authorization-unavailable');
+      }
+      if (registered.state === 'paused') return rejected('read-unavailable', 'delivery-project-paused');
+      return registered.state === 'active' ? null : rejected('block-for-human', 'delivery-authorization-unavailable');
     }, {readOnly: true});
-    if (!allowed) return rejected('block-for-human', 'delivery-authorization-unavailable');
+    const held = authorization();
+    if (held) return held;
     if (await currentBase() !== context.target.baseSha) return rejected('block-for-human', 'delivery-base-changed');
     const tree = taskPath(context.task);
     await bindDeliveryWriter(tree, context.task.input, context.task.receipt);
     if ((await command('git', ['rev-parse', 'HEAD'], tree)).trim() !== context.target.sha) {
       return rejected('block-for-human', 'delivery-head-changed');
     }
-    return null;
+    return authorization();
   }
   function githubFor(context) {
     const {task, target} = context;
@@ -217,14 +222,24 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     'review-dispatch': {
       async dispatch(key, context) {
         const result = await withAsyncStore(store => advanceDeliveryCandidateReview(store, registration(context.task),
-          {sha: context.target.sha, reportId: context.target.reportId, diffBaseSha: context.target.baseSha}, {operationKey: key}));
+          {sha: context.target.sha, reportId: context.target.reportId, diffBaseSha: context.target.baseSha},
+          {operationKey: key, async beforeReviewLaunch() {
+            let hold;
+            try { hold = await assertMayWrite(context); }
+            catch (error) { hold = rejected('read-unavailable', error.message); }
+            if (hold) throw Object.assign(new Error(hold.error.reason), {
+              reviewGateRefusal: {status: hold.error.verdict, reason: hold.error.reason},
+            });
+          }}));
         if (result.status === 'assigned') return applied({operationId: result.operationId});
         if (result.status === 'read-unavailable') return rejected('read-unavailable', result.reason ?? 'review-read-unavailable');
+        if (result.status === 'block-for-human') return rejected(result.status, result.reason);
         if (['review-disabled', 'candidate-changed'].includes(result.status)) return rejected('block-for-human', result.status);
         return pending();
       },
       async reconcile(key, context) {
         const receipt = await withAsyncStore(store => reconcileDeliveryCandidateReview(store, registration(context.task), key));
+        if (receipt?.status === 'unsent') return {status: 'unsent', reason: 'review-substage-unsent'};
         return receipt ? applied(receipt) : pending();
       },
     },

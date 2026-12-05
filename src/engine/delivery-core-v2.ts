@@ -3,7 +3,7 @@ import {
   currentUpdateInfo, defineQuery, defineSignal, defineUpdate, isCancellation, proxyActivities, setHandler, sleep, workflowInfo,
 } from '@temporalio/workflow';
 import {
-  claimContinuation, continuationReplay, evaluateGateAdmission, evaluateSeparatedGateStage, finishContinuation,
+  claimContinuation, continuationReplay, deliveryWorkItemId, evaluateGateAdmission, evaluateSeparatedGateStage, finishContinuation,
   gateFailureVerdict, isGateEvidenceValid, normalizeGateOutcome, sameGateTarget, transitionEvent, validGateTarget,
 } from '../domain/delivery-core.mjs';
 
@@ -42,7 +42,8 @@ type Activities = {
   ensureGateIntent(context: GateContext): Promise<Outcome>;
   dispatchGateOnce(context: GateContext, operationKey: string): Promise<Outcome>;
   reconcileGateByOriginalKey(context: GateContext, operationKey: string): Promise<Outcome>;
-  publishTransitionEvent(event: ReturnType<typeof transitionEvent>): Promise<{sequence: number}>;
+  publishTransitionEvent(event: ReturnType<typeof transitionEvent>, journal?: {updateId: string; commandKey: string; response: Response}): Promise<{sequence: number}>;
+  sealContinuationFinishes(sessionId: string, items: Item[]): Promise<{command: Command; evidence: Omit<Result, 'outcome'>; updateId: string}[]>;
   readContinuationResult(sessionId: string, claim: Claim, sequence: number): Promise<Omit<Result, 'outcome'> | null>;
 };
 
@@ -102,24 +103,26 @@ export async function deliveryCoreV2(input: Input) {
     return next;
   }
 
-  async function persist(kind: string, patch: Partial<State>, nextContinuation = continuation) {
+  async function persist(kind: string, patch: Partial<State>, nextContinuation = continuation,
+    journal?: {updateId: string; commandKey: string; response: Response}) {
     const sequence = state.publishedSequence + 1;
     const next = {...state, ...patch, publishedSequence: sequence};
     const receipt = await durable.publishTransitionEvent(transitionEvent(input.workflowId, runId, sequence, kind,
       {state: next, continuation: nextContinuation,
-        ...(sequence === 1 && {manifestDigest: manifest.manifestDigest})}));
+        ...(sequence === 1 && {manifestDigest: manifest.manifestDigest})}), ...(journal ? [journal] : []));
     if (receipt.sequence !== sequence) throw ApplicationFailure.nonRetryable('跃迁回执序号不同', 'DeliveryTransitionReceiptMismatch');
     state = next;
     continuation = nextContinuation;
   }
 
-  function transition(kind: string, patch: Partial<State>, work?: Item | null) {
-    return exclusive(() => {
-
+  function transition(kind: string, patch: Partial<State>, work?: Item | null, stillCurrent?: () => boolean) {
+    return exclusive(async () => {
+      if (stillCurrent && !stillCurrent()) return false;
       let items = continuation.items.filter(item => item.claim || item.result || item.id === work?.id)
         .map(item => ({...item, ready: item.id === work?.id}));
       if (work && continuation.mode === 'active' && !items.some(item => item.id === work.id)) items = [...items, work];
-      return persist(kind, patch, {...continuation, items});
+      await persist(kind, patch, {...continuation, items});
+      return true;
     });
   }
 
@@ -257,20 +260,20 @@ export async function deliveryCoreV2(input: Input) {
     });
   }
 
-  function itemFor(stage: string, gateId: string, round: number, next: string): Item {
-    const id = 'delivery:' + round + ':' + stage + ':' + gateId;
+  function itemFor(stage: string, gateId: string, round: number, condition: string, next: string): Item {
+    const id = deliveryWorkItemId(round, stage, gateId, condition, next);
     return {id, revision: round, next, ready: true};
   }
 
-  function gateChanged(context: GateContext, outcome: Outcome) {
+  function gateChanged(context: GateContext, outcome: Outcome, stillCurrent?: () => boolean) {
     if (state.stage === context.stage && state.gateId === context.gate.id && state.verdict === outcome.verdict &&
-        state.reason === outcome.reason && sameCandidate(state.target, context.target)) return Promise.resolve();
+        state.reason === outcome.reason && sameCandidate(state.target, context.target)) return Promise.resolve(stillCurrent?.() ?? true);
     const work = outcome.verdict === 'block-for-human' || outcome.verdict === 'reject-to-author'
-      ? itemFor(context.stage, context.gate.id, context.round, outcome.reason ?? outcome.verdict) : undefined;
+      ? itemFor(context.stage, context.gate.id, context.round, outcome.verdict, outcome.reason ?? outcome.verdict) : undefined;
     const phase = ['candidate-review', 'merge-review'].includes(context.gate.id) ? 'awaiting-review'
       : context.gate.id === 'publication-readback' ? 'confirming-created-pr' : stagePhase[context.stage] ?? 'evaluating-gates';
     return transition('gate.evaluated', {phase, target: context.target,
-      stage: context.stage, gateId: context.gate.id, verdict: outcome.verdict, reason: outcome.reason}, work);
+      stage: context.stage, gateId: context.gate.id, verdict: outcome.verdict, reason: outcome.reason}, work, stillCurrent);
   }
 
   async function executeEffect(context: GateContext, version: number, passedReads: Outcome[]) {
@@ -327,7 +330,7 @@ export async function deliveryCoreV2(input: Input) {
       previousPublication: published, ...extras};
     const gates = manifest.entries.filter(gate => gate.timing === stage);
     const effects = new Map<string, Outcome>();
-    let watched: {id: string; outcome: Outcome} | undefined;
+    let watched: {id: string; outcome: Outcome; recheck: number} | undefined;
     while (revision === version) {
       const checked = rechecks;
       try {
@@ -336,7 +339,7 @@ export async function deliveryCoreV2(input: Input) {
       } catch {
         await transition('stage.unavailable', {phase: stagePhase[stage] ?? 'evaluating-gates', stage,
           verdict: 'block-for-human', reason: 'gate-stage-admission-failed'},
-          itemFor(stage, 'admission', round, '核对固定门禁实现'));
+          itemFor(stage, 'admission', round, 'block-for-human', '核对固定门禁实现'));
         await condition(() => version !== revision || checked !== rechecks);
         continue;
       }
@@ -350,8 +353,12 @@ export async function deliveryCoreV2(input: Input) {
           break;
         }
         const context = {...common, gate, stageOutcomes: {...outcomes}};
-        const observed = watched?.id === gate.id ? watched.outcome : undefined;
-        if (observed) watched = undefined;
+        const cached = watched?.id === gate.id ? watched : undefined;
+        if (cached) watched = undefined;
+        const stillCurrent = cached && (() => revision === version && cached.recheck === rechecks &&
+          ((!cached.outcome.evidenceId && ['read-unavailable', 'reconcile-required'].includes(cached.outcome.verdict)) ||
+            isGateEvidenceValid(cached.outcome, target, Date.now())));
+        const observed = stillCurrent?.() ? cached!.outcome : undefined;
         const outcome = gate.kind === 'readonly'
           ? observed ?? await readGate(context) : effects.get(gate.id) ?? await executeEffect(context, version, passedReads);
         if (!outcome) { retry = true; break; }
@@ -359,14 +366,17 @@ export async function deliveryCoreV2(input: Input) {
         if (gate.kind === 'side-effect' && outcome.verdict === 'pass') effects.set(gate.id, outcome);
         if (revision !== version) return {staleEffects: effects};
         if (outcome.verdict !== 'pass') {
-          await gateChanged(context, outcome);
+          if (!await gateChanged(context, outcome, observed ? stillCurrent : undefined)) {
+            retry = true;
+            break;
+          }
           if (outcome.verdict === 'reject-to-author') return {outcome, outcomes};
           if (version !== revision) return;
           if (gate.kind === 'readonly' && (outcome.verdict === 'wait' || outcome.verdict === 'read-unavailable')) {
             const next = await readGate(context, outcome);
             if (revision === version && checked === rechecks && next && next.verdict !== 'pass') {
               // Apply a watch verdict on the next ordered pass. Fresh reads still fence every write.
-              if (next.verdict !== outcome.verdict || next.reason !== outcome.reason) watched = {id: gate.id, outcome: next};
+              if (next.verdict !== outcome.verdict || next.reason !== outcome.reason) watched = {id: gate.id, outcome: next, recheck: checked};
               else if (next.verdict === 'read-unavailable') await condition(() => version !== revision || checked !== rechecks, '5 seconds');
             }
           } else if (gate.kind === 'side-effect' && outcome.verdict === 'read-unavailable') {
@@ -392,11 +402,27 @@ export async function deliveryCoreV2(input: Input) {
   async function close(phase: string, patch: Partial<State> = {}, grace = true) {
     await exclusive(() => persist('delivery.' + phase, {...patch, phase, verdict: phase === 'merged' || phase === 'closed' ? 'pass' : undefined},
       {...continuation, mode: 'closed', items: continuation.items.filter(item => item.claim || item.result)
-        .map(item => ({...item, ready: false, ...(!grace && !item.result && {disposition: 'continuation-abandoned'})}))}));
-    if (grace && unsettled()) {
-      await condition(() => !unsettled(), '30 seconds');
-      if (unsettled()) await exclusive(() => persist('continuation.closed', {}, {...continuation,
-        items: continuation.items.map(item => item.result ? item : {...item, disposition: 'continuation-abandoned'})}));
+        .map(item => ({...item, ready: false}))}));
+    if (unsettled()) {
+      if (grace) await condition(() => !unsettled(), '30 seconds');
+      if (unsettled()) await exclusive(async () => {
+        if (!unsettled()) return;
+        const openItems = continuation.items.filter(item => item.claim && !item.result && !item.disposition);
+        const pending = await durable.sealContinuationFinishes(continuation.sessionId!, openItems);
+        for (const {command, evidence, updateId} of pending) {
+          const replay = continuationReplay(byUpdateId, byOperation, 'finish', command, updateId);
+          if (replay.response) continue;
+          const response = finishContinuation(continuation, command, evidence);
+          if (response.status !== 'settled') continue;
+          await persist('continuation.finished', {}, {...continuation, items: continuation.items.map(item =>
+            item.id === command.id ? {...item, result: response.result} : item)}, {updateId, commandKey: command.commandKey, response});
+          const record = {binding: replay.binding, response};
+          byUpdateId.set(updateId, record);
+          byOperation.set(replay.key, record);
+        }
+        if (unsettled()) await persist('continuation.closed', {}, {...continuation,
+          items: continuation.items.map(item => item.result ? item : {...item, disposition: 'continuation-abandoned'})});
+      });
     }
     if (grace) await condition(allHandlersFinished);
     return {...state, continuation};
@@ -464,7 +490,7 @@ export async function deliveryCoreV2(input: Input) {
       }
 
       await transition('delivery.awaiting-approval', {phase: 'awaiting-approval', verdict: 'wait'},
-        itemFor('approval', 'decision', version, '请核对固定候选并等待人工合并批准'));
+        itemFor('approval', 'decision', version, 'awaiting-approval', '请核对固定候选并等待人工合并批准'));
       await condition(() => accepted?.revision === version || revision !== version);
       if (revision !== version) continue;
       const merge = await evaluateStage('pre-merge', candidate, version, version,

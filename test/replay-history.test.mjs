@@ -14,7 +14,11 @@ const workflowPath = path.resolve(here, '../src/engine/workflow.ts');
 const replayWorkflowId = 'replay-workflow-001';
 
 async function replayFixture(file, entry, workflowType, verify) {
-  const { events } = JSON.parse(await readFile(path.join(here, 'fixtures', file), 'utf8'));
+  const history = JSON.parse(await readFile(path.join(here, 'fixtures', file), 'utf8'));
+  await replayHistory(history, entry, workflowType, verify);
+}
+
+async function replayHistory({events}, entry, workflowType, verify) {
   const start = events[0].workflowExecutionStartedEventAttributes;
   assert.equal(start.workflowType.name, workflowType);
   assert.ok(start.workflowId, 'fixture must retain the recorded workflow ID');
@@ -323,7 +327,8 @@ test('replays a v2 lost dispatch receipt with original-key readback and no secon
 });
 
 test('replays durable v2 transitions followed by claim and finish on the original Run', async () => {
-  await replayFixture('delivery-core-v2-outage-continuation.json', 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+  const {restart, close} = JSON.parse(await readFile(path.join(here, 'fixtures/delivery-core-v2-outage-continuation.json'), 'utf8'));
+  await replayHistory(restart, 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
     const transitions = events.flatMap(event => {
       const activity = event.activityTaskScheduledEventAttributes;
       return activity?.activityType.name === 'publishTransitionEvent' ? [decodePayload(activity.input.payloads[0])] : [];
@@ -337,5 +342,23 @@ test('replays durable v2 transitions followed by claim and finish on the origina
     assert.equal(updates.filter(update => update.input.name === 'claimContinuation').length, 1);
     assert.equal(updates.filter(update => update.input.name === 'finishContinuation').length, 4);
     assert.ok(result.continuation.items[0].result.eventId);
+  });
+  await replayHistory(close, 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    assert.ok(events.some(event => event.timerFiredEventAttributes));
+    assert.ok(!events.some(event =>
+      event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
+    const [pending] = activityResults(events, 'sealContinuationFinishes');
+    assert.equal(pending.length, 1);
+    const [finish] = pending;
+    const journaled = events.flatMap(event => {
+      const activity = event.activityTaskScheduledEventAttributes;
+      return activity?.activityType.name === 'publishTransitionEvent' && activity.input.payloads.length === 2
+        ? [activity.input.payloads.map(decodePayload)] : [];
+    });
+    assert.equal(journaled.length, 1);
+    const [[transition, journal]] = journaled;
+    assert.equal(transition.kind, 'continuation.finished');
+    assert.equal(journal.updateId, finish.updateId);
+    assert.deepEqual(workflowResult(events.at(-1)).continuation.items[0].result, journal.response.result);
   });
 });

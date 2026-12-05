@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isValidBranch } from '../domain/project.mjs';
 import { command, check, configuredAgent, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
-import { openWriterClaims } from './writer-claims.mjs';
+import { openWriterClaims, readWorktreeWriter } from './writer-claims.mjs';
 
 /** Resolve both sides from the local resource host. Paths and task-state directories are not lock keys. */
 export async function inspectWorkspace(project, identity, run = command) {
@@ -56,7 +56,7 @@ function writerLaunch(target, prompt, run) {
 }
 
 export async function startWorkspaceWriter(target, owner, prompt, run = command, {
-  launch = writerLaunch(target, prompt, run),
+  launch = writerLaunch(target, prompt, run), beforeLaunch,
   reconcile = () => journaledSession(target.tree, target.repo.path, prompt, run),
 } = {}) {
   const claim = {...target.resource, ...owner, scopeDigest: createHash('sha256').update(prompt).digest('hex')};
@@ -75,6 +75,7 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command,
           return store.note(claim, 'start', 'busy', 'existing-session-attached');
         }
       }
+      if (beforeLaunch) await beforeLaunch();
     }
 
     const permit = store.beginLaunch(claim);
@@ -108,6 +109,25 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command,
   } finally {
     store.close();
   }
+}
+
+// Probe the durable launch boundary without acquiring a writer or invoking a native write.
+export async function readWorkspaceLaunch(target, owner, prompt, observe) {
+  const {operation} = await readWorktreeWriter(target.tree.path, target.resource);
+  if (!operation) return {status: 'unsent'};
+  const claim = {...target.resource, ...owner, scopeDigest: createHash('sha256').update(prompt).digest('hex')};
+  if (['operationId', 'workflowId', 'sliceId', 'scopeDigest'].some(key => operation[key] !== claim[key])) {
+    return {status: 'pending'};
+  }
+  if (operation.launchState === 'reserved') return {status: 'unsent'};
+  if (!['attempted', 'confirmed'].includes(operation.launchState)) return {status: 'pending'};
+  const sessionId = await observe();
+  if (operation.launchState === 'confirmed') {
+    return operation.sessionId === sessionId ? {status: 'confirmed', holder: operation} : {status: 'pending'};
+  }
+  const store = await openWriterClaims(target.repo.path);
+  try { return store.confirmLaunch(claim, sessionId); }
+  finally { store.close(); }
 }
 
 export async function releaseWorkspaceWriter(target, owner, run = command) {

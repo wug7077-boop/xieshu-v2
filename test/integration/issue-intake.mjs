@@ -413,7 +413,24 @@ async function checkVersionedDelivery({client, launch, registry, revision, env})
   await setFlowPluginEnabled('issue-review', true, {repository, filename: registry});
   await writeFile(path.join(root, 'issue-body.md'), '## Problem Statement\nUse the versioned delivery core\n## Implementation Decisions\nChange example.mjs only\n## Testing Decisions\n- AC1: publish the verified candidate\n## Solution\nUse the existing adapter');
   await rm(path.join(root, 'hold-response'));
-  const child = launch(17, 'v2-first.log');
+  const recoveryTrial = process.env.XIESHU_REVIEW_RECOVERY_TRIAL;
+  const preload = path.join(root, 'review-reservation-fault.mjs');
+  const busyMarker = path.join(root, 'review-reservation-busy');
+  await writeFile(preload, `import { DatabaseSync } from 'node:sqlite';
+import { existsSync, writeFileSync } from 'node:fs';
+const original = DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec = function(sql) {
+  const marker = ${JSON.stringify(busyMarker)};
+  if (sql === 'BEGIN IMMEDIATE' && new Error().stack.includes('at reserve (') &&
+      new Error().stack.includes('/issue-delegation.mjs:') && !existsSync(marker)) {
+    writeFileSync(marker, 'busy');
+    throw Object.assign(new Error('Injected busy at review reservation BEGIN IMMEDIATE'), {errcode: 5});
+  }
+  return original.call(this, sql);
+};
+`);
+  const child = launch(17, 'v2-first.log', {...env,
+    ...(!recoveryTrial && {NODE_OPTIONS: [env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ')})});
   const store = openProjectStore(registry);
   try {
     const threadId = issueTaskId(repository, 17);
@@ -427,10 +444,31 @@ async function checkVersionedDelivery({client, launch, registry, revision, env})
     const handle = client.workflow.getHandle(workflowId, reservation.runId);
     await until('writer workspace', async () => (await trace()).some(row => row.action === 'tree-and-session-created'));
     await writeFile(path.join(root, 'report-candidate'), '');
+    if (recoveryTrial === 'paused') {
+      await until('recovered substage is blocked while paused', async () => {
+        const state = await handle.query('state');
+        return state.verdict === 'read-unavailable' && state.reason === 'delivery-project-paused';
+      });
+      assert.equal((await trace()).filter(row => row.action === 'review-start').length, 0);
+      assert.equal(store.get(repository).state, 'paused');
+      store.put({...store.get(repository), state: 'active'});
+    }
     const review = await until('original v2 review assignment', () => store.issueDelegations(threadId)
       .find(record => record.assignee && record.deliveryGateKey));
     const {runId, taskId, dispatchId, sessionId} = review.assignee;
     const sha = review.scope.baseSha;
+    const firstTree = (await trace()).find(row => row.action === 'review-tree');
+    if (recoveryTrial === 'stale-head') {
+      assert.notEqual(sha, firstTree.sha);
+      assert.ok(!(await trace()).some(row => row.action === 'review-start' && row.sha === firstTree.sha));
+    }
+    if (!recoveryTrial) {
+      assert.equal(await readFile(busyMarker, 'utf8'), 'busy');
+      assert.ok(store.transitionEvents(threadId, reservation.runId).some(row =>
+        row.payload.state.verdict === 'read-unavailable' && row.payload.state.reason === 'review-reservation-unavailable'));
+      assert.equal(store.gateIntents({instanceId: reservation.runId, stage: 'pre-publish', targetSha: sha})
+        .filter(intent => intent.gateId === 'review-dispatch').length, 1);
+    }
     await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify([{
       id: 'v2-review-mail', sequence: 1, run_id: runId, to_handle: 'run:' + runId,
       from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
@@ -459,9 +497,11 @@ async function checkVersionedDelivery({client, launch, registry, revision, env})
     assert.ok(!activities.includes('watchIssueContinuation'));
     const ledger = await trace();
     assert.equal(ledger.filter(row => row.action === 'create-pr').length, 1);
-    assert.equal(ledger.filter(row => row.action === 'review-tree').length, 1);
+    assert.equal(ledger.filter(row => row.action === 'review-tree').length, recoveryTrial === 'stale-head' ? 2 : 1);
+    assert.equal(ledger.filter(row => row.action === 'review-start').length, 1);
     const report = {status: 'passed', controllerCommit: revision, engineVersion: 'v2', runId: reservation.runId,
-      pr: 37, sha, transitionCount: published.publishedSequence, communicationApi: env.XIESHU_COMMUNICATION_API};
+      pr: 37, sha, reviewRecovery: recoveryTrial || 'reservation-busy', transitionCount: published.publishedSequence,
+      communicationApi: env.XIESHU_COMMUNICATION_API};
     await Promise.all([json('report.json', report), json('delivery-history.json', history), json('transport.json', ledger)]);
     console.log(JSON.stringify(report));
   } finally { store.close(); }

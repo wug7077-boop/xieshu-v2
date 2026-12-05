@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const root = process.env.ISSUE_TRIAL_DIR;
 const acceptanceTrial = process.env.XIESHU_ACCEPTANCE_TRIAL;
@@ -65,6 +66,14 @@ function workerResponse() {
     record({action: role + '-tree', sha: base, parentWorktreeId: tree.parentWorktreeId});
     if (process.env.XIESHU_ISSUE_CORE_V2_TRIAL === '1' && !existsSync(path.join(root, 'review-tree-reply-lost'))) {
       writeFileSync(path.join(root, 'review-tree-reply-lost'), '');
+      if (process.env.XIESHU_REVIEW_RECOVERY_TRIAL === 'stale-head') {
+        git(checkout, 'commit', '--allow-empty', '-m', 'Candidate changed while review reply was lost');
+      }
+      if (process.env.XIESHU_REVIEW_RECOVERY_TRIAL === 'paused') {
+        const registry = new DatabaseSync(process.env.XIESHU_PROJECT_STATE, {timeout: 5000});
+        try { registry.prepare("UPDATE projects SET data=json_set(data,'$.state','paused') WHERE repository=?").run(repository); }
+        finally { registry.close(); }
+      }
       throw Error('Fixture lost the reply after Orca created the review worktree');
     }
     orca({worktree: tree});

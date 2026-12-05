@@ -9,10 +9,12 @@ try {
   for (const [script, name, args, env] of [
     ['issue-intake.mjs', 'legacy-intake', [], {}],
     ['issue-intake.mjs', 'versioned-intake', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1'}],
+    ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}],
+    ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused'}],
     ['slice-pr-delivery.mjs', 'combined-pr', ['combined'], {}],
   ]) {
     const child = spawn(process.execPath, [path.join('test/integration', script), path.join(scratch, name), ...args],
-      {env: {...process.env, XIESHU_DELIVERY_ENGINE: '', XIESHU_ISSUE_CORE_V2_TRIAL: '', ...env}, stdio: 'inherit'});
+      {env: {...process.env, XIESHU_DELIVERY_ENGINE: '', XIESHU_ISSUE_CORE_V2_TRIAL: '', XIESHU_REVIEW_RECOVERY_TRIAL: '', ...env}, stdio: 'inherit'});
     const [code, signal] = await once(child, 'exit');
     if (code !== 0) throw new Error(`Delivery entrypoint ${name} failed: ${signal ?? code}`);
   }

@@ -49,6 +49,17 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
     }
   }
 
+  function continuationEvidence(store, sessionId, claim, sequence) {
+    const thread = store.communicationThread(threadId);
+    const event = store.communicationEvent(threadId, sequence);
+    if (thread?.repository !== repository.toLowerCase() || thread.sessionId !== sessionId || thread.continuation?.intakeRunId !== runId ||
+        event?.sequence !== sequence || event.threadId !== threadId || event.actor?.role !== 'agent' || event.actor.session !== sessionId ||
+        event.operationKey !== claim.operationKey || !['message.recorded', 'draft.submitted'].includes(event.type)) return null;
+    if (claim.answerSequence && ((event.message ?? event.draft)?.replyTo !== claim.answerSequence ||
+        thread.readSequence < claim.answerSequence)) return null;
+    return {sequence, eventId: event.eventId, at: event.at, operationKey: event.operationKey, sessionId};
+  }
+
   return {
     validateGateStage,
     async evaluateGate(context) {
@@ -80,13 +91,22 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
       try { return await reconcileByOriginalKey(store, operationKey, provider, context); }
       finally { store.close(); }
     },
-    publishTransitionEvent(event) {
+    publishTransitionEvent(event, journal) {
       checkRun();
       if (event.stream !== threadId || event.epoch !== runId) {
         throw ApplicationFailure.nonRetryable('跃迁事件与原流或 Run 不符', 'DeliveryTransitionBindingMismatch');
       }
       try {
-        return withStore(store => store.appendTransitionEvent({...event, workflowId, runId, threadId, repository, engineVersion: 'v2'}));
+        return withStore(store => {
+          const envelope = {...event, workflowId, runId, threadId, repository, engineVersion: 'v2'};
+          if (!journal) return store.appendTransitionEvent(envelope);
+          return store.transaction(() => {
+            const receipt = store.appendTransitionEvent(envelope);
+            store.finishContinuationCommand({threadId, runId, action: 'finish', operationKey: journal.commandKey},
+              journal.updateId, 'applied', journal.response);
+            return receipt;
+          });
+        });
       } catch (error) {
         if (error.status === 409) throw ApplicationFailure.nonRetryable(error.message, 'DeliveryTransitionConflict');
         throw error;
@@ -94,16 +114,18 @@ export function deliveryCoreActivities({filename, workflowId, threadId, reposito
     },
     readContinuationResult(sessionId, claim, sequence) {
       checkRun();
-      return withStore(store => {
-        const thread = store.communicationThread(threadId);
-        const event = store.communicationEvent(threadId, sequence);
-        if (thread?.repository !== repository.toLowerCase() || thread.sessionId !== sessionId || thread.continuation?.intakeRunId !== runId ||
-            event?.sequence !== sequence || event.threadId !== threadId || event.actor?.role !== 'agent' || event.actor.session !== sessionId ||
-            event.operationKey !== claim.operationKey || !['message.recorded', 'draft.submitted'].includes(event.type)) return null;
-        if (claim.answerSequence && ((event.message ?? event.draft)?.replyTo !== claim.answerSequence ||
-            thread.readSequence < claim.answerSequence)) return null;
-        return {sequence, eventId: event.eventId, at: event.at, operationKey: event.operationKey, sessionId};
-      });
+      return withStore(store => continuationEvidence(store, sessionId, claim, sequence));
+    },
+    sealContinuationFinishes(sessionId, items) {
+      checkRun();
+      const claims = new Map(items.map(item => [item.id, item.claim]));
+      return withStore(store => store.sealContinuationFinishes(threadId, runId, command => {
+        const claim = claims.get(command.id);
+        if (!claim || command.sessionId !== sessionId || command.operationKey !== claim.operationKey ||
+            !Number.isSafeInteger(command.sequence) || command.sequence < 1 ||
+            !['completed', 'blocked'].includes(command.outcome)) return null;
+        return continuationEvidence(store, sessionId, claim, command.sequence);
+      }));
     },
   };
 }

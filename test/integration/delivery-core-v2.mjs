@@ -19,7 +19,7 @@ import { communicationClient, listenCommunication } from '../../src/control/comm
 import { communicationService } from '../../src/control/communication.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
 import { consumeDeliveryTransitions, DELIVERY_TRANSITION_CONSUMER } from '../../src/control/delivery-transition-consumer.mjs';
-import { recoverDeliveryContinuationCommands } from '../../src/control/delivery-continuation-client.mjs';
+import { readClosedContinuationUpdate, recoverDeliveryContinuationCommands } from '../../src/control/delivery-continuation-client.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -305,7 +305,6 @@ try {
         return activities.publishTransitionEvent(event);
       },
     }));
-  await saveFixture('outage-continuation', outage);
   const newestPin = issueDeliveryManifest.entries.find(pin => pin.id === 'verified-rerun');
   assert.equal(newestPin.implementationVersion, 'v2');
   const oldestPin = {...newestPin, implementationVersion: 'v1',
@@ -366,6 +365,90 @@ try {
       assert.deepEqual(await continuation(thread, 'result', body, actor), late);
       assert.equal(store.continuationCommand({threadId, runId, action: 'finish', operationKey: claim.operationKey}).status, 'rejected');
     });
+  let closeWithPending = false;
+  const closingOutage = await run(22, [check], {[check.id]: {...check, evaluate: c => evidence(c, closeWithPending ? 'pass' : 'block-for-human')}},
+    async ({handle, threadId, runId, service}) => {
+      const item = await until('claim before outage', async () => (await handle.query('continuationState')).items[0]);
+      const thread = store.communicationThread(threadId);
+      const actor = {role: 'agent', session: thread.sessionId};
+      let claim;
+      const offline = issueContinuationClient(store, {
+        async openV2(_reservation, action, command, updateId) {
+          if (action === 'claim') claim = (await handle.executeUpdate('claimContinuation', {updateId, args: [command]})).claim;
+          throw new Error('4330 unavailable after committing the command');
+        },
+      });
+      await assert.rejects(offline(thread, 'claim', {id: item.id}, actor), {status: 503});
+      const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Ready before 4330 outage'}, actor);
+      const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
+      await assert.rejects(offline(thread, 'result', finish, actor), {status: 503});
+      const finishKey = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
+      assert.equal(store.continuationCommand(finishKey).status, 'pending');
+      closeWithPending = true;
+      await handle.signal('recheckIssueWorktree');
+      const ended = await handle.result();
+      assert.equal(ended.continuation.items[0].result.eventId, result.eventId);
+      assert.equal(store.continuationCommand(finishKey).status, 'applied');
+
+      const claimKey = {threadId, runId, action: 'claim', operationKey: item.id};
+      const transient = issueContinuationClient(store, {
+        openV2: (_reservation, _action, _body, updateId) => readClosedContinuationUpdate({
+          fetchHistory: () => handle.fetchHistory(),
+          getUpdateHandle: () => ({result() { throw new Error('transient receipt poll deadline'); }}),
+        }, updateId),
+      });
+      await assert.rejects(transient(thread, 'claim', {id: item.id}, actor), {status: 503});
+      assert.equal(store.continuationCommand(claimKey).status, 'pending');
+      const restored = await issueContinuationClient(store)(thread, 'claim', {id: item.id}, actor);
+      assert.deepEqual(restored.claim, claim);
+      assert.equal(restored.status, 'claimed');
+    });
+  assert.ok(closingOutage.events.some(event => event.timerFiredEventAttributes));
+  assert.ok(!closingOutage.events.some(event =>
+    event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
+  await saveFixture('outage-continuation', {restart: outage, close: closingOutage});
+
+  const early = gate('early-read');
+  const expiring = gate('short-lived-rejection');
+  let deliveredWatch = false;
+  await run(23, [early, expiring], {
+    [early.id]: {...early, async evaluate(c) {
+      if (deliveredWatch) await delay(2600);
+      return evidence(c);
+    }},
+    [expiring.id]: {...expiring, evaluate: c => evidence(c, deliveredWatch ? 'pass' : 'wait'), watch(c) {
+      deliveredWatch = true;
+      return {...evidence(c, 'reject-to-author'), expiresAt: Date.now() + 2000};
+    }},
+  }, async ({handle, threadId, runId}) => {
+    assert.equal((await handle.result()).phase, 'closed');
+    assert.ok(deliveredWatch);
+    assert.ok(!store.transitionEvents(threadId, runId).some(row =>
+      ['reject-to-author', 'read-unavailable'].includes(row.payload.state.verdict)));
+  });
+
+  let changedVerdict = 'block-for-human';
+  await run(24, [check], {[check.id]: {...check, evaluate: c =>
+    ({...evidence(c, changedVerdict), reason: changedVerdict === 'reject-to-author' ? 'Fix the candidate' : 'Check the binding'})}},
+    async ({handle, threadId}) => {
+      const before = await until('blocked item', async () => (await handle.query('continuationState')).items[0]);
+      consumeDeliveryTransitions(store);
+      const [wake] = store.pendingWakeOutbox(threadId);
+      changedVerdict = 'reject-to-author';
+      await handle.signal('recheckIssueWorktree');
+      const after = await until('updated guidance', async () => {
+        const [item] = (await handle.query('continuationState')).items;
+        return item?.next === 'Fix the candidate' && item;
+      });
+      assert.notEqual(after.id, before.id);
+      consumeDeliveryTransitions(store);
+      assert.equal(store.wakeOutbox(threadId, wake.operationKey).status, 'settled');
+      assert.deepEqual(store.pendingWakeOutbox(threadId).map(row => row.itemIds), [[after.id]]);
+      changedVerdict = 'pass';
+      await handle.signal('deliveryTargetChanged', {...target, baseSha: 'd'.repeat(40)});
+      assert.equal((await handle.result()).phase, 'closed');
+    });
+
   console.log('deliveryCoreV2: original Runs passed manifest coexistence, target drift, original-key recovery and offline continuation');
 } finally {
   await connection?.close();

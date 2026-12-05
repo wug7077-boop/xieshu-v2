@@ -11,7 +11,7 @@ export async function delegationParent(project, input, run = command) {
   return parent;
 }
 
-export async function prepareDelegationTree(project, parent, record, claimCreate, run = command, {enableDisplayName = true} = {}) {
+export async function prepareDelegationTree(project, parent, record, claimCreate, run = command, {enableDisplayName = true, readbackOnly = false} = {}) {
   const {repo} = parent;
   const name = record.threadId + '-' + record.operationId;
   const branch = 'xieshu/worker/' + name;
@@ -30,6 +30,7 @@ export async function prepareDelegationTree(project, parent, record, claimCreate
       identity = matches[0].identity.key;
     } else {
       check(!record.treeAttempted, '原工作树创建回执待核对');
+      if (readbackOnly) return null;
       const branches = await run('git', ['branch', '--list', '--format=%(refname)', branch], repo.path);
       check(!branches.trim(), '委托分支已存在，无法确认工作树归属');
       check(claimCreate(), '原工作树创建回执待核对');

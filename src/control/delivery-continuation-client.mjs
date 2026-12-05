@@ -3,6 +3,15 @@ import { communicationError } from '../domain/communication.mjs';
 import { finishContinuation } from '../domain/delivery-core.mjs';
 import { digest } from './communication-access.mjs';
 
+/** A confirmed closed Run's complete history proves whether Temporal accepted this ID. */
+export async function readClosedContinuationUpdate(handle, updateId) {
+  const history = await handle.fetchHistory();
+  const accepted = history.events.some(event =>
+    event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === updateId);
+  if (!accepted) return null;
+  return handle.getUpdateHandle(updateId).result();
+}
+
 async function onOriginalRun(reservation, action, command, updateId, store) {
   const connection = await Connection.connect({address: reservation.address, connectTimeout: '3s'});
   try {
@@ -22,7 +31,7 @@ async function onOriginalRun(reservation, action, command, updateId, store) {
         if (action === 'read') return terminal;
         // An Update already accepted by Temporal retains its original response.
         const prior = await connection.withDeadline(Date.now() + 1500,
-          () => handle.getUpdateHandle(updateId).result()).catch(() => null);
+          () => readClosedContinuationUpdate(handle, updateId));
         if (prior) return prior;
         if (action === 'finish' && terminal?.items) {
           const response = finishContinuation(terminal, command, undefined);

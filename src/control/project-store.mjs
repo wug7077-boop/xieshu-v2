@@ -77,6 +77,8 @@ const registrySchema = `
     CREATE TABLE IF NOT EXISTS continuation_command_payloads(
       update_id TEXT PRIMARY KEY REFERENCES continuation_commands(update_id) ON DELETE CASCADE,
       payload_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS continuation_finish_cutoffs(
+      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(thread_id,run_id));
     CREATE INDEX IF NOT EXISTS continuation_commands_pending ON continuation_commands(status,updated_at);
     CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
@@ -1043,6 +1045,25 @@ function deliveryTransitionStore(db, atomic, hasTable) {
         return {...row, command};
       });
   }
+  function sealContinuationFinishes(threadId, runId, verify) {
+    return atomic(() => {
+      const prior = db.prepare('SELECT snapshot_json FROM continuation_finish_cutoffs WHERE thread_id=? AND run_id=?')
+        .get(threadId, runId);
+      if (prior) return JSON.parse(prior.snapshot_json);
+      const rows = db.prepare(`SELECT c.update_id AS updateId, c.payload_digest AS digest, p.payload_json AS payload
+        FROM continuation_commands c JOIN continuation_command_payloads p USING(update_id)
+        WHERE c.thread_id=? AND c.run_id=? AND c.action='finish' AND c.status='pending' ORDER BY p.rowid`)
+        .all(threadId, runId);
+      const snapshot = rows.flatMap(row => {
+        const command = JSON.parse(row.payload);
+        if (payloadDigest(command) !== row.digest) throw new Error('待结续办命令与原载荷摘要不符');
+        const evidence = verify(command);
+        return evidence ? [{command, evidence, updateId: row.updateId}] : [];
+      });
+      db.prepare('INSERT INTO continuation_finish_cutoffs VALUES(?,?,?)').run(threadId, runId, JSON.stringify(snapshot));
+      return snapshot;
+    });
+  }
   function deferContinuationCommand(updateId) {
     db.prepare("UPDATE continuation_commands SET updated_at=? WHERE update_id=? AND status='pending'")
       .run(new Date().toISOString(), updateId);
@@ -1059,7 +1080,7 @@ function deliveryTransitionStore(db, atomic, hasTable) {
     });
   }
   return {appendTransitionEvent, transitionStreams, transitionEvents, latestTransitionEvent, transitionCursor, putTransitionCursor,
-    continuationCommand, reserveContinuationCommand, finishContinuationCommand, pendingContinuationCommands, deferContinuationCommand};
+    continuationCommand, reserveContinuationCommand, finishContinuationCommand, pendingContinuationCommands, sealContinuationFinishes, deferContinuationCommand};
 }
 
 function commandStore(db, atomic) {

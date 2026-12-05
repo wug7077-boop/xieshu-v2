@@ -89,6 +89,10 @@ export async function reconcileByOriginalKey(store, operationKey, provider, cont
   if (receipt !== null) {
     return gateIntentOutcome(store.transitionGateIntent(operationKey, 'confirmed', {receipt}).intent);
   }
+  if (response?.status === 'unsent') {
+    return gateIntentOutcome(store.transitionGateIntent(operationKey, 'failed',
+      {error: {verdict: 'read-unavailable', reason: response.reason}}).intent);
+  }
   const latest = gateIntentOutcome(store.gateIntent(operationKey));
   return latest.verdict === 'reconcile-required' && ['not-found', 'not-applied'].includes(response?.status)
     ? {...latest, observation: response.status}
