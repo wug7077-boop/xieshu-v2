@@ -288,21 +288,26 @@ async function gitHookItems(project, source, {settings, run, uninstall, blocked,
   if (!source.directory) return [planned(entry('git-hooks', 'repository', 'unknown', source.reason,
     {repair: '在 Orca 核对已登记源仓及 Git origin'}), 'skip', source.reason)];
   let current;
-  try { current = await projectGitHooks('status', project, {run, enabled}); }
+  try { current = await projectGitHooks('status', project, {run, enabled, filename: settings.filename,
+    previewUninstall: uninstall}); }
   catch (error) {
     return [planned(entry('git-hooks', 'repository', 'unknown', error.message,
       {repair: '核对源仓 .git/hooks 与 core.hooksPath 后重试'}), 'skip', error.message)];
   }
   const item = entry('git-hooks', 'repository', current.status, current.reason,
     {path: current.hooksPath, repair: '核对源仓 .git/hooks 与 core.hooksPath 后运行 injection plan / apply'});
-  const safeguard = blocked ?? (current.installation.conflict ? current.reason : null);
+  if (uninstall && current.installation.managed && (current.demanders.length || current.blockers.length)) {
+    const reason = current.blockers.join('；') || '共享 Git Hook 仍有需求者';
+    return [planned({...item, status: 'retained', reason, demanders: current.demanders, blockers: current.blockers}, 'skip', reason)];
+  }
+  const safeguard = blocked ?? (current.installation.conflict && !(uninstall && current.fingerprint) ? current.reason : null);
   // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
   const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' && !recovering ? null : 'install';
   return [change && !safeguard ? planned(item, change, current.reason, async () => {
     const on = withStore(settings.filename, true, store => pluginEnabled(store, project.profile.repository, gitHooksPlugin));
     const latest = await projectGitHooks('status', project, {run, enabled: on});
-    if (latest.installation.conflict) throw new Error(latest.reason);
-    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, recoverStaleLock: recovering});
+    if (latest.installation.conflict && !(uninstall && latest.fingerprint)) throw new Error(latest.reason);
+    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, filename: settings.filename, recoverStaleLock: recovering});
   }) : planned(item, 'skip', safeguard ?? current.reason)];
 }
 
@@ -511,7 +516,7 @@ export async function projectInjection(action, {
             }
             if ((!after?.changed && ['conflict', 'unknown'].includes(after?.status)) ||
                 (after?.change === 'none' && after?.status === 'drifted')) throw new Error(after.reason);
-            results.push({...result, status: 'applied'});
+            results.push(after?.status === 'retained' ? {...result, status: 'retained', demanders: after.demanders, blockers: after.blockers} : {...result, status: 'applied'});
           } catch (error) {
             results.push({...result, status: 'failed', reason: error.message});
             if (uninstall) break;

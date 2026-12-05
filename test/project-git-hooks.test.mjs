@@ -137,7 +137,7 @@ test('项目级安装把自包含钩子与检查器写入源仓公共目录，ho
   for (const checkout of [main, target.path, sibling.path]) {
     assert.equal(ok(git(checkout, 'config', '--get', 'core.hooksPath')), directory);
   }
-  assert.deepEqual(await readdir(path.join(common, 'xieshu-v2')), ['git-hooks']);
+  assert.deepEqual((await readdir(path.join(common, 'xieshu-v2'))).sort(), ['git-hooks', 'git-hooks-fingerprint.json']);
   assert.deepEqual((await readdir(directory)).sort(), ['pre-commit', 'pre-push', 'push-token', 'src']);
   assert.deepEqual(await Promise.all(['pre-commit', 'pre-push'].map(name => mode(path.join(directory, name)))), [0o700, 0o700]);
   const token = path.join(directory, 'push-token');
@@ -572,9 +572,12 @@ test('开关停用或项目暂停时拒绝安装；停用不移除已安装的�
   await toggle(false);
   const kept = await hooks('status');
   assert.deepEqual([kept.status, kept.enabled], ['pass', false]);
-  await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
+  const active = await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
   await stage(target.path, 'bad', 'bad \n');
   assert.match(blocked(target.path, 'commit', '-m', 'still guarded').text, /trailing whitespace/);
+  assert.equal((await projectGitHooks('uninstall', paused, { run })).status, 'retained');
+  const claims = await openWriterClaims(tree.main);
+  try { claims.release(active); } finally { claims.close(); }
   assert.equal((await projectGitHooks('uninstall', paused, { run })).status, 'disabled');
 });
 
@@ -679,4 +682,86 @@ console.log(JSON.stringify(process.argv[2] === 'repo' ? {ok: true, result: {repo
   const unknown = cli('install', 'acme/unknown');
   assert.deepEqual([unknown.status, unknown.stdout, unknown.stderr.trim()], [1, '', '需要已验收的接入项目']);
   await absent(path.join(main, '.git', 'xieshu-v2'));
+});
+
+test('卸载前以安装时 manifest 校验实际字节，保留被用户改写的文件', async t => {
+  const {hooks, main, common} = await fixture(t);
+  const install = await hooks('install');
+  const user = path.join(common, 'hooks', 'post-commit');
+  await mkdir(path.dirname(user), {recursive: true});
+  await writeFile(user, 'original user hook');
+  const managed = path.join(install.hooksPath, 'pre-push');
+  const original = await readFile(managed);
+  await writeFile(managed, 'customized');
+  assert.equal((await hooks('uninstall')).status, 'conflict');
+  assert.equal(await readFile(managed, 'utf8'), 'customized');
+  assert.equal(ok(git(main, 'config', '--get', 'core.hooksPath')), install.hooksPath);
+  await writeFile(managed, original);
+  await hooks('uninstall');
+  await absent(managed);
+  assert.equal(await readFile(user, 'utf8'), 'original user hook');
+});
+
+test('不同登记仓库解析到同一 Git 公共目录时共用钩子，停用后仍等在途实例结束', async t => {
+  const tree = await fixture(t);
+  const alias = 'acme/linked';
+  const filename = path.join(tree.root, 'shared.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put({state: 'active', profile: {repository: alias}});
+  store.put(registration);
+  store.putContainer({projectId, containerId: 'audit', name: 'audit', businessType: 'audit'});
+  const scope = {projectId, containerId: 'audit', instanceId: 'one'};
+  store.putInstance(scope);
+  // Two linked checkouts with distinct worktree-local origins.
+  ok(git(tree.main, 'config', 'extensions.worktreeConfig', 'true'));
+  ok(git(tree.main, 'config', '--local', '--unset-all', 'remote.origin.url'));
+  ok(git(tree.main, 'config', '--worktree', 'remote.origin.url', 'https://github.com/' + repository));
+  ok(git(tree.sibling.path, 'config', '--worktree', 'remote.origin.url', 'https://github.com/' + alias));
+  tree.repos.push({id: 'linked', kind: 'git', path: tree.sibling.path,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + alias}});
+  const hooks = action => tree.hooks(action, {filename});
+  const installed = await hooks('install');
+  const retained = await hooks('uninstall');
+  assert.equal(retained.status, 'retained');
+  assert.deepEqual(retained.demanders, [{repository: alias, containerId: 'audit'}]);
+  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + alias, enabled: false});
+  assert.deepEqual((await hooks('uninstall')).blockers, [alias + ' 仍有在途实例']);
+  store.putInstance({...scope, state: 'closed'});
+  assert.equal((await hooks('uninstall')).status, 'missing');
+  await absent(installed.hooksPath);
+});
+
+test('删除同仓一个活跃容器后继续保留钩子，最后一个停用后才收回', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'containers.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put(registration);
+  for (const id of ['a', 'b']) store.putContainer({projectId, containerId: id, businessType: 'audit', name: id});
+  const hooks = action => tree.hooks(action, {filename});
+  const installed = await hooks('install');
+  store.deleteContainer(projectId, 'a');
+  assert.deepEqual((await hooks('uninstall')).demanders, [{repository, containerId: 'b'}]);
+  assert.equal(ok(git(tree.main, 'config', '--get', 'core.hooksPath')), installed.hooksPath);
+  store.putContainer({projectId, containerId: 'b', state: 'paused'});
+  assert.equal((await hooks('uninstall')).status, 'missing');
+});
+
+test('最后一个需求退出时，新 writer 不能抢入已核对的卸载窗口', async t => {
+  const tree = await fixture(t);
+  await tree.hooks('install');
+  const writers = await openWriterClaims(tree.main);
+  t.after(() => writers.close());
+  const claim = {repository, workspaceIdentity: 'wt2:uninstall', gitDir: tree.target.gitDir,
+    workflowId: task, sliceId: 'delivery', operationId: 'racing', scopeDigest: 'a'.repeat(64)};
+  let observed;
+  const run = async (program, args, cwd) => {
+    if (args.includes('--unset-all')) observed = writers.acquire(claim);
+    return tree.run(program, args, cwd);
+  };
+  const result = await tree.hooks('uninstall', {run});
+  assert.equal(result.status, 'missing');
+  assert.deepEqual([observed.status, observed.reason], ['busy', 'git-hooks-uninstall']);
+  assert.equal(writers.acquire(claim).status, 'acquired');
 });

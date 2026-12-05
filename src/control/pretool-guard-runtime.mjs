@@ -49,7 +49,7 @@ function readBinding({gitDir, commonDir}, timeout) {
       FROM writer_operations WHERE git_dir_key=? AND phase IN ('reserved','attempted','confirmed')`).get(digest(gitDir));
     if (!claim) return null;
     if (!hasTable(db, 'writer_bindings')) return {claim, binding: null};
-    const binding = db.prepare('SELECT role, base_sha AS baseSha FROM writer_bindings WHERE operation_id=?').get(claim.operationId);
+    const binding = db.prepare('SELECT role, base_sha AS baseSha, path_policy AS policy FROM writer_bindings WHERE operation_id=?').get(claim.operationId);
     return {claim, binding};
   });
 }
@@ -109,7 +109,7 @@ export function runPreToolGuardHook({
     const location = gitLocation(payload.cwd || cwd);
     if (!location) return pass();
     const identity = guardIdentity(location, filename, readTimeoutMs);
-    if (identity.reason === 'claims-unreadable' || identity.reason === 'registry-unreadable') {
+    if (['claims-unreadable', 'registry-unreadable', 'invalid-pinned-policy'].includes(identity.reason)) {
       return {action: 'deny', rule: 'guard-state-unavailable',
         reason: `guard-state-unavailable (${identity.reason})：无法核对受管工作树状态，请在状态库可读后重试`};
     }
@@ -130,6 +130,14 @@ function guardIdentity(location, filename, timeout) {
     if (!binding) return skipped('no-active-claim');
     if (!binding.binding) return skipped('missing-binding');
     if (!['delivery', 'slice', 'governance'].includes(binding.binding.role)) return skipped('role-not-covered');
+    try {
+      const {digest: pin, ...policy} = JSON.parse(binding.binding.policy);
+      const {workflowId, sliceId, repository} = binding.claim;
+      if (pin !== digest(JSON.stringify(policy)) || policy.repository.toLowerCase() !== repository ||
+          policy.taskId !== (binding.binding.role === 'slice' ? workflowId + '/' + sliceId : workflowId)) {
+        return skipped('invalid-pinned-policy');
+      }
+    } catch { return skipped('invalid-pinned-policy'); }
   }
   let repository, registry;
   try {

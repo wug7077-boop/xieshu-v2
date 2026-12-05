@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-const SINGLE_PR_KEYS = ['workflow', 'job', 'allowedPaths', 'issueAdmission', 'pathAllowlist', 'issuePolicy'];
+const SINGLE_PR_KEYS = ['workflow', 'job', 'allowedPaths', 'issueAdmission', 'pathAllowlist', 'issuePolicy', 'guardFloor'];
 const PROJECT_KEYS = ['repository', 'baseBranch', 'containers', ...SINGLE_PR_KEYS];
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPOSITORY_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
@@ -93,6 +93,7 @@ function parseSinglePr(value) {
     job: value.job,
     allowedPaths,
     ...(issueAdmission && {issueAdmission}),
+    ...(Object.hasOwn(value, 'guardFloor') && {guardFloor: frozenJson(value.guardFloor)}),
   });
 }
 

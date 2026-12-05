@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { evaluateCommitPaths, matchesPathPolicyBinding, nulPaths } from '../domain/path-policy.mjs';
+import { evaluateCommitPaths, evaluateManagedWrite, nulPaths } from '../domain/path-policy.mjs';
 
 const active = "('reserved','attempted','confirmed')";
 const diff = ['--no-ext-diff', '--no-textconv', '--'];
@@ -28,7 +28,7 @@ try {
       // 未写入任务绑定的版本建立的 claims 库没有绑定表：其中的工作树都不受管。
       const bound = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_bindings'").get();
       if (bound) {
-        claim = db.prepare(`SELECT b.role, b.base_sha AS baseSha, b.path_policy AS pathPolicy
+        claim = db.prepare(`SELECT o.workflow_id AS workflowId, o.slice_id AS sliceId, o.repository, b.role, b.base_sha AS baseSha, b.path_policy AS pathPolicy
           FROM writer_operations o JOIN writer_bindings b ON b.operation_id=o.operation_id
           WHERE o.git_dir_key=? AND o.phase IN ${active}`).get(createHash('sha256').update(realpathSync.native(gitDir)).digest('hex'));
       }
@@ -38,6 +38,12 @@ try {
   }
   // 主检出、澄清树、审查树和没有绑定的 claim 不受管：与未安装钩子时一致。
   if (claim) {
+    const policy = JSON.parse(claim.pathPolicy);
+    const taskId = claim.role === 'slice' ? claim.workflowId + '/' + claim.sliceId : claim.workflowId;
+    if (evaluateManagedWrite({managed: true, policy, repository: policy?.repository, taskId,
+      expectedDigest: policy?.digest}).status !== 'allowed' || policy.repository.toLowerCase() !== claim.repository) {
+      throw new Error('任务绑定的路径策略无效');
+    }
     const hook = process.argv[2];
     if (hook === 'pre-push') {
       const token = path.join(common, 'xieshu-v2', 'git-hooks', 'push-token');
@@ -48,10 +54,6 @@ try {
           '请只提交到本地分支，按简报回报 XIESHU_CANDIDATE；不要用 --no-verify 绕过。');
       }
     } else {
-      const policy = JSON.parse(claim.pathPolicy);
-      if (!matchesPathPolicyBinding(policy, policy.repository, policy.taskId, policy.digest)) {
-        throw new Error('任务绑定的路径策略无效');
-      }
       // 保留 Git 传入的 GIT_INDEX_FILE：部分提交与 commit 核对同一份暂存区。
       const paths = nulPaths(git(['--no-replace-objects', 'diff', '--cached', '--name-only', '-z', '--no-renames',
         '--ignore-submodules=none', ...diff]));

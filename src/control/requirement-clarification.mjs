@@ -27,7 +27,7 @@ async function recordInvestigation(ctx, input) {
     if (topic.closure) throw new Error('主题已经结项，请先在 A 重新打开并保存新一版');
     const result = recordFinding(topic.tree.path, ctx.topic, decision, decision.delivery, input);
     // 写盘后单独提交这一份调查记录；磁盘内容与 HEAD 相同（含幂等重入）时不再提交。
-    commitTopicFile(topic.tree.path, result.path, '记录调查事实 ' + result.path);
+    commitTopicFile(topic.tree.path, ctx.topic, result.path, '记录调查事实 ' + result.path);
     if (!topic.findings.some(entry => entry.path === result.path)) {
       const entry = {path: result.path, decisionId: decision.decisionId, codeBase: decision.binding.codeBase,
         evidenceLocation: input.evidence.location, returnToA: result.returnToA, userDecisions: decision.binding.userDecisions,

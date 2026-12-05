@@ -237,3 +237,16 @@ test('a binding that does not name its role, base SHA and the path policy of thi
   } finally { store.close(); }
   assert.deepEqual(await bindings(source), []);
 });
+
+test('只读验收角色没有 writer claim 或任务绑定', async t => {
+  const {source, sourceGitDir} = await repository(t);
+  const store = await openWriterClaims(source);
+  try {
+    const claim = {...firstTemplate, gitDir: sourceGitDir};
+    for (const role of [{role: 'read-only-acceptance'}, {binding: {role: 'read-only-acceptance'}}]) {
+      assert.throws(() => store.acquire({...claim, ...role}), {status: 422, code: 'guard-floor-violation'});
+    }
+    assert.equal(store.inspect(claim).holder, null);
+    assert.deepEqual(await bindings(source), []);
+  } finally { store.close(); }
+});

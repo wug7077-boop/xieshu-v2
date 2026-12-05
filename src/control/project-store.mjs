@@ -2,14 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { command } from '../agents/native-orca.mjs';
+export { projectStorePath } from '../agents/project-registry.mjs';
+import { mergeGuardFloor } from '../domain/guard-floor.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseProject, singlePrContainerConfig } from '../domain/project.mjs';
 
 import { wakeForEvent } from './wake-outbox.mjs';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
 export const repositoryKey = repository => repository.toLowerCase();
 
 export function ownerIsDead(pid) {
@@ -20,20 +19,6 @@ export function ownerIsDead(pid) {
   } catch (error) {
     // Permission errors and unknown failures do not prove the owner has exited.
     return error.code === 'ESRCH';
-  }
-}
-
-export async function projectStorePath({required = true} = {}) {
-  if (process.env.XIESHU_PROJECT_STATE) {
-    if (!path.isAbsolute(process.env.XIESHU_PROJECT_STATE)) throw new Error('XIESHU_PROJECT_STATE 需为可信控制端的绝对路径');
-    return process.env.XIESHU_PROJECT_STATE;
-  }
-  try {
-    const git = await command('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], root);
-    return path.join(git.trim(), 'xieshu-v2', 'projects', 'registry.sqlite');
-  } catch (error) {
-    if (required) throw error;
-    return null;
   }
 }
 
@@ -445,8 +430,22 @@ function identityStore(db, atomic) {
       });
       for (const owner of owners) assertScopeOpen(db, {projectId, ...owner}, options);
     },
-    putContainer: record => putEntity('container', record),
-    deleteContainer: (...ids) => deleteEntity(containers, ...ids),
+    putContainer(record) {
+      if (record.config && Object.hasOwn(record.config, 'guardFloor')) {
+        const row = db.prepare('SELECT data FROM projects JOIN project_identities USING(repository) WHERE project_id=?')
+          .get(record.projectId);
+        validateContainerFloor(JSON.parse(row.data), record.config);
+      }
+      return putEntity('container', record);
+    },
+    deleteContainer: (projectId, containerId) => atomic(() => {
+      const removed = deleteEntity(containers, projectId, containerId);
+      if (removed) {
+        const {repository} = db.prepare('SELECT repository FROM project_identities WHERE project_id=?').get(projectId);
+        db.prepare('DELETE FROM flow_plugins WHERE scope=?').run(containerPluginScope(repository, containerId));
+      }
+      return removed;
+    }),
     instance: instances.get,
     instances: (projectId, containerId) => instances.list(containerKey, projectId, containerId),
     instancesByExternalRef: (projectId, ref) => instances.list(['projectId', 'externalRef'], projectId, ref),
@@ -457,6 +456,24 @@ function identityStore(db, atomic) {
     resourceBinding: bindings.get,
     resourceBindings: (projectId, containerId, instanceId) => bindings.list(instanceKey, projectId, containerId, instanceId),
     putResourceBinding,
+    reserveReadonlyWorkspace({projectId, containerId, instanceId, bindingId, workspaceIdentity, gitDir}) {
+      if (typeof workspaceIdentity !== 'string' || !workspaceIdentity.trim() || !path.isAbsolute(gitDir)) {
+        throw new TypeError('缺少只读工作树身份');
+      }
+      return atomic(() => {
+        const record = {projectId, containerId, instanceId, bindingId, resourceKind: 'readonly-workspace',
+          resourceKey: workspaceIdentity, state: 'active'};
+        const prior = bindings.get(bindingId);
+        if (prior) {
+          if (Object.entries(record).some(([key, value]) => prior[key] !== value) || prior.data.gitDir !== gitDir) {
+            throw lifecycleConflict('只读工作树绑定已变化');
+          }
+          return false;
+        }
+        putResourceBinding({...record, data: {gitDir}});
+        return true;
+      });
+    },
     deleteResourceBinding: bindings.remove,
     lifecycleTombstone: tombstones.get,
     lifecycleTombstones: projectId => tombstones.list(['projectId'], projectId),
@@ -478,6 +495,15 @@ function profileContainers(profile) {
   }
   return containers;
 }
+
+export function validateContainerFloor(project, config) {
+  const allow = project.pathAllowlist?.enabled ? project.pathAllowlist.paths : undefined;
+  const deny = project.pathPolicy?.rules?.map(rule => rule.path) ?? [];
+  return mergeGuardFloor({platform: {deny: ['.github/workflows/']}, project: {allow, deny}, container: config.guardFloor});
+}
+
+export const containerPluginScope = (repository, containerId) =>
+  'container:' + JSON.stringify([repositoryKey(repository), containerId]);
 
 function ensureProjectIdentity(db, project, now, containers = profileContainers(project.profile)) {
   const repository = repositoryKey(project.profile.repository);
@@ -862,6 +888,9 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       if (['containers', 'issuePolicy', 'pathAllowlist'].some(key => Object.hasOwn(project.profile, key))) {
         project.profile = parseProject(project.profile);
       }
+      for (const config of [project.profile, ...Object.values(project.profile.containers ?? {})]) {
+        if (Object.hasOwn(config, 'guardFloor')) validateContainerFloor(project, config);
+      }
       const id = ensureProjectIdentity(db, {...project, projectId}, new Date().toISOString());
       db.prepare(`INSERT INTO projects(repository, data) VALUES(?,?)
         ON CONFLICT(repository) DO UPDATE SET data=excluded.data`)
@@ -956,6 +985,24 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     flowPlugin(id, scope = 'global') {
       if (readOnly && !hasTable('flow_plugins')) return null;
       return decode(db.prepare('SELECT data FROM flow_plugins WHERE id=? AND scope=?').get(id, scope));
+    },
+    gitHookDemand(repository, {withdrawProject = false} = {}) {
+      const key = repositoryKey(repository);
+      const project = this.get(key);
+      const {projectId} = this.projectIdentity(key);
+      const containers = this.containers(projectId);
+      const enabled = !withdrawProject && (this.flowPlugin('project-git-hooks', 'repository:' + key)?.enabled ?? true);
+      const demanders = [];
+      let busy = this.operations(key).some(operation => operation.state !== 'done');
+      for (const container of containers) {
+        const {containerId} = container;
+        const setting = this.flowPlugin('project-git-hooks', containerPluginScope(key, containerId));
+        if (project.state === 'active' && container.state === 'active' &&
+            (setting?.enabled ?? enabled)) demanders.push({repository: key, containerId});
+        busy ||= this.instances(projectId, containerId).some(row => ['active', 'draining'].includes(row.state));
+      }
+      if (!containers.length && project.state === 'active' && enabled) demanders.push({repository: key});
+      return {repository: key, demanders, busy};
     },
     flowPlugins(scope = 'global') {
       if (readOnly && !hasTable('flow_plugins')) return [];

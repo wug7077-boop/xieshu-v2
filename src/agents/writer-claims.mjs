@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { matchesPathPolicyBinding } from '../domain/path-policy.mjs';
+import { assertWorkspaceWritable, projectStorePath } from './project-registry.mjs';
 import { command } from './native-orca.mjs';
 
 const active = "('reserved','attempted','confirmed')";
@@ -65,12 +66,13 @@ function databasePath(common) {
 }
 
 /** Look up the most recent ownership state without creating a database for an unmanaged checkout. */
-export async function readWorktreeWriter(worktreePath, binding) {
+export async function readWorktreeWriter(worktreePath, binding, {requireWritable = false} = {}) {
   const [common, gitDir] = await Promise.all([
     gitPath(worktreePath, '--git-common-dir'), gitPath(worktreePath, '--absolute-git-dir'),
   ]);
   const file = databasePath(common);
   const resource = resourceOf({ ...binding, gitDir }, common);
+  if (requireWritable) assertWorkspaceWritable(await projectStorePath({required: false}), resource.workspaceIdentity, gitDir);
   try {
     await stat(file);
   } catch (error) {
@@ -95,17 +97,20 @@ export async function readWorktreeWriter(worktreePath, binding) {
 }
 
 /** Inspect all active claims in the source repository, including Workflow-owned writers. */
-export async function listActiveWriters(repoPath, repository, {requireDatabase = false} = {}) {
+export async function listActiveWriters(repoPath, repository, {requireDatabase = false, settleAcquisitions = false} = {}) {
   const file = databasePath(await gitPath(repoPath, '--git-common-dir'));
   try { await stat(file); }
   catch (error) {
     if (!requireDatabase && error.code === 'ENOENT') return [];
     throw error;
   }
-  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
+  const db = new DatabaseSync(file, {readOnly: !settleAcquisitions, timeout: 5000});
   try {
+    // The filesystem fence excludes later acquisitions. Wait for any transaction that already passed it.
+    if (settleAcquisitions) db.exec('BEGIN IMMEDIATE');
+    const key = repository?.toLowerCase() ?? null;
     return db.prepare(`SELECT ${columns} FROM writer_operations
-      WHERE repository=? AND phase IN ${active} ORDER BY operation_id`).all(repository.toLowerCase());
+      WHERE (? IS NULL OR repository=?) AND phase IN ${active} ORDER BY operation_id`).all(key, key);
   } finally { db.close(); }
 }
 
@@ -125,7 +130,8 @@ export async function listWriterDeclarations(repoPath, repository) {
 }
 
 /** All checkouts of one trusted Git repository resolve to the same resource-side database. */
-export async function openWriterClaims(repoPath) {
+export async function openWriterClaims(repoPath, {registryFilename} = {}) {
+  registryFilename ??= await projectStorePath({required: false});
   const common = await gitPath(repoPath, '--git-common-dir');
   const file = databasePath(common);
   const directory = path.dirname(file);
@@ -188,6 +194,9 @@ export async function openWriterClaims(repoPath) {
       return action === 'release' ? ['already-released', 'operation-released'] : ['stale', 'operation-released'];
     }
     const holder = current(resource);
+    if (action === 'acquire' && !holder && lstatSync(path.join(directory, 'git-hooks.lock', 'uninstall'), {throwIfNoEntry: false})) {
+      return ['busy', 'git-hooks-uninstall'];
+    }
     if (action === 'acquire' && !operation) {
       insert.run(operationId, repository, workspaceIdentity, gitDirKey, workflowId, sliceId, value);
       // 已登记的 claim 不补写绑定：没有绑定的 claim 不受项目级钩子管理。
@@ -252,9 +261,13 @@ export async function openWriterClaims(repoPath) {
     WHERE repository=? AND (workspace_identity=? OR git_dir_key=?) ORDER BY event_id`);
   return {
     acquire(claim) {
+      if ([claim?.role, claim?.binding?.role].some(role => ['read-only-acceptance', 'clarification'].includes(role))) {
+        throw Object.assign(new Error('只读验收与澄清工作树不能获取 writer claim'), {status: 422, code: 'guard-floor-violation'});
+      }
       if (typeof claim?.scopeDigest !== 'string' || !/^[a-f0-9]{64}$/.test(claim.scopeDigest)) {
         throw new TypeError('写入权需要首发简报的完整 SHA-256');
       }
+      assertWorkspaceWritable(registryFilename, claim.workspaceIdentity, realpathSync.native(claim.gitDir));
       return write('acquire', claim, claim.scopeDigest, undefined, bindingOf(claim, ownerOf(claim)));
     },
     beginLaunch: claim => write('begin-launch', claim),

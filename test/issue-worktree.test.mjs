@@ -432,3 +432,30 @@ test('#123 AC5: 命名结果在建树后立即交给控制端落库，早于执�
   assert.deepEqual(noted, [['wt2:local:tree14', 'pending', 'orca-rejected', true, false]]);
   assert.equal(warn.mock.callCount(), 1);
 });
+
+test('只读建树在启动前独立登记身份，既不打开 claims 库也不能绑定为交付 writer', async t => {
+  const {openProjectStore} = await import('../src/control/project-store.mjs');
+  const {bindDeliveryWriter} = await import('../src/agents/delivery-writer-binding.mjs');
+  const f = await claimedTree(t);
+  const plan = {...f.plan, role: 'read-only-acceptance'};
+  const store = openProjectStore(path.join(f.source, 'registry.sqlite'));
+  t.after(() => store.close());
+  const {projectId} = store.put({profile: {repository: plan.repository}, state: 'active'});
+  const scope = {projectId, containerId: 'accept', instanceId: 'test'};
+  store.putContainer({...scope, name: 'accept', businessType: 'accept'});
+  store.putInstance(scope);
+  const reserveReadonlyLaunch = resource => store.reserveReadonlyWorkspace({...scope, bindingId: plan.operationId, ...resource});
+  const receipt = await prepareIssueWorktree(plan, {run: f.run, reserveReadonlyLaunch});
+  const [row] = store.resourceBindings(projectId, 'accept', 'test');
+  assert.equal(row.resourceKind, 'readonly-workspace');
+  assert.equal(row.resourceKey, receipt.result.worktree.identity.key);
+  assert.equal(reserveReadonlyLaunch({workspaceIdentity: row.resourceKey, gitDir: f.gitDir}), false);
+  await assert.rejects(bindDeliveryWriter(receipt.result.worktree.path, {}, receipt), /只读/);
+  await assert.rejects(access(path.join(f.source, '.git/xieshu-v2/writer-claims.sqlite')), {code: 'ENOENT'});
+  const {openWriterClaims} = await import('../src/agents/writer-claims.mjs');
+  const writers = await openWriterClaims(f.source, {registryFilename: path.join(f.source, 'registry.sqlite')});
+  try {
+    assert.throws(() => writers.acquire({workspaceIdentity: 'other', gitDir: f.gitDir, scopeDigest: 'a'.repeat(64)}),
+      {code: 'guard-floor-violation'});
+  } finally { writers.close(); }
+});

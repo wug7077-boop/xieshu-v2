@@ -2983,3 +2983,21 @@ test('共享卸载区分 shell 的空白分隔符、参数拆分和重定向文�
   await inspect('/usr/bin/true\t' + launcher, 'remove', '');
   await inspect('/usr/bin/true\n' + launcher + ' clarification --agent claude', 'skip', '{}');
 });
+
+test('同一安装面的容器需求独立回读，最后一个需求退出后才卸载', async t => {
+  const f = await fixture(t);
+  const {setFlowPluginEnabled} = await import('../src/control/flow-plugins.mjs');
+  const {projectId} = f.update(store => store.projectIdentity(repository));
+  f.update(store => store.putContainer({projectId, containerId: 'second', businessType: 'test', name: 'second'}));
+  await setFlowPluginEnabled('project-git-hooks', true, {filename: f.filename, repository, containerId: 'second'});
+  await f.injection('apply');
+  const installed = (await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim();
+  const retained = await f.injection('apply', {uninstall: true});
+  assert.deepEqual(gitHook(retained).demanders, [{repository, containerId: 'second'}]);
+  assert.equal(gitHook(retained).status, 'retained');
+  assert.equal((await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim(), installed);
+  f.update(store => store.deleteContainer(projectId, 'second'));
+  const removed = await f.injection('apply', {uninstall: true});
+  assert.equal(gitHook(removed).change, 'remove');
+  await assert.rejects(stat(installed), {code: 'ENOENT'});
+});
