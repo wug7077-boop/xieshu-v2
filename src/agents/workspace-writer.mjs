@@ -110,6 +110,21 @@ export async function startWorkspaceWriter(target, owner, prompt, run = command,
   }
 }
 
+/** Read the original native operation and repair its local writer receipt. */
+export async function reconcileWorkspaceLaunch(target, owner, observe) {
+  const claim = {...target.resource, ...owner};
+  const store = await openWriterClaims(target.repo.path);
+  try {
+    const {holder} = store.inspect(claim);
+    if (holder?.operationId !== owner.operationId || holder.workflowId !== owner.workflowId ||
+        holder.sliceId !== owner.sliceId || !['attempted', 'confirmed'].includes(holder.launchState)) return null;
+    const assignee = await observe();
+    if (holder.launchState === 'confirmed') return holder.sessionId === assignee.sessionId ? assignee : null;
+    const receipt = store.confirmLaunch({...claim, scopeDigest: holder.scopeDigest}, assignee.sessionId);
+    return receipt.status === 'confirmed' && receipt.holder.sessionId === assignee.sessionId ? assignee : null;
+  } finally { store.close(); }
+}
+
 export async function releaseWorkspaceWriter(target, owner, run = command) {
   const claim = {...target.resource, ...owner};
   const store = await openWriterClaims(target.repo.path);

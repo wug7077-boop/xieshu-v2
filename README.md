@@ -63,6 +63,9 @@ Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服
 
 已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
 
+
+阶段 5.2 可在已接入项目首次普通工单开工时使用 `XIESHU_DELIVERY_ENGINE=v2 xieshu task 17`，前台入口也接受同一环境变量。开工回执的 `registration` 是 v2 查询和批准用的 Workflow ID，形如 `<任务 ID>-intake`。批准文件仍由 `xieshu approval-path` 给出。v2 的 `approve` 回执确认接单，最终合并提交从该 Run 的状态读取。默认开工仍启动原登记和交付 Workflow，已登记工单按原版本恢复。[5.2 交付核](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
+
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](#工作树盘点与补名)。
 
 试点项目可在可信控制端的项目清单增加 `"issueAdmission": "required"`。新登记在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](docs/agents/issue-tracker.md#启用开工检查时的工单写法)。登记事件 #1 保存实际采用的工单版本和独立方案位置，Orca 首发简报引用同一版本。续办沿用原登记。

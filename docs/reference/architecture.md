@@ -66,11 +66,11 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 ### 分离式门禁 SPI
 
-5.1 提供可独立调用的纯契约和控制端执行器。5.2 装配新的交付 Workflow。既有 `autoSinglePr` 历史及 Activity 路径继续使用原工作流定义。
+5.1 提供纯契约和控制端执行器。5.2 由显式启用的 `deliveryCoreV2` 装配分离式门禁。既有任务继续按原 Workflow 类型与 Activity 名称重放。
 
 `parseGateManifest` 按声明顺序冻结条目的 `timing`、唯一 `id`、`kind`、`implementationVersion` 和 `paramsDigest`，对字段顺序固定的投影计算 `manifestDigest`。阶段执行按 `timing` 选取门禁，先核对固定摘要、实现版本和参数摘要，再按清单顺序逐项推进。适配器按门禁 ID 注册。只读适配器的 `evaluate(context)` 与可选的 `watch(context)` 只读取证据。每项业务裁决携带 `repository`、`pr`、`branch`、`sha`、`baseSha`、`policyDigest`、`evidenceId` 和可选的 `expiresAt`。尚无 PR 时显式传 `null`。任一绑定变化或达到过期时间都会使证据失效。
 
-阶段裁决依次区分 `reconcile-required`（外写效果待核对）、`read-unavailable`（证据无法读取或已失效）、`block-for-human`、`reject-to-author`、`wait` 和 `pass`。合并已知裁决时按此优先级，同级取清单中的首项。执行器在首个非 `pass` 处停止推进，只读查找后续副作用门禁在当前目标与轮次的 `reconcile-required` 记录，并把它们纳入阶段裁决。其余未执行门禁返回 `wait`。`evaluateGateAdmission` 核对固定清单和目标绑定，`evaluateCandidatePublication` 和 `evaluateMergeReadback` 根据调用方提供的远端观察做纯判断。 [纯契约](../../src/platform/contracts/delivery-gates.mjs)
+阶段裁决依次区分 `reconcile-required`（外写效果待核对）、`read-unavailable`（证据无法读取或已失效）、`block-for-human`、`reject-to-author`、`wait` 和 `pass`。合并已知裁决时按此优先级，同级取清单中的首项。执行器在首个非 `pass` 处停止推进，只读查找后续副作用门禁在当前目标与轮次的 `dispatched` 和 `reconcile-required` 记录，并把它们纳入阶段裁决。其余未执行门禁返回 `wait`。`evaluateGateAdmission` 核对固定清单和目标绑定，`evaluateCandidatePublication` 和 `evaluateMergeReadback` 根据调用方提供的远端观察做纯判断。 [纯契约](../../src/platform/contracts/delivery-gates.mjs)
 
 副作用适配器提供单次发送的 `dispatch(operationKey, context)` 和只读的 `reconcile(operationKey, context)`。每个阶段的副作用适配器使用各自稳定的 `provider` 标识。操作键由实例、阶段、`provider`、仓库、PR、分支、候选 SHA、目标基线 SHA、策略摘要和轮次确定。`registry.sqlite` 的 `gate_intents` 以原键保存绑定、状态和回执，支持按实例、阶段及候选 SHA 查找。
 
@@ -79,6 +79,16 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 3. `reconcileByOriginalKey` 对 `dispatched` 或 `reconcile-required` 沿原键在事务外查询。查询证实 `applied` 后以短事务保存回执并确认。查询失败返回 `read-unavailable`，继续保留待核对状态。`not-found` 或 `not-applied` 作为观察结果返回，仍沿原键核对，以容纳读回与首次派发并发的窗口。
 
 重试整个阶段时，已确认门禁复用回执，明确失败交人工，待核对门禁只调用读取接口。目标任一绑定字段或轮次变化都会产生新键。 [控制端执行器](../../src/control/separated-gate-executor.mjs) · [登记库](../../src/control/project-store.mjs)
+
+### 5.2 版本隔离与原 Run 裁决
+
+首次普通受管工单登记时，`XIESHU_DELIVERY_ENGINE=v2` 将 `engineVersion: 'v2'`、有序门禁清单和摘要固定在预留与启动输入里。`deliveryCoreV2` 使用原 `<任务 ID>-intake` Run 持有工作树、候选、批准和续办。续办按历史与预留恢复版本。默认登记仍使用 `issueTaskIntake`，由它启动 `autoSinglePr`。只读验收、父单协调和切片沿各自既有入口办理。
+
+v2 Workflow 在 Temporal 沙箱内用纯规则核对门禁清单与目标。Activity 按清单里的实现版本及参数摘要选适配器。目标变化会取消旧观察，并按新目标重新评估证据。外写回执不明时，原 Run 保留该门禁的操作键并只读核对。`VerificationRerunReadUnavailable` 表示重测前读取失败，等待重新取得证据。`VerificationRerunUncertain` 表示需沿原重测运行和 attempt 核对。
+
+Workflow 的跃迁以任务 ID 为 stream、原 Run ID 为 epoch，按连续序号写入控制端本地 `workflow_transition_events`。Activity 确认 SQLite 提交后才推进 `publishedSequence`。同序号同载荷返回原回执，绑定或载荷冲突显式失败。4330 恢复后按原 v2 预留和游标逐条补投影，遇到缺号暂停该流。每条投影用一个短同步事务推进游标、更新推进态并通过现有触发器写入 SSE 变更，必要时登记唤醒。v2 工单只由这一入口写推进态，无需每 Run 3.5 秒续办或唤醒观察。登记库只加新表，新旧进程可使用同一库。
+
+4330 先保存 `continuation_commands`，随后用稳定的 Temporal Update ID 将 `claimContinuation` 或 `finishContinuation` 提交给原 Run。原 Run 核对固定会话、认领键和线程里真实的结果事件序号，再记录裁决。重发相同命令复用回执，同键异载荷返回 409。网关送达记录供通知核对，办结依据是原 Run 核验的业务结果。
 
 ### 工单控制进程
 

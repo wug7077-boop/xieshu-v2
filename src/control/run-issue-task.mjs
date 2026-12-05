@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { hostname } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
@@ -45,17 +46,23 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   const id = binding.workflowId + '-intake';
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
+  const filename = options.filename ?? await projectStorePath({required: false});
   let resumed = true;
   let managed;
   if (!handle) {
-    const reserved = await reserveIssueIntake(project, binding, options);
+    const prior = readIntakeReservation(filename, project.repository, id);
+    const engine = prior ? prior.engineVersion : options.engineVersion;
+    const v2 = engine === 'v2' && !binding.coordinationOnly && !binding.acceptance;
+    const startBinding = v2 ? {...binding, engineVersion: 'v2',
+      gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest} : binding;
+    const reserved = await reserveIssueIntake(project, startBinding, options);
     managed = reserved.managed;
     if (binding.coordinationOnly && !managed) throw new Error('只有已接入项目的工单可以登记父单协调流程');
     // 只读验收的结束回执来自任务对话，登记前先拒绝无法回读的情形。
     if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
     if (binding.acceptance && reserved.request.bindTaskConversation !== true) throw new Error('只读验收需要任务对话接入');
     try {
-      const started = await client.workflow.start('issueTaskIntake', {
+      const started = await client.workflow.start(v2 ? 'deliveryCoreV2' : 'issueTaskIntake', {
         workflowId: id, taskQueue, args: [reserved.request],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
@@ -75,17 +82,83 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   if (start?.workflowType?.name === 'parallelSliceCollection') {
     throw new Error('工单已登记为双切片任务，请沿原计划和双切片入口续办');
   }
-  if (start?.workflowType?.name !== 'issueTaskIntake' || start.taskQueue?.name !== taskQueue ||
+  const v2 = start?.workflowType?.name === 'deliveryCoreV2';
+  if ((!v2 && start?.workflowType?.name !== 'issueTaskIntake') || (request?.engineVersion === 'v2') !== v2 ||
+      start.taskQueue?.name !== taskQueue ||
       !request || request.coordinationOnly !== binding.coordinationOnly || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
-  if (resumed) managed = await admitProjectTask(project, {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(request)},
+  if (v2) {
+    const reservation = bindDeliveryRun(filename, project.repository, id, request, start.originalExecutionRunId);
+    managed = reservation.managed;
+  } else if (resumed) managed = await admitProjectTask(project, {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(request)},
     {...options, existingIntake: true, legacyIntake: request.pathPolicyDigest === undefined});
   if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
   if (request.pathPolicyDigest !== managed?.pathPolicy?.digest || request.pathMode !== managed?.pathPolicy?.mode) {
     throw new Error('工单路径门禁与原登记版本不符');
   }
   return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId, managed};
+}
+
+function readIntakeReservation(filename, repository, id) {
+  if (!filename || !existsSync(filename)) return null;
+  const store = openProjectStore(filename, {readOnly: true});
+  try { return store.operation(repository, id); }
+  finally { store.close(); }
+}
+
+function bindDeliveryRun(filename, repository, id, request, runId) {
+  if (!filename || !runId) throw new Error('缺少原 v2 工单 Run 或本地登记库');
+  const store = openProjectStore(filename);
+  try {
+    return store.transaction(() => {
+      const reservation = store.operation(repository, id);
+      const project = store.get(repository);
+      if (reservation?.engineVersion !== 'v2' || reservation.type !== 'issueTaskIntake' ||
+          reservation.workflowId !== id || reservation.onboardPlan !== project?.onboardPlan ||
+          reservation.state !== 'reserved' || (reservation.runId && reservation.runId !== runId) ||
+          !isDeepStrictEqual(reservation.intakeRequest, request)) throw new Error('原 v2 工单 Run 与预留不符');
+      if (!reservation.runId) store.putOperation(repository, {...reservation, runId});
+      return reservation;
+    });
+  } finally { store.close(); }
+}
+
+async function runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath, filename, client, address, orca}) {
+  console.log(JSON.stringify({workflowId: request.workflowId, registration: handle.workflowId, runId, engineVersion: 'v2'}));
+  if ((await handle.describe()).status.name !== 'RUNNING') {
+    const result = await handle.result({followRuns: false});
+    console.log(JSON.stringify(result));
+    return;
+  }
+  const native = await NativeConnection.connect({address});
+  try {
+    const {planIssueWorkspace, launchIssueWorkspace, recoverIssueWorkspace} =
+      activitiesFor(request, project, profilePath, runId, managed.pathPolicy, filename);
+    const {attachIssueConversation} = issueContinuationActivities({request, runId, client, filename, address, orca});
+    const {issueDeliveryCoreActivities} = await import('./issue-delivery-core.mjs');
+    const worker = await Worker.create({connection: native, taskQueue, maxHeartbeatThrottleInterval: '1 second',
+      workflowsPath: fileURLToPath(new URL('../engine/delivery-core-v2.ts', import.meta.url)),
+      activities: {planIssueWorkspace, launchIssueWorkspace, recoverIssueWorkspace,
+        ...issueDeliveryCoreActivities({request, project, managed, filename, runId, attachIssueConversation})},
+    });
+    const stop = () => worker.shutdown();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    try {
+      const result = await worker.runUntil(async () => {
+        if (resumed) {
+          try { await handle.signal('recheckIssueWorktree'); }
+          catch (error) { if (!(error instanceof WorkflowNotFoundError)) throw error; }
+        }
+        return handle.result({followRuns: false});
+      }, {promiseCompletionTimeout: '5s'});
+      console.log(JSON.stringify(result));
+    } finally {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
+  } finally { await native.close(); }
 }
 
 // 开工提示按实际授权分支生成：线程已绑定原主会话时，交付 Worker 不是该会话，也不该被要求访问任务对话。
@@ -277,7 +350,8 @@ function rememberAcceptanceTerminal(filename, request, runId, result) {
 }
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
-export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway} = {}) {
+export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway,
+  engineVersion = process.env.XIESHU_DELIVERY_ENGINE} = {}) {
   if (acceptance !== undefined && acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
   if (acceptance && coordinationOnly) throw new Error('只读验收不能用于父单协调');
   const profilePath = await realpath(filename);
@@ -305,8 +379,12 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         : continuationStarter ?? undefined,
     };
     const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project,
-      {...options, ...(configuredStore && {filename: configuredStore})});
+      {...options, engineVersion, ...(configuredStore && {filename: configuredStore})});
     const store = managed && (configuredStore || await projectStorePath());
+    if (request.engineVersion === 'v2') {
+      return await runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath,
+        filename: store, client, address, orca});
+    }
     const gateway = wakeGateway ?? controllerWakeClient(workflowId);
     const observe = store && !businessType && process.env.XIESHU_MANUAL_CONTINUATION !== '1' && request.bindTaskConversation &&
       issueDeliveryObservations(store, {workflowId, repository: project.repository, intakeRunId: runId}, gateway);

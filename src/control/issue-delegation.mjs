@@ -10,7 +10,7 @@ import { check, command, configuredAgent, sessionIdFormat } from '../agents/nati
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
 import { observeOrcaWorker, startOrcaWorker } from '../agents/worker-dispatch.mjs';
-import { startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
+import { reconcileWorkspaceLaunch, startWorkspaceWriter, workspaceBinding, writerWorkspace } from '../agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
@@ -281,6 +281,8 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   const deliveryReview = ctx.deliveryReview === true;
   function prior(records, proposed) {
     if (deliveryReview) {
+      if (ctx.deliveryGateKey) return records.find(item => item.deliveryGateKey === ctx.deliveryGateKey &&
+        isDeepStrictEqual(item.owner, owner));
       const pinned = deliveryIssueReview(records, owner, scope.baseSha);
       if (pinned && pinned.status !== 'withdrawn') return pinned;
       if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' &&
@@ -346,6 +348,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
       operationId: randomUUID(), ...assigneeSettings, status: 'reserved',
       ...(deliveryReview && {deliveryReview: true, coordinatorSessionId: ctx.coordinatorSessionId}),
+      ...(ctx.deliveryGateKey && {deliveryGateKey: ctx.deliveryGateKey}),
       ...(fullReview && {reviewRequired: proposed?.reviewRequired === true || request.review?.required === true}),
       ...(slot && {round: request.round, slot, decision: selection, acceptance})};
     created.brief = frozenBrief(created, ctx.issueCard);
@@ -413,14 +416,16 @@ async function verifiedReviewDiffBase(run, treePath, baseSha, candidateSha, diff
 }
 
 /** Verify new review assignments against the delivery handoff and collect mail for an existing assignment. */
-export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate} = {}) {
+export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate, operationKey} = {}) {
   const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
   // Orca verifies the inherited caller identity independently of the Issue conversation owner.
   const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId : actor.session;
-  const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId};
+  const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId, deliveryGateKey: operationKey};
   if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
-  let record = deliveryIssueReview(store.issueDelegations(ctx.thread.threadId), ctx.owner, candidate?.sha);
+  const records = store.issueDelegations(ctx.thread.threadId);
+  let record = operationKey ? records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner))
+    : deliveryIssueReview(records, ctx.owner, candidate?.sha);
   if (record?.status !== 'assigned' || !record.assignee) {
     const parentTree = (await ctx.parent()).tree;
     const observed = await observe(binding, undefined, parentTree.path);
@@ -437,5 +442,36 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
       recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {run, operationId: record.operationId});
   }
-  return {status: record.status};
+  return {status: record.status, ...(operationKey && {operationId: record.operationId})};
+}
+
+/** Recover only the existing Orca assignment. There is no tree/create or launch path here. */
+export async function reconcileDeliveryCandidateReview(store, registration, operationKey, {run = command} = {}) {
+  const threadId = registration.binding.workflowId;
+  const actor = {role: 'agent', session: store.communicationThread(threadId)?.sessionId};
+  const ctx = delegationContext(store, registration, actor, run);
+  const records = store.issueDelegations(threadId);
+  const record = records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner));
+  if (!record?.target || record.status === 'withdrawn') return null;
+  if (record.status === 'assigned' && record.assignee) return {operationId: record.operationId};
+  const bound = record.target;
+  const target = await writerWorkspace(ctx.profile, bound.identity, run);
+  check(isDeepStrictEqual(workspaceBinding(target), bound), '原审查工作树绑定已变化');
+  const intent = {operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, brief: record.brief,
+    coordinator: 'orca_session_id:' + (record.coordinatorSessionId ?? ctx.thread.sessionId), allowTerminal: true};
+  const holder = await reconcileWorkspaceLaunch(target, {workflowId: threadId, operationId: record.operationId,
+    sliceId: REVIEW_WORKSPACE_ROLE}, async () => {
+    const assignee = await observeOrcaWorker(intent, record.receipt, run);
+    check(independentReviewer(store.issueDelegations(threadId), record, assignee.sessionId), '审查会话必须独立');
+    return assignee;
+  });
+  if (!holder) return null;
+  return store.transaction(() => {
+    ctx.authorize();
+    const latest = store.issueDelegations(threadId).find(item => item.operationId === record.operationId);
+    if (latest?.deliveryGateKey !== operationKey || latest.status === 'withdrawn' ||
+        !isDeepStrictEqual(latest.target, bound)) return null;
+    if (!latest.assignee) store.putIssueDelegation({...latest, assignee: holder, status: 'assigned', reason: undefined});
+    return {operationId: latest.operationId};
+  });
 }

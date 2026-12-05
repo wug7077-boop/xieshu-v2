@@ -41,7 +41,7 @@ function continuationPending(snapshot, fresh, replies, readSequence) {
 export function mainAgentDrive({thread, events = [], requests = [], investigations = [], delegations = [],
   awaitingFinalization = false, snapshot, terminal, now}) {
   const age = now - snapshot?.observedAt;
-  const fresh = age >= 0 && age <= DRIVE_SNAPSHOT_TTL_MS;
+  const fresh = snapshot?.engineVersion === 'v2' || age >= 0 && age <= DRIVE_SNAPSHOT_TTL_MS;
   const delivery = fresh ? snapshot?.delivery : null;
   const final = thread.mergedDelivery || snapshot?.delivery?.phase === 'merged' ? 'merged' : terminal ?? snapshot?.terminal ??
     (snapshot?.delivery?.state === 'ended' && ['CANCELLED', 'TERMINATED'].includes(snapshot.delivery.phase) ? 'cancelled' : undefined);

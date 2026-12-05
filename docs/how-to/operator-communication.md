@@ -392,6 +392,13 @@ npm run project -- communication continuation owner/repo --issue 81 --role opera
 
 操作端可用 `continuation-mode --mode paused|active|closed` 办理暂停、恢复、结项。会话不可达时保留原绑定，恢复可核对的同一 Orca 会话后继续观察。Worker 重启时沿原命令、项目登记库和 Temporal 地址恢复。投递回执不明时保持原唤醒键供核对，原会话恢复后可沿该待办人工认领。工作台关闭时，已保存的答复仍由 Worker 处理。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
 
+
+### 5.2 显式启用的 v2 工单
+
+v2 的续办待办由原交付 Run 的跃迁生成。用同一套 `continuation`、`continuation-claim` 和 `continuation-result` 命令读取、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
+
+4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture.md#52-版本隔离与原-run-裁决)
+
 ## 主 Agent 停靠与异常报告
 
 开工后的原主会话在 Stop 时回读本地推进态。有待办时，本轮继续并看到事件序号、待办 ID 和办理命令。例如用 `communication ack` 确认实际回读、用 `receive-report` 核收原报告、用 `continuation-claim` 领办，或沿原认领键登记结果。已有续办登记的线程也执行这一检查。等用户答复、审批、定稿、合并批准，或等 Worker、独立审查、调查、CI 时，会话可以停靠。空闲和已结束的事项也会放行。

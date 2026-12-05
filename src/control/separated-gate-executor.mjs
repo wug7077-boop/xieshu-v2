@@ -2,14 +2,16 @@ import {
   evaluateGateAdmission, evaluateSeparatedGateStage, isGateEvidenceValid, normalizeGateOutcome, separatedGateOperationKey,
 } from '../platform/contracts/delivery-gates.mjs';
 
-export function ensureIntent(store, binding) {
+import { gateFailureVerdict } from '../domain/delivery-core.mjs';
+
+export function ensureIntent(store, binding, options) {
   if (typeof binding.gateId !== 'string' || !binding.gateId || binding.gateId !== binding.gateId.trim()) {
     throw new TypeError('副作用门禁缺少有效 ID');
   }
-  return store.ensureGateIntent({...binding, operationKey: separatedGateOperationKey(binding)});
+  return store.ensureGateIntent({...binding, operationKey: separatedGateOperationKey(binding)}, options);
 }
 
-function effectBinding(context, provider) {
+export function effectBinding(context, provider) {
   const {repository, pr, branch, sha: targetSha, baseSha, policyDigest} = context.target;
   return {instanceId: context.instanceId, gateId: context.gate.id, stage: context.stage, provider: provider.provider,
     repository, pr, branch, targetSha, baseSha, policyDigest, round: context.round};
@@ -26,9 +28,13 @@ function boundEffectContext(store, operationKey, provider, context) {
   return pinned;
 }
 
-function intentOutcome({state, operationKey, receipt}) {
+export function gateIntentOutcome({state, operationKey, receipt, error}) {
   if (state === 'confirmed') return {verdict: 'pass', operationKey, receipt};
-  if (state === 'failed') return {verdict: 'block-for-human', operationKey, reason: 'dispatch-rejected'};
+  if (state === 'failed') {
+    const verdict = ['read-unavailable', 'reject-to-author'].includes(error?.verdict) ? error.verdict : 'block-for-human';
+    return {verdict, operationKey, reason: error?.reason ?? 'dispatch-rejected',
+      ...(verdict === 'read-unavailable' && {retryableRead: true})};
+  }
   if (state === 'intent-recorded') return {verdict: 'wait', operationKey};
   return {verdict: 'reconcile-required', operationKey};
 }
@@ -47,7 +53,7 @@ function errorDetails(error) {
 export async function dispatchOnce(store, operationKey, provider, context) {
   const pinned = boundEffectContext(store, operationKey, provider, context);
   const claim = store.transitionGateIntent(operationKey, 'dispatched');
-  if (!claim.changed) return intentOutcome(claim.intent);
+  if (!claim.changed) return gateIntentOutcome(claim.intent);
 
   let completion;
   try {
@@ -58,16 +64,19 @@ export async function dispatchOnce(store, operationKey, provider, context) {
       completion = {state: 'failed', error: response.error instanceof Error ? errorDetails(response.error) : response.error};
     } else completion = {state: 'reconcile-required', error: {message: '派发回执未确认'}};
   } catch (error) {
-    completion = {state: 'reconcile-required', error: errorDetails(error)};
+    const verdict = gateFailureVerdict(error, 'reconcile-required');
+    completion = verdict === 'read-unavailable'
+      ? {state: 'failed', error: {...errorDetails(error), verdict, reason: 'verification-rerun-read-unavailable'}}
+      : {state: 'reconcile-required', error: errorDetails(error)};
   }
-  return intentOutcome(store.transitionGateIntent(operationKey, completion.state, completion).intent);
+  return gateIntentOutcome(store.transitionGateIntent(operationKey, completion.state, completion).intent);
 }
 
 /** Read only the original operation. An absent receipt can overlap the original write. */
 export async function reconcileByOriginalKey(store, operationKey, provider, context) {
   const pinned = boundEffectContext(store, operationKey, provider, context);
   const {intent} = store.transitionGateIntent(operationKey, 'reconcile-required');
-  if (intent.state !== 'reconcile-required') return intentOutcome(intent);
+  if (intent.state !== 'reconcile-required') return gateIntentOutcome(intent);
 
   let response, receipt;
   try {
@@ -75,22 +84,22 @@ export async function reconcileByOriginalKey(store, operationKey, provider, cont
     receipt = appliedReceipt(response);
   } catch {
     const latest = store.gateIntent(operationKey);
-    return latest.state === 'reconcile-required' ? {verdict: 'read-unavailable', operationKey} : intentOutcome(latest);
+    return latest.state === 'reconcile-required' ? {verdict: 'read-unavailable', operationKey} : gateIntentOutcome(latest);
   }
   if (receipt !== null) {
-    return intentOutcome(store.transitionGateIntent(operationKey, 'confirmed', {receipt}).intent);
+    return gateIntentOutcome(store.transitionGateIntent(operationKey, 'confirmed', {receipt}).intent);
   }
-  const latest = intentOutcome(store.gateIntent(operationKey));
+  const latest = gateIntentOutcome(store.gateIntent(operationKey));
   return latest.verdict === 'reconcile-required' && ['not-found', 'not-applied'].includes(response?.status)
     ? {...latest, observation: response.status}
     : latest;
 }
 
-async function readGate(provider, method, context) {
+export async function readGate(provider, method, context) {
   try {
     return await provider[method](context);
-  } catch {
-    return {verdict: 'read-unavailable', reason: 'gate-read-failed'};
+  } catch (error) {
+    return {verdict: gateFailureVerdict(error, 'read-unavailable'), reason: 'gate-read-failed'};
   }
 }
 
@@ -108,7 +117,7 @@ export async function watchSeparatedGate(context, provider, {clock = Date.now} =
   return normalizeGateOutcome(pinned.gate, await readGate(provider, 'watch', pinned), pinned.target, clock());
 }
 
-function matchesProvider(gate, provider) {
+export function matchesProvider(gate, provider) {
   if (!matchesPin(gate, provider)) return false;
   if (gate.kind === 'readonly') return typeof provider.evaluate === 'function';
   return typeof provider.provider === 'string' && provider.provider.length > 0 && provider.provider === provider.provider.trim() &&
@@ -121,7 +130,7 @@ async function runEffectGate(store, provider, context) {
   if (intent.state === 'dispatched' || intent.state === 'reconcile-required') {
     return reconcileByOriginalKey(store, intent.operationKey, provider, context);
   }
-  return intentOutcome(intent);
+  return gateIntentOutcome(intent);
 }
 
 export async function runSeparatedGateStage({store, manifest, expectedManifestDigest, providers, instanceId, stage,
@@ -159,7 +168,7 @@ export async function runSeparatedGateStage({store, manifest, expectedManifestDi
       if (gate.kind === 'side-effect') {
         const operationKey = separatedGateOperationKey(effectBinding(context, provider));
         const intent = store.gateIntent(operationKey);
-        if (intent?.gateId === gate.id && intent.state === 'reconcile-required') outcomes[gate.id] = intentOutcome(intent);
+        if (intent?.gateId === gate.id && ['dispatched', 'reconcile-required'].includes(intent.state)) outcomes[gate.id] = gateIntentOutcome(intent);
       }
       continue;
     }

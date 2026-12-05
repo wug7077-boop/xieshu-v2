@@ -19,8 +19,9 @@ async function replayFixture(file, entry, workflowType, verify) {
   assert.equal(start.workflowType.name, workflowType);
   assert.ok(start.workflowId, 'fixture must retain the recorded workflow ID');
   verify(events);
-  const history = proto.temporal.api.history.v1.History.fromObject({ events });
-  await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine', entry) }, history, start.workflowId);
+  const history = typeof events[0].eventTime === 'string' ? {events} :
+    proto.temporal.api.history.v1.History.fromObject({events});
+  await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine', entry)}, history, start.workflowId);
 }
 
 function activityFailure(events, name, predicate) {
@@ -275,5 +276,66 @@ test('replays terminal autoSinglePr retaining the rejected candidate report', as
     const result = workflowResult(events.at(-1));
     assert.equal(result.phase, 'reconciliation-required');
     assert.equal(result.reportId, candidate.reportId);
+  });
+});
+
+test('replays both pinned manifest implementations against the v2 delivery workflow', async () => {
+  const {histories} = JSON.parse(await readFile(path.join(here, 'fixtures/delivery-core-v2-manifest-versions.json'), 'utf8'));
+  assert.equal(histories.length, 2);
+  const versions = new Set();
+  for (const {events} of histories) {
+    const start = events[0].workflowExecutionStartedEventAttributes;
+    assert.equal(start.workflowType.name, 'deliveryCoreV2');
+    const {gateManifest} = decodePayload(start.input.payloads[0]);
+    versions.add(gateManifest.entries[0].implementationVersion);
+    assert.equal(activityResults(events, 'evaluateGate').length, 1);
+    assert.equal(workflowResult(events.at(-1)).phase, 'closed');
+    await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/delivery-core-v2.ts')},
+      {events}, start.workflowId);
+  }
+  assert.deepEqual(versions, new Set(['v1', 'v2']));
+});
+
+test('replays v2 cancellation and gate reevaluation when the candidate base moves', async () => {
+  await replayFixture('delivery-core-v2-target-drift.json', 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    const reads = activityResults(events, 'evaluateGate');
+    assert.equal(new Set(reads.map(result => result.baseSha)).size, 2);
+    assert.ok(events.some(event => event.activityTaskCancelRequestedEventAttributes));
+    const result = workflowResult(events.at(-1));
+    assert.equal(result.target.baseSha, 'c'.repeat(40));
+    assert.equal(result.phase, 'closed');
+  });
+});
+
+test('replays a v2 lost dispatch receipt with original-key readback and no second dispatch', async () => {
+  await replayFixture('delivery-core-v2-lost-dispatch-receipt.json', 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    assert.ok(activityFailure(events, 'dispatchGateOnce', failure => failure.applicationFailureInfo.type === 'VerificationRerunUncertain'));
+    const inputs = name => events.flatMap(event => {
+      const activity = event.activityTaskScheduledEventAttributes;
+      return activity?.activityType.name === name ? [activity.input.payloads.map(decodePayload)] : [];
+    });
+    const writes = inputs('dispatchGateOnce');
+    assert.deepEqual(writes.map(([context]) => context.gate.id), ['first-effect', 'second-effect']);
+    assert.deepEqual(inputs('reconcileGateByOriginalKey').map(([, key]) => key), [writes[1][1], writes[1][1]]);
+    assert.deepEqual(inputs('publishTransitionEvent').flatMap(([event]) => event.payload.state.verdict ?? []),
+      ['reconcile-required', 'read-unavailable', 'pass', 'pass']);
+  });
+});
+
+test('replays durable v2 transitions followed by claim and finish on the original Run', async () => {
+  await replayFixture('delivery-core-v2-outage-continuation.json', 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    const transitions = events.flatMap(event => {
+      const activity = event.activityTaskScheduledEventAttributes;
+      return activity?.activityType.name === 'publishTransitionEvent' ? [decodePayload(activity.input.payloads[0])] : [];
+    });
+    const result = workflowResult(events.at(-1));
+    assert.deepEqual(transitions.map(event => event.sequence), Array.from({length: result.publishedSequence}, (_, index) => index + 1));
+    assert.ok(transitions.some(event => event.payload.state.verdict === 'block-for-human'));
+    assert.equal(transitions.filter(event => event.kind === 'continuation.claimed').length, 1);
+    assert.equal(transitions.filter(event => event.kind === 'continuation.finished').length, 1);
+    const updates = events.flatMap(event => event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest ?? []);
+    assert.equal(updates.filter(update => update.input.name === 'claimContinuation').length, 1);
+    assert.equal(updates.filter(update => update.input.name === 'finishContinuation').length, 4);
+    assert.ok(result.continuation.items[0].result.eventId);
   });
 });

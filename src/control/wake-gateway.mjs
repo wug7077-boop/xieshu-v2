@@ -124,6 +124,9 @@ export function wakeGateway(store, filename, {
     return store.transaction(() => {
       const thread = store.communicationThread(threadId);
       if (!thread || !runId || thread.continuation?.intakeRunId !== runId) throw conflict('原任务续办绑定已变化');
+      if (store.operation(thread.repository, threadId + '-intake')?.engineVersion === 'v2') {
+        throw conflict('原 v2 Run 的唤醒须由本地跃迁投影生成');
+      }
       const prior = store.wakeOutbox(threadId, operationKey);
       if (prior && (prior.runId !== runId || !isDeepStrictEqual(prior.itemIds, itemIds) || prior.claimTimeoutMs !== timeout)) throw conflict('同键唤醒请求与原待办不符');
       if (prior) return get(threadId, operationKey);

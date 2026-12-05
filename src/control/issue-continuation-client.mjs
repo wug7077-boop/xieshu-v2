@@ -1,6 +1,7 @@
 import { Client, Connection } from '@temporalio/client';
 import { communicationError, onlyFields, validateOperationKey } from '../domain/communication.mjs';
 import { normalizeContinuationPlan } from '../domain/issue-continuation-plan.mjs';
+import { deliveryContinuationClient } from './delivery-continuation-client.mjs';
 import { recordDriveContinuation } from './communication-drive.mjs';
 
 async function onIntake(reservation, binding, action, body, actor) {
@@ -38,7 +39,8 @@ async function onIntake(reservation, binding, action, body, actor) {
   } finally { await connection.close(); }
 }
 
-export function issueContinuationClient(store, { open = onIntake } = {}) {
+export function issueContinuationClient(store, { open = onIntake, openV2 } = {}) {
+  const onDeliveryCore = deliveryContinuationClient(store, {open: openV2});
   return async (binding, action, body, actor) => {
     const allowed = action === 'read' ? ['operator', 'agent'] :
       ['register', 'mode'].includes(action) ? ['operator'] : ['agent'];
@@ -49,8 +51,13 @@ export function issueContinuationClient(store, { open = onIntake } = {}) {
       onlyFields(body, ['mode'], '续办状态');
       if (!['active', 'paused', 'closed'].includes(body.mode)) throw communicationError(422, 'invalid-continuation-mode', '续办状态须为 active、paused 或 closed');
     }
+    const workflowId = binding.threadId + '-intake';
+    const reservation = store.operation(binding.repository, workflowId);
+    const v2 = reservation?.engineVersion === 'v2';
     if (action === 'claim' || action === 'result') {
-      onlyFields(body, action === 'claim' ? ['id'] : ['id', 'operationKey', 'sequence', 'outcome'], '续办办理');
+      const fields = action === 'claim' ? ['id'] : ['id', 'operationKey', 'sequence', 'outcome'];
+      onlyFields(body, v2 ? [...fields, 'commandKey'] : fields, '续办办理');
+      if (v2 && body.commandKey !== undefined) validateOperationKey(body.commandKey);
       validateOperationKey(body.id);
       if (action === 'result') {
         validateOperationKey(body.operationKey);
@@ -60,13 +67,12 @@ export function issueContinuationClient(store, { open = onIntake } = {}) {
       }
     }
     const project = store.get(binding.repository);
-    const workflowId = binding.threadId + '-intake';
-    const reservation = store.operation(binding.repository, workflowId);
     if (!binding.issue || !project || reservation?.type !== 'issueTaskIntake' || reservation.workflowId !== workflowId ||
         reservation.state !== 'reserved' || reservation.onboardPlan !== project.onboardPlan || !reservation.address) {
       throw communicationError(409, 'continuation-not-registered', '本事项缺少原普通工单或父单协调登记');
     }
     try {
+      if (v2) return await onDeliveryCore(reservation, binding, action, body, actor);
       const response = await open(reservation, binding, action, body, actor);
       if (action !== 'read') recordDriveContinuation(store, binding, action, body, response);
       return response;

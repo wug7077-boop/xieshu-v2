@@ -12,6 +12,7 @@ import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationCli
 import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
+import { consumeDeliveryTransitions } from './delivery-transition-consumer.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
@@ -68,7 +69,7 @@ const options = {
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
-  replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' },
+  replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' }, 'command-key': { type: 'string' },
   receipt: { type: 'string', multiple: true }, 'decision-key': { type: 'string' },
   role: { type:'string' }, sequence: { type:'string' }, 'observer-receipt': { type:'string' },
   after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
@@ -131,7 +132,11 @@ async function serve(values) {
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
   let waking;
-  const pollWakes = () => { waking = gateway.poll().catch(error => console.error('任务唤醒核对失败', error.message)); };
+  const pollWakes = () => {
+    try { consumeDeliveryTransitions(store); }
+    catch (error) { console.error('交付跃迁投影失败', error.message); }
+    waking = gateway.poll().catch(error => console.error('任务唤醒核对失败', error.message));
+  };
   pollWakes();
   const timer = setInterval(pollWakes, 3500);
   const stop = () => { void listening.close(); };
@@ -244,11 +249,11 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
     case 'continuation-mode':
       return client.changeContinuation(threadId, 'mode', { mode: required(values.mode, '续办状态') });
     case 'continuation-claim':
-      return client.changeContinuation(threadId, 'claim', { id: required(values.item, '待办 ID') });
+      return client.changeContinuation(threadId, 'claim', { id: required(values.item, '待办 ID'), ...(values['command-key'] && {commandKey: values['command-key']}) });
     case 'continuation-result':
       return client.changeContinuation(threadId, 'result', { id: required(values.item, '待办 ID'),
         operationKey: required(values['operation-key'], '原认领键'), sequence: integer(values.sequence, '结果事件序号'),
-        outcome: required(values.outcome, '办理结果') });
+        outcome: required(values.outcome, '办理结果'), ...(values['command-key'] && {commandKey: values['command-key']}) });
     case 'delegate':
     case 'delegations':
       if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');
