@@ -1,9 +1,13 @@
+import { realpath } from 'node:fs/promises';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
 
-async function activeWriterClaims({repository, repoPath}) {
-  const path = repoPath ?? (await sourceRepo(repository, command)).path;
-  return listActiveWriters(path, repository, {requireDatabase: true});
+async function activeWriterClaims({repository, repoPath, run = command}) {
+  const registeredPath = (await sourceRepo(repository, run)).path;
+  if (repoPath && await realpath(repoPath) !== await realpath(registeredPath)) {
+    throw new Error('显式源仓路径与 Orca 登记源仓不一致');
+  }
+  return listActiveWriters(registeredPath, repository, {requireDatabase: true});
 }
 
 async function probeBlockers(kind, probe, context) {
@@ -44,7 +48,9 @@ async function drain(store, scope, options, begin, complete) {
   const context = {...scope, entity, repository: store.repositoryForProject(scope.projectId), repoPath: options.repoPath};
   const [runs, writers] = await Promise.all([
     probeBlockers('temporal', options.probeTemporal, context),
-    probeBlockers('writer_claims', options.probeWriterClaims ?? activeWriterClaims, context),
+    probeBlockers('writer_claims', options.checkWriterClaims ?? options.probeWriterClaims ?? activeWriterClaims, {
+      ...context, run: options.run,
+    }),
   ]);
   const blockers = [...runs, ...writers, ...store.lifecycleBlockers(scope)];
   if (blockers.length) return {state: 'draining', blockers};
