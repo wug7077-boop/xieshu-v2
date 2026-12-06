@@ -74,9 +74,9 @@
   }
 
   const v2 = {
-    'publish-duplicate': {description: '同一 SHA 的后续报告沿用原发布意图和 PR。'},
-    'publish-ambiguous': {name: '越界候选被拦截', description: '更改超出允许路径，门禁阻止推送和建 PR。'},
-    'publish-repair-readback': {name: '返修推送回执丢失', description: '重启后沿原操作键核对原 PR 和远端分支，确认修复 SHA 后继续 CI。'},
+    'publish-duplicate': {description: '原会话用不同报告 ID 重复提交同一失败 SHA，保留原 PR 和反馈意图，只发送一次反馈。'},
+    'publish-ambiguous': {name: '作者反馈回执丢失', description: '失败反馈已发送，首次回读待定。重启后沿原键确认，外发次数保持一次。'},
+    'publish-repair-readback': {name: '返修推送回执丢失', description: '远端分支已推进，PR 详情仍返回旧 SHA。重启后沿原键确认修复 SHA，随后才开始该 SHA 的 CI。'},
     'known-pr-readback-unavailable': {description: '保存已经收到的 PR 编号，详情恢复后按原编号核对。'},
     'issue-worktree-intake': {description: '在同一个 V2 Run 中找回工作树和会话、接入任务对话，再发布并核对关联工单的 PR。'},
   };

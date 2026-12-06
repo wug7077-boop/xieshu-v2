@@ -16,7 +16,7 @@ function step(event, layer, stage, title, outcome, decision, input, output, rela
   return {
     eventId: event ? String(event.eventId) : null, layer, stage, title, outcome, decision, input, output,
     relatedEventIds: related.filter(Boolean).map(e => String(e.eventId)), technical: false,
-    evidence: event ? 'intake' : 'cli',
+    evidence: event ? 'history' : 'cli',
   };
 }
 

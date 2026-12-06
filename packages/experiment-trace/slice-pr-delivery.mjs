@@ -93,6 +93,14 @@ function step(eventId, layer, stage, title, outcome, decision, input, output, re
     evidence: 'slice-pr-delivery', technical: false, ...refs};
 }
 
+function compareCombinedHashes(steps, {sha: candidate, mergeSha}) {
+  // The integration commit message contains the publication Run identity.
+  // The caller has verified both exact SHAs across the source, child and transport evidence.
+  const stable = fields => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key,
+    value === candidate ? 'combined-candidate' : value === mergeSha ? 'combined-merge' : value]));
+  return steps.map(row => ({...row, stableInput: stable(row.input), stableOutput: stable(row.output)}));
+}
+
 function ref(rows, prefix, row) {
   const index = rows.indexOf(row);
   return index < 0 ? null : prefix + '-' + (index + 1);
@@ -368,7 +376,7 @@ export function slicePrTrace(history, observation, mode) {
     {phase: result.phase, sameRun, pushCount: count, createPostCount: count, mergeWriteCount: count},
     {relatedEventIds: [lastChildStart, ...deliveries.map((delivery, index) => 'child-' + (index + 1) + '-' + delivery.points.merge)],
       sourceRefs: [cliRef, ref(cli, 'cli', resumed)]}));
-  return {coverage: 'history', phase: 'merged', steps};
+  return {coverage: 'history', phase: 'merged', steps: mode === 'combined' ? compareCombinedHashes(steps, deliveries[0]) : steps};
 }
 
 function splitRepairTrace(history, observation) {

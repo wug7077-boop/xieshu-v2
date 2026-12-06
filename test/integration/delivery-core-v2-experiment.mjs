@@ -40,7 +40,7 @@ async function until(label, probe) {
   throw new Error('Timed out waiting for ' + label);
 }
 
-function fixtureProviders(fixture, feedback) {
+function fixtureProviders(fixture) {
   const {invoke, scope} = fixture;
   const readChecks = result => {
     const {status, checkUrl, verification} = result;
@@ -101,15 +101,13 @@ function fixtureProviders(fixture, feedback) {
       reconcile: async (_key, {approval}) => readback(await fixture.reconcileMerge(approval)),
     },
     'author-feedback': {
-      dispatch(key, {target, feedback: cause, task}) {
+      async dispatch(key, {target, feedback: cause, task}) {
         assert.equal(cause.verdict, 'reject-to-author');
-        const messageId = 'fixture-feedback-' + feedback.length;
-        feedback.push({key, messageId, pr: target.pr, sha: target.sha, sessionId: task.input.sessionId});
-        return applied({messageId});
+        return applied(await fixture.sendFeedback({key, pr: target.pr, sha: target.sha, sessionId: task.input.sessionId}));
       },
-      reconcile(key) {
-        const receipt = feedback.find(row => row.key === key);
-        return receipt ? applied({messageId: receipt.messageId}) : {status: 'pending'};
+      async reconcile(key) {
+        const receipt = await fixture.readFeedback(key);
+        return receipt ? applied(receipt) : {status: 'pending'};
       },
     },
   };
@@ -135,8 +133,7 @@ async function runScenario({scenario, client, connection, workflowBundle, root})
   let stopWorker, startRunId;
   try {
     await fixture.select(firstSha);
-    const feedback = [];
-    const providers = fixtureProviders(fixture, feedback);
+    const providers = fixtureProviders(fixture);
     const manifest = parseGateManifest(providers.map(({timing, id, kind, implementationVersion, paramsDigest}) =>
       ({timing, id, kind, implementationVersion, paramsDigest})));
     const start = await client.workflow.start('deliveryCoreV2', {workflowId, taskQueue, args: [
@@ -183,22 +180,41 @@ async function runScenario({scenario, client, connection, workflowBundle, root})
     const forGate = gate => intents().filter(intent => intent.gateId === gate);
     const waitGate = (gateId, verdict) => waitState(gateId + ' ' + verdict,
       state => state.gateId === gateId && state.verdict === verdict);
-    async function recover(gate, nextWrite) {
-      await waitGate(gate, 'read-unavailable');
+    async function recover(gate, {nextWrite, whilePending} = {}) {
+      await waitGate(gate, whilePending ? 'reconcile-required' : 'read-unavailable');
       const pending = forGate(gate).find(intent => intent.state === 'reconcile-required');
       assert.ok(pending, 'the original intent is durably awaiting readback');
+      const waitPendingRead = identity =>
+        until('a completed readback still pending under the original key by ' + identity, async () => {
+          const {events} = await handle.fetchHistory();
+          const readIds = new Set(events.filter(event =>
+            event.activityTaskScheduledEventAttributes?.activityType.name === 'reconcileGateByOriginalKey').map(event => String(event.eventId)));
+          return events.some(event => {
+            const attrs = event.activityTaskCompletedEventAttributes;
+            if (attrs?.identity !== identity || !readIds.has(String(attrs.scheduledEventId))) return false;
+            const result = JSON.parse(Buffer.from(attrs.result.payloads[0].data).toString());
+            return result.operationKey === pending.operationKey && result.verdict === 'reconcile-required';
+          });
+        });
+      if (whilePending) await waitPendingRead(firstWorker);
       const {github} = await fixture.transport();
       if (nextWrite) assert.ok(!github.some(row => row.action === nextWrite));
       await stopWorker();
-      await fixture.release();
+      if (!whilePending) await fixture.release();
       await startWorker(resumedWorker);
       await handle.signal('recheckIssueWorktree');
+      if (whilePending) {
+        await waitPendingRead(resumedWorker);
+        await whilePending();
+        await fixture.release();
+        await handle.signal('recheckIssueWorktree');
+      }
       await until('confirmation under the original operation key', () => store.gateIntent(pending.operationKey)?.state === 'confirmed');
       assert.equal((await handle.describe()).runId, runId);
     }
 
-    if (fault === 'push-reply') await recover('push-initial-candidate', 'create-pr');
-    if (fault === 'create-reply') await recover('publish-candidate', 'rerun-check');
+    if (fault === 'push-reply') await recover('push-initial-candidate', {nextWrite: 'create-pr'});
+    if (fault === 'create-reply') await recover('publish-candidate', {nextWrite: 'rerun-check'});
     if (fault === 'pr-details') {
       const waiting = await waitGate('publication-readback', 'read-unavailable');
       assert.equal(waiting.pr, pr);
@@ -208,61 +224,75 @@ async function runScenario({scenario, client, connection, workflowBundle, root})
       await fixture.release();
     }
     if (fixture.repair) {
-      await waitState('CI rejection and original feedback', state => state.verdict === 'reject-to-author' &&
-        forGate('author-feedback').some(intent => intent.state === 'confirmed'));
-      assert.equal(feedback.length, 1);
-      assert.deepEqual({pr: feedback[0].pr, sha: feedback[0].sha}, {pr, sha: firstSha});
+      if (fault === 'feedback-reply') await recover('author-feedback', {async whilePending() {
+        const sends = await fixture.feedback();
+        assert.equal(sends.length, 1);
+        assert.equal(sends[0].receiptLost, true);
+      }});
+      const original = await until('the original feedback receipt', () =>
+        forGate('author-feedback').find(intent => intent.state === 'confirmed'));
+      const sends = await fixture.feedback();
+      assert.deepEqual(sends, [{key: original.operationKey, messageId: original.receipt.messageId,
+        pr, sha: firstSha, sessionId: input.sessionId, receiptLost: fault === 'feedback-reply'}]);
       assert.equal(await fixture.remoteHead(), firstSha);
+      if (scenario === 'publish-duplicate') {
+        const rejected = await waitGate('candidate-verification', 'reject-to-author');
+        const publications = forGate('publish-candidate');
+        sample = {...target, reportId: 'fixture-report-duplicate'};
+        await until('a second report of the failed SHA', () => watchCursor?.reportId === sample.reportId);
+        assert.deepEqual(await handle.query('state'), rejected);
+        assert.equal(rejected.pr, pr);
+        assert.deepEqual(forGate('publish-candidate'), publications);
+        assert.deepEqual(forGate('author-feedback'), [original]);
+        assert.deepEqual(await fixture.feedback(), sends);
+      }
       await fixture.select(candidateSha);
       sample = {...target, sha: candidateSha, reportId: 'fixture-report-2'};
-      if (fault === 'repair-reply') await recover('publish-candidate', 'rerun-check');
+      if (fault === 'repair-reply') await recover('publish-candidate', {nextWrite: 'rerun-check', async whilePending() {
+        const {github} = await fixture.transport();
+        assert.equal(await fixture.remoteHead(), candidateSha);
+        assert.ok(github.some(row => row.action === 'pull' && row.ok && row.pr === pr &&
+          row.sha === firstSha && row.remoteHead === candidateSha));
+        assert.ok(!github.some(row => row.action === 'check' && row.sha === candidateSha));
+      }});
     }
 
-    let state, approval;
-    if (fixture.blocked) {
-      state = await waitGate('candidate-base', 'block-for-human');
-      assert.equal(state.pr, null);
-      assert.deepEqual(intents(), []);
-    } else {
-      state = await waitState('approval for the exact published head', row => row.phase === 'awaiting-approval' && row.sha === candidateSha);
-      assert.equal(state.pr, pr);
-      assert.equal(await fixture.remoteHead(), candidateSha);
-      if (scenario === 'publish-duplicate') {
-        const original = forGate('publish-candidate');
-        sample = {...target, reportId: 'fixture-report-duplicate'};
-        await until('a second report of the published SHA', () => watchCursor?.reportId === sample.reportId);
-        assert.deepEqual(await handle.query('state'), state);
-        assert.deepEqual(forGate('publish-candidate'), original);
-      }
-      approval = {repository: input.repository, pr, sha: candidateSha, decisionId: scenario + '-approval'};
-      await fixture.saveApproval(approval);
-      await assert.rejects(handle.executeUpdate('approve', {args: [{...approval, pr: pr + 1}]}));
-      assert.deepEqual(await handle.executeUpdate('approve', {args: [approval]}), {status: 'accepted', pr, sha: candidateSha});
-      if (fault === 'rerun-pending') {
-        const pending = await waitGate('verified-rerun', 'wait');
-        assert.equal(pending.phase, 'rechecking-for-merge');
-        assert.deepEqual(forGate('merge-candidate'), []);
-        await fixture.release();
-      }
-      if (fault === 'merge-reply') await recover('merge-candidate');
-      await until('merged result', async () => (await handle.describe()).status.name === 'COMPLETED');
-      state = await handle.result();
-      assert.equal(state.phase, 'merged');
-      assert.match(state.mergeSha, /^[a-f0-9]{40}$/);
-      assert.equal(state.target.sha, candidateSha);
+    const ready = await waitState('approval for the exact published head', row => row.phase === 'awaiting-approval' && row.sha === candidateSha);
+    assert.equal(ready.pr, pr);
+    assert.equal(await fixture.remoteHead(), candidateSha);
+    const approval = {repository: input.repository, pr, sha: candidateSha, decisionId: scenario + '-approval'};
+    await fixture.saveApproval(approval);
+    await assert.rejects(handle.executeUpdate('approve', {args: [{...approval, pr: pr + 1}]}));
+    assert.deepEqual(await handle.executeUpdate('approve', {args: [approval]}), {status: 'accepted', pr, sha: candidateSha});
+    if (fault === 'rerun-pending') {
+      const pending = await waitGate('verified-rerun', 'wait');
+      assert.equal(pending.phase, 'rechecking-for-merge');
+      assert.deepEqual(forGate('merge-candidate'), []);
+      await fixture.release();
     }
+    if (fault === 'merge-reply') await recover('merge-candidate');
+    await until('merged result', async () => (await handle.describe()).status.name === 'COMPLETED');
+    const state = await handle.result();
+    assert.equal(state.phase, 'merged');
+    assert.match(state.mergeSha, /^[a-f0-9]{40}$/);
+    assert.equal(state.target.sha, candidateSha);
 
     const transport = await fixture.transport();
     const calls = action => transport.github.filter(row => row.action === action);
     const pushes = transport.git.filter(row => row.args[0] === 'push');
-    assert.equal(pushes.length, fixture.blocked ? 0 : fixture.repair ? 2 : 1);
-    assert.equal(calls('create-pr').length, fixture.blocked ? 0 : 1);
-    assert.equal(calls('rerun-check').length, fixture.blocked ? 0 : 1);
-    assert.equal(calls('merge-pr').length, fixture.blocked ? 0 : 1);
-    if (approval) {
-      const [merge] = calls('merge-pr');
-      assert.deepEqual({pr: merge.pr, sha: merge.requestedSha, mergeSha: merge.mergeSha},
-        {pr, sha: candidateSha, mergeSha: state.mergeSha});
+    const feedback = await fixture.feedback();
+    assert.equal(feedback.length, fixture.repair ? 1 : 0);
+    assert.equal(pushes.length, fixture.repair ? 2 : 1);
+    for (const action of ['create-pr', 'rerun-check', 'merge-pr']) assert.equal(calls(action).length, 1);
+    const [merge] = calls('merge-pr');
+    assert.deepEqual({pr: merge.pr, sha: merge.requestedSha, mergeSha: merge.mergeSha},
+      {pr, sha: candidateSha, mergeSha: state.mergeSha});
+    if (fault === 'repair-reply') {
+      const {github} = transport;
+      const stale = github.findIndex(row => row.action === 'pull' && row.ok && row.sha === firstSha && row.remoteHead === candidateSha);
+      const current = github.findIndex(row => row.action === 'pull' && row.ok && row.sha === candidateSha);
+      const check = github.findIndex(row => row.action === 'check' && row.sha === candidateSha);
+      assert.ok(stale >= 0 && stale < current && current < check);
     }
     const history = JSON.parse(historyToJSON(await handle.fetchHistory()));
     const record = {scenario, verdict: 'passed', history, state,

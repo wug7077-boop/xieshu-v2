@@ -14,7 +14,7 @@
     holderWorkspaceIdentity: "持有者登记的工作树身份", requesterHoldsResource: "请求方持有此树", workflowId: "请求任务", holderWorkflowId: "当前持有任务", sessionId: "会话编号", requestingSliceId: "请求切片", holderSliceId: "当前持有切片", holderOperationId: "持有操作键", launchCount: "会话启动次数", workspaceIdentity: "工作树身份", operationId: "派发操作键",
     activity: "Activity", activityId: "Activity ID", workflowType: "Workflow 类型",
     initialPhase: "首次取证阶段", childCandidateReadEventId: "子 Workflow 的首次读取事件",
-    operationKey: "原操作键",
+    operationKey: "原操作键", round: "候选轮次",
     issue: "工单号", registrationCount: "登记数", createCount: "创建工作树次数", sessionCount: "执行会话数",
     deliveryCount: "交付 Workflow 数", exitCode: "CLI 退出码", childPrEventId: "子 Workflow 的 PR 确认事件",
     repository: "仓库", branch: "工作分支", targetBranch: "目标分支",

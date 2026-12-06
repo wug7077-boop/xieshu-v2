@@ -21,6 +21,8 @@
     if (typeof value === 'string') {
       const text = value.toLowerCase();
       if (['writer', 'writer-cli', 'writer-ledger'].includes(text)) return 'writer';
+      if (text === 'intake') return 'history';
+      if (text === 'slice-collection' || text === 'slice-pr-delivery') return 'scenario';
       return /^(history|summary|adapter|simulation|scenario|unknown)$/.test(text) ? text : 'other';
     }
     if (Array.isArray(value)) return [...new Set(value.map(normalizeCoverage).filter(Boolean))].sort().join('+') || null;
@@ -68,7 +70,7 @@
   function ignoredKey(key) {
     const normalized = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase();
     if (/(?:^|_)(?:id|ids|identity|identities|uuid)$/.test(normalized)) return true;
-    if (normalized === 'run_fingerprint' || PATH_KEY.test(key) || RUN_NOISE_KEY.test(normalized)) return true;
+    if (['run_fingerprint', 'operation_key'].includes(normalized) || PATH_KEY.test(key) || RUN_NOISE_KEY.test(normalized)) return true;
     if (TIMING_NOISE_KEY.test(normalized) && !CONFIG_TIMING_KEY.test(key)) return true;
     if (/^(?:related_event_ids?|event_ids?|scheduled_event_ids?|started_event_ids?)$/.test(normalized)) return true;
     return false;
@@ -101,9 +103,9 @@
   function normalizeRow(row, showTechnical) {
     if (!isObject(row) || (row.technical === true && !showTechnical)) return null;
     const output = {};
-    for (const key of ['layer', 'stage', 'outcome', 'verdict', 'decision', 'input', 'output', 'stableInput', 'stableOutput']) {
-      if (row[key] === undefined) continue;
-      const value = cleanValue(row[key], key, showTechnical);
+    for (const key of ['layer', 'stage', 'outcome', 'verdict', 'decision', 'input', 'output']) {
+      const stable = key === 'input' ? row.stableInput : key === 'output' ? row.stableOutput : undefined;
+      const value = cleanValue(stable ?? row[key], key, showTechnical);
       if (value !== undefined) output[key] = value;
     }
     for (const key of CHILD_KEYS) {
@@ -115,8 +117,14 @@
   }
 
   function rawSelectedRows(trace, layer, showTechnical) {
-    const rows = rowsFor(trace);
+    let rows = rowsFor(trace);
     if (!rows) return null;
+    if (!showTechnical && Array.isArray(trace?.comparisonEventIds)) {
+      const byId = new Map(rows.map(row => [row?.eventId, row]));
+      const ordered = trace.comparisonEventIds.map(id => byId.get(id));
+      if (!ordered.length || ordered.some(row => !row)) return null;
+      rows = ordered;
+    }
     return rows.filter(row => (layer === 'all' || row?.layer === layer) && (showTechnical || row?.technical !== true));
   }
 
@@ -146,6 +154,7 @@
   }
 
   function compareExperimentLayer(leftTrace, rightTrace, layer = 'all', showTechnical = false) {
+    layer = layer === 'workflow' ? 'engine' : layer === 'business' ? 'domain' : layer;
     const leftSources = rawSelectedRows(leftTrace, layer, showTechnical);
     const rightSources = rawSelectedRows(rightTrace, layer, showTechnical);
     const leftRows = leftSources?.map(row => normalizeRow(row, showTechnical)) ?? null;
@@ -162,6 +171,9 @@
       return result('incomparable', null, null, null, { coverageChanged: { left: leftCoverage, right: rightCoverage } });
     }
     if (!leftRows.length || !rightRows.length) {
+      // The writer ledger supplies only domain evidence.
+      if (leftCoverage === 'writer' && (layer === 'pattern' || layer === 'engine') &&
+          !leftRows.length && !rightRows.length && rowsFor(leftTrace).length && rowsFor(rightTrace).length) return result('same');
       return result('incomparable', null, null, null, { coverageChanged: { left: leftRows.length ? leftCoverage : 'no-layer-evidence', right: rightRows.length ? rightCoverage : 'no-layer-evidence' } });
     }
 

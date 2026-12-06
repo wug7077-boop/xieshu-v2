@@ -1,9 +1,11 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { allowsChangedPaths } from '../../src/domain/project.mjs';
 import { createPublicationFixture, git, gitResult } from './publication-fixture.mjs';
 
 const faultByScenario = {
+  'publish-ambiguous': 'feedback-reply',
   'publish-repair-readback': 'repair-reply',
   'merge-receipt-lost': 'merge-reply',
   'create-pr-receipt-lost': 'create-reply',
@@ -13,23 +15,22 @@ const faultByScenario = {
 };
 
 export async function createDeliveryCoreFixture(scenario) {
-  const repair = ['publish-repair', 'publish-repair-readback'].includes(scenario);
-  const blocked = scenario === 'publish-ambiguous';
+  const repair = ['publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback'].includes(scenario);
   const fault = faultByScenario[scenario];
-  let ledger, gitLedger, hold, approvalFile;
+  let ledger, gitLedger, feedbackLedger, hold, approvalFile;
   const fixture = await createPublicationFixture({
     workflowId: scenario, pr: 41, remoteAtPrevious: false,
-    ...(blocked && {candidatePath: 'outside-allowlist.mjs'}),
     async configureTransport({root, bin, env, input, candidateSha, pr}) {
       hold = path.join(root, 'hold-readback');
       ledger = path.join(root, 'github.jsonl');
       gitLedger = path.join(root, 'git.jsonl');
+      feedbackLedger = path.join(root, 'feedback.jsonl');
       approvalFile = path.join(root, 'approval.json');
       const pullsPath = path.join(root, 'pulls');
       await mkdir(pullsPath);
       await Promise.all([
         writeFile(path.join(bin, 'gh'), await readFile(new URL('./slice-pr-delivery-gh.cjs', import.meta.url))),
-        writeFile(ledger, ''), writeFile(gitLedger, ''),
+        writeFile(ledger, ''), writeFile(gitLedger, ''), writeFile(feedbackLedger, ''),
         fault && writeFile(hold, ''),
         writeFile(path.join(root, 'github.json'), JSON.stringify({
           repository: input.repository, remote: env.FIXTURE_BARE_REPO, ledger, pullsPath,
@@ -57,7 +58,8 @@ export async function createDeliveryCoreFixture(scenario) {
     await git(fixture.repo, 'reset', '--hard', sha);
   }
   const readLedger = async file => (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-  return {...fixture, input, repair, blocked, fault, scope, select,
+  const feedback = () => readLedger(feedbackLedger);
+  return {...fixture, input, repair, fault, scope, select, feedback,
     invoke(method, ...args) { return fixture.invoke(method, input, ...args); },
     merge(approval, verification) {
       return fixture.invoke('mergeCandidate', {...input, approval, verification}, approval.pr, approval.sha);
@@ -67,6 +69,18 @@ export async function createDeliveryCoreFixture(scenario) {
       return writeFile(approvalFile, JSON.stringify({...approval, workflowId: scenario, action: 'merge', source: 'local fixture'}));
     },
     release: () => rm(hold),
+    async sendFeedback(binding) {
+      const messageId = 'fixture-feedback-' + (await feedback()).length;
+      const receiptLost = fault === 'feedback-reply';
+      await appendFile(feedbackLedger, JSON.stringify({...binding, messageId, receiptLost}) + '\n');
+      if (receiptLost) throw new Error('Fixture lost the reply after sending author feedback');
+      return {messageId};
+    },
+    async readFeedback(key) {
+      if (fault === 'feedback-reply' && existsSync(hold)) return null;
+      const receipt = (await feedback()).find(row => row.key === key);
+      return receipt ? {messageId: receipt.messageId} : null;
+    },
     async transport() { return {github: await readLedger(ledger), git: await readLedger(gitLedger)}; },
   };
 }

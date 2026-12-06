@@ -64,6 +64,6 @@ test('本地 V2 清单可只读预览，旧流程表继续显示历史语义', a
     await writeFile(manifest, JSON.stringify({...sample, workflow}));
     return (await exec(process.execPath, [generator, '--manifest', manifest])).stdout;
   };
-  assert.match(await preview('deliveryCoreV2'), /\| S04 \| 越界候选被拦截 \|/);
+  assert.match(await preview('deliveryCoreV2'), /\| S04 \| 作者反馈回执丢失 \|.*同一 Run/);
   assert.match(await preview('autoSinglePr'), /\| S04 \| 反馈回执丢失 \|/);
 });

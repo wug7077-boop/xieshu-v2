@@ -27,7 +27,7 @@
       "name": "重复候选",
       "result": "识别原会话重复回报的候选，继续等待新候选。",
       "deliveryCoreV2": {
-        "result": "同一候选 SHA 的重复报告沿用原发布意图和 PR。"
+        "result": "失败 CI 触发一次作者反馈。原会话换报告 ID 重复回报同一失败 SHA 时保留原 PR 和反馈意图，反馈仍只发送一次。修复后沿原 PR 重新检查、批准并合并。"
       }
     },
     "publish-ambiguous": {
@@ -35,8 +35,8 @@
       "name": "反馈回执丢失",
       "result": "沿原操作核对失败反馈，待确认前继续等待，恢复时不重复发送。",
       "deliveryCoreV2": {
-        "name": "越界候选被拦截",
-        "result": "候选更改超出允许路径时，门禁要求人工处理，远端推送和建 PR 次数均为零。"
+        "name": "作者反馈回执丢失",
+        "result": "失败 CI 后向作者发送一次反馈。回执丢失时沿原操作键读取仍待定，重启 Worker 后在同一 Run 核实回执。修复候选经检查和批准后沿原 PR 合并。"
       }
     },
     "publish-repair-readback": {
@@ -45,7 +45,7 @@
       "result": "修复先推送。原 PR 暂显示旧 SHA 时继续核对，确认修复 SHA 后再检查 CI。",
       "deliveryCoreV2": {
         "name": "返修推送回执丢失",
-        "result": "重启后沿原操作键核对原 PR 和远端分支，确认修复 SHA 后继续 CI。"
+        "result": "修复推送后丢失回执，远端分支已推进，PR 详情成功返回旧 HEAD。重启后沿原键确认 PR HEAD 追上修复 SHA，才开始该 SHA 的 CI，随后批准并合并。"
       }
     },
     "merge-receipt-lost": {

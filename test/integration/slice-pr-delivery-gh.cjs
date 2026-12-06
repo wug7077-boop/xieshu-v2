@@ -138,10 +138,13 @@ try {
   } else if (method === 'GET' && /^\/pulls\/\d+$/.test(route)) {
     const pull = readPull(Number(route.split('/')[2]));
     assert.ok(pull);
+    if (held && fault === 'repair-reply' && pull.head.sha !== fixture.failedSha) {
+      details.remoteHead = pull.head.sha;
+      pull.head.sha = fixture.failedSha;
+    }
     record('pull', pull);
     details.merged = pull.merged;
-    if (held && (fault === 'pr-details' || (fault === 'merge-reply' && pull.merged) ||
-        (fault === 'repair-reply' && pull.head.sha !== fixture.failedSha))) {
+    if (held && (fault === 'pr-details' || (fault === 'merge-reply' && pull.merged))) {
       throw new Error('PR details temporarily unavailable');
     }
     publish(pull);

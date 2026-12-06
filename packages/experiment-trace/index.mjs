@@ -412,7 +412,7 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
   const historyAvailable = Array.isArray(events) && events.length > 0;
   const observedEvents = historyAvailable ? events : [];
   if (deliveryCore || observedEvents[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name === DELIVERY_CORE) {
-    const rows = deliveryCoreRows(history, state, deliveryCore, scenario);
+    const rows = deliveryCoreRows(history, state, deliveryCore, scenario).filter(row => !row.technical);
     const seen = new Set();
     const steps = rows.flatMap(({stage, outcome, eventId, iteration}) => {
       const key = JSON.stringify([stage, outcome, iteration]);

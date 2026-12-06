@@ -592,7 +592,8 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
 
     const tree = trees.find(row => row.sliceId === 'B');
     await git(tree.path, 'fetch', remote, 'refs/heads/main');
-    await git(tree.path, 'merge', '--no-edit', 'FETCH_HEAD');
+    // The default merge message embeds the temporary remote path in the commit.
+    await git(tree.path, 'merge', '-m', 'Merge the target into the original slice', 'FETCH_HEAD');
     await writeFile(path.join(tree.path, 'A.mjs'), 'export const foreignEdit = true;\n');
     await git(tree.path, 'add', '--', 'A.mjs');
     await git(tree.path, 'commit', '-m', 'Split repair outside the original scope');

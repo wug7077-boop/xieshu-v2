@@ -107,7 +107,7 @@ export function renderReport(manifest) {
       (side ? display(side.status) : '待运行') + '</td><td>' + text(side?.reason ?? side?.workflowSha256?.slice(0,12) ?? '') + '</td></tr>';
   }).join('');
   const v2Names = manifest.workflow === 'deliveryCoreV2'
-    ? {'publish-ambiguous': '越界候选被拦截', 'publish-repair-readback': '返修推送回执丢失'} : {};
+    ? {'publish-ambiguous': '作者反馈回执丢失', 'publish-repair-readback': '返修推送回执丢失'} : {};
   const scenarios = manifest.scenarioSet.map(id =>
     '<section><h3>' + text(v2Names[id] ?? names[id] ?? id) + '</h3><p>' + difference(manifest.comparisons[id]) + '</p>' +
     '<details><summary>查看两版的业务步骤和历史事件编号</summary><div class="pair">' +

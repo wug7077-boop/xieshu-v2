@@ -32,6 +32,47 @@ test('reports a child gate difference and returns original rows for navigation',
   assert.equal(result.left.title, '候选校验');
 });
 
+test('compares gate semantics across Runs and keeps original keys for drill-down', () => {
+  const effect = key => ({layer: 'pattern', stage: 'initial-push', outcome: 'pass', evidence: 'history',
+    input: {operationKey: key, round: 1, candidateSha: 'a'.repeat(40)}});
+  const status = {layer: 'engine', stage: 'delivery-transition', outcome: 'recorded', evidence: 'history', technical: true};
+  const left = trace([status, effect('delivery-gate:' + '1'.repeat(64)),
+    {layer: 'engine', stage: 'issue-intake', outcome: 'registered', evidence: 'intake'},
+    {layer: 'domain', stage: 'ci-check', outcome: 'pass', evidence: 'history'}]);
+  const right = structuredClone(left);
+  right.rows[1].input.operationKey = 'delivery-gate:' + '2'.repeat(64);
+  right.rows[2].evidence = 'history';
+  right.rows.shift();
+  for (const layer of ['all', 'workflow', 'business', 'pattern']) assert.equal(compare(left, right, layer).status, 'same');
+  assert.equal(compare(left, right, 'all', true).status, 'changed');
+  right.rows[0].input.round = 2;
+  const changed = compare(left, right, 'pattern');
+  assert.equal(changed.status, 'changed');
+  assert.equal(changed.left.input.operationKey, 'delivery-gate:' + '1'.repeat(64));
+  assert.equal(changed.right.input.operationKey, 'delivery-gate:' + '2'.repeat(64));
+});
+
+test('compares validated slice checkpoints in semantic order while preserving source events', () => {
+  const left = trace(['A', 'B'].map((sliceId, index) => ({eventId: String(index + 1), layer: 'pattern',
+    stage: 'slice-dispatched', outcome: 'confirmed', evidence: 'slice-collection', input: {branch: 'trial/slice-' + sliceId}})),
+  {comparisonEventIds: ['1', '2']});
+  const right = trace(left.rows.toReversed(), {comparisonEventIds: ['1', '2']});
+  assert.equal(compare(left, right, 'pattern').status, 'same');
+  assert.equal(compare(left, right, 'pattern', true).status, 'changed');
+  assert.equal(compare(left, {...right, comparisonEventIds: ['1', 'missing']}, 'pattern').status, 'incomparable');
+});
+
+test('keeps the combined source SHAs semantic while accepting a verified per-Run output SHA', () => {
+  const row = generated => ({layer: 'domain', stage: 'slice-pr-integrated', outcome: 'prepared', evidence: 'slice-pr-delivery',
+    input: {acceptedSliceASha: 'a'.repeat(40)}, output: {candidateSha: generated},
+    stableOutput: {candidateSha: 'combined-candidate'}});
+  const left = trace([row('b'.repeat(40))]);
+  const right = trace([row('c'.repeat(40))]);
+  assert.equal(compare(left, right, 'business').status, 'same');
+  right.rows[0].input.acceptedSliceASha = 'd'.repeat(40);
+  assert.equal(compare(left, right, 'business').status, 'changed');
+});
+
 test('makes cross-generation and adapter/simulation evidence incomparable', () => {
   const row = { layer: 'domain', stage: 'publish', outcome: 'published', input: {}, output: {} };
   const history = trace([row], { coverage: 'history' });
