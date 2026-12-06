@@ -823,8 +823,8 @@ for (const initialStatus of ['delivered', 'uncertain']) {
   });
 }
 
-async function checkReplyDeadline(t, submitBeforeAck) {
-  const {store, file, threadId, service, gateway, mails, advance} = await timedWakes(t);
+async function checkReplyDeadline(t, submitBeforeAck, backedOff = false) {
+  const {store, file, threadId, service, gateway, mails, advance, target, note, targetReads} = await timedWakes(t);
   const intakeRunId = 'answer-run';
   const intake = threadId + '-intake';
   store.putOperation(repository, {id: intake, workflowId: intake, type: 'issueTaskIntake', state: 'reserved', runId: intakeRunId});
@@ -857,6 +857,14 @@ async function checkReplyDeadline(t, submitBeforeAck) {
     await gateway.poll();
     assert.equal(mails.length, 1);
   }
+  let readsBeforeAck;
+  if (backedOff) {
+    target.state = 'busy';
+    const lateMessage = note('unrelated-message');
+    await gateway.poll();
+    assert.match(gateway.get(threadId, 'event-' + lateMessage.eventId).reason, /^session-busy/);
+    readsBeforeAck = targetReads();
+  }
   advance(900);
   await communicationCommand(['ack', repository, '--issue', '12', '--sequence', String(answer.sequence)], {env});
   await gateway.poll();
@@ -864,13 +872,16 @@ async function checkReplyDeadline(t, submitBeforeAck) {
   if (!submitBeforeAck) await submitReply();
   await gateway.poll();
   assert.equal(mails.length, 1);
-  assert.equal((await controller.submit(wake)).messageId, 'msg_1');
+  if (!backedOff) assert.equal((await controller.submit(wake)).messageId, 'msg_1');
   advance(99);
   await gateway.poll();
   assert.deepEqual(service.view(threadId).events.filter(event => event.type === 'claim-overdue'), []);
   advance(1);
   await gateway.poll();
-  assert.equal((await controller.submit(wake)).status, 'claim-overdue');
+  const overdue = await controller.submit(wake);
+  assert.equal(overdue.status, 'claim-overdue');
+  assert.equal(overdue.messageId, 'msg_1');
+  if (backedOff) assert.equal(targetReads(), readsBeforeAck);
   assert.equal(mails.length, 1);
   const alerts = service.view(threadId).events.filter(event => event.type === 'claim-overdue');
   assert.deepEqual(alerts.map(event => event.alert.itemIds), [itemIds]);
@@ -879,6 +890,7 @@ async function checkReplyDeadline(t, submitBeforeAck) {
   const retry = await communicationCommand(['re-nudge', repository, '--issue', '12', '--wake-key', alerts[0].alert.wakeKey,
     '--operation-key', 'retry-late-reply'], {env: operatorEnv});
   assert.deepEqual(retry.itemIds, itemIds);
+  target.state = 'idle';
   await gateway.poll();
   assert.equal(mails.length, 2);
   assert.ok(mails[1].body.includes(itemIds[0]));
@@ -889,6 +901,9 @@ test('an acknowledged answer covers its late replies continuation and still perm
 
 test('a replies continuation polled before ack retains the original delivery deadline',
   t => checkReplyDeadline(t, true));
+
+test('a reopened single-source reply expires on its original deadline during deferred backoff',
+  t => checkReplyDeadline(t, true, true));
 
 async function coveredReplyAndChild(t) {
   const f = await timedWakes(t);
@@ -1105,14 +1120,16 @@ async function timedWakes(t) {
   const f = await fixture(t);
   const mails = [];
   let clock = Date.now();
+  let reads = 0;
+  const target = {state: 'idle', workspaceIdentity};
   const transport = {
     senderAvailable: async () => true,
-    locate: async () => ({state: 'idle', workspaceIdentity}),
+    locate: async () => { reads++; return target; },
     async send(_session, mail) { mails.push(mail); return {messageId: 'msg_' + mails.length}; },
   };
   const gateway = wakeGateway(f.store, f.file, {transport, now: () => clock,
     recordWakeOverdue: f.service.recordWakeOverdue, onError(error) { throw error; }});
-  return {...f, mails, gateway, advance(ms) { clock += ms; },
+  return {...f, mails, gateway, target, targetReads: () => reads, advance(ms) { clock += ms; },
     note(key) { return f.service.message(f.threadId, {operationKey: key, text: key}, user); },
     alerts() { return f.service.view(f.threadId).events.filter(event => event.type === 'claim-overdue'); }};
 }

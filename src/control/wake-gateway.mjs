@@ -425,11 +425,76 @@ export function wakeGateway(store, filename, {
     });
   }
 
+  function wakeWorkspace(thread, rows) {
+    return rows[0]?.workspaceIdentity ?? thread?.continuation?.workspaceIdentity ??
+      rows.find(row => row.workspaceIdentity)?.workspaceIdentity;
+  }
+
+  function matchesWakeIdentity(row, identity) {
+    return !row.workspaceIdentity || !identity || row.workspaceIdentity === identity;
+  }
+
+  function resolveWakeCoverage(threadId, rows, identity) {
+    const coverage = new Map();
+    for (const row of rows) {
+      if (matchesWakeIdentity(row, identity) && ['delivered', 'uncertain', 'claim-overdue'].includes(row.status)) {
+        for (const source of pendingSources(store, [row])) {
+          for (const id of source.itemIds) coverage.set(id, row.operationKey);
+        }
+      }
+    }
+    const deferred = rows.filter(row => row.status === 'deferred' && matchesWakeIdentity(row, identity));
+    const replyIds = unique(deferred.filter(row => row.kind === 'continuation')
+      .flatMap(row => row.pendingItemIds ?? row.itemIds).filter(id => id.startsWith('reply:') && !coverage.has(id)));
+    const acknowledged = new Map();
+    for (const notice of store.acknowledgedReplyWakes(threadId, replyIds)) {
+      if (notice.workspaceIdentity && identity && notice.workspaceIdentity !== identity) continue;
+      for (const id of notice.itemIds) if (id.startsWith('reply:')) acknowledged.set(id, notice);
+    }
+    return rows.map(row => {
+      if (row.status !== 'deferred' || !matchesWakeIdentity(row, identity)) return row;
+      const pendingIds = row.pendingItemIds ?? row.itemIds;
+      const uncovered = pendingIds.filter(id => !coverage.has(id));
+      if (row.kind !== 're-nudge' && pendingIds.length && !uncovered.length) {
+        const coveredBy = unique(pendingIds.map(id => coverage.get(id)));
+        const covered = {...row, status: 'superseded', reason: '待办已由既有通知覆盖', coveredBy};
+        save(covered);
+        if (row.kind === 'continuation') {
+          for (const key of coveredBy) {
+            const notice = store.wakeOutbox(threadId, key);
+            if (notice.kind === 'input.resolved' && pendingIds.some(id => id.startsWith('reply:') && notice.itemIds.includes(id))) {
+              save({...notice, coveredContinuations: unique([...(notice.coveredContinuations ?? []), row.operationKey])});
+            }
+          }
+        }
+        return covered;
+      }
+      if (row.kind === 'continuation' && uncovered.length && uncovered.every(id => acknowledged.has(id))) {
+        // Ack consumed the answer notice, but the late continuation still owns
+        // its claim deadline. Reuse the delivery time without sending again.
+        const notices = unique(uncovered.map(id => acknowledged.get(id)));
+        const deliveredAt = notices.map(notice => notice.deliveredAt).sort().at(-1);
+        const delivered = {...row, status: 'delivered', reason: '答复通知已读，等待认领', deliveredAt,
+          batchKey: row.operationKey, pendingItemIds: uncovered,
+          ...(notices.length === 1 && uncovered.length === pendingIds.length && {attempt: notices[0].attempt})};
+        save(delivered);
+        for (const id of uncovered) coverage.set(id, row.operationKey);
+        return delivered;
+      }
+      return row;
+    });
+  }
+
   function scan(threadId) {
     const state = store.transaction(() => {
       const thread = store.communicationThread(threadId);
       const terminal = thread && threadDeliveryTerminal(store, thread);
-      const rows = activeRows(threadId, terminal);
+      const active = activeRows(threadId, terminal);
+      const deferred = active.filter(row => row.status === 'deferred');
+      const pendingReply = deferred.some(row => row.kind === 'continuation' &&
+        (row.pendingItemIds ?? row.itemIds).some(id => id.startsWith('reply:')));
+      // Inherit acknowledged delivery before applying any external retry policy.
+      const rows = pendingReply ? resolveWakeCoverage(threadId, active, wakeWorkspace(thread, deferred)) : active;
       const overdue = rows.filter(row => row.status === 'delivered' &&
         now() - Date.parse(row.deliveredAt) >= (row.claimTimeoutMs ?? claimTimeoutMs));
       for (const group of Map.groupBy(overdue, wakeBatchKey).values()) {
@@ -494,8 +559,7 @@ export function wakeGateway(store, filename, {
 
   async function deliver(threadId, rows, terminal, ensureSender) {
     const first = rows[0];
-    const identity = first.workspaceIdentity ?? store.communicationThread(threadId)?.continuation?.workspaceIdentity ??
-      rows.find(row => row.workspaceIdentity)?.workspaceIdentity;
+    const identity = wakeWorkspace(store.communicationThread(threadId), rows);
     await ensureSender();
     const senderVerified = health().state !== 'sender-unavailable';
     const terminalNotice = terminal && rows.some(row => row.kind === 'delivery.changed');
@@ -509,49 +573,8 @@ export function wakeGateway(store, filename, {
     const reserved = store.transaction(() => {
       const thread = store.communicationThread(threadId);
       const terminal = thread && threadDeliveryTerminal(store, thread);
-      const rows = activeRows(threadId, terminal).filter(row => !row.workspaceIdentity || !identity || row.workspaceIdentity === identity);
-      const coverage = new Map();
-      for (const row of rows) {
-        if (['delivered', 'uncertain', 'claim-overdue'].includes(row.status)) {
-          for (const source of pendingSources(store, [row])) {
-            for (const id of source.itemIds) coverage.set(id, row.operationKey);
-          }
-        }
-      }
-      const deferred = rows.filter(row => row.status === 'deferred');
-      const replyIds = unique(deferred.filter(row => row.kind === 'continuation')
-        .flatMap(row => row.pendingItemIds ?? row.itemIds).filter(id => id.startsWith('reply:') && !coverage.has(id)));
-      const acknowledged = new Map();
-      for (const notice of store.acknowledgedReplyWakes(threadId, replyIds)) {
-        if (notice.workspaceIdentity && identity && notice.workspaceIdentity !== identity) continue;
-        for (const id of notice.itemIds) if (id.startsWith('reply:')) acknowledged.set(id, notice);
-      }
-      const candidates = [];
-      for (const row of deferred) {
-        const pendingIds = row.pendingItemIds ?? row.itemIds;
-        const uncovered = pendingIds.filter(id => !coverage.has(id));
-        if (row.kind !== 're-nudge' && pendingIds.length && !uncovered.length) {
-          const coveredBy = unique(pendingIds.map(id => coverage.get(id)));
-          save({...row, status: 'superseded', reason: '待办已由既有通知覆盖', coveredBy});
-          if (row.kind === 'continuation') {
-            for (const key of coveredBy) {
-              const notice = store.wakeOutbox(threadId, key);
-              if (notice.kind === 'input.resolved' && pendingIds.some(id => id.startsWith('reply:') && notice.itemIds.includes(id))) {
-                save({...notice, coveredContinuations: unique([...(notice.coveredContinuations ?? []), row.operationKey])});
-              }
-            }
-          }
-        } else if (row.kind === 'continuation' && uncovered.length && uncovered.every(id => acknowledged.has(id))) {
-          // Ack consumed the answer notice, but the late continuation still owns
-          // its claim deadline. Reuse the delivery time without sending again.
-          const notices = unique(uncovered.map(id => acknowledged.get(id)));
-          const deliveredAt = notices.map(notice => notice.deliveredAt).sort().at(-1);
-          save({...row, status: 'delivered', reason: '答复通知已读，等待认领', deliveredAt,
-            batchKey: row.operationKey, pendingItemIds: uncovered,
-            ...(notices.length === 1 && uncovered.length === pendingIds.length && {attempt: notices[0].attempt})});
-          for (const id of uncovered) coverage.set(id, row.operationKey);
-        } else candidates.push(row);
-      }
+      const rows = activeRows(threadId, terminal).filter(row => matchesWakeIdentity(row, identity));
+      const candidates = resolveWakeCoverage(threadId, rows, identity).filter(row => row.status === 'deferred');
       if (!ready) {
         const reason = health().state + (target?.reason ? '：' + target.reason : '');
         let blocked = false;
