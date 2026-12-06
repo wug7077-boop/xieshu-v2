@@ -26,6 +26,7 @@ import { issueContinuationClient } from '../../src/control/issue-continuation-cl
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { runDeliveryCoreRecoveryScenarios } from './delivery-core-v2-recovery.mjs';
 
 const repository = 'Example/Delivery-Core';
 const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: ['sum.mjs']};
@@ -84,14 +85,15 @@ try {
   const client = new Client({connection});
   const workflowBundle = await bundleWorkflowCode({workflowsPath: fileURLToPath(new URL('../../src/engine/delivery-core-v2.ts', import.meta.url))});
 
-  async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED') {
+  async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED', prepared = true) {
     const manifest = parseGateManifest(entries);
     const threadId = issueTaskId(repository, issue);
     const workflowId = threadId + '-intake';
     const sourceSession = issue === 17 ? sessionId : '11111111-1111-4111-8111-1111111111' + issue;
     const taskQueue = 'xieshu-v2-' + workflowId;
     const started = await client.workflow.start('deliveryCoreV2', {workflowId, taskQueue, args: [
-      {engineVersion: 'v2', workflowId: threadId, issue, repository, baseBranch: 'main', gateManifest: manifest, target, sessionId: sourceSession},
+      {engineVersion: 'v2', workflowId: threadId, issue, repository, baseBranch: 'main', gateManifest: manifest,
+        ...(prepared && {target, sessionId: sourceSession})},
     ]});
     const runId = started.firstExecutionRunId;
     const handle = client.workflow.getHandle(workflowId, runId);
@@ -104,7 +106,7 @@ try {
     store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: thread.sessionId}});
     const activities = deliveryCoreActivities({filename, workflowId, runId, threadId, repository, manifest, providers: Object.values(providers)});
     const worker = await Worker.create({connection: native, taskQueue, workflowBundle, maxHeartbeatThrottleInterval: '1 second',
-      activities: {...activities, ...extra(activities, {workflowId, runId, threadId})}});
+      activities: {...activities, ...extra(activities, {workflowId, runId, threadId, sourceSession})}});
     const timeout = Promise.withResolvers();
     const timer = setTimeout(() => timeout.reject(new Error('Case timed out: ' + issue)), 45_000);
     try {
@@ -540,6 +542,7 @@ try {
       assert.equal((await handle.result()).phase, 'closed');
     });
 
+  await runDeliveryCoreRecoveryScenarios({run, target, until, store});
   console.log('deliveryCoreV2: original Runs passed manifest coexistence, target drift, original-key recovery and offline continuation');
 } finally {
   await connection?.close();
