@@ -10,7 +10,8 @@ async function onIntake(reservation, binding, action, body, actor) {
     const client = new Client({ connection });
     return await connection.withDeadline(Date.now() + (action === 'read' ? 8000 : 45_000), async () => {
       const info = await client.workflow.getHandle(reservation.workflowId).describe();
-      if (info.type !== 'issueTaskIntake' || info.taskQueue !== 'xieshu-v2-' + reservation.workflowId ||
+      if (!['issueTaskIntake', 'issueCoordination', 'readOnlyAcceptance'].includes(info.type) ||
+          info.taskQueue !== 'xieshu-v2-' + reservation.workflowId ||
           (binding.continuation && binding.continuation.intakeRunId !== info.runId)) {
         throw communicationError(409, 'continuation-owner-changed', '原工单登记 Run 无法确认');
       }

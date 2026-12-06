@@ -324,7 +324,7 @@ test('登记中的工单可查回父 Run；绑定后默认打开唯一的交付�
   }
 });
 
-test('只读验收登记把回读结论列为重点事件：只带任务对话内的事件序号，不带会话标识与操作键', async () => {
+for (const type of ['issueTaskIntake', 'readOnlyAcceptance']) test(`${type} 的只读验收回读结论仅公开事件序号`, async () => {
   const repository = 'local/mock';
   const issue = 25;
   const id = 'issue-25-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
@@ -339,7 +339,7 @@ test('只读验收登记把回读结论列为重点事件：只带任务对话�
   // 第一次回读失败后隔一分钟重读；读到结论前只等观察，读到结论即结案。
   const history = proto.temporal.api.history.v1.History.fromObject({ events: [
     { eventId: '1', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', workflowExecutionStartedEventAttributes: {
-      workflowType: { name: 'issueTaskIntake' }, taskQueue: { name: 'xieshu-v2-' + parentId },
+      workflowType: { name: type }, taskQueue: { name: 'xieshu-v2-' + parentId },
       input: payload({ workflowId: id, repository, issue, baseBranch: 'main', profileDigest: 'a'.repeat(64), acceptance: 'read-only' }) } },
     scheduled(2, 'readAcceptanceBaseline'), completed(3, 2, { sessionId, sequence: 4 }),
     scheduled(4, 'readAcceptanceConclusion'),
@@ -353,13 +353,17 @@ test('只读验收登记把回读结论列为重点事件：只带任务对话�
       { result: payload({ phase: 'closed', acceptance: { status: 'read-back', sessionId, sequence: 6, eventId: 'evt-6' } }) } },
   ] });
   const temporal = createClient(history, history, new Error('Worker offline'));
-  temporal.executions.splice(0, 2, { workflowId: parentId, runId: activeRunId, type: 'issueTaskIntake',
+  temporal.executions.splice(0, 2, { workflowId: parentId, runId: activeRunId, type,
     taskQueue: 'xieshu-v2-' + parentId, status: { name: 'RUNNING' }, startTime: new Date('2026-11-29T10:00:00Z') });
   const source = createLiveDeliverySource({
     address: 'unused-by-test', connectionFactory: fakeConnection, clientFactory: () => temporal,
   });
   try {
     const record = await source.read(id);
+    assert.equal(record.registration, true);
+    assert.equal(record.acceptance, true);
+    assert.deepEqual(temporal.queries, ['issueStatus']);
+    assert.equal((await source.event(id, 1)).fields.workflowType, type);
     assert.equal(record.phase, 'read-only-acceptance', 'Worker 离线时按最后一条重点事件判定阶段');
     assert.equal(record.queryStatus, 'unavailable');
     assert.deepEqual(record.timeline.filter(row => row.highlighted).map(row => [row.eventId, row.title, row.presentation.status]), [

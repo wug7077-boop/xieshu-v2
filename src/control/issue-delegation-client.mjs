@@ -11,13 +11,14 @@ async function delegateOnIntake(reservation, command) {
     const handle = client.workflow.getHandle(reservation.workflowId);
     return await connection.withDeadline(Date.now() + 185_000, async () => {
       const execution = await handle.describe();
-      if (execution.type !== 'issueTaskIntake' || execution.status.name !== 'RUNNING') {
+      if (!['issueTaskIntake', 'issueCoordination', 'readOnlyAcceptance'].includes(execution.type) ||
+          execution.status.name !== 'RUNNING') {
         throw communicationError(409, 'delegation-not-ready', '原普通工单 Run 未在办理，请回读已有委托');
       }
       const original = client.workflow.getHandle(reservation.workflowId, execution.runId);
       const state = await original.query('issueStatus');
-      if (state.phase !== 'delivering') {
-        throw communicationError(409, 'delegation-not-ready', state.phase === 'read-only-acceptance'
+      if (execution.type !== 'issueTaskIntake' || state.phase !== 'delivering') {
+        throw communicationError(409, 'delegation-not-ready', execution.type === 'readOnlyAcceptance' || state.phase === 'read-only-acceptance'
           ? '只读验收不受理派工' : '原工单的受管工作树和会话尚未就绪');
       }
       return original.executeUpdate('delegateIssueWork', {args: [command]});

@@ -98,7 +98,9 @@ Workflow 的跃迁以任务 ID 为 stream、原 Run ID 为 epoch，按连续序�
 
 ### 5.3 受管工单默认交付引擎
 
-本地登记库已接入项目时，首次普通单 PR 工单默认启动 `deliveryCoreV2`，设置 `XIESHU_DELIVERY_ENGINE=v1` 即改用 `issueTaskIntake` → `autoSinglePr`。已有预留或 Run 按原登记恢复。仅使用试点清单的独立工单默认沿 v1，显式指定 `v2` 时要求本地项目登记。只读验收、父单协调和切片沿各自既有入口办理。手动派工 Update 与双候选轮次由 v1 登记 Run 受理。[派工入口和验收](../how-to/operator-communication.md#普通工单委托)
+本地登记库已接入项目时，首次普通单 PR 工单默认启动 `deliveryCoreV2`，设置 `XIESHU_DELIVERY_ENGINE=v1` 即改用 `issueTaskIntake` → `autoSinglePr`。已有预留或 Run 按原登记恢复。仅使用试点清单的独立工单默认沿 v1，显式指定 `v2` 时要求本地项目登记。切片沿自己的登记入口办理。手动派工 Update 与双候选轮次由 v1 登记 Run 受理。[派工入口和验收](../how-to/operator-communication.md#普通工单委托)
+
+新登记的只读验收（`--accept read-only`）和父单协调（`--coordinate`）分别启动 `readOnlyAcceptance` 与 `issueCoordination`。Worker 加载 [`src/engine/issue-non-delivery.ts`](../../src/engine/issue-non-delivery.ts) 独立 bundle，两条流程与单 PR 交付核解耦。本地仍用 `operations.type = 'issueTaskIntake'` 和原 `<任务 ID>-intake` 标识。续办按 Temporal 原启动类型和输入选择 bundle，历史 `issueTaskIntake` 的两种模式继续使用原 Workflow 和 Activity 名称。
 
 ### 工单控制进程
 
@@ -118,7 +120,7 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 受管项目普通开工时，原登记优先沿用任务对话中已绑定的主会话。登记固定可核对的本仓 Orca 结构化发起会话及其工作树身份。建树规划在源仓验证通过后、冻结简报前，通过 SQLite 写事务回读已有绑定或抢占空闲的发起会话。同一会话并发开工时，后占工单由其交付会话在派发接入时承接。开工提示按实际授权分支生成：线程已绑定原主会话时不要求交付 Worker 访问任务对话，进展资料经收尾报告由原主会话或控制端转述。接入 Activity 在派发回执确认后为独立主会话登记候选完整 SHA 的只读核对和任务对话答复续办，再启动交付子 Run。同一操作重试沿原预留和回执办理。已固定的发起会话暂不可达时，原登记等待接入恢复。缺少可接续的独立主会话时，任务对话沿原接入规则工作，交付状态给出续办未登记原因。
 
-普通工单的 `issueTaskIntake` 持有续办待办，候选和 CI 事实来自它已绑定的 `autoSinglePr` 子 Run。自定义计划和只有协调职责的父工单由操作端显式登记。父单用同一登记键启动协调模式，沿指定子工单的完整交付 Run ID 读取终态及原合并回执。父单的义务在子 Run 结束后仍可办理，直到父单结项。普通交付子 Run 终结时，登记仍等待已受理的派工处理器排空。原工作流类型、派工与交付 Activity 名称保持兼容。
+v1 普通工单的 `issueTaskIntake` 持有续办待办，候选和 CI 事实来自它已绑定的 `autoSinglePr` 子 Run。自定义计划和只有协调职责的父工单由操作端显式登记。父单的 `issueCoordination` 复用 `issueContinuation` 办理登记、认领、回传和结项，沿指定子工单的完整交付 Run ID 读取终态及原合并回执。父单的义务在子 Run 结束后仍可办理，直到父单结项。普通交付子 Run 终结时，登记仍等待已受理的派工处理器排空。原工作流类型、派工与交付 Activity 名称保持兼容。
 
 首次发布进入待核对且 PR 创建未开始时，交付 Run 在最终回执中保存 Worker 的报告编号及完整候选 SHA。原登记 Run 先保留已登记的候选核对待办，再沿原续办入口唤醒原主会话。该待办只读核对候选和实际阻塞。登记在收到对应的办理回执或操作端明确结项后关闭。
 
@@ -154,7 +156,7 @@ Stop 在原会话内推进未完成项，合法停靠后的跨空闲投递仍由
 
 每个项目可拥有多个命名配置（`containers`），每个容器可拥有多个业务实例（`instances`），实例的外部资源登记在 `resource_bindings`。三层父子引用使用 `ON DELETE RESTRICT`，实例和资源绑定以包含父级身份的复合键确定归属。删除父项前须先处理子项。`lifecycle_tombstones` 记录待清理与已完成的墓碑。工作流与沟通线程的旧键在各项目内唯一，反查时须同时提供项目身份。默认单 PR 工单沿用原工单线程键。显式指定项目、容器与实例时，三者共同确定线程；独立任务的默认线程键包含仓库作用域。已登记的裸任务键仍可按原仓库读回。
 
-第二业务 `src/business/acceptance/` 声明 `read-only-workspace`、`communication-thread`、`acceptance-report`。配置 `containers.acceptance` 可在项目接入时创建容器，基础清单也可在首次验收准入时创建。验收实例以项目、验收容器和 Issue 实例键生成独立线程与 Workflow ID，同一 Issue 的单 PR 交付继续使用原键。新验收沿用 `issueTaskIntake` Workflow 和原 Activity 名称，历史只读验收沿原登记和回执重放。验收由绑定会话的报告事件结案，不申请 writer，也不会调度交付子 Run。通信读模型和工作台按实例与容器的能力选择页面内容。[业务定义](../../src/business/acceptance/definition.mjs)
+第二业务 `src/business/acceptance/` 声明 `read-only-workspace`、`communication-thread`、`acceptance-report`。配置 `containers.acceptance` 可在项目接入时创建容器，基础清单也可在首次验收准入时创建。验收实例以项目、验收容器和 Issue 实例键生成独立线程与 Workflow ID，同一 Issue 的单 PR 交付继续使用原键。新验收由 `readOnlyAcceptance` 调用原建树、任务对话接入和报告回读 Activity。验收由绑定会话的报告事件结案，工作树登记只读保护，控制端在核实会话分离后释放保护。通信读模型和工作台按实例与容器的能力选择页面内容。[业务定义](../../src/business/acceptance/definition.mjs)
 
 控制端调用 `drainContainer` 或 `drainInstance` 时，登记库在短写事务内将目标置为 `draining` 并提升代际，此后新准入、实例、资源和线程绑定受该作用域约束。引擎在事务外调用只读 Temporal 探针并核对源仓写权库；探针须返回在途 Run 数组，缺少探针、查询失败或源仓写权库不可读均留下 blocker。登记库同时核对未办结操作、子实例、待发唤醒与未释放的绑定。结清后，第二个短写事务复核代际和本地记录，原子保存目标状态及 `pending` 墓碑。受管元数据收尾钩子在事务外按墓碑 ID 幂等执行，完成后记为 `completed`。中断后上层可用同一 ID 调用 `resumeLifecycleTombstone` 接续；共享仓库、队列、会话和数据库均保留。 [删前栅栏](../../src/control/lifecycle-drain.mjs)
 

@@ -115,6 +115,7 @@ test('阶段与执行状态词表沿用真实交付页', () => {
   const phaseNames = runInNewContext('({' + source.match(/const phaseNames = \{([\s\S]*?)\};/)[1] + '})');
   const executionNames = runInNewContext('({' + source.match(/const executionNames = \{([\s\S]*?)\};/)[1] + '})');
   assert.ok(Object.keys(phaseNames).length > 20);
+  assert.equal(phaseNames.coordinating, '父单协调中');
   for (const [phase, label] of Object.entries(phaseNames)) {
     assert.equal(phaseLabel({status: 'available', phase, evidenceSource: 'live', executionStatus: 'RUNNING'}), label, phase);
   }
