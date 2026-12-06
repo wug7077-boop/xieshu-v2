@@ -87,7 +87,7 @@ function runOnce(program, args, cwd, prompt, signal) {
 export async function runObserver(target, agentId, input, {signal, run = runOnce, model, effort} = {}) {
   check(canRunObserver(target, agentId), '所选类型暂无只读观察者执行方式');
   check(model == null || isAgentModelId(model), '观察者模型 ID 无效');
-  check(effort == null || (model && isAgentEffortAllowedForRole('observer', effort)), '观察者思维强度无效或缺少模型');
+  check(effort == null || (model && isAgentEffortAllowedForRole('observer', effort, agentId)), '观察者思维强度无效或缺少模型');
   const runner = runners[agentId];
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-observer-'));
   try {

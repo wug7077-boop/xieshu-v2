@@ -89,12 +89,18 @@ export async function readOrcaModelCatalog(
 
   const filename = runtimeClientPath(env);
   if (!loadRuntimeClient && !path.isAbsolute(filename)) return unavailable;
-  const canCache = ttlMs > 0 && cache;
+  const canCache = ttlMs > 0 && now === Date.now && cache;
   const cacheKey = `${filename}\0${(repository ?? '').toLowerCase()}\0${worktreePath ?? ''}\0${agent}`;
+  let pending;
   if (canCache) {
     const cached = cache.get(cacheKey);
-    if (!refresh && cached && now() - cached.at < ttlMs) return cached.value;
+    const age = now() - cached?.at;
+    if (!refresh && cached?.value && age >= 0 && age < ttlMs) return cached.value;
     cache.delete(cacheKey);
+    if (cache.size >= MAX_CACHED_CATALOGS) cache.delete(cache.keys().next().value);
+    // A later probe, refresh or eviction replaces this probe's right to fill the cache.
+    pending = {};
+    cache.set(cacheKey, pending);
   }
 
   try {
@@ -122,13 +128,14 @@ export async function readOrcaModelCatalog(
       models: [...choices.values()],
       fetchedAt,
     };
-    if (canCache) {
-      if (cache.size >= MAX_CACHED_CATALOGS) cache.delete(cache.keys().next().value);
+    if (canCache && cache.get(cacheKey) === pending) {
       cache.set(cacheKey, { at: now(), value: payload });
     }
     return payload;
   } catch {
     return unavailable;
+  } finally {
+    if (canCache && cache.get(cacheKey) === pending) cache.delete(cacheKey);
   }
 }
 

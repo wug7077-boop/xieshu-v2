@@ -71,7 +71,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `issue-review` 按仓默认开启。插件卡可选 Claude（默认）、Codex 或 Antigravity。切换 Agent 会重置为 Orca 默认模型，并经只读 `api/review-models?repository=<仓库>&agent=<agent>` 和 `flow-plugins models issue-review --repository <仓库> --agent <agent>` 查询对应目录。控制端通过随 Orca 安装的运行时客户端读取 `agentSession.modelCatalog`，只回传模型 ID 和标签。Linux 安装默认从 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js` 加载客户端，其他安装位置可在控制端环境中用 `XIESHU_ORCA_RUNTIME_CLIENT` 指定绝对路径。Claude 目录暂不可用时卡片显示 Sonnet、Opus 和 Haiku 常用别名，默认模型和自定义 ID 始终可选。
 
-审查设置的工作台请求正文含 `id`、`repository` 及 `agent`、`model` 中至少一项，与 `enabled` 互斥。4330 和 `flow-plugins configure issue-review` 也接受思维强度。单独切换 Agent 会清空旧模型和强度，单独更新模型会沿用当前 Agent 并清空旧强度。每笔新审查委托固定当时的执行配置。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。可在「Agent 配置」统一管理审查及其他角色。
+审查设置请求正文含 `id`、`repository` 及 `agent`、`model`、`effort` 中至少一项，与 `enabled` 互斥。4330 和 `flow-plugins configure issue-review` 共用设置逻辑。已有显式模型时可单独更新 `effort`，或指定空串清除强度。单独切换 Agent 会清空旧模型和强度，单独更新模型会沿用当前 Agent 并清空旧强度。每笔新审查委托固定当时的执行配置。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。可在「Agent 配置」统一管理审查及其他角色。
 
 交付 Workflow 锁定候选后，从共享登记只读核对该 SHA 的审查结论，并检查本地 Git HEAD。插件卡的暂停与恢复仍作用于该待审候选。已派审的结论可在交付会话面板关闭后收取。参见[发布前审查与候选读取](architecture.md#三层怎样协作)。
 

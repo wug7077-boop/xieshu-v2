@@ -581,7 +581,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 派发、回读与撤回工单委托 | 原主会话使用 `POST /threads/{thread}/delegations` 提交 `{key, kind, objective, paths?, sha?, round?, decision?, review?}`，用 `GET /threads/{thread}/delegations` 回读；撤回未完成的审查委托提交 `{action: "withdraw", delegationId}` |
 | Worker 报告收件与回读 | 原主会话用 `POST /threads/{thread}/worker-reports` 传 `{messageId?}` 补收，获授该事项的读者用 `GET /threads/{thread}/worker-reports?delegation=<操作 ID>` 回读 |
 | Worker 报告核收与通知 | 原主会话用 `POST /threads/{thread}/worker-reports/{sequence}/receipt` 传 `{note}`，用 `POST /threads/{thread}/worker-reports/{sequence}/notice` 创建对应的用户沟通事件 |
-| 观察者配置与历史 | 工作台用 `GET /threads/{thread}/observer` 回读，用 `PUT /threads/{thread}/observer/config` 提交 `{enabled, agentId?}` |
+| 观察者配置与历史 | 工作台用 `GET /threads/{thread}/observer` 回读，用 `PUT /threads/{thread}/observer/config` 提交 `{enabled, agentId?, model?, effort?}`。指定强度时须有显式模型。Claude 支持 `low`、`medium`、`high`、`xhigh`、`max`，Codex 另支持 `ultra`。停用时仅提交 `enabled: false` |
 | 观察者恢复与私有收件 | 原主会话 Hook 用 `POST /threads/{thread}/observer/resume` 提交 `{operationKey}`，原主会话用 `GET /threads/{thread}/observer/inbox` 回读。整单交付确认请求携带 `x-xieshu-observer-receipt` |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |

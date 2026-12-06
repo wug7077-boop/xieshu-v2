@@ -47,11 +47,16 @@ async function attachedSessions(target, run) {
 function writerLaunch(target, prompt, run, { agent = configuredAgent(), model, effort }) {
   const modelArgs = orcaModelArgs({ model, effort });
   return async () => {
-    const { result: launch } = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + target.resource.workspaceIdentity,
-      '--agent', agent, ...modelArgs, '--surface', 'chat', '--prompt', prompt], target.repo.path);
-    check(launch.worktreeId === target.tree.id && launch.outcome?.kind === 'structured' &&
-      sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '未确认可写会话的原生回执');
-    return launch.outcome.sessionId;
+    try {
+      const { result: launch } = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + target.resource.workspaceIdentity,
+        '--agent', agent, ...modelArgs, '--surface', 'chat', '--prompt', prompt], target.repo.path);
+      check(launch.worktreeId === target.tree.id && launch.outcome?.kind === 'structured' &&
+        sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '未确认可写会话的原生回执');
+      return launch.outcome.sessionId;
+    } catch (error) {
+      if (nativeLaunchRefused(error)) throw refusedWorkspaceLaunch(error);
+      throw error;
+    }
   };
 }
 

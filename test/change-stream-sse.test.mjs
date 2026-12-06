@@ -44,8 +44,8 @@ async function fixture(t) {
     sql.close();
     await rm(home, {recursive: true, force: true});
   });
-  const credential = (role, threadId, principalSession) => {
-    grantAccess(writer, {role, repository: repo, threadId, session: principalSession, api: server.url, env});
+  const credential = (role, threadId, principalSession, repository = repo) => {
+    grantAccess(writer, {role, repository, threadId, session: principalSession, api: server.url, env});
     return machineCredential(role, principalSession, env).token;
   };
   const message = (threadId, key) => local.message(threadId, {operationKey: key, text: key}, {role: 'source', principal: 'source'});
@@ -139,6 +139,56 @@ test('expired cursor receives an authorized snapshot then only changes after its
   assert.equal(change.data.threadId, f.first);
   assert.match(JSON.stringify(change.data), /visible-live/);
   feed.close();
+});
+
+test('agent profile snapshots and deltas require workbench or operator scope', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const scopes = ['global', 'repository:' + repo, 'repository:' + otherRepo, 'thread:' + f.first];
+  const writeProfiles = effort => {
+    for (const scope of scopes) f.writer.putAgentProfile({
+      scope, role: scope.startsWith('thread:') ? 'observer' : 'worker', agent: 'codex', model: 'test-model', effort,
+    });
+  };
+  writeProfiles('medium');
+  f.writer.pruneChanges(1);
+  const watermark = f.seq();
+  const url = f.server.url + '/v1/events';
+  const repoEvents = url + '?repository=' + repo;
+  f.credential('operator', undefined, undefined, otherRepo);
+  const cases = [
+    [repoEvents, f.credential('reader'), undefined, []],
+    [repoEvents, f.credential('source'), undefined, []],
+    [url + '?threadId=' + f.first, f.credential('agent', f.first, session), {'x-xieshu-session': session}, []],
+    [repoEvents, f.credential('workbench'), undefined, [scopes[1], scopes[3]]],
+    [url, f.credential('operator'), undefined, scopes],
+  ];
+  const feeds = await Promise.all(cases.map(async ([endpoint, token, headers, expected]) => {
+    const feed = await subscribe(endpoint, token, headers);
+    const frame = await feed.next();
+    assert.equal(frame.event, 'snapshot');
+    assert.equal(frame.id, watermark);
+    assert.deepEqual(frame.data.snapshot.agentProfiles.map(row => row.scope).sort(), expected.toSorted());
+    return {feed, expected};
+  }));
+  writeProfiles('high');
+  f.message(f.first, 'public-event-after-settings');
+  const last = f.seq();
+  await Promise.all(feeds.map(async ({feed, expected}) => {
+    const seen = [];
+    for (;;) {
+      const frame = await feed.next();
+      assert.equal(frame.event, 'change');
+      if (frame.id === last) {
+        assert.equal(frame.data.eventType, 'message.recorded');
+        break;
+      }
+      assert.equal(frame.data.entityKind, 'agent-profile');
+      assert.equal(frame.data.data.effort, 'high');
+      seen.push(frame.data.data.scope);
+    }
+    assert.deepEqual(seen.sort(), expected.toSorted());
+    feed.close();
+  }));
 });
 
 test('events validates filters, cursor and credentials before sending SSE headers', {timeout: 10000}, async t => {

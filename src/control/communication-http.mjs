@@ -128,7 +128,8 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
         // Resolve the credential and project membership on the same SQLite snapshot as this page.
         const current = authenticate(req.headers, service.grant);
         authorizeScope(current);
-        return (repo, id) => {
+        return (repo, id, kind) => {
+          if (kind === 'agent-profile' && !['workbench', 'operator'].includes(current.role)) return false;
           if (repo === 'global') return !repository && !threadId && permitsGlobalPlugins(current, service);
           return permits(current, repo, id) && service.isRegistered(repo) &&
             (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));

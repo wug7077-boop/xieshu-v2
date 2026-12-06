@@ -310,12 +310,12 @@ test('AC7 只读执行按选定类型调用 CLI，保留原生完成回执', asy
   const answer = {conclusion: '待核对', findings: []};
   const target = {local: true, identity: 'wt2:local:one'};
   const input = {issue, evidence: []};
-  const codex = await runObserver(target, 'codex', input, {model: 'codex-observer', effort: 'high', run: async (program, args, cwd, prompt) => {
+  const codex = await runObserver(target, 'codex', input, {model: 'codex-observer', effort: 'ultra', run: async (program, args, cwd, prompt) => {
     assert.equal(program, 'codex');
     assert.ok(args.includes('--sandbox') && args.includes('read-only') && args.includes('shell_tool'));
     assert.ok(args.includes('--ignore-user-config'));
     assert.equal(args[args.indexOf('-m') + 1], 'codex-observer');
-    assert.ok(args.some((arg, index) => arg === '-c' && args[index + 1] === 'model_reasoning_effort="high"'));
+    assert.ok(args.some((arg, index) => arg === '-c' && args[index + 1] === 'model_reasoning_effort="ultra"'));
     assert.equal(path.dirname(args[args.indexOf('--output-schema') + 1]), cwd);
     assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)), input);
     return [
@@ -338,9 +338,14 @@ test('AC7 只读执行按选定类型调用 CLI，保留原生完成回执', asy
   await assert.rejects(runObserver(target, 'future-agent', input), /暂无只读观察者执行方式/);
   await assert.rejects(runObserver(target, 'codex', input, {run: async () =>
     JSON.stringify({type: 'thread.started', thread_id: session})}), /未返回完成回执/);
-  for (const invalid of ['ultracode', 'high"\nother_option=true']) {
-    await assert.rejects(runObserver(target, 'codex', input, {model: 'chosen', effort: invalid}), /思维强度无效/);
+  for (const agent of ['claude', 'codex']) {
+    for (const invalid of ['turbo', 'ultracode', 'high"\nother_option=true']) {
+      await assert.rejects(runObserver(target, agent, input, {
+        model: 'chosen', effort: invalid, run: () => assert.fail('rejected effort reached the CLI'),
+      }), /思维强度无效/);
+    }
   }
+  await assert.rejects(runObserver(target, 'claude', input, {model: 'chosen', effort: 'ultra'}), /思维强度无效/);
   await assert.rejects(runObserver(target, 'claude', input, {effort: 'high'}), /缺少模型/);
 });
 
@@ -362,6 +367,7 @@ test('observer inherits global and repository defaults, freezes scheduled models
   const thread = {enabled: true, agentId: 'claude', model: 'thread-observer', effort: 'low'};
   assert.equal((await f.save(thread)).status, 200);
   assert.equal((await f.save({...thread, effort: 'ultracode'})).status, 422);
+  assert.equal((await f.save({...thread, effort: 'turbo'})).status, 422);
   await f.waitFor(observation.id);
   assert.deepEqual(f.state.launches.map(launch => [launch.agentId, launch.model, launch.effort]),
     [['codex', 'repo-observer', 'high']]);

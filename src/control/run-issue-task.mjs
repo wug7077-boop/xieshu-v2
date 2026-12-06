@@ -16,6 +16,7 @@ import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../agents/issue-worktree.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
+import { nativeLaunchRefused } from '../agents/workspace-writer.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, validateDeliveryEngine } from './delivery-engine.mjs';
@@ -220,11 +221,19 @@ export async function withReadonlyLaunch(stateFile, bindingId, launchOrRecover) 
   const store = openProjectStore(stateFile);
   try {
     const state = store.beginReadonlyLaunch(bindingId);
+    let attempted = false;
     let receipt;
-    try { receipt = await launchOrRecover(state, operationKey => store.markReadonlyLaunchAttempt(bindingId, operationKey)); }
-    catch (error) {
+    try {
+      receipt = await launchOrRecover(state, operationKey => {
+        store.markReadonlyLaunchAttempt(bindingId, operationKey);
+        attempted = true;
+      });
+    } catch (error) {
+      const refused = attempted && !state.awaitingReceipt && !state.nativeOperationId &&
+        !error.operationId && nativeLaunchRefused(error);
       store.finishReadonlyLaunch(bindingId, {
         ...(error.operationId && {nativeOperationId: error.operationId}),
+        ...(refused && {awaitingReceipt: false}),
       });
       throw error;
     }

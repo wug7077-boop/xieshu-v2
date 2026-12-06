@@ -34,6 +34,11 @@ export const THREAD_PROFILE_SCOPE = 'thread';
 
 export const AGENT_EFFORT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CHAT_ONLY_EFFORTS = new Set(['ultracode']);
+const claudeCliEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+const observerCliEfforts = new Map([
+  ['claude', claudeCliEfforts],
+  ['codex', [...claudeCliEfforts, 'ultra']],
+]);
 
 export const AGENT_ROLE_CATALOG = Object.freeze([
   Object.freeze({
@@ -182,10 +187,13 @@ export function isAgentEffort(value) {
   return typeof value === 'string' && AGENT_EFFORT_PATTERN.test(value);
 }
 
-export function isAgentEffortAllowedForRole(role, value) {
+export function isAgentEffortAllowedForRole(role, value, agent) {
   const descriptor = agentRoleDescriptor(role);
-  return Boolean(descriptor?.supportsEffort && isAgentEffort(value) &&
-    (descriptor.supportsChatEfforts || !CHAT_ONLY_EFFORTS.has(value)));
+  if (!descriptor?.supportsEffort || !isAgentEffort(value)) return false;
+  if (descriptor.executionMode === 'ephemeral-readonly-cli') {
+    return observerCliEfforts.get(agent)?.includes(value) ?? false;
+  }
+  return descriptor.supportsChatEfforts || !CHAT_ONLY_EFFORTS.has(value);
 }
 
 export function scopeKind(scope) {
@@ -239,7 +247,7 @@ export function normalizeModelCatalogEntry(row) {
   };
 }
 
-export function effortsForRole(modelEntry, role) {
+export function effortsForRole(modelEntry, role, agent) {
   if (!modelEntry) return [];
   const descriptor = agentRoleDescriptor(role);
   if (!descriptor?.supportsEffort) return [];
@@ -248,7 +256,7 @@ export function effortsForRole(modelEntry, role) {
     ? [...base, ...modelEntry.chatEfforts] : base;
   const seen = new Map();
   for (const item of choices) {
-    if (isAgentEffortAllowedForRole(role, item?.value) && !seen.has(item.value)) seen.set(item.value, item);
+    if (isAgentEffortAllowedForRole(role, item?.value, agent) && !seen.has(item.value)) seen.set(item.value, item);
   }
   return [...seen.values()];
 }
@@ -314,7 +322,8 @@ export function normalizeAgentProfilePatch(
   const modelChanged = Boolean(previous && previous.model !== nextModel);
   let nextEffort;
   if (rawEffort === undefined) {
-    nextEffort = (agentChanged || modelChanged || !nextModel) ? null : (previous?.effort ?? null);
+    nextEffort = !agentChanged && !modelChanged && nextModel && isAgentEffortAllowedForRole(role, previous?.effort, nextAgent)
+      ? previous.effort : null;
   } else if (rawEffort === '') {
     nextEffort = null;
   } else {
@@ -327,8 +336,8 @@ export function normalizeAgentProfilePatch(
     if (!isAgentEffort(rawEffort)) {
       throw agentProfileError(422, 'invalid-agent-effort', '思维强度须为 1–32 位小写字母、数字、连字符或下划线标识');
     }
-    if (!descriptor.supportsChatEfforts && CHAT_ONLY_EFFORTS.has(rawEffort)) {
-      throw agentProfileError(422, 'invalid-agent-effort', `角色「${descriptor.name}」不支持 Chat 专属思维强度 ${rawEffort}`);
+    if (!isAgentEffortAllowedForRole(role, rawEffort, nextAgent)) {
+      throw agentProfileError(422, 'invalid-agent-effort', `角色「${descriptor.name}」的 ${nextAgent} 不支持思维强度 ${rawEffort}`);
     }
     nextEffort = rawEffort;
   }
@@ -347,7 +356,7 @@ function normalizeCandidateRecord(record, role, source, scope) {
   if (!record || !isAgentAllowedForRole(role, record.agent)) return null;
   const descriptor = agentRoleDescriptor(role);
   const model = descriptor.supportsModel && isAgentModelId(record.model) ? record.model : null;
-  const effort = model && isAgentEffortAllowedForRole(role, record.effort) ? record.effort : null;
+  const effort = model && isAgentEffortAllowedForRole(role, record.effort, record.agent) ? record.effort : null;
   return {
     role,
     agent: record.agent,

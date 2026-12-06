@@ -1174,7 +1174,7 @@ function changeStore(db, atomic, hasTable) {
         ${source.snapshotData ?? source.data} AS data FROM ${source.table} src` + (where.length ? ' WHERE ' + where.join(' AND ') : '') +
         (source.table === 'communication_events' ? ' ORDER BY src.thread_id,src.sequence' : '');
       for (const row of db.prepare(query).iterate(...args)) {
-        if (row.repository && permits(row.repository, row.threadId)) items.push(JSON.parse(row.data));
+        if (row.repository && permits(row.repository, row.threadId, source.kind)) items.push(JSON.parse(row.data));
       }
     }
     return state;
@@ -1202,7 +1202,8 @@ function changeStore(db, atomic, hasTable) {
         container_id AS containerId,instance_id AS instanceId,entity_kind AS entityKind,event_type AS eventType,data,
         created_at AS createdAt FROM change_stream WHERE ${where.join(' AND ')} ORDER BY change_seq LIMIT ?`).all(...args, limit);
       return projectPage({kind: 'delta', watermark: rows.length === limit ? rows.at(-1).changeSeq : Math.max(afterSeq, latest),
-        events: rows.filter(row => permitsRow(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))});
+        events: rows.filter(row => permitsRow(row.repository, row.threadId, row.entityKind))
+          .map(row => ({...row, data: JSON.parse(row.data)}))});
     });
   }
 

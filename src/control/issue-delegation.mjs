@@ -389,11 +389,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   const {threadId, issue} = thread;
   const fullReview = scope.review?.mode === 'full';
   const deliveryReview = ctx.deliveryReview === true;
-  let settings;
-  const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'worker', {
-    repository: ctx.binding.repository, strictEnv: !scope.review,
-  });
-  function prior(records, proposed) {
+  function prior(records, proposed, assigneeProfile) {
     if (deliveryReview) {
       if (ctx.deliveryGateKey) return records.find(item => item.deliveryGateKey === ctx.deliveryGateKey &&
         isDeepStrictEqual(item.owner, owner));
@@ -415,16 +411,8 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       ? candidate && sameWork(candidate.scope, scope) && candidate
       : active.find(item => !item.slot && sameWork(item.scope, scope)));
   }
-  const original = store.issueDelegations(threadId);
-  const originalReview = fullReview && currentIssueReview(original, owner);
-  if (!prior(original, originalReview)) {
-    try { await proveCommit(ctx, scope); }
-    catch (error) {
-      if (!ctx.deliveryGateKey || error.status !== undefined) throw error;
-      return {status: 'read-unavailable', reason: error.message};
-    }
-  }
-  const reserve = () => store.transaction(() => {
+  const originalReview = fullReview && currentIssueReview(store.issueDelegations(threadId), owner);
+  const reserve = provedCommit => store.transaction(() => {
     ctx.authorize();
     let acceptance;
     if (slot) {
@@ -441,7 +429,11 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     }
     const records = store.issueDelegations(threadId);
     const proposed = fullReview && currentIssueReview(records, owner);
-    const existing = prior(records, proposed);
+    let settings;
+    const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'worker', {
+      repository: ctx.binding.repository, strictEnv: !scope.review,
+    });
+    const existing = prior(records, proposed, assigneeProfile);
     if (existing) {
       if (deliveryReview) {
         if (existing.deliveryReview) return existing;
@@ -464,6 +456,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     if (fullReview && !deliveryReview && proposed?.operationId !== originalReview?.operationId) {
       throw communicationError(409, 'review-target-changed', '拟交付版本已变化，请回读当前委托再决定');
     }
+    if (!provedCommit) return null;
     const {agent, model, effort} = assigneeProfile();
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
       operationId: randomUUID(), agent, ...(scope.review || model ? {model} : {}), ...(effort && {effort}), status: 'reserved',
@@ -476,7 +469,18 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     return created;
   });
   let record;
-  try { record = reserve(); }
+  try {
+    record = reserve(false);
+    if (!record) {
+      try { await proveCommit(ctx, scope); }
+      catch (error) {
+        if (!ctx.deliveryGateKey || error.status !== undefined) throw error;
+        return {status: 'read-unavailable', reason: error.message};
+      }
+      // A profile or pre-review may have changed while Git verified the candidate.
+      record = reserve(true);
+    }
+  }
   catch (error) {
     // This transaction only reserves a local row. A busy/locked SQLite transaction
     // cannot have reached either native substage and has been rolled back.

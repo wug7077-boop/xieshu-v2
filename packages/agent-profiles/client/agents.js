@@ -44,17 +44,19 @@ async function api(route, { query, signal, payload } = {}) {
   return body;
 }
 
-function modelCatalog(current, agent, refresh) {
-  if (refresh || !current.models.has(agent)) {
+function modelCatalog(current, agent, descriptor, refresh) {
+  const role = descriptor.supportsChatEfforts ? null : descriptor.id;
+  const key = role ? agent + ':' + role : agent;
+  if (refresh || !current.models.has(key)) {
     const request = api('agents/models', {
-      query: { ...current.query, agent, ...(refresh && { refresh: '1' }) }, signal: current.signal,
+      query: { ...current.query, agent, ...(role && { role }), ...(refresh && { refresh: '1' }) }, signal: current.signal,
     }).catch(error => {
-      if (current.models.get(agent) === request) current.models.delete(agent);
+      if (current.models.get(key) === request) current.models.delete(key);
       throw error;
     });
-    current.models.set(agent, request);
+    current.models.set(key, request);
   }
-  return current.models.get(agent);
+  return current.models.get(key);
 }
 
 function createCard(current, entry, agents) {
@@ -106,12 +108,15 @@ function createCard(current, entry, agents) {
     model.value = custom ? 'custom' : value.model ? 'model:' + value.model : '';
 
     const choices = match ? [...match.efforts, ...(descriptor.supportsChatEfforts ? match.chatEfforts : [])] : [];
+    const savedEffort = value.model && entry.override?.model === value.model && entry.override.agent === value.agent
+      ? entry.override.effort : null;
+    const retainedEffort = value.effort || savedEffort;
     effort.replaceChildren(option('', '跟随模型默认'), ...choices.map(item => option(item.value, item.label, item.description)));
-    if (value.effort && !choices.some(item => item.value === value.effort)) {
-      effort.append(option(value.effort, value.effort + '（已保存）'));
+    if (retainedEffort && !choices.some(item => item.value === retainedEffort)) {
+      effort.append(option(retainedEffort, retainedEffort + '（已保存）'));
     }
     effort.value = value.effort;
-    effort.disabled = busy || !choices.length;
+    effort.disabled = busy || (!choices.length && !savedEffort);
   }
 
   async function loadModels(force = false) {
@@ -121,7 +126,7 @@ function createCard(current, entry, agents) {
     modelStatus.hidden = false;
     modelStatus.textContent = '正在读取模型目录…';
     try {
-      const catalog = await modelCatalog(current, value.agent, force);
+      const catalog = await modelCatalog(current, value.agent, descriptor, force);
       if (ticket !== requestId || view !== current) return;
       models = catalog.models;
       model.replaceChildren(option('', '跟随默认'), ...models.map(row =>
@@ -195,10 +200,14 @@ function createCard(current, entry, agents) {
     try {
       const receipt = await api('agents/profiles', { payload: { ...payload, operationKey } });
       pending.delete(key);
-      if (view !== current) return;
-      update({ ...entry, ...receipt }, true);
-      feedback(result, restore ? '已恢复继承。' : '已保存配置。');
-      await readProfiles(current);
+      const active = view;
+      if (active.scope !== payload.scope) return;
+      if (active === current) {
+        update({ ...entry, ...receipt }, true);
+        feedback(result, restore ? '已恢复继承。' : '已保存配置。');
+      }
+      if (active.cards.size) await readProfiles(active);
+      else await loadScope(active.query.repository);
     } catch (error) {
       const unknown = error.status === undefined || error.status >= 500;
       if (!unknown) pending.delete(key);
@@ -241,6 +250,7 @@ async function loadScope(repository = scope.value) {
   const controller = new AbortController();
   const current = view = {
     controller, signal: controller.signal, query: repository ? { repository } : {},
+    scope: repository ? 'repository:' + repository.toLowerCase() : 'global',
     cards: new Map(), models: new Map(), readId: 0,
   };
   grid.replaceChildren();

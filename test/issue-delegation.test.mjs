@@ -615,6 +615,44 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   assert.equal(newReview.effort, 'high');
 });
 
+test('v1 review reads the current profile after Git proof, both to adopt a pre-review and to reserve a new one', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  const settings = {filename: f.filename, repository: REPOSITORY};
+  const frozen = {agent: 'codex', model: 'pre-reviewed', effort: 'high'};
+  for (const reuse of [true, false]) {
+    const mode = reuse ? 'reuse' : 'new';
+    await f.git(parent.path, 'commit', '--allow-empty', '-m', mode);
+    const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+    await setIssueReviewSettings(frozen, settings);
+    const proposed = await f.main.delegate(f.id, {
+      key: 'pending-proof-' + mode, kind: 'review', sha, objective: '提前核对候选',
+    });
+    assert.equal(proposed.status, 'assigned');
+    await setIssueReviewSettings({model: 'old-choice', effort: 'low'}, settings);
+    const current = reuse ? frozen : {agent: 'codex', model: 'new-choice', effort: 'medium'};
+    let checked = 0;
+    const run = async (program, args, ...rest) => {
+      if (program === 'git' && args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === sha) {
+        checked++;
+        await setIssueReviewSettings(current, settings);
+      }
+      return f.run(program, args, ...rest);
+    };
+    const observed = {sha, reportId: mode};
+    const launches = f.state.starts.length;
+    const result = await advanceDeliveryCandidateReview(f.store, f.registration, observed,
+      {run, observe: async () => observed});
+    assert.equal(checked, 1);
+    assert.equal(result.status, 'assigned');
+    const pinned = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === sha);
+    assert.equal(pinned.operationId === proposed.operationId, reuse);
+    assert.deepEqual([pinned.agent, pinned.model, pinned.effort], [current.agent, current.model, current.effort]);
+    assert.equal(f.state.starts.length, launches + Number(!reuse));
+    assert.equal(f.state.starts.at(-1).effort, current.effort);
+  }
+});
+
 test('delivery review aligns diffBaseSha to verified synced main (merge/rebase) and rejects unverified bases', async t => {
   const f = await fixture(t);
   const parent = f.trees.find(tree => tree.linkedIssue === 1);

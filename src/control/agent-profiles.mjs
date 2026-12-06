@@ -10,6 +10,7 @@ import {
   agentRoleDescriptor,
   effortsForRole,
   isAgentAllowedForRole,
+  isAgentEffortAllowedForRole,
   isManagedAgent,
   normalizeAgentProfilePatch,
   resolveAgentProfile,
@@ -69,18 +70,23 @@ export async function listRoleAgentModels({
   filename, repository, store, agent, role, refresh, provider = orcaAgentCatalogProvider,
 } = {}) {
   if (!isManagedAgent(agent)) throw agentProfileError(422, 'invalid-agent-type', '模型目录需要指定受管 Agent');
-  if (role !== undefined) {
-    const descriptor = requireRole(role);
-    if (!isAgentAllowedForRole(role, agent)) {
-      throw agentProfileError(422, 'invalid-agent-type', `角色「${descriptor.name}」仅支持 Agent：${descriptor.allowedAgents.join('、')}`);
-    }
+  const descriptor = role === undefined ? null : requireRole(role);
+  if (descriptor && !isAgentAllowedForRole(role, agent)) {
+    throw agentProfileError(422, 'invalid-agent-type', `角色「${descriptor.name}」仅支持 Agent：${descriptor.allowedAgents.join('、')}`);
   }
   await checkRepository({ filename, repository, store });
   let catalog;
   try { catalog = await provider.listModels(repository, agent, { refresh }); }
   catch { catalog = { agent, source: 'unavailable', models: [], fetchedAt: null }; }
-  if (role === undefined) return catalog;
-  return { ...catalog, models: catalog.models.map(model => ({ ...model, efforts: effortsForRole(model, role) })) };
+  if (!descriptor) return catalog;
+  return { ...catalog, models: catalog.models.map(model => ({
+    ...model,
+    efforts: effortsForRole(model, role, agent),
+    ...(!descriptor.supportsChatEfforts && {
+      chatEfforts: [],
+      defaultEffort: isAgentEffortAllowedForRole(role, model.defaultEffort, agent) ? model.defaultEffort : null,
+    }),
+  })) };
 }
 
 function legacyReviewOverride(store, repository) {

@@ -465,6 +465,28 @@ test('#123 AC5: 命名结果在建树后立即交给控制端落库，早于执�
   assert.equal(warn.mock.callCount(), 1);
 });
 
+const refusedLaunch = JSON.stringify({ok: false, error: {
+  code: 'invalid_agent_model', message: 'model unavailable', data: {effectsApplied: false},
+}});
+
+test('a definite writer launch refusal leaves the original claim reserved for another attempt', async t => {
+  const f = await claimedTree(t);
+  const plan = {...f.plan, agent: 'codex', model: 'writer-model', effort: 'high'};
+  let launches = 0;
+  const run = (program, args, cwd) => {
+    if (args[0] === 'agent' && args[1] === 'launch' && ++launches === 1) return refusedLaunch;
+    return f.run(program, args, cwd);
+  };
+  await assert.rejects(prepareIssueWorktree(plan, {run}), error => {
+    assert.equal(error.writer?.status, 'launch-refused');
+    assert.equal(error.writer?.holder.launchState, 'reserved');
+    return true;
+  });
+  const receipt = await prepareIssueWorktree(plan, {run, recover: true});
+  assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+  assert.equal(launches, 2);
+});
+
 test('只读建树重用未启动的身份，确认后只回读，结束时解除两端绑定', async t => {
   const {bindDeliveryWriter} = await import('../src/agents/delivery-writer-binding.mjs');
   const f = await claimedTree(t);
@@ -485,6 +507,13 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
     throw new Error('interrupted before launch');
   }}), /interrupted before launch/);
   const retry = {...options, recover: true};
+  const launchRefused = (program, args, cwd) => args[0] === 'agent' && args[1] === 'launch'
+    ? refusedLaunch : f.run(program, args, cwd);
+  await assert.rejects(prepareIssueWorktree(plan, {...retry, run: launchRefused}), /model unavailable/);
+  const reset = store.resourceBinding(plan.operationId).data;
+  assert.equal(reset.awaitingReceipt, false);
+  assert.equal(reset.nativeOperationId, undefined);
+  assert.equal(reset.ownerPid, undefined);
   await assert.rejects(prepareIssueWorktree(plan, {...retry, run: (program, args, cwd) => {
     if (args[0] === 'agent' && args[1] === 'launch') {
       const {awaitingReceipt, operationKey} = store.resourceBinding(plan.operationId).data;
@@ -494,6 +523,9 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
     }
     return f.run(program, args, cwd);
   }}), {operationId: 'native-launch-id'});
+  await assert.rejects(prepareIssueWorktree(plan, {...retry, run: launchRefused}), /model unavailable/);
+  assert.equal(store.resourceBinding(plan.operationId).data.awaitingReceipt, true);
+  assert.equal(store.resourceBinding(plan.operationId).data.nativeOperationId, 'native-launch-id');
   const receipt = await prepareIssueWorktree(plan, {...retry, run: (program, args, cwd) => {
     if (args[0] === 'agent' && args[1] === 'launch') {
       assert.deepEqual(['--agent', '--model', '--effort', '--retry-launch'].map(name => args[args.indexOf(name) + 1]),
@@ -568,14 +600,21 @@ test('terminal cleanup releases an unconfirmed launch only after a complete empt
   const scope = {projectId, containerId: 'accept', instanceId: 'cancelled'};
   store.putContainer({...scope, name: 'accept', businessType: 'accept'});
   store.putInstance({...scope, legacyWorkflowId: plan.workflowId + '-intake'});
+  let launches = 0;
   const run = (program, args, cwd) => {
-    if (args[0] === 'agent' && args[1] === 'launch') throw new Error('lost native response');
+    if (args[0] === 'agent' && args[1] === 'launch') {
+      launches++;
+      throw new Error('lost native response');
+    }
     return f.run(program, args, cwd);
   };
-  await assert.rejects(prepareIssueWorktree(plan, {run,
+  const options = {run,
     reserveReadonlyLaunch: resource => store.reserveReadonlyWorkspace({...scope, bindingId: plan.operationId, ...resource}),
     withReadonlyLaunch: launch => withReadonlyLaunch(filename, plan.operationId, launch),
-  }), /lost native response/);
+  };
+  await assert.rejects(prepareIssueWorktree(plan, options), /lost native response/);
+  await assert.rejects(prepareIssueWorktree(plan, {...options, recover: true}), /等待原会话回执/);
+  assert.equal(launches, 1);
   const readBinding = () => store.resourceBinding(plan.operationId);
   assert.equal(readBinding().data.awaitingReceipt, true);
   assert.equal(readBinding().data.sessionId, undefined);

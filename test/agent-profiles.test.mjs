@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as agentProfilesPage from '@xieshu-v2/agent-profiles';
-import { readInstalledOrcaAgents, readOrcaModelCatalog } from '../src/agents/agent-catalog.mjs';
+import { clearAgentModelCache, readInstalledOrcaAgents, readOrcaModelCatalog } from '../src/agents/agent-catalog.mjs';
 import { startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
 import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
 import {
@@ -81,8 +81,9 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
     [{model: false}, {}, 'invalid-agent-profile'],
     [{effort: 'high'}, {}, 'effort-requires-model'],
     [{model: 'chat', effort: 'high"\nkey'}, {}, 'invalid-agent-effort'],
-    [{model: 'chat', effort: 'ultracode', role: 'observer'}, {}, 'invalid-agent-effort'],
+    ...['turbo', 'ultracode', 'ultra'].map(effort => [{model: 'chat', effort, role: 'observer'}, {}, 'invalid-agent-effort']),
   ]) assert.throws(() => patch(input, options), {status: 422, code});
+  assert.equal(patch({agent: 'codex', model: 'observer', effort: 'ultra', role: 'observer'}).effort, 'ultra');
   assert.equal(isAgentModelId('x'.repeat(129)), false);
   assert.equal(isAgentModelId('model\u200bhidden'), false);
   assert.equal(isAgentEffort('x_high-2'), true);
@@ -114,10 +115,15 @@ test('resolution takes the most specific allowed complete configuration and fall
     records: [row('global', 'review', 'global')]}).source, 'legacy-flow-plugin');
   assert.equal(resolveAgentProfile({role: 'review', repository, legacyRecord,
     records: [row(repoScope, 'review', 'review')]}).source, 'repository');
-  assert.equal(resolveAgentProfile({role: 'observer', records: [{...records[2], effort: 'ultracode'}]}).effort, null);
+  for (const effort of ['turbo', 'ultracode']) {
+    const resolved = resolveAgentProfile({role: 'observer', records: [{...records[4], effort}]});
+    assert.deepEqual([resolved.source, resolved.agent, resolved.model, resolved.effort], ['global-default', 'codex', 'global-default', null]);
+  }
+  const old = {...records[2], agent: 'claude', effort: 'ultra'};
+  assert.equal(normalizeAgentProfilePatch({role: 'observer', model: old.model}, {scope: 'global', previous: old}).effort, null);
 });
 
-test('Orca discovery normalizes installed agents and model metadata, caches success and honors forced refresh', async () => {
+test('Orca discovery normalizes installed agents and model metadata, caches success and honors forced refresh', async t => {
   const selectors = [];
   const run = async (_program, args) => {
     assert.deepEqual(args.slice(0, 2), ['agent', 'installed']);
@@ -135,6 +141,7 @@ test('Orca discovery normalizes installed agents and model metadata, caches succ
 
   let probes = 0;
   let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
   let result = { origin: 'live-session', models: [desktopModel, {id: '-unsafe'}, {id: desktopModel.id}, {
     id: 'chat', efforts: [{value: 'ultracode'}, {value: 'medium'}, {value: 'medium'}, {value: '"bad'}],
     chatEfforts: [{value: 'medium'}, {value: 'turbo', label: ' 快 '}], defaultEffort: '',
@@ -147,12 +154,12 @@ test('Orca discovery normalizes installed agents and model metadata, caches succ
       return { result };
     }
   }
-  const options = { loadRuntimeClient: () => RuntimeClient, worktreePath: '/fixture', cache: new Map(), ttlMs: 100, now: () => now };
+  const options = { loadRuntimeClient: () => RuntimeClient, worktreePath: '/fixture', cache: new Map(), ttlMs: 100 };
   const read = (more = {}) => readOrcaModelCatalog(undefined, 'claude', { ...options, ...more });
   const first = await read();
   assert.deepEqual(first.models[0], desktopModel);
   assert.equal(first.models.length, 2);
-  assert.deepEqual(effortsForRole(first.models[1], 'observer').map(item => item.value), ['medium']);
+  assert.deepEqual(effortsForRole(first.models[1], 'observer', 'claude').map(item => item.value), ['medium']);
   assert.deepEqual(effortsForRole(first.models[1], 'review').map(item => item.value), ['medium', 'ultracode', 'turbo']);
   assert.equal(first.models[1].defaultEffort, null);
   assert.deepEqual(await read(), first);
@@ -162,14 +169,59 @@ test('Orca discovery normalizes installed agents and model metadata, caches succ
   assert.notEqual(refreshed.fetchedAt, first.fetchedAt);
   assert.deepEqual(await read(), refreshed);
   assert.equal(probes, 2);
+  now -= 10;
+  assert.notEqual((await read()).fetchedAt, refreshed.fetchedAt);
+  assert.equal(probes, 3);
   now += 100;
   result = { ...result, origin: 'unknown' };
   assert.deepEqual(await read(), { agent: 'claude', source: 'unavailable', models: [], fetchedAt: null });
-  assert.equal(probes, 3);
+  assert.equal(probes, 4);
   assert.equal((await read({ loadRuntimeClient: () => { throw Error('offline'); } })).source, 'unavailable');
   const provider = { listInstalledAgents() { throw Error('offline'); }, listModels() { throw Error('offline'); } };
   assert.ok((await agentCatalog({ provider })).agents.every(item => item.installed === null));
   assert.equal((await listRoleAgentModels({ provider, agent: 'codex', role: 'worker' })).source, 'unavailable');
+});
+
+test('an older Orca probe cannot overwrite a forced refresh that finishes first', async () => {
+  const old = Promise.withResolvers();
+  const newer = Promise.withResolvers();
+  const clients = [old, newer];
+  class RuntimeClient {
+    call() {
+      const probe = clients.shift();
+      assert.ok(probe, 'a cached read should not start a third probe');
+      return probe.promise;
+    }
+  }
+  const options = {loadRuntimeClient: () => RuntimeClient, cache: new Map()};
+  const olderRead = readOrcaModelCatalog(undefined, 'claude', options);
+  const refresh = readOrcaModelCatalog(undefined, 'claude', {...options, refresh: true});
+  const result = id => ({result: {origin: 'probe', models: [{id}]}});
+  newer.resolve(result('new-model'));
+  assert.equal((await refresh).models[0].id, 'new-model');
+  old.resolve(result('old-model'));
+  assert.equal((await olderRead).models[0].id, 'old-model');
+  assert.equal((await readOrcaModelCatalog(undefined, 'claude', options)).models[0].id, 'new-model');
+});
+
+test('a custom clock neither reads nor writes the shared Orca cache', async t => {
+  const filename = path.join(await tempDir(t), 'runtime.cjs');
+  await writeFile(filename, `
+let attempts = 0;
+exports.RuntimeClient = class {
+  call() { return {result: {origin: 'probe', models: [{id: 'probe-' + ++attempts}]}}; }
+};
+`);
+  const prior = process.env.XIESHU_ORCA_RUNTIME_CLIENT;
+  process.env.XIESHU_ORCA_RUNTIME_CLIENT = filename;
+  t.after(() => {
+    if (prior === undefined) delete process.env.XIESHU_ORCA_RUNTIME_CLIENT;
+    else process.env.XIESHU_ORCA_RUNTIME_CLIENT = prior;
+    clearAgentModelCache();
+  });
+  assert.equal((await readOrcaModelCatalog()).models[0].id, 'probe-1');
+  assert.equal((await readOrcaModelCatalog(undefined, 'claude', {now: () => 1})).models[0].id, 'probe-2');
+  assert.equal((await readOrcaModelCatalog()).models[0].id, 'probe-1');
 });
 
 test('old databases and legacy review settings read safely, and review writes mirror both ways', async t => {
@@ -242,6 +294,9 @@ test('project agents CLI and its independent 4330 server use the same registry',
   assert.equal((await agents('list')).scope, 'global');
   await agents('configure', 'default', '--agent', 'codex');
   const scoped = ['--repository', repository];
+  for (const effort of ['turbo', 'ultracode']) {
+    await assert.rejects(agents('configure', 'observer', ...scoped, '--model', 'local-cli', '--effort', effort), /不支持思维强度/);
+  }
   const draft = await agents('configure', 'worker', ...scoped, '--model', 'custom/model', '--effort', 'high');
   assert.deepEqual([draft.override.agent, draft.override.model, draft.override.effort], ['codex', 'custom/model', 'high']);
   const review = await cli('flow-plugins', 'configure', 'issue-review', ...scoped, '--model', 'reviewer', '--effort', 'medium');
@@ -283,7 +338,8 @@ async function controlFixture(t) {
     listInstalledAgents: () => ({status: 'available', agents: [{id: 'claude', name: 'Claude', managed: true}]}),
     listModels: (repo, agent, {refresh}) => {
       calls.push({repo, agent, refresh});
-      return {agent, source: 'orca', models: [desktopModel], fetchedAt: at};
+      const model = {...desktopModel, efforts: [...desktopModel.efforts, {value: 'turbo'}, {value: 'ultra'}], defaultEffort: 'turbo'};
+      return {agent, source: 'orca', models: [model], fetchedAt: at};
     },
   };
   const control = await listenCommunication(service, {
@@ -332,14 +388,24 @@ test('4330 authorizes profile reads and commits idempotent scoped writes with ch
     assert.equal((await request(scoped, limited, {headers: {origin: 'http://127.0.0.1:4328'}})).status, 403);
   }
   const observerModels = await request('agents/models' + repoQuery + '&agent=claude&role=observer&refresh=1', limited);
-  assert.deepEqual((await observerModels.json()).models[0].efforts.map(item => item.value), ['medium', 'high']);
+  const [claudeModel] = (await observerModels.json()).models;
+  assert.deepEqual(claudeModel.efforts.map(item => item.value), ['medium', 'high']);
+  assert.deepEqual(claudeModel.chatEfforts, []);
+  assert.equal(claudeModel.defaultEffort, null);
   assert.deepEqual(calls.at(-1), {repo: repository, agent: 'claude', refresh: true});
+  const codexModels = await request('agents/models' + repoQuery + '&agent=codex&role=observer', limited);
+  assert.deepEqual((await codexModels.json()).models[0].efforts.map(item => item.value), ['medium', 'high', 'ultra']);
   assert.equal((await request('agents/models' + repoQuery + '&agent=claude&refresh=0', limited)).status, 400);
   assert.equal((await request('agents/models' + repoQuery + '&agent=antigravity&role=observer', limited)).status, 422);
   const before = store.readChanges().watermark;
 
   const review = {scope: repoScope, repository, role: 'review', agent: 'codex', model: 'reviewer', effort: 'high', operationKey: 'review'};
   const post = (payload, token = limited) => request(route, token, {payload});
+  for (const effort of ['turbo', 'ultracode']) {
+    const refused = await post({...review, role: 'observer', effort, operationKey: 'observer-' + effort});
+    assert.equal(refused.status, 422);
+    assert.equal((await refused.json()).code, 'invalid-agent-effort');
+  }
   assert.equal((await post(review, reader)).status, 403);
   assert.equal((await post({...review, operationKey: undefined})).status, 400);
   assert.equal((await post({...review, scope: 'global'})).status, 422);
@@ -508,6 +574,7 @@ test('workspace writer reconciles a lost receipt using the original Agent after 
   };
   const launched = await startWorkspaceWriter(target, owner, prompt, run, profile);
   assert.equal(launched.status, 'pending');
+  assert.equal(launched.holder.launchState, 'attempted');
   process.env.XIESHU_ORCA_AGENT = 'antigravity';
   const recovered = await startWorkspaceWriter(target, owner, prompt, run, profile);
   assert.equal(recovered.holder.sessionId, sessionId);
