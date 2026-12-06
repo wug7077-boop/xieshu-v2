@@ -343,6 +343,21 @@ export function communicationService(store, { now = () => new Date().toISOString
       : recordWorkerReport(thread.threadId, delegation, report, mail), {run, activeIds});
   }
 
+  function deliveryEnded(thread) {
+    if (thread.mergedDelivery) return true;
+    const {threadId, repository, continuation} = thread;
+    const snapshot = store.threadDriveSnapshot(threadId);
+    if (!snapshot?.intakeRunId ||
+        !(snapshot.terminal || ['merged', 'cancelled', 'closed'].includes(snapshot.delivery?.phase))) return false;
+    const id = threadId + '-intake';
+    const intake = store.operation(repository, id);
+    // Non-delivery intake can also reach a terminal phase, with its own outstanding work.
+    if (intake?.intakeRequest?.coordinationOnly || intake?.intakeRequest?.acceptance === 'read-only') return false;
+    const runId = continuation?.intakeRunId ??
+      (intake?.type === 'issueTaskIntake' && intake.workflowId === id ? intake.runId : undefined);
+    return snapshot.intakeRunId === runId;
+  }
+
   function referenceIndex(repository, events) {
     const index = {};
     for (const event of events) {
@@ -640,17 +655,17 @@ export function communicationService(store, { now = () => new Date().toISOString
     },
 
     async collectWakeReports() {
-      for (const project of store.projects()) {
-        if (project.state === 'removed') continue;
-        for (const thread of store.communicationThreads(project.profile.repository)) {
-          const assignments = reportDelegations(store, thread).filter(item => item.status === 'assigned' && !item.reviewReceipt);
-          if (!assignments.length) continue;
-          const active = new Set(assignments.map(item => item.operationId));
-          for (const event of store.communicationEvents(thread.threadId)) {
-            if (event.report?.state === 'done') active.delete(event.report.delegationId);
-          }
-          if (active.size) await collectReports(thread, {}, active);
+      for (const threadId of store.pendingReportThreadIds()) {
+        const thread = store.communicationThread(threadId);
+        if (!thread?.issue || !isRegistered(thread.repository) || deliveryEnded(thread)) continue;
+        // A prior read or another process may have already collected the report.
+        const assignments = reportDelegations(store, thread).filter(item => item.status === 'assigned' && !item.reviewReceipt);
+        if (!assignments.length) continue;
+        const active = new Set(assignments.map(item => item.operationId));
+        for (const event of store.communicationEvents(threadId)) {
+          if (event.report?.state === 'done') active.delete(event.report.delegationId);
         }
+        if (active.size) await collectReports(thread, {}, active);
       }
     },
 

@@ -111,6 +111,7 @@ async function serve(values) {
   const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
   let listening;
   const gateway = wakeGateway(store, storePath, {api: () => listening.url, claimTimeoutMs,
+    senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
     refreshMergedDelivery: service.refreshMergedDelivery, collectWakeReports: service.collectWakeReports,
     recordWakeOverdue: service.recordWakeOverdue});
   try {

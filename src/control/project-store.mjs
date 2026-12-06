@@ -1662,6 +1662,16 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       if (readOnly && !hasTable('issue_delegations')) return [];
       return db.prepare('SELECT data FROM issue_delegations WHERE thread_id=? ORDER BY rowid').all(threadId).map(decode);
     },
+    pendingReportThreadIds() {
+      if (readOnly && !hasTable('issue_delegations')) return [];
+      const unfinished = readOnly && !hasTable('communication_events') ? '' : `AND NOT EXISTS (
+        SELECT 1 FROM communication_events e WHERE e.thread_id=d.thread_id
+        AND json_extract(e.data,'$.report.state')='done'
+        AND json_extract(e.data,'$.report.delegationId')=d.operation_id)`;
+      return db.prepare(`SELECT DISTINCT d.thread_id AS threadId FROM issue_delegations d
+        WHERE json_extract(d.data,'$.status')='assigned' AND json_extract(d.data,'$.reviewReceipt') IS NULL
+        ${unfinished}`).all().map(row => row.threadId);
+    },
     putIssueDelegation(record) {
       db.prepare(`INSERT INTO issue_delegations VALUES(?,?,?)
         ON CONFLICT(thread_id,operation_id) DO UPDATE SET data=excluded.data`)
