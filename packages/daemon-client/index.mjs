@@ -60,13 +60,19 @@ export function createDaemonProxy({
 
 // 静态写路由与命令行执行器生命周期独立；卸载时等待已经受理的 HTTP 回执。
 export function createDaemonCommand(config, route) {
-  const proxy = createDaemonProxy({ ...config, routes: [['POST', route]], label: route });
   const active = new Set();
   let accepting = true;
   async function submit(body, requestOrigin) {
     const { operationKey = randomUUID() } = body;
     if (!accepting) throw Object.assign(new Error('工作台正在停止'), { status: 503,
       code: 'control-end-unavailable', operationKey });
+    let proxy;
+    try {
+      proxy = createDaemonProxy({ ...config, routes: [['POST', route]], label: route });
+    } catch {
+      throw Object.assign(new Error('控制端沟通接口地址须为有效的本机回环地址'), { status: 503,
+        code: 'control-end-unavailable', operationKey });
+    }
     const response = await proxy({ route, method: 'POST', origin: requestOrigin,
       readJson: () => ({ ...body, operationKey }) });
     if (response.status >= 400 || response.body?.code === 'bad-response') {

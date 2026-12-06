@@ -2,26 +2,28 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { createDaemonCommand } from '@xieshu-v2/daemon-client';
 import { deliveryReadback } from './delivery-readback.mjs';
 
 const exec = promisify(execFile);
 
-export function precommitWorkbench({repository, statePath} = {}, getRecords = () => undefined) {
+export function precommitWorkbench(config = {}, getRecords = () => undefined) {
+  const {repository, statePath} = config;
   if (typeof repository !== 'string' || !path.isAbsolute(repository) ||
       (statePath !== undefined && (typeof statePath !== 'string' || !path.isAbsolute(statePath)))) {
     throw new Error('提交前检查需要可信的协枢仓库和项目登记路径');
   }
 
+  const writeAllowlist = createDaemonCommand(config, 'projects/path-allowlist');
   const active = new Set();
   let accepting = true;
-  async function invoke(args, input) {
+  async function invoke(args) {
     try {
       const pending = exec(process.execPath, [path.join(repository, 'bin/project.mjs'), ...args], {
         cwd: repository, timeout: 60_000, maxBuffer: 2 * 1024 * 1024,
         env: {...process.env, ...(statePath && {XIESHU_PROJECT_STATE: statePath})},
       });
-      // 白名单文本经标准输入传给可信控制端，不进入命令参数或临时文件。
-      pending.child.stdin.end(input);
+      pending.child.stdin.end();
       const {stdout} = await pending;
       return JSON.parse(stdout);
     } catch (error) {
@@ -38,7 +40,7 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
 
   async function dispose() {
     accepting = false;
-    await Promise.allSettled(active);
+    await Promise.all([Promise.allSettled(active), writeAllowlist.dispose()]);
   }
 
   function badRequest(message) {
@@ -61,12 +63,17 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
   }
 
   /** 名单与开关在同一次项目登记更新中保存，只影响之后登记的新普通工单。 */
-  function setPathAllowlist(body) {
-    if (!body || Object.keys(body).length !== 4 || body.confirmed !== true || typeof body.enabled !== 'boolean' ||
-        typeof body.paths !== 'string') {
+  function setPathAllowlist(body, requestOrigin) {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirmed !== true ||
+        typeof body.enabled !== 'boolean' || typeof body.paths !== 'string' ||
+        (body.operationKey !== undefined && typeof body.operationKey !== 'string') ||
+        Object.keys(body).some(key => !['repository', 'enabled', 'paths', 'confirmed', 'operationKey'].includes(key))) {
       badRequest('请确认指定项目的路径白名单和开关');
     }
-    return invoke(['path-allowlist', validateRepository(body.repository), body.enabled ? 'on' : 'off', '-'], body.paths);
+    const repository = validateRepository(body.repository);
+    return writeAllowlist.run({repository, enabled: body.enabled, paths: body.paths,
+      ...(body.operationKey !== undefined && {operationKey: body.operationKey}),
+    }, requestOrigin);
   }
 
   function validateRepository(repo) {
@@ -85,7 +92,7 @@ export function precommitWorkbench({repository, statePath} = {}, getRecords = ()
     trees: repo => run(() => trees(repo)),
     gitHooks: repo => run(() => invoke(['git-hooks', 'status', validateRepository(repo)])),
     changeGitHooks: body => run(() => changeGitHooks(body)),
-    allowlist: body => run(() => setPathAllowlist(body)),
+    allowlist: setPathAllowlist,
     context: repo => run(() => invoke(['gate-context', validateRepository(repo)])),
     deliveries: repo => run(() => delivery.list(validateRepository(repo))),
     delivery: (repo, id, runId) => run(() => delivery.run(validateRepository(repo), id, runId)),

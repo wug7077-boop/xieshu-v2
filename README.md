@@ -277,6 +277,8 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
+工作台经服务端请求 4330 保存流程插件启停（`POST /v1/flow-plugins/state`）、候选审查设置（`POST /v1/flow-plugins/configure`）、项目暂停（`POST /v1/projects/pause`）和路径白名单（`POST /v1/projects/path-allowlist`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](docs/reference/dsh-plugins.md#工作台普通配置写入)
+
 ### 受管项目注入
 
 在「项目接入」选择已验收的仓库，展开「协枢注入健康」核对项目防护、共享底座与只读接入项。缺失、漂移和冲突进入「需关注」，仓库的接单状态继续单独显示。「一键注入」和「一键卸载」先展示变更、跳过原因及等价 CLI，确认后显示执行回执和回读结果。项目卸载保留共享底座。通过页首「管理本机共享底座」可单独注入或卸载，预览列出仍需底座的仓库与原因。

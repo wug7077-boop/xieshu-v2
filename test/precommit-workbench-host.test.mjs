@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,7 @@ import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { smokeFixture } from '../src/control/gate-smoke.mjs';
 import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbench-control.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/precommit/';
@@ -86,7 +87,7 @@ console.log(JSON.stringify({ok: true, result}));
     return result.stdout.trim();
   };
   ok(fixture.main, 'remote', 'add', 'origin', 'https://github.com/' + pilot);
-  const config = {repository: root, statePath};
+  const config = {repository: root, statePath, ...await liveWorkbenchControl(t, statePath, pilot)};
   await ctx.plugin(projectAdmin, config);
   assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
   const instance = await ctx.plugin(precommit, {...config, projectNavigation:true});
@@ -353,7 +354,7 @@ test('the gate page saves each project’s path allowlist on its own and new tas
   const {ctx, origin, temp} = await host(t);
   const statePath = path.join(temp, 'registry.sqlite');
   seed(statePath);
-  const config = {repository: root, statePath};
+  const config = {repository: root, statePath, ...await liveWorkbenchControl(t, statePath, pilot, tunnel)};
   const instance = await ctx.plugin(precommit, config);
   const endpoint = origin + mount + 'api/gate-allowlist';
   const post = (route, body, headers = {Origin: origin}) => fetch(route, {
@@ -381,8 +382,9 @@ test('the gate page saves each project’s path allowlist on its own and new tas
   assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: false, paths: ['README.md']});
   assert.equal((await post(endpoint, {...saved, confirmed: false})).status, 400);
   assert.equal((await post(endpoint, {...saved, worktree: root})).status, 400);
+  assert.equal((await post(endpoint, {...saved, operationKey: 123})).status, 400);
   assert.equal((await post(endpoint + '?identity=wt2:x', saved)).status, 400);
-  assert.equal((await post(endpoint, {...saved, repository: 'example/unregistered'})).status, 422);
+  assert.equal((await post(endpoint, {...saved, repository: 'example/unregistered'})).status, 403);
 
   // 坏路径和启用空名单被拒，原配置仍可回读。
   const invalid = await post(endpoint, {...saved, paths: 'README.md\n../outside.mjs'});
@@ -393,14 +395,22 @@ test('the gate page saves each project’s path allowlist on its own and new tas
   assert.match((await empty.json()).error, /清单不能为空/);
   assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: false, paths: ['README.md']});
 
-  // 两个项目各自保存不同的清单并独立启停；一份 188 行的清单也能保存。
+  const write = {...saved, operationKey: 'allowlist-save'};
+  assert.equal((await post(endpoint, write)).status, 200);
+  const conflict = await post(endpoint, {...write, enabled: false});
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), {error: '操作键已用于不同的命令或载荷',
+    code: 'idempotency-payload-mismatch', operationKey: write.operationKey});
+
+  // 两个项目各自保存不同的清单并独立启停；超过 64 KiB 的清单也能保存。
   const save = async (repository, enabled, paths) => {
     const response = await post(endpoint, {repository, enabled, paths, confirmed: true});
     const result = await response.json();
     assert.equal(response.status, 200, result?.error);
     return result;
   };
-  const long = Array.from({length: 188}, (_, i) => 'legacy/module-' + i + '.mjs');
+  const prefix = 'fixtures/long-project-path/'.repeat(5);
+  const long = Array.from({length: 512}, (_, i) => prefix + 'module-' + i + '.mjs');
   const sorted = [...new Set(['zz/new.test.mjs', ...long, 'README.md'])].sort();
   assert.deepEqual(await save(pilot, true, ['zz/new.test.mjs', ...long, 'README.md', 'README.md'].join('\n')),
     {repository: pilot, state: 'active', pathAllowlist: {enabled: true, paths: sorted}});
@@ -416,7 +426,7 @@ test('the gate page saves each project’s path allowlist on its own and new tas
     return admitProjectTask({repository, baseBranch: 'main', workflow: 'ci.yml', job: 'candidate-test',
       allowedPaths: ['README.md']}, {id, workflowId: id, type: 'issueTaskIntake'}, {filename: statePath, health: async () => health, ...options});
   };
-  // 60 号在 188 行清单启用时开工，之后关闭开关再换清单启用：已登记的范围不变，新登记的工单用新设置。
+  // 60 号在大清单启用时开工，之后关闭开关再换清单启用：已登记的范围不变，新登记的工单用新设置。
   const earlier = await admit(pilot, 60);
   await save(pilot, false, 'src/main.mjs\ntest/new.test.mjs');
   const later = await admit(pilot, 61);
@@ -442,6 +452,34 @@ test('the gate page saves each project’s path allowlist on its own and new tas
   await ctx.plugin(precommit, config);
   assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: true, paths: ['docs/other.md']});
   assert.deepEqual((await context(tunnel)).pathAllowlist, {enabled: false, paths: ['docs/guide.md']});
+});
+
+test('a full 256 KiB legacy allowlist body fits with a UUID or a 512-character operation key', async t => {
+  const {ctx, origin, temp} = await host(t);
+  const statePath = path.join(temp, 'registry.sqlite');
+  seed(statePath);
+  await ctx.plugin(precommit, {repository: root, statePath, ...await liveWorkbenchControl(t, statePath, pilot)});
+  const endpoint = origin + mount + 'api/gate-allowlist';
+  const legacy = {repository: pilot, enabled: true, paths: 'README.md', confirmed: true};
+  legacy.paths += ' '.repeat(262_144 - Buffer.byteLength(JSON.stringify(legacy)));
+  assert.equal(Buffer.byteLength(JSON.stringify(legacy)), 262_144);
+
+  const post = body => fetch(endpoint, {method: 'POST',
+    headers: {Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  for (const operationKey of [randomUUID(), 'a'.repeat(512)]) {
+    const response = await post({...legacy, operationKey});
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error);
+    assert.deepEqual(result.pathAllowlist, {enabled: true, paths: ['README.md']});
+  }
+  const tooLong = await post({...legacy, operationKey: 'a'.repeat(513)});
+  assert.equal(tooLong.status, 400);
+  assert.equal((await tooLong.json()).code, 'invalid-identifier');
+});
+
+test('路径白名单在控制端超时、停机或配置错误时返回 503 和原操作键，零子进程', async t => {
+  await checkUnavailableControl(t, await host(t), precommit, mount + 'api/gate-allowlist',
+    {repository: pilot, enabled: true, paths: 'README.md', confirmed: true}, '/v1/projects/path-allowlist');
 });
 
 test('disposal waits for an accepted Git hooks command to finish', async (t) => {

@@ -14,6 +14,7 @@ export function flowPluginsController(config) {
   const commands = projectCommands(config);
   const { run } = commands;
   const write = createDaemonCommand(config, 'flow-plugins/state');
+  const configure = createDaemonCommand(config, 'flow-plugins/configure');
 
   function update(body, requestOrigin) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -26,14 +27,16 @@ export function flowPluginsController(config) {
       badRequest('流程插件 ID 不合法');
     }
     if (Object.hasOwn(body, 'model') || Object.hasOwn(body, 'agent')) {
-      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') || Object.hasOwn(body, 'operationKey') ||
+      if (body.id !== 'issue-review' || Object.hasOwn(body, 'enabled') ||
           (Object.hasOwn(body, 'model') && typeof body.model !== 'string')) {
         badRequest('审查设置仅适用于候选独立审查');
       }
       const repository = validateRepository(body.repository);
-      return run(['flow-plugins', 'configure', body.id, '--repository', repository,
-        ...(Object.hasOwn(body, 'agent') ? ['--agent', reviewAgent(body.agent)] : []),
-        ...(Object.hasOwn(body, 'model') ? ['--model=' + body.model] : [])]);
+      return configure.run({ id: body.id, repository,
+        ...(Object.hasOwn(body, 'agent') && { agent: reviewAgent(body.agent) }),
+        ...(Object.hasOwn(body, 'model') && { model: body.model }),
+        ...(body.operationKey !== undefined && { operationKey: body.operationKey }),
+      }, requestOrigin);
     }
     if (typeof body.enabled !== 'boolean') {
       badRequest('启停状态须为布尔值');
@@ -72,6 +75,6 @@ export function flowPluginsController(config) {
     worktrees: () => run(['worktree-inventory']),
     update,
     investigation,
-    dispose: () => Promise.all([commands.dispose(), write.dispose()]),
+    dispose: () => Promise.all([commands.dispose(), write.dispose(), configure.dispose()]),
   };
 }

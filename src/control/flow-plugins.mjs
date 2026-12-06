@@ -300,30 +300,35 @@ export async function listIssueReviewModels({ filename, repository, agent = DEFA
   return readOrcaAgentModels(repository, agent);
 }
 
-export async function setIssueReviewSettings(
+export function prepareIssueReviewSettings(
   { agent, model },
-  { filename, repository, now = () => new Date().toISOString() } = {},
+  { repository, now = () => new Date().toISOString() } = {},
 ) {
   const scope = repositoryScope(repository);
-  if (agent === undefined && model === undefined) throw new Error('至少设置审查 Agent 或模型');
-  if (agent !== undefined && !isIssueReviewAgent(agent)) throw new Error('审查 Agent 须为 claude、codex 或 antigravity');
+  if (agent === undefined && model === undefined) throw invalidPlugin('至少设置审查 Agent 或模型');
+  if (agent !== undefined && !isIssueReviewAgent(agent)) throw invalidPlugin('审查 Agent 须为 claude、codex 或 antigravity');
   const value = typeof model === 'string' ? model.trim() : model;
-  if (value !== undefined && value !== '' && !isIssueReviewModelId(value)) throw new Error('模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
+  if (value !== undefined && value !== '' && !isIssueReviewModelId(value)) throw invalidPlugin('模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
   const entry = catalogById.get(ISSUE_REVIEW);
+  return store => {
+    const project = store.get(repository);
+    if (!project || project.state === 'removed') throw invalidPlugin('设置候选审查前，目标仓库必须已登记');
+    const stored = store.flowPlugin(entry.id, scope);
+    const previous = reviewSettings(stored);
+    const nextAgent = agent ?? previous.agent;
+    const retainedModel = nextAgent === previous.agent ? previous.model : null;
+    const record = { id: entry.id, scope, enabled: stored?.enabled ?? entry.defaultEnabled, updatedAt: now(),
+      agent: nextAgent, model: value === undefined ? retainedModel : value || null };
+    store.putFlowPlugin(record);
+    return projectPluginState(entry, record, scope);
+  };
+}
+
+export async function setIssueReviewSettings(settings, { filename, ...options } = {}) {
+  const apply = prepareIssueReviewSettings(settings, options);
   const store = openProjectStore(filename ?? await projectStorePath());
   try {
-    const record = store.transaction(() => {
-      if (!store.get(repository)) throw new Error('设置候选审查前，目标仓库必须已登记');
-      const stored = store.flowPlugin(entry.id, scope);
-      const previous = reviewSettings(stored);
-      const nextAgent = agent ?? previous.agent;
-      const retainedModel = nextAgent === previous.agent ? previous.model : null;
-      const next = { id: entry.id, scope, enabled: stored?.enabled ?? entry.defaultEnabled, updatedAt: now(),
-        agent: nextAgent, model: value === undefined ? retainedModel : value || null };
-      store.putFlowPlugin(next);
-      return next;
-    });
-    return projectPluginState(entry, record, scope);
+    return store.transaction(() => apply(store));
   } finally {
     store.close();
   }

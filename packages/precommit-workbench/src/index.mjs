@@ -9,9 +9,9 @@ export const inject = ['webServer'];
 export function apply(ctx, config) {
   const host = ctx.webServer;
   if (!isLoopbackHost(host.host)) throw new Error('提交前检查需要本机回环地址');
-  const controller = precommitWorkbench(config, () => ctx.get('deliveryRecords'));
-  const navigation = registerNavigation(ctx, 'precommit');
   const origin = host.getOrigin();
+  const controller = precommitWorkbench({ ...config, origin }, () => ctx.get('deliveryRecords'));
+  const navigation = registerNavigation(ctx, 'precommit');
   const handler = createHandler(origin, controller, navigation);
   ctx.effect(() => controller.dispose);
   ctx.effect(() => host.register({kind: 'prefix', path: mount, handler}));

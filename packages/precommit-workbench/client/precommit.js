@@ -24,6 +24,7 @@ let tasks = new Map();
 let current = readLocation(location.search);
 let changing = false;
 let savingAllowlist = false;
+const allowlistAttempts = new Map();
 let projectRequest;
 let taskRequest;
 const page = new AbortController();
@@ -38,7 +39,9 @@ async function request(endpoint, signal, body) {
     ...(body && {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  if (!response.ok) throw Object.assign(new Error(result.error), {
+    status: response.status, operationKey: result.operationKey,
+  });
   return result;
 }
 
@@ -365,18 +368,27 @@ async function saveAllowlist() {
   if (savingAllowlist || !state.project) return;
   if (!window.confirm('保存路径白名单 · ' + selected + ' · ' + (enabled ? '开启' : '关闭') +
       '？只影响之后登记的新普通工单。')) return;
+  const paths = allowlist.paths.value;
+  const previous = allowlistAttempts.get(selected);
+  const operationKey = previous?.enabled === enabled && previous.paths === paths
+    ? previous.operationKey : crypto.randomUUID();
+  allowlistAttempts.set(selected, {enabled, paths, operationKey});
   savingAllowlist = true;
   render();
   try {
     const result = await request('api/gate-allowlist', page.signal,
-      {repository: selected, enabled, paths: allowlist.paths.value, confirmed: true});
+      {repository: selected, enabled, paths, confirmed: true, operationKey});
+    allowlistAttempts.delete(selected);
     state.project = {...state.project, pathAllowlist: result.pathAllowlist};
     fillAllowlist(result.pathAllowlist);
     notice('gate-allowlist-notice', '已保存：严格白名单' + (result.pathAllowlist.enabled ? '开启' : '关闭') +
       '，只影响之后登记的新普通工单。');
   } catch (error) {
-    // 保留页面上的编辑内容以便修正；登记中的原配置没有被覆盖。
-    notice('gate-allowlist-notice', error.message + ' 原配置未被覆盖，刷新页面可回读。', true);
+    if (error.status < 500) allowlistAttempts.delete(selected);
+    const key = error.operationKey ?? operationKey;
+    const receipt = allowlistAttempts.has(selected) ? ' · 待核操作键 ' + key
+      : error.status === 409 ? ' · 操作键 ' + key : '';
+    notice('gate-allowlist-notice', error.message + receipt, true);
   } finally {
     savingAllowlist = false;
     render();

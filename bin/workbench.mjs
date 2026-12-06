@@ -131,7 +131,7 @@ try {
     });
   }
   if (enablePrecommit) {
-    patch.push({ id: 'xieshu-v2-precommit-workbench', config: { repository: root } });
+    patch.push({ id: 'xieshu-v2-precommit-workbench', config: { repository: root, ...controlConfig } });
   }
   if (enableGateDiagnostics) {
     patch.push({
