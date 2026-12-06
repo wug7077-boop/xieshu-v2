@@ -24,9 +24,7 @@ export function threadDeliveryTerminal(store, thread, snapshot = store.threadDri
     if (phase) return phase;
   }
   // Older controllers also journaled terminal observations without saving a terminal snapshot.
-  const observation = store.latestDeliveryObservation(threadId);
-  const observedIntake = observation?.content?.intakeRunId;
-  if (runId && observedIntake && runId !== observedIntake) return;
+  const observation = store.latestTerminalDeliveryObservation(threadId, runId);
   return deliveryTerminalPhase(observation?.delivery);
 }
 

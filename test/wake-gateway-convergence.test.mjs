@@ -190,7 +190,13 @@ test('historical terminal delivery drives both automatic filters and idle delive
   delegate(f, 'withdrawn-full', {kind: 'review', mode: 'full', status: 'withdrawn'});
   delegate(f, 'late-test');
   delegate(f, 'late-investigation', {kind: 'investigate'});
-  const notice = f.append('delivery.changed', {delivery: {state: 'ended', phase: 'timed_out'}, content: {intakeRunId}});
+  const controller = {role: 'controller'};
+  const observe = (operationKey, state, phase) => f.service.recordControllerObservation(f.threadId, {
+    intakeRunId, operationKey, delivery: {runId: 'delivery-run', state, phase},
+  }, controller);
+  const notice = observe('terminal-observation', 'ended', 'TIMED_OUT');
+  observe('late-active-observation', 'active', 'checking-ci');
+  const ordinary = f.service.message(f.threadId, {operationKey: 'old-work', text: '旧待办'}, user);
   f.target.state = 'idle';
   const reads = [];
   const service = communicationService(f.store, {monotonicNow: f.now, async run(_program, args) {
@@ -199,7 +205,8 @@ test('historical terminal delivery drives both automatic filters and idle delive
   }});
   await f.gateway({collectWakeReports: service.collectWakeReports}).poll();
   assert.deepEqual(reads.splice(0).sort(), ['run:focused', 'run:late-investigation', 'run:late-test', 'run:other-owner']);
-  assert.equal(f.row(notice).status, 'delivered');
+  assert.equal(f.row('event-' + ordinary.eventId).status, 'settled');
+  assert.equal(f.row('event-' + notice.eventId).status, 'delivered');
   assert.equal(service.view(f.threadId).driveState.phase, 'timed_out');
   await service.collectWorkerReports(f.threadId, {}, agent);
   assert.ok(reads.includes('run:older-full'));
@@ -529,9 +536,13 @@ test('legacy terminal lookup uses the delivery-event index in a long thread', as
     for (let i = 0; i < 1000; i++) f.append('message.recorded', {message: {text: '历史'}}, agent);
   });
   const query = `SELECT data FROM communication_events
-    WHERE thread_id=? AND json_extract(data, '$.type') = 'delivery.changed' ORDER BY sequence DESC LIMIT 1`;
-  assert.match(db.prepare('EXPLAIN QUERY PLAN ' + query).get(f.threadId).detail, /USING INDEX communication_events_delivery/);
-  assert.equal(f.store.latestDeliveryObservation(f.threadId).eventId, key.slice('event-'.length));
+    WHERE thread_id=? AND json_extract(data, '$.type') = 'delivery.changed' AND (
+      json_extract(data, '$.delivery.phase') IN ('merged','closed','cancelled')
+      OR (json_extract(data, '$.delivery.state') = 'ended' AND json_extract(data, '$.delivery.phase')
+        IN ('failed','FAILED','timed_out','TIMED_OUT','CANCELLED','TERMINATED')))
+    ORDER BY sequence DESC LIMIT 1`;
+  assert.match(db.prepare('EXPLAIN QUERY PLAN ' + query).get(f.threadId).detail, /USING INDEX communication_events_terminal_delivery/);
+  assert.equal(f.store.latestTerminalDeliveryObservation(f.threadId).eventId, key.slice('event-'.length));
 });
 
 test('investigation reconciliation backs off on the original intent after the initial dispatch window', async t => {
@@ -559,6 +570,20 @@ test('investigation reconciliation backs off on the original intent after the in
     assert.equal(reads, before + 1);
   }
   assert.equal(reads, 4);
+  const other = openProjectStore(f.file);
+  try {
+    other.appendCommunicationEvent({threadId: f.threadId, eventId: 'new-external-wake', operationKey: 'new-external-wake',
+      sequence: other.communicationLastSequence(f.threadId) + 1, type: 'delivery.changed',
+      actor: {role: 'control'}, delivery: {state: 'active', phase: 'checking-ci'}});
+  } finally { other.close(); }
+  await gateway.poll();
+  assert.equal(reads, 5, 'inserting a wake on this thread resets the original intent in this poll');
+  f.advance(14_999);
+  await gateway.poll();
+  assert.equal(reads, 5);
+  f.advance(1);
+  await gateway.poll();
+  assert.equal(reads, 6);
   const decision = f.store.investigationDecision('investigation');
   assert.equal(decision.intent.operationKey, 'original-investigation');
   assert.equal(decision.delivery, undefined);
@@ -572,13 +597,20 @@ test('communication serve exposes the verified sender while the first investigat
   const cli = path.join(home, 'orca-fixture.cjs');
   const entered = path.join(home, 'investigation-read');
   const release = path.join(home, 'investigation-release');
+  const probing = path.join(home, 'sender-probe');
+  const releaseProbe = path.join(home, 'sender-probe-release');
   const handle = 'term_service';
   await writeFile(cli, `#!${process.execPath}
 const {existsSync, writeFileSync} = require('node:fs');
 const [command, verb] = process.argv.slice(2);
 if (command === 'terminal' && verb === 'show') {
-  console.log(JSON.stringify({ok:true, result:{terminal:{handle:${JSON.stringify(handle)}, connected:true,
-    writable:true, orphaned:false, worktreeId:'tree', tabId:'tab', leafId:'leaf'}}}));
+  writeFileSync(${JSON.stringify(probing)}, '');
+  const timer = setInterval(() => {
+    if (!existsSync(${JSON.stringify(releaseProbe)})) return;
+    clearInterval(timer);
+    console.log(JSON.stringify({ok:true, result:{terminal:{handle:${JSON.stringify(handle)}, connected:true,
+      writable:true, orphaned:false, worktreeId:'tree', tabId:'tab', leafId:'leaf'}}}));
+  }, 10);
 } else if (command === 'repo' && verb === 'list') {
   writeFileSync(${JSON.stringify(entered)}, '');
   const timer = setInterval(() => {
@@ -595,24 +627,34 @@ if (command === 'terminal' && verb === 'show') {
   const server = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'],
     {env, stdio: ['ignore', 'pipe', 'inherit']});
   const exited = once(server, 'exit');
+  let announced = false;
+  const ready = once(server.stdout, 'data', {signal: AbortSignal.timeout(7_500)}).then(([data]) => {
+    announced = true;
+    return JSON.parse(data);
+  });
   try {
-    const [ready] = await Promise.race([once(server.stdout, 'data', {signal: AbortSignal.timeout(7_500)}),
-      exited.then(([code]) => { throw Error('communication serve exited: ' + code); })]);
-    const {url} = JSON.parse(ready);
+    const probeSignal = AbortSignal.timeout(4_000);
+    while (!existsSync(probing)) await delay(10, undefined, {signal: probeSignal});
+    assert.equal(announced, false, 'the server must not announce readiness during the initial sender probe');
+    await writeFile(releaseProbe, '');
+    const {url} = await ready;
+    grantAccess(f.store, {role: 'operator', repository, api: url, env});
+    const client = communicationClient(url, {token: machineCredential('operator', undefined, env).token});
+    const first = await client.service();
+    assert.equal(first.senderHealth.state, 'ready');
+    assert.equal(first.senderHealth.coordinatorHandle, handle);
     const signal = AbortSignal.timeout(5_000);
     while (!existsSync(entered)) {
       const dispatch = f.store.communicationEvents(f.threadId).at(-1)?.investigationDispatch;
       assert.equal(dispatch, undefined, dispatch?.reason);
       await delay(10, undefined, {signal});
     }
-    grantAccess(f.store, {role: 'operator', repository, api: url, env});
-    const client = communicationClient(url, {token: machineCredential('operator', undefined, env).token});
-    const {senderHealth} = await client.service();
-    assert.equal(senderHealth.state, 'ready');
-    assert.equal(senderHealth.coordinatorHandle, handle);
+    assert.deepEqual((await client.service()).senderHealth, first.senderHealth);
   } finally {
+    await writeFile(releaseProbe, '');
     await writeFile(release, '');
     server.kill();
     await exited;
+    await ready.catch(() => {});
   }
 });

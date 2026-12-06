@@ -116,6 +116,7 @@ async function serve(values) {
     refreshMergedDelivery: service.refreshMergedDelivery, collectWakeReports: service.collectWakeReports,
     recordWakeOverdue: service.recordWakeOverdue});
   try {
+    await gateway.initializeSender();
     listening = await listenCommunication(service,
       {
         port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway,

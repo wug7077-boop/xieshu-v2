@@ -22,6 +22,11 @@ export function ownerIsDead(pid) {
   }
 }
 
+const terminalDeliveryEvent = `json_extract(data, '$.type') = 'delivery.changed' AND (
+  json_extract(data, '$.delivery.phase') IN ('merged','closed','cancelled')
+  OR (json_extract(data, '$.delivery.state') = 'ended' AND json_extract(data, '$.delivery.phase')
+    IN ('failed','FAILED','timed_out','TIMED_OUT','CANCELLED','TERMINATED')))`;
+
 const registrySchema = `
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
@@ -59,8 +64,8 @@ const registrySchema = `
     CREATE INDEX IF NOT EXISTS communication_events_done_report
       ON communication_events(thread_id, json_extract(data, '$.report.delegationId'))
       WHERE json_extract(data, '$.report.state') = 'done';
-    CREATE INDEX IF NOT EXISTS communication_events_delivery
-      ON communication_events(thread_id, sequence) WHERE json_extract(data, '$.type') = 'delivery.changed';
+    CREATE INDEX IF NOT EXISTS communication_events_terminal_delivery
+      ON communication_events(thread_id, sequence) WHERE ${terminalDeliveryEvent};
     CREATE INDEX IF NOT EXISTS communication_events_worker_report
       ON communication_events(thread_id, json_extract(data, '$.report.source.runId'), sequence)
       WHERE json_extract(data, '$.type') = 'worker.reported';
@@ -1622,11 +1627,12 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')
         .all(threadId, after).map(decode);
     },
-    latestDeliveryObservation(threadId) {
+    latestTerminalDeliveryObservation(threadId, intakeRunId = null) {
       if (readOnly && !hasTable('communication_events')) return null;
       return decode(db.prepare(`SELECT data FROM communication_events
-        WHERE thread_id=? AND json_extract(data, '$.type') = 'delivery.changed'
-        ORDER BY sequence DESC LIMIT 1`).get(threadId));
+        WHERE thread_id=? AND ${terminalDeliveryEvent}
+        AND (? IS NULL OR COALESCE(json_extract(data, '$.content.intakeRunId'), ?) = ?)
+        ORDER BY sequence DESC LIMIT 1`).get(threadId, intakeRunId, intakeRunId, intakeRunId));
     },
     latestWorkerReportSequence(threadId, runId) {
       return db.prepare(`SELECT MAX(sequence) AS sequence FROM communication_events

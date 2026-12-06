@@ -144,6 +144,7 @@ export function wakeGateway(store, filename, {
   const deferredRetries = new Map();
   const receiptRetries = new Map();
   const investigationRetries = new Map();
+  let initialProbe;
   let wakeCursor;
   const stamp = () => new Date(now()).toISOString();
   const response = row => publicStatus(row, claimTimeoutMs);
@@ -182,6 +183,10 @@ export function wakeGateway(store, filename, {
     }
   }
 
+  function initializeSender() {
+    return initialProbe ??= probeSender().catch(onError);
+  }
+
   async function lookup(read) {
     if (inFlight) return read(inFlight.touch);
     const operation = {since: monotonicNow(), expired: false, touch() {
@@ -218,6 +223,12 @@ export function wakeGateway(store, filename, {
       deferredRetries.delete(insertedThread);
       for (const retry of receiptRetries.get(insertedThread)?.values() ?? []) retry.wait = undefined;
       wakeCursor = Math.max(wakeCursor, rowId);
+    }
+    if (insertions.length) {
+      const threads = new Set(insertions.map(row => row.threadId));
+      for (const [decisionId, retry] of investigationRetries) {
+        if (threads.has(retry.threadId)) investigationRetries.delete(decisionId);
+      }
     }
     return insertions.some(row => row.threadId === threadId);
   }
@@ -322,11 +333,12 @@ export function wakeGateway(store, filename, {
         save(originalAttempt({...row, sessionId: legacy.sessionId, workspaceIdentity: legacy.workspaceIdentity}, legacy.attempt));
       }
     });
+    resetNewWakes();
     const intents = new Set();
     for (const decision of store.pendingInvestigationWakes()) {
       try {
         if (decision.intent) {
-          const {decisionId, intent, wake} = decision;
+          const {decisionId, intent, wake, threadId} = decision;
           // The investigation reconciler gives the original dispatch 30s to finish.
           if (now() - Date.parse(wake.claimedAt) < 30_000) continue;
           intents.add(decisionId);
@@ -336,12 +348,13 @@ export function wakeGateway(store, filename, {
           try { await lookup(() => reconcileInvestigation(store, decision, run, now())); }
           finally {
             const current = store.investigationDecision(decisionId);
-            if (!current?.intent || current.delivery) investigationRetries.delete(decisionId);
-            else investigationRetries.set(decisionId, {...nextRetry(retry, monotonicNow()), operationKey: intent.operationKey});
+            const inserted = resetNewWakes(threadId);
+            if (!current?.intent || current.delivery || inserted) investigationRetries.delete(decisionId);
+            else investigationRetries.set(decisionId, {...nextRetry(retry, monotonicNow()), operationKey: intent.operationKey, threadId});
           }
           continue;
         }
-        store.transaction(() => {
+        const inserted = store.transaction(() => {
           const current = store.investigationDecision(decision.decisionId);
           if (!current?.wake || current.delivery || current.intent) return;
           const reason = investigationHold(store, current);
@@ -356,7 +369,9 @@ export function wakeGateway(store, filename, {
             itemIds: ['investigation:' + current.decisionId + ':approved'], decisionId: current.decisionId,
             workspaceIdentity: current.wake.workspaceIdentity});
           save(originalAttempt(row, current.wake.attempt));
+          return true;
         });
+        if (inserted) resetNewWakes();
       } catch (error) { onError(error); }
     }
     for (const id of investigationRetries.keys()) if (!intents.has(id)) investigationRetries.delete(id);
@@ -635,7 +650,8 @@ export function wakeGateway(store, filename, {
     }
     // Publish the first verified sender before any potentially slow inbox or investigation read.
     if (lastProbeAt === null) {
-      try { await ensureSender(); } catch (error) { onError(error); }
+      await initializeSender();
+      probed = true;
     }
     try { if (collectWakeReports) await lookup(collectWakeReports); } catch (error) { onError(error); }
     await migrate();
@@ -668,7 +684,7 @@ export function wakeGateway(store, filename, {
     return row && {...response(row), operationKey, itemIds: original.itemIds};
   }
 
-  return {submit, renudge, health, get,
+  return {submit, renudge, health, get, initializeSender,
     poll() {
       if (!active) active = cycle().finally(() => { active = undefined; });
       return active;
