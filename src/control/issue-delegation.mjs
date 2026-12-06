@@ -6,7 +6,7 @@ import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs
 import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
-import { check, command, configuredAgent, liveOrcaTerminalHandle, sessionIdFormat } from '../agents/native-orca.mjs';
+import { check, command, liveOrcaTerminalHandle, sessionIdFormat } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
 import { coordinatorHandleFormat, createOrcaRun, observeOrcaWorker, recoverOrcaRun, startOrcaWorker, terminalHandleFormat } from '../agents/worker-dispatch.mjs';
@@ -14,7 +14,8 @@ import { nativeLaunchRefused, readWorkspaceLaunch, refusedWorkspaceLaunch, start
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
-import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled, issueReviewSettings } from './flow-plugins.mjs';
+import { resolveRoleAgentProfile } from './agent-profiles.mjs';
+import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
@@ -240,7 +241,7 @@ async function fulfillDelegation(ctx, record) {
     save({target: bound});
     if (!ctx.readbackOnly && target.naming) await recordTreeNaming(ctx.store, delegationTreeNaming(record, parent, target, target.naming), target.naming.result);
     let launchCoordinator;
-    const intent = latest => ({operationKey: record.operationId, target: bound, agent: record.agent, model: record.model,
+    const intent = latest => ({operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, effort: record.effort,
       brief: record.brief, coordinator: latest.coordinator ?? launchCoordinator ?? callerCoordinator(ctx, latest),
       ...(latest.coordinatorRunId && {runId: latest.coordinatorRunId}), allowTerminal: true});
     // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
@@ -388,6 +389,10 @@ async function delegateOne(ctx, request, scope, slot, selection) {
   const {threadId, issue} = thread;
   const fullReview = scope.review?.mode === 'full';
   const deliveryReview = ctx.deliveryReview === true;
+  let settings;
+  const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'worker', {
+    repository: ctx.binding.repository, strictEnv: !scope.review,
+  });
   function prior(records, proposed) {
     if (deliveryReview) {
       if (ctx.deliveryGateKey) return records.find(item => item.deliveryGateKey === ctx.deliveryGateKey &&
@@ -395,9 +400,9 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       const pinned = deliveryIssueReview(records, owner, scope.baseSha);
       if (pinned && pinned.status !== 'withdrawn') return pinned;
       if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' &&
-          proposed.agent === issueReviewSettings(store, ctx.binding.repository).agent &&
           proposed.scope.review.diffBaseSha === scope.review.diffBaseSha && isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
-        return proposed;
+        const {agent, model, effort} = assigneeProfile();
+        if (proposed.agent === agent && (proposed.model ?? null) === model && (proposed.effort ?? null) === effort) return proposed;
       }
       return null;
     }
@@ -459,9 +464,9 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     if (fullReview && !deliveryReview && proposed?.operationId !== originalReview?.operationId) {
       throw communicationError(409, 'review-target-changed', '拟交付版本已变化，请回读当前委托再决定');
     }
-    const assigneeSettings = scope.review ? issueReviewSettings(store, ctx.binding.repository) : {agent: configuredAgent()};
+    const {agent, model, effort} = assigneeProfile();
     const created = {threadId, repository: ctx.binding.repository, issue, owner, key: request.key, scope,
-      operationId: randomUUID(), ...assigneeSettings, status: 'reserved',
+      operationId: randomUUID(), agent, ...(scope.review || model ? {model} : {}), ...(effort && {effort}), status: 'reserved',
       ...(deliveryReview && {deliveryReview: true, coordinatorSessionId: ctx.coordinatorSessionId}),
       ...(ctx.deliveryGateKey && {deliveryGateKey: ctx.deliveryGateKey}),
       ...(fullReview && {reviewRequired: proposed?.reviewRequired === true || request.review?.required === true}),

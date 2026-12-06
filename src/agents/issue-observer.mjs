@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { check, command, orca } from './native-orca.mjs';
 import { observerPrompt, observerResultSchema } from '../domain/issue-observer.mjs';
+import { isAgentEffortAllowedForRole, isAgentModelId } from '../platform/contracts/agent-profiles.mjs';
+import { readInstalledOrcaAgents } from './agent-catalog.mjs';
 
 export async function observerWorktree(thread, run = command) {
   const read = (program, args, cwd) => run(program, args, cwd, {timeout: 2500});
@@ -23,11 +25,8 @@ export async function observerWorktree(thread, run = command) {
 }
 
 export async function observerAgents(target, run = command) {
-  const read = (program, args, cwd) => run(program, args, cwd, {timeout: 3000});
-  const {result: {agents}} = await orca(read, ['agent', 'installed', '--worktree', 'identity:' + target.identity]);
-  check(Array.isArray(agents) && agents.every(agent => typeof agent?.id === 'string' && /^[\w.-]{1,80}$/.test(agent.id) &&
-    typeof agent.name === 'string' && agent.name.trim() && agent.name.length <= 120) &&
-    new Set(agents.map(agent => agent.id)).size === agents.length, 'Orca 返回的已安装 Agent 列表无效');
+  const {status, agents} = await readInstalledOrcaAgents({worktreeIdentity: target.identity, run});
+  check(status === 'available', 'Orca 已安装 Agent 列表读取失败');
   return agents.map(({id, name}) => ({id, name}));
 }
 
@@ -51,19 +50,21 @@ function claudeResult(stdout) {
 const runners = {
   codex: {
     executable: 'codex',
-    args: schema => ['-a', 'never', 'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check',
+    args: (schema, model, effort) => ['-a', 'never', 'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check',
       '--ignore-user-config', '--ignore-rules', '--disable', 'shell_tool', '--disable', 'unified_exec',
       '--disable', 'hooks', '--disable', 'apps', '--disable', 'plugins', '--disable', 'remote_plugin',
       '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--disable', 'memories',
       '--enable', 'skip_host_skill_discovery', '--enable', 'omit_skill_descriptions', '-c', 'web_search="disabled"',
+      ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
       '--output-schema', schema, '--json', '-'],
     result: codexResult,
   },
   claude: {
     executable: 'claude',
-    args: schema => ['-p', '--safe-mode', '--tools', '', '--permission-mode', 'dontAsk', '--setting-sources', 'user',
+    args: (schema, model, effort) => ['-p', '--safe-mode', '--tools', '', '--permission-mode', 'dontAsk', '--setting-sources', 'user',
       '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-      '--no-session-persistence', '--output-format', 'json', '--json-schema', schema],
+      '--no-session-persistence', '--output-format', 'json', '--json-schema', schema,
+      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])],
     result: claudeResult,
   },
 };
@@ -83,15 +84,17 @@ function runOnce(program, args, cwd, prompt, signal) {
   });
 }
 
-export async function runObserver(target, agentId, input, {signal, run = runOnce} = {}) {
+export async function runObserver(target, agentId, input, {signal, run = runOnce, model, effort} = {}) {
   check(canRunObserver(target, agentId), '所选类型暂无只读观察者执行方式');
+  check(model == null || isAgentModelId(model), '观察者模型 ID 无效');
+  check(effort == null || (model && isAgentEffortAllowedForRole('observer', effort)), '观察者思维强度无效或缺少模型');
   const runner = runners[agentId];
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-observer-'));
   try {
     const schema = JSON.stringify(observerResultSchema);
     const schemaPath = path.join(directory, 'result-schema.json');
     if (agentId === 'codex') await writeFile(schemaPath, schema, {mode: 0o600});
-    const stdout = await run(runner.executable, runner.args(agentId === 'codex' ? schemaPath : schema),
+    const stdout = await run(runner.executable, runner.args(agentId === 'codex' ? schemaPath : schema, model, effort),
       directory, observerPrompt(input), signal);
     return {agentId, ...runner.result(stdout)};
   } finally {

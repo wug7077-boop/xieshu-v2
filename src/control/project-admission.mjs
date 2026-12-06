@@ -4,6 +4,7 @@ import { parseProject, projectDigest, requireSinglePrProfile } from '../domain/p
 import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubject,
   reserveAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
+import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
@@ -126,6 +127,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
         (source.state === 'awaiting-publication' && source.runId === operation.sourceRunId));
   }
   const governance = operation.type === 'documentGovernance';
+  const agentRole = governance ? 'governance' : operation.type === 'parallelSliceCollection' ? 'slice' : null;
   const canStart = current => current.state === 'active' || (governance && current.state === 'installing') || isContinuation(current);
   try {
     const {current, previous} = whileAdmitted((current, previous) => ({current, previous}));
@@ -167,7 +169,11 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       // A new ordinary task always pins its path policy, even without project rules: the
       // snapshot fixes the sensitive rules, the allowlist mode and its paths for this task.
       const floor = acceptance ? undefined : singlePrPathFloor(store, updated);
-      if (floor && ['parallelSliceCollection', 'documentGovernance'].includes(operation.type)) managed.pathFloor = floor;
+      if (agentRole) {
+        const {agent, model, effort} = resolveRoleAgentProfile(store, agentRole, {repository, strictEnv: true});
+        managed.agentProfile = {agent, model, effort};
+        if (floor) managed.pathFloor = floor;
+      }
       if (operation.type === 'issueTaskIntake' && !acceptance && !legacyIntake) {
         const policy = updated.pathPolicy ?? {rules: [], exceptions: []};
         managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),

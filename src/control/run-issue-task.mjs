@@ -22,6 +22,7 @@ import { DEFAULT_DELIVERY_ENGINE, validateDeliveryEngine } from './delivery-engi
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { issueControllerStarter } from './issue-controller.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
@@ -198,9 +199,18 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   // 钩子开关在建树计划里固定：之后的启停只影响新登记的工单。
   const enableGitHooks = request.acceptance !== 'read-only' &&
     await pluginEnabled('project-git-hooks', {repository: request.repository, containerId: 'single-pr-default'});
+  let agentProfile;
+  if (stateFile && existsSync(stateFile)) {
+    const store = openProjectStore(stateFile, {readOnly: true});
+    try {
+      const role = request.acceptance === 'read-only' ? 'acceptance' : 'delivery';
+      const {agent, model, effort} = resolveRoleAgentProfile(store, role, {repository: request.repository, strictEnv: true});
+      agentProfile = {agent, model, effort};
+    } finally { store.close(); }
+  }
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
-    enableDisplayName, enableGitHooks,
+    enableDisplayName, enableGitHooks, ...(agentProfile && {agentProfile}),
     ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url)),
       resolveConversation: () => taskConversation ?? plannedTaskConversation(request, stateFile)}),
     ...(request.acceptance !== 'read-only' && {allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths})});

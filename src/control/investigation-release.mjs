@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun } from '../agents/clarification-worker.mjs';
-import { configuredAgent } from '../agents/native-orca.mjs';
+import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
@@ -70,12 +70,15 @@ export async function previewInvestigation(ctx, input) {
     const draft = freezeDraft(record.tree.path, ctx.topic, draftPath(ctx.topic), markdown);
     const userDecisions = record.draft.items.filter(item => item.status === 'open' && item.kind === 'fact-dependent')
       .map(item => ({id: item.id, question: item.userDecision || item.text}));
+    const previous = ctx.store.investigationDecision(args.decisionId);
+    const {agent, model, effort} = previous?.binding ?? resolveRoleAgentProfile(ctx.store, 'investigation', {
+      repository: ctx.repository, strictEnv: true,
+    });
     const binding = {repository: ctx.repository, topic: ctx.topic, topicTree: record.tree, epoch: record.epoch,
       target, codeBase: args.codeBase, draft, scope: record.draft.investigation, userDecisions,
-      agent: configuredAgent(), runId: args.runId};
+      agent, ...(model && {model}), ...(effort && {effort}), runId: args.runId};
     verifyReadable(binding, markdown);
     const revision = textVersion(JSON.stringify(binding));
-    const previous = ctx.store.investigationDecision(args.decisionId);
     if (previous && previous.revision !== revision) throw new Error('同一决定 ID 已绑定其他输入，请重新回读并使用新 ID');
     // 已有对话的决定沿原对话办理；尚未关联的决定在这次回读时关联到所属任务对话。
     if (bound && previous?.threadId && previous.threadId !== bound.threadId) {

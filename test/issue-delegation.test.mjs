@@ -14,6 +14,7 @@ import { issueDelegationClient } from '../src/control/issue-delegation-client.mj
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
+import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
@@ -161,6 +162,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
         if (state.workerRefusal) return JSON.stringify({ok: false, error: state.workerRefusal});
         const agent = option('--agent');
         const model = args.includes('--model') ? option('--model') : null;
+        const effort = args.includes('--effort') ? option('--effort') : null;
         assert.equal(cwd, worktree.path);
         const expectedCaller = state.controllerCaller && brief.includes('拟交付版本来源：交付会话已交卷')
           ? state.controllerCaller : worktree.linkedIssue === 1 ? MAIN : OTHER;
@@ -177,7 +179,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
         }
         const id = state.starts.length + 11;
         const start = {runId, taskId: 'task-' + id, dispatchId: 'dispatch-' + id,
-          sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent, model,
+          sessionId: '00000000-0000-4000-8000-' + String(id).padStart(12, '0'), worktreeId: worktree.id, brief, agent, model, effort,
           ...(state.terminal && {requestId: 'request-' + id, paneKey: 'tab-1:leaf-' + id, assigneeHandle: 'term-' + id})};
         state.starts.push(start);
         await state.afterStart?.(start);
@@ -557,7 +559,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, registration, reported,
     {run: f.run, observe: async () => observed});
   const settings = {filename: f.filename, repository: REPOSITORY};
-  await setIssueReviewSettings({agent: 'codex', model: 'review-code'}, settings);
+  await setIssueReviewSettings({agent: 'codex', model: 'review-code', effort: 'high'}, settings);
 
   assert.equal((await advance({...candidate, reportId: 'old'})).status, 'candidate-changed');
   assert.equal(f.state.creates.length, 0);
@@ -566,20 +568,22 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   assert.equal((await advance()).status, 'pending-reconciliation');
   assert.equal(f.state.starts[0]?.runId, 'orca-run-orca_session_id:' + CONTROLLER_CALLER);
   const [reserved] = f.store.issueDelegations(f.id);
-  assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model, reserved.coordinatorSessionId],
-    [true, 'codex', 'review-code', CONTROLLER_CALLER]);
+  assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model, reserved.effort, reserved.coordinatorSessionId],
+    [true, 'codex', 'review-code', 'high', CONTROLLER_CALLER]);
   await setIssueReviewSettings({agent: 'antigravity', model: 'review-ag'}, settings);
   f.state.loseStart = false;
   f.state.holdReadback = false;
   assert.equal((await advance()).status, 'assigned');
   assert.equal(f.store.issueDelegations(f.id)[0].operationId, reserved.operationId);
-  assert.deepEqual(f.state.starts.map(start => [start.agent, start.model]), [['codex', 'review-code']]);
+  assert.deepEqual(f.state.starts.map(start => [start.agent, start.model, start.effort]), [['codex', 'review-code', 'high']]);
 
+  await setAgentProfile({role: 'worker', repository: REPOSITORY, agent: 'claude', model: 'worker-model', effort: 'medium'}, settings);
   await f.main.delegate(f.id, worker);
   const focused = await f.main.delegate(f.id, {key: 'focused-model', kind: 'review', sha: candidate.sha,
     objective: '核对局部差异', review: {mode: 'focused'}});
   assert.equal(focused.status, 'assigned');
-  assert.deepEqual(f.state.starts.slice(1).map(start => [start.agent, start.model]), [['codex', null], ['antigravity', 'review-ag']]);
+  assert.deepEqual(f.state.starts.slice(1).map(start => [start.agent, start.model, start.effort]),
+    [['claude', 'worker-model', 'medium'], ['antigravity', 'review-ag', null]]);
 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'next delivery handoff');
   const next = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'next'};
@@ -593,13 +597,22 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reviewer');
   const last = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'last'};
   const beforeChange = await f.main.delegate(f.id, {key: 'before-change', kind: 'review', sha: last.sha, objective: '提前核对新候选'});
-  await setIssueReviewSettings({agent: 'claude'}, settings);
+  await setIssueReviewSettings({model: 'review-ag-next'}, settings);
   assert.equal((await advance(last, last)).status, 'assigned');
   const reviews = f.store.issueDelegations(f.id).filter(record => record.scope.baseSha === last.sha);
   assert.deepEqual(reviews.map(record => [record.agent, record.model, !!record.deliveryReview]), [
-    ['antigravity', 'review-ag', false], ['claude', null, true],
+    ['antigravity', 'review-ag', false], ['antigravity', 'review-ag-next', true],
   ]);
   assert.equal(reviews[0].operationId, beforeChange.operationId);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reasoning effort');
+  const effortChange = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'effort'};
+  const preReview = await f.main.delegate(f.id, {key: 'before-effort', kind: 'review', sha: effortChange.sha, objective: '提前核对候选'});
+  await setIssueReviewSettings({effort: 'high'}, settings);
+  assert.equal((await advance(effortChange, effortChange)).status, 'assigned');
+  const newReview = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === effortChange.sha);
+  assert.notEqual(newReview.operationId, preReview.operationId);
+  assert.equal(newReview.effort, 'high');
 });
 
 test('delivery review aligns diffBaseSha to verified synced main (merge/rebase) and rejects unverified bases', async t => {

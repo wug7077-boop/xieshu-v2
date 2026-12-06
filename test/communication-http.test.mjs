@@ -1132,8 +1132,9 @@ test('review settings and path allowlist write through HTTP, with atomic receipt
     assert.equal((await post(workbench, route, {...payload, operationKey: 'rollback'})).status, 500);
   }
   assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, null);
+  assert.equal(store.agentProfile('repository:' + repository, 'review').model, null);
   assert.deepEqual(store.get(repository).pathAllowlist, disabled.body.pathAllowlist);
-  assert.equal(highWater(), start + 4);
+  assert.equal(highWater(), start + 6);
   assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 4);
 
   const query = new URLSearchParams({repository, afterSeq: start});
@@ -1154,9 +1155,9 @@ test('review settings and path allowlist write through HTTP, with atomic receipt
       assert.equal(id, 'id: ' + change.changeSeq);
       changes.push([change.changeSeq, change.entityKind, change.repository]);
     }
-    if (changes.length >= 4) break;
+    if (changes.length >= 6) break;
   }
-  assert.deepEqual(changes, ['flow-plugin', 'project', 'flow-plugin', 'project']
+  assert.deepEqual(changes, ['agent-profile', 'flow-plugin', 'project', 'agent-profile', 'flow-plugin', 'project']
     .map((kind, index) => [start + index + 1, kind, repository]));
 });
 

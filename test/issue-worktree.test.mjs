@@ -11,6 +11,9 @@ import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from
 import { configuredAgent } from '../src/agents/native-orca.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
+import { setAgentProfile } from '../src/control/agent-profiles.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
 
 const exec = promisify(execFile);
 
@@ -166,6 +169,34 @@ test('issue launch preserves the initial SHA after a fast candidate and requests
   assert.equal(args[args.indexOf('--surface') + 1], 'chat');
   assert.equal(args[args.indexOf('--agent') + 1], 'claude');
   assert.equal(args[args.indexOf('--prompt') + 1], plan.prompt);
+});
+
+test('managed plans freeze delivery and acceptance profiles, including for legacy launch and readback', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-worktree-profile-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const filename = path.join(dir, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  store.put({profile: {repository: input.repository}, state: 'active'});
+  store.close();
+  const configure = (role, agent, model, effort) => setAgentProfile({role, repository: input.repository, agent, model, effort}, {filename});
+  await configure('delivery', 'codex', 'delivery-model', 'high');
+  await configure('acceptance', 'claude', 'accept-model', 'medium');
+  const {run, state} = fakeHost();
+  const options = {stateFile: filename, readTitle: () => input.issueTitle, pluginEnabled: () => false,
+    planWorktree: args => planIssueWorktree(args, {run})};
+  const delivery = await resolveIssueWorktreePlan(input, input, null, options);
+  const readonly = await resolveIssueWorktreePlan({...input, acceptance: 'read-only'}, input, null, options);
+  assert.deepEqual([readonly.role, readonly.agent, readonly.model, readonly.effort], ['read-only-acceptance', 'claude', 'accept-model', 'medium']);
+  assert.deepEqual([delivery.agent, delivery.model, delivery.effort], ['codex', 'delivery-model', 'high']);
+  await configure('delivery', 'antigravity', 'later-model', 'low');
+  const {writerProtocol, ...plan} = delivery;
+  assert.equal(writerProtocol, 1);
+  observed(plan, state, 'codex');
+  assert.equal((await prepareIssueWorktree(plan, {run})).result.launch.outcome.sessionId, sessionId);
+  const [args] = state.launches;
+  assert.deepEqual(['--agent', '--model', '--effort'].map(name => args[args.indexOf(name) + 1]), ['codex', 'delivery-model', 'high']);
+  assert.equal((await prepareIssueWorktree(plan, {run, recover: true})).result.launch.outcome.sessionId, sessionId);
+  assert.equal(state.launches.length, 1);
 });
 
 test('native launch error retains the host key and replays precisely that request', async () => {
@@ -435,10 +466,9 @@ test('#123 AC5: 命名结果在建树后立即交给控制端落库，早于执�
 });
 
 test('只读建树重用未启动的身份，确认后只回读，结束时解除两端绑定', async t => {
-  const {openProjectStore} = await import('../src/control/project-store.mjs');
   const {bindDeliveryWriter} = await import('../src/agents/delivery-writer-binding.mjs');
   const f = await claimedTree(t);
-  const plan = {...f.plan, role: 'read-only-acceptance'};
+  const plan = {...f.plan, role: 'read-only-acceptance', agent: 'codex', model: 'accept-model', effort: 'high'};
   const {withReadonlyLaunch, releaseReadonlyIssueWorkspaces} = await import('../src/control/run-issue-task.mjs');
   const filename = path.join(f.source, 'registry.sqlite');
   const store = openProjectStore(filename);
@@ -465,7 +495,10 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
     return f.run(program, args, cwd);
   }}), {operationId: 'native-launch-id'});
   const receipt = await prepareIssueWorktree(plan, {...retry, run: (program, args, cwd) => {
-    if (args[0] === 'agent' && args[1] === 'launch') assert.equal(args[args.indexOf('--retry-launch') + 1], 'native-launch-id');
+    if (args[0] === 'agent' && args[1] === 'launch') {
+      assert.deepEqual(['--agent', '--model', '--effort', '--retry-launch'].map(name => args[args.indexOf(name) + 1]),
+        ['codex', 'accept-model', 'high', 'native-launch-id']);
+    }
     return f.run(program, args, cwd);
   }});
   assert.equal(store.resourceBinding(plan.operationId).data.sessionId, receipt.result.launch.outcome.sessionId);

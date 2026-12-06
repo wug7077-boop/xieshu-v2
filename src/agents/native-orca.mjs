@@ -18,6 +18,11 @@ export function configuredAgent() {
   return value;
 }
 
+export function orcaModelArgs({ model, effort }) {
+  check(!effort || model, '设置 Orca 思维强度时必须指定模型');
+  return [...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
+}
+
 export function orcaTerminalEnvironment() {
   const environment = {...process.env};
   for (const key of ['ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION']) {
@@ -113,8 +118,7 @@ export async function sourceRepo(repository, run, expectedId) {
   return repo;
 }
 
-export async function journaledSession(tree, repoPath, prompt, run = command) {
-  const expectedAgent = configuredAgent();
+export async function journaledSession(tree, repoPath, prompt, run = command, { agent: expectedAgent = configuredAgent() } = {}) {
   const identity = 'identity:' + tree.identity.key;
   const { result: { agents, truncated } } = await orca(run, ['agent', 'list', '--worktree', identity], repoPath);
   const [agent] = agents;

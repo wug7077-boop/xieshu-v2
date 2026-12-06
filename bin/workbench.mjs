@@ -25,6 +25,7 @@ const { values } = parseArgs({
     precommit: { type: 'boolean' },
     'gate-diagnostics': { type: 'boolean' },
     'flow-plugins': { type: 'boolean' },
+    'agent-profiles': { type: 'boolean' },
     communication: { type: 'boolean' },
     'document-governance': { type: 'boolean' },
     'dump-config': { type: 'boolean' },
@@ -33,15 +34,15 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance|precommit|gate-diagnostics|flow-plugins|communication|observer] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--precommit] [--gate-diagnostics] [--flow-plugins] [--communication] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|project-admin|document-governance|precommit|gate-diagnostics|flow-plugins|communication|observer|agent-profiles] [--port 4328] [--reports <试验父目录>] [--temporal-address host:port] [--project-admin] [--document-governance] [--precommit] [--gate-diagnostics] [--flow-plugins] [--communication] [--agent-profiles] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'project-admin', 'document-governance', 'precommit', 'gate-diagnostics', 'flow-plugins', 'communication', 'observer'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment、project-admin、document-governance、precommit、gate-diagnostics、flow-plugins、communication 或 observer');
+if (!['observe', 'experiment', 'project-admin', 'document-governance', 'precommit', 'gate-diagnostics', 'flow-plugins', 'communication', 'observer', 'agent-profiles'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、project-admin、document-governance、precommit、gate-diagnostics、flow-plugins、communication、observer 或 agent-profiles');
 const standaloneAdmin = profileName === 'project-admin';
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
 const enableGovernance = profileName === 'document-governance' || values['document-governance'];
@@ -52,6 +53,7 @@ const enableFlowPlugins = !standalone || profileName === 'flow-plugins' || value
 const enableCommunication =
   !standalone || profileName === 'communication' || values.communication;
 const enableObserver = !standalone || profileName === 'observer';
+const enableAgentProfiles = !standalone || profileName === 'agent-profiles' || values['agent-profiles'];
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -84,6 +86,7 @@ try {
     [enableGovernance, '@xieshu-v2/document-governance'],
     [enableGateDiagnostics, '@xieshu-v2/gate-diagnostics'],
     [enableFlowPlugins, '@xieshu-v2/flow-plugins'],
+    [enableAgentProfiles, '@xieshu-v2/agent-profiles'],
     [enableCommunication, '@xieshu-v2/communication'],
   ]) {
     if (enabled && !manifest.dsh.profile.bundles.includes(bundle)) {
@@ -160,6 +163,7 @@ try {
       config: process.env.XIESHU_COMMUNICATION_API ? {api: process.env.XIESHU_COMMUNICATION_API} : {},
     });
   }
+  if (enableAgentProfiles) patch.push({ id: 'xieshu-v2-agent-profiles', config: controlConfig });
   if (enableGovernance) {
     patch.push({
       id: 'xieshu-v2-document-governance',

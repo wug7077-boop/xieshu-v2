@@ -390,7 +390,7 @@ JSON
 npm run project -- flow-plugins configure issue-review --repository owner/repo --agent claude --model sonnet
 ```
 
-v1 的原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整审查的 Agent、SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
+v1 的原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整审查的 Agent、模型、思维强度、SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
 
 ```sh
 C delegate "$REPO" --issue "$ISSUE" < review.json
@@ -499,6 +499,8 @@ npm run project -- communication show owner/repo --issue 81 --after 0
 ## 观察者核对
 
 在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex 或 Claude 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `communication serve` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。
+
+可先在「Agent 配置」为 `observer` 角色设定仓级或全局默认值。没有事项覆盖时，可在页面以「继承配置」启用观察者。也可通过 `PUT /v1/threads/<事项 ID>/observer/config` 发送 `{"enabled":true}` 以当前配置启用。提供 `agentId`、`model` 或 `effort` 会保存事项级执行配置。停用时提交 `{"enabled":false}`，保留已有选择。控制端在每次核对登记时固定本次的 Agent、模型与强度。 [Agent 配置](../../README.md#agent-配置)
 
 - 原主会话中断后，在 Orca 恢复该会话。现有沟通 Hook 收到 `SessionStart` 的 `source=resume` 时登记核对，给原主会话回读命令。用 `communication observations <owner/repo> --issue <编号>` 查看结论、未结事项和原回执。
 - 原主会话通过 `deliver` 准备发送整单报告时，若已启用观察者，会收到 `observer-review` 和核对 ID。沿同一命令或 `observations` 回读。确认要发送时，对原消息沿用同一操作键，加 `--observer-receipt <核对 ID>`。检查仍在进行时返回原核对。补到新回执时，按更新后的拟交付报告重新准备。已有 Worker 报告的 `notify-report` 也在 `issue-ready` 时走这一步，确认时沿用原报告序号和正文。

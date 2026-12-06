@@ -9,6 +9,7 @@ import { singlePrPathFloor } from './project-store.mjs';
 import { bindWorktreeScope, evaluateCommitPaths, nulPaths } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
 import { isFlowPluginEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 
 // 注入了登记库时读那一份：治理 Worker 的登记库不一定是环境变量指向的默认登记。
 const hooksEnabled = (task, store) => store ? isProjectGitHooksEnabled(store, task.repository, 'single-pr-default')
@@ -16,7 +17,7 @@ const hooksEnabled = (task, store) => store ? isProjectGitHooksEnabled(store, ta
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
   writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,
-  hooksEnabled: gitHooksEnabled = hooksEnabled, store = null } = {}) {
+  hooksEnabled: gitHooksEnabled = hooksEnabled, store = null, agentProfile } = {}) {
   const isNamingEnabled = () => store ? isWorktreeDisplayNameEnabled(store) : true;
   const baseRef = task => 'refs/remotes/origin/' + task.baseBranch;
   const marker = task => worktreeMarker('governance', task.id);
@@ -131,9 +132,13 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       const floor = task.pathFloor ?? (store && singlePrPathFloor(store, store.get(task.repository)));
       const binding = (task.pathFloor || await gitHooksEnabled(task, store)) ? {role: 'governance', baseSha: task.baseSha,
         pathPolicy: bindWorktreeScope(task.repository, task.id, undefined, floor ?? undefined)} : undefined;
-      const launch = await writer(target,{workflowId:task.id,sliceId:'governance',operationId:task.planId,binding},task.prompt,run);
+      const reservation = store?.operation(task.repository, task.id);
+      // A legacy reservation predates profiles and still uses its original launch path.
+      const profile = task.agentProfile ?? agentProfile ?? (reservation ? reservation.managed?.agentProfile
+        : store && resolveRoleAgentProfile(store, 'governance', {repository: task.repository, strictEnv: true}));
+      const launch = await writer(target,{workflowId:task.id,sliceId:'governance',operationId:task.planId,binding},task.prompt,run,profile ?? undefined);
       if (launch.status==='confirmed') return {status:'ok',sessionId:launch.holder.sessionId};
-      return {status:'pending',reason:launch.reason ?? '正在回读同一工作树上的 Claude 会话。'};
+      return {status:'pending',reason:launch.reason ?? '正在回读同一工作树上的执行会话。'};
     },
 
     async readGovernanceCandidate(task,workspace,sessionId) {

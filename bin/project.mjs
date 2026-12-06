@@ -17,6 +17,7 @@ import { openProjectStore, projectStorePath } from '../src/control/project-store
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
 import { ISSUE_REVIEW, listFlowPlugins, listIssueReviewModels, setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
+import { agentCatalog, listAgentProfiles, listRoleAgentModels, resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
 
 // 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
 const currentSession = () => communicationSession().catch(() => undefined);
@@ -60,7 +61,11 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
-  npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>]
+  npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>]
+  npm run project -- agents catalog|list [--repository <owner/repo>]
+  npm run project -- agents models --agent <claude|codex|antigravity> [--repository <owner/repo>] [--role <角色>] [--refresh]
+  npm run project -- agents configure <角色> [--repository <owner/repo>] [--agent <类型>] [--model <模型 ID>] [--effort <档位>]
+  npm run project -- agents reset <角色> [--repository <owner/repo>]
   npm run project -- clarification open|start|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification approve <owner/repo> <主题> <决定 ID> <预览版本>
@@ -79,7 +84,8 @@ const {positionals, values} = communication ? {positionals: [], values: {}} : pa
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
   'recover-stale-lease': {type: 'boolean'},
-  'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'}, model: {type: 'string'}, agent: {type: 'string'},
+  'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'},
+  model: {type: 'string'}, agent: {type: 'string'}, effort: {type: 'string'}, role: {type: 'string'}, refresh: {type: 'boolean'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -306,18 +312,33 @@ try {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {
       throw new Error('--repository 须为有效的 owner/repo');
     }
-    const {agent, model, repository} = values;
+    const {agent, model, effort, repository} = values;
     const reviewCommand = positionals.length === 3 && third === ISSUE_REVIEW && repository;
-    if (target === 'configure' && reviewCommand && (model !== undefined || agent !== undefined)) {
-      print(await setIssueReviewSettings({agent, model}, {repository}));
-    } else if (target === 'models' && reviewCommand && model === undefined) {
+    if (target === 'configure' && reviewCommand && [agent, model, effort].some(value => value !== undefined)) {
+      print(await setIssueReviewSettings({agent, model, effort}, {repository}));
+    } else if (target === 'models' && reviewCommand && model === undefined && effort === undefined) {
       print(await listIssueReviewModels({repository, agent}));
-    } else if (model !== undefined || agent !== undefined) throw new Error(usage);
+    } else if ([agent, model, effort].some(value => value !== undefined)) throw new Error(usage);
     else if (target === 'list' && positionals.length === 2) {
       print(await listFlowPlugins({ repository: values.repository }));
     } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {
       print(await setFlowPluginEnabled(third, target === 'enable', { repository: values.repository }));
     } else throw new Error(usage);
+  }
+  else if (action === 'agents') {
+    const { agent, model, effort, repository, role, refresh } = values;
+    const allowed = {
+      catalog: ['repository'], list: ['repository'], models: ['repository', 'agent', 'role', 'refresh'],
+      configure: ['repository', 'agent', 'model', 'effort'], reset: ['repository'],
+    };
+    const mutation = target === 'configure' || target === 'reset';
+    if (!Object.hasOwn(allowed, target) || Object.keys(values).some(key => !allowed[target].includes(key)) ||
+        positionals.length !== (mutation ? 3 : 2)) throw new Error(usage);
+    if (target === 'catalog') print(await agentCatalog({ repository }));
+    else if (target === 'list') print(await listAgentProfiles({ repository }));
+    else if (target === 'models') print(await listRoleAgentModels({ repository, agent, role, refresh }));
+    else if (target === 'configure') print(await setAgentProfile({ repository, role: third, agent, model, effort }));
+    else print(await resetAgentProfile({ repository, role: third }));
   }
   else if (action === 'worktree-inventory') {
     if (positionals.length !== 1 || values.apply) throw new Error(usage);

@@ -39,6 +39,11 @@ export const entries = {
     label: '流程插件',
     path: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7"/><path d="M14 17.5h7"/>',
   },
+  agents: {
+    href: '/xieshu/agents/',
+    label: 'Agent 配置',
+    path: '<path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>',
+  },
   investigations: {
     href: '/xieshu/flow-plugins/investigations',
     label: '调查详情',

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isValidBranch } from '../domain/project.mjs';
-import { command, check, configuredAgent, orca, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
+import { command, check, configuredAgent, orca, orcaModelArgs, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
 import { openWriterClaims, readWorktreeWriter } from './writer-claims.mjs';
 
 /** Resolve both sides from the local resource host. Paths and task-state directories are not lock keys. */
@@ -44,11 +44,11 @@ async function attachedSessions(target, run) {
   return result.agents;
 }
 
-function writerLaunch(target, prompt, run) {
-  const agent = configuredAgent();
+function writerLaunch(target, prompt, run, { agent = configuredAgent(), model, effort }) {
+  const modelArgs = orcaModelArgs({ model, effort });
   return async () => {
     const { result: launch } = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + target.resource.workspaceIdentity,
-      '--agent', agent, '--surface', 'chat', '--prompt', prompt], target.repo.path);
+      '--agent', agent, ...modelArgs, '--surface', 'chat', '--prompt', prompt], target.repo.path);
     check(launch.worktreeId === target.tree.id && launch.outcome?.kind === 'structured' &&
       sessionIdFormat.test(launch.outcome.sessionId) && launch.prompt?.outcome === 'journaled', '未确认可写会话的原生回执');
     return launch.outcome.sessionId;
@@ -69,8 +69,8 @@ export function refusedWorkspaceLaunch(error) {
 }
 
 export async function startWorkspaceWriter(target, owner, prompt, run = command, {
-  launch = writerLaunch(target, prompt, run), beforeLaunch, launchReady,
-  reconcile = () => journaledSession(target.tree, target.repo.path, prompt, run),
+  agent, model, effort, launch = writerLaunch(target, prompt, run, {agent, model, effort}), beforeLaunch, launchReady,
+  reconcile = () => journaledSession(target.tree, target.repo.path, prompt, run, {agent}),
 } = {}) {
   const claim = {...target.resource, ...owner, scopeDigest: createHash('sha256').update(prompt).digest('hex')};
   const store = await openWriterClaims(target.repo.path);

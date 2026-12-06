@@ -45,7 +45,7 @@ const agentLabel = value => value ? `${value.name} · ${value.id}` : '未选择'
 function syncButtons() {
   const runnable = new Set(view?.agents.filter(item => item.runnable).map(item => item.id));
   agent.disabled = updating || !runnable.size;
-  el('save').disabled = updating || !runnable.has(agent.value);
+  el('save').disabled = updating || !runnable.has(agent.value || view?.inheritedAgent);
   el('disable').disabled = updating || !view?.config.enabled;
 }
 
@@ -112,16 +112,19 @@ function renderCheck() {
 
 function render(data) {
   view = data;
-  const {config, agents, selectionStatus, detail, checks} = data;
+  const {config, inheritedAgent, agents, selectionStatus, detail, checks} = data;
+  const inherited = agents.find(item => item.id === inheritedAgent);
   el('enabled').textContent = config.enabled ? '已启用' : '已停用';
   el('enabled').dataset.state = config.enabled ? 'completed' : '';
-  el('configured-agent').textContent = '已保存：' + agentLabel(config.agent);
-  agent.replaceChildren(option('', '请选择 Agent', true),
+  const saved = [agentLabel(config.agent ?? inherited), config.model, config.effort].filter(Boolean).join(' · ');
+  el('configured-agent').textContent = (inheritedAgent ? '继承配置 · ' : '已保存 · ') + saved;
+  agent.replaceChildren(option('', inheritedAgent ? '继承配置 · ' + (inherited?.name ?? inheritedAgent) : '请选择 Agent',
+    !inherited?.runnable),
     ...agents.map(item => option(item.id, agentLabel(item), !item.runnable)));
   if (config.agent && !agents.some(item => item.id === config.agent.id)) {
     agent.append(option(config.agent.id, agentLabel(config.agent) + '（已保存）', true));
   }
-  agent.value = config.agent?.id ?? '';
+  agent.value = inheritedAgent ? '' : config.agent?.id ?? '';
   el('availability').textContent = detail ?? (agents.some(item => !item.runnable)
     ? '灰色类型在该主机暂无只读执行方式。'
     : selectionStatus === 'available' ? '类型来自本单绑定的 Orca 工作树。' : '');
@@ -214,7 +217,7 @@ async function save(enabled) {
   repository.disabled = issue.disabled = el('refresh').disabled = true;
   try {
     const route = routeFor(thread);
-    await api(route + '/config', {enabled, ...(enabled && {agentId: agent.value})});
+    await api(route + '/config', {enabled, ...(enabled && agent.value && {agentId: agent.value})});
     await loadIssue(ticket);
   } catch (error) {
     feedback(error.message, true);

@@ -14,6 +14,7 @@ import {runCommunicationHook} from '../src/control/communication-hook.mjs';
 import {communicationClient, listenCommunication} from '../src/control/communication-http.mjs';
 import {communicationService} from '../src/control/communication.mjs';
 import {issueObserver} from '../src/control/issue-observer.mjs';
+import {resetAgentProfile, setAgentProfile} from '../src/control/agent-profiles.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
 
 const repository = 'org/observer';
@@ -49,8 +50,8 @@ async function fixture(t) {
       evidenceEvents: {merge: 31}, pr: mergeUrl, mergeSha, githubReadback: {merged: true, mergeSha},
       ...state.deliveryOverride,
     }),
-    observe: async (target, agentId, input) => {
-      state.launches.push({target, agentId, input});
+    observe: async (target, agentId, input, {model, effort}) => {
+      state.launches.push({target, agentId, input, model, effort});
       return {agentId, sessionId: 'native-' + agentId, result: {
         conclusion: '已核对原工单',
         findings: [
@@ -309,10 +310,12 @@ test('AC7 只读执行按选定类型调用 CLI，保留原生完成回执', asy
   const answer = {conclusion: '待核对', findings: []};
   const target = {local: true, identity: 'wt2:local:one'};
   const input = {issue, evidence: []};
-  const codex = await runObserver(target, 'codex', input, {run: async (program, args, cwd, prompt) => {
+  const codex = await runObserver(target, 'codex', input, {model: 'codex-observer', effort: 'high', run: async (program, args, cwd, prompt) => {
     assert.equal(program, 'codex');
     assert.ok(args.includes('--sandbox') && args.includes('read-only') && args.includes('shell_tool'));
     assert.ok(args.includes('--ignore-user-config'));
+    assert.equal(args[args.indexOf('-m') + 1], 'codex-observer');
+    assert.ok(args.some((arg, index) => arg === '-c' && args[index + 1] === 'model_reasoning_effort="high"'));
     assert.equal(path.dirname(args[args.indexOf('--output-schema') + 1]), cwd);
     assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)), input);
     return [
@@ -322,15 +325,54 @@ test('AC7 只读执行按选定类型调用 CLI，保留原生完成回执', asy
     ].map(value => JSON.stringify(value)).join('\n');
   }});
   assert.deepEqual(codex, {agentId: 'codex', sessionId: session, result: answer});
-  const claude = await runObserver(target, 'claude', input, {run: async (program, args) => {
+  const claude = await runObserver(target, 'claude', input, {model: 'claude-observer', effort: 'medium', run: async (program, args) => {
     assert.equal(program, 'claude');
     assert.equal(args[args.indexOf('--tools') + 1], '');
     assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
     assert.ok(args.includes('--strict-mcp-config') && args.includes('--safe-mode'));
+    assert.equal(args[args.indexOf('--model') + 1], 'claude-observer');
+    assert.equal(args[args.indexOf('--effort') + 1], 'medium');
     return JSON.stringify({type: 'result', subtype: 'success', session_id: otherSession, structured_output: answer});
   }});
   assert.deepEqual(claude, {agentId: 'claude', sessionId: otherSession, result: answer});
   await assert.rejects(runObserver(target, 'future-agent', input), /暂无只读观察者执行方式/);
   await assert.rejects(runObserver(target, 'codex', input, {run: async () =>
     JSON.stringify({type: 'thread.started', thread_id: session})}), /未返回完成回执/);
+  for (const invalid of ['ultracode', 'high"\nother_option=true']) {
+    await assert.rejects(runObserver(target, 'codex', input, {model: 'chosen', effort: invalid}), /思维强度无效/);
+  }
+  await assert.rejects(runObserver(target, 'claude', input, {effort: 'high'}), /缺少模型/);
+});
+
+test('observer inherits global and repository defaults, freezes scheduled models and supports thread override and reset', async t => {
+  const f = await fixture(t);
+  await f.mountPage();
+  const env = { filename: path.join(f.temporary, 'registry.sqlite') };
+  await setAgentProfile({role: 'observer', agent: 'claude', model: 'global-observer', effort: 'medium'}, env);
+  assert.equal((await f.read()).inheritedAgent, 'claude');
+  assert.equal((await f.save({enabled: true})).status, 200);
+  const {config} = await f.read();
+  assert.deepEqual([config.agent.id, config.model, config.effort], ['claude', 'global-observer', 'medium']);
+  const scope = 'thread:' + f.id;
+  assert.equal(f.store.agentProfile(scope, 'observer'), null);
+  await setAgentProfile({role: 'observer', repository, agent: 'codex', model: 'repo-observer', effort: 'high'}, env);
+  const {observation} = await f.main.resumeObservation(f.id, 'profile-inheritance');
+  assert.deepEqual([observation.agent.id, observation.model, observation.effort], ['codex', 'repo-observer', 'high']);
+
+  const thread = {enabled: true, agentId: 'claude', model: 'thread-observer', effort: 'low'};
+  assert.equal((await f.save(thread)).status, 200);
+  assert.equal((await f.save({...thread, effort: 'ultracode'})).status, 422);
+  await f.waitFor(observation.id);
+  assert.deepEqual(f.state.launches.map(launch => [launch.agentId, launch.model, launch.effort]),
+    [['codex', 'repo-observer', 'high']]);
+  assert.equal(f.store.agentProfile(scope, 'observer').model, 'thread-observer');
+  assert.equal((await f.read()).inheritedAgent, null);
+  assert.equal((await f.read()).config.effort, 'low');
+  await resetAgentProfile({scope, repository, role: 'observer'}, env);
+  assert.equal((await f.read()).config.model, 'repo-observer');
+
+  f.store.putObserverConfig(f.id, {enabled: true, agent: {id: 'claude', name: 'Original Claude'}});
+  assert.equal((await f.read()).config.agent.id, 'claude');
+  await resetAgentProfile({scope, repository, role: 'observer'}, env);
+  assert.equal((await f.read()).config.agent.id, 'codex');
 });

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@xieshu-v2/agent-profiles": "0.1.0",
     "@xieshu-v2/ci-panorama": "0.1.0",
     "@xieshu-v2/communication": "0.1.0",
     "@xieshu-v2/experiment-records": "0.1.0",
@@ -12,7 +13,7 @@
   },
   "dsh": {
     "profile": {
-      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-workbench", "@xieshu-v2/ci-panorama", "@xieshu-v2/flow-plugins", "@xieshu-v2/communication", "@xieshu-v2/issue-observer"]
+      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-workbench", "@xieshu-v2/ci-panorama", "@xieshu-v2/flow-plugins", "@xieshu-v2/agent-profiles", "@xieshu-v2/communication", "@xieshu-v2/issue-observer"]
     }
   }
 }

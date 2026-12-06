@@ -8,25 +8,26 @@ export function isControlEnd(api) {
 }
 
 export function createDaemonProxy({
-  origin, api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL, routes, label,
+  origin, api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL, routes, label, signal: lifecycle,
 }) {
   if (!isControlEnd(api)) throw new Error('控制端沟通接口地址须为本机回环地址');
   const controlOrigin = new URL(api).origin;
 
   // 浏览器的身份一律换成工作台的用户入口再转给控制端，由控制端按当前管控模式核对是否受理。
   return async ({ route, search = '', method, origin: requestOrigin, readJson }) => {
-    const allowed = routes.find(([, pattern]) => typeof pattern === 'string' ? pattern === route : pattern.test(route));
-    if (!allowed) return { status: 404, body: { error: '路径不存在' } };
-    const [allowedMethod, , timeout = 10_000] = allowed;
-    if ((method === 'HEAD' ? 'GET' : method) !== allowedMethod) {
-      return { status: 405, allow: allowedMethod, body: { error: label + '接口不支持该请求方法' } };
+    const matches = routes.filter(([, pattern]) => typeof pattern === 'string' ? pattern === route : pattern.test(route));
+    if (!matches.length) return { status: 404, body: { error: '路径不存在' } };
+    const allowed = matches.find(([verb]) => verb === (method === 'HEAD' ? 'GET' : method));
+    if (!allowed) {
+      return { status: 405, allow: matches.map(([verb]) => verb).join(', '), body: { error: label + '接口不支持该请求方法' } };
     }
+    const [allowedMethod, , timeout = 10_000] = allowed;
     const write = allowedMethod !== 'GET';
     if (write && (!requestOrigin || requestOrigin !== origin)) {
       return { status: 403, body: { error: '请从当前工作台操作' } };
     }
 
-    let signal;
+    let deadline;
     try {
       if (!credentialFile) return { status: 503, body: { error: '工作台机器凭据未配置' } };
       const { token, api: boundApi } = JSON.parse(await readFile(credentialFile, 'utf8'));
@@ -34,7 +35,8 @@ export function createDaemonProxy({
         return { status: 503, body: { error: '工作台凭据对应其他控制端' } };
       }
       const payload = write ? JSON.stringify(await readJson()) : undefined;
-      signal = AbortSignal.timeout(timeout);
+      deadline = AbortSignal.timeout(timeout);
+      const signal = lifecycle ? AbortSignal.any([lifecycle, deadline]) : deadline;
       const response = await fetch(controlOrigin + '/v1/' + route + search, {
         method: allowedMethod, redirect: 'error', signal,
         headers: { authorization: 'Bearer ' + token, ...(write ? { 'content-type': 'application/json' } : {}) },
@@ -47,7 +49,7 @@ export function createDaemonProxy({
       return { status: response.status, body };
     } catch (error) {
       if (error.status) throw error;
-      if (write && signal?.aborted) return { status: 503, body: {
+      if (write && deadline?.aborted) return { status: 503, body: {
         error: '控制端响应超时，请核对原操作回执', code: 'control-end-timeout',
       } };
       return { status: 503, body: {

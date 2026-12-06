@@ -1,0 +1,76 @@
+.agent-profiles {
+  max-width: 1480px;
+  margin-inline: auto;
+}
+.agent-profiles .page-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-bottom: 22px;
+}
+.page-heading h1 { font-size: clamp(25px, 3vw, 33px); }
+.page-heading p { color: var(--muted); margin-top: 6px; }
+.scope-picker > div, .profile footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.scope-picker select { min-width: min(220px, 100%); max-width: 100%; }
+.agent-profiles label { display: grid; gap: 5px; font-weight: 600; }
+.scope-picker label { margin-bottom: 5px; }
+.agent-profiles :is(select, input) {
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 9px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+}
+.agent-profiles :is(select, input, button):disabled {
+  opacity: .62;
+  cursor: default;
+}
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.agent-profiles .profile { min-width: 0; padding: 17px 18px; }
+.profile header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+}
+.profile h2 { font-size: 16px; }
+.profile .source { flex: none; background: var(--neutral-bg); color: var(--neutral); }
+.profile .source[data-override="true"] { background: var(--accent-soft); color: var(--accent); }
+.description { margin-top: 5px; color: var(--muted); }
+.constraint {
+  margin-top: 9px;
+  padding: 5px 8px;
+  background: var(--info-bg);
+  border-radius: 5px;
+  color: var(--info);
+}
+.profile-fields { display: grid; gap: 10px; margin: 15px 0; }
+.profile-fields :is(select, input) { width: 100%; }
+.model-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.model-field button { min-height: 36px; }
+.model-status { margin-top: -4px; color: var(--muted); }
+.profile .solid { color: white; background: var(--accent); border-color: var(--accent); }
+.profile .solid:hover:not(:disabled) { background: var(--accent-hover); }
+.feedback {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: var(--r-ctl);
+  background: var(--info-bg);
+  color: var(--info);
+  overflow-wrap: anywhere;
+}
+.feedback[data-error="true"] { color: var(--bad); background: var(--bad-bg); }
+.profile .result { margin: 11px 0 0; }

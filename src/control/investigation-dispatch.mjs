@@ -8,7 +8,7 @@ import { currentTopic, transaction } from './clarification-session.mjs';
 import { recordInvestigationDispatch } from './investigation-events.mjs';
 
 function freezeIntent(decision) {
-  const {decisionId, binding: {repository, topic, draft, codeBase, scope, userDecisions, target, agent, runId}} = decision;
+  const {decisionId, binding: {repository, topic, draft, codeBase, scope, userDecisions, target, agent, model, effort, runId}} = decision;
   const operationKey = decision.wake?.operationKey ?? 'investigation-' + randomUUID();
   const execution = scope.executionMode === HOST_PERMISSIONS_MODE
     ? '本次已批准宿主权限实跑。用当前 Worker 已有的权限按获批范围自主运行测试、创建夹具及使用获准服务。需要扩大调查范围或权限时，请回报主 Agent。'
@@ -23,7 +23,7 @@ function freezeIntent(decision) {
     ...userDecisions.map(item => `留给用户的决定 ${item.id}：${item.question}`),
     execution + '主题资料由主 Agent 写入，产品取舍带回给用户。不办理定稿、开工或合并。',
   ].join('\n');
-  return {operationKey, brief, target, agent, runId};
+  return {operationKey, brief, target, agent, ...(model && {model}), ...(effort && {effort}), runId};
 }
 
 function view(decision, status, extra = {}) {

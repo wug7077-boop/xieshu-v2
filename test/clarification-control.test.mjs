@@ -12,6 +12,7 @@ import { clarification, clarificationReview } from '../src/control/requirement-c
 import { communicationService } from '../src/control/communication.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { retryWorktreeName } from '../src/control/worktree-inventory.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
 import { candidateMergeGate, shadowDeliveryStep } from '../src/domain/shadow.mjs';
@@ -100,6 +101,8 @@ async function fixture(t) {
         state.starts++;
         state.brief = readFileSync(value('--spec-file'), 'utf8');
         state.agent = value('--agent');
+        state.model = args.includes('--model') ? value('--model') : undefined;
+        state.effort = args.includes('--effort') ? value('--effort') : undefined;
         state.recipient = trees.get(value('--worktree').slice(9));
         if (state.workerStartResponse) {
           state.blockReadback = true;
@@ -256,7 +259,11 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   // Only the spec may be committed by preview.
   writeFileSync(path.join(saved.tree.path, 'unrelated'), 'unrelated');
   topicGit(saved.tree.path, ['add', 'unrelated']);
+  const agent = {role: 'investigation', repository: f.repo.name, agent: 'codex', model: 'investigator', effort: 'high'};
+  await setAgentProfile(agent, {filename: f.filename});
   const proposal = await f.call('preview', f.preview);
+  assert.deepEqual([proposal.binding.agent, proposal.binding.model, proposal.binding.effort], ['codex', 'investigator', 'high']);
+  await setAgentProfile({...agent, agent: 'claude', model: 'future-investigator', effort: 'low'}, {filename: f.filename});
   assert.deepEqual(topicGit(saved.tree.path, ['diff', '--name-only', 'HEAD^', 'HEAD']).trim(), prepared.path);
   assert.ok(proposal.binding.draft.commit !== f.head);
   assert.equal(proposal.binding.codeBase, f.head);
@@ -292,6 +299,7 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   assert.equal((await f.approve(proposal)).dispatch.status, 'awaiting-session');
   assert.equal((await f.call('dispatch', proposal.decisionId)).status, 'delivered');
   assert.equal(f.state.starts, 1);
+  assert.deepEqual([f.state.agent, f.state.model, f.state.effort], ['codex', 'investigator', 'high']);
   assert.equal((await f.review('list'))[0].status, 'approved');
   assert.equal(shadowDeliveryStep({view: {actionDigest: 'draft', next: {action: 'plan-confirm', state: 'work',
     authorization: 'E'}}, appliedDigest: 'draft', decision: result}).disposition, 'reject');
