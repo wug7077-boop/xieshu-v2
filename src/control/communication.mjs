@@ -32,6 +32,8 @@ import { acceptanceDefinition } from '../business/acceptance/index.mjs';
 
 const communicationCapabilities = Object.freeze(['communication-thread']);
 const deliveryCapabilities = Object.freeze([...communicationCapabilities, 'code-write', 'writer-claim', 'pr-merge']);
+const endedDeliveryReportDelays = [15_000, 60_000, 300_000, 1_800_000];
+const terminalDeliveryPhases = ['merged', 'cancelled', 'closed'];
 
 function businessCapabilities(businessType) {
   if (businessType === acceptanceDefinition.businessType) return acceptanceDefinition.capabilities;
@@ -132,8 +134,11 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 }
 
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
-export function communicationService(store, { now = () => new Date().toISOString(), storePath, run, observer, readMerge } = {}) {
+export function communicationService(store, {
+  now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
+} = {}) {
   const channel = () => operatorInteractionChannel(store);
+  const reportBackoff = new Map();
 
   function isRegistered(repository) {
     const project = store.get(repository);
@@ -347,15 +352,19 @@ export function communicationService(store, { now = () => new Date().toISOString
     if (thread.mergedDelivery) return true;
     const {threadId, repository, continuation} = thread;
     const snapshot = store.threadDriveSnapshot(threadId);
-    if (!snapshot?.intakeRunId ||
-        !(snapshot.terminal || ['merged', 'cancelled', 'closed'].includes(snapshot.delivery?.phase))) return false;
+    const runId = snapshot?.intakeRunId;
+    if (typeof runId !== 'string' || !runId ||
+        !(snapshot.terminal || terminalDeliveryPhases.includes(snapshot.delivery?.phase))) return false;
     const id = threadId + '-intake';
     const intake = store.operation(repository, id);
     // Non-delivery intake can also reach a terminal phase, with its own outstanding work.
-    if (intake?.intakeRequest?.coordinationOnly || intake?.intakeRequest?.acceptance === 'read-only') return false;
-    const runId = continuation?.intakeRunId ??
-      (intake?.type === 'issueTaskIntake' && intake.workflowId === id ? intake.runId : undefined);
-    return snapshot.intakeRunId === runId;
+    if (intake?.type !== 'issueTaskIntake' || intake.workflowId !== id ||
+        intake.intakeRequest?.coordinationOnly || intake.intakeRequest?.acceptance === 'read-only') return false;
+    if ((continuation?.intakeRunId && continuation.intakeRunId !== runId) ||
+        (intake.runId && intake.runId !== runId)) return false;
+    // A V1 manual run could record its verified terminal result before its reservation held a Run ID.
+    return continuation?.intakeRunId === runId || intake.runId === runId ||
+      (!continuation && terminalDeliveryPhases.includes(snapshot.terminal));
   }
 
   function referenceIndex(repository, events) {
@@ -654,18 +663,46 @@ export function communicationService(store, { now = () => new Date().toISOString
         reply: answerEvent ? publicEvent(answerEvent) : null };
     },
 
-    async collectWakeReports() {
-      for (const threadId of store.pendingReportThreadIds()) {
+    async collectWakeReports(touch) {
+      const pending = new Set(store.pendingReportThreadIds());
+      for (const threadId of reportBackoff.keys()) {
+        if (!pending.has(threadId)) reportBackoff.delete(threadId);
+      }
+      for (const threadId of pending) {
         const thread = store.communicationThread(threadId);
-        if (!thread?.issue || !isRegistered(thread.repository) || deliveryEnded(thread)) continue;
-        // A prior read or another process may have already collected the report.
-        const assignments = reportDelegations(store, thread).filter(item => item.status === 'assigned' && !item.reviewReceipt);
-        if (!assignments.length) continue;
-        const active = new Set(assignments.map(item => item.operationId));
-        for (const event of store.communicationEvents(threadId)) {
-          if (event.report?.state === 'done') active.delete(event.report.delegationId);
+        if (!thread?.issue || !isRegistered(thread.repository)) {
+          reportBackoff.delete(threadId);
+          continue;
         }
-        if (active.size) await collectReports(thread, {}, active);
+        const ended = deliveryEnded(thread);
+        // A prior read or another process may have already collected the report.
+        const active = new Set(reportDelegations(store, thread)
+          .filter(item => item.status === 'assigned' && !item.reviewReceipt && (!ended || item.scope.kind !== 'candidate'))
+          .map(item => item.operationId));
+        if (active.size) {
+          for (const id of store.doneReportDelegationIds(threadId)) active.delete(id);
+        }
+        if (!ended || !active.size) reportBackoff.delete(threadId);
+        if (!active.size) continue;
+
+        const assignments = ended ? JSON.stringify([...active].sort()) : null;
+        const prior = reportBackoff.get(threadId);
+        const retry = prior?.assignments === assignments ? prior : undefined;
+        const startedAt = monotonicNow();
+        if (retry && startedAt >= retry.startedAt && startedAt < retry.nextAt) continue;
+        let summary;
+        touch?.();
+        try { summary = await collectReports(thread, {}, active); }
+        finally {
+          touch?.();
+          if (ended && !summary?.received) {
+            const step = Math.min((retry?.step ?? -1) + 1, endedDeliveryReportDelays.length - 1);
+            const finishedAt = monotonicNow();
+            reportBackoff.set(threadId, {assignments, step, startedAt: finishedAt, nextAt: finishedAt + endedDeliveryReportDelays[step]});
+          } else {
+            reportBackoff.delete(threadId);
+          }
+        }
       }
     },
 

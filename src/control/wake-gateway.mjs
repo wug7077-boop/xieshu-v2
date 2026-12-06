@@ -99,6 +99,7 @@ export function wakeAlertProjections(store, threadId, events) {
 export function wakeGateway(store, filename, {
   transport = issueContinuationOrca(undefined, {fromTerminal: true}), api, refreshMergedDelivery,
   collectWakeReports, recordWakeOverdue, run, now = Date.now, claimTimeoutMs = 300_000,
+  monotonicNow = now === Date.now ? () => performance.now() : now,
   senderProbeIntervalMs = 0, senderHealthTtlMs, blockedLookupTtlMs = 8_000,
   onError = error => console.error('任务唤醒核对失败', error.message),
 } = {}) {
@@ -108,27 +109,35 @@ export function wakeGateway(store, filename, {
   if (senderHealthTtlMs !== undefined && (!Number.isSafeInteger(senderHealthTtlMs) || senderHealthTtlMs <= 0)) {
     throw new RangeError('senderHealthTtlMs 须为正整数');
   }
+  if (senderProbeIntervalMs > 0 && senderHealthTtlMs !== undefined && senderHealthTtlMs <= senderProbeIntervalMs) {
+    throw new RangeError('senderHealthTtlMs 须大于 senderProbeIntervalMs');
+  }
   if (!Number.isSafeInteger(blockedLookupTtlMs) || blockedLookupTtlMs <= 0) {
     throw new RangeError('blockedLookupTtlMs 须为正整数');
   }
   const healthTtlMs = senderHealthTtlMs ?? Math.max(8_000, senderProbeIntervalMs + 5_000);
   let snapshot = {state: 'sender-unavailable'};
   let lastVerifiedAt = null;
-  let inFlightSince = null;
+  let inFlight = null;
   const stamp = () => new Date(now()).toISOString();
   const response = row => publicStatus(row, claimTimeoutMs);
 
+  function expireHealth(time) {
+    const expired = lastVerifiedAt !== null && (time < lastVerifiedAt || time - lastVerifiedAt >= healthTtlMs);
+    if (inFlight && (expired || time < inFlight.since || time - inFlight.since >= blockedLookupTtlMs)) {
+      inFlight.expired = true;
+    }
+    if (expired || inFlight?.expired) lastVerifiedAt = null;
+  }
+
   function health() {
-    if (snapshot.state === 'sender-unavailable') return {...snapshot};
-    const time = now();
-    if (lastVerifiedAt === null || time - lastVerifiedAt >= healthTtlMs ||
-        (inFlightSince !== null && time - inFlightSince >= blockedLookupTtlMs)) return {state: 'sender-unavailable'};
-    return {...snapshot};
+    expireHealth(monotonicNow());
+    return snapshot.state === 'sender-unavailable' || lastVerifiedAt !== null ? {...snapshot} : {state: 'sender-unavailable'};
   }
 
   function setHealth(state, coordinatorHandle) {
     const checkedAt = now();
-    lastVerifiedAt = state === 'sender-unavailable' ? null : checkedAt;
+    lastVerifiedAt = state === 'sender-unavailable' ? null : monotonicNow();
     snapshot = {state, checkedAt: new Date(checkedAt).toISOString(),
       ...(state !== 'sender-unavailable' && coordinatorHandle && {coordinatorHandle})};
   }
@@ -146,13 +155,18 @@ export function wakeGateway(store, filename, {
   }
 
   async function lookup(read) {
-    if (inFlightSince !== null) return read();
-    inFlightSince = now();
-    try { return await read(); }
+    if (inFlight) return read(inFlight.touch);
+    const operation = {since: monotonicNow(), expired: false, touch() {
+      if (inFlight !== operation) return;
+      const time = monotonicNow();
+      expireHealth(time);
+      if (!operation.expired) operation.since = time;
+    }};
+    inFlight = operation;
+    try { return await read(operation.touch); }
     finally {
-      // Keep an expired handle withdrawn while the next probe is pending.
-      if (now() - inFlightSince >= blockedLookupTtlMs) lastVerifiedAt = null;
-      inFlightSince = null;
+      expireHealth(monotonicNow());
+      inFlight = null;
     }
   }
 
@@ -358,6 +372,7 @@ export function wakeGateway(store, filename, {
     let rows = store.transaction(() => activeRows(threadId));
     const groups = Map.groupBy(rows.filter(r => ['uncertain','delivered'].includes(r.status)), r => r.batchKey);
     for (const group of groups.values()) await reconcile(threadId, group);
+    if (groups.size) rows = store.transaction(() => activeRows(threadId));
     rows = rows.filter(r => r.status === 'deferred');
     if (!rows.length) return;
     const first = rows[0];
@@ -463,8 +478,10 @@ export function wakeGateway(store, filename, {
         probed = true;
       }
     }
-    const skipProbe = senderProbeIntervalMs > 0 && health().state === 'ready' &&
-      now() - lastVerifiedAt < senderProbeIntervalMs && !pending.some(row => row.status === 'deferred');
+    const time = monotonicNow();
+    expireHealth(time);
+    const skipProbe = senderProbeIntervalMs > 0 && snapshot.state === 'ready' && lastVerifiedAt !== null &&
+      time - lastVerifiedAt < senderProbeIntervalMs && !pending.some(row => row.status === 'deferred');
     if (!skipProbe) {
       await ensureSender();
       pending = store.pendingWakeOutbox();

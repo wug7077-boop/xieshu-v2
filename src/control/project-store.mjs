@@ -54,6 +54,9 @@ const registrySchema = `
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE INDEX IF NOT EXISTS communication_events_done_report
+      ON communication_events(thread_id, json_extract(data, '$.report.delegationId'))
+      WHERE json_extract(data, '$.report.state') = 'done';
     CREATE TABLE IF NOT EXISTS wake_outbox(thread_id TEXT NOT NULL, operation_key TEXT NOT NULL,
       status TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,operation_key));
     CREATE INDEX IF NOT EXISTS wake_outbox_pending ON wake_outbox(status,thread_id);
@@ -1664,13 +1667,19 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     },
     pendingReportThreadIds() {
       if (readOnly && !hasTable('issue_delegations')) return [];
-      const unfinished = readOnly && !hasTable('communication_events') ? '' : `AND NOT EXISTS (
-        SELECT 1 FROM communication_events e WHERE e.thread_id=d.thread_id
-        AND json_extract(e.data,'$.report.state')='done'
-        AND json_extract(e.data,'$.report.delegationId')=d.operation_id)`;
-      return db.prepare(`SELECT DISTINCT d.thread_id AS threadId FROM issue_delegations d
-        WHERE json_extract(d.data,'$.status')='assigned' AND json_extract(d.data,'$.reviewReceipt') IS NULL
-        ${unfinished}`).all().map(row => row.threadId);
+      const completed = readOnly && !hasTable('communication_events') ? '' : `EXCEPT
+        SELECT thread_id, json_extract(data, '$.report.delegationId') FROM communication_events
+        WHERE json_extract(data, '$.report.state') = 'done'`;
+      return db.prepare(`SELECT DISTINCT thread_id AS threadId FROM (
+        SELECT thread_id, operation_id FROM issue_delegations
+        WHERE json_extract(data,'$.status')='assigned' AND json_extract(data,'$.reviewReceipt') IS NULL
+        ${completed})`).all().map(row => row.threadId);
+    },
+    doneReportDelegationIds(threadId) {
+      if (readOnly && !hasTable('communication_events')) return [];
+      return db.prepare(`SELECT json_extract(data, '$.report.delegationId') AS operationId
+        FROM communication_events WHERE thread_id=? AND json_extract(data, '$.report.state') = 'done'`)
+        .all(threadId).map(row => row.operationId);
     },
     putIssueDelegation(record) {
       db.prepare(`INSERT INTO issue_delegations VALUES(?,?,?)

@@ -171,8 +171,10 @@ test('an overdue report lookup withdraws sender health until a fresh probe succe
   let delay = false;
   let handle = 'term_original';
   let time = Date.UTC(2026, 11, 6);
+  let elapsed = 0;
   const gateway = wakeGateway(f.store, f.file, {
-    now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
+    now: () => time, monotonicNow: () => elapsed,
+    senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
     onError(error) { errors.push(error); },
     collectWakeReports() {
       if (delay) { collecting.resolve(); return collection.promise; }
@@ -189,16 +191,19 @@ test('an overdue report lookup withdraws sender health until a fresh probe succe
   const unavailable = {state: 'sender-unavailable'};
   await gateway.poll();
   delay = true;
-  time += 3_500;
+  elapsed += 3_500;
   const poll = gateway.poll();
   const failure = new Error('收件读取超时');
   try {
     await collecting.promise;
-    time += 7_999;
+    elapsed += 7_999;
     assert.equal(gateway.health().coordinatorHandle, handle);
-    time++;
+    elapsed++;
     assert.deepEqual(gateway.health(), unavailable);
     assert.deepEqual(await httpHealth(), unavailable);
+    elapsed--;
+    time--;
+    assert.deepEqual(gateway.health(), unavailable);
     collection.reject(failure);
     await Promise.race([probing.promise, poll.then(() => assert.fail('expired lookup must trigger a fresh probe'))]);
     assert.deepEqual(gateway.health(), unavailable);
@@ -337,6 +342,10 @@ test('idle polls throttle verified senders and expire cached health by age', asy
   assert.equal(gateway.health().coordinatorHandle, handle);
   time++;
   assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+  time--;
+  assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+  await gateway.poll();
+  assert.equal(gateway.health().coordinatorHandle, handle);
 });
 
 test('newly collected wakes and non-ready target states bypass idle probe throttling', async t => {
@@ -382,6 +391,12 @@ test('sender health timings validate interval and TTL boundaries', () => {
     senderProbeIntervalMs: 0, senderHealthTtlMs: 1, blockedLookupTtlMs: 1,
   }));
   assert.doesNotThrow(() => wakeGateway({}, undefined, {senderProbeIntervalMs: 15_000.5}));
+  assert.doesNotThrow(() => wakeGateway({}, undefined, {senderProbeIntervalMs: 15_000, senderHealthTtlMs: 15_001}));
+  for (const ttl of [14_999, 15_000]) {
+    assert.throws(() => wakeGateway({}, undefined, {
+      senderProbeIntervalMs: 15_000, senderHealthTtlMs: ttl,
+    }), RangeError);
+  }
   for (const [option, invalid] of Object.entries({
     senderProbeIntervalMs: [-1, Infinity, NaN, '15000'],
     senderHealthTtlMs: [0, -1, Infinity, 1.5],
@@ -393,32 +408,34 @@ test('sender health timings validate interval and TTL boundaries', () => {
   }
 });
 
-function reportAssignment(store, threadId, operationId, {status = 'assigned', review = false} = {}) {
+function reportAssignment(store, threadId, operationId, {status = 'assigned', review = false, kind = 'test'} = {}) {
   const {issue, repository, sessionId: mainSessionId} = store.communicationThread(threadId);
   const target = {id: 'worktree-' + operationId};
   const sessionId = randomUUID();
   const assignee = {sessionId, runId: 'run-' + operationId, taskId: 'task-' + operationId,
     dispatchId: 'dispatch-' + operationId, worktreeId: target.id, sender: {handle: 'orca_session_id:' + sessionId}};
-  const scope = {kind: review ? 'review' : 'evidence', baseSha: 'a'.repeat(40), ...(review && {review: {mode: 'scoped'}})};
+  const scope = {kind: review ? 'review' : kind, baseSha: 'a'.repeat(40), ...(review && {review: {mode: 'scoped'}})};
   const record = {threadId, operationId, repository, issue, status, owner: {mainSessionId}, target, assignee, scope};
   store.putIssueDelegation(record);
   return record;
 }
 
-test('automatic report collection skips ended delivery and removed projects but keeps active work and manual readback', async t => {
+test('automatic report collection skips ended candidates but archives late test and review mail', async t => {
   const f = await fixture(t);
   const {store} = f;
   const removedRepo = 'example/removed';
   store.put({profile: {repository: removedRepo}, state: 'active'});
   const inboxes = [];
   const mail = new Map();
-  const service = communicationService(store, {async run(_program, args) {
+  let clock = 0;
+  const service = communicationService(store, {monotonicNow: () => clock, async run(_program, args) {
     assert.deepEqual(args.slice(0, 3), ['orchestration', 'inbox', '--terminal']);
     inboxes.push(args[3]);
-    return JSON.stringify({ok: true, result: {messages: [mail.get(args[3])]}});
+    const message = mail.get(args[3]);
+    return JSON.stringify({ok: true, result: {messages: message ? [message] : []}});
   }});
-  function assign(threadId, name, {review} = {}) {
-    const {assignee, scope} = reportAssignment(store, threadId, name, {review});
+  function assign(threadId, name, {review, kind} = {}) {
+    const {assignee, scope} = reportAssignment(store, threadId, name, {review, kind});
     const {sessionId, runId, taskId, dispatchId, sender} = assignee;
     const mailbox = 'run:' + runId;
     mail.set(mailbox, {id: 'mail-' + name, sequence: mail.size + 1, run_id: runId, to_handle: mailbox,
@@ -426,7 +443,7 @@ test('automatic report collection skips ended delivery and removed projects but 
       subject: review ? REVIEW_REPORT_SUBJECT : '完成核对', body: review ? JSON.stringify({
         delegationId: name, sessionId, sha: scope.baseSha, findings: [],
         checks: [{criterion: 'AC1', result: '通过', evidence: '报告'}],
-      }) : '已完成核对'});
+      }) : kind === 'candidate' ? '已完成核对\nXIESHU_CANDIDATE ' + threadId + ' ' + 'b'.repeat(40) : '已完成核对'});
   }
   assign(f.threadId, 'worker');
   assign(f.threadId, 'review', {review: true});
@@ -434,16 +451,20 @@ test('automatic report collection skips ended delivery and removed projects but 
   const currentRun = 'current-intake';
   const cases = [
     {name: 'merged-thread', merged: true},
-    {name: 'terminal', drive: {terminal: 'failed'}},
+    {name: 'terminal', drive: {terminal: 'cancelled'}},
     ...['merged', 'cancelled', 'closed'].map(phase => ({name: phase, drive: {delivery: {phase}}})),
     {name: 'legacy-delivery', drive: {terminal: 'closed'}, reservation: {}, noContinuation: true},
-    {name: 'older-run', drive: {intakeRunId: 'old-intake', terminal: 'closed'}, active: true},
-    {name: 'coordination', drive: {terminal: 'closed'}, reservation: {coordinationOnly: true}, active: true},
+    {name: 'legacy-no-run', drive: {terminal: 'closed'}, reservation: {}, noContinuation: true, noRun: true},
+    {name: 'older-continuation', drive: {intakeRunId: 'old-intake', terminal: 'closed'}, active: true, candidate: true},
+    {name: 'older-reservation', drive: {terminal: 'closed'}, reservation: {}, reservationRun: 'different', active: true, candidate: true},
+    {name: 'coordination', drive: {terminal: 'closed'}, reservation: {coordinationOnly: true}, active: true, candidate: true},
     {name: 'investigation', drive: {terminal: 'closed'}, noContinuation: true, active: true},
+    {name: 'missing-intake', drive: {terminal: 'closed'}, noReservation: true, active: true, candidate: true},
     {name: 'removed', repo: removedRepo},
   ];
   const threads = [];
-  for (const [index, {name, repo = repository, drive, merged, reservation, noContinuation}] of cases.entries()) {
+  for (const [index, {name, repo = repository, drive, merged, reservation = {}, noContinuation, noRun,
+    reservationRun = currentRun, noReservation, active, candidate}] of cases.entries()) {
     const session = randomUUID();
     const {threadId} = service.bind({repository: repo, issue: 20 + index, session});
     threads.push({threadId, session});
@@ -451,31 +472,84 @@ test('automatic report collection skips ended delivery and removed projects but 
     store.putCommunicationThread({...thread, ...(!noContinuation && {continuation: {intakeRunId: currentRun}}),
       ...(merged && {mergedDelivery: {pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)}})});
     if (drive) store.putThreadDriveSnapshot(threadId, {intakeRunId: currentRun, ...drive});
-    if (reservation) {
+    if (name !== 'investigation' && !noReservation) {
       const id = threadId + '-intake';
       store.putOperation(repo, {id, workflowId: id, type: 'issueTaskIntake', state: 'done',
-        runId: currentRun, intakeRequest: reservation});
+        ...(!noRun && {runId: reservationRun}), intakeRequest: reservation});
     }
-    assign(threadId, name);
+    assign(threadId, name, {kind: !active || candidate ? 'candidate' : 'investigate'});
   }
+  const merged = threads[0].threadId;
+  const cancelled = threads[1].threadId;
+  assign(merged, 'merged-review', {review: true});
+  assign(cancelled, 'cancelled-test');
+  assign(cancelled, 'late-investigation', {kind: 'investigate'});
+  const lateMail = mail.get('run:run-late-investigation');
+  mail.delete('run:run-late-investigation');
   store.put({...store.get(removedRepo), state: 'removed'});
 
   await service.collectWakeReports();
   assert.deepEqual(inboxes.sort(), [
-    'run:run-review', 'run:run-worker', ...cases.filter(item => item.active).map(item => 'run:run-' + item.name),
+    'run:run-review', 'run:run-worker', 'run:run-merged-review', 'run:run-cancelled-test', 'run:run-late-investigation',
+    ...cases.filter(item => item.active).map(item => 'run:run-' + item.name),
   ].sort());
   assert.equal(store.communicationEvents(f.threadId).find(event => event.review)?.review.delegationId, 'review');
   assert.equal(store.communicationEvents(f.threadId).find(event => event.report?.state === 'done')?.report.delegationId, 'worker');
+  assert.equal(store.issueDelegations(merged).find(item => item.operationId === 'merged-review').reviewReceipt.source.messageId,
+    'mail-merged-review');
+  const testReport = store.communicationEvents(cancelled).find(event => event.report?.delegationId === 'cancelled-test');
+  assert.equal(testReport.report.state, 'done');
+  assert.equal(store.wakeOutbox(cancelled, 'event-' + testReport.eventId).status, 'deferred');
   inboxes.length = 0;
+  // The new report and the smaller outstanding set both reset the schedule.
   await service.collectWakeReports();
+  assert.deepEqual(inboxes.splice(0), ['run:run-late-investigation']);
+  for (clock of [3_500, 7_000, 14_999]) await service.collectWakeReports();
   assert.deepEqual(inboxes, []);
 
-  for (const [index, name] of [[0, 'merged-thread'], [1, 'terminal']]) {
-    const {threadId, session} = threads[index];
-    const result = await service.collectWorkerReports(threadId, {messageId: 'mail-' + name}, {role: 'agent', session});
-    assert.equal(result.received, 1);
+  clock = 15_000;
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes.splice(0), ['run:run-late-investigation']);
+  mail.set('run:run-late-investigation', lateMail);
+  clock = 74_999;
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes, []);
+  clock++;
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes.splice(0), ['run:run-late-investigation']);
+  assert.equal(store.communicationEvents(cancelled).find(event => event.report?.delegationId === 'late-investigation').report.state, 'done');
+
+  const {threadId, session} = threads[0];
+  const result = await service.collectWorkerReports(threadId, {messageId: 'mail-merged-thread'}, {role: 'agent', session});
+  assert.equal(result.received, 1);
+  assert.deepEqual(inboxes.sort(), ['run:run-merged-review', 'run:run-merged-thread']);
+});
+
+test('ended report collection caps its backoff and resets when the assignments change', async t => {
+  const f = await fixture(t);
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId), mergedDelivery: true});
+  reportAssignment(f.store, f.threadId, 'old-test');
+  let clock = 0;
+  const reads = [];
+  const service = communicationService(f.store, {monotonicNow: () => clock, async run(_program, args) {
+    reads.push(args[3]);
+    return JSON.stringify({ok: true, result: {messages: []}});
+  }});
+  await service.collectWakeReports();
+  assert.deepEqual(reads.splice(0), ['run:run-old-test']);
+  for (const delay of [15_000, 60_000, 300_000, 1_800_000, 1_800_000]) {
+    clock += delay - 1;
+    await service.collectWakeReports();
+    assert.deepEqual(reads, []);
+    clock++;
+    await service.collectWakeReports();
+    assert.deepEqual(reads.splice(0), ['run:run-old-test']);
   }
-  assert.deepEqual(inboxes, ['run:run-merged-thread', 'run:run-terminal']);
+  await service.collectWorkerReports(f.threadId, {}, agent);
+  assert.deepEqual(reads.splice(0), ['run:run-old-test']);
+  reportAssignment(f.store, f.threadId, 'new-investigation', {kind: 'investigate'});
+  await service.collectWakeReports();
+  assert.deepEqual(reads.sort(), ['run:run-new-investigation', 'run:run-old-test']);
 });
 
 test('automatic report collection skips thread and delegation reads when no assignment needs mail', async t => {
@@ -490,6 +564,74 @@ test('automatic report collection skips thread and delegation reads when no assi
     .map(method => t.mock.method(store, method));
   await f.service.collectWakeReports();
   assert.deepEqual(reads.map(read => read.mock.callCount()), [0, 0, 0, 0]);
+});
+
+test('sender health stays ready across twelve progressing inbox reads', async t => {
+  const f = await fixture(t);
+  let clock = 0;
+  let gateway;
+  const handles = [];
+  let probes = 0;
+  const service = communicationService(f.store, {async run() {
+    clock += 700;
+    handles.push(gateway.health().coordinatorHandle);
+    return JSON.stringify({ok: true, result: {messages: []}});
+  }});
+  gateway = wakeGateway(f.store, f.file, {now: () => clock, monotonicNow: () => clock,
+    senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, collectWakeReports: service.collectWakeReports,
+    transport: {async senderTerminalHandle() { probes++; return 'term_original'; }},
+    onError(error) { throw error; },
+  });
+  await gateway.poll();
+  clock = 2_800;
+  for (let issue = 20; issue < 32; issue++) {
+    const {threadId} = service.bind({repository, issue, session: randomUUID()});
+    reportAssignment(f.store, threadId, 'worker-' + issue);
+  }
+  await gateway.poll();
+  assert.equal(clock, 11_200);
+  assert.deepEqual(handles, Array(12).fill('term_original'));
+  assert.equal(probes, 1);
+  assert.equal(gateway.health().state, 'ready');
+  handles.length = 0;
+  clock = 20_000;
+  await gateway.poll();
+  assert.deepEqual(handles, [...Array(7).fill('term_original'), ...Array(5).fill(undefined)]);
+  assert.equal(probes, 2);
+  assert.equal(gateway.health().state, 'ready');
+});
+
+test('a wake added during receipt reconciliation is sent in that poll', async t => {
+  const f = await fixture(t);
+  const first = f.service.message(f.threadId, {operationKey: 'original-send', text: '先办理'}, user);
+  const calls = [];
+  let second;
+  const gateway = wakeGateway(f.store, f.file, {now: () => 0, senderProbeIntervalMs: 15_000,
+    transport: {
+      async senderTerminalHandle() { calls.push('probe'); return 'term_original'; },
+      async locate(_repo, _session, _identity, {history}) {
+        calls.push(history ? 'history' : 'locate');
+        return {state: 'idle', workspaceIdentity};
+      },
+      async receipt(_session, _mail, attempt) {
+        assert.equal(attempt.requestId, 'original-request');
+        second = f.service.message(f.threadId, {operationKey: 'concurrent-send', text: '随后办理'}, user);
+        return {messageId: 'msg_original'};
+      },
+      async send() {
+        calls.push('send');
+        if (!second) throw Object.assign(new Error('回执丢失'), {receipt: {requestId: 'original-request'}});
+        return {messageId: 'msg_concurrent'};
+      },
+    }, onError(error) { throw error; },
+  });
+  await gateway.poll();
+  assert.equal(gateway.get(f.threadId, 'event-' + first.eventId).status, 'uncertain');
+  calls.length = 0;
+  await gateway.poll();
+  assert.deepEqual(calls, ['history', 'probe', 'locate', 'probe', 'send']);
+  assert.equal(gateway.get(f.threadId, 'event-' + first.eventId).messageId, 'msg_original');
+  assert.equal(gateway.get(f.threadId, 'event-' + second.eventId).messageId, 'msg_concurrent');
 });
 
 test('a finalized workbench message wakes the bound idle session before intake and replays without a duplicate', async t => {
