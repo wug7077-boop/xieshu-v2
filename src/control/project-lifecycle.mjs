@@ -123,14 +123,23 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     });
   }
   /** 只影响之后登记的新普通工单；名单和开关一起保存，无效输入不写入。省略名单时沿用已保存的清单。 */
-  function setPathAllowlist(repository, enabled, text) {
-    if (typeof enabled !== 'boolean') fail('路径白名单开关须为 on 或 off');
-    const supplied = text === undefined ? undefined : [...parsePathAllowlist(text)];
-    return store.transaction(() => {
-      const project = requireProject(repository);
-      if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置路径白名单');
+  function setPathAllowlist(repository, enabled, text, commit = action => store.transaction(action)) {
+    const reject = message => { throw Object.assign(new Error(message), {status: 422, code: 'invalid-path-allowlist'}); };
+    if (typeof enabled !== 'boolean') reject('路径白名单开关须为 on 或 off');
+    let supplied;
+    let invalidPaths;
+    if (text !== undefined) {
+      try { supplied = [...parsePathAllowlist(text)]; }
+      catch (error) { invalidPaths = error; }
+    }
+    // Parse outside the lock and let the commit check any existing receipt before reporting validation errors.
+    return commit(() => {
+      if (invalidPaths) reject(invalidPaths.message);
+      const project = store.get(repository);
+      if (!project) reject('项目尚未登记');
+      if (!['active', 'paused'].includes(project.state)) reject('项目接入验收后才可配置路径白名单');
       const paths = supplied ?? project.pathAllowlist?.paths ?? requireSinglePrProfile(project.profile).allowedPaths;
-      if (enabled && !paths.length) fail('启用路径白名单时清单不能为空');
+      if (enabled && !paths.length) reject('启用路径白名单时清单不能为空');
       store.put({...project, pathAllowlist: {enabled, paths}});
       return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
     });

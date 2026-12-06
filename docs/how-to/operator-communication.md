@@ -45,6 +45,8 @@
    npm run workbench -- --profile communication
    ```
 
+   项目暂停、流程插件启停、候选审查设置及路径白名单的页面写入也使用同一份工作台凭据。让工作台的查询命令和 4330 使用同一个 `XIESHU_PROJECT_STATE`。[写入路由与回执](../reference/dsh-plugins.md#工作台普通配置写入)
+
    在操作端获得原 Orca 主会话的实际 UUID 后，将其赋给 `SESSION`。沿现有授权把 Agent 授到这个仓库、Issue 和会话。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
 
    ```sh

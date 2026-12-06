@@ -18,7 +18,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「运行本版试验」→ 可选的 `experimentRunner` → 本地试验 CLI | 唯一的启动操作复用 `bin/experiment.mjs`，对照当前已提交版本与其父提交，运行固定场景。同一宿主和配置仓库内，重复点击复用正在运行的轮次。停用启动器会拒绝新请求。已启动的 CLI 完成归档后结束，卸载期间重新装配可接续查看该轮。仓库路径来自宿主配置，页面提交空 JSON。真实 PR 的发布、反馈和批准走交付入口。[本地启动器](../../packages/experiment-runner/package.json) · [单 PR 入口](../../bin/run-task.mjs) |
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → 固定的控制端命令 | 插件在 `webServer` 注册 `/xieshu/gate-diagnostics/`，规则目录、健康与冒烟路由由已加载的 provider 目录生成。HTTP 处理器只接受仓库全名、工作树 identity 和门禁 ID，交给控制器在子进程中运行 `gate-diagnose`。登记文件只读打开；冒烟只在临时夹具与替身传输中执行。[路由注册](../../packages/gate-diagnostics/src/index.mjs) · [HTTP 入口](../../packages/gate-diagnostics/src/http.mjs) · [控制器](../../packages/gate-diagnostics/src/controller.mjs) · [控制端入口](../../bin/project.mjs) |
-| 「流程插件」→ `flow-plugins` → 受限控制端命令 | 插件在 `webServer` 注册 `/xieshu/flow-plugins/`，通过 `@xieshu-v2/project-console` 调用 `bin/project.mjs flow-plugins` 读取内置声明式目录及控制端共享 SQLite 中的启停状态；启停请求通过本机回环与同源 JSON 校验后转到 4330 受限写接口。页面以卡片呈现插件名称、适用阶段、生效方式（协枢内置钩子、控制端准入门禁或会话 Hook 注入 Agent）、说明、当前状态、最近变更时间与启停按钮；列表查询只读，不创建空登记文件。[路由注册](../../packages/flow-plugins/src/index.mjs) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [控制器](../../packages/flow-plugins/src/controller.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) |
+| 「流程插件」→ `flow-plugins` → 受限控制端命令 | 插件在 `webServer` 注册 `/xieshu/flow-plugins/`，通过 `@xieshu-v2/project-console` 调用 `bin/project.mjs flow-plugins` 读取内置声明式目录及控制端共享 SQLite 中的启停状态；启停及候选审查设置经本机回环与同源 JSON 校验后转到 4330 的写接口。页面以卡片呈现插件名称、适用阶段、生效方式（协枢内置钩子、控制端准入门禁或会话 Hook 注入 Agent）、说明、当前状态、最近变更时间与启停按钮；列表查询只读，不创建空登记文件。[路由注册](../../packages/flow-plugins/src/index.mjs) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [控制器](../../packages/flow-plugins/src/controller.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) |
 | 「工作树」→ `flow-plugins` → 只读控制端命令 | 同一 bundle 在 `/xieshu/flow-plugins/worktrees` 提供盘点页。`api/worktrees` 只接受同源 GET/HEAD 且不带查询参数，经 `@xieshu-v2/project-console` 调用 `bin/project.mjs worktree-inventory` 枚举 Orca 环境的工作树与目录工作区，返回命名开关状态、协枢树与其他树的计数，以及每棵树的显示名、归属、建树来源、父树、绑定、证据和命名状态；待补时附原因与已尝试次数。页面可按协枢树、来源待确认和命名待补筛选，展开明细核对原生身份、建树标记与原操作键。盘点失败时显示原因并保留上一份结果。页面只回读，补名由操作员用控制端 CLI 办理。[页面脚本](../../packages/flow-plugins/client/worktrees.js) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [盘点与补名](../../src/control/worktree-inventory.mjs) |
 | 「任务对话」→ `communication` → 控制端沟通接口 | 插件在 `webServer` 注册 `/xieshu/communication/`，页面经同源代理读事件、发消息、提交答复和批准调查。代理只放行这几条读写，把浏览器的身份一律换成工作台的用户入口再转给独立的控制端接口，由控制端按当前管控模式核对；接口未启动时返回 503 与启动提示。宿主与接口各自运行，卸载插件只关闭路由和导航。[路由注册](../../packages/communication/src/index.mjs) · [HTTP 入口](../../packages/communication/src/http.mjs) · [控制端接口](../../src/control/communication-http.mjs) |
 
@@ -54,7 +54,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 项目级 Git 钩子每个项目一套，安装在源仓 Git 公共目录，对源仓内的所有检出生效，但只拦带任务绑定的受管任务树（单工单、候选委托、切片与文档治理）。绑定的角色、建树基准与路径策略在派工登记 writer claim 时写入，钩子只读本仓 claims：严格白名单下清单外的路径阻断提交，一般路径模式下敏感路径只提示，空白问题和冲突标记阻断提交；受管树内的普通 `git push` 在 pre-push 被拒绝且远端零写入，平台受控发布读取源仓公共目录的令牌（`<源仓 Git 公共目录>/xieshu-v2/git-hooks/push-token`）经环境变量放行，令牌不显示在页面上。工作树私有目录不写钩子脚本、令牌、路径快照或 `config.worktree`。源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装并说明原因，页面只报告，不接管。「管理项目路径白名单」按所选项目查看、编辑和启停实际清单，无需选择工作树：每行一个仓库内精确相对文件路径，可为尚不存在的新文件，启用时须非空。名单与开关经 `api/gate-allowlist` 在同一次项目登记更新中保存，非法输入被拒且原配置不变，只影响之后登记的新工单。规则卡同时展示项目当前设置、工单开工时固定的设置、所选 Run 的实际路径模式和本单范围。敏感路径规则与例外的配置入口仍为可信控制端 CLI，本页不提供其编辑面板。发布阻断由 Git Activity 独立执行，候选树中的文件和工作台插件启停均无法修改登记快照。 [项目级 Git 钩子](../explanation/design/precommit-smoke.md)
 
-`api/gate-context` 读取项目当前配置（敏感路径策略、路径白名单）和登记内固定的普通工单策略。`api/gate-allowlist` 是页面唯一的路径白名单写入口，只接受同源 JSON 与显式确认，名单文本经标准输入交给可信控制端。`api/git-hooks` 的 GET 回读所选项目的钩子状态；POST 只接受同源 JSON 与显式确认，请求体只含仓库、动作（`install` 或 `uninstall`）与确认位，调用控制端的 `git-hooks install|uninstall <owner/repo>`。`api/gate-deliveries` 列出项目的交付 Run；`api/gate-run` 消费宿主可选的 `deliveryRecords` 服务，按仓库、Workflow ID、Run ID 读取发布证据、启动时固定的路径模式、当前阶段（`phase`）和实际执行状态（`executionStatus`，与 API 可读状态分开）。同一响应只给出原 Run 绑定的分支与工作树指纹；`api/gate-trees` 列出本项目的 Orca 工作树，并按同一算法为每棵树给出工作树指纹，页面据此在本项目列表里按分支与指纹唯一比对，历史证据不足或树已清理时保持空选。原交付或原始历史缺失时说明可读范围。项目级 Git 钩子没有持久化执行日志。
+`api/gate-context` 读取项目当前配置（敏感路径策略、路径白名单）和登记内固定的普通工单策略。`api/gate-allowlist` 是页面唯一的路径白名单写入口，只接受同源 JSON 与显式确认，由宿主请求 `POST /v1/projects/path-allowlist`，将开关和清单同时保存。`api/git-hooks` 的 GET 回读所选项目的钩子状态；POST 只接受同源 JSON 与显式确认，请求体只含仓库、动作（`install` 或 `uninstall`）与确认位，调用控制端的 `git-hooks install|uninstall <owner/repo>`。`api/gate-deliveries` 列出项目的交付 Run；`api/gate-run` 消费宿主可选的 `deliveryRecords` 服务，按仓库、Workflow ID、Run ID 读取发布证据、启动时固定的路径模式、当前阶段（`phase`）和实际执行状态（`executionStatus`，与 API 可读状态分开）。同一响应只给出原 Run 绑定的分支与工作树指纹；`api/gate-trees` 列出本项目的 Orca 工作树，并按同一算法为每棵树给出工作树指纹，页面据此在本项目列表里按分支与指纹唯一比对，历史证据不足或树已清理时保持空选。原交付或原始历史缺失时说明可读范围。项目级 Git 钩子没有持久化执行日志。
 
 停用门禁插件会关闭自己的路由、撤下导航，并等待已经接收的命令完成。已安装的项目级 Git 钩子属于源仓，仍随 `git commit` 与 `git push` 执行。重装插件读取原状态。钩子的安装与卸载通过控制端的仓级操作完成；页面只把显式确认过的操作用同源 JSON 交给控制端。 [门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [项目级 Git 钩子](../explanation/design/precommit-smoke.md)
 
@@ -66,13 +66,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面、`api/plugins` 接口和「工作树」盘点页。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。
 
-宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，含布尔值 `enabled` 的请求由宿主转到 `POST /v1/flow-plugins/state` 持久化状态。卸载插件会关闭路由、撤下「流程插件」与「工作树」导航并等待在途命令完成，不改变已保存的流程插件启停状态和命名记录，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
+宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，启停请求由宿主转到 `POST /v1/flow-plugins/state`，候选审查设置转到 `POST /v1/flow-plugins/configure`。卸载插件会关闭路由、撤下「流程插件」与「工作树」导航并等待在途命令完成，不改变已保存的流程插件启停状态和命名记录，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 
 `issue-review` 按仓默认开启。插件卡可选 Claude（默认）、Codex 或 Antigravity。切换 Agent 会重置为 Orca 默认模型，并经只读 `api/review-models?repository=<仓库>&agent=<agent>` 和 `flow-plugins models issue-review --repository <仓库> --agent <agent>` 查询对应目录。控制端通过随 Orca 安装的运行时客户端读取 `agentSession.modelCatalog`，只回传模型 ID 和标签。Linux 安装默认从 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js` 加载客户端，其他安装位置可在控制端环境中用 `XIESHU_ORCA_RUNTIME_CLIENT` 指定绝对路径。Claude 目录暂不可用时卡片显示 Sonnet、Opus 和 Haiku 常用别名，默认模型和自定义 ID 始终可选。
 
-项目暂停与流程插件启停共用宿主配置 `api`、`credentialFile`。启动器读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL`。为目标仓授予工作台凭据，并让控制端与工作台的查询命令使用同一登记库。浏览器只访问同源页面。控制端不可达或超时时，两条写路由返回 HTTP 503、错误码及本次 `operationKey`，操作员沿同键核对。宿主禁止自动回退到子进程。 [凭据配置](../how-to/operator-communication.md)
-
-审查设置复用同一写接口，正文含 `id`、`repository` 及 `agent`、`model` 中至少一项，与 `enabled` 互斥。`flow-plugins configure issue-review` 按仓保存设置。单独切换 Agent 会清空旧模型，单独更新模型沿用当前 Agent。每笔新审查委托固定当时的 Agent 和模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
+审查设置的工作台请求正文含 `id`、`repository` 及 `agent`、`model` 中至少一项，与 `enabled` 互斥。4330 与手动命令 `flow-plugins configure issue-review` 使用同一保存逻辑。单独切换 Agent 会清空旧模型，单独更新模型沿用当前 Agent。每笔新审查委托固定当时的 Agent 和模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
 
 交付 Workflow 锁定候选后，从共享登记只读核对该 SHA 的审查结论，并检查本地 Git HEAD。插件卡的暂停与恢复仍作用于该待审候选。已派审的结论可在交付会话面板关闭后收取。参见[发布前审查与候选读取](architecture.md#三层怎样协作)。
 
@@ -159,6 +157,12 @@ S14a 和 S14b 回读发布父任务与单 PR 子 Workflow。固定试验归档�
 2. **组合 profile。** bundle 的 `cordis.patch.yml` 用稳定的插件 ID 和包名插入配置。观察 profile 在 `dsh.profile.bundles` 列出记录和工作台，试验 profile 额外列出启动器。工作台的 patch 同时装配官方 WebServer。启动器将模板放入临时 DSH profile，再覆盖本机仓库、报告目录和端口。`profiles/product.json` 等交付清单另行约束目标仓库、允许路径及必需检查。[观察 profile](../../profiles/dsh/observe.json) · [试验 profile](../../profiles/dsh/experiment.json) · [工作台 patch](../../packages/experiment-workbench/cordis.patch.yml) · [启动器](../../bin/workbench.mjs)
 3. **显式提供与消费服务。** 记录 bundle 同时提供 `experimentRecords` 和 `deliveryRecords`，分别供轮次查询和真实交付查询使用。`experimentRecords.deliveries` 保留为同一个真实交付服务的兼容入口。工作台以 `inject = ['experimentRecords', 'deliveryRecords', 'webServer']` 声明依赖，在 `apply(ctx)` 中注册路由。把注册返回的释放函数交给 `ctx.effect`，确保停用后可重新装配。其他插件通过公开服务协作。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
 
+## 工作台普通配置写入
+
+流程插件启停、候选审查设置、项目暂停和路径白名单分别调用 4330 的 `POST /v1/flow-plugins/state`、`POST /v1/flow-plugins/configure`、`POST /v1/projects/pause` 和 `POST /v1/projects/path-allowlist`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 和 `credentialFile`。为目标仓授予工作台凭据，并让控制端和工作台查询命令使用同一登记库。凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码和本次 `operationKey`。提交结果待核对时沿用原键。控制端确认同键异载荷时返回 409。 [凭据配置](../how-to/operator-communication.md)
+
+高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。
+
 ## 如何验收
 
 从 V2 仓库根目录执行。宿主版本和安装方式见[工作台使用说明](../../README.md#试验可视化工作台)。
@@ -167,6 +171,8 @@ S14a 和 S14b 回读发布父任务与单 PR 子 Workflow。固定试验归档�
 npm ci --ignore-scripts
 npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
+npm run workbench -- --profile project-admin --dump-config
+npm run workbench -- --profile precommit --dump-config
 npm run workbench -- --profile flow-plugins --dump-config
 npm run workbench -- --profile communication --dump-config
 npm run workbench -- --profile observer --dump-config

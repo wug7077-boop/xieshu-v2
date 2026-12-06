@@ -90,7 +90,7 @@ export function createHandler(origin, controller, navigation) {
         if (search) return json(400, {error: '路径白名单不接受查询参数'});
         if (sameOriginJson()) return;
         // 一份项目白名单可达上千行路径。
-        return json(200, await controller.allowlist(await readBody(req, 256 * 1024)));
+        return json(200, await controller.allowlist(await readBody(req, 256 * 1024), req.headers.origin));
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');
@@ -107,8 +107,11 @@ export function createHandler(origin, controller, navigation) {
       const content = await readFile(new URL('../client/' + file, import.meta.url), 'utf8');
       return send(200, type, type === 'text/html' ? withNavigation(content, navigation()) : content);
     } catch (error) {
-      const status = [400, 413, 422, 503].includes(error.status) ? error.status : 500;
-      return json(status, {error: status === 500 ? '读取提交前检查失败' : error.message});
+      const status = [400, 401, 403, 404, 409, 413, 415, 422, 502, 503].includes(error.status) ? error.status : 500;
+      return json(status, {
+        error: status === 500 ? '读取提交前检查失败' : error.message,
+        ...(error.operationKey !== undefined && {code: error.code, operationKey: error.operationKey}),
+      });
     }
   };
 }

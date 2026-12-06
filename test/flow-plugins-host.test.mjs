@@ -2,6 +2,7 @@ import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbe
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -254,7 +255,12 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
   const settings = {id: 'issue-review', repository: 'acme/demo'};
   assert.equal((await post(toggleHeaders, {...settings, model: 'two words'})).status, 422);
-  assert.equal((await post(toggleHeaders, {...settings, model: 'sonnet', agent: 'codex'})).status, 200);
+  const configured = {...settings, model: 'sonnet', agent: 'codex', operationKey: 'settings-configure'};
+  assert.equal((await post(toggleHeaders, configured)).status, 200);
+  const settingsConflict = await post(toggleHeaders, {...configured, model: 'opus'});
+  assert.equal(settingsConflict.status, 409);
+  assert.deepEqual(await settingsConflict.json(), {error: '操作键已用于不同的命令或载荷',
+    code: 'idempotency-payload-mismatch', operationKey: configured.operationKey});
   for (const invalid of [{agent: 'CLAUDE'}, {agent: null}, {agent: 'codex', enabled: true}, {}, {id: 'dual-candidate', agent: 'codex'}]) {
     assert.equal((await post(toggleHeaders, {...settings, ...invalid})).status, 400);
   }
@@ -345,63 +351,44 @@ test('rejects mounting flow-plugins on a non-loopback webServer host', () => {
   assert.throws(() => flowPlugins.apply(ctx, { repository: root }), /本机回环地址/);
 });
 
-async function untilFile(pathname) {
-  for (let i = 0; i < 100; i++) {
-    try {
-      return await readFile(pathname, 'utf8');
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-    await delay(25);
-  }
-  throw new Error('控制端尚未开始处理已接受的命令');
-}
-
-test('unloading flow-plugins closes routes while waiting for an accepted configure command to finish', async t => {
+test('unloading flow-plugins closes routes while waiting for an accepted configure HTTP receipt', {timeout: 10_000}, async t => {
   const { temp, ctx, origin } = await host(t);
-  const started = path.join(temp, 'started');
-  const release = path.join(temp, 'release');
-  const done = path.join(temp, 'done');
-  await mkdir(path.join(temp, 'bin'));
-  await writeFile(
-    path.join(temp, 'bin/project.mjs'),
-    `
-    import { existsSync, writeFileSync } from 'node:fs';
-    import { setTimeout as delay } from 'node:timers/promises';
-    if (process.argv[2] !== 'flow-plugins' || process.argv[3] !== 'configure') process.exit(2);
-    writeFileSync('started', process.argv[4]);
-    for (let i = 0; i < 200 && !existsSync('release'); i++) await delay(25);
-    if (!existsSync('release')) process.exit(3);
-    writeFileSync('done', 'configured');
-    console.log(JSON.stringify({ id: process.argv[4], model: 'sonnet', updatedAt: '2026-11-26T00:00:00.000Z' }));
-  `,
-  );
-
-  const instance = await ctx.plugin(flowPlugins, { repository: temp });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const receipt = {id: 'issue-review', model: 'sonnet', updatedAt: '2026-11-26T00:00:00.000Z'};
+  const upstream = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    started.resolve([req.url, JSON.parse(raw)]);
+    await release.promise;
+    res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify(receipt));
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const api = 'http://127.0.0.1:' + upstream.address().port;
+  const credentialFile = path.join(temp, 'workbench.json');
+  await writeFile(credentialFile, JSON.stringify({api, token: 'fixture-token'}));
+  const instance = await ctx.plugin(flowPlugins, {repository: temp, api, credentialFile});
   const endpoint = origin + mount + 'api/plugins';
+  const body = { id: 'issue-review', repository: 'acme/demo', model: 'sonnet', operationKey: 'accepted-configure' };
   const inflight = fetch(endpoint, {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: 'issue-review', repository: 'acme/demo', model: 'sonnet' }),
+    body: JSON.stringify(body),
   });
   try {
-    assert.equal(await untilFile(started), 'issue-review');
+    assert.deepEqual(await started.promise, ['/v1/flow-plugins/configure', body]);
     let disposed = false;
     const disposing = instance.dispose().then(() => { disposed = true; });
     await delay(30);
     assert.equal(disposed, false);
     assert.ok([404, 503].includes((await fetch(endpoint)).status));
-    await writeFile(release, '');
-    assert.deepEqual(await (await inflight).json(), {
-      id: 'issue-review',
-      model: 'sonnet',
-      updatedAt: '2026-11-26T00:00:00.000Z',
-    });
+    release.resolve();
+    assert.deepEqual(await (await inflight).json(), receipt);
     await disposing;
-    assert.equal(await readFile(done, 'utf8'), 'configured');
     assert.equal((await fetch(endpoint)).status, 404);
   } finally {
-    await writeFile(release, '');
+    release.resolve();
   }
 });
 
@@ -453,10 +440,13 @@ test('候选审查按 Agent 加载目录，忽略旧请求并回显保存的 Age
     registry.close();
   }
   await setIssueReviewModel(customModel, { filename: statePath, repository: customRepository });
-  await ctx.plugin(flowPlugins, { repository: root, statePath });
+  await ctx.plugin(flowPlugins, { repository: root, statePath,
+    ...await liveWorkbenchControl(t, statePath, presetRepository, customRepository) });
 
   const catalogModel = { id: 'group/routing[1m]', label: 'Orca 路由模型' };
   let delayedCodex;
+  let saveStatus;
+  const saveKeys = [];
   const page = worktreePage((url, options) => {
     if (url.startsWith('api/review-models?')) {
       const query = new URL(url, origin).searchParams;
@@ -464,6 +454,13 @@ test('候选审查按 Agent 加载目录，忽略旧请求并回显保存的 Age
       return Promise.resolve(Response.json(query.get('repository') === customRepository || query.get('agent') === 'antigravity'
         ? { source: 'orca', models: [catalogModel] }
         : { source: 'unavailable', models: [] }));
+    }
+    if (options?.method === 'POST') {
+      const {operationKey} = JSON.parse(options.body);
+      saveKeys.push(operationKey);
+      if (saveStatus) return Promise.resolve(Response.json({
+        error: saveStatus === 503 ? '控制端超时' : '操作键已用于不同的命令或载荷', operationKey,
+      }, {status: saveStatus}));
     }
     return fetch(origin + mount + url, {
       ...options,
@@ -484,10 +481,13 @@ test('候选审查按 Agent 加载目录，忽略旧请求并回显保存的 Age
     await repositorySelect.listeners.change[0]();
     await t.waitFor(() => assert.equal(select().disabled, false));
   }
-  async function saveSelection(value, message) {
+  async function submitSelection(value) {
     select().value = value;
     select().listeners.change[0]();
     await form().listeners.submit[0]({ preventDefault() {} });
+  }
+  async function saveSelection(value, message) {
+    await submitSelection(value);
     await t.waitFor(() => {
       assert.equal(page.byId.get('feedback').textContent, message);
       assert.equal(select().disabled, false);
@@ -498,7 +498,18 @@ test('候选审查按 Agent 加载目录，忽略旧请求并回显保存的 Age
   assert.deepEqual(select().children.map(option => option.value), ['', 'sonnet', 'opus', 'haiku', '-custom']);
   assert.equal(select().value, '');
   assert.equal(customLabel().hidden, true);
+  saveStatus = 503;
+  await submitSelection('opus');
+  const pendingKey = saveKeys.at(-1);
+  assert.match(pendingKey, /^[0-9a-f-]{36}$/);
+  assert.equal(page.byId.get('feedback').textContent, '控制端超时 · 待核操作键 ' + pendingKey);
+  saveStatus = 409;
+  await submitSelection('opus');
+  assert.equal(saveKeys.at(-1), pendingKey);
+  assert.equal(page.byId.get('feedback').textContent, '操作键已用于不同的命令或载荷 · 操作键 ' + pendingKey);
+  saveStatus = undefined;
   await saveSelection('opus', '审查模型已保存（opus）。');
+  assert.notEqual(saveKeys.at(-1), pendingKey);
   assert.equal(select().value, 'opus');
 
   await showRepository(customRepository);
@@ -742,4 +753,9 @@ console.log(JSON.stringify({ ok: true, result }));
 test('插件开关在控制端超时或停机时返回 503 和原操作键，零子进程', async t => {
   await checkUnavailableControl(t, await host(t), flowPlugins, mount + 'api/plugins',
     { id: 'dual-candidate', enabled: true, repository: 'test/repo' }, '/v1/flow-plugins/state');
+});
+
+test('候选审查配置在控制端超时、停机或配置错误时返回 503 和原操作键，零子进程', async t => {
+  await checkUnavailableControl(t, await host(t), flowPlugins, mount + 'api/plugins',
+    { id: 'issue-review', agent: 'codex', model: 'sonnet', repository: 'test/repo' }, '/v1/flow-plugins/configure');
 });

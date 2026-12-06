@@ -1,4 +1,4 @@
-import { prepareFlowPluginState } from './flow-plugins.mjs';
+import { prepareFlowPluginState, prepareIssueReviewSettings } from './flow-plugins.mjs';
 import { projectLifecycle } from './project-lifecycle.mjs';
 
 // Authentication is checked again inside the write transaction, after any installing-project PR readback.
@@ -15,6 +15,10 @@ export function workbenchCommands(store) {
     if (commandType === 'flow-plugins/state') {
       return commit(() => prepareFlowPluginState(payload.id, payload.enabled, payload)(store));
     }
+    if (commandType === 'flow-plugins/configure') {
+      const { agent, model, repository } = payload;
+      return commit(() => prepareIssueReviewSettings({ agent, model }, { repository })(store));
+    }
     if (commandType === 'projects/pause') {
       // A completed pause must replay even if the project has since entered another onboarding cycle.
       if (operationKey !== undefined) {
@@ -22,6 +26,9 @@ export function workbenchCommands(store) {
         if (previous) return previous.receipt;
       }
       return projects.pause(payload.repository, commit);
+    }
+    if (commandType === 'projects/path-allowlist') {
+      return projects.setPathAllowlist(payload.repository, payload.enabled, payload.paths, commit);
     }
     throw new TypeError('未知工作台控制命令');
   };

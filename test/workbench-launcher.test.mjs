@@ -11,6 +11,31 @@ import { createLocalExperiment } from '../packages/experiment-runner/src/local-e
 
 const execFile = promisify(execFileCallback);
 
+test('precommit dump-config passes the control endpoint and credential path to DSH', async t => {
+  const bin = await mkdtemp(path.join(os.tmpdir(), 'xieshu-dump-config-'));
+  t.after(() => rm(bin, {recursive: true, force: true}));
+  await writeFile(path.join(bin, 'dsh'), `#!/usr/bin/env node
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const [option, profile, mode] = process.argv.slice(2);
+if (option !== '--profile' || mode !== '--dump-config') process.exit(2);
+console.log(readFileSync(join(process.env.DSH_HOME, 'profiles', profile, 'cordis.patch.yml'), 'utf8'));
+`, {mode: 0o700});
+  const api = 'http://127.0.0.1:54330';
+  const credentialFile = path.join(bin, 'workbench.json');
+  const token = 'launcher-test-placeholder';
+  await writeFile(credentialFile, JSON.stringify({api, token}));
+  const {stdout} = await execFile(process.execPath, ['bin/workbench.mjs', '--profile', 'precommit', '--dump-config'], {
+    cwd: new URL('../', import.meta.url),
+    env: {...process.env, PATH: bin + path.delimiter + process.env.PATH,
+      XIESHU_COMMUNICATION_API: api, XIESHU_WORKBENCH_CREDENTIAL: credentialFile},
+  });
+  const plugin = JSON.parse(stdout).find(entry => entry.id === 'xieshu-v2-precommit-workbench');
+  assert.equal(plugin.config.api, api);
+  assert.equal(plugin.config.credentialFile, credentialFile);
+  assert.ok(!stdout.includes(token));
+});
+
 async function waitForStatus(launcher, expected) {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {

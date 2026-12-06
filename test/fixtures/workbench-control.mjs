@@ -10,14 +10,16 @@ import { communicationService } from '../../src/control/communication.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { workbenchCommands } from '../../src/control/workbench-commands.mjs';
 
-export async function liveWorkbenchControl(t, statePath, repository) {
+export async function liveWorkbenchControl(t, statePath, repository, ...additionalRepositories) {
   const store = openProjectStore(statePath);
   const control = await listenCommunication(communicationService(store), {
     port: 0, workbenchCommands: workbenchCommands(store),
   });
   t.after(async () => { await control.close(); store.close(); });
-  const { file } = grantAccess(store, { role: 'workbench', repository, api: control.url,
+  const grant = repo => grantAccess(store, { role: 'workbench', repository: repo, api: control.url,
     env: { XIESHU_COMMUNICATION_HOME: path.dirname(statePath) } });
+  const { file } = grant(repository);
+  for (const repo of additionalRepositories) grant(repo);
   return { api: control.url, credentialFile: file };
 }
 
@@ -36,7 +38,7 @@ export async function checkUnavailableControl(t, { ctx, temp, origin }, plugin, 
   const api = 'http://127.0.0.1:' + upstream.address().port;
   const credentialFile = path.join(temp, 'workbench.json');
   await writeFile(credentialFile, JSON.stringify({ api, token: randomBytes(32).toString('hex') }));
-  await ctx.plugin(plugin, { repository: temp, api, credentialFile });
+  const instance = await ctx.plugin(plugin, { repository: temp, api, credentialFile });
   const spawn = t.mock.method(ChildProcess.prototype, 'spawn', () => assert.fail('写控路径触发子进程'));
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 10_000 ? 1000 : ms));
@@ -53,7 +55,13 @@ export async function checkUnavailableControl(t, { ctx, temp, origin }, plugin, 
     return result.operationKey;
   }
   const key = await expectUnavailable(command, 'control-end-timeout');
-  assert.deepEqual(requests.map(({url, payload}) => [url, payload.operationKey]), [[route, key]]);
+  const payload = { ...command, operationKey: key };
+  delete payload.confirmed;
+  delete payload.action;
+  assert.deepEqual(requests, [{ url: route, payload }]);
   await new Promise(resolve => upstream.close(resolve));
+  await expectUnavailable({ ...command, operationKey: key }, 'control-end-unavailable');
+  await instance.dispose();
+  await ctx.plugin(plugin, { repository: temp, api: 'http://example.invalid', credentialFile });
   await expectUnavailable({ ...command, operationKey: key }, 'control-end-unavailable');
 }

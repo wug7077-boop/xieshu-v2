@@ -14,31 +14,39 @@ import {
 export const DEFAULT_COMMUNICATION_API = 'http://127.0.0.1:4330';
 export const DEFAULT_COMMUNICATION_PORT = 4330;
 const BODY_LIMIT = 65_536;
+// The gate page accepts 256 KiB, and its proxy can add an operation key.
+const PATH_ALLOWLIST_BODY_LIMIT = 256 * 1024 + 128;
 // 超限正文继续读到这个上限，保证客户端能收到 413；再大直接断开。
 const DRAIN_LIMIT = 1_048_576;
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const WORKBENCH_COMMAND_FIELDS = {
+  'flow-plugins/state': ['id', 'enabled', 'repository', 'operationKey'],
+  'flow-plugins/configure': ['id', 'repository', 'agent', 'model', 'operationKey'],
+  'projects/pause': ['repository', 'operationKey'],
+  'projects/path-allowlist': ['repository', 'enabled', 'paths', 'operationKey'],
+};
 
 const notFound = () => communicationError(404, 'not-found', '接口路径不存在');
 const methodNotAllowed = allow => communicationError(405, 'method-not-allowed', '接口不支持该请求方法', { allow });
 
 // 读完正文再答复：正文未读完就应答，内核会以连接重置收尾，客户端看不到错误码。
-async function readBody(req) {
+async function readBody(req, limit = BODY_LIMIT) {
   const chunks = [];
   let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length <= BODY_LIMIT) chunks.push(chunk);
+    if (length <= limit) chunks.push(chunk);
     else if (length > DRAIN_LIMIT) req.destroy();
   }
   return { text: Buffer.concat(chunks).toString('utf8'), length };
 }
 
-async function readJson(req) {
+async function readJson(req, limit = BODY_LIMIT) {
   const json = req.headers['content-type']?.split(';')[0].trim() === 'application/json';
-  const { text, length } = await readBody(req);
+  const { text, length } = await readBody(req, limit);
   if (!json) throw communicationError(415, 'json-required', '写入需要 JSON 请求');
-  if (length > BODY_LIMIT) throw communicationError(413, 'body-too-large', '请求正文超出大小限制');
+  if (length > limit) throw communicationError(413, 'body-too-large', '请求正文超出大小限制');
   try {
     return JSON.parse(text);
   } catch {
@@ -202,17 +210,27 @@ export function createCommunicationServer(service, { delegations, continuation, 
       if (grant.role === 'controller' && !(resource === 'threads' && threadId && parts.length === 4 &&
           ['wakes','delivery-observations'].includes(sub))) denied();
       const controlCommand = resource + '/' + threadId;
-      if (parts.length === 3 && ['flow-plugins/state', 'projects/pause'].includes(controlCommand)) {
-        if (!['workbench', 'operator'].includes(grant.role) || entry) denied();
+      if (parts.length === 3 && Object.hasOwn(WORKBENCH_COMMAND_FIELDS, controlCommand)) {
+        if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
         if (method !== 'POST') throw methodNotAllowed('POST');
         onlyQuery(query, []);
-        const fields = resource === 'flow-plugins' ? ['id', 'enabled', 'repository', 'operationKey'] : ['repository', 'operationKey'];
-        const body = onlyFields(await readJson(req), fields, '工作台控制命令');
+        const allowlist = controlCommand === 'projects/path-allowlist';
+        const body = onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
+          WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
         if (body.operationKey !== undefined) validateOperationKey(body.operationKey);
-        const globalPlugin = resource === 'flow-plugins' && body.repository === undefined;
+        const globalPlugin = controlCommand === 'flow-plugins/state' && body.repository === undefined;
         if (!globalPlugin) body.repository = communicationRepository(body.repository);
-        if (resource === 'flow-plugins' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {
+        if (controlCommand === 'flow-plugins/state' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {
           throw communicationError(400, 'invalid-body', '插件启停需要插件 ID 和布尔值 enabled');
+        }
+        if (controlCommand === 'flow-plugins/configure' && (body.id !== 'issue-review' ||
+            (body.agent === undefined && body.model === undefined) ||
+            (body.agent !== undefined && typeof body.agent !== 'string') ||
+            (body.model !== undefined && typeof body.model !== 'string'))) {
+          throw communicationError(400, 'invalid-body', '候选独立审查配置需要审查 Agent 或模型文本');
+        }
+        if (allowlist && (typeof body.enabled !== 'boolean' || typeof body.paths !== 'string')) {
+          throw communicationError(400, 'invalid-body', '路径白名单需要布尔值 enabled 和路径文本');
         }
         function authorize() {
           const current = authenticate(req.headers, service.grant);

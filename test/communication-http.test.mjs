@@ -1012,14 +1012,14 @@ async function workbenchControlFixture(t) {
   const service = communicationService(store);
   const server = await listenCommunication(service, {port: 0, workbenchCommands: workbenchCommands(store)});
   t.after(() => server.close());
-  const credential = (role, repo, directory) => {
+  const credential = (role, repo, directory, options = {}) => {
     const accessEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, directory)};
-    grantAccess(store, {role, repository: repo, api: server.url, env: accessEnv});
-    return machineCredential(role, undefined, accessEnv).token;
+    grantAccess(store, {role, repository: repo, api: server.url, env: accessEnv, ...options});
+    return machineCredential(role, options.session ?? options.threadId, accessEnv).token;
   };
-  async function post(token, route, body) {
+  async function post(token, route, body, headers = {}) {
     const response = await fetch(server.url + '/v1/' + route, {
-      method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
+      method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers},
       body: JSON.stringify(body),
     });
     return {status: response.status, body: await response.json()};
@@ -1088,13 +1088,139 @@ test('workbench control writes enforce repository grants and record idempotent c
   assert.deepEqual(changes.map(change => change.entityKind), ['flow-plugin', 'flow-plugin', 'project']);
 });
 
+test('review settings and path allowlist write through HTTP, with atomic receipts and ordered SSE changes', async t => {
+  const {store, db, server, credential, post} = await workbenchControlFixture(t);
+  const workbench = credential('workbench', repository, 'allowed');
+  const operator = credential('operator', repository, 'operator');
+  const highWater = () => db.prepare('SELECT max(change_seq) AS seq FROM change_stream').get().seq;
+  const start = highWater();
+  const configure = 'flow-plugins/configure';
+  const allowlist = 'projects/path-allowlist';
+  const review = {id: 'issue-review', repository, agent: 'codex', model: ' sonnet ', operationKey: 'configure'};
+  const paths = {repository, enabled: true, paths: 'test/demo.mjs\nREADME.md\nREADME.md', operationKey: 'allowlist'};
+
+  const reviewReceipt = await post(workbench, configure, review);
+  assert.equal(reviewReceipt.status, 200);
+  assert.deepEqual(reviewReceipt.body.settings, {agent: 'codex', model: 'sonnet'});
+  assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, 'sonnet');
+  const allowlistReceipt = await post(workbench, allowlist, paths);
+  assert.equal(allowlistReceipt.status, 200);
+  assert.deepEqual(allowlistReceipt.body.pathAllowlist, {enabled: true, paths: ['README.md', 'test/demo.mjs']});
+  assert.deepEqual(store.get(repository).pathAllowlist, allowlistReceipt.body.pathAllowlist);
+
+  // Both actors may use the same operation key in their own scope.
+  const reset = await post(operator, configure, {...review, agent: undefined, model: ''});
+  assert.equal(reset.status, 200);
+  assert.deepEqual(reset.body.settings, {agent: 'codex', model: null});
+  const disabled = await post(operator, allowlist, {...paths, enabled: false, paths: ''});
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(disabled.body.pathAllowlist, {enabled: false, paths: []});
+
+  for (const [route, payload, receipt, changed] of [
+    [configure, review, reviewReceipt, {model: 'invalid model'}],
+    [allowlist, paths, allowlistReceipt, {paths: '../outside'}],
+  ]) {
+    assert.deepEqual(await post(workbench, route, {...payload, repository: repository.toUpperCase()}), receipt);
+    const conflict = await post(workbench, route, {...payload, ...changed});
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, 'idempotency-payload-mismatch');
+  }
+
+  db.exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
+    BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
+  for (const [route, payload] of [[configure, review], [allowlist, paths]]) {
+    assert.equal((await post(workbench, route, {...payload, operationKey: 'rollback'})).status, 500);
+  }
+  assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, null);
+  assert.deepEqual(store.get(repository).pathAllowlist, disabled.body.pathAllowlist);
+  assert.equal(highWater(), start + 4);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 4);
+
+  const query = new URLSearchParams({repository, afterSeq: start});
+  const stream = await fetch(server.url + '/v1/events?' + query, {
+    headers: {authorization: 'Bearer ' + workbench}, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(stream.status, 200);
+  const changes = [];
+  let pending = '';
+  for await (const chunk of stream.body) {
+    pending += Buffer.from(chunk).toString();
+    const frames = pending.split('\n\n');
+    pending = frames.pop();
+    for (const frame of frames) {
+      const [id, event, data] = frame.split('\n');
+      if (event !== 'event: change') continue;
+      const change = JSON.parse(data.slice(6));
+      assert.equal(id, 'id: ' + change.changeSeq);
+      changes.push([change.changeSeq, change.entityKind, change.repository]);
+    }
+    if (changes.length >= 4) break;
+  }
+  assert.deepEqual(changes, ['flow-plugin', 'project', 'flow-plugin', 'project']
+    .map((kind, index) => [start + index + 1, kind, repository]));
+});
+
+test('review settings and path allowlist reject unauthorized and invalid HTTP requests', async t => {
+  const {store, credential, post} = await workbenchControlFixture(t);
+  const workbench = credential('workbench', repository, 'allowed');
+  const operator = credential('operator', repository, 'operator');
+  const issue = 326;
+  const {threadId} = communicationThreadId(repository, {issue});
+  const denied = [
+    [credential('agent', repository, 'agent', {issue, threadId, session}), {'x-xieshu-session': session}],
+    [credential('reader', repository, 'reader')],
+    [credential('source', repository, 'source')],
+    [credential('controller', repository, 'controller', {issue, threadId})],
+    [credential('workbench', 'other/repo', 'other')],
+    [workbench, {'x-xieshu-entry': 'main-agent'}],
+    [operator, {'x-xieshu-entry': ''}],
+  ];
+  const configure = 'flow-plugins/configure';
+  const allowlist = 'projects/path-allowlist';
+  const review = {id: 'issue-review', repository, agent: 'codex', operationKey: 'invalid-configure'};
+  const paths = {repository, enabled: true, paths: 'README.md', operationKey: 'invalid-allowlist'};
+  for (const [route, payload] of [[configure, review], [allowlist, paths]]) {
+    for (const [token, headers] of denied) {
+      const response = await post(token, route, payload, headers);
+      assert.equal(response.status, 403);
+      assert.equal(response.body.code, 'scope-denied');
+    }
+    assert.equal((await post(workbench, route, {...payload, repository: 'unknown/repo'})).status, 403);
+    for (const invalid of [{repository: undefined}, {repository: 'bad'}, {operationKey: false}, {confirmed: true}]) {
+      assert.equal((await post(workbench, route, {...payload, ...invalid})).status, 400);
+    }
+  }
+  for (const invalid of [{id: 'dual-candidate'}, {enabled: true}, {agent: undefined}, {agent: 1}, {model: null}]) {
+    assert.equal((await post(workbench, configure, {...review, ...invalid})).status, 400);
+  }
+  for (const invalid of [{agent: 'unknown'}, {model: 'contains spaces'}]) {
+    assert.equal((await post(workbench, configure, {...review, ...invalid})).status, 422);
+  }
+  for (const invalid of [{enabled: 'on'}, {paths: ['README.md']}, {paths: undefined}]) {
+    assert.equal((await post(workbench, allowlist, {...paths, ...invalid})).status, 400);
+  }
+  for (const invalid of ['../outside', '  \n']) {
+    const response = await post(workbench, allowlist, {...paths, paths: invalid});
+    assert.equal(response.status, 422);
+    assert.equal(response.body.code, 'invalid-path-allowlist');
+  }
+  store.put({state: 'installing', profile: {repository}});
+  assert.equal((await post(workbench, allowlist, paths)).status, 422);
+  assert.equal(store.get(repository).pathAllowlist, undefined);
+  assert.equal(store.flowPlugin(review.id, 'repository:' + repository), null);
+});
+
 test('removed projects deny workbench writes and receipt replay', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const token = credential('workbench', repository, 'allowed');
   const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin'};
   const pause = {repository, operationKey: 'pause'};
+  const review = {id: 'issue-review', repository, model: 'sonnet', operationKey: 'configure'};
+  const allowlist = {repository, enabled: true, paths: 'README.md', operationKey: 'allowlist'};
   assert.equal((await post(token, 'flow-plugins/state', plugin)).status, 200);
   assert.equal((await post(token, 'projects/pause', pause)).status, 200);
+  assert.equal((await post(token, 'flow-plugins/configure', review)).status, 200);
+  assert.equal((await post(token, 'projects/path-allowlist', allowlist)).status, 200);
 
   store.put({state: 'removed', profile: {repository}});
   for (const [route, body] of [
@@ -1102,6 +1228,10 @@ test('removed projects deny workbench writes and receipt replay', async t => {
     ['flow-plugins/state', {...plugin, enabled: false, operationKey: 'disable'}],
     ['projects/pause', pause],
     ['projects/pause', {...pause, operationKey: 'new-pause'}],
+    ['flow-plugins/configure', review],
+    ['flow-plugins/configure', {...review, operationKey: 'new-configure'}],
+    ['projects/path-allowlist', allowlist],
+    ['projects/path-allowlist', {...allowlist, operationKey: 'new-allowlist'}],
   ]) {
     const response = await post(token, route, body);
     assert.equal(response.status, 403);
