@@ -505,6 +505,57 @@ test('merge consumes a delivered ordinary wake before its claim deadline', async
   assert.throws(() => gateway.renudge(f.threadId, {operationKey: 'retry-merged', wakeKey: key}), /仅可补发/);
 });
 
+test('an ordinary retry queued before terminal delivery settles without another send', async t => {
+  for (const state of ['idle', 'unavailable']) {
+    await t.test(state, async t => {
+      const f = await fixture(t);
+      const gateway = f.gateway({claimTimeoutMs: 1_000});
+      f.target.state = 'idle';
+      const worker = f.append('worker.reported', {report: {delegationId: 'worker'}});
+      await gateway.poll();
+      f.advance(1_000);
+      await gateway.poll();
+      assert.equal(f.row(worker).status, 'claim-overdue');
+      const retry = gateway.renudge(f.threadId, {operationKey: 'retry-worker', wakeKey: worker});
+      assert.equal(retry.status, 'deferred');
+      f.target.state = state;
+      const delivery = f.append('delivery.changed', {delivery: {state: 'ended', phase: 'failed'}});
+      await gateway.poll();
+      assert.equal(f.row(retry.operationKey).status, 'settled');
+      assert.equal(f.row(retry.operationKey).reason, 'delivery-ended');
+      assert.equal(f.row(worker).status, 'settled');
+      assert.equal(f.row(delivery).status, state === 'idle' ? 'delivered' : 'deferred');
+      assert.equal(f.calls.sends.length, state === 'idle' ? 2 : 1);
+      if (state === 'idle') assert.ok(!f.calls.sends[1].body.includes(retry.itemIds[0]));
+    });
+  }
+});
+
+test('a mixed retry keeps only delivery notices after its thread ends', async t => {
+  const f = await fixture(t);
+  const gateway = f.gateway({claimTimeoutMs: 1_000});
+  f.target.state = 'idle';
+  const worker = f.append('worker.reported', {report: {delegationId: 'worker'}});
+  const delivery = f.append('delivery.changed', {delivery: {state: 'active', phase: 'checking-ci'}});
+  await gateway.poll();
+  f.advance(1_000);
+  await gateway.poll();
+  const retry = gateway.renudge(f.threadId, {operationKey: 'retry-both', wakeKey: worker});
+  assert.deepEqual(retry.itemIds, [...f.row(worker).itemIds, ...f.row(delivery).itemIds]);
+  f.target.state = 'unavailable';
+  f.append('delivery.changed', {delivery: {state: 'ended', phase: 'failed'}});
+  await gateway.poll();
+  assert.equal(f.row(worker).status, 'settled');
+  assert.equal(f.row(retry.operationKey).terminalUnavailableSince, new Date(f.now()).toISOString());
+  f.advance(15_000);
+  f.target.state = 'idle';
+  await gateway.poll();
+  assert.equal(f.row(retry.operationKey).status, 'delivered');
+  assert.equal(f.calls.sends.length, 2);
+  assert.ok(f.calls.sends[1].body.includes(f.row(delivery).itemIds[0]));
+  assert.ok(!f.calls.sends[1].body.includes(f.row(worker).itemIds[0]));
+});
+
 test('receipt lookup gets its own blocked health window after history lookup', async t => {
   const f = await fixture(t);
   f.target.state = 'idle';

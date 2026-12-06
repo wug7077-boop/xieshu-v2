@@ -187,6 +187,10 @@ export function wakeGateway(store, filename, {
     return initialProbe ??= probeSender().catch(onError);
   }
 
+  function senderProbeDue(time) {
+    return time < lastProbeAt || (senderProbeIntervalMs > 0 && time - lastProbeAt >= senderProbeIntervalMs);
+  }
+
   async function lookup(read) {
     if (inFlight) return read(inFlight.touch);
     const operation = {since: monotonicNow(), expired: false, touch() {
@@ -377,15 +381,24 @@ export function wakeGateway(store, filename, {
     for (const id of investigationRetries.keys()) if (!intents.has(id)) investigationRetries.delete(id);
   }
 
+  function retainTerminalDelivery(row) {
+    // Manual retries can contain both a delivery notice and ordinary task items.
+    const sources = row.sources ? outstandingSources(store, [row]) : [row];
+    const ordinary = sources.filter(source => source.kind !== 'delivery.changed');
+    for (const source of ordinary) save({...source, status: 'settled', reason: 'delivery-ended'});
+    const hasDelivery = sources.length > ordinary.length;
+    if (row.sources && !hasDelivery) save({...row, status: 'settled', reason: 'delivery-ended'});
+    return hasDelivery;
+  }
+
   // Re-read after every await. Multiple service processes can inspect a row, only the
   // transaction which fixed the attempt may issue a native send.
   function activeRows(threadId, terminal) {
     const active = [];
     for (const row of store.pendingWakeOutbox(threadId)) {
       if (!consumed(store, row)) {
-        if (terminal && row.status === 'deferred' && !['delivery.changed', 're-nudge'].includes(row.kind)) {
-          save({...row, status: 'settled', reason: 'delivery-ended'});
-        } else active.push(row);
+        if (terminal && row.status === 'deferred' && !retainTerminalDelivery(row)) continue;
+        active.push(row);
         continue;
       }
       save({...row, status: 'settled', reason: 'consumed'});
@@ -501,7 +514,11 @@ export function wakeGateway(store, filename, {
         const alert = group[0];
         recordWakeOverdue(threadId, {operationKey: alert.operationKey, deliveredAt: alert.deliveredAt,
           itemIds: unique(pendingSources(store, group).flatMap(row => row.itemIds))});
-        for (const row of group) save({...row, overdueKey: alert.operationKey, status: 'claim-overdue', reason: '等待主会话认领超时'});
+        for (const {operationKey} of group) {
+          // Coverage may have attached a reply to this notice in the same scan.
+          const row = store.wakeOutbox(threadId, operationKey);
+          save({...row, overdueKey: alert.operationKey, status: 'claim-overdue', reason: '等待主会话认领超时'});
+        }
       }
       return {rows, terminal};
     });
@@ -519,7 +536,7 @@ export function wakeGateway(store, filename, {
     });
   }
 
-  async function reconcileReceipt(row, retries) {
+  async function reconcileReceipt(row, retries, ensureSender) {
     const {threadId, repository, sessionId, workspaceIdentity, attempt} = row;
     const batchKey = wakeBatchKey(row);
     const prior = retries.get(batchKey);
@@ -536,6 +553,8 @@ export function wakeGateway(store, filename, {
     if (retryWaiting(prior?.wait, monotonicNow())) return false;
     let delivered = false;
     try {
+      // Renew a due sender handle before the history and receipt reads.
+      if (senderProbeDue(monotonicNow())) await ensureSender().catch(onError);
       const target = await lookup(() => transport.locate(repository, sessionId, workspaceIdentity, {history: true}));
       const receipt = await lookup(() => transport.receipt(sessionId, attempt?.mail, attempt, target?.transcript));
       if (receipt?.messageId) {
@@ -562,8 +581,8 @@ export function wakeGateway(store, filename, {
     const identity = wakeWorkspace(store.communicationThread(threadId), rows);
     await ensureSender();
     const senderVerified = health().state !== 'sender-unavailable';
-    const terminalNotice = terminal && rows.some(row => row.kind === 'delivery.changed');
-    const target = senderVerified || terminalNotice
+    // On terminal threads activeRows only keeps delivery notices for sending.
+    const target = senderVerified || terminal
       ? await lookup(() => transport.locate(first.repository, first.sessionId, identity, {history: false})) : null;
     const state = target?.state === 'idle' ? 'ready' : target?.state === 'busy' ? 'session-busy' : 'session-unavailable';
     if (state === 'ready') await refreshMergedDelivery?.(threadId);
@@ -579,7 +598,7 @@ export function wakeGateway(store, filename, {
         const reason = health().state + (target?.reason ? '：' + target.reason : '');
         let blocked = false;
         for (const row of candidates) {
-          if (terminal && row.kind === 'delivery.changed' && target && state === 'session-unavailable') {
+          if (terminal && target && state === 'session-unavailable') {
             const since = unavailableSince(row);
             const terminalUnavailableSince = new Date(since).toISOString();
             if (now() - since >= terminalSessionGraceMs) {
@@ -639,7 +658,7 @@ export function wakeGateway(store, filename, {
     else receiptRetries.delete(threadId);
     let checked = false;
     for (const [row] of batches.values()) {
-      try { checked = await reconcileReceipt(row, retries) || checked; }
+      try { checked = await reconcileReceipt(row, retries, ensureSender) || checked; }
       catch (error) { checked = true; onError(error); }
     }
     if (checked) state = scan(threadId);
@@ -648,8 +667,7 @@ export function wakeGateway(store, filename, {
       deferredRetries.delete(threadId);
       return;
     }
-    const graceDue = state.terminal && rows.some(row => row.kind === 'delivery.changed' &&
-      now() - unavailableSince(row) >= terminalSessionGraceMs);
+    const graceDue = state.terminal && rows.some(row => now() - unavailableSince(row) >= terminalSessionGraceMs);
     if (!graceDue && retryWaiting(deferredRetries.get(threadId), monotonicNow())) return;
     let blocked = true;
     try { blocked = await deliver(threadId, rows, state.terminal, ensureSender); }
@@ -666,9 +684,10 @@ export function wakeGateway(store, filename, {
     let probed = false;
     async function ensureSender() {
       // Reconciliation can uncover a deferred wake or outlast a verified handle.
-      if (!probed || (snapshot.state !== 'sender-unavailable' && health().state === 'sender-unavailable')) {
-        await probeSender();
+      if (!probed || senderProbeDue(monotonicNow()) ||
+          (snapshot.state !== 'sender-unavailable' && health().state === 'sender-unavailable')) {
         probed = true;
+        await probeSender();
       }
     }
     // Publish the first verified sender before any potentially slow inbox or investigation read.
@@ -690,7 +709,7 @@ export function wakeGateway(store, filename, {
     const time = monotonicNow();
     expireHealth(time);
     const idle = !pending.some(row => row.status === 'deferred');
-    if ((idle && snapshot.state !== 'ready') || time < lastProbeAt || time - lastProbeAt >= senderProbeIntervalMs ||
+    if ((idle && snapshot.state !== 'ready') || !senderProbeIntervalMs || senderProbeDue(time) ||
         (snapshot.state !== 'sender-unavailable' && lastVerifiedAt === null)) {
       await ensureSender();
     }
