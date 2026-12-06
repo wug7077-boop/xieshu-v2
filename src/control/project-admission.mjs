@@ -8,6 +8,7 @@ import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
+import { retiredDeliveryRun } from './delivery-engine.mjs';
 import { openProjectStore, projectStorePath, singlePrPathFloor } from './project-store.mjs';
 
 function pinned(project) {
@@ -29,7 +30,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
-  onboardPlan, legacyIntake = false, adoptConcurrentEngine = false,
+  onboardPlan, legacyIntake = false,
   address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
@@ -72,8 +73,16 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     if (!previous) return undefined;
     if (previous.onboardPlan !== current.onboardPlan) throw new Error('原操作属于历史接入版本，请使用新的任务 ID');
     if (previous.type !== operation.type || previous.address !== address) throw new Error('原操作的启动类型或 Temporal 地址不同');
-    if ((previous.engineVersion === 'v2') !== (operation.engineVersion === 'v2') &&
-        !(adoptConcurrentEngine && previous.intakeRequest)) throw new Error('原操作的引擎版本不同');
+    if ((previous.engineVersion === 'v2') !== (operation.engineVersion === 'v2')) {
+      if (intake && operation.type === 'issueTaskIntake') {
+        if (operation.engineVersion === 'v2' &&
+            !previous.intakeRequest?.coordinationOnly && !previous.intakeRequest?.acceptance) {
+          throw retiredDeliveryRun(previous.workflowId, previous.runId);
+        }
+        throw new Error('工单预留的启动模式与本次不同');
+      }
+      throw new Error('原操作的引擎版本不同');
+    }
     if (current.state === 'removed' || current.state === 'removing' || (previous.state === 'done' && operation.type === 'writer')) {
       throw new Error('该项目或写入操作已结束');
     }
@@ -221,13 +230,12 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
   }
 
   async function reserve() {
-    const {registered, prior} = readIssueIntakeRegistration(filename, project.repository, id);
-    let input = await selectBinding?.({registered, prior}) ?? binding;
+    const {registered, prior} = readIssueIntakeRegistration(filename, project.repository, id, binding.workflowId);
+    const input = await selectBinding?.({prior}) ?? binding;
     const v2 = input.engineVersion === 'v2';
     const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
       ...(v2 && {engineVersion: 'v2'})};
     const reservation = registered && await reserveProjectTask(project, operation, {...options, filename,
-      adoptConcurrentEngine: Boolean(selectBinding && !prior && !acceptance && !binding.coordinationOnly),
       intake: (mode, context) => prepare(input, mode, context)});
     if (!reservation) {
       if (acceptance) throw new Error('只读验收需要已接入项目与任务对话');
@@ -237,9 +245,6 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
     const {managed, intakeRequest: request} = reservation;
     if (Boolean(request.coordinationOnly) !== Boolean(binding.coordinationOnly) || request.acceptance !== binding.acceptance) {
       throw new Error('工单预留的启动模式与本次不同');
-    }
-    if (v2 !== (reservation.engineVersion === 'v2')) {
-      input = await selectBinding({registered, prior: reservation});
     }
     if ((request.engineVersion === 'v2') !== (reservation.engineVersion === 'v2') ||
         !Object.keys(input).every(key => key === 'gateManifest'
@@ -256,10 +261,14 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
   return await reserve() ?? {request};
 }
 
-function readIssueIntakeRegistration(filename, repository, id) {
+function readIssueIntakeRegistration(filename, repository, id, workflowId) {
   if (!filename || !existsSync(filename)) return {};
   const store = openProjectStore(filename, {readOnly: true});
-  try { return {registered: Boolean(store.get(repository)), prior: store.operation(repository, id)}; }
+  try {
+    const prior = store.operation(repository, id);
+    const direct = !prior && store.operation(repository, workflowId);
+    return {registered: Boolean(store.get(repository)), prior: prior ?? (direct?.type === 'autoSinglePr' ? direct : undefined)};
+  }
   finally { store.close(); }
 }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -125,71 +126,85 @@ test('registered task installs an independent persistent controller before reach
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
 });
 
-test('managed launcher refuses an unknown engine before materializing a profile and forwards v1', linux, t => {
+test('managed launcher and controller reject retired and unknown engines before starting a service', linux, async t => {
   const f = fixture(t);
   const invalid = f.run({XIESHU_DELIVERY_ENGINE: 'v99'});
-  assert.notEqual(invalid.status, 0);
-  assert.match(invalid.stderr, /不支持的交付引擎版本：v99（仅支持 v1 或 v2）/);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /不支持的交付引擎版本：v99（仅支持 v2）/);
+  const retired = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
+  assert.equal(retired.status, 1);
+  assert.match(retired.stderr, /V1 交付引擎已退场.*deliveryCoreV2/);
+  await assert.rejects(startIssueController({repository, issue: 42, root: f.root, profile: f.profile,
+    registry: f.projectState, env: {...f.env, XIESHU_DELIVERY_ENGINE: 'v1'},
+  }, {run: () => assert.fail('retired engine must not reach systemctl')}), /V1 交付引擎已退场/);
   assert.throws(() => readFileSync(f.materialized), {code: 'ENOENT'});
   assert.deepEqual(f.calls(), []);
-  const rollback = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
-  assert.equal(rollback.status, 0, rollback.stderr);
-  assert.match(readFileSync(f.unit, 'utf8'), /^Environment="XIESHU_DELIVERY_ENGINE=v1"$/m);
+  const v2 = f.run({XIESHU_DELIVERY_ENGINE: 'v2'});
+  assert.equal(v2.status, 0, v2.stderr);
+  assert.doesNotMatch(readFileSync(f.unit, 'utf8'), /XIESHU_DELIVERY_ENGINE/);
 });
 
-test('retrying a failed first launch applies the rollback before a reservation exists', linux, t => {
-  const f = fixture(t);
-  const failed = f.run({XIESHU_DELIVERY_ENGINE: 'v2', TEST_SUPERVISOR_FAIL_START: '1'});
-  assert.notEqual(failed.status, 0);
-  assert.match(failed.stderr, /工单控制服务启动回执待核对/);
-  const original = readFileSync(f.unit, 'utf8');
-  const offset = f.calls().length;
-  const retry = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
-  assert.equal(retry.status, 0, retry.stderr);
-  assert.deepEqual(f.calls().slice(offset).map(args => args[1]), ['show', 'daemon-reload', 'enable', 'show']);
-  const [header, ...lines] = readFileSync(f.unit, 'utf8').split('\n');
-  assert.notEqual(header, original.split('\n')[0]);
-  assert.equal(lines.join('\n'), original.split('\n').slice(1).join('\n')
-    .replace('Environment="XIESHU_DELIVERY_ENGINE=v2"', 'Environment="XIESHU_DELIVERY_ENGINE=v1"'));
-});
-
-test('rollback stops a pending automatic restart before replacing the unit setting', linux, t => {
+test('recovery removes a persisted v1 switch from a controller with no registered Run', linux, t => {
   const f = fixture(t);
   const initial = f.run({TEST_SUPERVISOR_FAIL_START: 'auto-restart'});
   assert.equal(initial.status, 0, initial.stderr);
   assert.equal(JSON.parse(initial.stdout).controller, 'activating');
-  assert.doesNotMatch(readFileSync(f.unit, 'utf8'), /XIESHU_DELIVERY_ENGINE/);
-
+  const original = readFileSync(f.unit, 'utf8');
+  const newline = original.indexOf('\n');
+  const owner = original.slice(0, original.lastIndexOf(' ', newline));
+  const body = original.slice(newline + 1).replace('[Service]\n', '[Service]\nEnvironment="XIESHU_DELIVERY_ENGINE=v1"\n');
+  const digest = createHash('sha256').update(body).digest('hex');
+  writeFileSync(f.unit, owner + ' ' + digest + '\n' + body);
   const offset = f.calls().length;
-  const retry = f.run({XIESHU_DELIVERY_ENGINE: 'v1'});
+  const retry = f.run();
   assert.equal(retry.status, 0, retry.stderr);
   assert.equal(JSON.parse(retry.stdout).controller, 'active');
-  const calls = f.calls().slice(offset);
-  assert.ok(calls[0].includes('--property=LoadState,ActiveState,SubState,FragmentPath'));
-  assert.deepEqual(calls.map(args => args[1]), ['show', 'stop', 'daemon-reload', 'enable', 'show']);
-  assert.match(readFileSync(f.unit, 'utf8'), /^Environment="XIESHU_DELIVERY_ENGINE=v1"$/m);
+  assert.deepEqual(f.calls().slice(offset).map(args => args[1]), ['show', 'stop', 'daemon-reload', 'enable', 'show']);
+  assert.equal(readFileSync(f.unit, 'utf8'), original);
 });
 
-test('a reservation committed while stopping an automatic restart preserves the installed engine', linux, async t => {
+test('managed task reports a retired registration before materializing a profile', linux, t => {
   const f = fixture(t);
-  const initial = f.run({TEST_SUPERVISOR_FAIL_START: 'auto-restart'});
-  assert.equal(initial.status, 0, initial.stderr);
-  const original = readFileSync(f.unit, 'utf8');
-  const receipt = await startIssueController({repository, issue: 42, root: f.root, profile: f.profile,
-    registry: f.projectState, env: {...f.env, XIESHU_DELIVERY_ENGINE: 'v1'},
-  }, {async run(program, args, cwd, {environment}) {
-    const result = execFileSync(program, args, {cwd, env: environment, encoding: 'utf8'});
-    if (args.includes('stop')) {
-      const store = openProjectStore(f.projectState);
-      const id = workflowId + '-intake';
-      try { store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', address, engineVersion: 'v2'}); }
-      finally { store.close(); }
-    }
-    return result;
-  }});
-  assert.ok(f.calls().some(args => args.includes('stop')));
-  assert.equal(receipt.controller, 'active');
-  assert.equal(readFileSync(f.unit, 'utf8'), original);
+  const store = openProjectStore(f.projectState);
+  const id = workflowId + '-intake';
+  try {
+    store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', address, runId: 'original',
+      intakeRequest: {workflowId, issue: 42, stateRoot: path.join(f.root, 'original-state')}});
+  } finally { store.close(); }
+  const retry = f.run();
+  assert.equal(retry.status, 1, retry.stderr);
+  assert.match(retry.stderr, /V1 交付引擎已退场.*original.*新工单/);
+  assert.throws(() => readFileSync(f.materialized), {code: 'ENOENT'});
+  assert.deepEqual(f.calls(), []);
+});
+
+test('foreground CLIs reject retired forms before opening a Temporal connection', () => {
+  const env = {...process.env, TEMPORAL_ADDRESS: ''};
+  delete env.XIESHU_DELIVERY_ENGINE;
+  const run = (script, args, overrides) => spawnSync(process.execPath, [path.join(source, 'bin', script), ...args],
+    {env: {...env, ...overrides}, encoding: 'utf8'});
+  const positional = run('run-task.mjs', ['task-id', 'old-receipt.json']);
+  assert.equal(positional.status, 1);
+  assert.match(positional.stderr, /V1 位置参数开工已退场.*--issue.*--slices.*--publish-slices.*--coordinate/);
+  const flagged = run('run-task.mjs', ['--issue', '42'], {XIESHU_DELIVERY_ENGINE: 'v1'});
+  assert.equal(flagged.status, 1);
+  assert.match(flagged.stderr, /V1 交付引擎已退场.*deliveryCoreV2/);
+  const retiredDeliveryCommands = [
+    ['worker'], ['start'], ['stop-base-sync', 'fixture-run'],
+    ...['reconcile-feedback', 'reconcile-publication', 'reconcile-merge'].map(command => [command, 'fixture-run', 'a'.repeat(40)]),
+    ...['candidate', 'ci'].map(kind => ['event', 'fixture-run', kind, '{}']),
+  ];
+  for (const args of retiredDeliveryCommands) {
+    const retired = run('delivery.mjs', args);
+    assert.equal(retired.status, 1);
+    assert.equal(retired.stdout, '');
+    assert.match(retired.stderr, new RegExp(`V1 交付子命令 ${args[0]} 已退场.*deliveryCoreV2.*get 与 approve`));
+  }
+  for (const args of [['get', 'fixture-run'], ['approve', 'fixture-run', '{}']]) {
+    const active = run('delivery.mjs', args);
+    assert.equal(active.status, 1);
+    assert.match(active.stderr, /Set TEMPORAL_ADDRESS/);
+  }
 });
 
 test('the service retains the original Orca chat identity even in manual continuation mode', linux, t => {
@@ -249,12 +264,12 @@ test('the launcher rereads an uncertain start and stops before starting on an un
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
 });
 
-test('a legacy reservation supplies the original state directory for adoption', linux, t => {
+test('a V2 reservation supplies the original state directory for adoption', linux, t => {
   const f = fixture(t);
   const store = openProjectStore(f.projectState);
   const id = workflowId + '-intake';
   try {
-    store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', address,
+    store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', address, engineVersion: 'v2',
       intakeRequest: {stateRoot: path.join(f.root, 'original-state')}});
   } finally { store.close(); }
   const launched = f.run();
@@ -289,7 +304,7 @@ test('task uses the registered Temporal default, and a reserved task uses its or
   const id = workflowId + '-intake';
   const store = openProjectStore(f.projectState);
   try {
-    store.putOperation(repository, {id, workflowId: id, repository, type: 'issueTaskIntake', address,
+    store.putOperation(repository, {id, workflowId: id, repository, type: 'issueTaskIntake', address, engineVersion: 'v2',
       intakeRequest: {workflowId, issue: 42, stateRoot: receipt.stateRoot}});
   } finally { store.close(); }
   assert.equal(configure('127.0.0.1:2').status, 0);

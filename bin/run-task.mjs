@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
-import { runBoundTask, pilotFile } from '../src/control/run-bound-task.mjs';
-import { runIssueTask } from '../src/control/run-issue-task.mjs';
+import { pilotFile, runIssueTask } from '../src/control/run-issue-task.mjs';
+import { validateDeliveryEngine } from '../src/control/delivery-engine.mjs';
 
 const args = process.argv.slice(2);
+
+if (args[0] && args[0] !== 'writer' && !args[0].startsWith('-')) {
+  throw new Error('V1 位置参数开工已退场，请使用 --issue、--slices、--publish-slices 或 --coordinate');
+}
+if (['--issue', '--coordinate'].includes(args[0])) validateDeliveryEngine(process.env.XIESHU_DELIVERY_ENGINE);
 
 function issueNumber(value) {
   if (!/^[1-9]\d*$/.test(value ?? '') || !Number.isSafeInteger(Number(value))) {
@@ -44,11 +48,5 @@ if (args[0] === 'writer' && ['start','status','release'].includes(args[1])) {
     await runIssueTask(issue, rest[0] ?? pilotFile, acceptance ? { acceptance } : {});
   }
 } else {
-  const [id, receiptPath, profilePath, issueText] = args;
-  if (!/^[a-zA-Z0-9][\w.-]{0,99}$/.test(id ?? '') || !receiptPath || args.length > 4) {
-    throw new Error('用法：npm run task -- <任务 ID> <Orca 回执> [项目清单] [工单号]');
-  }
-  const issue = issueText === undefined ? undefined : issueNumber(issueText);
-  const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
-  await runBoundTask({id, receipt, profilePath, issue});
+  throw new Error('用法：npm run task -- writer|--issue|--slices|--publish-slices|--coordinate');
 }

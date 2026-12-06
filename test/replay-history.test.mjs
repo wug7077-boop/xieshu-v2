@@ -2,16 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import { normalizeContinuationPlan, STARTUP_CONTINUATION_PLAN } from '../src/domain/issue-continuation-plan.mjs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from '@temporalio/worker';
 import proto from '@temporalio/proto';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const fixturePath = path.join(here, 'fixtures/single-pr-78-events.json');
-const workflowPath = path.resolve(here, '../src/engine/workflow.ts');
-const replayWorkflowId = 'replay-workflow-001';
 
 async function replayFixture(file, entry, workflowType, verify) {
   const history = JSON.parse(await readFile(path.join(here, 'fixtures', file), 'utf8'));
@@ -66,119 +61,6 @@ function patchEvent(events, id) {
   assert.ok(event, `fixture must record Temporal patch ${id}`);
   return event;
 }
-
-function continuationUpdates(events) {
-  const requests = new Map(events.flatMap(event => {
-    const request = event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest;
-    return request ? [[event.eventId, request.input]] : [];
-  }));
-  return events.flatMap(event => {
-    const completion = event.workflowExecutionUpdateCompletedEventAttributes;
-    if (!completion) return [];
-    const request = requests.get(completion.acceptedEventId);
-    if (!['claimIssueContinuation', 'finishIssueContinuation'].includes(request?.name)) return [];
-    const command = decodePayload(request.args.payloads[1]);
-    return [{
-      id: typeof command === 'string' ? command : command.id,
-      name: request.name,
-      result: decodePayload(completion.outcome.success.payloads[0]),
-      acceptedEventId: completion.acceptedEventId,
-      event,
-    }];
-  });
-}
-
-test('replays the sanitized completed single-PR history offline', async () => {
-  const history = JSON.parse(await readFile(fixturePath, 'utf8'));
-  assert.equal(history.events.length, 78, 'fixture must retain the full recorded event history');
-  assert.equal(history.events.at(-1).eventType, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED');
-
-  const typedHistory = proto.temporal.api.history.v1.History.fromObject(history);
-  await Worker.runReplayHistory({ workflowsPath: workflowPath }, typedHistory, replayWorkflowId);
-});
-
-// 改动前录制的旧历史：发现候选、审查待定和待批准都由 Workflow 每五秒读一次。
-// 新代码必须按原路径重放，不能因为换成了观察 Activity 而重放失败。
-for (const [name, file, workflowId] of [
-  ['发现候选、审查待定与待批准的空闲轮询', 'idle-poll-before-watch.json', 'record-idle-poll'],
-  ['返修候选的空闲轮询', 'awaiting-repair-poll-before-watch.json', 'record-awaiting-repair'],
-]) {
-  test(`replays the recorded idle polls before observations existed: ${name}`, async () => {
-    const { events } = JSON.parse(await readFile(path.join(here, 'fixtures', file), 'utf8'));
-    const timers = events.filter(event => event.eventType === 'EVENT_TYPE_TIMER_STARTED');
-    assert.ok(timers.length >= 2, 'fixture must contain the five-second idle polls');
-    const history = proto.temporal.api.history.v1.History.fromObject({ events });
-    await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, workflowId);
-  });
-}
-
-test('replays the ambiguous feedback execution that closed before Workflow readback was available', async () => {
-  const file = path.join(here, 'fixtures/feedback-closed-before-reconciliation.json');
-  const { events } = JSON.parse(await readFile(file, 'utf8'));
-  const end = events.at(-1).workflowExecutionCompletedEventAttributes.result.payloads[0];
-  assert.equal(JSON.parse(Buffer.from(end.data, 'base64')).phase, 'reconciliation-required');
-  const history = proto.temporal.api.history.v1.History.fromObject({ events });
-  await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'publish-ambiguous');
-});
-
-test('replays the pre-publish review that watched after candidate-changed', async () => {
-  const file = path.join(here, 'fixtures/pre-publish-review-before-candidate-rediscovery.json');
-  const { events } = JSON.parse(await readFile(file, 'utf8'));
-  const advance = events.find(event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'advanceIssueReview');
-  const completion = events.find(event => event.activityTaskCompletedEventAttributes?.scheduledEventId === advance.eventId);
-  const result = completion.activityTaskCompletedEventAttributes.result.payloads[0];
-  assert.deepEqual(JSON.parse(Buffer.from(result.data, 'base64')), {status: 'candidate-changed'});
-  assert.ok(events.slice(events.indexOf(completion) + 1).some(event =>
-    event.activityTaskScheduledEventAttributes?.activityType?.name === 'watchPrePublishReview'));
-  const history = proto.temporal.api.history.v1.History.fromObject({ events });
-  await Worker.runReplayHistory({ workflowsPath: path.resolve(here, '../src/engine/auto-workflow.ts') }, history, 'review-report-changed');
-});
-
-for (const scenario of ['intake', 'continuation']) {
-  test('replays the pre-gateway issue ' + scenario + ' history', async () => {
-    const file = path.join(here, 'fixtures', 'issue-' + scenario + '-before-wake-gateway.json');
-    const history = proto.temporal.api.history.v1.History.fromObject(JSON.parse(await readFile(file, 'utf8')));
-    const scheduled = history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType?.name ?? []);
-    assert.ok(scheduled.includes(scenario === 'intake' ? 'readAcceptanceBaseline' : 'sendIssueContinuation'));
-    if (scenario === 'continuation') {
-      const attachment = history.events.find(event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'attachIssueConversation');
-      const receipt = history.events.find(event => event.activityTaskCompletedEventAttributes?.scheduledEventId?.toString() === attachment.eventId.toString());
-      const {registration} = JSON.parse(Buffer.from(receipt.activityTaskCompletedEventAttributes.result.payloads[0].data));
-      const plan = normalizeContinuationPlan(STARTUP_CONTINUATION_PLAN, {issue: 7});
-      assert.equal(registration.planDigest, createHash('sha256').update(JSON.stringify(plan)).digest('hex'));
-    }
-    await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/issue-intake.ts')}, history,
-      scenario === 'intake' ? 'baseline-intake-205' : 'baseline-continuation-205-intake');
-  });
-}
-
-test('replays the gate Run rejected under the legacy path list', async () => {
-  await replayFixture('gate-runs/legacy-rejected.json', 'auto-workflow.ts', 'autoSinglePr', events => {
-    assert.ok(activityFailure(events, 'pushInitialCandidate', failure => failure.message.includes('allowlist')));
-    assert.equal(workflowResult(events.at(-1)).phase, 'reconciliation-required');
-  });
-});
-
-test('replays the gate Run rejected under the frozen strict allowlist', async () => {
-  await replayFixture('gate-runs/strict-rejected.json', 'auto-workflow.ts', 'autoSinglePr', events => {
-    assert.ok(activityFailure(events, 'publishCandidate', failure => failure.message.includes('开工时固定的路径白名单')));
-    assert.equal(workflowResult(events.at(-1)).phase, 'reconciliation-required');
-  });
-});
-
-test('replays the gate Run from sensitive-path rejection through resumed CI checking', async () => {
-  await replayFixture('gate-runs/ordinary-checking-ci.json', 'auto-workflow.ts', 'autoSinglePr', events => {
-    assert.deepEqual(activityResults(events, 'inspectCandidate').map(result => result.status), ['failed']);
-    const blocked = activityFailure(events, 'publishCandidate',
-      failure => failure.applicationFailureInfo?.type === 'SensitivePathsBlocked');
-    assert.ok(blocked);
-    const laterActivities = events.slice(events.indexOf(blocked) + 1)
-      .flatMap(event => event.activityTaskScheduledEventAttributes?.activityType.name ?? []);
-    assert.ok(laterActivities.includes('sendFeedback'));
-    assert.equal(laterActivities.at(-1), 'inspectCandidate');
-    assert.equal(events.at(-1).eventType, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED');
-  });
-});
 
 test('replays parallel slice collection through rejected reports and both accepted candidates', async () => {
   await replayFixture('parallel-slice-collection.json', 'parallel-slices.ts', 'parallelSliceCollection', events => {
@@ -237,76 +119,6 @@ test('replays document governance recovery of the worktree and launch receipts',
     assert.equal(result.phase, 'ready');
     assert.ok(result.events.some(event => event.phase === 'recovering-worktree'));
     assert.ok(result.events.some(event => event.phase === 'recovering-claude'));
-  });
-});
-
-test('replays a grouped continuation wake consumed only after both items are claimed', async () => {
-  await replayFixture('issue-continuation-grouped-wake.json', 'issue-intake.ts', 'issueTaskIntake', events => {
-    patchEvent(events, 'unified-continuation-wake-v1');
-    patchEvent(events, 'continuation-wake-consumption-v1');
-    const { continuation } = workflowResult(events.at(-1));
-    assert.equal(continuation.wakes.length, 1);
-    const [wake] = continuation.wakes;
-    assert.equal(wake.status, 'settled');
-    assert.equal(new Set(wake.itemIds).size, 2);
-
-    const updates = continuationUpdates(events);
-    const claims = updates.filter(update => update.result.status === 'claimed');
-    assert.deepEqual(claims.map(update => update.id), wake.itemIds);
-    assert.ok(claims[0].result.claim.at < claims[1].result.claim.at);
-    assert.equal(wake.settledAt, claims[1].result.claim.at);
-    const secondClaim = claims[1];
-    const accepted = events.findIndex(event => event.eventId === secondClaim.acceptedEventId);
-    const reads = events.slice(accepted + 1, events.indexOf(secondClaim.event))
-      .flatMap(event => event.activityTaskScheduledEventAttributes?.activityType.name === 'readIssueContinuation'
-        ? [decodePayload(event.activityTaskScheduledEventAttributes.input.payloads[1])] : []);
-    assert.deepEqual(reads.map(read => [read.id, read.status, read.itemIds]), [[wake.id, 'uncertain', wake.itemIds]]);
-    for (const id of wake.itemIds) {
-      const itemUpdates = updates.filter(update => update.id === id);
-      assert.deepEqual(itemUpdates.map(update => [update.name, update.result.status]), [
-        ['claimIssueContinuation', 'claimed'],
-        ['claimIssueContinuation', 'already-claimed'],
-        ['finishIssueContinuation', 'settled'],
-        ['finishIssueContinuation', 'settled'],
-      ]);
-    }
-  });
-});
-
-test('replays a terminal candidate claimed and finished after delivery exits', async () => {
-  await replayFixture('issue-continuation-terminal-candidate.json', 'issue-intake.ts', 'issueTaskIntake', events => {
-    const child = events.find(event => event.childWorkflowExecutionCompletedEventAttributes);
-    assert.ok(child);
-    const childResult = decodePayload(child.childWorkflowExecutionCompletedEventAttributes.result.payloads[0]);
-    assert.ok(childResult.reportId);
-    const marker = patchEvent(events, 'settle-terminal-candidate-continuation-v1');
-    const itemId = 'delivery:verify-candidate:' + childResult.sha;
-    const updates = continuationUpdates(events).filter(update => update.id === itemId);
-    assert.deepEqual(updates.map(update => [update.name, update.result.status]), [
-      ['claimIssueContinuation', 'claimed'],
-      ['claimIssueContinuation', 'already-claimed'],
-      ['finishIssueContinuation', 'settled'],
-    ]);
-    assert.ok(events.indexOf(child) < events.indexOf(marker));
-    assert.ok(events.indexOf(marker) < events.indexOf(updates[0].event));
-    const result = workflowResult(events.at(-1));
-    assert.equal(result.phase, 'reconciliation-required');
-    assert.equal(result.reportId, childResult.reportId);
-    assert.equal(result.continuation.mode, 'closed');
-    assert.equal(result.continuation.items.find(item => item.id === itemId).result.outcome, 'blocked');
-  });
-});
-
-test('replays terminal autoSinglePr retaining the rejected candidate report', async () => {
-  await replayFixture('auto-single-pr-terminal-candidate.json', 'auto-workflow.ts', 'autoSinglePr', events => {
-    patchEvent(events, 'initial-push-before-create-v1');
-    patchEvent(events, 'retain-terminal-candidate-report-v1');
-    assert.ok(activityFailure(events, 'pushInitialCandidate', failure => failure.message === 'base-diverged'));
-    const candidate = activityResults(events, 'readCandidate').find(result => result?.reportId);
-    assert.ok(candidate);
-    const result = workflowResult(events.at(-1));
-    assert.equal(result.phase, 'reconciliation-required');
-    assert.equal(result.reportId, candidate.reportId);
   });
 });
 

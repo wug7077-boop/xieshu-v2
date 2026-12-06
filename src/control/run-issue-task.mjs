@@ -19,42 +19,45 @@ import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { nativeLaunchRefused } from '../agents/workspace-writer.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
-import { DEFAULT_DELIVERY_ENGINE, validateDeliveryEngine } from './delivery-engine.mjs';
+import { DEFAULT_DELIVERY_ENGINE, assertIssueDeliveryAvailable, retiredDeliveryRun, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
-import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { issueControllerStarter } from './issue-controller.mjs';
-import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { communicationService } from './communication.mjs';
-import { controllerWakeClient, issueCoordinatorSettings } from './controller-wake-client.mjs';
-import { issueDeliveryObservations } from './issue-delivery-observations.mjs';
 import { observeDeliveryTermination, terminalDeliveryPhase } from './delivery-terminal.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
+export const pilotFile = fileURLToPath(new URL('../../profiles/pilot.json', import.meta.url));
+
 function issueWorkflowType(request) {
   if (request.acceptance === 'read-only') return 'readOnlyAcceptance';
   if (request.coordinationOnly === true) return 'issueCoordination';
-  return request.engineVersion === 'v2' ? 'deliveryCoreV2' : 'issueTaskIntake';
+  return 'deliveryCoreV2';
 }
 
-async function findRegistration(client, id) {
-  const handle = client.workflow.getHandle(id);
+const retiredWorkflowTypes = new Set(['issueTaskIntake', 'autoSinglePr', 'singlePrWorkflow']);
+
+async function describeIfPresent(client, id) {
   try {
-    const info = await handle.describe();
-    return client.workflow.getHandle(id, info.runId);
+    return await client.workflow.getHandle(id).describe();
   } catch (error) {
     if (error instanceof WorkflowNotFoundError) return null;
     throw error;
   }
 }
 
+async function findRegistration(client, id) {
+  const info = await describeIfPresent(client, id);
+  return info ? client.workflow.getHandle(id, info.runId) : null;
+}
+
 export async function registerIssueTask(client, binding, project, options = {}) {
   const {engineVersion = process.env.XIESHU_DELIVERY_ENGINE} = options;
-  const requestedEngine = validateDeliveryEngine(engineVersion);
+  validateDeliveryEngine(engineVersion);
   const id = binding.workflowId + '-intake';
   const taskQueue = 'xieshu-v2-' + id;
   let handle = await findRegistration(client, id);
@@ -62,11 +65,21 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   let resumed = true;
   let managed;
   if (!handle) {
+    if (issueWorkflowType(binding) === 'deliveryCoreV2') {
+      // The old direct binding could have reached Temporal without a local reservation.
+      const original = await describeIfPresent(client, binding.workflowId);
+      if (original && retiredWorkflowTypes.has(original.type)) {
+        throw retiredDeliveryRun(binding.workflowId, original.runId);
+      }
+      if (original?.status.name === 'RUNNING') {
+        throw new Error(`工单已有运行中的 Workflow ${binding.workflowId} / ${original.runId}，请沿原 Run 核对`);
+      }
+    }
     const reserved = await reserveIssueIntake(project, binding, {...options, filename,
-      async selectBinding({registered, prior}) {
-        const engine = prior ? prior.engineVersion : requestedEngine ?? (registered ? DEFAULT_DELIVERY_ENGINE : 'v1');
-        if (engine !== 'v2' || binding.coordinationOnly || binding.acceptance) return binding;
-        return {...binding, engineVersion: 'v2',
+      async selectBinding({prior}) {
+        assertIssueDeliveryAvailable(prior);
+        if (binding.coordinationOnly || binding.acceptance) return binding;
+        return {...binding, engineVersion: DEFAULT_DELIVERY_ENGINE,
           gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest};
       },
     });
@@ -76,7 +89,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
     if (binding.acceptance && reserved.request.bindTaskConversation !== true) throw new Error('只读验收需要任务对话接入');
     try {
-      const started = await client.workflow.start(issueWorkflowType(reserved.request), {
+      const started = await client.workflow.start(issueWorkflowType(binding), {
         workflowId: id, taskQueue, args: [reserved.request],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
@@ -91,17 +104,17 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   // Verify the original owner before any Worker polls its queue.
   const history = await handle.fetchHistory();
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
-  const payload = start?.input?.payloads?.[0]?.data;
-  const request = payload && JSON.parse(Buffer.from(payload).toString());
   const workflowType = start?.workflowType?.name;
+  if (retiredWorkflowTypes.has(workflowType)) {
+    throw retiredDeliveryRun(id, start.originalExecutionRunId);
+  }
   if (workflowType === 'parallelSliceCollection') {
     throw new Error('工单已登记为双切片任务，请沿原计划和双切片入口续办');
   }
+  const payload = start?.input?.payloads?.[0]?.data;
+  const request = payload && JSON.parse(Buffer.from(payload).toString());
   const v2 = workflowType === 'deliveryCoreV2';
-  const expectedType = request && issueWorkflowType(request);
-  const legacyNonDelivery = workflowType === 'issueTaskIntake' &&
-    (expectedType === 'readOnlyAcceptance' || expectedType === 'issueCoordination');
-  if (!request || (workflowType !== expectedType && !legacyNonDelivery) || (request.engineVersion === 'v2') !== v2 ||
+  if (!request || workflowType !== issueWorkflowType(binding) || (request.engineVersion === DEFAULT_DELIVERY_ENGINE) !== v2 ||
       start.taskQueue?.name !== taskQueue || request.acceptance !== binding.acceptance ||
       request.coordinationOnly !== binding.coordinationOnly || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
@@ -335,27 +348,6 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       finally { clearInterval(timer); }
     },
     recoverIssueWorkspace: (plan, nativeOperationId) => observe(plan, { recover: true, nativeOperationId }),
-    async delegateIssueWork(binding, {actor, delegation, candidateReview}, plan) {
-      checkRegistration();
-      if (request.acceptance === 'read-only') return {status: 'blocked', reason: '只读验收不受理派工'};
-      heartbeat();
-      const timer = setInterval(heartbeat, 4000);
-      let store;
-      try {
-        store = openProjectStore(await projectStorePath());
-        const registration = {intake: request, binding, runId, enableHooks: plan.enableGitHooks === true,
-          ...issueCoordinatorSettings(binding.workflowId)};
-        if (candidateReview) return await advanceDeliveryCandidateReview(store, registration, candidateReview);
-        return await dispatchIssueDelegation(store, registration, actor, delegation);
-      } catch (error) {
-        if (error.status === undefined) throw error;
-        const {status, ...details} = error;
-        return {...details, status: 'blocked', reason: error.message};
-      } finally {
-        clearInterval(timer);
-        store?.close();
-      }
-    },
   };
 }
 
@@ -409,7 +401,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     ...(coordinationOnly && {coordinationOnly: true}), ...(acceptance && {acceptance})};
   const address = process.env.TEMPORAL_ADDRESS;
   const connection = await Connection.connect({address});
-  let native, syncInterval;
+  let native;
   try {
     const client = new Client({connection});
     const orca = issueContinuationOrca();
@@ -426,29 +418,10 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       return await runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath,
         filename: store, client, address, orca});
     }
-    const gateway = wakeGateway ?? controllerWakeClient(workflowId);
-    const observe = store && !businessType && process.env.XIESHU_MANUAL_CONTINUATION !== '1' && request.bindTaskConversation &&
-      issueDeliveryObservations(store, {workflowId, repository: project.repository, intakeRunId: runId}, gateway);
-    if (observe) {
-      // Retry the same queued observations during idle approval or continuation waits.
-      syncInterval = setInterval(() => observe.flush().catch(error =>
-        console.error('交付唤醒观察待同步：' + error.message)), 3500);
-      syncInterval.unref();
-    }
     const rememberTerminal = async result => {
       if (businessType === acceptanceDefinition.businessType) rememberAcceptanceTerminal(store, request, runId, result);
       await releaseReadonlyIssueWorkspaces(store, request);
       recordDriveTerminal(store, {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
-      if (observe && result?.phase) {
-        observe.record({...result, state: 'ended'});
-        try { await observe.flush(); }
-        catch (error) {
-          // A managed systemd service retries its original completed Run. A foreground
-          // task can finish offline and reconcile the saved observation on next resume.
-          if (continuationStarter !== undefined) throw error;
-          console.error('终态唤醒待同步：' + error.message);
-        }
-      }
     };
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
     const engineStatus = (await handle.describe()).status.name;
@@ -467,30 +440,24 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       return;
     }
     native = await NativeConnection.connect({address});
-    const workflowFile = workflowType === 'issueTaskIntake' ? 'issue-intake.ts' : 'issue-non-delivery.ts';
     const worker = await Worker.create({
       connection: native, taskQueue,
-      workflowsPath: fileURLToPath(new URL('../engine/' + workflowFile, import.meta.url)),
+      workflowsPath: fileURLToPath(new URL('../engine/issue-non-delivery.ts', import.meta.url)),
       activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
-        ...issueContinuationActivities({request, runId, client, filename: store, address, orca, wakeGateway: gateway}) },
+        ...issueContinuationActivities({request, runId, client, filename: store, address, orca, wakeGateway}) },
     });
     const result = await worker.runUntil(async () => {
       const rechecked = new Set();
       let last;
       while ((await handle.describe()).status.name === 'RUNNING') {
-        const {phase, reason, childRunId, receipt} = await handle.query('issueStatus');
-        const summary = JSON.stringify({workflowId, issue, phase, reason, childRunId});
+        const {phase, reason} = await handle.query('issueStatus');
+        const summary = JSON.stringify({workflowId, issue, phase, reason});
         if (last !== summary) console.log(summary);
         last = summary;
         if (resumed && !rechecked.has(phase) &&
             ['awaiting-worktree-reconciliation', 'awaiting-worktree-plan', 'awaiting-task-conversation'].includes(phase)) {
           await handle.signal('recheckIssueWorktree');
           rechecked.add(phase);
-        }
-        if (childRunId) {
-          await runBoundTask({id: workflowId, receipt, profilePath, issue, childRunId, intakeRunId: runId,
-            observeDelivery: observe?.record, automaticReview: request.bindTaskConversation === true});
-          break;
         }
         await delay(1000);
       }
@@ -507,7 +474,6 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     await rememberTerminal(result);
     if (request.acceptance === 'read-only') console.log(JSON.stringify(result));
   } finally {
-    clearInterval(syncInterval);
     if (native) await native.close();
     await connection.close();
   }

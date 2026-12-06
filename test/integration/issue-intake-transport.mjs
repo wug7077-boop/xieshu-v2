@@ -13,18 +13,10 @@ const repoId = '09f494a1-80e8-4fd0-a623-b06e1c5aa836';
 const sessionId = 'fd8653ec-8e39-49bd-94b6-06e13d3b742f';
 const issue = 17;
 const pullFile = path.join(root, 'pull.json');
-const pathTrial = process.env.XIESHU_PATH_POLICY_TRIAL;
-const evidenceTrial = process.env.XIESHU_ISSUE_EVIDENCE_TRIAL;
-const repliesFile = path.join(root, 'evidence-replies.json');
-const evidenceReplies = evidenceTrial && existsSync(repliesFile) ? JSON.parse(readFileSync(repliesFile, 'utf8')) : [];
-const evidenceCiFile = path.join(root, 'evidence-ci.json');
-const evidenceCi = evidenceTrial && existsSync(evidenceCiFile) ? JSON.parse(readFileSync(evidenceCiFile, 'utf8')) : {};
-const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
+const reviewTrial = process.env.XIESHU_ISSUE_REVIEW_TRIAL === '1';
 const intakeExperiment = process.env.XIESHU_ISSUE_INTAKE_EXPERIMENT === '1';
 const reviewerCoordinator = reviewTrial || intakeExperiment ? process.env.ORCA_AGENT_SESSION_ID : sessionId;
-const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
-const workerRole = dualTrial ? 'candidate' : 'review';
-const reported = evidenceReplies.length > 0 || existsSync(path.join(root, 'report-candidate'));
+const reported = existsSync(path.join(root, 'report-candidate'));
 const deliveryPanelClosed = (reviewTrial || acceptanceTrial) && existsSync(path.join(root, 'delivery-panel-closed'));
 const parent = path.join(root, 'base');
 const checkout = path.join(root, 'issue-tree');
@@ -46,8 +38,6 @@ const workers = existsSync(workerFile) ? JSON.parse(readFileSync(workerFile, 'ut
 const worker = workers.find(({tree, assignment}) =>
   option('--worktree') === 'identity:' + tree.identity.key || (assignment && args[1] === 'orca_session_id:' + assignment.sessionId));
 const saveWorkers = () => writeFileSync(workerFile, JSON.stringify(workers));
-const holdReceipt = assignment => dualTrial && assignment?.brief.includes('本轮候选 B。') &&
-  existsSync(path.join(root, 'hold-candidate-b'));
 
 function workerResponse() {
   if (verb === 'worktree' && args[0] === 'create' && option('--parent-worktree')) {
@@ -57,7 +47,7 @@ function workerResponse() {
     if (option('--parent-worktree') !== 'identity:' + original.identity.key || Number(option('--issue')) !== issue ||
         !/^[a-f0-9]{40}$/.test(base) || !branch.startsWith('xieshu/worker/')) throw Error('Unexpected delegated worktree assignment');
     const id = randomUUID();
-    const role = reported ? 'review' : workerRole;
+    const role = 'review';
     const target = path.join(root, role + '-' + id);
     git(parent, 'worktree', 'add', '-b', branch, target, base);
     const tree = {...original, id: repoId + '::' + target, path: target, branch: 'refs/heads/' + branch, head: base,
@@ -117,10 +107,7 @@ function workerResponse() {
         saveWorkers();
         record({action: role + '-start', taskId, dispatchId, sha: tree.head, sessionId: worker.assignment.sessionId,
           ...(role === 'review' && {agent: worker.assignment.agent, model: worker.assignment.model ?? null})});
-        if (holdReceipt(worker.assignment)) {
-          send({ok: false, error: {message: 'Fixture lost the original worker-start receipt'}});
-          process.exitCode = 1;
-        } else orca({receipt: {runId: workerRun, taskId, dispatchId}});
+        orca({receipt: {runId: workerRun, taskId, dispatchId}});
         return true;
       }
     }
@@ -134,7 +121,7 @@ function workerResponse() {
       orca({run: {id: workerRun}});
       return true;
     case 'task-list':
-      orca({runId: workerRun, tasks: workers.flatMap(({assignment}) => assignment && !holdReceipt(assignment)
+      orca({runId: workerRun, tasks: workers.flatMap(({assignment}) => assignment
         ? [{id: assignment.taskId, run_id: workerRun, dispatch_id: assignment.dispatchId, spec: assignment.brief}] : [])});
       return true;
     case 'dispatch-show': {
@@ -178,7 +165,7 @@ async function launchSession(worktree) {
   const launch = { worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { delivery: 'submit', outcome: 'journaled', messageId: 'original-issue-brief' } };
   writeFileSync(snapshot, JSON.stringify({worktree, launch, prompt}));
   record({ action: 'tree-and-session-created', identity: worktree.identity.key, sessionId, head: worktree.head });
-  if (pathTrial || evidenceTrial || acceptanceTrial) return launch;
+  if (acceptanceTrial) return launch;
   // The checkout can advance while the controller is offline.
   writeFileSync(path.join(checkout, 'example.mjs'), 'export const example = 1;\n');
   git(checkout, 'add', 'example.mjs');
@@ -234,7 +221,7 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
     send([existsSync(pullFile) ? [JSON.parse(readFileSync(pullFile))] : []]);
   } else if (endpoint === pulls + '/37') {
     const pull = JSON.parse(readFileSync(pullFile));
-    if (pathTrial || evidenceTrial || intakeExperiment) {
+    if (intakeExperiment) {
       pull.head.sha = git(path.join(root, 'remote.git'), 'rev-parse', 'refs/heads/' + pull.head.ref);
     }
     if (intakeExperiment) record({action: 'read-pr', pr: pull.number, sha: pull.head.sha});
@@ -242,21 +229,15 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
   } else if (endpoint?.startsWith('repos/' + repository + '/actions/workflows/pilot.yml/runs?')) {
     const query = new URLSearchParams(endpoint.split('?')[1]);
     const sha = query.get('head_sha');
-    const review = path.join(root, 'review-rejected');
-    const reject = pathTrial && existsSync(review) && readFileSync(review, 'utf8') === sha;
     const ci = path.join(root, 'review-ci-pass');
-    const pass = evidenceCi[sha]?.conclusion === 'success' || (reviewTrial && existsSync(ci) && readFileSync(ci, 'utf8') === sha);
-    const runId = evidenceCi[sha]?.runId ?? 42;
+    const pass = reviewTrial && existsSync(ci) && readFileSync(ci, 'utf8') === sha;
+    const runId = 42;
     const branch = query.get('branch');
     if (reviewTrial) record({action: 'review-ci', sha, status: pass ? 'completed' : 'pending'});
-    if (evidenceTrial && sha) record({action: 'evidence-ci', sha, runId, conclusion: evidenceCi[sha]?.conclusion ?? null});
-    send({ workflow_runs: reject || pass || evidenceCi[sha] ? [{id: runId, workflow_id: 42, name: 'Fixture required CI', run_attempt: 1,
+    send({ workflow_runs: pass ? [{id: runId, workflow_id: 42, name: 'Fixture required CI', run_attempt: 1,
       head_sha: sha, head_repository: {full_name: repository}, head_branch: branch, event: 'pull_request',
       pull_requests: [{number: 37, base: {ref: 'main'}, head: {ref: branch, sha}}], html_url: 'https://github.com/' + repository + '/actions/runs/' + runId,
-      status: 'completed', conclusion: pass ? 'success' : 'failure'}] : [] });
-  } else if (evidenceTrial && endpoint === rootEndpoint + '/actions/runs/43/attempts/1/jobs') {
-    const [sha, check] = Object.entries(evidenceCi).find(([, value]) => value.runId === 43);
-    send({jobs: [{name: 'candidate-test', head_sha: sha, conclusion: check.conclusion}]});
+      status: 'completed', conclusion: 'success'}] : [] });
   } else if (reviewTrial && endpoint === rootEndpoint + '/actions/runs/42/attempts/1/jobs') {
     send({jobs: [{name: 'candidate-test', head_sha: readFileSync(path.join(root, 'review-ci-pass'), 'utf8'), conclusion: 'success'}]});
   } else if (reviewTrial && endpoint === rootEndpoint + '/actions/runs/42/artifacts') {
@@ -334,35 +315,14 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
 } else if (verb === 'agent' && args[0] === 'read') {
   const { prompt } = load();
   if (deliveryPanelClosed) record({action: 'closed-delivery-panel', command: 'read'});
-  record({ action: 'read-session', sessionId, ...(evidenceTrial && {lastReply: evidenceReplies.at(-1)?.messageId}) });
+  record({ action: 'read-session', sessionId });
   const entries = [{ kind: 'message', role: 'user', messageId: 'original-issue-brief', text: prompt }];
-  if (evidenceTrial) {
-    const messages = readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-    if (evidenceReplies.length) entries.push(evidenceReplies[0]);
-    entries.push(...messages.filter(row => row.action === 'feedback')
-      .map(({id, body}) => ({kind: 'message', role: 'user', messageId: id, text: body})));
-    entries.push(...evidenceReplies.slice(1));
-  } else if (reported) {
-    const sha = pathTrial ? readFileSync(path.join(root, 'report-candidate'), 'utf8') : git(checkout, 'rev-parse', 'HEAD');
-    entries.push({ kind: 'message', role: 'assistant', messageId: pathTrial || reviewTrial ? 'candidate-' + sha : 'candidate',
+  if (reported) {
+    const sha = git(checkout, 'rev-parse', 'HEAD');
+    entries.push({ kind: 'message', role: 'assistant', messageId: reviewTrial ? 'candidate-' + sha : 'candidate',
       text: 'XIESHU_CANDIDATE ' + process.env.PILOT_WORKFLOW_ID + ' ' + sha });
   }
-  if (pathTrial) {
-    const messages = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-      .filter(row => row.action === 'feedback');
-    entries.push(...messages.map(message => ({kind: 'message', role: 'user', messageId: message.id, text: message.body})));
-  }
   orca({ orcaSessionId: sessionId, kind: 'chat', source: 'chat', agent: 'claude', state: location.state, entries });
-} else if ((pathTrial || evidenceTrial) && verb === 'orchestration' && args[0] === 'send') {
-  if (option('--to') !== 'orca_session_id:' + sessionId) throw Error('Feedback targets another session');
-  const body = option('--body');
-  const id = 'msg_fixture_' + /^sha: ([a-f0-9]{40})$/m.exec(body)[1];
-  record({action: 'feedback', id, sessionId, body});
-  if (body.includes('pathGate: ') && !body.includes('\npr: ')) {
-    process.stderr.write('fixture lost the native reply after delivery');
-    process.exit(1);
-  }
-  orca({message: {id}});
 } else {
   throw Error('Unexpected transport command ' + verb + ' ' + args[0]);
 }

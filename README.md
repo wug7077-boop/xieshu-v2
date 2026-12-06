@@ -12,7 +12,7 @@
 | 产品迭代 | 用同一组场景运行两个已提交的产品版本，模式层、领域层或引擎层的哪一步最先不同？人和 agent 能否从同一记录核对输入、判断、输出与事件号？ |
 | 工作台 | 「固定试验」用于运行固定场景和比较版本。「真实交付」用于观察在途任务的等待状态，回看会话、候选、批准与合并证据。「工作树」用于回读 Orca 工作树的归属、绑定与命名待补状态。真实交付由操作员通过交付 CLI 执行。 |
 
-本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 保留业务规则、反例和既有任务。S12 已覆盖本机同一工作树的写入排他。父任务派发多个切片和 lead 更换按后续阶段分别验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/reference/architecture.md)
+本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 的业务规则、反例和试验归档供历史回读。S12 已覆盖本机同一工作树的写入排他。父任务派发多个切片和 lead 更换按后续阶段分别验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。[三层职责与旧仓规则](docs/reference/architecture.md)
 
 ## 方案与进度
 
@@ -65,7 +65,7 @@ Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服
 
 Orca 1.4.290 起，后台派工和派审默认使用 4330 的专属 Orca 发件终端。可在首次启动控制服务前设置 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定在线终端。 [后台派工的 Orca 协调终端](docs/how-to/operator-communication.md#后台派工的-orca-协调终端)
 
-从阶段 5.3 起，已接入项目的新普通单 PR 工单默认启动 `deliveryCoreV2`。首次开工可用 `XIESHU_DELIVERY_ENGINE=v1 xieshu task 17` 立即回退到 `issueTaskIntake` → `autoSinglePr`，前台入口也接受同一变量。已有本地预留或 Temporal 登记的工单始终沿原版本续办。未接入项目仍可用试点清单以前台方式启动 v1，显式指定 `v2` 需要已接入项目和本地登记库。[默认引擎与回退](docs/reference/architecture.md#53-受管工单默认交付引擎)
+普通单 PR 工单要求项目已接入本地登记库，由 `deliveryCoreV2` 办理。已登记的 V2 工单沿原 Run 恢复。旧交付引擎已退场，原登记和试验归档供回读。后续交付由操作员另开工单。 [交付引擎退场决定](docs/adr/0002-retire-v1-delivery-engine.md)
 
 v2 开工回执的 `registration` 是 `npm run delivery -- get` 和 `npm run delivery -- approve` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
 
@@ -86,7 +86,7 @@ npm run project -- issue-readback owner/repo 18
 
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](docs/agents/issue-tracker.md#修订定稿与首次开工核对)
 
-在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「真实交付」在工单登记后即可列出任务。绑定前可查看登记 Run 的阶段和事件，绑定后默认打开交付子 Run，显示原树分支、指纹及已发布的 PR。一个单 PR 实例占一行，切换 Run 可分别核对两段历史。交付 ID 可用于下文的批准和核对命令。
+在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「任务对话」从登记库投影绑定与交付跃迁。开工回执中的 `registration` 用于下文的状态和批准命令。
 
 ### 只读验收
 
@@ -112,76 +112,15 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 交接时先在 Orca 关闭原会话，再用原操作 ID 执行 `release`。仅当原会话已脱离、工作树上也没有其他会话时，才释放已确认的写入权。完成一次回答（`done`）后仍挂在树上的会话会继续占用。下一位执行者使用自己的操作 ID 再次请求；已释放的旧操作只能回读自己的终态。账本保存在原仓库的 Git 共享管理目录，切换终端或任务状态目录后仍可核对。
 
-### 从已有 Orca 回执开工
+### 查看与批准单 PR 交付
 
-在 Orca 创建独立工作树并启动结构化会话，保存原生启动回执。对已登记写入权的树，CLI 接回交付和适配器投递返修前均核对当前持有者；旧会话的回执在释放或交接后失效。派发简报中提供唯一任务 ID，约定执行者每轮完成本地提交后，在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。推送和创建 PR 由平台办理。
+交付管理命令保留 `get` 与 `approve`。原 V1 手动信号 `event candidate|ci` 和 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 已退场。V2 自动发现候选、观察 CI 并沿原操作键对账。[退场决定](docs/adr/0002-retire-v1-delivery-engine.md)
 
-在持有 Orca 工作树的主机上，进入操作员维护的可信控制树根目录，从这里运行启动器并读取 `profiles/` 下的清单。参数顺序为 `npm run task -- <任务 ID> <Orca 创建回执> [项目清单路径] [工单号]`。省略清单路径时默认使用试点清单。状态和人工决定目录默认为当前目录下的 `.xieshu/tasks`，必须位于候选工作树之外。下面的命令共用这组环境变量，运行时将回执路径替换为对应任务的实际路径。
+用 `npm run delivery -- get <任务 ID>-intake` 查看原 Run。首次推送、创建 PR、返修反馈、重测和合并均先保存门禁意图。外部回执不明时，原 Run 沿原门禁操作键核对并继续等待。用状态的 `stage`、`gateId`、`verdict`、`reason` 和 `target` 定位实际等待原因和受影响的仓库、PR、分支及候选。
 
-```sh
-export TEMPORAL_ADDRESS=127.0.0.1:7233
-export XIESHU_STATE_DIR="$HOME/.local/state/xieshu/tasks"
+收到对仓库、PR、完整 SHA 的明确决定后，由操作员运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`，沿用开工回执中的 `TEMPORAL_ADDRESS`。收到 `accepted` 后，原 Run 继续重测、复核及合并。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
 
-# 试点仓库
-npm run task -- pilot-demo /path/to/pilot-receipt.json profiles/pilot.json
-
-# 本产品工单 #2，Orca 工作树从 feat/orca-feedback 创建
-npm run task -- v2-product-issue-2 /path/to/product-receipt.json profiles/product.json 2
-```
-
-| 清单 | 仓库与基线 | GitHub Actions workflow 文件 | 必需 job 的显示名称 |
-| --- | --- | --- | --- |
-| `pilot.json` | `wug7077-boop/xieshu-v2-pilot` · `main` | `pilot.yml` | `candidate-test` |
-| `product.json` | `wug7077-boop/xieshu-v2` · `feat/orca-feedback` | `check.yml` | `delivery-checks` |
-
-允许路径按仓库根目录下的完整相对路径逐项匹配。GitHub 的受信任 workflow 文件受保护。
-
-- 试点允许 `sum.mjs`、`test/sum.test.mjs`、`test/sum-all.test.mjs`、`test/sumAll.test.mjs`。
-- 本产品工单允许 `README.md`、`bin/run-task.mjs`、`profiles/pilot.json`、`profiles/product.json`、`src/domain/project.mjs`、`src/github/activities.mjs`、`test/product-profile.test.mjs`、`test/project.test.mjs`。
-
-每个任务使用独立队列。重启时沿用同一任务 ID、Orca 创建回执、工单号（如有）和状态目录。启动器会核对项目清单摘要，只有与首次启动时相同才能恢复。工作区实际 HEAD、分支、会话和完成回报一致时才发布。首轮检查通过即等待人工批准，失败则将检查链接投递回原会话，默认允许一次修复。若外部写入结果不明，查看原生回执并核对原动作。
-
-首次发布分两步。Temporal 先调度 Git 推送，取得推送回执或确认远端分支后，再调度建 PR。若首次推送未取得回执，原 Run 进入 `awaiting-initial-push-reconciliation`。用下方命令核对原候选。任务状态的 `initialPush.prCreation` 为 `not-started` 时，建 PR 活动尚未调度。远端分支缺失或暂时不可读时继续等待，可再次执行核对。远端已有其他完整 SHA 时转人工。读到原候选后，Workflow 重新核对工作树、变更范围、同源 PR 和远端分支，再复用匹配的 PR 或发出一次创建请求。
-
-首次创建 PR 的 POST 回执丢失、任务未取得可信 PR 编号时，原 Run 进入 `awaiting-initial-publication-reconciliation`，`get` 的 `initialPublication` 保存仓库、源分支、目标分支和候选 SHA。保持或重启原任务的 Worker，然后用首次发布的候选核对。
-
-```sh
-npm run delivery -- reconcile-publication <任务ID> <首次发布候选完整SHA>
-```
-
-核对只读取 GitHub 和远端 Git 分支。暂时查不到 PR 或缺少绑定证据时，结果为 `pending`，原 Run 继续等待。只有发现唯一开放的 PR、按编号读取详情，并确认仓库、两端分支、Workflow 标记、PR head 和远端分支均匹配原任务与完整候选 SHA，才绑定其编号并继续检查 CI。多个结果、已关闭或明确的绑定冲突会转人工处置。重复核对只读取同一次发布。
-
-若 GitHub 的创建请求返回可信编号，Temporal 先把编号记入建 PR 活动的完成事件，再按编号读取详情。任务状态的 `initialPublication.createdPr` 保存这个编号。详情暂不可读或绑定字段不完整时，原 Run 进入同一等待阶段。重启 Worker 后，用上面的 `reconcile-publication` 命令和原候选 SHA 继续核对该编号。只有开放状态、仓库、源与目标分支、Workflow 标记、PR head 和远端分支都核对一致，才进入 CI。明确冲突会保留观测并转人工。
-
-返修沿用首次发布的 PR。发布 Activity 核对原 PR、失败 SHA、修复 SHA 和远端分支，分支已是修复 SHA 时跳过推送。推送后最多回读原 PR 五次。五次都读到失败 SHA，或这次返修写入的回执不明时，原 Run 进入 `awaiting-publication-reconciliation`。操作员可从任务状态的 `publication` 字段看到本次绑定的 PR 与两个 SHA，并在同一 Worker 或重启后的 Worker 上执行只读核对。
-
-```sh
-npm run delivery -- reconcile-publication <任务ID> <修复候选完整SHA>
-```
-
-`pending` 表示证据仍不完整，原 Run 继续等待，可以再次核对。只有原 PR 和远端分支都能确认修复 SHA，且候选仍符合项目约束时，才返回 `confirmed`，继续检查 CI 并等待对这个新 SHA 的批准。若核对发现 PR 已关闭、分支消失、第三个 SHA 或绑定冲突，流程以 `reconciliation-required` 转人工处置。若目标分支已经前进，确认前会重新核对当前基线和允许的变更范围。本地缺少基线对象时可按完整 SHA 读取对象，工作树及分支引用保持原位。可从核对结果和对应的 Activity 事件查看观测值。
-
-`npm run delivery -- get <Workflow ID>` 读取状态。受管工单可从目标仓运行 `xieshu approval-path <工单号>`，回读原登记在控制端使用的批准文件绝对路径。独立交付使用 `$XIESHU_STATE_DIR/<任务 ID>/approval.json`。收到对仓库、PR、完整 SHA 的明确决定后，在对应文件保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <Workflow ID> '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`。两个命令使用开工回执中同一 `TEMPORAL_ADDRESS`。对 `deliveryCoreV2`，两条命令的 `<Workflow ID>` 都填 `<任务 ID>-intake`，`approval.json` 的 `workflowId` 填 `<任务 ID>`。
-
-旧 Run 的批准后最终 CI 复核若读到同一 PR、同一 SHA 的检查仍是 `pending`，原 Run 保持 `rechecking-for-merge`。用 `get` 查看 `approvedCheck` 中的决定 ID、绑定的 PR 和 SHA、读到的 head 与检查链接。Worker 重启后沿用已接受的决定；CI 转绿后重新执行写入前检查。CI 明确失败或 head 改变，原批准停止在 `reconciliation-required`。新候选须重新核对并取得对应批准。
-
-当 `get` 显示 `awaiting-merge-reconciliation`，合并写入的结果尚待核实。已接受的批准请求继续等待。操作员可在另一终端查看 `state.merge` 中的仓库、目标分支、PR、完整候选 SHA 和决定 ID，再从当前 Worker 或重启后的 Worker 核对原 Run。
-
-```sh
-npm run delivery -- reconcile-merge <任务ID> <获批候选完整SHA>
-```
-
-核对命令只读 GitHub。原 PR 仍开放或读回证据暂缺时返回 `pending`，可再次核对；若目标绑定或候选已改变、PR 已关闭且确认未合入，返回 `conflict` 并转人工处置。只有 GitHub 确认绑定的 PR 已将获批候选合入目标分支并返回完整合并 SHA，原批准请求才成功返回该 SHA，原 Run 进入 `merged`。合并门禁拒绝的任务仍需人工处理。
-
-当 `get` 显示 `awaiting-feedback-reconciliation`，反馈已经尝试发送，原 Workflow 正在等待回执核对。保持或重启同一个任务的 Worker，使用查询结果中的失败候选完整 SHA 执行：
-
-```sh
-npm run delivery -- reconcile-feedback <任务ID> <失败候选完整SHA>
-```
-
-此命令只回读已绑定会话和原发送操作。`pending` 表示暂时没有可核实的消息回执，原任务继续等待，可在有新证据时再次核对。`confirmed` 返回原消息 ID，任务恢复等待同会话的返修候选。新候选仍需通过 CI，并取得对该 PR 和新 SHA 的批准。旧版本已经以 `reconciliation-required` 结束的执行仍可用 `get` 回看历史。
-
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。回归启动带临时数据库的 Temporal，实际执行 Orca 候选读取与反馈发送适配器、GitHub 发布与合并适配器及候选门禁。这十个单 PR 回归使用本地数据模拟外部读写。同一入口随后运行工单续办集成试验 `test/integration/issue-continuation.mjs`：工单定稿回执经原会话确认前，工作台留言和答复返回 409；确认后入口切到工作台，续办待办与唤醒沿原登记 Run 办理。版本对照还运行 S11 工单入口的进程级试验，场景与取证范围见下文。真实试点分别见[首次通过](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/2)和[反馈修复](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/3)。
+在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。全量入口执行四套回归：独立只读验收、父单协调与唤醒网关、V2 交付核（含恢复场景）、工单及切片发布入口。测试启动隔离 Temporal，使用临时 SQLite、Git 工作树和 Orca、GitHub 响应夹具。正式迭代试验另按 16 个固定场景对照基线与候选。 [迭代试验](#每次迭代的流程试验)
 
 工单入口回归在回环端口 4328 和 4330 均无监听时验证受管工单默认开工、发布和原 Run 续办。若本机正在运行这两个服务，可在私有回环网络运行集成回归。
 

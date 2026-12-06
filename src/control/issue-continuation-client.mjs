@@ -22,6 +22,9 @@ async function onIntake(reservation, binding, action, body, actor) {
         const result = await handle.result({ followRuns: false });
         return result?.continuation ?? { mode: 'closed', reason: '原工单登记已结束' };
       }
+      if (info.type === 'issueTaskIntake' && action !== 'read') {
+        throw communicationError(409, 'continuation-closed', 'V1 交付引擎已退场，请回读原登记 Run');
+      }
       const { phase } = await handle.query('issueStatus');
       if (!['coordinating', 'delivering'].includes(phase)) {
         if (action === 'read') return { mode: 'unregistered', reason: '等待原登记或工作树就绪' };

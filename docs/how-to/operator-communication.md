@@ -260,47 +260,12 @@ C ask "$REPO" --issue "$ISSUE" --decision-key docs:retry-example --kind choice \
 
 ## 普通工单委托
 
-受管普通工单使用 v1 并完成工作树绑定后，原主会话可经同一控制端派发并回读委托。新工单若需要 `delegate` 或双候选，在首次开工时设置 `XIESHU_DELIVERY_ENGINE=v1`。委托沿用开工时固定的项目、工单与路径授权，重试保留原 `key` 和目标。下面的命令将回归测试委托给独立工作树中的 Orca Worker。
+V1 手动 `delegate`、`withdraw-delegation` 和双候选轮次的开工入口均已退场。原主会话可用 `delegations` 回读委托和历史轮次，按操作 ID 与报告序号读取 `worker-reports`。普通单 PR 工单的独立审查由 V2 候选门禁派发。 [V1 退场决定](../adr/0002-retire-v1-delivery-engine.md) · [候选独立审查](#候选独立审查)
 
 ```sh
-C delegate "$REPO" --issue "$ISSUE" <<'JSON'
-{"key":"verify-regression","kind":"test","objective":"验证本单的回归场景","paths":["src/main.mjs"]}
-JSON
 C delegations "$REPO" --issue "$ISSUE"
+C worker-reports "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 ```
-
-调查用 `investigate`，测试用 `test`。指定的 SHA 须可从原工单工作树或本单已确认承办的候选分支验证。严格白名单内可以进一步指定 `paths`。回读包含原 Run、主会话、受托范围、操作 ID、独立工作树与承办会话。收到 `pending-reconciliation` 时用原键和同一份委托重试，控制端沿该操作核对建树或首发回执。受托审查见[候选独立审查](#候选独立审查)。
-
-制作独立候选时用 `kind: "candidate"` 并给定稳定的 `round`。尚无数量决定时，系统以原主会话身份在当前入口产生一个待答选择，默认项为「单候选（默认）」。主会话直聊时，主 Agent 把返回的选项呈现给用户。答复后用同一请求继续。已有明确用户消息时，带上原事件的 `decision: {count, sequence}` 并可附 `quote` 指出原消息中肯定选定的数量短语。控制端从用户自己写的分句识别本轮决定，略过 Markdown 引用和无关分句。遇到否定、列举或复杂条件而无法确定时，继续用结构化选项。每轮支持 1 或 2。
-
-单候选沿 A 的委托办理。改选须引用新的明确用户事件，或用返回的 `nextChoiceKey` 发起新的选择问题并沿答复续办。
-
-### 双候选轮次
-
-维护者按仓库启用流程插件，默认停用。
-
-```sh
-npm run project -- flow-plugins enable dual-candidate --repository "$REPO"
-```
-
-选双后用原 `delegate` 请求继续。若返回 `extension-unavailable`，主 Agent 向用户说明当前阻塞，启用后沿原决定重试。用户明确改选单候选时，引用新决定办理。已有 A 的轮次改选双候选时，沿用 A 的操作键、工作树和回执，只补 B。两份候选采用同一工作树基准、目标和固定任务卡的验收条件。缺少任务卡验收条件或沿用早期版本发出的 A 时，共同验收目标取原委托的 `objective`。
-
-已开始的轮次用原请求重试，停用开关只影响尚未开始的双候选轮次。派工返回 `status: "dual-candidate"` 和按 A、B 排序的 `dualCandidate.candidates`。已确认的派工沿原委托回读，`pending-reconciliation` 沿原操作核对，`not-dispatched` 表示计划已保存、对应委托尚未开始。原执行端恢复后可用同一请求接续。
-
-```sh
-C collect-reports "$REPO" --issue "$ISSUE"
-C delegations "$REPO" --issue "$ISSUE"
-```
-
-在 `rounds[].dualCandidate` 回读共同基线、验收条件和每份候选的承办、状态、SHA 或产物、报告事件和未完成项。原报告正文可用 `worker-reports` 按操作 ID 和报告序号核对。主 Agent 确认 A 或 B 时提交交卷证据对应的完整 SHA。整合时先在原工作树提交 C，再提交来源 `C`，控制端保存 A、B 各自的原委托与证据引用。换版使用新选择键。
-
-```sh
-C delegate "$REPO" --issue "$ISSUE" <<'JSON'
-{"kind":"candidate-selection","key":"select-c","round":"r1","sha":"<C 的完整 SHA>","source":"C"}
-JSON
-```
-
-`candidate-selected` 的 `selected` 是原工单登记 Run 的选择回执。回读对应轮次也返回该回执。原主会话把所选提交纳入原工作树，沿既有候选标记回报。协枢按实际交卷的完整 SHA [自动派审](#候选独立审查)，发布和批准继续匹配该 SHA。
 
 ### 后台派工的 Orca 协调终端
 
@@ -308,26 +273,7 @@ JSON
 
 没有待投递唤醒且发件状态为 `ready` 时，4330 每隔至少 15 秒重新核对专属终端。接口沿用最近一次确认的状态，最多保留 25 秒。单个线程的邮箱读取或一次目标会话查询挂起满 8 秒时，接口撤回句柄，直到完成新的核对。逐线程收件有进展时，8 秒从下一次邮箱读取重新计时。
 
-受管控制服务即使启用 `XIESHU_MANUAL_CONTINUATION=1`，也会配置用于协调终端发现的事项凭据。若 v2 派审显示 `read-unavailable`，或 v1 派审及手动委托显示 `pending-reconciliation` 并提示协调终端不可用，先通过 `xieshu doctor` 核对 4330 的发件状态或检查显式指定的终端。终端恢复后，v2 沿原门禁继续，手动委托沿原 `key` 重试。派工仍处于预留时，可在替代终端上固定新 Run。派工回执不明时沿原 Run 核对。
-
-### 派工查重的上游核对
-
-AO 固定版本 `224d5f4d9ed2765825e65bb32df7b01fdf384a5d` 要求派工前查看当前承办情况。协枢将这条检查落实在本单登记中，在 Orca 写入前固定委托范围和操作 ID。并发派工、原建树回执丢失和 Worker 启动回执丢失的回归用例均只有一次 Orca 派发。同一 Issue 的主会话继续自行派工。AO 的项目协调者统一增派、项目级盘点与 AO 宿主命令依赖其项目边界，本单的跨 Issue 调配留待 [#106](https://github.com/wug7077-boop/xieshu-v2/issues/106)。[AO 协调者派工规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L247-L275) · [AO Worker 增援规则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/session_manager/prompt.go#L342-L350)
-
-回归用例运行实际 SQLite、HTTP 与 Git，并模拟 Orca 的外部响应。工单登记集成试验还经过本地 Temporal 验证原 Run 收到派工请求、当前入口保存用户答复，以及双候选扩展缺席时的零委托。证据写入试验目录下的 `issue-delegation.json`。 [单笔委托验收](../../test/issue-delegation.test.mjs) · [工单登记试验](../../test/integration/issue-intake.mjs)
-
-```sh
-node --test test/issue-delegation.test.mjs
-XIESHU_ISSUE_DELEGATION_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
-  node test/integration/issue-intake.mjs /path/to/new-evidence-dir
-```
-
-双候选的隔离试验使用相同的 `delegateIssueWork` Activity、CLI 开关、HTTP 收件、SQLite 登记、Git 工作树和本地 Temporal。Orca 派发、Worker 报告、原主会话候选回报和 GitHub 响应使用替身。试验记录两轮的操作与证据，覆盖 B 回执丢失后的停用、控制端重启和重试，以及所选 C 经原交付进入检查阶段。原登记事件号、候选结果与来源在 `dual-candidate.json`，最终交付 SHA 与状态在同一目录的 `report.json`。
-
-```sh
-XIESHU_DUAL_CANDIDATE_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
-  node test/integration/issue-intake.mjs /path/to/new-evidence-dir
-```
+受管控制服务使用事项凭据发现协调终端。若自动派审显示 `read-unavailable` 并提示协调终端不可用，可通过 `xieshu doctor` 核对 4330 的发件状态或检查显式指定的终端。终端恢复后，原交付 Run 沿同一门禁意图继续核对派发回执。
 
 ## Worker 报告与主 Agent 核收
 
@@ -394,40 +340,13 @@ JSON
 npm run project -- flow-plugins configure issue-review --repository owner/repo --agent claude --model sonnet
 ```
 
-v1 的原主 Agent 也可用 `kind: "review"`、完整 `sha` 和验收目标提前申请完整审查。当前完整审查的 Agent、模型、思维强度、SHA、差异基准和授权范围都匹配时，自动派审沿用该委托。双候选比较时可用 `review.source` 记录选定 A、B 或整合 C 的依据。定向核对用 `review: {"mode":"focused"}`，结论供候选取舍参考。
-
-```sh
-C delegate "$REPO" --issue "$ISSUE" < review.json
-C collect-reports "$REPO" --issue "$ISSUE"
-C delegations "$REPO" --issue "$ISSUE"
-C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
-```
-
-```json
-{
-  "key": "review-v1",
-  "kind": "review",
-  "sha": "<拟交付版本的 40 位 SHA>",
-  "objective": "逐项核对 AC1、AC2 和主 Agent 的验收证据",
-  "review": {"required": true, "source": "比较逐项证据后选定 A"}
-}
-```
-
-手动委托省略选项时发起完整审查，也可用 `review.required: true` 记录明确约定的必审要求。暂停派审时手动入口返回 `review-disabled`，重启后沿原 `key` 继续。手动改选 SHA 时使用新 `key`，旧结论留在原委托，旧键重投返回 `review-superseded`。
-
 Reviewer 在独立工作树固定 SHA，按委托简报读出从任务基准到候选的 Git 差异以及该版的调用者、保护条件和测试。缺陷定位在改动行，说明触发条件、实际影响、复现或调用链及反证核对结果。改动涉及对外用法、模块职责、插件边界或架构约束时，同时核对 `README.md`、`docs/how-to/`、`docs/reference/` 等活文档是否同步；`.scratch/` 与 `docs/history/` 是历史过程快照，不要求修改。可被保护排除的怀疑写进 `dismissed`，无发现时提交空 `findings` 和逐项 `checks`。这沿用 AO 固定版本的缺陷核对准则，协枢使用 Orca 原派发邮箱收回结论。 [AO Reviewer 准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104)
 
 Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succeeded --subject '协枢 Reviewer 结论' --body-file -`，正文格式见委托简报。控制端自动核收交付候选的结论。原主 Agent 可经 `delegations` 在对应委托的 `reviewReceipt` 读取 Reviewer 会话、原派发、所审 SHA、证据和发现。审查正文仅原主会话可回读。交付工作流收到同 SHA 的有效结论后继续发布，随后办理 CI 和维护者批准。
 
 结论的每个文本字段都有上限：criterion 300 字符，result、evidence、path、trigger、impact、counterevidence、suspicion 各 1000 字符，checks 为 1 至 30 项，findings 和 dismissed 各 30 项以内。委托简报写明全部上限和压缩提示；超限时控制端返回 `invalid-review-text`，带字段名、上限与当前长度，批量收件的 `rejected` 也带同样信息。原派发已结束、`worker_done` 被上游拒发时，Reviewer 可用同一委托的 `status` 邮件（主题仍为「协枢 Reviewer 结论」）补交修正后的完整结论；控制端仍核对原 Run、Task、Dispatch 和会话，结论记在原委托上，不新建委托记录。
 
-审查无法完成时，原主会话可撤回该审查委托：
-
-```sh
-C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
-```
-
-撤回把未完成的委托置为 `withdrawn` 并拒收该委托晚到的结论。交卷的 SHA 仍有效且派审已开启时，工作流自动发出新委托。如果原派发无法完成，先修正模型等配置，再撤回原委托。普通在途委托的重试继续核对原派发回执。
+审查受阻时，在工作台查看原 Run 的门禁原因与原派审回执。项目暂停或仓级 `issue-review` 停用时，恢复接单或派审，原 Run 继续核对同一候选。若原因是终端不可用，恢复协调终端后沿原派审意图接续。模型等配置可在仓级「候选独立审查」修正，后续派审采用新配置，已派发委托保留原设置。需要换版时，由交付会话提交新候选的完整 SHA，原 Run 重新评估并派审。普通 V2 工单可用 `delegations` 和 `worker-reports` 只读回查委托。
 
 已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。暂停派审时，当前必审候选进入待审并保留 PR 与 SHA。恢复后，原 Run 对同一 PR 复核 CI，再开放人工批准。
 
@@ -437,26 +356,17 @@ C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 
 ```sh
 node --test test/issue-delegation.test.mjs test/flow-plugins-host.test.mjs
-XIESHU_ISSUE_REVIEW_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
+XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
   node test/integration/issue-intake.mjs /path/to/new-evidence-dir
 ```
 
-试验运行实际工单登记、派工 Update、SQLite 收件和交付子 Workflow。Orca 和 GitHub 使用隔离夹具，Git 发布到临时 bare 仓库。试验核对两次交卷各自使用的模型、旧结论未放行新 SHA、新结论自动核收后仅发布一次，以及 CI 和待批准期间的暂停与恢复。在 `issue-review.json` 查看原委托、结论和待审原因，在 `delivery-history.json` 查看 PR 检查及审批事件。
+试验运行真实的工单登记、交付 Workflow 和 SQLite 门禁意图。Orca 和 GitHub 使用隔离夹具，Git 发布到临时 bare 仓库。试验核对派审预留遇到 SQLite 竞争后重用原意图、只建一次 PR，以及 Worker 重启后沿原 Run 恢复。`delivery-history.json` 保存原 Run 历史，`transport.json` 保存模拟的外部响应。
 
 ## 工单主会话自动续办
 
 在可信控制树启动任务 Worker 和沟通接口。受管项目用 `xieshu task <工单号>` 普通开工时，原派发回执确认后接入任务对话。控制端复用已绑定的主会话，或为新线程绑定原发起的本仓 Orca 结构化主会话并授予事项凭据。线程已绑定原主会话时，交付 Worker 不是该会话，不会获得沟通授权；开工提示不要求它访问任务对话，进展、阻塞和结果写进收尾报告，由原主会话或控制端转述。授权不可用时提示与错误只允许一次补核对，不连续重试。可核对的独立主会话在交付启动前自动登记候选完整 SHA 的只读核对及任务对话答复续办。没有可接续的独立主会话时，新线程仍可绑定获派发的会话，交付状态会注明续办未登记的原因。接入受阻时，从原登记的「等待接入任务对话」读原因，恢复后沿原命令和 Temporal 地址续办。
 
-绑定的主 Agent 用 `communication message` 发送进展、阻塞和结果，用 `communication ask` 提出待答问题，并核对返回的事件序号。需要自定义普通工单计划时，首次开工用 `XIESHU_MANUAL_CONTINUATION=1 xieshu task <工单号>`，随后在原 Run 登记。已登记工单沿用原会话绑定和计划。只有协调职责的父单在同一仓库登记键上使用 `npm run task -- --coordinate <父单编号> <项目清单>`。新父单由 `issueCoordination` 等待续办计划，然后沿计划中指定的子 Run 回读结果。
-
-操作端带 `XIESHU_OPERATOR_CREDENTIAL` 登记计划并回读。普通工单可按 `candidate`、`ci-passed` 或 `ci-failed` 登记对当前候选的工作。以下用法将独立验收放在 CI 通过后，任务对话仍可按同一入口触发答复续办。
-
-```sh
-npm run project -- communication continuation-register owner/repo --issue 81 <<'JSON'
-{"steps":[{"id":"review","when":"ci-passed","next":"独立核对本 PR 的当前候选并记录结果"}],"replies":true}
-JSON
-npm run project -- communication continuation owner/repo --issue 81 --role operator
-```
+绑定的主 Agent 用 `communication message` 发送进展、阻塞和结果，用 `communication ask` 提出待答问题，再核对返回的事件序号。普通工单的待办由交付跃迁生成。只有协调职责的父单使用 `npm run task -- --coordinate <父单编号> <项目清单>`，操作端用 `XIESHU_OPERATOR_CREDENTIAL` 登记协调计划。
 
 父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。只读核对用 `action: "verify"`。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
 
@@ -464,16 +374,11 @@ npm run project -- communication continuation owner/repo --issue 81 --role opera
 
 主会话收到唤醒后，按邮件中的命令读 `continuation`，核对本单 Run、待办、原证据和等待原因。逐项用 `continuation-claim --item <待办 ID>` 认领。返回已认领时，按原 `operationKey` 查实际业务回执，再决定是否还有动作待办。处理答复时先按任务对话 `read`，用 `ack --sequence <原答复序号>` 确认已读。随后用 `message --operation-key <认领键> --text <实际结果或具体阻塞>` 回传，处理答复时加 `--reply-to <原答复序号>`。将返回的结果事件序号交给 `continuation-result --item <待办 ID> --operation-key <认领键> --sequence <结果事件序号> --outcome completed|blocked`。投递、认领与业务结果分开回读。
 
-若已登记候选核对，首次发布进入待核对且 PR 创建未开始，交付 Run 的终态仍可触发这项待办。原主会话按回读到的完整 SHA 和原 Run 只读核对实际阻塞，以 `blocked` 登记结果。操作端也可明确结项。
+父单操作端用 `continuation-mode --mode paused|active|closed` 暂停、恢复或结项。会话不可达时保留原绑定，原 Orca 会话恢复后继续观察。Worker 重启沿原命令、登记库与 Temporal 地址办理。投递回执不明时沿原唤醒键核对。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
 
-操作端可用 `continuation-mode --mode paused|active|closed` 办理暂停、恢复、结项。会话不可达时保留原绑定，恢复可核对的同一 Orca 会话后继续观察。Worker 重启时沿原命令、项目登记库和 Temporal 地址恢复。投递回执不明时保持原唤醒键供核对，原会话恢复后可沿该待办人工认领。工作台关闭时，已保存的答复仍由 Worker 处理。 [职责及边界](../reference/architecture.md#工单主会话自动续办)
+### 受管项目的 V2 工单
 
-
-### 受管项目的 v2 工单
-
-从 5.3 起，新开工的受管普通单 PR 工单默认使用 v2。首次开工时设置 `XIESHU_DELIVERY_ENGINE=v1` 可使用旧交付流程。已登记的工单沿原引擎续办。[默认引擎与回退](../reference/architecture.md#53-受管工单默认交付引擎)
-
-v2 的续办待办由原交付 Run 的跃迁生成。用同一套 `continuation`、`continuation-claim` 和 `continuation-result` 命令读取、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
+普通工单的续办待办由原 `deliveryCoreV2` Run 的跃迁生成。用 `continuation`、`continuation-claim` 和 `continuation-result` 回读、认领和回传，已认领的工作在原 Run 退出后可回读裁决。认领后用原认领键发送结果消息，随后传回该消息的实际序号。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
 
 4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture.md#52-版本隔离与原-run-裁决)
 

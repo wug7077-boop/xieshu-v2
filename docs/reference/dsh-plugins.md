@@ -63,7 +63,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 「交付验证」卡片在所有仓库显示为常驻启用。候选更新、批准后的完整重测和合并队列检查由交付 Workflow 与托管 CI 推进。选中仓库后可从卡片进入「真实交付」，核对该次运行的检查证据。控制端对停用请求返回错误。[触发与证据](../../README.md#交付验证)
 
-`dual-candidate` 默认停用，按仓库在流程插件目录或同名 CLI 命令启停。v1 原登记 Activity 在用户明确选双后固定本轮 A、B 计划，接续使用原计划及回执。CLI 的派工、归集和选择回执可独立于 DSH 办理，开关随原目录管理。 [独立试验和操作入口](../how-to/operator-communication.md#双候选轮次)
+历史双候选的选择、委托和候选结果可经原记录回读。V2 普通工单的候选审查由交付门禁派发。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
 
 独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面、`api/plugins` 接口和「工作树」盘点页。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。
 
@@ -123,11 +123,11 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 
 已登记自动续办的工单同样按 `driveState` 守门。待办在会话内触发 Stop 纠偏，停靠后的投递由 4330 网关办理。任务对话头部展示当前推进态及等待原因，异常停止时列表高亮并可从头部定位到时间线中的 `agent.stopped` 事件。`agent.paused` 卡保留主 Agent 向用户申报的原因。续办控制命令通过独立沟通接口鉴权，工作台代理沿当前用户入口提交答复。装配时让 Worker、沟通控制端与 Hook 使用同一候选版本，并在原工作树重跑 `communication install-hooks` 接入原生结束事件。工作台宿主生命周期与续办 Worker 独立。 [停靠与告警](../how-to/operator-communication.md#主-agent-停靠与异常报告)
 
-受管项目新普通单 PR 工单默认使用 `deliveryCoreV2`。工作台从任务对话查看绑定和启动事件，4330 按游标投影原 Run 写入本地登记库的跃迁和唤醒。首次开工可用 `XIESHU_DELIVERY_ENGINE=v1` 回退，既有工单沿原版本恢复。旧交付流程仍为可核对的独立主会话登记候选 SHA 核对，首次发布待核对的候选可在交付子 Run 结束后由原主会话办理。[原 Run 裁决](architecture.md#52-版本隔离与原-run-裁决)
+受管普通单 PR 工单使用 `deliveryCoreV2`。工作台从任务对话查看绑定和启动事件，4330 按游标投影原 Run 写入本地登记库的跃迁和唤醒。试验工作台可打开 `experiment-history` 中的 V1 归档。 [原 Run 裁决](architecture.md#52-版本隔离与原-run-裁决) · [V1 退场决定](../adr/0002-retire-v1-delivery-engine.md)
 
 单工作树首发简报由正式开工入口生成。实施会话沿原会话回报逐项证据或阻塞，主 Agent 沿既有任务对话和定稿入口办理需维护者决定的行为。证据按原 Run 和候选完整 SHA 回读。 [任务卡约定](../agents/task-card.md)
 
-使用 v1 的工单沿任务对话原有的选择请求与答复办理候选数量。工作台呈现同一请求，原主会话凭据用于控制端的派工与委托回读。原工单登记 Run 经 Activity 执行派工。双候选流程可在 `runIssueTask` 装配 `dualCandidate(context, delegate)`，通过 `delegate('A')` 或 `delegate('B')` 使用原本单授权和委托记录。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
+历史选择请求、答复和委托由工作台沿原任务对话回读。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
 
 Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并记入本工单。页面经现有的线程读取接口显示报告、产物、主 Agent 核收与业务交付回执。用户问题和交付通知仍由原主会话经当前沟通入口发出。宿主卸载后，原主会话可继续收件和处置，受权读者可按委托回读。 [Worker 报告操作](../how-to/operator-communication.md#worker-报告与主-agent-核收)
 
@@ -157,7 +157,7 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 独立的 `@xieshu-v2/document-governance` bundle 注入本机 WebServer，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询。全景图来自仓库治理规则，进入页面即可展开。预览会列出接入项目缺失的共用规则。已有共用段出现差异时，派工简报附上本次规范，供 agent 核对差异并保留项目细则。使用 `--profile document-governance` 单独启动，或加 `--document-governance` 与其他页面组合。与项目接入同时装配时，旧治理标签链接保留仓库参数并转到新页面。两个插件通过普通包 `@xieshu-v2/project-console` 调用同一控制树的固定命令，使用同一登记和 Temporal 地址。工作台启动器管理 `governance-worker` 进程；自定义宿主可单独运行该 CLI，并将 `XIESHU_PROJECT_STATE` 和 `TEMPORAL_ADDRESS` 对齐插件配置。页面轮询只读进度，其中列出本地候选的实际改动路径，迁移计划之外的改动连同差异一并展示，留待维护者审阅。插件卸载释放路由并等待已接受命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../../README.md#文档治理检查与补齐)
 
-返修场景由 Orca 反馈适配器执行发送。试验夹具在外部传输处记录收件会话和发送次数，再模拟回执丢失。模式层展示发送观察及夹具沿原操作键所做的显式核对，引擎层展示新 Worker 接手后的工作流状态。核对步骤引用原工作流的事件号。[试验夹具](../../test/integration/measured-activities.mjs) · [四场景驱动](../../test/integration/auto-workflow.integration.cjs)
+返修试验夹具记录模拟 Orca 传输的会话和发送次数，并模拟回执丢失。引擎层沿原门禁键核对反馈，步骤引用原 Workflow 的事件号。 [V2 试验驱动](../../test/integration/delivery-core-v2-experiment.mjs)
 
 S12 的固定试验把本机资源账本、CLI 回执和 Orca 传输记录交给记录服务。工作台按来源展示事件号，可从持有者或拒绝步骤回读原始记录。工单登记中的写入权回执也带资源事件号。写入权的申请、核对与释放由交付端办理。
 

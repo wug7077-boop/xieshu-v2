@@ -570,7 +570,7 @@ export async function deliveryCoreV2(input: Input) {
     await bindContinuation();
 
     if (input.coordinationOnly) {
-      // This core owns only delivery-derived work; coordination-only intake uses v1.
+      // New coordination-only registrations use issueCoordination.
       return close('closed');
     }
 
