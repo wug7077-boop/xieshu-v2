@@ -92,6 +92,42 @@ test('lost start response reuses the reserved input despite a new approval or to
   assert.equal(store.operations(profile.repository).length, 1);
 });
 
+for (const [workflowType, mode, otherType] of [
+  ['readOnlyAcceptance', {acceptance: 'read-only'}, 'issueCoordination'],
+  ['issueCoordination', {coordinationOnly: true}, 'readOnlyAcceptance'],
+]) {
+  test(`resumes ${workflowType} and its matching legacy Run, rejecting a different mode`, async t => {
+    const {binding, profile, filename, health, readIssue} = await setup(t);
+    const bound = {...binding, ...mode};
+    const {request} = await reserveIssueIntake(profile, bound, {filename, health, readIssue});
+    const id = binding.workflowId + '-intake';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    let type = workflowType;
+    const client = {workflow: {
+      getHandle: () => ({
+        describe: async () => ({runId}),
+        fetchHistory: async () => ({events: [{workflowExecutionStartedEventAttributes: {
+          workflowType: {name: type}, originalExecutionRunId: runId, taskQueue: {name: 'xieshu-v2-' + id},
+          input: {payloads: [{data: Buffer.from(JSON.stringify(request))}]},
+        }}]}),
+      }),
+      start: () => assert.fail('continuation must use the original Run'),
+    }};
+    const resume = options => registerIssueTask(client, options, profile, {filename, engineVersion: 'v2',
+      readIssue: () => assert.fail('continuation must keep the original input')});
+    const current = await resume(bound);
+    assert.equal(current.workflowType, workflowType);
+    assert.equal(current.runId, runId);
+    type = 'issueTaskIntake';
+    const legacy = await resume(bound);
+    assert.equal(legacy.workflowType, type);
+    assert.equal(legacy.runId, runId);
+    await assert.rejects(resume(binding), /工单已登记/);
+    type = otherType;
+    await assert.rejects(resume(bound), /工单已登记/);
+  });
+}
+
 for (const winningEngine of ['', 'v1']) {
   const winningType = winningEngine === 'v1' ? 'issueTaskIntake' : 'deliveryCoreV2';
   test(`concurrent default and rollback starts both use the ${winningType} reservation`, async t => {

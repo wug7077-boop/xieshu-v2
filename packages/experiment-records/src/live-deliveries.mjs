@@ -20,6 +20,8 @@ const HASH = /^[a-f\d]{64}$/i;
 const REPOSITORY = /^[a-zA-Z0-9][\w-]*\/[a-zA-Z0-9][\w.-]*$/;
 const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
 const RPC_DEADLINE_MS = 4_000;
+const registrationTypes = ['issueTaskIntake', 'readOnlyAcceptance', 'issueCoordination'];
+const liveTypes = ['autoSinglePr', ...registrationTypes, sliceCollectionType, slicePrType];
 const readonlyCapabilities = Object.freeze(['read-only-workspace', 'communication-thread', 'acceptance-report']);
 
 function problem(status, message) {
@@ -51,10 +53,14 @@ function decode(value, index = 0) {
 function inputFor(info, history, expectedId) {
   const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
   const input = decode(start?.input);
-  if (info.type === 'issueTaskIntake') {
+  if (registrationTypes.includes(info.type)) {
     if (!input || typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
         typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
         !Number.isSafeInteger(input.issue) || input.issue <= 0 || !HASH.test(input.profileDigest)) return null;
+    if (info.type === 'readOnlyAcceptance' &&
+        (input.acceptance !== 'read-only' || input.coordinationOnly || input.engineVersion === 'v2')) return null;
+    if (info.type === 'issueCoordination' &&
+        (input.coordinationOnly !== true || input.acceptance !== undefined || input.engineVersion === 'v2')) return null;
     let deliveryId;
     if (input.businessType === 'acceptance') {
       if (input.acceptance !== 'read-only' || typeof input.projectId !== 'string' || !input.projectId.trim() ||
@@ -114,10 +120,11 @@ function safeRows(history) {
 }
 
 function runSummary(info) {
-  const acceptance = info.type === 'issueTaskIntake' && info.input?.acceptance === 'read-only';
+  const registration = registrationTypes.includes(info.type);
+  const acceptance = registration && info.input?.acceptance === 'read-only';
   return { runId: info.runId, status: info.status.name, startedAt: timestamp(info.startTime),
-    ...(acceptance && {businessType: 'acceptance', capabilities: readonlyCapabilities}),
-    ...(info.type === 'issueTaskIntake' && { registration: true }),
+    ...(acceptance && {acceptance: true, businessType: 'acceptance', capabilities: readonlyCapabilities}),
+    ...(registration && { registration: true }),
     ...(info.type === sliceCollectionType && { sliceCollection: true }),
     ...(info.type === slicePrType && { slicePrDelivery: true, mode: info.mode }),
     ...(info.type === 'autoSinglePr' && info.taskQueue === slicePrChildQueue(info.workflowId) && { slicePrChild: true, mode: info.mode }) };
@@ -153,17 +160,17 @@ export function createLiveDeliverySource({
   async function executions(id) {
     return rpc(async () => {
       const candidates = [];
-      const types = `WorkflowType IN ('autoSinglePr', 'issueTaskIntake', '${sliceCollectionType}', '${slicePrType}')`;
+      const types = `WorkflowType IN ('${liveTypes.join("', '")}')`;
       const query = id ? `WorkflowId IN ('${id}', '${id}-intake') AND ${types}` : types;
       for await (const info of client.workflow.list({ query, pageSize: 100 })) {
         const taskQueue = info.type === sliceCollectionType ? sliceCollectionQueue(info.workflowId)
           : info.type === slicePrType ? slicePrQueue(info.workflowId) : 'xieshu-v2-' + info.workflowId;
         const additionalQueue = info.type === 'autoSinglePr' && slicePrChildQueue(info.workflowId);
         if (
-          ['autoSinglePr', 'issueTaskIntake', sliceCollectionType, slicePrType].includes(info.type) &&
+          liveTypes.includes(info.type) &&
           (info.taskQueue === taskQueue || (additionalQueue && info.taskQueue === additionalQueue)) &&
           WORKFLOW_ID.test(info.workflowId) &&
-          (!id || info.workflowId === id || (info.type === 'issueTaskIntake' && info.workflowId === id + '-intake'))
+          (!id || info.workflowId === id || (registrationTypes.includes(info.type) && info.workflowId === id + '-intake'))
         ) candidates.push(info);
       }
       const rows = [];
@@ -180,7 +187,7 @@ export function createLiveDeliverySource({
               maximumPageSize: 1,
             });
             const history = JSON.parse(historyToJSON(response.history));
-            const id = info.type === 'issueTaskIntake' ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
+            const id = registrationTypes.includes(info.type) ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
             const input = inputFor(info, history, id);
             if (input) rows.push({ ...info, input, deliveryId: id, repository: input.repository, issue: input.issue ?? input.sliceDelivery?.issue,
               mode: input.mode ?? input.sliceDelivery?.mode });
@@ -235,7 +242,7 @@ export function createLiveDeliverySource({
     let queryStatus = 'unavailable';
     if (description.status.name === 'RUNNING' && queryState) {
       try {
-        const queryName = selected.type === 'issueTaskIntake' ? 'issueStatus'
+        const queryName = registrationTypes.includes(selected.type) ? 'issueStatus'
           : selected.type === sliceCollectionType ? 'sliceCollectionStatus'
           : selected.type === slicePrType ? 'slicePrStatus' : 'state';
         state = await rpc(() => handle.query(queryName));
@@ -276,7 +283,7 @@ export function createLiveDeliverySource({
           phase: null, queryStatus, evidenceSource: 'live', historyUnavailable: true,
           eventCount: description.historyLength, events: [], timeline: [], binding: null, pr: null };
       }
-      if (selected.type === 'issueTaskIntake') {
+      if (registrationTypes.includes(selected.type)) {
         const timeline = registrationEvents(history, input, decode);
         const last = timeline.findLast(row => row.fields.phase);
         const phase = description.status.name === 'RUNNING'
@@ -391,7 +398,7 @@ export function createLiveDeliverySource({
       if (!/^[1-9]\d{0,15}$/.test(String(key)) || !Number.isSafeInteger(eventId))
         throw problem(404, '没有此交付事件');
       const loaded = await load(id, runId, { queryState: false });
-      if (loaded.selected.type === 'issueTaskIntake') {
+      if (registrationTypes.includes(loaded.selected.type)) {
         const row = registrationEvents(loaded.history, loaded.input, decode).find(item => item.eventId === eventId);
         if (!row) throw problem(404, '没有此登记事件');
         return { key: row.key, eventId, eventType: row.eventType, fields: row.fields, time: row.time, source: 'live',

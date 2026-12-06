@@ -11,7 +11,7 @@ const activities = new Map([
 ]);
 export const intakePhases = new Set([
   'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation', 'delivering',
-  'read-only-acceptance',
+  'read-only-acceptance', 'coordinating',
 ]);
 
 // Resource event numbers are scoped to the repository's SQLite ledger.
@@ -47,7 +47,8 @@ export function registrationEvents(history, input, decode) {
     const schedule = event.activityTaskScheduledEventAttributes;
     if (event.eventId === '1' || event.eventId === 1) {
       add(event, '登记 GitHub 工单', '已记录', '该仓库的工单已在 Temporal 登记，后续启动按同一任务查回。',
-        { workflowType: 'issueTaskIntake', repository: input.repository, issue: input.issue, targetBranch: input.baseBranch, phase: 'registered',
+        { workflowType: event.workflowExecutionStartedEventAttributes.workflowType.name,
+          repository: input.repository, issue: input.issue, targetBranch: input.baseBranch, phase: 'registered',
           ...issueCardEvidence(input.issueCard) }, 'completed');
       continue;
     }
