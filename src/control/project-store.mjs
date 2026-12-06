@@ -1101,13 +1101,14 @@ function commandStore(db, atomic) {
     return previous;
   }
 
-  function executeCommand(command, apply, replay = receipt => receipt) {
+  function executeCommand(command, apply, {beforeMatch, replay = receipt => receipt} = {}) {
     return atomic(() => {
       const {scopeKey, actorScope, operationKey, commandType, payload, expectedVersion, currentVersion, shouldRecord} = command;
       if (expectedVersion !== undefined && typeof currentVersion !== 'function') {
         throw new TypeError('校验版本需要同步读取当前版本');
       }
       const digest = payloadDigest(payload, expectedVersion);
+      if (typeof beforeMatch?.()?.then === 'function') throw new TypeError('命令授权必须同步完成');
       const previous = matchingCommandReceipt(command, digest);
       if (previous) return replay(previous.receipt);
       if (expectedVersion !== undefined) {
@@ -1265,8 +1266,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       : db.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all()).map(decode);
   };
   const decodeProject = row => row ? {...decode(row), projectId: row.project_id} : null;
-  function save({projectId, ...project}) {
-    return atomic(() => {
+  function save({projectId, ...project}, {inTransaction = false} = {}) {
+    function write() {
       if (['containers', 'issuePolicy', 'pathAllowlist'].some(key => Object.hasOwn(project.profile, key))) {
         project.profile = parseProject(project.profile);
       }
@@ -1282,7 +1283,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
         ON CONFLICT(repository) DO UPDATE SET data=excluded.data`)
         .run(repositoryKey(project.profile.repository), JSON.stringify(project));
       return {...project, projectId: id};
-    });
+    }
+    if (!inTransaction) return atomic(write);
+    // The caller owns rollback for the project, identity, and any command receipt.
+    if (!db.isTransaction) throw new Error('保存项目需要在事务内执行');
+    return write();
   }
   return {
     close: () => db.close(),

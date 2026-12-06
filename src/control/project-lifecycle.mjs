@@ -140,7 +140,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       if (!['active', 'paused'].includes(project.state)) reject('项目接入验收后才可配置路径白名单');
       const paths = supplied ?? project.pathAllowlist?.paths ?? requireSinglePrProfile(project.profile).allowedPaths;
       if (enabled && !paths.length) reject('启用路径白名单时清单不能为空');
-      store.put({...project, pathAllowlist: {enabled, paths}});
+      store.put({...project, pathAllowlist: {enabled, paths}}, {inTransaction: true});
       return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
     });
   }

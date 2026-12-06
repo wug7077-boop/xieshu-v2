@@ -10,8 +10,9 @@ export function workbenchCommands(store) {
       authorize();
       return action();
     });
-    const commit = apply => withAuthorization(() =>
-      operationKey === undefined ? apply() : store.executeCommand(command, apply));
+    const commit = apply => operationKey === undefined
+      ? withAuthorization(apply)
+      : store.executeCommand(command, apply, {beforeMatch: authorize});
     if (commandType === 'flow-plugins/state') {
       return commit(() => prepareFlowPluginState(payload.id, payload.enabled, payload)(store));
     }

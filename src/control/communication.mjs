@@ -261,7 +261,7 @@ export function communicationService(store, { now = () => new Date().toISOString
         throw communicationError(409, 'idempotency-payload-mismatch', '操作键已用于不同命令或内容');
       }
       return {...receipt(legacy, true), ...(commandType === 'draft.submitted' && {thread})};
-    }, stored => ({...stored, duplicate: true}));
+    }, {replay: stored => ({...stored, duplicate: true})});
   }
 
   function receipt(event, duplicate = false) {

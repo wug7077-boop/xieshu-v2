@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -452,6 +452,29 @@ test('the gate page saves each project’s path allowlist on its own and new tas
   await ctx.plugin(precommit, config);
   assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: true, paths: ['docs/other.md']});
   assert.deepEqual((await context(tunnel)).pathAllowlist, {enabled: false, paths: ['docs/guide.md']});
+});
+
+test('a full 256 KiB legacy allowlist body fits with a UUID or a 512-character operation key', async t => {
+  const {ctx, origin, temp} = await host(t);
+  const statePath = path.join(temp, 'registry.sqlite');
+  seed(statePath);
+  await ctx.plugin(precommit, {repository: root, statePath, ...await liveWorkbenchControl(t, statePath, pilot)});
+  const endpoint = origin + mount + 'api/gate-allowlist';
+  const legacy = {repository: pilot, enabled: true, paths: 'README.md', confirmed: true};
+  legacy.paths += ' '.repeat(262_144 - Buffer.byteLength(JSON.stringify(legacy)));
+  assert.equal(Buffer.byteLength(JSON.stringify(legacy)), 262_144);
+
+  const post = body => fetch(endpoint, {method: 'POST',
+    headers: {Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  for (const operationKey of [randomUUID(), 'a'.repeat(512)]) {
+    const response = await post({...legacy, operationKey});
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error);
+    assert.deepEqual(result.pathAllowlist, {enabled: true, paths: ['README.md']});
+  }
+  const tooLong = await post({...legacy, operationKey: 'a'.repeat(513)});
+  assert.equal(tooLong.status, 400);
+  assert.equal((await tooLong.json()).code, 'invalid-identifier');
 });
 
 test('路径白名单在控制端超时、停机或配置错误时返回 503 和原操作键，零子进程', async t => {

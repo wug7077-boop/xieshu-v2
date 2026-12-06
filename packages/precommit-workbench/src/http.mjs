@@ -89,8 +89,8 @@ export function createHandler(origin, controller, navigation) {
         }
         if (search) return json(400, {error: '路径白名单不接受查询参数'});
         if (sameOriginJson()) return;
-        // 一份项目白名单可达上千行路径。
-        return json(200, await controller.allowlist(await readBody(req, 256 * 1024), req.headers.origin));
+        // 在原有 256 KiB 正文上为操作键预留空间。
+        return json(200, await controller.allowlist(await readBody(req, 262_144 + 1024), req.headers.origin));
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');

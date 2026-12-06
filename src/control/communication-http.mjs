@@ -14,8 +14,8 @@ import {
 export const DEFAULT_COMMUNICATION_API = 'http://127.0.0.1:4330';
 export const DEFAULT_COMMUNICATION_PORT = 4330;
 const BODY_LIMIT = 65_536;
-// The gate page accepts 256 KiB, and its proxy can add an operation key.
-const PATH_ALLOWLIST_BODY_LIMIT = 256 * 1024 + 128;
+// Reserve room for the operation key on top of the gate page's 256 KiB body.
+const PATH_ALLOWLIST_BODY_LIMIT = 262_144 + 1024;
 // 超限正文继续读到这个上限，保证客户端能收到 413；再大直接断开。
 const DRAIN_LIMIT = 1_048_576;
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
@@ -217,7 +217,7 @@ export function createCommunicationServer(service, { delegations, continuation, 
         const allowlist = controlCommand === 'projects/path-allowlist';
         const body = onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
           WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
-        if (body.operationKey !== undefined) validateOperationKey(body.operationKey);
+        if (body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
         const globalPlugin = controlCommand === 'flow-plugins/state' && body.repository === undefined;
         if (!globalPlugin) body.repository = communicationRepository(body.repository);
         if (controlCommand === 'flow-plugins/state' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {

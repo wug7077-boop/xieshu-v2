@@ -1160,6 +1160,30 @@ test('review settings and path allowlist write through HTTP, with atomic receipt
     .map((kind, index) => [start + index + 1, kind, repository]));
 });
 
+test('review settings and path allowlist use one SQLite transaction without savepoints', async t => {
+  const {credential, post} = await workbenchControlFixture(t);
+  const token = credential('workbench', repository, 'allowed');
+  const statements = [];
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    statements.push(sql);
+    return exec.call(this, sql);
+  });
+
+  for (const [route, payload] of [
+    ['flow-plugins/configure', {id: 'issue-review', repository, model: 'sonnet'}],
+    ['projects/path-allowlist', {repository, enabled: true, paths: 'README.md'}],
+  ]) {
+    const keyed = {...payload, operationKey: route.replace('/', ':')};
+    for (const body of [payload, keyed, keyed]) {
+      statements.length = 0;
+      const response = await post(token, route, body);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      assert.deepEqual(statements, ['BEGIN IMMEDIATE', 'COMMIT'], route);
+    }
+  }
+});
+
 test('review settings and path allowlist reject unauthorized and invalid HTTP requests', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const workbench = credential('workbench', repository, 'allowed');

@@ -16,7 +16,7 @@ export const USER_ENTRIES = Object.freeze(['workbench', 'main-agent']);
 export const REFERENCE_KINDS = Object.freeze(['investigation-decision', 'issue-approval']);
 export const REQUEST_STAGES = Object.freeze(['open', 'saved', 'read', 'result', 'closed']);
 export const SESSION_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const TASK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;
 export const COMMUNICATION_TEXT_LIMIT = 20_000;
 const CONTEXT_EXCERPT = 2000;
@@ -55,9 +55,9 @@ function sequence(value, label, { allowZero = false } = {}) {
   return value;
 }
 
-function identifier(value, label) {
-  if (typeof value !== 'string' || !IDENTIFIER_PATTERN.test(value)) {
-    throw communicationError(400, 'invalid-identifier', `${label}须为 1 至 128 位字母、数字或 . _ : -`);
+function identifier(value, label, maxLength = 128) {
+  if (typeof value !== 'string' || value.length > maxLength || !IDENTIFIER_PATTERN.test(value)) {
+    throw communicationError(400, 'invalid-identifier', `${label}须为 1 至 ${maxLength} 位字母、数字或 . _ : -`);
   }
   return value;
 }
@@ -122,8 +122,8 @@ export function normalizeSessionId(session) {
   return session.toLowerCase();
 }
 
-export function validateOperationKey(operationKey) {
-  return identifier(operationKey, '操作键');
+export function validateOperationKey(operationKey, maxLength) {
+  return identifier(operationKey, '操作键', maxLength);
 }
 
 export function validateDecisionKey(key) {
