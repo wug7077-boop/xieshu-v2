@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
+import { orcaTerminalEnvironment, terminalHandleFormat } from './native-orca.mjs';
 import { readWorktreeWriter } from './writer-claims.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -14,7 +15,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const SESSION = /^[0-9a-f-]{36}$/i;
 
 // 在创建发送意图、发起外部投递前就已确定原绑定会话/面板不可达或失去写权（零消息发出）。
-class FeedbackTargetUnavailable extends Error {}
+export class FeedbackTargetUnavailable extends Error {}
 
 function unavailableTarget(message) {
   return Object.assign(new Error(message), { targetUnavailable: true });
@@ -35,6 +36,47 @@ async function run(input, executable, args, options = {}) {
   return result.stdout;
 }
 
+function nativeErrorFromEnvelope(envelope, label) {
+  const detail = envelope?.error;
+  const error = new Error(detail?.message || envelope?.message || `${label} failed`);
+  if (/^[a-z][a-z0-9_]*$/.test(detail?.code ?? '')) error.nativeCode = detail.code;
+  const data = detail?.data;
+  if (data?.effectsApplied === false) error.effectsApplied = false;
+  if (data?.requestSent === false) error.requestSent = false;
+  const recovery = [data, data?.receipt, data?.result, data?.result?.receipt,
+    { requestId: data?.orchestrationRequestId }, envelope?.result?.mutation];
+  const receipt = {};
+  for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
+    for (const source of recovery) {
+      if (typeof source?.[key] === 'string' && source[key]) {
+        receipt[key] = source[key];
+        break;
+      }
+    }
+  }
+  if (Object.keys(receipt).length) error.receipt = receipt;
+  return error;
+}
+
+function enrichNativeError(error, label) {
+  if (error?.nativeCode || error?.effectsApplied === false || error?.requestSent === false) return error;
+  for (const output of [error?.stdout, error?.stderr]) {
+    if (typeof output !== 'string' || !output.trim()) continue;
+    let reply;
+    try { reply = JSON.parse(output); } catch { continue; }
+    if (reply?.ok === false) return Object.assign(nativeErrorFromEnvelope(reply, label), { cause: error });
+  }
+  return error;
+}
+
+function isUnsentSendError(error) {
+  if (!error) return false;
+  if (error.nativeCode === 'no_active_sender_terminal' && !error.receipt?.requestId) return true;
+  if (!error.receipt && (error.effectsApplied === false || error.requestSent === false)) return true;
+  return ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) &&
+    typeof error.syscall === 'string' && error.syscall.startsWith('spawn');
+}
+
 function parseJson(text, label) {
   let value;
   try {
@@ -42,7 +84,7 @@ function parseJson(text, label) {
   } catch (error) {
     throw new Error(`${label}: invalid Orca JSON (${error.message})`);
   }
-  if (value?.ok === false) throw new Error(value.error?.message || value.message || `${label} failed`);
+  if (value?.ok === false) throw nativeErrorFromEnvelope(value, label);
   return value?.result ?? value;
 }
 
@@ -331,12 +373,19 @@ export async function sendFeedback(input, receipt, runtime = {}) {
   }
   const checkWriter = runtime.checkWriter ?? (() => checkFeedbackWriter(target.worktree.path, input));
   let reserved = false;
+  let coordinator;
   if (!record || (record.state === 'pending' && !record.attemptedAt)) {
     try {
       await checkWriter();
     } catch (error) {
       if (!record) throw new FeedbackTargetUnavailable(error.message, { cause: error });
       throw error;
+    }
+    if (runtime.resolveCoordinator || runtime.coordinator !== undefined) {
+      coordinator = runtime.coordinator ?? await runtime.resolveCoordinator();
+      if (!terminalHandleFormat.test(coordinator ?? '')) {
+        throw new FeedbackTargetUnavailable('Orca 反馈投递需要可用协调终端（4330 发件终端不可用或未配置 XIESHU_ORCA_COORDINATOR_HANDLE）');
+      }
     }
   }
   if (!record) {
@@ -367,8 +416,27 @@ export async function sendFeedback(input, receipt, runtime = {}) {
 
   // The initial intent remains pending if the send fails. A late error cannot roll back a matched receipt.
   await checkWriter();
-  const result = parseJson(await run(input, cliPath(), ['orchestration', 'send', '--to', target.session,
-    '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full']), 'orca orchestration send');
+  const sendArgs = ['orchestration', 'send', '--to', target.session,
+    ...(coordinator ? ['--from', coordinator] : []),
+    '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full'];
+  const sendOptions = coordinator ? (() => {
+    const env = orcaTerminalEnvironment();
+    delete env.ORCA_TERMINAL_HANDLE;
+    return { env };
+  })() : undefined;
+  let result;
+  try {
+    result = parseJson(await run(input, cliPath(), sendArgs, sendOptions), 'orca orchestration send');
+  } catch (error) {
+    const enriched = enrichNativeError(error, 'orca orchestration send');
+    if (isUnsentSendError(enriched)) {
+      // Explicit pre-send refusal with zero external effects: release this newly reserved attempt so retries can resend.
+      await rm(operation.file, { force: true });
+      await rm(operation.file + '.attempt', { force: true });
+      throw new FeedbackTargetUnavailable(enriched.message, { cause: enriched });
+    }
+    throw enriched;
+  }
   const id = messageId(result);
   if (!id) throw new Error('Orca send returned no recoverable message id; intent remains unresolved');
   const nativeRequestId = result.mutation?.requestId ?? result.requestId ?? null;

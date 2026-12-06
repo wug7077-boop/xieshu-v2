@@ -16,6 +16,7 @@ import { hasDeliveryReviewMail, readIssueCandidate, readRequiredIssueReview } fr
 import { projectStorePath } from './project-store.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
+import { resolveLiveCoordinatorHandle } from './controller-wake-client.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pilotFile = path.resolve(here, '../../profiles/pilot.json');
@@ -129,6 +130,9 @@ export async function runBoundTask({ id, receipt, profilePath, issue, childRunId
         }),
         ...(reviewStore && {
           readCandidate,
+          sendFeedback: (task, feedback) => orca.sendFeedback(task, feedback, {
+            resolveCoordinator: () => resolveLiveCoordinatorHandle(task.workflowId, tree.path),
+          }),
           mergeCandidate: (task, pr, sha) => github.mergeCandidate(task, pr, sha, {beforeWrite: () => {
             const review = readReview(task, sha);
             if (review?.status === 'awaiting-review') {

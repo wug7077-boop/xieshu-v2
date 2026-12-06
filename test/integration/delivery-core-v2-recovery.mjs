@@ -366,5 +366,39 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     await handle.signal('recheckIssueWorktree');
     assert.equal((await handle.result()).phase, 'closed');
   });
-  console.log('deliveryCoreV2 #328: 11 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers)');
+
+  // Unconfirmed author-feedback holds on baseSha-only drift, then immediately exits once the author delivers a newer candidate.
+  const feedbackStuck = Promise.withResolvers();
+  const baseDrifted = 'e'.repeat(40);
+  const repaired = {sha: 'f'.repeat(40), baseSha: baseDrifted, reportId: 'entry:90'};
+  await runIssue(41, async ({handle, writes, reconciliations, observe}) => {
+    await feedbackStuck.promise;
+    assert.equal((await handle.query('state')).phase, 'sending-feedback');
+    assert.equal((await handle.query('state')).verdict, 'reconcile-required');
+    // Base-only drift (same author sha + reportId) must NOT abandon the pending feedback reconciliation or resend.
+    await observe({baseSha: baseDrifted});
+    await delay(150);
+    assert.equal((await handle.query('state')).phase, 'sending-feedback');
+    assert.equal(gateCalls(writes, 'author-feedback').length, 1);
+    // Once the author delivers a new candidate SHA/reportId, deliveryCoreV2 exits obsolete feedback reconciliation immediately.
+    await observe(repaired);
+    const awaiting = await phase(handle, 'awaiting-approval', repaired.reportId);
+    assert.equal(awaiting.target.sha, repaired.sha);
+    assert.equal(gateCalls(writes, 'author-feedback').length, 1);
+    assert.ok(gateCalls(reconciliations, 'author-feedback').length >= 1);
+    assert.equal(gateCalls(writes, 'review-dispatch').some(({context}) => context.target.sha === repaired.sha), true);
+    await handle.cancel();
+    await assert.rejects(handle.result());
+  }, {terminal: 'CANCELED', reads: {
+    'candidate-base': context => evidence(context, context.target.sha === initial.sha ? 'reject-to-author' : 'pass'),
+  }, effects: {
+    'author-feedback': {
+      dispatch: () => ({status: 'pending'}),
+      reconcile() {
+        feedbackStuck.resolve();
+        return {status: 'pending'};
+      },
+    },
+  }});
+  console.log('deliveryCoreV2 #328+: 12 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape)');
 }

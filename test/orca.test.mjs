@@ -691,3 +691,84 @@ test('base-drift feedback omits pr, includes drift metadata, and classifies clos
     error => error.constructor.name !== 'FeedbackTargetUnavailable'
   );
 });
+
+test('sendFeedback resolves coordinator --from with clean env and rolls back only explicit pre-send refusals', async t => {
+  const dir = path.join(root, 'coordinator-feedback-receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const inherited = {
+    ORCA_AGENT_SESSION_ID: sessionId,
+    ORCA_AGENT_SESSION_SPAWN_TOKEN: 'stale-token',
+    ORCA_STRUCTURED_SESSION: '1',
+    ORCA_TERMINAL_HANDLE: 'term_stale_parent',
+  };
+  for (const [key, value] of Object.entries(inherited)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+
+  const fixture = cliFixture();
+  const handle = 'term_coordinator_4330';
+  let sendAttempts = 0;
+
+  // 1. Coordinator unavailable before reserving intent -> FeedbackTargetUnavailable & zero receipt file.
+  await assert.rejects(
+    sendFeedback(input(fixture), { key: 'no-coord', sha: head }, { resolveCoordinator: async () => null }),
+    error => error.constructor.name === 'FeedbackTargetUnavailable'
+  );
+  await assert.rejects(readdir(dir), { code: 'ENOENT' });
+
+  // 2. Explicit pre-send refusal (no_active_sender_terminal without requestId) -> rolls back intent & retries cleanly.
+  const transientRefusal = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sendAttempts++;
+      assert.equal(args[args.indexOf('--from') + 1], handle);
+      for (const key of Object.keys(inherited)) assert.equal(options?.env?.[key], undefined);
+      if (sendAttempts === 1) {
+        const envelope = JSON.stringify({
+          ok: false,
+          error: { code: 'no_active_sender_terminal', message: 'Could not determine the calling terminal' },
+        });
+        throw Object.assign(new Error('nonzero exit'), { stdout: envelope });
+      }
+      return JSON.stringify({ result: { message: { id: 'msg_coord_ok' } } });
+    }
+    return fixture(exe, args, options);
+  });
+  await assert.rejects(
+    sendFeedback(transientRefusal, { key: 'retry-after-refusal', sha: head }, { resolveCoordinator: async () => handle }),
+    error => error.constructor.name === 'FeedbackTargetUnavailable'
+  );
+  assert.deepEqual(await readdir(dir), []);
+  assert.deepEqual(
+    await sendFeedback(transientRefusal, { key: 'retry-after-refusal', sha: head }, { resolveCoordinator: async () => handle }),
+    { messageId: 'msg_coord_ok' }
+  );
+  assert.equal(sendAttempts, 2);
+
+  // 3. Refusal carrying a requestId is NOT rolled back and never resends.
+  let withReqAttempts = 0;
+  const withRequestId = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      withReqAttempts++;
+      const envelope = JSON.stringify({
+        ok: false,
+        error: { code: 'no_active_sender_terminal', message: 'ambiguous', data: { orchestrationRequestId: 'req_123' } },
+      });
+      throw Object.assign(new Error('nonzero exit'), { stdout: envelope });
+    }
+    return fixture(exe, args, options);
+  });
+  await assert.rejects(
+    sendFeedback(withRequestId, { key: 'with-request-id', sha: head }, { resolveCoordinator: async () => handle }),
+    error => error.constructor.name !== 'FeedbackTargetUnavailable' && error.receipt?.requestId === 'req_123'
+  );
+  await assert.rejects(
+    sendFeedback(withRequestId, { key: 'with-request-id', sha: head }, { resolveCoordinator: async () => handle }),
+    /outcome is unresolved/
+  );
+  assert.equal(withReqAttempts, 1);
+});
