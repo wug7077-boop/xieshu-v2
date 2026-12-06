@@ -26,6 +26,7 @@ export function selectIntegration(event, attempt, files) {
     else if (/^src\/(control|domain)\/issue-continuation(?:-.*)?\.mjs$/.test(file)) {
       selected.add(continuation);
       selected.add(deliveryCore);
+      selected.add(readOnly);
     } else return full('包含共享代码、配置或未映射的变更');
   }
   if (selected.size) return { mode: 'selected', reason: '变更命中集成用例', suites: [...selected].sort() };

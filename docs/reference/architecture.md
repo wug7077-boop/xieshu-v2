@@ -100,6 +100,8 @@ Workflow 的跃迁以任务 ID 为 stream、原 Run ID 为 epoch，按连续序�
 
 普通单 PR 工单在已接入的项目上启动 `deliveryCoreV2`。`--accept read-only` 启动 `readOnlyAcceptance`，`--coordinate` 启动 `issueCoordination`。非交付 Worker 加载 `issue-non-delivery.ts`，协调流程复用 `issue-continuation.ts`。三种工单沿原登记键使用 `operations.type = 'issueTaskIntake'` 和 `<任务 ID>-intake`。续办先核对原 Workflow 类型、Run 和登记输入。遇到已退场的原 Run 或预留时返回退场错误，由操作员核对其历史并为后续交付使用新工单。 [非交付 Workflow](../../src/engine/issue-non-delivery.ts) · [退场决定](../adr/0002-retire-v1-delivery-engine.md)
 
+首次启动普通交付前，控制端在同一 Temporal 服务只读核对旧直绑任务键，避免存量记录缺失时重复启动。交付管理 CLI 保留 `get` 和 `approve`。V1 手动 Signal 和核对 Update 随引擎退场，V2 同一 Run 自动发现候选、观察 CI 和沿原键核对回执。 [ADR-0002](../adr/0002-retire-v1-delivery-engine.md)
+
 ### 工单控制进程
 
 Linux 的受管单工单入口 `xieshu task` 读取项目清单和可核对的 Orca 发起会话。systemd 用户管理器按稳定的工单 ID 启用独立服务，再由该服务登记和轮询。单元固定 Temporal 地址、共享登记库、状态目录及启动时的可信控制端。既有登记沿原状态目录办理。重复开工和启动回执不明时核对同一单元的来源、配置和运行状态。
@@ -116,7 +118,7 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 ### 工单主会话自动续办
 
-受管项目普通开工时，原登记优先沿用任务对话中已绑定的主会话。登记固定可核对的本仓 Orca 结构化发起会话及其工作树身份。建树规划在源仓验证通过后、冻结简报前，通过 SQLite 写事务回读已有绑定或抢占空闲的发起会话。同一会话并发开工时，后占工单由其交付会话在派发接入时承接。开工提示按实际授权分支生成：线程已绑定原主会话时不要求交付 Worker 访问任务对话，进展资料经收尾报告由原主会话或控制端转述。接入 Activity 在派发回执确认后为独立主会话登记候选完整 SHA 的只读核对和任务对话答复续办，再启动交付子 Run。同一操作重试沿原预留和回执办理。已固定的发起会话暂不可达时，原登记等待接入恢复。缺少可接续的独立主会话时，任务对话沿原接入规则工作，交付状态给出续办未登记原因。
+受管项目普通开工时，原登记优先沿用任务对话中已绑定的主会话。登记固定可核对的本仓 Orca 结构化发起会话及其工作树身份。建树规划在源仓验证通过后、冻结简报前，通过 SQLite 写事务回读已有绑定或抢占空闲的发起会话。同一会话并发开工时，后占工单由其交付会话在派发接入时承接。开工提示按实际授权分支生成：线程已绑定原主会话时不要求交付 Worker 访问任务对话，进展资料经收尾报告由原主会话或控制端转述。接入 Activity 在派发回执确认后绑定任务对话。原 `deliveryCoreV2` Run 继续发现候选、执行门禁并生成续办待办。同一操作重试沿原预留和回执办理。已固定的发起会话暂不可达时，原登记等待接入恢复。缺少可接续的独立主会话时，任务对话沿原接入规则工作，交付状态给出续办未登记原因。
 
 普通工单的待办由 `deliveryCoreV2` 跃迁生成。父单计划由操作端显式登记，`issueCoordination` 复用 `issueContinuation` 办理登记、认领、回传和结项。父单用指定子工单的原交付 Run ID 回读终态及合并 SHA，子 Run 结束后仍由父单登记办理。
 
@@ -124,7 +126,7 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 父单 Workflow 持有续办条件、证据和认领结果。观察 Activity 读取计划绑定的子 Run 与通信读点。投递 Activity 沿原操作键请求独立沟通服务（4330），后台工单控制进程持有事项级 `controller` 凭据。HTTP 同时核对角色、事项授权和原登记 Run。启动控制端时若显式指定的凭据目录与既有受管 unit 不同，核对单元归属后更新目录并重新加载服务。令牌保存在工单的凭据文件中。
 
-Orca 1.4.290 起，后台派工、自动派审与候选反馈投递（`author-feedback`）均用可写的 Orca 终端作为协调者。`GET /v1/service` 仅向 `operator` 和 `controller` 返回 `senderHealth`，专属发件终端可用时附带 `coordinatorHandle`。控制端可通过 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定终端，也可用事项凭据读取 4330 的终端句柄，两种来源都在投递或派工前用 `terminal show` 核对。控制端用 `run-create` 为每条终端委托创建独立 Run，在 writer 标记 `attempted` 前保存协调终端与 Run ID。终端不可用或创建 Run / 反馈发送前明确拒发且无原生回执时，v2 派审与 `author-feedback` 返回 `read-unavailable`（清理本次新建未发出意图，不落入永久待核对），v1 派审和手动委托保留 `pending-reconciliation`；v2 在 `feedback` 阶段进入 `reconcile-required` 后，若作者已提交更新的候选 SHA 或新报告（`delivery-core-v2-feedback-drift-v1`），控制流跳出旧反馈核对并改评新候选。派工回执不明时沿已保存的 Run 核对原派发，审查结果从该 Run 的邮箱收取。 [操作与恢复](../how-to/operator-communication.md#后台派工的-orca-协调终端)
+Orca 1.4.290 起，V2 自动派审与候选反馈投递（`author-feedback`）均用可写的 Orca 终端作为协调者。`GET /v1/service` 仅向 `operator` 和 `controller` 返回 `senderHealth`，专属发件终端可用时附带 `coordinatorHandle`。控制端可通过 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定终端，也可用事项凭据读取 4330 的终端句柄，两种来源都在投递或派工前用 `terminal show` 核对。控制端用 `run-create` 为每条终端委托创建独立 Run，在 writer 标记 `attempted` 前保存协调终端与 Run ID。终端不可用或创建 Run / 反馈发送前明确拒发且无原生回执时，v2 派审与 `author-feedback` 返回 `read-unavailable`（清理本次新建未发出意图，不落入永久待核对）。V2 在 `feedback` 阶段进入 `reconcile-required` 后，若作者已提交更新的候选 SHA 或新报告（`delivery-core-v2-feedback-drift-v1`），控制流跳出旧反馈核对并改评新候选。派审回执不明时沿已保存的 Orca 派发 Run 核对，审查结果从该派发邮箱收取。旧 V1 手动委托仅沿原登记只读回看。 [操作与恢复](../how-to/operator-communication.md#后台派工的-orca-协调终端)
 
 Run 创建意图在调用 Orca 前保存。确认本次调用未发出或未生效且无回执时，控制端清除该意图以便重试。回执不明时按冻结目标和原协调终端从 Run 清单恢复，查无唯一记录时保留待核对状态。writer 仍为 `reserved` 时，控制端可替换已失联的协调终端及其 Run。只有本次 `worker-start` 明确返回无副作用且未提供任何原生回执标识时，才能将同一写入权恢复为 `reserved`。手动续办的控制服务同样使用事项凭据发现协调终端。
 

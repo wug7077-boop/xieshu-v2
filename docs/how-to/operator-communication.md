@@ -260,7 +260,7 @@ C ask "$REPO" --issue "$ISSUE" --decision-key docs:retry-example --kind choice \
 
 ## 普通工单委托
 
-V1 手动 `delegate` 与双候选轮次的开工入口已退场。原主会话可用 `delegations` 回读委托和历史轮次，按操作 ID 与报告序号读取 `worker-reports`。普通单 PR 工单的独立审查由 V2 候选门禁派发。 [V1 退场决定](../adr/0002-retire-v1-delivery-engine.md) · [候选独立审查](#候选独立审查)
+V1 手动 `delegate`、`withdraw-delegation` 和双候选轮次的开工入口均已退场。原主会话可用 `delegations` 回读委托和历史轮次，按操作 ID 与报告序号读取 `worker-reports`。普通单 PR 工单的独立审查由 V2 候选门禁派发。 [V1 退场决定](../adr/0002-retire-v1-delivery-engine.md) · [候选独立审查](#候选独立审查)
 
 ```sh
 C delegations "$REPO" --issue "$ISSUE"
@@ -346,13 +346,7 @@ Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succee
 
 结论的每个文本字段都有上限：criterion 300 字符，result、evidence、path、trigger、impact、counterevidence、suspicion 各 1000 字符，checks 为 1 至 30 项，findings 和 dismissed 各 30 项以内。委托简报写明全部上限和压缩提示；超限时控制端返回 `invalid-review-text`，带字段名、上限与当前长度，批量收件的 `rejected` 也带同样信息。原派发已结束、`worker_done` 被上游拒发时，Reviewer 可用同一委托的 `status` 邮件（主题仍为「协枢 Reviewer 结论」）补交修正后的完整结论；控制端仍核对原 Run、Task、Dispatch 和会话，结论记在原委托上，不新建委托记录。
 
-审查无法完成时，原主会话可撤回该审查委托：
-
-```sh
-C withdraw-delegation "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
-```
-
-撤回把未完成的委托置为 `withdrawn` 并拒收该委托晚到的结论。交卷的 SHA 仍有效且派审已开启时，工作流自动发出新委托。如果原派发无法完成，先修正模型等配置，再撤回原委托。已发出的审查可按原派发回执核对。
+审查受阻时，在工作台查看原 Run 的门禁原因与原派审回执。项目暂停或仓级 `issue-review` 停用时，恢复接单或派审，原 Run 继续核对同一候选。若原因是终端不可用，恢复协调终端后沿原派审意图接续。模型等配置可在仓级「候选独立审查」修正，后续派审采用新配置，已派发委托保留原设置。需要换版时，由交付会话提交新候选的完整 SHA，原 Run 重新评估并派审。普通 V2 工单可用 `delegations` 和 `worker-reports` 只读回查委托。
 
 已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。暂停派审时，当前必审候选进入待审并保留 PR 与 SHA。恢复后，原 Run 对同一 PR 复核 CI，再开放人工批准。
 

@@ -114,6 +114,8 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
+交付管理命令保留 `get` 与 `approve`。原 V1 手动信号 `event candidate|ci` 和 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 已退场。V2 自动发现候选、观察 CI 并沿原操作键对账。[退场决定](docs/adr/0002-retire-v1-delivery-engine.md)
+
 用 `npm run delivery -- get <任务 ID>-intake` 查看原 Run。首次推送、创建 PR、返修反馈、重测和合并均先保存门禁意图。外部回执不明时，原 Run 沿原门禁操作键核对并继续等待。用状态的 `stage`、`gateId`、`verdict`、`reason` 和 `target` 定位实际等待原因和受影响的仓库、PR、分支及候选。
 
 收到对仓库、PR、完整 SHA 的明确决定后，由操作员运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`，沿用开工回执中的 `TEMPORAL_ADDRESS`。收到 `accepted` 后，原 Run 继续重测、复核及合并。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](docs/reference/architecture.md#52-版本隔离与原-run-裁决)

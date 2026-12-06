@@ -350,6 +350,39 @@ async function main() {
       }
     });
 
+    await run('没有 SQLite 预留时，Temporal 的 V1 直绑交付仍阻止 V2 开工', async () => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'retired-direct-delivery-'));
+      const filename = path.join(directory, 'registry.sqlite');
+      const store = openProjectStore(filename);
+      const repository = 'example/retired-direct';
+      const profile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'test', allowedPaths: ['README.md']};
+      const issue = 42;
+      const workflowId = issueTaskId(repository, issue);
+      let original;
+      try {
+        store.put({profile, state: 'active', onboardPlan: 'retired-direct-fixture'});
+        // The dev server can retain an execution without a Worker for the retired type.
+        original = await server.client.workflow.start('autoSinglePr', {workflowId, taskQueue: 'retired-direct-fixture'});
+        const binding = {workflowId, repository, issue, baseBranch: 'main', profileDigest: projectDigest(profile)};
+        const options = {filename, address: server.address,
+          readIssue: () => assert.fail('blocked registration must not read the Issue')};
+        assert.equal((await original.describe()).status.name, 'RUNNING');
+        await assert.rejects(registerIssueTask(server.client, binding, profile, options), error => {
+          assert.match(error.message, /V1 交付引擎已退场/);
+          assert.ok(error.message.includes(workflowId + ' / ' + original.firstExecutionRunId));
+          return true;
+        });
+        assert.equal((await original.describe()).status.name, 'RUNNING');
+        assert.deepEqual(store.operations(repository), []);
+        await assert.rejects(server.client.workflow.getHandle(workflowId + '-intake').describe(),
+          {name: 'WorkflowNotFoundError'});
+      } finally {
+        await original?.terminate();
+        store.close();
+        await fs.rm(directory, {recursive: true, force: true});
+      }
+    });
+
     await run('同一工单的 V2 交付与独立只读验收可并行，原 Run 拒绝切换业务', async () => {
       const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'acceptance-delivery-'));
       const filename = path.join(directory, 'registry.sqlite');

@@ -16,3 +16,9 @@ Stage 1 已将普通工单、切片发布、只读验收、父单协调和固定
 
 - `registry.sqlite` 继续使用 `operations.type = 'issueTaskIntake'` 作为工单登记类型。`<任务 ID>-intake` 继续作为登记键。控制端按原 Temporal Run 的启动类型和输入核对续办。遇到退场的 Run 或预留时，操作员沿原登记核对历史并使用新工单开办后续交付。
 - 记录服务继续只读打开 `experiment-history` 中的 `autoSinglePr` 归档。旧登记和归档无需转换，存活 Workflow 的类型、Activity 与离线重放证据继续沿用。
+
+## 管理入口与历史回溯
+
+交付管理 CLI 保留 `get` 与 `approve`。旧 `singlePrWorkflow` 的 `event candidate|ci` 和旧 `autoSinglePr` 的 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 随 V1 退场。候选发现、CI 观察和原键对账由同一个 `deliveryCoreV2` Run 执行。首次开工前直接向同一 Temporal 服务回读旧直绑任务键，即使本地登记库没有该行，也会报告原 Workflow ID 和 Run ID 并拒绝重复启动。
+
+本决策承接 ADR-0001 中的平台化交付引擎决策。冻结的 `.scratch/*` 和 [首轮验收记录](../history/single-pr-pilot.md) 保留了当时指向 V1 源码和 78 事件夹具的引用。用 `git show 84847013d863a3b10fcdfc86988b1a2d44cc0074:<path>` 从退场前基线只读回查，例如将 `<path>` 换为 `src/engine/workflow.ts` 或 `test/fixtures/single-pr-78-events.json`。

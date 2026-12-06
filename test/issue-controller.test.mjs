@@ -189,10 +189,21 @@ test('foreground CLIs reject retired forms before opening a Temporal connection'
   const flagged = run('run-task.mjs', ['--issue', '42'], {XIESHU_DELIVERY_ENGINE: 'v1'});
   assert.equal(flagged.status, 1);
   assert.match(flagged.stderr, /V1 交付引擎已退场.*deliveryCoreV2/);
-  for (const command of ['worker', 'start']) {
-    const retired = run('delivery.mjs', [command]);
+  const retiredDeliveryCommands = [
+    ['worker'], ['start'], ['stop-base-sync', 'fixture-run'],
+    ...['reconcile-feedback', 'reconcile-publication', 'reconcile-merge'].map(command => [command, 'fixture-run', 'a'.repeat(40)]),
+    ...['candidate', 'ci'].map(kind => ['event', 'fixture-run', kind, '{}']),
+  ];
+  for (const args of retiredDeliveryCommands) {
+    const retired = run('delivery.mjs', args);
     assert.equal(retired.status, 1);
-    assert.match(retired.stderr, new RegExp(`V1 交付子命令 ${command} 已退场.*deliveryCoreV2`));
+    assert.equal(retired.stdout, '');
+    assert.match(retired.stderr, new RegExp(`V1 交付子命令 ${args[0]} 已退场.*deliveryCoreV2.*get 与 approve`));
+  }
+  for (const args of [['get', 'fixture-run'], ['approve', 'fixture-run', '{}']]) {
+    const active = run('delivery.mjs', args);
+    assert.equal(active.status, 1);
+    assert.match(active.stderr, /Set TEMPORAL_ADDRESS/);
   }
 });
 

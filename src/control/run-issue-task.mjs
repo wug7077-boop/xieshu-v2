@@ -39,15 +39,20 @@ function issueWorkflowType(request) {
   return 'deliveryCoreV2';
 }
 
-async function findRegistration(client, id) {
-  const handle = client.workflow.getHandle(id);
+const retiredWorkflowTypes = new Set(['issueTaskIntake', 'autoSinglePr', 'singlePrWorkflow']);
+
+async function describeIfPresent(client, id) {
   try {
-    const info = await handle.describe();
-    return client.workflow.getHandle(id, info.runId);
+    return await client.workflow.getHandle(id).describe();
   } catch (error) {
     if (error instanceof WorkflowNotFoundError) return null;
     throw error;
   }
+}
+
+async function findRegistration(client, id) {
+  const info = await describeIfPresent(client, id);
+  return info ? client.workflow.getHandle(id, info.runId) : null;
 }
 
 export async function registerIssueTask(client, binding, project, options = {}) {
@@ -60,6 +65,16 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   let resumed = true;
   let managed;
   if (!handle) {
+    if (issueWorkflowType(binding) === 'deliveryCoreV2') {
+      // The old direct binding could have reached Temporal without a local reservation.
+      const original = await describeIfPresent(client, binding.workflowId);
+      if (original && retiredWorkflowTypes.has(original.type)) {
+        throw retiredDeliveryRun(binding.workflowId, original.runId);
+      }
+      if (original?.status.name === 'RUNNING') {
+        throw new Error(`工单已有运行中的 Workflow ${binding.workflowId} / ${original.runId}，请沿原 Run 核对`);
+      }
+    }
     const reserved = await reserveIssueIntake(project, binding, {...options, filename,
       async selectBinding({prior}) {
         assertIssueDeliveryAvailable(prior);
@@ -90,7 +105,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   const history = await handle.fetchHistory();
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const workflowType = start?.workflowType?.name;
-  if (['issueTaskIntake', 'autoSinglePr', 'singlePrWorkflow'].includes(workflowType)) {
+  if (retiredWorkflowTypes.has(workflowType)) {
     throw retiredDeliveryRun(id, start.originalExecutionRunId);
   }
   if (workflowType === 'parallelSliceCollection') {
