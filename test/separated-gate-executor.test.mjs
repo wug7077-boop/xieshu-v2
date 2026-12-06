@@ -88,3 +88,46 @@ test('an uncertain merge persists bounded, redacted diagnostics for the original
   assert.equal(saved.cause.cause.cause.cause, undefined);
   assert.doesNotMatch(JSON.stringify(saved), /fixture-user|fixture-password|fixture-basic-auth|fake\.bearer\.token|ghp_Fixture|github_pat_Fixture/);
 });
+
+async function savedDispatchError(t, error) {
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  const {operationKey} = intentFor(store);
+  const provider = {...review, provider: review.id, dispatch() { throw error; }, reconcile: assert.fail};
+  assert.equal((await dispatchOnce(store, operationKey, provider, context)).verdict, 'reconcile-required');
+  return store.gateIntent(operationKey).error;
+}
+
+test('long diagnostics are bounded before matching, including a truncated URL credential', async t => {
+  const error = Object.assign(new Error('a'.repeat(40_000)), {
+    stderr: 'https://fixture-login:fixture-password' + 'a'.repeat(40_000) + '@github.example',
+  });
+  const started = performance.now();
+  const saved = await savedDispatchError(t, error);
+  assert.ok(performance.now() - started < 500, 'serializing the diagnostic must stay within the latency budget');
+  assert.equal(saved.message.length, 512);
+  assert.doesNotMatch(saved.stderr, /fixture-login|fixture-password/);
+});
+
+test('folded authorization and unterminated quoted credentials are redacted on every line', async t => {
+  const error = Object.assign(new Error('Bearer "fixture-open-bearer'), {
+    stderr: "Authorization:\r\n  Basic folded-fixture\r\n\tmore-folded-fixture\r\n" +
+      "Basic 'fixture-open-basic\nplain diagnostic\nBearer fixture-long-" + 'a'.repeat(5_000),
+  });
+  const saved = await savedDispatchError(t, error);
+  assert.doesNotMatch(JSON.stringify(saved), /fixture-open|folded-fixture|fixture-long/);
+  assert.match(saved.stderr, /plain diagnostic/);
+});
+
+test('byte diagnostics and causes without safe string coercion persist on the original intent', async t => {
+  const cause = Object.assign(Object.create(null), {
+    stderr: Buffer.from('gh: 拒绝 Bearer fixture-buffer'),
+    cause: {stderr: new Uint8Array(Buffer.from('another read')), toString() { throw new TypeError('fixture'); }},
+  });
+  const saved = await savedDispatchError(t, new Error('uncertain merge', {cause}));
+  assert.equal(saved.cause.message, '[object Object]');
+  assert.match(saved.cause.stderr, /^gh: 拒绝 Bearer /);
+  assert.doesNotMatch(saved.cause.stderr, /fixture-buffer/);
+  assert.equal(saved.cause.cause.message, '[object Object]');
+  assert.equal(saved.cause.cause.stderr, 'another read');
+});

@@ -78,6 +78,12 @@ function confirmedMergeSha(outcome?: Outcome) {
   return outcome?.verdict === 'pass' && SHA.test(canonical) ? canonical : undefined;
 }
 
+function confirmedPublicationPr(outcome: Outcome | undefined, target: Candidate) {
+  const {pr, head} = (outcome?.receipt ?? {}) as {pr?: number; head?: string};
+  if (outcome?.verdict === 'pass' && typeof pr === 'number' && Number.isSafeInteger(pr) && pr > 0 &&
+      (target.pr === null || target.pr === pr) && typeof head === 'string' && head.toLowerCase() === target.sha) return pr;
+}
+
 export async function deliveryCoreV2(input: Input) {
   const {workflowId, runId} = workflowInfo();
   const manifest = input.gateManifest;
@@ -146,11 +152,18 @@ export async function deliveryCoreV2(input: Input) {
       if (!patched('delivery-core-v2-published-report-v1')) return;
       target = canonical;
     }
-    if (sameCandidate(target, desired) || (sameGateTarget(target, published) && sameGateTarget(target, desired) &&
+    if (sameCandidate(target, desired) || (desired?.reportId && target.reportId &&
+        sameGateTarget(target, published) && sameGateTarget(target, desired) &&
         patched('delivery-core-v2-published-report-v1'))) return;
     desired = target;
     revision++;
     cancelRead();
+  }
+
+  function recordPublication(target: Candidate, pr: number, version: number) {
+    // Keep the receipt bound to the original write even when a newer candidate is waiting.
+    published = {...target, pr};
+    if (version !== revision && desired && desired.pr !== pr) observeTarget({...desired, pr});
   }
 
   setHandler(stateQuery, () => ({...state, manifest, workflowId, runId, targetChanged: !sameCandidate(desired, state.target) && !!desired}));
@@ -390,9 +403,18 @@ export async function deliveryCoreV2(input: Input) {
         if (!outcome) { retry = true; break; }
         outcomes[gate.id] = outcome;
         if (gate.kind === 'side-effect' && outcome.verdict === 'pass') effects.set(gate.id, outcome);
-        const merged = stage === 'pre-merge' && gate.id === 'merge-candidate' && gate.kind === 'side-effect' &&
+        const pr = !input.target && stage === 'pre-publish' && gate.id === 'publish-candidate' && gate.kind === 'side-effect'
+          ? confirmedPublicationPr(outcome, target) : undefined;
+        const publicationRecorded = pr !== undefined && patched('delivery-core-v2-confirmed-effects-v1');
+        if (publicationRecorded) {
+          recordPublication(target, pr, version);
+          if (revision === version) desired = published;
+        }
+        const finalEffect = !input.target && gate === gates.at(-1) && gate.kind === 'side-effect';
+        const merged = finalEffect && stage === 'pre-merge' && gate.id === 'merge-candidate' &&
           confirmedMergeSha(outcome) && patched('delivery-core-v2-confirmed-effects-v1');
-        if (revision !== version && !merged) return {staleEffects: effects};
+        const stageConfirmed = merged || (publicationRecorded && finalEffect);
+        if (revision !== version && !stageConfirmed) return {staleEffects: effects};
         if (outcome.verdict !== 'pass') {
           if (!await gateChanged(context, outcome, observed ? stillCurrent : undefined)) {
             retry = true;
@@ -414,8 +436,8 @@ export async function deliveryCoreV2(input: Input) {
           break;
         }
         if (state.stage === stage && state.gateId === gate.id && state.verdict !== 'pass') await gateChanged(context, outcome);
-        // A confirmed merge is terminal even if reads expired or the base advanced during readback.
-        if (merged) return revision === version ? {outcome, outcomes} : {staleEffects: effects};
+        // An irreversible final write has already been fenced by the reads at dispatch.
+        if (stageConfirmed) return revision === version ? {outcome, outcomes} : {staleEffects: effects};
         if (gate.kind === 'readonly') passedReads.push(outcome);
         if (task && gate.id === 'publication-readback' && !state.publicationConfirmed) {
           await transition('candidate.published', {phase: 'checking-ci', publicationConfirmed: true, verdict: 'wait', reason: undefined});
@@ -504,13 +526,9 @@ export async function deliveryCoreV2(input: Input) {
       }
 
       const publish = await evaluateStage('pre-publish', target, version, version);
-      const publication = (publish?.outcomes?.['publish-candidate'] ?? publish?.staleEffects?.get('publish-candidate'))?.receipt as
-        {pr?: number; head?: string} | undefined;
-      // A confirmed write belongs to its original target even if the worktree moved meanwhile.
-      if (publication?.pr && publication.head === target.sha) {
-        published = {...target, pr: publication.pr};
-        if (version !== revision && desired?.pr !== publication.pr) observeTarget({...desired!, pr: publication.pr});
-      }
+      const pr = confirmedPublicationPr(publish?.outcomes?.['publish-candidate'] ??
+        publish?.staleEffects?.get('publish-candidate'), target);
+      if (pr) recordPublication(target, pr, version);
       if (version !== revision) continue;
       if (publish?.outcome?.verdict === 'reject-to-author') {
         await evaluateStage('feedback', target, version, version, {feedback: publish.outcome});

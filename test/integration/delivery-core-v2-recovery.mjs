@@ -18,13 +18,14 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     return state.phase === expected && (!reportId || state.target.reportId === reportId) && state;
   });
 
-  function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal} = {}) {
+  function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal,
+    manifestEntries = entries} = {}) {
     let sampled = initial;
     const watchCalls = [];
     const writes = [];
     const reconciliations = [];
     const providers = {};
-    for (const gate of entries) {
+    for (const gate of manifestEntries) {
       const {id, kind} = gate;
       providers[id] = kind === 'readonly' ? {...gate, evaluate: reads[id] ?? evidence, watch: watches[id]} : {
         ...gate, provider: id,
@@ -41,7 +42,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         },
       };
     }
-    return run(issue, entries, providers, context => body({...context, writes, reconciliations, observe}),
+    return run(issue, manifestEntries, providers, context => body({...context, writes, reconciliations, observe}),
       (activities, {sourceSession}) => ({
         planIssueWorkspace: () => ({operationId: 'test-workspace'}),
         launchIssueWorkspace: () => ({status: 'bound',
@@ -245,7 +246,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         await handle.cancel();
         await assert.rejects(handle.result());
       } finally { resume.resolve(); }
-    }, {terminal: 'CANCELED', reads: {'candidate-base': context => {
+    }, {terminal: 'CANCELED', manifestEntries: [...entries, {...entries[0], id: 'post-publication-check'}],
+      reads: {'candidate-base': context => {
       if (context.target.sha !== initial.sha) return evidence(context);
       if (receiptReady) return evidence(context, verdict);
       expiresAt = Date.now() + 1_500;
@@ -296,5 +298,73 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     assert.equal(polls.length, backoff.length + 1);
     assert.equal(new Set(polls).size, 1);
   });
-  console.log('deliveryCoreV2 #328: 8 scenarios passed (report cursor, revision drift, merge receipts, stale publication, reconciliation timers)');
+  await runIssue(38, async ({handle, writes, observe}) => {
+    await phase(handle, 'awaiting-approval');
+    for (const sha of ['d'.repeat(40), initial.sha]) {
+      await observe({sha, reportId: undefined});
+      await until('discovery after moving the workspace HEAD', async () => {
+        const state = await handle.query('state');
+        return state.phase === 'discovering-candidate' && state.target.sha === sha && !state.target.reportId;
+      });
+    }
+    await observe({reportId: 'entry:recovered'});
+    await phase(handle, 'awaiting-approval', 'entry:recovered');
+    assert.deepEqual(gateCalls(writes, 'review-dispatch').map(({context}) => context.round), [1, 4]);
+    await handle.cancel();
+    await assert.rejects(handle.result());
+  }, {terminal: 'CANCELED'});
+
+  const confirming = Promise.withResolvers();
+  const finishConfirming = Promise.withResolvers();
+  let expiresAt;
+  let publicationReadBack = false;
+  await runIssue(39, async ({handle, writes, observe}) => {
+    try {
+      await confirming.promise;
+      const before = await handle.query('state');
+      await observe({reportId: 'entry:duplicate-during-publication'});
+      assert.deepEqual(await handle.query('state'), before);
+      finishConfirming.resolve();
+      await phase(handle, 'awaiting-approval', initial.reportId);
+      assert.equal(gateCalls(writes, 'review-dispatch').length, 1);
+      await handle.cancel();
+      await assert.rejects(handle.result());
+    } finally { finishConfirming.resolve(); }
+  }, {terminal: 'CANCELED', reads: {'candidate-base': context => {
+    if (publicationReadBack) return evidence(context, 'wait');
+    expiresAt = Date.now() + 1_500;
+    return {...evidence(context), expiresAt};
+  }}, effects: {'publish-candidate': {
+    dispatch: () => ({status: 'pending'}),
+    async reconcile(_key, context) {
+      await delay(expiresAt - Date.now() + 25);
+      publicationReadBack = true;
+      return applied({pr, head: context.target.sha.toUpperCase()});
+    },
+  }}, async observeTransition(event) {
+    const {gateId, verdict} = event.payload.state;
+    if (event.kind === 'gate.evaluated' && gateId === 'publish-candidate' && verdict === 'pass') {
+      confirming.resolve();
+      await finishConfirming.promise;
+    }
+  }});
+
+  const merge = entries.find(({id}) => id === 'merge-candidate');
+  const finalCheck = {...entries[0], timing: 'pre-merge', id: 'required-after-merge'};
+  const read = Promise.withResolvers();
+  let cleared = false;
+  await run(40, [merge, finalCheck], [{
+    ...merge, provider: merge.id, dispatch: () => applied({mergeSha}), reconcile: assert.fail,
+  }, {...finalCheck, evaluate(context) {
+    read.resolve();
+    return evidence(context, cleared ? 'pass' : 'block-for-human');
+  }}], async ({handle}) => {
+    await Promise.race([read.promise, handle.result().then(() => assert.fail('required trailing gate was skipped'))]);
+    await until('trailing prepared-target gate blocks closure', async () =>
+      (await handle.query('state')).verdict === 'block-for-human');
+    cleared = true;
+    await handle.signal('recheckIssueWorktree');
+    assert.equal((await handle.result()).phase, 'closed');
+  });
+  console.log('deliveryCoreV2 #328: 11 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers)');
 }

@@ -45,19 +45,39 @@ function appliedReceipt(response) {
   return json === undefined ? null : JSON.parse(json);
 }
 
+const DIAGNOSTIC_PREFIX = 4_096;
+
+function diagnosticPrefix(value) {
+  try {
+    if (value instanceof Uint8Array) return Buffer.from(value.subarray(0, DIAGNOSTIC_PREFIX)).toString('utf8');
+    return String(value).slice(0, DIAGNOSTIC_PREFIX);
+  } catch {
+    try { return Object.prototype.toString.call(value).slice(0, DIAGNOSTIC_PREFIX); }
+    catch { return '[unavailable]'; }
+  }
+}
+
 function diagnosticText(value) {
-  return value
-    .replace(/([a-z][a-z\d+.-]*:\/\/)[^/\s?#]+@/gi, '$1[redacted]@')
-    .replace(/(\bauthorization["']?[ \t]*[:=])[^\r\n]*/gi, '$1 [redacted]')
-    .replace(/(\bBearer[ \t]+)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi, '$1[redacted]')
+  const bytesTruncated = value instanceof Uint8Array && value.byteLength > DIAGNOSTIC_PREFIX;
+  return diagnosticPrefix(value)
+    .replace(/(?<![a-z\d+.-])([a-z][a-z\d+.-]{0,31}:\/\/)([^/\s?#]+)/gi, (url, scheme, authority, offset, text) => {
+      const at = authority.lastIndexOf('@');
+      const incomplete = (bytesTruncated || text.length === DIAGNOSTIC_PREFIX) && offset + url.length === text.length;
+      // A truncated authority may contain userinfo whose terminating @ is outside the prefix.
+      if (incomplete) return scheme + '[redacted]';
+      return at < 0 ? url : scheme + '[redacted]@' + authority.slice(at + 1);
+    })
+    .replace(/(\bauthorization["']?[ \t]*[:=])[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/gi, '$1 [redacted]')
+    .replace(/(\b(?:Bearer|Basic)[ \t]+)(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"',;]+)/gi, '$1[redacted]')
     .replace(/(?:gh[pousr]_|github_pat_)[a-z0-9_]+/gi, '[redacted]')
     .slice(0, 512);
 }
 
 function errorDetails(error, depth = 0) {
-  const details = {message: diagnosticText(String(error?.message ?? error))};
+  const details = {message: diagnosticText(error?.message ?? error)};
   for (const field of ['name', 'stderr']) {
-    if (typeof error?.[field] === 'string') details[field] = diagnosticText(error[field]);
+    const value = error?.[field];
+    if (typeof value === 'string' || (field === 'stderr' && value instanceof Uint8Array)) details[field] = diagnosticText(value);
   }
   for (const field of ['code', 'status', 'exitCode']) {
     const value = error?.[field];
