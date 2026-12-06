@@ -11,7 +11,6 @@
 | 集成回归 | `npm run test:integration` |
 | 安装固定版本 Temporal CLI（Linux x64） | `npm run experiment:setup` |
 | 迭代试验 | `npm run experiment` |
-| 对照 V1 的历史观察 | `npm run replay:v1 -- --lab <演练仓库> --round r004` |
 | 工作台 | `npm run workbench` |
 | 真实交付 | `npm run task`、`npm run delivery`、`npm run project` |
 
