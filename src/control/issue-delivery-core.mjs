@@ -10,7 +10,7 @@ import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { api } from '../github/api.mjs';
 import { githubActivitiesFor } from '../github/activities.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
-import { issueCoordinatorSettings } from './controller-wake-client.mjs';
+import { issueCoordinatorSettings, resolveLiveCoordinatorHandle } from './controller-wake-client.mjs';
 import { deliveryCoreActivities } from './delivery-core-activities.mjs';
 import { isIssueReviewEnabled } from './flow-plugins.mjs';
 import { advanceDeliveryCandidateReview, reconcileDeliveryCandidateReview } from './issue-delegation.mjs';
@@ -55,7 +55,7 @@ function readback(receipt, accepts, project = value => value) {
 }
 
 function effectError(error) {
-  if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite'].includes(error?.constructor?.name)) {
+  if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable'].includes(error?.constructor?.name)) {
     return rejected('read-unavailable', error.message);
   }
   if (['SensitivePathsBlocked', 'BaseBranchDiverged', 'MergeVerificationChangedBeforeWrite'].includes(error?.type) ||
@@ -65,7 +65,9 @@ function effectError(error) {
   throw error;
 }
 
-export function issueDeliveryCoreActivities({request, project, managed, filename, runId, attachIssueConversation}) {
+export function issueDeliveryCoreActivities({request, project, managed, filename, runId, attachIssueConversation,
+  sendAuthorFeedback = sendFeedback, reconcileAuthorFeedback = reconcileFeedback,
+  resolveCoordinator = resolveLiveCoordinatorHandle} = {}) {
   const threadId = request.workflowId;
   const workflowId = threadId + '-intake';
   const policyDigest = request.pathPolicyDigest ?? request.profileDigest;
@@ -321,13 +323,15 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         const {task} = context;
         const worktreePath = taskPath(task);
         const expected = await bindDeliveryWriter(worktreePath, task.input, task.receipt);
-        const result = await sendFeedback(task.input, feedbackFor(key, context), {worktreePath, receiptDir,
-          checkWriter: () => checkFeedbackWriter(worktreePath, task.input, expected)});
-        return result.status === 'confirmed' ? applied(result) : pending();
+        const result = await sendAuthorFeedback(task.input, feedbackFor(key, context), {worktreePath, receiptDir,
+          checkWriter: () => checkFeedbackWriter(worktreePath, task.input, expected),
+          resolveCoordinator: () => resolveCoordinator(task.input.workflowId, worktreePath)});
+        const id = result?.messageId;
+        return typeof id === 'string' && id ? applied({status: 'confirmed', messageId: id}) : pending();
       },
       async reconcile(key, context) {
         const {task} = context;
-        const result = await reconcileFeedback(task.input, feedbackFor(key, context), {worktreePath: taskPath(task), receiptDir});
+        const result = await reconcileAuthorFeedback(task.input, feedbackFor(key, context), {worktreePath: taskPath(task), receiptDir});
         return result.status === 'confirmed' ? applied(result) : pending();
       },
     },

@@ -8,6 +8,7 @@ import { claimContinuation, evaluateGateAdmission, evaluateReviewFeedback, evalu
   finishContinuation, gateFailureVerdict, parseGateManifest, transitionEvent } from '../src/domain/delivery-core.mjs';
 import { consumeDeliveryTransitions, DELIVERY_TRANSITION_CONSUMER } from '../src/control/delivery-transition-consumer.mjs';
 import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
+import { resolveLiveCoordinatorHandle } from '../src/control/controller-wake-client.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -164,4 +165,31 @@ test('a confirmed abrupt termination fences the original stream and drains its o
   consumeDeliveryTransitions(store);
   assert.equal(store.pendingWakeOutbox(threadId).length, 0);
   assert.equal(store.threadDriveSnapshot(threadId).terminal, 'cancelled');
+});
+
+test('resolveLiveCoordinatorHandle validates configured terminal before falling back cleanly', async () => {
+  const seen = [];
+  const run = async (_program, args) => {
+    seen.push(args);
+    const handle = args[args.indexOf('--terminal') + 1];
+    if (handle === 'term_live_1') {
+      return JSON.stringify({ok: true, result: {terminal: {
+        handle, worktreeId: 'wt', tabId: 't1', leafId: 'l1', connected: true, writable: true, orphaned: false,
+      }}});
+    }
+    return JSON.stringify({ok: true, result: {terminal: {handle, connected: false, writable: false, orphaned: true}}});
+  };
+  assert.equal(
+    await resolveLiveCoordinatorHandle('issue-1-test', '/tmp', {
+      env: {XIESHU_ORCA_COORDINATOR_HANDLE: 'term_live_1'}, run,
+    }),
+    'term_live_1'
+  );
+  assert.equal(
+    await resolveLiveCoordinatorHandle('issue-1-test', '/tmp', {
+      env: {XIESHU_ORCA_COORDINATOR_HANDLE: 'term_dead_1', XIESHU_COMMUNICATION_HOME: '/nonexistent-dir-for-test'}, run,
+    }),
+    null
+  );
+  assert.equal(seen.length, 2);
 });
