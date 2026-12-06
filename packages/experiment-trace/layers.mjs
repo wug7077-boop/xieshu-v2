@@ -1,5 +1,6 @@
 import { SLICE_COLLECTION, sliceCollectionTrace } from './slice-collection.mjs';
-import { slicePrScenarios, slicePrTrace } from './slice-pr-delivery.mjs';
+import { slicePrGateObservation, slicePrScenarios, slicePrTrace } from './slice-pr-delivery.mjs';
+export { slicePrGateObservation };
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
@@ -23,6 +24,8 @@ const activityLayers = new Map([
   ['pushInitialCandidate', 'domain'], ['reconcileInitialPush', 'domain'],
   ['publishCandidate', 'domain'], ['reconcilePublication', 'domain'], ['reconcileInitialPublication', 'domain'], ['confirmCreatedPublication', 'domain'], ['inspectCandidate', 'domain'],
   ['requestVerificationRerun', 'domain'], ['inspectVerificationRerun', 'domain'], ['mergeCandidate', 'domain'], ['reconcileMerge', 'domain'],
+  ['evaluateGate', 'domain'], ['watchGate', 'domain'], ['dispatchGateOnce', 'domain'], ['reconcileGateByOriginalKey', 'domain'],
+  ['watchDeliveryTarget', 'pattern'],
 ]);
 
 export function historyEventLayer(type, activity) {
@@ -928,7 +931,9 @@ function projectUpdateRow(event, type, eventById) {
   const status = pushRead ? initialPushStatus(updateResult, binding, args[0]) : publication ? publicationStatus(updateResult, args[0], updateResult?.pr)
     : mergeRead && (['pending', 'conflict'].includes(updateResult?.status) ||
       (updateResult?.status === 'confirmed' && sha(args[0]) && args[0] === updateResult.head && sha(updateResult.mergeSha))) ? updateResult.status
-    : request.name === 'reconcileFeedback' ? feedbackReceiptStatus(updateResult) : undefined;
+    : request.name === 'reconcileFeedback' ? feedbackReceiptStatus(updateResult)
+    : request.name === 'approve' && updateResult?.status === 'accepted' && updateResult.pr === approval.pr &&
+      sha(updateResult.sha) === approval.sha ? 'accepted' : undefined;
   return makeRow(event, type, {
     layer: 'engine', stage: 'workflow-execution-update-completed', title: '工作流更新处理完成',
     outcome: updateFailure ? '更新处理失败' : '更新处理成功',
@@ -938,7 +943,7 @@ function projectUpdateRow(event, type, eventById) {
     relatedEventIds: acceptedId ? [acceptedId] : [],
     decision: updateFailure ? '更新失败；失败详情已省略。' : pushRead ? pushReadDecision(status, updateResult?.reason)
       : publication ? publicationDecision(status, updateResult?.reason) : mergeRead ? (status ? 'Workflow 返回本次合并回执核对结果。' : '本次核对请求返回的证据不完整。') : request.name === 'reconcileFeedback'
-      ? 'Workflow 返回本次反馈核对结果。' : updateResult?.mergeSha
+      ? 'Workflow 返回本次反馈核对结果。' : status === 'accepted' ? '工作流记录了对这一 PR 和候选 SHA 的批准。' : updateResult?.mergeSha
       ? `更新返回合并 SHA ${sha(updateResult.mergeSha)}。`
       : '更新已完成，但历史未包含可验证的合并 SHA。',
   });
@@ -1189,16 +1194,36 @@ function approvedCiReplayRow(facts, events, observations) {
 }
 
 /** Project a complete Temporal history into privacy-filtered pattern/domain/engine rows. */
+function sliceGateRow(event, type, maps, start) {
+  if (type !== 'ACTIVITY_TASK_COMPLETED') return null;
+  const attrs = eventAttrs(event);
+  const scheduled = String(attrs.scheduledEventId);
+  const schedule = maps.scheduled.get(scheduled);
+  const gate = slicePrGateObservation(start, schedule && eventAttrs(schedule), resultValue(attrs.result));
+  if (!gate) return null;
+  const {context: {gate: pin, target, round}, result: {verdict, receipt}} = gate;
+  return makeRow(event, type, {
+    layer: 'domain', stage: 'slice-gate-' + pin.id, title: '切片交付门禁 · ' + pin.id, outcome: verdict,
+    input: {candidateSha: target.sha, pr: target.pr, baseSha: target.baseSha, attempt: round},
+    output: compact({verdict, mergeSha: sha(receipt?.mergeSha), testedSha: sha(receipt?.testedSha),
+      expectedAttempt: safeInt(receipt?.expectedAttempt), attempt: safeInt(receipt?.attempt)}),
+    decision: '按子 Run 固定的门禁清单核对这一轮的候选与回执。',
+    relatedEventIds: [scheduled],
+  });
+}
+
 function historyProjection(history, environment, adapterObservations) {
   const ordered = orderEvents(history?.events);
   const events = ordered.map(item => item.event);
   const maps = pairedActivityMaps(events);
   const timerMaps = timerPairMaps(events);
   const simulated = simulationMode(environment);
+  const start = events[0]?.workflowExecutionStartedEventAttributes;
   function rowFor(event) {
     const type = canonicalType(event);
     if (type.startsWith('WORKFLOW_TASK_')) return projectWorkflowTask(event, type);
-    if (type.startsWith('ACTIVITY_TASK_')) return projectActivityRow(event, type, maps, adapterObservations, simulated);
+    if (type.startsWith('ACTIVITY_TASK_')) return sliceGateRow(event, type, maps, start) ??
+      projectActivityRow(event, type, maps, adapterObservations, simulated);
     if (type.startsWith('TIMER_')) return projectTimerRow(event, type, timerMaps);
     if (type.startsWith('WORKFLOW_EXECUTION_UPDATE_')) return projectUpdateRow(event, type, maps.eventById);
     if (type.startsWith('WORKFLOW_EXECUTION_')) return projectLifecycleRow(event, type, environment, maps.eventById);

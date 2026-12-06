@@ -53,7 +53,7 @@ export async function loadSliceDeliverySource(client, workflowId, runId, project
       throw new Error('原 Run 的切片允许路径无效');
     }
     return {id, workspaceIdentity, baseSha, operationId, branch: binding.branch, sessionId: binding.sessionId,
-      gitDirKey: binding.gitDirKey, sha: candidate.sha, ...(allowedPaths && {allowedPaths})};
+      gitDirKey: binding.gitDirKey, sha: candidate.sha, reportId: candidate.reportId, ...(allowedPaths && {allowedPaths})};
   });
   if (slices[0].id === slices[1].id || slices[0].gitDirKey === slices[1].gitDirKey || slices[0].branch === slices[1].branch) {
     throw new Error('已收集的候选需要各自独立的工作树和分支');

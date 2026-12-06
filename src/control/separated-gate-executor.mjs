@@ -128,6 +128,9 @@ export async function reconcileByOriginalKey(store, operationKey, provider, cont
   if (receipt !== null) {
     return gateIntentOutcome(store.transitionGateIntent(operationKey, 'confirmed', {receipt}).intent);
   }
+  if (response?.status === 'rejected' && response.error?.verdict === 'block-for-human') {
+    return gateIntentOutcome(store.transitionGateIntent(operationKey, 'failed', {error: response.error}).intent);
+  }
   if (response?.status === 'unsent') {
     return gateIntentOutcome(store.transitionGateIntent(operationKey, 'failed',
       {error: {verdict: 'read-unavailable', reason: response.reason}}).intent);

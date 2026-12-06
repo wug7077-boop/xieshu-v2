@@ -500,15 +500,22 @@ test('发布父 Run 认出同一可返修子 Run 的新 SHA 与合并回执', ()
   const event = (eventId, eventType, field, attributes) => ({eventId: String(eventId), eventType: 'EVENT_TYPE_' + eventType, [field]: attributes});
   const repaired = {phase: 'merged', sha: 'b'.repeat(40), pr: 13, mergeSha: 'c'.repeat(40), attempt: 2};
   const ending = {workflowId: input.workflowId, sourceRunId: input.sourceRunId, mode: input.mode, phase: 'merged'};
-  function observe(maxRepairs, result = repaired, completedRun = activeRunId) {
+  function observe(maxRepairs, result = repaired, completedRun = activeRunId, type = 'autoSinglePr') {
+    const v2 = type === 'deliveryCoreV2';
+    const core = {engineVersion: 'v2', gateManifest: {manifestDigest: 'f'.repeat(64), entries: []},
+      sliceDelivery: {mode: 'split'}, profileDigest: 'd'.repeat(64), baseSha: 'e'.repeat(40), repository: 'local/mock'};
+    const target = {pr: null, sha: item.sha, reportId: 'fixture-A', branch: item.branch, repository: core.repository,
+      baseSha: core.baseSha, policyDigest: core.profileDigest};
     const history = {events: [
       event(1, 'WORKFLOW_EXECUTION_STARTED', 'workflowExecutionStartedEventAttributes', {}),
       event(5, 'START_CHILD_WORKFLOW_EXECUTION_INITIATED', 'startChildWorkflowExecutionInitiatedEventAttributes', {workflowId: item.workflowId,
-        input: {workflowId: item.workflowId, candidateSha: item.sha, branch: item.branch, maxRepairs}}),
+        workflowType: {name: type},
+        input: {workflowId: item.workflowId, branch: item.branch, maxRepairs, ...(v2 ? {...core, target} : {candidateSha: item.sha})}}),
       event(7, 'CHILD_WORKFLOW_EXECUTION_STARTED', 'childWorkflowExecutionStartedEventAttributes', {initiatedEventId: '5',
-        workflowType: {name: 'autoSinglePr'}, workflowExecution: {workflowId: item.workflowId, runId: activeRunId}}),
+        workflowType: {name: type}, workflowExecution: {workflowId: item.workflowId, runId: activeRunId}}),
       event(16, 'CHILD_WORKFLOW_EXECUTION_COMPLETED', 'childWorkflowExecutionCompletedEventAttributes', {
-        workflowExecution: {workflowId: item.workflowId, runId: completedRun}, result}),
+        workflowType: {name: type}, workflowExecution: {workflowId: item.workflowId, runId: completedRun},
+        result: v2 ? {...result, engineVersion: 'v2', target: {...target, sha: result.sha, pr: result.pr}} : result}),
       event(20, 'WORKFLOW_EXECUTION_COMPLETED', 'workflowExecutionCompletedEventAttributes', {result: ending}),
     ]};
     return slicePrProjection(history, input, value => value);
@@ -523,4 +530,92 @@ test('发布父 Run 认出同一可返修子 Run 的新 SHA 与合并回执', ()
   assert.equal(observe(0).phase, 'needs-attention');
   assert.equal(observe(1, {...repaired, attempt: 1}).phase, 'needs-attention');
   assert.equal(observe(1, repaired, fixtureRunId).phase, 'needs-attention');
+  const completeV2 = observe(1, repaired, activeRunId, 'deliveryCoreV2');
+  assert.equal(completeV2.phase, 'merged');
+  assert.equal(completeV2.deliveries[0].workflowType, 'deliveryCoreV2');
+  assert.equal(completeV2.deliveries[0].repairedSha, repaired.sha);
+  assert.equal(observe(0, repaired, activeRunId, 'deliveryCoreV2').phase, 'needs-attention');
+});
+
+test('工作台从原发布队列回读 v2 子 Run 的查询、批准回执和独立的重测及合并证据', async () => {
+  const fixture = JSON.parse(await readFile(new URL('./fixtures/slice-pr-delivery-combined.json', import.meta.url), 'utf8'));
+  const parent = proto.temporal.api.history.v1.History.fromObject({events: fixture.events});
+  const child = proto.temporal.api.history.v1.History.fromObject(fixture.childHistory);
+  const start = fixture.childHistory.events[0].workflowExecutionStartedEventAttributes;
+  const input = JSON.parse(Buffer.from(start.input.payloads[0].data, 'base64'));
+  const end = fixture.childHistory.events.at(-1).workflowExecutionCompletedEventAttributes;
+  const merged = JSON.parse(Buffer.from(end.result.payloads[0].data, 'base64'));
+  const run = {workflowId: input.workflowId, runId: start.originalExecutionRunId, type: 'deliveryCoreV2',
+    taskQueue: start.taskQueue.name, status: {name: 'RUNNING'}};
+  const parentRun = {workflowId: start.parentWorkflowExecution.workflowId, runId: start.parentWorkflowExecution.runId,
+    type: 'slicePrDelivery', taskQueue: start.taskQueue.name, status: {name: 'COMPLETED'}};
+  const running = {...merged, phase: 'awaiting-approval', mergeSha: undefined, verdict: 'wait'};
+  const temporal = createClient(child, parent, running);
+  temporal.executions.splice(0, 2, run, parentRun, {...run, runId: fixtureRunId, taskQueue: 'xieshu-v2-' + run.workflowId});
+  temporal.histories.set(run.runId, child);
+  temporal.histories.set(parentRun.runId, parent);
+  const approvalReceipt = fixture.childHistory.events.find(event => event.workflowExecutionUpdateCompletedEventAttributes?.outcome?.success);
+  const source = createLiveDeliverySource({address: 'fixture', connectionFactory: fakeConnection, clientFactory: () => temporal});
+  try {
+    const rows = await source.list();
+    assert.deepEqual(rows.map(item => item.runId).sort(), [run.runId, parentRun.runId].sort());
+    assert.equal(rows.find(item => item.runId === run.runId).workflowType, 'deliveryCoreV2');
+    const before = await source.read(run.workflowId);
+    assert.deepEqual(temporal.queries, ['state']);
+    assert.equal(before.phase, 'awaiting-approval');
+    assert.equal(before.candidateSha, input.target.sha);
+    assert.equal(before.queryStatus, 'confirmed');
+
+    run.status.name = 'COMPLETED';
+    const after = await source.read(run.workflowId, run.runId);
+    assert.equal(after.phase, 'merged');
+    assert.equal(after.mergeSha, merged.mergeSha);
+    assert.equal(after.gateEvidence.ci.status, 'passed');
+    assert.equal(after.gateEvidence.verification.candidate.attempt, 1);
+    assert.equal(after.gateEvidence.verification.premerge.attempt, 2);
+    const approved = await source.event(run.workflowId, approvalReceipt.eventId, run.runId);
+    assert.equal(approved.fields.status, 'accepted');
+    assert.equal(approved.fields.candidateSha, input.target.sha);
+    const merge = await source.event(run.workflowId, after.evidenceEvents.merge, run.runId);
+    assert.equal(merge.fields.gateId, 'merge-candidate');
+    assert.equal(merge.fields.activityType, 'dispatchGateOnce');
+    assert.equal(merge.step.output.verdict, 'pass');
+    assert.equal(merge.fields.mergeSha, merged.mergeSha);
+    const release = await source.read(parentRun.workflowId, parentRun.runId);
+    assert.equal(release.phase, 'merged');
+    assert.equal(release.deliveries[0].workflowType, 'deliveryCoreV2');
+    assert.equal(release.deliveries[0].mergeSha, merged.mergeSha);
+    assert.ok(!JSON.stringify([after, merge]).includes(input.workspaceIdentity));
+
+    const read = field => JSON.parse(Buffer.from(field.payloads[0].data, 'base64'));
+    const schedules = fixture.childHistory.events.filter(event => event.activityTaskScheduledEventAttributes);
+    const scheduled = schedules.find(event => {
+      const activity = event.activityTaskScheduledEventAttributes;
+      return activity.activityType.name === 'evaluateGate' && read(activity.input)?.gate?.id === 'verified-rerun';
+    });
+    const completed = fixture.childHistory.events.find(event =>
+      event.activityTaskCompletedEventAttributes?.scheduledEventId === scheduled.eventId);
+    const {verification} = read(scheduled.activityTaskScheduledEventAttributes.input);
+    const observation = read(completed.activityTaskCompletedEventAttributes.result);
+    for (const [status, verdict] of [['failed', 'block-for-human'], ['stale', 'block-for-human'], ['pending', 'wait']]) {
+      const receipt = status === 'failed' ? {checkUrl: null} : undefined;
+      const result = {...observation, verdict, receipt};
+      const event = {...completed, activityTaskCompletedEventAttributes: {...completed.activityTaskCompletedEventAttributes,
+        result: {payloads: [{metadata: {encoding: 'anNvbi9wbGFpbg=='}, data: Buffer.from(JSON.stringify(result)).toString('base64')}]}}};
+      const history = {events: [...fixture.childHistory.events.filter(row => Number(row.eventId) < Number(event.eventId)), event]};
+      temporal.histories.set(run.runId, proto.temporal.api.history.v1.History.fromObject(history));
+      run.status.name = 'RUNNING';
+      const observed = await source.event(run.workflowId, event.eventId, run.runId);
+      assert.equal(observed.fields.status, status);
+      assert.equal(observed.fields.verificationRunId, verification.runId);
+      assert.equal(observed.fields.expectedAttempt, verification.attempt + 1);
+      const summary = (await source.read(run.workflowId, run.runId)).gateEvidence.verification.premerge;
+      assert.equal(summary.status, status);
+      assert.equal(summary.eventId, Number(event.eventId));
+      assert.equal(summary.runId, verification.runId);
+      assert.equal(summary.expectedAttempt, verification.attempt + 1);
+    }
+  } finally {
+    await source.close();
+  }
 });

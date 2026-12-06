@@ -56,6 +56,10 @@ const engineEvents = {
 
 function activityResult(fields, recheck, readResult) {
   if (fields.reviewStatus === 'awaiting-review') return present('待审', '等待该候选的独立审查', SESSION);
+    if (fields.gateId && fields.verdict === 'reconcile-required')
+      return present('需核对', '沿原门禁操作键核对外部回执');
+    if (fields.gateId && fields.verdict === 'read-unavailable')
+      return present('需核对', '门禁所需证据暂不可用');
   switch (fields.activity) {
     case 'readCandidate':
       if (fields.candidateSha) return present('已取得', '取得候选', SESSION);
@@ -183,6 +187,8 @@ export function describeTemporalEvents(index, indexOnly) {
           return present('已失败', 'Update 请求返回失败结果');
         if (fields.mergeSha && (fields.update === 'approve' || (approval && fields.acceptedEventId === approval.id)))
           return present('已完成', '批准请求完成', MERGE);
+        if (fields.update === 'approve' && fields.status === 'accepted')
+          return present('已接受', '批准已登记，进入合并前复核', CHECK);
         break;
       case 'WORKFLOW_EXECUTION_COMPLETED':
         if (fields.phase === 'merged') return present('已合并', '工作流返回 merged', MERGE);

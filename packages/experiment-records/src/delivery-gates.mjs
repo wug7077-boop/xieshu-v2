@@ -87,7 +87,7 @@ function businessRows(history, start) {
       const {eventId, eventType, fields} = projectDeliveryEvent(history, event.eventId);
       if (fields.repository !== start?.repository) return [];
       const scheduled = events.get(fields.scheduledEventId)?.activityTaskScheduledEventAttributes;
-      if (fields.activity) {
+      if (fields.activity && !fields.gateId) {
         const input = payload(scheduled?.input);
         if (!input || ['repository', 'workflowId', 'branch', 'baseBranch', 'pathPolicyDigest']
           .some(key => input[key] !== start[key])) return [];
@@ -138,8 +138,11 @@ export function deliveryGateEvidence(history, scope) {
       (row.head === candidateSha || row.remoteHead === candidateSha);
   });
   const ci = rows.findLast(row => forPull(row) && row.activity === 'inspectCandidate');
+  const approvals = start?.engineVersion === 'v2' ? new Set(rows.filter(row => row.update === 'approve' &&
+    row.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED' && row.status === 'accepted').map(row => row.acceptedEventId)) : null;
   const approval = rows.findLast(row => forPull(row) && row.update === 'approve' && row.decisionId &&
     row.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED' &&
+    (!approvals || approvals.has(row.eventId)) &&
     (history || row.decisionId === scope.decisionId));
   const candidateCheck = ci?.verificationRunId || ci?.verificationStage === 'candidate' ? ci : null;
   const rerun = rows.findLast(row => forPull(row) && row.verificationRunId && row.expectedAttempt && approval && row.scheduledEventId > approval.eventId &&

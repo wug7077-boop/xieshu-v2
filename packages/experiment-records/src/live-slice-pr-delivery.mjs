@@ -4,6 +4,7 @@ import { issueSliceSource } from './live-slice-collection.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
 
 export const slicePrType = 'slicePrDelivery';
+export const slicePrChildTypes = Object.freeze(['autoSinglePr', 'deliveryCoreV2']);
 export const slicePrQueue = id => 'xieshu-v2-slice-pr/' + id;
 const identifier = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -13,6 +14,9 @@ const branch = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
 const parentId = /^slice-pr-[a-f\d]{32}$/;
 const childId = /^(slice-pr-[a-f\d]{32})-(1|2|combined)$/;
 const phases = new Set(['preparing-integration', 'integration-blocked', 'delivering', 'merged', 'needs-attention']);
+const corePhases = new Set(['registered', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr',
+  'checking-ci', 'awaiting-approval', 'rechecking-for-merge', 'sending-feedback', 'awaiting-repair-candidate',
+  'reconciliation-required', 'merged']);
 
 function matches(regex, value) {
   return typeof value === 'string' && regex.test(value);
@@ -34,6 +38,15 @@ function sourceSlices(link) {
     link.slices.every(slice => matches(identifier, slice?.id) && matches(sha, slice.sha));
 }
 
+function pinnedSliceTarget(input, candidateSha) {
+  const {target} = input;
+  return input.engineVersion === 'v2' && matches(hash, input.gateManifest?.manifestDigest) &&
+    Array.isArray(input.gateManifest.entries) && target?.pr === null && matches(sha, target.sha) && target.sha === candidateSha &&
+    target.repository === input.repository && target.branch === input.branch && target.baseSha === input.baseSha &&
+    target.policyDigest === input.profileDigest && typeof target.reportId === 'string' && target.reportId.length > 0 &&
+    (input.maxRepairs === 0 || (input.maxRepairs === 1 && input.sliceDelivery?.mode === 'split'));
+}
+
 export function slicePrParent(info, start, input) {
   const id = info.workflowId;
   if (!matches(parentId, id) || start?.workflowType?.name !== slicePrType ||
@@ -50,7 +63,10 @@ export function slicePrParent(info, start, input) {
         !modeAndSource(child.sliceDelivery, id) || child.sliceDelivery.mode !== input.mode || child.sliceDelivery.issue !== input.issue ||
         !sourceSlices(child.sliceDelivery) || (input.mode === 'split' ?
           item.id !== child.sliceDelivery.slices[0].id || item.sha !== child.sliceDelivery.slices[0].sha : item.id !== 'combined')) return null;
+    if (child.engineVersion === 'v2' && (input.mode === 'split' ? !pinnedSliceTarget(child, item.sha) :
+      child.target !== undefined || child.maxRepairs !== 0 || !matches(hash, child.gateManifest?.manifestDigest))) return null;
     return {id: item.id, workflowId: expected, branch: child.branch, ...(item.sha && {sha: item.sha}),
+      workflowType: child.engineVersion === 'v2' ? 'deliveryCoreV2' : 'autoSinglePr',
       sourceSlices: child.sliceDelivery.slices.map(slice => ({id: slice.id, sha: slice.sha}))};
   });
   if (deliveries.includes(null) || new Set(deliveries.map(item => item.id)).size !== deliveries.length) return null;
@@ -65,15 +81,30 @@ export function slicePrChildQueue(id) {
 
 export function slicePrChild(info, start, input) {
   const [, parent, suffix] = childId.exec(info.workflowId) ?? [];
-  if (!parent || info.taskQueue !== slicePrQueue(parent) || start?.taskQueue?.name !== info.taskQueue ||
+  if (!parent || !slicePrChildTypes.includes(info.type) || start?.workflowType?.name !== info.type ||
+      info.taskQueue !== slicePrQueue(parent) || start.taskQueue?.name !== info.taskQueue ||
       start.originalExecutionRunId !== info.runId || start.parentWorkflowExecution?.workflowId !== parent ||
       !matches(runId, start.parentWorkflowExecution.runId) || input?.workflowId !== info.workflowId ||
       !modeAndSource(input.sliceDelivery, parent) || !sourceSlices(input.sliceDelivery) ||
       !issueSliceSource(input.repository, input.sliceDelivery.sourceWorkflowId, input.sliceDelivery.issue) ||
-      !matches(sha, input.candidateSha) || !matches(hash, input.profileDigest)) return null;
+      !matches(hash, input.profileDigest) || !matches(branch, input.branch) || !matches(branch, input.baseBranch) ||
+      !matches(sha, input.baseSha) || !matches(/^wt2:.+$/, input.workspaceIdentity)) return null;
+  const candidateSha = info.type === 'deliveryCoreV2' ? input.target?.sha : input.candidateSha;
+  if (!matches(sha, candidateSha) || (info.type === 'deliveryCoreV2' && !pinnedSliceTarget(input, candidateSha))) return null;
   return suffix === 'combined' ? (input.sliceDelivery.mode === 'combined' && input.sessionId === undefined ? input : null)
     : (input.sliceDelivery.mode === 'split' && matches(runId, input.sessionId) &&
-      input.candidateSha === input.sliceDelivery.slices[0].sha ? input : null);
+      candidateSha === input.sliceDelivery.slices[0].sha ? input : null);
+}
+
+export function slicePrCoreState(state, input) {
+  if (state?.engineVersion !== 'v2' || !corePhases.has(state.phase)) return null;
+  const {target} = state;
+  if (!target) return ['registered', 'discovering-candidate'].includes(state.phase) ? state : null;
+  const pin = input.target;
+  const repair = input.maxRepairs === 1 && state.attempt === 2 && state.sha !== pin.sha && matches(sha, state.sha);
+  return ['repository', 'branch', 'baseSha', 'policyDigest'].every(key => target[key] === pin[key]) &&
+    target.sha === state.sha && target.pr === state.pr && (target.pr === null || (Number.isSafeInteger(target.pr) && target.pr > 0)) &&
+    (repair || (state.attempt === 1 && state.sha === pin.sha && target.reportId === pin.reportId)) ? state : null;
 }
 
 export function slicePrProjection(history, input, decode, state) {
@@ -124,13 +155,16 @@ export function slicePrProjection(history, input, decode, state) {
       const scheduled = events.get(String(started.initiatedEventId))?.startChildWorkflowExecutionInitiatedEventAttributes;
       const args = decode(scheduled?.input);
       const candidate = delivery?.sha ?? integrationSha;
+      const type = started.workflowType?.name;
       if (delivery && matches(runId, started.workflowExecution.runId) && matches(sha, candidate) &&
-          started.workflowType?.name === 'autoSinglePr' && scheduled?.workflowId === delivery.workflowId &&
-          args?.workflowId === delivery.workflowId && args.candidateSha === candidate && args.branch === delivery.branch) {
-        Object.assign(delivery, {runId: started.workflowExecution.runId, sha: candidate, eventId});
+          slicePrChildTypes.includes(type) && (!delivery.workflowType || type === delivery.workflowType) &&
+          (!scheduled?.workflowType || scheduled.workflowType.name === type) && scheduled?.workflowId === delivery.workflowId &&
+          args?.workflowId === delivery.workflowId && args.branch === delivery.branch &&
+          (type === 'deliveryCoreV2' ? pinnedSliceTarget(args, candidate) : args.candidateSha === candidate)) {
+        Object.assign(delivery, {runId: started.workflowExecution.runId, workflowType: type, sha: candidate, eventId});
         if (input.mode === 'split' && args.maxRepairs === 1) repairableChildren.add(delivery.workflowId);
         add(event, '启动交付子 Run', '已登记', '可打开该发布子 Run，回读 PR、CI、批准和合并。',
-          {workflowId: delivery.workflowId, runId: delivery.runId, candidateSha: candidate, branch: delivery.branch}, [1]);
+          {workflowId: delivery.workflowId, runId: delivery.runId, workflowType: type, candidateSha: candidate, branch: delivery.branch}, [1]);
       }
     }
     const completed = event.childWorkflowExecutionCompletedEventAttributes;
@@ -141,7 +175,12 @@ export function slicePrProjection(history, input, decode, state) {
       // child started with one repair can finish at its second candidate.
       const repaired = repairableChildren.has(delivery?.workflowId) && result?.attempt === 2 &&
         matches(sha, result.sha) && result.sha !== delivery.sha;
-      if (delivery?.runId && completed.workflowExecution.runId === delivery.runId && (result?.sha === delivery.sha || repaired) &&
+      const typeMatches = completed.workflowType?.name === delivery?.workflowType ||
+        (!completed.workflowType && delivery?.workflowType === 'autoSinglePr');
+      const coreMatches = delivery?.workflowType !== 'deliveryCoreV2' || (result?.engineVersion === 'v2' &&
+        result.target?.sha === result.sha && result.target.pr === result.pr && result.target.branch === delivery.branch);
+      if (delivery?.runId && completed.workflowExecution.runId === delivery.runId && typeMatches && coreMatches &&
+          (result?.sha === delivery.sha || repaired) &&
           result.phase === 'merged' && Number.isSafeInteger(result.pr) && result.pr > 0 && matches(sha, result.mergeSha)) {
         Object.assign(delivery, {pr: result.pr, mergeSha: result.mergeSha, completionEventId: eventId,
           ...(repaired && {repairedSha: result.sha})});

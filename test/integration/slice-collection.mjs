@@ -268,10 +268,10 @@ async function run() {
   });
   const common = {controllerCommit, repository, workflowId, ...(issue !== undefined && {issue})};
   async function measureOptionalPublication(report, history) {
-    const [publicationOutput, mode] = process.argv.slice(3);
+    const [publicationOutput, mode, failureMode] = process.argv.slice(3);
     if (!publicationOutput || issue !== undefined && report.status === 'unsupported') return;
     const { measureSlicePrDelivery } = await import('./slice-pr-delivery-fixture.mjs');
-    await measureSlicePrDelivery({output: publicationOutput, mode, root, profile, trees, env, client,
+    await measureSlicePrDelivery({output: publicationOutput, mode, failCi: failureMode === '--fail-ci', root, profile, trees, env, client,
       sourcePlan: slices, sourceReport: report, sourceHistory: history, start, terminate, waitFor, executions, ledger, submit});
   }
   if (active === 'exited') {
