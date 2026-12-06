@@ -65,7 +65,7 @@ const noLaunchEffects = Symbol('no-launch-effects');
 
 export function nativeLaunchRefused(error) {
   return typeof error?.nativeCode === 'string' && /^[a-z][a-z0-9_]*$/.test(error.nativeCode) &&
-    error.effectsApplied === false && (!error.receipt || Object.keys(error.receipt).length === 0);
+    error.effectsApplied === false && !error.operationId && (!error.receipt || Object.keys(error.receipt).length === 0);
 }
 
 export function refusedWorkspaceLaunch(error) {

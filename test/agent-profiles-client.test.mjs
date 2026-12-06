@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { agentRoleDescriptor } from '../src/platform/contracts/agent-profiles.mjs';
+import { agentRoleDescriptor, resolveAgentProfile } from '../src/platform/contracts/agent-profiles.mjs';
 
 const script = await readFile(new URL('../packages/agent-profiles/client/agents.js', import.meta.url), 'utf8');
 const repository = 'Acme/Example';
@@ -28,7 +28,7 @@ function card() {
   return {...element(), querySelector: selector => fields.get(selector)};
 }
 
-function mount({models, holdSave, role = 'review'} = {}) {
+function mount({models, holdSave, role = 'review', profileScope, effort = 'high'} = {}) {
   const scope = element();
   const grid = element();
   const template = {content: {firstElementChild: {cloneNode: card}}};
@@ -36,15 +36,14 @@ function mount({models, holdSave, role = 'review'} = {}) {
     ['#profiles', grid], ['#profile-card', template]]);
   const descriptor = agentRoleDescriptor(role);
   const key = 'repository:' + repository.toLowerCase();
-  const stored = {agent: 'codex', model: modelId, effort: 'high', role, scope: key};
-  const records = new Map([[key, stored]]);
+  const stored = {agent: 'codex', model: modelId, effort, role, scope: profileScope ?? key};
+  const records = new Map([[stored.scope, stored]]);
   const requestedRoles = [];
   const writes = [];
   const profileReads = [];
   const row = scope => {
     const override = records.get(scope) ?? null;
-    const effective = override ? {...override, source: 'repository'} :
-      {agent: 'claude', model: null, effort: null, source: 'builtin-default'};
+    const effective = resolveAgentProfile({role, repository: scope === 'global' ? null : repository, records: records.values()});
     return {role, override, effective};
   };
   async function fetch(route, options) {
@@ -108,6 +107,39 @@ test('a saved effort can be cleared with its model intact when the directory off
       assert.equal(effort.disabled, true);
     });
   }
+});
+
+test('an inherited effort can be cleared with its model intact while the catalog is unavailable', async () => {
+  const page = mount({profileScope: 'global'});
+  await setImmediate();
+  await page.show(repository);
+  const form = page.card();
+  const effort = form.querySelector('[name="effort"]');
+  assert.equal(form.querySelector('.source').dataset.override, 'false');
+  assert.equal(effort.disabled, false);
+  assert.deepEqual(effort.children.map(item => item.value), ['', 'high']);
+  assert.equal(effort.value, 'high');
+
+  effort.value = '';
+  effort.dispatch('change');
+  form.dispatch('submit');
+  await setImmediate();
+  assert.deepEqual(page.writes.map(({scope, model, effort}) => [scope, model, effort]), [[page.key, modelId, '']]);
+  assert.equal(form.querySelector('[name="customModel"]').value, modelId);
+  assert.equal(effort.disabled, true);
+});
+
+test('a historical observer effort removed by profile resolution stays out of the catalog choices', async () => {
+  const page = mount({role: 'observer', effort: 'turbo'});
+  await setImmediate();
+  await page.show(repository);
+  const form = page.card();
+  const effort = form.querySelector('[name="effort"]');
+  assert.equal(form.querySelector('.source').dataset.override, 'true');
+  assert.equal(form.querySelector('[name="customModel"]').value, modelId);
+  assert.deepEqual(effort.children.map(item => item.value), ['']);
+  assert.equal(effort.value, '');
+  assert.equal(effort.disabled, true);
 });
 
 test('a completed save refreshes a re-opened view of the same repository', async () => {

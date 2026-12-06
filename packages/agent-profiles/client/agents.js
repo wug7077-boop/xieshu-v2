@@ -108,8 +108,8 @@ function createCard(current, entry, agents) {
     model.value = custom ? 'custom' : value.model ? 'model:' + value.model : '';
 
     const choices = match ? [...match.efforts, ...(descriptor.supportsChatEfforts ? match.chatEfforts : [])] : [];
-    const savedEffort = value.model && entry.override?.model === value.model && entry.override.agent === value.agent
-      ? entry.override.effort : null;
+    const savedEffort = value.model && entry.effective.model === value.model && entry.effective.agent === value.agent
+      ? entry.effective.effort : null;
     const retainedEffort = value.effort || savedEffort;
     effort.replaceChildren(option('', '跟随模型默认'), ...choices.map(item => option(item.value, item.label, item.description)));
     if (retainedEffort && !choices.some(item => item.value === retainedEffort)) {

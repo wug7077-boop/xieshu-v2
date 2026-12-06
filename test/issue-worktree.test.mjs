@@ -487,6 +487,31 @@ test('a definite writer launch refusal leaves the original claim reserved for an
   assert.equal(launches, 2);
 });
 
+test('a writer launch refusal with a native operation key stays pending on that key', async t => {
+  const f = await claimedTree(t);
+  const operationId = 'op-invalid-launch';
+  let launches = 0;
+  const run = (program, args, cwd) => {
+    if (args[0] !== 'agent' || args[1] !== 'launch') return f.run(program, args, cwd);
+    launches++;
+    return JSON.stringify({ok: false, error: {
+      code: 'invalid_launch', message: 'model unavailable', data: {effectsApplied: false, operationId},
+    }});
+  };
+  const checkPending = error => {
+    const {status, reason, holder} = error.writer;
+    assert.equal(status, 'pending');
+    assert.equal(reason, 'launch-receipt-unconfirmed');
+    assert.equal(holder.launchState, 'attempted');
+    assert.equal(holder.operationId, f.plan.operationId);
+    assert.equal(holder.nativeOperationId, operationId);
+    return true;
+  };
+  await assert.rejects(prepareIssueWorktree(f.plan, {run}), checkPending);
+  await assert.rejects(prepareIssueWorktree(f.plan, {run, recover: true}), checkPending);
+  assert.equal(launches, 1);
+});
+
 test('只读建树重用未启动的身份，确认后只回读，结束时解除两端绑定', async t => {
   const {bindDeliveryWriter} = await import('../src/agents/delivery-writer-binding.mjs');
   const f = await claimedTree(t);
