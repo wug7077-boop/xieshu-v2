@@ -131,3 +131,34 @@ test('byte diagnostics and causes without safe string coercion persist on the or
   assert.equal(saved.cause.cause.message, '[object Object]');
   assert.equal(saved.cause.cause.stderr, 'another read');
 });
+
+test('URL userinfo after punctuation is redacted in bounded long diagnostics', async t => {
+  const error = Object.assign(new Error('a'.repeat(40_000)), {
+    stderr: '...https://fixture-user:fixture-password@github.example/path ' + 'a'.repeat(2 * 1024 * 1024),
+  });
+  const started = performance.now();
+  const saved = await savedDispatchError(t, error);
+  assert.ok(performance.now() - started < 500, 'diagnostic matching must stay within the latency budget');
+  assert.equal(saved.message.length, 512);
+  assert.equal(saved.stderr.length, 512);
+  assert.ok(saved.stderr.startsWith('...https://[redacted]@github.example/path '));
+});
+
+test('escaped quoted authentication values are redacted in wrapped diagnostics', async t => {
+  const error = Object.assign(new Error(JSON.stringify({
+    bearer: 'Bearer "fixture-bearer" then continue',
+    basic: 'Basic "dXNlcjpwYXNz"',
+    unclosed: 'Bearer "fixture-unclosed',
+    detail: 'connection reset',
+  })), {
+    stderr: ["Basic \\'fixture-apostrophe\\' after authentication", "Bearer \\'fixture-open-apostrophe"].join('\n'),
+  });
+  const saved = await savedDispatchError(t, error);
+  assert.deepEqual(JSON.parse(saved.message), {
+    bearer: 'Bearer [redacted] then continue',
+    basic: 'Basic [redacted]',
+    unclosed: 'Bearer [redacted]',
+    detail: 'connection reset',
+  });
+  assert.equal(saved.stderr, 'Basic [redacted] after authentication\nBearer [redacted]');
+});

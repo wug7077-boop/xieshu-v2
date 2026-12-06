@@ -60,7 +60,7 @@ function diagnosticPrefix(value) {
 function diagnosticText(value) {
   const bytesTruncated = value instanceof Uint8Array && value.byteLength > DIAGNOSTIC_PREFIX;
   return diagnosticPrefix(value)
-    .replace(/(?<![a-z\d+.-])([a-z][a-z\d+.-]{0,31}:\/\/)([^/\s?#]+)/gi, (url, scheme, authority, offset, text) => {
+    .replace(/([a-z][a-z\d+.-]{0,31}:\/\/)([^/\s?#]+)/gi, (url, scheme, authority, offset, text) => {
       const at = authority.lastIndexOf('@');
       const incomplete = (bytesTruncated || text.length === DIAGNOSTIC_PREFIX) && offset + url.length === text.length;
       // A truncated authority may contain userinfo whose terminating @ is outside the prefix.
@@ -68,7 +68,7 @@ function diagnosticText(value) {
       return at < 0 ? url : scheme + '[redacted]@' + authority.slice(at + 1);
     })
     .replace(/(\bauthorization["']?[ \t]*[:=])[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/gi, '$1 [redacted]')
-    .replace(/(\b(?:Bearer|Basic)[ \t]+)(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"',;]+)/gi, '$1[redacted]')
+    .replace(/(\b(?:Bearer|Basic)[ \t]+)(?:\\"(?:\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|\\'(?:\\[^'\r\n]|[^'\\\r\n])*(?:\\')?|"[^"\r\n]*"?|'[^'\r\n]*'?|(?!\\["'])[^\s"',;]+)/gi, '$1[redacted]')
     .replace(/(?:gh[pousr]_|github_pat_)[a-z0-9_]+/gi, '[redacted]')
     .slice(0, 512);
 }
