@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 只读验收：从现有工单入口显式选择「只读验收」，建树和会话派发后回读原任务对话即结案。
-// 只读验收不启动交付子 Run，因此没有推送、没有 PR；默认入口仍启动单 PR 交付子 Run 并等待有效候选。
+// 只读验收沿独立 Run 办理。另核对 v1 普通工单仍可启动原交付子 Run 并等待候选。
 // 用法：TEMPORAL_CLI=<temporal> node test/integration/read-only-acceptance.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -19,11 +19,13 @@ import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { acceptanceDefinition, acceptanceSubject } from '../../src/business/acceptance/index.mjs';
 import { communicationService } from '../../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
+import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { issueDelegationClient } from '../../src/control/issue-delegation-client.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const nonDeliveryWorkflow = path.resolve(here, '../../src/engine/issue-non-delivery.ts');
 const intakeWorkflow = path.resolve(here, '../../src/engine/issue-intake.ts');
 const deliveryWorkflow = path.resolve(here, '../../src/engine/auto-workflow.ts');
 const cli = process.env.TEMPORAL_CLI || 'temporal';
@@ -157,7 +159,8 @@ async function scopedAcceptance(server, {cancelled = false} = {}) {
     const {projectId} = store.projectIdentity(repository);
     const scope = acceptanceSubject(repository, projectId, issue);
     const {threadId, containerId, instanceId} = scope;
-    listening = await listenCommunication(communicationService(store), {port: 0, delegations: issueDelegationClient(store)});
+    listening = await listenCommunication(communicationService(store), {port: 0,
+      delegations: issueDelegationClient(store), continuation: issueContinuationClient(store)});
     env.XIESHU_COMMUNICATION_API = listening.url;
     start();
     const handle = server.client.workflow.getHandle(threadId + '-intake');
@@ -165,6 +168,9 @@ async function scopedAcceptance(server, {cancelled = false} = {}) {
       if (child.exitCode !== null) throw new Error(stderr.split('\n').slice(-8).join('\n'));
       return store.communicationThread(threadId);
     }, '原验收会话接入');
+    const info = await handle.describe();
+    assert.equal(info.type, 'readOnlyAcceptance');
+    assert.equal(store.operation(repository, handle.workflowId).type, 'issueTaskIntake');
     const thread = store.communicationThread(threadId);
     assert.deepEqual([thread.projectId, thread.containerId, thread.instanceId], [projectId, containerId, instanceId]);
     const workspace = store.resourceBindings(projectId, containerId, instanceId)[0];
@@ -175,7 +181,19 @@ async function scopedAcceptance(server, {cancelled = false} = {}) {
     await assert.rejects(agent.delegate(threadId, {}),
       {code: 'delegation-not-authorized'});
     await until(async () => (await handle.query('issueStatus')).phase === 'read-only-acceptance', '验收等待回读');
-    assert.equal((await handle.executeUpdate('delegateIssueWork', {args: [{}]})).status, 'blocked');
+    assert.deepEqual(await handle.executeUpdate('delegateIssueWork', {args: [{}]}),
+      {status: 'blocked', reason: '只读验收不受理派工'});
+    assert.equal((await agent.continuation(threadId)).mode, 'unregistered');
+    records = createLiveDeliverySource({address: server.address});
+    await until(async () => (await records.list()).some(row => row.workflowId === threadId), '在线记录识别独立验收 Run');
+    const live = await records.read(threadId);
+    assert.equal(live.runId, info.runId);
+    assert.equal(live.phase, 'read-only-acceptance');
+    assert.equal(live.queryStatus, 'confirmed');
+    assert.equal(live.registration, true);
+    assert.equal(live.acceptance, true);
+    assert.deepEqual(live.capabilities, acceptanceDefinition.capabilities);
+    assert.equal((await records.event(threadId, 1)).fields.workflowType, 'readOnlyAcceptance');
     if (cancelled) {
       await handle.terminate();
       assert.equal((await exited)[0], 1, 'terminated run reports its failure');
@@ -187,6 +205,8 @@ async function scopedAcceptance(server, {cancelled = false} = {}) {
       assert.equal(store.instance(projectId, containerId, instanceId).data.report.eventId, report.eventId);
     }
     assert.equal(store.instance(projectId, containerId, instanceId).state, 'closed');
+    assert.equal(store.operation(repository, handle.workflowId).state, 'done');
+    assert.equal(store.threadDriveSnapshot(threadId).terminal, cancelled ? 'cancelled' : 'closed');
     const claims = new DatabaseSync(path.join(source, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
     try {
       const countMarkers = () => claims.prepare('SELECT count(*) AS n FROM readonly_workspaces').get().n;
@@ -203,9 +223,10 @@ async function scopedAcceptance(server, {cancelled = false} = {}) {
     assert.ok(!transport.some(row => ['git-push', 'create-pr', 'merge-pr'].includes(row.action)));
     const history = await handle.fetchHistory();
     assert.ok(history.events.every(event => !event.startChildWorkflowExecutionInitiatedEventAttributes));
-    records = createLiveDeliverySource({address: server.address});
-    await until(async () => (await records.list()).some(row => row.workflowId === threadId), '在线记录识别独立验收 Run');
-    assert.deepEqual((await records.read(threadId)).capabilities, acceptanceDefinition.capabilities);
+    const ended = await records.read(threadId, info.runId);
+    assert.equal(ended.queryStatus, 'terminal');
+    assert.equal(ended.status, cancelled ? 'TERMINATED' : 'COMPLETED');
+    if (!cancelled) assert.ok(ended.events.some(row => row.activity === 'readAcceptanceConclusion' && row.sequence));
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -228,6 +249,7 @@ async function main() {
       const baseline = { sessionId: 'session-main', sequence: 4 };
       // 第三处读取起才出现结论：先由工作流读一次，观察段内再读两次。
       let reads = 0;
+      const allowConclusion = Promise.withResolvers();
       const conclusion = () => (++reads < 3 ? null
         : { sequence: 9, eventId: 'event-9', at: '2026-11-29T00:00:00.000Z', operationKey: 'issue-25:conclusion' });
       const request = { workflowId: 'issue-25', repository: 'local/mock', issue: 25, issueTitle: '只读验收',
@@ -244,18 +266,20 @@ async function main() {
         },
         async watchAcceptanceConclusion(read, prior) {
           world.watches.push(prior ?? null);
+          await allowConclusion.promise;
           return watchForChange(() => conclusion(), prior ?? null, { intervalMs: 100, sliceMs: 500 });
         },
       };
       const taskQueue = 'xieshu-v2-issue-25-intake';
-      const worker = await startWorker(server, taskQueue, intakeWorkflow, activities);
-      const handle = await server.client.workflow.start('issueTaskIntake',
+      const worker = await startWorker(server, taskQueue, nonDeliveryWorkflow, activities);
+      const handle = await server.client.workflow.start('readOnlyAcceptance',
         { workflowId: 'issue-25-intake', taskQueue, args: [request] });
       try {
         await until(async () => (await handle.query('issueStatus')).phase === 'read-only-acceptance', '进入只读验收等待');
         assert.deepEqual(await handle.executeUpdate('delegateIssueWork',
           { args: [{ actor: { role: 'operator', session: 'session-main' }, delegation: { operationKey: 'delegation-1' } }] }),
           { status: 'blocked', reason: '只读验收不受理派工' });
+        allowConclusion.resolve();
         const result = await handle.result();
         assert.deepEqual(result, { phase: 'closed', acceptance: { status: 'read-back', sessionId: 'session-main',
           sequence: 9, eventId: 'event-9', at: '2026-11-29T00:00:00.000Z', operationKey: 'issue-25:conclusion' } });
@@ -275,8 +299,15 @@ async function main() {
         assert.equal(history.events.filter(event =>
           ['pushInitialCandidate', 'publishCandidate', 'mergeCandidate'].includes(
             event.activityTaskScheduledEventAttributes?.activityType?.name)).length, 0, '没有推送或建 PR 活动');
-        await Worker.runReplayHistory({workflowsPath: intakeWorkflow}, await handle.fetchHistory(), handle.workflowId);
+        await Worker.runReplayHistory({workflowsPath: nonDeliveryWorkflow}, await handle.fetchHistory(), handle.workflowId);
+        const invalid = await server.client.workflow.start('readOnlyAcceptance', {
+          workflowId: 'invalid-read-only-intake', taskQueue, args: [{...request, acceptance: undefined}],
+        });
+        await assert.rejects(invalid.result(), error =>
+          error.cause?.nonRetryable === true && /需要 acceptance: read-only/.test(error.cause.message));
+        assert.equal(world.launches, 1, '无验收标记的请求在建树前失败');
       } finally {
+        allowConclusion.resolve();
         await worker.stop();
       }
     });
@@ -302,8 +333,8 @@ async function main() {
         },
       };
       const taskQueue = 'xieshu-v2-issue-27-intake';
-      const worker = await startWorker(server, taskQueue, intakeWorkflow, activities);
-      const handle = await server.client.workflow.start('issueTaskIntake',
+      const worker = await startWorker(server, taskQueue, nonDeliveryWorkflow, activities);
+      const handle = await server.client.workflow.start('readOnlyAcceptance',
         { workflowId: 'issue-27-intake', taskQueue, args: [request] });
       try {
         const result = await handle.result();
@@ -317,7 +348,7 @@ async function main() {
       }
     });
 
-    await run('默认入口：仍启动单 PR 交付子 Run 并等待有效候选', async () => {
+    await run('v1 普通工单：仍启动单 PR 交付子 Run 并等待有效候选', async () => {
       const world = { launches: 0, attaches: 0, pushes: 0, reads: 0 };
       const request = { workflowId: 'issue-26', repository: 'local/mock', issue: 26, issueTitle: '默认交付',
         baseBranch: 'main', profileDigest: 'd'.repeat(64) };

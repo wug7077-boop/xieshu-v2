@@ -35,6 +35,12 @@ import { recordDriveTerminal } from './communication-drive.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
+function issueWorkflowType(request) {
+  if (request.acceptance === 'read-only') return 'readOnlyAcceptance';
+  if (request.coordinationOnly === true) return 'issueCoordination';
+  return request.engineVersion === 'v2' ? 'deliveryCoreV2' : 'issueTaskIntake';
+}
+
 async function findRegistration(client, id) {
   const handle = client.workflow.getHandle(id);
   try {
@@ -65,13 +71,12 @@ export async function registerIssueTask(client, binding, project, options = {}) 
       },
     });
     managed = reserved.managed;
-    const v2 = reserved.request.engineVersion === 'v2';
     if (binding.coordinationOnly && !managed) throw new Error('只有已接入项目的工单可以登记父单协调流程');
     // 只读验收的结束回执来自任务对话，登记前先拒绝无法回读的情形。
     if (binding.acceptance && !managed) throw new Error('只读验收需要已接入项目与任务对话');
     if (binding.acceptance && reserved.request.bindTaskConversation !== true) throw new Error('只读验收需要任务对话接入');
     try {
-      const started = await client.workflow.start(v2 ? 'deliveryCoreV2' : 'issueTaskIntake', {
+      const started = await client.workflow.start(issueWorkflowType(reserved.request), {
         workflowId: id, taskQueue, args: [reserved.request],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
@@ -88,13 +93,17 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const payload = start?.input?.payloads?.[0]?.data;
   const request = payload && JSON.parse(Buffer.from(payload).toString());
-  if (start?.workflowType?.name === 'parallelSliceCollection') {
+  const workflowType = start?.workflowType?.name;
+  if (workflowType === 'parallelSliceCollection') {
     throw new Error('工单已登记为双切片任务，请沿原计划和双切片入口续办');
   }
-  const v2 = start?.workflowType?.name === 'deliveryCoreV2';
-  if ((!v2 && start?.workflowType?.name !== 'issueTaskIntake') || (request?.engineVersion === 'v2') !== v2 ||
-      start.taskQueue?.name !== taskQueue ||
-      !request || request.coordinationOnly !== binding.coordinationOnly || !Object.keys(binding).every(key => request[key] === binding[key])) {
+  const v2 = workflowType === 'deliveryCoreV2';
+  const expectedType = request && issueWorkflowType(request);
+  const legacyNonDelivery = workflowType === 'issueTaskIntake' &&
+    (expectedType === 'readOnlyAcceptance' || expectedType === 'issueCoordination');
+  if (!request || (workflowType !== expectedType && !legacyNonDelivery) || (request.engineVersion === 'v2') !== v2 ||
+      start.taskQueue?.name !== taskQueue || request.acceptance !== binding.acceptance ||
+      request.coordinationOnly !== binding.coordinationOnly || !Object.keys(binding).every(key => request[key] === binding[key])) {
     throw new Error('工单已登记，原项目配置、操作主机或状态目录与本次不同');
   }
   if (v2) {
@@ -106,7 +115,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   if (request.pathPolicyDigest !== managed?.pathPolicy?.digest || request.pathMode !== managed?.pathPolicy?.mode) {
     throw new Error('工单路径门禁与原登记版本不符');
   }
-  return {handle, request, taskQueue, resumed, runId: start.originalExecutionRunId, managed};
+  return {handle, request, taskQueue, workflowType, resumed, runId: start.originalExecutionRunId, managed};
 }
 
 function bindDeliveryRun(filename, repository, id, request, runId) {
@@ -410,10 +419,10 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         ? resolveIssueContinuationStarter(project.repository, orca)
         : continuationStarter ?? undefined,
     };
-    const {handle, request, taskQueue, resumed, runId, managed} = await registerIssueTask(client, binding, project,
+    const {handle, request, taskQueue, workflowType, resumed, runId, managed} = await registerIssueTask(client, binding, project,
       {...options, engineVersion, ...(configuredStore && {filename: configuredStore})});
     const store = managed && (configuredStore || await projectStorePath());
-    if (request.engineVersion === 'v2') {
+    if (workflowType === 'deliveryCoreV2') {
       return await runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath,
         filename: store, client, address, orca});
     }
@@ -458,9 +467,10 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       return;
     }
     native = await NativeConnection.connect({address});
+    const workflowFile = workflowType === 'issueTaskIntake' ? 'issue-intake.ts' : 'issue-non-delivery.ts';
     const worker = await Worker.create({
       connection: native, taskQueue,
-      workflowsPath: fileURLToPath(new URL('../engine/issue-intake.ts', import.meta.url)),
+      workflowsPath: fileURLToPath(new URL('../engine/' + workflowFile, import.meta.url)),
       activities: { ...activitiesFor(request, project, profilePath, runId, managed?.pathPolicy, store),
         ...issueContinuationActivities({request, runId, client, filename: store, address, orca, wakeGateway: gateway}) },
     });

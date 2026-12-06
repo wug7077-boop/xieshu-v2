@@ -96,7 +96,7 @@ npm run project -- issue-readback owner/repo 18
 npm run task -- --issue 25 profiles/pilot.json --accept read-only
 ```
 
-同一 Issue 的只读验收与单 PR 交付各用自己的工作树、会话和任务对话。验收会话按简报中的实例坐标发送逐条结论，控制端回读到报告后返回 `phase: "closed"` 和回执事件序号。「任务对话」显示只读验收能力和报告，「真实交付」可回读原验收 Run。会话仍附着时保留工作树的只读保护。关闭或分离原 Orca 会话后，沿原命令重跑即可复核并释放保护。既有只读验收沿原登记续办。[只读工作树与回执](docs/reference/architecture.md#强制护栏与工作树角色)
+同一 Issue 的只读验收与单 PR 交付各用自己的工作树、会话和任务对话。新验收由 `readOnlyAcceptance` 办理建树、绑定会话和结案回读。验收会话按简报中的实例坐标发送逐条结论，控制端回读到报告后返回 `phase: "closed"` 和回执事件序号。「任务对话」显示只读验收能力和报告，「真实交付」可回读原验收 Run。会话仍附着时保留工作树的只读保护。关闭或分离原 Orca 会话后，沿原命令重跑即可复核并释放保护。既有只读验收沿原登记续办。[只读工作树与回执](docs/reference/architecture.md#强制护栏与工作树角色)
 
 ### 在已有工作树启动或交接 Claude
 

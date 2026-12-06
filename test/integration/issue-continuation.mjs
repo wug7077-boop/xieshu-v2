@@ -20,6 +20,7 @@ import { previewIssue } from '../../src/control/issue-admission.mjs';
 import { issueContinuationActivities } from '../../src/control/issue-continuation-activities.mjs';
 import { wakeGateway } from '../../src/control/wake-gateway.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
+import { issueDelegationClient } from '../../src/control/issue-delegation-client.mjs';
 import { planIssueWorktree } from '../../src/agents/issue-worktree.mjs';
 import { registerIssueTask, resolveIssueWorktreePlan } from '../../src/control/run-issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
@@ -27,6 +28,7 @@ import { WORKBENCH_CONTROL } from '../../src/control/flow-plugins.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
 import { projectDigest } from '../../src/domain/project.mjs';
+import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 
 const repository = 'example/continuation-trial';
 const profile = { repository, baseBranch: 'main', workflow: 'check.yml', job: 'test', allowedPaths: ['README.md'] };
@@ -42,7 +44,7 @@ const workerRuns = new Set();
 const sessions = new Map();
 const sends = [];
 const summary = {};
-let connection, native, listening, store, server;
+let connection, native, listening, store, server, records;
 const reduceStatus = status => ({ mode: status.mode, registration: status.registration, wakes: status.wakes, items: status.items });
 
 async function until(label, check, timeout = 45_000) {
@@ -104,7 +106,8 @@ try {
   native = await NativeConnection.connect({ address });
   const client = new Client({ connection });
   const bundle = workflow => bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL('../../src/engine/' + workflow, import.meta.url)) });
-  const [intakeBundle, deliveryBundle] = await Promise.all([bundle('issue-intake.ts'), bundle('auto-workflow.ts')]);
+  const [intakeBundle, deliveryBundle, nonDeliveryBundle] = await Promise.all(
+    ['issue-intake.ts', 'auto-workflow.ts', 'issue-non-delivery.ts'].map(bundle));
   store = openProjectStore(filename);
   store.put({ profile, state: 'active', onboardPlan: 'continuation-fixture', repositoryId: 81, workflowBlob: baseSha });
   store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
@@ -125,7 +128,8 @@ try {
       },
     },
   });
-  listening = await listenCommunication(communication, { port: 0, continuation: issueContinuationClient(store), wakeGateway: gateway });
+  listening = await listenCommunication(communication, { port: 0, continuation: issueContinuationClient(store),
+    delegations: issueDelegationClient(store), wakeGateway: gateway });
   const api = listening.url;
   function credential(role, session, threadId, issue) {
     grantAccess(store, { role, repository, session, threadId, issue, api, env: credentialEnv });
@@ -146,6 +150,8 @@ try {
       profileDigest: projectDigest(profile), ...(coordinationOnly && { coordinationOnly: true }) }, profile,
     { filename, address, engineVersion: 'v1', health: async () => ({ checks: [] }), readIssue: async () => ({ observed: { title: '隔离工单' } }),
       ...(automatic && {resolveContinuationStarter: async () => ({sessionId: session.id, workspaceIdentity: session.identity})}) });
+    assert.equal((await registration.handle.describe()).type, coordinationOnly ? 'issueCoordination' : 'issueTaskIntake');
+    assert.equal(store.operation(repository, id + '-intake').type, 'issueTaskIntake');
     if (automatic) {
       if (!starter) session.state = 'unavailable';
       gatewaySession = session.id;
@@ -173,7 +179,8 @@ try {
       return plan;
     }
     let lostSetupReceipt = false;
-    const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue, workflowBundle: intakeBundle,
+    const instance = await Worker.create({ connection: native, taskQueue: registration.taskQueue,
+      workflowBundle: coordinationOnly ? nonDeliveryBundle : intakeBundle,
       activities: {
         planIssueWorkspace,
         async launchIssueWorkspace() {
@@ -388,6 +395,18 @@ try {
   ] };
   parents[0].session.state = 'idle';
   for (const parent of parents) assert.equal((await enroll(parent, parentPlan)).status, 'registered');
+  records = createLiveDeliverySource({address});
+  const [firstParent] = parents;
+  await until('在线登记列出父单原 Run', async () => (await records.list()).some(row => row.workflowId === firstParent.id));
+  const record = await records.read(firstParent.id);
+  assert.equal(record.registration, true);
+  assert.equal(record.phase, 'coordinating');
+  assert.equal(record.queryStatus, 'confirmed');
+  assert.equal(record.runId, firstParent.registration.runId);
+  assert.equal((await records.event(firstParent.id, 1)).fields.workflowType, 'issueCoordination');
+  await assert.rejects(firstParent.agent.delegate(firstParent.id, {
+    key: 'parent-delegate', kind: 'test', objective: '核对父单派工拒绝',
+  }), {code: 'delegation-not-ready', message: '原工单的受管工作树和会话尚未就绪'});
   await waitFor(parents[0], '先空闲的父单等待子 Run', current => current.items.find(item => item.id === 'child:verify')?.reason?.includes('结束'));
   const approval = { repository, pr, sha: second, decisionId: 'explicit-current-head' };
   await assert.rejects(() => child.executeUpdate('approve', { args: [{ ...approval, sha: first }] }));
@@ -407,11 +426,22 @@ try {
     assert.match(activated.items.find(item => item.id === 'child:next').reason, /独立授权/);
     assert.equal((await parent.agent.changeContinuation(parent.id, 'claim', { id: 'child:next' })).status, 'blocked');
     parent.session.state = 'busy';
-    await settlement(parent, activated.items.find(item => item.id === 'child:verify'), { text: '已核对子 Run 的合并回执及部署阻塞' });
+    const outcome = await settlement(parent, activated.items.find(item => item.id === 'child:verify'),
+      { text: '已核对子 Run 的合并回执及部署阻塞' });
     await mode(parent, 'closed');
-    summary.parents.push(reduceStatus((await parent.registration.handle.result()).continuation));
+    const result = await parent.registration.handle.result();
+    assert.equal(result.phase, 'closed');
+    assert.equal(result.continuation.mode, 'closed');
+    assert.deepEqual(result.continuation.items.find(item => item.id === 'child:verify').result, outcome);
+    const history = await parent.registration.handle.fetchHistory();
+    assert.ok(history.events.every(event => !event.startChildWorkflowExecutionInitiatedEventAttributes &&
+      event.activityTaskScheduledEventAttributes?.activityType?.name !== 'planIssueWorkspace'));
+    const ended = await records.read(parent.id, parent.registration.runId);
+    assert.equal(ended.status, 'COMPLETED');
+    assert.equal(ended.queryStatus, 'terminal');
+    summary.parents.push(reduceStatus(result.continuation));
   }
-  // An opted-in child owns its original -intake Run. The legacy coordinator must
+  // A v2 child owns its original -intake Run. The coordinator must
   // observe its real terminal phase even when it differs from the planned merge.
   const v2Issue = 197;
   const v2Thread = issueTaskId(repository, v2Issue);
@@ -434,7 +464,7 @@ try {
     {id: 'v2-child', when: 'child-terminal', childIssue: v2Issue, childRunId: v2.firstExecutionRunId,
       phase: 'merged', action: 'verify', next: '核对子单的终态回执'},
   ]})).status, 'registered');
-  const mixedState = await waitFor(mixedParent, 'v1 parent verifies the exact v2 child terminal Run', current =>
+  const mixedState = await waitFor(mixedParent, 'parent verifies the exact v2 child terminal Run', current =>
     current.items.find(item => item.id === 'child:v2-child')?.invalid === true);
   assert.equal(mixedState.items[0].evidence.phase, 'closed');
   assert.equal(mixedState.items[0].evidence.runId, v2.firstExecutionRunId);
@@ -568,6 +598,7 @@ try {
 } finally {
   for (const { worker } of workerRuns) worker.shutdown();
   await Promise.allSettled([...workerRuns].map(run => run.stopped));
+  await records?.close();
   await listening?.close();
   store?.close();
   await native?.close();

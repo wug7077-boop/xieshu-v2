@@ -202,6 +202,19 @@ export async function projectHealth(project, {request = api, address = process.e
   return {checkedAt: new Date().toISOString(), checks};
 }
 
+function matchesOperationType(operation, workflowType, binding) {
+  if (workflowType === operation.type) return true;
+  if (operation.type !== 'issueTaskIntake' || !binding) return false;
+  const acceptance = operation.intakeRequest?.acceptance ?? operation.acceptance;
+  const coordinationOnly = operation.intakeRequest?.coordinationOnly ?? operation.coordinationOnly;
+  if (workflowType === 'readOnlyAcceptance') {
+    return acceptance === 'read-only' && !coordinationOnly &&
+      binding.acceptance === 'read-only' && !binding.coordinationOnly;
+  }
+  return workflowType === 'issueCoordination' && coordinationOnly === true && !acceptance &&
+    binding.coordinationOnly === true && !binding.acceptance;
+}
+
 export async function inspectOperations(operations) {
   const live = operations.filter(operation => operation.state === 'reserved' && operation.type !== 'writer');
   const observations = [];
@@ -219,7 +232,7 @@ export async function inspectOperations(operations) {
           const data = start?.input?.payloads?.[0]?.data;
           const binding = data && JSON.parse(Buffer.from(data).toString());
           const digest = binding?.profileDigest ?? binding?.deliveries?.[0]?.input?.profileDigest;
-          if (start?.workflowType?.name !== operation.type || binding?.repository !== operation.repository ||
+          if (!matchesOperationType(operation, start?.workflowType?.name, binding) || binding?.repository !== operation.repository ||
               digest !== operation.profileDigest) continue;
           let state = info.status.name === 'RUNNING' ? 'reserved' : 'done';
           let publicationMerged;

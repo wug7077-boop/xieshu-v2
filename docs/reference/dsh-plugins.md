@@ -115,7 +115,7 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 
 工作台经独立沟通服务提交用户留言、答复与调查批准。任务对话时间线也展示 Worker 报告、审查结论、交付状态与认领超时告警。告警列出送达时间和到期的待办。主会话部分认领后，卡片显示剩余待办并保留重发按钮。主会话写入普通办理结果后，尚待派发的独立调查仍保留在告警里。操作员在当前工作台入口点「手动重发一次」经同一网关补发，重复点击沿告警操作键核对。控制端重启后由 SQLite 恢复尝试记录。工作台的服务状态只返回该角色所需的信息。
 
-`src/business/acceptance/` 的实例与单 PR 实例可并列出现在同一 Issue 下。控制端为通信线程、容器与实例投影 `businessType` 和 `capabilities`。「任务对话」标出只读验收、能力摘要及报告事件，合并回执与写入操作由业务能力控制。「真实交付」按独立 Run 回读验收记录。超时卡生成的 `communication read` 命令保留 `--project-id`、`--container` 与 `--instance`。观察者下拉框的选项、直达链接与配置保存以 `threadId` 为键。装卸 `xieshu-v2-communication` 与 `xieshu-v2-flow-plugins` 只影响 DSH 路由，两个业务的在途状态、工作树绑定和对话仍可回读。[业务定义](../../src/business/acceptance/definition.mjs) · [宿主装卸验证](../../test/communication-workbench.test.mjs)
+`src/business/acceptance/` 的实例与单 PR 实例可并列出现在同一 Issue 下。控制端为通信线程、容器与实例投影 `businessType` 和 `capabilities`。「任务对话」标出只读验收、能力摘要及报告事件，合并回执与写入操作由业务能力控制。「真实交付」按原登记 Run 回读 `readOnlyAcceptance`、`issueCoordination` 和历史 `issueTaskIntake` 记录。超时卡生成的 `communication read` 命令保留 `--project-id`、`--container` 与 `--instance`。观察者下拉框的选项、直达链接与配置保存以 `threadId` 为键。装卸 `xieshu-v2-communication` 与 `xieshu-v2-flow-plugins` 只影响 DSH 路由，两个业务的在途状态、工作树绑定和对话仍可回读。[业务定义](../../src/business/acceptance/definition.mjs) · [宿主装卸验证](../../test/communication-workbench.test.mjs)
 
 页面代理使用控制端的登记与对话读模型。登记库 `registry.sqlite` 使用 DELETE rollback，非 root 冷启动可从 `0500` 与 `0555` 目录只读连接。冷启动的 WAL 需要写入 sidecar，在这两种权限下报 SQLite `1544/14`。源仓 `writer-claims.sqlite` 也保持 DELETE，Git Hook 读取和写者短事务在并发矩阵中无 `SQLITE_BUSY`。两库的写入以同步短事务提交，宿主网络等待留在事务外。[日志模式定夺](architecture.md#项目接入和退出) · [实测矩阵](../../test/sqlite-journal-matrix.test.mjs)
 
