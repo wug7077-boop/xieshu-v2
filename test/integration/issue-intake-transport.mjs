@@ -20,7 +20,8 @@ const evidenceReplies = evidenceTrial && existsSync(repliesFile) ? JSON.parse(re
 const evidenceCiFile = path.join(root, 'evidence-ci.json');
 const evidenceCi = evidenceTrial && existsSync(evidenceCiFile) ? JSON.parse(readFileSync(evidenceCiFile, 'utf8')) : {};
 const reviewTrial = ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
-const reviewerCoordinator = reviewTrial ? process.env.ORCA_AGENT_SESSION_ID : sessionId;
+const intakeExperiment = process.env.XIESHU_ISSUE_INTAKE_EXPERIMENT === '1';
+const reviewerCoordinator = reviewTrial || intakeExperiment ? process.env.ORCA_AGENT_SESSION_ID : sessionId;
 const dualTrial = process.env.XIESHU_DUAL_CANDIDATE_TRIAL === '1';
 const workerRole = dualTrial ? 'candidate' : 'review';
 const reported = evidenceReplies.length > 0 || existsSync(path.join(root, 'report-candidate'));
@@ -183,7 +184,10 @@ async function launchSession(worktree) {
   git(checkout, 'add', 'example.mjs');
   git(checkout, 'commit', '-m', 'Local progress after initial checkout');
   // Keep the write response behind a barrier until the harness kills this process.
-  if (existsSync(path.join(root, 'hold-response'))) await new Promise(() => setInterval(() => {}, 1000));
+  if (existsSync(path.join(root, 'hold-response'))) {
+    if (intakeExperiment) throw Error('Fixture lost the reply after starting the original session');
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
   return launch;
 }
 
@@ -230,7 +234,10 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
     send([existsSync(pullFile) ? [JSON.parse(readFileSync(pullFile))] : []]);
   } else if (endpoint === pulls + '/37') {
     const pull = JSON.parse(readFileSync(pullFile));
-    if (pathTrial || evidenceTrial) pull.head.sha = git(path.join(root, 'remote.git'), 'rev-parse', 'refs/heads/' + pull.head.ref);
+    if (pathTrial || evidenceTrial || intakeExperiment) {
+      pull.head.sha = git(path.join(root, 'remote.git'), 'rev-parse', 'refs/heads/' + pull.head.ref);
+    }
+    if (intakeExperiment) record({action: 'read-pr', pr: pull.number, sha: pull.head.sha});
     send(pull);
   } else if (endpoint?.startsWith('repos/' + repository + '/actions/workflows/pilot.yml/runs?')) {
     const query = new URLSearchParams(endpoint.split('?')[1]);
@@ -319,7 +326,8 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
   orca({ worktree: { ...worktree, head: git(checkout, 'rev-parse', 'HEAD') } });
 } else if (verb === 'agent' && args[0] === 'list') {
   if (deliveryPanelClosed) record({action: 'closed-delivery-panel', command: 'list'});
-  orca({ agents: !deliveryPanelClosed && load().launch ? [location] : [] });
+  const held = intakeExperiment && existsSync(path.join(root, 'hold-response'));
+  orca({ agents: !held && !deliveryPanelClosed && load().launch ? [location] : [] });
 } else if (verb === 'agent' && args[0] === 'show') {
   if (deliveryPanelClosed) record({action: 'closed-delivery-panel', command: 'show'});
   orca({ orcaSessionId: sessionId, kind: 'chat', places: deliveryPanelClosed ? [] : [location] });

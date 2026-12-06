@@ -184,6 +184,8 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过 `experimentRecords` 回读固定试验的捕获和归档。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../../bin/run-task.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
 
+16 个固定场景以 `deliveryCoreV2` 为交付核。S01–S10 直接装配 `deliveryCoreActivities`、分离式门禁执行器及临时项目登记库。S11 通过受管工单的默认入口，在一个 Run 中找回原工作树和会话、接入任务对话并核对 PR。S12 执行写入权争用，S13 执行切片候选归集，切片发布父 Workflow 委托 `deliveryCoreV2` 子 Run。试验保存真实 Temporal 事件、分离式门禁意图及本地替身的反馈和传输账本。回执不明时，轨迹关联首次派发与沿原键进行的只读核对。工作台按清单中的交付核显示本轮证据，也可只读打开 `autoSinglePr` 历史归档。
+
 工作台通过独立的 `deliveryRecords` 查询真实交付。该服务持有可选的 Temporal 只读连接，并读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。签收记录可在交付 Worker、Temporal 和 Orca 会话结束后回读。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../../README.md#试验可视化工作台)
 
 项目管理插件通过只读控制端命令从同一份项目登记取得仓库全名，并以同源 HTTP 接口供交付页筛选任务。交付页将名单与历史交付仓库合并，项目详情和管理操作沿用项目管理 API。流程插件管理由独立 DSH bundle `@xieshu-v2/flow-plugins` 提供，默认随主工作台 profile 装配并支持独立装卸，经项目 CLI 查询共享 SQLite 中的流程插件状态，启停请求交给 4330 写接口，卸载时释放路由与导航且不改变已保存状态。同一 bundle 的「工作树」页经只读控制端命令 `worktree-inventory` 盘点 Orca 环境，回读每棵树的显示名、归属、绑定和命名待补原因，不提供改名的写入口。[项目筛选接口](dsh-plugins.md#一个请求怎样走过工作台) · [流程插件装配](dsh-plugins.md#流程插件)

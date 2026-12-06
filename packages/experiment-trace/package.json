@@ -5,15 +5,21 @@
   "type": "module",
   "exports": {
     ".": "./index.mjs",
-    "./layers": "./layers.mjs"
+    "./layers": "./layers.mjs",
+    "./scenario-behavior": "./scenario-behavior.mjs"
   },
   "files": [
     "index.mjs",
     "layers.mjs",
+    "delivery-core.mjs",
+    "scenario-behavior.mjs",
+    "issue-intake.mjs",
     "writer-contention.mjs",
     "slice-collection.mjs",
     "slice-pr-delivery.mjs",
     "initial-publication-replay.mjs",
+    "approved-ci-replay.mjs",
+    "replay-history.mjs",
     "feedback-receipt.mjs",
     "publication.mjs",
     "merge-receipt.mjs"

@@ -73,7 +73,26 @@
     return element;
   }
 
-  window.scenarioInfo = key => Object.hasOwn(scenarios, key) ? scenarios[key] : null;
+  const v2 = {
+    'publish-duplicate': {description: '原会话用不同报告 ID 重复提交同一失败 SHA，保留原 PR 和反馈意图，只发送一次反馈。'},
+    'publish-ambiguous': {name: '作者反馈回执丢失', description: '失败反馈已发送，首次回读待定。重启后沿原键确认，外发次数保持一次。'},
+    'publish-repair-readback': {name: '返修推送回执丢失', description: '远端分支已推进，PR 详情仍返回旧 SHA。重启后沿原键确认修复 SHA，随后才开始该 SHA 的 CI。'},
+    'known-pr-readback-unavailable': {description: '保存已经收到的 PR 编号，详情恢复后按原编号核对。'},
+    'issue-worktree-intake': {description: '在同一个 V2 Run 中找回工作树和会话、接入任务对话，再发布并核对关联工单的 PR。'},
+  };
+  const initialV2 = {
+    'publish-duplicate': {description: '原会话换报告 ID 再次提交已通过 CI 的 SHA，沿用原发布意图和 PR。'},
+    'publish-ambiguous': {name: '越界候选被拦截', description: '候选更改超出允许路径，门禁在推送和创建 PR 前拦截。'},
+    'publish-repair-readback': {name: '返修推送回执丢失', description: '原 PR 详情暂不可读，重启后沿原键确认修复 SHA，再继续 CI。'},
+  };
+  window.scenarioInfo = (key, workflow, behavior) => {
+    if (!Object.hasOwn(scenarios, key)) return null;
+    const info = scenarios[key];
+    if (workflow !== 'deliveryCoreV2' || !Object.hasOwn(v2, key)) return info;
+    if (!Object.hasOwn(initialV2, key) || behavior === 'current') return {...info, ...v2[key]};
+    if (behavior === 'initial') return {...info, ...initialV2[key]};
+    return {...info, name: key === 'publish-ambiguous' ? '候选门禁' : info.name, description: '本轮行为以记录的步骤为准。'};
+  };
 
   window.scenarioDifference = comparison => {
     const diff = comparison?.firstDifference;
@@ -94,7 +113,7 @@
   window.renderScenarioList = (container, rows, callbacks) => {
     const list = node('div', 'scenario-list');
     for (const row of rows) {
-      const info = window.scenarioInfo(row.key);
+      const info = window.scenarioInfo(row.key, row.workflow, row.behavior);
       const label = info ? `${info.id} ${info.name}` : row.key;
       const item = node('div', 'scenario-row' + (row.selected ? ' active' : ''));
       const select = node('button', 'scenario-select');

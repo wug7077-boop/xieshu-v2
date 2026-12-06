@@ -36,6 +36,15 @@ test('场景目录的固定编号稳定，对未知场景保留原标识', async
   assert.equal(window.scenarioInfo('toString'), null);
 });
 
+test('同一 V2 场景按本轮证据显示阶段文案', async () => {
+  const {window} = await scenarioList();
+  const s04 = behavior => window.scenarioInfo('publish-ambiguous', 'deliveryCoreV2', behavior);
+  assert.equal(s04('initial').name, '越界候选被拦截');
+  assert.equal(s04('current').name, '作者反馈回执丢失');
+  assert.equal(s04('unverified').name, '候选门禁');
+  assert.equal(window.scenarioInfo('publish-ambiguous', 'autoSinglePr').name, '反馈回执丢失');
+});
+
 test('列表只展示输入场景，选择和首处分叉分别触发操作', async () => {
   const { window, document } = await scenarioList();
   const container = document.createElement('div');

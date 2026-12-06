@@ -5,6 +5,7 @@ import { slicePrScenarios, slicePrTrace } from './slice-pr-delivery.mjs';
 export { writerEvidence } from './writer-contention.mjs';
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
+import { DELIVERY_CORE, deliveryCoreRows } from './delivery-core.mjs';
 import { approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { feedbackReceiptStatus } from './feedback-receipt.mjs';
 import { mergeReceiptStatus, runningAfterMergeFailure } from './merge-receipt.mjs';
@@ -373,7 +374,7 @@ function assignIterations(rows) {
 }
 
 /** Project one fixed local simulation into a safe, deterministic behavioral trace. */
-export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
+export function projectScenario({ scenario, verdict, state, history, observedRun, recoveryObservations, adapterObservations, deliveryCore, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
   if (Object.hasOwn(slicePrScenarios, scenario)) {
     const {coverage, phase, steps} = slicePrTrace(history, slicePrDelivery, slicePrScenarios[scenario]);
     const supported = coverage === 'history';
@@ -400,7 +401,9 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
   if (scenario === ISSUE_INTAKE) {
     const rows = issueIntakeRows(history, issueIntake);
     const supported = issueIntake.report.status === 'passed';
-    return { scenario, workflow: 'issueTaskIntake', verdict: supported ? 'passed' : 'unsupported',
+    const workflow = history?.events?.[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name === DELIVERY_CORE
+      ? DELIVERY_CORE : 'issueTaskIntake';
+    return { scenario, workflow, verdict: supported ? 'passed' : 'unsupported',
       phase: supported ? (issueIntake.report.phaseAfterPublication ?? issueIntake.report.phase) : 'unsupported', buildIds: [],
       historyStatus: supported ? 'available' : 'not-started', stateStatus: supported ? 'available' : 'not-started',
       steps: rows.map(({ stage, outcome, eventId }) => ({ stage, outcome, eventId })) };
@@ -408,6 +411,18 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
   const events = historyEvents(history);
   const historyAvailable = Array.isArray(events) && events.length > 0;
   const observedEvents = historyAvailable ? events : [];
+  if (deliveryCore || observedEvents[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name === DELIVERY_CORE) {
+    const rows = deliveryCoreRows(history, state, deliveryCore, scenario).filter(row => !row.technical);
+    const seen = new Set();
+    const steps = rows.flatMap(({stage, outcome, eventId, iteration}) => {
+      const key = JSON.stringify([stage, outcome, iteration]);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{stage, outcome, eventId, ...(iteration && {iteration})}];
+    });
+    return {scenario: scenarioId(scenario), workflow: DELIVERY_CORE, verdict, phase: state.phase,
+      historyStatus: 'available', stateStatus: 'available', buildIds: workerBuilds(observedEvents), steps};
+  }
   const rawActivities = activityRows(observedEvents, scenario === 'approved-ci-pending');
   const hasActivityFailure = rawActivities.some(row => row.outcome === 'activity-failed');
   const failedWorkflow = observedEvents.some(event => typeOf(event) === 'EVENT_TYPE_WORKFLOW_EXECUTION_FAILED');
@@ -430,11 +445,7 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
     scenario: scenarioId(scenario),
     verdict: verdictOf(verdict, phase, failedWorkflow, hasActivityFailure),
     phase,
-    buildIds: [...new Set(observedEvents.flatMap(event => {
-      if (typeOf(event) !== 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED') return [];
-      const id = attrsOf(event).workerVersion?.buildId;
-      return typeof id === 'string' && BUILD_ID.test(id) ? [id] : [];
-    }))],
+    buildIds: workerBuilds(observedEvents),
     historyStatus: historyAvailable ? 'available' : 'missing',
     stateStatus: phase === 'unknown' ? 'missing' : 'available',
     steps,
@@ -443,6 +454,14 @@ export function projectScenario({ scenario, verdict, state, history, observedRun
   const kind = errorKind(observedEvents, hasActivityFailure);
   if (kind) result.errorKind = kind;
   return result;
+}
+
+function workerBuilds(events) {
+  return [...new Set(events.flatMap(event => {
+    if (typeOf(event) !== 'EVENT_TYPE_WORKFLOW_TASK_COMPLETED') return [];
+    const id = attrsOf(event).workerVersion?.buildId;
+    return typeof id === 'string' && BUILD_ID.test(id) ? [id] : [];
+  }))];
 }
 
 function semanticStep(step) {

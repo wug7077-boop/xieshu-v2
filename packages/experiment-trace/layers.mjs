@@ -3,6 +3,7 @@ import { slicePrGateObservation, slicePrScenarios, slicePrTrace } from './slice-
 export { slicePrGateObservation };
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
+import { DELIVERY_CORE, deliveryCoreActivityRow, deliveryCoreRows } from './delivery-core.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
@@ -1222,6 +1223,10 @@ function historyProjection(history, environment, adapterObservations) {
   function rowFor(event) {
     const type = canonicalType(event);
     if (type.startsWith('WORKFLOW_TASK_')) return projectWorkflowTask(event, type);
+    if (type === 'ACTIVITY_TASK_COMPLETED') {
+      const core = deliveryCoreActivityRow(start, maps.scheduled.get(String(eventAttrs(event).scheduledEventId)), event);
+      if (core) return core;
+    }
     if (type.startsWith('ACTIVITY_TASK_')) return sliceGateRow(event, type, maps, start) ??
       projectActivityRow(event, type, maps, adapterObservations, simulated);
     if (type.startsWith('TIMER_')) return projectTimerRow(event, type, timerMaps);
@@ -1249,29 +1254,41 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
+function checkpointRows(rows, steps) {
+  const byId = new Map(steps.map(row => [row.eventId, row]));
+  return rows.map(row => byId.get(row.eventId) ?? {...row, technical: true});
+}
+
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, deliveryCore, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
   if (Object.hasOwn(slicePrScenarios, scenario)) {
     const {coverage, phase, steps} = slicePrTrace(history, slicePrDelivery, slicePrScenarios[scenario]);
     return {coverage, phase, rows: steps};
   }
   if (scenario === WRITER_CONTENTION) {
-    const {coverage, phase, rows} = writerTrace(writerContention);
-    return {coverage, phase, rows};
+    const {coverage, phase, rows, steps} = writerTrace(writerContention);
+    return {coverage, phase, rows, comparisonEventIds: steps.map(row => row.eventId)};
   }
   const { events, maps, rowFor } = historyProjection(history, environment, adapterObservations);
   const rows = events.map(rowFor);
   if (scenario === SLICE_COLLECTION) {
     const {coverage, phase, steps} = sliceCollectionTrace(history, sliceCollection);
     if (coverage === 'cli') return {coverage, phase, rows: steps};
-    const byId = new Map(steps.map(row => [row.eventId, row]));
-    return {coverage, phase, rows: rows.map(row => byId.get(row.eventId) ?? row)};
+    // Binding both slices is a prerequisite. Their dispatch completion order can vary.
+    const dispatches = steps.filter(row => row.stage === 'slice-dispatched').sort((a, b) => a.sliceId.localeCompare(b.sliceId));
+    const comparisonEventIds = steps.map(row => (row.stage === 'slice-dispatched' ? dispatches.shift() : row).eventId);
+    return {coverage, phase, rows: checkpointRows(rows, steps), comparisonEventIds};
   }
   if (scenario === ISSUE_INTAKE) {
     const business = issueIntakeRows(history, issueIntake);
     if (!events.length) return { coverage: 'cli', rows: business, phase: 'unsupported' };
+    const managed = events[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name === DELIVERY_CORE;
     const byId = new Map(business.map(row => [row.eventId, row]));
     return { coverage: 'history', phase: issueIntake.report.phaseAfterPublication ?? issueIntake.report.phase,
-      rows: rows.map(row => byId.get(row.eventId) ?? row) };
+      rows: managed ? checkpointRows(rows, business) : rows.map(row => byId.get(row.eventId) ?? row) };
+  }
+  if (deliveryCore || events[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name === DELIVERY_CORE) {
+    const business = deliveryCoreRows(history, state, deliveryCore, scenario);
+    return {coverage: 'history', phase: state.phase, rows: checkpointRows(rows, business)};
   }
   if (scenario === 'publish-duplicate') {
     const feedback = rows.filter(row => row.stage === 'activity-sendFeedback-completed' &&

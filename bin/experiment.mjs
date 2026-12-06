@@ -14,10 +14,8 @@ import { renderReport } from '../src/lab/report.mjs';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
-const workflow = 'src/engine/auto-workflow.ts';
-const harness = 'test/integration/auto-workflow.integration.cjs';
-const measuredAdapters = 'test/integration/measured-activities.mjs';
-const publicationFixture = 'test/integration/publication-fixture.mjs';
+const workflow = 'src/engine/delivery-core-v2.ts';
+const harness = 'test/integration/delivery-core-v2-experiment.mjs';
 const issueRunner = 'test/integration/issue-intake.mjs';
 const issueScenario = 'issue-worktree-intake';
 const writerRunner = 'test/integration/writer-contention.mjs';
@@ -25,10 +23,13 @@ const writerScenario = 'writer-contention';
 const slicesRunner = 'test/integration/slice-collection.mjs';
 const slicesScenario = 'parallel-slice-collection';
 const slicePrRunner = 'test/integration/slice-pr-delivery.mjs';
-const fixtures = [slicePrRunner, 'test/integration/slice-pr-delivery-fixture.mjs', 'test/integration/slice-pr-delivery-gh.cjs',
-  slicesRunner, 'test/integration/slice-collection-transport.mjs', writerRunner, 'test/integration/writer-contention-transport.mjs', issueRunner, 'test/integration/issue-intake-transport.mjs', measuredAdapters, publicationFixture, 'test/integration/merge-scenario.mjs', 'test/integration/merge-fixture.mjs', 'test/integration/merge-gh.cjs', 'test/integration/approved-ci-scenario.mjs', 'test/integration/approved-verification-scenario.mjs', 'test/integration/approved-verification-gh.cjs',
-  'test/integration/initial-publication-gh.cjs', 'test/integration/initial-push-scenario.mjs',
-  'test/integration/initial-publication-scenario.mjs', 'test/integration/initial-publication-fixture.mjs', 'test/integration/known-pr-scenario.mjs'];
+const fixtures = [
+  'test/integration/delivery-core-v2-experiment-fixture.mjs', 'test/integration/publication-fixture.mjs',
+  issueRunner, 'test/integration/issue-intake-transport.mjs',
+  writerRunner, 'test/integration/writer-contention-transport.mjs',
+  slicesRunner, 'test/integration/slice-collection-transport.mjs',
+  slicePrRunner, 'test/integration/slice-pr-delivery-fixture.mjs', 'test/integration/slice-pr-delivery-gh.cjs',
+];
 const cases = ['publish-green', 'publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback', 'merge-receipt-lost', 'create-pr-receipt-lost', 'initial-push-receipt-lost', 'known-pr-readback-unavailable', 'approved-ci-pending', issueScenario, writerScenario, slicesScenario, ...Object.keys(slicePrScenarios)];
 const { values } = parseArgs({ options: { base: {type:'string'}, candidate:{type:'string'}, out: {type:'string'}, help: {type:'boolean'} } });
 if (values.help) {
@@ -53,7 +54,7 @@ const cli = process.env.TEMPORAL_CLI || (installed ? cachedCli : 'temporal');
 const temporal = cli.includes(path.sep) ? path.resolve(cli) : cli;
 const manifest = {
   formatVersion:1, id, startedAt:stamp, status:'running', experimentCommit:controller,
-  workflow:'autoSinglePr', environment:'local-temporal-fixture-adapters', node:process.version,
+  workflow:'deliveryCoreV2', environment:'local-temporal-fixture-adapters', node:process.version,
   revisions:{base,candidate}, scenarioSet:cases, sides:{}, comparisons:{}
 };
 if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(process.env.GITHUB_REPOSITORY ?? '') &&
@@ -64,7 +65,10 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.repositoryUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY;
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
-const sources = ['bin/experiment.mjs', harness, ...fixtures, 'packages/experiment-trace/issue-intake.mjs', 'packages/experiment-trace/writer-contention.mjs', 'packages/experiment-trace/slice-collection.mjs', 'packages/experiment-trace/slice-pr-delivery.mjs', 'packages/experiment-trace/publication.mjs', 'packages/experiment-trace/merge-receipt.mjs', 'packages/experiment-trace/replay-history.mjs', 'packages/experiment-trace/approved-ci-replay.mjs', 'packages/experiment-trace/initial-publication-replay.mjs', 'packages/experiment-trace/layers.mjs', 'src/lab/trace.mjs','packages/experiment-trace/index.mjs','src/lab/report.mjs'];
+const sources = ['bin/experiment.mjs', harness, ...fixtures, 'src/lab/trace.mjs', 'src/lab/report.mjs',
+  ...['index', 'layers', 'delivery-core', 'scenario-behavior', 'issue-intake', 'writer-contention', 'slice-collection', 'slice-pr-delivery',
+    'publication', 'feedback-receipt', 'merge-receipt', 'replay-history', 'approved-ci-replay', 'initial-publication-replay']
+    .map(name => 'packages/experiment-trace/' + name + '.mjs')];
 
 async function save() {
   const json = JSON.stringify(manifest) + '\n';
@@ -106,18 +110,17 @@ async function runSuite(cwd, runner, capture, logFile, args = [], revision) {
 
 async function measureIssueIntake(snapshot, capture, revision) {
   const dir = path.join(snapshot, '.issue-intake-measurement');
-  const failure = await runSuite(snapshot, issueRunner, capture, path.join(capture, 'issue-runner.log'), [dir], revision);
+  const failure = await runSuite(snapshot, issueRunner, capture, path.join(capture, 'issue-runner.log'), [dir, '--experiment'], revision);
   if (failure) return failure;
   const json = async filename => JSON.parse(await readFile(path.join(dir, filename), 'utf8'));
-  const report = await json('report.json');
+  const [report, history, state, transport, conversation] = await Promise.all(
+    ['report.json', 'history.json', 'state.json', 'transport.json', 'task-conversation.json'].map(json));
   if (report.controllerCommit !== revision) throw new Error('S11 工单测量的产品提交不符');
-  const transport = await json('transport.json');
-  const supported = report.status === 'passed';
-  if (supported && report.phaseAfterPublication !== 'checking-ci') throw new Error('S11 缺少子交付的 PR 回读');
-  const history = supported ? await json('parent-history.json') : null;
-  const deliveryHistory = supported ? await json('delivery-history.json') : null;
-  const record = { scenario: issueScenario, verdict: report.status, history, state: { phase: report.phaseAfterPublication ?? 'unsupported' },
-    issueIntake: { report, transport, deliveryHistory } };
+  if (history.events[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name !== manifest.workflow ||
+      report.phaseAfterPublication !== 'checking-ci' || state.phase !== report.phaseAfterPublication) {
+    throw new Error('S11 缺少原 V2 Run 的 PR 回读');
+  }
+  const record = {scenario: issueScenario, verdict: report.status, history, state, issueIntake: {report, transport, conversation}};
   await writeFile(path.join(capture, issueScenario + '.json'), JSON.stringify(record) + '\n');
   return null;
 }
@@ -175,7 +178,7 @@ async function measure(label, revision, driverFiles) {
   await mkdir(capture);
   try {
     const tracked = await git('ls-tree',revision,'--',workflow);
-    if (!tracked) { side.status = 'unavailable'; side.reason = '该提交尚无 autoSinglePr 工作流'; return; }
+    if (!tracked) { side.status = 'unavailable'; side.reason = '该提交尚无 deliveryCoreV2 工作流'; return; }
     await mkdir(snapshot);
     const archive = path.join(scratch,label+'.tar');
     await git('archive','--format=tar','--output='+archive,revision);
@@ -183,16 +186,14 @@ async function measure(label, revision, driverFiles) {
     side.workflowSha256 = hash(await readFile(path.join(snapshot,workflow)));
     side.lockSha256 = hash(await readFile(path.join(snapshot,'package-lock.json')));
     // Both product snapshots use the controller's identical test driver and their own locked SDK.
-    const runner = path.join(snapshot,'test','integration','.iteration-driver.cjs');
-    await mkdir(path.dirname(runner),{recursive:true});
-    await writeFile(runner, driverFiles.get(harness), {flag:'wx'});
-    for (const source of fixtures) {
-      await writeFile(path.join(snapshot,source), driverFiles.get(source));
+    await mkdir(path.dirname(path.join(snapshot,harness)),{recursive:true});
+    for (const [source, contents] of driverFiles) {
+      await writeFile(path.join(snapshot,source), contents);
     }
     await exec('npm',['ci','--ignore-scripts','--prefer-offline','--no-audit','--no-fund'],
       {cwd:snapshot,timeout:150_000,maxBuffer:4*1024*1024});
     const suites = await Promise.allSettled([
-      runSuite(snapshot,runner,capture,path.join(capture,'runner.log')),
+      runSuite(snapshot,harness,capture,path.join(capture,'runner.log')),
       measureIssueIntake(snapshot, capture, revision),
       measureWriterContention(snapshot, capture, revision),
       measureSliceCollection(snapshot, capture, revision),
@@ -209,13 +210,17 @@ async function measure(label, revision, driverFiles) {
           const raw = await readFile(path.join(capture,scenario+'.json'));
           const record = JSON.parse(raw);
           if (record.scenario !== scenario) throw new Error('场景 ID 不符');
-          if (record.verdict === 'unavailable' && scenario === 'publish-repair-readback') {
-            side.scenarios[scenario] = {scenario,verdict:'unavailable',phase:null,steps:[],reason:record.error,
-              captureSha256:hash(raw),captureFile:label + '/' + scenario + '.json'};
-            continue;
-          }
+          if (record.deliveryCore && record.deliveryCore.scenarioVersion !== 2) throw new Error('单 PR 试验采集版本不符');
           const row = projectScenario(record);
-          row.layerTrace = projectLayerTrace({...record,environment:manifest.environment});
+          const trace = projectLayerTrace({...record,environment:manifest.environment});
+          if (row.workflow === manifest.workflow) {
+            // Capture keeps full history. Archive the business checkpoints and their supporting rows.
+            const checkpoints = new Set(row.steps.map(step => step.eventId));
+            const related = trace.rows.filter(step => checkpoints.has(step.eventId)).flatMap(step => step.relatedEventIds);
+            for (const eventId of related) checkpoints.add(eventId);
+            trace.rows = trace.rows.filter(step => checkpoints.has(step.eventId));
+          }
+          row.layerTrace = trace;
           row.captureSha256 = hash(raw);
           row.captureFile = label + '/' + scenario + '.json';
           side.scenarios[scenario] = row;
@@ -223,18 +228,17 @@ async function measure(label, revision, driverFiles) {
           side.scenarios[scenario] = {scenario,verdict:'failed',phase:null,steps:[],reason:message(error)};
         }
       }
-      const comparable = Object.values(side.scenarios).filter(row => row.verdict !== 'unavailable');
-      const checksPassed = comparable.every(row => {
+      const checksPassed = Object.values(side.scenarios).every(row => {
         if (row.scenario === 'slice-pr-split-repair' && label === 'candidate' && row.phase !== 'merged') return false;
         if (row.scenario === writerScenario)
           return row.evidenceSource === 'writer-ledger' ? row.verdict === 'passed' :
             label === 'base' && row.evidenceSource === 'writer-cli' && row.verdict === 'writer-unsupported';
-        if (([issueScenario, slicesScenario].includes(row.scenario) || Object.hasOwn(slicePrScenarios, row.scenario)) && row.verdict === 'unsupported')
+        if ((row.scenario === slicesScenario || Object.hasOwn(slicePrScenarios, row.scenario)) && row.verdict === 'unsupported')
           return label === 'base' && row.historyStatus === 'not-started';
         return row.verdict === 'passed' && row.historyStatus === 'available' &&
           (row.stateStatus === 'available' || row.observedRun?.status === 'RUNNING') && row.steps?.length;
       });
-      side.status = side.reason || !checksPassed ? 'failed' : (comparable.length === cases.length ? 'passed' : 'unavailable');
+      side.status = side.reason || !checksPassed ? 'failed' : 'passed';
     }
   }
 }

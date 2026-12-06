@@ -183,6 +183,7 @@ export function createCatalog({ roots = [], repository } = {}) {
       adapterObservations: value.adapterObservations,
       recoveryObservations: value.recoveryObservations,
       duplicateReadObservation: value.duplicateReadObservation,
+      deliveryCore: value.deliveryCore,
       issueIntake: value.issueIntake,
       writerContention: value.writerContention,
       sliceCollection: value.sliceCollection,
