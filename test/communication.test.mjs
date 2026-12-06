@@ -134,6 +134,31 @@ test('pending report threads use the done index and scan unindexed legacy events
   assert.deepEqual(readOnly.pendingReportThreadIds(), []);
 });
 
+test('latest communication sequence uses the covering primary key and tolerates a missing legacy table', async t => {
+  const {store, filename} = await fixture(t);
+  const db = new DatabaseSync(filename);
+  t.after(() => db.close());
+  const insert = db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)');
+  insert.run('thread', 1, 'first', '{}');
+  insert.run('thread', 8, 'last', '{}');
+  insert.run('other', 21, 'other-event', '{}');
+  const prepare = DatabaseSync.prototype.prepare;
+  let plan;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (/^SELECT COALESCE\(MAX\(sequence\), 0\)/.test(sql)) {
+      plan = prepare.call(this, 'EXPLAIN QUERY PLAN ' + sql).all('thread').map(row => row.detail).join('\n');
+    }
+    return prepare.call(this, sql);
+  });
+  assert.equal(store.latestCommunicationSequence('thread'), 8);
+  assert.match(plan, /SEARCH communication_events USING COVERING INDEX sqlite_autoindex_communication_events_1 \(thread_id=\?\)/);
+  assert.equal(store.latestCommunicationSequence('empty'), 0);
+  db.exec('DROP TABLE communication_events');
+  const legacy = openProjectStore(filename, {readOnly: true});
+  t.after(() => legacy.close());
+  assert.equal(legacy.latestCommunicationSequence('thread'), 0);
+});
+
 function approval(decisionId, revision) {
   return { decisionId, repository: REPO, issue: 7, revision: revision.repeat(64), card: { title: decisionId },
     source: { type: 'test' }, decidedAt: '2026-11-28T00:00:00.000Z' };

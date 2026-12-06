@@ -686,8 +686,9 @@ export function communicationService(store, {
         if (!active.size) continue;
 
         const assignments = ended ? JSON.stringify([...active].sort()) : null;
+        const sequence = ended ? store.latestCommunicationSequence(threadId) : null;
         const prior = reportBackoff.get(threadId);
-        const retry = prior?.assignments === assignments ? prior : undefined;
+        const retry = prior?.assignments === assignments && prior.sequence === sequence ? prior : undefined;
         const startedAt = monotonicNow();
         if (retry && startedAt >= retry.startedAt && startedAt < retry.nextAt) continue;
         let summary;
@@ -698,7 +699,9 @@ export function communicationService(store, {
           if (ended && !summary?.received) {
             const step = Math.min((retry?.step ?? -1) + 1, endedDeliveryReportDelays.length - 1);
             const finishedAt = monotonicNow();
-            reportBackoff.set(threadId, {assignments, step, startedAt: finishedAt, nextAt: finishedAt + endedDeliveryReportDelays[step]});
+            // Keep the pre-read sequence so a concurrent receipt resets backoff on the next poll.
+            reportBackoff.set(threadId, {assignments, sequence, step,
+              startedAt: finishedAt, nextAt: finishedAt + endedDeliveryReportDelays[step]});
           } else {
             reportBackoff.delete(threadId);
           }
@@ -736,7 +739,7 @@ export function communicationService(store, {
       });
     },
 
-    collectWorkerReports(threadId, input, actor) {
+    async collectWorkerReports(threadId, input, actor) {
       const thread = threadFor(threadId);
       agentFor(thread, actor);
       if (!thread.issue) throw communicationError(404, 'issue-required', '只有普通工单有 Worker 报告');
@@ -747,7 +750,9 @@ export function communicationService(store, {
           store.issueDelegations(threadId).some(record => record.reviewReceipt?.source.messageId === messageId);
         if (existing) return {received: 0, duplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
       }
-      return collectReports(thread, input);
+      const summary = await collectReports(thread, input);
+      if (summary?.received > 0) reportBackoff.delete(threadId);
+      return summary;
     },
 
     workerReports(threadId, delegationId, actor) {

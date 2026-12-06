@@ -552,6 +552,52 @@ test('ended report collection caps its backoff and resets when the assignments c
   assert.deepEqual(reads.sort(), ['run:run-new-investigation', 'run:run-old-test']);
 });
 
+for (const separateConnection of [false, true]) {
+  test(`ended report backoff resets after manual receipt (${separateConnection ? 'separate connection' : 'same service'})`, async t => {
+    const {store, file, threadId} = await fixture(t);
+    store.putCommunicationThread({...store.communicationThread(threadId),
+      mergedDelivery: {pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)}});
+    const {operationId, assignee} = reportAssignment(store, threadId, 'recovering-test');
+    const {runId, taskId, dispatchId, sender} = assignee;
+    const mailbox = 'run:' + runId;
+    let clock = 0;
+    let reads = 0;
+    const messages = [];
+    const options = {monotonicNow: () => clock, async run(_program, args) {
+      assert.equal(args[3], mailbox);
+      reads++;
+      return JSON.stringify({ok: true, result: {messages}});
+    }};
+    const auto = communicationService(store, options);
+    const otherStore = separateConnection ? openProjectStore(file) : store;
+    if (separateConnection) t.after(() => otherStore.close());
+    const manual = separateConnection ? communicationService(otherStore, options) : auto;
+    function send(id, outcome) {
+      messages.push({id, sequence: messages.length + 1, run_id: runId, to_handle: mailbox,
+        from_handle: sender.handle, type: 'worker_done', subject: '核对情况', body: '测试报告 ' + id,
+        payload: JSON.stringify({taskId, dispatchId, outcome})});
+    }
+    await auto.collectWakeReports();
+    for (const delay of [15_000, 60_000, 300_000]) {
+      clock += delay;
+      await auto.collectWakeReports();
+    }
+    assert.equal(reads, 4);
+    send('stuck-mail', 'failed');
+    clock += 3_500;
+    assert.equal((await manual.collectWorkerReports(threadId, {messageId: 'stuck-mail'}, agent)).received, 1);
+    assert.equal(store.issueDelegations(threadId)[0].status, 'assigned');
+    assert.equal(store.communicationEvents(threadId).at(-1).report.state, 'stuck');
+    send('done-mail', 'succeeded');
+    clock += 3_500;
+    await auto.collectWakeReports();
+    assert.equal(reads, 6);
+    const {report} = store.communicationEvents(threadId).at(-1);
+    assert.equal(report.delegationId, operationId);
+    assert.equal(report.state, 'done');
+  });
+}
+
 test('automatic report collection skips thread and delegation reads when no assignment needs mail', async t => {
   const f = await fixture(t);
   const {store, threadId} = f;

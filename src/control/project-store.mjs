@@ -1257,6 +1257,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  function latestCommunicationSequence(threadId) {
+    if (readOnly && !hasTable('communication_events')) return 0;
+    return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
+      .get(threadId).sequence;
+  }
   const readonlyProjects = `SELECT DISTINCT repository FROM resource_bindings JOIN project_identities USING(project_id)
     WHERE resource_kind='readonly-workspace' AND state='active'`;
   const injectionLease = () => db.prepare("SELECT * FROM injection_leases WHERE lease_key='registry'").get();
@@ -1577,10 +1582,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')
         .all(threadId, after).map(decode);
     },
-    communicationLastSequence(threadId) {
-      if (readOnly && !hasTable('communication_events')) return 0;
-      return Number(db.prepare('SELECT MAX(sequence) AS last FROM communication_events WHERE thread_id=?').get(threadId)?.last ?? 0);
-    },
+    communicationLastSequence: latestCommunicationSequence,
+    latestCommunicationSequence,
     hasDeliveryReservation(threadId) {
       if (readOnly && !hasTable('communication_delivery_reservations')) return false;
       return Boolean(db.prepare('SELECT 1 FROM communication_delivery_reservations WHERE thread_id=?').get(threadId));
