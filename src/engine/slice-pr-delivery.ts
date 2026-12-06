@@ -1,11 +1,12 @@
 import { defineQuery, proxyActivities, setHandler, sleep, startChild } from '@temporalio/workflow';
-import { autoSinglePr } from './auto-workflow.js';
+import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
+import { deliveryCoreV2 } from './delivery-core-v2.js';
 
-export { autoSinglePr };
+export { deliveryCoreV2 };
 
 type Mode = 'split' | 'combined';
-type ChildInput = Parameters<typeof autoSinglePr>[0];
-type ChildResult = Awaited<ReturnType<typeof autoSinglePr>>;
+type ChildInput = Parameters<typeof deliveryCoreV2>[0] & {branch: string; baseSha: string; profileDigest: string};
+type ChildResult = Awaited<ReturnType<typeof deliveryCoreV2>>;
 type Delivery = {id: string; input: ChildInput; sha?: string};
 type Request = { workflowId: string; sourceWorkflowId: string; sourceRunId: string; repository: string;
   mode: Mode; deliveries: Delivery[] };
@@ -46,8 +47,11 @@ export async function slicePrDelivery(request: Request): Promise<State> {
   await Promise.all(deliveries.map(async ({input}, index) => {
     const delivery = state.deliveries[index];
     try {
-      const child = await startChild(autoSinglePr, {
-        workflowId: delivery.workflowId, args: [{...input, candidateSha: delivery.sha}],
+      const childInput = mode === 'combined'
+        ? {...input, target: sliceDeliveryTarget(input, delivery.sha!)}
+        : input;
+      const child = await startChild(deliveryCoreV2, {
+        workflowId: delivery.workflowId, args: [childInput],
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       });
       delivery.runId = child.firstExecutionRunId;

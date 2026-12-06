@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
-import { historyEventLayer } from '@xieshu-v2/experiment-trace/layers';
+import { historyEventLayer, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 
 const START = 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED';
@@ -97,6 +97,88 @@ function verificationIdentity(proof, input, pr, sha) {
       proof.headBranch !== input.branch || proof.baseBranch !== input.baseBranch) invalid();
   return {verificationRunId: integer(proof.runId), verificationAttempt: integer(proof.attempt),
     baseSha: match(proof.baseSha, SHA), testedSha: match(proof.testedSha, SHA)};
+}
+
+const sliceGateActivities = {
+  'push-initial-candidate': 'pushInitialCandidate',
+  'publish-candidate': 'publishCandidate',
+  'publication-readback': 'confirmCreatedPublication',
+  'candidate-verification': 'inspectCandidate',
+  'verification-rerun': 'requestVerificationRerun',
+  'verified-rerun': 'inspectVerificationRerun',
+  'merge-candidate': 'mergeCandidate',
+  'author-feedback': 'sendFeedback',
+};
+const sliceCoreActivities = new Set(['evaluateGate', 'watchGate', 'ensureGateIntent', 'dispatchGateOnce',
+  'reconcileGateByOriginalKey', 'watchDeliveryTarget']);
+
+function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
+  const activityType = schedule.activityType?.name;
+  const input = payload(start.input);
+  if (start.workflowType?.name !== 'deliveryCoreV2' || input?.engineVersion !== 'v2' || !input.sliceDelivery) invalid();
+  const repo = repository(input.repository);
+  if (activityType === 'watchDeliveryTarget') {
+    const prior = payload(schedule.input, 1);
+    if (input.maxRepairs !== 1 || input.sliceDelivery.mode !== 'split' || !result || result.sha === input.target?.sha ||
+        !['repository', 'branch', 'baseSha', 'policyDigest'].every(key => result[key] === input.target?.[key]) ||
+        prior?.sha !== input.target?.sha || result.pr !== prior.pr) invalid();
+    return {activity: 'readCandidate', activityType, repository: repo, scheduledEventId,
+      pr: integer(result.pr), candidateSha: match(result.sha, SHA), reportFingerprint: fingerprint(result.reportId)};
+  }
+  const gate = slicePrGateObservation(start, schedule, result);
+  if (!gate) invalid();
+  const {target, gate: {id: gateId}, approval, verification} = gate.context;
+  const {verdict, receipt} = gate.result;
+  const activity = sliceGateActivities[gateId];
+  const candidateSha = match(target.sha, SHA);
+  const fields = {activity, activityType, gateId, verdict, repository: repo, scheduledEventId, candidateSha,
+    ...(target.pr !== null && {pr: integer(target.pr)})};
+
+  if (gateId === 'candidate-verification' || gateId === 'verified-rerun') {
+    fields.verificationStage = gateId === 'candidate-verification' ? 'candidate' : 'premerge';
+    fields.head = candidateSha;
+    fields.status = verdict === 'pass' ? 'passed' : verdict === 'reject-to-author' || Object.hasOwn(receipt ?? {}, 'checkUrl')
+      ? 'failed' : verdict === 'block-for-human' ? 'stale' : 'pending';
+    if (verdict === 'pass') {
+      Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
+      if (gateId === 'verified-rerun') {
+        const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+        fields.expectedAttempt = baseline.verificationAttempt + 1;
+        if (fields.verificationRunId !== baseline.verificationRunId || fields.verificationAttempt !== fields.expectedAttempt) invalid();
+      }
+    }
+    Object.assign(fields, ciLink(receipt?.checkUrl, repo));
+    if (fields.verificationRunId) fields.checkUrl = verificationLogUrl(repo, fields.verificationRunId, fields.verificationAttempt);
+    return fields;
+  }
+  if (verdict !== 'pass') return fields;
+  switch (gateId) {
+    case 'push-initial-candidate':
+      if (receipt?.skipped === true && receipt.pr === target.pr) return {...fields, status: 'skipped'};
+      if (receipt?.head !== candidateSha) invalid();
+      return {...fields, head: candidateSha};
+    case 'publish-candidate':
+    case 'publication-readback':
+      if (receipt?.head !== candidateSha || (target.pr !== null && target.pr !== receipt.pr) ||
+          (gateId === 'publication-readback' && receipt.remoteHead !== candidateSha)) invalid();
+      return {...fields, pr: integer(receipt.pr), head: candidateSha,
+        ...(gateId === 'publication-readback' ? {status: 'confirmed', remoteHead: candidateSha} :
+          receipt.needsReadback ? {status: 'created'} : {})};
+    case 'verification-rerun': {
+      const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+      if (receipt?.runId !== baseline.verificationRunId || receipt?.expectedAttempt !== baseline.verificationAttempt + 1 ||
+          receipt?.previousAttempt !== baseline.verificationAttempt) invalid();
+      return {...fields, status: 'requested', verificationRunId: baseline.verificationRunId,
+        expectedAttempt: receipt.expectedAttempt, decisionId: match(approval?.decisionId, ID)};
+    }
+    case 'merge-candidate':
+      if (approval?.repository !== repo || approval.pr !== fields.pr || approval.sha !== candidateSha) invalid();
+      return {...fields, mergeSha: match(receipt?.mergeSha, SHA), decisionId: match(approval.decisionId, ID)};
+    case 'author-feedback':
+      return {...fields, messageFingerprint: fingerprint(receipt?.messageId)};
+    default:
+      invalid();
+  }
 }
 
 function rerunTarget(schedule) {
@@ -309,27 +391,31 @@ function projectBusinessEvent(event, lookup) {
     case START: {
       const attrs = event.workflowExecutionStartedEventAttributes;
       const input = payload(attrs?.input);
-      if (attrs.workflowType?.name !== 'autoSinglePr') invalid();
+      const workflowType = attrs.workflowType?.name;
+      const core = workflowType === 'deliveryCoreV2' && input?.engineVersion === 'v2' && input.sliceDelivery;
+      if (workflowType !== 'autoSinglePr' && !core) invalid();
+      const issue = input.issue ?? input.sliceDelivery?.issue;
       fields = {
-        workflowType: 'autoSinglePr',
+        workflowType,
         repository: repository(input?.repository),
-        ...(input.issue !== undefined && { issue: integer(input.issue) }),
+        ...(issue !== undefined && { issue: integer(issue) }),
         branch: match(input.branch, BRANCH),
         targetBranch: match(input.baseBranch, BRANCH),
         initialHead: match(input.baseSha, SHA),
         workspaceFingerprint: fingerprint(input.workspaceIdentity),
-        sessionFingerprint: fingerprint(input.sessionId),
+        ...(input.sessionId !== undefined || input.sliceDelivery?.mode !== 'combined' ? {sessionFingerprint: fingerprint(input.sessionId)} : {}),
+        ...(core && {candidateSha: match(input.target?.sha, SHA)}),
       };
       break;
     }
     case 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED': {
       const attrs = event.activityTaskCompletedEventAttributes;
       const schedule = previous(attrs?.scheduledEventId, SCHEDULE);
-      fields = activityFields(
-        attrs,
-        schedule.activityTaskScheduledEventAttributes,
-        Number(schedule.eventId),
-      );
+      const scheduled = schedule.activityTaskScheduledEventAttributes;
+      fields = sliceCoreActivities.has(scheduled.activityType?.name)
+        ? sliceCoreActivityFields(previous(1, START).workflowExecutionStartedEventAttributes,
+          scheduled, payload(attrs.result), Number(schedule.eventId))
+        : activityFields(attrs, scheduled, Number(schedule.eventId));
       break;
     }
     case 'EVENT_TYPE_ACTIVITY_TASK_FAILED':
@@ -361,6 +447,9 @@ function projectBusinessEvent(event, lookup) {
           if (result.head !== decision.candidateSha) invalid();
           fields.mergeSha = match(result.mergeSha, SHA);
         }
+      } else if (result?.status === 'accepted' && lookup(1)?.workflowExecutionStartedEventAttributes?.workflowType?.name === 'deliveryCoreV2') {
+        if (result.pr !== decision.pr || result.sha !== decision.candidateSha) invalid();
+        fields.status = 'accepted';
       } else {
         fields.mergeSha = match(result?.mergeSha, SHA);
       }
@@ -383,6 +472,8 @@ function projectBusinessEvent(event, lookup) {
         attempt: result.attempt,
         ...ciLink(result.checkUrl, repo),
       };
+      if (start.workflowExecutionStartedEventAttributes?.workflowType?.name === 'deliveryCoreV2' &&
+          result.verdict === 'block-for-human') fields.verdict = result.verdict;
       if (result.pr != null || result.phase === 'merged') fields.pr = integer(result.pr);
       if (result.sha != null || result.phase === 'merged')
         fields.candidateSha = match(result.sha, SHA);
@@ -426,6 +517,12 @@ const activityNames = {
   reconcileInitialPublication: '只读找回首次 PR',
   reconcilePublication: '只读核对返修发布',
   sendFeedback: '发送返修反馈',
+  evaluateGate: '评估交付门禁',
+  watchGate: '观察门禁证据',
+  dispatchGateOnce: '执行副作用门禁',
+  reconcileGateByOriginalKey: '按原键核对副作用门禁',
+  ensureGateIntent: '登记门禁意图',
+  watchDeliveryTarget: '观察返修候选',
 };
 const types = {
   WORKFLOW_EXECUTION_STARTED: '启动 Workflow 并绑定会话',
@@ -623,7 +720,7 @@ export function temporalTimeline(history, index) {
       activityRole: activity ? activityRole(event.eventType) : null,
       technical: String(event.eventType).startsWith('EVENT_TYPE_WORKFLOW_TASK_'),
       time: recordedTime(event),
-      title: timelineTitle(event.eventType, activity, attrs.acceptedRequest?.input?.name, presentation),
+      title: timelineTitle(event.eventType, fields?.activity ?? activity, attrs.acceptedRequest?.input?.name, presentation),
       highlighted: highlights.has(id),
       presentation,
     };
@@ -671,6 +768,7 @@ const businessEvents = new Set([
 // Read only the public arguments of the product's own activity signatures.
 function scheduleFields(name, input) {
   if (!name || !input) return {};
+  if (sliceCoreActivities.has(name)) return {};
   const fields = {};
   const task = payload(input);
   if (typeof task?.repository === 'string' && REPOSITORY.test(task.repository))

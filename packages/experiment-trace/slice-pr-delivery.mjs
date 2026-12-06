@@ -28,8 +28,48 @@ function pick(value, keys) {
 
 function payload(container) {
   const row = container?.payloads?.[0];
-  return row?.metadata?.encoding === 'anNvbi9wbGFpbg=='
-    ? JSON.parse(Buffer.from(row.data, 'base64').toString('utf8')) : undefined;
+  if (row?.metadata?.encoding !== 'anNvbi9wbGFpbg==' || typeof row.data !== 'string') return;
+  try { return JSON.parse(Buffer.from(row.data, 'base64').toString('utf8')); }
+  catch { return; }
+}
+
+const sliceGateStages = new Map([
+  ['push-initial-candidate', 'pre-publish'], ['publish-candidate', 'pre-publish'],
+  ['publication-readback', 'candidate'], ['candidate-verification', 'candidate'],
+  ['verification-rerun', 'pre-merge'], ['verified-rerun', 'pre-merge'], ['merge-candidate', 'pre-merge'],
+  ['author-feedback', 'feedback'],
+]);
+const readonlySliceGates = new Set(['publication-readback', 'candidate-verification', 'verified-rerun']);
+const gateVerdicts = new Set(['pass', 'wait', 'reject-to-author', 'block-for-human', 'reconcile-required', 'read-unavailable']);
+const readonlyActivities = new Set(['evaluateGate', 'watchGate']);
+const effectActivities = new Set(['ensureGateIntent', 'dispatchGateOnce', 'reconcileGateByOriginalKey']);
+const gateBindingFields = ['repository', 'pr', 'branch', 'sha', 'baseSha', 'policyDigest'];
+
+/** Read a gate outcome only when its Activity, target and implementation match the slice child start. */
+export function slicePrGateObservation(start, schedule, result) {
+  if (start?.workflowType?.name !== 'deliveryCoreV2') return null;
+  const input = payload(start.input);
+  const context = payload(schedule?.input);
+  const {gate, target, stage, round} = context ?? {};
+  const manifest = input?.gateManifest;
+  const timing = sliceGateStages.get(gate?.id);
+  const pin = timing && Array.isArray(manifest?.entries) && manifest.entries.find(entry => entry?.id === gate.id);
+  const readonly = readonlySliceGates.has(gate?.id);
+  if (input?.engineVersion !== 'v2' || !input.sliceDelivery || !target || !pin || stage !== timing ||
+      !Object.keys(pin).every(key => pin[key] === gate[key]) || gate.timing !== timing ||
+      gate.kind !== (readonly ? 'readonly' : 'side-effect') ||
+      gate.implementationVersion !== (gate.id === 'verified-rerun' ? 'v2' : 'v1') ||
+      !(readonly ? readonlyActivities : effectActivities).has(schedule?.activityType?.name) ||
+      context.instanceId !== start.originalExecutionRunId || !manifest.manifestDigest || context.manifestDigest !== manifest.manifestDigest ||
+      !hasSha(target.sha) || !token(target.reportId) || !(target.pr === null || prNumber(target.pr)) ||
+      !['repository', 'branch', 'baseSha', 'policyDigest'].every(key => target[key] === input.target?.[key]) ||
+      !(round === 1 ? target.sha === input.target.sha && target.reportId === input.target.reportId :
+        round === 2 && input.sliceDelivery.mode === 'split' && input.maxRepairs === 1 &&
+          target.sha !== input.target.sha && prNumber(target.pr)) ||
+      !gateVerdicts.has(result?.verdict)) return null;
+  if (readonly && !['read-unavailable', 'reconcile-required'].includes(result.verdict) &&
+      (!token(result.evidenceId) || !gateBindingFields.every(key => result[key] === target[key]))) return null;
+  return {context, result};
 }
 
 function eventMap(history) {
@@ -96,6 +136,8 @@ function childProof(parentEvents, report, children, delivery, index) {
   const events = eventMap(history);
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const startInput = payload(start?.input);
+  const workflowType = start?.workflowType?.name;
+  const v2 = workflowType === 'deliveryCoreV2';
   const started = [...parentEvents.values()].find(event => {
     const result = event.childWorkflowExecutionStartedEventAttributes;
     return result?.workflowExecution?.workflowId === delivery.workflowId && result.workflowExecution.runId === delivery.runId;
@@ -105,7 +147,8 @@ function childProof(parentEvents, report, children, delivery, index) {
     const result = event.childWorkflowExecutionCompletedEventAttributes;
     return result?.workflowExecution?.workflowId === delivery.workflowId && result.workflowExecution.runId === delivery.runId;
   });
-  requireProof(start?.workflowType?.name === 'autoSinglePr' && start.originalExecutionRunId === delivery.runId &&
+  requireProof(['autoSinglePr', 'deliveryCoreV2'].includes(workflowType) &&
+    (!delivery.workflowType || delivery.workflowType === workflowType) && start.originalExecutionRunId === delivery.runId &&
     start.parentWorkflowExecution?.workflowId === report.workflowId && start.parentWorkflowExecution.runId === report.runId &&
     startInput?.workflowId === delivery.workflowId && startInput.repository === report.repository &&
     startInput.branch === delivery.branch && startInput.workspaceIdentity === delivery.workspaceIdentity &&
@@ -114,13 +157,18 @@ function childProof(parentEvents, report, children, delivery, index) {
     Array.isArray(startInput.sliceDelivery.slices) && startInput.sliceDelivery.slices.length === delivery.sourceSlices.length &&
     startInput.sliceDelivery.slices.every(slice => delivery.sourceSlices.includes(slice.id) &&
       report.source.slices.some(source => source.id === slice.id && source.sha === slice.sha)) &&
-    started?.childWorkflowExecutionStartedEventAttributes?.workflowType?.name === 'autoSinglePr' &&
-    report.points.childStarts.some(point => point.workflowId === delivery.workflowId && String(point.eventId) === startedId) &&
+    (v2 ? startInput.engineVersion === 'v2' && startInput.target?.sha === (delivery.initialSha ?? delivery.sha) &&
+      startInput.target.pr === null && startInput.target.branch === delivery.branch && token(startInput.target.reportId) :
+      startInput.candidateSha === (delivery.initialSha ?? delivery.sha)) &&
+    started?.childWorkflowExecutionStartedEventAttributes?.workflowType?.name === workflowType &&
+    completed?.childWorkflowExecutionCompletedEventAttributes?.workflowType?.name === workflowType &&
+    (!report.points || report.points.childStarts.some(point => point.workflowId === delivery.workflowId && String(point.eventId) === startedId)) &&
     matchingResult(payload(completed?.childWorkflowExecutionCompletedEventAttributes?.result), delivery),
     '发布父子 Run 的绑定或返回值不符');
 
   const {published, ci, approval, merge, completed: end} = delivery.points;
-  const ordered = [published, ci, approval, merge, end].map(Number);
+  const {rerun, verifiedRerun} = delivery.points;
+  const ordered = [published, ci, approval, ...(v2 ? [rerun, verifiedRerun] : []), merge, end].map(Number);
   requireProof(ordered.every((value, position) => Number.isSafeInteger(value) && value > (ordered[position - 1] ?? 0)),
     '发布、CI、批准与合并事件顺序不符');
   const publication = activity(events, published);
@@ -129,21 +177,50 @@ function childProof(parentEvents, report, children, delivery, index) {
   const request = events.get(String(approval))?.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input;
   const approved = payload(request?.args);
   const result = payload(events.get(String(end))?.workflowExecutionCompletedEventAttributes?.result);
-  requireProof(['publishCandidate', 'confirmCreatedPublication'].includes(publication.name) &&
+  requireProof(request?.name === 'approve' && approved?.repository === report.repository && approved.pr === delivery.pr &&
+    approved.sha === delivery.sha && token(approved.decisionId) &&
+    String(end) === id(history.events.at(-1)) && matchingResult(result, delivery) && matchingResult(child.result, delivery),
+  '发布子 Run 的批准或终态不符');
+
+  if (v2) {
+    const update = history.events.find(event => String(event.workflowExecutionUpdateCompletedEventAttributes?.acceptedEventId) === String(approval))
+      ?.workflowExecutionUpdateCompletedEventAttributes;
+    const decision = payload(update?.outcome?.success);
+    const readback = passedGate(events, start, published, 'publication-readback', delivery);
+    const check = passedGate(events, start, ci, 'candidate-verification', delivery);
+    const requested = passedGate(events, start, rerun, 'verification-rerun', delivery);
+    const verified = passedGate(events, start, verifiedRerun, 'verified-rerun', delivery);
+    const merged = passedGate(events, start, merge, 'merge-candidate', delivery);
+    const baseline = check?.result.receipt;
+    requireProof(decision?.status === 'accepted' && decision.pr === delivery.pr && decision.sha === delivery.sha &&
+      readback?.result.receipt?.head === delivery.sha && readback.result.receipt.remoteHead === delivery.sha &&
+      readback.result.receipt.pr === delivery.pr && baseline?.headSha === delivery.sha && baseline.pr === delivery.pr &&
+      prNumber(baseline.runId) && prNumber(baseline.attempt) &&
+      requested?.context.approval?.decisionId === approved.decisionId && requested.result.receipt?.runId === baseline.runId &&
+      requested.result.receipt.expectedAttempt === baseline.attempt + 1 &&
+      verified?.result.receipt?.runId === baseline.runId && verified.result.receipt.attempt === baseline.attempt + 1 &&
+      verified.result.receipt.pr === delivery.pr && verified.result.receipt.headSha === delivery.sha &&
+      merged?.context.approval?.decisionId === approved.decisionId && merged.result.receipt?.mergeSha === delivery.mergeSha,
+    'v2 门禁缺少同一候选的发布回读、初验、获批重测或合并回执');
+  } else requireProof(['publishCandidate', 'confirmCreatedPublication'].includes(publication.name) &&
     publication.input[0]?.workflowId === delivery.workflowId && publication.input[1] === delivery.sha &&
     publication.output?.pr === delivery.pr &&
     (publication.name === 'publishCandidate' && publication.output?.status === 'created' || publication.output?.head === delivery.sha) &&
     verification.name === 'inspectCandidate' && verification.input[0]?.workflowId === delivery.workflowId &&
     verification.input[1] === delivery.pr && verification.input[2] === delivery.sha &&
     verification.output?.status === 'passed' && verification.output.head === delivery.sha &&
-    request?.name === 'approve' && approved?.repository === report.repository && approved.pr === delivery.pr &&
-    approved.sha === delivery.sha && token(approved.decisionId) &&
     receipt.name === 'mergeCandidate' && receipt.input[0]?.workflowId === delivery.workflowId &&
     receipt.input[0]?.approval?.decisionId === approved.decisionId && receipt.input[1] === delivery.pr &&
-    receipt.input[2] === delivery.sha && receipt.output?.mergeSha === delivery.mergeSha &&
-    String(end) === id(history.events.at(-1)) && matchingResult(result, delivery) && matchingResult(child.result, delivery),
+    receipt.input[2] === delivery.sha && receipt.output?.mergeSha === delivery.mergeSha,
     '发布子 Run 的候选、检查、批准与合并回执不符');
-  return {ordinal, startedId, parentCompletedId: id(completed), publication, verification, receipt, approved};
+  return {ordinal, workflowType, startedId, approved};
+}
+
+function passedGate(events, start, eventId, gateId, delivery) {
+  const observed = activity(events, eventId);
+  const gate = slicePrGateObservation(start, events.get(observed.scheduledEventId)?.activityTaskScheduledEventAttributes, observed.output);
+  return gate?.context.gate.id === gateId && gate.context.target.pr === delivery.pr &&
+    gate.context.target.sha === delivery.sha && gate.result.verdict === 'pass' ? gate : null;
 }
 
 export function slicePrTrace(history, observation, mode) {
@@ -263,12 +340,12 @@ export function slicePrTrace(history, observation, mode) {
     const details = {workflowId: delivery.workflowId, runId: delivery.runId, branch: delivery.branch,
       workspaceIdentity: delivery.workspaceIdentity, pr: delivery.pr, candidateSha: delivery.sha};
     const ship = mode === 'split' ? '切片 ' + delivery.sourceSlices[0] : '整合候选';
-    const {published, ci, approval, merge, completed} = delivery.points;
+    const {published, ci, approval, rerun, verifiedRerun, merge, completed} = delivery.points;
     lastChildStart ??= proof.startedId;
     steps.push(
       step(proof.startedId, 'engine', 'slice-pr-child-start', ship + ' 启动交付子任务', 'registered',
         '父任务启动单 PR 交付子 Run，可回读子 Run 的启动绑定。', {...details, sourceSlices: delivery.sourceSlices},
-        {deliveryCount: count}, {sourceRefs: [eventRef(1)]}),
+        {deliveryCount: count, workflowType: proof.workflowType}, {sourceRefs: [eventRef(1)]}),
       step(eventRef(published), 'pattern', 'slice-pr-published', ship + ' 发布 PR #' + delivery.pr, 'published',
         '已记录实际模拟创建请求，可核对推送、PR 和完整候选 SHA。', details,
         {pushCount: 1, createPostCount: 1}, {relatedEventIds: [proof.startedId], sourceRefs: [writeRef('push'), writeRef('create-pr')]}),
@@ -281,7 +358,8 @@ export function slicePrTrace(history, observation, mode) {
         {approvalSha: delivery.sha, decisionId: proof.approved.decisionId}, {relatedEventIds: [eventRef(ci)]}),
       step(eventRef(merge), 'pattern', 'slice-pr-merged', ship + ' 回读合并结果', 'merged',
         '模拟 GitHub 传输收到一笔精确 SHA 的合并请求，子任务读取合并回执。', details,
-        {mergeSha: delivery.mergeSha, mergeWriteCount: 1}, {relatedEventIds: [eventRef(approval)], sourceRefs: [writeRef('merge-pr'), eventRef(completed)]}),
+        {mergeSha: delivery.mergeSha, mergeWriteCount: 1}, {relatedEventIds: [eventRef(approval)],
+          sourceRefs: [writeRef('merge-pr'), eventRef(completed), ...(rerun && verifiedRerun ? [eventRef(rerun), eventRef(verifiedRerun)] : [])]}),
     );
   }
   steps.push(step(String(report.points.ended), 'engine', 'slice-pr-completed', '发布父任务收齐合并回执', 'merged',
@@ -310,28 +388,47 @@ function splitRepairTrace(history, observation) {
   const runs = [a, b].map(delivery => {
     const run = children.find(row => row.workflowId === delivery.workflowId && row.runId === delivery.runId);
     const events = eventMap(run?.history);
+    const startChild = run.history.events[0]?.workflowExecutionStartedEventAttributes;
+    const workflowType = startChild?.workflowType?.name;
     const outcome = payload(run.history.events.at(-1).workflowExecutionCompletedEventAttributes?.result);
     const receipt = [...parent.values()].find(event => {
       const child = event.childWorkflowExecutionCompletedEventAttributes;
-      return child?.workflowExecution?.workflowId === delivery.workflowId &&
+      return child?.workflowType?.name === workflowType && child.workflowExecution?.workflowId === delivery.workflowId &&
         child.workflowExecution.runId === delivery.runId && payload(child.result)?.phase === outcome?.phase;
     });
-    requireProof(receipt && outcome?.phase === delivery.phase && outcome.pr === delivery.pr && outcome.sha === delivery.sha &&
+    requireProof(receipt && ['autoSinglePr', 'deliveryCoreV2'].includes(workflowType) &&
+      startChild.originalExecutionRunId === delivery.runId &&
+      startChild.parentWorkflowExecution?.workflowId === report.workflowId && startChild.parentWorkflowExecution.runId === report.runId &&
+      outcome?.phase === delivery.phase && outcome.pr === delivery.pr && outcome.sha === delivery.sha &&
       slices.some(slice => slice.id === delivery.id && slice.sha === delivery.initialSha && slice.branch === delivery.branch),
       '分开返修子 Run、原切片或 PR 不符');
-    return {events, receipt: id(receipt)};
+    return {events, startChild, workflowType, receipt: id(receipt)};
   });
+  const v2 = runs[1].workflowType === 'deliveryCoreV2';
+  requireProof(runs[0].workflowType === runs[1].workflowType, '分开返修子 Run 的交付引擎不同');
   const locate = ({events}, name, matches) => [...events.keys()].find(key => {
     const observed = activity(events, key);
     return observed.name === name && matches(observed);
   });
+  const gateFor = (run, key) => {
+    const observed = activity(run.events, key);
+    const schedule = run.events.get(observed.scheduledEventId)?.activityTaskScheduledEventAttributes;
+    return slicePrGateObservation(run.startChild, schedule, observed.output);
+  };
+  const locateGate = (run, name, matches) => [...run.events.keys()].find(key => {
+    const observed = gateFor(run, key);
+    return observed?.context.gate.id === name && matches(observed);
+  });
   const bDetails = {workflowId:b.workflowId, runId:b.runId, pr:b.pr, candidateSha:b.initialSha};
   const bEvent = key => 'child-2-' + key;
   const aEvent = key => 'child-1-' + key;
-  const failed = locate(runs[1], 'inspectCandidate', row => row.input[1] === b.pr &&
+  const failed = v2 ? locateGate(runs[1], 'candidate-verification', ({context, result}) =>
+    context.target.pr === b.pr && context.target.sha === b.initialSha && result.verdict === 'reject-to-author') :
+    locate(runs[1], 'inspectCandidate', row => row.input[1] === b.pr &&
     row.input[2] === b.initialSha && row.output?.status === 'failed' && row.output.head === b.initialSha);
   requireProof(failed && a.phase === 'merged', '缺少 B 初始 CI 失败或 A 的合并回执');
-  const checkUrl = activity(runs[1].events, failed).output.checkUrl;
+  const failedCheck = activity(runs[1].events, failed).output;
+  const checkUrl = v2 ? failedCheck.receipt?.checkUrl : failedCheck.checkUrl;
   const transportWrites = action => transport.filter(row => row.ok && row.action === action);
   requireProof(transportWrites('push').length === (fixed ? 3 : 2) &&
     transportWrites('create-pr').length === 2 && transportWrites('merge-pr').length === (fixed ? 2 : 1) &&
@@ -339,7 +436,7 @@ function splitRepairTrace(history, observation) {
     '分开返修的 Git 与 GitHub 写入证据不符');
   const steps = [
     step(id(started), 'pattern', 'split-repair-start', '发布两个切片 PR', 'registered', '以分开方式发布原收集 Run 的两个候选。',
-      {sourceRunId:report.sourceRunId}, {runId:report.runId}),
+      {sourceRunId:report.sourceRunId}, {runId:report.runId, workflowType:runs[1].workflowType}),
     step(bEvent(failed), 'domain', 'split-repair-ci-failed', 'B 的初始候选未通过 CI', 'failed', '同一个 PR 和完整 SHA 的检查返回失败。',
       bDetails, {checkUrl}),
   ];
@@ -351,7 +448,16 @@ function splitRepairTrace(history, observation) {
     return {coverage:'history', phase:finish.phase, steps};
   }
   const {repair} = report;
-  const feedback = locate(runs[1], 'sendFeedback', row => row.input[1]?.sha === b.initialSha &&
+  if (v2) {
+    for (const [index, delivery] of [a, b].entries()) {
+      childProof(parent, {...report, mode:'split'}, children, {...delivery, sourceSlices:[delivery.id]}, index);
+    }
+  }
+  const feedback = v2 ? locateGate(runs[1], 'author-feedback', ({context, result}) => context.target.sha === b.initialSha &&
+    context.target.pr === b.pr && context.feedback?.verdict === 'reject-to-author' &&
+    context.feedback.receipt?.checkUrl === checkUrl && payload(runs[1].startChild.input)?.sessionId === repair?.feedback.sessionId &&
+    result.verdict === 'pass' && result.receipt?.messageId === repair?.feedback.messageId) :
+    locate(runs[1], 'sendFeedback', row => row.input[1]?.sha === b.initialSha &&
     row.input[1]?.pr === b.pr && row.input[1]?.checkUrl === checkUrl && row.input[0]?.sessionId === repair?.feedback.sessionId &&
     row.output?.messageId === repair?.feedback.messageId);
   const resumed = cli.find(entry => entry.step === 'restarted');
@@ -364,19 +470,29 @@ function splitRepairTrace(history, observation) {
   const bPublish = activity(runs[1].events, b.points?.published);
   const bCheck = activity(runs[1].events, b.points?.ci);
   const bMerge = activity(runs[1].events, b.points?.merge);
+  const mergeOf = row => v2 ? row.output?.receipt?.mergeSha : row.output?.mergeSha;
+  const repairsOriginalPr = v2 ? locateGate(runs[1], 'publish-candidate', ({context, result}) =>
+    context.target.sha === b.sha && context.target.pr === b.pr && context.previousPublication?.pr === b.pr &&
+    context.previousPublication.sha === b.initialSha && result.verdict === 'pass' &&
+    result.receipt?.pr === b.pr && result.receipt.head === b.sha) :
+    bPublish.name === 'publishCandidate' && bPublish.input[2]?.pr === b.pr && bPublish.input[2]?.previousSha === b.initialSha &&
+    bPublish.output?.pr === b.pr && bPublish.output.head === b.sha;
+  const selected = v2 && locate(runs[1], 'watchDeliveryTarget', row => row.input[1]?.sha === b.initialSha &&
+    row.input[1]?.pr === b.pr && row.output?.sha === b.sha && row.output.pr === b.pr && token(row.output.reportId));
+  const checkPassed = v2 ? bCheck.output?.verdict === 'pass' && bCheck.output.receipt?.headSha === b.sha :
+    bCheck.output?.head === b.sha && bCheck.output.status === 'passed';
   const approved = payload(runs[1].events.get(String(b.points?.approval))?.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.args);
   requireProof(feedback && report.feedbackSends === 1 && transportWrites('feedback-send').length === 1 &&
     sent.sessionId === repair.feedback.sessionId && sent.messageId === repair.feedback.messageId &&
-    sent.sliceId === b.id && scopeRejected && aMerge.output?.mergeSha === a.mergeSha &&
+    sent.sliceId === b.id && scopeRejected && mergeOf(aMerge) === a.mergeSha &&
     resumed?.runId === report.runId && resumed.workflowId === report.workflowId && resumed.signal === 'SIGKILL' &&
     resumedApproval?.runId === report.runId && resumedApproval.workflowId === report.workflowId && resumedApproval.exitCode === 0 &&
     repair.restart.sameRun && repair.restart.feedbackSends === 1 && repair.restart.push === 2 && repair.restart.post === 2 && repair.restart.put === 1 &&
     refusal && b.phase === 'merged' && repair.fixedSha === b.sha && b.sha !== b.initialSha &&
-    bPublish.name === 'publishCandidate' && bPublish.input[2]?.pr === b.pr && bPublish.input[2]?.previousSha === b.initialSha &&
-    bPublish.output?.pr === b.pr && bPublish.output.head === b.sha &&
-    bCheck.output?.head === b.sha && bCheck.output.status === 'passed' &&
+    repairsOriginalPr && (!v2 || (selected && Number(selected) > Number(feedback) && Number(selected) < Number(repairsOriginalPr))) &&
+    checkPassed &&
     approved?.pr === b.pr && approved.sha === b.sha && approved.repository === report.repository &&
-    bMerge.output?.mergeSha === b.mergeSha && transportWrites('merge-pr').some(row => row.pr === b.pr && row.requestedSha === b.sha),
+    mergeOf(bMerge) === b.mergeSha && transportWrites('merge-pr').some(row => row.pr === b.pr && row.requestedSha === b.sha),
     '原切片反馈、重启、修复、CI 或批准证据不符');
   steps.push(
     step(bEvent(feedback), 'pattern', 'split-repair-feedback', '反馈送达 B 的原会话', 'sent',

@@ -10,10 +10,11 @@ import { command } from '../agents/native-orca.mjs';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
+import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
 import { admitProjectTask } from './project-admission.mjs';
 import { readProject } from './read-project.mjs';
 import { decodePayload, loadSliceDeliverySource } from './slice-delivery-source.mjs';
-import { slicePrActivities } from './slice-pr-activities.mjs';
+import { sliceDeliveryManifest, slicePrActivities } from './slice-pr-activities.mjs';
 
 const digest = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const sha = /^[a-f0-9]{40}$/;
@@ -30,12 +31,17 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
   const profileDigest = projectDigest(project);
   const {slices, issue} = await loadSliceDeliverySource(client, sourceWorkflowId, sourceRunId, project);
   const workflowId = 'slice-pr-' + digest([sourceWorkflowId, sourceRunId]).slice(0, 32);
-  const makeInput = (suffix, workspaceIdentity, branch, baseSha, sessionId, candidateSources, maxRepairs = 0) => ({
-    workflowId: workflowId + '-' + suffix, repository: project.repository, baseBranch: project.baseBranch,
-    verifyForMerge: true, workspaceIdentity, branch, baseSha, profileDigest, maxRepairs, ...(sessionId && {sessionId}),
-    sliceDelivery: {mode, sourceWorkflowId, sourceRunId, slices: candidateSources.map(({id, sha}) => ({id, sha})),
-      ...(issue !== undefined && {issue})},
-  });
+  function makeInput(suffix, {workspaceIdentity, branch, baseSha, sessionId, sha, reportId, allowedPaths}, candidateSources) {
+    const maxRepairs = mode === 'split' && allowedPaths ? 1 : 0;
+    const input = {
+      engineVersion: 'v2', workflowId: workflowId + '-' + suffix, repository: project.repository, baseBranch: project.baseBranch,
+      verifyForMerge: true, workspaceIdentity, branch, baseSha, profileDigest, maxRepairs, ...(sessionId && {sessionId}),
+      gateManifest: sliceDeliveryManifest(maxRepairs),
+      sliceDelivery: {mode, sourceWorkflowId, sourceRunId, slices: candidateSources.map(({id, sha}) => ({id, sha})),
+        ...(issue !== undefined && {issue})},
+    };
+    return sha ? {...input, target: sliceDeliveryTarget(input, sha, reportId)} : input;
+  }
   const resources = new Map();
   const movedSlices = [];
   for (const slice of slices) {
@@ -67,7 +73,7 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
     deliveries = slices.map((slice, index) => {
       targets.set(slice.id, resources.get(slice.id));
       return {id: slice.id, sha: slice.sha,
-        input: makeInput(index + 1, slice.workspaceIdentity, slice.branch, slice.baseSha, slice.sessionId, [slice], slice.allowedPaths ? 1 : 0)};
+        input: makeInput(index + 1, slice, [slice])};
     });
   } else {
     const target = await writerWorkspace(project, integrationIdentity);
@@ -80,7 +86,7 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
     integration = {workspaceIdentity: integrationIdentity, branch, baseSha: integrationBase,
       operationId: 'integrate-' + digest([sourceWorkflowId, sourceRunId]), gitDirKey: resource.gitDirKey};
     targets.set('combined', {...target, resource: {...target.resource, gitDirKey: resource.gitDirKey}});
-    deliveries = [{id: 'combined', input: makeInput('combined', integrationIdentity, branch, integrationBase, undefined, slices)}];
+    deliveries = [{id: 'combined', input: makeInput('combined', integration, slices)}];
   }
   const statePath = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
   const rows = [...resources.values()];
@@ -129,10 +135,6 @@ export async function runSlicePrDelivery(args) {
     const {events} = await handle.fetchHistory();
     const start = events[0]?.workflowExecutionStartedEventAttributes;
     const original = start && decodePayload(start.input);
-    // Compare and serve legacy children with the exact bindings stored at their start.
-    if (original?.deliveries?.every(delivery => delivery.input && !Object.hasOwn(delivery.input, 'verifyForMerge'))) {
-      for (const delivery of configured.request.deliveries) delete delivery.input.verifyForMerge;
-    }
     if (start?.workflowType?.name !== 'slicePrDelivery' || start.taskQueue?.name !== taskQueue ||
         !isDeepStrictEqual(original, configured.request)) {
       throw new Error('原发布任务的模式、候选、配置或工作树绑定不同');
@@ -153,7 +155,7 @@ export async function runSlicePrDelivery(args) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/slice-pr-delivery.ts', import.meta.url)),
-      activities: slicePrActivities({...configured, client, handle, runId, managed}),
+      activities: slicePrActivities({...configured, handle, runId, managed}),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

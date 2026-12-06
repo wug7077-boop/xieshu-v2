@@ -191,12 +191,39 @@ test('replays parallel slice collection through rejected reports and both accept
   });
 });
 
-test('replays combined slice delivery through integration preparation and child delivery', async () => {
-  await replayFixture('slice-pr-delivery-combined.json', 'slice-pr-delivery.ts', 'slicePrDelivery', events => {
-    assert.deepEqual(activityResults(events, 'prepareSliceIntegration').map(result => result.status), ['prepared']);
-    assert.ok(events.some(event => event.startChildWorkflowExecutionInitiatedEventAttributes?.workflowType.name === 'autoSinglePr'));
-    assert.ok(events.some(event => event.childWorkflowExecutionCompletedEventAttributes?.workflowType.name === 'autoSinglePr'));
+test('replays combined slice delivery and its v2 child through approval and merge', async () => {
+  const {events, childHistory} = JSON.parse(await readFile(path.join(here, 'fixtures', 'slice-pr-delivery-combined.json'), 'utf8'));
+  const child = childHistory.events[0].workflowExecutionStartedEventAttributes;
+  const input = decodePayload(child.input.payloads[0]);
+  const result = workflowResult(childHistory.events.at(-1));
+  await replayHistory({events}, 'slice-pr-delivery.ts', 'slicePrDelivery', events => {
+    assert.deepEqual(activityResults(events, 'prepareSliceIntegration'), [{status: 'prepared', sha: input.target.sha}]);
+    const started = events.find(event => event.startChildWorkflowExecutionInitiatedEventAttributes)
+      .startChildWorkflowExecutionInitiatedEventAttributes;
+    assert.equal(started.workflowType.name, 'deliveryCoreV2');
+    assert.deepEqual(decodePayload(started.input.payloads[0]), input);
+    assert.equal(input.target.reportId, child.workflowId + ':' + input.target.sha);
+    const completed = events.find(event => event.childWorkflowExecutionCompletedEventAttributes)
+      .childWorkflowExecutionCompletedEventAttributes;
+    assert.equal(completed.workflowType.name, 'deliveryCoreV2');
+    assert.equal(completed.workflowExecution.runId, child.originalExecutionRunId);
+    assert.deepEqual(decodePayload(completed.result.payloads[0]), result);
     assert.equal(workflowResult(events.at(-1)).phase, 'merged');
+  });
+  await replayHistory(childHistory, 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    patchEvent(events, 'delivery-core-v2-slice-publication-v1');
+    const update = events.find(event => event.workflowExecutionUpdateCompletedEventAttributes?.outcome?.success)
+      .workflowExecutionUpdateCompletedEventAttributes;
+    assert.deepEqual(decodePayload(update.outcome.success.payloads[0]), {status: 'accepted', pr: result.pr, sha: result.sha});
+    const gates = events.flatMap(event => {
+      const scheduled = event.activityTaskScheduledEventAttributes;
+      return ['evaluateGate', 'dispatchGateOnce'].includes(scheduled?.activityType.name)
+        ? [decodePayload(scheduled.input.payloads[0]).gate.id] : [];
+    });
+    assert.deepEqual(gates, input.gateManifest.entries.map(gate => gate.id));
+    assert.equal(input.gateManifest.entries.find(gate => gate.id === 'verified-rerun').implementationVersion, 'v2');
+    assert.equal(result.phase, 'merged');
+    assert.equal(result.sha, input.target.sha);
   });
 });
 

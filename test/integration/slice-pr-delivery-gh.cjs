@@ -62,8 +62,7 @@ function ensureRun(pull) {
   const id = (fixture.failedSha && pull.number === numbers['trial/slice-B'] && pull.head.sha !== fixture.failedSha ? 200 : 100) + pull.number;
   let run = readRun(id);
   if (!run || run.head_sha !== pull.head.sha) {
-    const fixed = fixture.failedSha && pull.number === numbers['trial/slice-B'] && pull.head.sha !== fixture.failedSha;
-    const initialStatus = pull.head.sha === fixture.failedSha ? 'failure' : 'success';
+    const initialStatus = pull.head.sha === fixture.failedSha || pull.head.ref === fixture.failedBranch ? 'failure' : 'success';
     run = {id, workflow_id:73, name:'test.yml', html_url:'https://github.com/' + repository + '/actions/runs/' + id,
       head_sha:pull.head.sha, head_repository:{full_name:repository}, head_branch:pull.head.ref, event:'pull_request',
       pull_requests:[{number:pull.number,
