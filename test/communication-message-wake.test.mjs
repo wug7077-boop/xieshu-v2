@@ -351,6 +351,44 @@ test('idle polls throttle verified senders and expire cached health by age', asy
   assert.equal(gateway.health().coordinatorHandle, handle);
 });
 
+test('sender health recovers during deferred delivery backoff without retrying the wake', async t => {
+  const f = await fixture(t);
+  let time = 0;
+  let handle = null;
+  let locations = 0;
+  const probes = [];
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000,
+    transport: {
+      async senderTerminalHandle() { probes.push(time); return handle; },
+      async locate() { locations++; return {state: 'idle', workspaceIdentity}; },
+      async send() { return {messageId: 'msg_recovered'}; },
+    },
+    onError(error) { throw error; },
+  });
+  const httpHealth = await senderHealthReader(t, f, gateway);
+  const event = f.service.message(f.threadId, {operationKey: 'pending-send', text: '等待投递'}, user);
+  const key = 'event-' + event.eventId;
+  await gateway.poll();
+  assert.equal((await httpHealth()).state, 'sender-unavailable');
+  assert.equal(gateway.get(f.threadId, key).status, 'deferred');
+
+  handle = 'term_recovered';
+  for (time of [3_500, 7_000, 10_500, 14_000]) {
+    await gateway.poll();
+    assert.deepEqual(await httpHealth(), {
+      state: 'ready', coordinatorHandle: handle, checkedAt: new Date(3_500).toISOString(),
+    });
+    assert.equal(gateway.get(f.threadId, key).status, 'deferred');
+  }
+  assert.deepEqual(probes, [0, 3_500]);
+  assert.equal(locations, 0);
+  time = 15_000;
+  await gateway.poll();
+  assert.equal(gateway.get(f.threadId, key).messageId, 'msg_recovered');
+  assert.equal(locations, 1);
+});
+
 test('a due sender probe preserves the HTTP handle during pending receipt checks', async t => {
   const f = await fixture(t);
   const checking = Promise.withResolvers();

@@ -711,8 +711,9 @@ export function wakeGateway(store, filename, {
     const time = monotonicNow();
     expireHealth(time);
     const idle = !pending.some(row => row.status === 'deferred');
-    if ((idle && snapshot.state !== 'ready') || !senderProbeIntervalMs || senderProbeDue(time) ||
-        (snapshot.state !== 'sender-unavailable' && lastVerifiedAt === null)) {
+    // Recover an unavailable sender even while pending deliveries are in backoff.
+    if (lastVerifiedAt === null || (idle && snapshot.state !== 'ready') ||
+        !senderProbeIntervalMs || senderProbeDue(time)) {
       await ensureSender();
     }
   }
