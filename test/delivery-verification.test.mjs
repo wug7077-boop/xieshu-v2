@@ -13,9 +13,11 @@ test('验证选集按变更匹配，合并队列与重跑总是执行适用的�
   const select = files => selectIntegration('pull_request', 1, files);
   assert.equal(select(['README.md', 'docs/history/a.md']).mode, 'docs');
   assert.deepEqual(select(['docs/other/work.md', 'src/control/issue-continuation-client.mjs']).suites,
-    ['test/integration/idle-watch.mjs', 'test/integration/issue-continuation.mjs']);
-  assert.deepEqual(select(['test/integration/idle-watch-control.ts', 'test/integration/idle-watch.mjs']).suites,
-    ['test/integration/idle-watch.mjs']);
+    ['test/integration/delivery-core-v2.mjs', 'test/integration/issue-continuation.mjs']);
+  assert.deepEqual(select(['test/integration/delivery-core-v2-recovery.mjs', 'test/integration/delivery-core-v2.mjs']).suites,
+    ['test/integration/delivery-core-v2.mjs']);
+  assert.deepEqual(select(['test/integration/issue-intake.mjs', 'test/integration/issue-intake-transport.mjs']).suites,
+    ['test/integration/delivery-entrypoints.mjs', 'test/integration/read-only-acceptance.mjs']);
   assert.equal(select(['README.md', 'src/control/unknown.mjs']).mode, 'full');
   assert.equal(select(['docs/reference/dynamic-policy.json']).mode, 'full');
   assert.equal(select(['docs/agents/task-card.md']).mode, 'full');

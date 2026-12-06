@@ -4,11 +4,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const continuation = 'test/integration/issue-continuation.mjs';
-const idleWatch = 'test/integration/idle-watch.mjs';
 const readOnly = 'test/integration/read-only-acceptance.mjs';
-const singlePr = 'test/integration/auto-workflow.integration.cjs';
-const baseDrift = 'test/integration/base-drift-recovery.mjs';
-const suites = new Set([singlePr, idleWatch, readOnly, continuation, baseDrift]);
+const deliveryCore = 'test/integration/delivery-core-v2.mjs';
+const entrypoints = 'test/integration/delivery-entrypoints.mjs';
+const suites = new Set([readOnly, continuation, deliveryCore, entrypoints]);
 
 export function selectIntegration(event, attempt, files) {
   const full = reason => ({ mode: 'full', reason, suites: ['npm run test:integration'] });
@@ -19,10 +18,14 @@ export function selectIntegration(event, attempt, files) {
   for (const file of files) {
     if (file === 'README.md' || /^docs\/(?:explanation|history|other|reference)\/.*\.md$/.test(file)) continue;
     if (suites.has(file)) selected.add(file);
-    else if (file === 'test/integration/idle-watch-control.ts') selected.add(idleWatch);
+    else if (file === 'test/integration/delivery-core-v2-recovery.mjs') selected.add(deliveryCore);
+    else if (file === 'test/integration/issue-intake-transport.mjs') {
+      selected.add(readOnly);
+      selected.add(entrypoints);
+    } else if (file === 'test/integration/issue-intake.mjs') selected.add(entrypoints);
     else if (/^src\/(control|domain)\/issue-continuation(?:-.*)?\.mjs$/.test(file)) {
       selected.add(continuation);
-      selected.add(idleWatch);
+      selected.add(deliveryCore);
     } else return full('包含共享代码、配置或未映射的变更');
   }
   if (selected.size) return { mode: 'selected', reason: '变更命中集成用例', suites: [...selected].sort() };

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../src/agents/native-orca.mjs';
 import { issueTaskLocation, projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
-import { validateDeliveryEngine } from '../src/control/delivery-engine.mjs';
+import { assertIssueDeliveryAvailable, validateDeliveryEngine } from '../src/control/delivery-engine.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { parseGitHubRemote } from '../src/domain/clarification-hook.mjs';
 
@@ -69,6 +70,8 @@ async function runTask(repository, issue) {
   let reservation, address;
   try {
     ({reservation} = issueTaskLocation(store, repository, Number(issue)));
+    const direct = !reservation && store.operation(repository, issueTaskId(repository, Number(issue)));
+    assertIssueDeliveryAvailable(reservation ?? direct);
     const override = process.env.TEMPORAL_ADDRESS;
     if (override && reservation?.address && override !== reservation.address) {
       throw new Error('工单控制服务须使用原登记的 Temporal 地址：' + reservation.address);

@@ -1,11 +1,6 @@
 #!/usr/bin/env node
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Client, Connection, WorkflowIdReusePolicy } from '@temporalio/client';
-import { NativeConnection, Worker } from '@temporalio/worker';
+import { Client, Connection } from '@temporalio/client';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const queue = 'xieshu-v2-pilot';
 const address = process.env.TEMPORAL_ADDRESS;
 const reconciliationUpdates = new Map([
   ['reconcile-feedback', 'reconcileFeedback'],
@@ -14,7 +9,7 @@ const reconciliationUpdates = new Map([
 ]);
 
 function usage() {
-  throw new Error('Usage: node cli.mjs worker | start <workflowId> <JSON> | get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | stop-base-sync <workflowId> [reason] | reconcile-feedback|reconcile-publication|reconcile-merge <workflowId> <full-candidate-sha>');
+  throw new Error('Usage: npm run delivery -- get <workflowId> | event <workflowId> candidate|ci <JSON> | approve <workflowId> <JSON> | stop-base-sync <workflowId> [reason] | reconcile-feedback|reconcile-publication|reconcile-merge <workflowId> <full-candidate-sha>');
 }
 
 function parseJson(text, label) {
@@ -37,41 +32,10 @@ async function withClient(run) {
   }
 }
 
-async function runWorker() {
-  const connection = await NativeConnection.connect({ address: requireAddress() });
-  const activities = await import(pathToFileURL(path.join(here, '../src/github/activities.mjs')).href);
-  const worker = await Worker.create({
-    connection,
-    taskQueue: queue,
-    workflowsPath: path.join(here, '../src/engine/workflow.ts'),
-    activities,
-  });
-  const stop = () => worker.shutdown();
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
-  try { await worker.run(); }
-  finally { await connection.close(); }
-}
-
 async function main(argv) {
   const [command, ...args] = argv;
-  if (command === 'worker' && args.length === 0) return runWorker();
-  if (command === 'start' && args.length === 2) {
-    const [workflowId, json] = args;
-    if (!workflowId.trim()) usage();
-    const input = parseJson(json, 'Start input');
-    if (!input || typeof input !== 'object' || input.workflowId !== workflowId) {
-      throw new Error('Start JSON workflowId must exactly match the CLI workflowId');
-    }
-    return withClient(async (client) => {
-      const handle = await client.workflow.start('singlePrWorkflow', {
-        workflowId,
-        taskQueue: queue,
-        args: [{...input, verifyForMerge: true}],
-        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
-      });
-      return { workflowId: handle.workflowId, firstExecutionRunId: handle.firstExecutionRunId, started: true };
-    });
+  if (command === 'worker' || command === 'start') {
+    throw new Error(`V1 交付子命令 ${command} 已退场，请使用 npm run task -- --issue <工单号> 启动默认 V2（deliveryCoreV2）`);
   }
   if (command === 'get' && args.length === 1) {
     const [workflowId] = args;

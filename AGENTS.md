@@ -37,7 +37,7 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 同一任务由一个 Workflow 推进，每个任务只有一个控制写入的 Workflow。
 - 外部写入的回执不明时，沿原操作键核对，不重发。
 - 合并授权必须匹配仓库、PR 和完整候选 SHA；候选变化后重新核对检查与批准。
-- 工作流历史沿用原类型和 Activity 名称，保证既有实例可重放。
+- 存活 Workflow 沿用原类型和 Activity 名称，保证既有实例可重放。V1 交付引擎及旧入口已退场，历史归档和登记兼容边界见 [ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)。
 - `npm run task` 和 `npm run experiment` 须能在 DSH 宿主未启动时独立运行。
 - 工作台只呈现三层的步骤、差异和取证范围；真实交付是否合入以托管端的 PR 与 SHA 为准。
 - 模块依赖与跨包引用的规则见[模块依赖约束](docs/reference/architecture.md#模块依赖约束)，依赖方向由 `npm run check:architecture` 强制。
@@ -49,7 +49,7 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - Orca 主 Agent 派发 Worker 或独立审查后，若回信会投递到原主会话且当前只剩等待，在最终回复中写明工单和等待对象，结束本轮。避免用 `schedule` 或循环查状态占住回合。回信启动下一轮后，先核对所属工单、委托和候选，再接续办理。
 - `npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca、Temporal 和 GitHub 写入，只在用户明确要求时运行。
 - 真实 GitHub 副作用的验收只使用明确选定的目标仓库。
-- 本仓不使用 V1 的 `task:workflow`、主题主树交接和 `delivery:workflow`。
+- 普通工单使用 `--issue`，只读验收用 `--accept read-only`，父单协调用 `--coordinate`，切片收集与发布分别用 `--slices` 和 `--publish-slices`。
 - 被派发任务时，每轮本地提交后在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。
 - 推送和创建 PR 由平台办理，被派发的会话不自行推送。
 

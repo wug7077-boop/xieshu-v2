@@ -54,15 +54,15 @@ test('rejects a domain decision that reaches the filesystem through a helper', a
 
 test('rejects a Temporal Workflow importing the GitHub adapter', async (t) => {
   const root = await createProject(t, {
-    'src/engine/workflow.ts': "// workflow entry\nimport { publish } from '../github/activities.mjs';\nexport const workflow = publish;\n",
+    'src/engine/delivery-core-v2.ts': "// workflow entry\nimport { publish } from '../github/activities.mjs';\nexport const workflow = publish;\n",
     'src/github/activities.mjs': 'export const publish = async () => undefined;\n',
   });
 
   const result = check(root);
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /workflow-activity-boundary/);
-  assert.match(result.output, /src\/engine\/workflow\.ts:2\b/);
-  assert.match(result.output, /src\/engine\/workflow\.ts.*src\/github\/activities\.mjs/s);
+  assert.match(result.output, /src\/engine\/delivery-core-v2\.ts:2\b/);
+  assert.match(result.output, /src\/engine\/delivery-core-v2\.ts.*src\/github\/activities\.mjs/s);
   assert.match(result.output, /Activity/);
 });
 
@@ -290,12 +290,12 @@ test('C0 and C1 reject IO and runtime adapters from contracts and Workflows', as
       "import './helper.mjs';",
       "import '@temporalio/workflow';",
       "import '../../control/adapter.mjs';",
-      "import '../../engine/workflow.ts';",
+      "import '../../engine/delivery-core-v2.ts';",
       "import '@cordisjs/core';",
     ].join('\n'),
     'src/platform/contracts/helper.mjs': "import 'node:fs/promises';",
     'src/control/adapter.mjs': 'export {};',
-    'src/engine/workflow.ts': [
+    'src/engine/delivery-core-v2.ts': [
       "import '../../packages/future-bundle/index.mjs';",
       "import '@deepseek-ai/cordis';",
       "import 'cordis';",
@@ -308,14 +308,14 @@ test('C0 and C1 reject IO and runtime adapters from contracts and Workflows', as
     expectViolation(result, 'src/platform/contracts/types.mjs', line, 'domain-explicit-input');
   }
   for (const line of [1, 2, 3]) {
-    expectViolation(result, 'src/engine/workflow.ts', line, 'workflow-activity-boundary');
+    expectViolation(result, 'src/engine/delivery-core-v2.ts', line, 'workflow-activity-boundary');
   }
 });
 
 test('C0–C2 reject Node IO and Cordis hidden inside npm dependencies', async t => {
   const root = await createProject(t, {
     'src/platform/contracts/types.mjs': "\nimport 'io-helper';",
-    'src/engine/workflow.ts': "\nimport 'io-helper';",
+    'src/engine/delivery-core-v2.ts': "\nimport 'io-helper';",
     'src/control/adapter.mjs': "\nimport 'adapter-wrapper';",
     'node_modules/io-helper/index.js': "require('node:fs/promises');",
     'node_modules/adapter-wrapper/index.js': "require('cordis');",
@@ -324,7 +324,7 @@ test('C0–C2 reject Node IO and Cordis hidden inside npm dependencies', async t
 
   const result = check(root);
   expectViolation(result, 'src/platform/contracts/types.mjs', 2, 'domain-explicit-input');
-  expectViolation(result, 'src/engine/workflow.ts', 2, 'workflow-activity-boundary');
+  expectViolation(result, 'src/engine/delivery-core-v2.ts', 2, 'workflow-activity-boundary');
   expectViolation(result, 'src/control/adapter.mjs', 2, 'backend-no-workbench');
   assert.match(result.output, /node_modules\/adapter-wrapper\/index\.js.*node_modules\/adapter-wrapper\/node_modules\/cordis/);
 });
@@ -411,7 +411,7 @@ test('C0–C3 allow contracts with explicit inputs, Workflow SDK, in-domain modu
     ...installedPackages('@temporalio/workflow', 'cordis', 'renderer'),
     'src/platform/contracts/input.mjs': 'export const valid = x => x != null;',
     'src/domain/decision.mjs': "export { valid } from '../platform/contracts/input.mjs';",
-    'src/engine/workflow.ts': "import '../domain/decision.mjs';\nimport '@temporalio/workflow';",
+    'src/engine/delivery-core-v2.ts': "import '../domain/decision.mjs';\nimport '@temporalio/workflow';",
     'src/business/a/service.mjs': "import './private.mjs';\nimport '../../platform/contracts/input.mjs';",
     'src/business/a/private.mjs': 'export {};',
     'src/control/controller.mjs': "import '../business/a/service.mjs';",

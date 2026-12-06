@@ -9,12 +9,11 @@ import { resolveIssueContinuationStarter } from './issue-continuation-activities
 import { grantAccess } from './communication-access.mjs';
 import { DEFAULT_COMMUNICATION_API, normalizeCommunicationApi } from './communication-http.mjs';
 import { openProjectStore } from './project-store.mjs';
-import { issueTaskLocation } from './issue-task-entry.mjs';
-import { validateDeliveryEngine } from './delivery-engine.mjs';
+import { assertIssueDeliveryAvailable, validateDeliveryEngine } from './delivery-engine.mjs';
 
 const forwardedSettings = [
   'PATH', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'ORCA_CLI_COMMAND',
-  'XIESHU_ORCA_AGENT', 'XIESHU_ORCA_COORDINATOR_HANDLE', 'XIESHU_MANUAL_CONTINUATION', 'XIESHU_DELIVERY_ENGINE',
+  'XIESHU_ORCA_AGENT', 'XIESHU_ORCA_COORDINATOR_HANDLE', 'XIESHU_MANUAL_CONTINUATION',
   'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
 ];
 const running = new Set(['active', 'activating', 'reloading']);
@@ -116,6 +115,7 @@ export async function startIssueController({repository, issue, root, profile, re
   run = command, locateStarter = repo => resolveIssueContinuationStarter(repo, issueContinuationOrca()),
 } = {}) {
   validateDeliveryEngine(env.XIESHU_DELIVERY_ENGINE);
+  assertIssueDeliveryAvailable(reservation);
   const address = env.TEMPORAL_ADDRESS;
   if (!address) throw new Error('需要指定 TEMPORAL_ADDRESS');
   if (reservation?.address && reservation.address !== address) throw new Error('工单控制服务须使用原登记的 Temporal 地址');
@@ -150,15 +150,7 @@ export async function startIssueController({repository, issue, root, profile, re
     return {state: values.get('ActiveState'), subState: values.get('SubState')};
   }
 
-  function hasReservation() {
-    const store = openProjectStore(registry, {readOnly: true});
-    try { return Boolean(issueTaskLocation(store, repository, issue).reservation); }
-    finally { store.close(); }
-  }
-
-  const observed = await observe();
-  let state = observed.state;
-  const autoRestart = state === 'activating' && observed.subState === 'auto-restart';
+  let {state} = await observe();
   const existing = await ownedFile(filename, owner);
   const credentialEnv = {...env,
     XIESHU_COMMUNICATION_HOME: env.XIESHU_COMMUNICATION_HOME ?? readUnitSetting(existing, 'XIESHU_COMMUNICATION_HOME')};
@@ -171,19 +163,11 @@ export async function startIssueController({repository, issue, root, profile, re
   } finally { store.close(); }
   if (existing) {
     let updated = existing;
+    if (readUnitSetting(existing, 'XIESHU_DELIVERY_ENGINE') === 'v1') {
+      updated = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', undefined);
+    }
     if (env.XIESHU_COMMUNICATION_HOME !== undefined) {
       updated = withUnitSetting(updated, owner, 'XIESHU_COMMUNICATION_HOME', env.XIESHU_COMMUNICATION_HOME);
-    }
-    if (!reservation && (autoRestart || state === null || state === 'inactive' || state === 'failed')) {
-      const withEngine = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', env.XIESHU_DELIVERY_ENGINE);
-      if (withEngine !== updated && !hasReservation()) {
-        if (autoRestart) {
-          await ctl(['stop', '--', unit]);
-          state = 'inactive';
-        }
-        // The pending retry may have reserved the issue before systemd stopped it.
-        if (!autoRestart || !hasReservation()) updated = withEngine;
-      }
     }
     if (updated !== existing) {
       const staging = filename + '.' + randomUUID() + '.tmp';

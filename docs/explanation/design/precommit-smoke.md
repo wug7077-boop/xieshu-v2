@@ -68,16 +68,11 @@ node --test test/github-initial-publication.test.mjs
 
 单测在真实 Git 仓库与隔离登记上运行，覆盖安装、状态、卸载，外部 hook 冲突，令牌只补缺失、权限过宽时只收紧权限，协枢钩子目录被替换成普通文件时拒绝接管，锁目录已存在时指出锁目录，检查器闭包自包含，四类提交规则与部分提交，主检出和兄弟工作树放行，绑定只随首次登记写入及非法绑定的拒绝，存量 claim 不受管，派工写入绑定，受控发布凭令牌放行与令牌缺失时拒绝，页面两个视图与安装入口，注入健康的项目级条目。
 
-需要本地 Temporal CLI 的定向试验在真实 Git 工作树和本地 Temporal 上走原登记、派工、候选发现、发布和反馈流程；Orca 会话、GitHub 读取与建 PR 由测试适配器模拟。
+需要本地 Temporal CLI 的切片试验在真实 Git 工作树和隔离 Temporal 上核对派工 claim 的角色、基准和路径策略。A 树修改 B 的授权路径时，由 `pre-commit` 拒绝。钩子安装通过测试替身执行，并核对钩子目录在临时源仓内。
 
 ```sh
-XIESHU_PATH_POLICY_TRIAL=ordinary TEMPORAL_CLI=/path/to/temporal node test/integration/issue-intake.mjs /tmp/path-policy-ordinary
-XIESHU_PATH_POLICY_TRIAL=strict TEMPORAL_CLI=/path/to/temporal node test/integration/issue-intake.mjs /tmp/path-policy-strict
-XIESHU_PATH_POLICY_TRIAL=legacy TEMPORAL_CLI=/path/to/temporal node test/integration/issue-intake.mjs /tmp/path-policy-legacy
-XIESHU_PROJECT_HOOKS_TRIAL=1 TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs /tmp/project-hooks-slices
+XIESHU_PROJECT_HOOKS_TRIAL=1 TEMPORAL_CLI=/path/to/temporal node test/integration/slice-collection.mjs /var/tmp/project-hooks-slices
 ```
-
-工单试验先用控制端命令在试验源仓安装钩子，再核对派工登记的 claim 绑定（角色、建树基准、路径策略）、工作树私有目录没有协枢文件、直推被拒且远端零写入、越界与空白问题在本地被阻断、绕过后仍被发布门禁拒绝。切片试验在双切片派工上核对同样的绑定，以及 A 树修改 B 的授权路径时先被 `pre-commit` 阻断。试验里安装钩子的调用一律改走替身的绝对路径，并断言钩子目录落在临时源仓内。
 
 ## 普通工单路径门禁
 
@@ -109,4 +104,4 @@ npm run check:architecture
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
 
-`test/fixtures/gate-runs/` 保存三个由 `XIESHU_PATH_POLICY_TRIAL` 场景真实执行得到的 Temporal 历史（普通工单停在等待 CI、严格白名单拒绝、模式引入前的清单拒绝），单测按事件号截断后核对阻断、等待、通过和不适用状态。重新生成方法见该目录的 README。
+`test/fixtures/gate-runs/` 保存三个由 `XIESHU_PATH_POLICY_TRIAL` 场景真实执行得到的 Temporal 历史（普通工单停在等待 CI、严格白名单拒绝、模式引入前的清单拒绝），单测按事件号截断后核对阻断、等待、通过和不适用状态。录制版本与原场景见[夹具说明](../../../test/fixtures/gate-runs/README.md)。

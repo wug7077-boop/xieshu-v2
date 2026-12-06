@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 只读验收：从现有工单入口显式选择「只读验收」，建树和会话派发后回读原任务对话即结案。
-// 只读验收沿独立 Run 办理。另核对 v1 普通工单仍可启动原交付子 Run 并等待候选。
+// 核对同一工单的独立验收与 V2 交付，以及两种业务不能接回对方的 Run。
 // 用法：TEMPORAL_CLI=<temporal> node test/integration/read-only-acceptance.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -16,18 +16,20 @@ import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import proto from '@temporalio/proto';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
-import { acceptanceDefinition, acceptanceSubject } from '../../src/business/acceptance/index.mjs';
+import { acceptanceDefinition, acceptanceDigest, acceptanceSubject } from '../../src/business/acceptance/index.mjs';
 import { communicationService } from '../../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { issueDelegationClient } from '../../src/control/issue-delegation-client.mjs';
+import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
+import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { projectDigest } from '../../src/domain/project.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const nonDeliveryWorkflow = path.resolve(here, '../../src/engine/issue-non-delivery.ts');
-const intakeWorkflow = path.resolve(here, '../../src/engine/issue-intake.ts');
-const deliveryWorkflow = path.resolve(here, '../../src/engine/auto-workflow.ts');
+const deliveryWorkflow = path.resolve(here, '../../src/engine/delivery-core-v2.ts');
 const cli = process.env.TEMPORAL_CLI || 'temporal';
 const baseSha = '0'.repeat(40);
 const failures = [];
@@ -348,44 +350,70 @@ async function main() {
       }
     });
 
-    await run('v1 普通工单：仍启动单 PR 交付子 Run 并等待有效候选', async () => {
-      const world = { launches: 0, attaches: 0, pushes: 0, reads: 0 };
-      const request = { workflowId: 'issue-26', repository: 'local/mock', issue: 26, issueTitle: '默认交付',
-        baseBranch: 'main', profileDigest: 'd'.repeat(64) };
-      const binding = { workflowId: 'issue-26', repository: 'local/mock', issue: 26, branch: 'xieshu/issue-26',
-        baseBranch: 'main', workspaceIdentity: 'wt2:test', sessionId: '00000000-0000-4000-8000-000000000011', baseSha, maxRepairs: 1 };
-      const taskQueue = 'xieshu-v2-issue-26-intake';
-      const idle = async () => { await delay(300); return false; };
-      const intake = await startWorker(server, taskQueue, intakeWorkflow, intakeMocks(binding, world));
-      const delivery = await startWorker(server, 'xieshu-v2-issue-26', deliveryWorkflow, {
-        watchCandidate: idle, watchCandidateCheck: idle, watchIssueReview: idle,
-        async readCandidate() { world.reads += 1; return null; },
-        async readIssueReview() { return null; },
-        async inspectCandidate() { throw new Error('没有候选不应检查 CI'); },
-        async pushInitialCandidate() { world.pushes += 1; throw new Error('没有候选不应推送'); },
-        async publishCandidate() { throw new Error('没有候选不应发布'); },
-        async sendFeedback() { throw new Error('没有候选不应反馈'); },
-        async mergeCandidate() { throw new Error('没有候选不应合并'); },
-      });
-      const handle = await server.client.workflow.start('issueTaskIntake',
-        { workflowId: 'issue-26-intake', taskQueue, args: [request] });
+    await run('同一工单的 V2 交付与独立只读验收可并行，原 Run 拒绝切换业务', async () => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'acceptance-delivery-'));
+      const filename = path.join(directory, 'registry.sqlite');
+      const store = openProjectStore(filename);
+      const repository = 'example/coexist';
+      const profile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'test', allowedPaths: ['README.md']};
+      const issue = 26;
+      const workflowId = issueTaskId(repository, issue);
+      const binding = {workflowId, repository, issue, baseBranch: 'main', profileDigest: projectDigest(profile)};
+      const options = {filename, address: server.address, health: async () => ({checks: []}),
+        readIssue: async () => ({observed: {title: '同一工单的交付和验收'}})};
+      const register = input => registerIssueTask(server.client, input, profile, options);
+      const conclusion = Promise.withResolvers();
+      const workers = [];
+      const handles = [];
       try {
-        await until(async () => (await handle.query('issueStatus')).childRunId, '启动交付子 Run');
-        const status = await handle.query('issueStatus');
-        assert.equal(status.phase, 'delivering');
-        assert.ok(status.childRunId);
-        const child = server.client.workflow.getHandle('issue-26', status.childRunId);
-        const childInfo = await child.describe();
-        assert.equal(childInfo.type, 'autoSinglePr');
-        assert.equal(childInfo.status.name, 'RUNNING');
-        await until(() => world.reads > 0, '子 Run 读取候选');
-        assert.equal((await child.query('state')).phase, 'discovering-candidate', '子 Run 在等待有效候选');
-        assert.equal(world.pushes, 0, '默认交付在候选出现前不推送');
-        assert.equal((await handle.describe()).status.name, 'RUNNING', '子 Run 仍在等待有效候选');
+        store.put({profile, state: 'active', onboardPlan: 'coexist-fixture'});
+        const delivery = await register(binding);
+        handles.push(delivery.handle);
+        assert.equal(delivery.workflowType, 'deliveryCoreV2');
+
+        // An unscoped acceptance request has the same registration key as the delivery.
+        await assert.rejects(register({...binding, acceptance: 'read-only'}), /工单已登记/);
+
+        const scope = acceptanceSubject(repository, store.projectIdentity(repository).projectId, issue);
+        const acceptance = await register({...binding, workflowId: scope.threadId, projectId: scope.projectId,
+          containerId: scope.containerId, instanceId: scope.instanceId, profileDigest: acceptanceDigest(profile),
+          acceptance: 'read-only', businessType: acceptanceDefinition.businessType});
+        handles.push(acceptance.handle);
+        assert.equal(acceptance.workflowType, 'readOnlyAcceptance');
+        assert.notEqual(acceptance.runId, delivery.runId);
+        assert.equal(store.operation(repository, delivery.handle.workflowId).type, 'issueTaskIntake');
+        assert.equal(store.operation(repository, acceptance.handle.workflowId).type, 'issueTaskIntake');
+
+        const task = {workflowId, sessionId: '00000000-0000-4000-8000-000000000011',
+          branch: 'xieshu/issue-26', baseSha};
+        let reads = 0;
+        workers.push(await startWorker(server, delivery.taskQueue, deliveryWorkflow, {
+          ...intakeMocks(task, {launches: 0}),
+          bindDeliveryCore: async () => ({sessionId: task.sessionId}),
+          publishTransitionEvent: async event => ({sequence: event.sequence}),
+          watchDeliveryTarget: async () => { reads += 1; return null; },
+        }));
+        workers.push(await startWorker(server, acceptance.taskQueue, nonDeliveryWorkflow, {
+          ...intakeMocks({...task, workflowId: scope.threadId}, {launches: 0, attaches: 0}),
+          readAcceptanceBaseline: async () => ({sessionId: task.sessionId, sequence: 1}),
+          readAcceptanceConclusion: () => conclusion.promise,
+        }));
+        await until(async () => (await acceptance.handle.query('issueStatus')).phase === 'read-only-acceptance',
+          '独立验收等待报告');
+        await until(() => reads > 0, '交付在同一工单等待候选');
+        assert.equal((await delivery.handle.query('state')).phase, 'discovering-candidate');
+        conclusion.resolve({sequence: 2, eventId: 'coexist-report'});
+        assert.equal((await acceptance.handle.result()).acceptance.eventId, 'coexist-report');
+        assert.equal((await delivery.handle.describe()).status.name, 'RUNNING');
+        const history = await historyOf(delivery.handle);
+        assert.ok(history.events.every(event => !event.startChildWorkflowExecutionInitiatedEventAttributes &&
+          event.activityTaskScheduledEventAttributes?.activityType?.name !== 'dispatchGateOnce'));
       } finally {
-        await handle.terminate().catch(() => {});
-        await delivery.stop();
-        await intake.stop();
+        conclusion.resolve(null);
+        await Promise.all(handles.map(handle => handle.terminate().catch(() => {})));
+        await Promise.all(workers.map(worker => worker.stop()));
+        store.close();
+        await fs.rm(directory, {recursive: true, force: true});
       }
     });
   } finally {

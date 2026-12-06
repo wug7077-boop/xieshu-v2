@@ -1,31 +1,12 @@
-import { Client, Connection } from '@temporalio/client';
 import { communicationError } from '../domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
 import { issueDelegationReadback, issueDelegationThread } from './issue-delegation.mjs';
 import { threadBusiness } from './communication.mjs';
 
-async function delegateOnIntake(reservation, command) {
-  const connection = await Connection.connect({address: reservation.address, connectTimeout: '3s'});
-  try {
-    const client = new Client({connection});
-    const handle = client.workflow.getHandle(reservation.workflowId);
-    return await connection.withDeadline(Date.now() + 185_000, async () => {
-      const execution = await handle.describe();
-      if (!['issueTaskIntake', 'issueCoordination', 'readOnlyAcceptance'].includes(execution.type) ||
-          execution.status.name !== 'RUNNING') {
-        throw communicationError(409, 'delegation-not-ready', '原普通工单 Run 未在办理，请回读已有委托');
-      }
-      const original = client.workflow.getHandle(reservation.workflowId, execution.runId);
-      const state = await original.query('issueStatus');
-      if (execution.type !== 'issueTaskIntake' || state.phase !== 'delivering') {
-        throw communicationError(409, 'delegation-not-ready', execution.type === 'readOnlyAcceptance' || state.phase === 'read-only-acceptance'
-          ? '只读验收不受理派工' : '原工单的受管工作树和会话尚未就绪');
-      }
-      return original.executeUpdate('delegateIssueWork', {args: [command]});
-    });
-  } finally {
-    await connection.close();
-  }
+function delegateOnIntake(reservation) {
+  const detail = reservation.intakeRequest?.coordinationOnly ? '原工单的受管工作树和会话尚未就绪'
+    : 'V1 手动派工已退场，请回读已有委托';
+  throw communicationError(409, 'delegation-not-ready', detail);
 }
 
 export function issueDelegationClient(store, {delegate = delegateOnIntake} = {}) {

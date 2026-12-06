@@ -37,7 +37,7 @@ C0 约束纯领域依赖，C1 约束 Workflow 与 Activity，C2 隔离后端和�
 
 v2 Workflow 的持久跃迁按 `(stream, epoch, sequence)` 写入本地库，提交成功后才推进发布序号。4330 恢复后按原游标逐条补投影，遇缺号暂停该流。新 Run 不依赖旧的每 Run 3.5 秒续办和唤醒轮询。`claim/finish` 经持久命令和稳定 Update ID 回原 Run 核对会话、认领键与结果事件序号。
 
-受管项目的首次普通单 PR 启动默认走 `deliveryCoreV2`。设置 `XIESHU_DELIVERY_ENGINE=v1` 可在首次登记时回退到 `issueTaskIntake` → `autoSinglePr`。既有预留、Workflow 历史与其版本存续。 [门禁契约和版本隔离](../../reference/architecture.md#分离式门禁-spi) · [默认引擎与回退](../../reference/architecture.md#53-受管工单默认交付引擎)
+受管项目的普通单 PR 工单使用 `deliveryCoreV2`。V2 预留和 Workflow 历史保持原有版本，V1 登记和试验归档供历史回读。 [交付引擎退场决定](../../adr/0002-retire-v1-delivery-engine.md)
 
 ## 实施与验收
 

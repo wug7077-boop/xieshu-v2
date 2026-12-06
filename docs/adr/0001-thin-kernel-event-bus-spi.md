@@ -4,6 +4,8 @@
 
 **日期** 2026-12-05
 
+本文记录平台化完成时的决定。普通工单的 V1 回退与续办契约已由 [ADR-0002](0002-retire-v1-delivery-engine.md) 取代。
+
 平台化实施覆盖 6 个阶段、16 个微步。前 15 步已合入并在主线基线 `6f4025809304aa9db833b657640f787141e9c334` 验证。最后一步 6.1 随本 ADR 交付，在合入候选上完成同一主线基线的对照验收。 [技术设计](../explanation/design/thin-kernel-event-bus-spi.md) · [架构约定](../reference/architecture.md)
 
 ## 决策
