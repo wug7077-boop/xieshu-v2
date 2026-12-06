@@ -225,10 +225,12 @@ test('an overdue report lookup withdraws sender health until a fresh probe succe
 test('#309 a mid-cycle terminal loss clears health and defers delivery until recovery', async t => {
   const f = await fixture(t);
   f.service.message(f.threadId, {operationKey: 'terminal-loss', text: '需要关注'}, user);
+  let clock = Date.now();
   let handle = 'term_original';
   let disconnect = true;
   const sends = [];
   const gateway = wakeGateway(f.store, f.file, {
+    now: () => clock,
     refreshMergedDelivery() { if (disconnect) handle = null; },
     transport: {
       async senderTerminalHandle() { return handle; },
@@ -242,6 +244,7 @@ test('#309 a mid-cycle terminal loss clears health and defers delivery until rec
   assert.deepEqual(sends, []);
   disconnect = false;
   handle = 'term_replacement';
+  clock += 15_000;
   await gateway.poll();
   assert.equal(gateway.health().coordinatorHandle, handle);
   assert.deepEqual(sends, [handle]);
@@ -617,6 +620,7 @@ test('sender health stays ready across twelve progressing inbox reads', async t 
   let clock = 0;
   let gateway;
   const handles = [];
+  const assignments = [];
   let probes = 0;
   const service = communicationService(f.store, {async run() {
     clock += 700;
@@ -632,7 +636,7 @@ test('sender health stays ready across twelve progressing inbox reads', async t 
   clock = 2_800;
   for (let issue = 20; issue < 32; issue++) {
     const {threadId} = service.bind({repository, issue, session: randomUUID()});
-    reportAssignment(f.store, threadId, 'worker-' + issue);
+    assignments.push(reportAssignment(f.store, threadId, 'worker-' + issue));
   }
   await gateway.poll();
   assert.equal(clock, 11_200);
@@ -640,6 +644,10 @@ test('sender health stays ready across twelve progressing inbox reads', async t 
   assert.equal(probes, 1);
   assert.equal(gateway.health().state, 'ready');
   handles.length = 0;
+  for (const assignment of assignments) {
+    f.store.putIssueDelegation({...assignment, status: 'withdrawn'});
+    reportAssignment(f.store, assignment.threadId, 'new-' + assignment.operationId);
+  }
   clock = 20_000;
   await gateway.poll();
   assert.deepEqual(handles, [...Array(7).fill('term_original'), ...Array(5).fill(undefined)]);
@@ -778,7 +786,8 @@ for (const initialStatus of ['delivered', 'uncertain']) {
     const env = {XIESHU_COMMUNICATION_HOME: path.dirname(file)};
     const mails = [];
     let receipt;
-    const gateway = wakeGateway(store, file, {onError(error) { throw error; }, transport: {
+    let clock = Date.now();
+    const gateway = wakeGateway(store, file, {now: () => clock, onError(error) { throw error; }, transport: {
       senderAvailable: async () => true,
       locate: async () => ({state: 'idle', workspaceIdentity}),
       async send(_owner, mail) {
@@ -803,6 +812,7 @@ for (const initialStatus of ['delivered', 'uncertain']) {
     assert.equal(mails.length, 1);
     assert.equal((await controller.submit(wake)).status, initialStatus);
     receipt = {messageId: 'msg_1'};
+    clock += 15_000;
     await gateway.poll();
     const query = {intakeRunId, operationKey: wake.operationKey};
     assert.equal((await controller.get(query)).messageId, 'msg_1');
@@ -1041,12 +1051,15 @@ test('one durable batch covers a scoped controller request and concurrent events
   assert.equal((await controller.get(query)).reason, 'sender-unavailable');
   assert.equal(store.pendingWakeOutbox(threadId).some(row => row.attempt), false);
   available = true;
+  clock += 15_000;
   await gateway.poll();
   assert.equal((await operator.service()).senderHealth.state, 'session-busy');
   state = 'unavailable';
+  clock += 30_000;
   await gateway.poll();
   assert.equal((await operator.service()).senderHealth.state, 'session-unavailable');
   state = 'idle';
+  clock += 60_000;
   const firstPoll = gateway.poll();
   await sending.promise;
   const second = openProjectStore(f.file);

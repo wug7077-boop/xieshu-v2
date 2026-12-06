@@ -1,11 +1,34 @@
 import { isDeepStrictEqual } from 'node:util';
 import { existsSync } from 'node:fs';
-import { mainAgentDrive } from '../domain/main-agent-drive.mjs';
+import { deliveryTerminalPhase, mainAgentDrive } from '../domain/main-agent-drive.mjs';
 import { continuationItems } from '../domain/issue-continuation.mjs';
 import { digest } from './communication-access.mjs';
 import { investigationState } from './investigation-events.mjs';
 import { settleWakeItems } from './wake-outbox.mjs';
 import { openProjectStore } from './project-store.mjs';
+
+export function threadDeliveryTerminal(store, thread, snapshot = store.threadDriveSnapshot(thread.threadId)) {
+  if (thread.mergedDelivery) return 'merged';
+  const {threadId, repository, continuation} = thread;
+  const id = threadId + '-intake';
+  const intake = store.operation(repository, id);
+  if (intake && (intake.type !== 'issueTaskIntake' || intake.workflowId !== id ||
+      intake.intakeRequest?.coordinationOnly || intake.intakeRequest?.acceptance === 'read-only')) return;
+  const runId = continuation?.intakeRunId ?? intake?.runId;
+  if (runId && intake?.runId && runId !== intake.runId) return;
+  const saved = deliveryTerminalPhase({state: 'ended', phase: snapshot?.terminal});
+  if (!thread.issue && saved && (!runId || snapshot.intakeRunId === runId)) return saved;
+  if (intake && snapshot?.intakeRunId &&
+      (runId === snapshot.intakeRunId || (!runId && saved))) {
+    const phase = saved ?? deliveryTerminalPhase(snapshot.delivery ?? undefined);
+    if (phase) return phase;
+  }
+  // Older controllers also journaled terminal observations without saving a terminal snapshot.
+  const observation = store.latestDeliveryObservation(threadId);
+  const observedIntake = observation?.content?.intakeRunId;
+  if (runId && observedIntake && runId !== observedIntake) return;
+  return deliveryTerminalPhase(observation?.delivery);
+}
 
 function investigationsFor(store, thread, events) {
   const recorded = new Set(events.filter(event => event.investigationRecord).map(event => event.investigationRecord.decisionId));
@@ -31,7 +54,7 @@ export function communicationDrive(store, {thread, events, requests, delegations
   const draft = events.findLast(event => event.type === 'draft.submitted');
   const launched = events.some(event => event.actor.role === 'control' && event.type === 'message.recorded' &&
     event.operationKey.startsWith('issue-start:'));
-  const drive = mainAgentDrive({thread, events, requests, now, snapshot, terminal: saved?.terminal,
+  const drive = mainAgentDrive({thread, events, requests, now, snapshot, terminal: saved?.terminal ?? threadDeliveryTerminal(store, thread, saved),
     awaitingFinalization: Boolean(thread.issue && !thread.finalization && !launched && draft &&
       draft.draft.items.every(item => item.status === 'confirmed')),
     investigations: investigationsFor(store, thread, events),
@@ -65,7 +88,7 @@ function snapshotFor(store, threadId, intakeRunId) {
 // later hook reads, including threads that never registered continuation.
 export function recordDriveTerminal(filename, {threadId, repository, issue, intakeRunId}, result) {
   const {phase, pr, sha, mergeSha} = result ?? {};
-  if (!filename || !['merged', 'closed', 'cancelled'].includes(phase) || !existsSync(filename)) return;
+  if (!filename || !deliveryTerminalPhase({state: 'ended', phase}) || !existsSync(filename)) return;
   const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
   if (phase === 'merged' && !(validSha(sha) && validSha(mergeSha) && Number.isSafeInteger(pr) && pr > 0)) return;
   const store = openProjectStore(filename);
