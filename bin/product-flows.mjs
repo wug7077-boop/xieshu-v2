@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import { deliveryScenarioBehavior } from '@xieshu-v2/experiment-trace/scenario-behavior';
 
 const source = new URL('../docs/reference/product-flows.json', import.meta.url);
 const document = new URL('../docs/reference/product-flows.md', import.meta.url);
@@ -41,7 +42,10 @@ function render(manifest, metadata, archive) {
     const entry = metadata.scenarios[key];
     if (!idPattern.test(entry.id) || result.scenarios?.[key]?.scenario !== key ||
         result.scenarios[key].verdict !== 'passed') throw new Error('场景缺少通过证据：' + key);
-    return manifest.workflow === 'deliveryCoreV2' ? {...entry, ...entry.deliveryCoreV2} : entry;
+    if (manifest.workflow !== 'deliveryCoreV2') return entry;
+    const behavior = deliveryScenarioBehavior(key, result.scenarios[key]);
+    if (behavior === 'unverified') throw new Error('场景缺少可识别的行为证据：' + key);
+    return {...entry, ...(behavior === 'initial' ? entry.initialDeliveryCoreV2 : entry.deliveryCoreV2)};
   }).sort((left, right) => left.id.localeCompare(right.id, 'en'));
   if (new Set(scenarios.map(entry => entry.id)).size !== scenarios.length) throw new Error('场景编号重复');
   const documentRows = scenarios.map(({id, name, result, evidence}) =>

@@ -296,7 +296,7 @@ async function runScenario({scenario, client, connection, workflowBundle, root})
     }
     const history = JSON.parse(historyToJSON(await handle.fetchHistory()));
     const record = {scenario, verdict: 'passed', history, state,
-      deliveryCore: {intents: intents(), transport, feedback}};
+      deliveryCore: {scenarioVersion: 2, intents: intents(), transport, feedback}};
     if (capture) await writeFile(path.join(capture, scenario + '.json'), JSON.stringify(record) + '\n');
     console.log(scenario + ' ' + state.phase);
   } catch (error) {

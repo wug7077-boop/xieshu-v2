@@ -2,6 +2,7 @@ import { Service } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
 import { basename } from 'node:path';
 import { compareScenarios } from '@xieshu-v2/experiment-trace';
+import { deliveryScenarioBehavior } from '@xieshu-v2/experiment-trace/scenario-behavior';
 import { projectLayerTrace } from '@xieshu-v2/experiment-trace/layers';
 import { projectTemporalEventEvidence } from './delivery-event.mjs';
 import { summaryLayerTrace } from './summary.mjs';
@@ -38,8 +39,15 @@ export default class ExperimentRecords extends Service {
   list() {
     return this.catalog.list();
   }
-  read(key) {
-    return this.catalog.read(key);
+  async read(key) {
+    const run = await this.catalog.read(key);
+    if (run.manifest.workflow !== 'deliveryCoreV2') return run;
+    const scenarios = run.manifest.sides?.candidate?.scenarios ?? {};
+    const scenarioBehaviors = Object.fromEntries(Object.entries(scenarios).flatMap(([scenario, projection]) => {
+      const behavior = deliveryScenarioBehavior(scenario, projection);
+      return behavior ? [[scenario, behavior]] : [];
+    }));
+    return {...run, scenarioBehaviors};
   }
   async compare(leftKey, rightKey, scenario) {
     const [left, right] = await Promise.all([

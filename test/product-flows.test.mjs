@@ -51,19 +51,36 @@ test('缺少通过证据、场景说明或匹配轮次时拒绝生成完成表',
   await assert.rejects(generate(t, ['publish-green'], 'passed', '124-1'), /匹配的成功试验清单/);
 });
 
-test('本地 V2 清单可只读预览，旧流程表继续显示历史语义', async t => {
+test('本地预览和归档生成按场景证据区分首轮 V2、当前 V2 和历史语义', async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-preview-'));
   t.after(() => rm(temp, {recursive: true, force: true}));
   const manifest = path.join(temp, 'manifest.json');
   const ambiguous = 'publish-ambiguous';
   const sample = {
+    repositoryUrl: 'https://github.com/' + repository,
+    actionsUrl: 'https://github.com/' + repository + '/actions/runs/123/attempts/2',
     status: 'passed', revisions: {candidate: sha}, scenarioSet: [ambiguous],
-    sides: {candidate: {status: 'passed', commit: sha, scenarios: {[ambiguous]: {scenario: ambiguous, verdict: 'passed'}}}},
   };
-  const preview = async workflow => {
-    await writeFile(manifest, JSON.stringify({...sample, workflow}));
-    return (await exec(process.execPath, [generator, '--manifest', manifest])).stdout;
+  const current = [
+    ['ci-check', 'reject-to-author'], ['feedback-delivery', 'reconcile-required'],
+    ['feedback-delivery-reconciliation', 'reconcile-required'], ['feedback-delivery-reconciliation', 'pass'],
+    ['ci-check', 'pass'], ['workflow-completed', 'merged'],
+  ].map(([stage, outcome], index) => ({stage, outcome, eventId: String(index + 1)}));
+  const preview = async (workflow, projection, archive = false) => {
+    const scenarios = {[ambiguous]: {scenario: ambiguous, verdict: 'passed', ...projection}};
+    await writeFile(manifest, JSON.stringify({...sample, workflow, sides: {candidate: {status: 'passed', commit: sha, scenarios}}}));
+    const out = path.join(temp, 'archive.md');
+    const {stdout} = await exec(process.execPath, [generator, '--manifest', manifest,
+      ...(archive ? ['--repository', repository, '--run', run, '--out', out] : [])]);
+    return archive ? readFile(out, 'utf8') : stdout;
   };
-  assert.match(await preview('deliveryCoreV2'), /\| S04 \| 作者反馈回执丢失 \|.*同一 Run/);
-  assert.match(await preview('autoSinglePr'), /\| S04 \| 反馈回执丢失 \|/);
+  for (const archive of [false, true]) {
+    const initial = await preview('deliveryCoreV2', {phase: 'publishing', steps: [{stage: 'candidate-scope', outcome: 'block-for-human'}]}, archive);
+    assert.match(initial, /\| S04 \| 越界候选被拦截 \|/);
+    assert.doesNotMatch(initial, /作者反馈回执丢失/);
+    assert.match(await preview('deliveryCoreV2', {phase: 'merged', steps: current,
+      layerTrace: {rows: [{...current[3], output: {sendCount: 1}}]}}, archive), /\| S04 \| 作者反馈回执丢失 \|.*同一 Run/);
+    assert.match(await preview('autoSinglePr', {}, archive), /\| S04 \| 反馈回执丢失 \|/);
+    await assert.rejects(preview('deliveryCoreV2', {phase: 'merged', steps: current}, archive), /缺少可识别的行为证据/);
+  }
 });

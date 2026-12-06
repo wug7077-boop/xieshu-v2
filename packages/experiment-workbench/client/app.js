@@ -462,7 +462,7 @@ function renderScenarios() {
   const keys = scenarioNames(manifest);
   const pending = state.compareKey && !state.compareData;
   const rows = keys.map((key) => {
-    const row = {key, selected: key === state.scenario, workflow: manifest.workflow};
+    const row = {key, selected: key === state.scenario, workflow: manifest.workflow, behavior: state.data.scenarioBehaviors?.[key]};
     if (pending) {
       const label = state.compareError ? "读取失败" : "加载中";
       return {...row, resultLabel: label, differenceLabel: label};
@@ -478,7 +478,7 @@ function renderScenarios() {
     return {...row, resultLabel, resultKind, ...window.scenarioDifference(comparison)};
   });
   $("scenario-count").textContent = keys.length;
-  const info = window.scenarioInfo(state.scenario, manifest.workflow);
+  const info = window.scenarioInfo(state.scenario, manifest.workflow, state.data.scenarioBehaviors?.[state.scenario]);
   $("timeline-scenario").textContent = info ? info.id + " " + info.name : state.scenario || "";
   const list = $("scenarios");
   const activeLabel = list.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
@@ -1163,16 +1163,8 @@ function renderLayerComparison() {
       ["base", left.data, result.left, "查看左侧事件"],
       ["candidate", right.data, result.right, "查看右侧事件"],
     ]) {
-      if (!row) continue;
-      const visibleIndexes = (Array.isArray(trace.rows) ? trace.rows : [])
-        .map((item, index) => ({ item, index }))
-        .filter(
-          ({ item }) =>
-            (state.layerFilter === "all" || item.layer === state.layerFilter) &&
-            (state.showTechnical || !item.technical),
-        );
-      const index = visibleIndexes[result.index]?.index;
-      if (index === undefined) continue;
+      const index = window.scenarioEventIndex(row, trace.rows);
+      if (index < 0) continue;
       const button = el("button", "comparison-jump", label);
       button.type = "button";
       button.addEventListener("click", () => selectStep(side, index));

@@ -124,13 +124,33 @@ export function deliveryCoreRows(history, state, observation, scenario) {
     const activity = deliveryCoreActivityRow(start, schedule, event);
     if (activity) rows.push(activity);
   }
-  const {intents, transport, feedback} = observation ?? {};
+  const {scenarioVersion, intents, transport, feedback} = observation ?? {};
+  requireProof(scenarioVersion === undefined || scenarioVersion === 2, '试验采集版本');
   requireProof(Array.isArray(intents) && Array.isArray(transport?.github) && Array.isArray(transport?.git) && Array.isArray(feedback), 'SQLite 意图与替身传输账本');
   const terminal = events.at(-1);
   const writes = action => transport.github.filter(call => call.action === action);
   const pushes = transport.git.filter(call => call.args?.[0] === 'push');
   const gate = (stage, outcome) => rows.find(value => value.stage === stage && value.outcome === outcome);
-  const repair = ['publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback'].includes(scenario);
+  // The first V2 captures used three different counterexamples under the same scenario IDs.
+  // Versioned captures must satisfy the current checks. Unversioned captures need positive evidence of the older behavior.
+  const historical = scenarioVersion === undefined;
+  const blocked = gate('candidate-scope', 'block-for-human');
+  if (historical && scenario === 'publish-ambiguous' && blocked) {
+    requireProof(state.phase === 'publishing' && state.verdict === 'block-for-human' &&
+      state.reason === 'candidate-path-out-of-scope' && state.pr === null && blocked.input.candidateSha === state.sha &&
+      rows.some(value => value.stage === 'candidate-read' && value.output.candidateSha === state.sha) &&
+      completions.some(({name, input, result}) => name === 'publishTransitionEvent' &&
+        input?.epoch === start.originalExecutionRunId && input.stream === request.workflowId &&
+        input.sequence === result?.sequence && input.sequence === state.publishedSequence &&
+        input.payload?.state?.gateId === 'candidate-base' && input.payload.state.verdict === 'block-for-human' &&
+        input.payload.state.sha === state.sha) &&
+      !pushes.length && !intents.length && !feedback.length &&
+      transport.github.every(call => call.method === 'GET'), '历史越界候选在推送或建 PR 前被拦截');
+    return rows;
+  }
+  const duplicateAfterPass = historical && scenario === 'publish-duplicate' && feedback.length === 0 &&
+    gate('ci-check', 'pass') && !gate('ci-check', 'reject-to-author');
+  const repair = !duplicateAfterPass && ['publish-repair', 'publish-duplicate', 'publish-ambiguous', 'publish-repair-readback'].includes(scenario);
   requireProof(pushes.length === (repair ? 2 : 1) &&
     ['create-pr', 'rerun-check', 'merge-pr'].every(action => writes(action).length === 1) &&
     feedback.length === (repair ? 1 : 0), '外部写入次数');
@@ -179,7 +199,19 @@ export function deliveryCoreRows(history, state, observation, scenario) {
     const recovered = gate(recoveryStage + '-reconciliation', 'pass');
     const replayed = events.some(event => event.workflowTaskCompletedEventAttributes?.identity === 'fixture-' + scenario + '-resumed');
     requireProof(lost && recovered && lost.input.operationKey === recovered.input.operationKey && replayed, '重启后沿原键回读');
-    if (scenario === 'publish-ambiguous' || scenario === 'publish-repair-readback') {
+    const unavailable = gate('candidate-publish-reconciliation', 'read-unavailable');
+    const historicalReadback = historical && scenario === 'publish-repair-readback' &&
+      unavailable?.input.operationKey === lost.input.operationKey && !gate('candidate-publish-reconciliation', 'reconcile-required');
+    if (historicalReadback) {
+      const calls = transport.github;
+      const failed = calls.findIndex(call => call.action === 'pull' && call.method === 'GET' && call.ok === false &&
+        call.pr === state.pr && call.sha === state.sha);
+      const current = calls.findIndex(call => call.action === 'pull' && call.ok && call.pr === state.pr && call.sha === state.sha);
+      const ci = calls.findIndex(call => call.action === 'check' && call.sha === state.sha);
+      requireProof(Number(lost.eventId) < Number(unavailable.eventId) && Number(unavailable.eventId) < Number(recovered.eventId) &&
+        failed >= 0 && failed < current && current < ci, '历史返修 PR 详情读取失败，恢复后继续 CI');
+      recovered.relatedEventIds.push(unavailable.eventId);
+    } else if (scenario === 'publish-ambiguous' || scenario === 'publish-repair-readback') {
       const pendingReads = rows.filter(value => value.stage === recoveryStage + '-reconciliation' &&
         value.outcome === 'reconcile-required' && value.input.operationKey === lost.input.operationKey);
       const worker = value => completions.find(({event}) => id(event) === value.eventId)?.event.activityTaskCompletedEventAttributes.identity;
@@ -219,18 +251,22 @@ export function deliveryCoreRows(history, state, observation, scenario) {
         input.payload.state.gateId === 'verified-rerun' && input.payload.state.verdict === 'wait'), '获批后保持在重测阶段');
   }
   if (scenario === 'publish-duplicate') {
-    const failedSha = feedback[0].sha;
-    const samples = rows.filter(value => value.stage === 'candidate-read' && value.output.candidateSha === failedSha);
+    const repeatedSha = duplicateAfterPass ? state.sha : feedback[0].sha;
+    const samples = rows.filter(value => value.stage === 'candidate-read' && value.output.candidateSha === repeatedSha);
     const published = gate('candidate-publish', 'pass');
-    const sent = gate('feedback-delivery', 'pass');
+    const preceding = duplicateAfterPass ? gate('ci-check', 'pass') : gate('feedback-delivery', 'pass');
     const bound = completions.find(({name}) => name === 'bindDeliveryCore');
-    requireProof(samples.length === 2 && samples[0].output.reportId !== samples[1].output.reportId &&
-      Number(published.eventId) < Number(sent.eventId) && Number(sent.eventId) < Number(samples[1].eventId) &&
-      intents.filter(intent => intent.gateId === 'publish-candidate' && intent.targetSha === failedSha).length === 1 &&
-      feedback[0].sessionId === bound?.result?.sessionId, '失败 SHA 的后续报告保留原 PR 和反馈意图');
-    Object.assign(samples[1], {stage: 'duplicate-candidate-read', title: '回读重复失败候选报告', outcome: 'deduplicated',
-      output: {...samples[1].output, pr: state.pr, sendCount: 1},
-      decision: '原会话再次报告失败 SHA，原 PR 与反馈意图保持绑定。', relatedEventIds: [...samples[1].relatedEventIds, published.eventId, sent.eventId]});
+    requireProof(published && preceding && samples.length === 2 && samples[0].output.reportId !== samples[1].output.reportId &&
+      Number(published.eventId) < Number(preceding.eventId) && Number(preceding.eventId) < Number(samples[1].eventId) &&
+      intents.filter(intent => intent.gateId === 'publish-candidate' && intent.targetSha === repeatedSha).length === 1 &&
+      (duplicateAfterPass ? published.output.pr === state.pr && preceding.input.candidateSha === state.sha :
+        feedback[0].sessionId === bound?.result?.sessionId), '重复候选保留原 PR 和意图');
+    Object.assign(samples[1], {stage: 'duplicate-candidate-read',
+      title: duplicateAfterPass ? '回读重复已发布候选报告' : '回读重复失败候选报告', outcome: 'deduplicated',
+      output: {...samples[1].output, pr: state.pr, sendCount: feedback.length},
+      decision: duplicateAfterPass ? '原会话再次报告已通过 CI 的 SHA，复用原发布意图和 PR。' :
+        '原会话再次报告失败 SHA，原 PR 与反馈意图保持绑定。',
+      relatedEventIds: [...samples[1].relatedEventIds, published.eventId, preceding.eventId]});
   }
   rows.push(row(terminal, 'workflow-completed', '交付合并完成', 'engine', 'merged', {},
     {pr: state.pr, candidateSha: state.sha, mergeSha: state.mergeSha}, 'Workflow 以确认的合并 SHA 收口。'));

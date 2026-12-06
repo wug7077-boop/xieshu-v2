@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createCatalog } from '../packages/experiment-records/src/catalog.mjs';
+import ExperimentRecords from '../packages/experiment-records/src/index.mjs';
 
 const execFile = promisify(execFileCallback);
 const sha = 'a'.repeat(40);
@@ -77,6 +78,57 @@ test('passes the recorded duplicate read to the local timeline projector', async
   await writeFile(path.join(run, 'base', 'run.json'), capture);
   const [row] = (await ctx.catalog.list()).runs;
   assert.deepEqual((await ctx.catalog.capture(row.key, 'base', key)).duplicateReadObservation, observation);
+});
+
+test('first V2 blocked capture is reprojected only with intact history and capture digest', async t => {
+  const ctx = await setup();
+  t.after(() => rm(ctx.temp, {recursive: true, force: true}));
+  const scenario = 'publish-ambiguous';
+  const runId = 'fixture-original-run';
+  const repository = 'example/fixture';
+  const gate = {id: 'candidate-base', timing: 'pre-publish', kind: 'readonly'};
+  const target = {repository, sha, baseSha: 'b'.repeat(40), pr: null, branch: 'trial/fixture', policyDigest: 'fixture', reportId: 'report-1'};
+  const state = {engineVersion: 'v2', phase: 'publishing', verdict: 'block-for-human', reason: 'candidate-path-out-of-scope',
+    gateId: 'candidate-base', sha, pr: null, publishedSequence: 5};
+  const payload = value => ({payloads: [{metadata: {encoding: 'anNvbi9wbGFpbg=='}, data: Buffer.from(JSON.stringify(value)).toString('base64')}]});
+  const event = (eventId, type, attrs, value) => ({
+    eventId: String(eventId), eventType: 'EVENT_TYPE_' + type, [attrs + 'EventAttributes']: value,
+  });
+  const activity = (eventId, name, input, result) => [
+    event(eventId, 'ACTIVITY_TASK_SCHEDULED', 'activityTaskScheduled', {activityType: {name}, input: payload(input)}),
+    event(eventId + 1, 'ACTIVITY_TASK_COMPLETED', 'activityTaskCompleted', {scheduledEventId: String(eventId), result: payload(result)}),
+  ];
+  const events = [
+    event(1, 'WORKFLOW_EXECUTION_STARTED', 'workflowExecutionStarted', {workflowType: {name: 'deliveryCoreV2'}, originalExecutionRunId: runId,
+      input: payload({engineVersion: 'v2', repository, workflowId: scenario, gateManifest: {entries: [gate], manifestDigest: 'fixture'}})}),
+    ...activity(2, 'watchDeliveryTarget', {}, target),
+    ...activity(4, 'evaluateGate', {gate, target, stage: 'pre-publish', manifestDigest: 'fixture', instanceId: runId, round: 1},
+      {...target, verdict: state.verdict, evidenceId: 'scope'}),
+    ...activity(6, 'publishTransitionEvent', {stream: scenario, epoch: runId, sequence: 5, kind: 'gate.evaluated', payload: {state}}, {sequence: 5}),
+  ];
+  const capture = {scenario, state, history: {events}, deliveryCore: {intents: [], transport: {github: [], git: []}, feedback: []}};
+  const run = path.join(ctx.roots[0], id);
+  const captured = path.join(run, 'base', 'run.json');
+  const records = {catalog: ctx.catalog, read: ExperimentRecords.prototype.read, layers: ExperimentRecords.prototype.layers};
+  async function save(value) {
+    const bytes = Buffer.from(JSON.stringify(value));
+    const manifest = fixtureManifest(bytes, {workflow: 'deliveryCoreV2', scenarioSet: [scenario]});
+    const projection = {...manifest.sides.base.scenarios['publish-green'], scenario, phase: state.phase,
+      steps: [{eventId: '5', stage: 'candidate-scope', outcome: 'block-for-human'}]};
+    manifest.sides.base.scenarios = {[scenario]: projection};
+    manifest.sides.candidate.scenarios = {[scenario]: projection};
+    await Promise.all([writeFile(captured, bytes), writeFile(path.join(run, 'manifest.json'), JSON.stringify(manifest))]);
+    return (await ctx.catalog.list()).runs[0].key;
+  }
+  const key = await save(capture);
+  assert.equal((await records.read(key)).scenarioBehaviors[scenario], 'initial');
+  const trace = await records.layers(key, 'base', scenario);
+  assert.equal(trace.source, 'capture');
+  assert.equal(trace.rows.find(row => row.eventId === '5').outcome, 'block-for-human');
+  await writeFile(captured, JSON.stringify({...capture, tampered: true}));
+  await assert.rejects(records.layers(key, 'base', scenario), /capture digest mismatch/);
+  await assert.rejects(records.layers(await save({...capture, history: {events: events.slice(1)}}), 'base', scenario), /独立单 PR Run/);
+  await assert.rejects(records.layers(await save({...capture, deliveryCore: {...capture.deliveryCore, scenarioVersion: 2}}), 'base', scenario), /外部写入次数/);
 });
 
 test('lists safe rows and reads local captured events after digest verification', async t => {

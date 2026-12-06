@@ -5,12 +5,14 @@
   "type": "module",
   "exports": {
     ".": "./index.mjs",
-    "./layers": "./layers.mjs"
+    "./layers": "./layers.mjs",
+    "./scenario-behavior": "./scenario-behavior.mjs"
   },
   "files": [
     "index.mjs",
     "layers.mjs",
     "delivery-core.mjs",
+    "scenario-behavior.mjs",
     "issue-intake.mjs",
     "writer-contention.mjs",
     "slice-collection.mjs",

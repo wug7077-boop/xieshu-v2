@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import '../packages/experiment-workbench/client/layer-comparison.js';
 
 const compare = globalThis.compareExperimentLayer;
@@ -60,6 +62,33 @@ test('compares validated slice checkpoints in semantic order while preserving so
   assert.equal(compare(left, right, 'pattern').status, 'same');
   assert.equal(compare(left, right, 'pattern', true).status, 'changed');
   assert.equal(compare(left, {...right, comparisonEventIds: ['1', 'missing']}, 'pattern').status, 'incomparable');
+});
+
+test('comparison jump buttons open the original events on both sides after reordering', async () => {
+  const dir = new URL('../packages/experiment-workbench/client/', import.meta.url);
+  const [source, scenarioList] = await Promise.all(['app.js', 'scenario-list.js'].map(file =>
+    readFile(new URL(file, dir), 'utf8')));
+  const slice = (slot, eventId, outcome = 'confirmed') => ({eventId, layer: 'pattern', stage: 'slice-dispatched',
+    evidence: 'slice-collection', outcome, input: {branch: 'trial/slice-' + slot}});
+  const base = trace([slice('B', '8'), slice('A', '14')], {comparisonEventIds: ['14', '8']});
+  const candidate = trace([slice('A', '8', 'rejected'), slice('B', '14')], {comparisonEventIds: ['8', '14']});
+  const selections = [];
+  const container = {};
+  const context = {
+    window: {}, compareExperimentLayer: compare,
+    state: {layerFilter: 'pattern', layers: {base: {data: base}, candidate: {data: candidate}}},
+    $: () => container, missingSide: () => false, layerNames: {pattern: '模式层'}, name: value => value,
+    replace: (node, ...children) => { node.children = children; },
+    el: (tag, className, text) => ({tag, className, text, addEventListener(type, callback) { this[type] = callback; }}),
+    selectStep: (side, index) => selections.push([side, (side === 'base' ? base : candidate).rows[index].eventId]),
+  };
+  runInNewContext(scenarioList + '\n' +
+    source.slice(source.indexOf('function renderLayerComparison()'), source.indexOf('const detailFields =')) +
+    '\nrenderLayerComparison();', context);
+  const buttons = container.children.filter(node => node.tag === 'button');
+  assert.deepEqual(buttons.map(button => button.text), ['查看左侧事件', '查看右侧事件']);
+  for (const button of buttons) button.click();
+  assert.deepEqual(selections, [['base', '14'], ['candidate', '8']]);
 });
 
 test('keeps the combined source SHAs semantic while accepting a verified per-Run output SHA', () => {

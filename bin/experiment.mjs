@@ -66,7 +66,7 @@ if (process.env.GITHUB_ACTIONS === 'true' && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$
   manifest.actionsUrl = manifest.repositoryUrl + '/actions/runs/' + process.env.GITHUB_RUN_ID + '/attempts/' + process.env.GITHUB_RUN_ATTEMPT;
 }
 const sources = ['bin/experiment.mjs', harness, ...fixtures, 'src/lab/trace.mjs', 'src/lab/report.mjs',
-  ...['index', 'layers', 'delivery-core', 'issue-intake', 'writer-contention', 'slice-collection', 'slice-pr-delivery',
+  ...['index', 'layers', 'delivery-core', 'scenario-behavior', 'issue-intake', 'writer-contention', 'slice-collection', 'slice-pr-delivery',
     'publication', 'feedback-receipt', 'merge-receipt', 'replay-history', 'approved-ci-replay', 'initial-publication-replay']
     .map(name => 'packages/experiment-trace/' + name + '.mjs')];
 
@@ -210,6 +210,7 @@ async function measure(label, revision, driverFiles) {
           const raw = await readFile(path.join(capture,scenario+'.json'));
           const record = JSON.parse(raw);
           if (record.scenario !== scenario) throw new Error('场景 ID 不符');
+          if (record.deliveryCore && record.deliveryCore.scenarioVersion !== 2) throw new Error('单 PR 试验采集版本不符');
           const row = projectScenario(record);
           const trace = projectLayerTrace({...record,environment:manifest.environment});
           if (row.workflow === manifest.workflow) {
