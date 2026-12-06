@@ -323,8 +323,14 @@ export async function deliveryCoreV2(input: Input) {
     }
     if (outcome.verdict !== 'reconcile-required') return outcome;
     // Hold the original target/key across drift and across uncertain read receipts.
+    // Once the author submits a newer candidate SHA/report, pending feedback for the superseded candidate is obsolete.
+    const feedbackSuperseded = () => context.stage === 'feedback' && revision !== version &&
+      Boolean(desired && (desired.sha !== context.target.sha || desired.reportId !== context.target.reportId));
     let delayMs = 5_000;
     do {
+      if (feedbackSuperseded() && patched('delivery-core-v2-feedback-drift-v1')) {
+        return {verdict: 'read-unavailable', reason: 'feedback-superseded-by-new-target', operationKey} as Outcome;
+      }
       await gateChanged(context, outcome);
       const checked = rechecks;
       try {
@@ -336,8 +342,14 @@ export async function deliveryCoreV2(input: Input) {
       if (outcome.retryableRead) return outcome;
       if (outcome.verdict === 'read-unavailable' || outcome.verdict === 'reconcile-required') {
         await gateChanged(context, outcome);
+        if (feedbackSuperseded() && patched('delivery-core-v2-feedback-drift-v1')) {
+          return {verdict: 'read-unavailable', reason: 'feedback-superseded-by-new-target', operationKey} as Outcome;
+        }
         if (patched('delivery-core-v2-reconcile-backoff-v1')) {
-          if (rechecks === checked) await condition(() => rechecks !== checked, delayMs);
+          const supersedeOnAuthorMove = context.stage === 'feedback' && patched('delivery-core-v2-feedback-drift-v1');
+          if (rechecks === checked && !(supersedeOnAuthorMove && feedbackSuperseded())) {
+            await condition(() => rechecks !== checked || (supersedeOnAuthorMove && feedbackSuperseded()), delayMs);
+          }
           delayMs = Math.min(delayMs * 2, 60_000);
         } else await sleep('5 seconds');
       } else return outcome;

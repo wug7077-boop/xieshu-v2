@@ -1,3 +1,4 @@
+import { command, liveOrcaTerminalHandle, terminalHandleFormat } from '../agents/native-orca.mjs';
 import { communicationError } from '../domain/communication.mjs';
 import { machineCredential } from './communication-access.mjs';
 import { communicationClient, normalizeCommunicationApi } from './communication-http.mjs';
@@ -31,4 +32,17 @@ export function issueCoordinatorSettings(threadId, env = process.env) {
       } catch { return null; }
     },
   };
+}
+
+export async function resolveLiveCoordinatorHandle(threadId, cwd, { env = process.env, run = command } = {}) {
+  const { orcaCoordinatorHandle, resolveCoordinatorHandle } = issueCoordinatorSettings(threadId, env);
+  if (terminalHandleFormat.test(orcaCoordinatorHandle ?? '') && await liveOrcaTerminalHandle(orcaCoordinatorHandle, run, cwd)) {
+    return orcaCoordinatorHandle;
+  }
+  const handle = await resolveCoordinatorHandle();
+  if (terminalHandleFormat.test(handle ?? '') && handle !== orcaCoordinatorHandle &&
+      await liveOrcaTerminalHandle(handle, run, cwd)) {
+    return handle;
+  }
+  return null;
 }
