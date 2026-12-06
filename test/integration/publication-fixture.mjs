@@ -44,7 +44,7 @@ case "$1" in
         # Product puts its optional lease before the single SHA:ref refspec.
         for argument in "$@"; do refspec="$argument"; done
         printf 'push %s\\n' "$refspec" >> "$GIT_CALLS"
-        if [ -n "$LOSE_INITIAL_PUSH_REPLY" ]; then
+        if [ -n "$LOSE_INITIAL_PUSH_REPLY" ] || [ "$refspec" = "$LOSE_PUSH_REPLY_SHA:refs/heads/$PILOT_BRANCH" ]; then
           "$REAL_GIT" push origin "$@" || exit $?
           echo 'fixture lost the git push reply after applying the ref' >&2
           exit 1
@@ -55,7 +55,8 @@ case "$1" in
   ls-remote)
     if [ "$2" = "--refs" ] && [ "$3" = "$FIXTURE_URL" ]; then
       shift 3
-      if [ -f "$HOLD_INITIAL_REF_READ" ] && [ "$1" = "refs/heads/$PILOT_BRANCH" ]; then
+      if { [ -f "$HOLD_INITIAL_REF_READ" ] ||
+        { [ -f "$HOLD_PUSH_READBACK" ] && [ -s "$GIT_CALLS" ]; }; } && [ "$1" = "refs/heads/$PILOT_BRANCH" ]; then
         echo 'fixture temporarily cannot read the pushed ref' >&2
         exit 1
       fi

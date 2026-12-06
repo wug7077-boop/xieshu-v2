@@ -1,4 +1,5 @@
-// This fixed scenario observes one registration Run. Delivery event numbers belong to its child.
+import { coreCompletions, corePayload, DELIVERY_CORE, deliveryCoreActivityRow } from './delivery-core.mjs';
+
 export const ISSUE_INTAKE = 'issue-worktree-intake';
 
 function requireProof(ok, reason) {
@@ -37,6 +38,10 @@ export function issueIntakeRows(history, observation) {
   const events = history?.events ?? [];
   const start = events[0];
   const startAttrs = start?.workflowExecutionStartedEventAttributes;
+  if (startAttrs?.workflowType?.name === DELIVERY_CORE || report.registration?.type === DELIVERY_CORE) {
+    return managedIntakeRows(events, report, transport, observation.conversation);
+  }
+  // Older archives link the registration to a separate delivery Run.
   const request = payload(startAttrs?.input);
   requireProof(startAttrs?.workflowType?.name === 'issueTaskIntake' && request?.repository === repository &&
     request.issue === issue && startAttrs.originalExecutionRunId === report.registration?.runId, '原登记 Run');
@@ -122,5 +127,78 @@ export function issueIntakeRows(history, observation) {
         : '登记 Run 启动唯一交付子 Workflow。重复启动接回原树，取证时子 Run 正在原会话等候候选。',
       { issue, branch: input.branch }, { deliveryCount: 1, createCount: 1, sessionCount: 1,
         initialPhase: report.phase, childCandidateReadEventId: report.initialReadCheckpointEvent, ...publication }, [recovered.event]),
+  ];
+}
+
+function managedIntakeRows(events, report, transport, conversation) {
+  const start = events[0];
+  const attrs = start?.workflowExecutionStartedEventAttributes;
+  const request = corePayload(attrs?.input);
+  const {registration, issue, repository, branch, initialHead, workspaceIdentity, sessionId, candidateSha, pr} = report;
+  requireProof(attrs?.workflowType?.name === DELIVERY_CORE && request?.engineVersion === 'v2' &&
+    request.repository === repository && request.issue === issue && registration?.id === request.workflowId + '-intake' &&
+    attrs.originalExecutionRunId === registration.runId && !attrs.parentWorkflowExecution &&
+    !events.some(event => event.startChildWorkflowExecutionInitiatedEventAttributes), '同一个 V2 登记与交付 Run');
+  const concurrent = report.concurrentRegistrations;
+  const original = binding => binding?.registration === registration.id && binding.runId === registration.runId &&
+    binding.workflowId === request.workflowId && binding.engineVersion === 'v2';
+  requireProof(concurrent?.length === 2 && concurrent.every(original) && original(report.duplicateBinding), '并发与重复启动接回原 Run');
+
+  const completed = coreCompletions(events);
+  const planned = completed.find(({name}) => name === 'planIssueWorkspace');
+  const missing = completed.find(({name, result}) => name === 'launchIssueWorkspace' && result?.status === 'pending');
+  const recovered = completed.find(({name, result}) => name === 'recoverIssueWorkspace' && result?.status === 'bound');
+  const {input, receipt} = recovered?.result.binding ?? {};
+  requireProof(planned?.result?.operationId && missing && recovered?.input?.operationId === planned.result.operationId &&
+    receipt?.recovery?.operationId === planned.result.operationId && input?.workflowId === request.workflowId &&
+    input.repository === repository && input.issue === issue && /^[a-f0-9]{40}$/.test(initialHead) && input.baseSha === initialHead &&
+    /^[a-z0-9][a-z0-9._/-]{0,199}$/i.test(branch) && input.branch === branch &&
+    input.workspaceIdentity === workspaceIdentity && input.sessionId === sessionId, '原操作只读找回同一工作树和会话');
+
+  const requests = transport.filter(({action}) => action === 'create-request');
+  const launches = transport.filter(({action}) => action === 'agent-launch-request');
+  const creates = transport.filter(({action}) => action === 'tree-and-session-created');
+  requireProof(requests.length === 1 && requests[0].branch === branch && requests[0].agent === null && requests[0].issue === issue &&
+    launches.length === 1 && launches[0].worktreeSelector === 'identity:' + workspaceIdentity && launches[0].agent === 'claude' &&
+    launches[0].surface === 'chat' && creates.length === 1 && creates[0].head === initialHead &&
+    creates[0].identity === workspaceIdentity && creates[0].sessionId === sessionId &&
+    transport.indexOf(requests[0]) < transport.indexOf(launches[0]) && transport.indexOf(launches[0]) < transport.indexOf(creates[0]),
+    '一次建树和一次 Claude 会话启动');
+
+  const bound = completed.find(({name, result}) => name === 'bindDeliveryCore' && result?.sessionId === sessionId);
+  const observed = completed.find(({name, result}) => name === 'watchDeliveryTarget' &&
+    result?.sha === candidateSha && result.reportId && result.branch === branch && result.baseSha === initialHead);
+  const confirmed = completed.find(({schedule, event}) => {
+    const gate = deliveryCoreActivityRow(attrs, schedule, event);
+    return gate?.stage === 'created-publication-confirmation' && gate.outcome === 'pass' && gate.input.pr === pr &&
+      gate.input.candidateSha === candidateSha;
+  });
+  const pullWrites = transport.filter(({action}) => action === 'create-pr');
+  const pullRead = transport.find(call => call.action === 'read-pr' && call.pr === pr && call.sha === candidateSha);
+  requireProof(bound && conversation?.thread?.threadId === request.workflowId && conversation.thread.sessionId === sessionId &&
+    conversation.event?.actor?.role === 'control' && report.phase === 'discovering-candidate', '同一会话的任务对话及候选观察入口');
+  requireProof(observed && confirmed && pr === 37 && /^[a-f0-9]{40}$/.test(candidateSha) &&
+    candidateSha === report.advancedHead && candidateSha !== initialHead && report.phaseAfterPublication === 'checking-ci' &&
+    pullWrites.length === 1 && pullWrites[0].pr === pr && pullWrites[0].sha === candidateSha &&
+    pullWrites[0].closes?.includes('Closes #' + issue) && transport.indexOf(pullRead) > transport.indexOf(pullWrites[0]),
+    '原 Run 的候选发现、一次建 PR 和详情回读');
+  const issueRef = {repository, issue};
+  return [
+    step(start, 'engine', 'issue-intake', '登记已有工单', 'registered',
+      '两个进程并发请求同一工单，Temporal 返回同一个登记 Run。', issueRef, {registrationCount: 1, workflowType: DELIVERY_CORE}),
+    step(planned.event, 'domain', 'issue-workspace-plan', '记录工作树创建操作', 'planned',
+      '先固定建树操作、候选分支和起始提交。', issueRef, {initialHead}, [planned.schedule]),
+    step(missing.event, 'pattern', 'issue-workspace-launch', '会话已启动，回执丢失', 'receipt-lost',
+      '模拟 Orca 已建树并启动 Claude。原进程停止前，Workflow 记录回执待核对。',
+      issueRef, {createCount: 1, sessionCount: 1, agent: 'claude'}, [missing.schedule]),
+    step(recovered.event, 'pattern', 'issue-workspace-recovery', '只读找回工作树和会话', 'bound',
+      '重启后沿原操作找回工作树、会话和建树时的基线。', {issue, initialHead}, {branch}, [missing.event, recovered.schedule]),
+    step(bound.event, 'domain', 'issue-conversation', '接入任务对话', 'bound',
+      '登记库记录原会话、任务对话和受限会话授权。', issueRef, {initialPhase: report.phase}, [bound.schedule, recovered.event]),
+    step(observed.event, 'pattern', 'candidate-read', '发现原会话候选', 'observed',
+      '从绑定的工作树和会话回读完整候选 SHA。', {branch, initialHead}, {candidateSha}, [observed.schedule, bound.event]),
+    step(confirmed.event, 'engine', 'issue-delivery-start', '原 Run 发布并核对 PR', 'checking-ci',
+      '原 Run 核对 PR、候选分支、完整 SHA 和 Closes #17，随后等待 CI。', issueRef,
+      {deliveryCount: 1, pr, candidateSha}, [confirmed.schedule, observed.event]),
   ];
 }

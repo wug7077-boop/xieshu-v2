@@ -3,6 +3,7 @@ import { slicePrGateObservation, slicePrScenarios, slicePrTrace } from './slice-
 export { slicePrGateObservation };
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
+import { DELIVERY_CORE, deliveryCoreActivityRow, deliveryCoreRows } from './delivery-core.mjs';
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
@@ -1222,6 +1223,10 @@ function historyProjection(history, environment, adapterObservations) {
   function rowFor(event) {
     const type = canonicalType(event);
     if (type.startsWith('WORKFLOW_TASK_')) return projectWorkflowTask(event, type);
+    if (type === 'ACTIVITY_TASK_COMPLETED') {
+      const core = deliveryCoreActivityRow(start, maps.scheduled.get(String(eventAttrs(event).scheduledEventId)), event);
+      if (core) return core;
+    }
     if (type.startsWith('ACTIVITY_TASK_')) return sliceGateRow(event, type, maps, start) ??
       projectActivityRow(event, type, maps, adapterObservations, simulated);
     if (type.startsWith('TIMER_')) return projectTimerRow(event, type, timerMaps);
@@ -1249,7 +1254,7 @@ export function projectHistoryStep(history, id) {
   return step;
 }
 
-export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
+export function projectLayerTrace({ history, state, environment, scenario, adapterObservations, recoveryObservations, observedRun, duplicateReadObservation, deliveryCore, issueIntake, writerContention, sliceCollection, slicePrDelivery } = {}) {
   if (Object.hasOwn(slicePrScenarios, scenario)) {
     const {coverage, phase, steps} = slicePrTrace(history, slicePrDelivery, slicePrScenarios[scenario]);
     return {coverage, phase, rows: steps};
@@ -1272,6 +1277,11 @@ export function projectLayerTrace({ history, state, environment, scenario, adapt
     const byId = new Map(business.map(row => [row.eventId, row]));
     return { coverage: 'history', phase: issueIntake.report.phaseAfterPublication ?? issueIntake.report.phase,
       rows: rows.map(row => byId.get(row.eventId) ?? row) };
+  }
+  if (deliveryCore || events[0]?.workflowExecutionStartedEventAttributes?.workflowType?.name === DELIVERY_CORE) {
+    const business = deliveryCoreRows(history, state, deliveryCore, scenario);
+    const byId = new Map(business.map(row => [row.eventId, row]));
+    return {coverage: 'history', phase: state.phase, rows: rows.map(row => byId.get(row.eventId) ?? row)};
   }
   if (scenario === 'publish-duplicate') {
     const feedback = rows.filter(row => row.stage === 'activity-sendFeedback-completed' &&

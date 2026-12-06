@@ -4,11 +4,13 @@
 // The fixture never contacts GitHub. The real local remote provides ref and merge evidence.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
 const fixture = JSON.parse(readFileSync(process.env.SLICE_PR_CONFIG, 'utf8'));
-const { repository, issue, remote, ledger, pullsPath, numbers } = fixture;
+const { repository, issue, remote, ledger, pullsPath, numbers,
+  workflow = 'test.yml', job = 'test', fault, hold } = fixture;
+const held = hold && existsSync(hold);
 const runsPath = path.join(pullsPath, 'runs');
 const prefix = 'repos/' + repository + '/';
 const args = process.argv.slice(2);
@@ -59,11 +61,13 @@ function makeAttempt(pull, id, attempt, status = 'success') {
   return {id, attempt, baseSha, testedSha, status, headSha:pull.head.sha};
 }
 function ensureRun(pull) {
-  const id = (fixture.failedSha && pull.number === numbers['trial/slice-B'] && pull.head.sha !== fixture.failedSha ? 200 : 100) + pull.number;
+  const repaired = fixture.failedSha && pull.head.sha !== fixture.failedSha &&
+    pull.head.ref === (fixture.repairBranch ?? 'trial/slice-B');
+  const id = (repaired ? 200 : 100) + pull.number;
   let run = readRun(id);
   if (!run || run.head_sha !== pull.head.sha) {
     const initialStatus = pull.head.sha === fixture.failedSha || pull.head.ref === fixture.failedBranch ? 'failure' : 'success';
-    run = {id, workflow_id:73, name:'test.yml', html_url:'https://github.com/' + repository + '/actions/runs/' + id,
+    run = {id, workflow_id:73, name:workflow, html_url:'https://github.com/' + repository + '/actions/runs/' + id,
       head_sha:pull.head.sha, head_repository:{full_name:repository}, head_branch:pull.head.ref, event:'pull_request',
       pull_requests:[{number:pull.number,
         head:{sha:pull.head.sha,ref:pull.head.ref,repo:{full_name:repository}},
@@ -77,6 +81,10 @@ function ensureRun(pull) {
 function runAttempt(id, attempt) {
   const run = readRun(id);
   return run?.attempts.find(row => row.attempt === attempt);
+}
+function runStatus(attempt) {
+  return held && fault === 'rerun-pending' && attempt.attempt === 2
+    ? {status:'in_progress', conclusion:null} : {status:'completed', conclusion:attempt.status};
 }
 function publish(output) {
   log({...details, ok:true});
@@ -101,6 +109,7 @@ try {
     assert.ok(Object.hasOwn(numbers, branch));
     const row = readPull(numbers[branch]);
     Object.assign(details, {action:'list', branch});
+    if (held && fault === 'create-reply' && row) throw new Error('PR list temporarily unavailable after create');
     const rows = row ? [row] : [];
     publish(args.includes('--slurp') ? [rows] : rows);
   } else if (method === 'POST' && route === '/pulls') {
@@ -121,14 +130,22 @@ try {
       base:{ref:base, repo:{full_name:repository}}};
     record('create-pr', pull);
     writeJson(fileFor(number), pull, 'wx');
+    if (fault === 'create-reply') {
+      details.receiptLost = true;
+      throw new Error('Create reply lost after the PR was saved');
+    }
     publish({number});
   } else if (method === 'GET' && /^\/pulls\/\d+$/.test(route)) {
     const pull = readPull(Number(route.split('/')[2]));
     assert.ok(pull);
     record('pull', pull);
     details.merged = pull.merged;
+    if (held && (fault === 'pr-details' || (fault === 'merge-reply' && pull.merged) ||
+        (fault === 'repair-reply' && pull.head.sha !== fixture.failedSha))) {
+      throw new Error('PR details temporarily unavailable');
+    }
     publish(pull);
-  } else if (method === 'GET' && route === '/actions/workflows/test.yml/runs') {
+  } else if (method === 'GET' && route === '/actions/workflows/' + workflow + '/runs') {
     const branch = search.get('branch');
     const pull = Object.hasOwn(numbers, branch) && readPull(numbers[branch]);
     assert.ok(pull);
@@ -138,18 +155,17 @@ try {
     const current = ensureRun(pull);
     const runId = current.id;
     publish({workflow_runs:[{
-      id: runId, name:'test.yml', workflow_id:current.workflow_id, run_attempt:current.run_attempt ?? current.attempts.at(-1).attempt,
+      id: runId, name:workflow, workflow_id:current.workflow_id, run_attempt:current.attempts.at(-1).attempt,
       html_url:current.html_url,
       head_sha:pull.head.sha, head_repository:{full_name:repository}, head_branch:branch, event:'pull_request',
-      pull_requests:current.pull_requests, status:'completed', conclusion:current.conclusion,
+      pull_requests:current.pull_requests, ...runStatus(current.attempts.at(-1)),
     }]});
   } else if (method === 'GET' && /^\/actions\/runs\/\d+$/.test(route)) {
     const id = Number(route.split('/')[3]);
     const run = readRun(id);
     assert.ok(run);
     const latest = run.attempts.at(-1);
-    publish({...run, run_attempt:latest.attempt, head_sha:latest.headSha,
-      status:'completed', conclusion:latest.status});
+    publish({...run, run_attempt:latest.attempt, head_sha:latest.headSha, ...runStatus(latest)});
   } else if (method === 'POST' && /^\/actions\/runs\/\d+\/rerun$/.test(route)) {
     const id = Number(route.split('/')[3]);
     const run = readRun(id);
@@ -177,7 +193,7 @@ try {
     const id = Number(idText), attempt = Number(attemptText);
     const run = readRun(id), result = runAttempt(id,attempt);
     assert.ok(run && result);
-    publish({jobs:[{name:'test', conclusion:result.status, head_sha:result.headSha}]});
+    publish({jobs:[{name:job, conclusion:result.status, head_sha:result.headSha}]});
   } else if (method === 'GET' && /^\/commits\/[^/]+\/pulls$/.test(route)) {
     const sha = route.split('/')[2];
     const pull = Object.values(numbers).map(number => readPull(number)).find(row => row?.head.sha === sha);
@@ -208,6 +224,10 @@ try {
     pull.merge_commit_sha = merge;
     details.mergeSha = merge;
     writeJson(fileFor(pull.number), pull);
+    if (fault === 'merge-reply') {
+      details.receiptLost = true;
+      throw new Error('Merge reply lost after the PR was merged');
+    }
     publish({merged:true,sha:merge});
   } else {
     throw new Error('Unrecognized transport: ' + method + ' ' + route);

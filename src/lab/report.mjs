@@ -14,8 +14,13 @@ const names = {
   'known-pr-readback-unavailable':'已知 PR 详情暂不可读',
   'create-pr-receipt-lost':'首个 PR 创建回执丢失',
   'publish-repair-readback':'返修发布回读延迟',
+  'approved-ci-pending':'获批候选等待 CI',
 };
 const labels = {
+  'candidate-scope':'核对候选范围', 'candidate-publish-reconciliation':'沿原键只读核对发布',
+  'verification-rerun':'请求合并前重测', 'verified-rerun':'核对合并前重测', 'issue-conversation':'接入任务对话',
+  'reconcile-required':'外写结果待核对', 'read-unavailable':'暂时无法读取', 'reject-to-author':'退回作者',
+  'block-for-human':'等待人工处理', 'pass':'通过', 'wait':'待定', 'observed':'已读取',
   "writer-unsupported": "该版本尚无写入权入口", "writer-independent": "分别申请独立工作树", "both-held": "两棵树各有持有者",
   "writer-race-granted": "胜方取得写入权", "writer-race-denied": "拒绝竞争者", "writer-held": "已取得写入权",
   "writer-pending": "原会话待核对", "writer-resume": "重启接回原会话", "writer-resumed": "已恢复持有", "writer-resume-denied": "重启后复核写入权",
@@ -101,8 +106,10 @@ export function renderReport(manifest) {
     return '<tr><th>' + labels[key] + '</th><td><code>' + revision + '</code></td><td>' +
       (side ? display(side.status) : '待运行') + '</td><td>' + text(side?.reason ?? side?.workflowSha256?.slice(0,12) ?? '') + '</td></tr>';
   }).join('');
+  const v2Names = manifest.workflow === 'deliveryCoreV2'
+    ? {'publish-ambiguous': '越界候选被拦截', 'publish-repair-readback': '返修推送回执丢失'} : {};
   const scenarios = manifest.scenarioSet.map(id =>
-    '<section><h3>' + text(names[id] ?? id) + '</h3><p>' + difference(manifest.comparisons[id]) + '</p>' +
+    '<section><h3>' + text(v2Names[id] ?? names[id] ?? id) + '</h3><p>' + difference(manifest.comparisons[id]) + '</p>' +
     '<details><summary>查看两版的业务步骤和历史事件编号</summary><div class="pair">' +
     ['base','candidate'].map(key => '<div><h4>' + labels[key] + '</h4>' + timeline(manifest.sides[key]?.scenarios[id]) + '</div>').join('') +
     '</div></details></section>').join('');
@@ -111,7 +118,7 @@ export function renderReport(manifest) {
 <title>协枢 V2 · 迭代试验</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#182d2b;font:16px/1.6 "Source Sans 3","Noto Sans CJK SC",sans-serif}main{max-width:1050px;margin:4vh auto;padding:20px}h1{font-size:clamp(26px,5vw,44px);line-height:1.2}h2{margin:28px 0 12px}h3,h4{margin:0}a{color:#05605b}p{margin:8px 0 14px}section{background:white;padding:16px 20px;border:1px solid #d3ddda;margin:10px 0}table{border-collapse:collapse;max-width:100%}td,th{padding:6px 14px 6px 0;text-align:left;border-bottom:1px solid #ccd8d4}summary{cursor:pointer;color:#125c51}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:12px}code,small{overflow-wrap:anywhere}small{color:#475d58}ol{padding-left:1.5em}.meta{color:#435e58}footer{margin-top:20px} @media(max-width:650px){.pair{grid-template-columns:1fr}main{padding:14px}section{padding:12px}td,th{padding-right:5px}th{min-width:3em}}
 </style><main><h1>协枢 V2 迭代试验</h1>
-<p><strong>${display(manifest.status)}</strong> · ${text(manifest.startedAt)} · <a href="manifest.json">机器可读记录</a>${runLink}</p>
+<p><strong>${display(manifest.status)}</strong> · ${text(manifest.startedAt)}${manifest.workflow ? ' · <code>' + text(manifest.workflow) + '</code>' : ''} · <a href="manifest.json">机器可读记录</a>${runLink}</p>
 <p>两版分别运行相同场景。Temporal 执行真实工作流；外部 Orca、GitHub 及批准输入使用本地试验数据。三层步骤记录在 manifest 中。</p>
 
 ${manifest.baseSelection ? '<p>对照来源 · ' + display(manifest.baseSelection) + '</p>' : ''}<table><thead><tr><th>版本</th><th>产品提交</th><th>试验</th><th>流程文件摘要 / 说明</th></tr></thead><tbody>${revisions}</tbody></table>

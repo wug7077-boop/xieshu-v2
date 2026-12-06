@@ -73,7 +73,17 @@
     return element;
   }
 
-  window.scenarioInfo = key => Object.hasOwn(scenarios, key) ? scenarios[key] : null;
+  const v2 = {
+    'publish-duplicate': {description: '同一 SHA 的后续报告沿用原发布意图和 PR。'},
+    'publish-ambiguous': {name: '越界候选被拦截', description: '更改超出允许路径，门禁阻止推送和建 PR。'},
+    'publish-repair-readback': {name: '返修推送回执丢失', description: '重启后沿原操作键核对原 PR 和远端分支，确认修复 SHA 后继续 CI。'},
+    'known-pr-readback-unavailable': {description: '保存已经收到的 PR 编号，详情恢复后按原编号核对。'},
+    'issue-worktree-intake': {description: '在同一个 V2 Run 中找回工作树和会话、接入任务对话，再发布并核对关联工单的 PR。'},
+  };
+  window.scenarioInfo = (key, workflow) => {
+    if (!Object.hasOwn(scenarios, key)) return null;
+    return workflow === 'deliveryCoreV2' && Object.hasOwn(v2, key) ? {...scenarios[key], ...v2[key]} : scenarios[key];
+  };
 
   window.scenarioDifference = comparison => {
     const diff = comparison?.firstDifference;
@@ -94,7 +104,7 @@
   window.renderScenarioList = (container, rows, callbacks) => {
     const list = node('div', 'scenario-list');
     for (const row of rows) {
-      const info = window.scenarioInfo(row.key);
+      const info = window.scenarioInfo(row.key, row.workflow);
       const label = info ? `${info.id} ${info.name}` : row.key;
       const item = node('div', 'scenario-row' + (row.selected ? ' active' : ''));
       const select = node('button', 'scenario-select');

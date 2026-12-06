@@ -47,6 +47,10 @@ function updateLayerButtons() {
     );
 }
 const labels = {
+  "candidate-scope": "核对候选范围", "candidate-publish-reconciliation": "沿原键只读核对发布",
+  "verification-rerun": "请求合并前重测", "verified-rerun": "核对合并前重测", "issue-conversation": "接入任务对话",
+  "reconcile-required": "外写结果待核对", "read-unavailable": "暂时无法读取", "reject-to-author": "退回作者",
+  "block-for-human": "等待人工处理", pass: "通过", wait: "待定", observed: "已读取",
   "slice-collection-start": "发起双切片父任务", "slice-dispatched": "绑定切片会话",
   "rejected": "已拒绝", "slice-candidate-accepted": "候选通过核对", "slice-candidate-rejected": "拒绝错归属回报",
   "slice-candidate-scope-rejected": "拒绝越界候选", "slice-candidate-duplicate": "拒绝重复回报", "slice-worker-resumed": "接回原父 Run", "duplicate-report": "已识别重复回报",
@@ -411,7 +415,7 @@ function renderHeader() {
     el(
       "p",
       "header-meta",
-      `${name(state.data.source)}记录  ·  ${name(m.status)}`,
+      [name(state.data.source) + "记录", name(m.status), m.workflow].filter(Boolean).join(" · "),
     ),
   );
   left.querySelector("h2").title = [m.id || state.key, versionTitle(candidateSha, row.candidateSubject)].join(" · ");
@@ -454,10 +458,11 @@ function selectScenario(key) {
   loadLayers();
 }
 function renderScenarios() {
-  const keys = scenarioNames(state.data.manifest);
+  const {manifest} = state.data;
+  const keys = scenarioNames(manifest);
   const pending = state.compareKey && !state.compareData;
   const rows = keys.map((key) => {
-    const row = {key, selected: key === state.scenario};
+    const row = {key, selected: key === state.scenario, workflow: manifest.workflow};
     if (pending) {
       const label = state.compareError ? "读取失败" : "加载中";
       return {...row, resultLabel: label, differenceLabel: label};
@@ -473,7 +478,7 @@ function renderScenarios() {
     return {...row, resultLabel, resultKind, ...window.scenarioDifference(comparison)};
   });
   $("scenario-count").textContent = keys.length;
-  const info = window.scenarioInfo(state.scenario);
+  const info = window.scenarioInfo(state.scenario, manifest.workflow);
   $("timeline-scenario").textContent = info ? info.id + " " + info.name : state.scenario || "";
   const list = $("scenarios");
   const activeLabel = list.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");

@@ -1,4 +1,4 @@
-// TEMPORAL_CLI=/path/to/temporal node test/integration/issue-intake.mjs /path/to/new-evidence-dir
+// TEMPORAL_CLI=/path/to/temporal node test/integration/issue-intake.mjs /path/to/new-evidence-dir --experiment
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -25,6 +25,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-intake-'));
 const control = fileURLToPath(new URL('../../', import.meta.url));
 const processes = new Set();
 const repository = 'example/intake-trial';
+const intakeExperiment = process.argv[3] === '--experiment';
 const blockConversation = process.env.XIESHU_TASK_CONVERSATION_TRIAL === 'blocked';
 let connection;
 let passed = false;
@@ -533,6 +534,110 @@ DatabaseSync.prototype.exec = function(sql) {
   } finally { store.close(); }
 }
 
+const decodeInput = container => JSON.parse(Buffer.from(container.payloads[0].data).toString());
+
+async function checkTaskConversation(registry, threadId, sessionId, env) {
+  const {communicationService} = await import('../../src/control/communication.mjs');
+  const {authenticate, machineCredential} = await import('../../src/control/communication-access.mjs');
+  const store = openProjectStore(registry, {readOnly: true});
+  try {
+    const service = communicationService(store);
+    const [thread] = service.threads({repository});
+    assert.equal(thread.threadId, threadId);
+    assert.equal(thread.sessionId, sessionId);
+    const {token} = machineCredential('agent', sessionId, env);
+    const grant = authenticate({authorization: 'Bearer ' + token, 'x-xieshu-session': sessionId},
+      key => store.communicationGrant(key));
+    assert.deepEqual(grant.scopes, [{repository, threadId}]);
+    const {events} = service.view(threadId);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].actor.role, 'control');
+    assert.match(events[0].message.text, /任务对话已接入/);
+    return {thread, event: events[0]};
+  } finally { store.close(); }
+}
+
+async function runManagedIntakeExperiment({client, launch, registry, revision, env, workers, attached, ref, advancedHead, initialHead, denied}) {
+  const threadId = issueTaskId(repository, 17);
+  const id = threadId + '-intake';
+  const runId = attached[0].runId;
+  assert.ok(runId);
+  assert.ok(attached.every(row => row.engineVersion === 'v2' && row.runId === runId && row.registration === id));
+  const registration = {id, runId, type: 'deliveryCoreV2'};
+  const handle = client.workflow.getHandle(id, runId);
+  const waitState = (label, predicate) => until(label, async () => {
+    const observed = await handle.query('state');
+    return predicate(observed) && observed;
+  });
+  await waitState('original workspace receipt pending', row => row.phase === 'awaiting-worktree-reconciliation');
+  await until('first readback returned pending before restart', async () => {
+    const {events} = await handle.fetchHistory();
+    const schedule = events.find(event => event.activityTaskScheduledEventAttributes?.activityType.name === 'recoverIssueWorkspace');
+    const result = events.find(event => schedule && String(event.activityTaskCompletedEventAttributes?.scheduledEventId) === String(schedule.eventId));
+    return result && decodeInput(result.activityTaskCompletedEventAttributes.result).status === 'pending' &&
+      events.some(event => event.timerStartedEventAttributes && Number(event.eventId) > Number(result.eventId));
+  });
+  await Promise.all(workers.map(killGroup));
+  await rm(path.join(root, 'hold-response'));
+  launch(17, 'restarted.log');
+  const beforeCandidate = await waitState('task conversation and candidate discovery', row => row.phase === 'discovering-candidate');
+  assert.equal(beforeCandidate.runId, runId);
+  const sessionId = ref.launch.outcome.sessionId;
+  const conversation = await checkTaskConversation(registry, threadId, sessionId, env);
+  const store = openProjectStore(registry, {readOnly: true});
+  try {
+    const reservation = store.operation(repository, id);
+    assert.equal(reservation.engineVersion, 'v2');
+    assert.equal(reservation.runId, runId);
+    assert.equal(store.communicationThread(threadId).continuation.intakeRunId, runId);
+  } finally { store.close(); }
+
+  launch(17, 'repeated.log');
+  const duplicateBinding = await until('the repeated CLI returning the original registration',
+    () => cliBinding('repeated.log', row => row.registration === id && row.runId === runId && row.engineVersion === 'v2'));
+  await until('one registration Run', async () => {
+    const runs = await executions(client);
+    if (!runs.length) return false;
+    assert.deepEqual(runs, [registration]);
+    return true;
+  });
+
+  await writeFile(path.join(root, 'report-candidate'), '');
+  const published = await waitState('publication and PR readback', row => row.publicationConfirmed && row.phase === 'checking-ci');
+  assert.equal(published.pr, 37);
+  assert.equal(published.sha, advancedHead);
+  assert.equal(published.target.baseSha, initialHead);
+  const history = await handle.fetchHistory();
+  const start = history.events[0].workflowExecutionStartedEventAttributes;
+  assert.equal(start.workflowType.name, 'deliveryCoreV2');
+  assert.equal(start.originalExecutionRunId, runId);
+  assert.ok(!start.parentWorkflowExecution);
+  assert.ok(history.events.every(event => !event.startChildWorkflowExecutionInitiatedEventAttributes));
+  const request = decodeInput(start.input);
+  assert.equal(request.issue, 17);
+  assert.equal(request.repository, repository);
+  assert.equal(request.engineVersion, 'v2');
+  assert.equal(request.workflowId, threadId);
+  assert.match(request.issueCard.revision, /^[a-f0-9]{64}$/);
+  assert.ok(ref.prompt.includes(request.issueCard.revision));
+  assert.match(ref.prompt, /published PR targets the original issue/);
+
+  const transport = await trace();
+  assert.equal(transport.filter(row => row.action === 'create-request').length, 1);
+  assert.equal(transport.filter(row => row.action === 'tree-and-session-created').length, 1);
+  assert.equal(transport.filter(row => row.action === 'git-push').length, 1);
+  assert.deepEqual(transport.filter(row => row.action === 'create-pr'),
+    [{action: 'create-pr', pr: 37, sha: advancedHead, closes: ['Closes #17']}]);
+  assert.ok(transport.some(row => row.action === 'read-pr' && row.pr === 37 && row.sha === advancedHead));
+  const report = {status: 'passed', controllerCommit: revision, repository, issue: 17, rejected: denied, registration,
+    concurrentRegistrations: attached, duplicateBinding, phase: beforeCandidate.phase, phaseAfterPublication: published.phase,
+    workspaceIdentity: ref.worktree.identity.key, branch: published.target.branch, sessionId, initialHead, advancedHead,
+    creates: 1, sessions: 1, pr: published.pr, candidateSha: published.sha, createPullRequests: 1};
+  await Promise.all([json('report.json', report), json('history.json', history), json('state.json', published),
+    json('transport.json', transport), json('task-conversation.json', conversation)]);
+  console.log(JSON.stringify(report));
+}
+
 async function trial() {
   const checkout = path.join(root, 'base');
   const bin = path.join(root, 'bin');
@@ -566,7 +671,7 @@ async function trial() {
   const v2Trial = process.env.XIESHU_ISSUE_CORE_V2_TRIAL === '1';
   const reviewTrial = v2Trial || ['1', 'late'].includes(process.env.XIESHU_ISSUE_REVIEW_TRIAL);
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
-  const managed = Boolean(pathTrial || evidenceFixture) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
+  const managed = intakeExperiment || Boolean(pathTrial || evidenceFixture) || revisionTrial || delegationTrial || dualTrial || reviewTrial || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'managed';
   const checksAdmission = managed || process.env.XIESHU_ISSUE_ADMISSION_TRIAL === '1';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs'],
     ...(checksAdmission && !managed && {issueAdmission: 'required'})};
@@ -594,16 +699,25 @@ async function trial() {
   connection = await Connection.connect({ address, connectTimeout: '30s' });
   const client = new Client({ connection });
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
-    ORCA_AGENT_SESSION_ID: reviewTrial ? '00000000-0000-4000-8000-000000000043' : '',
+    ORCA_AGENT_SESSION_ID: reviewTrial || intakeExperiment ? '00000000-0000-4000-8000-000000000043' : '',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
     TEMPORAL_ADDRESS: address, XIESHU_STATE_DIR: path.join(root, 'state'), ORCA_CLI_COMMAND: path.join(bin, 'orca'), ISSUE_TRIAL_DIR: root, ISSUE_TRIAL_GIT: execFileSync('which', ['git'], {encoding:'utf8'}).trim(),
     XIESHU_COMMUNICATION_HOME: path.join(root, 'task-conversation-grants'),
     XIESHU_COMMUNICATION_API: 'http://127.0.0.1:4330',
     XIESHU_PROJECT_STATE: registry,
-    ...((evidenceFixture || v2Trial) && {XIESHU_MANUAL_CONTINUATION: '1'}),
+    ...((evidenceFixture || v2Trial || intakeExperiment) && {XIESHU_MANUAL_CONTINUATION: '1'}),
     ...(evidenceFixture && {XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1'}),
-    ...(managed && !v2Trial && {XIESHU_DELIVERY_ENGINE: process.env.XIESHU_DELIVERY_ENGINE || 'v1'}),
+    ...(managed && !v2Trial && !intakeExperiment && {XIESHU_DELIVERY_ENGINE: process.env.XIESHU_DELIVERY_ENGINE || 'v1'}),
     ...(v2Trial && {XIESHU_ISSUE_REVIEW_TRIAL: '1', PILOT_WORKFLOW_ID: issueTaskId(repository, 17)}) };
+  if (intakeExperiment) {
+    const {DEFAULT_DELIVERY_ENGINE} = await import('../../src/control/delivery-engine.mjs');
+    assert.equal(DEFAULT_DELIVERY_ENGINE, 'v2');
+    delete env.XIESHU_DELIVERY_ENGINE;
+    env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
+    env.PILOT_WORKFLOW_ID = issueTaskId(repository, 17);
+    const {setFlowPluginEnabled} = await import('../../src/control/flow-plugins.mjs');
+    await setFlowPluginEnabled('issue-review', true, {repository, filename: registry});
+  }
   const launch = (issue, log, workerEnv = env) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile],
     { cwd: control, env: workerEnv }, log);
   async function project(log, ...args) {
@@ -686,6 +800,8 @@ async function trial() {
   const attached = await Promise.all(['first.log', 'concurrent.log'].map(log =>
     until('registration reported by ' + log, () => cliBinding(log, row => Boolean(row.registration)))));
   assert.equal(attached[0].registration, attached[1].registration);
+  if (intakeExperiment) return runManagedIntakeExperiment({client, launch, registry, revision, env,
+    workers: [first, concurrent], attached, ref, advancedHead, initialHead, denied});
   const before = await executions(client);
   await Promise.all([killGroup(first), killGroup(concurrent)]);
   if (managed) {
@@ -742,24 +858,8 @@ async function trial() {
   assert.equal(input.workspaceIdentity, ref.worktree.identity.key);
   assert.equal(input.sessionId, ref.launch.outcome.sessionId);
   if (managed) {
-    const {communicationService} = await import('../../src/control/communication.mjs');
-    const {authenticate, machineCredential} = await import('../../src/control/communication-access.mjs');
-    const store = openProjectStore(registry, {readOnly: true});
-    try {
-      const service = communicationService(store);
-      const [thread] = service.threads({repository});
-      assert.equal(thread.threadId, child.id);
-      assert.equal(thread.sessionId, input.sessionId);
-      const {token} = machineCredential('agent', input.sessionId, env);
-      const grant = authenticate({authorization: 'Bearer ' + token, 'x-xieshu-session': input.sessionId},
-        key => store.communicationGrant(key));
-      assert.deepEqual(grant.scopes, [{repository, threadId: child.id}]);
-      const {events} = service.view(child.id);
-      assert.equal(events.length, 1);
-      assert.equal(events[0].actor.role, 'control');
-      assert.match(events[0].message.text, /任务对话已接入/);
-      await json('task-conversation.json', {thread, event: events[0], recoveredAfterBlocking: blockConversation});
-    } finally { store.close(); }
+    const conversation = await checkTaskConversation(registry, child.id, input.sessionId, env);
+    await json('task-conversation.json', {...conversation, recoveredAfterBlocking: blockConversation});
   }
   const after = await executions(client);
   assert.equal(after.filter(run => run.type === 'autoSinglePr').length, 1);

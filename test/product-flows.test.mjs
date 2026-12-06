@@ -50,3 +50,20 @@ test('缺少通过证据、场景说明或匹配轮次时拒绝生成完成表',
   await assert.rejects(generate(t, ['future-scenario']), /场景缺少流程元数据/);
   await assert.rejects(generate(t, ['publish-green'], 'passed', '124-1'), /匹配的成功试验清单/);
 });
+
+test('本地 V2 清单可只读预览，旧流程表继续显示历史语义', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-preview-'));
+  t.after(() => rm(temp, {recursive: true, force: true}));
+  const manifest = path.join(temp, 'manifest.json');
+  const ambiguous = 'publish-ambiguous';
+  const sample = {
+    status: 'passed', revisions: {candidate: sha}, scenarioSet: [ambiguous],
+    sides: {candidate: {status: 'passed', commit: sha, scenarios: {[ambiguous]: {scenario: ambiguous, verdict: 'passed'}}}},
+  };
+  const preview = async workflow => {
+    await writeFile(manifest, JSON.stringify({...sample, workflow}));
+    return (await exec(process.execPath, [generator, '--manifest', manifest])).stdout;
+  };
+  assert.match(await preview('deliveryCoreV2'), /\| S04 \| 越界候选被拦截 \|/);
+  assert.match(await preview('autoSinglePr'), /\| S04 \| 反馈回执丢失 \|/);
+});

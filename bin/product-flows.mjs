@@ -23,17 +23,16 @@ function evidenceLinks(links = []) {
   });
 }
 
-function render(manifest, metadata, repository, run) {
+function render(manifest, metadata, archive) {
   const candidate = manifest.revisions?.candidate;
   const result = manifest.sides?.candidate;
-  const repositoryUrl = 'https://github.com/' + repository;
-  const [runId, attempt] = run.split('-');
+  const {repositoryUrl, actionsUrl, run} = archive ?? {};
   const keys = manifest.scenarioSet;
   if (!shaPattern.test(candidate ?? '') || manifest.status !== 'passed' ||
-      result?.status !== 'passed' || result.commit !== candidate || manifest.repositoryUrl !== repositoryUrl ||
-      manifest.actionsUrl !== `${repositoryUrl}/actions/runs/${runId}/attempts/${attempt}` ||
+      result?.status !== 'passed' || result.commit !== candidate ||
+      (archive && (manifest.repositoryUrl !== repositoryUrl || manifest.actionsUrl !== actionsUrl)) ||
       !Array.isArray(keys) || keys.length === 0 || new Set(keys).size !== keys.length) {
-    throw new Error('需要与指定 GitHub 轮次匹配的成功试验清单');
+    throw new Error(archive ? '需要与指定 GitHub 轮次匹配的成功试验清单' : '需要成功试验清单');
   }
   const scenarios = keys.map(key => {
     if (typeof key !== 'string' || !Object.hasOwn(metadata.scenarios, key)) {
@@ -42,21 +41,22 @@ function render(manifest, metadata, repository, run) {
     const entry = metadata.scenarios[key];
     if (!idPattern.test(entry.id) || result.scenarios?.[key]?.scenario !== key ||
         result.scenarios[key].verdict !== 'passed') throw new Error('场景缺少通过证据：' + key);
-    return entry;
+    return manifest.workflow === 'deliveryCoreV2' ? {...entry, ...entry.deliveryCoreV2} : entry;
   }).sort((left, right) => left.id.localeCompare(right.id, 'en'));
   if (new Set(scenarios.map(entry => entry.id)).size !== scenarios.length) throw new Error('场景编号重复');
   const documentRows = scenarios.map(({id, name, result, evidence}) =>
-    [id, cell(name), cell(result), ['[固定试验][archive]', ...evidenceLinks(evidence)].join(' · ')]);
+    [id, cell(name), cell(result), [archive ? '[固定试验][archive]' : '本地试验', ...evidenceLinks(evidence)].join(' · ')]);
   const debtRows = metadata.debt.map(({title, trigger, acceptance, evidence}) =>
     [cell(title), cell(trigger), cell(acceptance), evidenceLinks(evidence).join(' · ')]);
   const count = new Set(scenarios.map(({id}) => id.slice(0, 3))).size;
 
   const row = values => '| ' + values.join(' | ') + ' |';
   return [
-    '<!-- 从已归档的试验清单与 docs/reference/product-flows.json 自动生成 -->',
+    `<!-- 从${archive ? '已归档的' : '本地'}试验清单与 docs/reference/product-flows.json 自动生成 -->`,
     '# 协枢 V2 产品流程与待开发项',
     '',
-    `依据主线提交 \`${candidate}\` 的试验记录，${count} 个主编号、${scenarios.length} 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]`,
+    `依据${archive ? '主线' : '本地'}提交 \`${candidate}\` 的试验记录，${count} 个主编号、${scenarios.length} 个可执行场景均通过。` +
+      (archive ? '[本轮归档][archive] · [自动更新的最新版][latest]' : ''),
     '',
     '## 已完成的产品流程',
     '',
@@ -70,18 +70,29 @@ function render(manifest, metadata, repository, run) {
     '| --- | --- | --- | --- |',
     ...debtRows.map(row),
     '',
-    `[archive]: ${repositoryUrl}/blob/experiment-history/runs/${candidate}/${run}/manifest.json`,
-    `[latest]: ${repositoryUrl}/blob/experiment-history/docs/reference/product-flows.md`,
-    '',
+    ...(archive ? [
+      `[archive]: ${repositoryUrl}/blob/experiment-history/runs/${candidate}/${run}/manifest.json`,
+      `[latest]: ${repositoryUrl}/blob/experiment-history/docs/reference/product-flows.md`,
+      '',
+    ] : []),
   ].join('\n');
 }
 
 const { values } = parseArgs({ options: {
   manifest: { type: 'string' }, repository: { type: 'string' }, run: { type: 'string' }, out: { type: 'string' },
 } });
-if (!values.manifest || !repositoryPattern.test(values.repository ?? '') || !runPattern.test(values.run ?? '')) {
-  throw new Error('用法：node bin/product-flows.mjs --manifest <manifest.json> --repository <组织/仓库> --run <运行ID-尝试号> [--out <文件>]');
+const archived = values.repository !== undefined || values.run !== undefined;
+if (!values.manifest || (archived && (!repositoryPattern.test(values.repository ?? '') || !runPattern.test(values.run ?? '')))) {
+  throw new Error('用法：node bin/product-flows.mjs --manifest <manifest.json> [--repository <组织/仓库> --run <运行ID-尝试号>] [--out <文件>]');
 }
 const [manifest, metadata] = await Promise.all([values.manifest, source].map(async filename =>
   JSON.parse(await readFile(filename, 'utf8'))));
-await writeFile(values.out ?? document, render(manifest, metadata, values.repository, values.run));
+const archive = archived ? {
+  repositoryUrl: 'https://github.com/' + values.repository,
+  actionsUrl: 'https://github.com/' + values.repository + '/actions/runs/' + values.run.replace('-', '/attempts/'),
+  run: values.run,
+} : null;
+const markdown = render(manifest, metadata, archive);
+const target = values.out ?? (archive && document);
+if (target) await writeFile(target, markdown);
+else process.stdout.write(markdown);

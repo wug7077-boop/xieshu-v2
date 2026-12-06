@@ -25,17 +25,28 @@
     "publish-duplicate": {
       "id": "S03",
       "name": "重复候选",
-      "result": "识别原会话重复回报的候选，继续等待新候选。"
+      "result": "识别原会话重复回报的候选，继续等待新候选。",
+      "deliveryCoreV2": {
+        "result": "同一候选 SHA 的重复报告沿用原发布意图和 PR。"
+      }
     },
     "publish-ambiguous": {
       "id": "S04",
       "name": "反馈回执丢失",
-      "result": "沿原操作核对失败反馈，待确认前继续等待，恢复时不重复发送。"
+      "result": "沿原操作核对失败反馈，待确认前继续等待，恢复时不重复发送。",
+      "deliveryCoreV2": {
+        "name": "越界候选被拦截",
+        "result": "候选更改超出允许路径时，门禁要求人工处理，远端推送和建 PR 次数均为零。"
+      }
     },
     "publish-repair-readback": {
       "id": "S05",
       "name": "返修发布回读延迟",
-      "result": "修复先推送。原 PR 暂显示旧 SHA 时继续核对，确认修复 SHA 后再检查 CI。"
+      "result": "修复先推送。原 PR 暂显示旧 SHA 时继续核对，确认修复 SHA 后再检查 CI。",
+      "deliveryCoreV2": {
+        "name": "返修推送回执丢失",
+        "result": "重启后沿原操作键核对原 PR 和远端分支，确认修复 SHA 后继续 CI。"
+      }
     },
     "merge-receipt-lost": {
       "id": "S06",
@@ -65,7 +76,10 @@
     "issue-worktree-intake": {
       "id": "S11",
       "name": "工单绑定工作树",
-      "result": "从已有 Issue 登记并绑定独立工作树，重复启动接回原登记。"
+      "result": "从已有 Issue 登记并绑定独立工作树，重复启动接回原登记。",
+      "deliveryCoreV2": {
+        "result": "受管项目沿同一个 Run 恢复工作树和会话、接入任务对话，随后发布并核对关联工单的 PR。"
+      }
     },
     "writer-contention": {
       "id": "S12",

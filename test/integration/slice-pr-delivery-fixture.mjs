@@ -203,6 +203,10 @@ export async function measureSlicePrDelivery({output, mode, failCi, root, profil
   const requestedSource = sourceRunId ?? '00000000-0000-4000-8000-000000000001';
   const argsFor = selected => ['--publish-slices', sourceWorkflowId, requestedSource, selected, profile,
     ...(selected === 'combined' ? [integration.identity.key, baseSha] : [])];
+  const workflowSource = await readFile(new URL('../../src/engine/slice-pr-delivery.ts', import.meta.url), 'utf8')
+    .catch(error => { if (error.code !== 'ENOENT') throw error; return ''; });
+  const workflowType = /startChild\(deliveryCoreV2,/.test(workflowSource) ? 'deliveryCoreV2' : 'autoSinglePr';
+  if (process.env.XIESHU_EXPERIMENT_REVISION || failCi) assert.equal(workflowType, 'deliveryCoreV2', '切片试验需要 V2 交付子 Run');
   const publish = await invoke('publish', 'task', argsFor(repairTrial ? 'split' : mode));
   const receipt = await waitFor('a S14 release receipt or a baseline refusal', async () =>
     await publish.receipt() || (publish.child.exitCode !== null && 'exited'));
@@ -228,10 +232,6 @@ export async function measureSlicePrDelivery({output, mode, failCi, root, profil
   const {workflowId, runId} = receipt;
   const handle = client.workflow.getHandle(workflowId, runId);
   assert.equal((await handle.describe()).type, 'slicePrDelivery');
-  // The iteration driver runs unchanged against both product snapshots.
-  const workflowSource = await readFile(new URL('../../src/engine/slice-pr-delivery.ts', import.meta.url), 'utf8');
-  const workflowType = /startChild\(deliveryCoreV2,/.test(workflowSource) ? 'deliveryCoreV2' : 'autoSinglePr';
-  if (failCi) assert.equal(workflowType, 'deliveryCoreV2');
   if (repairTrial) {
     await measureSplitRepair({client, handle, receipt, publish, invoke, argsFor, waitFor, terminate, calls, persist,
       common, source, sourceReport, trees, numbers, root, remote, transport, orcaLedger, submit, workflowType, failCi});

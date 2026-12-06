@@ -10,10 +10,14 @@
   "files": [
     "index.mjs",
     "layers.mjs",
+    "delivery-core.mjs",
+    "issue-intake.mjs",
     "writer-contention.mjs",
     "slice-collection.mjs",
     "slice-pr-delivery.mjs",
     "initial-publication-replay.mjs",
+    "approved-ci-replay.mjs",
+    "replay-history.mjs",
     "feedback-receipt.mjs",
     "publication.mjs",
     "merge-receipt.mjs"
