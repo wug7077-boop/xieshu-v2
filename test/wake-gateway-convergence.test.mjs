@@ -434,6 +434,49 @@ test('submit and another process writing a delivery transition reset backoff by 
   assert.match(f.calls.sends[0].body, /child:old.*child:new.*observe/s);
 });
 
+test('a wake from another connection resets the next receipt batch in the same poll', async t => {
+  const f = await fixture(t);
+  const start = f.now();
+  const reads = [];
+  const checking = Promise.withResolvers();
+  const firstReceipt = Promise.withResolvers();
+  let nextPoll = false;
+  for (const requestId of ['req_a', 'req_b']) {
+    const key = f.append('message.recorded', {message: {text: requestId}}, user);
+    f.store.putWakeOutbox({...f.row(key), status: 'uncertain',
+      attempt: {at: new Date(start).toISOString(), requestId}});
+  }
+  f.transport.receipt = async (_session, _mail, {requestId}) => {
+    if (!nextPoll && requestId === 'req_b') f.advance(6_000);
+    reads.push([requestId, f.now() - start]);
+    if (nextPoll && requestId === 'req_a') {
+      checking.resolve();
+      return firstReceipt.promise;
+    }
+    return {};
+  };
+  const gateway = f.gateway();
+  await gateway.poll();
+  assert.deepEqual(reads, [['req_a', 0], ['req_b', 6_000]]);
+  nextPoll = true;
+  f.advance(11_500);
+  const poll = gateway.poll();
+  try {
+    await Promise.race([checking.promise, poll.then(() => assert.fail('the first receipt must already be pending'))]);
+    const other = openProjectStore(f.file);
+    try {
+      communicationService(other).message(f.threadId, {operationKey: 'cross-process', text: '新待办'}, user);
+    } finally { other.close(); }
+  } finally {
+    firstReceipt.resolve({});
+    await poll;
+  }
+  assert.deepEqual(reads.slice(2), [['req_a', 17_500], ['req_b', 17_500]]);
+  f.advance(3_500);
+  await gateway.poll();
+  assert.equal(reads.length, 4, 'the two checked batches now wait on their fresh backoff');
+});
+
 for (const duringSend of [false, true]) test('activeRows resets split-wake backoff ' +
     (duringSend ? 'after an unsent attempt' : 'before sending'), async t => {
   const f = await fixture(t);

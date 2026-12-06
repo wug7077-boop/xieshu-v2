@@ -553,8 +553,8 @@ export function wakeGateway(store, filename, {
     if (retryWaiting(prior?.wait, monotonicNow())) return false;
     let delivered = false;
     try {
-      // Renew a due sender handle before the history and receipt reads.
-      if (senderProbeDue(monotonicNow())) await ensureSender().catch(onError);
+      // Restore or renew sender health before the history and receipt reads.
+      if (health().state !== 'ready' || senderProbeDue(monotonicNow())) await ensureSender().catch(onError);
       const target = await lookup(() => transport.locate(repository, sessionId, workspaceIdentity, {history: true}));
       const receipt = await lookup(() => transport.receipt(sessionId, attempt?.mail, attempt, target?.transcript));
       if (receipt?.messageId) {
@@ -562,6 +562,8 @@ export function wakeGateway(store, filename, {
         delivered = true;
       }
     } finally {
+      // New rows written during this read must reach the remaining batches.
+      resetNewWakes();
       if (delivered) retries.delete(batchKey);
       else if (expired()) {
         stopReceiptChecks(threadId, batchKey);

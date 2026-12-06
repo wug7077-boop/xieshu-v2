@@ -389,6 +389,54 @@ test('a due sender probe preserves the HTTP handle during pending receipt checks
   }
 });
 
+test('a recovered sender appears in HTTP health before an old receipt lookup within the probe interval', async t => {
+  const f = await fixture(t);
+  const checking = Promise.withResolvers();
+  const historyRead = Promise.withResolvers();
+  let time = 0;
+  let handle = null;
+  let receipts = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000,
+    transport: {
+      async senderTerminalHandle() { return handle; },
+      async locate(_repository, _session, _identity, {history}) {
+        if (history && time > 0) {
+          checking.resolve();
+          await historyRead.promise;
+        }
+        return {state: 'unavailable'};
+      },
+      async receipt() { receipts++; return {}; },
+    },
+    onError(error) { throw error; },
+  });
+  const httpHealth = await senderHealthReader(t, f, gateway);
+  const event = f.service.message(f.threadId, {operationKey: 'old-receipt', text: '原回执待查'}, user);
+  const row = f.store.wakeOutbox(f.threadId, 'event-' + event.eventId);
+  f.store.putWakeOutbox({...row, status: 'uncertain',
+    attempt: {at: new Date(time).toISOString(), requestId: 'req_original'}});
+  await gateway.poll();
+  assert.equal(receipts, 1);
+  assert.equal((await httpHealth()).state, 'sender-unavailable');
+
+  time = 3_500;
+  handle = 'term_recovered';
+  f.service.message(f.threadId, {operationKey: 'reset-receipt', text: '新待办'}, user);
+  const poll = gateway.poll();
+  try {
+    await Promise.race([checking.promise, poll.then(() => assert.fail('the original request must be checked again'))]);
+    time = 4_000;
+    assert.deepEqual(await httpHealth(), {
+      state: 'ready', coordinatorHandle: handle, checkedAt: new Date(3_500).toISOString(),
+    });
+  } finally {
+    historyRead.resolve();
+    await poll;
+  }
+  assert.equal(receipts, 2);
+});
+
 test('newly collected wakes and non-ready target states bypass idle probe throttling', async t => {
   const f = await fixture(t);
   let time = 0;
