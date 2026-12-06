@@ -74,6 +74,12 @@ export function recordDriveTerminal(filename, {threadId, repository, issue, inta
       const thread = store.communicationThread(threadId);
       if (!thread || thread.repository !== repository.toLowerCase() || (thread.issue ?? undefined) !== (issue ?? undefined) ||
           (thread.continuation && thread.continuation.intakeRunId !== intakeRunId)) return;
+      const id = threadId + '-intake';
+      const intake = store.operation(repository, id);
+      if (typeof intakeRunId === 'string' && intakeRunId && intake?.type === 'issueTaskIntake' && intake.workflowId === id) {
+        if (intake.runId && intake.runId !== intakeRunId) return;
+        if (!intake.runId) store.putOperation(repository, {...intake, runId: intakeRunId});
+      }
       const snapshot = snapshotFor(store, threadId, intakeRunId);
       if (snapshot.terminal !== phase) store.putThreadDriveSnapshot(threadId, {...snapshot, terminal: phase});
       if (phase === 'merged' && !thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery: {pr, sha, mergeSha}});

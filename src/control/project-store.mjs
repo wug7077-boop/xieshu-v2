@@ -56,6 +56,9 @@ const registrySchema = `
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
       UNIQUE(thread_id,operation_key));
+    CREATE INDEX IF NOT EXISTS communication_events_done_report
+      ON communication_events(thread_id, json_extract(data, '$.report.delegationId'))
+      WHERE json_extract(data, '$.report.state') = 'done';
     CREATE TABLE IF NOT EXISTS wake_outbox(thread_id TEXT NOT NULL, operation_key TEXT NOT NULL,
       status TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,operation_key));
     CREATE INDEX IF NOT EXISTS wake_outbox_pending ON wake_outbox(status,thread_id);
@@ -1270,6 +1273,11 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  function latestCommunicationSequence(threadId) {
+    if (readOnly && !hasTable('communication_events')) return 0;
+    return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
+      .get(threadId).sequence;
+  }
   const readonlyProjects = `SELECT DISTINCT repository FROM resource_bindings JOIN project_identities USING(project_id)
     WHERE resource_kind='readonly-workspace' AND state='active'`;
   const injectionLease = () => db.prepare("SELECT * FROM injection_leases WHERE lease_key='registry'").get();
@@ -1609,10 +1617,8 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')
         .all(threadId, after).map(decode);
     },
-    communicationLastSequence(threadId) {
-      if (readOnly && !hasTable('communication_events')) return 0;
-      return Number(db.prepare('SELECT MAX(sequence) AS last FROM communication_events WHERE thread_id=?').get(threadId)?.last ?? 0);
-    },
+    communicationLastSequence: latestCommunicationSequence,
+    latestCommunicationSequence,
     hasDeliveryReservation(threadId) {
       if (readOnly && !hasTable('communication_delivery_reservations')) return false;
       return Boolean(db.prepare('SELECT 1 FROM communication_delivery_reservations WHERE thread_id=?').get(threadId));
@@ -1696,6 +1702,22 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     issueDelegations(threadId) {
       if (readOnly && !hasTable('issue_delegations')) return [];
       return db.prepare('SELECT data FROM issue_delegations WHERE thread_id=? ORDER BY rowid').all(threadId).map(decode);
+    },
+    pendingReportThreadIds() {
+      if (readOnly && !hasTable('issue_delegations')) return [];
+      const completed = readOnly && !hasTable('communication_events') ? '' : `EXCEPT
+        SELECT thread_id, json_extract(data, '$.report.delegationId') FROM communication_events
+        WHERE json_extract(data, '$.report.state') = 'done'`;
+      return db.prepare(`SELECT DISTINCT thread_id AS threadId FROM (
+        SELECT thread_id, operation_id FROM issue_delegations
+        WHERE json_extract(data,'$.status')='assigned' AND json_extract(data,'$.reviewReceipt') IS NULL
+        ${completed})`).all().map(row => row.threadId);
+    },
+    doneReportDelegationIds(threadId) {
+      if (readOnly && !hasTable('communication_events')) return [];
+      return db.prepare(`SELECT json_extract(data, '$.report.delegationId') AS operationId
+        FROM communication_events WHERE thread_id=? AND json_extract(data, '$.report.state') = 'done'`)
+        .all(threadId).map(row => row.operationId);
     },
     putIssueDelegation(record) {
       db.prepare(`INSERT INTO issue_delegations VALUES(?,?,?)

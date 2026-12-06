@@ -69,6 +69,96 @@ test('readonly threads tolerate legacy registries and project confirmed independ
   assert.equal(reader.threads({session: SESSION_A})[0].driveState.phase, 'merged');
 });
 
+test('a verified V1 terminal result binds the original intake reservation in the same transaction', async t => {
+  const {service, store, filename} = await fixture(t);
+  const issue = 29;
+  const {threadId} = service.bind({repository: REPO, issue, session: SESSION_A});
+  const id = threadId + '-intake';
+  const reservation = {id, workflowId: id, type: 'issueTaskIntake', state: 'done'};
+  store.putOperation(REPO, reservation);
+  const binding = {threadId, repository: REPO, issue, intakeRunId: 'verified-v1-run'};
+  const db = new DatabaseSync(filename);
+  t.after(() => db.close());
+  db.exec(`CREATE TRIGGER fail_terminal BEFORE INSERT ON thread_drive_snapshots
+    BEGIN SELECT RAISE(ABORT, 'terminal write failed'); END`);
+  assert.throws(() => recordDriveTerminal(filename, binding, {phase: 'cancelled'}), /terminal write failed/);
+  assert.deepEqual(store.operation(REPO, id), reservation);
+  db.exec('DROP TRIGGER fail_terminal');
+  recordDriveTerminal(filename, binding, {phase: 'cancelled'});
+  assert.deepEqual(store.operation(REPO, id), {...reservation, runId: binding.intakeRunId});
+  assert.equal(store.threadDriveSnapshot(threadId).intakeRunId, binding.intakeRunId);
+  recordDriveTerminal(filename, {...binding, intakeRunId: 'other-run'}, {phase: 'closed'});
+  assert.equal(store.threadDriveSnapshot(threadId).terminal, 'cancelled');
+});
+
+test('pending report threads use the done index and scan unindexed legacy events only once', async t => {
+  const {store, filename} = await fixture(t);
+  const threadId = 'long-thread';
+  const db = new DatabaseSync(filename);
+  t.after(() => db.close());
+  const event = db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)');
+  db.exec('BEGIN');
+  for (let sequence = 1; sequence <= 2_000; sequence++) {
+    event.run(threadId, sequence, 'message-' + sequence, '{}');
+  }
+  for (let index = 1; index <= 100; index++) {
+    const operationId = 'assignment-' + index;
+    db.prepare('INSERT INTO issue_delegations VALUES(?,?,?)').run(threadId, operationId, '{"status":"assigned"}');
+    event.run(threadId, 2_000 + index, operationId, JSON.stringify({report: {delegationId: operationId, state: 'done'}}));
+  }
+  db.exec('COMMIT');
+
+  const prepare = DatabaseSync.prototype.prepare;
+  const plans = [];
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (sql.includes('FROM issue_delegations') && sql.includes('communication_events')) {
+      plans.push(prepare.call(this, 'EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail));
+    }
+    return prepare.call(this, sql);
+  });
+  assert.deepEqual(store.pendingReportThreadIds(), []);
+  assert.ok(plans[0].some(detail => detail.includes('communication_events_done_report')), plans[0].join('\n'));
+  db.exec('DROP INDEX communication_events_done_report');
+  const readOnly = openProjectStore(filename, {readOnly: true});
+  t.after(() => readOnly.close());
+  assert.deepEqual(readOnly.pendingReportThreadIds(), []);
+  assert.equal(plans[1].filter(detail => /^SCAN (?:e|communication_events)\b/.test(detail)).length, 1);
+  assert.ok(plans[1].every(detail => !detail.includes('CORRELATED')), plans[1].join('\n'));
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='communication_events_done_report'").get(), undefined);
+  openProjectStore(filename).close();
+  assert.deepEqual(store.pendingReportThreadIds(), []);
+  assert.ok(plans[2].some(detail => detail.includes('communication_events_done_report')), plans[2].join('\n'));
+  db.exec('DROP TABLE communication_events');
+  assert.deepEqual(readOnly.pendingReportThreadIds(), [threadId]);
+  db.exec('DROP TABLE issue_delegations');
+  assert.deepEqual(readOnly.pendingReportThreadIds(), []);
+});
+
+test('latest communication sequence uses the covering primary key and tolerates a missing legacy table', async t => {
+  const {store, filename} = await fixture(t);
+  const db = new DatabaseSync(filename);
+  t.after(() => db.close());
+  const insert = db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)');
+  insert.run('thread', 1, 'first', '{}');
+  insert.run('thread', 8, 'last', '{}');
+  insert.run('other', 21, 'other-event', '{}');
+  const prepare = DatabaseSync.prototype.prepare;
+  let plan;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (/^SELECT COALESCE\(MAX\(sequence\), 0\)/.test(sql)) {
+      plan = prepare.call(this, 'EXPLAIN QUERY PLAN ' + sql).all('thread').map(row => row.detail).join('\n');
+    }
+    return prepare.call(this, sql);
+  });
+  assert.equal(store.latestCommunicationSequence('thread'), 8);
+  assert.match(plan, /SEARCH communication_events USING COVERING INDEX sqlite_autoindex_communication_events_1 \(thread_id=\?\)/);
+  assert.equal(store.latestCommunicationSequence('empty'), 0);
+  db.exec('DROP TABLE communication_events');
+  const legacy = openProjectStore(filename, {readOnly: true});
+  t.after(() => legacy.close());
+  assert.equal(legacy.latestCommunicationSequence('thread'), 0);
+});
+
 function approval(decisionId, revision) {
   return { decisionId, repository: REPO, issue: 7, revision: revision.repeat(64), card: { title: decisionId },
     source: { type: 'test' }, decidedAt: '2026-11-28T00:00:00.000Z' };

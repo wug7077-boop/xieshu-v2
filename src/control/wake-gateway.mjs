@@ -99,22 +99,75 @@ export function wakeAlertProjections(store, threadId, events) {
 export function wakeGateway(store, filename, {
   transport = issueContinuationOrca(undefined, {fromTerminal: true}), api, refreshMergedDelivery,
   collectWakeReports, recordWakeOverdue, run, now = Date.now, claimTimeoutMs = 300_000,
+  monotonicNow = now === Date.now ? () => performance.now() : now,
+  senderProbeIntervalMs = 0, senderHealthTtlMs, blockedLookupTtlMs = 8_000,
   onError = error => console.error('任务唤醒核对失败', error.message),
 } = {}) {
+  if (!Number.isFinite(senderProbeIntervalMs) || senderProbeIntervalMs < 0) {
+    throw new RangeError('senderProbeIntervalMs 须为非负有限数值');
+  }
+  if (senderHealthTtlMs !== undefined && (!Number.isSafeInteger(senderHealthTtlMs) || senderHealthTtlMs <= 0)) {
+    throw new RangeError('senderHealthTtlMs 须为正整数');
+  }
+  if (senderProbeIntervalMs > 0 && senderHealthTtlMs !== undefined && senderHealthTtlMs <= senderProbeIntervalMs) {
+    throw new RangeError('senderHealthTtlMs 须大于 senderProbeIntervalMs');
+  }
+  if (!Number.isSafeInteger(blockedLookupTtlMs) || blockedLookupTtlMs <= 0) {
+    throw new RangeError('blockedLookupTtlMs 须为正整数');
+  }
+  const healthTtlMs = senderHealthTtlMs ?? Math.max(8_000, senderProbeIntervalMs + 5_000);
   let snapshot = {state: 'sender-unavailable'};
+  let lastVerifiedAt = null;
+  let inFlight = null;
   const stamp = () => new Date(now()).toISOString();
   const response = row => publicStatus(row, claimTimeoutMs);
 
+  function expireHealth(time) {
+    const expired = lastVerifiedAt !== null && (time < lastVerifiedAt || time - lastVerifiedAt >= healthTtlMs);
+    if (inFlight && (expired || time < inFlight.since || time - inFlight.since >= blockedLookupTtlMs)) {
+      inFlight.expired = true;
+    }
+    if (expired || inFlight?.expired) lastVerifiedAt = null;
+  }
+
+  function health() {
+    expireHealth(monotonicNow());
+    return snapshot.state === 'sender-unavailable' || lastVerifiedAt !== null ? {...snapshot} : {state: 'sender-unavailable'};
+  }
+
   function setHealth(state, coordinatorHandle) {
-    snapshot = {state, checkedAt: stamp(), ...(state !== 'sender-unavailable' && coordinatorHandle && {coordinatorHandle})};
+    const checkedAt = now();
+    lastVerifiedAt = state === 'sender-unavailable' ? null : monotonicNow();
+    snapshot = {state, checkedAt: new Date(checkedAt).toISOString(),
+      ...(state !== 'sender-unavailable' && coordinatorHandle && {coordinatorHandle})};
   }
 
   async function probeSender(targetState = 'ready') {
-    snapshot = {state: 'sender-unavailable'};
-    const coordinatorHandle = transport.senderTerminalHandle ? await transport.senderTerminalHandle() : undefined;
-    const available = transport.senderTerminalHandle ? Boolean(coordinatorHandle) : await transport.senderAvailable();
-    setHealth(available ? targetState : 'sender-unavailable', coordinatorHandle);
-    return available;
+    try {
+      const coordinatorHandle = transport.senderTerminalHandle ? await transport.senderTerminalHandle() : undefined;
+      const available = transport.senderTerminalHandle ? Boolean(coordinatorHandle) : await transport.senderAvailable();
+      setHealth(available ? targetState : 'sender-unavailable', coordinatorHandle);
+      return available;
+    } catch (error) {
+      setHealth('sender-unavailable');
+      throw error;
+    }
+  }
+
+  async function lookup(read) {
+    if (inFlight) return read(inFlight.touch);
+    const operation = {since: monotonicNow(), expired: false, touch() {
+      if (inFlight !== operation) return;
+      const time = monotonicNow();
+      expireHealth(time);
+      if (!operation.expired) operation.since = time;
+    }};
+    inFlight = operation;
+    try { return await read(operation.touch); }
+    finally {
+      expireHealth(monotonicNow());
+      inFlight = null;
+    }
   }
 
   function save(row) {
@@ -300,7 +353,7 @@ export function wakeGateway(store, filename, {
   async function reconcile(threadId, group) {
     const row = group[0];
     if (row.status === 'uncertain') {
-      const target = await transport.locate(row.repository, row.sessionId, row.workspaceIdentity, {history: true});
+      const target = await lookup(() => transport.locate(row.repository, row.sessionId, row.workspaceIdentity, {history: true}));
       const receipt = await transport.receipt(row.sessionId, row.attempt.mail, row.attempt, target.transcript);
       if (receipt?.messageId) finish(threadId, row.batchKey, receipt);
     }
@@ -315,22 +368,24 @@ export function wakeGateway(store, filename, {
     });
   }
 
-  async function visit(threadId) {
+  async function visit(threadId, ensureSender) {
     let rows = store.transaction(() => activeRows(threadId));
     const groups = Map.groupBy(rows.filter(r => ['uncertain','delivered'].includes(r.status)), r => r.batchKey);
     for (const group of groups.values()) await reconcile(threadId, group);
+    if (groups.size) rows = store.transaction(() => activeRows(threadId));
     rows = rows.filter(r => r.status === 'deferred');
     if (!rows.length) return;
     const first = rows[0];
     const identity = first.workspaceIdentity ?? store.communicationThread(threadId)?.continuation?.workspaceIdentity ??
       rows.find(row => row.workspaceIdentity)?.workspaceIdentity;
-    const target = snapshot.state !== 'sender-unavailable'
-      ? await transport.locate(first.repository, first.sessionId, identity, {history: false}) : null;
-    const state = !target ? 'sender-unavailable' : target.state === 'idle' ? 'ready'
-      : target.state === 'busy' ? 'session-busy' : 'session-unavailable';
+    await ensureSender();
+    const canLocate = health().state !== 'sender-unavailable';
+    const target = canLocate
+      ? await lookup(() => transport.locate(first.repository, first.sessionId, identity, {history: false})) : null;
+    const state = target?.state === 'idle' ? 'ready' : target?.state === 'busy' ? 'session-busy' : 'session-unavailable';
     if (state === 'ready') await refreshMergedDelivery?.(threadId);
     // The sender might have died during session lookup or merge reconciliation.
-    const available = target && await probeSender(state);
+    const available = canLocate && await probeSender(state);
     const ready = available && state === 'ready';
     const reserved = store.transaction(() => {
       const rows = activeRows(threadId).filter(row => !row.workspaceIdentity || !identity || row.workspaceIdentity === identity);
@@ -377,7 +432,7 @@ export function wakeGateway(store, filename, {
         } else candidates.push(row);
       }
       if (!ready) {
-        const reason = snapshot.state + (target?.reason ? '：' + target.reason : '');
+        const reason = health().state + (target?.reason ? '：' + target.reason : '');
         for (const row of candidates) if (row.reason !== reason) save({...row, reason});
         return null;
       }
@@ -412,12 +467,27 @@ export function wakeGateway(store, filename, {
 
   let active;
   async function cycle() {
-    snapshot = {state: 'sender-unavailable'};
-    try { await collectWakeReports?.(); } catch (error) { onError(error); }
-    await probeSender();
+    try { if (collectWakeReports) await lookup(collectWakeReports); } catch (error) { onError(error); }
     await migrate();
-    for (const threadId of unique(store.pendingWakeOutbox().map(row => row.threadId))) {
-      try { await visit(threadId); } catch (error) { onError(error); }
+    let pending = store.pendingWakeOutbox();
+    let probed = false;
+    async function ensureSender() {
+      // Reconciliation can uncover a deferred wake or outlast a verified handle.
+      if (!probed || (snapshot.state !== 'sender-unavailable' && health().state === 'sender-unavailable')) {
+        await probeSender();
+        probed = true;
+      }
+    }
+    const time = monotonicNow();
+    expireHealth(time);
+    const skipProbe = senderProbeIntervalMs > 0 && snapshot.state === 'ready' && lastVerifiedAt !== null &&
+      time - lastVerifiedAt < senderProbeIntervalMs && !pending.some(row => row.status === 'deferred');
+    if (!skipProbe) {
+      await ensureSender();
+      pending = store.pendingWakeOutbox();
+    }
+    for (const threadId of unique(pending.map(row => row.threadId))) {
+      try { await visit(threadId, ensureSender); } catch (error) { onError(error); }
     }
   }
   function get(threadId, operationKey) {
@@ -432,7 +502,7 @@ export function wakeGateway(store, filename, {
     return row && {...response(row), operationKey, itemIds: original.itemIds};
   }
 
-  return {submit, renudge, health: () => ({...snapshot}), get,
+  return {submit, renudge, health, get,
     poll() {
       if (!active) active = cycle().finally(() => { active = undefined; });
       return active;

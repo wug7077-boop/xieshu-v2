@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { openPage } from './fixtures/communication-page.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { projectCommunication } from '../src/domain/communication.mjs';
 import { continuationItems } from '../src/domain/issue-continuation.mjs';
+import { REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
 import { issueContinuationClient } from '../src/control/issue-continuation-client.mjs';
 import { communicationCommand } from '../src/control/communication-cli.mjs';
 import { controllerWakeClient } from '../src/control/controller-wake-client.mjs';
@@ -102,38 +104,122 @@ async function fixture(t) {
   };
 }
 
-test('#309 blocked report collection clears sender health until the unified probe finishes', async t => {
+async function senderHealthReader(t, f, gateway) {
+  const server = await listenCommunication(f.service, {wakeGateway: gateway, port: 0});
+  t.after(() => server.close());
+  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(f.file)};
+  grantAccess(f.store, {role: 'operator', api: server.url, env, repository});
+  const operator = communicationClient(server.url, {token: machineCredential('operator', undefined, env).token});
+  return async () => (await operator.service()).senderHealth;
+}
+
+test('sender health stays ready while report collection and sender verification are briefly pending', async t => {
   const f = await fixture(t);
-  let handle = 'term_original';
-  let collection;
-  let checked;
-  let probes = 0;
+  const collecting = Promise.withResolvers();
+  const collection = Promise.withResolvers();
+  const probing = Promise.withResolvers();
+  const probe = Promise.withResolvers();
+  let delay = false;
+  let time = Date.UTC(2026, 11, 6);
   const gateway = wakeGateway(f.store, f.file, {
-    collectWakeReports() { checked?.resolve(); return collection?.promise; },
+    now: () => time,
+    collectWakeReports() {
+      if (delay) { collecting.resolve(); return collection.promise; }
+    },
     transport: {
       async senderAvailable() { assert.fail('use the unified terminal probe'); },
-      async senderTerminalHandle() { probes++; return handle; },
+      async senderTerminalHandle() {
+        if (!delay) return 'term_original';
+        probing.resolve();
+        return probe.promise;
+      },
     },
   });
+  const httpHealth = await senderHealthReader(t, f, gateway);
   assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
   await gateway.poll();
-  assert.equal(gateway.health().coordinatorHandle, 'term_original');
-  collection = Promise.withResolvers();
-  checked = Promise.withResolvers();
+  const before = {state: 'ready', checkedAt: new Date(time).toISOString(), coordinatorHandle: 'term_original'};
+  delay = true;
   const poll = gateway.poll();
-  await checked.promise;
-  assert.equal(gateway.health().state, 'sender-unavailable');
-  assert.equal(gateway.health().coordinatorHandle, undefined);
-  handle = null;
-  collection.resolve();
-  await poll;
-  assert.equal(gateway.health().state, 'sender-unavailable');
-  assert.equal(gateway.health().coordinatorHandle, undefined);
-  handle = 'term_replacement';
+  try {
+    await collecting.promise;
+    time += 700;
+    assert.deepEqual(gateway.health(), before);
+    assert.deepEqual(await httpHealth(), before);
+    collection.resolve();
+    await probing.promise;
+    time += 600;
+    assert.deepEqual(gateway.health(), before);
+    assert.deepEqual(await httpHealth(), before);
+  } finally {
+    collection.resolve();
+    probe.resolve('term_replacement');
+    await poll;
+  }
+  const after = {state: 'ready', checkedAt: new Date(time).toISOString(), coordinatorHandle: 'term_replacement'};
+  assert.deepEqual(gateway.health(), after);
+  assert.deepEqual(await httpHealth(), after);
+});
+
+test('an overdue report lookup withdraws sender health until a fresh probe succeeds', async t => {
+  const f = await fixture(t);
+  const collecting = Promise.withResolvers();
+  const collection = Promise.withResolvers();
+  const probing = Promise.withResolvers();
+  const probe = Promise.withResolvers();
+  const errors = [];
+  let delay = false;
+  let handle = 'term_original';
+  let time = Date.UTC(2026, 11, 6);
+  let elapsed = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, monotonicNow: () => elapsed,
+    senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
+    onError(error) { errors.push(error); },
+    collectWakeReports() {
+      if (delay) { collecting.resolve(); return collection.promise; }
+    },
+    transport: {
+      async senderTerminalHandle() {
+        if (!delay) return handle;
+        probing.resolve();
+        return probe.promise;
+      },
+    },
+  });
+  const httpHealth = await senderHealthReader(t, f, gateway);
+  const unavailable = {state: 'sender-unavailable'};
   await gateway.poll();
-  assert.equal(gateway.health().state, 'ready');
-  assert.equal(gateway.health().coordinatorHandle, handle);
-  assert.equal(probes, 3);
+  delay = true;
+  elapsed += 3_500;
+  const poll = gateway.poll();
+  const failure = new Error('收件读取超时');
+  try {
+    await collecting.promise;
+    elapsed += 7_999;
+    assert.equal(gateway.health().coordinatorHandle, handle);
+    elapsed++;
+    assert.deepEqual(gateway.health(), unavailable);
+    assert.deepEqual(await httpHealth(), unavailable);
+    elapsed--;
+    time--;
+    assert.deepEqual(gateway.health(), unavailable);
+    collection.reject(failure);
+    await Promise.race([probing.promise, poll.then(() => assert.fail('expired lookup must trigger a fresh probe'))]);
+    assert.deepEqual(gateway.health(), unavailable);
+    assert.deepEqual(await httpHealth(), unavailable);
+  } finally {
+    collection.resolve();
+    probe.resolve(null);
+    await poll;
+  }
+  assert.deepEqual(errors, [failure]);
+  assert.deepEqual(await httpHealth(), {...unavailable, checkedAt: new Date(time).toISOString()});
+  delay = false;
+  handle = 'term_replacement';
+  time++;
+  await gateway.poll();
+  assert.deepEqual(await httpHealth(), {state: 'ready', checkedAt: new Date(time).toISOString(), coordinatorHandle: handle});
 });
 
 test('#309 a mid-cycle terminal loss clears health and defers delivery until recovery', async t => {
@@ -161,6 +247,34 @@ test('#309 a mid-cycle terminal loss clears health and defers delivery until rec
   assert.deepEqual(sends, [handle]);
 });
 
+test('native sender loss withdraws health when Orca rejected the send before issuing a request', async t => {
+  const f = await fixture(t);
+  const {eventId} = f.service.message(f.threadId, {operationKey: 'native-terminal-loss', text: '需要关注'}, user);
+  const sending = Promise.withResolvers();
+  const receipt = Promise.withResolvers();
+  const gateway = wakeGateway(f.store, f.file, {
+    senderProbeIntervalMs: 15_000,
+    transport: {
+      async senderTerminalHandle() { return 'term_original'; },
+      async locate() { return {state: 'idle', workspaceIdentity}; },
+      async send() { sending.resolve(); return receipt.promise; },
+    },
+  });
+  const poll = gateway.poll();
+  try {
+    await sending.promise;
+    assert.equal(gateway.health().coordinatorHandle, 'term_original');
+  } finally {
+    receipt.reject(Object.assign(new Error('Orca sender disconnected'), {nativeCode: 'no_active_sender_terminal'}));
+    await poll;
+  }
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  assert.equal(gateway.health().coordinatorHandle, undefined);
+  const wake = gateway.get(f.threadId, 'event-' + eventId);
+  assert.equal(wake.status, 'deferred');
+  assert.equal(wake.requestId, undefined);
+});
+
 for (const state of ['busy', 'unavailable']) {
   test(`#309 slow ${state} lookup rechecks a disconnected sender before publishing health`, async t => {
     const f = await fixture(t);
@@ -169,26 +283,402 @@ for (const state of ['busy', 'unavailable']) {
     const located = Promise.withResolvers();
     let handle = 'term_original';
     let time = Date.UTC(2026, 11, 6);
+    let probes = 0;
     const gateway = wakeGateway(f.store, f.file, {
-      now: () => time,
+      now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000,
       transport: {
-        async senderTerminalHandle() { return handle; },
+        async senderTerminalHandle() { probes++; return handle; },
         async locate() { locating.resolve(); return located.promise; },
         async send() { assert.fail('target is not idle'); },
       },
     });
+    const httpHealth = await senderHealthReader(t, f, gateway);
     const poll = gateway.poll();
-    await locating.promise;
-    const before = gateway.health();
-    assert.equal(before.coordinatorHandle, handle);
-    handle = null;
-    time += 30_000;
-    located.resolve({state, workspaceIdentity});
-    await poll;
+    try {
+      await locating.promise;
+      const before = {state: 'ready', checkedAt: new Date(time).toISOString(), coordinatorHandle: handle};
+      assert.deepEqual(gateway.health(), before);
+      assert.deepEqual(await httpHealth(), before);
+      handle = null;
+      time += 9_000;
+      assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+      assert.deepEqual(await httpHealth(), {state: 'sender-unavailable'});
+    } finally {
+      located.resolve({state, workspaceIdentity});
+      await poll;
+    }
+    assert.equal(probes, 2);
     assert.deepEqual(gateway.health(), {state: 'sender-unavailable', checkedAt: new Date(time).toISOString()});
-    assert.notEqual(before.checkedAt, gateway.health().checkedAt);
   });
 }
+
+test('idle polls throttle verified senders and expire cached health by age', async t => {
+  const f = await fixture(t);
+  let time = 0;
+  let handle = 'term_original';
+  let probes = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000,
+    transport: {async senderTerminalHandle() { probes++; return handle; }},
+  });
+  await gateway.poll();
+  const ready = gateway.health();
+  for (time of [3_500, 7_000, 10_500, 14_999]) {
+    await gateway.poll();
+    assert.deepEqual(gateway.health(), ready);
+  }
+  assert.equal(probes, 1);
+  time = 15_000;
+  handle = null;
+  await gateway.poll();
+  assert.equal(probes, 2);
+  assert.equal(gateway.health().state, 'sender-unavailable');
+  time++;
+  handle = 'term_replacement';
+  await gateway.poll();
+  assert.equal(probes, 3);
+  assert.equal(gateway.health().coordinatorHandle, handle);
+  time += 19_999;
+  assert.equal(gateway.health().coordinatorHandle, handle);
+  time++;
+  assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+  time--;
+  assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
+  await gateway.poll();
+  assert.equal(gateway.health().coordinatorHandle, handle);
+});
+
+test('newly collected wakes and non-ready target states bypass idle probe throttling', async t => {
+  const f = await fixture(t);
+  let time = 0;
+  let collect;
+  let state;
+  const probes = [];
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000,
+    collectWakeReports() { collect?.(); },
+    transport: {
+      async senderTerminalHandle() { probes.push(time); return 'term_original'; },
+      async locate() {
+        assert.equal(probes.at(-1), time, 'verify the sender before locating the target');
+        return {state, workspaceIdentity};
+      },
+      async send() { assert.fail('target is not idle'); },
+    },
+    onError(error) { throw error; },
+  });
+  await gateway.poll();
+  for (state of ['busy', 'unavailable']) {
+    time++;
+    let message;
+    collect = () => { message = f.service.message(f.threadId, {operationKey: state, text: '需要关注'}, user); };
+    await gateway.poll();
+    assert.deepEqual(probes.slice(-2), [time, time]);
+    assert.equal(gateway.health().state, 'session-' + state);
+    settleWakeItems(f.store, f.threadId, ['user-message:' + message.sequence]);
+    assert.deepEqual(f.store.pendingWakeOutbox(), []);
+    collect = undefined;
+    time++;
+    await gateway.poll();
+    assert.equal(probes.at(-1), time);
+    assert.equal(gateway.health().state, 'ready');
+  }
+  assert.deepEqual(probes, [0, 1, 1, 2, 3, 3, 4]);
+});
+
+test('sender health timings validate interval and TTL boundaries', () => {
+  assert.doesNotThrow(() => wakeGateway({}, undefined, {
+    senderProbeIntervalMs: 0, senderHealthTtlMs: 1, blockedLookupTtlMs: 1,
+  }));
+  assert.doesNotThrow(() => wakeGateway({}, undefined, {senderProbeIntervalMs: 15_000.5}));
+  assert.doesNotThrow(() => wakeGateway({}, undefined, {senderProbeIntervalMs: 15_000, senderHealthTtlMs: 15_001}));
+  for (const ttl of [14_999, 15_000]) {
+    assert.throws(() => wakeGateway({}, undefined, {
+      senderProbeIntervalMs: 15_000, senderHealthTtlMs: ttl,
+    }), RangeError);
+  }
+  for (const [option, invalid] of Object.entries({
+    senderProbeIntervalMs: [-1, Infinity, NaN, '15000'],
+    senderHealthTtlMs: [0, -1, Infinity, 1.5],
+    blockedLookupTtlMs: [0, -1, Infinity, 1.5],
+  })) {
+    for (const value of invalid) {
+      assert.throws(() => wakeGateway({}, undefined, {[option]: value}), new RegExp(option));
+    }
+  }
+});
+
+function reportAssignment(store, threadId, operationId, {status = 'assigned', review = false, kind = 'test'} = {}) {
+  const {issue, repository, sessionId: mainSessionId} = store.communicationThread(threadId);
+  const target = {id: 'worktree-' + operationId};
+  const sessionId = randomUUID();
+  const assignee = {sessionId, runId: 'run-' + operationId, taskId: 'task-' + operationId,
+    dispatchId: 'dispatch-' + operationId, worktreeId: target.id, sender: {handle: 'orca_session_id:' + sessionId}};
+  const scope = {kind: review ? 'review' : kind, baseSha: 'a'.repeat(40), ...(review && {review: {mode: 'scoped'}})};
+  const record = {threadId, operationId, repository, issue, status, owner: {mainSessionId}, target, assignee, scope};
+  store.putIssueDelegation(record);
+  return record;
+}
+
+test('automatic report collection skips ended candidates but archives late test and review mail', async t => {
+  const f = await fixture(t);
+  const {store} = f;
+  const removedRepo = 'example/removed';
+  store.put({profile: {repository: removedRepo}, state: 'active'});
+  const inboxes = [];
+  const mail = new Map();
+  let clock = 0;
+  const service = communicationService(store, {monotonicNow: () => clock, async run(_program, args) {
+    assert.deepEqual(args.slice(0, 3), ['orchestration', 'inbox', '--terminal']);
+    inboxes.push(args[3]);
+    const message = mail.get(args[3]);
+    return JSON.stringify({ok: true, result: {messages: message ? [message] : []}});
+  }});
+  function assign(threadId, name, {review, kind} = {}) {
+    const {assignee, scope} = reportAssignment(store, threadId, name, {review, kind});
+    const {sessionId, runId, taskId, dispatchId, sender} = assignee;
+    const mailbox = 'run:' + runId;
+    mail.set(mailbox, {id: 'mail-' + name, sequence: mail.size + 1, run_id: runId, to_handle: mailbox,
+      from_handle: sender.handle, type: 'worker_done', payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+      subject: review ? REVIEW_REPORT_SUBJECT : '完成核对', body: review ? JSON.stringify({
+        delegationId: name, sessionId, sha: scope.baseSha, findings: [],
+        checks: [{criterion: 'AC1', result: '通过', evidence: '报告'}],
+      }) : kind === 'candidate' ? '已完成核对\nXIESHU_CANDIDATE ' + threadId + ' ' + 'b'.repeat(40) : '已完成核对'});
+  }
+  assign(f.threadId, 'worker');
+  assign(f.threadId, 'review', {review: true});
+  appendNotice(f, 'worker.reported', {report: {delegationId: 'worker', state: 'stuck'}});
+  const currentRun = 'current-intake';
+  const cases = [
+    {name: 'merged-thread', merged: true},
+    {name: 'terminal', drive: {terminal: 'cancelled'}},
+    ...['merged', 'cancelled', 'closed'].map(phase => ({name: phase, drive: {delivery: {phase}}})),
+    {name: 'legacy-delivery', drive: {terminal: 'closed'}, reservation: {}, noContinuation: true},
+    {name: 'legacy-no-run', drive: {terminal: 'closed'}, reservation: {}, noContinuation: true, noRun: true},
+    {name: 'older-continuation', drive: {intakeRunId: 'old-intake', terminal: 'closed'}, active: true, candidate: true},
+    {name: 'older-reservation', drive: {terminal: 'closed'}, reservation: {}, reservationRun: 'different', active: true, candidate: true},
+    {name: 'coordination', drive: {terminal: 'closed'}, reservation: {coordinationOnly: true}, active: true, candidate: true},
+    {name: 'investigation', drive: {terminal: 'closed'}, noContinuation: true, active: true},
+    {name: 'missing-intake', drive: {terminal: 'closed'}, noReservation: true, active: true, candidate: true},
+    {name: 'removed', repo: removedRepo},
+  ];
+  const threads = [];
+  for (const [index, {name, repo = repository, drive, merged, reservation = {}, noContinuation, noRun,
+    reservationRun = currentRun, noReservation, active, candidate}] of cases.entries()) {
+    const session = randomUUID();
+    const {threadId} = service.bind({repository: repo, issue: 20 + index, session});
+    threads.push({threadId, session});
+    const thread = store.communicationThread(threadId);
+    store.putCommunicationThread({...thread, ...(!noContinuation && {continuation: {intakeRunId: currentRun}}),
+      ...(merged && {mergedDelivery: {pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)}})});
+    if (drive) store.putThreadDriveSnapshot(threadId, {intakeRunId: currentRun, ...drive});
+    if (name !== 'investigation' && !noReservation) {
+      const id = threadId + '-intake';
+      store.putOperation(repo, {id, workflowId: id, type: 'issueTaskIntake', state: 'done',
+        ...(!noRun && {runId: reservationRun}), intakeRequest: reservation});
+    }
+    assign(threadId, name, {kind: !active || candidate ? 'candidate' : 'investigate'});
+  }
+  const merged = threads[0].threadId;
+  const cancelled = threads[1].threadId;
+  assign(merged, 'merged-review', {review: true});
+  assign(cancelled, 'cancelled-test');
+  assign(cancelled, 'late-investigation', {kind: 'investigate'});
+  const lateMail = mail.get('run:run-late-investigation');
+  mail.delete('run:run-late-investigation');
+  store.put({...store.get(removedRepo), state: 'removed'});
+
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes.sort(), [
+    'run:run-review', 'run:run-worker', 'run:run-merged-review', 'run:run-cancelled-test', 'run:run-late-investigation',
+    ...cases.filter(item => item.active).map(item => 'run:run-' + item.name),
+  ].sort());
+  assert.equal(store.communicationEvents(f.threadId).find(event => event.review)?.review.delegationId, 'review');
+  assert.equal(store.communicationEvents(f.threadId).find(event => event.report?.state === 'done')?.report.delegationId, 'worker');
+  assert.equal(store.issueDelegations(merged).find(item => item.operationId === 'merged-review').reviewReceipt.source.messageId,
+    'mail-merged-review');
+  const testReport = store.communicationEvents(cancelled).find(event => event.report?.delegationId === 'cancelled-test');
+  assert.equal(testReport.report.state, 'done');
+  assert.equal(store.wakeOutbox(cancelled, 'event-' + testReport.eventId).status, 'deferred');
+  inboxes.length = 0;
+  // The new report and the smaller outstanding set both reset the schedule.
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes.splice(0), ['run:run-late-investigation']);
+  for (clock of [3_500, 7_000, 14_999]) await service.collectWakeReports();
+  assert.deepEqual(inboxes, []);
+
+  clock = 15_000;
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes.splice(0), ['run:run-late-investigation']);
+  mail.set('run:run-late-investigation', lateMail);
+  clock = 74_999;
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes, []);
+  clock++;
+  await service.collectWakeReports();
+  assert.deepEqual(inboxes.splice(0), ['run:run-late-investigation']);
+  assert.equal(store.communicationEvents(cancelled).find(event => event.report?.delegationId === 'late-investigation').report.state, 'done');
+
+  const {threadId, session} = threads[0];
+  const result = await service.collectWorkerReports(threadId, {messageId: 'mail-merged-thread'}, {role: 'agent', session});
+  assert.equal(result.received, 1);
+  assert.deepEqual(inboxes.sort(), ['run:run-merged-review', 'run:run-merged-thread']);
+});
+
+test('ended report collection caps its backoff and resets when the assignments change', async t => {
+  const f = await fixture(t);
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId), mergedDelivery: true});
+  reportAssignment(f.store, f.threadId, 'old-test');
+  let clock = 0;
+  const reads = [];
+  const service = communicationService(f.store, {monotonicNow: () => clock, async run(_program, args) {
+    reads.push(args[3]);
+    return JSON.stringify({ok: true, result: {messages: []}});
+  }});
+  await service.collectWakeReports();
+  assert.deepEqual(reads.splice(0), ['run:run-old-test']);
+  for (const delay of [15_000, 60_000, 300_000, 1_800_000, 1_800_000]) {
+    clock += delay - 1;
+    await service.collectWakeReports();
+    assert.deepEqual(reads, []);
+    clock++;
+    await service.collectWakeReports();
+    assert.deepEqual(reads.splice(0), ['run:run-old-test']);
+  }
+  await service.collectWorkerReports(f.threadId, {}, agent);
+  assert.deepEqual(reads.splice(0), ['run:run-old-test']);
+  reportAssignment(f.store, f.threadId, 'new-investigation', {kind: 'investigate'});
+  await service.collectWakeReports();
+  assert.deepEqual(reads.sort(), ['run:run-new-investigation', 'run:run-old-test']);
+});
+
+for (const separateConnection of [false, true]) {
+  test(`ended report backoff resets after manual receipt (${separateConnection ? 'separate connection' : 'same service'})`, async t => {
+    const {store, file, threadId} = await fixture(t);
+    store.putCommunicationThread({...store.communicationThread(threadId),
+      mergedDelivery: {pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)}});
+    const {operationId, assignee} = reportAssignment(store, threadId, 'recovering-test');
+    const {runId, taskId, dispatchId, sender} = assignee;
+    const mailbox = 'run:' + runId;
+    let clock = 0;
+    let reads = 0;
+    const messages = [];
+    const options = {monotonicNow: () => clock, async run(_program, args) {
+      assert.equal(args[3], mailbox);
+      reads++;
+      return JSON.stringify({ok: true, result: {messages}});
+    }};
+    const auto = communicationService(store, options);
+    const otherStore = separateConnection ? openProjectStore(file) : store;
+    if (separateConnection) t.after(() => otherStore.close());
+    const manual = separateConnection ? communicationService(otherStore, options) : auto;
+    function send(id, outcome) {
+      messages.push({id, sequence: messages.length + 1, run_id: runId, to_handle: mailbox,
+        from_handle: sender.handle, type: 'worker_done', subject: '核对情况', body: '测试报告 ' + id,
+        payload: JSON.stringify({taskId, dispatchId, outcome})});
+    }
+    await auto.collectWakeReports();
+    for (const delay of [15_000, 60_000, 300_000]) {
+      clock += delay;
+      await auto.collectWakeReports();
+    }
+    assert.equal(reads, 4);
+    send('stuck-mail', 'failed');
+    clock += 3_500;
+    assert.equal((await manual.collectWorkerReports(threadId, {messageId: 'stuck-mail'}, agent)).received, 1);
+    assert.equal(store.issueDelegations(threadId)[0].status, 'assigned');
+    assert.equal(store.communicationEvents(threadId).at(-1).report.state, 'stuck');
+    send('done-mail', 'succeeded');
+    clock += 3_500;
+    await auto.collectWakeReports();
+    assert.equal(reads, 6);
+    const {report} = store.communicationEvents(threadId).at(-1);
+    assert.equal(report.delegationId, operationId);
+    assert.equal(report.state, 'done');
+  });
+}
+
+test('automatic report collection skips thread and delegation reads when no assignment needs mail', async t => {
+  const f = await fixture(t);
+  const {store, threadId} = f;
+  reportAssignment(store, threadId, 'withdrawn', {status: 'withdrawn'});
+  reportAssignment(store, threadId, 'completed-worker');
+  appendNotice(f, 'worker.reported', {report: {delegationId: 'completed-worker', state: 'done'}});
+  const completedReview = reportAssignment(store, threadId, 'completed-review', {review: true});
+  store.putIssueDelegation({...completedReview, reviewReceipt: {source: {messageId: 'received-review'}}});
+  const reads = ['projects', 'communicationThreads', 'communicationThread', 'issueDelegations']
+    .map(method => t.mock.method(store, method));
+  await f.service.collectWakeReports();
+  assert.deepEqual(reads.map(read => read.mock.callCount()), [0, 0, 0, 0]);
+});
+
+test('sender health stays ready across twelve progressing inbox reads', async t => {
+  const f = await fixture(t);
+  let clock = 0;
+  let gateway;
+  const handles = [];
+  let probes = 0;
+  const service = communicationService(f.store, {async run() {
+    clock += 700;
+    handles.push(gateway.health().coordinatorHandle);
+    return JSON.stringify({ok: true, result: {messages: []}});
+  }});
+  gateway = wakeGateway(f.store, f.file, {now: () => clock, monotonicNow: () => clock,
+    senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, collectWakeReports: service.collectWakeReports,
+    transport: {async senderTerminalHandle() { probes++; return 'term_original'; }},
+    onError(error) { throw error; },
+  });
+  await gateway.poll();
+  clock = 2_800;
+  for (let issue = 20; issue < 32; issue++) {
+    const {threadId} = service.bind({repository, issue, session: randomUUID()});
+    reportAssignment(f.store, threadId, 'worker-' + issue);
+  }
+  await gateway.poll();
+  assert.equal(clock, 11_200);
+  assert.deepEqual(handles, Array(12).fill('term_original'));
+  assert.equal(probes, 1);
+  assert.equal(gateway.health().state, 'ready');
+  handles.length = 0;
+  clock = 20_000;
+  await gateway.poll();
+  assert.deepEqual(handles, [...Array(7).fill('term_original'), ...Array(5).fill(undefined)]);
+  assert.equal(probes, 2);
+  assert.equal(gateway.health().state, 'ready');
+});
+
+test('a wake added during receipt reconciliation is sent in that poll', async t => {
+  const f = await fixture(t);
+  const first = f.service.message(f.threadId, {operationKey: 'original-send', text: '先办理'}, user);
+  const calls = [];
+  let second;
+  const gateway = wakeGateway(f.store, f.file, {now: () => 0, senderProbeIntervalMs: 15_000,
+    transport: {
+      async senderTerminalHandle() { calls.push('probe'); return 'term_original'; },
+      async locate(_repo, _session, _identity, {history}) {
+        calls.push(history ? 'history' : 'locate');
+        return {state: 'idle', workspaceIdentity};
+      },
+      async receipt(_session, _mail, attempt) {
+        assert.equal(attempt.requestId, 'original-request');
+        second = f.service.message(f.threadId, {operationKey: 'concurrent-send', text: '随后办理'}, user);
+        return {messageId: 'msg_original'};
+      },
+      async send() {
+        calls.push('send');
+        if (!second) throw Object.assign(new Error('回执丢失'), {receipt: {requestId: 'original-request'}});
+        return {messageId: 'msg_concurrent'};
+      },
+    }, onError(error) { throw error; },
+  });
+  await gateway.poll();
+  assert.equal(gateway.get(f.threadId, 'event-' + first.eventId).status, 'uncertain');
+  calls.length = 0;
+  await gateway.poll();
+  assert.deepEqual(calls, ['history', 'probe', 'locate', 'probe', 'send']);
+  assert.equal(gateway.get(f.threadId, 'event-' + first.eventId).messageId, 'msg_original');
+  assert.equal(gateway.get(f.threadId, 'event-' + second.eventId).messageId, 'msg_concurrent');
+});
 
 test('a finalized workbench message wakes the bound idle session before intake and replays without a duplicate', async t => {
   const f = await fixture(t);
