@@ -434,6 +434,59 @@ test('submit and another process writing a delivery transition reset backoff by 
   assert.match(f.calls.sends[0].body, /child:old.*child:new.*observe/s);
 });
 
+test('wakes written during the scheduled sender probe are visited in the same poll', async t => {
+  const f = await fixture(t);
+  const start = f.now();
+  const probing = Promise.withResolvers();
+  const releaseProbe = Promise.withResolvers();
+  const probe = f.transport.senderTerminalHandle;
+  let pauseProbe = false;
+  f.transport.senderTerminalHandle = async () => {
+    if (pauseProbe) {
+      pauseProbe = false;
+      probing.resolve();
+      await releaseProbe.promise;
+    }
+    return probe();
+  };
+  const gateway = f.gateway();
+  const earlier = f.append('message.recorded', {message: {text: '旧待办'}}, user);
+  await gateway.poll();
+  f.advance(15_000);
+  await gateway.poll();
+  assert.equal(f.row(earlier).status, 'deferred');
+  assert.deepEqual(f.calls.locate, [false, false]);
+
+  f.advance(15_000);
+  pauseProbe = true;
+  const poll = gateway.poll();
+  let posted;
+  let newThread;
+  let newThreadMessage;
+  try {
+    await Promise.race([probing.promise, poll.then(() => assert.fail('expected a scheduled health probe'))]);
+    assert.equal(f.now() - start, 30_000);
+    assert.deepEqual(f.calls.locate, [false, false], 'the original retry waits until 45s');
+    const other = openProjectStore(f.file);
+    try {
+      const service = communicationService(other);
+      posted = service.message(f.threadId, {operationKey: 'during-probe', text: '新待办'}, user);
+      ({threadId: newThread} = await service.bind({repository, issue: 13, session: '33333333-3333-4333-8333-333333333333'}));
+      other.putCommunicationThread({...other.communicationThread(newThread),
+        finalization: {decisionId: 'new-thread', revision: 'b'.repeat(64)}});
+      newThreadMessage = service.message(newThread, {operationKey: 'new-thread', text: '另一线程待办'}, user);
+    } finally { other.close(); }
+    f.target.state = 'idle';
+  } finally {
+    releaseProbe.resolve();
+    await poll;
+  }
+  assert.equal(f.row('event-' + posted.eventId).status, 'delivered');
+  assert.equal(f.row(earlier).status, 'delivered');
+  assert.equal(f.store.wakeOutbox(newThread, 'event-' + newThreadMessage.eventId).status, 'delivered');
+  assert.equal(f.calls.sends.length, 2);
+});
+
 test('a wake from another connection resets the next receipt batch in the same poll', async t => {
   const f = await fixture(t);
   const start = f.now();

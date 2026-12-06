@@ -699,22 +699,24 @@ export function wakeGateway(store, filename, {
     }
     try { if (collectWakeReports) await lookup(collectWakeReports); } catch (error) { onError(error); }
     await migrate();
-    const pending = store.pendingWakeOutbox();
+    resetNewWakes();
+    let pending = store.pendingWakeOutbox();
+    const time = monotonicNow();
+    expireHealth(time);
+    const idle = !pending.some(row => row.status === 'deferred');
+    if (lastVerifiedAt === null || (idle && snapshot.state !== 'ready') ||
+        !senderProbeIntervalMs || senderProbeDue(time)) {
+      await ensureSender().catch(onError);
+      // A writer can add work while the terminal probe is pending.
+      resetNewWakes();
+      pending = store.pendingWakeOutbox();
+    }
     const threads = new Set(pending.map(row => row.threadId));
     for (const retries of [deferredRetries, receiptRetries]) {
       for (const threadId of retries.keys()) if (!threads.has(threadId)) retries.delete(threadId);
     }
-    resetNewWakes();
     for (const threadId of threads) {
       try { await visit(threadId, ensureSender); } catch (error) { onError(error); }
-    }
-    const time = monotonicNow();
-    expireHealth(time);
-    const idle = !pending.some(row => row.status === 'deferred');
-    // Recover an unavailable sender even while pending deliveries are in backoff.
-    if (lastVerifiedAt === null || (idle && snapshot.state !== 'ready') ||
-        !senderProbeIntervalMs || senderProbeDue(time)) {
-      await ensureSender();
     }
   }
   function get(threadId, operationKey) {
