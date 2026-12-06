@@ -7,8 +7,8 @@ import { observeSliceReport } from './orca.mjs';
 import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { readWorktreeWriter } from './writer-claims.mjs';
 
-export function sliceActivities({request, project, runId, plans, targets, claimBinding, pathFloor},
-  {readWorkspace = writerWorkspace, observeReport = observeSliceReport} = {}) {
+export function sliceActivities({request, project, runId, plans, targets, claimBinding, pathFloor, agentProfile},
+  {readWorkspace = writerWorkspace, observeReport = observeSliceReport, writer = startWorkspaceWriter} = {}) {
   function scopeFor(slice) {
     const allowed = plans.get(slice.id).allowedPaths;
     if (!pathFloor) return {allowedPaths: allowed};
@@ -64,13 +64,13 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
         '协枢任务 ' + owner.workflowId + '，切片 ' + owner.sliceId + '，启动标记 ' + owner.operationId,
         '只在此工作树提交，交付由协枢办理。最终回复末行写 XIESHU_CANDIDATE ' +
           owner.workflowId + '/' + owner.sliceId + ' <完整SHA>。'].join('\n');
-      const writer = await startWorkspaceWriter(target, owner, prompt);
-      if (writer.status !== 'confirmed') {
-        return {status: 'pending', reason: writer.reason ?? writer.status, writerEventId: writer.eventId};
+      const launch = await writer(target, owner, prompt, command, agentProfile);
+      if (launch.status !== 'confirmed') {
+        return {status: 'pending', reason: launch.reason ?? launch.status, writerEventId: launch.eventId};
       }
       return {status: 'confirmed', binding: {workspaceIdentity: slice.workspaceIdentity,
-        branch: target.tree.branch.slice('refs/heads/'.length), sessionId: writer.holder.sessionId,
-        writerEventId: writer.eventId, gitDirKey: writer.holder.gitDirKey}};
+        branch: target.tree.branch.slice('refs/heads/'.length), sessionId: launch.holder.sessionId,
+        writerEventId: launch.eventId, gitDirKey: launch.holder.gitDirKey}};
     },
 
     async readSliceCandidate(slice, binding, previousRejectedReportIds) {

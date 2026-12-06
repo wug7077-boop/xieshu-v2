@@ -20,6 +20,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「门禁诊断」→ `gate-diagnostics` → 固定的控制端命令 | 插件在 `webServer` 注册 `/xieshu/gate-diagnostics/`，规则目录、健康与冒烟路由由已加载的 provider 目录生成。HTTP 处理器只接受仓库全名、工作树 identity 和门禁 ID，交给控制器在子进程中运行 `gate-diagnose`。登记文件只读打开；冒烟只在临时夹具与替身传输中执行。[路由注册](../../packages/gate-diagnostics/src/index.mjs) · [HTTP 入口](../../packages/gate-diagnostics/src/http.mjs) · [控制器](../../packages/gate-diagnostics/src/controller.mjs) · [控制端入口](../../bin/project.mjs) |
 | 「流程插件」→ `flow-plugins` → 受限控制端命令 | 插件在 `webServer` 注册 `/xieshu/flow-plugins/`，通过 `@xieshu-v2/project-console` 调用 `bin/project.mjs flow-plugins` 读取内置声明式目录及控制端共享 SQLite 中的启停状态；启停及候选审查设置经本机回环与同源 JSON 校验后转到 4330 的写接口。页面以卡片呈现插件名称、适用阶段、生效方式（协枢内置钩子、控制端准入门禁或会话 Hook 注入 Agent）、说明、当前状态、最近变更时间与启停按钮；列表查询只读，不创建空登记文件。[路由注册](../../packages/flow-plugins/src/index.mjs) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [控制器](../../packages/flow-plugins/src/controller.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) |
 | 「工作树」→ `flow-plugins` → 只读控制端命令 | 同一 bundle 在 `/xieshu/flow-plugins/worktrees` 提供盘点页。`api/worktrees` 只接受同源 GET/HEAD 且不带查询参数，经 `@xieshu-v2/project-console` 调用 `bin/project.mjs worktree-inventory` 枚举 Orca 环境的工作树与目录工作区，返回命名开关状态、协枢树与其他树的计数，以及每棵树的显示名、归属、建树来源、父树、绑定、证据和命名状态；待补时附原因与已尝试次数。页面可按协枢树、来源待确认和命名待补筛选，展开明细核对原生身份、建树标记与原操作键。盘点失败时显示原因并保留上一份结果。页面只回读，补名由操作员用控制端 CLI 办理。[页面脚本](../../packages/flow-plugins/client/worktrees.js) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [盘点与补名](../../src/control/worktree-inventory.mjs) |
+| 「Agent 配置」→ `agent-profiles` → 4330 | `/xieshu/agents/` 只经同源代理查询服务、角色目录、模型和生效配置。保存或恢复继承使用带操作键的写命令。新版和旧候选审查入口共同更新仓级审查设置。 [路由注册](../../packages/agent-profiles/src/index.mjs) · [控制端用例](../../src/control/agent-profiles.mjs) |
 | 「任务对话」→ `communication` → 控制端沟通接口 | 插件在 `webServer` 注册 `/xieshu/communication/`，页面经同源代理读事件、发消息、提交答复和批准调查。代理只放行这几条读写，把浏览器的身份一律换成工作台的用户入口再转给独立的控制端接口，由控制端按当前管控模式核对；接口未启动时返回 503 与启动提示。宿主与接口各自运行，卸载插件只关闭路由和导航。[路由注册](../../packages/communication/src/index.mjs) · [HTTP 入口](../../packages/communication/src/http.mjs) · [控制端接口](../../src/control/communication-http.mjs) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`。各插件在装配时登记本页入口，卸载时释放；每次返回 HTML 时读取该宿主当前的入口。各页在自己的前缀下提供共享样式。
@@ -70,7 +71,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `issue-review` 按仓默认开启。插件卡可选 Claude（默认）、Codex 或 Antigravity。切换 Agent 会重置为 Orca 默认模型，并经只读 `api/review-models?repository=<仓库>&agent=<agent>` 和 `flow-plugins models issue-review --repository <仓库> --agent <agent>` 查询对应目录。控制端通过随 Orca 安装的运行时客户端读取 `agentSession.modelCatalog`，只回传模型 ID 和标签。Linux 安装默认从 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js` 加载客户端，其他安装位置可在控制端环境中用 `XIESHU_ORCA_RUNTIME_CLIENT` 指定绝对路径。Claude 目录暂不可用时卡片显示 Sonnet、Opus 和 Haiku 常用别名，默认模型和自定义 ID 始终可选。
 
-审查设置的工作台请求正文含 `id`、`repository` 及 `agent`、`model` 中至少一项，与 `enabled` 互斥。4330 与手动命令 `flow-plugins configure issue-review` 使用同一保存逻辑。单独切换 Agent 会清空旧模型，单独更新模型沿用当前 Agent。每笔新审查委托固定当时的 Agent 和模型。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
+旧 DSH 路由 `POST /xieshu/flow-plugins/api/plugins` 的审查设置字段只有 `agent` 和 `model`。正文含 `id`、`repository` 和至少一项设置，设置与 `enabled` 互斥。思维强度可在 4330 上直接通过 `POST /v1/flow-plugins/configure` 或 `POST /v1/agents/profiles` 配置，也可使用 `flow-plugins configure issue-review`、`agents configure review` 或独立 DSH「Agent 配置」页（`/xieshu/agents/`）。已有显式模型时可单独更新 `effort`，或指定空串清除强度。
+
+单独切换 Agent 会清空旧模型和强度，单独更新模型会沿用当前 Agent 并清空旧强度。每笔新审查委托固定当时的执行配置。插件卡可暂停、恢复派审，暂停期间待审 SHA 保持待发。
 
 交付 Workflow 锁定候选后，从共享登记只读核对该 SHA 的审查结论，并检查本地 Git HEAD。插件卡的暂停与恢复仍作用于该待审候选。已派审的结论可在交付会话面板关闭后收取。参见[发布前审查与候选读取](architecture.md#三层怎样协作)。
 
@@ -130,11 +133,23 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 受管普通工单的交付候选由原登记 Run 自动派发独立审查，并从原 Orca 派发邮箱核收结论。工单控制进程沿自己的 Orca 调用身份派工，控制端按原工单和 SHA 核对回执。真实交付页从子 Workflow 展示「等待独立审查」阶段。候选、派发及结论由控制端保存，审查正文仅在原主会话的委托回执可见。交付 Worker 独立于 DSH 宿主运行。 [审查设置和操作](../how-to/operator-communication.md#候选独立审查)
 
+### Agent 配置
+
+`@xieshu-v2/agent-profiles` 挂载 `/xieshu/agents/`，注入本机 `webServer` 并登记「Agent 配置」导航。默认随 `observe` 和 `experiment` 装配。用 `--profile agent-profiles` 装配独立页面，或用 `--agent-profiles` 与其他页面组合。宿主从 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 读取控制端地址及凭据路径。 [插件入口](../../packages/agent-profiles/src/index.mjs) · [独立 profile](../../profiles/dsh/agent-profiles.json)
+
+代理仅放行 `GET service`、`GET agents/catalog`、`GET agents/models`、`GET agents/profiles` 和同源 JSON `POST agents/profiles`。4330 只允许 `workbench` 或 `operator` 凭据读取与修改 Agent 配置。仓库范围要求仓已登记且凭据授权覆盖该仓，全局范围要求凭据授权覆盖所有已登记仓库。页面在控制端回执待核对时为同一改动保留操作键。同键异载荷返回 409。插件卸载撤下路由和导航，并取消在途代理连接。配置保存在控制端登记库，重新装配后读回。
+
+角色卡标明实际生效的来源、可选 Agent 和限制。选择 Agent 后读取 Orca 的模型目录，刷新可绕过短缓存。跟随默认时由执行端选模型，自定义模型可在目录不可用时保存。思维强度随模型联动，只有支持 Chat 档位的角色会提供该类选项。切换 Agent 或模型后清除之前的强度选择，恢复继承时删除所选范围的角色覆盖。
+
+验收可运行 `npm run workbench -- --profile agent-profiles --dump-config`、`npm run workbench -- --profile observer --agent-profiles --dump-config` 与 `node --test test/agent-profiles.test.mjs test/workbench-navigation.test.mjs`。用隔离宿主确认两个范围的角色卡和回读来源，核对只读角色可选项、模型刷新、自定义 ID、强度联动、保存、恢复继承及卸载后的路由。
+
 ### 观察者情报
 
 `@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用 `@xieshu-v2/workbench-shell/control-page` 页面壳，并通过 `@xieshu-v2/daemon-client` 使用本机认证代理；它不依赖 `@xieshu-v2/communication`。页面提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。
 
 控制端沿已绑定会话的唯一 Orca 位置核对仓库与工作树。原会话在同仓项目主树提交草稿时，沿该主树枚举类型。工单工作树须与 Issue 对应。类型列表取自 `orca agent installed --worktree <selector> --json`。本机的只读运行支持 Codex 和 Claude，页面列出 Orca 返回的全部类型并标注当前可用性。缺少工作树、列表为空或读取失败时，页面仍回读已保存配置与历史。恢复和拟交付准备由沟通控制端调用，观察结果只进入原主会话的私有收件和情报页回看。
+
+观察者启用状态按事项保存。没有事项覆盖时使用「Agent 配置」中的仓级或全局设置。事项配置接口允许选择 Agent、模型和支持的思维强度，核对认领后沿该次快照运行。
 
 验收运行 `npm run workbench -- --profile observer --dump-config` 与 `node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs`。隔离测试覆盖两种默认 profile 的入口、装卸、浏览和保存零触发、主树绑定、历史类型保留、两个调用点和无 Worker 工单。 [控制端操作和现场复测](../how-to/operator-communication.md#观察者核对)
 

@@ -16,12 +16,14 @@ import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../agents/issue-worktree.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
+import { nativeLaunchRefused } from '../agents/workspace-writer.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { runBoundTask } from './run-bound-task.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { issueControllerStarter } from './issue-controller.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation } from './issue-delegation.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
@@ -198,9 +200,18 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   // 钩子开关在建树计划里固定：之后的启停只影响新登记的工单。
   const enableGitHooks = request.acceptance !== 'read-only' &&
     await pluginEnabled('project-git-hooks', {repository: request.repository, containerId: 'single-pr-default'});
+  let agentProfile;
+  if (stateFile && existsSync(stateFile)) {
+    const store = openProjectStore(stateFile, {readOnly: true});
+    try {
+      const role = request.acceptance === 'read-only' ? 'acceptance' : 'delivery';
+      const {agent, model, effort} = resolveRoleAgentProfile(store, role, {repository: request.repository, strictEnv: true});
+      agentProfile = {agent, model, effort};
+    } finally { store.close(); }
+  }
   return planWorktree({...request, issueTitle: request.issueCard?.title ?? issueTitle,
     displayTitle: request.issueCard?.title ?? request.issueTitle ?? issueTitle,
-    enableDisplayName, enableGitHooks,
+    enableDisplayName, enableGitHooks, ...(agentProfile && {agentProfile}),
     ...(request.bindTaskConversation && {communicationControlRoot: fileURLToPath(new URL('../../', import.meta.url)),
       resolveConversation: () => taskConversation ?? plannedTaskConversation(request, stateFile)}),
     ...(request.acceptance !== 'read-only' && {allowedPaths: pathPolicy?.allowlist ?? project.allowedPaths})});
@@ -210,11 +221,19 @@ export async function withReadonlyLaunch(stateFile, bindingId, launchOrRecover) 
   const store = openProjectStore(stateFile);
   try {
     const state = store.beginReadonlyLaunch(bindingId);
+    let attempted = false;
     let receipt;
-    try { receipt = await launchOrRecover(state, operationKey => store.markReadonlyLaunchAttempt(bindingId, operationKey)); }
-    catch (error) {
+    try {
+      receipt = await launchOrRecover(state, operationKey => {
+        store.markReadonlyLaunchAttempt(bindingId, operationKey);
+        attempted = true;
+      });
+    } catch (error) {
+      const refused = attempted && !state.awaitingReceipt && !state.nativeOperationId &&
+        !error.operationId && nativeLaunchRefused(error);
       store.finishReadonlyLaunch(bindingId, {
         ...(error.operationId && {nativeOperationId: error.operationId}),
+        ...(refused && {awaitingReceipt: false}),
       });
       throw error;
     }

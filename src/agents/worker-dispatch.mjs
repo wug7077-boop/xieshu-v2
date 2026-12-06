@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { command, orca, orcaTerminalEnvironment, sessionIdFormat, terminalHandleFormat } from './native-orca.mjs';
+import { command, orca, orcaModelArgs, orcaTerminalEnvironment, sessionIdFormat, terminalHandleFormat } from './native-orca.mjs';
 
 export { terminalHandleFormat };
 export const coordinatorHandleFormat = /^(?:term_[A-Za-z0-9_-]+|orca_session_id:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i;
@@ -92,6 +92,7 @@ export async function recoverOrcaRun(coordinator, objective, cwd, run = command)
 /** Start exactly one Orca worker using the frozen brief from the intent. */
 export async function startOrcaWorker(intent, run = command) {
   validateIntent(intent);
+  const modelArgs = orcaModelArgs(intent);
   assert(!terminalHandleFormat.test(intent.coordinator ?? '') || intent.runId, 'Orca 终端派工必须指定原 Run ID');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-worker-'));
   const specFile = path.join(directory, 'brief.txt');
@@ -101,7 +102,7 @@ export async function startOrcaWorker(intent, run = command) {
     if (intent.runId) args.push('--run', intent.runId);
     if (intent.coordinator) args.push('--from', intent.coordinator);
     args.push('--worktree', `identity:${intent.target.identity}`, '--agent', intent.agent, '--full');
-    if (intent.model) args.push('--model', intent.model);
+    args.push(...modelArgs);
     const {result} = await orca(coordinatorRunner(intent.coordinator, run), args, intent.target.path);
     const ids = nativeIds(result, result.receipt, result.mutation, {
       runId: result.run?.id,

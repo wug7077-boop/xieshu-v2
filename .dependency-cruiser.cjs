@@ -10,7 +10,7 @@ const npmRoot = '(?:^|(?:^|/)node_modules/)';
 const externalClients = `${npmRoot}(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))`;
 const dshPackages = `${npmRoot}(@deepseek-ai/|@cordisjs/|cordis(/|$))`;
 const browserClients = '^packages/[^/]+/client/';
-const workbenchPackages = '^packages/(ci-panorama|communication|document-governance|experiment-workbench|flow-plugins|gate-diagnostics|issue-observer|precommit-workbench|project-admin|workbench-shell)/';
+const workbenchPackages = '^packages/(agent-profiles|ci-panorama|communication|document-governance|experiment-workbench|flow-plugins|gate-diagnostics|issue-observer|precommit-workbench|project-admin|workbench-shell)/';
 // Additional page bundles inherit the boundary for their entire package, including server code.
 const discoveredPageBundles = fs.globSync('packages/*/client')
   .map(dir => `^packages/${escapeRegExp(path.basename(path.dirname(dir)))}/`);
@@ -164,7 +164,7 @@ module.exports = {
       from: { path: '^packages/ci-panorama/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/',
-        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer|daemon-client)/',
+        '^packages/(experiment-(records|runner|workbench)|project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer|agent-profiles|daemon-client)/',
         '^bin/(experiment|run-task|delivery)\\.mjs$',
       ] },
     },
@@ -172,7 +172,7 @@ module.exports = {
       name: 'project-tools-use-controller-command',
       severity: 'error',
       comment: '项目管理、文档治理、提交前检查、门禁诊断与流程插件管理使用受限的控制端命令，复用原项目登记和交付规则；任务对话页面只经 HTTP 代理接入独立的控制端沟通接口。',
-      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer)/' },
+      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|flow-plugins|communication|issue-observer|agent-profiles)/' },
       to: { reachable: true, path: [
         deliveryAdapters, deliveryCommands, externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },

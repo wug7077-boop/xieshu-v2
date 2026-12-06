@@ -22,7 +22,8 @@ const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const WORKBENCH_COMMAND_FIELDS = {
   'flow-plugins/state': ['id', 'enabled', 'repository', 'operationKey'],
-  'flow-plugins/configure': ['id', 'repository', 'agent', 'model', 'operationKey'],
+  'flow-plugins/configure': ['id', 'repository', 'agent', 'model', 'effort', 'operationKey'],
+  'agents/profiles': ['scope', 'repository', 'role', 'agent', 'model', 'effort', 'reset', 'operationKey'],
   'projects/pause': ['repository', 'operationKey'],
   'projects/path-allowlist': ['repository', 'enabled', 'paths', 'operationKey'],
 };
@@ -127,7 +128,8 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
         // Resolve the credential and project membership on the same SQLite snapshot as this page.
         const current = authenticate(req.headers, service.grant);
         authorizeScope(current);
-        return (repo, id) => {
+        return (repo, id, kind) => {
+          if (kind === 'agent-profile' && !['workbench', 'operator'].includes(current.role)) return false;
           if (repo === 'global') return !repository && !threadId && permitsGlobalPlugins(current, service);
           return permits(current, repo, id) && service.isRegistered(repo) &&
             (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));
@@ -167,7 +169,9 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 }
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
-export function createCommunicationServer(service, { delegations, continuation, wakeGateway, workbenchCommands, pollIntervalMs = 500, heartbeatIntervalMs = 15_000 } = {}) {
+export function createCommunicationServer(service, {
+  delegations, continuation, wakeGateway, workbenchCommands, agentProfiles, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+} = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -209,6 +213,21 @@ export function createCommunicationServer(service, { delegations, continuation, 
       }
       if (grant.role === 'controller' && !(resource === 'threads' && threadId && parts.length === 4 &&
           ['wakes','delivery-observations'].includes(sub))) denied();
+      if (resource === 'agents' && parts.length === 3 && ['catalog', 'models', 'profiles'].includes(threadId) &&
+          !(threadId === 'profiles' && method === 'POST')) {
+        if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
+        if (!read) throw methodNotAllowed(threadId === 'profiles' ? 'GET, HEAD, POST' : 'GET, HEAD');
+        onlyQuery(query, threadId === 'models' ? ['repository', 'agent', 'role', 'refresh'] : ['repository']);
+        if (query.refresh !== undefined && query.refresh !== '1') {
+          throw communicationError(400, 'invalid-query', '刷新模型目录需要 refresh=1');
+        }
+        const repository = query.repository === undefined ? undefined : communicationRepository(query.repository);
+        if (repository === undefined ? !permitsGlobalPlugins(grant, service)
+          : !permits(grant, repository) || !service.isRegistered(repository)) denied();
+        const handler = agentProfiles?.[threadId];
+        if (!handler) throw communicationError(503, 'command-unavailable', 'Agent 配置查询未装配');
+        return send(200, await handler({ repository, agent: query.agent, role: query.role, refresh: query.refresh === '1' }));
+      }
       const controlCommand = resource + '/' + threadId;
       if (parts.length === 3 && Object.hasOwn(WORKBENCH_COMMAND_FIELDS, controlCommand)) {
         if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
@@ -217,17 +236,19 @@ export function createCommunicationServer(service, { delegations, continuation, 
         const allowlist = controlCommand === 'projects/path-allowlist';
         const body = onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
           WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
-        if (body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
-        const globalPlugin = controlCommand === 'flow-plugins/state' && body.repository === undefined;
-        if (!globalPlugin) body.repository = communicationRepository(body.repository);
+        const profile = controlCommand === 'agents/profiles';
+        if (profile || body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
+        const global = (profile || controlCommand === 'flow-plugins/state') && body.repository === undefined;
+        if (!global) body.repository = communicationRepository(body.repository);
         if (controlCommand === 'flow-plugins/state' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {
           throw communicationError(400, 'invalid-body', '插件启停需要插件 ID 和布尔值 enabled');
         }
         if (controlCommand === 'flow-plugins/configure' && (body.id !== 'issue-review' ||
-            (body.agent === undefined && body.model === undefined) ||
+            (body.agent === undefined && body.model === undefined && body.effort === undefined) ||
             (body.agent !== undefined && typeof body.agent !== 'string') ||
-            (body.model !== undefined && typeof body.model !== 'string'))) {
-          throw communicationError(400, 'invalid-body', '候选独立审查配置需要审查 Agent 或模型文本');
+            (body.model !== undefined && typeof body.model !== 'string') ||
+            (body.effort !== undefined && typeof body.effort !== 'string'))) {
+          throw communicationError(400, 'invalid-body', '候选独立审查配置需要审查 Agent、模型或思维强度文本');
         }
         if (allowlist && (typeof body.enabled !== 'boolean' || typeof body.paths !== 'string')) {
           throw communicationError(400, 'invalid-body', '路径白名单需要布尔值 enabled 和路径文本');
@@ -235,7 +256,7 @@ export function createCommunicationServer(service, { delegations, continuation, 
         function authorize() {
           const current = authenticate(req.headers, service.grant);
           if (current.id !== grant.id || current.role !== grant.role) denied();
-          if (globalPlugin) {
+          if (global) {
             if (!permitsGlobalPlugins(current, service)) denied();
           } else if (!permits(current, body.repository) || !service.isRegistered(body.repository)) denied();
         }
