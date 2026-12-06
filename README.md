@@ -67,7 +67,7 @@ Orca 1.4.290 起，后台派工和派审默认使用 4330 的专属 Orca 发件�
 
 从阶段 5.3 起，已接入项目的新普通单 PR 工单默认启动 `deliveryCoreV2`。首次开工可用 `XIESHU_DELIVERY_ENGINE=v1 xieshu task 17` 立即回退到 `issueTaskIntake` → `autoSinglePr`，前台入口也接受同一变量。已有本地预留或 Temporal 登记的工单始终沿原版本续办。未接入项目仍可用试点清单以前台方式启动 v1，显式指定 `v2` 需要已接入项目和本地登记库。[默认引擎与回退](docs/reference/architecture.md#53-受管工单默认交付引擎)
 
-v2 开工回执的 `registration` 是查询和批准用的 Workflow ID，形如 `<任务 ID>-intake`。批准文件仍由 `xieshu approval-path` 给出。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
+v2 开工回执的 `registration` 是 `npm run delivery -- get` 和 `npm run delivery -- approve` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](docs/reference/architecture.md#52-版本隔离与原-run-裁决)
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](#工作树盘点与补名)。
 
@@ -161,7 +161,7 @@ npm run delivery -- reconcile-publication <任务ID> <修复候选完整SHA>
 
 `pending` 表示证据仍不完整，原 Run 继续等待，可以再次核对。只有原 PR 和远端分支都能确认修复 SHA，且候选仍符合项目约束时，才返回 `confirmed`，继续检查 CI 并等待对这个新 SHA 的批准。若核对发现 PR 已关闭、分支消失、第三个 SHA 或绑定冲突，流程以 `reconciliation-required` 转人工处置。若目标分支已经前进，确认前会重新核对当前基线和允许的变更范围。本地缺少基线对象时可按完整 SHA 读取对象，工作树及分支引用保持原位。可从核对结果和对应的 Activity 事件查看观测值。
 
-`npm run delivery -- get <任务 ID>` 读取状态。受管工单可从目标仓运行 `xieshu approval-path <工单号>`，回读原登记在控制端使用的批准文件绝对路径。独立交付使用 `$XIESHU_STATE_DIR/<任务 ID>/approval.json`。收到对仓库、PR、完整 SHA 的明确决定后，在对应文件保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <任务 ID> '<决定 JSON>'` 提交 repository、pr、sha、decisionId。这两个交付命令使用开工回执中同一 `TEMPORAL_ADDRESS`。
+`npm run delivery -- get <Workflow ID>` 读取状态。受管工单可从目标仓运行 `xieshu approval-path <工单号>`，回读原登记在控制端使用的批准文件绝对路径。独立交付使用 `$XIESHU_STATE_DIR/<任务 ID>/approval.json`。收到对仓库、PR、完整 SHA 的明确决定后，在对应文件保存 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`。随后用 `npm run delivery -- approve <Workflow ID> '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`。两个命令使用开工回执中同一 `TEMPORAL_ADDRESS`。对 `deliveryCoreV2`，两条命令的 `<Workflow ID>` 都填 `<任务 ID>-intake`，`approval.json` 的 `workflowId` 填 `<任务 ID>`。
 
 旧 Run 的批准后最终 CI 复核若读到同一 PR、同一 SHA 的检查仍是 `pending`，原 Run 保持 `rechecking-for-merge`。用 `get` 查看 `approvedCheck` 中的决定 ID、绑定的 PR 和 SHA、读到的 head 与检查链接。Worker 重启后沿用已接受的决定；CI 转绿后重新执行写入前检查。CI 明确失败或 head 改变，原批准停止在 `reconciliation-required`。新候选须重新核对并取得对应批准。
 

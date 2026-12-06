@@ -1,6 +1,6 @@
 import {
   ActivityCancellationType, ApplicationFailure, CancellationScope, allHandlersFinished, condition,
-  currentUpdateInfo, defineQuery, defineSignal, defineUpdate, isCancellation, proxyActivities, setHandler, sleep, workflowInfo,
+  currentUpdateInfo, defineQuery, defineSignal, defineUpdate, isCancellation, patched, proxyActivities, setHandler, sleep, workflowInfo,
 } from '@temporalio/workflow';
 import {
   claimContinuation, continuationReplay, deliveryWorkItemId, evaluateGateAdmission, evaluateSeparatedGateStage, finishContinuation,
@@ -72,6 +72,12 @@ const stagePhase: Record<string, string> = {'pre-publish': 'publishing', candida
   feedback: 'sending-feedback'};
 const sameCandidate = (left?: Candidate, right?: Candidate) => sameGateTarget(left, right) && left?.reportId === right?.reportId;
 
+function confirmedMergeSha(outcome?: Outcome) {
+  const sha = (outcome?.receipt as {mergeSha?: string} | undefined)?.mergeSha;
+  const canonical = typeof sha === 'string' ? sha.toLowerCase() : '';
+  return outcome?.verdict === 'pass' && SHA.test(canonical) ? canonical : undefined;
+}
+
 export async function deliveryCoreV2(input: Input) {
   const {workflowId, runId} = workflowInfo();
   const manifest = input.gateManifest;
@@ -132,8 +138,16 @@ export async function deliveryCoreV2(input: Input) {
   }
 
   function observeTarget(target: Candidate) {
-    if (!validGateTarget(target) || target.repository !== input.repository || !SHA.test(target.sha) || !SHA.test(target.baseSha) ||
-        target.branch !== (task?.input.branch ?? input.target?.branch) || sameCandidate(target, desired)) return;
+    if (!validGateTarget(target) || target.repository.toLowerCase() !== input.repository.toLowerCase() ||
+        target.branch !== (task?.input.branch ?? input.target?.branch)) return;
+    const canonical = {...target, repository: input.repository, sha: target.sha.toLowerCase(), baseSha: target.baseSha.toLowerCase()};
+    if (!SHA.test(canonical.sha) || !SHA.test(canonical.baseSha)) return;
+    if (!sameGateTarget(target, canonical)) {
+      if (!patched('delivery-core-v2-published-report-v1')) return;
+      target = canonical;
+    }
+    if (sameCandidate(target, desired) || (sameGateTarget(target, published) && sameGateTarget(target, desired) &&
+        patched('delivery-core-v2-published-report-v1'))) return;
     desired = target;
     revision++;
     cancelRead();
@@ -248,11 +262,15 @@ export async function deliveryCoreV2(input: Input) {
 
   async function monitorTarget(bound: Task, scope: CancellationScope) {
     await scope.run(async () => {
+      let lastSampled: Candidate | undefined;
       for (;;) {
         try {
-          const sampled = await watches.watchDeliveryTarget(bound, desired);
-          if (sampled) observeTarget({...sampled, pr: published?.pr ?? null});
-          else await sleep('5 seconds');
+          const sampled = await watches.watchDeliveryTarget(bound, lastSampled);
+          if (sampled) {
+            // Advance the watch cursor even when the report leaves the pinned candidate intact.
+            lastSampled = sampled;
+            observeTarget({...sampled, pr: published?.pr ?? null});
+          } else await sleep('5 seconds');
         } catch {
           if (scope.consideredCancelled) return;
           await sleep('5 seconds');
@@ -292,8 +310,10 @@ export async function deliveryCoreV2(input: Input) {
     }
     if (outcome.verdict !== 'reconcile-required') return outcome;
     // Hold the original target/key across drift and across uncertain read receipts.
+    let delayMs = 5_000;
     do {
       await gateChanged(context, outcome);
+      const checked = rechecks;
       try {
         outcome = await reads.reconcileGateByOriginalKey(context, operationKey);
       } catch (error) {
@@ -303,7 +323,10 @@ export async function deliveryCoreV2(input: Input) {
       if (outcome.retryableRead) return outcome;
       if (outcome.verdict === 'read-unavailable' || outcome.verdict === 'reconcile-required') {
         await gateChanged(context, outcome);
-        await sleep('5 seconds');
+        if (patched('delivery-core-v2-reconcile-backoff-v1')) {
+          if (rechecks === checked) await condition(() => rechecks !== checked, delayMs);
+          delayMs = Math.min(delayMs * 2, 60_000);
+        } else await sleep('5 seconds');
       } else return outcome;
     } while (true);
   }
@@ -331,6 +354,8 @@ export async function deliveryCoreV2(input: Input) {
       previousPublication: published, ...extras};
     const gates = manifest.entries.filter(gate => gate.timing === stage);
     const effects = new Map<string, Outcome>();
+    const retainedEffects = () => effects.size > 0 && patched('delivery-core-v2-confirmed-effects-v1')
+      ? {staleEffects: effects} : undefined;
     let watched: {id: string; outcome: Outcome; recheck: number} | undefined;
     while (revision === version) {
       const checked = rechecks;
@@ -365,14 +390,16 @@ export async function deliveryCoreV2(input: Input) {
         if (!outcome) { retry = true; break; }
         outcomes[gate.id] = outcome;
         if (gate.kind === 'side-effect' && outcome.verdict === 'pass') effects.set(gate.id, outcome);
-        if (revision !== version) return {staleEffects: effects};
+        const merged = stage === 'pre-merge' && gate.id === 'merge-candidate' && gate.kind === 'side-effect' &&
+          confirmedMergeSha(outcome) && patched('delivery-core-v2-confirmed-effects-v1');
+        if (revision !== version && !merged) return {staleEffects: effects};
         if (outcome.verdict !== 'pass') {
           if (!await gateChanged(context, outcome, observed ? stillCurrent : undefined)) {
             retry = true;
             break;
           }
-          if (outcome.verdict === 'reject-to-author') return {outcome, outcomes};
-          if (version !== revision) return;
+          if (outcome.verdict === 'reject-to-author') return {outcome, outcomes, ...retainedEffects()};
+          if (version !== revision) return retainedEffects();
           if (gate.kind === 'readonly' && (outcome.verdict === 'wait' || outcome.verdict === 'read-unavailable')) {
             const next = await readGate(context, outcome);
             if (revision === version && checked === rechecks && next && next.verdict !== 'pass') {
@@ -387,15 +414,22 @@ export async function deliveryCoreV2(input: Input) {
           break;
         }
         if (state.stage === stage && state.gateId === gate.id && state.verdict !== 'pass') await gateChanged(context, outcome);
+        // A confirmed merge is terminal even if reads expired or the base advanced during readback.
+        if (merged) return revision === version ? {outcome, outcomes} : {staleEffects: effects};
         if (gate.kind === 'readonly') passedReads.push(outcome);
         if (task && gate.id === 'publication-readback' && !state.publicationConfirmed) {
           await transition('candidate.published', {phase: 'checking-ci', publicationConfirmed: true, verdict: 'wait', reason: undefined});
         }
       }
       if (retry) continue;
+      if (version !== revision) {
+        const stale = retainedEffects();
+        if (stale) return stale;
+      }
       const aggregate = evaluateSeparatedGateStage(manifest, outcomes, {...target, stage}, Date.now());
       if (aggregate.verdict === 'pass') return {outcome: {...aggregate, verdict: 'pass' as const}, outcomes};
     }
+    return retainedEffects();
   }
 
   const unsettled = () => continuation.items.some(item => item.claim && !item.result && !item.disposition);
@@ -496,17 +530,15 @@ export async function deliveryCoreV2(input: Input) {
       }
 
       await transition('delivery.awaiting-approval', {phase: 'awaiting-approval', verdict: 'wait'},
-        itemFor('approval', 'decision', version, 'awaiting-approval', '请核对固定候选并等待人工合并批准'));
+        patched('delivery-core-v2-human-approval-v1') ? null :
+          itemFor('approval', 'decision', version, 'awaiting-approval', '请核对固定候选并等待人工合并批准'));
       await condition(() => accepted?.revision === version || revision !== version);
       if (revision !== version) continue;
       const merge = await evaluateStage('pre-merge', candidate, version, version,
         {approval: accepted!.decision, verification: checks?.outcomes?.['candidate-verification']?.receipt,
           review: publish?.outcomes?.['review-dispatch']?.receipt});
-      const receipt = (merge?.outcomes?.['merge-candidate'] ?? merge?.staleEffects?.get('merge-candidate'))?.receipt as
-        {mergeSha?: string} | undefined;
-      if (receipt?.mergeSha && SHA.test(receipt.mergeSha)) {
-        return await close('merged', {target: candidate, mergeSha: receipt.mergeSha});
-      }
+      const mergeSha = confirmedMergeSha(merge?.outcomes?.['merge-candidate'] ?? merge?.staleEffects?.get('merge-candidate'));
+      if (mergeSha) return await close('merged', {target: candidate, mergeSha});
       if (version === revision && merge?.outcome?.verdict === 'reject-to-author') {
         await evaluateStage('feedback', candidate, version, version, {feedback: merge.outcome});
       }

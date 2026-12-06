@@ -50,3 +50,41 @@ test('verification rerun pre-read failure and uncertain write stay distinct in d
     });
   }
 });
+
+test('an uncertain merge persists bounded, redacted diagnostics for the original exec failure', async t => {
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  const {operationKey} = intentFor(store);
+  const beyondLimit = new Error('omitted by the cause depth limit');
+  const transport = new Error('socket closed', {cause: beyondLimit});
+  const request = Object.assign(new Error('gh api: request failed', {cause: transport}), {
+    code: 'ECONNRESET', status: 503,
+  });
+  const execError = Object.assign(new Error('gh api returned Bearer fake.bearer.token', {cause: request}), {
+    code: 1, exitCode: 1,
+    stderr: 'HTTP 503 from https://fixture-user:fixture-password@github.example\n' +
+      'Authorization: Basic fixture-basic-auth\n' +
+      'token ghp_FixturePersonalToken and github_pat_FixtureFineGrainedToken\n' + 'x'.repeat(800),
+  });
+  const error = Object.assign(new Error('GitHub merge receipt uncertain', {cause: execError}), {
+    name: 'MergeReceiptUncertain',
+    code: 'MERGE_RECEIPT_UNCERTAIN',
+  });
+  const provider = {...review, provider: review.id, dispatch() { throw error; }, reconcile: assert.fail};
+  assert.equal((await dispatchOnce(store, operationKey, provider, context)).verdict, 'reconcile-required');
+
+  const saved = store.gateIntent(operationKey).error;
+  assert.equal(saved.name, 'MergeReceiptUncertain');
+  assert.equal(saved.message, error.message);
+  assert.equal(saved.code, error.code);
+  assert.match(saved.cause.message, /^gh api returned Bearer /);
+  assert.equal(saved.cause.code, 1);
+  assert.equal(saved.cause.exitCode, 1);
+  assert.match(saved.cause.stderr, /^HTTP 503 from https:\/\/.*@github\.example/);
+  assert.equal(saved.cause.stderr.length, 512);
+  assert.equal(saved.cause.cause.code, 'ECONNRESET');
+  assert.equal(saved.cause.cause.status, 503);
+  assert.equal(saved.cause.cause.cause.message, 'socket closed');
+  assert.equal(saved.cause.cause.cause.cause, undefined);
+  assert.doesNotMatch(JSON.stringify(saved), /fixture-user|fixture-password|fixture-basic-auth|fake\.bearer\.token|ghp_Fixture|github_pat_Fixture/);
+});

@@ -45,8 +45,27 @@ function appliedReceipt(response) {
   return json === undefined ? null : JSON.parse(json);
 }
 
-function errorDetails(error) {
-  return {message: String(error?.message ?? error), ...(typeof error?.code === 'string' && {code: error.code})};
+function diagnosticText(value) {
+  return value
+    .replace(/([a-z][a-z\d+.-]*:\/\/)[^/\s?#]+@/gi, '$1[redacted]@')
+    .replace(/(\bauthorization["']?[ \t]*[:=])[^\r\n]*/gi, '$1 [redacted]')
+    .replace(/(\bBearer[ \t]+)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi, '$1[redacted]')
+    .replace(/(?:gh[pousr]_|github_pat_)[a-z0-9_]+/gi, '[redacted]')
+    .slice(0, 512);
+}
+
+function errorDetails(error, depth = 0) {
+  const details = {message: diagnosticText(String(error?.message ?? error))};
+  for (const field of ['name', 'stderr']) {
+    if (typeof error?.[field] === 'string') details[field] = diagnosticText(error[field]);
+  }
+  for (const field of ['code', 'status', 'exitCode']) {
+    const value = error?.[field];
+    if (typeof value === 'string') details[field] = diagnosticText(value);
+    else if (Number.isSafeInteger(value)) details[field] = value;
+  }
+  if (depth < 3 && error?.cause != null) details.cause = errorDetails(error.cause, depth + 1);
+  return details;
 }
 
 /** Claim the write once, then hand the original key to the adapter outside SQLite. */
