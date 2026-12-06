@@ -206,6 +206,25 @@ test('historical terminal delivery drives both automatic filters and idle delive
   assert.ok(reads.includes('run:candidate'));
 });
 
+for (const [phase, expected] of [['FAILED', 'failed'], ['TIMED_OUT', 'timed_out']]) {
+  test('V1 ended snapshot converges for Temporal ' + phase, async t => {
+    const f = await fixture(t);
+    const intakeRunId = f.bindIntake();
+    f.store.putThreadDriveSnapshot(f.threadId, {intakeRunId, delivery: {state: 'ended', phase}});
+    delegate(f, 'candidate', {kind: 'candidate'});
+    const key = f.append('message.recorded', {message: {text: '旧待办'}}, user);
+    const reads = [];
+    const service = communicationService(f.store, {async run(_program, args) {
+      reads.push(args[3]);
+      return JSON.stringify({ok: true, result: {messages: []}});
+    }});
+    await f.gateway({collectWakeReports: service.collectWakeReports}).poll();
+    assert.equal(service.drive(f.threadId, agent).driveState.phase, expected);
+    assert.deepEqual(reads, []);
+    assert.equal(f.row(key).status, 'settled');
+  });
+}
+
 for (const phase of ['failed', 'timed_out']) {
   test('verified drive terminal persists ' + phase + ' and keeps the intake binding', async t => {
     const f = await fixture(t);
@@ -288,6 +307,8 @@ test('native sender errors preserve receipt payloads and only explicit proof per
     ['ENOENT outside spawn', async () => { throw Object.assign(Error('ENOENT'), {code: 'ENOENT', syscall: 'open'}); }, 'uncertain'],
     ['request receipt', native({receipt: {requestId: 'req_original'}, effectsApplied: false}), 'uncertain'],
     ['nonempty unknown receipt', native({receipt: extra, requestSent: false}), 'uncertain'],
+    ['nested message receipt', native({requestSent: false, result: {receipt: {message: {id: 'msg_accepted'}}}}), 'delivered'],
+    ['nested opaque receipt', native({requestSent: false, result: {receipt: extra}}), 'uncertain'],
     ['accepted message', native({receipt: {messageId: 'msg_accepted'}}), 'delivered'],
     ['unstructured refusal text', async () => { throw Error('no_active_sender_terminal'); }, 'uncertain'],
   ]) {
@@ -406,7 +427,8 @@ test('submit and another process writing a delivery transition reset backoff by 
   assert.match(f.calls.sends[0].body, /child:old.*child:new.*observe/s);
 });
 
-test('activeRows detects a new split wake and resets deferred backoff in the same poll', async t => {
+for (const duringSend of [false, true]) test('activeRows resets split-wake backoff ' +
+    (duringSend ? 'after an unsent attempt' : 'before sending'), async t => {
   const f = await fixture(t);
   const intakeRunId = f.bindIntake();
   const service = f.service;
@@ -432,13 +454,70 @@ test('activeRows detects a new split wake and resets deferred backoff in the sam
   await gateway.poll();
   assert.equal(f.row(pending).status, 'deferred');
   assert.equal(f.calls.sends.length, 2);
-  service.confirmRead(f.threadId, sequences[0], agent);
+  let scannedSplit = false;
+  if (duringSend) {
+    const readInsertions = f.store.newWakeOutboxThreads.bind(f.store);
+    f.store.newWakeOutboxThreads = after => {
+      const insertions = readInsertions(after);
+      scannedSplit ||= insertions.some(row => row.threadId === f.threadId);
+      return insertions;
+    };
+    const send = f.transport.send;
+    f.transport.send = async () => {
+      f.transport.send = send;
+      service.confirmRead(f.threadId, sequences[0], agent);
+      throw Object.assign(Error('未发送'), {requestSent: false});
+    };
+    f.advance(15_000);
+  } else service.confirmRead(f.threadId, sequences[0], agent);
   f.target.state = 'idle';
   await gateway.poll();
   const split = f.row(covered.operationKey).coveredBy.find(key => !originalSources.includes(key));
   assert.match(split, /^[a-f0-9-]{36}$/);
+  if (duringSend) {
+    assert.equal(scannedSplit, true);
+    assert.equal(f.row(pending).status, 'deferred');
+    await gateway.poll();
+  }
   assert.equal(f.row(pending).status, 'delivered');
   assert.equal(f.calls.sends.length, 3);
+});
+
+test('merge consumes a delivered ordinary wake before its claim deadline', async t => {
+  const f = await fixture(t);
+  f.target.state = 'idle';
+  const key = f.append('message.recorded', {message: {text: '合并前待办'}}, user);
+  const gateway = f.gateway({claimTimeoutMs: 1_000});
+  await gateway.poll();
+  assert.equal(f.row(key).status, 'delivered');
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId), mergedDelivery: true});
+  f.advance(1_000);
+  await gateway.poll();
+  assert.equal(f.row(key).status, 'settled');
+  assert.deepEqual(f.store.communicationEvents(f.threadId).filter(event => event.type === 'claim-overdue'), []);
+  assert.throws(() => gateway.renudge(f.threadId, {operationKey: 'retry-merged', wakeKey: key}), /仅可补发/);
+});
+
+test('receipt lookup gets its own blocked health window after history lookup', async t => {
+  const f = await fixture(t);
+  f.target.state = 'idle';
+  f.append('message.recorded', {message: {text: '回执待查'}}, user);
+  f.transport.send = async () => ({requestId: 'req_original'});
+  const gateway = f.gateway({senderHealthTtlMs: 25_000});
+  await gateway.poll();
+  const locating = f.transport.locate;
+  f.transport.locate = async (...args) => {
+    f.advance(4_500);
+    return locating(...args);
+  };
+  let state;
+  f.transport.receipt = async () => {
+    f.advance(4_000);
+    state = gateway.health();
+    return {messageId: 'msg_recovered'};
+  };
+  await gateway.poll();
+  assert.equal(state.coordinatorHandle, 'term_convergence');
 });
 
 test('legacy terminal lookup uses the delivery-event index in a long thread', async t => {

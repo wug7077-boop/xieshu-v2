@@ -56,6 +56,7 @@ function consumed(store, row) {
     const decision = store.investigationDecision(row.decisionId);
     return !decision || decision.intent || decision.delivery || investigationHold(store, decision);
   }
+  if (thread.mergedDelivery && row.kind !== 'delivery.changed') return true;
   // Reading past a report does not acknowledge its receipt. worker.received
   // settles the report's item in the event transaction.
   if (row.kind === 'worker.reported') return false;
@@ -208,15 +209,17 @@ export function wakeGateway(store, filename, {
     if (!isDeepStrictEqual(decision.wake, wake)) store.putInvestigationDecision({...decision, wake});
   }
 
-  function resetNewWakes() {
+  function resetNewWakes(threadId) {
     // Upserts keep rowid, so this also sees inserts by other registry connections
     // without treating status changes or an idempotent submit as a new wake.
     wakeCursor ??= store.latestWakeOutboxRowId();
-    for (const {threadId, rowId} of store.newWakeOutboxThreads(wakeCursor)) {
-      deferredRetries.delete(threadId);
-      for (const retry of receiptRetries.get(threadId)?.values() ?? []) retry.wait = undefined;
+    const insertions = store.newWakeOutboxThreads(wakeCursor);
+    for (const {threadId: insertedThread, rowId} of insertions) {
+      deferredRetries.delete(insertedThread);
+      for (const retry of receiptRetries.get(insertedThread)?.values() ?? []) retry.wait = undefined;
       wakeCursor = Math.max(wakeCursor, rowId);
     }
+    return insertions.some(row => row.threadId === threadId);
   }
 
   function submit(threadId, {operationKey, intakeRunId: runId, itemIds, claimTimeoutMs: timeout, workspaceIdentity}) {
@@ -453,10 +456,8 @@ export function wakeGateway(store, filename, {
     if (retryWaiting(prior?.wait, monotonicNow())) return false;
     let delivered = false;
     try {
-      const receipt = await lookup(async () => {
-        const target = await transport.locate(repository, sessionId, workspaceIdentity, {history: true});
-        return transport.receipt(sessionId, attempt?.mail, attempt, target?.transcript);
-      });
+      const target = await lookup(() => transport.locate(repository, sessionId, workspaceIdentity, {history: true}));
+      const receipt = await lookup(() => transport.receipt(sessionId, attempt?.mail, attempt, target?.transcript));
       if (receipt?.messageId) {
         finish(threadId, batchKey, receipt);
         delivered = true;
@@ -615,7 +616,9 @@ export function wakeGateway(store, filename, {
     let blocked = true;
     try { blocked = await deliver(threadId, rows, state.terminal, ensureSender); }
     finally {
-      if (blocked) deferredRetries.set(threadId, nextRetry(deferredRetries.get(threadId), monotonicNow()));
+      // Receipt handling can split an acknowledged wake while the send is in flight.
+      const inserted = resetNewWakes(threadId);
+      if (blocked && !inserted) deferredRetries.set(threadId, nextRetry(deferredRetries.get(threadId), monotonicNow()));
       else deferredRetries.delete(threadId);
     }
   }

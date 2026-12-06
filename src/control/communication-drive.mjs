@@ -87,8 +87,9 @@ function snapshotFor(store, threadId, intakeRunId) {
 // The task controller already holds the result of the verified original Run. Persist it for
 // later hook reads, including threads that never registered continuation.
 export function recordDriveTerminal(filename, {threadId, repository, issue, intakeRunId}, result) {
-  const {phase, pr, sha, mergeSha} = result ?? {};
-  if (!filename || !deliveryTerminalPhase({state: 'ended', phase}) || !existsSync(filename)) return;
+  const {pr, sha, mergeSha} = result ?? {};
+  const phase = deliveryTerminalPhase({state: 'ended', phase: result?.phase});
+  if (!filename || !phase || !existsSync(filename)) return;
   const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
   if (phase === 'merged' && !(validSha(sha) && validSha(mergeSha) && Number.isSafeInteger(pr) && pr > 0)) return;
   const store = openProjectStore(filename);
