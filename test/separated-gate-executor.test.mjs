@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { dispatchOnce, ensureIntent, runSeparatedGateStage } from '../src/control/separated-gate-executor.mjs';
+import { dispatchOnce, ensureIntent, reconcileByOriginalKey, runSeparatedGateStage } from '../src/control/separated-gate-executor.mjs';
 import { parseGateManifest } from '../src/platform/contracts/delivery-gates.mjs';
 
 const target = {repository: 'example/gate', pr: 10, branch: 'work', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyDigest: 'policy'};
@@ -12,6 +12,28 @@ const review = {...check, kind: 'side-effect', id: 'review'};
 const context = {instanceId, stage, target, round: 1, gate: review};
 const intentFor = store => ensureIntent(store, {...target, instanceId, stage, gateId: review.id,
   provider: review.id, targetSha: target.sha, round: 1});
+
+test('original-key readback waits for pending evidence and durably blocks a definitive conflict', async t => {
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  const {operationKey} = intentFor(store);
+  store.transitionGateIntent(operationKey, 'dispatched');
+  const error = {verdict: 'block-for-human', reason: 'unexpected-head'};
+  let observations = 0;
+  const provider = {...review, provider: review.id, dispatch: assert.fail, reconcile(key) {
+    assert.equal(key, operationKey);
+    return ++observations === 1 ? {status: 'pending'} : {status: 'rejected', error};
+  }};
+  assert.deepEqual(await reconcileByOriginalKey(store, operationKey, provider, context),
+    {verdict: 'reconcile-required', operationKey});
+  assert.equal(store.gateIntent(operationKey).state, 'reconcile-required');
+  const blocked = {...error, operationKey};
+  assert.deepEqual(await reconcileByOriginalKey(store, operationKey, provider, context), blocked);
+  assert.deepEqual(await reconcileByOriginalKey(store, operationKey, provider, context), blocked);
+  assert.equal(store.gateIntent(operationKey).state, 'failed');
+  assert.deepEqual(store.gateIntent(operationKey).error, error);
+  assert.equal(observations, 2);
+});
 
 test('a sibling rejection surfaces an in-flight dispatched intent without sending or reconciling it', t => {
   const store = openProjectStore(':memory:');

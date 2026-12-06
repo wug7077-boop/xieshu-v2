@@ -107,6 +107,19 @@ async function prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath
   return {request, project, targets, approvalRoot};
 }
 
+export function assertSlicePrStart(start, taskQueue, request) {
+  const original = start && decodePayload(start.input);
+  if (start?.workflowType?.name === 'slicePrDelivery' && start.taskQueue?.name === taskQueue &&
+      original?.workflowId === request.workflowId && Array.isArray(original.deliveries) && original.deliveries.length &&
+      original.deliveries.every(delivery => delivery?.input && [undefined, 'v1'].includes(delivery.input.engineVersion))) {
+    throw new Error('旧 V1（autoSinglePr）切片发布 Run 已停止接回，请使用新的切片收集 Run 发起 V2 发布');
+  }
+  if (start?.workflowType?.name !== 'slicePrDelivery' || start.taskQueue?.name !== taskQueue ||
+      !isDeepStrictEqual(original, request)) {
+    throw new Error('原发布任务的模式、候选、配置或工作树绑定不同');
+  }
+}
+
 export async function runSlicePrDelivery(args) {
   const [sourceWorkflowId, sourceRunId, mode, profilePath, integrationIdentity, integrationBase] = args;
   if (!((mode === 'split' && args.length === 4) ||
@@ -133,12 +146,7 @@ export async function runSlicePrDelivery(args) {
     const {runId} = await started.describe();
     const handle = client.workflow.getHandle(workflowId, runId);
     const {events} = await handle.fetchHistory();
-    const start = events[0]?.workflowExecutionStartedEventAttributes;
-    const original = start && decodePayload(start.input);
-    if (start?.workflowType?.name !== 'slicePrDelivery' || start.taskQueue?.name !== taskQueue ||
-        !isDeepStrictEqual(original, configured.request)) {
-      throw new Error('原发布任务的模式、候选、配置或工作树绑定不同');
-    }
+    assertSlicePrStart(events[0]?.workflowExecutionStartedEventAttributes, taskQueue, configured.request);
     console.log(JSON.stringify({workflowId, runId, sourceWorkflowId, sourceRunId, repository: configured.request.repository, mode,
       ...(configured.request.issue !== undefined && {issue: configured.request.issue}),
       deliveries: configured.request.deliveries.map(({id, input}) => ({id, workflowId: input.workflowId}))}));

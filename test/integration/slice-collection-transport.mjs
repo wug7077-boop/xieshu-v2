@@ -52,7 +52,9 @@ if (verb === 'api' && issue !== undefined && subcommand === '--hostname' && args
     send({orcaSessionId: sessionId, kind: 'chat', places: [place(row)]});
   } else {
     const entries = [{kind: 'message', role: 'user', text: row.prompt, messageId: 'initial-' + sessionId}];
-    if (row.feedback) entries.push({kind: 'message', role: 'user', text: row.feedback.body, messageId: row.feedback.messageId});
+    if (row.feedback && process.env.XIESHU_SLICE_LOST_FEEDBACK_TRIAL !== '1') {
+      entries.push({kind: 'message', role: 'user', text: row.feedback.body, messageId: row.feedback.messageId});
+    }
     if (row.report) entries.push({kind: 'message', role: 'assistant', text: row.report.text, messageId: row.report.id});
     record({action: 'read', sliceId: row.sliceId, workspaceIdentity: row.workspaceIdentity, sessionId, reportId: row.report?.id});
     send({orcaSessionId: sessionId, kind: 'chat', agent: 'claude', state: row.state, entries, truncated: false});
@@ -82,7 +84,7 @@ if (verb === 'api' && issue !== undefined && subcommand === '--hostname' && args
   const feedback = {messageId, body};
   writeFileSync(path.join(sessionsDir, sessionId + '.json'), JSON.stringify({...row, feedback}));
   record({action: 'feedback-send', sliceId: row.sliceId, sessionId, ...feedback});
-  send({message: {id: messageId}});
+  send(process.env.XIESHU_SLICE_LOST_FEEDBACK_TRIAL === '1' ? {} : {message: {id: messageId}});
 } else {
   // Any other write fails the trial.
   record({action: 'unexpected', verb, subcommand});

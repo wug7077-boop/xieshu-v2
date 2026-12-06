@@ -139,16 +139,20 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
     fields.head = candidateSha;
     fields.status = verdict === 'pass' ? 'passed' : verdict === 'reject-to-author' || Object.hasOwn(receipt ?? {}, 'checkUrl')
       ? 'failed' : verdict === 'block-for-human' ? 'stale' : 'pending';
-    if (verdict === 'pass') {
-      Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
-      if (gateId === 'verified-rerun') {
-        const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
-        fields.expectedAttempt = baseline.verificationAttempt + 1;
+    if (gateId === 'verified-rerun') {
+      const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+      fields.verificationRunId = baseline.verificationRunId;
+      fields.expectedAttempt = baseline.verificationAttempt + 1;
+      if (verdict === 'pass') {
+        Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
         if (fields.verificationRunId !== baseline.verificationRunId || fields.verificationAttempt !== fields.expectedAttempt) invalid();
       }
+    } else if (verdict === 'pass') {
+      Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
     }
     Object.assign(fields, ciLink(receipt?.checkUrl, repo));
-    if (fields.verificationRunId) fields.checkUrl = verificationLogUrl(repo, fields.verificationRunId, fields.verificationAttempt);
+    const attempt = fields.verificationAttempt ?? fields.expectedAttempt;
+    if (fields.verificationRunId && attempt) fields.checkUrl = verificationLogUrl(repo, fields.verificationRunId, attempt);
     return fields;
   }
   if (verdict !== 'pass') return fields;

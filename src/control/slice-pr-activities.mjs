@@ -40,6 +40,7 @@ const rejected = (verdict, reason) => ({status: 'rejected', error: {verdict, rea
 
 function readback(receipt, matches, project = value => value) {
   if (receipt?.status === 'confirmed' && matches(receipt)) return applied(project(receipt));
+  if (receipt?.status === 'conflict') return rejected('block-for-human', receipt.reason);
   if (receipt?.reason?.includes('unavailable')) throw new Error(receipt.reason);
   return pending;
 }

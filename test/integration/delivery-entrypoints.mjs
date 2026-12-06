@@ -18,6 +18,7 @@ try {
     ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused', XIESHU_DELIVERY_ENGINE: ''}],
     ['issue-intake.mjs', 'review-plugin-toggle', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'plugin-toggle'}],
     ['slice-pr-delivery.mjs', 'combined-pr', ['combined'], {}],
+    ['slice-pr-delivery.mjs', 'split-repair-lost-feedback', ['split-repair'], {XIESHU_SLICE_LOST_FEEDBACK_TRIAL: '1'}],
   ]) {
     const child = spawn(process.execPath, [path.join('test/integration', script), path.join(scratch, name), ...args],
       {env: {...baseEnv, ...env}, stdio: 'inherit'});

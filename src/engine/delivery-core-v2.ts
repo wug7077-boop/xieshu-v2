@@ -90,6 +90,8 @@ export async function deliveryCoreV2(input: Input) {
   const {workflowId, runId} = workflowInfo();
   const manifest = input.gateManifest;
   const slicePublication = !!input.sliceDelivery && patched('delivery-core-v2-slice-publication-v1');
+  const concurrentSliceRepair = slicePublication && input.sliceDelivery?.mode === 'split' && input.maxRepairs === 1 &&
+    patched('delivery-core-v2-slice-feedback-watch-v1');
   const preparedOnly = !!input.target && !slicePublication;
   // Check canonical order and digest even when an Issue has yet to produce a candidate.
   const startupTarget = input.target ?? {repository: input.repository, pr: null, branch: input.baseBranch,
@@ -298,7 +300,6 @@ export async function deliveryCoreV2(input: Input) {
   }
 
   async function waitForSliceRepair(target: Candidate) {
-    await transition('delivery.awaiting-repair', {phase: 'awaiting-repair-candidate', verdict: 'wait'}, null);
     for (;;) {
       let sampled: Candidate | null;
       try { sampled = await watches.watchDeliveryTarget(undefined, target); }
@@ -312,6 +313,24 @@ export async function deliveryCoreV2(input: Input) {
         if (selected !== revision) return;
       }
       await sleep('5 seconds');
+    }
+  }
+
+  async function evaluateSliceFeedback(candidate: Candidate, version: number, failure: Outcome) {
+    const scope = new CancellationScope();
+    const repair = scope.run(() => waitForSliceRepair(candidate)).catch(error => {
+      if (!isCancellation(error)) throw error;
+    });
+    try {
+      const feedback = await evaluateStage('feedback', candidate, version, version, {feedback: failure});
+      if (revision !== version) return;
+      if (feedback?.outcome?.verdict !== 'pass') return await blocked(feedback?.outcome ?? failure);
+      await transition('delivery.awaiting-repair', {phase: 'awaiting-repair-candidate', verdict: 'wait'}, null,
+        () => revision === version);
+      await repair;
+    } finally {
+      scope.cancel();
+      await repair;
     }
   }
 
@@ -356,10 +375,21 @@ export async function deliveryCoreV2(input: Input) {
       }
       await gateChanged(context, outcome);
       const checked = rechecks;
+      const obsoleteFeedback = concurrentSliceRepair && context.stage === 'feedback' ? new CancellationScope() : undefined;
+      if (obsoleteFeedback && feedbackSuperseded()) {
+        return {verdict: 'read-unavailable', reason: 'feedback-superseded-by-new-target', operationKey} as Outcome;
+      }
+      const readOriginal = () => reads.reconcileGateByOriginalKey(context, operationKey);
       try {
-        outcome = await reads.reconcileGateByOriginalKey(context, operationKey);
+        if (obsoleteFeedback) watching = obsoleteFeedback;
+        outcome = await (obsoleteFeedback ? obsoleteFeedback.run(readOriginal) : readOriginal());
       } catch (error) {
         outcome = {verdict: gateFailureVerdict(error, 'read-unavailable'), operationKey};
+      } finally {
+        if (obsoleteFeedback && watching === obsoleteFeedback) watching = undefined;
+      }
+      if (obsoleteFeedback && feedbackSuperseded()) {
+        return {verdict: 'read-unavailable', reason: 'feedback-superseded-by-new-target', operationKey} as Outcome;
       }
       if (outcome.verdict === 'wait') outcome = {verdict: 'reconcile-required', operationKey};
       if (outcome.retryableRead) return outcome;
@@ -592,9 +622,15 @@ export async function deliveryCoreV2(input: Input) {
         if (slicePublication && (version !== 1 || input.sliceDelivery?.mode !== 'split' || input.maxRepairs !== 1)) {
           return await blocked(checks.outcome);
         }
+        if (concurrentSliceRepair) {
+          const blockedResult = await evaluateSliceFeedback(candidate, version, checks.outcome);
+          if (blockedResult) return blockedResult;
+          continue;
+        }
         const feedback = await evaluateStage('feedback', candidate, version, version, {feedback: checks.outcome});
         if (slicePublication) {
           if (feedback?.outcome?.verdict !== 'pass') return await blocked(feedback?.outcome ?? checks.outcome);
+          await transition('delivery.awaiting-repair', {phase: 'awaiting-repair-candidate', verdict: 'wait'}, null);
           await waitForSliceRepair(candidate);
         }
         continue;

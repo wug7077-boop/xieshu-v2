@@ -141,7 +141,7 @@ function childPoints(history, {workflowId, pr, sha, mergeSha, approval}) {
   return points;
 }
 
-function assertSliceStore(directory, {workflowId, runId, sha, initialSha = sha}, {repair = false} = {}) {
+function assertSliceStore(directory, {workflowId, runId, sha, initialSha = sha}, {repair = false, lostFeedback = false} = {}) {
   const store = openProjectStore(path.join(directory, workflowId, 'delivery-core.sqlite'), {readOnly: true});
   try {
     const events = store.transitionEvents(workflowId, runId);
@@ -154,7 +154,8 @@ function assertSliceStore(directory, {workflowId, runId, sha, initialSha = sha},
     ]) {
       const intents = store.gateIntents({instanceId: runId, stage, targetSha});
       assert.deepEqual(intents.map(intent => intent.gateId).sort(), gates.sort());
-      assert.ok(intents.every(intent => intent.state === 'confirmed'));
+      const expectedState = stage === 'feedback' && lostFeedback ? 'reconcile-required' : 'confirmed';
+      assert.ok(intents.every(intent => intent.state === expectedState));
     }
   } finally { store.close(); }
 }
@@ -519,16 +520,20 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
   }
   const a = child('A');
   const b = child('B');
+  const lostFeedback = transport.env.XIESHU_SLICE_LOST_FEEDBACK_TRIAL === '1';
+  if (lostFeedback) assert.equal(workflowType, 'deliveryCoreV2');
+  const repairPhase = lostFeedback ? 'sending-feedback' : 'awaiting-repair-candidate';
   async function waitState(child, phases, worker) {
     return waitFor(child.id + ' entering ' + phases.join(' or '), async () => {
       const state = await tryQuery(child.run);
       if (state?.phase === 'reconciliation-required') throw new Error(JSON.stringify(state));
+      if (lostFeedback && state?.phase === 'sending-feedback' && state.verdict !== 'reconcile-required') return null;
       return state && phases.includes(state.phase) && state;
     }, worker);
   }
   const [aReady, bFailed] = await Promise.all([
     waitState(a, ['awaiting-approval'], publish),
-    waitState(b, ['awaiting-repair-candidate', 'repair-budget-exhausted'], publish),
+    waitState(b, [repairPhase, 'repair-budget-exhausted'], publish),
   ]);
   for (const [child, state] of [[a, aReady], [b, bFailed]]) {
     assert.equal(state.pr, child.pr);
@@ -564,7 +569,7 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
   let awaitingApproval;
   let repair;
   let bApproval;
-  if (bFailed.phase === 'awaiting-repair-candidate') {
+  if (bFailed.phase === repairPhase) {
     async function feedbackEvidence() {
       if (workflowType === 'autoSinglePr') {
         const state = await tryQuery(b.run);
@@ -583,7 +588,7 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
     assert.equal(feedback.sessionId, originalSession.sessionId);
     const {checkUrl, messageId} = await feedbackEvidence();
     assert.ok(checkUrl && feedback.body.includes(b.sha) && feedback.body.includes(checkUrl));
-    assert.equal(feedback.messageId, messageId);
+    assert.equal(messageId, lostFeedback ? undefined : feedback.messageId);
 
     const tree = trees.find(row => row.sliceId === 'B');
     await git(tree.path, 'fetch', remote, 'refs/heads/main');
@@ -601,7 +606,7 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
     await publish.complete();
     restarted = await invoke('restarted', 'task', argsFor('split'));
     assert.deepEqual(await waitFor('the original publication after restart', () => restarted.receipt(), restarted), receipt);
-    const resumed = await waitState(b, ['awaiting-repair-candidate'], restarted);
+    const resumed = await waitState(b, [repairPhase], restarted);
     assert.equal(resumed.pr, b.pr);
     assert.equal(resumed.sha, b.sha);
     assert.deepEqual(await feedbackEvidence(), {messageId, checkUrl});
@@ -679,7 +684,17 @@ async function measureSplitRepair({client, handle, receipt, publish, invoke, arg
   const deliveries = [record(a, aResult, aApproval), record(b, bResult, bApproval)];
   if (workflowType === 'deliveryCoreV2') {
     assertSliceStore(transport.env.XIESHU_STATE_DIR, deliveries[0]);
-    assertSliceStore(transport.env.XIESHU_STATE_DIR, deliveries[1], {repair: true});
+    assertSliceStore(transport.env.XIESHU_STATE_DIR, deliveries[1], {repair: true, lostFeedback});
+    if (lostFeedback) {
+      const observations = activityCompletions(children[1].history);
+      const dispatches = observations.filter(row => row.activity === 'dispatchGateOnce' && row.context?.gate?.id === 'author-feedback');
+      const readbacks = observations.filter(row => row.activity === 'reconcileGateByOriginalKey' && row.context?.gate?.id === 'author-feedback');
+      assert.equal(dispatches.length, 1);
+      assert.equal(dispatches[0].result.verdict, 'reconcile-required');
+      assert.ok(readbacks.length && readbacks.every(row => row.result.operationKey === dispatches[0].result.operationKey &&
+        row.result.verdict === 'reconcile-required'));
+      assert.ok(observations.some(row => row.activity === 'watchDeliveryTarget' && row.result?.sha === repair.fixedSha));
+    }
   }
   const transportRows = await calls();
   assert.ok(transportRows.every(row => row.ok));

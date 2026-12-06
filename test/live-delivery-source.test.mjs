@@ -582,6 +582,35 @@ test('工作台从原发布队列回读 v2 子 Run 的查询、批准回执和�
     assert.equal(release.deliveries[0].workflowType, 'deliveryCoreV2');
     assert.equal(release.deliveries[0].mergeSha, merged.mergeSha);
     assert.ok(!JSON.stringify([after, merge]).includes(input.workspaceIdentity));
+
+    const read = field => JSON.parse(Buffer.from(field.payloads[0].data, 'base64'));
+    const schedules = fixture.childHistory.events.filter(event => event.activityTaskScheduledEventAttributes);
+    const scheduled = schedules.find(event => {
+      const activity = event.activityTaskScheduledEventAttributes;
+      return activity.activityType.name === 'evaluateGate' && read(activity.input)?.gate?.id === 'verified-rerun';
+    });
+    const completed = fixture.childHistory.events.find(event =>
+      event.activityTaskCompletedEventAttributes?.scheduledEventId === scheduled.eventId);
+    const {verification} = read(scheduled.activityTaskScheduledEventAttributes.input);
+    const observation = read(completed.activityTaskCompletedEventAttributes.result);
+    for (const [status, verdict] of [['failed', 'block-for-human'], ['stale', 'block-for-human'], ['pending', 'wait']]) {
+      const receipt = status === 'failed' ? {checkUrl: null} : undefined;
+      const result = {...observation, verdict, receipt};
+      const event = {...completed, activityTaskCompletedEventAttributes: {...completed.activityTaskCompletedEventAttributes,
+        result: {payloads: [{metadata: {encoding: 'anNvbi9wbGFpbg=='}, data: Buffer.from(JSON.stringify(result)).toString('base64')}]}}};
+      const history = {events: [...fixture.childHistory.events.filter(row => Number(row.eventId) < Number(event.eventId)), event]};
+      temporal.histories.set(run.runId, proto.temporal.api.history.v1.History.fromObject(history));
+      run.status.name = 'RUNNING';
+      const observed = await source.event(run.workflowId, event.eventId, run.runId);
+      assert.equal(observed.fields.status, status);
+      assert.equal(observed.fields.verificationRunId, verification.runId);
+      assert.equal(observed.fields.expectedAttempt, verification.attempt + 1);
+      const summary = (await source.read(run.workflowId, run.runId)).gateEvidence.verification.premerge;
+      assert.equal(summary.status, status);
+      assert.equal(summary.eventId, Number(event.eventId));
+      assert.equal(summary.runId, verification.runId);
+      assert.equal(summary.expectedAttempt, verification.attempt + 1);
+    }
   } finally {
     await source.close();
   }
