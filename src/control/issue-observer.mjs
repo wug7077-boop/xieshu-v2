@@ -3,6 +3,8 @@ import { createLiveDeliverySource } from '@xieshu-v2/experiment-records/live-del
 import { canRunObserver, observerAgents, observerWorktree, runObserver } from '../agents/issue-observer.mjs';
 import { communicationError, onlyFields, validateOperationKey } from '../domain/communication.mjs';
 import { observerDigest, observerInput, observerLedger, parseObserverConclusion } from '../domain/issue-observer.mjs';
+import { managedAgentInfo } from '../platform/contracts/agent-profiles.mjs';
+import { prepareAgentProfileMutation, resolveRoleAgentProfile } from './agent-profiles.mjs';
 
 const checkDeadline = 110_000;
 const reason = {
@@ -28,7 +30,9 @@ export function issueObserver(store, {
 } = {}) {
   const running = new Set();
   const controller = new AbortController();
-  const disabled = {enabled: false, agent: null};
+  const profileFor = thread => resolveRoleAgentProfile(store, 'observer', {
+    repository: thread.repository, threadId: thread.threadId,
+  });
 
   function requireIssue(thread) {
     if (!thread.issue) throw communicationError(404, 'issue-required', '只有普通工单可以配置观察者');
@@ -50,6 +54,16 @@ export function issueObserver(store, {
     catch { return {target, listStatus: 'list-unavailable', agents: []}; }
     return {target, listStatus: agents.length ? 'available' : 'empty',
       agents: agents.map(agent => ({...agent, runnable: supports(target, agent.id)}))};
+  }
+
+  function configView(config, profile, agents = []) {
+    const enabled = config?.enabled === true;
+    if (!enabled && profile.source !== 'thread') return {enabled, agent: null};
+    const {agent: id, model, effort} = profile;
+    const saved = config?.selection ?? config?.agent;
+    const name = agents.find(agent => agent.id === id)?.name ??
+      (saved?.id === id ? saved.name : managedAgentInfo(id).label);
+    return {enabled, agent: {id, name}, ...(model && {model}), ...(effort && {effort})};
   }
 
   function publicCheck(check) {
@@ -88,7 +102,9 @@ export function issueObserver(store, {
       result = {...evidence, state: 'unavailable', detail: reason[unavailable]};
     } else {
       try {
-        const receipt = await observe(target, agent.id, input, {signal: controller.signal});
+        const receipt = await observe(target, agent.id, input, {
+          signal: controller.signal, ...(check.model && {model: check.model}), ...(check.effort && {effort: check.effort}),
+        });
         if (receipt.agentId !== agent.id || typeof receipt.sessionId !== 'string' || !receipt.sessionId.trim()) {
           throw new Error('实际承办回执与原选择不符');
         }
@@ -111,11 +127,13 @@ export function issueObserver(store, {
     function claim() {
       const previous = store.observerCheck(thread.threadId, trigger, operationKey);
       if (previous) return {check: previous};
-      const config = store.observerConfig(thread.threadId);
-      if (!config?.enabled) return null;
+      const stored = store.observerConfig(thread.threadId);
+      if (!stored?.enabled) return null;
+      const {agent, model, effort} = configView(stored, profileFor(thread));
       const startedAt = now();
       const check = {id: randomUUID(), threadId: thread.threadId, operationKey, trigger, startedAt,
-        expiresAt: Date.parse(startedAt) + checkDeadline, agent: config.agent, state: 'checking'};
+        expiresAt: Date.parse(startedAt) + checkDeadline,
+        agent, ...(model && {model}), ...(effort && {effort}), state: 'checking'};
       const reservation = reservationFor(thread);
       const ledger = observerLedger(thread, store.communicationEvents(thread.threadId), reservation?.intakeRequest?.issueCard, proposed);
       store.putObserverCheck(check);
@@ -145,31 +163,34 @@ export function issueObserver(store, {
     async read(thread) {
       requireIssue(thread);
       const {listStatus, agents} = await choices(thread);
-      const config = store.observerConfig(thread.threadId) ?? disabled;
+      const profile = profileFor(thread);
+      const config = configView(store.observerConfig(thread.threadId), profile, agents);
       const selected = agents.find(agent => agent.id === config.agent?.id);
       const selectionStatus = listStatus === 'available' && config.agent
         ? !selected ? 'type-unavailable' : !selected.runnable ? 'runner-unavailable' : 'available'
         : listStatus;
-      return {config, listStatus, selectionStatus, detail: reason[selectionStatus] ?? null, agents, checks: history(thread)};
+      return {config, inheritedAgent: profile.source === 'thread' ? null : profile.agent,
+        listStatus, selectionStatus, detail: reason[selectionStatus] ?? null, agents, checks: history(thread)};
     },
     async configure(thread, input) {
       requireIssue(thread);
-      const {enabled, agentId} = onlyFields(input, ['enabled', 'agentId'], '本单观察者配置');
-      if (typeof enabled !== 'boolean' || (enabled ? typeof agentId !== 'string' : agentId !== undefined)) {
-        throw communicationError(400, 'invalid-observer-config', '启用时须选择 Agent 类型，停用时保留原选择');
+      const {enabled, agentId, model, effort} = onlyFields(input, ['enabled', 'agentId', 'model', 'effort'], '本单观察者配置');
+      const patch = [agentId, model, effort].some(value => value !== undefined);
+      if (typeof enabled !== 'boolean' || (!enabled && patch) || (agentId !== undefined && typeof agentId !== 'string')) {
+        throw communicationError(400, 'invalid-observer-config', '启用可指定 Agent、模型或思维强度，停用保留原配置');
       }
-      let agent;
-      if (enabled) {
-        const {listStatus, agents} = await choices(thread);
-        const installed = agents.find(item => item.id === agentId && item.runnable);
-        if (!installed) throw communicationError(409, 'observer-type-unavailable',
-          reason[listStatus] ?? '所选类型当前无法执行本单只读核对，已保留原配置');
-        agent = {id: installed.id, name: installed.name};
-      }
+      const {agents, listStatus} = enabled ? await choices(thread) : {agents: []};
       return store.transaction(() => {
-        const config = {enabled, agent: agent ?? store.observerConfig(thread.threadId)?.agent ?? null};
+        const profile = patch ? prepareAgentProfileMutation({
+          role: 'observer', scope: 'thread:' + thread.threadId, repository: thread.repository, agent: agentId, model, effort,
+        }, {now})(store).effective : profileFor(thread);
+        const installed = agents.find(item => item.id === profile.agent && item.runnable);
+        if (enabled && !installed) throw communicationError(409, 'observer-type-unavailable',
+          reason[listStatus] ?? '所选类型当前无法执行本单只读核对，已保留原配置');
+        const config = {...store.observerConfig(thread.threadId), enabled,
+          ...(installed && {selection: {id: installed.id, name: installed.name}})};
         store.putObserverConfig(thread.threadId, config);
-        return {config};
+        return {config: configView(config, profile, agents)};
       });
     },
     inbox(thread, actor) {

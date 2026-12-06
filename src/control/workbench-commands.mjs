@@ -1,3 +1,4 @@
+import { prepareAgentProfileMutation } from './agent-profiles.mjs';
 import { prepareFlowPluginState, prepareIssueReviewSettings } from './flow-plugins.mjs';
 import { projectLifecycle } from './project-lifecycle.mjs';
 
@@ -17,8 +18,11 @@ export function workbenchCommands(store) {
       return commit(() => prepareFlowPluginState(payload.id, payload.enabled, payload)(store));
     }
     if (commandType === 'flow-plugins/configure') {
-      const { agent, model, repository } = payload;
-      return commit(() => prepareIssueReviewSettings({ agent, model }, { repository })(store));
+      const { agent, model, effort, repository } = payload;
+      return commit(() => prepareIssueReviewSettings({ agent, model, effort }, { repository })(store));
+    }
+    if (commandType === 'agents/profiles') {
+      return commit(() => prepareAgentProfileMutation(payload)(store));
     }
     if (commandType === 'projects/pause') {
       // A completed pause must replay even if the project has since entered another onboarding cycle.

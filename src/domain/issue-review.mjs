@@ -1,10 +1,16 @@
 import { communicationError, normalizeSessionId, onlyFields } from './communication.mjs';
+import {
+  DEFAULT_AGENT,
+  MANAGED_AGENT_IDS,
+  isAgentModelId,
+  isManagedAgent,
+} from '../platform/contracts/agent-profiles.mjs';
 
-export const ISSUE_REVIEW_AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
-export const DEFAULT_ISSUE_REVIEW_AGENT = 'claude';
+export const ISSUE_REVIEW_AGENTS = MANAGED_AGENT_IDS;
+export const DEFAULT_ISSUE_REVIEW_AGENT = DEFAULT_AGENT;
 
 export function isIssueReviewAgent(value) {
-  return ISSUE_REVIEW_AGENTS.includes(value);
+  return isManagedAgent(value);
 }
 
 export const REVIEW_REPORT_SUBJECT = '协枢 Reviewer 结论';
@@ -14,8 +20,7 @@ export const REVIEW_TEXT_LIMIT = 1000;
 export const REVIEW_LIST_LIMIT = 30;
 
 export function isIssueReviewModelId(value) {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
-    !/[\s\p{C}]/u.test(value) && !value.startsWith('-');
+  return isAgentModelId(value);
 }
 
 function reviewText(value, label, limit = REVIEW_TEXT_LIMIT) {

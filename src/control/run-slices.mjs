@@ -137,7 +137,7 @@ export async function runSlices(args, {issue} = {}) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/parallel-slices.ts', import.meta.url)),
-      activities: sliceActivities({...configured, runId, pathFloor: managed?.pathFloor,
+      activities: sliceActivities({...configured, runId, pathFloor: managed?.pathFloor, agentProfile: managed?.agentProfile,
         // 续办沿登记库固定的 Floor。安装需求关闭时，已共享的钩子仍可读取任务绑定。
         claimBinding: slice => sliceClaimBinding(configured.request, slice, configured.plans.get(slice.id).allowedPaths,
           managed?.pathFloor)})});

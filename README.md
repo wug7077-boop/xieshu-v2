@@ -59,7 +59,7 @@ npm run project -- temporal-address owner/repo 127.0.0.1:7233
 
 Linux 上，`xieshu task` 为每个工单启用一个持久的 systemd 用户服务，回执包含单元名、任务 ID、状态目录、Temporal 地址和批准文件路径。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。用户服务的日志与工作台分别提供进程和登记回执。退出发起会话后，服务继续轮询。进程异常退出后系统重新拉起，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。[控制进程恢复](docs/reference/architecture.md#工单控制进程)
 
-服务核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树并启动 Claude。默认启动 `claude` 结构化聊天会话，可通过环境变量 `XIESHU_ORCA_AGENT=antigravity`（或 `codex`）指定同构聊天执行 Agent。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。
+服务核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树，以建树计划固定的 Agent、模型和思维强度启动结构化聊天会话。[Agent 配置](#agent-配置)用于设置交付和验收角色。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。
 
 已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
 
@@ -195,17 +195,17 @@ npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>
 
 计划的 `slices` 包含两条记录。每条记录填写 `id`、`workspaceIdentity`、`baseSha`、`allowedPaths` 和 `brief`。切片路径取自项目清单。操作员确认工作树位于各自的基线，且工作区干净，再启动收集。会话按派发简报在末行回报 `XIESHU_CANDIDATE <父任务ID>/<切片ID> <完整SHA>`。
 
-父 Workflow 等待两个切片的候选。在各自的工作树、Claude 会话和写入权均已确认后，协枢才接受归属正确、与当前 Git HEAD 一致、继承原基线且变更在该切片范围内的提交。同一会话中的错归属与重复回报保留 Temporal 事件。候选收齐后，状态为 `ready-for-integration`（待整合），操作员可在「真实交付」查看父任务及两个切片的回读证据。
+父 Workflow 等待两个切片的候选。在各自的工作树、执行会话和写入权均已确认后，协枢才接受归属正确、与当前 Git HEAD 一致、继承原基线且变更在该切片范围内的提交。同一会话中的错归属与重复回报保留 Temporal 事件。候选收齐后，状态为 `ready-for-integration`（待整合），操作员可在「真实交付」查看父任务及两个切片的回读证据。
 
 ### 从一张 GitHub Issue 开工两个切片
 
-GitHub 上登记一张 Issue，两条切片写在同一份执行计划里，各有工作树和 Claude 会话。用同一项目清单和上述计划格式。操作员先确认两块可以并行，允许路径互不重叠。每条 `brief` 写清本切片承担的工单验收项和验证方式。
+GitHub 上登记一张 Issue，两条切片写在同一份执行计划里，各有工作树和执行会话。用同一项目清单和上述计划格式。操作员先确认两块可以并行，允许路径互不重叠。每条 `brief` 写清本切片承担的工单验收项和验证方式。
 
 ```sh
 npm run task -- --issue 17 --slices <计划.json> <项目清单.json>
 ```
 
-协枢核对目标仓的开放 Issue，固定工单标题与正文的摘要、两条切片计划及工作树绑定。单 PR 和双切片共用仓库与工单号的登记键，首次登记后沿原入口和原计划续办。两条 Claude 简报都链接同一张父工单，执行以各自已确认的切片简报和范围为准。
+协枢核对目标仓的开放 Issue，固定工单标题与正文的摘要、两条切片计划及工作树绑定。单 PR 和双切片共用仓库与工单号的登记键，首次登记后沿原入口和原计划续办。两条执行简报都链接同一张父工单，执行以各自已确认的切片简报和范围为准。
 
 启用开工检查后，父工单可以把验收项写成 `- AC1：…`、`- AC2：…`。每条切片计划加 `"acceptanceIds": ["AC1"]` 这类引用。两张简报各带所负责的验收项，共同指向父工单和同一份方案版本。
 
@@ -277,7 +277,7 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
-工作台经服务端请求 4330 保存流程插件启停（`POST /v1/flow-plugins/state`）、候选审查设置（`POST /v1/flow-plugins/configure`）、项目暂停（`POST /v1/projects/pause`）和路径白名单（`POST /v1/projects/path-allowlist`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](docs/reference/dsh-plugins.md#工作台普通配置写入)
+工作台经服务端请求 4330 保存流程插件启停（`POST /v1/flow-plugins/state`）、候选审查设置（`POST /v1/flow-plugins/configure`）、Agent 配置（`POST /v1/agents/profiles`）、项目暂停（`POST /v1/projects/pause`）和路径白名单（`POST /v1/projects/path-allowlist`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](docs/reference/dsh-plugins.md#工作台普通配置写入)
 
 ### 受管项目注入
 
@@ -319,9 +319,9 @@ TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 
 用 `npm run workbench -- --profile document-governance` 单独启动治理页面；或用 `npm run workbench -- --project-admin --document-governance` 同时装配试验工作台、项目接入和文档治理。打开 `/xieshu/governance/`，选择已登记的仓库并点击「检查文档」。组合装配时也可从项目详情直接进入。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制。检查前附有协枢的共用治理规范，检查后使用该计划固定的规范，并填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
 
-检查出改动后，点击「派 Agent 改造」并确认本次计划处理的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再让 Claude 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤，并列出本地候选的实际改动路径；计划外的改动连同差异一并列出，留待审阅。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。工作台启动器在启用治理时管理同一队列的 Worker，重启后恢复轮询。自行嵌入 DSH 宿主时，独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
+检查出改动后，点击「派 Agent 改造」并确认本次计划处理的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再由预留时固定的治理 Agent 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤，并列出本地候选的实际改动路径；计划外的改动连同差异一并列出，留待审阅。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。工作台启动器在启用治理时管理同一队列的 Worker，重启后恢复轮询。自行嵌入 DSH 宿主时，独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
 
-原 Claude 会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
+原治理会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
 
 ```sh
 npm run project -- governance owner/repo
@@ -491,6 +491,22 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 打开 <http://127.0.0.1:4328/xieshu/communication/>，按仓库选择事项。受管项目的新单工作树工单派发确认后自动接入任务对话，右栏先展示启动事件。原主 Agent 提交首版草稿后，右栏展示版本、已定事项和未决问题。工单定稿回执经原会话确认之前，留言和答复仍由原会话受理。管控开启时可对草稿条目提议修改或在请求卡里答复。提交答复后状态依次变为「答复已保存」「任务主 Agent 已读」「已回传结果」。交付结果可附合并或部署的原始回执。页面可见时每 3 秒刷新，提交结果不明时沿用原操作键重试，不会重复记录。
 
 工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。全局 `workbench-control` 决定用户从工作台还是主会话办理，切换后旧入口的新增提交被控制端拒绝。工单在定稿回执经原会话确认或开工接入后按全局管控办理，确认时原会话拿到直达该事项的链接。命令行、接口与排障见[操作指南](docs/how-to/operator-communication.md)，装配与验收见[任务对话插件](docs/reference/dsh-plugins.md#任务对话)。
+
+## Agent 配置
+
+「Agent 配置」页在 `/xieshu/agents/` 展示全局和已登记仓库的配置。它随 `observe`、`experiment` 装配，也可用 `--profile agent-profiles` 独立启动，或以 `--agent-profiles` 与其他页面组合。先运行 `npm run project -- communication serve`，按授权范围为宿主配置工作台凭据。全局配置要求凭据覆盖全部已登记仓库。 [装配与接口](docs/reference/dsh-plugins.md#agent-配置)
+
+```sh
+npm run project -- agents catalog
+npm run project -- agents models --agent codex --role review --repository owner/repo --refresh
+npm run project -- agents list --repository owner/repo
+npm run project -- agents configure review --repository owner/repo --agent codex --model '<模型ID>' --effort high
+npm run project -- agents reset review --repository owner/repo
+```
+
+配置或重置时省略 `--repository` 即修改该角色的全局配置。角色按仓库、全局角色、仓库 `default`、全局 `default`、`XIESHU_ORCA_AGENT`、内置 Claude 的顺序选择允许的配置。观察者可在事项级覆盖，候选审查也可回读旧仓级设置。支持 Claude、Codex 和 Antigravity。只读验收和观察者限 Claude 或 Codex，观察者只接受本地执行可用的思维强度。
+
+目录读不到时可输入自定义模型 ID。`--model ""` 和 `--effort ""` 分别清除显式模型和强度，交给 Orca 或只读客户端使用默认值。指定思维强度需要显式模型。切换 Agent 会清除旧模型和强度，切换模型会清除旧强度。用 `reset` 恢复整条配置的继承。已经固定执行配置的任务沿原快照办理。
 
 ## 观察者情报
 

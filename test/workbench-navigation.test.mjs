@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as agentProfiles from '@xieshu-v2/agent-profiles';
 import * as ci from '@xieshu-v2/ci-panorama';
 import * as communication from '@xieshu-v2/communication';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
@@ -25,6 +26,7 @@ const defaultPages = [
   '/xieshu/flow-plugins/',
   '/xieshu/flow-plugins/investigations',
   '/xieshu/flow-plugins/worktrees',
+  '/xieshu/agents/',
   '/xieshu/ci/',
   '/xieshu/communication/',
   '/xieshu/observer/',
@@ -49,6 +51,7 @@ async function startHost(t, profile) {
   });
   const projectConfig = { repository, statePath: path.join(repository, 'projects.sqlite') };
   const bundles = new Map([
+    ['@xieshu-v2/agent-profiles', [agentProfiles, {}]],
     ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
     ['@xieshu-v2/communication', [communication, {}]],
     ['@xieshu-v2/document-governance', [governance, projectConfig]],
@@ -119,6 +122,10 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await fibers.get('@xieshu-v2/flow-plugins').dispose();
   await assertNavigation(origin, available.filter((page) => !page.startsWith('/xieshu/flow-plugins/')));
   await mount('@xieshu-v2/flow-plugins');
+
+  await fibers.get('@xieshu-v2/agent-profiles').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/agents/'));
+  await mount('@xieshu-v2/agent-profiles');
 
   await fibers.get('@xieshu-v2/communication').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/communication/'));

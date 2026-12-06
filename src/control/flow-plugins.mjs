@@ -1,7 +1,7 @@
 import { mergeGuardFloor } from '../domain/guard-floor.mjs';
 import { guardFloorViolation } from '../domain/path-policy.mjs';
 import { existsSync } from 'node:fs';
-import { readOrcaAgentModels } from '../agents/orca-model-catalog.mjs';
+import { listRoleAgentModels, prepareAgentProfileMutation, resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { DEFAULT_ISSUE_REVIEW_AGENT, isIssueReviewAgent, isIssueReviewModelId } from '../domain/issue-review.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { containerPluginScope, openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
@@ -153,11 +153,11 @@ function pluginScope(entry, repository) {
     : GLOBAL_SCOPE;
 }
 
-function reviewSettings(stored) {
-  return { agent: stored?.agent ?? DEFAULT_ISSUE_REVIEW_AGENT, model: stored?.model ?? null };
+function reviewSettings({ agent, model, effort }) {
+  return { agent, model, ...(effort && { effort }) };
 }
 
-function projectPluginState(entry, stored, scope) {
+function projectPluginState(entry, stored, scope, settings = { agent: DEFAULT_ISSUE_REVIEW_AGENT, model: null }) {
   return {
     id: entry.id,
     name: entry.name,
@@ -169,7 +169,7 @@ function projectPluginState(entry, stored, scope) {
     enabled: entry.mandatory ? true : stored ? Boolean(stored.enabled) : entry.defaultEnabled,
     mandatory: entry.mandatory === true,
     updatedAt: stored?.updatedAt ?? null,
-    ...(entry.id === ISSUE_REVIEW && { settings: reviewSettings(stored) }),
+    ...(entry.id === ISSUE_REVIEW && { settings }),
   };
 }
 
@@ -202,6 +202,7 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
   const resolvedScope = validateScope(scope);
   const storePath = filename ?? await projectStorePath({ required: false });
   const storedById = new Map();
+  let review = repository === undefined ? undefined : issueReviewSettings(null, repository);
   if (storePath && existsSync(storePath)) {
     const store = openProjectStore(storePath, { readOnly: true });
     try {
@@ -211,6 +212,7 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
         const row = store.flowPlugin(entry.id, targetScope);
         if (row) storedById.set(entry.id, row);
       }
+      if (repository !== undefined) review = issueReviewSettings(store, repository);
     } finally {
       store.close();
     }
@@ -221,6 +223,7 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
       entry,
       storedById.get(entry.id),
       pluginScope(entry, repository),
+      entry.id === ISSUE_REVIEW ? review : undefined,
     )),
   };
 }
@@ -270,7 +273,7 @@ export function prepareFlowPluginState(
     }
     const record = {...store.flowPlugin(entry.id, targetScope), id: entry.id, scope: targetScope, enabled, updatedAt: now()};
     store.putFlowPlugin(record);
-    return projectPluginState(entry, record, targetScope);
+    return projectPluginState(entry, record, targetScope, id === ISSUE_REVIEW ? issueReviewSettings(store, repository) : undefined);
   };
 }
 
@@ -288,39 +291,24 @@ export async function setFlowPluginEnabled(id, enabled, {filename, ...options} =
 export async function listIssueReviewModels({ filename, repository, agent = DEFAULT_ISSUE_REVIEW_AGENT } = {}) {
   if (!isIssueReviewAgent(agent)) throw new Error('审查 Agent 须为 claude、codex 或 antigravity');
   repositoryScope(repository);
-  const statePath = filename ?? await projectStorePath();
-  if (!existsSync(statePath)) throw new Error('读取候选审查模型前，目标仓库必须已登记');
-  const store = openProjectStore(statePath, { readOnly: true });
-  try {
-    const registration = store.get(repository);
-    if (!registration || registration.state === 'removed') throw new Error('读取候选审查模型前，目标仓库必须已登记');
-  } finally {
-    store.close();
-  }
-  return readOrcaAgentModels(repository, agent);
+  const { source, models } = await listRoleAgentModels({ filename, repository, agent, role: 'review' });
+  return { source, models: models.map(({ id, label }) => ({ id, label })) };
 }
 
 export function prepareIssueReviewSettings(
-  { agent, model },
+  { agent, model, effort },
   { repository, now = () => new Date().toISOString() } = {},
 ) {
   const scope = repositoryScope(repository);
-  if (agent === undefined && model === undefined) throw invalidPlugin('至少设置审查 Agent 或模型');
+  if (agent === undefined && model === undefined && effort === undefined) throw invalidPlugin('至少设置审查 Agent、模型或思维强度');
   if (agent !== undefined && !isIssueReviewAgent(agent)) throw invalidPlugin('审查 Agent 须为 claude、codex 或 antigravity');
   const value = typeof model === 'string' ? model.trim() : model;
   if (value !== undefined && value !== '' && !isIssueReviewModelId(value)) throw invalidPlugin('模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
   const entry = catalogById.get(ISSUE_REVIEW);
+  const apply = prepareAgentProfileMutation({ role: 'review', scope, repository, agent, model: value, effort }, { now });
   return store => {
-    const project = store.get(repository);
-    if (!project || project.state === 'removed') throw invalidPlugin('设置候选审查前，目标仓库必须已登记');
-    const stored = store.flowPlugin(entry.id, scope);
-    const previous = reviewSettings(stored);
-    const nextAgent = agent ?? previous.agent;
-    const retainedModel = nextAgent === previous.agent ? previous.model : null;
-    const record = { id: entry.id, scope, enabled: stored?.enabled ?? entry.defaultEnabled, updatedAt: now(),
-      agent: nextAgent, model: value === undefined ? retainedModel : value || null };
-    store.putFlowPlugin(record);
-    return projectPluginState(entry, record, scope);
+    const { effective } = apply(store);
+    return projectPluginState(entry, store.flowPlugin(entry.id, scope), scope, reviewSettings(effective));
   };
 }
 
@@ -352,7 +340,8 @@ export function isIssueReviewEnabled(store, repository) {
 }
 
 export function issueReviewSettings(store, repository) {
-  return reviewSettings(store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository)));
+  repositoryScope(repository);
+  return reviewSettings(resolveRoleAgentProfile(store, 'review', { repository }));
 }
 
 export function isWorktreeDisplayNameEnabled(store) {

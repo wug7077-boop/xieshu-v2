@@ -34,6 +34,8 @@ const registrySchema = `
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS flow_plugins(id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(id,scope));
+    CREATE TABLE IF NOT EXISTS agent_profiles(scope TEXT NOT NULL, role TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(scope,role));
     CREATE TABLE IF NOT EXISTS issue_approval_decisions(decision_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
       issue INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_approvals(repository TEXT NOT NULL, issue INTEGER NOT NULL,
@@ -170,6 +172,7 @@ const streamSchema = `
 // The row alias is replaced with NEW/OLD for triggers or src for the snapshot SELECT.
 const projectOwner = '(SELECT repository FROM project_identities WHERE project_id=src.project_id)';
 const threadOwner = '(SELECT repository FROM communication_threads WHERE thread_id=src.thread_id)';
+const agentProfileThread = "CASE WHEN src.scope LIKE 'thread:%' THEN substr(src.scope,8) END";
 const projectIdentity = "(SELECT project_id FROM project_identities WHERE repository=src.repository)";
 const threadScope = {
   thread: 'src.thread_id',
@@ -199,6 +202,10 @@ const streamSources = [
   {table: 'flow_plugins', list: 'flowPlugins', kind: 'flow-plugin',
     repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) END",
     data: "json_object('id',src.id,'scope',src.scope,'enabled',src.data->'$.enabled','updatedAt',json_extract(src.data,'$.updatedAt'))"},
+  {table: 'agent_profiles', list: 'agentProfiles', kind: 'agent-profile',
+    repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) " +
+      `ELSE (SELECT repository FROM communication_threads WHERE thread_id=${agentProfileThread}) END`,
+    thread: agentProfileThread, data: 'src.data'},
   {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id',
     data: "json_object('projectId',src.project_id,'containerId',src.container_id,'businessType',src.business_type," +
@@ -1135,9 +1142,21 @@ function commandStore(db, atomic) {
   return {commandReceipt, matchingCommandReceipt, executeCommand};
 }
 
+function readSnapshot(db, read) {
+  const nested = db.isTransaction;
+  if (!nested) db.exec('BEGIN');
+  try {
+    const result = read();
+    if (typeof result?.then === 'function') throw new TypeError('登记库快照必须同步读取');
+    return result;
+  } finally {
+    if (!nested) db.exec('ROLLBACK'); // A read transaction has nothing to commit.
+  }
+}
+
 // Capture both the resume boundary and state on one deferred SQLite read snapshot.
 // Never hand a live statement/transaction to a network subscriber.
-function changeStore(db, atomic) {
+function changeStore(db, atomic, hasTable) {
   const highWater = () => db.prepare("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq ?? 0;
 
   function pruneChanges(keepLast) {
@@ -1149,7 +1168,7 @@ function changeStore(db, atomic) {
     const state = {};
     for (const source of streamSources) {
       const items = state[source.list] = [];
-      if (threadId && !source.thread) continue;
+      if ((threadId && !source.thread) || !hasTable(source.table)) continue;
       const where = [];
       const args = [];
       if (repository) { where.push(source.repository + '=?'); args.push(repository); }
@@ -1158,7 +1177,7 @@ function changeStore(db, atomic) {
         ${source.snapshotData ?? source.data} AS data FROM ${source.table} src` + (where.length ? ' WHERE ' + where.join(' AND ') : '') +
         (source.table === 'communication_events' ? ' ORDER BY src.thread_id,src.sequence' : '');
       for (const row of db.prepare(query).iterate(...args)) {
-        if (row.repository && permits(row.repository, row.threadId)) items.push(JSON.parse(row.data));
+        if (row.repository && permits(row.repository, row.threadId, source.kind)) items.push(JSON.parse(row.data));
       }
     }
     return state;
@@ -1170,9 +1189,7 @@ function changeStore(db, atomic) {
       throw new TypeError('变更游标或页长无效');
     }
     if (repository) repository = repositoryKey(repository);
-    const nested = db.isTransaction;
-    if (!nested) db.exec('BEGIN');
-    try {
+    return readSnapshot(db, () => {
       const latest = highWater();
       const permitsRow = authorize();
       const first = db.prepare('SELECT MIN(change_seq) AS seq FROM change_stream').get().seq;
@@ -1188,10 +1205,9 @@ function changeStore(db, atomic) {
         container_id AS containerId,instance_id AS instanceId,entity_kind AS entityKind,event_type AS eventType,data,
         created_at AS createdAt FROM change_stream WHERE ${where.join(' AND ')} ORDER BY change_seq LIMIT ?`).all(...args, limit);
       return projectPage({kind: 'delta', watermark: rows.length === limit ? rows.at(-1).changeSeq : Math.max(afterSeq, latest),
-        events: rows.filter(row => permitsRow(row.repository, row.threadId)).map(row => ({...row, data: JSON.parse(row.data)}))});
-    } finally {
-      if (!nested) db.exec('ROLLBACK'); // A read transaction has nothing to commit.
-    }
+        events: rows.filter(row => permitsRow(row.repository, row.threadId, row.entityKind))
+          .map(row => ({...row, data: JSON.parse(row.data)}))});
+    });
   }
 
   return {readChanges, pruneChanges};
@@ -1300,12 +1316,13 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   return {
     close: () => db.close(),
     transaction: atomic,
+    readSnapshot: read => readSnapshot(db, read),
     foreignKeysEnabled: () => db.prepare('PRAGMA foreign_keys').get().foreign_keys === 1,
     foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),
     backfillIdentities: () => migrateRegistry(db),
     ...identityStore(db, atomic),
     ...commandStore(db, atomic),
-    ...changeStore(db, atomic),
+    ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name)),
     ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
@@ -1425,6 +1442,24 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       db.prepare(`INSERT INTO flow_plugins VALUES(?,?,?)
         ON CONFLICT(id,scope) DO UPDATE SET data=excluded.data`)
         .run(record.id, record.scope ?? 'global', JSON.stringify(record));
+    },
+    agentProfile(scope, role) {
+      if (readOnly && !hasTable('agent_profiles')) return null;
+      return decode(db.prepare('SELECT data FROM agent_profiles WHERE scope=? AND role=?').get(scope, role));
+    },
+    agentProfiles(scope) {
+      if (readOnly && !hasTable('agent_profiles')) return [];
+      const rows = scope == null
+        ? db.prepare('SELECT data FROM agent_profiles ORDER BY scope,role').all()
+        : db.prepare('SELECT data FROM agent_profiles WHERE scope=? ORDER BY role').all(scope);
+      return rows.map(decode);
+    },
+    putAgentProfile(record) {
+      db.prepare(`INSERT INTO agent_profiles VALUES(?,?,?) ON CONFLICT(scope,role) DO UPDATE SET data=excluded.data`)
+        .run(record.scope, record.role, JSON.stringify(record));
+    },
+    deleteAgentProfile(scope, role) {
+      return db.prepare('DELETE FROM agent_profiles WHERE scope=? AND role=?').run(scope, role).changes > 0;
     },
     clarificationTopic(repo, topic) {
       if (readOnly && !hasTable('clarification_topics')) return null;

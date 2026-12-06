@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent 配置 · 协枢工作台</title>
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./agents.css">
+  <script type="module" src="./agents.js"></script>
+</head>
+<body>
+<!-- workbench-navigation:agents -->
+<main class="wb-main agent-profiles">
+  <header class="page-heading">
+    <div>
+      <h1>Agent 配置</h1>
+      <p>按角色选择 Agent、模型和思维强度。配置变更应用于之后固定执行配置的任务。</p>
+    </div>
+    <div class="scope-picker">
+      <label for="scope">配置范围</label>
+      <div>
+        <select id="scope" disabled>
+          <option value="">全局默认</option>
+        </select>
+        <button type="button" class="btn" id="reload">重新加载</button>
+      </div>
+    </div>
+  </header>
+  <p id="status" class="feedback" role="status">正在读取 Agent 配置…</p>
+  <div id="profiles" class="profile-grid"></div>
+</main>
+<template id="profile-card">
+  <form class="card profile">
+    <header>
+      <h2></h2>
+      <span class="pill source"></span>
+    </header>
+    <p class="description"></p>
+    <p class="constraint" hidden></p>
+    <div class="profile-fields">
+      <label>Agent <select name="agent"></select></label>
+      <div class="model-field">
+        <label>模型 <select name="model"></select></label>
+        <button type="button" class="btn refresh-models">刷新模型</button>
+      </div>
+      <label class="custom" hidden>自定义模型 ID
+        <input name="customModel" type="text" maxlength="128" spellcheck="false" autocomplete="off">
+      </label>
+      <p class="model-status" role="status" hidden></p>
+      <label>思维强度 <select name="effort" disabled></select></label>
+    </div>
+    <footer>
+      <button type="submit" class="btn solid">保存配置</button>
+      <button type="button" class="btn reset">恢复继承</button>
+    </footer>
+    <p class="feedback result" role="status" hidden></p>
+  </form>
+</template>
+</body>
+</html>
