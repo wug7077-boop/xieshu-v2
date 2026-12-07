@@ -353,6 +353,17 @@ test('a Run recorded during another starter’s Temporal lookup is adopted', asy
   assert.equal(adopted.runId, runId);
 });
 
+test('registration refuses a different stored profile digest before the first start', async t => {
+  const f = fixture(t);
+  const {binding} = reservationFixture(f, {runId: undefined, profileDigest: 'different'});
+  const client = {workflow: {
+    getHandle: id => ({describe: async () => { throw new WorkflowNotFoundError('fixture Run missing', id); }}),
+    start: () => assert.fail('a conflicting reservation must not start a Run'),
+  }};
+  await assert.rejects(registerIssueTask(client, binding, validProfile, {filename: f.projectState, address, engineVersion: 'v2',
+    readIssue: () => assert.fail('must retain the original reservation')}), /工单预留的项目清单摘要与原登记输入不符/);
+});
+
 test('legacy inactive and failed units upgrade the manager fragment and reset a tripped fuse', linux, t => {
   const f = fixture(t);
   assert.equal(f.run().status, 0);
@@ -508,6 +519,7 @@ test('a managed service refuses a mismatched reservation before starting Tempora
     for (const [mismatch, diagnostic] of [
       [{workflowId: 'unrelated-intake'}, /工单登记与当前仓库或任务不符/],
       [{state: 'done'}, /原 v2 工单 Run 与预留不符/],
+      [{profileDigest: 'different'}, /工单预留的项目清单摘要与原登记输入不符/],
     ]) {
       registry.putOperation(repository, {...f.reservation, ...mismatch, runId: undefined});
       assertStopped(f.worker({missing: true}), f.unitName, diagnostic);
@@ -569,6 +581,27 @@ test('a managed service stops on damaged JSON in the registered project or reser
     assert.equal(result.trace, '', 'the corrupt local row must be rejected before connecting to Temporal');
     rmSync(f.projectState);
   }
+});
+
+test('a managed service validates the decoded project profile before connecting', linux, t => {
+  const f = controllerFixture(t);
+  const store = openProjectStore(f.projectState);
+  try { store.putOperation(repository, {...f.reservation, runId: undefined}); }
+  finally { store.close(); }
+  const db = new DatabaseSync(f.projectState);
+  try {
+    const update = db.prepare("UPDATE projects SET data=json_set(data, '$.profile', json(?)) WHERE repository=?");
+    for (const [profile, diagnostic] of [
+      [null, /工单登记库中的项目清单无效/],
+      [{...validProfile, allowedPaths: false}, /工单登记库中的项目清单无效/],
+      [{...validProfile, repository: 'example/other'}, /工单登记库中的项目清单与当前仓库不符/],
+    ]) {
+      update.run(JSON.stringify(profile), repository);
+      const result = f.worker({missing: true});
+      assertStopped(result, f.unitName, diagnostic);
+      assert.equal(result.trace, '');
+    }
+  } finally { db.close(); }
 });
 
 test('terminal V2 runs synchronize observations and clean the actual unit without polling a Worker', linux, t => {

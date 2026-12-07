@@ -79,6 +79,16 @@ function readRegistryData(read) {
   }
 }
 
+function registeredIssueProfile(entry, repository) {
+  let profile;
+  try { profile = parseProject(entry.profile); }
+  catch (cause) { throw new ControllerStartupError('工单登记库中的项目清单无效', {cause}); }
+  if (profile.repository.toLowerCase() !== repository.toLowerCase()) {
+    throw new ControllerStartupError('工单登记库中的项目清单与当前仓库不符');
+  }
+  return profile;
+}
+
 function checkDeliveryEngine(version) {
   try { validateDeliveryEngine(version); }
   catch (error) { throw startupError(error); }
@@ -95,6 +105,12 @@ function checkReservationKey(reservation, repository, id) {
   if (reservation.id !== id || reservation.workflowId !== id || reservation.type !== 'issueTaskIntake' ||
       (owner !== undefined && (typeof owner !== 'string' || owner.toLowerCase() !== repository.toLowerCase()))) {
     throw new ControllerStartupError('工单登记与当前仓库或任务不符');
+  }
+}
+
+function checkReservationProfileDigest(reservation, request) {
+  if (reservation && reservation.profileDigest !== request.profileDigest) {
+    throw new ControllerStartupError('工单预留的项目清单摘要与原登记输入不符');
   }
 }
 
@@ -243,6 +259,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   } else {
     const prior = await readReservation();
     checkReservationKey(prior, project.repository, id);
+    checkReservationProfileDigest(prior, request);
     checkReservedRun(prior, id, runId);
     if (resumed) managed = await checkIntakeBinding(() => admitProjectTask(project,
       {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(request)},
@@ -267,6 +284,13 @@ function withPinnedIssueReservation(filename, repository, id, request, address, 
           reservation.onboardPlan !== project.onboardPlan || ((!reservation.runId || v2) && reservation.state !== 'reserved') ||
           !isDeepStrictEqual(reservation.intakeRequest, request)) {
         throw new ControllerStartupError(v2 ? '原 v2 工单 Run 与预留不符' : '原工单 Run 与预留不符');
+      }
+      checkReservationProfileDigest(reservation, request);
+      if (runId === undefined) {
+        const digest = request.businessType === acceptanceDefinition.businessType ? acceptanceDigest : projectDigest;
+        if (digest(registeredIssueProfile(project, repository)) !== request.profileDigest) {
+          throw new ControllerStartupError('项目清单与已登记版本不符');
+        }
       }
       checkRequestPathPolicy(request, reservation.managed);
       return reservation;
@@ -531,11 +555,14 @@ async function requireControllerRegistry(filename, repository, workflowId, addre
       return readRegistryData(() => {
         const entry = store.get(repository);
         if (!entry || ['removed', 'removing'].includes(entry.state)) throw invalid();
+        // Check the decoded project before a writable open can migrate its containers.
+        registeredIssueProfile(entry, repository);
         const id = workflowId + '-intake';
         const reservation = store.operation(repository, id);
         const prior = reservation ?? store.operation(repository, workflowId);
         checkSupportedReservation(prior);
         checkReservationKey(reservation, repository, id);
+        if (reservation?.intakeRequest) checkReservationProfileDigest(reservation, reservation.intakeRequest);
         if (prior?.address && prior.address !== address) {
           throw new ControllerStartupError('工单控制服务须使用原登记的 Temporal 地址');
         }
