@@ -1,20 +1,58 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WorkflowNotFoundError } from '@temporalio/client';
 import { machineCredential } from '../src/control/communication-access.mjs';
-import { issueControllerStarter, startIssueController } from '../src/control/issue-controller.mjs';
+import { issueControllerLocation, issueControllerStarter, startIssueController,
+  validateControllerTemporalAddress } from '../src/control/issue-controller.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { registerIssueTask } from '../src/control/run-issue-task.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
+import { projectDigest } from '../src/domain/project.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
 const repository = 'example/supervision';
 const address = '127.0.0.1:1';
+const invalidAddress = 'https://127.0.0.1:7233';
 const workflowId = issueTaskId(repository, 42);
+const validProfile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'check', allowedPaths: ['README.md']};
+
+function reservationFixture(f, overrides = {}) {
+  const stateRoot = path.join(f.root, 'state');
+  const binding = {workflowId, issue: 42, repository, baseBranch: 'main', profileDigest: projectDigest(validProfile),
+    controllerHost: hostname(), stateRoot};
+  const request = {...binding, engineVersion: 'v2', issueTitle: 'fixture', bindTaskConversation: true,
+    gateManifest: {manifestDigest: 'fixture-manifest'}};
+  const id = workflowId + '-intake';
+  const reservation = {id, workflowId: id, type: 'issueTaskIntake', engineVersion: 'v2', address,
+    profileDigest: binding.profileDigest, state: 'reserved', managed: {}, runId: 'original-run', intakeRequest: request, ...overrides};
+  writeFileSync(f.profile, JSON.stringify(validProfile));
+  const store = openProjectStore(f.projectState);
+  try {
+    store.put({profile: validProfile, state: 'active'});
+    store.putOperation(repository, reservation);
+  } finally { store.close(); }
+  return {binding, reservation, request, id, stateRoot};
+}
+
+function signedEdit(contents, edit) {
+  const newline = contents.indexOf('\n');
+  const owner = contents.slice(0, contents.lastIndexOf(' ', newline));
+  const body = edit(contents.slice(newline + 1));
+  return owner + ' ' + createHash('sha256').update(body).digest('hex') + '\n' + body;
+}
+
+function retainOnlyLegacySupervision(contents) {
+  return signedEdit(contents, body => body.split('\n')
+    .filter(line => !/^(StartLimitIntervalSec|StartLimitBurst|RestartSteps|RestartMaxDelaySec|RestartPreventExitStatus)=/.test(line))
+    .join('\n'));
+}
 
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-controller-test-'));
@@ -28,7 +66,10 @@ function fixture(t) {
   const unit = path.join(config, 'systemd', 'user', 'xieshu-' + workflowId + '.service');
   const active = path.join(root, 'active');
   const failed = path.join(root, 'failed');
+  const cached = path.join(root, 'cached');
+  const pendingReload = path.join(root, 'pending-reload');
   for (const dir of [launcher, config]) mkdirSync(dir);
+  writeFileSync(path.join(launcher, 'package.json'), '{"type":"commonjs"}');
   symlinkSync(path.join(source, 'src'), path.join(root, 'src'), 'dir');
   copyFileSync(path.join(source, 'bin/xieshu.mjs'), path.join(launcher, 'xieshu.mjs'));
   writeFileSync(path.join(launcher, 'project.mjs'), `import {writeFileSync} from 'node:fs';
@@ -56,30 +97,52 @@ console.log(${JSON.stringify(profile)});
   const manager = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+const filename = process.env.TEST_SUPERVISOR_FRAGMENT || ${JSON.stringify(unit)};
+const cached = ${JSON.stringify(cached)};
+const pendingReload = ${JSON.stringify(pendingReload)};
+const needReload = () => 'NeedDaemonReload=' + (fs.existsSync(pendingReload) ? 'yes' : 'no');
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 if (args.includes('show')) {
   if (process.env.TEST_SUPERVISOR_UNAVAILABLE) process.exit(1);
+  if (args.some(arg => /^--property=(FragmentPath|NeedDaemonReload|RestartPreventExitStatus)/.test(arg))) {
+    console.log('FragmentPath=' + filename + '\\n' + needReload() + '\\nRestartPreventExitStatus=' +
+      (fs.existsSync(filename) && fs.lstatSync(filename).isFile() && fs.readFileSync(filename, 'utf8').includes('RestartPreventExitStatus=78') ? '78' : ''));
+    process.exit();
+  }
   if (fs.existsSync(${JSON.stringify(active)})) {
-    console.log('LoadState=loaded\\nActiveState=active\\nFragmentPath=' + ${JSON.stringify(unit)});
-  } else if (fs.existsSync(${JSON.stringify(unit)})) {
+    console.log('LoadState=loaded\\nActiveState=active\\nFragmentPath=' + filename);
+  } else if (fs.existsSync(filename) || fs.existsSync(cached)) {
     const subState = fs.existsSync(${JSON.stringify(failed)}) ? fs.readFileSync(${JSON.stringify(failed)}, 'utf8') : 'dead';
-    const state = subState === 'auto-restart' ? 'activating' : subState === 'failed' ? 'failed' : 'inactive';
-    console.log('LoadState=loaded\\nActiveState=' + state + '\\nSubState=' + subState + '\\nFragmentPath=' + ${JSON.stringify(unit)});
+    const state = subState === 'auto-restart' ? 'activating' : ['failed', 'start-limit-hit'].includes(subState) ? 'failed' : 'inactive';
+    console.log('LoadState=loaded\\nActiveState=' + state + '\\nSubState=' + subState + '\\nFragmentPath=' + filename);
   } else {
     console.log('LoadState=not-found\\nActiveState=inactive\\nSubState=dead\\nFragmentPath=');
   }
+  console.log(needReload());
 } else if (args.includes('stop')) {
+  if (process.env.TEST_SUPERVISOR_UPGRADE_AT_STOP) fs.copyFileSync(process.env.TEST_SUPERVISOR_UPGRADE_AT_STOP, filename);
   fs.rmSync(${JSON.stringify(active)}, {force: true});
   fs.rmSync(${JSON.stringify(failed)}, {force: true});
 } else if (args.includes('daemon-reload')) {
   if (process.env.TEST_SUPERVISOR_RELOAD_FAILURE) process.exit(1);
+  fs.rmSync(cached, {force: true});
+  fs.rmSync(pendingReload, {force: true});
+} else if (args.includes('reset-failed')) {
+  fs.rmSync(${JSON.stringify(failed)});
+} else if (args.includes('disable')) {
+  if (process.env.TEST_SUPERVISOR_EDIT_AT_DISABLE) fs.writeFileSync(filename, '# manually changed\\n');
 } else if (args.includes('enable') && args.includes('--now')) {
+  if (fs.existsSync(${JSON.stringify(failed)}) && fs.readFileSync(${JSON.stringify(failed)}, 'utf8') === 'start-limit-hit') process.exit(1);
   if (process.env.TEST_SUPERVISOR_FAIL_START) {
     fs.writeFileSync(${JSON.stringify(failed)}, process.env.TEST_SUPERVISOR_FAIL_START === 'auto-restart' ? 'auto-restart' : 'failed');
     process.exit(1);
   }
   fs.rmSync(${JSON.stringify(failed)}, {force: true});
-  const line = fs.readFileSync(${JSON.stringify(unit)}, 'utf8').split('\\n')
+  if (process.env.TEST_SUPERVISOR_FAST_CLEANUP) {
+    fs.unlinkSync(filename);
+    process.exit(0);
+  }
+  const line = fs.readFileSync(filename, 'utf8').split('\\n')
     .find(line => line.startsWith('Environment="XIESHU_COMMUNICATION_HOME='));
   const home = line && JSON.parse(line.slice('Environment='.length)).slice('XIESHU_COMMUNICATION_HOME='.length).replaceAll('%%', '%');
   fs.writeFileSync(${JSON.stringify(active)}, home || '');
@@ -95,13 +158,135 @@ if (args.includes('show')) {
       return spawnSync(process.execPath, [path.join(launcher, 'xieshu.mjs'), ...args],
         {cwd: root, env: {...env, ...overrides}, encoding: 'utf8'});
     },
-    unit, active, materialized, profile, env,
+    unit, active, failed, cached, pendingReload, materialized, profile, env,
     calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
     projectState, root,
   };
 }
 
 const linux = {skip: process.platform !== 'linux'};
+
+function controllerFixture(t) {
+  const f = fixture(t);
+  const {request, id, stateRoot, reservation} = reservationFixture(f);
+  const setup = f.run({XIESHU_STATE_DIR: stateRoot});
+  assert.equal(setup.status, 0, setup.stderr);
+  const unit = path.basename(f.unit);
+  const preload = path.join(f.root, 'controller-fixture.mjs');
+  const trace = path.join(f.root, 'controller.log');
+  // Keep the CLI, registry and unit files real. Substitute the host's cgroup,
+  // Temporal responses and the systemd manager already provided by fixture().
+  writeFileSync(preload, `
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+const require = createRequire(${JSON.stringify(path.join(source, 'package.json'))});
+const { Connection, WorkflowClient, WorkflowNotFoundError } = require('@temporalio/client');
+const { NativeConnection, Worker } = require('@temporalio/worker');
+const input = JSON.parse(process.env.TEST_CONTROLLER_INPUT);
+const record = entry => appendFileSync(${JSON.stringify(trace)}, entry + '\\n');
+const { mkdir, readFile, open, rename } = fs;
+const fragment = process.env.TEST_SUPERVISOR_FRAGMENT || ${JSON.stringify(f.unit)};
+let unitReads = 0;
+fs.mkdir = async (filename, ...args) => {
+  if (input.stateMkdirError && filename === ${JSON.stringify(stateRoot)}) {
+    throw Object.assign(new Error('state directory fixture error'), {code: input.stateMkdirError});
+  }
+  return mkdir(filename, ...args);
+};
+fs.readFile = (filename, ...args) => filename === '/proc/self/cgroup'
+  ? Promise.resolve(input.cgroup) : readFile(filename, ...args);
+fs.open = async (filename, ...args) => {
+  const handle = await open(filename, ...args);
+  if (input.editAfterRecheck && filename === fragment && ++unitReads === 3) {
+    writeFileSync(fragment + '.edit', '# replaced while reading\\n');
+    renameSync(fragment + '.edit', fragment);
+  }
+  return handle;
+};
+fs.rename = async (from, to) => {
+  if (input.directoryAtCleanupRename && from === fragment && to.endsWith('.tmp')) {
+    renameSync(fragment, fragment + '.original');
+    mkdirSync(fragment);
+    writeFileSync(fragment + '/keep', 'replacement directory');
+  }
+  return rename(from, to);
+};
+syncBuiltinESMExports();
+const connect = Connection.connect.bind(Connection);
+Connection.connect = async options => {
+  record('connect');
+  if (input.realConnection) return connect(options);
+  if (input.offline) throw new Error('Temporal fixture unavailable');
+  if (input.replaceBeforeCleanup) {
+    const archive = fragment + '.original';
+    renameSync(fragment, archive);
+    if (input.replaceBeforeCleanup === 'symlink') symlinkSync(archive, fragment);
+    else execFileSync('mkfifo', [fragment]);
+  }
+  return {close: async () => {}};
+};
+WorkflowClient.prototype.getHandle = function(workflowId, runId) {
+  return {workflowId,
+    async describe() {
+      record('describe ' + workflowId);
+      if (input.missing || workflowId !== ${JSON.stringify(id)}) throw new WorkflowNotFoundError('fixture Run missing', workflowId);
+      if (input.pinnedDescribeMissing && runId) throw new WorkflowNotFoundError('fixture Run expired before the Worker', workflowId, runId);
+      return {runId: 'original-run', status: {name: input.status}};
+    },
+    async fetchHistory() {
+      record('history');
+      if (input.historyMissing) throw new WorkflowNotFoundError('fixture Run expired after describe', workflowId, runId);
+      if (input.historyGrpcStatus) throw Object.assign(new Error('Temporal history gRPC fixture error'), {
+        code: input.historyGrpcStatus, details: 'fixture status', metadata: {},
+      });
+      if (input.historyUnavailable) throw new Error('Temporal history fixture unavailable');
+      return {events: [{workflowExecutionStartedEventAttributes: {
+        workflowType: {name: input.workflowType}, taskQueue: {name: 'xieshu-v2-' + workflowId},
+        originalExecutionRunId: 'original-run', input: {payloads: [{data: Buffer.from(JSON.stringify(input.request))}]},
+      }}]};
+    },
+    async result(options) {
+      record('result ' + options?.followRuns);
+      if (input.terminalResultMissing) throw new WorkflowNotFoundError('fixture Run expired before terminal observation', workflowId, runId);
+      if (input.status !== 'COMPLETED') throw new Error('original Run ended with ' + input.status);
+      return {phase: 'closed'};
+    },
+  };
+};
+WorkflowClient.prototype.start = async function() { record('start'); throw new Error('unexpected second parent Run'); };
+NativeConnection.connect = async () => {
+  record('native-connect');
+  return {close: async () => {}};
+};
+Worker.create = async () => {
+  record('worker');
+  return {runUntil: async () => { throw new Error(input.workerFailure || 'unexpected Worker'); }};
+};
+`);
+  return {...f, request, reservation, unitName: unit,
+    worker(input = {}, {args = ['42', f.profile, unit], env = {}, script = 'issue-task-controller.mjs'} = {}) {
+      const offset = f.calls().length;
+      writeFileSync(trace, '');
+      const result = spawnSync(process.execPath, ['--import', preload, path.join(source, 'bin', script), ...args], {
+        cwd: f.root, encoding: 'utf8', timeout: 15_000,
+        env: {...f.env, XIESHU_STATE_DIR: stateRoot, XIESHU_ISSUE_CONTROLLER_STARTER: 'null', ...env,
+          TEST_CONTROLLER_INPUT: JSON.stringify({request, workflowType: 'deliveryCoreV2', status: 'COMPLETED',
+            cgroup: '0::/user.slice/user@' + process.getuid() + '.service/app.slice/' + unit + '\n', ...input})},
+      });
+      return {...result, calls: f.calls().slice(offset), trace: readFileSync(trace, 'utf8').trim()};
+    },
+  };
+}
+
+function assertStopped(result, unit, message) {
+  assert.equal(result.status, 78, result.stderr);
+  assert.match(result.stderr, message);
+  assert.deepEqual(result.calls.find(args => args.includes('disable')), ['--user', 'disable', '--no-reload', '--', unit]);
+  assert.ok(!result.calls.some(args => args.includes('stop')), '78 must reach systemd as a failed exit');
+  assert.doesNotMatch(result.trace, /^(start|worker)$/m);
+}
 
 test('the worker recovers the original session recorded by its controller', () => {
   const origin = {sessionId: '00000000-0000-4000-8000-000000000042', workspaceIdentity: 'fixture-worktree'};
@@ -118,12 +303,407 @@ test('registered task installs an independent persistent controller before reach
   assert.equal(receipt.unit, 'xieshu-' + workflowId + '.service');
   assert.equal(receipt.workflowId, workflowId);
   const spec = readFileSync(f.unit, 'utf8');
-  assert.match(spec, /^Restart=on-failure$/m);
+  assert.match(spec, /\[Unit\][^[]*\nStartLimitIntervalSec=600\nStartLimitBurst=6\n/);
+  assert.match(spec, /\[Service\][^[]*\nRestart=on-failure\nRestartSec=10s\nRestartSteps=4\nRestartMaxDelaySec=120s\nRestartPreventExitStatus=78\n/);
   assert.match(spec, /^WantedBy=default\.target$/m);
   assert.match(spec, /bin\/issue-task-controller\.mjs/);
   assert.doesNotMatch(spec, /fixture-token|ORCA_AGENT_SESSION_SPAWN_TOKEN/);
   assert.doesNotMatch(spec, /XIESHU_DELIVERY_ENGINE/);
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('controller address validation accepts hosts with or without an explicit port', () => {
+  for (const host of ['localhost', 'temporal.example:7233', '127.0.0.1', '[::1]', '[::ffff:192.0.2.1]:7233']) {
+    assert.doesNotThrow(() => validateControllerTemporalAddress(host));
+  }
+});
+
+test('task rejects an invalid Temporal address before signing a unit and accepts the corrected retry', linux, t => {
+  const f = fixture(t);
+  for (const address of [invalidAddress, 'localhost:bad', 'localhost:65536', 'localhost:0', '[:::1]:7233', 'localhost\n']) {
+    const result = f.run({TEMPORAL_ADDRESS: address});
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /TEMPORAL_ADDRESS.*无效/);
+    assert.deepEqual(f.calls(), []);
+    assert.throws(() => readFileSync(f.unit), {code: 'ENOENT'});
+  }
+  const corrected = f.run({TEMPORAL_ADDRESS: '[::1]:7233'});
+  assert.equal(corrected.status, 0, corrected.stderr);
+  assert.equal(JSON.parse(corrected.stdout).temporalAddress, '[::1]:7233');
+  assert.match(readFileSync(f.unit, 'utf8'), /^Environment="TEMPORAL_ADDRESS=\[::1\]:7233"$/m);
+});
+
+test('a retained reservation with an expired Run cannot start a second parent', async t => {
+  const f = fixture(t);
+  const {binding, reservation} = reservationFixture(f);
+  const starts = [];
+  const client = {workflow: {
+    getHandle: id => ({describe: async () => { throw new WorkflowNotFoundError('expired fixture Run', id); }}),
+    start: async (...args) => {
+      starts.push(args);
+      throw new Error('fixture caught an unexpected second start');
+    },
+  }};
+  await assert.rejects(registerIssueTask(client, binding, validProfile,
+    {filename: f.projectState, address, engineVersion: 'v2', readIssue: () => assert.fail('must retain the original reservation')}),
+  /查无原 Run.*original-run/);
+  assert.deepEqual(starts, []);
+  const store = openProjectStore(f.projectState, {readOnly: true});
+  try { assert.equal(store.operation(repository, reservation.id).runId, 'original-run'); }
+  finally { store.close(); }
+  const writable = openProjectStore(f.projectState);
+  try {
+    writable.putOperation(repository, {...reservation, runId: undefined,
+      intakeRequest: {...reservation.intakeRequest, pathPolicyDigest: 'invalid'}});
+  } finally { writable.close(); }
+  await assert.rejects(registerIssueTask(client, binding, validProfile, {filename: f.projectState, address, engineVersion: 'v2'}),
+    /路径门禁与原登记版本不符/);
+  assert.deepEqual(starts, []);
+});
+
+test('a Run recorded during another starter’s Temporal lookup is adopted', async t => {
+  const f = fixture(t);
+  const {binding, request, reservation, id} = reservationFixture(f, {runId: undefined});
+  const runId = 'concurrent-run';
+  const lookups = [];
+  const client = {workflow: {
+    getHandle(workflowId, pinnedRunId) {
+      assert.equal(workflowId, id);
+      return {workflowId, async describe() {
+        assert.equal(pinnedRunId, undefined);
+        lookups.push(workflowId);
+        if (lookups.length === 1) {
+          const store = openProjectStore(f.projectState);
+          try { store.putOperation(repository, {...reservation, runId}); }
+          finally { store.close(); }
+          throw new WorkflowNotFoundError('fixture lookup captured before the other starter', workflowId);
+        }
+        return {runId};
+      }, async fetchHistory() {
+        assert.equal(pinnedRunId, runId);
+        return {events: [{workflowExecutionStartedEventAttributes: {
+          workflowType: {name: 'deliveryCoreV2'}, taskQueue: {name: 'xieshu-v2-' + id},
+          originalExecutionRunId: runId, input: {payloads: [{data: Buffer.from(JSON.stringify(request))}]},
+        }}]};
+      }};
+    },
+    start: () => assert.fail('a recorded Run must be adopted without another start'),
+  }};
+  const adopted = await registerIssueTask(client, binding, validProfile, {
+    filename: f.projectState, address, engineVersion: 'v2', readIssue: () => assert.fail('must retain the original reservation'),
+  });
+  assert.deepEqual(lookups, [id, id]);
+  assert.equal(adopted.resumed, true);
+  assert.equal(adopted.runId, runId);
+});
+
+test('legacy inactive and failed units upgrade the manager fragment and reset a tripped fuse', linux, t => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  rmSync(f.active);
+  const original = readFileSync(f.unit, 'utf8');
+  const dir = path.join(f.root, 'manager-fragment');
+  mkdirSync(dir);
+  const filename = path.join(dir, path.basename(f.unit));
+  renameSync(f.unit, filename);
+  for (const failed of [false, true]) {
+    writeFileSync(filename, retainOnlyLegacySupervision(original));
+    if (failed) writeFileSync(f.failed, 'start-limit-hit');
+    const offset = f.calls().length;
+    const retry = f.run({TEST_SUPERVISOR_FRAGMENT: filename});
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(readFileSync(filename, 'utf8'), original);
+    assert.throws(() => readFileSync(f.unit), {code: 'ENOENT'});
+    assert.deepEqual(f.calls().slice(offset).map(args => args[1]),
+      ['show', 'daemon-reload', ...(failed ? ['reset-failed'] : []), 'enable', 'show']);
+    assert.ok(f.calls().at(-2).includes(filename));
+    rmSync(f.active);
+  }
+});
+
+test('manual recovery adopts an auto-restart supervision upgrade that races with stop', linux, t => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  rmSync(f.active);
+  const original = readFileSync(f.unit, 'utf8');
+  const upgraded = path.join(f.root, 'service-upgraded');
+  writeFileSync(upgraded, original);
+  writeFileSync(f.unit, retainOnlyLegacySupervision(original));
+  writeFileSync(f.failed, 'auto-restart');
+  const offset = f.calls().length;
+  const retry = f.run({TEST_SUPERVISOR_UPGRADE_AT_STOP: upgraded});
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).controller, 'active');
+  assert.equal(readFileSync(f.unit, 'utf8'), original);
+  assert.deepEqual(f.calls().slice(offset).map(args => args[1]), ['show', 'stop', 'daemon-reload', 'enable', 'show']);
+});
+
+test('the launcher reloads a removed inactive fragment and accepts fast self-cleanup', linux, t => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  rmSync(f.active);
+  rmSync(f.unit);
+  writeFileSync(f.cached, '');
+  const offset = f.calls().length;
+  const retry = f.run({TEST_SUPERVISOR_FAST_CLEANUP: '1'});
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).controller, 'inactive');
+  assert.deepEqual(f.calls().slice(offset).map(args => args[1]), ['show', 'daemon-reload', 'show', 'enable', 'show']);
+});
+
+test('manual recovery reloads an already-upgraded fragment still waiting to auto-restart', linux, t => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  rmSync(f.active);
+  const upgraded = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.failed, 'auto-restart');
+  writeFileSync(f.pendingReload, '');
+  const offset = f.calls().length;
+  const receipt = f.run();
+  assert.equal(receipt.status, 0, receipt.stderr);
+  assert.equal(JSON.parse(receipt.stdout).controller, 'activating');
+  assert.deepEqual(f.calls().slice(offset).map(call => call[1]), ['show', 'daemon-reload']);
+  assert.throws(() => readFileSync(f.pendingReload), {code:'ENOENT'});
+  assert.equal(readFileSync(f.failed, 'utf8'), 'auto-restart');
+  assert.equal(readFileSync(f.unit, 'utf8'), upgraded);
+});
+
+test('the controller stops a legacy unit by its actual cgroup and manager fragment', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  const dir = path.join(f.root, 'loaded');
+  mkdirSync(dir);
+  const fragment = path.join(dir, f.unitName);
+  writeFileSync(fragment, retainOnlyLegacySupervision(original));
+  const otherUnit = 'xieshu-issue-42-' + '0'.repeat(24) + '.service';
+  const mismatch = f.worker({}, {env: {TEST_SUPERVISOR_FRAGMENT: fragment}, args: ['42', f.profile, otherUnit]});
+  assertStopped(mismatch, f.unitName, /参数与 .*实际单元不符/);
+  assert.deepEqual(mismatch.calls.map(args => args[1]), ['show', 'disable', 'daemon-reload', 'show']);
+  assert.ok(mismatch.calls.every(args => !args.includes(otherUnit)));
+  assert.equal(readFileSync(fragment, 'utf8'), original);
+  assert.equal(readFileSync(f.unit, 'utf8'), original);
+  const foreign = f.worker({cgroup: '0::/user.slice/user@1000.service/app.slice/other.scope\n'});
+  assert.equal(foreign.status, 78, foreign.stderr);
+  assert.deepEqual(foreign.calls, []);
+});
+
+test('permanent startup and registration errors use exit 78 without starting a Run', linux, t => {
+  const f = controllerFixture(t);
+  const invalidRegistry = path.join(f.root, 'invalid.sqlite');
+  const invalidProfile = path.join(f.root, 'profile.fifo');
+  writeFileSync(invalidRegistry, 'not sqlite');
+  execFileSync('mkfifo', [invalidProfile]);
+  for (const [input, options, message] of [
+    [{}, {args: []}, /登记参数无效/],
+    [{}, {env: {XIESHU_ISSUE_CONTROLLER_STARTER: undefined}}, /缺少发起会话配置/],
+    [{}, {env: {XIESHU_ISSUE_CONTROLLER_STARTER: '{'}}, /原发起会话无效/],
+    [{}, {args: ['42', f.profile + '.missing', f.unitName]}, /项目清单缺失或无效/],
+    [{}, {args: ['42', invalidRegistry, f.unitName]}, /项目清单缺失或无效/],
+    [{}, {args: ['42', invalidProfile, f.unitName]}, /项目清单缺失或无效/],
+    [{}, {env: {XIESHU_PROJECT_STATE: undefined}}, /受管项目登记库/],
+    [{}, {env: {XIESHU_DELIVERY_ENGINE: 'v1'}}, /V1 交付引擎已退场/],
+    [{workflowType: 'issueTaskIntake'}, {}, /V1 交付引擎已退场.*original-run/],
+    [{missing: true}, {}, /查无原 Run.*original-run/],
+    [{request: {...f.request, stateRoot: f.root}}, {}, /工单已登记/],
+  ]) {
+    const result = f.worker(input, options);
+    assertStopped(result, f.unitName, message);
+    assert.match(readFileSync(f.unit, 'utf8'), /^RestartPreventExitStatus=78$/m);
+  }
+  const validRegistry = f.projectState + '.original';
+  renameSync(f.projectState, validRegistry);
+  try {
+    writeFileSync(f.projectState, 'not sqlite');
+    assertStopped(f.worker(), f.unitName, /登记库无法打开或无效/);
+  } finally { renameSync(validRegistry, f.projectState); }
+  const store = openProjectStore(f.projectState);
+  try { store.putOperation(repository, {...f.reservation, managed: {pathPolicy: {mode: 'strict', digest: 'other'}}}); }
+  finally { store.close(); }
+  assertStopped(f.worker(), f.unitName, /路径门禁与原登记版本不符/);
+  const legacy = openProjectStore(f.projectState);
+  try { legacy.putOperation(repository, {...f.reservation, engineVersion: 'v1'}); }
+  finally { legacy.close(); }
+  const rejected = f.worker();
+  assertStopped(rejected, f.unitName, /V1 交付引擎已退场.*original-run/);
+  assert.equal(rejected.trace, '');
+});
+
+test('a controller stops on a retired intake reservation with no engine marker or snapshot', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.unit, retainOnlyLegacySupervision(original));
+  const store = openProjectStore(f.projectState);
+  try {
+    store.putOperation(repository, {...f.reservation, engineVersion: undefined, intakeRequest: undefined, runId: undefined});
+    const result = f.worker({missing: true});
+    assertStopped(result, f.unitName, /V1 交付引擎已退场.*新工单/);
+    assert.equal(readFileSync(f.unit, 'utf8'), original);
+    const retained = store.operation(repository, f.reservation.id);
+    assert.equal(retained.intakeRequest, undefined);
+    assert.equal(retained.runId, undefined);
+  } finally { store.close(); }
+});
+
+test('a legacy unit signed with an invalid Temporal address stops before connecting', linux, t => {
+  const f = controllerFixture(t);
+  const stateRoot = f.request.stateRoot;
+  const owner = issueControllerLocation(workflowId, {registry: f.projectState, address: invalidAddress, stateRoot}).owner;
+  const original = retainOnlyLegacySupervision(readFileSync(f.unit, 'utf8'));
+  const installed = signedEdit(original, body => body.replace('TEMPORAL_ADDRESS=' + address, 'TEMPORAL_ADDRESS=' + invalidAddress))
+    .replace(/^# Managed by Xieshu: [a-f0-9]+/, owner);
+  writeFileSync(f.unit, installed);
+  const store = openProjectStore(f.projectState);
+  try { store.putOperation(repository, {...f.reservation, address: invalidAddress}); }
+  finally { store.close(); }
+
+  const result = f.worker({realConnection: true}, {env: {TEMPORAL_ADDRESS: invalidAddress}});
+  assertStopped(result, f.unitName, /TEMPORAL_ADDRESS.*无效/);
+  assert.equal(result.trace, '');
+  const persisted = readFileSync(f.unit, 'utf8');
+  assert.equal(retainOnlyLegacySupervision(persisted), installed);
+  assert.match(persisted, /^RestartPreventExitStatus=78$/m);
+});
+
+test('transient errors keep exit 1 and backfill supervision without disabling the unit', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  for (const [input, message] of [
+    [{stateMkdirError: 'ENOSPC'}, /state directory fixture error/],
+    [{offline: true}, /Temporal fixture unavailable/],
+    [{historyUnavailable: true}, /Temporal history fixture unavailable/],
+    [{historyGrpcStatus: 14}, /Temporal history gRPC fixture error/],
+    [{status: 'RUNNING', workerFailure: '4330 fixture temporarily unavailable'}, /4330 fixture temporarily unavailable/],
+  ]) {
+    writeFileSync(f.unit, retainOnlyLegacySupervision(original));
+    const result = f.worker(input);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+    assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show', 'daemon-reload']);
+    assert.equal(readFileSync(f.unit, 'utf8'), original);
+  }
+});
+
+test('a managed service refuses effective registry, Temporal and state overrides before connecting', linux, t => {
+  const f = controllerFixture(t);
+  const alternateRegistry = path.join(f.root, 'alternate.sqlite');
+  const registry = openProjectStore(alternateRegistry);
+  try { registry.put({profile: validProfile, state: 'active'}); }
+  finally { registry.close(); }
+  const installed = readFileSync(f.unit, 'utf8');
+  const redirected = {XIESHU_PROJECT_STATE: alternateRegistry, TEMPORAL_ADDRESS: '127.0.0.1:2'};
+  for (const env of [redirected, {XIESHU_STATE_DIR: path.join(f.root, 'alternate-state')}]) {
+    writeFileSync(f.unit, retainOnlyLegacySupervision(installed));
+    const result = f.worker({offline: true}, {env});
+    assertStopped(result, f.unitName, /原单元.*绑定不符/);
+    assert.equal(result.trace, '');
+    assert.equal(readFileSync(f.unit, 'utf8'), installed);
+  }
+  const readback = openProjectStore(alternateRegistry, {readOnly:true});
+  try { assert.deepEqual(readback.operations(repository), []); }
+  finally { readback.close(); }
+});
+
+test('terminal V2 runs synchronize observations and clean the actual unit without polling a Worker', linux, t => {
+  const f = controllerFixture(t);
+  const registry = openProjectStore(f.projectState);
+  try {
+    registry.putCommunicationThread({threadId: workflowId, repository, issue: 42, sessionId: '00000000-0000-4000-8000-000000000042'});
+  } finally { registry.close(); }
+  const contents = readFileSync(f.unit, 'utf8');
+  const dir = path.join(f.root, 'loaded');
+  mkdirSync(dir);
+  const fragment = path.join(dir, f.unitName);
+  for (const status of ['COMPLETED', 'CANCELLED', 'TERMINATED', 'FAILED', 'TIMED_OUT']) {
+    writeFileSync(fragment, contents);
+    const result = f.worker({status}, {env: {TEST_SUPERVISOR_FRAGMENT: fragment}});
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.trace, /native-connect|worker|start/);
+    if (status === 'COMPLETED') assert.match(result.trace, /result false/);
+    else assert.match(result.stdout, new RegExp('"engineStatus":"' + status + '"'));
+    assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show', 'disable', 'daemon-reload']);
+    assert.deepEqual(result.calls[2], ['--user', 'disable', '--no-reload', '--', f.unitName]);
+    assert.throws(() => readFileSync(fragment), {code: 'ENOENT'});
+    assert.equal(readFileSync(f.unit, 'utf8'), contents);
+  }
+  const store = openProjectStore(f.projectState, {readOnly: true});
+  try {
+    assert.equal(store.threadDriveSnapshot(workflowId).terminal, 'closed');
+    const event = store.latestTransitionEvent(workflowId, 'original-run');
+    assert.equal(event.kind, 'delivery.terminal-observed');
+    assert.equal(event.payload.continuation.mode, 'closed');
+  } finally { store.close(); }
+});
+
+test('controller stops before Temporal when the configured state directory is a file', linux, t => {
+  const f = controllerFixture(t);
+  const unit = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.request.stateRoot, 'not a directory');
+  const result = f.worker();
+  assertStopped(result, f.unitName, /工单状态目录配置无效/);
+  assert.equal(result.trace, '');
+  assert.equal(readFileSync(f.request.stateRoot, 'utf8'), 'not a directory');
+  assert.equal(readFileSync(f.unit, 'utf8'), unit);
+});
+
+test('terminal non-delivery runs synchronize with distinct foreground and controller exit codes', linux, t => {
+  const f = controllerFixture(t);
+  const contents = readFileSync(f.unit, 'utf8');
+  for (const [workflowType, mode, args] of [
+    ['issueCoordination', {coordinationOnly: true}, ['--coordinate', '42', f.profile]],
+    ['readOnlyAcceptance', {acceptance: 'read-only'}, ['--issue', '42', f.profile, '--accept', 'read-only']],
+  ]) {
+    const {engineVersion, ...original} = f.request;
+    const request = {...original, ...mode};
+    const store = openProjectStore(f.projectState);
+    try {
+      store.putOperation(repository, {...f.reservation, engineVersion: undefined, intakeRequest: request});
+      store.putCommunicationThread({threadId: workflowId, repository, issue: 42, sessionId: '00000000-0000-4000-8000-000000000042'});
+    } finally { store.close(); }
+    for (const controlled of [false, true]) {
+      for (const [status, phase] of [
+        ['COMPLETED', 'closed'], ['CANCELLED', 'cancelled'], ['TERMINATED', 'cancelled'],
+        ['FAILED', 'failed'], ['TIMED_OUT', 'timed_out'],
+      ]) {
+        if (controlled) writeFileSync(f.unit, contents);
+        const result = f.worker({request, workflowType, status}, controlled ? {} : {
+          script: 'run-task.mjs', args, env: {XIESHU_ISSUE_CONTROLLER_STARTER: undefined},
+        });
+        const foregroundFailure = !controlled && status !== 'COMPLETED';
+        assert.equal(result.status, foregroundFailure ? 1 : 0, result.stderr);
+        if (foregroundFailure) assert.match(result.stderr, new RegExp('original Run ended with ' + status));
+        if (status === 'COMPLETED' || foregroundFailure) assert.match(result.trace, /result false/);
+        else assert.doesNotMatch(result.trace, /result/);
+        assert.doesNotMatch(result.trace, /native-connect|worker|start/);
+        if (controlled) {
+          assert.deepEqual(result.calls.map(call => call[1]), ['show', 'show', 'disable', 'daemon-reload']);
+          assert.throws(() => readFileSync(f.unit), {code: 'ENOENT'});
+        } else assert.deepEqual(result.calls, []);
+        const observed = openProjectStore(f.projectState, {readOnly: true});
+        try { assert.equal(observed.threadDriveSnapshot(workflowId).terminal, phase); }
+        finally { observed.close(); }
+      }
+    }
+  }
+});
+
+test('successful cleanup preserves manual edits, symlinks and FIFOs', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.unit, original);
+  const edited = f.worker({}, {env: {TEST_SUPERVISOR_EDIT_AT_DISABLE: '1'}});
+  assert.equal(edited.status, 0, edited.stderr);
+  assert.match(edited.stderr, /完工清理.*(配置已变化|已有不同的登记配置)/);
+  assert.equal(readFileSync(f.unit, 'utf8'), '# manually changed\n');
+  assert.deepEqual(edited.calls.map(args => args[1]), ['show', 'show', 'disable']);
+  for (const replacement of ['symlink', 'fifo']) {
+    writeFileSync(f.unit, original);
+    const result = f.worker({replaceBeforeCleanup: replacement});
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, replacement === 'fifo' ? /配置不是普通文件/ : /完工清理/);
+    assert.equal(readFileSync(f.unit + '.original', 'utf8'), original);
+    assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show']);
+    rmSync(f.unit);
+  }
 });
 
 test('managed launcher and controller reject retired and unknown engines before starting a service', linux, async t => {
