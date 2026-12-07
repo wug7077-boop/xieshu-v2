@@ -86,6 +86,8 @@ try {
     [enableGovernance, '@xieshu-v2/document-governance'],
     [enableGateDiagnostics, '@xieshu-v2/gate-diagnostics'],
     [enableFlowPlugins, '@xieshu-v2/flow-plugins'],
+    [enableFlowPlugins, '@xieshu-v2/worktrees'],
+    [enableFlowPlugins, '@xieshu-v2/investigations'],
     [enableAgentProfiles, '@xieshu-v2/agent-profiles'],
     [enableCommunication, '@xieshu-v2/communication'],
   ]) {
@@ -143,10 +145,11 @@ try {
     });
   }
   if (enableFlowPlugins) {
-    patch.push({
-      id: 'xieshu-v2-flow-plugins',
-      config: { repository: root, ...controlConfig },
-    });
+    patch.push(
+      { id: 'xieshu-v2-flow-plugins', config: { repository: root, ...controlConfig } },
+      { id: 'xieshu-v2-worktrees', config: { repository: root } },
+      { id: 'xieshu-v2-investigations', config: { repository: root } },
+    );
   }
   if (enableCommunication) {
     // 任务对话页面经独立运行的控制端沟通接口收发；地址可用环境变量指向另一个本机端口。

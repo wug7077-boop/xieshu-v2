@@ -107,7 +107,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
     },
   };
   context.window = context;
-  const script = investigationDetails ? '../../packages/flow-plugins/client/investigations.js'
+  const script = investigationDetails ? '../../packages/investigations/client/investigations.js'
     : observer ? '../../packages/issue-observer/client/observer.js' : '../../packages/communication/client/communication.js';
   const source = await readFile(new URL(script, import.meta.url), 'utf8');
   if (investigationDetails) await runInNewContext('(async () => {\n' + source + '\n})()', context);

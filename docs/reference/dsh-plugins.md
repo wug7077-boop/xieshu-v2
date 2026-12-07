@@ -19,7 +19,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「CI 全景」→ `gh` CLI | CI 全景插件注册 `/xieshu/ci/`，服务端用 `gh` 读取各项目的 Actions 工作流与运行，按运行页推算首跑时间（历史超过一页才额外读取最早一页）并推导失败后的重跑状态，短缓存后以一个概览端点供给页面轮询；概览端点拒绝浏览器标记为跨站的请求，防止外部页面驱动刷新被动消耗 GitHub 额度。项目清单在页面上增删，持久化到宿主配置给定的状态文件，职责说明以配置为准；插件只读取 GitHub，不写入任何仓库。gh 执行器可在测试中注入。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → 固定的控制端命令 | 插件在 `webServer` 注册 `/xieshu/gate-diagnostics/`，规则目录、健康与冒烟路由由已加载的 provider 目录生成。HTTP 处理器只接受仓库全名、工作树 identity 和门禁 ID，交给控制器在子进程中运行 `gate-diagnose`。登记文件只读打开；冒烟只在临时夹具与替身传输中执行。[路由注册](../../packages/gate-diagnostics/src/index.mjs) · [HTTP 入口](../../packages/gate-diagnostics/src/http.mjs) · [控制器](../../packages/gate-diagnostics/src/controller.mjs) · [控制端入口](../../bin/project.mjs) |
 | 「流程插件」→ `flow-plugins` → 受限控制端命令 | 插件在 `webServer` 注册 `/xieshu/flow-plugins/`，通过 `@xieshu-v2/project-console` 调用 `bin/project.mjs flow-plugins` 读取内置声明式目录及控制端共享 SQLite 中的启停状态；启停及候选审查设置经本机回环与同源 JSON 校验后转到 4330 的写接口。页面以卡片呈现插件名称、适用阶段、生效方式（协枢内置钩子、控制端准入门禁或会话 Hook 注入 Agent）、说明、当前状态、最近变更时间与启停按钮；列表查询只读，不创建空登记文件。[路由注册](../../packages/flow-plugins/src/index.mjs) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [控制器](../../packages/flow-plugins/src/controller.mjs) · [流程插件目录](../../src/control/flow-plugins.mjs) |
-| 「工作树」→ `flow-plugins` → 只读控制端命令 | 同一 bundle 在 `/xieshu/flow-plugins/worktrees` 提供盘点页。`api/worktrees` 只接受同源 GET/HEAD 且不带查询参数，经 `@xieshu-v2/project-console` 调用 `bin/project.mjs worktree-inventory` 枚举 Orca 环境的工作树与目录工作区，返回命名开关状态、协枢树与其他树的计数，以及每棵树的显示名、归属、建树来源、父树、绑定、证据和命名状态；待补时附原因与已尝试次数。页面可按协枢树、来源待确认和命名待补筛选，展开明细核对原生身份、建树标记与原操作键。盘点失败时显示原因并保留上一份结果。页面只回读，补名由操作员用控制端 CLI 办理。[页面脚本](../../packages/flow-plugins/client/worktrees.js) · [HTTP 入口](../../packages/flow-plugins/src/http.mjs) · [盘点与补名](../../src/control/worktree-inventory.mjs) |
+| 「工作树」→ `worktrees` → 只读控制端命令 | `/xieshu/worktrees/` 通过 `project-console` 调用 `worktree-inventory`。页面读取 Orca 工作树的来源、父子关系、绑定及命名状态，可按来源和命名状态筛选。 [HTTP 入口](../../packages/worktrees/src/http.mjs) |
+| 「调查详情」→ `investigations` → 只读控制端命令 | `/xieshu/investigations/` 通过 `project-console` 调用 `clarification-review`，读取清单、整版草稿和批准及派发回执。 [HTTP 入口](../../packages/investigations/src/http.mjs) |
 | 「Agent 配置」→ `agent-profiles` → 4330 | `/xieshu/agents/` 只经同源代理查询服务、角色目录、模型和生效配置。保存或恢复继承使用带操作键的写命令。新版和旧候选审查入口共同更新仓级审查设置。 [路由注册](../../packages/agent-profiles/src/index.mjs) · [控制端用例](../../src/control/agent-profiles.mjs) |
 | 「任务对话」→ `communication` → 控制端沟通接口 | 插件在 `webServer` 注册 `/xieshu/communication/`，页面经同源代理读事件、发消息、提交答复和批准调查。代理只放行这几条读写，把浏览器的身份一律换成工作台的用户入口再转给独立的控制端接口，由控制端按当前管控模式核对；接口未启动时返回 503 与启动提示。宿主与接口各自运行，卸载插件只关闭路由和导航。[路由注册](../../packages/communication/src/index.mjs) · [HTTP 入口](../../packages/communication/src/http.mjs) · [控制端接口](../../src/control/communication-http.mjs) |
 
@@ -65,9 +66,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 历史双候选的选择、委托和候选结果可经原记录回读。V2 普通工单的候选审查由交付门禁派发。 [普通工单委托](../how-to/operator-communication.md#普通工单委托)
 
-独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件管理页面、`api/plugins` 接口和「工作树」盘点页。主工作台 profile（`observe` 与 `experiment`）默认包含该 bundle，也可用 `--profile flow-plugins` 单独启动或加 `--flow-plugins` 与其他独立 profile 组合。
+独立的 `@xieshu-v2/flow-plugins` bundle 只注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件配置页面与配置 API。在自定义 DSH profile 中可单独装配该 bundle。
 
-宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，启停请求由宿主转到 `POST /v1/flow-plugins/state`，候选审查设置转到 `POST /v1/flow-plugins/configure`。卸载插件会关闭路由、撤下「流程插件」与「工作树」导航并等待在途命令完成，不改变已保存的流程插件启停状态和命名记录，重装后自动读回原状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
+宿主为 `xieshu-v2-flow-plugins` 配置可信协枢控制树的绝对 `repository` 路径，可选的 `statePath` 与交付 CLI 的 `XIESHU_PROJECT_STATE` 指向同一共享 SQLite 登记。写接口（`POST /xieshu/flow-plugins/api/plugins`）须满足本机回环地址、同源 `Origin` 与 `application/json`，启停请求由宿主转到 `POST /v1/flow-plugins/state`，候选审查设置转到 `POST /v1/flow-plugins/configure`。卸载插件会关闭路由、撤下「流程插件」导航并等待在途命令完成，重装后自动读回已保存的流程插件状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 
 `issue-review` 按仓默认开启。插件卡可选 Claude（默认）、Codex 或 Antigravity。切换 Agent 会重置为 Orca 默认模型，并经只读 `api/review-models?repository=<仓库>&agent=<agent>` 和 `flow-plugins models issue-review --repository <仓库> --agent <agent>` 查询对应目录。控制端通过随 Orca 安装的运行时客户端读取 `agentSession.modelCatalog`，只回传模型 ID 和标签。Linux 安装默认从 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js` 加载客户端，其他安装位置可在控制端环境中用 `XIESHU_ORCA_RUNTIME_CLIENT` 指定绝对路径。Claude 目录暂不可用时卡片显示 Sonnet、Opus 和 Haiku 常用别名，默认模型和自定义 ID 始终可选。
 
@@ -77,13 +78,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 交付 Workflow 锁定候选后，从共享登记只读核对该 SHA 的审查结论，并检查本地 Git HEAD。插件卡的暂停与恢复仍作用于该待审候选。已派审的结论可在交付会话面板关闭后收取。参见[发布前审查与候选读取](architecture.md#三层怎样协作)。
 
-「工作树」页（`/xieshu/flow-plugins/worktrees`）经固定控制端命令 `worktree-inventory` 只读盘点，不导入控制端实现，也不提供改名或补名的写入口；命名待补的树由操作员用 `npm run project -- worktree-name backfill --apply` 或 `worktree-name retry <工作树 identity>` 办理。页面把证据不足的树显示为「来源待确认」并保留原显示名；名称形似工单号或仅关联 Issue 的树没有协枢建树标记时同样列入待确认。
-
 `issue-revision-admission` 是仓库级流程插件，由首次单树登记的控制端逻辑消费；DSH 页面只管理插件状态，不持有定稿决定或决定其是否匹配。维护者批准指定任务卡版本后，可信控制端保存按仓库、Issue、版本与 `decisionId` 绑定的决定，并提供回读。登记预留提交前再次核对批准、当前卡片和插件状态；拒绝时返回差异及定稿记录，不能创建登记预留、Workflow、Orca 工作树或会话。`issue-policy` 的项目通用格式校验与本插件互相独立；双切片继续沿原策略。旧 Run 续办不读取新批准，沿原任务卡快照恢复。
 
-`requirement-clarification` 也是仓级流程插件，工作台管理按仓启停并提供只读的「调查详情」。A 阶段由用户显式启动。控制端 `clarification start` 把当前主 Agent 会话与主题关联（一会话一个在途主题）。会话 Hook（`.claude/settings.json`、`.codex/hooks.json` 的 `UserPromptSubmit` 与 `.agents/hooks.json` 的 `PreInvocation` 调用 [`bin/clarification-hook.mjs`](../../bin/clarification-hook.mjs)）只读共享 SQLite 中的开关与在途主题，以及主题树 `.scratch/<主题>/` 的 Git 状态，只为有当前主题的会话（本会话启动的主题，或主题工作树内的会话）注入角色行「协枢主 Agent · 需求澄清」、当前主题与 `grilling` 指引（自动排除正式交付分支、活跃写入占用树、冒烟树与受派调查 worker 会话，开关变更即时生效），普通聊天不注入也不另开主题。Hook 将草稿保存状态 `hasDraft` 和主题目录的未提交资料状态 `hasDirtyTopicFiles` 纳入指纹，按会话轨迹去重。未保存草稿时提醒落盘，有未提交资料（含被忽略的文件，空目录不计）时提醒提交，草稿已保存且目录干净时给出收口指引。
+`requirement-clarification` 也是仓级流程插件，「流程插件」管理按仓启停。A 阶段由用户显式启动。控制端 `clarification start` 把当前主 Agent 会话与主题关联（一会话一个在途主题）。会话 Hook（`.claude/settings.json`、`.codex/hooks.json` 的 `UserPromptSubmit` 与 `.agents/hooks.json` 的 `PreInvocation` 调用 [`bin/clarification-hook.mjs`](../../bin/clarification-hook.mjs)）只读共享 SQLite 中的开关与在途主题，以及主题树 `.scratch/<主题>/` 的 Git 状态，只为有当前主题的会话（本会话启动的主题，或主题工作树内的会话）注入角色行「协枢主 Agent · 需求澄清」、当前主题与 `grilling` 指引（自动排除正式交付分支、活跃写入占用树、冒烟树与受派调查 worker 会话，开关变更即时生效），普通聊天不注入也不另开主题。Hook 将草稿保存状态 `hasDraft` 和主题目录的未提交资料状态 `hasDirtyTopicFiles` 纳入指纹，按会话轨迹去重。未保存草稿时提醒落盘，有未提交资料（含被忽略的文件，空目录不计）时提醒提交，草稿已保存且目录干净时给出收口指引。
 
-A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `save` 与 `record` 分别保存草稿和调查记录，每次仅提交对应文件，相同内容重入时复用已有提交。A→B 在独立 Orca 树按已批准的固定版本调查，可复用已有树或按需创建临时树。调查审批卡显示执行方式，选择宿主权限实跑时同时回读可能触及的资源。控制端用同一预览版本批准，并把授权写入原派发简报。调查详情接口 `api/investigations/{list,review}` 使用本机回环和同源 JSON POST，经固定控制端命令 `clarification-review` 回读清单、整版草稿和批准及派发回执；原批准接口一律返回 403。页面从工作台导航进入，按仓库与状态筛选清单，可回到所属任务对话的原审批事件，不提供批准控件。全局 `workbench-control` 默认开启。开启且主题已关联任务对话时，批准在「任务对话」的审批卡上办理（见[任务对话](#任务对话)）；关闭后，或主题尚未关联对话而没有审批卡时，待批准的调查改由主 Agent 在会话收到明确同意后通过 `clarification approve` 记录并派发。页面与 CLI 使用同一份开关和决定记录。可访问本机任务对话批准接口的进程共享该权限，部署需由受托操作员控制宿主、控制树及状态库。主题资料交付沿用同一开关。控制端按主题清单登记资料来源和去向，在 SQLite 写事务外只读核对文档 PR、固定引用及读者入口。结项时汇总同版凭据。未指定归档引用时，在写事务外重读已核实的同仓目标引用，写入前校验核对编号，再按主题 HEAD 的可达性和本地唯一副本判断是否留树。该能力不改变旧 A→D/EF/O 路径。操作命令、Hook 安装、审批与恢复流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。
+A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `save` 与 `record` 分别保存草稿和调查记录，每次仅提交对应文件，相同内容重入时复用已有提交。A→B 在独立 Orca 树按已批准的固定版本调查，可复用已有树或按需创建临时树。调查审批卡显示执行方式，选择宿主权限实跑时同时回读可能触及的资源。控制端用同一预览版本批准，并把授权写入原派发简报。全局 `workbench-control` 默认开启。开启且主题已关联任务对话时，批准在「任务对话」的审批卡上办理（见[任务对话](#任务对话)）；关闭后，或主题尚未关联对话而没有审批卡时，待批准的调查改由主 Agent 在会话收到明确同意后通过 `clarification approve` 记录并派发。页面与 CLI 使用同一份开关和决定记录。可访问本机任务对话批准接口的进程共享该权限，部署需由受托操作员控制宿主、控制树及状态库。主题资料交付沿用同一开关。控制端按主题清单登记资料来源和去向，在 SQLite 写事务外只读核对文档 PR、固定引用及读者入口。结项时汇总同版凭据。未指定归档引用时，在写事务外重读已核实的同仓目标引用，写入前校验核对编号，再按主题 HEAD 的可达性和本地唯一副本判断是否留树。该能力不改变旧 A→D/EF/O 路径。操作命令、Hook 安装、审批与恢复流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。
 
 `project-git-hooks` 是默认启用的仓库级流程插件，控制项目级 Git 钩子：注入按它在源仓 Git 公共目录安装或移除钩子，派工按它在登记 writer claim 时写入任务绑定。停用后新派工登记的 claim 不带绑定，提交与直推不拦，由发布门禁兜底；已登记的绑定在钩子卸载前仍然生效。开关在建树计划里固定，不影响在途或历史 Run 重放。工作台的流程开关和 CLI 共用同一登记。[项目级 Git 钩子](../explanation/design/precommit-smoke.md)
 
@@ -98,6 +97,16 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 控制端 `project injection` 管理澄清、工具执行前护栏、交卷自检和任务通信四类用户级 Hook、两个启动器及三端 Skill。四类 Hook 都经 `~/.local/bin/xieshu-hook` 调用当前发布。任务通信覆盖 Claude、Codex 和 Antigravity，独立的 `communication install-hooks <工作树>` 继续管理仓级通信配置。Antigravity 的工具前事件按 `schedule` 匹配器登记，注入清单可逐事件核对和装卸。用户级通信 Hook 按 Agent 和事件核对仓级配置。对应仓级 Hook 活跃时，用户级调用静默返回 `{}`。对 Codex，项目和对应处理器还须均已获信任，否则由用户级 Hook 办理。`project doctor` 和注入健康清单均展示 Codex 授权告警，记录区分具体事件、组和处理器序号。操作员在 Codex 的 `/hooks` 完成授权。工作台的流程开关和 CLI 共用同一登记。 [注入操作说明](../../README.md#受管项目注入) · [任务通信安装与授权](../how-to/operator-communication.md#走通一次往返)
 
 控制端命令入口为 `npm run project -- flow-plugins enable|disable issue-revision-admission --repository <owner/repo>`、`npm run project -- issue-approve <owner/repo> <Issue 编号> <64 位预览版本> <决定 ID>`、`issue-readback <owner/repo> <Issue 编号>` 和 `issue-diff <owner/repo> <Issue 编号>`。批准需显式传入审阅过的版本；完整参数和输出以 [`bin/project.mjs`](../../bin/project.mjs) 为准。在绑定的原会话里运行时，`issue-approve` 核对回执属于本事项、当前生效且与审阅版本一致后，把该事项的任务对话入口切换到工作台并返回直达链接，见[工单的事项入口](../how-to/operator-communication.md#工单的事项入口)。批准同一决定的重试应幂等；相同 ID 绑定不同内容需拒绝，旧决定重试不得覆盖新决定。此定稿批准与开工授权、PR 合并批准分离。
+
+### 工作树与调查详情
+
+`@xieshu-v2/worktrees` 和 `@xieshu-v2/investigations` 各自注入回环 `webServer`。宿主为两包配置可信控制树的绝对 `repository` 路径，可选 `statePath` 或继承 `XIESHU_PROJECT_STATE`。卸载时各自撤下导航和路由，等待已接受的只读命令完成。两包可独立装卸，`observe` 与 `experiment` 默认装配两包。`--profile flow-plugins` 和 `--flow-plugins` 保留配置页与两个只读页的组合。
+
+「工作树」的 `GET/HEAD /xieshu/worktrees/api/worktrees` 经固定控制端命令 `worktree-inventory` 盘点，接口不接受查询参数，写方法返回 405。页面保留来源待确认的树及原名，查不到 Orca 时显示原因并保留上一份结果。命名待补的树由操作员用 `worktree-name backfill --apply` 或 `worktree-name retry <工作树 identity>` 办理。
+
+「调查详情」通过 `GET /xieshu/investigations/api/repositories` 读仓库清单，通过 `GET /xieshu/investigations/api/channel` 读全局 `workbench-control` 对应的 `channel`。同源 JSON `POST /xieshu/investigations/api/investigations/{list,review}` 只读登记库，单份预览在读快照内核对版本、绑定、固定草稿和回执。批准接口返回 403，审批沿任务对话或原主会话办理。任务对话的调查详情链接指向 `/xieshu/investigations/`。
+
+旧页面 `/xieshu/flow-plugins/worktrees` 和 `/xieshu/flow-plugins/investigations` 的 GET/HEAD 在目标已装配时返回 307，并原样带上查询串。目标缺席时返回 404，其他方法和旧 API 路径没有此跳转。
 
 ### 任务对话
 
@@ -189,11 +198,12 @@ npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile project-admin --dump-config
 npm run workbench -- --profile precommit --dump-config
 npm run workbench -- --profile flow-plugins --dump-config
+npm run workbench -- --profile communication --flow-plugins --dump-config
 npm run workbench -- --profile communication --dump-config
 npm run workbench -- --profile observer --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
-node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/live-delivery-http.test.mjs
+node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/readonly-pages-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
 node --test test/business-acceptance.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
@@ -201,7 +211,7 @@ node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.tes
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
 
-仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 两种配置均应包含 `xieshu-v2-experiment-records`、`xieshu-v2-webserver`、`xieshu-v2-experiment-workbench`、`xieshu-v2-ci-panorama`、`xieshu-v2-flow-plugins` 和 `xieshu-v2-communication`；独立配置 `--profile flow-plugins` 仅包含 `xieshu-v2-webserver` 和 `xieshu-v2-flow-plugins`，独立配置 `--profile communication` 仅包含 `xieshu-v2-webserver` 和 `xieshu-v2-communication`。宿主测试验证挂载时页面可访问，卸载工作台或流程插件后各自路由与导航消失、记录服务与持久化状态仍可用，重新装配后路由恢复。任务对话的宿主测试另起隔离登记库上的控制端，验证页面只以工作台的用户入口接入、带任务主会话身份的请求被换成用户入口、控制端停掉后读写返回 503，以及卸载后路由消失而控制端记录不变。宿主测试只走 HTTP，不执行页面脚本；页面脚本另在极简页面模型里真实执行，覆盖列出事项、留言、提交答复、状态依次变化、管控停用后只读和回执不明时沿用操作键。卸载记录 bundle 会注销两个服务并关闭配置的 Temporal 客户端连接。变更查询或投影时，再核对完整捕获、新版归档和旧摘要三种证据粒度。变更 UI 时，从正常页面点开受影响步骤，核对它的输入、判断、输出及事件引用。改「门禁管理」页后，用隔离宿主、Orca 替身和临时 Git 夹具按顺序核对：页面只有「交付检查」「项目规则」两个视图；「项目级 Git 钩子」卡片的「刷新状态」只读所选项目，未安装时为 `missing`；「安装或恢复」与「卸载」经 `api/git-hooks` 办理，只接受同源 JSON 与显式确认，请求体只含仓库、动作与确认位，安装后回到 `pass`，`core.hooksPath` 指向源仓公共目录的钩子目录，令牌内容不出现在响应里；带任务绑定的任务树提交被拦，没有绑定的兄弟树照常提交；停宿主后路由消失而钩子照常生效，重装后读回同一份安装；「卸载」移除 `core.hooksPath` 与钩子文件，提交恢复放行；源仓已有外部 hook 时卡片报 `conflict`、安装被拒，外部 hook 原样生效；保存路径白名单不改钩子状态，钩子操作不改白名单。地址只带项目、视图与 Run，原工作树按交付记录的分支与指纹在本项目列表里唯一核对。客户端文件按请求从磁盘读取，只改页面不需要重启宿主。改「工作树」页后，用隔离宿主和 Orca 替身按顺序核对：协枢树与其他树并列，主工作树和目录工作区各用自己的名称；证据不足的树显示「来源待确认」；补名被替身拒绝后页面回读待补状态与原因；按原身份续办后这一棵树转为已确认，其余树的显示名不变。[宿主与证据测试](../../test/workbench-host.test.mjs) · [流程插件宿主测试](../../test/flow-plugins-host.test.mjs) · [任务对话宿主测试](../../test/communication-workbench.test.mjs) · [任务对话页面测试](../../test/communication-client.test.mjs) · [归档目录测试](../../test/workbench-catalog.test.mjs) · [CI 全景测试](../../test/ci-panorama-host.test.mjs) · [门禁管理宿主测试](../../test/precommit-workbench-host.test.mjs) · [页面地址测试](../../test/gate-location.test.mjs) · [页面规则测试](../../test/gate-rules.test.mjs)
+仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 都应包含 `xieshu-v2-flow-plugins`、`xieshu-v2-worktrees`、`xieshu-v2-investigations` 和 `xieshu-v2-communication`。`--profile flow-plugins` 装配监听器、配置页与两个只读页。`--profile communication` 装配监听器和任务对话，加 `--flow-plugins` 时装配上述三页。宿主测试核对独立装卸与重装、导航去重、旧页面跳转及冷库预览。任务对话测试回读新调查详情链接及原会话的批准回执。
 
 ## 门禁诊断插件验收
 

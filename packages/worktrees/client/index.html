@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作树 · 协枢工作台</title>
 <link rel="stylesheet" href="shell.css">
-<link rel="stylesheet" href="flow-plugins.css">
+<link rel="stylesheet" href="worktrees.css">
 </head>
 <body>
 <!-- workbench-navigation:worktrees -->
@@ -26,14 +26,14 @@
       <p class="worktree-hint">命名待补的树按原身份续办：<code>npm run project -- worktree-name backfill --apply</code>；
         单棵 <code>worktree-name retry &lt;工作树 identity&gt;</code>。盘点与补名都不改人工命名。</p>
     </div>
-    <div class="review-filters" aria-label="按来源与命名状态筛选">
+    <div class="worktree-filters" aria-label="按来源与命名状态筛选">
       <button class="btn sm" type="button" data-filter="all" aria-pressed="true">全部</button>
       <button class="btn sm" type="button" data-filter="xieshu" aria-pressed="false">协枢树</button>
       <button class="btn sm" type="button" data-filter="unconfirmed" aria-pressed="false">来源待确认</button>
       <button class="btn sm" type="button" data-filter="naming-pending" aria-pressed="false">命名待补</button>
     </div>
-    <div class="review-table-wrapper">
-      <table class="review-table worktree-table">
+    <div class="worktree-table-wrapper">
+      <table class="worktree-table">
         <thead><tr><th scope="col">显示名</th><th scope="col">归属</th><th scope="col">来源</th><th scope="col">父树</th>
           <th scope="col">绑定</th><th scope="col">命名</th><th scope="col">明细</th></tr></thead>
         <tbody id="worktree-list"></tbody>

@@ -114,7 +114,7 @@ export async function clarificationReview(action, repository, input, {filename, 
   requireFields(input, action === 'list' ? [] : ['decisionId']);
   filename ??= await projectStorePath();
   const ctx = {repository: repository.toLowerCase(), filename, run};
-  const store = openProjectStore(filename, {readOnly: action === 'list'});
+  const store = openProjectStore(filename, {readOnly: true});
   try {
     ctx.store = store;
     registeredProject(ctx);

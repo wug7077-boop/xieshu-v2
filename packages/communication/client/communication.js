@@ -19,8 +19,8 @@ const referenceKinds = {'investigation-decision': '调查决定', 'issue-approva
 const investigationStates = {pending: '待批准', approved: '已批准', stale: '已失效'};
 const dispatchStates = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '派发待核对'};
 // 「调查详情」由流程插件提供；宿主只装配任务对话时没有这个入口。
-const detailsPage = document.querySelector('a[href="/xieshu/flow-plugins/investigations"]')
-  ? '/xieshu/flow-plugins/investigations' : '';
+const detailsPage = document.querySelector('a[href="/xieshu/investigations/"]')
+  ? '/xieshu/investigations/' : '';
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 const driveLabels = {RUNNABLE: '推进中', WAITING_EXTERNAL: '等待外部', WAITING_HUMAN: '待用户交接', TERMINAL: '已结束'};
