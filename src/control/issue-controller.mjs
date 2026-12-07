@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, mkdir, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { isIPv6 } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { command, sessionIdFormat } from '../agents/native-orca.mjs';
@@ -28,6 +29,16 @@ const supervision = {
 };
 
 export class ControllerStartupError extends Error {}
+
+export function validateControllerTemporalAddress(address) {
+  if (!address) throw new ControllerStartupError('需要指定 TEMPORAL_ADDRESS');
+  // The SDK defaults the port for a bare host. Keep the original text for the owner binding.
+  const [endpoint, host, port] = /^(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)(?::(\d+))?$/iu.exec(address) ?? [];
+  if (endpoint !== address || (host.startsWith('[') && !isIPv6(host.slice(1, -1))) ||
+      (port !== undefined && (Number(port) < 1 || Number(port) > 65535))) {
+    throw new ControllerStartupError('工单控制服务的 TEMPORAL_ADDRESS 无效，须使用主机或主机:端口，例如 127.0.0.1:7233');
+  }
+}
 
 export function issueControllerLocation(workflowId, {registry, address, stateRoot, env = process.env}) {
   const unit = 'xieshu-' + workflowId + '.service';
@@ -282,7 +293,7 @@ export async function startIssueController({repository, issue, root, profile, re
   validateDeliveryEngine(env.XIESHU_DELIVERY_ENGINE);
   assertIssueDeliveryAvailable(reservation);
   const address = env.TEMPORAL_ADDRESS;
-  if (!address) throw new Error('需要指定 TEMPORAL_ADDRESS');
+  validateControllerTemporalAddress(address);
   if (reservation?.address && reservation.address !== address) throw new Error('工单控制服务须使用原登记的 Temporal 地址');
   const originalRoot = reservation?.intakeRequest?.stateRoot;
   const requestedRoot = env.XIESHU_STATE_DIR ? await canonicalPath(path.resolve(root, env.XIESHU_STATE_DIR)) : undefined;

@@ -9,7 +9,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { WorkflowNotFoundError } from '@temporalio/client';
 import { machineCredential } from '../src/control/communication-access.mjs';
-import { issueControllerStarter, startIssueController } from '../src/control/issue-controller.mjs';
+import { issueControllerLocation, issueControllerStarter, startIssueController,
+  validateControllerTemporalAddress } from '../src/control/issue-controller.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { registerIssueTask } from '../src/control/run-issue-task.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -19,6 +20,7 @@ import { projectDigest } from '../src/domain/project.mjs';
 const source = fileURLToPath(new URL('../', import.meta.url));
 const repository = 'example/supervision';
 const address = '127.0.0.1:1';
+const invalidAddress = 'https://127.0.0.1:7233';
 const workflowId = issueTaskId(repository, 42);
 const validProfile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'check', allowedPaths: ['README.md']};
 
@@ -205,8 +207,10 @@ fs.open = async (filename, ...args) => {
   return handle;
 };
 syncBuiltinESMExports();
-Connection.connect = async () => {
+const connect = Connection.connect.bind(Connection);
+Connection.connect = async options => {
   record('connect');
+  if (input.realConnection) return connect(options);
   if (input.offline) throw new Error('Temporal fixture unavailable');
   if (input.replaceBeforeCleanup) {
     const archive = fragment + '.original';
@@ -293,6 +297,27 @@ test('registered task installs an independent persistent controller before reach
   assert.doesNotMatch(spec, /fixture-token|ORCA_AGENT_SESSION_SPAWN_TOKEN/);
   assert.doesNotMatch(spec, /XIESHU_DELIVERY_ENGINE/);
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('controller address validation accepts hosts with or without an explicit port', () => {
+  for (const host of ['localhost', 'temporal.example:7233', '127.0.0.1', '[::1]', '[::ffff:192.0.2.1]:7233']) {
+    assert.doesNotThrow(() => validateControllerTemporalAddress(host));
+  }
+});
+
+test('task rejects an invalid Temporal address before signing a unit and accepts the corrected retry', linux, t => {
+  const f = fixture(t);
+  for (const address of [invalidAddress, 'localhost:bad', 'localhost:65536', 'localhost:0', '[:::1]:7233', 'localhost\n']) {
+    const result = f.run({TEMPORAL_ADDRESS: address});
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /TEMPORAL_ADDRESS.*无效/);
+    assert.deepEqual(f.calls(), []);
+    assert.throws(() => readFileSync(f.unit), {code: 'ENOENT'});
+  }
+  const corrected = f.run({TEMPORAL_ADDRESS: '[::1]:7233'});
+  assert.equal(corrected.status, 0, corrected.stderr);
+  assert.equal(JSON.parse(corrected.stdout).temporalAddress, '[::1]:7233');
+  assert.match(readFileSync(f.unit, 'utf8'), /^Environment="TEMPORAL_ADDRESS=\[::1\]:7233"$/m);
 });
 
 test('a retained reservation with an expired Run cannot start a second parent', async t => {
@@ -499,6 +524,26 @@ test('permanent startup and registration errors use exit 78 without starting a R
   const rejected = f.worker();
   assertStopped(rejected, f.unitName, /V1 交付引擎已退场.*original-run/);
   assert.equal(rejected.trace, '');
+});
+
+test('a legacy unit signed with an invalid Temporal address stops before connecting', linux, t => {
+  const f = controllerFixture(t);
+  const stateRoot = f.request.stateRoot;
+  const owner = issueControllerLocation(workflowId, {registry: f.projectState, address: invalidAddress, stateRoot}).owner;
+  const original = retainOnlyLegacySupervision(readFileSync(f.unit, 'utf8'));
+  const installed = signedEdit(original, body => body.replace('TEMPORAL_ADDRESS=' + address, 'TEMPORAL_ADDRESS=' + invalidAddress))
+    .replace(/^# Managed by Xieshu: [a-f0-9]+/, owner);
+  writeFileSync(f.unit, installed);
+  const store = openProjectStore(f.projectState);
+  try { store.putOperation(repository, {...f.reservation, address: invalidAddress}); }
+  finally { store.close(); }
+
+  const result = f.worker({realConnection: true}, {env: {TEMPORAL_ADDRESS: invalidAddress}});
+  assertStopped(result, f.unitName, /TEMPORAL_ADDRESS.*无效/);
+  assert.equal(result.trace, '');
+  const persisted = readFileSync(f.unit, 'utf8');
+  assert.equal(retainOnlyLegacySupervision(persisted), installed);
+  assert.match(persisted, /^RestartPreventExitStatus=78$/m);
 });
 
 test('transient errors keep exit 1 and backfill supervision without disabling the unit', linux, t => {
