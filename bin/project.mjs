@@ -59,6 +59,7 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
+  npm run --silent project -- config inspect [--state <path>]
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
   npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>]
@@ -79,7 +80,8 @@ const usage = `项目管理
 
 // 沟通子命令的参数较多，由 communication-cli 自行解析，不扩大通用参数表。
 const communication = process.argv[2] === 'communication';
-const {positionals, values} = communication ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
+const config = process.argv[2] === 'config';
+const {positionals, values} = communication || config ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
@@ -242,6 +244,19 @@ try {
     const {communicationCommand} = await import('../src/control/communication-cli.mjs');
     const result = await communicationCommand(process.argv.slice(3));
     if (result !== undefined) print(result);
+  }
+  else if (config || action === 'config') {
+    if (!config) throw new Error(usage);
+    const { positionals: args, values: options } = parseArgs({
+      args: process.argv.slice(3), allowPositionals: true,
+      options: { state: { type: 'string' }, help: { type: 'boolean' } },
+    });
+    if (options.help) console.log(usage);
+    else {
+      if (args.length !== 1 || args[0] !== 'inspect') throw new Error(usage);
+      const { inspectConfig } = await import('../src/control/config-inspect.mjs');
+      print(inspectConfig(options.state ?? await projectStorePath({ required: false })));
+    }
   }
   else if (values.help || !action) console.log(usage);
   else if (action === 'gate-diagnose') {
