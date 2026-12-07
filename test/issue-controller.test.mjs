@@ -185,9 +185,15 @@ const { Connection, WorkflowClient, WorkflowNotFoundError } = require('@temporal
 const { NativeConnection, Worker } = require('@temporalio/worker');
 const input = JSON.parse(process.env.TEST_CONTROLLER_INPUT);
 const record = entry => appendFileSync(${JSON.stringify(trace)}, entry + '\\n');
-const { readFile, open } = fs;
+const { mkdir, readFile, open } = fs;
 const fragment = process.env.TEST_SUPERVISOR_FRAGMENT || ${JSON.stringify(f.unit)};
 let unitReads = 0;
+fs.mkdir = async (filename, ...args) => {
+  if (input.stateMkdirError && filename === ${JSON.stringify(stateRoot)}) {
+    throw Object.assign(new Error('state directory fixture error'), {code: input.stateMkdirError});
+  }
+  return mkdir(filename, ...args);
+};
 fs.readFile = (filename, ...args) => filename === '/proc/self/cgroup'
   ? Promise.resolve(input.cgroup) : readFile(filename, ...args);
 fs.open = async (filename, ...args) => {
@@ -499,6 +505,7 @@ test('transient errors keep exit 1 and backfill supervision without disabling th
   const f = controllerFixture(t);
   const original = readFileSync(f.unit, 'utf8');
   for (const [input, message] of [
+    [{stateMkdirError: 'ENOSPC'}, /state directory fixture error/],
     [{offline: true}, /Temporal fixture unavailable/],
     [{historyUnavailable: true}, /Temporal history fixture unavailable/],
     [{status: 'RUNNING', workerFailure: '4330 fixture temporarily unavailable'}, /4330 fixture temporarily unavailable/],
@@ -633,6 +640,44 @@ test('terminal V2 runs synchronize observations and clean the actual unit withou
     assert.equal(event.kind, 'delivery.terminal-observed');
     assert.equal(event.payload.continuation.mode, 'closed');
   } finally { store.close(); }
+});
+
+test('controller stops before Temporal when the configured state directory is a file', linux, t => {
+  const f = controllerFixture(t);
+  const unit = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.request.stateRoot, 'not a directory');
+  const result = f.worker();
+  assertStopped(result, f.unitName, /工单状态目录配置无效/);
+  assert.equal(result.trace, '');
+  assert.equal(readFileSync(f.request.stateRoot, 'utf8'), 'not a directory');
+  assert.equal(readFileSync(f.unit, 'utf8'), unit);
+});
+
+test('controller rejects a changed frozen input before continuing or observing a non-delivery Run', linux, t => {
+  const f = controllerFixture(t);
+  const contents = readFileSync(f.unit, 'utf8');
+  const {engineVersion, ...original} = f.request;
+  for (const [workflowType, mode] of [
+    ['issueCoordination', {coordinationOnly: true}],
+    ['readOnlyAcceptance', {acceptance: 'read-only'}],
+  ]) {
+    const request = {...original, ...mode};
+    const store = openProjectStore(f.projectState);
+    try {
+      store.putOperation(repository, {...f.reservation, engineVersion: undefined,
+        intakeRequest: {...request, baseBranch: 'different-main'}});
+      store.putCommunicationThread({threadId: workflowId, repository, issue: 42, sessionId: '00000000-0000-4000-8000-000000000042'});
+    } finally { store.close(); }
+    for (const status of ['RUNNING', 'TERMINATED']) {
+      const result = f.worker({request, workflowType, status});
+      assertStopped(result, f.unitName, /工单 Run 的启动输入与原预留不符/);
+      assert.doesNotMatch(result.trace, /native-connect|result/);
+      assert.equal(readFileSync(f.unit, 'utf8'), contents);
+      const observed = openProjectStore(f.projectState, {readOnly: true});
+      try { assert.ok(!observed.threadDriveSnapshot(workflowId)); }
+      finally { observed.close(); }
+    }
+  }
 });
 
 test('terminal non-delivery runs synchronize with distinct foreground and controller exit codes', linux, t => {

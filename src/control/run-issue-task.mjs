@@ -261,6 +261,9 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     checkReservationKey(prior, project.repository, id);
     checkReservationProfileDigest(prior, request);
     checkReservedRun(prior, id, runId);
+    if (prior?.intakeRequest !== undefined && !isDeepStrictEqual(prior.intakeRequest, request)) {
+      throw new ControllerStartupError('工单 Run 的启动输入与原预留不符');
+    }
     if (resumed) managed = await checkIntakeBinding(() => admitProjectTask(project,
       {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(request)},
       {...options, existingIntake: true, legacyIntake: request.pathPolicyDigest === undefined}));
@@ -574,6 +577,19 @@ async function requireControllerRegistry(filename, repository, workflowId, addre
 
 const nonDeliveryFailurePhase = status => status === 'TIMED_OUT' ? 'timed_out' : terminalDeliveryPhase(status);
 
+async function prepareIssueStateRoot() {
+  const directory = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
+  try {
+    await mkdir(directory, {recursive: true, mode: 0o700});
+    return await realpath(directory);
+  } catch (cause) {
+    if (['EEXIST', 'ENOTDIR', 'EACCES', 'EPERM', 'EROFS', 'ELOOP', 'ENAMETOOLONG'].includes(cause.code)) {
+      throw new ControllerStartupError(`工单状态目录配置无效（${cause.code}）：${directory}`, {cause});
+    }
+    throw cause;
+  }
+}
+
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
 export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway,
   engineVersion = process.env.XIESHU_DELIVERY_ENGINE, controllerWorkflowId} = {}) {
@@ -606,10 +622,9 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
   const scoped = acceptance && controllerWorkflowId === undefined
     ? acceptanceBinding(project, issue, legacyId, configuredStore) : {workflowId: legacyId};
   const {workflowId, businessType} = scoped;
-  const stateRoot = path.resolve(process.env.XIESHU_STATE_DIR ?? '.xieshu/tasks');
-  await mkdir(stateRoot, {recursive: true, mode: 0o700});
+  const stateRoot = await prepareIssueStateRoot();
   const binding = {...scoped, issue, repository: project.repository, baseBranch: project.baseBranch,
-    profileDigest: (businessType ? acceptanceDigest : projectDigest)(project), controllerHost: hostname(), stateRoot: await realpath(stateRoot),
+    profileDigest: (businessType ? acceptanceDigest : projectDigest)(project), controllerHost: hostname(), stateRoot,
     ...(coordinationOnly && {coordinationOnly: true}), ...(acceptance && {acceptance})};
   const connection = await Connection.connect({address});
   let native;
