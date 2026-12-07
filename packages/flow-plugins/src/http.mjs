@@ -8,7 +8,6 @@ const assets = new Map([
   ['flow-plugins.js', ['flow-plugins.js', 'text/javascript']],
   ['flow-plugins.css', ['flow-plugins.css', 'text/css']],
 ]);
-const legacyPages = new Set(['investigations', 'worktrees']);
 
 export function createHandler(origin, controller, navigation) {
   const host = new URL(origin).host;
@@ -80,10 +79,6 @@ export function createHandler(origin, controller, navigation) {
       }
       if (pathname === mount) {
         res.writeHead(308, { location: mount + '/' + search });
-        return res.end();
-      }
-      if (legacyPages.has(route) && navigation().includes(route)) {
-        res.writeHead(307, { location: entries[route].href + search });
         return res.end();
       }
       if (route === 'shell.css') return send(200, 'text/css', await readShellCss());

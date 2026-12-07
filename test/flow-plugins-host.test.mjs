@@ -2,7 +2,7 @@ import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbe
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -316,6 +316,32 @@ test('rejects mounting flow-plugins on a non-loopback webServer host', () => {
     webServer: { host: '0.0.0.0', getOrigin: () => 'http://0.0.0.0:4328' },
   };
   assert.throws(() => flowPlugins.apply(ctx, { repository: root }), /本机回环地址/);
+});
+
+test('standalone destinations own their legacy bookmarks and preserve the raw query', async t => {
+  const { temp, ctx, origin } = await host(t);
+  const config = { repository: root, statePath: path.join(temp, 'registry.sqlite') };
+  const search = "?repository=acme%2fdemo&decisionId=O'Reilly&extra=1&extra=2";
+  for (const [key, plugin] of [['worktrees', worktreesBundle], ['investigations', investigations]]) {
+    const legacyPath = mount + key;
+    const destination = '/xieshu/' + key + '/';
+    const probe = (method, query = search) => new Promise((resolve, reject) => {
+      request(origin, { method, path: legacyPath + query }, response => {
+        response.resume();
+        resolve([response.statusCode, response.headers.location]);
+      }).on('error', reject).end();
+    });
+    assert.deepEqual(await probe('GET'), [404, undefined]);
+    const instance = await ctx.plugin(plugin, config);
+    assert.equal((await fetch(origin + destination)).status, 200);
+    for (const method of ['GET', 'HEAD']) {
+      assert.deepEqual(await probe(method), [307, destination + search]);
+      assert.deepEqual(await probe(method, '?'), [307, destination + '?']);
+    }
+    assert.deepEqual(await probe('POST'), [405, undefined]);
+    await instance.dispose();
+    assert.deepEqual(await probe('HEAD'), [404, undefined]);
+  }
 });
 
 test('legacy page GET and HEAD redirect only when their own destination is mounted', async t => {

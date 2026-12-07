@@ -202,7 +202,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 项目管理插件通过只读控制端命令从同一份项目登记取得仓库全名，并以同源 HTTP 接口供交付页筛选任务。交付页将名单与历史交付仓库合并，项目详情和管理操作沿用项目管理 API。流程插件管理由独立 DSH bundle `@xieshu-v2/flow-plugins` 提供，默认随主工作台 profile 装配并支持独立装卸，经项目 CLI 查询共享 SQLite 中的流程插件状态，启停请求交给 4330 写接口，卸载时释放路由与导航且不改变已保存状态。[项目筛选接口](dsh-plugins.md#一个请求怎样走过工作台) · [流程插件装配](dsh-plugins.md#流程插件)
 
-「工作树」和「调查详情」由独立的 DSH bundle `@xieshu-v2/worktrees` 与 `@xieshu-v2/investigations` 提供。前者执行只读命令 `worktree-inventory` 盘点 Orca 环境，后者执行 `clarification-review` 回读调查。调查预览使用物理只读的 SQLite 连接。待审批时先在读快照外核对 Orca 原生工作树身份，再在同一读快照内核对决定版本、当前绑定、固定草稿与关联回执。与配置页组合装配时，旧页面的 GET/HEAD 由配置页引导至各自的新地址。[工作树与调查详情装配](dsh-plugins.md#工作树与调查详情)
+「工作树」和「调查详情」由独立的 DSH bundle `@xieshu-v2/worktrees` 与 `@xieshu-v2/investigations` 提供。前者执行只读命令 `worktree-inventory` 盘点 Orca 环境，后者执行 `clarification-review` 回读调查。调查预览使用物理只读的 SQLite 连接。待审批时先在读快照外核对 Orca 原生工作树身份，再在同一读快照内核对决定版本、当前绑定、固定草稿与关联回执。各只读包同时注册自己的旧页面入口，GET/HEAD 原样带上查询串跳转到新地址。[工作树与调查详情装配](dsh-plugins.md#工作树与调查详情)
 
 「Agent 配置」由独立 DSH bundle `@xieshu-v2/agent-profiles` 提供。页面通过同源代理查询 4330 的角色、模型和配置，经带操作键的命令保存或重置。宿主凭据和 Orca 查询留在服务端，页面卸载时释放路由、导航和代理连接。控制 CLI 与派工可以独立于 DSH 运行。 [页面装配](dsh-plugins.md#agent-配置)
 

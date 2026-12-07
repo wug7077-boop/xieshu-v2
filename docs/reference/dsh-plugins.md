@@ -106,7 +106,7 @@ A→B 阶段由控制端 `clarification` CLI 和领域门禁核对。A 通过 `s
 
 「调查详情」通过 `GET /xieshu/investigations/api/repositories` 读仓库清单，通过 `GET /xieshu/investigations/api/channel` 读全局 `workbench-control` 对应的 `channel`。同源 JSON `POST /xieshu/investigations/api/investigations/{list,review}` 只读登记库，单份预览在读快照内核对版本、绑定、固定草稿和回执。批准接口返回 403，审批沿任务对话或原主会话办理。任务对话的调查详情链接指向 `/xieshu/investigations/`。
 
-旧页面 `/xieshu/flow-plugins/worktrees` 和 `/xieshu/flow-plugins/investigations` 的 GET/HEAD 在目标已装配时返回 307，并原样带上查询串。目标缺席时返回 404，其他方法和旧 API 路径没有此跳转。
+各只读包在装配时注册自己的旧页面入口，卸载时释放该入口。`/xieshu/flow-plugins/worktrees` 和 `/xieshu/flow-plugins/investigations` 的 GET/HEAD 返回 307，直接带上请求中的原始查询串。单独安装目标包也可使用旧书签。目标缺席时旧页面返回 404，其他方法和旧 API 路径没有此跳转。
 
 ### 任务对话
 
