@@ -18,7 +18,7 @@ const referenceStates = {current: '当前生效', superseded: '已被取代', mi
 const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
 const investigationStates = {pending: '待批准', approved: '已批准', stale: '已失效'};
 const dispatchStates = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '派发待核对'};
-// 「调查详情」由流程插件提供；宿主只装配任务对话时没有这个入口。
+// 宿主装配 investigations 后，卡片从工作台导航识别「调查详情」入口。
 const detailsPage = document.querySelector('a[href="/xieshu/investigations/"]')
   ? '/xieshu/investigations/' : '';
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};

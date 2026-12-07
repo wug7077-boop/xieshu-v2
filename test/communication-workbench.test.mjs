@@ -228,9 +228,10 @@ test('unloading and reassembling workbench bundles preserves both instances for 
     return response.json();
   }));
   const dialog = await ctx.plugin(communication, configs[0]);
-  const flows = await ctx.plugin(flowPlugins, configs[1]);
-  const details = await ctx.plugin(investigations, configs[1]);
   const detailsLink = /href="\/xieshu\/investigations\/"/;
+  const flows = await ctx.plugin(flowPlugins, configs[1]);
+  assert.doesNotMatch(await (await fetch(origin + mount)).text(), detailsLink);
+  const details = await ctx.plugin(investigations, configs[1]);
   assert.match(await (await fetch(origin + mount)).text(), detailsLink);
   const first = await views();
   await flows.dispose();
