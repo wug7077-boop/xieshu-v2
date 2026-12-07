@@ -186,6 +186,17 @@ function unitFragment(filename, unit) {
   return filename;
 }
 
+export async function verifyIssueControllerBinding({unit, owner}, ctl) {
+  const {FragmentPath: fragment} = await showUnit(ctl, unit, 'FragmentPath');
+  try {
+    const filename = unitFragment(fragment, unit);
+    if (await ownedFile(filename, owner) !== null) return;
+    throw new Error('工单控制服务配置已移除：' + unit);
+  } catch (cause) {
+    throw new ControllerStartupError('工单控制服务的登记库、Temporal 地址或状态目录与原单元签名绑定不符：' + unit, {cause});
+  }
+}
+
 async function upgradeLoadedUnit({unit, owner, workflowId}, ctl, {useInstalledOwner = false} = {}) {
   const observed = await showUnit(ctl, unit, 'FragmentPath,NeedDaemonReload');
   const filename = unitFragment(observed.FragmentPath, unit);
@@ -288,14 +299,14 @@ export async function startIssueController({repository, issue, root, profile, re
 
   async function observe({target = filename, reloaded = false, afterStart = false} = {}) {
     let values;
-    try { values = await showUnit(ctl, unit, 'LoadState,ActiveState,SubState,FragmentPath'); }
+    try { values = await showUnit(ctl, unit, 'LoadState,ActiveState,SubState,FragmentPath,NeedDaemonReload'); }
     catch (error) { throw new Error('无法访问 systemd 用户服务管理器，请核对本机控制端', {cause: error}); }
-    const {LoadState: load, ActiveState: state, SubState: subState, FragmentPath: fragment} = values;
+    const {LoadState: load, ActiveState: state, SubState: subState, FragmentPath: fragment, NeedDaemonReload: reload} = values;
     if (load === 'not-found') return {state: null, target};
     if (load === 'loaded' && fragment) {
       const loaded = unitFragment(fragment, unit);
       const contents = await ownedFile(loaded, owner);
-      if (contents !== null) return {state, subState, target: loaded, contents};
+      if (contents !== null) return {state, subState, needsReload: reload === 'yes', target: loaded, contents};
       if (!reloaded && loaded === target && (state === 'inactive' || afterStart)) {
         await ctl(['daemon-reload']);
         return observe({target, afterStart, reloaded: true});
@@ -310,6 +321,7 @@ export async function startIssueController({repository, issue, root, profile, re
 
   const observed = await observe();
   let {state, target} = observed;
+  const waitingToRestart = state === 'activating' && observed.subState === 'auto-restart';
   const existing = observed.contents ?? await ownedFile(target, owner);
   const credentialEnv = {...env,
     XIESHU_COMMUNICATION_HOME: env.XIESHU_COMMUNICATION_HOME ?? readUnitSetting(existing, 'XIESHU_COMMUNICATION_HOME')};
@@ -330,7 +342,7 @@ export async function startIssueController({repository, issue, root, profile, re
           env.XIESHU_COMMUNICATION_HOME !== readUnitSetting(contents, 'XIESHU_COMMUNICATION_HOME')) {
         updated = withUnitSetting(updated, owner, 'XIESHU_COMMUNICATION_HOME', env.XIESHU_COMMUNICATION_HOME);
       }
-      return updated !== contents || !running.has(state) || observed.subState === 'auto-restart'
+      return updated !== contents || !running.has(state) || waitingToRestart
         ? withUnitSupervision(updated, owner) : updated;
     };
     if (amend(existing) !== existing) {
@@ -347,7 +359,7 @@ export async function startIssueController({repository, issue, root, profile, re
       await updateOwnedUnit(target, owner, amend);
     }
     // This also finishes an upgrade interrupted between the atomic rename and the service-manager reload.
-    if (!running.has(state)) await ctl(['daemon-reload']);
+    if (!running.has(state) || (waitingToRestart && observed.needsReload)) await ctl(['daemon-reload']);
   }
   if (running.has(state)) return receipt(state);
   if (!existing) {

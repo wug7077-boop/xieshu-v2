@@ -12,7 +12,7 @@ import { parseProject, projectDigest } from '../domain/project.mjs';
 import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubject,
   finishAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
-import { bindWorktreeScope } from '../domain/path-policy.mjs';
+import { bindWorktreeScope, matchesPathPolicyBinding } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../agents/issue-worktree.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
@@ -112,9 +112,16 @@ function readIssueReservation(filename, repository, id) {
 }
 
 function checkRequestPathPolicy(request, managed) {
-  if (request.pathPolicyDigest !== managed?.pathPolicy?.digest || request.pathMode !== managed?.pathPolicy?.mode) {
-    throw new ControllerStartupError('工单路径门禁与原登记版本不符');
+  const policy = managed?.pathPolicy;
+  const {repository, workflowId, pathPolicyDigest, pathMode} = request;
+  if (policy === undefined && pathPolicyDigest === undefined && pathMode === undefined) return;
+  const mismatch = '工单路径门禁与原登记版本不符';
+  try {
+    if (pathMode === policy?.mode && matchesPathPolicyBinding(policy, repository, workflowId, pathPolicyDigest)) return;
+  } catch (cause) {
+    throw new ControllerStartupError(mismatch, {cause});
   }
+  throw new ControllerStartupError(mismatch);
 }
 
 async function describeIfPresent(client, id) {

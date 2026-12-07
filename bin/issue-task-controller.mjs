@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../src/agents/native-orca.mjs';
 import { cleanupIssueController, CONTROLLER_NON_RETRYABLE_EXIT, ControllerStartupError,
-  issueControllerLocation, stopFailedIssueController, upgradeRetryingIssueController } from '../src/control/issue-controller.mjs';
+  issueControllerLocation, stopFailedIssueController, upgradeRetryingIssueController,
+  verifyIssueControllerBinding } from '../src/control/issue-controller.mjs';
 import { runIssueTask } from '../src/control/run-issue-task.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -31,9 +32,11 @@ try {
   if (process.env.XIESHU_ISSUE_CONTROLLER_STARTER === undefined) {
     throw new ControllerStartupError('工单控制服务缺少发起会话配置');
   }
+  if (!path.isAbsolute(registry ?? '')) throw new ControllerStartupError('工单控制服务缺少有效的受管项目登记库');
   if (!address || !path.isAbsolute(stateRoot ?? '')) {
     throw new ControllerStartupError('工单控制服务缺少有效的 Temporal 地址或状态目录配置');
   }
+  await verifyIssueControllerBinding(location, ctl);
   process.chdir(root);
   await runIssueTask(Number(number), profile, {controllerWorkflowId: workflowId});
   await cleanupIssueController(location, ctl);
