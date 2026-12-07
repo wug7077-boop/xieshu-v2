@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 export { projectStorePath } from '../agents/project-registry.mjs';
@@ -7,6 +8,12 @@ import { mergeGuardFloor } from '../domain/guard-floor.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseProject, singlePrContainerConfig } from '../domain/project.mjs';
 
+import {
+  applyGlobalConfigPatch, applyProjectConfigPatch, configError, parseGlobalConfig, parseProjectConfig,
+} from '../platform/contracts/platform-settings.mjs';
+import {
+  applyContainerOverridePatch, parseContainerOverrides, validateParentChangeImpact,
+} from '../platform/contracts/container-config.mjs';
 import { wakeForEvent } from './wake-outbox.mjs';
 
 export const repositoryKey = repository => repository.toLowerCase();
@@ -27,6 +34,31 @@ const terminalDeliveryEvent = `json_extract(data, '$.type') = 'delivery.changed'
   OR (json_extract(data, '$.delivery.state') = 'ended' AND json_extract(data, '$.delivery.phase')
     IN ('failed','FAILED','timed_out','TIMED_OUT','CANCELLED','TERMINATED')))`;
 
+const agentProfilesSchema = `
+    CREATE TABLE IF NOT EXISTS agent_profiles(scope TEXT NOT NULL, role TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(scope,role));`;
+
+const configColumns = `
+      schema_version INTEGER NOT NULL CHECK(schema_version >= 1),
+      revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
+      config_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(config_json) AND json_type(config_json) = 'object'),
+      updated_at TEXT NOT NULL`;
+
+const configSchema = `
+    CREATE TABLE IF NOT EXISTS global_config(
+      scope_key TEXT PRIMARY KEY CHECK(scope_key = 'global'), ${configColumns});
+    CREATE TABLE IF NOT EXISTS project_config(
+      project_id TEXT PRIMARY KEY REFERENCES project_identities(project_id) ON DELETE RESTRICT, ${configColumns});
+    CREATE TABLE IF NOT EXISTS container_config_overrides(
+      project_id TEXT NOT NULL, container_id TEXT NOT NULL, ${configColumns},
+      PRIMARY KEY(project_id,container_id),
+      FOREIGN KEY(project_id,container_id) REFERENCES containers(project_id,container_id) ON DELETE RESTRICT);
+    CREATE TABLE IF NOT EXISTS config_migrations(
+      migration_key TEXT PRIMARY KEY, phase TEXT NOT NULL CHECK(phase IN ('shadow','cutover-frozen','retired')),
+      source_digest TEXT, summary_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(summary_json)), updated_at TEXT NOT NULL);`;
+
+export const containerConfigMigrationKey = 'container-config-v1';
+
 const registrySchema = `
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
@@ -39,8 +71,7 @@ const registrySchema = `
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS flow_plugins(id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(id,scope));
-    CREATE TABLE IF NOT EXISTS agent_profiles(scope TEXT NOT NULL, role TEXT NOT NULL, data TEXT NOT NULL,
-      PRIMARY KEY(scope,role));
+    ${agentProfilesSchema}
     CREATE TABLE IF NOT EXISTS issue_approval_decisions(decision_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
       issue INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_approvals(repository TEXT NOT NULL, issue INTEGER NOT NULL,
@@ -261,7 +292,7 @@ function streamTriggers(source) {
   }).join('');
 }
 
-const registryDDL = registrySchema + identitySchema + streamSchema + streamSources.map(streamTriggers).join('');
+const registryDDL = registrySchema + identitySchema + configSchema + streamSchema + streamSources.map(streamTriggers).join('');
 
 const fencedState = state => state === 'draining' || state === 'tombstone';
 const lifecycleConflict = message => Object.assign(new Error(message), {status: 409});
@@ -355,7 +386,7 @@ function lifecycleBlockers(db, {projectId, containerId, instanceId = null}) {
   }
 }
 
-function identityStore(db, atomic) {
+function identityStore(db, atomic, legacyConfigFrozen) {
   const column = field => field === 'config' ? 'config_json' : field.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
   const predicate = fields => fields.map(field => column(field) + '=?').join(' AND ');
   function decode(row) {
@@ -525,8 +556,10 @@ function identityStore(db, atomic) {
       return putEntity('container', record);
     },
     deleteContainer: (projectId, containerId) => atomic(() => {
+      db.prepare('DELETE FROM container_config_overrides WHERE project_id=? AND container_id=?')
+        .run(projectId, containerId);
       const removed = deleteEntity(containers, projectId, containerId);
-      if (removed) {
+      if (removed && !legacyConfigFrozen()) {
         const {repository} = db.prepare('SELECT repository FROM project_identities WHERE project_id=?').get(projectId);
         db.prepare('DELETE FROM flow_plugins WHERE scope=?').run(containerPluginScope(repository, containerId));
       }
@@ -1289,10 +1322,129 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
   return projectStoreForConnection(db, readOnly);
 }
 
+/** Initialize only shadow destinations on the migration's existing transaction. */
+export function shadowConfigStore(db) {
+  if (!db.isTransaction) throw new Error('影子配置初始化需要在事务内执行');
+  db.exec(configSchema + agentProfilesSchema);
+  return projectStoreForConnection(db, false);
+}
+
+function configStore(db, atomic, hasTable) {
+  const empty = () => ({document: {schemaVersion: 1}, revision: 0, updatedAt: null});
+  const decode = row => row ? {
+    document: {...JSON.parse(row.config_json), schemaVersion: row.schema_version},
+    revision: row.revision, updatedAt: row.updated_at,
+  } : empty();
+  const scope = (table, keys) => {
+    const where = keys.map(key => key + '=?').join(' AND ');
+    return {
+      read: (...ids) => decode(hasTable(table) ? db.prepare(`SELECT * FROM ${table} WHERE ${where}`).get(...ids) : null),
+      write(ids, {document, revision, updatedAt}) {
+        const {schemaVersion, ...fields} = document;
+        db.prepare(`INSERT INTO ${table}(${keys.join(',')},schema_version,revision,config_json,updated_at)
+          VALUES(${keys.map(() => '?').join(',')},?,?,?,?) ON CONFLICT(${keys.join(',')}) DO UPDATE SET
+          schema_version=excluded.schema_version, revision=excluded.revision,
+          config_json=excluded.config_json, updated_at=excluded.updated_at`)
+          .run(...ids, schemaVersion, revision, JSON.stringify(fields), updatedAt);
+      },
+    };
+  };
+  const global = scope('global_config', ['scope_key']);
+  const project = scope('project_config', ['project_id']);
+  const container = scope('container_config_overrides', ['project_id', 'container_id']);
+  const projectRows = id => db.prepare(`SELECT i.project_id, p.data FROM project_identities i
+    JOIN projects p USING(repository) ${id === undefined ? '' : 'WHERE i.project_id=?'}`).all(...(id === undefined ? [] : [id]));
+  function validateChildren(owner, projectConfig, proposed) {
+    const {profile, pathPolicy, pathAllowlist} = JSON.parse(owner.data);
+    const containers = db.prepare('SELECT container_id, business_type FROM containers WHERE project_id=?')
+      .all(owner.project_id).map(({container_id: containerId, business_type: businessType}) => ({
+        containerId, businessType,
+        declared: containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
+        overrides: proposed?.containerId === containerId ? proposed.document
+          : container.read(owner.project_id, containerId).document,
+      })).filter(child => proposed ? child.containerId === proposed.containerId : Object.keys(child.overrides).length > 1);
+    const conflicts = validateParentChangeImpact({
+      containers, projectConfig, projectPathPolicy: pathPolicy, projectPathAllowlist: pathAllowlist,
+    });
+    if (conflicts.length) {
+      throw Object.assign(configError('config-child-conflict', '配置与容器约束冲突'), {conflicts});
+    }
+  }
+  function put(target, ids, input, options, parse, patch, validate) {
+    return atomic(() => {
+      const {expectedRevision, updatedAt = new Date().toISOString()} = options;
+      const current = target.read(...ids);
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+        throw configError('invalid-config-revision', 'expectedRevision 须为非负安全整数');
+      }
+      if (expectedRevision !== current.revision) {
+        throw Object.assign(new Error('配置 revision 已变化'), {
+          code: 'config-revision-conflict', status: 409, revision: current.revision,
+        });
+      }
+      const document = Object.hasOwn(input ?? {}, 'schemaVersion') ? parse(input) : patch(current.document, input).document;
+      if (isDeepStrictEqual(document, current.document)) return {...current, changed: false};
+      validate(document);
+      const next = {document, revision: current.revision + 1, updatedAt};
+      target.write(ids, next);
+      return {...next, changed: true};
+    });
+  }
+  const requireProject = projectId => {
+    const [owner] = projectRows(projectId);
+    if (!owner) throw configError('config-owner-missing', '配置所属项目不存在');
+    return owner;
+  };
+  const configMigration = migrationKey => {
+    if (!hasTable('config_migrations')) return null;
+    const row = db.prepare('SELECT * FROM config_migrations WHERE migration_key=?').get(migrationKey);
+    return row ? {
+      migrationKey, phase: row.phase, sourceDigest: row.source_digest,
+      summary: JSON.parse(row.summary_json), updatedAt: row.updated_at,
+    } : null;
+  };
+  return {
+    globalConfig: () => global.read('global'),
+    putGlobalConfig: (input, options = {}) => put(global, ['global'], input, options, parseGlobalConfig, applyGlobalConfigPatch,
+      () => {
+        for (const owner of projectRows()) validateChildren(owner, project.read(owner.project_id).document);
+      }),
+    projectConfig: project.read,
+    putProjectConfig: (projectId, input, options = {}) => put(project, [projectId], input, options,
+      parseProjectConfig, applyProjectConfigPatch, document => validateChildren(requireProject(projectId), document)),
+    containerConfigOverride: container.read,
+    containerConfigOverrides: projectId => !hasTable('container_config_overrides') ? []
+      : db.prepare('SELECT * FROM container_config_overrides WHERE project_id=? ORDER BY container_id').all(projectId)
+        .map(row => ({containerId: row.container_id, ...decode(row)})),
+    putContainerConfigOverride: (projectId, containerId, input, options = {}) => atomic(() => {
+      const row = db.prepare('SELECT business_type FROM containers WHERE project_id=? AND container_id=?')
+        .get(projectId, containerId);
+      if (!row) throw configError('config-owner-missing', '配置所属容器不存在');
+      const type = row.business_type;
+      return put(container, [projectId, containerId], input, options, document => parseContainerOverrides(type, document),
+        (current, patch) => applyContainerOverridePatch(type, current, patch),
+        document => validateChildren(requireProject(projectId), project.read(projectId).document, {containerId, document}));
+    }),
+    configMigration,
+    putConfigMigration: ({migrationKey, phase, sourceDigest = null, summary = {}, updatedAt = new Date().toISOString()}) =>
+      atomic(() => {
+        const next = {migrationKey, phase, sourceDigest, summary};
+        const previous = configMigration(migrationKey);
+        if (previous && isDeepStrictEqual({...next, updatedAt: previous.updatedAt}, previous)) return previous;
+        db.prepare(`INSERT INTO config_migrations(migration_key,phase,source_digest,summary_json,updated_at)
+          VALUES(?,?,?,?,?) ON CONFLICT(migration_key) DO UPDATE SET phase=excluded.phase,
+          source_digest=excluded.source_digest, summary_json=excluded.summary_json, updated_at=excluded.updated_at`)
+          .run(migrationKey, phase, sourceDigest, JSON.stringify(summary), updatedAt);
+        return {...next, updatedAt};
+      }),
+  };
+}
+
 function projectStoreForConnection(db, readOnly) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  const configPersistence = configStore(db, atomic, hasTable);
   function latestCommunicationSequence(threadId) {
     if (readOnly && !hasTable('communication_events')) return 0;
     return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
@@ -1340,7 +1492,9 @@ function projectStoreForConnection(db, readOnly) {
     foreignKeysEnabled: () => db.prepare('PRAGMA foreign_keys').get().foreign_keys === 1,
     foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),
     backfillIdentities: () => migrateRegistry(db),
-    ...identityStore(db, atomic),
+    ...configPersistence,
+    ...identityStore(db, atomic, () => ['cutover-frozen', 'retired']
+      .includes(configPersistence.configMigration(containerConfigMigrationKey)?.phase)),
     ...commandStore(db, atomic),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name)),
@@ -1350,6 +1504,7 @@ function projectStoreForConnection(db, readOnly) {
     projectByRepository: repo => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE p.repository=?`).get(repositoryKey(repo))),
     deleteProject: id => atomic(() => {
+      db.prepare('DELETE FROM project_config WHERE project_id=?').run(id);
       const {changes} = db.prepare(`DELETE FROM projects WHERE repository=(
         SELECT repository FROM project_identities WHERE project_id=?)`).run(id);
       db.prepare('DELETE FROM project_identities WHERE project_id=?').run(id);

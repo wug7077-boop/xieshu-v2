@@ -321,6 +321,24 @@ function readClarificationContext(db, present) {
   return { invalidTopicRepositories, invalidDecisions };
 }
 
+/** Ordered configuration inputs for inspection and the migration's commit-time comparison. */
+export function readConfigSource(db) {
+  const present = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
+  const all = (table, sql) => {
+    if (!present.has(table)) return [];
+    const query = db.prepare(sql);
+    query.setReadBigInts(true);
+    return query.all().map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, jsonInteger(value)])));
+  };
+  return {
+    projects: all('projects', 'SELECT repository, data FROM projects ORDER BY repository'),
+    identities: all('project_identities', 'SELECT project_id, repository FROM project_identities ORDER BY project_id'),
+    containers: all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id'),
+    agents: all('agent_profiles', 'SELECT scope, role, data FROM agent_profiles ORDER BY scope, role'),
+    plugins: all('flow_plugins', 'SELECT id, scope, data FROM flow_plugins ORDER BY scope, id'),
+  };
+}
+
 function readSnapshot(db) {
   const schema = db.prepare("SELECT type, name, tbl_name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name").all();
   const present = new Set(schema.filter(row => row.type === 'table').map(row => row.name));
@@ -330,15 +348,12 @@ function readSnapshot(db) {
     statement.setReadBigInts(true);
     return statement;
   };
-  const projects = present.has('projects') ? readIntegers('SELECT repository, data FROM projects ORDER BY repository').all()
-    .map(({ repository, data }) => ({ repository: jsonInteger(repository), data })) : [];
-  const identities = all('project_identities', 'SELECT project_id, repository FROM project_identities');
-  const containers = all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id');
+  const {projects, identities, containers, agents, plugins} = readConfigSource(db);
   const instances = all('instances', "SELECT project_id, container_id, state FROM instances WHERE state IN ('active', 'draining')");
   const operations = all('operations', 'SELECT repository, data FROM operations');
   const resources = all('resource_bindings', "SELECT project_id FROM resource_bindings WHERE resource_kind='readonly-workspace' AND state='active'");
-  const profiles = all('agent_profiles', "SELECT scope, role, data FROM agent_profiles WHERE role IN ('review', 'default') ORDER BY scope, role")
-    .map(({ scope, role, data }) => ({ scope, role, record: decodeJson(data) }));
+  const profiles = agents.filter(row => ['review', 'default'].includes(row.role))
+    .map(({scope, role, data}) => ({scope, role, record: decodeJson(data)}));
   let retainedSequence = null;
   let allocatedSequence;
   if (present.has('change_stream')) {
@@ -347,8 +362,6 @@ function readSnapshot(db) {
       allocatedSequence = readIntegers("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq;
     }
   }
-  const plugins = present.has('flow_plugins')
-    ? readIntegers('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
   const demandersByRepo = new Map();
   const readDemand = projectGitHookDemandReader(db);
   for (const { repository } of projects) {
@@ -367,14 +380,14 @@ function readSnapshot(db) {
     triggers: schema.filter(row => row.type === 'trigger' && tables.has(row.tbl_name)).map(row => row.name),
     changeSequence: jsonInteger(allocatedSequence ?? retainedSequence),
     retainedChangeSequence: jsonInteger(retainedSequence),
-    projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
+    projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo, agents,
     clarificationContext: readClarificationContext(db, present),
   };
 }
 
 function inspectSnapshot({
   projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
-  clarificationContext, ...meta
+  clarificationContext, agents, ...meta
 }) {
   const idByRepo = new Map(identities.map(row => [row.repository, row.project_id]));
   const repoById = new Map(identities.map(row => [row.project_id, row.repository]));
@@ -499,16 +512,23 @@ function inspectSnapshot({
 
 /** Inspect a registry snapshot without migrations, backfill, or writable SQLite handles. */
 export function inspectConfig(filename, { timeout = 5000 } = {}) {
+  const snapshot = readConfigSnapshot(filename, {timeout});
+  return snapshot.inspection ?? snapshot;
+}
+
+export function readConfigSnapshot(filename, {timeout = 5000, capture} = {}) {
   const dbPath = filename ? path.resolve(filename) : null;
   if (hookDatabaseMissing(dbPath)) return { path: dbPath, exists: false, status: 'missing' };
   let db;
   let snapshot;
+  let captured;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout });
     // Registries use rollback journaling. Exclusive locking prevents SQLite
     // from opening or creating shared-memory sidecars on an unexpected WAL file.
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; BEGIN');
     snapshot = readSnapshot(db);
+    captured = capture?.(db);
   } catch (error) {
     if (!hookDatabaseMissing(dbPath)) {
       return { path: dbPath, exists: true, status: 'unreadable', error: error.code };
@@ -517,5 +537,10 @@ export function inspectConfig(filename, { timeout = 5000 } = {}) {
   } finally {
     db?.close();
   }
-  return { path: dbPath, exists: true, status: 'ok', ...inspectSnapshot(snapshot) };
+  const {projects, identities, containers, agents, plugins} = snapshot;
+  return {
+    inspection: {path: dbPath, exists: true, status: 'ok', ...inspectSnapshot(snapshot)},
+    source: {projects, identities, containers, agents, plugins},
+    captured,
+  };
 }
