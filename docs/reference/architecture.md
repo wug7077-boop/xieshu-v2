@@ -236,6 +236,14 @@ L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置�
 
 `project config inspect` 在一条 SQLite 只读连接上固定登记库快照，直接读取原始项目声明、容器配置和在途记录。控制端用同一快照复用审查角色解析和护栏校验，报告配置门面、Hook 和注入巡检各自采用的作用域及缺行默认值。预检绕过登记库迁移和身份回填，旧库缺表时以实际读到的登记记录为准。 [控制端预检](../../src/control/config-inspect.mjs) · [回归夹具](../../test/config-inspect.test.mjs)
 
+### 三层配置 v1 纯契约
+
+全局、项目和容器覆盖文档各自带 `schemaVersion`。C0 契约校验文档和显式 `set` / `unset` 补丁，输出规范文档、变化标记与字段来源。容器覆盖按 `businessType` 限制可写字段。持久化和配置入口负责读写与并发控制，解析函数只接收显式输入。现行 Hook、交付和配置入口继续以 `flow_plugins` 与现有 `validateContainerFloor` / `singlePrPathFloor` 为运行时依据。 [平台设置契约](../../src/platform/contracts/platform-settings.mjs) · [容器配置契约](../../src/platform/contracts/container-config.mjs) · [现行 Floor 入口](../../src/control/project-store.mjs)
+
+容器声明或覆盖提供 `guardFloor` 时，按平台、项目路径策略、容器声明和容器覆盖的顺序收紧约束。共享平台节点按角色投影，写者保留 `pretool-r1-r4` 等必选节点，验收容器保留 `read-only-workspace` 并拒绝在本容器声明或覆盖中配置写者节点。父层变更校验逐个试算子容器并返回冲突，保留原覆盖供处置。
+
+无容器声明 Floor 且无覆盖 Floor 时，`effectivePathFloor` 为 `undefined`，保持旧入口的路径绑定条件。`guardFloor` 仍提供诊断视图，此时项目敏感路径规则和严格白名单沿用各自的判定语义。存在容器 Floor 时，合成结果须保留继承的拒绝项，且严格允许集须至少有一条路径可用。
+
 ## 模块依赖约束
 
 | 归属 | 允许的调用和事实 | 应在评审中拒绝的例子 | 验证方法 |

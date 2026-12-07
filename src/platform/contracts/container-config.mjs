@@ -83,7 +83,16 @@ function parseGuardFloor(value, role) {
   };
 }
 
-function projectPathFloor(policy, allowlist) {
+function platformFloorForRole(value, role) {
+  const platform = value === undefined ? {} : parseGuardFloor(value, writerRole);
+  if (role === acceptanceRole && platform.nodes) {
+    // Validate shared writer nodes before projecting them out of the read-only role.
+    for (const node of writerNodes) delete platform.nodes[node];
+  }
+  return {...platform, deny: [platformDeny, ...(platform.deny ?? [])]};
+}
+
+function projectPathConstraints(policy, allowlist) {
   let deny = [];
   if (policy != null) {
     const {rules} = configObject(policy, invalidFloor, '项目路径策略');
@@ -95,10 +104,16 @@ function projectPathFloor(policy, allowlist) {
     if (typeof enabled !== 'boolean') throw guardFloorViolation('项目路径白名单缺少有效的 enabled');
     if (enabled) allow = configArray(paths, invalidFloor, '项目路径白名单');
   }
-  return mergePathPolicyFloor({}, {deny, allow});
+  return {deny, allow};
 }
 
 function composeFloor(role, platform, project, declared, overrides) {
+  if (declared === undefined && overrides === undefined) {
+    // Legacy project rules report sensitive hits separately from strict allowlist checks.
+    const inherited = mergeGuardFloor({role, platform, project: {allow: project.allow}});
+    const {deny} = mergePathPolicyFloor({deny: [...inherited.deny, ...project.deny]});
+    return {...inherited, deny};
+  }
   const inherited = mergeGuardFloor({role, platform, project, container: declared});
   if (overrides === undefined) return inherited;
   const {deny, allow, mandatoryNodes} = inherited;
@@ -129,10 +144,8 @@ export function resolveContainerConfig({
   const component = declared == null ? {} : configObject(declared, invalidContainer, '容器声明');
   const declaredFloor = Object.hasOwn(component, 'guardFloor') ? parseGuardFloor(component.guardFloor, role) : undefined;
   const overrideFloor = explicit.guardFloor;
-  const platform = platformFloor === undefined ? {} : parseGuardFloor(platformFloor, role);
-  const {mandatoryNodes, ...effective} = composeFloor(role,
-    {...platform, deny: [platformDeny, ...(platform.deny ?? [])]},
-    projectPathFloor(projectPathPolicy, projectPathAllowlist), declaredFloor, overrideFloor);
+  const {mandatoryNodes, ...effective} = composeFloor(role, platformFloorForRole(platformFloor, role),
+    projectPathConstraints(projectPathPolicy, projectPathAllowlist), declaredFloor, overrideFloor);
   return {
     businessType, capabilities, values: configValues(values), sources,
     guardFloor: {mandatoryNodes, declared: declaredFloor, overrides: overrideFloor, effective},
