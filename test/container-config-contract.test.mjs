@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
 import { singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
-import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
+import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import {
   CONTAINER_CONFIG_SCHEMA_VERSION, applyContainerOverridePatch, containerConfigContract, parseContainerOverrides,
   resolveContainerConfig, validateParentChangeImpact,
@@ -191,8 +191,9 @@ test('floor allow entries must be exact repository paths accepted by worktree bi
     assert.throws(() => bind(guardFloor));
     assert.throws(() => parseContainerOverrides(businessType, overrides), violation);
     assert.throws(() => applyContainerOverridePatch(businessType, v1, {set: {guardFloor}}), violation);
-    for (const {declared, overrides: childOverrides, ...parents} of [{overrides}, {declared: {guardFloor}}, {platformFloor: guardFloor},
-      {projectPathAllowlist: {enabled: true, paths: [path]}}]) {
+    const layers = [{overrides}, {declared: {guardFloor}}, {platformFloor: guardFloor}];
+    if (path === path.trim()) layers.push({projectPathAllowlist: {enabled: true, paths: [path]}});
+    for (const {declared, overrides: childOverrides, ...parents} of layers) {
       const child = {containerId: 'child', businessType, declared, overrides: childOverrides};
       assert.throws(() => resolveContainerConfig({...child, ...parents}), violation);
       const conflicts = validateParentChangeImpact({...parents, containers: [child]});
@@ -206,6 +207,28 @@ test('floor allow entries must be exact repository paths accepted by worktree bi
   assert.throws(() => parseContainerOverrides(businessType, invalidDeny), violation);
   assert.throws(() => resolveContainerConfig({businessType, declared: {guardFloor: {}},
     projectPathPolicy: {rules: [{path: '../outside/'}]}}), violation);
+});
+
+test('stored project allowlists use worktree binding normalization with or without a container floor', () => {
+  const repository = 'fixture/contract';
+  const paths = [' docs/a ', 'docs/a'];
+  const projectPathAllowlist = {enabled: true, paths};
+  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths},
+    pathAllowlist: projectPathAllowlist};
+  const bind = floor => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor}, {mode: 'strict', paths});
+  for (const declared of [{}, {guardFloor: {}}]) {
+    const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+    const legacyFloor = singlePrPathFloor(store, project);
+    assert.deepEqual(bind(legacyFloor).allowlist, ['docs/a']);
+
+    const child = {containerId: 'single-pr-default', businessType: 'single-pr', declared};
+    const result = resolveContainerConfig({...child, projectPathAllowlist});
+    assert.deepEqual(result.guardFloor.effective.allow, ['docs/a']);
+    assert.deepEqual(result.effectivePathFloor, legacyFloor && {deny: legacyFloor.deny, allow: ['docs/a']});
+    assert.deepEqual(bind(result.effectivePathFloor).allowlist, ['docs/a']);
+    assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
+  }
+  assert.deepEqual(paths, [' docs/a ', 'docs/a']);
 });
 
 test('container values distinguish explicit overrides, explicit project values and business defaults', () => {

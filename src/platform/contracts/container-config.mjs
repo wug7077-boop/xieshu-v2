@@ -1,7 +1,7 @@
 import { acceptanceDefinition } from '../../business/acceptance/definition.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
-import { isValidPath, validStoredPathFloor } from '../../domain/project.mjs';
+import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
 import {
   applyConfigPatch, booleanConfigField, configArray, configError, configObject, configValue, configValues,
   parseConfigDocument, resolveProjectConfig,
@@ -78,6 +78,16 @@ function requireDenyPaths(deny) {
   if (!validStoredPathFloor({floor: {deny}})) throw guardFloorViolation('拒绝项须为仓库内的相对路径或目录前缀');
 }
 
+function projectAllowPaths(value) {
+  const paths = configArray(value, invalidFloor, '项目路径白名单');
+  try {
+    return parsePathAllowlist(paths);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw guardFloorViolation(error.message);
+  }
+}
+
 function parseGuardFloor(value, role) {
   const floor = configObject(value, invalidFloor, 'guardFloor');
   for (const key of Object.keys(floor)) {
@@ -118,7 +128,7 @@ function projectPathConstraints(policy, allowlist) {
   if (allowlist != null) {
     const {enabled, paths} = configObject(allowlist, invalidFloor, '项目路径白名单');
     if (typeof enabled !== 'boolean') throw guardFloorViolation('项目路径白名单缺少有效的 enabled');
-    if (enabled) allow = strictAllowPaths(paths, '项目路径白名单');
+    if (enabled) allow = projectAllowPaths(paths);
   }
   return {deny, allow};
 }
