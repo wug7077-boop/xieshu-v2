@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -179,7 +179,7 @@ function controllerFixture(t) {
   // Temporal responses and the systemd manager already provided by fixture().
   writeFileSync(preload, `
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 const require = createRequire(${JSON.stringify(path.join(source, 'package.json'))});
@@ -187,7 +187,7 @@ const { Connection, WorkflowClient, WorkflowNotFoundError } = require('@temporal
 const { NativeConnection, Worker } = require('@temporalio/worker');
 const input = JSON.parse(process.env.TEST_CONTROLLER_INPUT);
 const record = entry => appendFileSync(${JSON.stringify(trace)}, entry + '\\n');
-const { mkdir, readFile, open } = fs;
+const { mkdir, readFile, open, rename } = fs;
 const fragment = process.env.TEST_SUPERVISOR_FRAGMENT || ${JSON.stringify(f.unit)};
 let unitReads = 0;
 fs.mkdir = async (filename, ...args) => {
@@ -205,6 +205,14 @@ fs.open = async (filename, ...args) => {
     renameSync(fragment + '.edit', fragment);
   }
   return handle;
+};
+fs.rename = async (from, to) => {
+  if (input.directoryAtCleanupRename && from === fragment && to.endsWith('.tmp')) {
+    renameSync(fragment, fragment + '.original');
+    mkdirSync(fragment);
+    writeFileSync(fragment + '/keep', 'replacement directory');
+  }
+  return rename(from, to);
 };
 syncBuiltinESMExports();
 const connect = Connection.connect.bind(Connection);
@@ -225,6 +233,7 @@ WorkflowClient.prototype.getHandle = function(workflowId, runId) {
     async describe() {
       record('describe ' + workflowId);
       if (input.missing || workflowId !== ${JSON.stringify(id)}) throw new WorkflowNotFoundError('fixture Run missing', workflowId);
+      if (input.pinnedDescribeMissing && runId) throw new WorkflowNotFoundError('fixture Run expired before the Worker', workflowId, runId);
       return {runId: 'original-run', status: {name: input.status}};
     },
     async fetchHistory() {
@@ -241,6 +250,7 @@ WorkflowClient.prototype.getHandle = function(workflowId, runId) {
     },
     async result(options) {
       record('result ' + options?.followRuns);
+      if (input.terminalResultMissing) throw new WorkflowNotFoundError('fixture Run expired before terminal observation', workflowId, runId);
       if (input.status !== 'COMPLETED') throw new Error('original Run ended with ' + input.status);
       return {phase: 'closed'};
     },
@@ -528,6 +538,46 @@ test('permanent startup and registration errors use exit 78 without starting a R
   const rejected = f.worker();
   assertStopped(rejected, f.unitName, /V1 交付引擎已退场.*original-run/);
   assert.equal(rejected.trace, '');
+});
+
+test('a controller stops on a retired intake reservation with no engine marker or snapshot', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.unit, retainOnlyLegacySupervision(original));
+  const store = openProjectStore(f.projectState);
+  try {
+    store.putOperation(repository, {...f.reservation, engineVersion: undefined, intakeRequest: undefined, runId: undefined});
+    const result = f.worker({missing: true});
+    assertStopped(result, f.unitName, /V1 交付引擎已退场.*新工单/);
+    assert.equal(readFileSync(f.unit, 'utf8'), original);
+    const retained = store.operation(repository, f.reservation.id);
+    assert.equal(retained.intakeRequest, undefined);
+    assert.equal(retained.runId, undefined);
+  } finally { store.close(); }
+});
+
+test('a Run that expires after verified history stops before polling or observing the terminal result', linux, t => {
+  const f = controllerFixture(t);
+  const unit = readFileSync(f.unit, 'utf8');
+  const {engineVersion, ...original} = f.request;
+  const store = openProjectStore(f.projectState);
+  try {
+    for (const [workflowType, request] of [
+      ['deliveryCoreV2', f.request],
+      ['issueCoordination', {...original, coordinationOnly: true}],
+      ['readOnlyAcceptance', {...original, acceptance: 'read-only'}],
+    ]) {
+      store.putOperation(repository, {...f.reservation, engineVersion: request.engineVersion, intakeRequest: request});
+      for (const missing of [{pinnedDescribeMissing: true}, {terminalResultMissing: true}]) {
+        const result = f.worker({workflowType, request, ...missing});
+        assertStopped(result, f.unitName, /查无原 Run.*original-run/);
+        assert.match(result.trace, /^history\ndescribe /m);
+        assert.doesNotMatch(result.trace, /native-connect/);
+        assert.equal(readFileSync(f.unit, 'utf8'), unit);
+        assert.equal(store.operation(repository, f.reservation.id).runId, 'original-run');
+      }
+    }
+  } finally { store.close(); }
 });
 
 test('a legacy unit signed with an invalid Temporal address stops before connecting', linux, t => {
@@ -835,6 +885,18 @@ test('successful cleanup preserves manual edits, symlinks and FIFOs', linux, t =
     assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show']);
     rmSync(f.unit);
   }
+});
+
+test('completed controller preserves a directory swapped in at the final cleanup rename', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  const result = f.worker({directoryAtCleanupRename: true});
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /完工清理跳过/);
+  assert.equal(readFileSync(path.join(f.unit, 'keep'), 'utf8'), 'replacement directory');
+  assert.equal(readFileSync(f.unit + '.original', 'utf8'), original);
+  assert.ok(!readdirSync(path.dirname(f.unit)).some(filename => filename.endsWith('.tmp')));
+  assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show', 'disable']);
 });
 
 test('managed launcher and controller reject retired and unknown engines before starting a service', linux, async t => {

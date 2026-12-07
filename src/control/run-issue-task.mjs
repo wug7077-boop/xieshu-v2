@@ -67,7 +67,8 @@ async function checkIntakeBinding(check) {
   try { return await check(); }
   catch (error) {
     if (registryUnavailable(error)) throw new ControllerStartupError('工单登记库无法打开或无效', {cause: error});
-    if (error.code === 'guard-floor-violation' || intakeBindingRefusals.has(error.message)) throw startupError(error);
+    if (error.code === 'guard-floor-violation' || intakeBindingRefusals.has(error.message) ||
+        /^V1 交付引擎已退场，原登记 /.test(error.message)) throw startupError(error);
     throw error;
   }
 }
@@ -115,12 +116,12 @@ function checkReservationProfileDigest(reservation, request) {
   }
 }
 
-function checkReservedRun(reservation, id, runId, missingHistory) {
+function checkReservedRun(reservation, id, runId, notFoundError) {
   const recorded = reservation?.runId;
   if (!recorded) return;
   if (runId && runId !== recorded) throw new ControllerStartupError(`工单 Run 与原登记不符：${id} / ${recorded}`);
-  if (!runId || missingHistory) {
-    throw new ControllerStartupError(`Temporal 查无原 Run：${id} / ${recorded}，请沿原登记核对`, {cause: missingHistory});
+  if (!runId || notFoundError) {
+    throw new ControllerStartupError(`Temporal 查无原 Run：${id} / ${recorded}，请沿原登记核对`, {cause: notFoundError});
   }
 }
 
@@ -129,6 +130,17 @@ function readIssueReservation(filename, repository, id) {
   const store = openProjectStore(filename, {readOnly: true});
   try { return readRegistryData(() => store.operation(repository, id)); }
   finally { store.close(); }
+}
+
+async function readRegisteredRun(read, readReservation, id, runId) {
+  try { return await read(); }
+  catch (error) {
+    // The SDK can return the raw gRPC status from history reads.
+    if (error instanceof WorkflowNotFoundError || (isGrpcServiceError(error) && error.code === GRPC_NOT_FOUND)) {
+      checkReservedRun(await readReservation(), id, runId, error);
+    }
+    throw error;
+  }
 }
 
 function checkRequestPathPolicy(request, managed, {required = false} = {}) {
@@ -239,15 +251,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   }
   // Verify the original owner before any Worker polls its queue.
   const {handle, runId} = registration;
-  let history;
-  try { history = await handle.fetchHistory(); }
-  catch (error) {
-    // The SDK can return the raw gRPC status from history reads.
-    if (error instanceof WorkflowNotFoundError || (isGrpcServiceError(error) && error.code === GRPC_NOT_FOUND)) {
-      checkReservedRun(await readReservation(), id, runId, error);
-    }
-    throw error;
-  }
+  const history = await readRegisteredRun(() => handle.fetchHistory(), readReservation, id, runId);
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const workflowType = start?.workflowType?.name;
   if (retiredWorkflowTypes.has(workflowType)) {
@@ -323,7 +327,8 @@ function withPinnedIssueReservation(filename, repository, id, request, address, 
   } finally { store.close(); }
 }
 
-async function runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath, filename, client, address, orca}) {
+async function runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath, filename, client, address, orca,
+  readInitialRun}) {
   console.log(JSON.stringify({workflowId: request.workflowId, registration: handle.workflowId, runId, engineVersion: 'v2'}));
   const owner = {workflowId: handle.workflowId, runId, threadId: request.workflowId, repository: request.repository};
   const recordTerminal = status => {
@@ -333,10 +338,10 @@ async function runVersionedDelivery({handle, request, taskQueue, resumed, runId,
     console.log(JSON.stringify({workflowId: request.workflowId, runId, phase, engineStatus: status}));
     return true;
   };
-  const initialStatus = (await handle.describe()).status.name;
+  const initialStatus = (await readInitialRun(() => handle.describe())).status.name;
   if (initialStatus !== 'RUNNING') {
     if (recordTerminal(initialStatus)) return;
-    const result = await handle.result({followRuns: false});
+    const result = await readInitialRun(() => handle.result({followRuns: false}));
     recordDriveTerminal(filename, {threadId: request.workflowId, repository: request.repository,
       issue: request.issue, intakeRunId: runId}, result);
     console.log(JSON.stringify(result));
@@ -651,12 +656,15 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         ? resolveIssueContinuationStarter(project.repository, orca)
         : continuationStarter ?? undefined,
     };
+    const registry = configuredStore ?? await projectStorePath({required: false});
     const {handle, request, taskQueue, workflowType, resumed, runId, managed} = await registerIssueTask(client, binding, project,
-      {...options, engineVersion, address, ...(configuredStore && {filename: configuredStore})});
-    const store = managed && (configuredStore || await projectStorePath());
+      {...options, engineVersion, address, filename: registry});
+    const store = managed && registry;
+    const readReservation = () => checkIntakeBinding(() => readIssueReservation(registry, project.repository, handle.workflowId));
+    const readInitialRun = read => readRegisteredRun(read, readReservation, handle.workflowId, runId);
     if (workflowType === 'deliveryCoreV2') {
       return await runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath,
-        filename: store, client, address, orca});
+        filename: store, client, address, orca, readInitialRun});
     }
     const rememberTerminal = async result => {
       if (businessType === acceptanceDefinition.businessType) rememberAcceptanceTerminal(store, request, runId, result);
@@ -664,7 +672,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       recordDriveTerminal(store, {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
     };
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
-    const engineStatus = (await handle.describe()).status.name;
+    const engineStatus = (await readInitialRun(() => handle.describe())).status.name;
     if (engineStatus !== 'RUNNING') {
       const phase = nonDeliveryFailurePhase(engineStatus);
       if (phase) {
@@ -674,7 +682,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         console.log(JSON.stringify({workflowId, phase: 'ended', engineStatus, runId}));
         return;
       }
-      const result = await handle.result({followRuns: false});
+      const result = await readInitialRun(() => handle.result({followRuns: false}));
       await rememberTerminal(result);
       console.log(JSON.stringify(result));
       return;

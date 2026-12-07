@@ -257,9 +257,15 @@ export async function cleanupIssueController({unit, owner}, ctl) {
     await ctl(['disable', '--no-reload', '--', unit]);
     if (await ownedFile(filename, owner) !== existing) throw new Error('工单控制服务配置已变化：' + unit);
     // Check the directory entry actually removed, in case a replacement raced
-    // with the last read. Restore a different file without overwriting a newer one.
+    // with the last read. A regular destination makes rename reject a directory
+    // replacement atomically. Restore a different file without overwriting a newer one.
     const removed = filename + '.' + randomUUID() + '.tmp';
-    await rename(filename, removed);
+    await writeFile(removed, '', {flag: 'wx', mode: 0o600});
+    try { await rename(filename, removed); }
+    catch (error) {
+      await rm(removed, {force: true});
+      throw error;
+    }
     try {
       if (await ownedFile(removed, owner) !== existing) throw new Error('工单控制服务配置已变化：' + unit);
     } catch (error) {
