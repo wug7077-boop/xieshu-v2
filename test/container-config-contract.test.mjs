@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
+import { singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
+import {
+  CONTAINER_CONFIG_SCHEMA_VERSION, applyContainerOverridePatch, containerConfigContract, parseContainerOverrides,
+  resolveContainerConfig, validateParentChangeImpact,
+} from '../src/platform/contracts/container-config.mjs';
+import {
+  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, GLOBAL_CONFIG_SCHEMA_VERSION, PROJECT_CONFIG_SCHEMA_VERSION,
+  applyGlobalConfigPatch, applyProjectConfigPatch, parseGlobalConfig, parseProjectConfig,
+  resolveGlobalConfig, resolveProjectConfig,
+} from '../src/platform/contracts/platform-settings.mjs';
+
+const v1 = {schemaVersion: 1};
+const workflowDeny = '.github/workflows/';
+const writerNodes = ['block-direct-push', 'delivery-verification', 'path-policy', 'pretool-r1-r4'];
+const error = code => ({status: 422, code});
+const violation = error('guard-floor-violation');
+const invalidContainer = error('invalid-container-config');
+const unsupported = error('unsupported-config-version');
+
+test('v1 global and project settings report each explicit or default value', () => {
+  assert.deepEqual([GLOBAL_CONFIG_SCHEMA_VERSION, PROJECT_CONFIG_SCHEMA_VERSION, CONTAINER_CONFIG_SCHEMA_VERSION], [1, 1, 1]);
+  const global = resolveGlobalConfig({...v1, interaction: {operatorChannel: 'main-agent'}});
+  assert.deepEqual(global, {
+    values: {orca: {worktreeDisplayName: true}, interaction: {operatorChannel: 'main-agent'}},
+    sources: {'orca.worktreeDisplayName': 'default', 'interaction.operatorChannel': 'explicit'},
+  });
+  assert.deepEqual(resolveGlobalConfig().values, DEFAULT_GLOBAL_CONFIG);
+  assert.equal(DEFAULT_GLOBAL_CONFIG.interaction.operatorChannel, 'workbench');
+  const project = resolveProjectConfig({...v1, guards: {stop: {enabled: false}}, review: {dispatchEnabled: true}});
+  assert.deepEqual(project.values, {
+    clarification: {enabled: false}, guards: {stop: {enabled: false}}, gitHooks: {installationRequested: true},
+    admission: {requireApprovedRevision: false}, candidates: {dualCandidate: false}, review: {dispatchEnabled: true},
+  });
+  assert.deepEqual(project.sources, {
+    'clarification.enabled': 'default', 'guards.stop.enabled': 'explicit', 'gitHooks.installationRequested': 'default',
+    'admission.requireApprovedRevision': 'default', 'candidates.dualCandidate': 'default', 'review.dispatchEnabled': 'explicit',
+  });
+  assert.deepEqual(resolveProjectConfig(v1).values, DEFAULT_PROJECT_CONFIG);
+  assert.equal(DEFAULT_PROJECT_CONFIG.guards.stop.enabled, true);
+});
+
+const documents = [
+  ['global', parseGlobalConfig, applyGlobalConfigPatch, 'orca.worktreeDisplayName', 'orca',
+    {orca: {worktreeDisplayName: false}}, {orca: {worktreeDisplayName: true}}],
+  ['project', parseProjectConfig, applyProjectConfigPatch, 'guards.stop.enabled', 'guards.stop',
+    {guards: {stop: {enabled: false}}}, {guards: {stop: {enabled: true}}}],
+  ['container', document => parseContainerOverrides('single-pr', document),
+    (current, patch) => applyContainerOverridePatch('single-pr', current, patch),
+    'gitHooks.installationRequested', 'gitHooks', {gitHooks: {installationRequested: false}}, {gitHooks: {installationRequested: true}}],
+];
+
+for (const [layer, parse, patch, path, section, fields, explicitDefault] of documents) {
+  const invalid = error(`invalid-${layer}-config`);
+  test(`${layer} preserves explicit false and uses unset to restore inheritance`, () => {
+    const document = {...v1, ...fields};
+    const first = patch(undefined, {set: fields});
+    assert.deepEqual(first, {document, changed: true});
+    assert.deepEqual(parse(document), document);
+    assert.deepEqual(patch(document, {set: {[path]: false}}), {document, changed: false});
+    assert.deepEqual(patch(document, {unset: [path]}), {document: v1, changed: true});
+    assert.deepEqual(patch(document, {unset: [section]}), {document: v1, changed: true});
+    assert.deepEqual(patch(undefined, {unset: [path]}), {document: v1, changed: false});
+    assert.deepEqual(patch(v1, {}), {document: v1, changed: false});
+    assert.deepEqual(patch(v1, {set: explicitDefault}), {document: {...v1, ...explicitDefault}, changed: true});
+    assert.deepEqual(first.document, {...v1, ...fields});
+  });
+
+  test(`${layer} rejects malformed documents and patches with structured errors`, () => {
+    for (const value of [null, undefined, [], new Date(), Object.create(v1), {}, {...v1, [path]: false},
+      {...v1, [Symbol('field')]: true}, JSON.parse('{"schemaVersion":1,"__proto__":{}}')]) {
+      assert.throws(() => parse(value), invalid);
+    }
+    const accessor = Object.defineProperty({...v1}, section.split('.')[0], {
+      enumerable: true, get: () => assert.fail('configuration invoked an accessor'),
+    });
+    assert.throws(() => parse(accessor), invalid);
+    assert.deepEqual(parse(Object.assign(Object.create(null), v1)), v1);
+    for (const version of [0, 2, '1', undefined, null]) {
+      const later = {schemaVersion: version};
+      assert.throws(() => parse(later), unsupported);
+      assert.throws(() => patch(later, {}), unsupported);
+    }
+    for (const input of [null, [], {set: null}, {set: undefined}, {unset: section}, {unset: [null]},
+      {unset: [section + '.unknown']}, {unset: ['schemaVersion']}, {set: {schemaVersion: 1}},
+      {set: {[path]: 'false'}}, {set: {[path]: undefined}}, {set: {[path]: null}}, {set: {[path]: 0}},
+      {set: {[path]: false, ...fields}}, {set: fields, unset: [path]},
+      {set: {[path]: false}, unset: [section]}, {replace: fields}]) {
+      assert.throws(() => patch(v1, input), invalid);
+    }
+  });
+}
+
+test('settings reject cross-layer fields and misplaced writer, review and delivery options', () => {
+  const globalInvalid = [{interaction: {operatorChannel: 'cli'}}, {orca: {worktreeDisplayName: 'true'}},
+    {clarification: {enabled: false}}, {guardFloor: {}}, {orca: []}];
+  for (const fields of globalInvalid) {
+    assert.throws(() => parseGlobalConfig({...v1, ...fields}), error('invalid-global-config'));
+  }
+  const projectInvalid = [{guards: {pretool: {enabled: false}}}, {guards: {'pretool-r1-r4': false}},
+    {guards: {stop: {enabled: 0}}}, {guards: {stop: []}}, {clarification: {enabled: 'true'}},
+    {review: {agent: 'codex'}}, {review: {model: 'example'}}, {deliveryVerification: false},
+    {guardFloor: {}}, {orca: {worktreeDisplayName: true}}, {interaction: {operatorChannel: 'workbench'}}];
+  for (const fields of projectInvalid) {
+    assert.throws(() => parseProjectConfig({...v1, ...fields}), error('invalid-project-config'));
+  }
+});
+
+test('a patch can set and unset independent fields while keeping other explicit fields', () => {
+  const current = {...v1, admission: {requireApprovedRevision: true}, review: {dispatchEnabled: false}};
+  const result = applyProjectConfigPatch(current, {set: {'guards.stop.enabled': false}, unset: ['review']});
+  assert.deepEqual(result, {changed: true, document: {
+    ...v1, admission: {requireApprovedRevision: true}, guards: {stop: {enabled: false}},
+  }});
+  assert.deepEqual(current, {...v1, admission: {requireApprovedRevision: true}, review: {dispatchEnabled: false}});
+});
+
+const singlePrFields = {
+  admission: {requireApprovedRevision: true}, candidates: {dualCandidate: false}, review: {dispatchEnabled: false},
+};
+const singlePrOnly = Object.entries(singlePrFields).map(([name, fields]) => ({[name]: fields}));
+const hookSetting = {gitHooks: {installationRequested: false}};
+const crossLayer = [{orca: {worktreeDisplayName: false}}, {interaction: {operatorChannel: 'main-agent'}},
+  {clarification: {enabled: true}}, {guards: {stop: {enabled: false}}}, {pretool: false}, {deliveryVerification: false}];
+
+test('v1 validates overrides against the business type and keeps unknown types opaque to read-side lookup', () => {
+  for (const [businessType, valid, invalid] of [
+    ['single-pr', {...singlePrFields, ...hookSetting}, [{review: {model: 'example'}}]],
+    ['acceptance', {guardFloor: {nodes: {'read-only-workspace': true}}}, [...singlePrOnly, hookSetting]],
+    ['standalone-task', hookSetting, singlePrOnly],
+  ]) {
+    const document = {...v1, ...valid};
+    assert.deepEqual(parseContainerOverrides(businessType, document), document);
+    assert.deepEqual(applyContainerOverridePatch(businessType, undefined, {set: valid}), {document, changed: true});
+    for (const fields of [...invalid, ...crossLayer]) {
+      assert.throws(() => parseContainerOverrides(businessType, {...v1, ...fields}), invalidContainer);
+      assert.throws(() => applyContainerOverridePatch(businessType, v1, {set: fields}), invalidContainer);
+      const unset = Object.entries(fields).map(([group, value]) => typeof value === 'object'
+        ? `${group}.${Object.keys(value)[0]}` : group);
+      assert.throws(() => applyContainerOverridePatch(businessType, v1, {unset}), invalidContainer);
+    }
+  }
+  for (const businessType of [undefined, 'task', 'custom', 'single-pr-default', 'constructor', '__proto__']) {
+    assert.equal(containerConfigContract(businessType), undefined);
+    assert.throws(() => parseContainerOverrides(businessType, v1), invalidContainer);
+    assert.throws(() => applyContainerOverridePatch(businessType, undefined, {}), invalidContainer);
+    assert.throws(() => resolveContainerConfig({businessType}), invalidContainer);
+  }
+});
+
+test('floor overrides canonicalize unordered sets, keep an empty explicit floor and reject malformed shapes', () => {
+  const stored = {...v1, guardFloor: {nodes: {beta: true, alpha: true}, deny: ['private/', workflowDeny, 'private/'],
+    allow: ['docs/b', 'docs/a', 'docs/b']}};
+  const saved = {...v1, guardFloor: {deny: [workflowDeny, 'private/'], allow: ['docs/a', 'docs/b'], nodes: {alpha: true, beta: true}}};
+  const set = {guardFloor: {...saved.guardFloor, deny: ['private/', workflowDeny]}};
+  assert.deepEqual(parseContainerOverrides('single-pr', stored), saved);
+  assert.deepEqual(applyContainerOverridePatch('single-pr', stored, {set}), {document: saved, changed: false});
+  assert.deepEqual(applyContainerOverridePatch('single-pr', v1, {set: {guardFloor: {}}}), {
+    document: {...v1, guardFloor: {}}, changed: true,
+  });
+  assert.deepEqual(applyContainerOverridePatch('single-pr', saved, {unset: ['guardFloor']}), {document: v1, changed: true});
+  const accessor = Object.defineProperty(['docs/a'], 0, {get: () => assert.fail('path array invoked an accessor')});
+  for (const guardFloor of [undefined, null, [], new Date(), {extra: true}, {allow: []}, {allow: ['']},
+    {allow: [false]}, {allow: accessor}, {deny: new Array(1)}, {deny: null}, {deny: undefined}, {deny: 'private/'},
+    {nodes: []}, {nodes: undefined}, {nodes: {extra: 'false'}}]) {
+    assert.throws(() => parseContainerOverrides('single-pr', {...v1, guardFloor}), violation);
+  }
+});
+
+test('container values distinguish explicit overrides, explicit project values and business defaults', () => {
+  const projectConfig = {...v1, guards: {stop: {enabled: false}}, candidates: {dualCandidate: true},
+    gitHooks: {installationRequested: false}, review: {dispatchEnabled: true}};
+  const overrides = {...v1, candidates: {dualCandidate: false}, gitHooks: {installationRequested: true}};
+  const input = {businessType: 'single-pr', projectConfig};
+  const configured = resolveContainerConfig({...input, overrides});
+  assert.deepEqual(configured.values, {
+    admission: {requireApprovedRevision: false}, candidates: {dualCandidate: false},
+    review: {dispatchEnabled: true}, gitHooks: {installationRequested: true},
+  });
+  assert.deepEqual(configured.sources, {'admission.requireApprovedRevision': 'default', 'candidates.dualCandidate': 'container',
+    'review.dispatchEnabled': 'project', 'gitHooks.installationRequested': 'container'});
+  assert.ok(configured.capabilities.includes('pr-merge'));
+
+  const {document} = applyContainerOverridePatch('single-pr', overrides, {unset: ['candidates.dualCandidate', 'gitHooks']});
+  assert.deepEqual(document, v1);
+  const inherited = resolveContainerConfig({...input, overrides: document});
+  assert.equal(inherited.values.candidates.dualCandidate, true);
+  assert.equal(inherited.sources['candidates.dualCandidate'], 'project');
+  assert.equal(inherited.values.gitHooks.installationRequested, false);
+  assert.equal(inherited.sources['gitHooks.installationRequested'], 'project');
+  assert.equal(inherited.effectivePathFloor, undefined);
+
+  const standalone = resolveContainerConfig({businessType: 'standalone-task', projectConfig});
+  assert.deepEqual(standalone.values, hookSetting);
+  assert.deepEqual(standalone.sources, {'gitHooks.installationRequested': 'project'});
+  assert.deepEqual(standalone.guardFloor.mandatoryNodes, writerNodes);
+  assert.deepEqual(standalone.capabilities, ['communication-thread', 'code-write', 'writer-claim']);
+  const acceptance = resolveContainerConfig({businessType: 'acceptance', projectConfig});
+  assert.deepEqual(acceptance.values, {});
+  assert.deepEqual(acceptance.sources, {});
+  assert.deepEqual(acceptance.capabilities, acceptanceDefinition.capabilities);
+  assert.deepEqual(acceptance.guardFloor.mandatoryNodes, ['read-only-workspace']);
+  assert.equal(acceptance.effectivePathFloor, undefined);
+});
+
+const projectPathPolicy = {rules: [{id: 'project.private', path: 'private/'}], exceptions: []};
+const projectPathAllowlist = {enabled: true, paths: ['docs/b', 'docs/c', 'docs/a']};
+const platformFloor = {deny: ['platform/'], allow: ['docs/b', 'docs/a'], nodes: {'platform-node': true}};
+const baseDeny = [workflowDeny, 'platform/', 'private/'];
+const base = {businessType: 'single-pr', projectPathPolicy, projectPathAllowlist, platformFloor};
+const declared = {guardFloor: {deny: [...baseDeny, 'declared/'], allow: ['docs/a', 'docs/b'], nodes: {'declared-node': true}}};
+const overrideFloor = {deny: [...declared.guardFloor.deny, 'overrides/'], allow: ['docs/b'], nodes: {'override-node': true}};
+
+test('four layers retain platform and project constraints and preserve floor provenance', () => {
+  const result = resolveContainerConfig({...base, declared, overrides: {...v1, guardFloor: overrideFloor}});
+  const effective = {deny: [workflowDeny, 'declared/', 'overrides/', 'platform/', 'private/'], allow: ['docs/b']};
+  assert.deepEqual(result.effectivePathFloor, effective);
+  assert.deepEqual(result.guardFloor, {
+    mandatoryNodes: [...writerNodes, 'platform-node', 'declared-node', 'override-node'].sort(),
+    declared: {...declared.guardFloor, deny: [...declared.guardFloor.deny].sort()},
+    overrides: {...overrideFloor, deny: [...overrideFloor.deny].sort()},
+    effective,
+  });
+  const noFloor = resolveContainerConfig({...base, projectPathAllowlist: {enabled: false, paths: ['other']}});
+  assert.equal(noFloor.effectivePathFloor, undefined);
+  assert.deepEqual(noFloor.guardFloor.effective, {deny: baseDeny, allow: ['docs/a', 'docs/b']});
+});
+
+test('floor composition rejects weakened restrictions and empty intersections at each layer', () => {
+  for (const changes of [
+    {platformFloor: {...platformFloor, allow: ['other']}},
+    {projectPathPolicy: {rules: [{path: 'docs/'}]}, projectPathAllowlist: {enabled: true, paths: ['docs/a']}},
+    {projectPathAllowlist: {enabled: true, paths: []}},
+    {projectPathAllowlist: {enabled: true}},
+    {declared: {guardFloor: {deny: ['private/']}}},
+    {declared: {guardFloor: {allow: ['docs/c']}}},
+    {declared: {guardFloor: {nodes: {'platform-node': false}}}},
+    {declared, overrides: {...v1, guardFloor: {deny: baseDeny}}},
+    {declared: {guardFloor: {allow: ['docs/b']}}, overrides: {...v1, guardFloor: {allow: ['docs/b', 'docs/a']}}},
+    {declared, overrides: {...v1, guardFloor: {deny: [...declared.guardFloor.deny, 'docs/']}}},
+    {declared, overrides: {...v1, guardFloor: {nodes: {'declared-node': false}}}},
+  ]) {
+    assert.throws(() => resolveContainerConfig({...base, ...changes}), violation, JSON.stringify(changes));
+  }
+});
+
+test('every writer node and the acceptance read-only node remain mandatory for their respective roles', () => {
+  for (const [businessType, nodes] of [['single-pr', writerNodes], ['standalone-task', writerNodes],
+    ['acceptance', ['read-only-workspace']]]) {
+    for (const node of nodes) {
+      const guardFloor = {nodes: {[node]: false}};
+      assert.throws(() => parseContainerOverrides(businessType, {...v1, guardFloor}), violation);
+      assert.throws(() => resolveContainerConfig({businessType, declared: {guardFloor}}), violation);
+      assert.throws(() => resolveContainerConfig({businessType, platformFloor: guardFloor}), violation);
+    }
+  }
+  for (const node of writerNodes) {
+    for (const enabled of [true, false]) {
+      const guardFloor = {nodes: {[node]: enabled}};
+      assert.throws(() => parseContainerOverrides('acceptance', {...v1, guardFloor}), violation);
+      assert.throws(() => resolveContainerConfig({businessType: 'acceptance', declared: {guardFloor}}), violation);
+    }
+  }
+});
+
+test('single-PR path floors match the legacy contract with either layer present and with no floor', async t => {
+  const legacyDeclared = {deny: [workflowDeny, 'private/', 'declared/'], allow: ['docs/a', 'docs/b']};
+  const legacyOverride = {deny: [...legacyDeclared.deny, 'overrides/'], allow: ['docs/b']};
+  for (const [name, declaredFloor, storedFloor] of [
+    ['neither', undefined, undefined], ['empty declaration', {}, undefined],
+    ['empty override', undefined, {}], ['declaration', legacyDeclared, undefined],
+    ['override', undefined, legacyOverride], ['both', legacyDeclared, legacyOverride],
+  ]) {
+    await t.test(name, () => {
+      const component = declaredFloor === undefined ? {} : {guardFloor: declaredFloor};
+      const stored = storedFloor === undefined ? component : {guardFloor: storedFloor};
+      const registryProject = {profile: {repository: 'fixture/contract', workflow: 'ci.yml', job: 'checks',
+        allowedPaths: ['docs/a', 'docs/b'], ...component}, pathPolicy: projectPathPolicy, pathAllowlist: projectPathAllowlist};
+      const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: stored})};
+      const result = resolveContainerConfig({businessType: 'single-pr', declared: component, projectPathPolicy, projectPathAllowlist,
+        projectConfig: {...v1, ...hookSetting}, overrides: storedFloor === undefined ? v1 : {...v1, guardFloor: storedFloor}});
+      assert.deepEqual(result.effectivePathFloor, singlePrPathFloor(store, registryProject));
+      const {mandatoryNodes, ...effective} = validateContainerFloor(registryProject, stored, true);
+      assert.deepEqual(result.guardFloor.effective, effective);
+      assert.deepEqual(result.guardFloor.mandatoryNodes, mandatoryNodes);
+      if (name === 'neither') assert.equal(result.effectivePathFloor, undefined);
+    });
+  }
+});
+
+test('a parent edit returns each conflicting child without modifying declarations or overrides', () => {
+  const containers = [
+    {containerId: 'keeps-b', businessType: 'single-pr', overrides: {...v1, guardFloor: {allow: ['docs/b']}}},
+    {containerId: 'declares-a', businessType: 'standalone-task', declared: {guardFloor: {allow: ['docs/a']}}},
+    {containerId: 'overrides-a', businessType: 'single-pr', overrides: {...v1, guardFloor: {allow: ['docs/a']}}},
+    {containerId: 'overrides-deny', businessType: 'single-pr', overrides: {...v1, guardFloor: {deny: [workflowDeny]}}},
+  ];
+  const original = structuredClone(containers);
+  assert.deepEqual(validateParentChangeImpact({containers, projectPathAllowlist}), []);
+  const conflicts = validateParentChangeImpact({containers, projectPathPolicy,
+    projectPathAllowlist: {enabled: true, paths: ['docs/b']}});
+  assert.deepEqual(conflicts.map(({containerId, businessType, code}) => [containerId, businessType, code]), [
+    ['declares-a', 'standalone-task', violation.code],
+    ['overrides-a', 'single-pr', violation.code],
+    ['overrides-deny', 'single-pr', violation.code],
+  ]);
+  for (const {message} of conflicts.slice(0, 2)) assert.match(message, /白名单/);
+  assert.match(conflicts[2].message, /不能移除拒绝项/);
+  assert.deepEqual(containers, original);
+  const [unknown] = validateParentChangeImpact({containers: [{containerId: 'named', businessType: 'custom'}]});
+  assert.deepEqual(unknown, {containerId: 'named', businessType: 'custom', code: invalidContainer.code,
+    message: '不支持的容器业务类型「custom」'});
+  const child = {containerId: 'disables-node', businessType: 'single-pr', overrides: {...v1, guardFloor: {nodes: {extra: false}}}};
+  assert.deepEqual(validateParentChangeImpact({containers: [child]}), []);
+  const [nodeConflict] = validateParentChangeImpact({containers: [child], platformFloor: {nodes: {extra: true}}});
+  assert.equal(nodeConflict.containerId, child.containerId);
+  assert.equal(nodeConflict.code, violation.code);
+  assert.match(nodeConflict.message, /extra/);
+});

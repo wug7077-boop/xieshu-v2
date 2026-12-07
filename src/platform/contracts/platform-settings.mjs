@@ -1,0 +1,191 @@
+export const GLOBAL_CONFIG_SCHEMA_VERSION = 1;
+export const PROJECT_CONFIG_SCHEMA_VERSION = 1;
+
+const globalDefaults = {
+  'orca.worktreeDisplayName': true,
+  'interaction.operatorChannel': 'workbench',
+};
+const projectDefaults = {
+  'clarification.enabled': false,
+  'guards.stop.enabled': true,
+  'gitHooks.installationRequested': true,
+  'admission.requireApprovedRevision': false,
+  'candidates.dualCandidate': false,
+  'review.dispatchEnabled': true,
+};
+
+const globalSchema = {
+  version: GLOBAL_CONFIG_SCHEMA_VERSION,
+  code: 'invalid-global-config',
+  fields: {
+    'orca.worktreeDisplayName': booleanConfigField,
+    'interaction.operatorChannel': (value, fail) => {
+      if (value !== 'workbench' && value !== 'main-agent') fail('须为 workbench 或 main-agent');
+      return value;
+    },
+  },
+};
+const projectSchema = {
+  version: PROJECT_CONFIG_SCHEMA_VERSION,
+  code: 'invalid-project-config',
+  fields: Object.fromEntries(Object.keys(projectDefaults).map(path => [path, booleanConfigField])),
+};
+
+export const DEFAULT_GLOBAL_CONFIG = freezeDefaults(Object.entries(globalDefaults));
+export const DEFAULT_PROJECT_CONFIG = freezeDefaults(Object.entries(projectDefaults));
+
+export const parseGlobalConfig = document => parseConfigDocument(document, globalSchema);
+export const parseProjectConfig = document => parseConfigDocument(document, projectSchema);
+export const applyGlobalConfigPatch = (current, patch) => applyConfigPatch(current, patch, globalSchema);
+export const applyProjectConfigPatch = (current, patch) => applyConfigPatch(current, patch, projectSchema);
+
+/** Omit the document for defaults. Sources use dotted setting paths. */
+export const resolveGlobalConfig = document => resolveSettings(document, globalSchema, globalDefaults);
+export const resolveProjectConfig = document => resolveSettings(document, projectSchema, projectDefaults);
+
+function freezeDefaults(entries) {
+  function freeze(value) {
+    for (const child of Object.values(value)) {
+      if (typeof child === 'object') freeze(child);
+    }
+    return Object.freeze(value);
+  }
+  return freeze(configValues(entries));
+}
+
+function resolveSettings(document, schema, defaults) {
+  const fields = currentFields(document, schema);
+  return {
+    values: configValues(Object.entries(defaults).map(([path, fallback]) => [path, fields.get(path) ?? fallback])),
+    sources: Object.fromEntries(Object.keys(defaults).map(path => [path, fields.has(path) ? 'explicit' : 'default'])),
+  };
+}
+
+// Shared by the settings and container override contracts.
+export function configError(code, message) {
+  return Object.assign(new Error(message), {status: 422, code});
+}
+
+export function configObject(value, code, label) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    throw configError(code, `${label} 须为纯对象`);
+  }
+  const entries = [];
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== 'string' || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
+      throw configError(code, `${label} 须仅含可枚举的字符串数据字段`);
+    }
+    entries.push([key, descriptor.value]);
+  }
+  return Object.fromEntries(entries);
+}
+
+export function configArray(value, code, label) {
+  if (!Array.isArray(value)) throw configError(code, `${label} 须为数组`);
+  const items = [];
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index);
+    if (!item || !Object.hasOwn(item, 'value')) throw configError(code, `${label} 须为连续的数据数组`);
+    items.push(item.value);
+  }
+  return items;
+}
+
+export function booleanConfigField(value, fail) {
+  if (typeof value !== 'boolean') fail('须为布尔值');
+  return value;
+}
+
+export function configValue(config, path) {
+  return path.split('.').reduce((parent, key) => parent?.[key], config);
+}
+
+export function configValues(entries) {
+  const config = {};
+  for (const [path, value] of entries) {
+    // Paths come from the schema, never directly from user-supplied keys.
+    const keys = path.split('.');
+    const leaf = keys.pop();
+    const parent = keys.reduce((node, key) => node[key] ??= {}, config);
+    parent[leaf] = value;
+  }
+  return config;
+}
+
+const isPathInSection = (path, section) => path === section || path.startsWith(section + '.');
+
+function readFields(value, {fields, code}, dotted = false) {
+  const parsed = new Map();
+  const paths = Object.keys(fields);
+  function visit(record, prefix) {
+    for (const [key, input] of Object.entries(configObject(record, code, prefix || '配置字段'))) {
+      const path = prefix ? prefix + '.' + key : key;
+      const fail = message => { throw configError(code, `${path} ${message}`); };
+      if (!key || !dotted && key.includes('.')) fail('不是受支持的字段');
+      if (Object.hasOwn(fields, path)) {
+        if (parsed.has(path)) fail('重复设置');
+        parsed.set(path, fields[path](input, fail));
+      } else if (paths.some(field => isPathInSection(field, path))) {
+        visit(input, path);
+      } else {
+        fail('不是受支持的字段');
+      }
+    }
+  }
+  visit(value, '');
+  return parsed;
+}
+
+function documentFields(document, schema) {
+  const {schemaVersion, ...fields} = configObject(document, schema.code, '配置文档');
+  if (!Object.hasOwn(document, 'schemaVersion')) throw configError(schema.code, '配置文档缺少 schemaVersion');
+  if (schemaVersion !== schema.version) throw configError('unsupported-config-version', `配置仅支持 schemaVersion ${schema.version}`);
+  return readFields(fields, schema);
+}
+
+function currentFields(document, schema) {
+  return document === undefined ? new Map() : documentFields(document, schema);
+}
+
+function configDocument(version, fields) {
+  const entries = [...fields.keys()].sort().map(path => [path, fields.get(path)]);
+  return {schemaVersion: version, ...configValues(entries)};
+}
+
+export function parseConfigDocument(document, schema) {
+  return configDocument(schema.version, documentFields(document, schema));
+}
+
+/**
+ * Use undefined for an absent current document. Set accepts nested fields or dotted setting paths.
+ * Unset accepts dotted fields or sections. The result always includes a versioned document.
+ */
+export function applyConfigPatch(current, patch, schema) {
+  const previous = currentFields(current, schema);
+  const operations = configObject(patch, schema.code, '配置补丁');
+  if (Object.keys(operations).some(key => key !== 'set' && key !== 'unset')) {
+    throw configError(schema.code, '配置补丁仅支持 set 和 unset');
+  }
+  const set = Object.hasOwn(operations, 'set') ? readFields(operations.set, schema, true) : new Map();
+  const unset = Object.hasOwn(operations, 'unset') ? configArray(operations.unset, schema.code, 'unset') : [];
+
+  const next = new Map(previous);
+  const paths = Object.keys(schema.fields);
+  for (const path of unset) {
+    if (typeof path !== 'string' || !path || !paths.some(field => isPathInSection(field, path))) {
+      throw configError(schema.code, 'unset 包含不受支持的配置路径');
+    }
+    if ([...set.keys()].some(field => isPathInSection(field, path))) {
+      throw configError(schema.code, `${path} 与 set 路径重叠`);
+    }
+    for (const field of paths) {
+      if (isPathInSection(field, path)) next.delete(field);
+    }
+  }
+  for (const [path, value] of set) next.set(path, value);
+
+  const document = configDocument(schema.version, next);
+  return {document, changed: JSON.stringify(document) !== JSON.stringify(configDocument(schema.version, previous))};
+}
