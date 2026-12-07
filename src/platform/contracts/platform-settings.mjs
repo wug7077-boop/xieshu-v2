@@ -116,11 +116,13 @@ export function configValues(entries) {
 
 const isPathInSection = (path, section) => path === section || path.startsWith(section + '.');
 
-function readFields(value, {fields, code}, dotted = false) {
+function readFields(value, {fields, code}, {dotted = false, emptySections} = {}) {
   const parsed = new Map();
   const paths = Object.keys(fields);
   function visit(record, prefix) {
-    for (const [key, input] of Object.entries(configObject(record, code, prefix || '配置字段'))) {
+    const entries = Object.entries(configObject(record, code, prefix || '配置字段'));
+    if (prefix && entries.length === 0) emptySections?.push(prefix);
+    for (const [key, input] of entries) {
       const path = prefix ? prefix + '.' + key : key;
       const fail = message => { throw configError(code, `${path} ${message}`); };
       if (!key || !dotted && key.includes('.')) fail('不是受支持的字段');
@@ -168,7 +170,10 @@ export function applyConfigPatch(current, patch, schema) {
   if (Object.keys(operations).some(key => key !== 'set' && key !== 'unset')) {
     throw configError(schema.code, '配置补丁仅支持 set 和 unset');
   }
-  const set = Object.hasOwn(operations, 'set') ? readFields(operations.set, schema, true) : new Map();
+  const emptySections = [];
+  const set = Object.hasOwn(operations, 'set')
+    ? readFields(operations.set, schema, {dotted: true, emptySections}) : new Map();
+  const setPaths = [...set.keys(), ...emptySections];
   const unset = Object.hasOwn(operations, 'unset') ? configArray(operations.unset, schema.code, 'unset') : [];
 
   const next = new Map(previous);
@@ -177,7 +182,7 @@ export function applyConfigPatch(current, patch, schema) {
     if (typeof path !== 'string' || !path || !paths.some(field => isPathInSection(field, path))) {
       throw configError(schema.code, 'unset 包含不受支持的配置路径');
     }
-    if ([...set.keys()].some(field => isPathInSection(field, path))) {
+    if (setPaths.some(field => isPathInSection(field, path) || isPathInSection(path, field))) {
       throw configError(schema.code, `${path} 与 set 路径重叠`);
     }
     for (const field of paths) {

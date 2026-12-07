@@ -1,6 +1,7 @@
 import { acceptanceDefinition } from '../../business/acceptance/definition.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
+import { isValidPath, validStoredPathFloor } from '../../domain/project.mjs';
 import {
   applyConfigPatch, booleanConfigField, configArray, configError, configObject, configValue, configValues,
   parseConfigDocument, resolveProjectConfig,
@@ -64,11 +65,25 @@ export function applyContainerOverridePatch(businessType, current, patch) {
   return applyConfigPatch(current, patch, schemaFor(requireContract(businessType)));
 }
 
+function strictAllowPaths(value, label) {
+  const paths = configArray(value, invalidFloor, label);
+  // Binding trims whitelist entries. Keep the configured paths exact so the pin preserves them.
+  if (paths.some(path => !isValidPath(path) || path.trim() !== path)) {
+    throw guardFloorViolation(`${label} 须使用仓库内的精确相对文件路径`);
+  }
+  return paths;
+}
+
+function requireDenyPaths(deny) {
+  if (!validStoredPathFloor({floor: {deny}})) throw guardFloorViolation('拒绝项须为仓库内的相对路径或目录前缀');
+}
+
 function parseGuardFloor(value, role) {
   const floor = configObject(value, invalidFloor, 'guardFloor');
   for (const key of Object.keys(floor)) {
     if (key === 'nodes') floor.nodes = configObject(floor.nodes, invalidFloor, 'guardFloor.nodes');
-    else if (key === 'deny' || key === 'allow') floor[key] = configArray(floor[key], invalidFloor, `guardFloor.${key}`);
+    else if (key === 'deny') floor.deny = configArray(floor.deny, invalidFloor, 'guardFloor.deny');
+    else if (key === 'allow') floor.allow = strictAllowPaths(floor.allow, 'guardFloor.allow');
     else throw guardFloorViolation(`guardFloor 不支持字段 ${key}`);
   }
   if (role === acceptanceRole && floor.nodes) {
@@ -76,6 +91,7 @@ function parseGuardFloor(value, role) {
     if (writer) throw guardFloorViolation(`只读验收不支持写者护栏节点 ${writer}`);
   }
   const {deny, allow} = mergeGuardFloor({role, container: floor});
+  requireDenyPaths(deny);
   return {
     ...(Object.hasOwn(floor, 'deny') && {deny}),
     ...(Object.hasOwn(floor, 'allow') && {allow}),
@@ -102,7 +118,7 @@ function projectPathConstraints(policy, allowlist) {
   if (allowlist != null) {
     const {enabled, paths} = configObject(allowlist, invalidFloor, '项目路径白名单');
     if (typeof enabled !== 'boolean') throw guardFloorViolation('项目路径白名单缺少有效的 enabled');
-    if (enabled) allow = configArray(paths, invalidFloor, '项目路径白名单');
+    if (enabled) allow = strictAllowPaths(paths, '项目路径白名单');
   }
   return {deny, allow};
 }
@@ -144,13 +160,15 @@ export function resolveContainerConfig({
   const component = declared == null ? {} : configObject(declared, invalidContainer, '容器声明');
   const declaredFloor = Object.hasOwn(component, 'guardFloor') ? parseGuardFloor(component.guardFloor, role) : undefined;
   const overrideFloor = explicit.guardFloor;
+  const hasPathFloor = declaredFloor !== undefined || overrideFloor !== undefined;
   const {mandatoryNodes, ...effective} = composeFloor(role, platformFloorForRole(platformFloor, role),
     projectPathConstraints(projectPathPolicy, projectPathAllowlist), declaredFloor, overrideFloor);
+  if (hasPathFloor) requireDenyPaths(effective.deny);
   return {
     businessType, capabilities, values: configValues(values), sources,
     guardFloor: {mandatoryNodes, declared: declaredFloor, overrides: overrideFloor, effective},
     // An explicit container floor is the signal to pin a worktree path floor.
-    effectivePathFloor: declaredFloor !== undefined || overrideFloor !== undefined ? effective : undefined,
+    effectivePathFloor: hasPathFloor ? effective : undefined,
   };
 }
 

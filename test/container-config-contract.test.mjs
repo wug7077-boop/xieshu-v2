@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
 import { singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import {
   CONTAINER_CONFIG_SCHEMA_VERSION, applyContainerOverridePatch, containerConfigContract, parseContainerOverrides,
   resolveContainerConfig, validateParentChangeImpact,
@@ -117,6 +118,18 @@ test('a patch can set and unset independent fields while keeping other explicit 
   assert.deepEqual(current, {...v1, admission: {requireApprovedRevision: true}, review: {dispatchEnabled: false}});
 });
 
+test('explicit empty set sections overlap an unset of the same, ancestor or descendant path', () => {
+  const current = {...v1, guards: {stop: {enabled: false}}};
+  const invalid = error('invalid-project-config');
+  for (const set of [{'guards.stop': {}}, {guards: {stop: {}}}]) {
+    for (const path of ['guards', 'guards.stop', 'guards.stop.enabled']) {
+      assert.throws(() => applyProjectConfigPatch(current, {set, unset: [path]}), invalid);
+    }
+  }
+  assert.deepEqual(applyProjectConfigPatch(current, {set: {guards: {}}}), {document: current, changed: false});
+  assert.deepEqual(applyProjectConfigPatch(current, {set: {}, unset: ['guards.stop']}), {document: v1, changed: true});
+});
+
 const singlePrFields = {
   admission: {requireApprovedRevision: true}, candidates: {dualCandidate: false}, review: {dispatchEnabled: false},
 };
@@ -167,6 +180,32 @@ test('floor overrides canonicalize unordered sets, keep an empty explicit floor 
     {nodes: []}, {nodes: undefined}, {nodes: {extra: 'false'}}]) {
     assert.throws(() => parseContainerOverrides('single-pr', {...v1, guardFloor}), violation);
   }
+});
+
+test('floor allow entries must be exact repository paths accepted by worktree binding', () => {
+  const businessType = 'single-pr';
+  const bind = floor => bindWorktreeScope('fixture/contract', 'task', undefined, floor);
+  for (const path of ['../outside', '/outside', 'dir/../file', 'dir/', '.Git/config', '.github/workflows/ci.yml', ' docs/a ']) {
+    const guardFloor = {allow: [path]};
+    const overrides = {...v1, guardFloor};
+    assert.throws(() => bind(guardFloor));
+    assert.throws(() => parseContainerOverrides(businessType, overrides), violation);
+    assert.throws(() => applyContainerOverridePatch(businessType, v1, {set: {guardFloor}}), violation);
+    for (const {declared, overrides: childOverrides, ...parents} of [{overrides}, {declared: {guardFloor}}, {platformFloor: guardFloor},
+      {projectPathAllowlist: {enabled: true, paths: [path]}}]) {
+      const child = {containerId: 'child', businessType, declared, overrides: childOverrides};
+      assert.throws(() => resolveContainerConfig({...child, ...parents}), violation);
+      const conflicts = validateParentChangeImpact({...parents, containers: [child]});
+      assert.deepEqual(conflicts.map(({containerId, code}) => [containerId, code]), [['child', violation.code]]);
+    }
+  }
+  const declared = {guardFloor: {allow: ['docs/b', 'docs/a', 'docs/a'], deny: [workflowDeny, 'private/']}};
+  const {effectivePathFloor} = resolveContainerConfig({businessType, declared});
+  assert.deepEqual(bind(effectivePathFloor).allowlist, ['docs/a', 'docs/b']);
+  const invalidDeny = {...v1, guardFloor: {deny: ['../outside/']}};
+  assert.throws(() => parseContainerOverrides(businessType, invalidDeny), violation);
+  assert.throws(() => resolveContainerConfig({businessType, declared: {guardFloor: {}},
+    projectPathPolicy: {rules: [{path: '../outside/'}]}}), violation);
 });
 
 test('container values distinguish explicit overrides, explicit project values and business defaults', () => {
