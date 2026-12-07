@@ -167,7 +167,7 @@ function compareFloor({ container_id: containerId, business_type: businessType, 
     if (!config) return conflict('invalid-container-config');
     if (declaresGuardFloor(config) && !stored) return conflict('invalid-stored-floor');
     if (declaresGuardFloor(component) && !declaresGuardFloor(config)) return conflict('missing-stored-floor');
-    if (declaresGuardFloor(config) && !component) return conflict('unknown-floor-declaration');
+    if (declaresGuardFloor(config) && !declaresGuardFloor(component)) return conflict('unknown-floor-declaration');
     if ((declaresGuardFloor(component) || declaresGuardFloor(config)) && businessType !== (singlePr ? 'single-pr' : containerId)) {
       return conflict('stored-container-type-mismatch');
     }

@@ -228,7 +228,7 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 `flowPlugins.unclassifiedCount` 按行统计无法映射到现行配置的记录，涵盖未知 ID、无法解析为对象的配置、未知作用域、非规范作用域和目录作用域不匹配。孤立作用域与未消费的容器覆盖各有单独计数。审查设置扫描把只存启停状态的旧行标为 `enabled-only`，便于核对重置后保留的开关。
 
-`changeSequence` 使用订阅读路的已分配水位，`retainedChangeSequence` 记录当前保留行的最大序号。`guardFloors` 比较声明与容器的原始存储字段，运行时从 profile 继承的限制不会补入存储侧。容器缺失、存储限制宽于声明、声明来源不明或业务类型不匹配时标出冲突。澄清 Hook 的任一必读记录无法解析时，该 Hook 的开关和交互频道一起标为不可读。
+`changeSequence` 使用订阅读路的已分配水位，`retainedChangeSequence` 记录当前保留行的最大序号。`guardFloors` 比较声明与容器的原始存储字段，运行时从 profile 继承的限制不会补入存储侧。容器缺失、存储限制宽于声明、声明来源不明或业务类型不匹配时标出冲突。profile 中的对应组件须显式声明 `guardFloor`，才能将存储侧更严格的 Floor 判为独立收紧。澄清 Hook 的任一必读记录无法解析时，该 Hook 的开关和交互频道一起标为不可读。
 
 可解析的非对象配置仍计入形状异常，三条读路的有效值各自按现行规则计算。Git Hook 的 `gitHookDemand.demandsHook` 使用登记库的现行需求读取器。项目条目显示全仓是否有需求，容器条目显示各自是否有需求。项目的 `injection.active` 仍表示注入巡检的仓级开关状态。身份、容器或其他必读数据不可用时，需求读数为 `null`。
 

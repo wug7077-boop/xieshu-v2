@@ -639,6 +639,34 @@ test('stored floors require an identifiable project profile and component', asyn
   }
 });
 
+test('a configured component without a guard floor declaration has unknown floor provenance', async t => {
+  const { filename } = await tempRegistry(t);
+  const repository = 'acme/undeclared-floor';
+  const store = openProjectStore(filename);
+  try {
+    const { projectId } = store.put({
+      state: 'active',
+      profile: { repository, baseBranch: 'main', containers: {
+        'single-pr': { workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'] },
+        task: {},
+      } },
+    });
+    for (const container of store.containers(projectId)) {
+      store.putContainer({ ...container, config: { ...container.config, guardFloor: floor } });
+    }
+  } finally { store.close(); }
+  const report = inspectConfig(filename);
+  for (const containerId of ['single-pr-default', 'task']) {
+    await t.test(containerId, () => {
+      const comparison = report.guardFloors.find(row => row.repository === repository && row.containerId === containerId);
+      assert.equal(comparison.status, 'conflict');
+      assert.equal(comparison.reason, 'unknown-floor-declaration');
+      assert.equal(comparison.declared, null);
+      assert.deepEqual(comparison.stored, floor);
+    });
+  }
+});
+
 test('a container with the expected ID and wrong business type cannot hide its declared floor', async t => {
   const { filename } = await tempRegistry(t);
   fullFixture(filename);
