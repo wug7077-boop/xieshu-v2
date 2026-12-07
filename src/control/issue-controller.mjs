@@ -256,25 +256,7 @@ export async function cleanupIssueController({unit, owner}, ctl) {
     if (existing === null) throw new Error('工单控制服务配置已移除：' + unit);
     await ctl(['disable', '--no-reload', '--', unit]);
     if (await ownedFile(filename, owner) !== existing) throw new Error('工单控制服务配置已变化：' + unit);
-    // Check the directory entry actually removed, in case a replacement raced
-    // with the last read. A regular destination makes rename reject a directory
-    // replacement atomically. Restore a different file without overwriting a newer one.
-    const removed = filename + '.' + randomUUID() + '.tmp';
-    await writeFile(removed, '', {flag: 'wx', mode: 0o600});
-    try { await rename(filename, removed); }
-    catch (error) {
-      await rm(removed, {force: true});
-      throw error;
-    }
-    try {
-      if (await ownedFile(removed, owner) !== existing) throw new Error('工单控制服务配置已变化：' + unit);
-    } catch (error) {
-      try { await link(removed, filename); }
-      catch (cause) { throw new Error('工单控制服务配置保留在 ' + removed, {cause}); }
-      await rm(removed);
-      throw error;
-    }
-    await rm(removed);
+    await rm(filename, {force: true});
     await ctl(['daemon-reload']);
   } catch (error) { console.warn('工单控制服务完工清理跳过或未完成：' + error.message); }
 }

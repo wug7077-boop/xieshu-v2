@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { WorkflowNotFoundError } from '@temporalio/client';
@@ -14,7 +13,7 @@ import { issueControllerLocation, issueControllerStarter, startIssueController,
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { registerIssueTask } from '../src/control/run-issue-task.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
@@ -398,17 +397,6 @@ test('a Run recorded during another starter’s Temporal lookup is adopted', asy
   assert.equal(adopted.runId, runId);
 });
 
-test('registration refuses a different stored profile digest before the first start', async t => {
-  const f = fixture(t);
-  const {binding} = reservationFixture(f, {runId: undefined, profileDigest: 'different'});
-  const client = {workflow: {
-    getHandle: id => ({describe: async () => { throw new WorkflowNotFoundError('fixture Run missing', id); }}),
-    start: () => assert.fail('a conflicting reservation must not start a Run'),
-  }};
-  await assert.rejects(registerIssueTask(client, binding, validProfile, {filename: f.projectState, address, engineVersion: 'v2',
-    readIssue: () => assert.fail('must retain the original reservation')}), /工单预留的项目清单摘要与原登记输入不符/);
-});
-
 test('legacy inactive and failed units upgrade the manager fragment and reset a tripped fuse', linux, t => {
   const f = fixture(t);
   assert.equal(f.run().status, 0);
@@ -556,30 +544,6 @@ test('a controller stops on a retired intake reservation with no engine marker o
   } finally { store.close(); }
 });
 
-test('a Run that expires after verified history stops before polling or observing the terminal result', linux, t => {
-  const f = controllerFixture(t);
-  const unit = readFileSync(f.unit, 'utf8');
-  const {engineVersion, ...original} = f.request;
-  const store = openProjectStore(f.projectState);
-  try {
-    for (const [workflowType, request] of [
-      ['deliveryCoreV2', f.request],
-      ['issueCoordination', {...original, coordinationOnly: true}],
-      ['readOnlyAcceptance', {...original, acceptance: 'read-only'}],
-    ]) {
-      store.putOperation(repository, {...f.reservation, engineVersion: request.engineVersion, intakeRequest: request});
-      for (const missing of [{pinnedDescribeMissing: true}, {terminalResultMissing: true}]) {
-        const result = f.worker({workflowType, request, ...missing});
-        assertStopped(result, f.unitName, /查无原 Run.*original-run/);
-        assert.match(result.trace, /^history\ndescribe /m);
-        assert.doesNotMatch(result.trace, /native-connect/);
-        assert.equal(readFileSync(f.unit, 'utf8'), unit);
-        assert.equal(store.operation(repository, f.reservation.id).runId, 'original-run');
-      }
-    }
-  } finally { store.close(); }
-});
-
 test('a legacy unit signed with an invalid Temporal address stops before connecting', linux, t => {
   const f = controllerFixture(t);
   const stateRoot = f.request.stateRoot;
@@ -619,113 +583,6 @@ test('transient errors keep exit 1 and backfill supervision without disabling th
   }
 });
 
-test('a managed service refuses a mismatched reservation before starting Temporal', linux, t => {
-  const f = controllerFixture(t);
-  const registry = openProjectStore(f.projectState);
-  try {
-    for (const [mismatch, diagnostic] of [
-      [{workflowId: 'unrelated-intake'}, /工单登记与当前仓库或任务不符/],
-      [{state: 'done'}, /原 v2 工单 Run 与预留不符/],
-      [{profileDigest: 'different'}, /工单预留的项目清单摘要与原登记输入不符/],
-    ]) {
-      registry.putOperation(repository, {...f.reservation, ...mismatch, runId: undefined});
-      assertStopped(f.worker({missing: true}), f.unitName, diagnostic);
-    }
-  } finally { registry.close(); }
-});
-
-test('a managed V2 reservation with a lost startup snapshot stops without rereading the Issue', linux, t => {
-  const f = controllerFixture(t);
-  const reads = path.join(f.root, 'issue-reads');
-  const observed = {number: 42, state: 'open', html_url: 'https://github.com/' + repository + '/issues/42',
-    title: 'Current Issue', body: '## 目标\n恢复启动\n## 范围\n工单控制服务\n## 验收条件\nAC1: 重入成功'};
-  writeFileSync(path.join(f.root, 'bin', 'gh'), `#!${process.execPath}\n` +
-    `require('node:fs').appendFileSync(${JSON.stringify(reads)}, 'read\\n');\n` +
-    `console.log(${JSON.stringify(JSON.stringify(observed))});\n`, {mode: 0o700});
-  const policy = bindWorktreeScope(repository, workflowId, ['README.md']);
-  const store = openProjectStore(f.projectState);
-  try {
-    for (const intakeRequest of [undefined, null]) {
-      const damaged = {...f.reservation, managed: {pathPolicy: policy}, runId: undefined, intakeRequest};
-      store.putOperation(repository, damaged);
-      const result = f.worker({missing: true});
-      assertStopped(result, f.unitName, /受管 V2 工单预留缺少有效的冻结启动输入/);
-      assert.equal(result.trace, '');
-      assert.throws(() => readFileSync(reads), {code: 'ENOENT'});
-      const retained = store.operation(repository, damaged.id);
-      assert.equal(retained.intakeRequest, intakeRequest);
-      assert.equal(retained.runId, undefined);
-      assert.deepEqual(retained.managed, damaged.managed);
-    }
-  } finally { store.close(); }
-});
-
-test('V2 admission refuses to recover a reservation that loses its snapshot during project checks', async t => {
-  const f = fixture(t);
-  const store = openProjectStore(f.projectState);
-  const id = workflowId + '-intake';
-  const binding = {workflowId, issue: 42, repository, baseBranch: 'main', profileDigest: projectDigest(validProfile),
-    controllerHost: hostname(), stateRoot: path.join(f.root, 'state')};
-  const damaged = {id, workflowId: id, type: 'issueTaskIntake', engineVersion: 'v2', address,
-    profileDigest: binding.profileDigest, state: 'reserved', managed: {pathPolicy: bindWorktreeScope(repository, workflowId, ['README.md'])}};
-  const client = {workflow: {
-    getHandle: workflow => ({describe: async () => { throw new WorkflowNotFoundError('fixture Run missing', workflow); }}),
-    start: () => assert.fail('a damaged V2 reservation must never reach Temporal start'),
-  }};
-  let reads = 0;
-  try {
-    store.put({profile: validProfile, state: 'active'});
-    await assert.rejects(registerIssueTask(client, binding, validProfile, {
-      filename: f.projectState, address,
-      readIssue: async () => { reads++; return {observed: {title: 'Current Issue'}}; },
-      health: async () => { store.putOperation(repository, damaged); return {checks: []}; },
-    }), /受管 V2 工单预留缺少有效的冻结启动输入/);
-    assert.equal(reads, 1);
-    assert.equal(store.operation(repository, id).intakeRequest, undefined);
-  } finally { store.close(); }
-});
-
-test('a managed service requires a complete frozen path policy before starting V2', linux, t => {
-  const f = controllerFixture(t);
-  const noModePolicy = bindPathPolicy(repository, workflowId, {rules: [], exceptions: []});
-  const store = openProjectStore(f.projectState);
-  try {
-    for (const [managed, intakeRequest] of [
-      [{}, f.request],
-      [{pathPolicy: noModePolicy}, {...f.request, pathPolicyDigest: noModePolicy.digest}],
-    ]) {
-      store.putOperation(repository, {...f.reservation, managed, intakeRequest, runId: undefined});
-      assertStopped(f.worker({missing: true}), f.unitName, /受管 V2 工单缺少冻结的路径门禁/);
-      const retained = store.operation(repository, f.reservation.id);
-      assert.equal(retained.runId, undefined);
-      assert.deepEqual(retained.intakeRequest, intakeRequest);
-    }
-  } finally { store.close(); }
-});
-
-test('a recorded Run that expires after describe stops the controller without a second start', linux, t => {
-  const f = controllerFixture(t);
-  const original = readFileSync(f.unit, 'utf8');
-  for (const missing of [{historyMissing: true}, {historyGrpcStatus: 5}]) {
-    writeFileSync(f.unit, retainOnlyLegacySupervision(original));
-    const result = f.worker(missing);
-    assertStopped(result, f.unitName, /查无原 Run.*original-run/);
-    assert.match(result.trace, /^describe [^\n]+\nhistory$/m);
-    assert.equal(readFileSync(f.unit, 'utf8'), original);
-  }
-
-  const store = openProjectStore(f.projectState);
-  try {
-    assert.equal(store.operation(repository, f.reservation.id).runId, 'original-run');
-    store.putOperation(repository, {...f.reservation, runId: undefined});
-  } finally { store.close(); }
-  const unrecorded = f.worker({historyMissing: true});
-  assert.equal(unrecorded.status, 1, unrecorded.stderr);
-  assert.match(unrecorded.stderr, /fixture Run expired after describe/);
-  assert.ok(!unrecorded.calls.some(args => args.includes('disable')));
-  assert.doesNotMatch(unrecorded.trace, /^(start|worker)$/m);
-});
-
 test('a managed service refuses effective registry, Temporal and state overrides before connecting', linux, t => {
   const f = controllerFixture(t);
   const alternateRegistry = path.join(f.root, 'alternate.sqlite');
@@ -744,63 +601,6 @@ test('a managed service refuses effective registry, Temporal and state overrides
   const readback = openProjectStore(alternateRegistry, {readOnly:true});
   try { assert.deepEqual(readback.operations(repository), []); }
   finally { readback.close(); }
-});
-
-test('a managed service refuses changed path policy contents despite matching stored digests', linux, t => {
-  const f = controllerFixture(t);
-  const policy = bindWorktreeScope(repository, workflowId, ['README.md']);
-  const request = {...f.request, pathPolicyDigest: policy.digest, pathMode: policy.mode};
-  const registry = openProjectStore(f.projectState);
-  try {
-    for (const pathPolicy of [{...policy, allowlist: ['different.md']}, {...policy, rules: null}]) {
-      registry.putOperation(repository, {...f.reservation, runId: undefined, intakeRequest: request, managed: {pathPolicy}});
-      assertStopped(f.worker({missing: true}), f.unitName, /工单路径门禁与原登记版本不符/);
-    }
-  } finally { registry.close(); }
-});
-
-test('a managed service stops on damaged JSON in the registered project or reservation', linux, t => {
-  const f = controllerFixture(t);
-  // Keep the effective registry path pinned and replace only the disposable database contents.
-  rmSync(f.projectState);
-  for (const table of ['projects', 'operations']) {
-    const db = new DatabaseSync(f.projectState);
-    try {
-      db.exec(`
-        CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE operations(repository TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(repository,id));
-      `);
-      db.prepare('INSERT INTO projects VALUES (?, ?)').run(repository, table === 'projects'
-        ? '{' : JSON.stringify({profile: validProfile, state: 'active'}));
-      db.prepare('INSERT INTO operations VALUES (?, ?, ?)').run(repository, f.reservation.id, table === 'operations'
-        ? '{' : JSON.stringify(f.reservation));
-    } finally { db.close(); }
-    const result = f.worker();
-    assertStopped(result, f.unitName, /工单登记库.*无效/);
-    assert.equal(result.trace, '', 'the corrupt local row must be rejected before connecting to Temporal');
-    rmSync(f.projectState);
-  }
-});
-
-test('a managed service validates the decoded project profile before connecting', linux, t => {
-  const f = controllerFixture(t);
-  const store = openProjectStore(f.projectState);
-  try { store.putOperation(repository, {...f.reservation, runId: undefined}); }
-  finally { store.close(); }
-  const db = new DatabaseSync(f.projectState);
-  try {
-    const update = db.prepare("UPDATE projects SET data=json_set(data, '$.profile', json(?)) WHERE repository=?");
-    for (const [profile, diagnostic] of [
-      [null, /工单登记库中的项目清单无效/],
-      [{...validProfile, allowedPaths: false}, /工单登记库中的项目清单无效/],
-      [{...validProfile, repository: 'example/other'}, /工单登记库中的项目清单与当前仓库不符/],
-    ]) {
-      update.run(JSON.stringify(profile), repository);
-      const result = f.worker({missing: true});
-      assertStopped(result, f.unitName, diagnostic);
-      assert.equal(result.trace, '');
-    }
-  } finally { db.close(); }
 });
 
 test('terminal V2 runs synchronize observations and clean the actual unit without polling a Worker', linux, t => {
@@ -843,33 +643,6 @@ test('controller stops before Temporal when the configured state directory is a 
   assert.equal(result.trace, '');
   assert.equal(readFileSync(f.request.stateRoot, 'utf8'), 'not a directory');
   assert.equal(readFileSync(f.unit, 'utf8'), unit);
-});
-
-test('controller rejects a changed frozen input before continuing or observing a non-delivery Run', linux, t => {
-  const f = controllerFixture(t);
-  const contents = readFileSync(f.unit, 'utf8');
-  const {engineVersion, ...original} = f.request;
-  for (const [workflowType, mode] of [
-    ['issueCoordination', {coordinationOnly: true}],
-    ['readOnlyAcceptance', {acceptance: 'read-only'}],
-  ]) {
-    const request = {...original, ...mode};
-    const store = openProjectStore(f.projectState);
-    try {
-      store.putOperation(repository, {...f.reservation, engineVersion: undefined,
-        intakeRequest: {...request, baseBranch: 'different-main'}});
-      store.putCommunicationThread({threadId: workflowId, repository, issue: 42, sessionId: '00000000-0000-4000-8000-000000000042'});
-    } finally { store.close(); }
-    for (const status of ['RUNNING', 'TERMINATED']) {
-      const result = f.worker({request, workflowType, status});
-      assertStopped(result, f.unitName, /工单 Run 的启动输入与原预留不符/);
-      assert.doesNotMatch(result.trace, /native-connect|result/);
-      assert.equal(readFileSync(f.unit, 'utf8'), contents);
-      const observed = openProjectStore(f.projectState, {readOnly: true});
-      try { assert.ok(!observed.threadDriveSnapshot(workflowId)); }
-      finally { observed.close(); }
-    }
-  }
 });
 
 test('terminal non-delivery runs synchronize with distinct foreground and controller exit codes', linux, t => {
@@ -916,17 +689,12 @@ test('terminal non-delivery runs synchronize with distinct foreground and contro
 test('successful cleanup preserves manual edits, symlinks and FIFOs', linux, t => {
   const f = controllerFixture(t);
   const original = readFileSync(f.unit, 'utf8');
-  for (const [input, env, expected] of [
-    [{}, {TEST_SUPERVISOR_EDIT_AT_DISABLE: '1'}, '# manually changed\n'],
-    [{editAfterRecheck: true}, {}, '# replaced while reading\n'],
-  ]) {
-    writeFileSync(f.unit, original);
-    const result = f.worker(input, {env});
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /完工清理.*(配置已变化|已有不同的登记配置)/);
-    assert.equal(readFileSync(f.unit, 'utf8'), expected);
-    assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show', 'disable']);
-  }
+  writeFileSync(f.unit, original);
+  const edited = f.worker({}, {env: {TEST_SUPERVISOR_EDIT_AT_DISABLE: '1'}});
+  assert.equal(edited.status, 0, edited.stderr);
+  assert.match(edited.stderr, /完工清理.*(配置已变化|已有不同的登记配置)/);
+  assert.equal(readFileSync(f.unit, 'utf8'), '# manually changed\n');
+  assert.deepEqual(edited.calls.map(args => args[1]), ['show', 'show', 'disable']);
   for (const replacement of ['symlink', 'fifo']) {
     writeFileSync(f.unit, original);
     const result = f.worker({replaceBeforeCleanup: replacement});
@@ -936,18 +704,6 @@ test('successful cleanup preserves manual edits, symlinks and FIFOs', linux, t =
     assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show']);
     rmSync(f.unit);
   }
-});
-
-test('completed controller preserves a directory swapped in at the final cleanup rename', linux, t => {
-  const f = controllerFixture(t);
-  const original = readFileSync(f.unit, 'utf8');
-  const result = f.worker({directoryAtCleanupRename: true});
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /完工清理跳过/);
-  assert.equal(readFileSync(path.join(f.unit, 'keep'), 'utf8'), 'replacement directory');
-  assert.equal(readFileSync(f.unit + '.original', 'utf8'), original);
-  assert.ok(!readdirSync(path.dirname(f.unit)).some(filename => filename.endsWith('.tmp')));
-  assert.deepEqual(result.calls.map(args => args[1]), ['show', 'show', 'disable']);
 });
 
 test('managed launcher and controller reject retired and unknown engines before starting a service', linux, async t => {

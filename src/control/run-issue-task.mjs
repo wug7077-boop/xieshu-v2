@@ -5,21 +5,20 @@ import { hostname } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { Client, Connection, isGrpcServiceError, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
+import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { activityInfo, heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { parseProject, projectDigest } from '../domain/project.mjs';
 import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubject,
   finishAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
-import { bindWorktreeScope, matchesPathPolicyBinding } from '../domain/path-policy.mjs';
+import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../agents/issue-worktree.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { nativeLaunchRefused } from '../agents/workspace-writer.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
-import { readIssueForIntake } from './issue-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, assertIssueDeliveryAvailable, retiredDeliveryRun, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
@@ -41,7 +40,6 @@ function issueWorkflowType(request) {
 }
 
 const retiredWorkflowTypes = new Set(['issueTaskIntake', 'autoSinglePr', 'singlePrWorkflow']);
-const GRPC_NOT_FOUND = 5;
 
 // Admission also calls external services. Only its binding refusals are permanent.
 const intakeBindingRefusals = new Set([
@@ -74,24 +72,6 @@ async function checkIntakeBinding(check) {
   }
 }
 
-function readRegistryData(read) {
-  try { return read(); }
-  catch (error) {
-    if (error instanceof SyntaxError) throw new ControllerStartupError('工单登记库记录的 JSON 无效', {cause: error});
-    throw error;
-  }
-}
-
-function registeredIssueProfile(entry, repository) {
-  let profile;
-  try { profile = parseProject(entry.profile); }
-  catch (cause) { throw new ControllerStartupError('工单登记库中的项目清单无效', {cause}); }
-  if (profile.repository.toLowerCase() !== repository.toLowerCase()) {
-    throw new ControllerStartupError('工单登记库中的项目清单与当前仓库不符');
-  }
-  return profile;
-}
-
 function checkDeliveryEngine(version) {
   try { validateDeliveryEngine(version); }
   catch (error) { throw startupError(error); }
@@ -100,69 +80,31 @@ function checkDeliveryEngine(version) {
 function checkSupportedReservation(reservation) {
   try { assertIssueDeliveryAvailable(reservation); }
   catch (error) { throw startupError(error); }
-  const request = reservation?.intakeRequest;
-  if (reservation?.type === 'issueTaskIntake' && reservation.engineVersion === DEFAULT_DELIVERY_ENGINE &&
-      (!request || typeof request !== 'object' || Array.isArray(request))) {
-    throw new ControllerStartupError('受管 V2 工单预留缺少有效的冻结启动输入');
-  }
 }
 
-function checkReservationKey(reservation, repository, id) {
-  if (!reservation) return;
-  const owner = reservation.repository;
-  if (reservation.id !== id || reservation.workflowId !== id || reservation.type !== 'issueTaskIntake' ||
-      (owner !== undefined && (typeof owner !== 'string' || owner.toLowerCase() !== repository.toLowerCase()))) {
-    throw new ControllerStartupError('工单登记与当前仓库或任务不符');
-  }
-}
-
-function checkReservationProfileDigest(reservation, request) {
-  if (reservation && reservation.profileDigest !== request.profileDigest) {
-    throw new ControllerStartupError('工单预留的项目清单摘要与原登记输入不符');
-  }
-}
-
-function checkReservedRun(reservation, id, runId, notFoundError) {
+function checkReservedRun(reservation, id, runId) {
   const recorded = reservation?.runId;
   if (!recorded) return;
   if (runId && runId !== recorded) throw new ControllerStartupError(`工单 Run 与原登记不符：${id} / ${recorded}`);
-  if (!runId || notFoundError) {
-    throw new ControllerStartupError(`Temporal 查无原 Run：${id} / ${recorded}，请沿原登记核对`, {cause: notFoundError});
+  if (!runId) {
+    throw new ControllerStartupError(`Temporal 查无原 Run：${id} / ${recorded}，请沿原登记核对`);
+  }
+}
+
+function checkPathPolicyBinding(request, managed) {
+  const policy = managed?.pathPolicy;
+  const {pathPolicyDigest, pathMode} = request;
+  if (policy === undefined && pathPolicyDigest === undefined && pathMode === undefined) return;
+  if (policy?.digest !== pathPolicyDigest || policy?.mode !== pathMode) {
+    throw new ControllerStartupError('工单路径门禁与原登记版本不符');
   }
 }
 
 function readIssueReservation(filename, repository, id) {
   if (!filename || !existsSync(filename)) return null;
   const store = openProjectStore(filename, {readOnly: true});
-  try { return readRegistryData(() => store.operation(repository, id)); }
+  try { return store.operation(repository, id); }
   finally { store.close(); }
-}
-
-async function readRegisteredRun(read, readReservation, id, runId) {
-  try { return await read(); }
-  catch (error) {
-    // The SDK can return the raw gRPC status from history reads.
-    if (error instanceof WorkflowNotFoundError || (isGrpcServiceError(error) && error.code === GRPC_NOT_FOUND)) {
-      checkReservedRun(await readReservation(), id, runId, error);
-    }
-    throw error;
-  }
-}
-
-function checkRequestPathPolicy(request, managed, {required = false} = {}) {
-  const policy = managed?.pathPolicy;
-  const {repository, workflowId, pathPolicyDigest, pathMode} = request;
-  if (required && (!policy || pathPolicyDigest === undefined || pathMode === undefined)) {
-    throw new ControllerStartupError('受管 V2 工单缺少冻结的路径门禁');
-  }
-  if (policy === undefined && pathPolicyDigest === undefined && pathMode === undefined) return;
-  const mismatch = '工单路径门禁与原登记版本不符';
-  try {
-    if (pathMode === policy?.mode && matchesPathPolicyBinding(policy, repository, workflowId, pathPolicyDigest)) return;
-  } catch (cause) {
-    throw new ControllerStartupError(mismatch, {cause});
-  }
-  throw new ControllerStartupError(mismatch);
 }
 
 async function describeIfPresent(client, id) {
@@ -202,12 +144,10 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   if (!registration) {
     const prior = await readReservation();
     checkSupportedReservation(prior);
-    checkReservationKey(prior, project.repository, id);
     await adoptRecordedRun(prior);
   }
   if (!registration) {
-    const v2Intake = issueWorkflowType(binding) === 'deliveryCoreV2';
-    if (v2Intake) {
+    if (issueWorkflowType(binding) === 'deliveryCoreV2') {
       // The old direct binding could have reached Temporal without a local reservation.
       const original = await describeIfPresent(client, binding.workflowId);
       if (original && retiredWorkflowTypes.has(original.type)) {
@@ -217,16 +157,9 @@ export async function registerIssueTask(client, binding, project, options = {}) 
         throw new ControllerStartupError(`工单已有运行中的 Workflow ${binding.workflowId} / ${original.runId}，请沿原 Run 核对`);
       }
     }
-    const {readIssue = readIssueForIntake} = options;
     const reserved = await checkIntakeBinding(() => reserveIssueIntake(project, binding, {...options, filename,
-      ...(v2Intake && {async readIssue(...args) {
-        // Admission can find a concurrent reservation after selectBinding.
-        checkSupportedReservation(await readReservation());
-        return readIssue(...args);
-      }}),
       async selectBinding({prior}) {
         checkSupportedReservation(prior);
-        checkReservationKey(prior, project.repository, id);
         await adoptRecordedRun(prior);
         if (binding.coordinationOnly || binding.acceptance) return binding;
         return {...binding, engineVersion: DEFAULT_DELIVERY_ENGINE,
@@ -238,12 +171,9 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     // 只读验收的结束回执来自任务对话，登记前先拒绝无法回读的情形。
     if (binding.acceptance && !managed) throw new ControllerStartupError('只读验收需要已接入项目与任务对话');
     if (binding.acceptance && reserved.request.bindTaskConversation !== true) throw new ControllerStartupError('只读验收需要任务对话接入');
-    checkRequestPathPolicy(reserved.request, managed);
-    // Recheck the exact local binding before the external start. Admission may have awaited another starter.
+    checkPathPolicyBinding(reserved.request, managed);
     if (!registration) {
-      const latest = await checkIntakeBinding(() => withPinnedIssueReservation(filename, project.repository, id,
-        reserved.request, address));
-      await adoptRecordedRun(latest);
+      await adoptRecordedRun(await readReservation());
     }
     if (!registration) {
       try {
@@ -264,7 +194,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   }
   // Verify the original owner before any Worker polls its queue.
   const {handle, runId} = registration;
-  const history = await readRegisteredRun(() => handle.fetchHistory(), readReservation, id, runId);
+  const history = await handle.fetchHistory();
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const workflowType = start?.workflowType?.name;
   if (retiredWorkflowTypes.has(workflowType)) {
@@ -289,50 +219,31 @@ export async function registerIssueTask(client, binding, project, options = {}) 
       request, address, runId));
     managed = reservation.managed;
   } else {
-    const prior = await readReservation();
-    checkReservationKey(prior, project.repository, id);
-    checkReservationProfileDigest(prior, request);
-    checkReservedRun(prior, id, runId);
-    if (prior?.intakeRequest !== undefined && !isDeepStrictEqual(prior.intakeRequest, request)) {
-      throw new ControllerStartupError('工单 Run 的启动输入与原预留不符');
-    }
+    checkReservedRun(await readReservation(), id, runId);
     if (resumed) managed = await checkIntakeBinding(() => admitProjectTask(project,
       {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(request)},
       {...options, existingIntake: true, legacyIntake: request.pathPolicyDigest === undefined}));
     if (binding.acceptance && !managed) throw new ControllerStartupError('只读验收需要已接入项目与任务对话');
-    checkRequestPathPolicy(request, managed);
+    checkPathPolicyBinding(request, managed);
   }
   return {handle, request, taskQueue, workflowType, resumed, runId, managed};
 }
 
 function withPinnedIssueReservation(filename, repository, id, request, address, runId) {
   if (!filename || !existsSync(filename)) throw new ControllerStartupError('缺少原工单的本地登记库');
-  const store = openProjectStore(filename, {readOnly: runId === undefined});
+  const store = openProjectStore(filename);
   try {
-    function verify() {
-      const {reservation, project} = readRegistryData(() => ({reservation: store.operation(repository, id), project: store.get(repository)}));
-      checkSupportedReservation(reservation);
-      checkReservationKey(reservation, repository, id);
-      const v2 = request.engineVersion === DEFAULT_DELIVERY_ENGINE;
-      if (!project || ['removed', 'removing'].includes(project.state) || !reservation?.managed ||
-          (reservation.engineVersion === DEFAULT_DELIVERY_ENGINE) !== v2 || reservation.address !== address ||
-          reservation.onboardPlan !== project.onboardPlan || ((!reservation.runId || v2) && reservation.state !== 'reserved') ||
-          !isDeepStrictEqual(reservation.intakeRequest, request)) {
-        throw new ControllerStartupError(v2 ? '原 v2 工单 Run 与预留不符' : '原工单 Run 与预留不符');
-      }
-      checkReservationProfileDigest(reservation, request);
-      if (runId === undefined) {
-        const digest = request.businessType === acceptanceDefinition.businessType ? acceptanceDigest : projectDigest;
-        if (digest(registeredIssueProfile(project, repository)) !== request.profileDigest) {
-          throw new ControllerStartupError('项目清单与已登记版本不符');
-        }
-      }
-      checkRequestPathPolicy(request, reservation.managed, {required: v2 && runId === undefined && !reservation.runId});
-      return reservation;
-    }
-    if (runId === undefined) return verify();
     return store.transaction(() => {
-      const reservation = verify();
+      const reservation = store.operation(repository, id);
+      const project = store.get(repository);
+      checkSupportedReservation(reservation);
+      if (!project || ['removed', 'removing'].includes(project.state) || !reservation?.managed ||
+          reservation.engineVersion !== DEFAULT_DELIVERY_ENGINE || reservation.address !== address ||
+          reservation.onboardPlan !== project.onboardPlan || reservation.state !== 'reserved' ||
+          !isDeepStrictEqual(reservation.intakeRequest, request)) {
+        throw new ControllerStartupError('原 v2 工单 Run 与预留不符');
+      }
+      checkPathPolicyBinding(request, reservation.managed);
       checkReservedRun(reservation, id, runId);
       if (!reservation.runId) store.putOperation(repository, {...reservation, runId});
       return reservation;
@@ -340,8 +251,7 @@ function withPinnedIssueReservation(filename, repository, id, request, address, 
   } finally { store.close(); }
 }
 
-async function runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath, filename, client, address, orca,
-  readInitialRun}) {
+async function runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath, filename, client, address, orca}) {
   console.log(JSON.stringify({workflowId: request.workflowId, registration: handle.workflowId, runId, engineVersion: 'v2'}));
   const owner = {workflowId: handle.workflowId, runId, threadId: request.workflowId, repository: request.repository};
   const recordTerminal = status => {
@@ -351,10 +261,10 @@ async function runVersionedDelivery({handle, request, taskQueue, resumed, runId,
     console.log(JSON.stringify({workflowId: request.workflowId, runId, phase, engineStatus: status}));
     return true;
   };
-  const initialStatus = (await readInitialRun(() => handle.describe())).status.name;
+  const initialStatus = (await handle.describe()).status.name;
   if (initialStatus !== 'RUNNING') {
     if (recordTerminal(initialStatus)) return;
-    const result = await readInitialRun(() => handle.result({followRuns: false}));
+    const result = await handle.result({followRuns: false});
     recordDriveTerminal(filename, {threadId: request.workflowId, repository: request.repository,
       issue: request.issue, intakeRunId: runId}, result);
     console.log(JSON.stringify(result));
@@ -588,22 +498,16 @@ async function requireControllerRegistry(filename, repository, workflowId, addre
   return checkIntakeBinding(() => {
     const store = openProjectStore(filename, {readOnly: true});
     try {
-      return readRegistryData(() => {
-        const entry = store.get(repository);
-        if (!entry || ['removed', 'removing'].includes(entry.state)) throw invalid();
-        // Check the decoded project before a writable open can migrate its containers.
-        registeredIssueProfile(entry, repository);
-        const id = workflowId + '-intake';
-        const reservation = store.operation(repository, id);
-        const prior = reservation ?? store.operation(repository, workflowId);
-        checkSupportedReservation(prior);
-        checkReservationKey(reservation, repository, id);
-        if (reservation?.intakeRequest) checkReservationProfileDigest(reservation, reservation.intakeRequest);
-        if (prior?.address && prior.address !== address) {
-          throw new ControllerStartupError('工单控制服务须使用原登记的 Temporal 地址');
-        }
-        return reservation;
-      });
+      const entry = store.get(repository);
+      if (!entry || ['removed', 'removing'].includes(entry.state)) throw invalid();
+      const id = workflowId + '-intake';
+      const reservation = store.operation(repository, id);
+      const prior = reservation ?? store.operation(repository, workflowId);
+      checkSupportedReservation(prior);
+      if (prior?.address && prior.address !== address) {
+        throw new ControllerStartupError('工单控制服务须使用原登记的 Temporal 地址');
+      }
+      return reservation;
     } finally { store.close(); }
   });
 }
@@ -673,11 +577,9 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     const {handle, request, taskQueue, workflowType, resumed, runId, managed} = await registerIssueTask(client, binding, project,
       {...options, engineVersion, address, filename: registry});
     const store = managed && registry;
-    const readReservation = () => checkIntakeBinding(() => readIssueReservation(registry, project.repository, handle.workflowId));
-    const readInitialRun = read => readRegisteredRun(read, readReservation, handle.workflowId, runId);
     if (workflowType === 'deliveryCoreV2') {
       return await runVersionedDelivery({handle, request, taskQueue, resumed, runId, managed, project, profilePath,
-        filename: store, client, address, orca, readInitialRun});
+        filename: store, client, address, orca});
     }
     const rememberTerminal = async result => {
       if (businessType === acceptanceDefinition.businessType) rememberAcceptanceTerminal(store, request, runId, result);
@@ -685,7 +587,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
       recordDriveTerminal(store, {threadId: workflowId, repository: project.repository, issue, intakeRunId: runId}, result);
     };
     console.log(JSON.stringify({workflowId, registration: handle.workflowId, repository: project.repository, issue}));
-    const engineStatus = (await readInitialRun(() => handle.describe())).status.name;
+    const engineStatus = (await handle.describe()).status.name;
     if (engineStatus !== 'RUNNING') {
       const phase = nonDeliveryFailurePhase(engineStatus);
       if (phase) {
@@ -695,7 +597,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
         console.log(JSON.stringify({workflowId, phase: 'ended', engineStatus, runId}));
         return;
       }
-      const result = await readInitialRun(() => handle.result({followRuns: false}));
+      const result = await handle.result({followRuns: false});
       await rememberTerminal(result);
       console.log(JSON.stringify(result));
       return;
