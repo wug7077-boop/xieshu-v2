@@ -529,7 +529,7 @@ async function prepareIssueStateRoot() {
 
 /** The registration runs on the operator's Temporal service before Orca receives a create request. */
 export async function runIssueTask(issue, filename, {coordinationOnly = false, acceptance, wakeGateway,
-  engineVersion = process.env.XIESHU_DELIVERY_ENGINE, controllerWorkflowId} = {}) {
+  engineVersion = process.env.XIESHU_DELIVERY_ENGINE, controllerWorkflowId, cwd = process.env.INIT_CWD || process.cwd()} = {}) {
   checkDeliveryEngine(engineVersion);
   const continuationStarter = issueControllerStarter();
   let profilePath, project;
@@ -570,7 +570,7 @@ export async function runIssueTask(issue, filename, {coordinationOnly = false, a
     const orca = issueContinuationOrca();
     const options = process.env.XIESHU_MANUAL_CONTINUATION === '1' ? {} : {
       resolveContinuationStarter: () => continuationStarter === undefined
-        ? resolveIssueContinuationStarter(project.repository, orca)
+        ? resolveIssueContinuationStarter(project.repository, orca, {cwd})
         : continuationStarter ?? undefined,
     };
     const registry = configuredStore ?? await projectStorePath({required: false});

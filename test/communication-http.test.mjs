@@ -3,19 +3,21 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
-import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { manageCommunicationHooks, runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
@@ -432,9 +434,10 @@ test('structured UUID or unique native Orca terminal and pane receipts identify 
   const env = {ORCA_TERMINAL_HANDLE:'term_abc',ORCA_WORKTREE_ID:'repo-id::/fixture'};
   assert.equal(await communicationSession({...env,ORCA_AGENT_SESSION_ID:session},() => assert.fail('structured session should not query terminals')),session);
   assert.equal(await communicationSession({}),undefined);
+  await assert.rejects(communicationSession({ORCA_WORKTREE_ID:env.ORCA_WORKTREE_ID}), /无法.*识别/);
   const terminal = {worktreeId:env.ORCA_WORKTREE_ID,tabId:'t-7',leafId:'p-2'};
   const row = {kind:'terminal',worktreeId:terminal.worktreeId,paneKey:'t-7:p-2',orcaSessionId:session};
-  const lookup = (detail,agents,truncated=false) => communicationSession(env,async (_bin,args) => {
+  const lookup = (detail,agents,truncated=false) => communicationSession({...env,ORCA_STRUCTURED_SESSION:'1'},async (_bin,args) => {
     const commands = args.slice(0,-3);
     if (commands[0] === 'terminal') {
       assert.deepEqual(commands,['terminal','show','--terminal',env.ORCA_TERMINAL_HANDLE]);
@@ -535,6 +538,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.ORCA_TERMINAL_HANDLE;
   delete env.ORCA_WORKTREE_ID;
+  delete env.ORCA_STRUCTURED_SESSION;
   t.after(() => rm(home,{recursive:true,force:true}));
   const db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
@@ -842,6 +846,68 @@ console.log(JSON.stringify({ok:true,result}));
   }
   db.put({state:'removed',profile:{repository}});
   await refused(agent.threads({session})); await refused(agent.view(id));
+});
+
+test('user communication hooks re-read working chat identity at SessionStart, PreInvocation and Stop', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-user-hook-'));
+  const config = path.join(home, '.gemini', 'config');
+  const tree = path.join(home, 'external-repo');
+  await mkdir(config, {recursive: true});
+  execFileSync('git', ['init', '-q', tree]);
+  const statePath = path.join(home, 'registry.sqlite');
+  const db = openProjectStore(statePath);
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const {threadId: agyThread} = service.bind({repository, issue: 7, session});
+  const {threadId: claudeThread} = service.bind({repository, issue: 8, session: other});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const fixture = structuredSessionFixture(home);
+  const env = {...fixture.env, XIESHU_COMMUNICATION_HOME: home};
+  for (const [id, threadId] of [[session, agyThread], [other, claudeThread]]) {
+    grantAccess(db, {role: 'agent', session: id, repository, threadId, api: listening.url, env});
+  }
+  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
+  const agyHooks = JSON.parse(await readFile(path.join(config, 'hooks.json')))['xieshu-communication'];
+  const claudeHooks = JSON.parse(await readFile(path.join(home, '.claude', 'settings.json'))).hooks;
+  const fire = (event, extra = {}) => command(['-c', agyHooks[event][0].command], env, JSON.stringify({
+    hookEventName: event, workspacePaths: [home, tree], conversationId: 'agy-native', invocationNum: 0, ...extra,
+  }), {program: '/bin/sh', cwd: config});
+  const mail = (thread, operationKey, text) => service.message(thread, {operationKey, text}, {role: 'user', entry: 'main-agent'});
+  mail(agyThread, 'agy-start', 'Antigravity 启动事项');
+  mail(claudeThread, 'claude-start', 'Claude 启动事项');
+  const agy = workingChat(tree, 'antigravity', session);
+  const claude = workingChat(tree, 'claude', other);
+  const irrelevant = [{...agy, worktreeId: 'folder:fixture'}, {...agy, hostId: 'remote'}];
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  const start = await fire('SessionStart');
+  assert.match(JSON.stringify(start), /Antigravity 启动事项/);
+  assert.doesNotMatch(JSON.stringify(start), /Claude 启动事项/);
+  const claudeStart = await command(['-c', claudeHooks.SessionStart[0].hooks[0].command], env, JSON.stringify({
+    hook_event_name: 'SessionStart', cwd: tree, workspacePaths: [home], session_id: 'claude-native',
+  }), {program: '/bin/sh', cwd: config});
+  assert.match(JSON.stringify(claudeStart), /Claude 启动事项/);
+  assert.doesNotMatch(JSON.stringify(claudeStart), /Antigravity 启动事项/);
+
+  mail(agyThread, 'agy-next', 'Antigravity 新事项');
+  fixture.setAgents([{...agy, state: 'done'}, claude, ...irrelevant]);
+  assert.deepEqual(await fire('PreInvocation', {cwd: tree, workspacePaths: [tree]}), {});
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  assert.match(JSON.stringify(await fire('PreInvocation', {cwd: tree, workspacePaths: [tree]})), /Antigravity 新事项/);
+  const stop = {terminationReason: 'NO_TOOL_CALL', cwd: home};
+  fixture.setAgents([agy, {...agy, orcaSessionId: other}, claude, ...irrelevant]);
+  assert.deepEqual(await fire('Stop', stop), {});
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  const output = await fire('Stop', stop);
+  assert.equal(output.decision, 'continue');
+  assert.match(output.reason, /Antigravity 新事项/);
+
+  const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+  const view = await command([project, 'communication', 'show', repository, '--issue', '7'],
+    {...env, INIT_CWD: tree, ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity'}, undefined, {cwd: config});
+  assert.equal(view.thread.threadId, agyThread);
+  const top = await realpath(tree);
+  assert.deepEqual(fixture.lookups(), Array(7).fill(top));
 });
 
 async function antigravityFixture(t, workbench) {

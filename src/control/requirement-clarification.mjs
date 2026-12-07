@@ -90,7 +90,9 @@ const actions = {open, start: startClarification, save: saveClarification, previ
   dispatch: dispatchInvestigation, status: investigationStatus,
   record: recordInvestigation, close: closeClarification};
 
-export async function clarification(action, repository, topic, input, {filename, run, request, session, env = process.env} = {}) {
+export async function clarification(action, repository, topic, input, {
+  filename, run, request, session, env = process.env, cwd = env.INIT_CWD || process.cwd(),
+} = {}) {
   if (!Object.hasOwn(actions, action) || !isValidRepository(repository) ||
       typeof topic !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(topic)) {
     throw new Error('需要有效的澄清操作、owner/repo 和小写主题 slug');
@@ -100,7 +102,7 @@ export async function clarification(action, repository, topic, input, {filename,
   try {
     // 审批卡及其派工均校验原生会话，可信控制端的 HTTP 请求不声明会话身份。
     const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request,
-      ...(['preview', 'dispatch', 'start'].includes(action) && {session: session ?? await communicationSession(env)})};
+      ...(['preview', 'dispatch', 'start'].includes(action) && {session: session ?? await communicationSession(env, undefined, {cwd})})};
     if (action !== 'status') registeredProject(ctx);
     return await actions[action](ctx, input);
   } finally { store.close(); }

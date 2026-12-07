@@ -53,7 +53,7 @@ async function registeredFromDirectory() {
 function run(script, args, env = process.env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(root, 'bin', script), ...args], {
-      cwd: root, stdio: 'inherit', env,
+      cwd: root, stdio: 'inherit', env: {...env, INIT_CWD: env.INIT_CWD || process.cwd()},
     });
     child.once('error', reject);
     child.once('exit', (code, signal) => {

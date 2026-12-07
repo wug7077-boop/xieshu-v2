@@ -1,16 +1,15 @@
-import { communicationSession } from '../agents/communication-session.mjs';
+import { communicationSession, findHookWorktree } from '../agents/communication-session.mjs';
 import { fileURLToPath } from 'node:url';
 import { stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { buildCommunicationContext, communicationTargetArgs, projectCommunication } from '../domain/communication.mjs';
-import { formatHookOutput } from '../domain/clarification-hook.mjs';
+import { formatHookOutput, hookWorkspaceCandidates } from '../domain/clarification-hook.mjs';
 import { observerDigest } from '../domain/issue-observer.mjs';
 import { isConfirmedDeliveryWorker, runCommunicationScheduleGuard } from './communication-schedule-guard.mjs';
 import { communicationClient } from './communication-http.mjs';
 import { antigravityTurn, finalText, transcriptReply } from './communication-transcript.mjs';
 import { nativeTurnStore } from './communication-native-turn.mjs';
 import { machineCredential } from './communication-access.mjs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 
@@ -70,14 +69,6 @@ export function hasActiveRepoCommunicationHook(top, agent, eventName, options = 
     acceptPreviousRelease: true,
     acceptPosition: agent === 'antigravity' && eventName !== 'PreToolUse' ? undefined : acceptPosition,
   });
-}
-
-function repoRoot(cwd) {
-  try {
-    return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], {
-      cwd, encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
-    }).trimEnd();
-  } catch { return null; }
 }
 
 async function nativeResumeKey(payload) {
@@ -239,24 +230,15 @@ async function guardStop(client, delivery, eventName, journal, turn) {
 export async function runCommunicationHook({agent,eventName,payload = {},env = process.env,scope = 'directory'} = {}) {
   const antigravity = agent === 'antigravity';
   const invocation = antigravity && eventName === 'PreInvocation';
+  const scheduling = antigravity && eventName === 'PreToolUse';
   if (antigravity) {
     if (!['SessionStart','Stop','PreInvocation','PreToolUse'].includes(eventName)) return {output:{}};
     if (!payload.conversationId || (invocation && payload.invocationNum !== 0)) return {output:{}};
-    payload = {...payload, session_id: payload.conversationId, cwd: payload.workspacePaths?.[0] ?? payload.cwd,
+    if (scheduling && payload.toolCall?.name !== 'schedule') return {output:{}};
+    payload = {...payload, session_id: payload.conversationId,
       stop_hook_active: payload.continuationActive === true};
   }
   const nativeEvent = eventName;
-  function repositoryHandlesEvent() {
-    if (scope !== 'user' || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return false;
-    const top = repoRoot(payload.cwd);
-    return top && hasActiveRepoCommunicationHook(top, agent, nativeEvent, {
-      cwd: process.cwd(), workspaceCwd: payload.cwd, env, payload,
-    });
-  }
-  if (antigravity && eventName === 'PreToolUse') {
-    if (repositoryHandlesEvent()) return {output:{}};
-    return runCommunicationScheduleGuard({payload, env, scope});
-  }
   if (antigravity && eventName === 'Stop') {
     const reason = payload.terminationReason;
     if (reason === 'ERROR') eventName = 'StopFailure';
@@ -264,11 +246,20 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     else if (reason !== 'NO_TOOL_CALL') return {output:{}};
   }
   const stopping = eventName === 'Stop' || Object.hasOwn(endingReasons, eventName);
-  if (!invocation && !stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
+  if (!scheduling && !invocation && !stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
+  const workspace = await findHookWorktree(hookWorkspaceCandidates(payload));
+  const fallback = payload.cwd ?? payload.workspacePaths?.[0];
+  const cwd = workspace?.cwd ?? (typeof fallback === 'string' && path.isAbsolute(fallback) ? fallback : null);
+  const repositoryHandlesEvent = () => scope === 'user' && workspace &&
+    hasActiveRepoCommunicationHook(workspace.top, agent, nativeEvent, {cwd: process.cwd(), workspaceCwd: cwd, env, payload});
+  if (scheduling) {
+    if (repositoryHandlesEvent()) return {output:{}};
+    return runCommunicationScheduleGuard({payload, env, cwd});
+  }
   let journal;
   let connected = false;
   try {
-    const session = await communicationSession(env);
+    const session = await communicationSession(env, undefined, {cwd, agent});
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
     if (!credential || repositoryHandlesEvent()) return {output:{}};
@@ -298,8 +289,8 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      if (payload.cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
-        if (isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
+      if (cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
+        if (isConfirmedDeliveryWorker(cwd, session)) return {output:{}};
       }
       if (nativeReply && stop.entry === 'main-agent') {
         if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};

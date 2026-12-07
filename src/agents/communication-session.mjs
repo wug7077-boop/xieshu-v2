@@ -1,12 +1,53 @@
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { command, orca, sessionIdFormat } from './native-orca.mjs';
 
 const failure = () => new Error('无法从原生 Orca 回执唯一识别当前终端主会话');
 const idPart = value => (typeof value === 'string' && value.trim() === value && value.length > 0) ||
   (Number.isSafeInteger(value) && value >= 0);
+const readSessionCommand = run => (program, args, cwd) => run(program, args, cwd, {timeout: 2200});
+
+async function gitRoot(read, cwd) {
+  const top = (await read('git', ['rev-parse', '--show-toplevel'], cwd)).replace(/\r?\n$/, '');
+  if (!path.isAbsolute(top)) throw new Error('Git 未返回工作树的绝对路径');
+  return realpathSync(top);
+}
+
+export async function findHookWorktree(candidates) {
+  for (const cwd of new Set(candidates)) {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) continue;
+    try { return {cwd, top: await gitRoot(readSessionCommand(command), cwd)}; }
+    catch { /* A workspace entry can be outside any Git checkout. */ }
+  }
+}
+
+async function structuredChatSession(env, read, cwd, agent) {
+  if (typeof cwd !== 'string' || !cwd) return undefined;
+  try {
+    const top = await gitRoot(read, cwd);
+    const {result} = await orca(read, ['agent', 'list'], cwd);
+    if (result.truncated || !Array.isArray(result.agents)) return undefined;
+    const provider = (typeof env.ORCA_SHARED_TOOL_PROCESS_PROVIDER === 'string' && env.ORCA_SHARED_TOOL_PROCESS_PROVIDER.trim())
+      || (typeof agent === 'string' && agent.trim()) || undefined;
+    const matches = result.agents.filter(row => {
+      if (row?.kind !== 'chat' || row.state !== 'working' ||
+          (row.hostId !== undefined && row.hostId !== 'local') || (provider && row.agent !== provider) ||
+          typeof row.worktreeId !== 'string') return false;
+      const separator = row.worktreeId.indexOf('::');
+      if (separator === -1) return false;
+      const root = row.worktreeId.slice(separator + 2);
+      return path.isAbsolute(root) && realpathSync(root) === top;
+    });
+    const session = matches[0]?.orcaSessionId;
+    if (matches.length === 1 && typeof session === 'string' && sessionIdFormat.test(session)) return session.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
 
 // The provider conversation ID and a terminal handle are not Orca session IDs.
 // Resolve anew on each invocation: a terminal pane can acquire a new agent or session after /clear.
-export async function communicationSession(env = process.env, run = command) {
+export async function communicationSession(env = process.env, run = command, {cwd = process.cwd(), agent} = {}) {
   const structured = env.ORCA_AGENT_SESSION_ID;
   if (structured) {
     if (!sessionIdFormat.test(structured)) throw failure();
@@ -14,9 +55,10 @@ export async function communicationSession(env = process.env, run = command) {
   }
   const handle = env.ORCA_TERMINAL_HANDLE;
   const worktree = env.ORCA_WORKTREE_ID;
+  const read = readSessionCommand(run);
+  if (!handle && env.ORCA_STRUCTURED_SESSION === '1') return structuredChatSession(env, read, cwd, agent);
   if (!handle && !worktree) return undefined;
   if (!handle || !worktree) throw failure();
-  const read = (program,args,cwd) => run(program,args,cwd,{timeout:2200});
   const {result} = await orca(read,['terminal','show','--terminal',handle]);
   const terminal = typeof result.terminal === 'object' && result.terminal !== null ? result.terminal : result;
   if (terminal.worktreeId !== worktree || !idPart(terminal.tabId) || !idPart(terminal.leafId) ||
