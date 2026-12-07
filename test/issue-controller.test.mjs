@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { WorkflowNotFoundError } from '@temporalio/client';
@@ -465,6 +466,41 @@ test('transient errors keep exit 1 and backfill supervision without disabling th
   }
 });
 
+test('a managed service refuses a mismatched reservation before starting Temporal', linux, t => {
+  const f = controllerFixture(t);
+  const registry = openProjectStore(f.projectState);
+  try {
+    for (const [mismatch, diagnostic] of [
+      [{workflowId: 'unrelated-intake'}, /工单登记与当前仓库或任务不符/],
+      [{state: 'done'}, /原 v2 工单 Run 与预留不符/],
+    ]) {
+      registry.putOperation(repository, {...f.reservation, ...mismatch, runId: undefined});
+      assertStopped(f.worker({missing: true}), f.unitName, diagnostic);
+    }
+  } finally { registry.close(); }
+});
+
+test('a managed service stops on damaged JSON in the registered project or reservation', linux, t => {
+  const f = controllerFixture(t);
+  for (const table of ['projects', 'operations']) {
+    const filename = path.join(f.root, 'damaged-' + table + '.sqlite');
+    const db = new DatabaseSync(filename);
+    try {
+      db.exec(`
+        CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE operations(repository TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(repository,id));
+      `);
+      db.prepare('INSERT INTO projects VALUES (?, ?)').run(repository, table === 'projects'
+        ? '{' : JSON.stringify({profile: validProfile, state: 'active'}));
+      db.prepare('INSERT INTO operations VALUES (?, ?, ?)').run(repository, f.reservation.id, table === 'operations'
+        ? '{' : JSON.stringify(f.reservation));
+    } finally { db.close(); }
+    const result = f.worker({}, {env: {XIESHU_PROJECT_STATE: filename}});
+    assertStopped(result, f.unitName, /工单登记库.*无效/);
+    assert.equal(result.trace, '', 'the corrupt local row must be rejected before connecting to Temporal');
+  }
+});
+
 test('terminal V2 runs synchronize observations and clean the actual unit without polling a Worker', linux, t => {
   const f = controllerFixture(t);
   const registry = openProjectStore(f.projectState);
@@ -498,6 +534,7 @@ test('terminal V2 runs synchronize observations and clean the actual unit withou
 
 test('terminal non-delivery runs synchronize with distinct foreground and controller exit codes', linux, t => {
   const f = controllerFixture(t);
+  const contents = readFileSync(f.unit, 'utf8');
   for (const [workflowType, mode, args] of [
     ['issueCoordination', {coordinationOnly: true}, ['--coordinate', '42', f.profile]],
     ['readOnlyAcceptance', {acceptance: 'read-only'}, ['--issue', '42', f.profile, '--accept', 'read-only']],
@@ -509,21 +546,25 @@ test('terminal non-delivery runs synchronize with distinct foreground and contro
       store.putOperation(repository, {...f.reservation, engineVersion: undefined, intakeRequest: request});
       store.putCommunicationThread({threadId: workflowId, repository, issue: 42, sessionId: '00000000-0000-4000-8000-000000000042'});
     } finally { store.close(); }
-    for (const starter of [undefined, 'null']) {
+    for (const controlled of [false, true]) {
       for (const [status, phase] of [
         ['COMPLETED', 'closed'], ['CANCELLED', 'cancelled'], ['TERMINATED', 'cancelled'],
         ['FAILED', 'failed'], ['TIMED_OUT', 'timed_out'],
       ]) {
-        const result = f.worker({request, workflowType, status}, {
-          script: 'run-task.mjs', args, env: {XIESHU_ISSUE_CONTROLLER_STARTER: starter},
+        if (controlled) writeFileSync(f.unit, contents);
+        const result = f.worker({request, workflowType, status}, controlled ? {} : {
+          script: 'run-task.mjs', args, env: {XIESHU_ISSUE_CONTROLLER_STARTER: undefined},
         });
-        const foregroundFailure = starter === undefined && status !== 'COMPLETED';
+        const foregroundFailure = !controlled && status !== 'COMPLETED';
         assert.equal(result.status, foregroundFailure ? 1 : 0, result.stderr);
         if (foregroundFailure) assert.match(result.stderr, new RegExp('original Run ended with ' + status));
         if (status === 'COMPLETED' || foregroundFailure) assert.match(result.trace, /result false/);
         else assert.doesNotMatch(result.trace, /result/);
         assert.doesNotMatch(result.trace, /native-connect|worker|start/);
-        assert.deepEqual(result.calls, []);
+        if (controlled) {
+          assert.deepEqual(result.calls.map(call => call[1]), ['show', 'disable', 'daemon-reload']);
+          assert.throws(() => readFileSync(f.unit), {code: 'ENOENT'});
+        } else assert.deepEqual(result.calls, []);
         const observed = openProjectStore(f.projectState, {readOnly: true});
         try { assert.equal(observed.threadDriveSnapshot(workflowId).terminal, phase); }
         finally { observed.close(); }
