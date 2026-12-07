@@ -86,7 +86,7 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
     const badJson = !asObject(record);
     const orphanScope = Boolean(repository && (!project || project.state === 'removed' ||
       kind === 'container' && (!container || container.state === 'tombstone')));
-    // Slice and governance readers also look up the default container key directly.
+    // Single-issue delivery, slices and governance also look up the default key directly.
     const unconsumedOverride = kind === 'container' &&
       (id !== GIT_HOOKS || nonCanonicalScope || (!container && containerId !== defaultContainerId));
     const scopeMismatch = Boolean(entry && kind !== 'unknown-scope' &&
@@ -202,9 +202,10 @@ function gitHookSwitch(rows, containerScope, repositoryValue) {
   return value.source === 'default' ? repositoryValue : value;
 }
 
-function snapshotHooks(rows, scope, state, invalidContext) {
-  const unavailable = scope === null ? invalidRepository.source : state === 'removed' ? 'project-not-registered'
-    : state === 'unreadable' ? 'invalid-project-row' : null;
+function snapshotHooks(rows, scope, projectRecord, invalidContext) {
+  // The Hook reads the decoded row's state directly, including on non-null JSON primitives.
+  const unavailable = scope === null ? invalidRepository.source : projectRecord == null ? 'invalid-project-row'
+    : projectRecord.state === 'removed' ? 'project-not-registered' : null;
   const hooks = new Map([...hookIds].map(id => [id, unavailable
     ? { enabled: null, source: unavailable, scope }
     : enabledValue(rows, id, scope, entries.get(id).defaultEnabled, {
@@ -365,7 +366,10 @@ function inspectSnapshot({
 }) {
   const idByRepo = new Map(identities.map(row => [row.repository, row.project_id]));
   const repoById = new Map(identities.map(row => [row.project_id, row.repository]));
-  const projectByRepo = new Map(projects.map(row => [row.repository, jsonObject(row.data) ?? { state: 'unreadable' }]));
+  const projectRecords = new Map(projects.map(row => [row.repository, decodeJson(row.data)]));
+  const projectByRepo = new Map([...projectRecords].map(([repository, record]) => [
+    repository, asObject(record) ?? { state: 'unreadable' },
+  ]));
   const containersByScope = new Map();
   const containersById = new Map();
   for (const row of containers) {
@@ -454,7 +458,7 @@ function inspectSnapshot({
       const scope = canonicalRepositoryScope(repository);
       const invalidContext = clarificationContext.invalidTopicRepositories.has(repository) ? 'clarification_topics'
         : clarificationContext.invalidDecisions ? 'investigation_decisions' : null;
-      const { hooks, clarificationChannel } = snapshotHooks(rows, scope, state, invalidContext);
+      const { hooks, clarificationChannel } = snapshotHooks(rows, scope, projectRecords.get(repository), invalidContext);
       const registeredContainers = containersById.get(projectId) ?? [];
       const demanders = demandersByRepo.get(repository);
       const demandFailure = demanders ? null : gitHookDemandFailure(rows, {

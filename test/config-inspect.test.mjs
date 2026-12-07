@@ -179,6 +179,58 @@ test('a null guard floor declaration is rejected by both registration and inspec
   assert.equal(report.guardFloors[0].reason, 'invalid-floor-or-declaration');
 });
 
+test('Hook registration follows property reads on the stored project payload', async t => {
+  const { filename } = await tempRegistry(t);
+  const cases = [
+    ['array', '[]', 'ok'], ['boolean', 'false', 'ok'], ['number', '0', 'ok'], ['string', '""', 'ok'],
+    ['stored-state', '{"state":"unreadable"}', 'ok'],
+    ['json-null', 'null', 'unreadable'], ['broken', '{broken', 'unreadable'],
+    ['removed', '{"state":"removed"}', 'removed'],
+  ];
+  seedLegacy(filename, db => {
+    db.exec(`
+      CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT NOT NULL, PRIMARY KEY(id,scope));
+    `);
+    const addProject = db.prepare('INSERT INTO projects VALUES (?,?)');
+    const addPlugin = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
+    addPlugin.run('workbench-control', 'global', '{"enabled":false}');
+    for (const [name, data] of cases) {
+      addProject.run('acme/' + name, data);
+      addPlugin.run('agent-pretool-guard', repoScope(name), '{"enabled":false}');
+      addPlugin.run('agent-stop-guard', repoScope(name), '{"enabled":false}');
+      addPlugin.run('requirement-clarification', repoScope(name), '{"enabled":true}');
+    }
+  });
+  const report = await readCli(['--state', filename]);
+  assert.equal(report.status, 'ok');
+  for (const [name, , expected] of cases) {
+    await t.test(name, () => {
+      const repository = 'acme/' + name;
+      const project = report.projects.find(row => row.repository === repository);
+      for (const id of ['agent-pretool-guard', 'agent-stop-guard', 'requirement-clarification']) {
+        const current = readHookRegistry(filename, repository, id);
+        const { hook } = plugin(project, id);
+        if (expected === 'ok') {
+          assert.equal(current.status, 'ok');
+          assert.equal(current.value.registered, true);
+          assert.equal(hook.enabled, current.value.pluginEnabled);
+          assert.equal(hook.source, 'explicit');
+          if (id === 'requirement-clarification') {
+            assert.equal(project.clarificationChannel.value, current.value.interactionChannel);
+          }
+        } else {
+          if (expected === 'removed') assert.deepEqual(current, { status: 'ok', value: { registered: false } });
+          else assert.deepEqual(current, { status: 'unreadable' });
+          assert.equal(hook.enabled, null);
+          assert.equal(hook.source, expected === 'removed' ? 'project-not-registered' : 'invalid-project-row');
+          assert.equal(project.clarificationChannel.value, null);
+        }
+      }
+    });
+  }
+});
+
 test('clarification switch and channel report an unavailable Hook read together', async t => {
   const { filename } = await tempRegistry(t);
   const repository = 'acme/clarification';
