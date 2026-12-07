@@ -84,11 +84,13 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
     const container = containerId && containersByScope.get(containerPluginScope(repository, containerId));
     const record = decodeJson(data);
     const badJson = !asObject(record);
-    const orphanScope = Boolean(repository && (!project || project.state === 'removed' ||
-      kind === 'container' && (!container || container.state === 'tombstone')));
+    const missingProject = !project || project.state === 'removed';
+    const tombstonedContainer = container?.state === 'tombstone';
+    const orphanScope = Boolean(repository && (missingProject || kind === 'container' && (!container || tombstonedContainer)));
     // Single-issue delivery, slices and governance also look up the default key directly.
     const unconsumedOverride = kind === 'container' &&
-      (id !== GIT_HOOKS || nonCanonicalScope || (!container && containerId !== defaultContainerId));
+      (id !== GIT_HOOKS || nonCanonicalScope || missingProject || tombstonedContainer ||
+        (!container && containerId !== defaultContainerId));
     const scopeMismatch = Boolean(entry && kind !== 'unknown-scope' &&
       entry.scope !== (kind === 'container' ? REPOSITORY_SCOPE : kind));
     const unclassified = !entry || badJson || kind === 'unknown-scope' || scopeMismatch || nonCanonicalScope;
@@ -239,7 +241,7 @@ function gitHookDemandFailure(rows, { repository, scope, state, projectId, conta
     : { enabled: null, source: 'unreadable-demand', scope };
 }
 
-function effectiveValues(rows, project, { container, hasContainers = false } = {}) {
+function effectiveValues(rows, project, { container } = {}) {
   const { hooks, repository, scope: repositoryScope, state, demandFailure, demanders } = project;
   const registered = state !== 'removed' && state !== 'unreadable';
   const containerScope = repositoryScope && container && containerPluginScope(repository, container.container_id);
@@ -257,9 +259,11 @@ function effectiveValues(rows, project, { container, hasContainers = false } = {
     let defaultContainerSwitch;
     if (id === GIT_HOOKS && demandFailure) {
       gitHookDemand = { ...demandFailure, demandsHook: null };
-    } else if (id === GIT_HOOKS && !hasContainers) {
+    } else if (id === GIT_HOOKS) {
       const setting = gitHookSwitch(rows, containerScope, injection);
-      const demandsHook = demanders.some(row => row.containerId === container?.container_id);
+      const demandsHook = container
+        ? demanders.some(row => row.containerId === container.container_id)
+        : demanders.length > 0;
       gitHookDemand = { ...setting, demandsHook };
     }
     if (id === GIT_HOOKS && !container) {
@@ -470,7 +474,7 @@ function inspectSnapshot({
         reviewSettings: reviewSettings(repository, scope),
         clarificationChannel,
         readOnlyAcceptancePretool: { enabled: true, source: 'readonly-workspace-role' },
-        plugins: effectiveValues(rows, configRead, { hasContainers: registeredContainers.length > 0 }),
+        plugins: effectiveValues(rows, configRead),
         containers: registeredContainers.map(row => ({
           containerId: row.container_id, businessType: row.business_type, state: row.state,
           activeInstances: activeByContainer.get(instanceKey(row)) ?? 0,

@@ -642,6 +642,52 @@ test('unreachable Git Hook overrides count as unconsumed even for a supported pl
   assert.equal(flowPlugins.unconsumedOverride, 4);
 });
 
+test('project Git Hook demand reports aggregate demand independently of the repository switch', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const repository = 'acme/active';
+  const id = 'project-git-hooks';
+  const store = openProjectStore(filename);
+  try {
+    store.putFlowPlugin({ id, scope: repoScope('active'), enabled: false });
+    for (const enabled of [true, false]) {
+      store.putFlowPlugin({ id, scope: containerScope('active', 'secondary'), enabled });
+      const { demanders } = store.gitHookDemand(repository);
+      assert.equal(demanders.length > 0, enabled);
+      const project = inspectConfig(filename).projects.find(row => row.repository === repository);
+      assert.equal(plugin(project, id).injection.active, false);
+      assert.equal(plugin(project, id).gitHookDemand.demandsHook, enabled);
+      assert.equal(plugin(project.containers.find(row => row.containerId === 'secondary'), id).gitHookDemand.demandsHook, enabled);
+    }
+  } finally { store.close(); }
+});
+
+test('Git Hook overrides for missing or removed projects and tombstoned containers are unconsumed', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const id = 'project-git-hooks';
+  const orphaned = [
+    containerScope('missing', 'single-pr-default'),
+    containerScope('removed', 'single-pr-default'),
+    containerScope('active', 'secondary'),
+  ];
+  const legacy = containerScope('legacy', 'single-pr-default');
+  seedLegacy(filename, db => {
+    db.prepare("UPDATE containers SET state='tombstone' WHERE project_id=? AND container_id=?")
+      .run('project:acme/active', 'secondary');
+    const insert = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
+    for (const scope of [...orphaned, legacy]) insert.run(id, scope, '{"enabled":false}');
+  });
+  const { flowPlugins } = inspectConfig(filename);
+  const byScope = new Map(flowPlugins.rows.filter(row => row.id === id).map(row => [row.scope, row]));
+  for (const scope of orphaned) {
+    assert.equal(byScope.get(scope).orphanScope, true, scope);
+    assert.equal(byScope.get(scope).unconsumedOverride, true, scope);
+  }
+  assert.equal(byScope.get(legacy).orphanScope, true);
+  assert.equal(byScope.get(legacy).unconsumedOverride, false);
+});
+
 function addLegacyAnomalies(filename) {
   const raw = new DatabaseSync(filename);
   try {
