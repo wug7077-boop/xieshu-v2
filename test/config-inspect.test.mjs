@@ -9,9 +9,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
-import { isFlowPluginEnabled, listFlowPlugins } from '../src/control/flow-plugins.mjs';
+import { isFlowPluginEnabled, isProjectGitHooksEnabled, listFlowPlugins } from '../src/control/flow-plugins.mjs';
 import { readHookRegistry } from '../src/control/hook-registry-read.mjs';
-import { containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
+import { containerPluginScope, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
 
 const cli = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -272,6 +272,93 @@ test('an older change stream without sqlite_sequence reports the retained maximu
   assert.equal(report.retainedChangeSequence, '9007199254740993');
 });
 
+test('an invalid repository key leaves healthy project and configuration rows readable', async t => {
+  const { dir, filename } = await tempRegistry(t);
+  const repository = 'acme/healthy';
+  seedLegacy(filename, db => {
+    db.exec(`
+      CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT NOT NULL, PRIMARY KEY(id,scope));
+    `);
+    const addProject = db.prepare('INSERT INTO projects VALUES (?,?)');
+    const data = JSON.stringify({ state: 'active', profile: { repository } });
+    addProject.run(repository, data);
+    addProject.run(Buffer.from('acme/legacy'), data);
+    db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)').run('project-git-hooks', 'repository:' + repository, '{"enabled":false}');
+  });
+  await chmod(dir, 0o555);
+  const before = await fingerprint(dir, filename);
+  const report = await readCli(['--state', filename]);
+  assert.equal(report.status, 'ok');
+  assert.equal(report.projects.length, 2);
+  const [healthy, invalid] = report.projects;
+  assert.equal(healthy.repository, repository);
+  assert.equal(plugin(healthy, 'project-git-hooks').facade.enabled, false);
+  assert.ok(healthy.reviewSettings.agent);
+  assert.equal(invalid.reviewSettings.source, 'invalid-project-repository');
+  assert.equal(plugin(invalid, 'project-git-hooks').facade.enabled, null);
+  assert.equal(report.flowPlugins.total, 1);
+  assert.deepEqual(await fingerprint(dir, filename), before);
+});
+
+test('parseable null and array rows keep each reader’s defaults and coercion', async t => {
+  const { filename } = await tempRegistry(t);
+  const id = 'project-git-hooks';
+  const store = openProjectStore(filename);
+  try {
+    for (const name of ['null', 'array']) store.put({ state: 'active', profile: { repository: 'acme/' + name } });
+  } finally { store.close(); }
+  seedLegacy(filename, db => {
+    const add = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
+    add.run(id, repoScope('null'), 'null');
+    add.run(id, repoScope('array'), '[]');
+  });
+  const report = inspectConfig(filename);
+  assert.equal(report.flowPlugins.badJson, 2);
+  const reader = openProjectStore(filename, { readOnly: true });
+  try {
+    for (const [name, facade] of [['null', true], ['array', false]]) {
+      const repository = 'acme/' + name;
+      const listed = await listFlowPlugins({ filename, repository });
+      const projected = plugin(report.projects.find(row => row.repository === repository), id);
+      assert.equal(projected.facade.enabled, facade);
+      assert.equal(projected.facade.enabled, plugin(listed, id).enabled);
+      assert.equal(projected.injection.enabled, true);
+      assert.equal(projected.injection.enabled, isProjectGitHooksEnabled(reader, repository));
+    }
+  } finally { reader.close(); }
+});
+
+test('a null container row falls through while a truthy array row follows the facade coercion', async t => {
+  const { filename } = await tempRegistry(t);
+  const id = 'project-git-hooks';
+  const containerId = 'single-pr-default';
+  fullFixture(filename);
+  const store = openProjectStore(filename);
+  try {
+    for (const [name, enabled] of [['active', false], ['paused', true]]) {
+      store.putFlowPlugin({ id, scope: repoScope(name), enabled });
+    }
+  } finally { store.close(); }
+  seedLegacy(filename, db => {
+    const upsert = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?) ON CONFLICT (id,scope) DO UPDATE SET data=excluded.data');
+    upsert.run(id, containerScope('active', containerId), 'null');
+    upsert.run(id, containerScope('paused', containerId), '[]');
+  });
+  const report = inspectConfig(filename);
+  for (const [name, scope, demandEnabled] of [
+    ['active', repoScope('active'), false], ['paused', containerScope('paused', containerId), true],
+  ]) {
+    const repository = 'acme/' + name;
+    const project = report.projects.find(row => row.repository === repository);
+    const projected = plugin(project.containers.find(row => row.containerId === containerId), id);
+    assert.equal(projected.facade.enabled, false);
+    assert.equal(projected.facade.enabled, await isFlowPluginEnabled(id, { filename, repository, containerId }));
+    assert.equal(projected.facade.scope, scope);
+    assert.equal(projected.gitHookDemand.enabled, demandEnabled);
+  }
+});
+
 function fullFixture(filename) {
   const store = openProjectStore(filename);
   for (const [name, state] of [['active', 'active'], ['paused', 'paused'], ['removed', 'removed'], ['legacy', 'active']]) {
@@ -310,6 +397,85 @@ function fullFixture(filename) {
   store.putAgentProfile({ role: 'review', scope: 'global', agent: 'claude', model: 'global-model' });
   store.close();
 }
+
+test('an unreadable repository Git Hook switch blocks the entire demand read', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const repository = 'acme/active';
+  const containerId = 'single-pr-default';
+  const id = 'project-git-hooks';
+  seedLegacy(filename, db => {
+    db.prepare('UPDATE flow_plugins SET data=? WHERE id=? AND scope=?')
+      .run('{"enabled":true}', id, containerScope('active', containerId));
+    const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE name='stream_flow_plugins_INSERT'").get().sql;
+    db.exec('DROP TRIGGER stream_flow_plugins_INSERT');
+    db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)').run(id, repoScope('active'), '{broken');
+    db.exec(trigger);
+  });
+  const reader = openProjectStore(filename, { readOnly: true });
+  try { assert.throws(() => reader.gitHookDemand(repository), SyntaxError); }
+  finally { reader.close(); }
+  assert.equal(await isFlowPluginEnabled(id, { filename, repository, containerId }), true);
+  const project = inspectConfig(filename).projects.find(row => row.repository === repository);
+  assert.equal(plugin(project, id).injection.enabled, null);
+  for (const container of project.containers) {
+    const demand = plugin(container, id).gitHookDemand;
+    assert.equal(demand.enabled, null);
+    assert.equal(demand.demandsHook, null);
+    assert.equal(demand.source, 'invalid-row');
+    assert.equal(demand.scope, repoScope('active'));
+  }
+});
+
+test('a container with the expected ID and wrong business type cannot hide its declared floor', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const repository = 'acme/active';
+  const containerId = 'single-pr-default';
+  seedLegacy(filename, db => {
+    db.prepare("UPDATE containers SET business_type='task', config_json='{}' WHERE project_id=? AND container_id=?")
+      .run('project:acme/active', containerId);
+  });
+  const reader = openProjectStore(filename, { readOnly: true });
+  try { assert.equal(singlePrPathFloor(reader, reader.get(repository)), undefined); }
+  finally { reader.close(); }
+  const { guardFloors } = inspectConfig(filename);
+  const comparisons = guardFloors.filter(row => row.repository === repository && row.containerId === containerId);
+  assert.equal(comparisons.length, 1);
+  assert.equal(comparisons[0].status, 'conflict');
+  assert.deepEqual(comparisons[0].declared, floor);
+  assert.equal(comparisons[0].stored, null);
+});
+
+test('unreachable Git Hook overrides count as unconsumed even for a supported plugin ID', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const id = 'project-git-hooks';
+  const repository = 'acme/active';
+  const containerId = 'single-pr-default';
+  const nonCanonical = 'container: ["Acme/Active", "single-pr-default"]';
+  const missing = containerScope('active', 'missing');
+  const defaultWithoutStorage = containerScope('legacy', containerId);
+  seedLegacy(filename, db => {
+    const insert = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
+    insert.run(id, nonCanonical, '{"enabled":true}');
+    insert.run(id, missing, '{"enabled":true}');
+    insert.run(id, defaultWithoutStorage, '{"enabled":false}');
+  });
+  const reader = openProjectStore(filename, { readOnly: true });
+  try {
+    assert.equal(isProjectGitHooksEnabled(reader, repository, containerId), false);
+    assert.equal(isProjectGitHooksEnabled(reader, 'acme/legacy', containerId), false);
+    assert.deepEqual(reader.gitHookDemand(repository).demanders, [{ repository, containerId: 'secondary' }]);
+  } finally { reader.close(); }
+  const { flowPlugins } = inspectConfig(filename);
+  const rows = new Map(flowPlugins.rows.filter(row => row.id === id).map(row => [row.scope, row]));
+  assert.equal(rows.get(containerScope('active', containerId)).unconsumedOverride, false);
+  assert.equal(rows.get(nonCanonical).unconsumedOverride, true);
+  assert.equal(rows.get(missing).unconsumedOverride, true);
+  assert.equal(rows.get(defaultWithoutStorage).unconsumedOverride, false);
+  assert.equal(flowPlugins.unconsumedOverride, 4);
+});
 
 function addLegacyAnomalies(filename) {
   const raw = new DatabaseSync(filename);
@@ -357,13 +523,16 @@ test('full fixture classifies every row and reports raw floors, dual review sour
   const { rows, ...counts } = report.flowPlugins;
   assert.deepEqual(counts, {
     total: 17, global: 2, repository: 11, container: 3, 'unknown-scope': 1,
-    known: 16, unknownId: 1, badJson: 1, orphanScope: 3, unconsumedOverride: 1,
+    known: 16, unknownId: 1, badJson: 1, orphanScope: 3, unconsumedOverride: 2,
     scopeMismatch: 1, nonCanonicalScope: 1, unclassifiedCount: 5,
   });
   assert.equal(new Set(rows.map(row => JSON.stringify([row.id, row.scope]))).size, counts.total);
   const flagged = key => rows.filter(row => row[key]).map(row => [row.id, row.scope]);
   assert.deepEqual(flagged('badJson'), [['agent-stop-guard', repoScope('paused')]]);
-  assert.deepEqual(flagged('unconsumedOverride'), [['agent-pretool-guard', containerScope('active', 'single-pr-default')]]);
+  assert.deepEqual(flagged('unconsumedOverride'), [
+    ['project-git-hooks', containerScope('active', 'gone')],
+    ['agent-pretool-guard', containerScope('active', 'single-pr-default')],
+  ]);
   assert.deepEqual(flagged('orphanScope'), [
     ['project-git-hooks', containerScope('active', 'gone')],
     ['agent-pretool-guard', repoScope('removed')], ['issue-review', repoScope('removed')],
