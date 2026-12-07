@@ -156,10 +156,10 @@ function composeFloor(role, platform, project, declared, overrides) {
   if (declared === undefined && overrides === undefined) {
     // Legacy project rules report sensitive hits separately from strict allowlist checks.
     const {allow, rawAllow} = projectAllowView(project.allow);
-    const inherited = mergeGuardFloor({role, platform, project: {allow}});
+    const projectAllow = allow ?? (platform.allow === undefined ? undefined : rawAllow);
+    const inherited = mergeGuardFloor({role, platform, project: {allow: projectAllow}});
     const {deny} = mergePathPolicyFloor({deny: [...inherited.deny, ...project.deny]});
-    if (rawAllow) return {...inherited, deny, allow: inherited.allow?.filter(path => rawAllow.includes(path)) ?? rawAllow};
-    return {...inherited, deny};
+    return {...inherited, deny, ...(rawAllow && inherited.allow === undefined && {allow: rawAllow})};
   }
   const inherited = mergeGuardFloor({role, platform, project, container: declared});
   if (overrides === undefined) return inherited;

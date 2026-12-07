@@ -389,6 +389,27 @@ test('a legacy project list rejected by ordinary binding does not create a conta
   } finally { store.close(); }
 });
 
+test('raw project allowlist diagnostics still check platform allow intersections', () => {
+  const paths = [' .github/workflows/ci.yml', 'docs/b'];
+  const projectPathAllowlist = {enabled: true, paths};
+  const child = {containerId: 'single-pr-default', businessType: 'single-pr'};
+  const resolve = platformFloor => resolveContainerConfig({...child, projectPathAllowlist, platformFloor});
+  const impact = platformFloor => validateParentChangeImpact({containers: [child], projectPathAllowlist, platformFloor});
+
+  const disjoint = {allow: ['docs/a']};
+  assert.throws(() => resolve(disjoint), violation);
+  assert.deepEqual(impact(disjoint).map(({containerId, code}) => [containerId, code]), [[child.containerId, violation.code]]);
+
+  const overlapping = {allow: ['docs/a', 'docs/b']};
+  assert.deepEqual(resolve(overlapping).guardFloor.effective, {deny: [workflowDeny], allow: ['docs/b']});
+  assert.equal(resolve(overlapping).effectivePathFloor, undefined);
+  assert.deepEqual(impact(overlapping), []);
+  assert.deepEqual(resolve(undefined).guardFloor.effective.allow, paths);
+  assert.equal(resolve(undefined).effectivePathFloor, undefined);
+  assert.deepEqual(impact(undefined), []);
+  assert.deepEqual(projectPathAllowlist.paths, [' .github/workflows/ci.yml', 'docs/b']);
+});
+
 test('a narrowed legacy floor can bind without parsing project paths outside that floor', () => {
   const repository = 'fixture/contract';
   const paths = [' .github/workflows/ci.yml', 'docs/b'];
