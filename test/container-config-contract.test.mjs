@@ -231,6 +231,32 @@ test('stored project allowlists use worktree binding normalization with or witho
   assert.deepEqual(paths, [' docs/a ', 'docs/a']);
 });
 
+test('legacy declarations accept redundant padded aliases without granting undeclared paths', () => {
+  const repository = 'fixture/contract';
+  const paths = [' docs/a ', 'docs/a'];
+  const declared = {guardFloor: {allow: paths}};
+  const projectPathAllowlist = {enabled: false, paths: []};
+  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'], ...declared},
+    pathAllowlist: projectPathAllowlist};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+  const bind = floor => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor}, {mode: 'open'});
+  const legacyFloor = singlePrPathFloor(store, project);
+  assert.deepEqual(legacyFloor.allow, paths);
+  assert.deepEqual(bind(legacyFloor).allowlist, ['docs/a']);
+
+  const businessType = 'single-pr';
+  const child = {containerId: 'single-pr-default', businessType, declared};
+  const result = resolveContainerConfig({...child, projectPathAllowlist});
+  assert.deepEqual(result.effectivePathFloor, {deny: [workflowDeny], allow: ['docs/a']});
+  assert.deepEqual(bind(result.effectivePathFloor).allowlist, ['docs/a']);
+  assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
+  assert.deepEqual(declared.guardFloor.allow, [' docs/a ', 'docs/a']);
+
+  assert.throws(() => parseContainerOverrides(businessType, {...v1, ...declared}), violation);
+  assert.throws(() => resolveContainerConfig({...child, declared: {guardFloor: {allow: [...paths, ' docs/b ']}}}), violation);
+  assert.throws(() => resolveContainerConfig({...child, projectPathAllowlist: {enabled: true, paths: ['docs/b']}}), violation);
+});
+
 test('container values distinguish explicit overrides, explicit project values and business defaults', () => {
   const projectConfig = {...v1, guards: {stop: {enabled: false}}, candidates: {dualCandidate: true},
     gitHooks: {installationRequested: false}, review: {dispatchEnabled: true}};
