@@ -662,28 +662,43 @@ test('project Git Hook demand reports aggregate demand independently of the repo
   } finally { store.close(); }
 });
 
-test('Git Hook overrides for missing or removed projects and tombstoned containers are unconsumed', async t => {
+test('Git Hook demand still reads orphaned overrides for stored containers', async t => {
   const { filename } = await tempRegistry(t);
   fullFixture(filename);
   const id = 'project-git-hooks';
-  const orphaned = [
-    containerScope('missing', 'single-pr-default'),
-    containerScope('removed', 'single-pr-default'),
-    containerScope('active', 'secondary'),
+  const storedOrphans = [
+    ['acme/removed', containerScope('removed', 'single-pr-default')],
+    ['acme/active', containerScope('active', 'secondary')],
   ];
+  const missing = containerScope('missing', 'single-pr-default');
   const legacy = containerScope('legacy', 'single-pr-default');
   seedLegacy(filename, db => {
     db.prepare("UPDATE containers SET state='tombstone' WHERE project_id=? AND container_id=?")
       .run('project:acme/active', 'secondary');
     const insert = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
-    for (const scope of [...orphaned, legacy]) insert.run(id, scope, '{"enabled":false}');
+    for (const scope of [missing, legacy]) insert.run(id, scope, '{"enabled":false}');
+    const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE name='stream_flow_plugins_INSERT'").get().sql;
+    db.exec('DROP TRIGGER stream_flow_plugins_INSERT');
+    for (const [, scope] of storedOrphans) insert.run(id, scope, '{broken');
+    db.exec(trigger);
   });
-  const { flowPlugins } = inspectConfig(filename);
+  const { flowPlugins, projects } = inspectConfig(filename);
   const byScope = new Map(flowPlugins.rows.filter(row => row.id === id).map(row => [row.scope, row]));
-  for (const scope of orphaned) {
-    assert.equal(byScope.get(scope).orphanScope, true, scope);
-    assert.equal(byScope.get(scope).unconsumedOverride, true, scope);
-  }
+  const reader = openProjectStore(filename, { readOnly: true });
+  try {
+    for (const [repository, scope] of storedOrphans) {
+      await t.test(repository, () => {
+        assert.throws(() => reader.gitHookDemand(repository), SyntaxError);
+        const demand = plugin(projects.find(row => row.repository === repository), id).gitHookDemand;
+        assert.deepEqual(demand, { enabled: null, source: 'invalid-row', scope, demandsHook: null });
+        assert.equal(byScope.get(scope).orphanScope, true);
+        assert.equal(byScope.get(scope).badJson, true);
+        assert.equal(byScope.get(scope).unconsumedOverride, false);
+      });
+    }
+  } finally { reader.close(); }
+  assert.equal(byScope.get(missing).orphanScope, true);
+  assert.equal(byScope.get(missing).unconsumedOverride, true);
   assert.equal(byScope.get(legacy).orphanScope, true);
   assert.equal(byScope.get(legacy).unconsumedOverride, false);
 });

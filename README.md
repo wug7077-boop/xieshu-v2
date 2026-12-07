@@ -232,7 +232,7 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 可解析的非对象配置仍计入形状异常，三条读路的有效值各自按现行规则计算。Git Hook 的 `gitHookDemand.demandsHook` 使用登记库的现行需求读取器。项目条目显示全仓是否有需求，容器条目显示各自是否有需求。项目的 `injection.active` 仍表示注入巡检的仓级开关状态。身份、容器或其他必读数据不可用时，需求读数为 `null`。
 
-容器覆盖只有在现行消费者能按精确键使用时才算可消费。项目缺失、已移除或容器已墓碑化时，关联的容器覆盖计入未消费。仍登记的项目即使缺少默认容器行，仍可按默认键读到对应的 Git Hook 覆盖。
+容器覆盖按现行消费者能否读取精确键判定。Git Hook 需求读取器先解析登记项目的存储容器覆盖，再核对生命周期。墓碑化容器和已移除项目保留的存储容器都可能有 `orphanScope`，其覆盖仍会被读取，解析失败时整仓需求为 `null`。仍登记的项目即使缺少默认容器行，也可按默认键读到对应的 Git Hook 覆盖。
 
 项目 Git Hook 条目的 `defaultContainerSwitch` 按 `single-pr-default` 键显示工作树绑定所读到的开关及来源，旧项目也会显示这项读数。`facade` 对应普通单工单交付、切片和未注入登记库的治理读路，`governance` 对应注入登记库后的治理读路。候选审查条目的 `reviewDispatch` 显示实际派审开关，`facade` 保留配置门面的显示值。
 

@@ -87,10 +87,12 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
     const missingProject = !project || project.state === 'removed';
     const tombstonedContainer = container?.state === 'tombstone';
     const orphanScope = Boolean(repository && (missingProject || kind === 'container' && (!container || tombstonedContainer)));
+    // Demand decodes stored container overrides before checking either lifecycle state.
+    const demandReadsOverride = project && container;
     // Single-issue delivery, slices and governance also look up the default key directly.
+    const defaultKeyIsReachable = !missingProject && containerId === defaultContainerId;
     const unconsumedOverride = kind === 'container' &&
-      (id !== GIT_HOOKS || nonCanonicalScope || missingProject || tombstonedContainer ||
-        (!container && containerId !== defaultContainerId));
+      (id !== GIT_HOOKS || nonCanonicalScope || !(demandReadsOverride || defaultKeyIsReachable));
     const scopeMismatch = Boolean(entry && kind !== 'unknown-scope' &&
       entry.scope !== (kind === 'container' ? REPOSITORY_SCOPE : kind));
     const unclassified = !entry || badJson || kind === 'unknown-scope' || scopeMismatch || nonCanonicalScope;
