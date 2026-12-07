@@ -573,6 +573,31 @@ test('slice and governance switches look up the default key even without a store
   });
 });
 
+test('unregistered slices consume the canonical default container Git Hook override', async t => {
+  const { filename } = await tempRegistry(t);
+  const repository = 'acme/unregistered';
+  const scope = containerScope('unregistered', 'single-pr-default');
+  const id = 'project-git-hooks';
+  const store = openProjectStore(filename);
+  try {
+    assert.equal(store.get(repository), null);
+    store.putFlowPlugin({ id, scope, enabled: false });
+  } finally { store.close(); }
+  const slice = () => sliceClaimBinding({ repository, workflowId: 'fixture-slices' }, { id: 'A', baseSha: 'a'.repeat(40) },
+    ['docs/a'], undefined, filename);
+  assert.equal(await slice(), undefined);
+  const row = inspectConfig(filename).flowPlugins.rows.find(row => row.id === id && row.scope === scope);
+  seedLegacy(filename, db => {
+    db.prepare('DELETE FROM flow_plugins WHERE id=? AND scope=?').run(id, scope);
+  });
+  const binding = await slice();
+  assert.equal(binding.role, 'slice');
+  assert.equal(binding.pathPolicy.mode, 'strict');
+  assert.deepEqual(binding.pathPolicy.allowlist, ['docs/a']);
+  assert.equal(row.orphanScope, true);
+  assert.equal(row.unconsumedOverride, false);
+});
+
 test('candidate review retains the dispatch default when the configuration facade is off', async t => {
   const { filename } = await tempRegistry(t);
   fullFixture(filename);
@@ -758,7 +783,7 @@ test('Git Hook demand still reads orphaned overrides for stored containers', asy
     ['acme/removed', containerScope('removed', 'single-pr-default')],
     ['acme/active', containerScope('active', 'secondary')],
   ];
-  const missing = containerScope('missing', 'single-pr-default');
+  const missing = containerScope('missing', 'task');
   const legacy = containerScope('legacy', 'single-pr-default');
   seedLegacy(filename, db => {
     db.prepare("UPDATE containers SET state='tombstone' WHERE project_id=? AND container_id=?")

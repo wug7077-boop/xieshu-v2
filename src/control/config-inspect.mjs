@@ -89,8 +89,8 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
     const orphanScope = Boolean(repository && (missingProject || kind === 'container' && (!container || tombstonedContainer)));
     // Demand decodes stored container overrides before checking either lifecycle state.
     const demandReadsOverride = project && container;
-    // Single-issue delivery, slices and governance also look up the default key directly.
-    const defaultKeyIsReachable = !missingProject && containerId === defaultContainerId;
+    // Default-key readers include standalone slices that have no project registration.
+    const defaultKeyIsReachable = containerId === defaultContainerId;
     const unconsumedOverride = kind === 'container' &&
       (id !== GIT_HOOKS || nonCanonicalScope || !(demandReadsOverride || defaultKeyIsReachable));
     const scopeMismatch = Boolean(entry && kind !== 'unknown-scope' &&
