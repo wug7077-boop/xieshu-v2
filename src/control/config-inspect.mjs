@@ -146,27 +146,33 @@ function declaredFloorContainers(profile) {
   return containers;
 }
 
-function compareFloor({ container_id: containerId, business_type: businessType, config_json: storedConfig }, project) {
+function compareFloor({ container_id: containerId, business_type: businessType, config_json: storedConfig }, project, repository) {
   const config = jsonObject(storedConfig);
   const stored = config?.guardFloor ?? null;
   let declared = null;
   const conflict = reason => ({ status: 'conflict', reason, declared, stored });
-  if (!project?.profile) return conflict('unknown-project-profile');
+  const profile = asObject(project?.profile);
+  if (!profile || !isValidRepository(profile.repository) || profile.repository.toLowerCase() !== repository) {
+    return conflict('unknown-project-profile');
+  }
   try {
     const singlePr = containerId === defaultContainerId;
+    const named = asObject(profile.containers);
     const component = singlePr
-      ? singlePrContainerConfig(project.profile)
-      : project.profile.containers?.[containerId];
+      ? singlePrContainerConfig(profile)
+      : containerId === 'single-pr' ? null : asObject(named?.[containerId]);
     declared = component?.guardFloor ?? null;
     const baseline = validateContainerFloor(project, { guardFloor: component?.guardFloor });
     if (storedConfig === undefined) return conflict('missing-stored-container');
     if (!config) return conflict('invalid-container-config');
     if (declaresGuardFloor(config) && !stored) return conflict('invalid-stored-floor');
     if (declaresGuardFloor(component) && !declaresGuardFloor(config)) return conflict('missing-stored-floor');
-    if (declaresGuardFloor(component) && businessType !== (singlePr ? 'single-pr' : containerId)) {
+    if (declaresGuardFloor(config) && !component) return conflict('unknown-floor-declaration');
+    if ((declaresGuardFloor(component) || declaresGuardFloor(config)) && businessType !== (singlePr ? 'single-pr' : containerId)) {
       return conflict('stored-container-type-mismatch');
     }
-    const actual = validateContainerFloor(project, { guardFloor: stored ?? undefined }, Boolean(singlePr && stored));
+    // Compare the stored layer on its own so profile inheritance cannot mask a missing restriction.
+    const actual = validateContainerFloor(project, { guardFloor: stored ?? undefined });
     if (baseline.deny.some(item => !actual.deny.includes(item)) ||
         baseline.allow && (!actual.allow || actual.allow.some(item => !baseline.allow.includes(item))) ||
         baseline.mandatoryNodes.some(item => !actual.mandatoryNodes.includes(item))) {
@@ -430,10 +436,13 @@ function inspectSnapshot({
     .map(({ scope, kind, repository, containerId, orphanScope }) => ({
       scope, kind, repository, containerId, orphanScope, projectState: stateOf(repository), ...inflight(repository),
     }));
-  const guardFloors = containers.map(row => ({
-    projectId: row.project_id, containerId: row.container_id, repository: repoById.get(row.project_id) ?? null,
-    ...compareFloor(row, projectByRepo.get(repoById.get(row.project_id))),
-  }));
+  const guardFloors = containers.map(row => {
+    const repository = repoById.get(row.project_id) ?? null;
+    return {
+      projectId: row.project_id, containerId: row.container_id, repository,
+      ...compareFloor(row, projectByRepo.get(repository), repository),
+    };
+  });
   for (const [repository, project] of projectByRepo) {
     const projectId = idByRepo.get(repository) ?? null;
     const registeredContainers = containersById.get(projectId) ?? [];
@@ -441,7 +450,7 @@ function inspectSnapshot({
       if (registeredContainers.some(row => row.container_id === slot.container_id)) continue;
       guardFloors.push({
         projectId, containerId: slot.container_id, repository,
-        ...compareFloor(slot, project),
+        ...compareFloor(slot, project, repository),
       });
     }
   }

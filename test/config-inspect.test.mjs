@@ -592,6 +592,53 @@ test('candidate review retains the dispatch default when the configuration facad
   assert.deepEqual(projected.reviewDispatch, { enabled: true, source: 'default', scope });
 });
 
+test('the raw container floor must retain restrictions supplied by the profile at runtime', async t => {
+  const { filename } = await tempRegistry(t);
+  const repository = 'acme/inherited-floor';
+  const containerId = 'single-pr-default';
+  const declared = { deny: ['.github/workflows/', 'private/'] };
+  const stored = {};
+  const store = openProjectStore(filename);
+  try {
+    const project = store.put({
+      state: 'active',
+      profile: { repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'], guardFloor: declared },
+    });
+    const container = store.container(project.projectId, containerId);
+    store.putContainer({ ...container, config: { ...container.config, guardFloor: stored } });
+    assert.deepEqual(singlePrPathFloor(store, store.get(repository)), declared);
+  } finally { store.close(); }
+  assert.deepEqual(inspectConfig(filename).guardFloors, [{
+    projectId: 'project:' + repository, repository, containerId, status: 'conflict', reason: 'weaker-than-declared',
+    declared, stored,
+  }]);
+});
+
+test('stored floors require an identifiable project profile and component', async t => {
+  for (const [name, profile, reason] of [
+    ['non-object profile', ['legacy'], 'unknown-project-profile'],
+    ['profile for another repository', { repository: 'acme/other' }, 'unknown-project-profile'],
+    ['undeclared container', { repository: 'acme/active', baseBranch: 'main' }, 'unknown-floor-declaration'],
+  ]) {
+    await t.test(name, async t => {
+      const { filename } = await tempRegistry(t);
+      fullFixture(filename);
+      const repository = 'acme/active';
+      const containerId = 'secondary';
+      seedLegacy(filename, db => {
+        db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify({ state: 'active', profile }), repository);
+        db.prepare('UPDATE containers SET config_json=? WHERE project_id=? AND container_id=?')
+          .run(JSON.stringify({ guardFloor: floor }), 'project:' + repository, containerId);
+      });
+      const comparison = inspectConfig(filename).guardFloors.find(row => row.repository === repository && row.containerId === containerId);
+      assert.equal(comparison.status, 'conflict');
+      assert.equal(comparison.reason, reason);
+      assert.equal(comparison.declared, null);
+      assert.deepEqual(comparison.stored, floor);
+    });
+  }
+});
+
 test('a container with the expected ID and wrong business type cannot hide its declared floor', async t => {
   const { filename } = await tempRegistry(t);
   fullFixture(filename);
@@ -610,6 +657,19 @@ test('a container with the expected ID and wrong business type cannot hide its d
   assert.equal(comparisons[0].status, 'conflict');
   assert.deepEqual(comparisons[0].declared, floor);
   assert.equal(comparisons[0].stored, null);
+
+  seedLegacy(filename, db => {
+    db.prepare('UPDATE containers SET config_json=? WHERE project_id=? AND container_id=?')
+      .run(JSON.stringify({ guardFloor: floor }), 'project:acme/active', containerId);
+  });
+  const stored = openProjectStore(filename, { readOnly: true });
+  try { assert.deepEqual(singlePrPathFloor(stored, stored.get(repository)), floor); }
+  finally { stored.close(); }
+  const retained = inspectConfig(filename).guardFloors.filter(row => row.repository === repository && row.containerId === containerId);
+  assert.deepEqual(retained, [{
+    projectId: 'project:acme/active', repository, containerId, status: 'conflict', reason: 'stored-container-type-mismatch',
+    declared: floor, stored: floor,
+  }]);
 });
 
 test('unreachable Git Hook overrides count as unconsumed even for a supported plugin ID', async t => {
