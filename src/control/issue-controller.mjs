@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { link, mkdir, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { command, sessionIdFormat } from '../agents/native-orca.mjs';
@@ -19,12 +20,30 @@ const forwardedSettings = [
 const running = new Set(['active', 'activating', 'reloading']);
 const digest = data => createHash('sha256').update(data).digest('hex');
 
+export const CONTROLLER_NON_RETRYABLE_EXIT = 78;
+const supervision = {
+  '[Unit]': ['StartLimitIntervalSec=600', 'StartLimitBurst=6'],
+  '[Service]': ['RestartSec=10s', 'RestartSteps=4', 'RestartMaxDelaySec=120s',
+    'RestartPreventExitStatus=' + CONTROLLER_NON_RETRYABLE_EXIT],
+};
+
+export class ControllerStartupError extends Error {}
+
+export function issueControllerLocation(workflowId, {registry, address, stateRoot, env = process.env}) {
+  const unit = 'xieshu-' + workflowId + '.service';
+  const filename = path.join(env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'systemd', 'user', unit);
+  const identity = digest(JSON.stringify([workflowId, registry, address, stateRoot]));
+  return {unit, filename, workflowId, owner: '# Managed by Xieshu: ' + identity};
+}
+
 export function issueControllerStarter(value = process.env.XIESHU_ISSUE_CONTROLLER_STARTER) {
   if (value === undefined) return undefined;
-  const starter = JSON.parse(value);
-  if (starter !== null && (!sessionIdFormat.test(starter?.sessionId ?? '') ||
+  let starter;
+  try { starter = JSON.parse(value); }
+  catch (error) { throw new ControllerStartupError('工单控制服务的原发起会话无效', {cause: error}); }
+  if (starter !== null && (typeof starter?.sessionId !== 'string' || !sessionIdFormat.test(starter.sessionId) ||
       typeof starter.workspaceIdentity !== 'string' || !starter.workspaceIdentity.trim())) {
-    throw new Error('工单控制服务的原发起会话无效');
+    throw new ControllerStartupError('工单控制服务的原发起会话无效');
   }
   return starter;
 }
@@ -46,6 +65,7 @@ function unitContent({owner, workflowId, issue, unit, root, profile, env}) {
   const body = [
     '[Unit]',
     'Description=协枢交付 ' + workflowId,
+    ...supervision['[Unit]'],
     '',
     '[Service]',
     'Type=exec',
@@ -54,27 +74,44 @@ function unitContent({owner, workflowId, issue, unit, root, profile, env}) {
     'ExecStart=:' + [process.execPath, path.join(root, 'bin/issue-task-controller.mjs'), String(issue), profile, unit]
       .map(unitWord).join(' '),
     'Restart=on-failure',
-    'RestartSec=10s',
+    ...supervision['[Service]'],
     '',
     '[Install]',
     'WantedBy=default.target',
     '',
   ].join('\n');
+  return signedUnit(owner, body);
+}
+
+function signedUnit(owner, body) {
   return owner + ' ' + digest(body) + '\n' + body;
 }
 
-async function ownedFile(filename, owner) {
+async function readUnitFile(filename) {
+  let file;
   try {
-    const contents = await readFile(filename, 'utf8');
-    const newline = contents.indexOf('\n');
-    if (contents.slice(0, newline) !== owner + ' ' + digest(contents.slice(newline + 1))) {
-      throw new Error('工单控制服务已有不同的登记配置：' + path.basename(filename));
-    }
-    return contents;
+    file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!(await file.stat()).isFile()) throw new Error('工单控制服务配置不是普通文件：' + path.basename(filename));
+    return await file.readFile('utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     return null;
+  } finally {
+    await file?.close();
   }
+}
+
+function hasUnitOwner(contents, owner) {
+  const newline = contents.indexOf('\n');
+  return newline !== -1 && contents.slice(0, newline) === owner + ' ' + digest(contents.slice(newline + 1));
+}
+
+export async function ownedFile(filename, owner) {
+  const contents = await readUnitFile(filename);
+  if (contents !== null && !hasUnitOwner(contents, owner)) {
+    throw new Error('工单控制服务已有不同的登记配置：' + path.basename(filename));
+  }
+  return contents;
 }
 
 function readUnitSetting(contents, key) {
@@ -93,8 +130,125 @@ function withUnitSetting(contents, owner, key, value) {
     if (current >= 0) lines[current] = setting;
     else lines.splice(lines.indexOf('[Service]') + 1, 0, setting);
   }
-  const body = lines.join('\n');
-  return owner + ' ' + digest(body) + '\n' + body;
+  return signedUnit(owner, lines.join('\n'));
+}
+
+export function withUnitSupervision(contents, owner) {
+  const lines = contents.slice(contents.indexOf('\n') + 1).split('\n');
+  for (const [section, settings] of Object.entries(supervision)) {
+    const start = lines.indexOf(section) + 1;
+    if (!start) throw new Error('工单控制服务缺少 ' + section + ' 配置');
+    let end = lines.findIndex((line, index) => index >= start && line.startsWith('['));
+    if (end < 0) end = lines.length;
+    while (end > start && lines[end - 1] === '') end--;
+    for (const setting of settings) {
+      const key = setting.slice(0, setting.indexOf('=') + 1);
+      const index = lines.findIndex((line, i) => i >= start && i < end && line.startsWith(key));
+      if (index >= 0) lines[index] = setting;
+      else lines.splice(end++, 0, setting);
+    }
+  }
+  return signedUnit(owner, lines.join('\n'));
+}
+
+async function updateOwnedUnit(filename, owner, update) {
+  // The launcher and the exiting service can both upgrade legacy supervision.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const existing = await ownedFile(filename, owner);
+    if (existing === null) throw new Error('工单控制服务配置已移除：' + path.basename(filename));
+    const updated = update(existing);
+    if (updated === existing) return false;
+    const staging = filename + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(staging, updated, {flag: 'wx', mode: 0o600, flush: true});
+      if (await ownedFile(filename, owner) !== existing) continue;
+      await rename(staging, filename);
+      return true;
+    } finally {
+      await rm(staging, {force: true});
+    }
+  }
+  throw new Error('工单控制服务配置持续变化：' + path.basename(filename));
+}
+
+async function showUnit(ctl, unit, properties) {
+  const stdout = await ctl(['show', '--property=' + properties, '--', unit]);
+  return Object.fromEntries(stdout.trim().split('\n').filter(line => line.includes('=')).map(line => {
+    const separator = line.indexOf('=');
+    return [line.slice(0, separator), line.slice(separator + 1)];
+  }));
+}
+
+function unitFragment(filename, unit) {
+  if (!filename || !path.isAbsolute(filename) || path.basename(filename) !== unit) {
+    throw new Error('无法确认工单控制服务的实际配置路径：' + unit);
+  }
+  return filename;
+}
+
+async function upgradeLoadedUnit({unit, owner, workflowId}, ctl, {useInstalledOwner = false} = {}) {
+  const observed = await showUnit(ctl, unit, 'FragmentPath,NeedDaemonReload');
+  const filename = unitFragment(observed.FragmentPath, unit);
+  if (useInstalledOwner) {
+    const contents = await readUnitFile(filename);
+    // An invalid effective environment can itself be the startup fault. Check
+    // the owner against the original settings in the installed unit in that case.
+    if (contents && !hasUnitOwner(contents, owner)) {
+      owner = issueControllerLocation(workflowId, {
+        registry: readUnitSetting(contents, 'XIESHU_PROJECT_STATE'),
+        address: readUnitSetting(contents, 'TEMPORAL_ADDRESS'),
+        stateRoot: readUnitSetting(contents, 'XIESHU_STATE_DIR'),
+      }).owner;
+    }
+  }
+  const changed = await updateOwnedUnit(filename, owner, contents => withUnitSupervision(contents, owner));
+  return changed || observed.NeedDaemonReload === 'yes';
+}
+
+export async function upgradeRetryingIssueController(location, ctl) {
+  if (await upgradeLoadedUnit(location, ctl)) await ctl(['daemon-reload']);
+}
+
+export async function stopFailedIssueController(location, ctl) {
+  const {unit} = location;
+  try { await upgradeLoadedUnit(location, ctl, {useInstalledOwner: true}); }
+  catch (error) { console.warn('工单控制服务无法写入退出码止停配置：' + error.message); }
+  try { await ctl(['disable', '--no-reload', '--', unit]); }
+  catch (error) { console.warn('工单控制服务无法取消自动启用：' + error.message); }
+  try {
+    await ctl(['daemon-reload']);
+    const {RestartPreventExitStatus: status} = await showUnit(ctl, unit, 'RestartPreventExitStatus');
+    if (status?.split(/\s+/).includes(String(CONTROLLER_NON_RETRYABLE_EXIT))) return;
+    console.warn('systemd 未加载退出码止停配置：' + unit);
+  } catch (error) { console.warn('工单控制服务无法确认退出码止停配置：' + error.message); }
+  // The current process must still report the diagnosis if systemd signals it.
+  process.once('SIGTERM', () => {});
+  try { await ctl(['stop', '--no-block', '--', unit]); }
+  catch (error) { console.warn('工单控制服务无法请求止停：' + error.message); }
+}
+
+export async function cleanupIssueController({unit, owner}, ctl) {
+  try {
+    const filename = unitFragment((await showUnit(ctl, unit, 'FragmentPath')).FragmentPath, unit);
+    const existing = await ownedFile(filename, owner);
+    if (existing === null) throw new Error('工单控制服务配置已移除：' + unit);
+    await ctl(['disable', '--no-reload', '--', unit]);
+    if (await ownedFile(filename, owner) !== existing) throw new Error('工单控制服务配置已变化：' + unit);
+    // Check the directory entry actually removed, in case a replacement raced
+    // with the last read. Restore a different file without overwriting a newer one.
+    const removed = filename + '.' + randomUUID() + '.tmp';
+    await rename(filename, removed);
+    try {
+      if (await ownedFile(removed, owner) !== existing) throw new Error('工单控制服务配置已变化：' + unit);
+    } catch (error) {
+      try { await link(removed, filename); }
+      catch (cause) { throw new Error('工单控制服务配置保留在 ' + removed, {cause}); }
+      await rm(removed);
+      throw error;
+    }
+    await rm(removed);
+    await ctl(['daemon-reload']);
+  } catch (error) { console.warn('工单控制服务完工清理跳过或未完成：' + error.message); }
 }
 
 async function installOnce(filename, owner, contents) {
@@ -126,32 +280,37 @@ export async function startIssueController({repository, issue, root, profile, re
   }
   const stateRoot = originalRoot ?? requestedRoot ?? path.resolve(path.dirname(registry), '../tasks');
   const workflowId = issueTaskId(repository, issue);
-  const unit = 'xieshu-' + workflowId + '.service';
-  const filename = path.join(env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'systemd', 'user', unit);
-  const identity = digest(JSON.stringify([workflowId, registry, address, stateRoot]));
-  const owner = '# Managed by Xieshu: ' + identity;
+  const {unit, filename, owner} = issueControllerLocation(workflowId, {registry, address, stateRoot, env});
   const ctl = args => run('systemctl', ['--user', ...args], root, {environment: env, timeout: 30_000});
   const receipt = controller => ({repository, issue, workflowId, unit, controller, stateRoot, temporalAddress: address,
     approvalFile: reservation?.intakeRequest?.acceptance || reservation?.intakeRequest?.coordinationOnly
       ? null : taskApprovalFile(stateRoot, workflowId)});
 
-  async function observe() {
-    let stdout;
-    try { stdout = await ctl(['show', '--property=LoadState,ActiveState,SubState,FragmentPath', '--', unit]); }
+  async function observe({target = filename, reloaded = false, afterStart = false} = {}) {
+    let values;
+    try { values = await showUnit(ctl, unit, 'LoadState,ActiveState,SubState,FragmentPath'); }
     catch (error) { throw new Error('无法访问 systemd 用户服务管理器，请核对本机控制端', {cause: error}); }
-    const values = new Map(stdout.trim().split('\n').map(line => {
-      const separator = line.indexOf('=');
-      return [line.slice(0, separator), line.slice(separator + 1)];
-    }));
-    if (values.get('LoadState') === 'not-found') return {state: null};
-    if (values.get('LoadState') !== 'loaded' || values.get('FragmentPath') !== filename || !await ownedFile(filename, owner)) {
-      throw new Error('工单控制服务的来源或登记配置无法确认：' + unit);
+    const {LoadState: load, ActiveState: state, SubState: subState, FragmentPath: fragment} = values;
+    if (load === 'not-found') return {state: null, target};
+    if (load === 'loaded' && fragment) {
+      const loaded = unitFragment(fragment, unit);
+      const contents = await ownedFile(loaded, owner);
+      if (contents !== null) return {state, subState, target: loaded, contents};
+      if (!reloaded && loaded === target && (state === 'inactive' || afterStart)) {
+        await ctl(['daemon-reload']);
+        return observe({target, afterStart, reloaded: true});
+      }
     }
-    return {state: values.get('ActiveState'), subState: values.get('SubState')};
+    if (afterStart && load === 'loaded' && (!fragment || fragment === target) && !await ownedFile(target, owner)) {
+      // systemd can still hold the running process while its unit removes its own fragment.
+      if (state === 'inactive' || running.has(state)) return {state, target};
+    }
+    throw new Error('工单控制服务的来源或登记配置无法确认：' + unit);
   }
 
-  let {state} = await observe();
-  const existing = await ownedFile(filename, owner);
+  const observed = await observe();
+  let {state, target} = observed;
+  const existing = observed.contents ?? await ownedFile(target, owner);
   const credentialEnv = {...env,
     XIESHU_COMMUNICATION_HOME: env.XIESHU_COMMUNICATION_HOME ?? readUnitSetting(existing, 'XIESHU_COMMUNICATION_HOME')};
   const credentialApi = (existing ? readUnitSetting(existing, 'XIESHU_COMMUNICATION_API') : env.XIESHU_COMMUNICATION_API)
@@ -162,32 +321,37 @@ export async function startIssueController({repository, issue, root, profile, re
       api: normalizeCommunicationApi(credentialApi), env: credentialEnv});
   } finally { store.close(); }
   if (existing) {
-    let updated = existing;
-    if (readUnitSetting(existing, 'XIESHU_DELIVERY_ENGINE') === 'v1') {
-      updated = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', undefined);
-    }
-    if (env.XIESHU_COMMUNICATION_HOME !== undefined) {
-      updated = withUnitSetting(updated, owner, 'XIESHU_COMMUNICATION_HOME', env.XIESHU_COMMUNICATION_HOME);
-    }
-    if (updated !== existing) {
-      const staging = filename + '.' + randomUUID() + '.tmp';
-      try {
-        await writeFile(staging, updated, {flag: 'wx', mode: 0o600, flush: true});
-        // Stop before publishing the new config so a retry never mistakes the old process for an upgraded one.
-        if (running.has(state)) {
-          await ctl(['stop', '--', unit]);
-          state = 'inactive';
-        }
-        await rename(staging, filename);
-      } finally {
-        await rm(staging, {force: true});
+    const amend = contents => {
+      let updated = contents;
+      if (readUnitSetting(contents, 'XIESHU_DELIVERY_ENGINE') === 'v1') {
+        updated = withUnitSetting(updated, owner, 'XIESHU_DELIVERY_ENGINE', undefined);
       }
+      if (env.XIESHU_COMMUNICATION_HOME !== undefined &&
+          env.XIESHU_COMMUNICATION_HOME !== readUnitSetting(contents, 'XIESHU_COMMUNICATION_HOME')) {
+        updated = withUnitSetting(updated, owner, 'XIESHU_COMMUNICATION_HOME', env.XIESHU_COMMUNICATION_HOME);
+      }
+      return updated !== contents || !running.has(state) || observed.subState === 'auto-restart'
+        ? withUnitSupervision(updated, owner) : updated;
+    };
+    if (amend(existing) !== existing) {
+      if (running.has(state)) {
+        // Re-read after stop: the service can finish its own supervision upgrade
+        // just before stopping. Apply any remaining changes to that version.
+        await ctl(['stop', '--', unit]);
+        state = 'inactive';
+        if (await ownedFile(target, owner) === null) {
+          await ctl(['daemon-reload']);
+          return receipt((await observe({target, afterStart: true})).state ?? 'inactive');
+        }
+      }
+      await updateOwnedUnit(target, owner, amend);
     }
     // This also finishes an upgrade interrupted between the atomic rename and the service-manager reload.
     if (!running.has(state)) await ctl(['daemon-reload']);
   }
   if (running.has(state)) return receipt(state);
   if (!existing) {
+    target = filename;
     const starter = env.XIESHU_MANUAL_CONTINUATION === '1' ? null : await locateStarter(repository);
     const callerSession = env.ORCA_AGENT_SESSION_ID;
     const settings = {
@@ -199,14 +363,15 @@ export async function startIssueController({repository, issue, root, profile, re
     };
     await installOnce(filename, owner, unitContent({owner, workflowId, issue, unit, root, profile, env: settings}));
   }
+  if (state === 'failed') await ctl(['reset-failed', '--', unit]);
   try {
-    await ctl(['enable', '--now', '--', filename]);
+    await ctl(['enable', '--now', '--', target]);
   } catch (error) {
-    const {state} = await observe();
+    const {state} = await observe({target});
     if (running.has(state)) return receipt(state);
     throw new Error('工单控制服务启动回执待核对，请查看用户日志：' + unit, {cause: error});
   }
-  const {state: started} = await observe();
-  if (running.has(started) || started === 'inactive') return receipt(started);
+  const {state: started} = await observe({target, afterStart: true});
+  if (running.has(started) || started === 'inactive' || started === null) return receipt(started ?? 'inactive');
   throw new Error('工单控制服务未就绪，请查看用户日志：' + unit);
 }

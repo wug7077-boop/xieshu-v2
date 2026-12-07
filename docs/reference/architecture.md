@@ -108,7 +108,13 @@ Linux 的受管单工单入口 `xieshu task` 读取项目清单和可核对的 O
 
 Temporal 默认地址保存在本机项目登记中，供首次开工读取。环境变量可为新工单指定单次地址，既有登记继续使用它固定的地址。启动回执和 `xieshu approval-path` 使用同一批准文件路径规则，后者只按工单原登记的状态目录回读。
 
-用户服务随用户管理器启动，进程异常退出后由 systemd 重启。每次启动沿工单的原登记接回同一组 Run，并复用已有操作键。登记正常返回终态后取消单元的自动启用。通过 `systemctl --user status <单元名>` 和 `journalctl --user -u <单元名>` 回读宿主进程，通过真实交付记录核对 Workflow 与候选进展。自动启动取证以用户管理器已启动且 Temporal 可达为前提。[调研与来源](../explanation/research/issue-controller-supervision.md)
+用户服务随用户管理器启动。systemd 255 对瞬态失败按 10 秒起步、4 步增加至 120 秒退避，每 600 秒最多允许启动 6 次。手动重入失败单元先执行 `reset-failed`。旧受管单元在未运行或等待自动重启时，按管理器报告的 `FragmentPath` 和原签名补齐监督配置。重入保留既有 `Environment=` 和 `ExecStart=`，自动剔除退场的 `XIESHU_DELIVERY_ENGINE=v1`，并在显式指定不同的 `XIESHU_COMMUNICATION_HOME` 时更新目录。运行态单元需要修改启动配置时，先停进程，再原子替换、重新加载和启用。签名与配置均匹配的运行态单元只查询状态。
+
+每次启动沿工单的原登记接回同一个 Run，并复用已有操作键。本地已记 `runId` 但 Temporal 查无原 Run 时停止登记。不可恢复的启动配置或绑定错误沿实际用户单元补齐止停配置、取消自动启用并以 `78` 退出，保留失败单元供核对。连接或历史读取的瞬态失败仍以 `1` 退出。
+
+重入已终结的 Run 时，控制进程同步终态观察及适用的只读工作区释放，不启动 Worker。`deliveryCoreV2`、已完成的非交付 Run 和受控服务重入均退出 `0`。前台 CLI 重入异常终态的只读验收或父单协调 Run 时，观察同步后仍退出 `1`。
+
+正常结束时，进程按 cgroup 的实际单元和管理器报告的 `FragmentPath` 核验普通文件及签名，随后取消自动启用、校验删除并重新加载用户管理器。人工编辑过的文件保留并告警。失败单元可用 `systemctl --user status <单元名>` 查看，完工删 unit 后仍可通过 `journalctl --user -u <单元名>` 回读日志，并从真实交付记录核对 Workflow 与候选。凭据文件保留在原目录，完工后重新启用使用调用方当前环境。自动启动取证以用户管理器已启动且 Temporal 可达为前提。[调研与来源](../explanation/research/issue-controller-supervision.md)
 
 ### 独立外部 IM 连接器
 
