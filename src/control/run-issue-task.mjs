@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
+import { Client, Connection, isGrpcServiceError, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { activityInfo, heartbeat } from '@temporalio/activity';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { parseProject, projectDigest } from '../domain/project.mjs';
@@ -40,6 +40,7 @@ function issueWorkflowType(request) {
 }
 
 const retiredWorkflowTypes = new Set(['issueTaskIntake', 'autoSinglePr', 'singlePrWorkflow']);
+const GRPC_NOT_FOUND = 5;
 
 // Admission also calls external services. Only its binding refusals are permanent.
 const intakeBindingRefusals = new Set([
@@ -241,8 +242,8 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   let history;
   try { history = await handle.fetchHistory(); }
   catch (error) {
-    if (error instanceof WorkflowNotFoundError) {
-      // A recorded Run can disappear after describe has returned its ID.
+    // The SDK can return the raw gRPC status from history reads.
+    if (error instanceof WorkflowNotFoundError || (isGrpcServiceError(error) && error.code === GRPC_NOT_FOUND)) {
       checkReservedRun(await readReservation(), id, runId, error);
     }
     throw error;

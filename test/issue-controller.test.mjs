@@ -230,6 +230,9 @@ WorkflowClient.prototype.getHandle = function(workflowId, runId) {
     async fetchHistory() {
       record('history');
       if (input.historyMissing) throw new WorkflowNotFoundError('fixture Run expired after describe', workflowId, runId);
+      if (input.historyGrpcStatus) throw Object.assign(new Error('Temporal history gRPC fixture error'), {
+        code: input.historyGrpcStatus, details: 'fixture status', metadata: {},
+      });
       if (input.historyUnavailable) throw new Error('Temporal history fixture unavailable');
       return {events: [{workflowExecutionStartedEventAttributes: {
         workflowType: {name: input.workflowType}, taskQueue: {name: 'xieshu-v2-' + workflowId},
@@ -554,6 +557,7 @@ test('transient errors keep exit 1 and backfill supervision without disabling th
     [{stateMkdirError: 'ENOSPC'}, /state directory fixture error/],
     [{offline: true}, /Temporal fixture unavailable/],
     [{historyUnavailable: true}, /Temporal history fixture unavailable/],
+    [{historyGrpcStatus: 14}, /Temporal history gRPC fixture error/],
     [{status: 'RUNNING', workerFailure: '4330 fixture temporarily unavailable'}, /4330 fixture temporarily unavailable/],
   ]) {
     writeFileSync(f.unit, retainOnlyLegacySupervision(original));
@@ -601,11 +605,13 @@ test('a managed service requires a complete frozen path policy before starting V
 test('a recorded Run that expires after describe stops the controller without a second start', linux, t => {
   const f = controllerFixture(t);
   const original = readFileSync(f.unit, 'utf8');
-  writeFileSync(f.unit, retainOnlyLegacySupervision(original));
-  const result = f.worker({historyMissing: true});
-  assertStopped(result, f.unitName, /查无原 Run.*original-run/);
-  assert.match(result.trace, /^describe [^\n]+\nhistory$/m);
-  assert.equal(readFileSync(f.unit, 'utf8'), original);
+  for (const missing of [{historyMissing: true}, {historyGrpcStatus: 5}]) {
+    writeFileSync(f.unit, retainOnlyLegacySupervision(original));
+    const result = f.worker(missing);
+    assertStopped(result, f.unitName, /查无原 Run.*original-run/);
+    assert.match(result.trace, /^describe [^\n]+\nhistory$/m);
+    assert.equal(readFileSync(f.unit, 'utf8'), original);
+  }
 
   const store = openProjectStore(f.projectState);
   try {
