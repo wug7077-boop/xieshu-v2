@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
-import { singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
+import { containerPluginScope, openProjectStore, singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
 import { sliceClaimBinding } from '../src/control/run-slices.mjs';
 import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import {
@@ -348,6 +351,42 @@ test('legacy floor layers compare raw membership before checking the final bound
     assert.deepEqual(conflicts.map(({containerId, code}) => [containerId, code]), [[child.containerId, violation.code]]);
     assert.deepEqual(declared.guardFloor.allow, [' docs/a ', 'docs/a']);
   });
+});
+
+test('a legacy project list rejected by ordinary binding does not create a container floor', async t => {
+  const repository = 'fixture/contract';
+  const containerId = 'single-pr-default';
+  const paths = [' .github/workflows/ci.yml', 'docs/b'];
+  const projectPathAllowlist = {enabled: true, paths};
+  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths},
+    pathAllowlist: projectPathAllowlist};
+  const root = await mkdtemp(join(tmpdir(), 'xieshu-no-container-floor-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const filename = join(root, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  try {
+    store.put(project);
+    const legacyFloor = singlePrPathFloor(store, store.get(repository));
+    assert.equal(legacyFloor, undefined);
+    assert.throws(() => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor: legacyFloor},
+      {mode: 'strict', paths}), /路径白名单含无效路径/);
+    assert.equal(bindWorktreeScope(repository, 'governance', undefined, legacyFloor).mode, 'open');
+
+    const slice = floor => sliceClaimBinding({repository, workflowId: 'task'}, {id: 'A'}, ['docs/b'], floor, filename);
+    const hook = {id: 'project-git-hooks', scope: containerPluginScope(repository, containerId)};
+    store.putFlowPlugin({...hook, enabled: true});
+    const legacyBinding = await slice(legacyFloor);
+    assert.deepEqual(legacyBinding.pathPolicy.allowlist, ['docs/b']);
+
+    const child = {containerId, businessType: 'single-pr'};
+    const result = resolveContainerConfig({...child, projectPathAllowlist});
+    assert.equal(result.effectivePathFloor, undefined);
+    assert.deepEqual(result.guardFloor.effective, {deny: [workflowDeny], allow: paths});
+    assert.deepEqual(await slice(result.effectivePathFloor), legacyBinding);
+    store.putFlowPlugin({...hook, enabled: false});
+    assert.equal(await slice(result.effectivePathFloor), undefined);
+    assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
+  } finally { store.close(); }
 });
 
 test('a narrowed legacy floor can bind without parsing project paths outside that floor', () => {

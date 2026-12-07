@@ -1,7 +1,7 @@
 import { acceptanceDefinition } from '../../business/acceptance/definition.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
-import { parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
+import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
 import {
   applyConfigPatch, booleanConfigField, configArray, configError, configObject, configValue, configValues,
   parseConfigDocument, resolveProjectConfig,
@@ -138,12 +138,27 @@ function projectPathConstraints(policy, allowlist) {
   return {deny, allow};
 }
 
+function projectAllowView(paths) {
+  if (paths === undefined) return {};
+  if (!paths.length) throw guardFloorViolation('严格白名单须非空');
+  try {
+    const allow = parsePathAllowlist(paths);
+    if (allow.length) return {allow};
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    if (!paths.every(isValidPath)) throw guardFloorViolation(error.message);
+  }
+  // A legacy registry can hold valid raw paths that the ordinary binding cannot normalize.
+  return {rawAllow: [...new Set(paths)].sort()};
+}
+
 function composeFloor(role, platform, project, declared, overrides) {
   if (declared === undefined && overrides === undefined) {
     // Legacy project rules report sensitive hits separately from strict allowlist checks.
-    const allow = project.allow === undefined ? undefined : bindingAllowPaths(project.allow);
+    const {allow, rawAllow} = projectAllowView(project.allow);
     const inherited = mergeGuardFloor({role, platform, project: {allow}});
     const {deny} = mergePathPolicyFloor({deny: [...inherited.deny, ...project.deny]});
+    if (rawAllow) return {...inherited, deny, allow: inherited.allow?.filter(path => rawAllow.includes(path)) ?? rawAllow};
     return {...inherited, deny};
   }
   const inherited = mergeGuardFloor({role, platform, project, container: declared});
