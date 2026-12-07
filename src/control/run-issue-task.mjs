@@ -19,6 +19,7 @@ import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { nativeLaunchRefused } from '../agents/workspace-writer.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
+import { readIssueForIntake } from './issue-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, assertIssueDeliveryAvailable, retiredDeliveryRun, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
 import { isFlowPluginEnabled } from './flow-plugins.mjs';
@@ -99,6 +100,11 @@ function checkDeliveryEngine(version) {
 function checkSupportedReservation(reservation) {
   try { assertIssueDeliveryAvailable(reservation); }
   catch (error) { throw startupError(error); }
+  const request = reservation?.intakeRequest;
+  if (reservation?.type === 'issueTaskIntake' && reservation.engineVersion === DEFAULT_DELIVERY_ENGINE &&
+      (!request || typeof request !== 'object' || Array.isArray(request))) {
+    throw new ControllerStartupError('受管 V2 工单预留缺少有效的冻结启动输入');
+  }
 }
 
 function checkReservationKey(reservation, repository, id) {
@@ -200,7 +206,8 @@ export async function registerIssueTask(client, binding, project, options = {}) 
     await adoptRecordedRun(prior);
   }
   if (!registration) {
-    if (issueWorkflowType(binding) === 'deliveryCoreV2') {
+    const v2Intake = issueWorkflowType(binding) === 'deliveryCoreV2';
+    if (v2Intake) {
       // The old direct binding could have reached Temporal without a local reservation.
       const original = await describeIfPresent(client, binding.workflowId);
       if (original && retiredWorkflowTypes.has(original.type)) {
@@ -210,7 +217,13 @@ export async function registerIssueTask(client, binding, project, options = {}) 
         throw new ControllerStartupError(`工单已有运行中的 Workflow ${binding.workflowId} / ${original.runId}，请沿原 Run 核对`);
       }
     }
+    const {readIssue = readIssueForIntake} = options;
     const reserved = await checkIntakeBinding(() => reserveIssueIntake(project, binding, {...options, filename,
+      ...(v2Intake && {async readIssue(...args) {
+        // Admission can find a concurrent reservation after selectBinding.
+        checkSupportedReservation(await readReservation());
+        return readIssue(...args);
+      }}),
       async selectBinding({prior}) {
         checkSupportedReservation(prior);
         checkReservationKey(prior, project.repository, id);

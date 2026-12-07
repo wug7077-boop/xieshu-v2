@@ -634,6 +634,57 @@ test('a managed service refuses a mismatched reservation before starting Tempora
   } finally { registry.close(); }
 });
 
+test('a managed V2 reservation with a lost startup snapshot stops without rereading the Issue', linux, t => {
+  const f = controllerFixture(t);
+  const reads = path.join(f.root, 'issue-reads');
+  const observed = {number: 42, state: 'open', html_url: 'https://github.com/' + repository + '/issues/42',
+    title: 'Current Issue', body: '## 目标\n恢复启动\n## 范围\n工单控制服务\n## 验收条件\nAC1: 重入成功'};
+  writeFileSync(path.join(f.root, 'bin', 'gh'), `#!${process.execPath}\n` +
+    `require('node:fs').appendFileSync(${JSON.stringify(reads)}, 'read\\n');\n` +
+    `console.log(${JSON.stringify(JSON.stringify(observed))});\n`, {mode: 0o700});
+  const policy = bindWorktreeScope(repository, workflowId, ['README.md']);
+  const store = openProjectStore(f.projectState);
+  try {
+    for (const intakeRequest of [undefined, null]) {
+      const damaged = {...f.reservation, managed: {pathPolicy: policy}, runId: undefined, intakeRequest};
+      store.putOperation(repository, damaged);
+      const result = f.worker({missing: true});
+      assertStopped(result, f.unitName, /受管 V2 工单预留缺少有效的冻结启动输入/);
+      assert.equal(result.trace, '');
+      assert.throws(() => readFileSync(reads), {code: 'ENOENT'});
+      const retained = store.operation(repository, damaged.id);
+      assert.equal(retained.intakeRequest, intakeRequest);
+      assert.equal(retained.runId, undefined);
+      assert.deepEqual(retained.managed, damaged.managed);
+    }
+  } finally { store.close(); }
+});
+
+test('V2 admission refuses to recover a reservation that loses its snapshot during project checks', async t => {
+  const f = fixture(t);
+  const store = openProjectStore(f.projectState);
+  const id = workflowId + '-intake';
+  const binding = {workflowId, issue: 42, repository, baseBranch: 'main', profileDigest: projectDigest(validProfile),
+    controllerHost: hostname(), stateRoot: path.join(f.root, 'state')};
+  const damaged = {id, workflowId: id, type: 'issueTaskIntake', engineVersion: 'v2', address,
+    profileDigest: binding.profileDigest, state: 'reserved', managed: {pathPolicy: bindWorktreeScope(repository, workflowId, ['README.md'])}};
+  const client = {workflow: {
+    getHandle: workflow => ({describe: async () => { throw new WorkflowNotFoundError('fixture Run missing', workflow); }}),
+    start: () => assert.fail('a damaged V2 reservation must never reach Temporal start'),
+  }};
+  let reads = 0;
+  try {
+    store.put({profile: validProfile, state: 'active'});
+    await assert.rejects(registerIssueTask(client, binding, validProfile, {
+      filename: f.projectState, address,
+      readIssue: async () => { reads++; return {observed: {title: 'Current Issue'}}; },
+      health: async () => { store.putOperation(repository, damaged); return {checks: []}; },
+    }), /受管 V2 工单预留缺少有效的冻结启动输入/);
+    assert.equal(reads, 1);
+    assert.equal(store.operation(repository, id).intakeRequest, undefined);
+  } finally { store.close(); }
+});
+
 test('a managed service requires a complete frozen path policy before starting V2', linux, t => {
   const f = controllerFixture(t);
   const noModePolicy = bindPathPolicy(repository, workflowId, {rules: [], exceptions: []});
