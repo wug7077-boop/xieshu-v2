@@ -14,7 +14,7 @@ import { issueControllerLocation, issueControllerStarter, startIssueController,
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { registerIssueTask } from '../src/control/run-issue-task.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
+import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
@@ -220,7 +220,7 @@ Connection.connect = async options => {
   }
   return {close: async () => {}};
 };
-WorkflowClient.prototype.getHandle = function(workflowId) {
+WorkflowClient.prototype.getHandle = function(workflowId, runId) {
   return {workflowId,
     async describe() {
       record('describe ' + workflowId);
@@ -229,6 +229,7 @@ WorkflowClient.prototype.getHandle = function(workflowId) {
     },
     async fetchHistory() {
       record('history');
+      if (input.historyMissing) throw new WorkflowNotFoundError('fixture Run expired after describe', workflowId, runId);
       if (input.historyUnavailable) throw new Error('Temporal history fixture unavailable');
       return {events: [{workflowExecutionStartedEventAttributes: {
         workflowType: {name: input.workflowType}, taskQueue: {name: 'xieshu-v2-' + workflowId},
@@ -577,6 +578,45 @@ test('a managed service refuses a mismatched reservation before starting Tempora
       assertStopped(f.worker({missing: true}), f.unitName, diagnostic);
     }
   } finally { registry.close(); }
+});
+
+test('a managed service requires a complete frozen path policy before starting V2', linux, t => {
+  const f = controllerFixture(t);
+  const noModePolicy = bindPathPolicy(repository, workflowId, {rules: [], exceptions: []});
+  const store = openProjectStore(f.projectState);
+  try {
+    for (const [managed, intakeRequest] of [
+      [{}, f.request],
+      [{pathPolicy: noModePolicy}, {...f.request, pathPolicyDigest: noModePolicy.digest}],
+    ]) {
+      store.putOperation(repository, {...f.reservation, managed, intakeRequest, runId: undefined});
+      assertStopped(f.worker({missing: true}), f.unitName, /受管 V2 工单缺少冻结的路径门禁/);
+      const retained = store.operation(repository, f.reservation.id);
+      assert.equal(retained.runId, undefined);
+      assert.deepEqual(retained.intakeRequest, intakeRequest);
+    }
+  } finally { store.close(); }
+});
+
+test('a recorded Run that expires after describe stops the controller without a second start', linux, t => {
+  const f = controllerFixture(t);
+  const original = readFileSync(f.unit, 'utf8');
+  writeFileSync(f.unit, retainOnlyLegacySupervision(original));
+  const result = f.worker({historyMissing: true});
+  assertStopped(result, f.unitName, /查无原 Run.*original-run/);
+  assert.match(result.trace, /^describe [^\n]+\nhistory$/m);
+  assert.equal(readFileSync(f.unit, 'utf8'), original);
+
+  const store = openProjectStore(f.projectState);
+  try {
+    assert.equal(store.operation(repository, f.reservation.id).runId, 'original-run');
+    store.putOperation(repository, {...f.reservation, runId: undefined});
+  } finally { store.close(); }
+  const unrecorded = f.worker({historyMissing: true});
+  assert.equal(unrecorded.status, 1, unrecorded.stderr);
+  assert.match(unrecorded.stderr, /fixture Run expired after describe/);
+  assert.ok(!unrecorded.calls.some(args => args.includes('disable')));
+  assert.doesNotMatch(unrecorded.trace, /^(start|worker)$/m);
 });
 
 test('a managed service refuses effective registry, Temporal and state overrides before connecting', linux, t => {

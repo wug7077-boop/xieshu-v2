@@ -114,10 +114,13 @@ function checkReservationProfileDigest(reservation, request) {
   }
 }
 
-function checkReservedRun(reservation, id, runId) {
-  if (!reservation?.runId || reservation.runId === runId) return;
-  if (!runId) throw new ControllerStartupError(`Temporal 查无原 Run：${id} / ${reservation.runId}，请沿原登记核对`);
-  throw new ControllerStartupError(`工单 Run 与原登记不符：${id} / ${reservation.runId}`);
+function checkReservedRun(reservation, id, runId, missingHistory) {
+  const recorded = reservation?.runId;
+  if (!recorded) return;
+  if (runId && runId !== recorded) throw new ControllerStartupError(`工单 Run 与原登记不符：${id} / ${recorded}`);
+  if (!runId || missingHistory) {
+    throw new ControllerStartupError(`Temporal 查无原 Run：${id} / ${recorded}，请沿原登记核对`, {cause: missingHistory});
+  }
 }
 
 function readIssueReservation(filename, repository, id) {
@@ -127,9 +130,12 @@ function readIssueReservation(filename, repository, id) {
   finally { store.close(); }
 }
 
-function checkRequestPathPolicy(request, managed) {
+function checkRequestPathPolicy(request, managed, {required = false} = {}) {
   const policy = managed?.pathPolicy;
   const {repository, workflowId, pathPolicyDigest, pathMode} = request;
+  if (required && (!policy || pathPolicyDigest === undefined || pathMode === undefined)) {
+    throw new ControllerStartupError('受管 V2 工单缺少冻结的路径门禁');
+  }
   if (policy === undefined && pathPolicyDigest === undefined && pathMode === undefined) return;
   const mismatch = '工单路径门禁与原登记版本不符';
   try {
@@ -232,7 +238,15 @@ export async function registerIssueTask(client, binding, project, options = {}) 
   }
   // Verify the original owner before any Worker polls its queue.
   const {handle, runId} = registration;
-  const history = await handle.fetchHistory();
+  let history;
+  try { history = await handle.fetchHistory(); }
+  catch (error) {
+    if (error instanceof WorkflowNotFoundError) {
+      // A recorded Run can disappear after describe has returned its ID.
+      checkReservedRun(await readReservation(), id, runId, error);
+    }
+    throw error;
+  }
   const start = history.events[0]?.workflowExecutionStartedEventAttributes;
   const workflowType = start?.workflowType?.name;
   if (retiredWorkflowTypes.has(workflowType)) {
@@ -295,7 +309,7 @@ function withPinnedIssueReservation(filename, repository, id, request, address, 
           throw new ControllerStartupError('项目清单与已登记版本不符');
         }
       }
-      checkRequestPathPolicy(request, reservation.managed);
+      checkRequestPathPolicy(request, reservation.managed, {required: v2 && runId === undefined && !reservation.runId});
       return reservation;
     }
     if (runId === undefined) return verify();
