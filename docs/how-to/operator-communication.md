@@ -45,6 +45,8 @@
    npm run workbench -- --profile communication
    ```
 
+   如果需要从调查审批卡回读整版草稿，改用 `npm run workbench -- --profile communication --flow-plugins`，或用 `npm run workbench` 启动主工作台。这两种配置都装配 `@xieshu-v2/investigations`。单独的 `communication` profile 只显示审批卡本身。
+
    项目暂停、流程插件启停、候选审查设置及路径白名单的页面写入也使用同一份工作台凭据。让工作台的查询命令和 4330 使用同一个 `XIESHU_PROJECT_STATE`。[写入路由与回执](../reference/dsh-plugins.md#工作台普通配置写入)
 
    在操作端获得原 Orca 主会话的实际 UUID 后，将其赋给 `SESSION`。沿现有授权把 Agent 授到这个仓库、Issue 和会话。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
@@ -241,7 +243,7 @@ npm run project -- issue-approve <owner/repo> <Issue 编号> <审阅的预览版
 
 工作台管控开启、主题已关联对话时，需求澄清的 `preview` 在所属任务的对话里生成一张审批卡（见[需求澄清指南](requirement-clarification.md#ab预览批准与派发)）。当前任务主会话已绑定的对话就是所属对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。主题尚未关联对话的调查没有审批卡：`preview` 返回 `approvalChannel: "main-agent"`，由主 Agent 在当前会话回读整版、用户确认后记录并派发，不需要先绑定对话。
 
-- 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。点「批准调查」即提交；要看整版草稿用卡上的「调查详情」，那个页面只读。
+- 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。「调查详情」链接随 `@xieshu-v2/investigations` 装配，打开后可只读回看该决定的整版草稿。若独立的 `communication` profile 中没有链接，用 `npm run workbench -- --profile communication --flow-plugins` 或主工作台重新打开原对话。核对后点「批准调查」提交。
 - 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的校验同时登记批准、绑定会话的待办和操作键。沟通服务自动唤醒原会话，由它在调查预览固定的原生 Run 中派发。批准、等待绑定会话、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
 - 双击、刷新或回执不明后再次点击都沿同一决定和对话办理，最多批准一次、派发一次。派发待核对时卡上出现「核对派发状态」；主 Agent 也可沿原决定运行 `clarification status`。
 - 更换预览，或草稿重新保存、主题结项、需要重新澄清后，旧卡显示失效，不能再批准，对它的过期答复不受理。同一决定在所属对话只有一张卡。
