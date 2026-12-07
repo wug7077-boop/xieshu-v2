@@ -85,7 +85,10 @@ test('controller token requires issue and original Run, has only gateway operati
   assert.equal((await controller.sync(observed)).eventId, first.eventId);
   assert.equal(db.communicationEvents(threadId).at(-1).type, 'delivery.changed');
   assert.equal(db.pendingWakeOutbox(threadId).length, 2);
-  for (state of ['sender-unavailable','session-unavailable','session-busy','ready']) {
+  for (const [next, delay] of [['sender-unavailable', 0], ['session-unavailable', 15_000],
+    ['session-busy', 30_000], ['ready', 60_000]]) {
+    state = next;
+    clock += delay;
     await gateway.poll();
     assert.equal(calls.length, state === 'ready' ? 1 : 0);
     const expected = state === 'sender-unavailable' ? null : terminal;

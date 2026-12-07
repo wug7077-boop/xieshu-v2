@@ -22,6 +22,11 @@ export function ownerIsDead(pid) {
   }
 }
 
+const terminalDeliveryEvent = `json_extract(data, '$.type') = 'delivery.changed' AND (
+  json_extract(data, '$.delivery.phase') IN ('merged','closed','cancelled')
+  OR (json_extract(data, '$.delivery.state') = 'ended' AND json_extract(data, '$.delivery.phase')
+    IN ('failed','FAILED','timed_out','TIMED_OUT','CANCELLED','TERMINATED')))`;
+
 const registrySchema = `
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
@@ -59,6 +64,11 @@ const registrySchema = `
     CREATE INDEX IF NOT EXISTS communication_events_done_report
       ON communication_events(thread_id, json_extract(data, '$.report.delegationId'))
       WHERE json_extract(data, '$.report.state') = 'done';
+    CREATE INDEX IF NOT EXISTS communication_events_terminal_delivery
+      ON communication_events(thread_id, sequence) WHERE ${terminalDeliveryEvent};
+    CREATE INDEX IF NOT EXISTS communication_events_worker_report
+      ON communication_events(thread_id, json_extract(data, '$.report.source.runId'), sequence)
+      WHERE json_extract(data, '$.type') = 'worker.reported';
     CREATE TABLE IF NOT EXISTS wake_outbox(thread_id TEXT NOT NULL, operation_key TEXT NOT NULL,
       status TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,operation_key));
     CREATE INDEX IF NOT EXISTS wake_outbox_pending ON wake_outbox(status,thread_id);
@@ -1617,6 +1627,18 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       return db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND sequence>? ORDER BY sequence')
         .all(threadId, after).map(decode);
     },
+    latestTerminalDeliveryObservation(threadId, intakeRunId = null) {
+      if (readOnly && !hasTable('communication_events')) return null;
+      return decode(db.prepare(`SELECT data FROM communication_events
+        WHERE thread_id=? AND ${terminalDeliveryEvent}
+        AND (? IS NULL OR COALESCE(json_extract(data, '$.content.intakeRunId'), ?) = ?)
+        ORDER BY sequence DESC LIMIT 1`).get(threadId, intakeRunId, intakeRunId, intakeRunId));
+    },
+    latestWorkerReportSequence(threadId, runId) {
+      return db.prepare(`SELECT MAX(sequence) AS sequence FROM communication_events
+        WHERE thread_id=? AND json_extract(data, '$.type') = 'worker.reported'
+        AND json_extract(data, '$.report.source.runId')=?`).get(threadId, runId).sequence;
+    },
     communicationLastSequence: latestCommunicationSequence,
     latestCommunicationSequence,
     hasDeliveryReservation(threadId) {
@@ -1663,6 +1685,13 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
       const query = "SELECT data FROM wake_outbox WHERE status IN ('deferred','uncertain','delivered','claim-overdue')";
       return (threadId ? db.prepare(query + ' AND thread_id=? ORDER BY rowid').all(threadId)
         : db.prepare(query + ' ORDER BY rowid').all()).map(decode);
+    },
+    latestWakeOutboxRowId() {
+      return db.prepare('SELECT COALESCE(MAX(rowid), 0) AS rowId FROM wake_outbox').get().rowId;
+    },
+    newWakeOutboxThreads(afterRowId) {
+      return db.prepare(`SELECT thread_id AS threadId, MAX(rowid) AS rowId FROM wake_outbox
+        WHERE rowid>? GROUP BY thread_id`).all(afterRowId);
     },
     acknowledgedReplyWakes(threadId, replyIds) {
       if (!replyIds.length || (readOnly && !hasTable('wake_outbox'))) return [];

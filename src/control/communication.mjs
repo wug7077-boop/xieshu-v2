@@ -27,13 +27,13 @@ import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from 
 import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess } from './communication-access.mjs';
 import { wakeAlertProjections } from './wake-gateway.mjs';
-import { communicationDrive } from './communication-drive.mjs';
+import { communicationDrive, threadDeliveryTerminal } from './communication-drive.mjs';
 import { acceptanceDefinition } from '../business/acceptance/index.mjs';
 
 const communicationCapabilities = Object.freeze(['communication-thread']);
 const deliveryCapabilities = Object.freeze([...communicationCapabilities, 'code-write', 'writer-claim', 'pr-merge']);
 const endedDeliveryReportDelays = [15_000, 60_000, 300_000, 1_800_000];
-const terminalDeliveryPhases = ['merged', 'cancelled', 'closed'];
+const reviewOwner = ({owner}) => JSON.stringify([owner.mainSessionId, owner.runId]);
 
 function businessCapabilities(businessType) {
   if (businessType === acceptanceDefinition.businessType) return acceptanceDefinition.capabilities;
@@ -348,23 +348,20 @@ export function communicationService(store, {
       : recordWorkerReport(thread.threadId, delegation, report, mail), {run, activeIds});
   }
 
-  function deliveryEnded(thread) {
-    if (thread.mergedDelivery) return true;
-    const {threadId, repository, continuation} = thread;
-    const snapshot = store.threadDriveSnapshot(threadId);
-    const runId = snapshot?.intakeRunId;
-    if (typeof runId !== 'string' || !runId ||
-        !(snapshot.terminal || terminalDeliveryPhases.includes(snapshot.delivery?.phase))) return false;
-    const id = threadId + '-intake';
-    const intake = store.operation(repository, id);
-    // Non-delivery intake can also reach a terminal phase, with its own outstanding work.
-    if (intake?.type !== 'issueTaskIntake' || intake.workflowId !== id ||
-        intake.intakeRequest?.coordinationOnly || intake.intakeRequest?.acceptance === 'read-only') return false;
-    if ((continuation?.intakeRunId && continuation.intakeRunId !== runId) ||
-        (intake.runId && intake.runId !== runId)) return false;
-    // A V1 manual run could record its verified terminal result before its reservation held a Run ID.
-    return continuation?.intakeRunId === runId || intake.runId === runId ||
-      (!continuation && terminalDeliveryPhases.includes(snapshot.terminal));
+  function pendingReportAssignments(thread, ended) {
+    const pending = reportDelegations(store, thread).filter(item => item.status === 'assigned' &&
+      !item.reviewReceipt && (!ended || item.scope.kind !== 'candidate'));
+    if (!pending.length) return pending;
+    const done = new Set(store.doneReportDelegationIds(thread.threadId));
+    const fullReviews = new Map();
+    if (pending.some(item => item.scope.review?.mode === 'full')) {
+      // Use reservation order and include withdrawn reviews in the replacement decision.
+      for (const item of store.issueDelegations(thread.threadId)) {
+        if (item.scope.review?.mode === 'full') fullReviews.set(reviewOwner(item), item.operationId);
+      }
+    }
+    return pending.filter(item => !done.has(item.operationId) &&
+      (item.scope.review?.mode !== 'full' || fullReviews.get(reviewOwner(item)) === item.operationId));
   }
 
   function referenceIndex(repository, events) {
@@ -668,45 +665,53 @@ export function communicationService(store, {
       for (const threadId of reportBackoff.keys()) {
         if (!pending.has(threadId)) reportBackoff.delete(threadId);
       }
+      let failure;
       for (const threadId of pending) {
         const thread = store.communicationThread(threadId);
         if (!thread?.issue || !isRegistered(thread.repository)) {
           reportBackoff.delete(threadId);
           continue;
         }
-        const ended = deliveryEnded(thread);
-        // A prior read or another process may have already collected the report.
-        const active = new Set(reportDelegations(store, thread)
-          .filter(item => item.status === 'assigned' && !item.reviewReceipt && (!ended || item.scope.kind !== 'candidate'))
-          .map(item => item.operationId));
-        if (active.size) {
-          for (const id of store.doneReportDelegationIds(threadId)) active.delete(id);
+        const ended = Boolean(threadDeliveryTerminal(store, thread));
+        const assignments = pendingReportAssignments(thread, ended);
+        if (!assignments.length) {
+          reportBackoff.delete(threadId);
+          continue;
         }
-        if (!ended || !active.size) reportBackoff.delete(threadId);
-        if (!active.size) continue;
-
-        const assignments = ended ? JSON.stringify([...active].sort()) : null;
-        const sequence = ended ? store.latestCommunicationSequence(threadId) : null;
-        const prior = reportBackoff.get(threadId);
-        const retry = prior?.assignments === assignments && prior.sequence === sequence ? prior : undefined;
+        const current = reportBackoff.get(threadId) ?? new Map();
+        reportBackoff.set(threadId, current);
+        const groups = ended ? new Map([[null, assignments]]) : Map.groupBy(assignments, item => item.assignee.runId);
+        for (const key of current.keys()) if (!groups.has(key)) current.delete(key);
         const startedAt = monotonicNow();
-        if (retry && startedAt >= retry.startedAt && startedAt < retry.nextAt) continue;
-        let summary;
+        const due = [];
+        for (const [key, group] of groups) {
+          const ids = new Set(group.map(item => item.operationId));
+          const fingerprint = JSON.stringify([...ids].sort());
+          const sequence = ended ? store.latestCommunicationSequence(threadId) : store.latestWorkerReportSequence(threadId, key);
+          const prior = current.get(key);
+          const retry = prior?.fingerprint === fingerprint && prior.sequence === sequence ? prior : undefined;
+          if (!retry || startedAt < retry.startedAt || startedAt >= retry.nextAt) due.push({key, ids, fingerprint, sequence, retry});
+        }
+        if (!due.length) continue;
         touch?.();
-        try { summary = await collectReports(thread, {}, active); }
-        finally {
-          touch?.();
-          if (ended && !summary?.received) {
-            const step = Math.min((retry?.step ?? -1) + 1, endedDeliveryReportDelays.length - 1);
-            const finishedAt = monotonicNow();
-            // Keep the pre-read sequence so a concurrent receipt resets backoff on the next poll.
-            reportBackoff.set(threadId, {assignments, sequence, step,
-              startedAt: finishedAt, nextAt: finishedAt + endedDeliveryReportDelays[step]});
-          } else {
-            reportBackoff.delete(threadId);
+        const results = await Promise.allSettled(due.map(({ids}) => collectReports(thread, {}, ids)));
+        touch?.();
+        const finishedAt = monotonicNow();
+        for (const [index, result] of results.entries()) {
+          if (result.status === 'rejected') failure ??= result.reason;
+          if (reportBackoff.get(threadId) !== current) continue; // A manual read reset the schedule.
+          const {key, fingerprint, sequence, retry} = due[index];
+          if (result.value?.received) {
+            current.delete(key);
+            continue;
           }
+          const step = Math.min((retry?.step ?? -1) + 1, ended ? endedDeliveryReportDelays.length - 1 : 5);
+          const delay = ended ? endedDeliveryReportDelays[step] : Math.min(15_000 * 2 ** step, 300_000);
+          // Keep the pre-read sequence so a report from another process resets the schedule.
+          current.set(key, {fingerprint, sequence, step, startedAt: finishedAt, nextAt: finishedAt + delay});
         }
       }
+      if (failure) throw failure;
     },
 
     recordWakeOverdue(threadId, {operationKey, deliveredAt, itemIds}) {
@@ -744,15 +749,15 @@ export function communicationService(store, {
       agentFor(thread, actor);
       if (!thread.issue) throw communicationError(404, 'issue-required', '只有普通工单有 Worker 报告');
       onlyFields(input, ['messageId'], 'Worker 收件');
+      if (input.messageId !== undefined) validateOperationKey(input.messageId);
+      reportBackoff.delete(threadId);
       if (input.messageId !== undefined) {
-        const messageId = validateOperationKey(input.messageId);
-        const existing = store.communicationEvents(threadId).some(event => event.report?.source?.messageId === messageId) ||
-          store.issueDelegations(threadId).some(record => record.reviewReceipt?.source.messageId === messageId);
+        const existing = store.communicationEvents(threadId).some(event => event.report?.source?.messageId === input.messageId) ||
+          store.issueDelegations(threadId).some(record => record.reviewReceipt?.source.messageId === input.messageId);
         if (existing) return {received: 0, duplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
       }
-      const summary = await collectReports(thread, input);
-      if (summary?.received > 0) reportBackoff.delete(threadId);
-      return summary;
+      try { return await collectReports(thread, input); }
+      finally { reportBackoff.delete(threadId); }
     },
 
     workerReports(threadId, delegationId, actor) {

@@ -19,7 +19,16 @@ const deliveryWaits = {
 
 const userInput = event => event.actor?.role === 'user' &&
   ['message.recorded', 'input.resolved', 'investigation.approved'].includes(event.type);
-const terminalReasons = { merged: '本事项已合并', closed: '本事项已结项', cancelled: '本事项已取消', failed: '本事项执行失败' };
+const terminalReasons = { merged: '本事项已合并', closed: '本事项已结项', cancelled: '本事项已取消',
+  failed: '本事项执行失败', timed_out: '本事项执行超时' };
+
+export function deliveryTerminalPhase({state, phase} = {}) {
+  if (['merged', 'closed', 'cancelled'].includes(phase)) return phase;
+  if (state !== 'ended') return;
+  // V1 can persist the original Temporal status when the child Run has no result.
+  if (['CANCELLED', 'TERMINATED'].includes(phase)) return 'cancelled';
+  if (['failed', 'FAILED', 'timed_out', 'TIMED_OUT'].includes(phase)) return phase.toLowerCase();
+}
 
 function continuationPending(snapshot, fresh, replies, readSequence) {
   const {tracking, ready = []} = snapshot ?? {};
@@ -44,7 +53,7 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
   const fresh = snapshot?.engineVersion === 'v2' || age >= 0 && age <= DRIVE_SNAPSHOT_TTL_MS;
   const delivery = fresh ? snapshot?.delivery : null;
   const final = thread.mergedDelivery || snapshot?.delivery?.phase === 'merged' ? 'merged' : terminal ?? snapshot?.terminal ??
-    (snapshot?.delivery?.state === 'ended' && ['CANCELLED', 'TERMINATED'].includes(snapshot.delivery.phase) ? 'cancelled' : undefined);
+    deliveryTerminalPhase(snapshot?.delivery ?? undefined);
   const phase = final ?? delivery?.phase ?? 'task-conversation';
   const state = (state, reason, details = {}) => ({state, phase, reason, pending: [], agentStopped: null, ...details});
   if (Object.hasOwn(terminalReasons, final)) return state('TERMINAL', terminalReasons[final]);

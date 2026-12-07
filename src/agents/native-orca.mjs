@@ -61,14 +61,18 @@ function nativeFailure(envelope, args) {
   if (args[0] === 'orchestration' && args[1] === 'send') {
     recovery.push({requestId: data?.orchestrationRequestId}, envelope?.result?.mutation);
   }
-  const receipt = {};
-  for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
+  const receipt = {...data?.result?.receipt, ...data?.receipt};
+  for (const key of ['requestId', 'messageId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
     for (const source of recovery) {
       if (typeof source?.[key] === 'string' && source[key]) {
         receipt[key] = source[key];
         break;
       }
     }
+  }
+  if (args[0] === 'orchestration' && args[1] === 'send' && !receipt.messageId) {
+    const messageId = receipt.message?.id;
+    if (typeof messageId === 'string' && messageId.startsWith('msg_')) receipt.messageId = messageId;
   }
   if (Object.keys(receipt).length) error.receipt = receipt;
   return error;

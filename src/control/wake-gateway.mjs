@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {issueContinuationOrca} from '../agents/issue-continuation-orca.mjs';
 import {communicationError, communicationTargetArgs, validateOperationKey} from '../domain/communication.mjs';
+import {threadDeliveryTerminal} from './communication-drive.mjs';
 import {investigationWakeHold, investigationWakeMail, reconcileInvestigation} from './investigation-wake.mjs';
 import {enqueueWake, wakeSources} from './wake-outbox.mjs';
 
@@ -11,6 +12,22 @@ const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 const conflict = message => communicationError(409, 'wake-conflict', message);
 const unique = values => [...new Set(values)];
 const keyForDecision = id => 'investigation-' + id;
+const wakeBatchKey = row => row.batchKey ?? row.operationKey;
+const receiptExpired = '唤醒通知回执未明，已停止自动核对，可手动补发';
+const retryWaiting = (retry, time) => retry && time >= retry.startedAt && time < retry.nextAt;
+
+function nextRetry(retry, time) {
+  const step = Math.min((retry?.step ?? -1) + 1, 5);
+  return {step, startedAt: time, nextAt: time + Math.min(15_000 * 2 ** step, 300_000)};
+}
+
+function definitelyUnsent(error) {
+  const receipt = error?.receipt;
+  if (!error || (receipt && (typeof receipt !== 'object' || Object.keys(receipt).length))) return false;
+  return error.nativeCode === 'no_active_sender_terminal' || error.effectsApplied === false ||
+    error.requestSent === false || (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) &&
+      /^spawn(?: |$)/.test(error.syscall ?? ''));
+}
 
 function publicStatus(row, defaultTimeoutMs) {
   if (!row) return null;
@@ -59,8 +76,8 @@ function investigationHold(store, decision) {
 }
 
 function retryMembers(store, anchor) {
-  if (!anchor?.batchKey) return [];
-  return store.pendingWakeOutbox(anchor.threadId).filter(row => row.batchKey === anchor.batchKey &&
+  if (!anchor) return [];
+  return store.pendingWakeOutbox(anchor.threadId).filter(row => wakeBatchKey(row) === wakeBatchKey(anchor) &&
     row.overdueKey === anchor.overdueKey && ['uncertain', 'claim-overdue'].includes(row.status) && !consumed(store, row));
 }
 
@@ -81,10 +98,10 @@ export function wakeAlertProjections(store, threadId, events) {
   const projections = new Map();
   if (!alerts.length) return projections;
   const pending = store.pendingWakeOutbox(threadId).filter(row => row.status === 'claim-overdue' && !consumed(store, row));
-  const byAlert = Map.groupBy(pending, row => row.overdueKey ?? row.batchKey);
+  const byAlert = Map.groupBy(pending, row => row.overdueKey ?? wakeBatchKey(row));
   for (const {alert: {wakeKey}} of alerts) {
     const anchor = store.wakeOutbox(threadId, wakeKey);
-    const members = byAlert.get(anchor?.overdueKey ?? anchor?.batchKey);
+    const members = anchor && byAlert.get(anchor.overdueKey ?? wakeBatchKey(anchor));
     if (members) {
       projections.set(wakeKey, {wakeStatus: 'claim-overdue',
         pendingItemIds: unique(pendingSources(store, members).flatMap(row => row.itemIds))});
@@ -101,6 +118,7 @@ export function wakeGateway(store, filename, {
   collectWakeReports, recordWakeOverdue, run, now = Date.now, claimTimeoutMs = 300_000,
   monotonicNow = now === Date.now ? () => performance.now() : now,
   senderProbeIntervalMs = 0, senderHealthTtlMs, blockedLookupTtlMs = 8_000,
+  terminalSessionGraceMs = 3_600_000, uncertainMaxAgeMs = 86_400_000,
   onError = error => console.error('任务唤醒核对失败', error.message),
 } = {}) {
   if (!Number.isFinite(senderProbeIntervalMs) || senderProbeIntervalMs < 0) {
@@ -115,10 +133,19 @@ export function wakeGateway(store, filename, {
   if (!Number.isSafeInteger(blockedLookupTtlMs) || blockedLookupTtlMs <= 0) {
     throw new RangeError('blockedLookupTtlMs 须为正整数');
   }
+  for (const [key, value] of Object.entries({terminalSessionGraceMs, uncertainMaxAgeMs})) {
+    if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(key + ' 须为正整数');
+  }
   const healthTtlMs = senderHealthTtlMs ?? Math.max(8_000, senderProbeIntervalMs + 5_000);
   let snapshot = {state: 'sender-unavailable'};
   let lastVerifiedAt = null;
+  let lastProbeAt = null;
   let inFlight = null;
+  const deferredRetries = new Map();
+  const receiptRetries = new Map();
+  const investigationRetries = new Map();
+  let initialProbe;
+  let wakeCursor;
   const stamp = () => new Date(now()).toISOString();
   const response = row => publicStatus(row, claimTimeoutMs);
 
@@ -151,7 +178,17 @@ export function wakeGateway(store, filename, {
     } catch (error) {
       setHealth('sender-unavailable');
       throw error;
+    } finally {
+      lastProbeAt = monotonicNow();
     }
+  }
+
+  function initializeSender() {
+    return initialProbe ??= probeSender().catch(onError);
+  }
+
+  function senderProbeDue(time) {
+    return time < lastProbeAt || (senderProbeIntervalMs > 0 && time - lastProbeAt >= senderProbeIntervalMs);
   }
 
   async function lookup(read) {
@@ -179,6 +216,25 @@ export function wakeGateway(store, filename, {
       ...(row.attempt && {attempt: row.attempt})};
     if (row.status === 'deferred' && !row.attempt) delete wake.attempt;
     if (!isDeepStrictEqual(decision.wake, wake)) store.putInvestigationDecision({...decision, wake});
+  }
+
+  function resetNewWakes(threadId) {
+    // Upserts keep rowid, so this also sees inserts by other registry connections
+    // without treating status changes or an idempotent submit as a new wake.
+    wakeCursor ??= store.latestWakeOutboxRowId();
+    const insertions = store.newWakeOutboxThreads(wakeCursor);
+    for (const {threadId: insertedThread, rowId} of insertions) {
+      deferredRetries.delete(insertedThread);
+      for (const retry of receiptRetries.get(insertedThread)?.values() ?? []) retry.wait = undefined;
+      wakeCursor = Math.max(wakeCursor, rowId);
+    }
+    if (insertions.length) {
+      const threads = new Set(insertions.map(row => row.threadId));
+      for (const [decisionId, retry] of investigationRetries) {
+        if (threads.has(retry.threadId)) investigationRetries.delete(decisionId);
+      }
+    }
+    return insertions.some(row => row.threadId === threadId);
   }
 
   function submit(threadId, {operationKey, intakeRunId: runId, itemIds, claimTimeoutMs: timeout, workspaceIdentity}) {
@@ -281,10 +337,28 @@ export function wakeGateway(store, filename, {
         save(originalAttempt({...row, sessionId: legacy.sessionId, workspaceIdentity: legacy.workspaceIdentity}, legacy.attempt));
       }
     });
+    resetNewWakes();
+    const intents = new Set();
     for (const decision of store.pendingInvestigationWakes()) {
       try {
-        if (decision.intent) { await reconcileInvestigation(store, decision, run, now()); continue; }
-        store.transaction(() => {
+        if (decision.intent) {
+          const {decisionId, intent, wake, threadId} = decision;
+          // The investigation reconciler gives the original dispatch 30s to finish.
+          if (now() - Date.parse(wake.claimedAt) < 30_000) continue;
+          intents.add(decisionId);
+          const prior = investigationRetries.get(decisionId);
+          const retry = prior?.operationKey === intent.operationKey ? prior : undefined;
+          if (retryWaiting(retry, monotonicNow())) continue;
+          try { await lookup(() => reconcileInvestigation(store, decision, run, now())); }
+          finally {
+            const current = store.investigationDecision(decisionId);
+            const inserted = resetNewWakes(threadId);
+            if (!current?.intent || current.delivery || inserted) investigationRetries.delete(decisionId);
+            else investigationRetries.set(decisionId, {...nextRetry(retry, monotonicNow()), operationKey: intent.operationKey, threadId});
+          }
+          continue;
+        }
+        const inserted = store.transaction(() => {
           const current = store.investigationDecision(decision.decisionId);
           if (!current?.wake || current.delivery || current.intent) return;
           const reason = investigationHold(store, current);
@@ -299,17 +373,31 @@ export function wakeGateway(store, filename, {
             itemIds: ['investigation:' + current.decisionId + ':approved'], decisionId: current.decisionId,
             workspaceIdentity: current.wake.workspaceIdentity});
           save(originalAttempt(row, current.wake.attempt));
+          return true;
         });
+        if (inserted) resetNewWakes();
       } catch (error) { onError(error); }
     }
+    for (const id of investigationRetries.keys()) if (!intents.has(id)) investigationRetries.delete(id);
+  }
+
+  function retainTerminalDelivery(row) {
+    // Manual retries can contain both a delivery notice and ordinary task items.
+    const sources = row.sources ? outstandingSources(store, [row]) : [row];
+    const ordinary = sources.filter(source => source.kind !== 'delivery.changed');
+    for (const source of ordinary) save({...source, status: 'settled', reason: 'delivery-ended'});
+    const hasDelivery = sources.length > ordinary.length;
+    if (row.sources && !hasDelivery) save({...row, status: 'settled', reason: 'delivery-ended'});
+    return hasDelivery;
   }
 
   // Re-read after every await. Multiple service processes can inspect a row, only the
   // transaction which fixed the attempt may issue a native send.
-  function activeRows(threadId) {
+  function activeRows(threadId, terminal) {
     const active = [];
     for (const row of store.pendingWakeOutbox(threadId)) {
       if (!consumed(store, row)) {
+        if (terminal && row.status === 'deferred' && !retainTerminalDelivery(row)) continue;
         active.push(row);
         continue;
       }
@@ -325,7 +413,7 @@ export function wakeGateway(store, filename, {
         const pendingItemIds = (covered.pendingItemIds ?? covered.itemIds)
           .filter(id => id.startsWith('reply:') && row.itemIds.includes(id));
         const pending = {...continuation, status: 'deferred', pendingItemIds};
-        if (consumed(store, pending)) continue;
+        if (terminal || consumed(store, pending)) continue;
         if (coveredBy.length > 1) {
           // Other notices still own their items. Replace just this notice in
           // the aggregate, so a later ack/claim can advance independently.
@@ -342,7 +430,7 @@ export function wakeGateway(store, filename, {
 
   function finish(threadId, batchKey, receipt) {
     store.transaction(() => {
-      for (const row of activeRows(threadId).filter(row => row.batchKey === batchKey && row.status === 'uncertain')) {
+      for (const row of activeRows(threadId).filter(row => wakeBatchKey(row) === batchKey && row.status === 'uncertain')) {
         const attempt = {...row.attempt, ...receipt};
         save({...row, attempt, ...(attempt.messageId ? {status: 'delivered', deliveredAt: stamp(), reason: null}
           : {reason: '唤醒通知回执待核对，保留原投递记录'})});
@@ -350,143 +438,284 @@ export function wakeGateway(store, filename, {
     });
   }
 
-  async function reconcile(threadId, group) {
-    const row = group[0];
-    if (row.status === 'uncertain') {
-      const target = await lookup(() => transport.locate(row.repository, row.sessionId, row.workspaceIdentity, {history: true}));
-      const receipt = await transport.receipt(row.sessionId, row.attempt.mail, row.attempt, target.transcript);
-      if (receipt?.messageId) finish(threadId, row.batchKey, receipt);
+  function wakeWorkspace(thread, rows) {
+    return rows[0]?.workspaceIdentity ?? thread?.continuation?.workspaceIdentity ??
+      rows.find(row => row.workspaceIdentity)?.workspaceIdentity;
+  }
+
+  function matchesWakeIdentity(row, identity) {
+    return !row.workspaceIdentity || !identity || row.workspaceIdentity === identity;
+  }
+
+  function resolveWakeCoverage(threadId, rows, identity) {
+    const coverage = new Map();
+    for (const row of rows) {
+      if (matchesWakeIdentity(row, identity) && ['delivered', 'uncertain', 'claim-overdue'].includes(row.status)) {
+        for (const source of pendingSources(store, [row])) {
+          for (const id of source.itemIds) coverage.set(id, row.operationKey);
+        }
+      }
     }
-    store.transaction(() => {
-      const pending = activeRows(threadId).filter(r => r.batchKey === row.batchKey && r.status === 'delivered');
-      const overdue = pending.filter(r => now() - Date.parse(r.deliveredAt) >= (r.claimTimeoutMs ?? claimTimeoutMs));
-      if (!overdue.length) return;
-      const alertRow = overdue[0];
-      recordWakeOverdue(threadId, {operationKey: alertRow.operationKey, deliveredAt: alertRow.deliveredAt,
-        itemIds: unique(pendingSources(store, overdue).flatMap(r => r.itemIds))});
-      for (const r of overdue) save({...r, overdueKey: alertRow.operationKey, status: 'claim-overdue', reason: '等待主会话认领超时'});
+    const deferred = rows.filter(row => row.status === 'deferred' && matchesWakeIdentity(row, identity));
+    const replyIds = unique(deferred.filter(row => row.kind === 'continuation')
+      .flatMap(row => row.pendingItemIds ?? row.itemIds).filter(id => id.startsWith('reply:') && !coverage.has(id)));
+    const acknowledged = new Map();
+    for (const notice of store.acknowledgedReplyWakes(threadId, replyIds)) {
+      if (notice.workspaceIdentity && identity && notice.workspaceIdentity !== identity) continue;
+      for (const id of notice.itemIds) if (id.startsWith('reply:')) acknowledged.set(id, notice);
+    }
+    return rows.map(row => {
+      if (row.status !== 'deferred' || !matchesWakeIdentity(row, identity)) return row;
+      const pendingIds = row.pendingItemIds ?? row.itemIds;
+      const uncovered = pendingIds.filter(id => !coverage.has(id));
+      if (row.kind !== 're-nudge' && pendingIds.length && !uncovered.length) {
+        const coveredBy = unique(pendingIds.map(id => coverage.get(id)));
+        const covered = {...row, status: 'superseded', reason: '待办已由既有通知覆盖', coveredBy};
+        save(covered);
+        if (row.kind === 'continuation') {
+          for (const key of coveredBy) {
+            const notice = store.wakeOutbox(threadId, key);
+            if (notice.kind === 'input.resolved' && pendingIds.some(id => id.startsWith('reply:') && notice.itemIds.includes(id))) {
+              save({...notice, coveredContinuations: unique([...(notice.coveredContinuations ?? []), row.operationKey])});
+            }
+          }
+        }
+        return covered;
+      }
+      if (row.kind === 'continuation' && uncovered.length && uncovered.every(id => acknowledged.has(id))) {
+        // Ack consumed the answer notice, but the late continuation still owns
+        // its claim deadline. Reuse the delivery time without sending again.
+        const notices = unique(uncovered.map(id => acknowledged.get(id)));
+        const deliveredAt = notices.map(notice => notice.deliveredAt).sort().at(-1);
+        const delivered = {...row, status: 'delivered', reason: '答复通知已读，等待认领', deliveredAt,
+          batchKey: row.operationKey, pendingItemIds: uncovered,
+          ...(notices.length === 1 && uncovered.length === pendingIds.length && {attempt: notices[0].attempt})};
+        save(delivered);
+        for (const id of uncovered) coverage.set(id, row.operationKey);
+        return delivered;
+      }
+      return row;
     });
   }
 
-  async function visit(threadId, ensureSender) {
-    let rows = store.transaction(() => activeRows(threadId));
-    const groups = Map.groupBy(rows.filter(r => ['uncertain','delivered'].includes(r.status)), r => r.batchKey);
-    for (const group of groups.values()) await reconcile(threadId, group);
-    if (groups.size) rows = store.transaction(() => activeRows(threadId));
-    rows = rows.filter(r => r.status === 'deferred');
-    if (!rows.length) return;
+  function scan(threadId) {
+    const state = store.transaction(() => {
+      const thread = store.communicationThread(threadId);
+      const terminal = thread && threadDeliveryTerminal(store, thread);
+      const active = activeRows(threadId, terminal);
+      const deferred = active.filter(row => row.status === 'deferred');
+      const pendingReply = deferred.some(row => row.kind === 'continuation' &&
+        (row.pendingItemIds ?? row.itemIds).some(id => id.startsWith('reply:')));
+      // Inherit acknowledged delivery before applying any external retry policy.
+      const rows = pendingReply ? resolveWakeCoverage(threadId, active, wakeWorkspace(thread, deferred)) : active;
+      const overdue = rows.filter(row => row.status === 'delivered' &&
+        now() - Date.parse(row.deliveredAt) >= (row.claimTimeoutMs ?? claimTimeoutMs));
+      for (const group of Map.groupBy(overdue, wakeBatchKey).values()) {
+        const alert = group[0];
+        recordWakeOverdue(threadId, {operationKey: alert.operationKey, deliveredAt: alert.deliveredAt,
+          itemIds: unique(pendingSources(store, group).flatMap(row => row.itemIds))});
+        for (const {operationKey} of group) {
+          // Coverage may have attached a reply to this notice in the same scan.
+          const row = store.wakeOutbox(threadId, operationKey);
+          save({...row, overdueKey: alert.operationKey, status: 'claim-overdue', reason: '等待主会话认领超时'});
+        }
+      }
+      return {rows, terminal};
+    });
+    resetNewWakes(); // activeRows can create a replacement row in this transaction.
+    return state;
+  }
+
+  function stopReceiptChecks(threadId, batchKey) {
+    store.transaction(() => {
+      for (const row of store.pendingWakeOutbox(threadId)) {
+        if (wakeBatchKey(row) === batchKey && row.status === 'uncertain' && row.reason !== receiptExpired) {
+          save({...row, reason: receiptExpired});
+        }
+      }
+    });
+  }
+
+  async function reconcileReceipt(row, retries, ensureSender) {
+    const {threadId, repository, sessionId, workspaceIdentity, attempt} = row;
+    const batchKey = wakeBatchKey(row);
+    const prior = retries.get(batchKey);
+    if (prior?.stopped) return false;
+    const firstSeenAt = prior?.firstSeenAt ?? now();
+    const attemptedAt = Date.parse(attempt?.at);
+    const baseAt = Number.isFinite(attemptedAt) ? Math.min(attemptedAt, firstSeenAt) : firstSeenAt;
+    const expired = () => row.reason === receiptExpired || now() - baseAt >= uncertainMaxAgeMs;
+    if (expired() && prior) {
+      stopReceiptChecks(threadId, batchKey);
+      retries.set(batchKey, {stopped: true});
+      return false;
+    }
+    if (retryWaiting(prior?.wait, monotonicNow())) return false;
+    let delivered = false;
+    try {
+      // Restore or renew sender health before the history and receipt reads.
+      if (health().state !== 'ready' || senderProbeDue(monotonicNow())) await ensureSender().catch(onError);
+      const target = await lookup(() => transport.locate(repository, sessionId, workspaceIdentity, {history: true}));
+      const receipt = await lookup(() => transport.receipt(sessionId, attempt?.mail, attempt, target?.transcript));
+      if (receipt?.messageId) {
+        finish(threadId, batchKey, receipt);
+        delivered = true;
+      }
+    } finally {
+      // New rows written during this read must reach the remaining batches.
+      resetNewWakes();
+      if (delivered) retries.delete(batchKey);
+      else if (expired()) {
+        stopReceiptChecks(threadId, batchKey);
+        retries.set(batchKey, {stopped: true});
+      } else retries.set(batchKey, {firstSeenAt, wait: nextRetry(prior?.wait, monotonicNow())});
+    }
+    return true;
+  }
+
+  function unavailableSince(row) {
+    const since = Date.parse(row.terminalUnavailableSince);
+    return Number.isFinite(since) ? since : now();
+  }
+
+  async function deliver(threadId, rows, terminal, ensureSender) {
     const first = rows[0];
-    const identity = first.workspaceIdentity ?? store.communicationThread(threadId)?.continuation?.workspaceIdentity ??
-      rows.find(row => row.workspaceIdentity)?.workspaceIdentity;
+    const identity = wakeWorkspace(store.communicationThread(threadId), rows);
     await ensureSender();
-    const canLocate = health().state !== 'sender-unavailable';
-    const target = canLocate
+    const senderVerified = health().state !== 'sender-unavailable';
+    // On terminal threads activeRows only keeps delivery notices for sending.
+    const target = senderVerified || terminal
       ? await lookup(() => transport.locate(first.repository, first.sessionId, identity, {history: false})) : null;
     const state = target?.state === 'idle' ? 'ready' : target?.state === 'busy' ? 'session-busy' : 'session-unavailable';
     if (state === 'ready') await refreshMergedDelivery?.(threadId);
     // The sender might have died during session lookup or merge reconciliation.
-    const available = canLocate && await probeSender(state);
+    const available = senderVerified && await probeSender(state);
     const ready = available && state === 'ready';
     const reserved = store.transaction(() => {
-      const rows = activeRows(threadId).filter(row => !row.workspaceIdentity || !identity || row.workspaceIdentity === identity);
-      const coverage = new Map();
-      for (const row of rows) {
-        if (['delivered', 'uncertain', 'claim-overdue'].includes(row.status)) {
-          for (const source of pendingSources(store, [row])) {
-            for (const id of source.itemIds) coverage.set(id, row.operationKey);
-          }
-        }
-      }
-      const deferred = rows.filter(row => row.status === 'deferred');
-      const replyIds = unique(deferred.filter(row => row.kind === 'continuation')
-        .flatMap(row => row.pendingItemIds ?? row.itemIds).filter(id => id.startsWith('reply:') && !coverage.has(id)));
-      const acknowledged = new Map();
-      for (const notice of store.acknowledgedReplyWakes(threadId, replyIds)) {
-        if (notice.workspaceIdentity && identity && notice.workspaceIdentity !== identity) continue;
-        for (const id of notice.itemIds) if (id.startsWith('reply:')) acknowledged.set(id, notice);
-      }
-      const candidates = [];
-      for (const row of deferred) {
-        const pendingIds = row.pendingItemIds ?? row.itemIds;
-        const uncovered = pendingIds.filter(id => !coverage.has(id));
-        if (row.kind !== 're-nudge' && pendingIds.length && !uncovered.length) {
-          const coveredBy = unique(pendingIds.map(id => coverage.get(id)));
-          save({...row, status: 'superseded', reason: '待办已由既有通知覆盖', coveredBy});
-          if (row.kind === 'continuation') {
-            for (const key of coveredBy) {
-              const notice = store.wakeOutbox(threadId, key);
-              if (notice.kind === 'input.resolved' && pendingIds.some(id => id.startsWith('reply:') && notice.itemIds.includes(id))) {
-                save({...notice, coveredContinuations: unique([...(notice.coveredContinuations ?? []), row.operationKey])});
-              }
-            }
-          }
-        } else if (row.kind === 'continuation' && uncovered.length && uncovered.every(id => acknowledged.has(id))) {
-          // Ack consumed the answer notice, but the late continuation still owns
-          // its claim deadline. Reuse the delivery time without sending again.
-          const notices = unique(uncovered.map(id => acknowledged.get(id)));
-          const deliveredAt = notices.map(notice => notice.deliveredAt).sort().at(-1);
-          save({...row, status: 'delivered', reason: '答复通知已读，等待认领', deliveredAt,
-            batchKey: row.operationKey, pendingItemIds: uncovered,
-            ...(notices.length === 1 && uncovered.length === pendingIds.length && {attempt: notices[0].attempt})});
-          for (const id of uncovered) coverage.set(id, row.operationKey);
-        } else candidates.push(row);
-      }
+      const thread = store.communicationThread(threadId);
+      const terminal = thread && threadDeliveryTerminal(store, thread);
+      const rows = activeRows(threadId, terminal).filter(row => matchesWakeIdentity(row, identity));
+      const candidates = resolveWakeCoverage(threadId, rows, identity).filter(row => row.status === 'deferred');
       if (!ready) {
         const reason = health().state + (target?.reason ? '：' + target.reason : '');
-        for (const row of candidates) if (row.reason !== reason) save({...row, reason});
-        return null;
+        let blocked = false;
+        for (const row of candidates) {
+          if (terminal && target && state === 'session-unavailable') {
+            const since = unavailableSince(row);
+            const terminalUnavailableSince = new Date(since).toISOString();
+            if (now() - since >= terminalSessionGraceMs) {
+              save({...row, terminalUnavailableSince, status: 'settled', reason: 'terminal-session-unavailable'});
+              continue;
+            }
+            const unavailable = state + (target.reason ? '：' + target.reason : '');
+            if (row.reason !== unavailable || row.terminalUnavailableSince !== terminalUnavailableSince) {
+              save({...row, reason: unavailable, terminalUnavailableSince});
+            }
+          } else if (row.reason !== reason || (row.terminalUnavailableSince && (!terminal || target))) {
+            const {terminalUnavailableSince, ...other} = row;
+            save({...other, reason, ...(!target && terminal && terminalUnavailableSince && {terminalUnavailableSince})});
+          }
+          blocked = true;
+        }
+        return {blocked};
       }
       if (!candidates.length) return null;
       const mail = mailFor(candidates);
       const batchKey = candidates[0].operationKey;
       const attempt = {at: stamp(), mail};
-      for (const row of candidates) save({...row, batchKey, attempt, workspaceIdentity: target.workspaceIdentity,
-        status: 'uncertain', reason: '正在向绑定会话投递办理通知'});
+      for (const {terminalUnavailableSince, ...row} of candidates) {
+        save({...row, batchKey, attempt, workspaceIdentity: target.workspaceIdentity,
+          status: 'uncertain', reason: '正在向绑定会话投递办理通知'});
+      }
       return {mail, batchKey};
     });
-    if (!reserved) return;
+    resetNewWakes();
+    if (!reserved?.mail) return reserved?.blocked;
     let receipt;
     try { receipt = await transport.send(first.sessionId, reserved.mail); }
     catch (error) {
-      if (error.nativeCode === 'no_active_sender_terminal' && !error.receipt?.requestId) {
-        // Orca rejected the emitter before accepting a request. The terminal can
-        // disappear between its successful preflight and the native mutation.
-        setHealth('sender-unavailable');
+      if (definitelyUnsent(error)) {
+        const lostSender = error.nativeCode === 'no_active_sender_terminal';
+        if (lostSender) setHealth('sender-unavailable');
         store.transaction(() => {
-          for (const row of activeRows(threadId).filter(r => r.batchKey === reserved.batchKey && r.status === 'uncertain')) {
+          for (const row of activeRows(threadId).filter(r => wakeBatchKey(r) === reserved.batchKey && r.status === 'uncertain')) {
             const {attempt, batchKey, ...pending} = row;
-            save({...pending, status: 'deferred', reason: snapshot.state});
+            save({...pending, status: 'deferred', reason: lostSender ? snapshot.state : '通知未发出，等待重试'});
           }
         });
-        return;
+        return true;
       }
-      receipt = {requestId: error.receipt?.requestId, nativeCode: error.nativeCode};
+      receipt = {requestId: error?.receipt?.requestId, messageId: error?.receipt?.messageId, nativeCode: error?.nativeCode};
     }
     finish(threadId, reserved.batchKey, receipt);
+    return false;
+  }
+
+  async function visit(threadId, ensureSender) {
+    let state = scan(threadId);
+    const batches = Map.groupBy(state.rows.filter(row => row.status === 'uncertain'), wakeBatchKey);
+    const retries = receiptRetries.get(threadId) ?? new Map();
+    for (const key of retries.keys()) if (!batches.has(key)) retries.delete(key);
+    if (batches.size) receiptRetries.set(threadId, retries);
+    else receiptRetries.delete(threadId);
+    let checked = false;
+    for (const [row] of batches.values()) {
+      try { checked = await reconcileReceipt(row, retries, ensureSender) || checked; }
+      catch (error) { checked = true; onError(error); }
+    }
+    if (checked) state = scan(threadId);
+    const rows = state.rows.filter(row => row.status === 'deferred');
+    if (!rows.length) {
+      deferredRetries.delete(threadId);
+      return;
+    }
+    const graceDue = state.terminal && rows.some(row => now() - unavailableSince(row) >= terminalSessionGraceMs);
+    if (!graceDue && retryWaiting(deferredRetries.get(threadId), monotonicNow())) return;
+    let blocked = true;
+    try { blocked = await deliver(threadId, rows, state.terminal, ensureSender); }
+    finally {
+      // Receipt handling can split an acknowledged wake while the send is in flight.
+      const inserted = resetNewWakes(threadId);
+      if (blocked && !inserted) deferredRetries.set(threadId, nextRetry(deferredRetries.get(threadId), monotonicNow()));
+      else deferredRetries.delete(threadId);
+    }
   }
 
   let active;
   async function cycle() {
-    try { if (collectWakeReports) await lookup(collectWakeReports); } catch (error) { onError(error); }
-    await migrate();
-    let pending = store.pendingWakeOutbox();
     let probed = false;
     async function ensureSender() {
       // Reconciliation can uncover a deferred wake or outlast a verified handle.
-      if (!probed || (snapshot.state !== 'sender-unavailable' && health().state === 'sender-unavailable')) {
-        await probeSender();
+      if (!probed || senderProbeDue(monotonicNow()) ||
+          (snapshot.state !== 'sender-unavailable' && health().state === 'sender-unavailable')) {
         probed = true;
+        await probeSender();
       }
     }
+    // Publish the first verified sender before any potentially slow inbox or investigation read.
+    if (lastProbeAt === null) {
+      await initializeSender();
+      probed = true;
+    }
+    try { if (collectWakeReports) await lookup(collectWakeReports); } catch (error) { onError(error); }
+    await migrate();
+    resetNewWakes();
+    let pending = store.pendingWakeOutbox();
     const time = monotonicNow();
     expireHealth(time);
-    const skipProbe = senderProbeIntervalMs > 0 && snapshot.state === 'ready' && lastVerifiedAt !== null &&
-      time - lastVerifiedAt < senderProbeIntervalMs && !pending.some(row => row.status === 'deferred');
-    if (!skipProbe) {
-      await ensureSender();
+    const idle = !pending.some(row => row.status === 'deferred');
+    if (lastVerifiedAt === null || (idle && snapshot.state !== 'ready') ||
+        !senderProbeIntervalMs || senderProbeDue(time)) {
+      await ensureSender().catch(onError);
+      // A writer can add work while the terminal probe is pending.
+      resetNewWakes();
       pending = store.pendingWakeOutbox();
     }
-    for (const threadId of unique(pending.map(row => row.threadId))) {
+    const threads = new Set(pending.map(row => row.threadId));
+    for (const retries of [deferredRetries, receiptRetries]) {
+      for (const threadId of retries.keys()) if (!threads.has(threadId)) retries.delete(threadId);
+    }
+    for (const threadId of threads) {
       try { await visit(threadId, ensureSender); } catch (error) { onError(error); }
     }
   }
@@ -502,7 +731,7 @@ export function wakeGateway(store, filename, {
     return row && {...response(row), operationKey, itemIds: original.itemIds};
   }
 
-  return {submit, renudge, health, get,
+  return {submit, renudge, health, get, initializeSender,
     poll() {
       if (!active) active = cycle().finally(() => { active = undefined; });
       return active;

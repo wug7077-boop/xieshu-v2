@@ -225,10 +225,12 @@ test('an overdue report lookup withdraws sender health until a fresh probe succe
 test('#309 a mid-cycle terminal loss clears health and defers delivery until recovery', async t => {
   const f = await fixture(t);
   f.service.message(f.threadId, {operationKey: 'terminal-loss', text: '需要关注'}, user);
+  let clock = Date.now();
   let handle = 'term_original';
   let disconnect = true;
   const sends = [];
   const gateway = wakeGateway(f.store, f.file, {
+    now: () => clock,
     refreshMergedDelivery() { if (disconnect) handle = null; },
     transport: {
       async senderTerminalHandle() { return handle; },
@@ -242,6 +244,7 @@ test('#309 a mid-cycle terminal loss clears health and defers delivery until rec
   assert.deepEqual(sends, []);
   disconnect = false;
   handle = 'term_replacement';
+  clock += 15_000;
   await gateway.poll();
   assert.equal(gateway.health().coordinatorHandle, handle);
   assert.deepEqual(sends, [handle]);
@@ -346,6 +349,130 @@ test('idle polls throttle verified senders and expire cached health by age', asy
   assert.deepEqual(gateway.health(), {state: 'sender-unavailable'});
   await gateway.poll();
   assert.equal(gateway.health().coordinatorHandle, handle);
+});
+
+test('sender health recovers during deferred delivery backoff without retrying the wake', async t => {
+  const f = await fixture(t);
+  let time = 0;
+  let handle = null;
+  let locations = 0;
+  const probes = [];
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000,
+    transport: {
+      async senderTerminalHandle() { probes.push(time); return handle; },
+      async locate() { locations++; return {state: 'idle', workspaceIdentity}; },
+      async send() { return {messageId: 'msg_recovered'}; },
+    },
+    onError(error) { throw error; },
+  });
+  const httpHealth = await senderHealthReader(t, f, gateway);
+  const event = f.service.message(f.threadId, {operationKey: 'pending-send', text: '等待投递'}, user);
+  const key = 'event-' + event.eventId;
+  await gateway.poll();
+  assert.equal((await httpHealth()).state, 'sender-unavailable');
+  assert.equal(gateway.get(f.threadId, key).status, 'deferred');
+
+  handle = 'term_recovered';
+  for (time of [3_500, 7_000, 10_500, 14_000]) {
+    await gateway.poll();
+    assert.deepEqual(await httpHealth(), {
+      state: 'ready', coordinatorHandle: handle, checkedAt: new Date(3_500).toISOString(),
+    });
+    assert.equal(gateway.get(f.threadId, key).status, 'deferred');
+  }
+  assert.deepEqual(probes, [0, 3_500]);
+  assert.equal(locations, 0);
+  time = 15_000;
+  await gateway.poll();
+  assert.equal(gateway.get(f.threadId, key).messageId, 'msg_recovered');
+  assert.equal(locations, 1);
+});
+
+test('a due sender probe preserves the HTTP handle during pending receipt checks', async t => {
+  const f = await fixture(t);
+  const checking = Promise.withResolvers();
+  const receipt = Promise.withResolvers();
+  let time = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000,
+    transport: {
+      async senderTerminalHandle() { return 'term_original'; },
+      async locate(_repository, _session, _identity, {history}) {
+        if (history) time += 6_500;
+        return {state: 'idle', workspaceIdentity};
+      },
+      async send() { return {requestId: 'req_pending'}; },
+      async receipt() { checking.resolve(); return receipt.promise; },
+    },
+    onError(error) { throw error; },
+  });
+  const httpHealth = await senderHealthReader(t, f, gateway);
+  f.service.message(f.threadId, {operationKey: 'need-receipt', text: '回执待查'}, user);
+  await gateway.poll();
+  assert.equal((await httpHealth()).checkedAt, new Date(0).toISOString());
+  time = 17_500;
+  const poll = gateway.poll();
+  try {
+    await Promise.race([checking.promise, poll.then(() => assert.fail('must check the original receipt'))]);
+    assert.equal(time, 24_000);
+    time = 26_000;
+    assert.deepEqual(await httpHealth(), {
+      state: 'ready', coordinatorHandle: 'term_original', checkedAt: new Date(17_500).toISOString(),
+    });
+  } finally {
+    time = 28_000;
+    receipt.resolve({messageId: 'msg_recovered'});
+    await poll;
+  }
+});
+
+test('a recovered sender appears in HTTP health before an old receipt lookup within the probe interval', async t => {
+  const f = await fixture(t);
+  const checking = Promise.withResolvers();
+  const historyRead = Promise.withResolvers();
+  let time = 0;
+  let handle = null;
+  let receipts = 0;
+  const gateway = wakeGateway(f.store, f.file, {
+    now: () => time, senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000,
+    transport: {
+      async senderTerminalHandle() { return handle; },
+      async locate(_repository, _session, _identity, {history}) {
+        if (history && time > 0) {
+          checking.resolve();
+          await historyRead.promise;
+        }
+        return {state: 'unavailable'};
+      },
+      async receipt() { receipts++; return {}; },
+    },
+    onError(error) { throw error; },
+  });
+  const httpHealth = await senderHealthReader(t, f, gateway);
+  const event = f.service.message(f.threadId, {operationKey: 'old-receipt', text: '原回执待查'}, user);
+  const row = f.store.wakeOutbox(f.threadId, 'event-' + event.eventId);
+  f.store.putWakeOutbox({...row, status: 'uncertain',
+    attempt: {at: new Date(time).toISOString(), requestId: 'req_original'}});
+  await gateway.poll();
+  assert.equal(receipts, 1);
+  assert.equal((await httpHealth()).state, 'sender-unavailable');
+
+  time = 3_500;
+  handle = 'term_recovered';
+  f.service.message(f.threadId, {operationKey: 'reset-receipt', text: '新待办'}, user);
+  const poll = gateway.poll();
+  try {
+    await Promise.race([checking.promise, poll.then(() => assert.fail('the original request must be checked again'))]);
+    time = 4_000;
+    assert.deepEqual(await httpHealth(), {
+      state: 'ready', coordinatorHandle: handle, checkedAt: new Date(3_500).toISOString(),
+    });
+  } finally {
+    historyRead.resolve();
+    await poll;
+  }
+  assert.equal(receipts, 2);
 });
 
 test('newly collected wakes and non-ready target states bypass idle probe throttling', async t => {
@@ -617,6 +744,7 @@ test('sender health stays ready across twelve progressing inbox reads', async t 
   let clock = 0;
   let gateway;
   const handles = [];
+  const assignments = [];
   let probes = 0;
   const service = communicationService(f.store, {async run() {
     clock += 700;
@@ -632,7 +760,7 @@ test('sender health stays ready across twelve progressing inbox reads', async t 
   clock = 2_800;
   for (let issue = 20; issue < 32; issue++) {
     const {threadId} = service.bind({repository, issue, session: randomUUID()});
-    reportAssignment(f.store, threadId, 'worker-' + issue);
+    assignments.push(reportAssignment(f.store, threadId, 'worker-' + issue));
   }
   await gateway.poll();
   assert.equal(clock, 11_200);
@@ -640,6 +768,10 @@ test('sender health stays ready across twelve progressing inbox reads', async t 
   assert.equal(probes, 1);
   assert.equal(gateway.health().state, 'ready');
   handles.length = 0;
+  for (const assignment of assignments) {
+    f.store.putIssueDelegation({...assignment, status: 'withdrawn'});
+    reportAssignment(f.store, assignment.threadId, 'new-' + assignment.operationId);
+  }
   clock = 20_000;
   await gateway.poll();
   assert.deepEqual(handles, [...Array(7).fill('term_original'), ...Array(5).fill(undefined)]);
@@ -778,7 +910,8 @@ for (const initialStatus of ['delivered', 'uncertain']) {
     const env = {XIESHU_COMMUNICATION_HOME: path.dirname(file)};
     const mails = [];
     let receipt;
-    const gateway = wakeGateway(store, file, {onError(error) { throw error; }, transport: {
+    let clock = Date.now();
+    const gateway = wakeGateway(store, file, {now: () => clock, onError(error) { throw error; }, transport: {
       senderAvailable: async () => true,
       locate: async () => ({state: 'idle', workspaceIdentity}),
       async send(_owner, mail) {
@@ -803,6 +936,7 @@ for (const initialStatus of ['delivered', 'uncertain']) {
     assert.equal(mails.length, 1);
     assert.equal((await controller.submit(wake)).status, initialStatus);
     receipt = {messageId: 'msg_1'};
+    clock += 15_000;
     await gateway.poll();
     const query = {intakeRunId, operationKey: wake.operationKey};
     assert.equal((await controller.get(query)).messageId, 'msg_1');
@@ -813,8 +947,8 @@ for (const initialStatus of ['delivered', 'uncertain']) {
   });
 }
 
-async function checkReplyDeadline(t, submitBeforeAck) {
-  const {store, file, threadId, service, gateway, mails, advance} = await timedWakes(t);
+async function checkReplyDeadline(t, submitBeforeAck, backedOff = false) {
+  const {store, file, threadId, service, gateway, mails, advance, target, note, targetReads} = await timedWakes(t);
   const intakeRunId = 'answer-run';
   const intake = threadId + '-intake';
   store.putOperation(repository, {id: intake, workflowId: intake, type: 'issueTaskIntake', state: 'reserved', runId: intakeRunId});
@@ -847,6 +981,14 @@ async function checkReplyDeadline(t, submitBeforeAck) {
     await gateway.poll();
     assert.equal(mails.length, 1);
   }
+  let readsBeforeAck;
+  if (backedOff) {
+    target.state = 'busy';
+    const lateMessage = note('unrelated-message');
+    await gateway.poll();
+    assert.match(gateway.get(threadId, 'event-' + lateMessage.eventId).reason, /^session-busy/);
+    readsBeforeAck = targetReads();
+  }
   advance(900);
   await communicationCommand(['ack', repository, '--issue', '12', '--sequence', String(answer.sequence)], {env});
   await gateway.poll();
@@ -854,13 +996,16 @@ async function checkReplyDeadline(t, submitBeforeAck) {
   if (!submitBeforeAck) await submitReply();
   await gateway.poll();
   assert.equal(mails.length, 1);
-  assert.equal((await controller.submit(wake)).messageId, 'msg_1');
+  if (!backedOff) assert.equal((await controller.submit(wake)).messageId, 'msg_1');
   advance(99);
   await gateway.poll();
   assert.deepEqual(service.view(threadId).events.filter(event => event.type === 'claim-overdue'), []);
   advance(1);
   await gateway.poll();
-  assert.equal((await controller.submit(wake)).status, 'claim-overdue');
+  const overdue = await controller.submit(wake);
+  assert.equal(overdue.status, 'claim-overdue');
+  assert.equal(overdue.messageId, 'msg_1');
+  if (backedOff) assert.equal(targetReads(), readsBeforeAck);
   assert.equal(mails.length, 1);
   const alerts = service.view(threadId).events.filter(event => event.type === 'claim-overdue');
   assert.deepEqual(alerts.map(event => event.alert.itemIds), [itemIds]);
@@ -869,6 +1014,7 @@ async function checkReplyDeadline(t, submitBeforeAck) {
   const retry = await communicationCommand(['re-nudge', repository, '--issue', '12', '--wake-key', alerts[0].alert.wakeKey,
     '--operation-key', 'retry-late-reply'], {env: operatorEnv});
   assert.deepEqual(retry.itemIds, itemIds);
+  target.state = 'idle';
   await gateway.poll();
   assert.equal(mails.length, 2);
   assert.ok(mails[1].body.includes(itemIds[0]));
@@ -879,6 +1025,41 @@ test('an acknowledged answer covers its late replies continuation and still perm
 
 test('a replies continuation polled before ack retains the original delivery deadline',
   t => checkReplyDeadline(t, true));
+
+test('a reopened single-source reply expires on its original deadline during deferred backoff',
+  t => checkReplyDeadline(t, true, true));
+
+test('a reply first covered as its answer expires retains an independent alert after ack', async t => {
+  const f = await timedWakes(t, {claimTimeoutMs: 1_000});
+  const intakeRunId = 'reply-at-deadline';
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId), continuation: {intakeRunId, workspaceIdentity}});
+  const question = f.service.request(f.threadId, {operationKey: 'ask', kind: 'clarification', question: '范围？'}, agent);
+  const requestId = question.request.requestId;
+  const answer = f.service.answer(f.threadId, requestId, {operationKey: 'answer', answer: {text: '已确认'}}, user);
+  const answerKey = 'event-' + answer.eventId;
+  await f.gateway.poll();
+  const deliveredAt = f.gateway.get(f.threadId, answerKey).deliveredAt;
+  f.advance(1_000);
+  const wake = {intakeRunId, operationKey: 'late-reply', itemIds: ['reply:' + requestId]};
+  f.gateway.submit(f.threadId, wake);
+  await f.gateway.poll();
+  assert.equal(f.store.wakeOutbox(f.threadId, wake.operationKey).status, 'superseded');
+  assert.deepEqual(f.alerts().map(event => event.alert.wakeKey), [answerKey]);
+
+  f.service.confirmRead(f.threadId, answer.sequence, agent);
+  await f.gateway.poll();
+  assert.equal(f.gateway.get(f.threadId, answerKey).status, 'settled');
+  const overdue = f.gateway.get(f.threadId, wake.operationKey);
+  assert.equal(overdue.status, 'claim-overdue');
+  assert.equal(overdue.deliveredAt, deliveredAt);
+  assert.equal(overdue.messageId, 'msg_1');
+  assert.deepEqual(f.alerts().map(event => event.alert.wakeKey), [answerKey, wake.operationKey]);
+  assert.equal(f.mails.length, 1);
+  const retry = f.gateway.renudge(f.threadId, {operationKey: 'retry-reply', wakeKey: wake.operationKey});
+  assert.deepEqual(retry.itemIds, wake.itemIds);
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 2);
+});
 
 async function coveredReplyAndChild(t) {
   const f = await timedWakes(t);
@@ -1041,12 +1222,15 @@ test('one durable batch covers a scoped controller request and concurrent events
   assert.equal((await controller.get(query)).reason, 'sender-unavailable');
   assert.equal(store.pendingWakeOutbox(threadId).some(row => row.attempt), false);
   available = true;
+  clock += 15_000;
   await gateway.poll();
   assert.equal((await operator.service()).senderHealth.state, 'session-busy');
   state = 'unavailable';
+  clock += 30_000;
   await gateway.poll();
   assert.equal((await operator.service()).senderHealth.state, 'session-unavailable');
   state = 'idle';
+  clock += 60_000;
   const firstPoll = gateway.poll();
   await sending.promise;
   const second = openProjectStore(f.file);
@@ -1088,18 +1272,20 @@ test('one durable batch covers a scoped controller request and concurrent events
   assert.equal(mails.length, 3);
 });
 
-async function timedWakes(t) {
+async function timedWakes(t, options = {}) {
   const f = await fixture(t);
   const mails = [];
   let clock = Date.now();
+  let reads = 0;
+  const target = {state: 'idle', workspaceIdentity};
   const transport = {
     senderAvailable: async () => true,
-    locate: async () => ({state: 'idle', workspaceIdentity}),
+    locate: async () => { reads++; return target; },
     async send(_session, mail) { mails.push(mail); return {messageId: 'msg_' + mails.length}; },
   };
   const gateway = wakeGateway(f.store, f.file, {transport, now: () => clock,
-    recordWakeOverdue: f.service.recordWakeOverdue, onError(error) { throw error; }});
-  return {...f, mails, gateway, advance(ms) { clock += ms; },
+    recordWakeOverdue: f.service.recordWakeOverdue, onError(error) { throw error; }, ...options});
+  return {...f, mails, gateway, target, targetReads: () => reads, advance(ms) { clock += ms; },
     note(key) { return f.service.message(f.threadId, {operationKey: key, text: key}, user); },
     alerts() { return f.service.view(f.threadId).events.filter(event => event.type === 'claim-overdue'); }};
 }
