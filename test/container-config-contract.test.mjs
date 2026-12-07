@@ -410,6 +410,24 @@ test('raw project allowlist diagnostics still check platform allow intersections
   assert.deepEqual(projectPathAllowlist.paths, [' .github/workflows/ci.yml', 'docs/b']);
 });
 
+test('raw project allowlist diagnostics still check deny-only platform floors', () => {
+  const paths = [' .github/workflows/ci.yml', 'docs/b'];
+  const projectPathAllowlist = {enabled: true, paths};
+  const child = {containerId: 'single-pr-default', businessType: 'single-pr'};
+  for (const deny of [paths, [' .github/workflows/', 'docs/']]) {
+    const proposed = {projectPathAllowlist, platformFloor: {deny}};
+    assert.throws(() => resolveContainerConfig({...child, ...proposed}), violation);
+    assert.deepEqual(validateParentChangeImpact({containers: [child], ...proposed}).map(({containerId, code}) =>
+      [containerId, code]), [[child.containerId, violation.code]]);
+  }
+
+  const partial = {projectPathAllowlist, platformFloor: {deny: [' .github/workflows/']}};
+  const diagnostic = resolveContainerConfig({...child, ...partial});
+  assert.equal(diagnostic.effectivePathFloor, undefined);
+  assert.deepEqual(diagnostic.guardFloor.effective, {deny: [' .github/workflows/', workflowDeny], allow: paths});
+  assert.deepEqual(validateParentChangeImpact({containers: [child], ...partial}), []);
+});
+
 test('a narrowed legacy floor can bind without parsing project paths outside that floor', () => {
   const repository = 'fixture/contract';
   const paths = [' .github/workflows/ci.yml', 'docs/b'];
