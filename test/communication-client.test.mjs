@@ -260,7 +260,7 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
     investigations: [{ decisionId: DECISION, revision: REVISION, sequence: 1, status, approval: approved ? [3] : [],
       dispatches: receipts.map(event => event.sequence), waitingReason }] };
 }
-const details = '/xieshu/flow-plugins/investigations';
+const details = '/xieshu/investigations/';
 
 test('宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交', async () => {
   const body = investigationView({ channel: 'workbench' });
@@ -420,7 +420,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
     status: 'approved', dispatch: receipt.status, findingsCount: findings.length, decidedAt: AT, threadId: THREAD });
   const page = await openPage([
     [/^api\/repositories$/, () => ({ body: { repositories: ['acme/demo'] } })],
-    [/^api\/plugins$/, () => ({ body: { plugins: [{ id: 'workbench-control', enabled: true }] } })],
+    [/^api\/channel$/, () => ({ body: { channel: 'workbench' } })],
     [/^api\/investigations\/list$/, () => ({ body: [row()] })],
     [/^api\/investigations\/review$/, () => ({ body: { ...row(), revision: REVISION,
       binding: { ...preview.investigation, agent: 'claude', scope: preview.investigation }, approvalChannel: 'main-agent',
@@ -450,7 +450,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
   const calls = page.calls.length;
   await page.tick();
   assert.equal(page.calls.length, calls);
-  assert.ok(page.calls.every(call => ['api/repositories', 'api/plugins', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
+  assert.ok(page.calls.every(call => ['api/repositories', 'api/channel', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
 });
 
 test('工作台管控开启时，未绑定对话的调查只提示去主会话批准', async () => {
@@ -459,7 +459,7 @@ test('工作台管控开启时，未绑定对话的调查只提示去主会话�
   for (const enabled of [true, false]) {
     const page = await openPage([
       [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
-      [/^api\/plugins$/, () => ({body: {plugins: [{id: 'workbench-control', enabled}]}})],
+      [/^api\/channel$/, () => ({body: {channel: enabled ? 'workbench' : 'main-agent'}})],
       [/^api\/investigations\/list$/, () => ({body: [row]})],
       [/^api\/investigations\/review$/, () => ({body: {...row, revision: REVISION, markdown: '', findings: [],
         binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'main-agent'}})],

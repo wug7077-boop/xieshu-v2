@@ -405,16 +405,16 @@ npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:
 
 ```sh
 npm run workbench                                   # 主工作台，导航含「工作树」
-npm run workbench -- --profile flow-plugins         # 只启动流程插件、调查审批与工作树页
+npm run workbench -- --profile flow-plugins         # 启动流程插件、调查详情与工作树页
 npm run project -- worktree-inventory               # 只读盘点
 npm run project -- worktree-name backfill           # 存量补名试算，不改 Orca
 npm run project -- worktree-name backfill --apply   # 按试算结果补名并记录
 npm run project -- worktree-name retry <工作树 identity>
 ```
 
-打开 <http://127.0.0.1:4328/xieshu/flow-plugins/worktrees>，按「协枢树」「来源待确认」或「命名待补」筛选，展开明细核对原生身份、建树标记与原操作键。页面只回读，不改显示名。
+打开 <http://127.0.0.1:4328/xieshu/worktrees/>，按「协枢树」「来源待确认」或「命名待补」筛选，展开明细核对原生身份、建树标记与原操作键。页面只回读，不改显示名。
 
-补名只处理来源已核实且仍沿用协枢初始名称的协枢树，人工命名一律保留。父树已移除的 Worker 树按历史父子关系与写者声明核实，没有角色证据时只用「工单 #编号 · Worker」。每次续办先读 Orca 核对现值，已生效的回读结果确认完成；Orca 拒绝、超时或回读不明时记为待补并保留原因，沿原身份再次续办，不重发。`--apply` 和 `retry` 会改 Orca 显示名并写登记库，由操作员确认后执行。[命名规则与记录](docs/reference/architecture.md#项目接入和退出) · [页面装配](docs/reference/dsh-plugins.md#流程插件)
+补名只处理来源已核实且仍沿用协枢初始名称的协枢树，人工命名一律保留。父树已移除的 Worker 树按历史父子关系与写者声明核实，没有角色证据时只用「工单 #编号 · Worker」。每次续办先读 Orca 核对现值，已生效的回读结果确认完成；Orca 拒绝、超时或回读不明时记为待补并保留原因，沿原身份再次续办，不重发。`--apply` 和 `retry` 会改 Orca 显示名并写登记库，由操作员确认后执行。[命名规则与记录](docs/reference/architecture.md#项目接入和退出) · [页面装配](docs/reference/dsh-plugins.md#工作树与调查详情)
 
 ## 门禁诊断工作台
 

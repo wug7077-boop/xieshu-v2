@@ -2,7 +2,7 @@ import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbe
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,6 +12,8 @@ import { runInNewContext } from 'node:vm';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as flowPlugins from '@xieshu-v2/flow-plugins';
+import * as investigations from '@xieshu-v2/investigations';
+import * as worktreesBundle from '@xieshu-v2/worktrees';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { isFlowPluginEnabled, setIssueReviewModel } from '../src/control/flow-plugins.mjs';
@@ -220,38 +222,6 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
     filename: statePath,
     repository: 'acme/other',
   }), false);
-  const reviewPage = await fetch(origin + mount + 'investigations?repository=acme%2Fdemo');
-  assert.equal(reviewPage.status, 200);
-  // 「调查详情」只读：菜单与标题改名，页面和脚本都没有批准控件。
-  const reviewHtml = await reviewPage.text();
-  assert.match(reviewHtml, /<h1>调查详情<\/h1>/);
-  assert.match(reviewHtml, /aria-current="page"><svg[^>]*>.*<\/svg>调查详情<\/a>/);
-  assert.doesNotMatch(reviewHtml, /<button[^>]*>批准调查<\/button>/);
-  const script = await fetch(origin + mount + 'investigations.js');
-  assert.equal(script.status, 200);
-  assert.doesNotMatch(await script.text(), /'approve'/);
-  const decisions = openProjectStore(statePath);
-  const decisionId = 'demo-preview';
-  const revision = 'a'.repeat(64);
-  try {
-    const binding = {repository: 'acme/demo', topic: 'draft', epoch: 1, scope: {objective: '核对草稿'}};
-    decisions.putClarificationTopic({repository: binding.repository, topic: binding.topic, epoch: binding.epoch});
-    decisions.putInvestigationDecision({decisionId, revision, binding});
-  } finally { decisions.close(); }
-  const review = (action, body, headers = {}) => fetch(origin + mount + 'api/investigations/' + action, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', Origin: origin, ...headers},
-    body: JSON.stringify({repository: 'acme/demo', ...body}),
-  });
-  // 原批准路由拒绝一切写入，同源请求也不例外；详情接口只提供清单与单份回读。
-  assert.equal((await review('approve', {decisionId, revision}, {Origin: 'https://example.invalid'})).status, 403);
-  const refused = await review('approve', {decisionId, revision});
-  assert.equal(refused.status, 403);
-  assert.match((await refused.json()).error, /调查详情只提供查询与回读/);
-  assert.equal((await review('dispatch', {decisionId})).status, 405);
-  assert.deepEqual(await (await review('list', {})).json(), [
-    {decisionId, topic: 'draft', objective: '核对草稿', status: 'stale', threadId: null, dispatch: null, findingsCount: 0},
-  ]);
   const toggleHeaders = { Origin: origin, 'Content-Type': 'application/json' };
   const settings = {id: 'issue-review', repository: 'acme/demo'};
   assert.equal((await post(toggleHeaders, {...settings, model: 'two words'})).status, 422);
@@ -277,9 +247,6 @@ test('flow-plugins bundle mounts standalone, toggles state via controller, and p
   const switched = await (await post(toggleHeaders, {...settings, agent: 'antigravity'})).json();
   assert.deepEqual(switched.settings, {agent: 'antigravity', model: null});
   assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: false})).status, 200);
-  // 管控关闭后详情照常回读，原批准路由照旧拒绝。
-  assert.equal((await review('list', {})).status, 200);
-  assert.equal((await review('approve', {decisionId, revision})).status, 403);
   assert.equal((await post(toggleHeaders, {id: 'workbench-control', enabled: true})).status, 200);
   assert.equal((await post(
     { Origin: origin, 'Content-Type': 'application/json' },
@@ -349,6 +316,66 @@ test('rejects mounting flow-plugins on a non-loopback webServer host', () => {
     webServer: { host: '0.0.0.0', getOrigin: () => 'http://0.0.0.0:4328' },
   };
   assert.throws(() => flowPlugins.apply(ctx, { repository: root }), /本机回环地址/);
+});
+
+test('standalone destinations own their legacy bookmarks and preserve the raw query', async t => {
+  const { temp, ctx, origin } = await host(t);
+  const config = { repository: root, statePath: path.join(temp, 'registry.sqlite') };
+  const search = "?repository=acme%2fdemo&decisionId=O'Reilly&extra=1&extra=2";
+  for (const [key, plugin] of [['worktrees', worktreesBundle], ['investigations', investigations]]) {
+    const legacyPath = mount + key;
+    const destination = '/xieshu/' + key + '/';
+    const probe = (method, query = search) => new Promise((resolve, reject) => {
+      request(origin, { method, path: legacyPath + query }, response => {
+        response.resume();
+        resolve([response.statusCode, response.headers.location]);
+      }).on('error', reject).end();
+    });
+    assert.deepEqual(await probe('GET'), [404, undefined]);
+    const instance = await ctx.plugin(plugin, config);
+    assert.equal((await fetch(origin + destination)).status, 200);
+    for (const method of ['GET', 'HEAD']) {
+      assert.deepEqual(await probe(method), [307, destination + search]);
+      assert.deepEqual(await probe(method, '?'), [307, destination + '?']);
+    }
+    assert.deepEqual(await probe('POST'), [405, undefined]);
+    await instance.dispose();
+    assert.deepEqual(await probe('HEAD'), [404, undefined]);
+  }
+});
+
+test('legacy page GET and HEAD redirect only when their own destination is mounted', async t => {
+  const { temp, ctx, origin } = await host(t);
+  const config = { repository: root, statePath: path.join(temp, 'registry.sqlite') };
+  await ctx.plugin(flowPlugins, config);
+  const legacy = async (page, search, method, status, location = null) => {
+    const response = await fetch(origin + mount + page + search, { method, redirect: 'manual' });
+    assert.equal(response.status, status, method + ' ' + page);
+    assert.equal(response.headers.get('location'), location);
+  };
+  const search = '?repository=acme%2fdemo&decisionId=ab%20cd&extra=1&extra=2';
+  for (const [key, plugin, otherPage] of [
+    ['worktrees', worktreesBundle, 'investigations'],
+    ['investigations', investigations, 'worktrees'],
+  ]) {
+    const destination = '/xieshu/' + key + '/';
+    await legacy(key, search, 'GET', 404);
+    const instance = await ctx.plugin(plugin, config);
+    await legacy(otherPage, search, 'GET', 404);
+    for (const method of ['GET', 'HEAD']) {
+      await legacy(key, search, method, 307, destination + search);
+    }
+    await legacy(key, search, 'POST', 405);
+    await legacy(key, search, 'DELETE', 405);
+    await legacy(key + '.js', '', 'GET', 404);
+    await legacy('api/' + key, '', 'GET', 404);
+    await legacy('api/worktrees', '', 'POST', 405);
+    for (const action of ['list', 'review', 'approve']) {
+      await legacy('api/investigations/' + action, '', 'POST', 405);
+    }
+    await instance.dispose();
+    await legacy(key, search, 'HEAD', 404);
+  }
 });
 
 test('unloading flow-plugins closes routes while waiting for an accepted configure HTTP receipt', {timeout: 10_000}, async t => {
@@ -578,7 +605,7 @@ test('工作树页经控制端盘点 Orca 环境，回读归属、绑定与命�
       branch: 'refs/heads/manual-fix', displayName: '#14 手工修复', linkedIssue: 14 }),
   ];
   const failFlag = path.join(temp, 'orca-unavailable');
-  const binary = path.join(temp, 'orca-fixture');
+  const binary = path.join(temp, 'orca-fixture.cjs');
   await writeFile(binary, `#!/usr/bin/env node
 const { existsSync } = require('node:fs');
 const [area, action, flag, value] = process.argv.slice(2);
@@ -628,23 +655,27 @@ console.log(JSON.stringify({ ok: true, result }));
     if (inherited === undefined) delete process.env.ORCA_CLI_COMMAND;
     else process.env.ORCA_CLI_COMMAND = inherited;
   });
-  const instance = await ctx.plugin(flowPlugins, { repository: root, statePath,
+  await ctx.plugin(flowPlugins, { repository: root, statePath,
     ...await liveWorkbenchControl(t, statePath, repository) });
+  const worktreesMount = '/xieshu/worktrees/';
+  const instance = await ctx.plugin(worktreesBundle, { repository: root, statePath });
 
-  const page = await fetch(origin + mount + 'worktrees');
+  const page = await fetch(origin + worktreesMount);
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /<h1>工作树<\/h1>/);
-  assert.match(html, /href="\/xieshu\/flow-plugins\/worktrees" aria-current="page"/);
-  assert.match(html, /href="\/xieshu\/flow-plugins\/investigations"/);
-  const script = await fetch(origin + mount + 'worktrees.js');
+  assert.match(html, /href="\/xieshu\/worktrees\/" aria-current="page"/);
+  assert.match(html, /href="\/xieshu\/flow-plugins\/"/);
+  const script = await fetch(origin + worktreesMount + 'worktrees.js');
   assert.equal(script.status, 200);
   const scriptSource = await script.text();
   assert.match(scriptSource, /api\/worktrees/);
   assert.doesNotMatch(scriptSource, /innerHTML|insertAdjacentHTML/);
 
-  const endpoint = origin + mount + 'api/worktrees';
-  const inventory = await (await fetch(endpoint)).json();
+  const endpoint = origin + worktreesMount + 'api/worktrees';
+  const response = await fetch(endpoint);
+  assert.equal(response.status, 200, await response.clone().text());
+  const inventory = await response.json();
   assert.deepEqual(inventory.plugin, { id: 'orca-issue-display-name', enabled: true });
   assert.deepEqual(inventory.summary, { total: 5, truncated: false, xieshu: 2, unconfirmed: 1, namingPending: 2, lineageLimited: 0 });
   const row = key => inventory.rows.find(item => item.identity === key);
@@ -676,7 +707,7 @@ console.log(JSON.stringify({ ok: true, result }));
   assert.equal((await fetch(endpoint, { headers: { Origin: 'https://example.invalid' } })).status, 403);
 
   // 页面脚本在极简页面模型里真实执行，回读的就是上面的接口结果。
-  const model = worktreePage(url => fetch(origin + mount + url));
+  const model = worktreePage(url => fetch(origin + worktreesMount + url));
   await runInNewContext(`(async () => {\n${scriptSource}\n})()`, model);
   // 每棵工作树占两行：清单行与默认收起的明细行。
   const rows = () => model.byId.get('worktree-list').children.filter(item => item.children.length === 7);
@@ -733,7 +764,7 @@ console.log(JSON.stringify({ ok: true, result }));
     body: JSON.stringify({ id: 'orca-issue-display-name', enabled }) });
   assert.equal((await toggle(false)).status, 200);
   const disabled = await (await fetch(endpoint)).json();
-  assert.deepEqual([disabled.plugin.enabled, row(identity.intake).naming.reason], [false, 'orca-timeout']);
+  assert.deepEqual([disabled.plugin.enabled, disabled.rows.find(item => item.identity === identity.intake).naming.reason], [false, 'orca-timeout']);
 
   // 读不到 Orca 环境时只给出原因，不带回命令行细节；页面保留上一份结果并提示刷新。
   await writeFile(failFlag, '');
@@ -746,8 +777,10 @@ console.log(JSON.stringify({ ok: true, result }));
   assert.equal(model.byId.get('refresh-worktrees').disabled, false);
 
   await instance.dispose();
+  assert.equal((await fetch(origin + worktreesMount)).status, 404);
   assert.equal((await fetch(origin + mount + 'worktrees')).status, 404);
   assert.equal((await fetch(endpoint)).status, 404);
+  assert.equal((await fetch(origin + mount + 'api/plugins')).status, 200);
 });
 
 test('插件开关在控制端超时或停机时返回 503 和原操作键，零子进程', async t => {

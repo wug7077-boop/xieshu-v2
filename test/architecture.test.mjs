@@ -103,6 +103,27 @@ test('rejects flow-plugins importing control-plane or agent implementations dire
   assert.match(result.output, /packages\/flow-plugins\/src\/controller\.mjs:1\b/);
 });
 
+test('rejects read-only pages importing delivery and CLI code or using server dependencies in the browser', async t => {
+  const root = await createProject(t, {
+    'packages/investigations/src/controller.mjs': "import '../../../src/control/investigation-release.mjs';\n",
+    'packages/investigations/client/investigations.js': "import 'node:fs/promises';\n",
+    'packages/worktrees/src/controller.mjs': "import '../../../bin/inventory.mjs';\n",
+    'packages/worktrees/client/worktrees.js': "import '../src/controller.mjs';\n",
+    'packages/ci-panorama/src/http.mjs': "import '../../investigations/src/controller.mjs';\nimport '../../worktrees/src/controller.mjs';\n",
+    'src/control/investigation-release.mjs': 'export {};\n',
+    'bin/inventory.mjs': 'export {};\n',
+  });
+
+  const { status, output } = check(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /packages\/investigations\/src\/controller\.mjs:1 \[project-tools-use-controller-command\]/);
+  assert.match(output, /packages\/worktrees\/src\/controller\.mjs:1 \[project-tools-use-controller-command\]/);
+  assert.match(output, /packages\/investigations\/client\/investigations\.js:1 \[browser-client-boundary\]/);
+  assert.match(output, /packages\/worktrees\/client\/worktrees\.js:1 \[browser-client-boundary\]/);
+  assert.match(output, /packages\/ci-panorama\/src\/http\.mjs:1 \[ci-panorama-read-only\].*packages\/investigations\//);
+  assert.match(output, /packages\/ci-panorama\/src\/http\.mjs:2 \[ci-panorama-read-only\].*packages\/worktrees\//);
+});
+
 test('rejects the communication page importing the control-end implementation directly', async (t) => {
   const root = await createProject(t, {
     'packages/communication/src/http.mjs': "export { communicationService } from '../../../src/control/communication.mjs';\n",

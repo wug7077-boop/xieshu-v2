@@ -30,8 +30,9 @@ export function transaction(ctx, action) {
 
 export const currentTopic = ctx => ctx.store.clarificationTopic(ctx.repository, ctx.topic);
 
-export async function resolveTopic(ctx, record, create = false, title = null) {
+export async function resolveTopic(ctx, record, {create = false, title = null, readOnly = false} = {}) {
   if (!record) throw new Error('尚无主题草稿，请先从 A 保存并回读');
+  if (readOnly && !record.tree?.identity) throw new Error('主题树尚未绑定，请在 A 核对原树');
   let tree, naming;
   try {
     const claimCreate = () => transaction(ctx, () => {
@@ -40,16 +41,23 @@ export async function resolveTopic(ctx, record, create = false, title = null) {
       ctx.store.putClarificationTopic({...latest, creationAttempted: true});
       return true;
     });
-    ({binding: tree, naming} = await clarificationTree(registeredProject(ctx), record, create ? claimCreate : null, ctx.run,
+    ({binding: tree, naming} = await clarificationTree(registeredProject(ctx), record, create && !readOnly ? claimCreate : null, ctx.run,
       {enableDisplayName: isWorktreeDisplayNameEnabled(ctx.store), title}));
   } catch (cause) {
     throw new Error(`主题树待核对（${record.operationKey}）。请找回原树后重新 open：${cause.message}`, {cause});
   }
-  const attached = transaction(ctx, () => {
+  const verifyBinding = () => {
     const latest = currentTopic(ctx);
-    if (latest?.operationKey !== record.operationKey || (latest.tree && !isDeepStrictEqual(latest.tree, tree))) {
+    if (!latest || latest.operationKey !== record.operationKey ||
+        (latest.tree && !isDeepStrictEqual(latest.tree, tree)) || (readOnly && !latest.tree)) {
       throw new Error('主题树身份已变化，请找回原树后重新 open');
     }
+    return latest;
+  };
+  // 调查回读只核验已有绑定，不补登记或更新命名回执。
+  if (readOnly) return verifyBinding();
+  const attached = transaction(ctx, () => {
+    const latest = verifyBinding();
     if (latest.tree) return latest;
     const saved = {...latest, tree};
     ctx.store.putClarificationTopic(saved);
@@ -101,7 +109,7 @@ export async function saveClarification(ctx, input) {
     ctx.store.putClarificationTopic(record);
     return record;
   });
-  await resolveTopic(ctx, record, true, draft.title);
+  await resolveTopic(ctx, record, {create: true, title: draft.title});
   return transaction(ctx, () => {
     const current = currentTopic(ctx);
     const relative = draftPath(ctx.topic);

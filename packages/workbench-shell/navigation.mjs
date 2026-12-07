@@ -45,12 +45,12 @@ export const entries = {
     path: '<path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>',
   },
   investigations: {
-    href: '/xieshu/flow-plugins/investigations',
+    href: '/xieshu/investigations/',
     label: '调查详情',
     path: '<path d="M5 3h14v18H5zM8 8h8M8 12h8m-8 5 2 2 4-4"/>',
   },
   worktrees: {
-    href: '/xieshu/flow-plugins/worktrees',
+    href: '/xieshu/worktrees/',
     label: '工作树',
     path:
       '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',

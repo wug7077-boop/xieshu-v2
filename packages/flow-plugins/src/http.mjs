@@ -7,10 +7,6 @@ const assets = new Map([
   ['', ['index.html', 'text/html']],
   ['flow-plugins.js', ['flow-plugins.js', 'text/javascript']],
   ['flow-plugins.css', ['flow-plugins.css', 'text/css']],
-  ['investigations', ['investigations.html', 'text/html']],
-  ['investigations.js', ['investigations.js', 'text/javascript']],
-  ['worktrees', ['worktrees.html', 'text/html']],
-  ['worktrees.js', ['worktrees.js', 'text/javascript']],
 ]);
 
 export function createHandler(origin, controller, navigation) {
@@ -37,20 +33,6 @@ export function createHandler(origin, controller, navigation) {
         return json(404, { error: '路径不存在' });
       }
       const route = pathname.slice(mount.length + 1);
-      // 「调查详情」只读：批准只在任务对话的审批卡上办理，原批准接口明确拒绝。
-      if (route === 'api/investigations/approve') {
-        return json(403, { error: '调查详情只提供查询与回读，请在任务对话的审批卡上批准调查' });
-      }
-      const investigation = /^api\/investigations\/(list|review)$/.exec(route);
-      if (investigation) {
-        if (req.method !== 'POST') {
-          res.setHeader('Allow', 'POST');
-          return json(405, { error: '调查详情需要使用 POST' });
-        }
-        if (search) return json(400, { error: '调查详情接口不接受查询参数' });
-        const body = await readCommand(req, origin);
-        return json(200, await controller.investigation(investigation[1], body));
-      }
       if (route === 'api/plugins') {
         const query = new URLSearchParams(search);
         const repositories = query.getAll('repository');
@@ -90,14 +72,6 @@ export function createHandler(origin, controller, navigation) {
           return json(400, { error: '模型目录接口需要 repository 参数和可选 agent 参数' });
         }
         return json(200, await controller.reviewModels(repositories[0], agents[0]));
-      }
-      if (route === 'api/worktrees') {
-        if (search) return json(400, { error: '工作树盘点接口不接受查询参数' });
-        if (!read) {
-          res.setHeader('Allow', 'GET, HEAD');
-          return json(405, { error: '此入口仅供读取' });
-        }
-        return json(200, await controller.worktrees());
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');

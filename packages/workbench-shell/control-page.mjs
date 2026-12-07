@@ -5,6 +5,28 @@ const BODY_LIMIT = 65_536;
 // 超限正文继续读到这个上限，保证浏览器能收到 413；再大直接断开。
 const DRAIN_LIMIT = 1_048_576;
 
+export function registerLegacyPageRedirect(host, key, destination) {
+  const origin = host.getOrigin();
+  const authority = new URL(origin).host;
+  return host.register({
+    kind: 'exact',
+    path: '/xieshu/flow-plugins/' + key,
+    handler(req, res) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== origin)) {
+        return res.writeHead(403).end();
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+      }
+      // URL.search can re-encode characters and drops a bare question mark.
+      const queryStart = req.url.indexOf('?');
+      const search = queryStart === -1 ? '' : req.url.slice(queryStart);
+      return res.writeHead(307, { Location: destination + search }).end();
+    },
+  });
+}
+
 // 读完正文再答复：正文未读完就应答，内核会以连接重置收尾，浏览器看不到错误码。
 async function readJson(req) {
   const json = req.headers['content-type']?.split(';')[0].trim() === 'application/json';

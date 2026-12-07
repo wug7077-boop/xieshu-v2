@@ -216,12 +216,12 @@ async function loadQueue() {
   refresh.disabled = true;
   showFeedback('正在读取调查清单…');
   try {
-    const [result, settings] = await Promise.all([
+    const [result, {channel}] = await Promise.all([
       request('list', repository),
-      fetch('api/plugins').then(checkedJson),
+      fetch('api/channel').then(checkedJson),
     ]);
     if (attempt !== loading) return;
-    channelNotice.hidden = settings.plugins.find(plugin => plugin.id === 'workbench-control')?.enabled !== false;
+    channelNotice.hidden = channel !== 'main-agent';
     updateQueue(result);
     showFeedback();
     const target = decisionToOpen && previews.find(item => item.decisionId === decisionToOpen);

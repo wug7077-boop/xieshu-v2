@@ -14,18 +14,21 @@ import * as governance from '@xieshu-v2/document-governance';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
+import * as investigations from '@xieshu-v2/investigations';
 import * as observer from '@xieshu-v2/issue-observer';
 import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
+import * as worktrees from '@xieshu-v2/worktrees';
 import observe from '../profiles/dsh/observe.json' with { type: 'json' };
 import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
+import flowPluginsProfile from '../profiles/dsh/flow-plugins.json' with { type: 'json' };
 
 const defaultPages = [
   '/xieshu/experiments/',
   '/xieshu/experiments/deliveries',
   '/xieshu/flow-plugins/',
-  '/xieshu/flow-plugins/investigations',
-  '/xieshu/flow-plugins/worktrees',
+  '/xieshu/investigations/',
+  '/xieshu/worktrees/',
   '/xieshu/agents/',
   '/xieshu/ci/',
   '/xieshu/communication/',
@@ -60,9 +63,11 @@ async function startHost(t, profile) {
     ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
     ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
     ['@xieshu-v2/experiment-workbench', [workbench]],
+    ['@xieshu-v2/investigations', [investigations, projectConfig]],
     ['@xieshu-v2/issue-observer', [observer, {}]],
     ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
     ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
+    ['@xieshu-v2/worktrees', [worktrees, projectConfig]],
   ]);
   const fibers = new Map();
   const mount = async (bundle) => {
@@ -100,6 +105,11 @@ for (const [name, profile] of Object.entries({ observe, experiment })) {
   });
 }
 
+test('the flow-plugins profile mounts all three pages', async t => {
+  const { origin } = await startHost(t, flowPluginsProfile);
+  await assertNavigation(origin, ['/xieshu/flow-plugins/', '/xieshu/investigations/', '/xieshu/worktrees/']);
+});
+
 test('sidebar links follow plugin mounts and disposals on their own host', async (t) => {
   const { origin, mount, fibers } = await startHost(t, observe);
   const otherHost = await startHost(t, experiment);
@@ -119,9 +129,13 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/ci/'));
   await mount('@xieshu-v2/ci-panorama');
 
-  await fibers.get('@xieshu-v2/flow-plugins').dispose();
-  await assertNavigation(origin, available.filter((page) => !page.startsWith('/xieshu/flow-plugins/')));
-  await mount('@xieshu-v2/flow-plugins');
+  for (const key of ['flow-plugins', 'worktrees', 'investigations']) {
+    const bundle = '@xieshu-v2/' + key;
+    await fibers.get(bundle).dispose();
+    await assertNavigation(origin, available.filter((page) => page !== '/xieshu/' + key + '/'));
+    await mount(bundle);
+    await assertNavigation(origin, available);
+  }
 
   await fibers.get('@xieshu-v2/agent-profiles').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/agents/'));
