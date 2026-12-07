@@ -246,6 +246,15 @@ test('old databases and legacy review settings read safely, and review writes mi
   await setAgentProfile({ role: 'default', agent: 'claude', model: 'org-default' }, { filename });
   await setIssueReviewSettings({ agent: 'codex', model: 'new-review', effort: 'high' }, { filename, repository });
   assert.equal((await getReview()).override.effort, 'high');
+  registry = openProjectStore(filename);
+  registry.putFlowPlugin({ ...registry.flowPlugin('issue-review', repoScope), agent: 'claude', model: 'stale-mirror' });
+  registry.close();
+  const diverged = await getReview();
+  assert.equal(diverged.effective.source, 'repository');
+  assert.equal(diverged.effective.agent, 'codex');
+  assert.equal(diverged.effective.model, 'new-review');
+  assert.deepEqual((await listFlowPlugins({ filename, repository })).plugins.find(row => row.id === 'issue-review').settings,
+    { agent: 'codex', model: 'new-review', effort: 'high' });
   await setAgentProfile({ role: 'review', repository, effort: 'medium' }, { filename, now: () => at });
   registry = openProjectStore(filename, { readOnly: true });
   assert.deepEqual(registry.flowPlugin('issue-review', repoScope),
@@ -261,6 +270,8 @@ test('old databases and legacy review settings read safely, and review writes mi
     {code: 'repository-not-registered'});
   const reopened = new DatabaseSync(filename, {readOnly: true});
   assert.equal(reopened.prepare('PRAGMA journal_mode').get().journal_mode, 'delete');
+  assert.deepEqual(JSON.parse(reopened.prepare("SELECT data FROM flow_plugins WHERE id='issue-review' AND scope=?")
+    .get(repoScope).data), { id: 'issue-review', scope: repoScope, enabled: false, updatedAt: listed.updatedAt });
   reopened.close();
 });
 

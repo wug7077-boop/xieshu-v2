@@ -12,19 +12,134 @@ import {
   GLOBAL_SCOPE,
   isIssueRevisionAdmissionEnabled,
   isFlowPluginEnabled,
+  isProjectGitHooksEnabled,
   listFlowPlugins,
   setFlowPluginEnabled,
   setIssueReviewSettings,
   listIssueReviewModels,
   issueReviewSettings,
 } from '../src/control/flow-plugins.mjs';
-import { openProjectStore } from '../src/control/project-store.mjs';
+import { containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
+import { readHookRegistry } from '../src/control/hook-registry-read.mjs';
+import { readPreToolGuardCoverage, runPreToolGuardHook } from '../src/control/pretool-guard-hook.mjs';
 import { resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const projectCli = path.join(root, 'bin/project.mjs');
+
+test('all ten facade settings preserve their absent, explicit-on and explicit-off behavior', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-defaults-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const filename = path.join(dir, 'registry.sqlite');
+  const repository = 'acme/legacy';
+  const store = openProjectStore(filename);
+  store.put({ profile: { repository }, state: 'active' });
+  const { projectId } = store.projectIdentity(repository);
+  assert.deepEqual(store.containers(projectId), []);
+  store.close();
+  const expected = {
+    'orca-issue-display-name': ['global', true],
+    'issue-revision-admission': ['repository', false],
+    'requirement-clarification': ['repository', false],
+    'project-git-hooks': ['repository', true],
+    'agent-stop-guard': ['repository', true],
+    'dual-candidate': ['repository', false],
+    'agent-pretool-guard': ['repository', true],
+    'issue-review': ['repository', true],
+    'delivery-verification': ['repository', true],
+    'workbench-control': ['global', true],
+  };
+  const read = () => listFlowPlugins({ filename, repository });
+  const absent = await read();
+  assert.deepEqual(Object.keys(expected).sort(), absent.plugins.map(row => row.id).sort());
+  for (const [id, [kind, defaultEnabled]] of Object.entries(expected)) {
+    const scope = kind === 'global' ? 'global' : 'repository:' + repository;
+    const options = kind === 'global' ? { filename } : { filename, repository };
+    const initial = absent.plugins.find(row => row.id === id);
+    assert.equal(initial.scope, scope, id);
+    assert.equal(initial.enabled, defaultEnabled, id);
+    assert.equal(initial.updatedAt, null, id);
+    assert.equal(await isFlowPluginEnabled(id, options), defaultEnabled, id);
+    if (id === 'delivery-verification') {
+      assert.equal((await setFlowPluginEnabled(id, true, options)).updatedAt, null);
+      await assert.rejects(setFlowPluginEnabled(id, false, options), { code: 'guard-floor-violation' });
+      const raw = openProjectStore(filename);
+      raw.putFlowPlugin({ id, scope, enabled: false });
+      raw.close();
+      assert.equal(await isFlowPluginEnabled(id, options), true);
+      assert.equal((await read()).plugins.find(row => row.id === id).enabled, true);
+    } else {
+      for (const enabled of [true, false]) {
+        const saved = await setFlowPluginEnabled(id, enabled, options);
+        assert.equal(saved.scope, scope, id);
+        assert.equal(saved.enabled, enabled, id);
+        assert.equal(await isFlowPluginEnabled(id, options), enabled, id);
+        assert.equal((await read()).plugins.find(row => row.id === id).enabled, enabled, id);
+      }
+    }
+  }
+});
+
+test('container overrides affect Git-hook demand while PreTool still reads the repository switch', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-containers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const filename = path.join(dir, 'registry.sqlite');
+  const repository = 'acme/multi';
+  const containerId = 'single-pr-default';
+  const store = openProjectStore(filename);
+  const { projectId } = store.put({ state: 'active', profile: {
+    repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'],
+  } });
+  store.putContainer({ projectId, containerId: 'secondary', name: 'secondary', businessType: 'single-pr', config: {} });
+  store.close();
+  const options = { filename, repository, containerId };
+  const gitHooks = 'project-git-hooks';
+  await setFlowPluginEnabled(gitHooks, false, options);
+  assert.equal(await isFlowPluginEnabled(gitHooks, options), false);
+  const original = openProjectStore(filename, { readOnly: true });
+  try {
+    assert.equal(isProjectGitHooksEnabled(original, repository, containerId), false);
+    assert.deepEqual(original.gitHookDemand(repository).demanders, [{ repository, containerId: 'secondary' }]);
+  } finally { original.close(); }
+
+  const pretool = 'agent-pretool-guard';
+  await setFlowPluginEnabled(pretool, false, { filename, repository });
+  await assert.rejects(setFlowPluginEnabled(pretool, false, options), { code: 'guard-floor-violation' });
+  const enabled = await setFlowPluginEnabled(pretool, true, options);
+  assert.equal(enabled.scope, containerPluginScope(repository, containerId));
+  assert.equal(await isFlowPluginEnabled(pretool, options), true);
+  assert.equal(readHookRegistry(filename, repository, pretool).value.pluginEnabled, false);
+  await setFlowPluginEnabled('requirement-clarification', true, options);
+  assert.equal(await isFlowPluginEnabled('requirement-clarification', options), true);
+  assert.equal(readHookRegistry(filename, repository, 'requirement-clarification').value.pluginEnabled, false);
+
+  const source = path.join(dir, 'source');
+  const tree = path.join(dir, 'readonly');
+  await exec('git', ['init', '-q', source]);
+  await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-q', '--allow-empty', '-m', 'Fixture'], { cwd: source });
+  await exec('git', ['worktree', 'add', '--detach', tree], { cwd: source });
+  const { stdout } = await exec('git', ['rev-parse', '--absolute-git-dir'], { cwd: tree });
+  const acceptance = openProjectStore(filename);
+  try {
+    const scope = { projectId, containerId, instanceId: 'readonly-fixture' };
+    acceptance.putInstance({ ...scope, state: 'active' });
+    acceptance.reserveReadonlyWorkspace({
+      ...scope, bindingId: 'readonly', workspaceIdentity: 'fixture-readonly', gitDir: stdout.trim(),
+    });
+  } finally { acceptance.close(); }
+  const hookOptions = { filename, cwd: tree, agent: 'claude' };
+  assert.equal(readPreToolGuardCoverage(hookOptions).role, 'read-only-acceptance');
+  const verdict = runPreToolGuardHook({
+    ...hookOptions, stdinText: JSON.stringify({
+      hook_event_name: 'PreToolUse', cwd: tree, tool_name: 'Write', tool_input: { file_path: path.join(tree, 'new.txt') },
+    }),
+  });
+  assert.equal(verdict.action, 'deny');
+  assert.equal(verdict.rule, 'read-only-workspace');
+});
 
 test('flow plugin catalog defaults to enabled without creating a SQLite file on read', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-flow-plugins-'));
