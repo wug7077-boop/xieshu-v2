@@ -19,6 +19,7 @@ const repoScope = name => 'repository:acme/' + name;
 const containerScope = (name, id) => containerPluginScope('acme/' + name, id);
 const floor = { deny: ['.github/workflows/', 'secrets/'], allow: ['docs/a', 'docs/b'] };
 const readCli = async (args, options) => JSON.parse((await exec(process.execPath, [cli, 'config', 'inspect', ...args], options)).stdout);
+const plugin = (target, id) => target.plugins.find(row => row.id === id);
 
 async function tempRegistry(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-config-inspect-'));
@@ -37,8 +38,15 @@ async function fingerprint(dir, filename, { stream = false } = {}) {
   try {
     const schema = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
     const cursor = stream ? db.prepare('SELECT MAX(change_seq) AS seq FROM change_stream').get().seq : null;
-    return { size, mtimeMs, sha256, files, schema, cursor };
+    const watermark = stream ? db.prepare("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq ?? 0 : null;
+    return { size, mtimeMs, sha256, files, schema, cursor, watermark };
   } finally { db.close(); }
+}
+
+function seedLegacy(filename, setup) {
+  const db = new DatabaseSync(filename);
+  try { setup(db); }
+  finally { db.close(); }
 }
 
 test('missing and empty paths produce JSON without creating a database; --state takes precedence', async t => {
@@ -75,6 +83,7 @@ test('a cold 0555 legacy directory stays byte-for-byte unchanged through both in
   assert.deepEqual(report.tables, ['projects']);
   assert.deepEqual(report.triggers, []);
   assert.equal(report.changeSequence, null);
+  assert.equal(report.retainedChangeSequence, null);
   assert.equal(report.flowPlugins.total, 0);
   assert.equal(report.flowPlugins.unclassifiedCount, 0);
   const [legacy] = report.projects;
@@ -98,6 +107,169 @@ test('an unexpected WAL registry is reported without creating sidecars', async t
   assert.equal(report.exists, true);
   assert.deepEqual(await readdir(dir), ['registry.sqlite']);
   assert.equal(createHash('sha256').update(await readFile(filename)).digest('hex'), hash);
+});
+
+test('a non-text SQLite scope is inventoried alongside valid rows', async t => {
+  const { dir, filename } = await tempRegistry(t);
+  seedLegacy(filename, db => {
+    db.exec('CREATE TABLE flow_plugins(id TEXT, scope, data TEXT NOT NULL)');
+    const add = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
+    add.run('agent-pretool-guard', Buffer.from(repoScope('legacy')), '{"enabled":false}');
+    add.run('agent-pretool-guard', null, '{"enabled":false}');
+    add.run('agent-pretool-guard', 9223372036854775807n, '{"enabled":false}');
+    add.run('workbench-control', 'global', '{"enabled":false}');
+  });
+  const before = await fingerprint(dir, filename);
+  const report = await readCli(['--state', filename]);
+  assert.equal(report.status, 'ok');
+  assert.equal(report.flowPlugins.total, 4);
+  assert.equal(report.flowPlugins['unknown-scope'], 3);
+  assert.equal(report.flowPlugins.unclassifiedCount, 3);
+  assert.equal(report.pretoolDisabled.length, 3);
+  assert.ok(report.pretoolDisabled.every(row => row.kind === 'unknown-scope'));
+  assert.ok(report.flowPlugins.rows.some(row => row.scope === '9223372036854775807'));
+  assert.equal(report.global.find(row => row.id === 'workbench-control').facade.enabled, false);
+  assert.deepEqual(await fingerprint(dir, filename), before);
+});
+
+test('declared guard floors are conflicts when their storage containers are absent', async t => {
+  const { dir, filename } = await tempRegistry(t);
+  const repository = 'acme/missing-containers';
+  seedLegacy(filename, db => {
+    db.exec('CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.prepare('INSERT INTO projects VALUES (?,?)').run(repository, JSON.stringify({
+      state: 'active',
+      profile: { repository, baseBranch: 'main', containers: {
+        'single-pr': { workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'], guardFloor: floor },
+        task: { guardFloor: floor },
+      } },
+    }));
+  });
+  await chmod(dir, 0o555);
+  const before = await fingerprint(dir, filename);
+  const report = inspectConfig(filename);
+  assert.equal(report.inFlight.containers, 0);
+  assert.deepEqual(report.projects[0].containers, []);
+  assert.deepEqual(report.guardFloors, ['single-pr-default', 'task'].map(containerId => ({
+    projectId: null, repository, containerId, status: 'conflict', reason: 'missing-stored-container',
+    declared: floor, stored: null,
+  })));
+  assert.deepEqual(await fingerprint(dir, filename), before);
+});
+
+test('a null guard floor declaration is rejected by both registration and inspection', async t => {
+  const { filename } = await tempRegistry(t);
+  const repository = 'acme/invalid-floor';
+  const profile = { repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'] };
+  const invalid = { state: 'active', profile: { ...profile, guardFloor: null } };
+  const store = openProjectStore(filename);
+  try {
+    store.put({ state: 'active', profile });
+    assert.throws(() => store.put(invalid), { code: 'guard-floor-violation' });
+  } finally { store.close(); }
+  seedLegacy(filename, db => {
+    db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(invalid), repository);
+  });
+  const report = inspectConfig(filename);
+  assert.equal(report.guardFloors.length, 1);
+  assert.equal(report.guardFloors[0].status, 'conflict');
+  assert.equal(report.guardFloors[0].reason, 'invalid-floor-or-declaration');
+});
+
+test('clarification switch and channel report an unavailable Hook read together', async t => {
+  const { filename } = await tempRegistry(t);
+  const repository = 'acme/clarification';
+  seedLegacy(filename, db => {
+    db.exec(`
+      CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT NOT NULL, PRIMARY KEY(id,scope));
+    `);
+    db.prepare('INSERT INTO projects VALUES (?,?)').run(repository, JSON.stringify({ state: 'active', profile: { repository } }));
+    const add = db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)');
+    add.run('workbench-control', 'global', '{broken');
+    add.run('requirement-clarification', repoScope('clarification'), '{"enabled":true}');
+  });
+  assert.deepEqual(readHookRegistry(filename, repository, 'requirement-clarification'), { status: 'unreadable' });
+  const [project] = (await readCli(['--state', filename])).projects;
+  const clarification = plugin(project, 'requirement-clarification');
+  assert.equal(clarification.facade.enabled, true);
+  assert.equal(clarification.injection.enabled, true);
+  assert.equal(clarification.hook.enabled, null);
+  assert.equal(clarification.hook.source, 'invalid-row');
+  assert.equal(clarification.hook.blockedBy, 'workbench-control');
+  assert.equal(project.clarificationChannel.value, null);
+  assert.equal(plugin(project, 'agent-stop-guard').hook.enabled, true);
+});
+
+test('clarification context failures follow the same repository and global scope as the Hook reader', async t => {
+  const { filename } = await tempRegistry(t);
+  seedLegacy(filename, db => {
+    db.exec(`
+      CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT NOT NULL, PRIMARY KEY(id,scope));
+      CREATE TABLE clarification_topics(repository TEXT, topic TEXT, data TEXT NOT NULL);
+      CREATE TABLE investigation_decisions(decision_id TEXT, data TEXT NOT NULL);
+    `);
+    // The Hook can read a non-null JSON value without an enabled property.
+    db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)').run('workbench-control', 'global', '[]');
+    for (const repository of ['acme/affected', 'acme/unaffected']) {
+      db.prepare('INSERT INTO projects VALUES (?,?)').run(repository, JSON.stringify({ state: 'active', profile: { repository } }));
+      db.prepare('INSERT INTO flow_plugins VALUES (?,?,?)').run('requirement-clarification', 'repository:' + repository, '{"enabled":true}');
+    }
+    db.prepare('INSERT INTO clarification_topics VALUES (?,?,?)').run('acme/affected', 'topic', '{broken');
+  });
+  const [affected, unaffected] = inspectConfig(filename).projects;
+  assert.deepEqual(readHookRegistry(filename, affected.repository, 'requirement-clarification'), { status: 'unreadable' });
+  assert.equal(plugin(affected, 'requirement-clarification').hook.blockedBy, 'clarification_topics');
+  assert.equal(affected.clarificationChannel.value, null);
+  const valid = readHookRegistry(filename, unaffected.repository, 'requirement-clarification').value;
+  assert.equal(valid.pluginEnabled, true);
+  assert.equal(plugin(unaffected, 'requirement-clarification').hook.enabled, valid.pluginEnabled);
+  assert.equal(unaffected.clarificationChannel.value, valid.interactionChannel);
+
+  seedLegacy(filename, db => {
+    db.exec("DELETE FROM clarification_topics; INSERT INTO investigation_decisions VALUES ('decision', '{broken')");
+  });
+  for (const project of inspectConfig(filename).projects) {
+    assert.deepEqual(readHookRegistry(filename, project.repository, 'requirement-clarification'), { status: 'unreadable' });
+    assert.equal(plugin(project, 'requirement-clarification').hook.blockedBy, 'investigation_decisions');
+    assert.equal(project.clarificationChannel.value, null);
+  }
+});
+
+test('the change stream watermark survives pruning all retained changes', async t => {
+  const { dir, filename } = await tempRegistry(t);
+  const repository = 'acme/pruned';
+  const store = openProjectStore(filename);
+  let watermark;
+  try {
+    store.put({ state: 'active', profile: { repository } });
+    store.putFlowPlugin({ id: 'workbench-control', scope: 'global', enabled: false });
+    watermark = store.readChanges({ repository }).watermark;
+    assert.ok(watermark > 0);
+    store.pruneChanges(0);
+    assert.equal(store.readChanges({ repository }).watermark, watermark);
+  } finally { store.close(); }
+  await chmod(dir, 0o555);
+  const before = await fingerprint(dir, filename, { stream: true });
+  assert.equal(before.cursor, null);
+  assert.equal(before.watermark, watermark);
+  const report = await readCli(['--state', filename]);
+  assert.equal(report.changeSequence, watermark);
+  assert.equal(report.retainedChangeSequence, 0);
+  assert.deepEqual(await fingerprint(dir, filename, { stream: true }), before);
+});
+
+test('an older change stream without sqlite_sequence reports the retained maximum exactly', async t => {
+  const { filename } = await tempRegistry(t);
+  seedLegacy(filename, db => {
+    db.exec('CREATE TABLE change_stream(change_seq INTEGER PRIMARY KEY)');
+    db.prepare('INSERT INTO change_stream VALUES (?)').run(9007199254740993n);
+  });
+  const report = inspectConfig(filename);
+  assert.equal(report.status, 'ok');
+  assert.equal(report.changeSequence, '9007199254740993');
+  assert.equal(report.retainedChangeSequence, '9007199254740993');
 });
 
 function fullFixture(filename) {
@@ -175,7 +347,8 @@ test('full fixture classifies every row and reports raw floors, dual review sour
   assert.deepEqual(await fingerprint(dir, filename, { stream: true }), before);
   assert.equal(report.status, 'ok');
   assert.equal(report.journalMode, 'delete');
-  assert.equal(report.changeSequence, before.cursor);
+  assert.equal(report.changeSequence, before.watermark);
+  assert.equal(report.retainedChangeSequence, before.cursor);
   assert.ok(report.triggers.includes('stream_containers_UPDATE'));
   assert.deepEqual(report.inFlight, {
     activeProjects: 2, pausedProjects: 1, containers: 4, activeOperations: 2,

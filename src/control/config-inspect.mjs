@@ -14,24 +14,39 @@ const tables = new Set([
   'container_config_overrides', 'config_migrations',
 ]);
 const entries = new Map(FLOW_PLUGIN_CATALOG.map(entry => [entry.id, entry]));
-const hookIds = new Set(['requirement-clarification', 'agent-stop-guard', 'agent-pretool-guard']);
+const CLARIFICATION = 'requirement-clarification';
+const hookIds = new Set([CLARIFICATION, 'agent-stop-guard', 'agent-pretool-guard']);
 const injectionIds = new Set([...hookIds, 'project-git-hooks']);
 const reviewFields = ['agent', 'model', 'effort'];
 const repositoryPrefix = REPOSITORY_SCOPE + ':';
 const containerPrefix = 'container:';
+const defaultContainerId = 'single-pr-default';
 const repoScope = repository => repositoryPrefix + repository;
 const rowKey = (id, scope) => JSON.stringify([id, scope]);
+const declaresGuardFloor = config => Object.hasOwn(config ?? {}, 'guardFloor');
 
-function jsonObject(text) {
+function decodeJson(text) {
   try {
-    const value = JSON.parse(text);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    return JSON.parse(text);
   } catch {
-    return null;
+    return undefined;
   }
 }
 
+function asObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+const jsonObject = text => asObject(decodeJson(text));
+
+function jsonInteger(value) {
+  if (typeof value !== 'bigint') return value;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : value.toString();
+}
+
 function scopeIdentity(scope) {
+  if (typeof scope !== 'string') return { kind: 'unknown-scope' };
   if (scope === GLOBAL_SCOPE) return { kind: GLOBAL_SCOPE };
   if (scope.startsWith(repositoryPrefix) && isValidRepository(scope.slice(repositoryPrefix.length))) {
     const repository = scope.slice(repositoryPrefix.length).toLowerCase();
@@ -62,7 +77,8 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
     const entry = entries.get(id);
     const project = projectByRepo.get(repository);
     const container = containerId && containersByScope.get(containerPluginScope(repository, containerId));
-    const record = jsonObject(data);
+    const decoded = decodeJson(data);
+    const record = asObject(decoded);
     const orphanScope = Boolean(repository && (!project || project.state === 'removed' ||
       kind === 'container' && (!container || container.state === 'tombstone')));
     const unconsumedOverride = kind === 'container' && id !== 'project-git-hooks';
@@ -75,8 +91,8 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
     for (const [flag, present] of Object.entries(flags)) counts[flag] += Number(present);
     counts.unclassifiedCount += Number(unclassified);
     return {
-      id, scope, kind, repository, containerId, known: Boolean(entry), ...flags, unclassified,
-      enabled: record?.enabled ?? null, record,
+      id: jsonInteger(id), scope: jsonInteger(scope), kind, repository, containerId, known: Boolean(entry),
+      ...flags, unclassified, enabled: record?.enabled ?? null, record, hookReadable: decoded != null,
     };
   });
   return { counts, classified };
@@ -106,21 +122,36 @@ function reviewDifferences(plugins, profiles) {
   });
 }
 
-function compareFloor(container, project) {
-  const config = jsonObject(container.config_json);
+function declaredFloorContainers(profile) {
+  const containers = [];
+  if (declaresGuardFloor(profile) || declaresGuardFloor(profile?.containers?.['single-pr'])) {
+    containers.push({ container_id: defaultContainerId, business_type: 'single-pr' });
+  }
+  for (const [type, config] of Object.entries(profile?.containers ?? {})) {
+    if (type !== 'single-pr' && declaresGuardFloor(config)) {
+      containers.push({ container_id: type, business_type: type });
+    }
+  }
+  return containers;
+}
+
+function compareFloor({ container_id: containerId, business_type: businessType, config_json: storedConfig }, project) {
+  const config = jsonObject(storedConfig);
   const stored = config?.guardFloor ?? null;
   let declared = null;
   const conflict = reason => ({ status: 'conflict', reason, declared, stored });
-  if (!project?.profile || !config) return conflict(!config ? 'invalid-container-config' : 'unknown-project-profile');
+  if (storedConfig !== undefined && !config) return conflict('invalid-container-config');
+  if (!project?.profile) return conflict('unknown-project-profile');
   try {
-    const singlePr = container.container_id === 'single-pr-default' && container.business_type === 'single-pr';
+    const singlePr = containerId === defaultContainerId && businessType === 'single-pr';
     const component = singlePr
       ? singlePrContainerConfig(project.profile)
-      : container.container_id === container.business_type ? project.profile.containers?.[container.business_type] : null;
+      : containerId === businessType ? project.profile.containers?.[businessType] : null;
     declared = component?.guardFloor ?? null;
-    if (Object.hasOwn(config, 'guardFloor') && !stored) return conflict('invalid-stored-floor');
-    if (declared && !stored) return conflict('missing-stored-floor');
-    const baseline = validateContainerFloor(project, { guardFloor: declared ?? undefined });
+    const baseline = validateContainerFloor(project, { guardFloor: component?.guardFloor });
+    if (storedConfig === undefined) return conflict('missing-stored-container');
+    if (declaresGuardFloor(config) && !stored) return conflict('invalid-stored-floor');
+    if (declaresGuardFloor(component) && !declaresGuardFloor(config)) return conflict('missing-stored-floor');
     const actual = validateContainerFloor(project, { guardFloor: stored ?? undefined }, Boolean(singlePr && stored));
     if (baseline.deny.some(item => !actual.deny.includes(item)) ||
         baseline.allow && (!actual.allow || actual.allow.some(item => !baseline.allow.includes(item))) ||
@@ -135,16 +166,36 @@ function compareFloor(container, project) {
 
 // The readers differ on malformed-but-parseable enabled values. Capture each value
 // independently and keep an unreadable row distinguishable from an absent row.
-function enabledValue(rows, id, scope, defaultEnabled, mode = 'boolean') {
+function enabledValue(rows, id, scope, defaultEnabled, { mode = 'boolean', hook = false } = {}) {
   const row = rows.get(rowKey(id, scope));
-  if (row?.badJson) return { enabled: null, source: 'invalid-row', scope };
-  const value = row?.record.enabled;
+  if (row && (hook ? !row.hookReadable : row.badJson)) return { enabled: null, source: 'invalid-row', scope };
+  const value = row?.record?.enabled;
   if (!row || (mode === 'nullish' && value == null)) return { enabled: defaultEnabled, source: 'default', scope };
   const enabled = mode === 'strict' ? value === true : Boolean(value);
   return { enabled, source: 'explicit', scope };
 }
 
-function effectiveValues(rows, repository, state, { container, hasContainers = false } = {}) {
+function snapshotHooks(rows, repository, state, invalidContext) {
+  const scope = repoScope(repository);
+  const unavailable = state === 'removed' ? 'project-not-registered' : state === 'unreadable' ? 'invalid-project-row' : null;
+  const hooks = new Map([...hookIds].map(id => [id, unavailable
+    ? { enabled: null, source: unavailable, scope }
+    : enabledValue(rows, id, scope, entries.get(id).defaultEnabled, {
+      mode: id === CLARIFICATION ? 'strict' : 'boolean', hook: true,
+    })]));
+  const channel = enabledValue(rows, WORKBENCH_CONTROL, GLOBAL_SCOPE, true, { mode: 'nullish', hook: true });
+  // The clarification Hook returns its switch, channel and context in one read.
+  const blockedBy = channel.source === 'invalid-row' ? WORKBENCH_CONTROL
+    : hooks.get(CLARIFICATION).source === 'invalid-row' ? CLARIFICATION : invalidContext;
+  if (unavailable || blockedBy) {
+    const failure = { enabled: null, source: unavailable ?? 'invalid-row', ...(!unavailable && { blockedBy }) };
+    hooks.set(CLARIFICATION, { ...failure, scope });
+    return { hooks, clarificationChannel: { ...failure, scope: GLOBAL_SCOPE, value: null } };
+  }
+  return { hooks, clarificationChannel: { ...channel, value: channel.enabled ? 'workbench' : 'main-agent' } };
+}
+
+function effectiveValues(rows, hooks, repository, state, { container, hasContainers = false } = {}) {
   const registered = state !== 'removed' && state !== 'unreadable';
   const containerScope = container && containerPluginScope(repository, container.container_id);
   return FLOW_PLUGIN_CATALOG.map(entry => {
@@ -154,17 +205,12 @@ function effectiveValues(rows, repository, state, { container, hasContainers = f
     const facade = entry.mandatory
       ? { enabled: true, source: 'mandatory', scope }
       : enabledValue(rows, id, override, defaultEnabled);
-    let hook = null;
-    if (hookIds.has(id)) {
-      hook = registered
-        ? enabledValue(rows, id, scope, defaultEnabled, id === 'requirement-clarification' ? 'strict' : 'boolean')
-        : { enabled: null, source: state === 'removed' ? 'project-not-registered' : 'invalid-project-row', scope };
-    }
-    const injection = injectionIds.has(id) ? enabledValue(rows, id, scope, defaultEnabled, 'nullish') : null;
+    const hook = hooks.get(id) ?? null;
+    const injection = injectionIds.has(id) ? enabledValue(rows, id, scope, defaultEnabled, { mode: 'nullish' }) : null;
     if (injection) injection.active = state === 'unreadable' ? null : registered && injection.enabled;
     let gitHookDemand;
     if (id === 'project-git-hooks' && !hasContainers) {
-      const value = containerScope && enabledValue(rows, id, containerScope, defaultEnabled, 'nullish');
+      const value = containerScope && enabledValue(rows, id, containerScope, defaultEnabled, { mode: 'nullish' });
       const setting = value && value.source !== 'default' ? value : injection;
       const eligible = state === 'active' && (!container || container.state === 'active');
       const demandsHook = eligible && (setting.source === 'invalid-row' ? null : Boolean(setting.enabled));
@@ -183,10 +229,36 @@ function countBy(rows, keyOf) {
   return counts;
 }
 
+function readClarificationContext(db, present) {
+  const invalidTopicRepositories = new Set();
+  if (present.has('clarification_topics')) {
+    const topics = db.prepare('SELECT repository, data FROM clarification_topics');
+    for (const { repository, data } of topics.iterate()) {
+      if (decodeJson(data) === undefined) invalidTopicRepositories.add(repository);
+    }
+  }
+  let invalidDecisions = false;
+  if (present.has('investigation_decisions')) {
+    const decisions = db.prepare('SELECT data FROM investigation_decisions');
+    for (const { data } of decisions.iterate()) {
+      if (decodeJson(data) === undefined) {
+        invalidDecisions = true;
+        break;
+      }
+    }
+  }
+  return { invalidTopicRepositories, invalidDecisions };
+}
+
 function readSnapshot(db) {
   const schema = db.prepare("SELECT type, name, tbl_name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name").all();
   const present = new Set(schema.filter(row => row.type === 'table').map(row => row.name));
   const all = (table, sql) => present.has(table) ? db.prepare(sql).all() : [];
+  const readIntegers = sql => {
+    const statement = db.prepare(sql);
+    statement.setReadBigInts(true);
+    return statement;
+  };
   const projects = all('projects', 'SELECT repository, data FROM projects ORDER BY repository');
   const identities = all('project_identities', 'SELECT project_id, repository FROM project_identities');
   const containers = all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id');
@@ -195,25 +267,31 @@ function readSnapshot(db) {
   const resources = all('resource_bindings', "SELECT project_id FROM resource_bindings WHERE resource_kind='readonly-workspace' AND state='active'");
   const profiles = all('agent_profiles', "SELECT scope, role, data FROM agent_profiles WHERE role IN ('review', 'default') ORDER BY scope, role")
     .map(({ scope, role, data }) => ({ scope, role, record: jsonObject(data) }));
-  let sequence = null;
+  let retainedSequence = null;
+  let allocatedSequence;
   if (present.has('change_stream')) {
-    const cursor = db.prepare('SELECT COALESCE(MAX(change_seq), 0) AS sequence FROM change_stream');
-    cursor.setReadBigInts(true);
-    sequence = cursor.get().sequence;
+    retainedSequence = readIntegers('SELECT COALESCE(MAX(change_seq), 0) AS seq FROM change_stream').get().seq;
+    if (present.has('sqlite_sequence')) {
+      allocatedSequence = readIntegers("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq;
+    }
   }
+  const plugins = present.has('flow_plugins')
+    ? readIntegers('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
 
   return {
     journalMode: db.prepare('PRAGMA journal_mode').get().journal_mode,
     tables: [...present].filter(table => tables.has(table)),
     triggers: schema.filter(row => row.type === 'trigger' && tables.has(row.tbl_name)).map(row => row.name),
-    changeSequence: typeof sequence === 'bigint' && sequence <= BigInt(Number.MAX_SAFE_INTEGER)
-      ? Number(sequence) : sequence?.toString() ?? null,
-    projects, identities, containers, instances, operations, resources, profiles,
-    plugins: all('flow_plugins', 'SELECT id, scope, data FROM flow_plugins ORDER BY scope, id'),
+    changeSequence: jsonInteger(allocatedSequence ?? retainedSequence),
+    retainedChangeSequence: jsonInteger(retainedSequence),
+    projects, identities, containers, instances, operations, resources, profiles, plugins,
+    clarificationContext: readClarificationContext(db, present),
   };
 }
 
-function inspectSnapshot({ projects, identities, containers, instances, operations, resources, profiles, plugins, ...meta }) {
+function inspectSnapshot({
+  projects, identities, containers, instances, operations, resources, profiles, plugins, clarificationContext, ...meta
+}) {
   const idByRepo = new Map(identities.map(row => [row.repository, row.project_id]));
   const repoById = new Map(identities.map(row => [row.project_id, row.repository]));
   const projectByRepo = new Map(projects.map(row => [row.repository, jsonObject(row.data) ?? { state: 'unreadable' }]));
@@ -272,9 +350,18 @@ function inspectSnapshot({ projects, identities, containers, instances, operatio
     projectId: row.project_id, containerId: row.container_id, repository: repoById.get(row.project_id) ?? null,
     ...compareFloor(row, projectByRepo.get(repoById.get(row.project_id))),
   }));
+  for (const [repository, project] of projectByRepo) {
+    for (const slot of declaredFloorContainers(project.profile)) {
+      if (containersByScope.has(containerPluginScope(repository, slot.container_id))) continue;
+      guardFloors.push({
+        projectId: idByRepo.get(repository) ?? null, containerId: slot.container_id, repository,
+        ...compareFloor(slot, project),
+      });
+    }
+  }
   return {
     ...meta,
-    flowPlugins: { ...counts, rows: classified.map(({ record, ...row }) => row) },
+    flowPlugins: { ...counts, rows: classified.map(({ record, hookReadable, ...row }) => row) },
     pretoolDisabled, issueReview: reviewDifferences(classified, profiles), guardFloors,
     inFlight: {
       activeProjects: [...projectByRepo.values()].filter(row => row.state === 'active').length,
@@ -288,20 +375,21 @@ function inspectSnapshot({ projects, identities, containers, instances, operatio
     projects: [...projectByRepo].map(([repository, project]) => {
       const projectId = idByRepo.get(repository) ?? null;
       const { state } = project;
-      const channel = enabledValue(rows, WORKBENCH_CONTROL, GLOBAL_SCOPE, true, 'nullish');
-      const channelUnavailable = state === 'removed' || state === 'unreadable' || channel.source === 'invalid-row';
+      const invalidContext = clarificationContext.invalidTopicRepositories.has(repository) ? 'clarification_topics'
+        : clarificationContext.invalidDecisions ? 'investigation_decisions' : null;
+      const { hooks, clarificationChannel } = snapshotHooks(rows, repository, state, invalidContext);
       const registeredContainers = containersById.get(projectId) ?? [];
       return {
         repository, projectId, state, ...inflight(repository),
         reviewSettings: reviewSettings(repository),
-        clarificationChannel: { ...channel, value: channelUnavailable ? null : channel.enabled ? 'workbench' : 'main-agent' },
+        clarificationChannel,
         readOnlyAcceptancePretool: { enabled: true, source: 'readonly-workspace-role' },
-        plugins: effectiveValues(rows, repository, state, { hasContainers: registeredContainers.length > 0 }),
+        plugins: effectiveValues(rows, hooks, repository, state, { hasContainers: registeredContainers.length > 0 }),
         containers: registeredContainers.map(row => ({
           containerId: row.container_id, businessType: row.business_type, state: row.state,
           activeInstances: activeByContainer.get(instanceKey(row)) ?? 0,
           drainingInstances: drainingByContainer.get(instanceKey(row)) ?? 0,
-          plugins: effectiveValues(rows, repository, state, { container: row }),
+          plugins: effectiveValues(rows, hooks, repository, state, { container: row }),
         })),
       };
     }),
