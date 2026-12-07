@@ -1,7 +1,7 @@
 import { acceptanceDefinition } from '../../business/acceptance/definition.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
-import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
+import { parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
 import {
   applyConfigPatch, booleanConfigField, configArray, configError, configObject, configValue, configValues,
   parseConfigDocument, resolveProjectConfig,
@@ -65,14 +65,6 @@ export function applyContainerOverridePatch(businessType, current, patch) {
   return applyConfigPatch(current, patch, schemaFor(requireContract(businessType)));
 }
 
-function strictAllowPaths(paths) {
-  // Binding trims whitelist entries. Keep the configured paths exact so the pin preserves them.
-  if (paths.some(path => !isValidPath(path) || path.trim() !== path)) {
-    throw guardFloorViolation('guardFloor.allow 须使用仓库内的精确相对文件路径');
-  }
-  return paths;
-}
-
 function requireDenyPaths(deny) {
   if (!validStoredPathFloor({floor: {deny}})) throw guardFloorViolation('拒绝项须为仓库内的相对路径或目录前缀');
 }
@@ -91,8 +83,10 @@ function requireBindableFloor(floor) {
     requireDenyPaths(floor.deny);
     return;
   }
-  // Governance binds the composed floor on its own. Validate that pin against the original set.
-  const allowlist = bindingAllowPaths(floor.allow);
+  // A binding can narrow its whitelist, as slices do. Preserve the original set and verify
+  // that at least one normalized entry can be pinned without granting a new path.
+  const original = new Set(floor.allow);
+  const allowlist = bindingAllowPaths(floor.allow).filter(path => original.has(path));
   if (!validStoredPathFloor({floor, mode: 'strict', allowlist})) {
     throw guardFloorViolation('固定路径 Floor 无效或没有可写路径');
   }
@@ -103,17 +97,16 @@ function parseGuardFloor(value, role, {legacyDeclaration = false} = {}) {
   for (const key of Object.keys(floor)) {
     if (key === 'nodes') floor.nodes = configObject(floor.nodes, invalidFloor, 'guardFloor.nodes');
     else if (key === 'deny') floor.deny = configArray(floor.deny, invalidFloor, 'guardFloor.deny');
-    else if (key === 'allow') {
-      const paths = configArray(floor.allow, invalidFloor, 'guardFloor.allow');
-      floor.allow = legacyDeclaration ? paths : strictAllowPaths(paths);
-    } else throw guardFloorViolation(`guardFloor 不支持字段 ${key}`);
+    else if (key === 'allow') floor.allow = configArray(floor.allow, invalidFloor, 'guardFloor.allow');
+    else throw guardFloorViolation(`guardFloor 不支持字段 ${key}`);
   }
   if (role === acceptanceRole && floor.nodes) {
     const writer = writerNodes.find(node => Object.hasOwn(floor.nodes, node));
     if (writer) throw guardFloorViolation(`只读验收不支持写者护栏节点 ${writer}`);
   }
   const {deny, allow} = mergeGuardFloor({role, container: floor});
-  requireDenyPaths(deny);
+  if (legacyDeclaration) requireDenyPaths(deny);
+  else requireBindableFloor({deny, allow});
   return {
     ...(Object.hasOwn(floor, 'deny') && {deny}),
     ...(Object.hasOwn(floor, 'allow') && {allow}),
