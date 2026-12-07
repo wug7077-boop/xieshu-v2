@@ -9,9 +9,12 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
-import { isFlowPluginEnabled, isProjectGitHooksEnabled, listFlowPlugins } from '../src/control/flow-plugins.mjs';
+import {
+  isFlowPluginEnabled, isIssueReviewEnabled, isProjectGitHooksEnabled, listFlowPlugins,
+} from '../src/control/flow-plugins.mjs';
 import { readHookRegistry } from '../src/control/hook-registry-read.mjs';
 import { containerPluginScope, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
+import { sliceClaimBinding } from '../src/control/run-slices.mjs';
 
 const cli = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -90,7 +93,7 @@ test('a cold 0555 legacy directory stays byte-for-byte unchanged through both in
   assert.equal(legacy.projectId, null);
   assert.deepEqual(legacy.containers, []);
   assert.equal(legacy.plugins.length, 10);
-  assert.equal(legacy.plugins.find(row => row.id === 'project-git-hooks').gitHookDemand.demandsHook, true);
+  assert.equal(plugin(legacy, 'project-git-hooks').gitHookDemand.demandsHook, null);
   assert.deepEqual(await readCli(['--state', filename]), report);
   assert.deepEqual(await fingerprint(dir, filename), before);
 });
@@ -425,6 +428,116 @@ test('an unreadable repository Git Hook switch blocks the entire demand read', a
     assert.equal(demand.source, 'invalid-row');
     assert.equal(demand.scope, repoScope('active'));
   }
+});
+
+test('an unreadable container makes Git Hook demand unavailable for the entire repository', async t => {
+  const { dir, filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const repository = 'acme/active';
+  seedLegacy(filename, db => {
+    db.prepare('UPDATE containers SET config_json=? WHERE project_id=? AND container_id=?')
+      .run('{broken', 'project:acme/active', 'single-pr-default');
+  });
+  const reader = openProjectStore(filename, { readOnly: true });
+  try { assert.throws(() => reader.gitHookDemand(repository), SyntaxError); }
+  finally { reader.close(); }
+  await chmod(dir, 0o555);
+  const before = await fingerprint(dir, filename, { stream: true });
+  const report = await readCli(['--state', filename]);
+  const project = report.projects.find(row => row.repository === repository);
+  assert.equal(report.status, 'ok');
+  assert.equal(report.guardFloors.find(row => row.repository === repository && row.containerId === 'single-pr-default').reason,
+    'invalid-container-config');
+  for (const container of project.containers) {
+    const demand = plugin(container, 'project-git-hooks').gitHookDemand;
+    assert.equal(demand.demandsHook, null);
+    assert.equal(demand.source, 'invalid-container-config');
+  }
+  assert.deepEqual(await fingerprint(dir, filename, { stream: true }), before);
+});
+
+test('missing Git Hook demand dependencies stay unavailable in older registries', async t => {
+  for (const missing of ['project_identities', 'identity-row', 'containers']) {
+    await t.test(missing, async t => {
+      const { filename } = await tempRegistry(t);
+      const repository = 'acme/legacy';
+      seedLegacy(filename, db => {
+        db.exec('CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL)');
+        db.prepare('INSERT INTO projects VALUES (?,?)').run(repository, JSON.stringify({ state: 'active', profile: { repository } }));
+        if (missing !== 'project_identities') {
+          db.exec('CREATE TABLE project_identities(project_id TEXT PRIMARY KEY, repository TEXT)');
+          if (missing !== 'identity-row') db.prepare('INSERT INTO project_identities VALUES (?,?)').run('project:acme/legacy', repository);
+        }
+        if (missing !== 'containers') {
+          db.exec('CREATE TABLE containers(project_id TEXT, container_id TEXT, business_type TEXT, state TEXT, config_json TEXT)');
+        }
+      });
+      const store = openProjectStore(filename, { readOnly: true });
+      try { assert.throws(() => store.gitHookDemand(repository)); }
+      finally { store.close(); }
+      const report = inspectConfig(filename);
+      assert.equal(report.status, 'ok');
+      assert.equal(plugin(report.projects[0], 'project-git-hooks').gitHookDemand.demandsHook, null);
+    });
+  }
+});
+
+test('slice and governance switches look up the default key even without a stored container', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const repository = 'acme/legacy';
+  const containerId = 'single-pr-default';
+  const scope = containerScope('legacy', containerId);
+  const id = 'project-git-hooks';
+  const store = openProjectStore(filename);
+  try {
+    store.putFlowPlugin({ id, scope, enabled: false });
+    assert.equal(isProjectGitHooksEnabled(store, repository, containerId), false);
+  } finally { store.close(); }
+  const slice = () => sliceClaimBinding({ repository, workflowId: 'fixture-slices' }, { id: 'A' }, ['docs/a'], undefined, filename);
+  assert.equal(await slice(), undefined);
+  const project = inspectConfig(filename).projects.find(row => row.repository === repository);
+  assert.deepEqual(project.containers, []);
+  const projected = plugin(project, id);
+  assert.equal(projected.facade.enabled, true);
+  assert.deepEqual(projected.defaultContainerSwitch, {
+    containerId,
+    facade: { enabled: false, source: 'explicit', scope },
+    governance: { enabled: false, source: 'explicit', scope },
+  });
+
+  seedLegacy(filename, db => {
+    db.prepare('UPDATE flow_plugins SET data=? WHERE id=? AND scope=?').run('[]', id, scope);
+  });
+  assert.equal(await slice(), undefined);
+  const reopened = openProjectStore(filename, { readOnly: true });
+  try { assert.equal(isProjectGitHooksEnabled(reopened, repository, containerId), true); }
+  finally { reopened.close(); }
+  const legacy = inspectConfig(filename).projects.find(row => row.repository === repository);
+  assert.deepEqual(plugin(legacy, id).defaultContainerSwitch, {
+    containerId,
+    facade: { enabled: false, source: 'explicit', scope },
+    governance: { enabled: true, source: 'default', scope: repoScope('legacy') },
+  });
+});
+
+test('candidate review retains the dispatch default when the configuration facade is off', async t => {
+  const { filename } = await tempRegistry(t);
+  fullFixture(filename);
+  const repository = 'acme/legacy';
+  const scope = repoScope('legacy');
+  const store = openProjectStore(filename);
+  try {
+    store.putFlowPlugin({ id: 'issue-review', scope, enabled: null, model: 'legacy' });
+    assert.equal(isIssueReviewEnabled(store, repository), true);
+    assert.equal(plugin(await listFlowPlugins({ filename, repository }), 'issue-review').enabled, false);
+  } finally { store.close(); }
+  const report = inspectConfig(filename);
+  const project = report.projects.find(row => row.repository === repository);
+  const projected = plugin(project, 'issue-review');
+  assert.equal(projected.facade.enabled, false);
+  assert.equal(report.issueReview.find(row => row.scope === scope).enabled, null);
+  assert.deepEqual(projected.reviewDispatch, { enabled: true, source: 'default', scope });
 });
 
 test('a container with the expected ID and wrong business type cannot hide its declared floor', async t => {

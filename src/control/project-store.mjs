@@ -1260,6 +1260,12 @@ export function foreignKeyCheck(filename) {
   finally { store.close(); }
 }
 
+/** Read demand on the caller's existing snapshot, using the registry's normal readers. */
+export function projectGitHookDemandReader(db) {
+  const store = projectStoreForConnection(db, true);
+  return repository => store.gitHookDemand(repository);
+}
+
 export function openProjectStore(filename, {readOnly = false} = {}) {
   if (!readOnly) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
   const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
@@ -1280,6 +1286,10 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
     db.close();
     throw error;
   }
+  return projectStoreForConnection(db, readOnly);
+}
+
+function projectStoreForConnection(db, readOnly) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));

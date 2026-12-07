@@ -6,7 +6,7 @@ import { DEFAULT_ISSUE_REVIEW_AGENT } from '../domain/issue-review.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { FLOW_PLUGIN_CATALOG, GLOBAL_SCOPE, ISSUE_REVIEW, REPOSITORY_SCOPE, WORKBENCH_CONTROL } from './flow-plugins.mjs';
 import { hookDatabaseMissing } from './hook-registry-read.mjs';
-import { containerPluginScope, validateContainerFloor } from './project-store.mjs';
+import { containerPluginScope, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
 
 const tables = new Set([
   'projects', 'project_identities', 'containers', 'instances', 'operations', 'resource_bindings',
@@ -188,6 +188,20 @@ function enabledValue(rows, id, scope, defaultEnabled, { mode = 'boolean', hook 
   return { enabled, source: 'explicit', scope };
 }
 
+function facadeValue(rows, entry, scope, containerScope) {
+  if (scope === null) return invalidRepository;
+  if (entry.mandatory) return { enabled: true, source: 'mandatory', scope };
+  const override = containerScope && rows.get(rowKey(entry.id, containerScope));
+  const selectedScope = override && override.record !== null ? containerScope : scope;
+  return enabledValue(rows, entry.id, selectedScope, entry.defaultEnabled);
+}
+
+function gitHookSwitch(rows, containerScope, repositoryValue) {
+  if (!containerScope) return repositoryValue;
+  const value = enabledValue(rows, GIT_HOOKS, containerScope, entries.get(GIT_HOOKS).defaultEnabled, { mode: 'nullish' });
+  return value.source === 'default' ? repositoryValue : value;
+}
+
 function snapshotHooks(rows, scope, state, invalidContext) {
   const unavailable = scope === null ? invalidRepository.source : state === 'removed' ? 'project-not-registered'
     : state === 'unreadable' ? 'invalid-project-row' : null;
@@ -208,42 +222,59 @@ function snapshotHooks(rows, scope, state, invalidContext) {
   return { hooks, clarificationChannel: { ...channel, value: channel.enabled ? 'workbench' : 'main-agent' } };
 }
 
-function gitHookDemandFailure(rows, repository, scope, state, containers) {
+function gitHookDemandFailure(rows, { repository, scope, state, projectId, containers }, presentTables) {
   if (scope === null) return invalidRepository;
   if (state === 'unreadable') return { enabled: null, source: 'invalid-project-row', scope };
-  // Demand reads the repository row first and visits every container before returning a list.
+  const missingTable = ['project_identities', 'containers'].find(table => !presentTables.includes(table));
+  if (missingTable) return { enabled: null, source: 'missing-demand-table', scope, blockedBy: missingTable };
+  if (projectId === null) return { enabled: null, source: 'missing-project-identity', scope };
+  const invalidContainer = containers.find(row => decodeJson(row.config_json) === undefined);
+  if (invalidContainer) {
+    return { enabled: null, source: 'invalid-container-config', scope: containerPluginScope(repository, invalidContainer.container_id) };
+  }
   const scopes = [scope, ...containers.map(row => containerPluginScope(repository, row.container_id))];
   const failed = scopes.find(candidate => unreadableRow(rows.get(rowKey(GIT_HOOKS, candidate))));
-  return failed ? { enabled: null, source: 'invalid-row', scope: failed } : null;
+  return failed ? { enabled: null, source: 'invalid-row', scope: failed }
+    : { enabled: null, source: 'unreadable-demand', scope };
 }
 
 function effectiveValues(rows, project, { container, hasContainers = false } = {}) {
-  const { hooks, repository, scope: repositoryScope, state, demandFailure } = project;
+  const { hooks, repository, scope: repositoryScope, state, demandFailure, demanders } = project;
   const registered = state !== 'removed' && state !== 'unreadable';
   const containerScope = repositoryScope && container && containerPluginScope(repository, container.container_id);
   return FLOW_PLUGIN_CATALOG.map(entry => {
     const { id, defaultEnabled } = entry;
     const scope = entry.scope === GLOBAL_SCOPE ? GLOBAL_SCOPE : repositoryScope;
-    const override = containerScope && rows.get(rowKey(id, containerScope));
-    const facadeScope = override && override.record !== null ? containerScope : scope;
-    const facade = scope === null ? invalidRepository : entry.mandatory
-      ? { enabled: true, source: 'mandatory', scope }
-      : enabledValue(rows, id, facadeScope, defaultEnabled);
+    const facade = facadeValue(rows, entry, scope, containerScope);
     const hook = hooks.get(id) ?? null;
-    const injection = injectionIds.has(id) ? scope === null ? { ...invalidRepository }
+    const injectionValue = injectionIds.has(id) ? scope === null ? invalidRepository
       : enabledValue(rows, id, scope, defaultEnabled, { mode: 'nullish' }) : null;
-    if (injection) injection.active = scope === null || state === 'unreadable' ? null : registered && injection.enabled;
+    const injection = injectionValue && {
+      ...injectionValue, active: scope === null || state === 'unreadable' ? null : registered && injectionValue.enabled,
+    };
     let gitHookDemand;
+    let defaultContainerSwitch;
     if (id === GIT_HOOKS && demandFailure) {
       gitHookDemand = { ...demandFailure, demandsHook: null };
     } else if (id === GIT_HOOKS && !hasContainers) {
-      const value = containerScope && enabledValue(rows, id, containerScope, defaultEnabled, { mode: 'nullish' });
-      const setting = value && value.source !== 'default' ? value : injection;
-      const eligible = state === 'active' && (!container || container.state === 'active');
-      const demandsHook = eligible && setting.enabled;
+      const setting = gitHookSwitch(rows, containerScope, injection);
+      const demandsHook = demanders.some(row => row.containerId === container?.container_id);
       gitHookDemand = { ...setting, demandsHook };
     }
-    return { id, facade, hook, injection, ...(gitHookDemand && { gitHookDemand }) };
+    if (id === GIT_HOOKS && !container) {
+      const defaultScope = repositoryScope && containerPluginScope(repository, defaultContainerId);
+      defaultContainerSwitch = {
+        containerId: defaultContainerId,
+        facade: facadeValue(rows, entry, scope, defaultScope),
+        governance: gitHookSwitch(rows, defaultScope, injectionValue),
+      };
+    }
+    const reviewDispatch = id === ISSUE_REVIEW && !container && (scope === null ? invalidRepository
+      : enabledValue(rows, id, scope, defaultEnabled, { mode: 'nullish' }));
+    return {
+      id, facade, hook, injection, ...(gitHookDemand && { gitHookDemand }),
+      ...(defaultContainerSwitch && { defaultContainerSwitch }), ...(reviewDispatch && { reviewDispatch }),
+    };
   });
 }
 
@@ -305,6 +336,17 @@ function readSnapshot(db) {
   }
   const plugins = present.has('flow_plugins')
     ? readIntegers('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
+  const demandersByRepo = new Map();
+  const readDemand = projectGitHookDemandReader(db);
+  for (const { repository } of projects) {
+    if (!canonicalRepositoryScope(repository)) continue;
+    try {
+      demandersByRepo.set(repository, readDemand(repository).demanders);
+    } catch {
+      // One unreadable demand list must not hide other projects or raw rows.
+      demandersByRepo.set(repository, null);
+    }
+  }
 
   return {
     journalMode: db.prepare('PRAGMA journal_mode').get().journal_mode,
@@ -312,13 +354,14 @@ function readSnapshot(db) {
     triggers: schema.filter(row => row.type === 'trigger' && tables.has(row.tbl_name)).map(row => row.name),
     changeSequence: jsonInteger(allocatedSequence ?? retainedSequence),
     retainedChangeSequence: jsonInteger(retainedSequence),
-    projects, identities, containers, instances, operations, resources, profiles, plugins,
+    projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
     clarificationContext: readClarificationContext(db, present),
   };
 }
 
 function inspectSnapshot({
-  projects, identities, containers, instances, operations, resources, profiles, plugins, clarificationContext, ...meta
+  projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
+  clarificationContext, ...meta
 }) {
   const idByRepo = new Map(identities.map(row => [row.repository, row.project_id]));
   const repoById = new Map(identities.map(row => [row.project_id, row.repository]));
@@ -413,8 +456,11 @@ function inspectSnapshot({
         : clarificationContext.invalidDecisions ? 'investigation_decisions' : null;
       const { hooks, clarificationChannel } = snapshotHooks(rows, scope, state, invalidContext);
       const registeredContainers = containersById.get(projectId) ?? [];
-      const demandFailure = gitHookDemandFailure(rows, repository, scope, state, registeredContainers);
-      const configRead = { hooks, repository, scope, state, demandFailure };
+      const demanders = demandersByRepo.get(repository);
+      const demandFailure = demanders ? null : gitHookDemandFailure(rows, {
+        repository, scope, state, projectId, containers: registeredContainers,
+      }, meta.tables);
+      const configRead = { hooks, repository, scope, state, demandFailure, demanders };
       return {
         repository, projectId, state, ...inflight(repository),
         reviewSettings: reviewSettings(repository, scope),
