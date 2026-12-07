@@ -300,6 +300,33 @@ test('legacy floor layers compare raw membership before checking the final bound
   });
 });
 
+test('a narrowed legacy floor can bind without parsing project paths outside that floor', () => {
+  const repository = 'fixture/contract';
+  const paths = [' .github/workflows/ci.yml', 'docs/b'];
+  const declared = {guardFloor: {allow: ['docs/b']}};
+  const projectPathAllowlist = {enabled: true, paths};
+  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths, ...declared},
+    pathAllowlist: projectPathAllowlist};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+  const legacyFloor = singlePrPathFloor(store, project);
+  const {mandatoryNodes, ...validated} = validateContainerFloor(project, declared, true);
+  assert.deepEqual(legacyFloor, {deny: [workflowDeny], allow: ['docs/b']});
+  assert.deepEqual(validated, legacyFloor);
+  const bindGovernance = floor => bindWorktreeScope(repository, 'governance', undefined, floor);
+  assert.deepEqual(bindGovernance(legacyFloor).allowlist, ['docs/b']);
+  assert.throws(() => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor: legacyFloor},
+    {mode: 'strict', paths}), /路径白名单含无效路径/);
+
+  const child = {containerId: 'single-pr-default', businessType: 'single-pr', declared};
+  const {effectivePathFloor} = resolveContainerConfig({...child, projectPathAllowlist});
+  assert.deepEqual(effectivePathFloor, legacyFloor);
+  assert.deepEqual(bindGovernance(effectivePathFloor).allowlist, ['docs/b']);
+  const inheritsProject = {...child, containerId: 'inherits-project', declared: {guardFloor: {}}};
+  const conflicts = validateParentChangeImpact({containers: [child, inheritsProject], projectPathAllowlist});
+  assert.deepEqual(conflicts.map(({containerId, code}) => [containerId, code]), [['inherits-project', violation.code]]);
+  assert.deepEqual(paths, [' .github/workflows/ci.yml', 'docs/b']);
+});
+
 test('container values distinguish explicit overrides, explicit project values and business defaults', () => {
   const projectConfig = {...v1, guards: {stop: {enabled: false}}, candidates: {dualCandidate: true},
     gitHooks: {installationRequested: false}, review: {dispatchEnabled: true}};

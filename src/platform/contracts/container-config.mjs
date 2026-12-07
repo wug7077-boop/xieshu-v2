@@ -86,15 +86,13 @@ function bindingAllowPaths(paths) {
   }
 }
 
-function requireBindableFloor(floor, projectAllow) {
+function requireBindableFloor(floor) {
   if (floor.allow === undefined) {
     requireDenyPaths(floor.deny);
     return;
   }
-  // Match binding: normalize the final allow set, intersect it with the normalized project list,
-  // then check that the worktree pin still satisfies the original floor.
-  const normalized = bindingAllowPaths(floor.allow);
-  const allowlist = projectAllow?.filter(path => normalized.includes(path)) ?? normalized;
+  // Governance binds the composed floor on its own. Validate that pin against the original set.
+  const allowlist = bindingAllowPaths(floor.allow);
   if (!validStoredPathFloor({floor, mode: 'strict', allowlist})) {
     throw guardFloorViolation('固定路径 Floor 无效或没有可写路径');
   }
@@ -139,26 +137,23 @@ function projectPathConstraints(policy, allowlist) {
     deny = configArray(rules, invalidFloor, '项目路径规则').map(rule => configObject(rule, invalidFloor, '项目路径规则').path);
   }
   let allow;
-  let rawAllow;
   if (allowlist != null) {
     const {enabled, paths} = configObject(allowlist, invalidFloor, '项目路径白名单');
     if (typeof enabled !== 'boolean') throw guardFloorViolation('项目路径白名单缺少有效的 enabled');
-    if (enabled) {
-      rawAllow = configArray(paths, invalidFloor, '项目路径白名单');
-      allow = bindingAllowPaths(rawAllow);
-    }
+    if (enabled) allow = configArray(paths, invalidFloor, '项目路径白名单');
   }
-  return {deny, allow, rawAllow};
+  return {deny, allow};
 }
 
 function composeFloor(role, platform, project, declared, overrides) {
   if (declared === undefined && overrides === undefined) {
     // Legacy project rules report sensitive hits separately from strict allowlist checks.
-    const inherited = mergeGuardFloor({role, platform, project: {allow: project.allow}});
+    const allow = project.allow === undefined ? undefined : bindingAllowPaths(project.allow);
+    const inherited = mergeGuardFloor({role, platform, project: {allow}});
     const {deny} = mergePathPolicyFloor({deny: [...inherited.deny, ...project.deny]});
     return {...inherited, deny};
   }
-  const inherited = mergeGuardFloor({role, platform, project: {deny: project.deny, allow: project.rawAllow}, container: declared});
+  const inherited = mergeGuardFloor({role, platform, project, container: declared});
   if (overrides === undefined) return inherited;
   const {deny, allow, mandatoryNodes} = inherited;
   const nodes = Object.fromEntries(mandatoryNodes.map(node => [node, true]));
@@ -193,7 +188,7 @@ export function resolveContainerConfig({
   const projectPaths = projectPathConstraints(projectPathPolicy, projectPathAllowlist);
   const {mandatoryNodes, ...effective} = composeFloor(role, platformFloorForRole(platformFloor, role),
     projectPaths, declaredFloor, overrideFloor);
-  if (hasPathFloor) requireBindableFloor(effective, projectPaths.allow);
+  if (hasPathFloor) requireBindableFloor(effective);
   return {
     businessType, capabilities, values: configValues(values), sources,
     guardFloor: {mandatoryNodes, declared: declaredFloor, overrides: overrideFloor, effective},
