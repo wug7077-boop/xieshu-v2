@@ -1,8 +1,12 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { isAgentAllowedForRole, isAgentEffortAllowedForRole, isAgentModelId, resolveAgentProfile }
+import { validThreadId } from '../domain/communication.mjs';
+import { DEFAULT_MAX_REVIEW_ROUNDS, isValidMaxReviewRounds } from '../domain/issue-review.mjs';
+import { isValidRepository } from '../domain/project.mjs';
+import { agentRoleDescriptor, isAgentAllowedForRole, isAgentEffortAllowedForRole, isAgentModelId, resolveAgentProfile, scopeKind }
   from '../platform/contracts/agent-profiles.mjs';
 import { containerConfigContract, parseContainerOverrides, resolveContainerConfig }
   from '../platform/contracts/container-config.mjs';
@@ -27,12 +31,21 @@ const key = (...parts) => JSON.stringify(parts);
 const empty = () => ({schemaVersion: 1});
 const same = isDeepStrictEqual;
 const reviewValues = ({agent, model, effort}) => ({agent, model, effort});
+const reviewRoundsPath = 'review.maxReviewRounds';
+const archiveTable = 'flow_plugins';
+const freezeTriggers = new Map(['INSERT', 'UPDATE', 'DELETE'].map(operation => {
+  const name = 'freeze_flow_plugins_' + operation;
+  return [name, `CREATE TRIGGER ${name} BEFORE ${operation} ON flow_plugins
+    BEGIN SELECT RAISE(ABORT, 'flow_plugins_frozen'); END`];
+}));
+const legacyStreamTriggers = ['INSERT', 'UPDATE', 'DELETE'].map(operation => 'stream_flow_plugins_' + operation);
+const tablePresent = (db, table) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table));
 
 function readTargets(db) {
-  const tableExists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
-  const rows = (table, order) => tableExists.get(table)
+  const rows = (table, order) => tablePresent(db, table)
     ? db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).all() : null;
   return {
+    archivePresent: tablePresent(db, archiveTable),
     global: rows('global_config', 'scope_key'),
     projects: rows('project_config', 'project_id'),
     containers: rows('container_config_overrides', 'project_id, container_id'),
@@ -44,14 +57,24 @@ function document(row) {
   return row ? {...JSON.parse(row.config_json), schemaVersion: row.schema_version} : empty();
 }
 
-function setField(target, path, value) {
-  const existing = configValue(target, path);
+function setField(plan, path, value) {
+  const existing = configValue(plan.next, path);
   if (existing !== undefined) return same(existing, value);
   const parts = path.split('.');
   const field = parts.pop();
-  const parent = parts.reduce((node, section) => node[section] ??= {}, target);
+  const parent = parts.reduce((node, section) => node[section] ??= {}, plan.next);
   parent[field] = value;
+  plan.owned.add(path);
   return true;
+}
+
+function unsetField(document, path) {
+  const [section, field] = path.split('.');
+  if (field === undefined) delete document[section];
+  else if (document[section]) {
+    delete document[section][field];
+    if (!Object.keys(document[section]).length) delete document[section];
+  }
 }
 
 function validPluginRecord(record, {id, scope}, extra = []) {
@@ -62,19 +85,36 @@ function validPluginRecord(record, {id, scope}, extra = []) {
     (record.updatedAt == null || typeof record.updatedAt === 'string');
 }
 
-function validReviewSettings({agent, model, effort}) {
-  return isAgentAllowedForRole('review', agent) && (model == null || isAgentModelId(model)) &&
-    (effort == null || (model != null && isAgentEffortAllowedForRole('review', effort, agent)));
+function validAgentSettings(role, {agent, model, effort}) {
+  return isAgentAllowedForRole(role, agent) && (model == null || isAgentModelId(model)) &&
+    (effort == null || (model != null && isAgentEffortAllowedForRole(role, effort, agent)));
+}
+
+function validProfileRecord(record, scope, role) {
+  const kind = scopeKind(scope);
+  if (record?.role !== role || record.scope !== scope || !agentRoleDescriptor(role)?.scopes.includes(kind) ||
+      !validAgentSettings(role, record)) return false;
+  if (kind === 'repository') {
+    const repository = scope.slice('repository:'.length);
+    return isValidRepository(repository) && repository === repository.toLowerCase();
+  }
+  return kind !== 'thread' || validThreadId(scope.slice('thread:'.length));
+}
+
+function parseStoredProfile({scope, role, data}) {
+  let profile;
+  try { profile = JSON.parse(data); } catch { return null; }
+  return validProfileRecord(profile, scope, role) ? profile : null;
 }
 
 function normalizedFloor({deny, allow, mandatoryNodes}) {
   return {deny: [...deny].sort(), allow: allow && [...allow].sort(), mandatoryNodes: [...mandatoryNodes].sort()};
 }
 
-function compareContainerFloor(context, floor, project, overrides) {
+function compareContainerFloor(context, floor, project, plan) {
   const resolve = args => resolveContainerConfig({...context, ...args});
   const declared = resolve();
-  if (floor.stored === null) return {before: undefined, after: resolve({overrides}).effectivePathFloor};
+  if (floor.stored === null) return {before: undefined, after: resolve({overrides: plan.next}).effectivePathFloor};
 
   const stored = resolve({declared: {guardFloor: floor.stored}}).guardFloor;
   const expected = normalizedFloor(context.businessType === 'single-pr' && floor.containerId === 'single-pr-default'
@@ -92,10 +132,10 @@ function compareContainerFloor(context, floor, project, overrides) {
     if (nodes.length) override.nodes = Object.fromEntries(nodes.map(node => [node, true]));
     if (Object.keys(override).length) {
       const {guardFloor} = parseContainerOverrides(context.businessType, {schemaVersion: 1, guardFloor: override});
-      if (!setField(overrides, 'guardFloor', guardFloor)) return {conflict: 'existing-shadow-override'};
+      if (!setField(plan, 'guardFloor', guardFloor)) return {conflict: 'existing-shadow-override'};
     }
   }
-  const migrated = resolve({overrides});
+  const migrated = resolve({overrides: plan.next});
   return {
     before: expected,
     after: migrated.effectivePathFloor && normalizedFloor({
@@ -113,6 +153,7 @@ function planMigration(source, inspection, targets) {
   const rows = [];
   const backfills = [];
   const checks = [];
+  const legacyReviewRounds = new Map();
   const compare = (scope, field, before, after, {expectedDifference} = {}) => {
     const check = {scope, field, before, after, ...(expectedDifference && {expectedDifference})};
     checks.push(check);
@@ -126,11 +167,32 @@ function planMigration(source, inspection, targets) {
     }
   };
 
-  const planned = (previous, location, parse) => ({
-    previous, next: guarded(location, () => parse(document(previous))) ?? empty(),
-  });
+  const marker = targets.migrations?.find(row => row.migration_key === containerConfigMigrationKey);
+  const shadowManifest = marker?.phase === 'shadow' && JSON.parse(marker.summary_json).shadowDocuments;
+  const previousShadow = new Map(shadowManifest || []);
+  const planned = (previous, location, allowedPaths, parse) => {
+    const id = JSON.stringify(location);
+    const next = guarded(location, () => parse(document(previous))) ?? empty();
+    const tracked = previousShadow.get(id);
+    if (previous && tracked && tracked.digest !== digest(next)) {
+      conflicts.push({...location, reason: 'shadow-target-drift'});
+    } else if (tracked) {
+      for (const path of tracked.paths) {
+        if (allowedPaths.includes(path)) unsetField(next, path);
+      }
+    }
+    // Older markers lack field provenance. A container override may have been
+    // set independently even when a matching legacy container row exists.
+    const refreshLegacyFields = previous && location.containerId === undefined &&
+      marker?.phase === 'shadow' && !shadowManifest &&
+      previous.updated_at <= marker.updated_at;
+    return {id, previous, next, refreshLegacyFields, owned: new Set()};
+  };
+  const projectPaths = [...mapping.values()].filter(path =>
+    path !== 'orca.worktreeDisplayName' && path !== 'interaction.operatorChannel');
+  projectPaths.push(reviewRoundsPath);
   const plans = {
-    global: planned(targets.global?.[0], {scope: 'global'}, parseGlobalConfig),
+    global: planned(targets.global?.[0], {scope: 'global'}, ['orca.worktreeDisplayName', 'interaction.operatorChannel'], parseGlobalConfig),
     projects: new Map(),
     containers: new Map(),
   };
@@ -140,20 +202,20 @@ function planMigration(source, inspection, targets) {
   const previousContainers = new Map(targets.containers?.map(row => [key(row.project_id, row.container_id), row]));
   for (const {projectId, containers} of projects) {
     const previous = previousProjects.get(projectId);
-    plans.projects.set(projectId, planned(previous, {projectId}, parseProjectConfig));
+    plans.projects.set(projectId, planned(previous, {projectId}, projectPaths, parseProjectConfig));
     for (const {containerId, businessType} of containers) {
       const id = key(projectId, containerId);
       const previous = previousContainers.get(id);
       plans.containers.set(id, {
         businessType,
-        ...planned(previous, {projectId, containerId}, input => previous ? parseContainerOverrides(businessType, input) : input),
+        ...planned(previous, {projectId, containerId}, containerConfigContract(businessType)?.fields ?? [],
+          input => previous ? parseContainerOverrides(businessType, input) : input),
       });
     }
   }
 
   if (!inspection.tables.includes('projects')) conflicts.push({reason: 'missing-project-registry'});
   if (journalMode !== 'delete') conflicts.push({reason: 'unsupported-journal-mode', journalMode});
-  const marker = targets.migrations?.find(row => row.migration_key === containerConfigMigrationKey);
   if (marker && marker.phase !== 'shadow') conflicts.push({reason: 'migration-phase-frozen', phase: marker.phase});
 
   const disabled = new Map(pretoolDisabled.map(row => [row.scope, row]));
@@ -184,7 +246,8 @@ function planMigration(source, inspection, targets) {
         (!field && id !== 'agent-pretool-guard' && id !== 'delivery-verification')) {
       unclassified.push(location);
       classification = 'unclassified';
-    } else if (!validPluginRecord(record, location, id === 'issue-review' ? ['agent', 'model', 'effort'] : [])) {
+    } else if (!validPluginRecord(record, location, id === 'issue-review' ? ['agent', 'model', 'effort', 'maxReviewRounds'] : []) ||
+        id === 'issue-review' && Object.hasOwn(record, 'maxReviewRounds') && !isValidMaxReviewRounds(record.maxReviewRounds)) {
       conflicts.push({...location, reason: 'invalid-plugin-payload'});
       classification = 'conflict';
     } else if (unsupportedField) {
@@ -208,7 +271,14 @@ function planMigration(source, inspection, targets) {
         classification = 'conflict';
       } else {
         const value = id === 'workbench-control' ? (record.enabled ? 'workbench' : 'main-agent') : record.enabled;
-        if (!setField(target.next, field, value)) {
+        const maxReviewRounds = id === 'issue-review' ? record.maxReviewRounds : undefined;
+        if (target.refreshLegacyFields) {
+          unsetField(target.next, field);
+          if (id === 'issue-review') unsetField(target.next, reviewRoundsPath);
+        }
+        if (maxReviewRounds !== undefined) legacyReviewRounds.set(repository, maxReviewRounds);
+        if (!setField(target, field, value) ||
+            maxReviewRounds !== undefined && !setField(target, reviewRoundsPath, maxReviewRounds)) {
           conflicts.push({...location, reason: 'existing-shadow-override'});
           classification = 'conflict';
         }
@@ -217,19 +287,26 @@ function planMigration(source, inspection, targets) {
     rows.push({...location, classification});
   }
 
-  const agents = source.agents.filter(row => ['review', 'default'].includes(row.role)).flatMap(row => {
+  const shadowProfiles = new Map();
+  const agents = source.agents.flatMap(row => {
     const parsed = guarded({scope: row.scope, role: row.role}, () => JSON.parse(row.data));
-    if (!parsed || parsed.role !== row.role || parsed.scope !== row.scope) {
+    if (!validProfileRecord(parsed, row.scope, row.role) ||
+        Object.hasOwn(parsed, 'shadowMigration') && (row.role !== 'review' || parsed.shadowMigration !== containerConfigMigrationKey)) {
       conflicts.push({scope: row.scope, role: row.role, reason: 'invalid-agent-profile'});
+      return [];
+    }
+    if (parsed.shadowMigration) {
+      shadowProfiles.set(row.scope, row);
       return [];
     }
     return [parsed];
   });
   for (const review of issueReview) {
     const {scope, status, legacy} = review;
-    if (status === 'diverged' || status === 'unreadable' || legacy && !validReviewSettings(legacy)) {
+    const isShadow = shadowProfiles.has(scope);
+    if ((!isShadow && status === 'diverged') || status === 'unreadable' || legacy && !validAgentSettings('review', legacy)) {
       conflicts.push({scope, reason: 'issue-review-' + (status === 'legacy-only' || status === 'aligned' ? 'invalid-settings' : status)});
-    } else if (status === 'legacy-only') {
+    } else if (status === 'legacy-only' || (isShadow && legacy)) {
       const old = source.plugins.find(row => row.id === 'issue-review' && row.scope === scope);
       backfills.push({scope, role: 'review', ...legacy, updatedAt: JSON.parse(old.data).updatedAt ?? null,
         shadowMigration: containerConfigMigrationKey});
@@ -266,6 +343,8 @@ function planMigration(source, inspection, targets) {
       compare(repository, 'clarification.operatorChannel', clarificationChannel.value, global.interaction.operatorChannel);
     }
     comparePluginValues(compare, repository, plugins, resolved, state, disabled.get('repository:' + repository));
+    const beforeRounds = legacyReviewRounds.get(repository) ?? DEFAULT_MAX_REVIEW_ROUNDS;
+    compare(repository, reviewRoundsPath, beforeRounds, resolved.review.maxReviewRounds);
     const afterDemand = [];
     const containerHookSettings = new Map();
     let acceptanceDemandDropped = false;
@@ -275,7 +354,7 @@ function planMigration(source, inspection, targets) {
       const id = key(projectId, containerId);
       const floor = floors.get(id);
       if (floor.status === 'conflict') continue;
-      const overrides = plans.containers.get(id).next;
+      const containerPlan = plans.containers.get(id);
       const contract = containerConfigContract(businessType);
       if (!contract) {
         conflicts.push({scope, reason: 'unsupported-container-type', businessType});
@@ -287,15 +366,20 @@ function planMigration(source, inspection, targets) {
         projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
       };
       guarded({scope}, () => {
-        const values = compareContainerFloor(context, floor, project, overrides);
+        const values = compareContainerFloor(context, floor, project, containerPlan);
         if (values.conflict) conflicts.push({scope, reason: values.conflict});
-        else compare(scope, 'effectivePathFloor', values.before ?? null, values.after ?? null);
+        else {
+          compare(scope, 'effectivePathFloor', values.before ?? null, values.after ?? null);
+        }
         const result = resolveContainerConfig({
           ...context,
           declared: JSON.parse(declarations.get(id)),
-          overrides: parseContainerOverrides(businessType, overrides),
+          overrides: parseContainerOverrides(businessType, containerPlan.next),
         });
         const enabled = result.values.gitHooks?.installationRequested;
+        if (businessType === 'single-pr') {
+          compare(scope, reviewRoundsPath, beforeRounds, result.values.review.maxReviewRounds);
+        }
         containerHookSettings.set(containerId, enabled);
         const demandsHook = state === 'active' && containerState === 'active' && enabled === true;
         afterDemand.push(demandsHook);
@@ -334,7 +418,7 @@ function planMigration(source, inspection, targets) {
   }
 
   const order = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-  const projectedAgents = [...source.agents, ...backfills.map(record => ({
+  const projectedAgents = [...source.agents.filter(row => row.role !== 'review' || !shadowProfiles.has(row.scope)), ...backfills.map(record => ({
     scope: record.scope, role: record.role, data: JSON.stringify(record),
   }))].sort((a, b) => order(a.scope, b.scope) || order(a.role, b.role));
   const sourceDigest = digest({...source, agents: projectedAgents});
@@ -349,7 +433,10 @@ function planMigration(source, inspection, targets) {
     rows, conflicts, unclassified, unexplainedDifferences, checks, issueReview, guardFloors,
     plannedReviewBackfills: backfills.map(({scope, ...record}) => ({scope, ...reviewValues(record)})),
   };
-  return {report, plans, backfills, marker, summary, targetsDigest: digest(targets)};
+  const shadowDocuments = [plans.global, ...plans.projects.values(), ...plans.containers.values()]
+    .filter(plan => plan.owned.size).map(plan => [plan.id, {digest: digest(plan.next), paths: [...plan.owned].sort()}]);
+  const floorsToNormalize = guardFloors.filter(floor => floor.status !== 'conflict' && !same(floor.stored, floor.declared));
+  return {report, plans, backfills, shadowProfiles, shadowDocuments, marker, summary, floorsToNormalize, targetsDigest: digest(targets)};
 }
 
 function comparePluginValues(compare, scope, plugins, projectValues, state, disabled, container) {
@@ -387,23 +474,31 @@ function applyPlans(store, plans, updatedAt) {
     changed = put(...ids, next, {expectedRevision: previous?.revision ?? 0, updatedAt}).changed || changed;
   };
   write(plans.global, store.putGlobalConfig);
-  for (const [id, plan] of plans.projects) write(plan, store.putProjectConfig, id);
+  // Parent validation must see the reconciled child overrides.
   for (const [id, plan] of plans.containers) write(plan, store.putContainerConfigOverride, ...JSON.parse(id));
+  for (const [id, plan] of plans.projects) write(plan, store.putProjectConfig, id);
   return changed;
 }
 
-/** Analyze the old authority, then write shadow state only if the same snapshot is still current. */
-export function shadowMigrateConfig(filename, {now = () => new Date().toISOString(), apply = true} = {}) {
-  const snapshot = readConfigSnapshot(filename, {capture: readTargets});
-  if (snapshot.status) return {...snapshot, changed: false};
-  const {report, plans, backfills, marker, summary, targetsDigest} = planMigration(
-    snapshot.source, snapshot.inspection, snapshot.captured);
-  if (report.status === 'blocked' || !apply) return report;
+function applyShadowProfiles(store, backfills, previous) {
+  let changed = false;
+  for (const record of backfills) {
+    const row = previous.get(record.scope);
+    previous.delete(record.scope);
+    if (row && same(JSON.parse(row.data), record)) continue;
+    store.putAgentProfile(record);
+    changed = true;
+  }
+  for (const scope of previous.keys()) changed = store.deleteAgentProfile(scope, 'review') || changed;
+  return changed;
+}
+
+function migrationTransaction({filename, report, targetsDigest, failure, now}, update) {
   let db;
   const blocked = reason => ({...report, status: 'blocked', conflicts: [...report.conflicts, reason]});
   try {
     const updatedAt = now();
-    const existingFile = pathToFileURL(snapshot.inspection.path);
+    const existingFile = pathToFileURL(filename);
     existingFile.searchParams.set('mode', 'rw');
     db = new DatabaseSync(existingFile, {timeout: 5000, enableForeignKeyConstraints: true});
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
@@ -412,23 +507,272 @@ export function shadowMigrateConfig(filename, {now = () => new Date().toISOStrin
       return blocked({reason: 'snapshot-changed'});
     }
     const store = shadowConfigStore(db);
-    const configChanged = applyPlans(store, plans, updatedAt);
-    for (const record of backfills) store.putAgentProfile(record);
-    const markerChanged = marker?.source_digest !== report.sourceDigest || marker?.phase !== 'shadow';
-    if (markerChanged) store.putConfigMigration({
-      migrationKey: containerConfigMigrationKey, phase: 'shadow', sourceDigest: report.sourceDigest, summary, updatedAt,
-    });
+    const result = update(db, store, updatedAt);
     const foreignKeyViolations = store.foreignKeyCheck();
     if (foreignKeyViolations.length) return blocked({reason: 'foreign-key-check', violations: foreignKeyViolations});
     db.exec('COMMIT');
-    return {...report, status: 'ok', changed: configChanged || backfills.length > 0 || markerChanged, phase: 'shadow'};
+    return {...report, status: 'ok', ...result};
   } catch (error) {
-    if (!db && hookDatabaseMissing(snapshot.inspection.path)) {
+    if (!db && hookDatabaseMissing(filename)) {
       return blocked({reason: 'snapshot-changed'});
     }
-    return blocked({reason: 'shadow-write-failed', code: error.code, message: error.message});
+    return blocked({reason: failure, code: error.code, message: error.message});
   } finally {
     if (db?.isTransaction) db.exec('ROLLBACK');
+    db?.close();
+  }
+}
+
+/** Analyze the old authority, then write shadow state only if the same snapshot is still current. */
+export function shadowMigrateConfig(filename, {now = () => new Date().toISOString(), apply = true} = {}) {
+  const snapshot = readConfigSnapshot(filename, {capture: readTargets});
+  if (snapshot.status) return {...snapshot, changed: false};
+  const {report, plans, backfills, shadowProfiles, shadowDocuments, marker, summary, targetsDigest} = planMigration(
+    snapshot.source, snapshot.inspection, snapshot.captured);
+  if (report.status === 'blocked' || !apply) return report;
+  return migrationTransaction({filename: snapshot.inspection.path, report, targetsDigest, now,
+    failure: 'shadow-write-failed'}, (_db, store, updatedAt) => {
+    const configChanged = applyPlans(store, plans, updatedAt);
+    const profileChanged = applyShadowProfiles(store, backfills, shadowProfiles);
+    const shadowSummary = {...summary, shadowDocuments};
+    const markerChanged = marker?.source_digest !== report.sourceDigest || marker?.phase !== 'shadow' ||
+      marker.summary_json !== JSON.stringify(shadowSummary);
+    if (markerChanged) store.putConfigMigration({
+      migrationKey: containerConfigMigrationKey, phase: 'shadow', sourceDigest: report.sourceDigest, summary: shadowSummary, updatedAt,
+    });
+    return {changed: configChanged || profileChanged || markerChanged, phase: 'shadow'};
+  });
+}
+
+function agentRecords(db) {
+  return db.prepare('SELECT scope, role, data FROM agent_profiles ORDER BY scope, role').all();
+}
+
+function canonicalJson(value, normalize = item => item) {
+  if (value === null) return null;
+  return JSON.stringify(normalize(JSON.parse(value)), (_key, item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+  });
+}
+
+function normalizeContainerPathSets(config) {
+  const floor = config?.guardFloor;
+  // Only these declared paths are sets. Keep ordering elsewhere in the document.
+  // Duplicate allowedPaths are invalid, while the Floor contract deduplicates.
+  for (const [record, field] of [[config, 'allowedPaths'], [floor, 'allow'], [floor, 'deny']]) {
+    const paths = record?.[field];
+    if (Array.isArray(paths) && paths.every(path => typeof path === 'string')) {
+      record[field] = (field === 'allowedPaths' ? [...paths] : [...new Set(paths)]).sort();
+    }
+  }
+  return config;
+}
+
+function cutoverTargetDigest(db, {global, projects, containers}) {
+  const configs = (rows, normalize) => rows.map(row => ({...row, config_json: canonicalJson(row.config_json, normalize)}));
+  return digest({
+    global: configs(global), projects: configs(projects), containers: configs(containers, normalizeContainerPathSets),
+    agents: agentRecords(db).map(row => ({...row, data: canonicalJson(row.data)})),
+    owners: db.prepare(`SELECT p.repository, i.project_id,
+      p.data->'$.pathPolicy' AS path_policy, p.data->'$.pathAllowlist' AS path_allowlist
+      FROM projects p LEFT JOIN project_identities i USING(repository) ORDER BY p.repository`).all()
+      .map(row => ({...row, path_policy: canonicalJson(row.path_policy), path_allowlist: canonicalJson(row.path_allowlist)})),
+    declarations: configs(db.prepare(`SELECT project_id, container_id, business_type, state, config_json
+      FROM containers ORDER BY project_id, container_id`).all(), normalizeContainerPathSets),
+  });
+}
+
+function normalizeFloorDeclarations(db, floors, updatedAt) {
+  const read = db.prepare('SELECT config_json FROM containers WHERE project_id=? AND container_id=?');
+  const write = db.prepare('UPDATE containers SET config_json=?, updated_at=? WHERE project_id=? AND container_id=?');
+  for (const {projectId, containerId, declared} of floors) {
+    // Match the declaration a writable reopen projects from the profile.
+    const config = JSON.parse(read.get(projectId, containerId).config_json);
+    if (declared === null) delete config.guardFloor;
+    else config.guardFloor = declared;
+    write.run(JSON.stringify(config), updatedAt, projectId, containerId);
+  }
+}
+
+/** Reconcile final legacy deltas, then freeze the original rows in one offline transaction. */
+export function cutoverConfig(filename, {now = () => new Date().toISOString(), apply = false} = {}) {
+  let snapshot, phase, plan;
+  try {
+    snapshot = readConfigSnapshot(filename, {capture: readTargets});
+    if (snapshot.status) return {...snapshot, changed: false};
+    phase = snapshot.captured.migrations?.find(row => row.migration_key === containerConfigMigrationKey)?.phase ?? 'legacy';
+    if (phase === 'legacy' || phase === 'shadow') {
+      plan = planMigration(snapshot.source, snapshot.inspection, snapshot.captured);
+    }
+  } catch (error) {
+    return {status: 'blocked', changed: false, phase, conflicts: [{reason: 'cutover-preflight-failed', code: error.code, message: error.message}]};
+  }
+  if (phase === 'cutover-frozen') return verifyCutoverConfig(filename);
+  if (!plan) return {status: 'blocked', changed: false, phase, conflicts: [{reason: 'migration-phase-frozen', phase}]};
+
+  const {report, plans, backfills, shadowProfiles, summary, floorsToNormalize, targetsDigest} = plan;
+  const {archivePresent} = snapshot.captured;
+  const sourceDigest = digest(snapshot.source.plugins);
+  const cutoverReport = {...report, phase, sourceDigest, targetsDigest, archivePresent};
+  for (const row of snapshot.source.agents) {
+    const profile = parseStoredProfile(row);
+    if (!profile || (Object.hasOwn(profile, 'shadowMigration') &&
+        (row.role !== 'review' || profile.shadowMigration !== containerConfigMigrationKey))) {
+      cutoverReport.conflicts.push({reason: 'invalid-agent-profile', scope: row.scope, role: row.role});
+      cutoverReport.status = 'blocked';
+    }
+  }
+  if (cutoverReport.status === 'blocked' || !apply) return cutoverReport;
+  return migrationTransaction({filename: snapshot.inspection.path, report: cutoverReport, targetsDigest, now,
+    failure: 'cutover-write-failed'}, (db, store, updatedAt) => {
+    applyPlans(store, plans, updatedAt);
+    applyShadowProfiles(store, backfills, shadowProfiles);
+    const promotedReviewProfiles = promoteReviewProfiles(db, store);
+    normalizeFloorDeclarations(db, floorsToNormalize, updatedAt);
+    for (const name of legacyStreamTriggers) db.exec('DROP TRIGGER IF EXISTS ' + name);
+    if (archivePresent) for (const sql of freezeTriggers.values()) db.exec(sql);
+    const finalSummary = {...summary, archivePresent, promotedReviewProfiles,
+      migratedFloors: floorsToNormalize.filter(floor => floor.status === 'independent-tightening').length,
+      targetDigest: cutoverTargetDigest(db, readTargets(db))};
+    store.putConfigMigration({
+      migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen', sourceDigest, summary: finalSummary, updatedAt,
+    });
+    return {changed: true, phase: 'cutover-frozen', summary: finalSummary};
+  });
+}
+
+function promoteReviewProfiles(db, store) {
+  let promoted = 0;
+  for (const {scope, role, data} of agentRecords(db)) {
+    const {shadowMigration, ...record} = JSON.parse(data);
+    if (shadowMigration === undefined) continue;
+    if (role !== 'review' || shadowMigration !== containerConfigMigrationKey || !validProfileRecord(record, scope, role)) {
+      throw new Error('无效的 Agent 审查配置影子标记');
+    }
+    store.putAgentProfile(record);
+    promoted++;
+  }
+  return promoted;
+}
+
+function verifyEffectiveConfigs(db, targets, records, conflicts) {
+  const verify = (location, resolve) => {
+    try { return resolve(); }
+    catch (error) {
+      conflicts.push({reason: 'invalid-effective-config', ...location, code: error.code, message: error.message});
+    }
+  };
+  verify({scope: 'global'}, () => resolveGlobalConfig(document(targets.global[0])));
+  const verifyReview = repository => {
+    const effective = resolveAgentProfile({role: 'review', repository, records, envAgent: process.env.XIESHU_ORCA_AGENT});
+    if (!validAgentSettings('review', effective)) throw new Error('有效审查 Agent 配置无效');
+  };
+  verify({scope: 'global', role: 'review'}, () => verifyReview(null));
+  const projectConfigs = new Map(targets.projects.map(row => [row.project_id, row]));
+  const overrides = new Map(targets.containers.map(row => [key(row.project_id, row.container_id), row]));
+  const projects = new Map();
+  for (const {project_id: projectId, repository, data} of db.prepare(`SELECT i.project_id, p.repository, p.data FROM projects p
+      LEFT JOIN project_identities i USING(repository)`).iterate()) {
+    verify({projectId}, () => {
+      if (!projectId) throw new Error('项目身份缺失');
+      const config = document(projectConfigs.get(projectId));
+      resolveProjectConfig(config);
+      projects.set(projectId, {config, project: JSON.parse(data)});
+      verifyReview(repository);
+    });
+  }
+  for (const {project_id: projectId, container_id: containerId, business_type: businessType, config_json, state} of
+    db.prepare('SELECT project_id, container_id, business_type, config_json, state FROM containers').iterate()) {
+    verify({projectId, containerId}, () => {
+      const storedOverride = overrides.get(key(projectId, containerId));
+      const parsedOverride = storedOverride && parseContainerOverrides(businessType, document(storedOverride));
+      if (state === 'tombstone') return;
+      const {project, config} = projects.get(projectId);
+      resolveContainerConfig({
+        businessType, projectConfig: config, declared: JSON.parse(config_json), overrides: parsedOverride,
+        projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+      });
+    });
+  }
+}
+
+/** Read the frozen archive and effective configuration without initialization or backfill. */
+export function verifyCutoverConfig(filename) {
+  const dbPath = filename ? path.resolve(filename) : null;
+  if (hookDatabaseMissing(dbPath)) return {path: dbPath, exists: false, status: 'missing', changed: false};
+  let db;
+  const report = {path: dbPath, exists: true, status: 'blocked', changed: false, conflicts: []};
+  const {conflicts} = report;
+  try {
+    db = new DatabaseSync(dbPath, {readOnly: true, timeout: 5000});
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; BEGIN');
+    report.journalMode = db.prepare('PRAGMA journal_mode').get().journal_mode;
+    if (report.journalMode !== 'delete') {
+      conflicts.push({reason: 'unsupported-journal-mode', journalMode: report.journalMode});
+      return report;
+    }
+    const targets = readTargets(db);
+    const marker = targets.migrations?.find(row => row.migration_key === containerConfigMigrationKey);
+    report.phase = marker?.phase ?? 'legacy';
+    if (report.phase !== 'cutover-frozen') {
+      conflicts.push({reason: 'not-cutover-frozen', phase: report.phase});
+      return report;
+    }
+    report.foreignKeyViolations = db.prepare('PRAGMA foreign_key_check').all();
+    if (report.foreignKeyViolations.length) conflicts.push({reason: 'foreign-key-check'});
+    report.integrityCheck = db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check);
+    if (!same(report.integrityCheck, ['ok'])) conflicts.push({reason: 'integrity-check'});
+
+    const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?");
+    report.freezeTriggers = [];
+    report.streamTriggers = legacyStreamTriggers.filter(name => trigger.get(name));
+    if (report.streamTriggers.length) conflicts.push({reason: 'legacy-stream-triggers-present'});
+    for (const [name, expected] of freezeTriggers) {
+      const found = trigger.get(name);
+      if (found) report.freezeTriggers.push(name);
+      if (targets.archivePresent ? found?.sql !== expected : found) {
+        conflicts.push({reason: 'incorrect-freeze-trigger', name});
+      }
+    }
+
+    const plugins = targets.archivePresent
+      ? db.prepare('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
+    report.sourceDigest = digest(plugins);
+    report.summary = JSON.parse(marker.summary_json);
+    if (report.sourceDigest !== marker.source_digest || report.summary?.archivePresent !== targets.archivePresent ||
+        report.summary?.totalRows !== plugins.length) conflicts.push({reason: 'flow-plugins-archive-drift'});
+    if (report.summary?.unclassifiedCount !== 0 || report.summary?.unexplainedDifferenceCount !== 0 ||
+        !Array.isArray(report.summary?.archived) || !['promotedReviewProfiles', 'migratedFloors']
+          .every(field => Number.isSafeInteger(report.summary[field]) && report.summary[field] >= 0)) {
+      conflicts.push({reason: 'invalid-cutover-summary'});
+    }
+
+    const required = ['global_config', 'project_config', 'project_identities', 'projects',
+      'containers', 'container_config_overrides', 'agent_profiles'];
+    const missing = required.filter(table => !tablePresent(db, table));
+    if (missing.length) conflicts.push({reason: 'missing-config-tables', tables: missing});
+    else {
+      if (report.summary?.targetDigest !== cutoverTargetDigest(db, targets)) {
+        conflicts.push({reason: 'cutover-target-drift'});
+      }
+      report.shadowProfiles = [];
+      const records = agentRecords(db).flatMap(row => {
+        const {scope, role} = row;
+        const profile = parseStoredProfile(row);
+        if (!profile) conflicts.push({reason: 'invalid-agent-profile', scope, role});
+        if (profile && Object.hasOwn(profile, 'shadowMigration')) report.shadowProfiles.push({scope, role});
+        return profile ? [profile] : [];
+      });
+      if (report.shadowProfiles.length) conflicts.push({reason: 'shadow-profiles-remain'});
+      verifyEffectiveConfigs(db, targets, records, conflicts);
+    }
+    if (!conflicts.length) report.status = 'ok';
+    return report;
+  } catch (error) {
+    conflicts.push({reason: 'cutover-verification-failed', code: error.code, message: error.message});
+    return report;
+  } finally {
     db?.close();
   }
 }

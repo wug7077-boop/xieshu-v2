@@ -247,3 +247,33 @@ test('repository configuration changes refresh a mixed-case repository selection
   }
   assert.equal(requests.filter(url => url === './api/service').length, 3);
 });
+
+test('review round limit control saves a number and supports inheritance', async () => {
+  class Element extends EventTarget {
+    children = [];
+    value = '';
+    append(...children) { this.children.push(...children); }
+    add(child) { this.append(child); }
+    setAttribute() {}
+  }
+  const script = await readFile(new URL('../packages/container-config/client/container-config.js', import.meta.url), 'utf8');
+  const result = runInNewContext(script.slice(0, script.lastIndexOf('void load();')) + `
+    const form = document.createElement('form');
+    const view = {writable: true, overrides: {review: {maxReviewRounds: 7}},
+      effective: {review: {maxReviewRounds: 7}}, source: {'review.maxReviewRounds': 'container'}};
+    const control = field('review.maxReviewRounds', '审查停损轮次上限', view, form);
+    ({form, control});
+  `, {
+    document: {getElementById: () => new Element(), createElement: () => new Element()},
+    URLSearchParams,
+    Option: class { constructor(text, value) { this.text = text; this.value = value; } },
+    EventSource: class extends EventTarget {},
+  });
+  const select = result.form.children[0].children[1];
+  assert.equal(select.children.length, 21);
+  assert.equal(select.value, '7');
+  select.value = '20';
+  assert.equal(result.control.read(), 20);
+  select.value = '';
+  assert.equal(result.control.read(), undefined);
+});

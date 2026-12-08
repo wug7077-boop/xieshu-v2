@@ -69,6 +69,8 @@ const usage = `项目管理
   npm run --silent project -- config unset (--global | --repository <owner/repo> [--container <id>]) --expected-revision <n> --operation-key <key> <路径 ...>
   npm run --silent project -- config inspect [--state <path>]
   npm run --silent project -- config shadow-migrate [--state <path>] [--dry-run]
+  npm run --silent project -- config cutover [--state <path>] [--apply] [--json]
+  npm run --silent project -- config verify-cutover [--state <path>] [--json]
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
   npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>] [--max-review-rounds <1-20|default>]
@@ -338,17 +340,27 @@ try {
     if (!config) throw new Error(usage);
     const { positionals: args, values: options } = parseArgs({
       args: process.argv.slice(3), allowPositionals: true,
-      options: { state: { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' } },
+      options: {
+        state: {type: 'string'}, 'dry-run': {type: 'boolean'}, apply: {type: 'boolean'},
+        json: {type: 'boolean'}, help: {type: 'boolean'},
+      },
     });
     if (options.help) console.log(usage);
     else {
       const [command] = args;
-      if (args.length !== 1 || !['inspect', 'shadow-migrate'].includes(command) ||
-          (command === 'inspect' && options['dry-run'])) throw new Error(usage);
+      if (args.length !== 1 || !['inspect', 'shadow-migrate', 'cutover', 'verify-cutover'].includes(command) ||
+          options['dry-run'] && command !== 'shadow-migrate' ||
+          options.apply && command !== 'cutover' ||
+          options.json && !['cutover', 'verify-cutover'].includes(command)) throw new Error(usage);
       const filename = options.state ?? await projectStorePath({ required: false });
       if (command === 'inspect') {
         const { inspectConfig } = await import('../src/control/config-inspect.mjs');
         print(inspectConfig(filename));
+      } else if (command === 'cutover' || command === 'verify-cutover') {
+        const {cutoverConfig, verifyCutoverConfig} = await import('../src/control/config-migration.mjs');
+        const report = command === 'cutover' ? cutoverConfig(filename, {apply: options.apply}) : verifyCutoverConfig(filename);
+        print(report);
+        if (!['ready', 'ok'].includes(report.status)) process.exitCode = 1;
       } else {
         const { shadowMigrateConfig } = await import('../src/control/config-migration.mjs');
         let report;

@@ -98,6 +98,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
   }
 
   const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
+    failNextSessionList: 0,
     terminal: false, mail: [], runs: [], runCurrent: [], inboxes: [], checkedTerminals: [], senderAvailable: true,
     advertisedHandle: COORDINATOR, coordinatorTerminal: {handle: COORDINATOR, connected: true, writable: true,
       orphaned: false, worktreeId: 'sender-tree', tabId: 'sender-tab', leafId: 'sender-leaf'}};
@@ -133,6 +134,10 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
       }
       case 'agent list': {
         const target = lookup(option('--worktree'));
+        if (state.failNextSessionList > 0) {
+          state.failNextSessionList--;
+          throw new Error('工作树会话列表暂不可读');
+        }
         return reply({agents: state.starts.filter(start => start.worktreeId === target.id)
           .map(start => ({orcaSessionId: start.sessionId, worktreeId: start.worktreeId, agent: start.agent,
             ...(start.paneKey ? {kind: 'terminal', paneKey: start.paneKey} : {kind: 'chat'})}))});
@@ -853,6 +858,101 @@ test('AC4: already confirmed double uses the original user event, with no Worker
   assert.equal(assigned.status, 'assigned');
   assert.equal(assigned.decision.ref.eventId, single.eventId);
   assert.equal(f.state.starts.length, 1);
+});
+
+test('authoritative delegation rechecks the selected container before B and resumes after B without the legacy archive', async t => {
+  const f = await fixture(t);
+  const {projectId} = f.store.projectIdentity(REPOSITORY);
+  const containerId = 'single-pr-default';
+  const patch = set => f.store.putContainerConfigOverride(projectId, containerId, {set},
+    {expectedRevision: f.store.containerConfigOverride(projectId, containerId).revision});
+  const phase = phase => f.store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+  phase('cutover-frozen');
+  const db = new DatabaseSync(f.filename);
+  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  f.store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0});
+  patch({'candidates.dualCandidate': true, 'review.dispatchEnabled': false});
+  const reply = await f.user.message(f.id, {operationKey: 'authoritative-dual', text: '双候选'});
+  const request = {...candidate, decision: {count: 2, sequence: reply.sequence}};
+  f.state.afterStart = start => {
+    if (start.brief.includes('本轮候选 A。')) patch({'candidates.dualCandidate': false});
+  };
+  assert.equal((await f.main.delegate(f.id, request)).status, 'extension-unavailable');
+  f.state.afterStart = undefined;
+  assert.equal(f.state.starts.length, 1);
+  assert.equal((await f.main.delegate(f.id, request)).status, 'extension-unavailable');
+  patch({'candidates.dualCandidate': true});
+  const assigned = await f.main.delegate(f.id, request);
+  assert.deepEqual(assigned.dualCandidate.candidates.map(item => item.status), ['assigned', 'assigned']);
+  assert.equal(f.state.creates.every(tree => !tree.displayName.startsWith('#1 Worker')), true);
+  patch({'candidates.dualCandidate': false});
+  phase('retired');
+  assert.deepEqual((await f.main.delegate(f.id, request)).dualCandidate, assigned.dualCandidate);
+  assert.equal(f.state.starts.length, 2);
+
+  await setAgentProfile({role: 'review', repository: REPOSITORY, agent: 'codex', model: 'review-model', effort: 'high'},
+    {filename: f.filename});
+  const review = {key: 'authoritative-review', kind: 'review', sha: f.baseSha, objective: '核对候选'};
+  const heldReview = await f.main.delegate(f.id, review);
+  assert.equal(heldReview.status, 'review-disabled');
+  patch({'review.dispatchEnabled': true});
+  const assignedReview = await f.main.delegate(f.id, review);
+  assert.equal(assignedReview.operationId, heldReview.operationId);
+  assert.deepEqual([assignedReview.status, assignedReview.agent, assignedReview.model, assignedReview.effort],
+    ['assigned', 'codex', 'review-model', 'high']);
+});
+
+test('authoritative B reservation without a native launch rechecks the switch on same-key retry', async t => {
+  const f = await fixture(t);
+  const {projectId} = f.store.projectIdentity(REPOSITORY);
+  const patch = set => f.store.putContainerConfigOverride(projectId, 'single-pr-default', {set},
+    {expectedRevision: f.store.containerConfigOverride(projectId, 'single-pr-default').revision});
+  f.store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+  f.store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0});
+  patch({'candidates.dualCandidate': true});
+  const choice = await f.user.message(f.id, {operationKey: 'reserve-b-before-launch', text: '双候选'});
+  const request = {...candidate, decision: {count: 2, sequence: choice.sequence}};
+  f.state.afterStart = start => {
+    if (start.brief.includes('本轮候选 A。')) f.state.failNextSessionList = 1;
+  };
+
+  const first = await f.main.delegate(f.id, request);
+  f.state.afterStart = undefined;
+  assert.equal(first.status, 'dual-candidate');
+  assert.deepEqual(first.dualCandidate.candidates.map(item => item.status), ['assigned', 'pending-reconciliation']);
+  const reservedB = f.store.issueDelegations(f.id).find(item => item.slot === 'B');
+  assert.ok(reservedB);
+  assert.equal(reservedB.status, 'pending-reconciliation');
+  const bClaim = await readWorktreeWriter(reservedB.target.path,
+    {repository: REPOSITORY, workspaceIdentity: reservedB.target.identity});
+  assert.equal(bClaim.operation.launchState, 'reserved');
+  assert.equal(f.state.starts.length, 1, 'the first native worker dispatch is A only');
+
+  patch({'candidates.dualCandidate': false});
+  const retry = await f.main.delegate(f.id, request);
+  assert.equal(retry.status, 'extension-unavailable');
+  const unchangedClaim = await readWorktreeWriter(reservedB.target.path,
+    {repository: REPOSITORY, workspaceIdentity: reservedB.target.identity});
+  assert.equal(unchangedClaim.operation.launchState, 'reserved');
+  assert.equal(f.state.starts.length, 1, 'disabled B must not cross the native launch boundary');
+
+  patch({'candidates.dualCandidate': true});
+  f.state.holdB = true;
+  const lostReceipt = await f.main.delegate(f.id, request);
+  assert.equal(lostReceipt.status, 'dual-candidate');
+  assert.equal(lostReceipt.dualCandidate.candidates[1].status, 'pending-reconciliation');
+  const attemptedClaim = await readWorktreeWriter(reservedB.target.path,
+    {repository: REPOSITORY, workspaceIdentity: reservedB.target.identity});
+  assert.equal(attemptedClaim.operation.launchState, 'attempted');
+  assert.equal(f.state.starts.length, 2);
+
+  patch({'candidates.dualCandidate': false});
+  f.state.holdB = false;
+  const resumed = await f.main.delegate(f.id, request);
+  assert.equal(resumed.status, 'dual-candidate');
+  assert.equal(resumed.dualCandidate.candidates[1].operationId, reservedB.operationId);
+  assert.equal(resumed.dualCandidate.candidates[1].status, 'assigned');
+  assert.equal(f.state.starts.length, 2);
 });
 
 test('#113: 冻结 A/B、停用续办、归集原回执并交回所选版本', async t => {

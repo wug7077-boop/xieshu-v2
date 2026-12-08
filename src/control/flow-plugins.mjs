@@ -11,6 +11,9 @@ import {
   normalizeMaxReviewRounds,
 } from '../domain/issue-review.mjs';
 import { isValidRepository } from '../domain/project.mjs';
+import { containerConfigContract, resolveContainerConfig } from '../platform/contracts/container-config.mjs';
+import { configValue, resolveGlobalConfig, resolveProjectConfig } from '../platform/contracts/platform-settings.mjs';
+import { isConfigAuthoritative } from './config-authority.mjs';
 import { containerPluginScope, openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
 export const GLOBAL_SCOPE = 'global';
@@ -191,6 +194,56 @@ function projectPluginState(
   };
 }
 
+const defaultContainer = 'single-pr-default';
+const gitHooksSetting = 'gitHooks.installationRequested';
+const authoritative = store => isConfigAuthoritative(store?.configAuthorityPhase?.());
+const snapshot = (store, read) => store?.readSnapshot ? store.readSnapshot(read) : read();
+const frozenLegacyConfig = () => Object.assign(new Error('flow_plugins_frozen'), {status: 409, code: 'flow_plugins_frozen'});
+
+function readSetting(store, current, legacy) {
+  return snapshot(store, () => authoritative(store) ? current() : legacy());
+}
+
+function globalSetting(store, path) {
+  return configValue(resolveGlobalConfig(store.globalConfig().document).values, path);
+}
+
+function projectSetting(store, repository, path, containerId) {
+  const projectId = store.projectIdentity(repository)?.projectId;
+  const projectConfig = projectId ? store.projectConfig(projectId).document : undefined;
+  const container = projectId && containerId && store.container(projectId, containerId);
+  const definition = container && container.state !== 'tombstone' && containerConfigContract(container.businessType);
+  if (container && path === gitHooksSetting && !definition?.fields.includes(path)) return {value: false};
+  if (definition?.fields.includes(path)) {
+    const project = store.get(repository);
+    const {values, sources} = resolveContainerConfig({
+      businessType: container.businessType, declared: container.config,
+      overrides: store.containerConfigOverride(projectId, containerId).document, projectConfig,
+      projectPathPolicy: project?.pathPolicy, projectPathAllowlist: project?.pathAllowlist,
+    });
+    return {value: configValue(values, path), source: sources[path]};
+  }
+  const {values, sources} = resolveProjectConfig(projectConfig);
+  return {value: configValue(values, path), source: sources[path]};
+}
+
+const projectPluginSettings = new Map([
+  ['requirement-clarification', ['clarification.enabled']],
+  ['issue-revision-admission', ['admission.requireApprovedRevision', defaultContainer]],
+  [ISSUE_REVIEW, ['review.dispatchEnabled', defaultContainer]],
+  [DUAL_CANDIDATE, ['candidates.dualCandidate', defaultContainer]],
+  ['project-git-hooks', [gitHooksSetting]],
+  ['agent-stop-guard', ['guards.stop.enabled']],
+]);
+
+function authoritativePluginEnabled(store, id, repository, containerId) {
+  if (id === 'agent-pretool-guard' || id === DELIVERY_VERIFICATION) return true;
+  if (id === 'orca-issue-display-name') return globalSetting(store, 'orca.worktreeDisplayName');
+  if (id === WORKBENCH_CONTROL) return globalSetting(store, 'interaction.operatorChannel') === 'workbench';
+  const [path, fallbackContainer] = projectPluginSettings.get(id);
+  return projectSetting(store, repository, path, containerId ?? fallbackContainer).value;
+}
+
 export function flowPluginCatalog() {
   return FLOW_PLUGIN_CATALOG;
 }
@@ -208,9 +261,11 @@ export async function isFlowPluginEnabled(id, { filename, scope = GLOBAL_SCOPE, 
   if (!storePath || !existsSync(storePath)) return entry.defaultEnabled;
   const store = openProjectStore(storePath, { readOnly: true });
   try {
-    const override = containerId === undefined ? null : store.flowPlugin(entry.id, containerPluginScope(repository, containerId));
-    const stored = override ?? store.flowPlugin(entry.id, resolvedScope);
-    return stored ? Boolean(stored.enabled) : entry.defaultEnabled;
+    return readSetting(store, () => authoritativePluginEnabled(store, id, repository, containerId), () => {
+      const override = containerId === undefined ? null : store.flowPlugin(entry.id, containerPluginScope(repository, containerId));
+      const stored = override ?? store.flowPlugin(entry.id, resolvedScope);
+      return stored ? Boolean(stored.enabled) : entry.defaultEnabled;
+    });
   } finally {
     store.close();
   }
@@ -225,16 +280,20 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
   if (storePath && existsSync(storePath)) {
     const store = openProjectStore(storePath, { readOnly: true });
     try {
-      for (const entry of FLOW_PLUGIN_CATALOG) {
-        const targetScope = pluginScope(entry, repository);
-        if (targetScope === REPOSITORY_SCOPE) continue;
-        const row = store.flowPlugin(entry.id, targetScope);
-        if (row) storedById.set(entry.id, row);
-      }
-      if (repository !== undefined) {
-        review = issueReviewSettings(store, repository);
-        reviewPolicy = issueReviewMaxRounds(store, repository);
-      }
+      snapshot(store, () => {
+        const useCurrent = authoritative(store);
+        for (const entry of FLOW_PLUGIN_CATALOG) {
+          const targetScope = pluginScope(entry, repository);
+          if (targetScope === REPOSITORY_SCOPE) continue;
+          const row = useCurrent ? {enabled: authoritativePluginEnabled(store, entry.id, repository)}
+            : store.flowPlugin(entry.id, targetScope);
+          if (row) storedById.set(entry.id, row);
+        }
+        if (repository !== undefined) {
+          review = issueReviewSettings(store, repository);
+          reviewPolicy = issueReviewMaxRounds(store, repository);
+        }
+      });
     } finally {
       store.close();
     }
@@ -294,8 +353,12 @@ export function prepareFlowPluginState(
       if (!identity || !store.container(identity.projectId, containerId)) throw invalidPlugin('容器未登记');
       targetScope = containerPluginScope(repository, containerId);
     }
-    const record = {...store.flowPlugin(entry.id, targetScope), id: entry.id, scope: targetScope, enabled, updatedAt: now()};
+    const phase = store.configAuthorityPhase?.();
+    if (phase === 'retired') throw frozenLegacyConfig();
+    const prior = isConfigAuthoritative(phase) ? null : store.flowPlugin(entry.id, targetScope);
+    const record = {...prior, id: entry.id, scope: targetScope, enabled, updatedAt: now()};
     store.putFlowPlugin(record);
+    if (phase === 'cutover-frozen') throw frozenLegacyConfig();
     return projectPluginState(
       entry,
       record,
@@ -348,6 +411,13 @@ export function prepareIssueReviewSettings(
     ? prepareAgentProfileMutation({ role: 'review', scope, repository, agent, model: value, effort }, { now })
     : null;
   return store => {
+    const phase = store.configAuthorityPhase?.();
+    if (phase === 'retired') throw frozenLegacyConfig();
+    if (phase === 'cutover-frozen') {
+      // The old configure command is a legacy write even when it only contains profile fields.
+      store.putFlowPlugin({id: entry.id, scope, enabled: entry.defaultEnabled, updatedAt: now()});
+      throw frozenLegacyConfig();
+    }
     let effective;
     if (apply) {
       ({ effective } = apply(store));
@@ -390,17 +460,24 @@ export async function setIssueReviewModel(model, options = {}) {
   return setIssueReviewSettings({model}, options);
 }
 
-export function isIssueRevisionAdmissionEnabled(store, repository) {
-  const stored = store.flowPlugin('issue-revision-admission', repositoryScope(repository));
-  return stored ? Boolean(stored.enabled) : false;
+export function isIssueRevisionAdmissionEnabled(store, repository, containerId = defaultContainer) {
+  const scope = repositoryScope(repository);
+  const id = 'issue-revision-admission';
+  return readSetting(store, () => authoritativePluginEnabled(store, id, repository, containerId),
+    () => Boolean(store.flowPlugin(id, scope)?.enabled));
 }
 
 export function isRequirementClarificationEnabled(store, repository) {
-  return store.flowPlugin('requirement-clarification', repositoryScope(repository))?.enabled === true;
+  const scope = repositoryScope(repository);
+  const id = 'requirement-clarification';
+  return readSetting(store, () => authoritativePluginEnabled(store, id, repository),
+    () => store.flowPlugin(id, scope)?.enabled === true);
 }
 
-export function isIssueReviewEnabled(store, repository) {
-  return store.flowPlugin(ISSUE_REVIEW, repositoryScope(repository))?.enabled ?? catalogById.get(ISSUE_REVIEW).defaultEnabled;
+export function isIssueReviewEnabled(store, repository, containerId = defaultContainer) {
+  const scope = repositoryScope(repository);
+  return readSetting(store, () => authoritativePluginEnabled(store, ISSUE_REVIEW, repository, containerId),
+    () => store.flowPlugin(ISSUE_REVIEW, scope)?.enabled ?? catalogById.get(ISSUE_REVIEW).defaultEnabled);
 }
 
 export function issueReviewSettings(store, repository) {
@@ -408,28 +485,42 @@ export function issueReviewSettings(store, repository) {
   return reviewSettings(resolveRoleAgentProfile(store, 'review', { repository }));
 }
 
-export function issueReviewMaxRounds(store, repository) {
+export function issueReviewMaxRounds(store, repository, containerId = defaultContainer) {
   const scope = repositoryScope(repository);
-  const stored = store?.flowPlugin?.(ISSUE_REVIEW, scope)?.maxReviewRounds;
-  return isValidMaxReviewRounds(stored)
-    ? { maxReviewRounds: stored, source: 'explicit' }
-    : { maxReviewRounds: DEFAULT_MAX_REVIEW_ROUNDS, source: 'default' };
+  return readSetting(store, () => {
+    const {value, source} = projectSetting(store, repository, 'review.maxReviewRounds', containerId);
+    return {maxReviewRounds: value, source: source === 'default' ? 'default' : 'explicit'};
+  }, () => {
+    const stored = store?.flowPlugin?.(ISSUE_REVIEW, scope)?.maxReviewRounds;
+    return isValidMaxReviewRounds(stored)
+      ? { maxReviewRounds: stored, source: 'explicit' }
+      : { maxReviewRounds: DEFAULT_MAX_REVIEW_ROUNDS, source: 'default' };
+  });
 }
 
 export function isWorktreeDisplayNameEnabled(store) {
-  return store.flowPlugin?.('orca-issue-display-name')?.enabled ?? catalogById.get('orca-issue-display-name').defaultEnabled;
+  const id = 'orca-issue-display-name';
+  return readSetting(store, () => authoritativePluginEnabled(store, id),
+    () => store.flowPlugin?.(id)?.enabled ?? catalogById.get(id).defaultEnabled);
 }
 
-export function isDualCandidateEnabled(store, repository) {
-  return store.flowPlugin(DUAL_CANDIDATE, repositoryScope(repository))?.enabled ?? catalogById.get(DUAL_CANDIDATE).defaultEnabled;
+export function isDualCandidateEnabled(store, repository, containerId = defaultContainer) {
+  const scope = repositoryScope(repository);
+  return readSetting(store, () => authoritativePluginEnabled(store, DUAL_CANDIDATE, repository, containerId),
+    () => store.flowPlugin(DUAL_CANDIDATE, scope)?.enabled ?? catalogById.get(DUAL_CANDIDATE).defaultEnabled);
 }
 
 export function isProjectGitHooksEnabled(store, repository, containerId) {
-  const override = containerId && store.flowPlugin('project-git-hooks', containerPluginScope(repository, containerId));
-  return override?.enabled ?? store.flowPlugin('project-git-hooks', repositoryScope(repository))?.enabled ?? catalogById.get('project-git-hooks').defaultEnabled;
+  const id = 'project-git-hooks';
+  return readSetting(store, () => authoritativePluginEnabled(store, id, repository, containerId), () => {
+    const override = containerId && store.flowPlugin(id, containerPluginScope(repository, containerId));
+    return override?.enabled ?? store.flowPlugin(id, repositoryScope(repository))?.enabled ?? catalogById.get(id).defaultEnabled;
+  });
 }
 
 export function operatorInteractionChannel(store) {
-  const enabled = store.flowPlugin(WORKBENCH_CONTROL)?.enabled ?? catalogById.get(WORKBENCH_CONTROL).defaultEnabled;
-  return enabled ? 'workbench' : 'main-agent';
+  return readSetting(store, () => globalSetting(store, 'interaction.operatorChannel'), () => {
+    const enabled = store.flowPlugin(WORKBENCH_CONTROL)?.enabled ?? catalogById.get(WORKBENCH_CONTROL).defaultEnabled;
+    return enabled ? 'workbench' : 'main-agent';
+  });
 }

@@ -740,7 +740,7 @@ function profileContainers(db, profile, preserveFloor = true) {
   }
 
   const singlePr = singlePrContainerConfig(profile);
-  if (singlePr) add(defaultContainerId, 'single-pr', {baseBranch: profile.baseBranch, ...singlePr}, preserveFloor);
+  if (singlePr) add(defaultContainerId, 'single-pr', {baseBranch: profile.baseBranch, ...singlePr}, !authoritative && preserveFloor);
   for (const [businessType, config] of Object.entries(profile.containers ?? {})) {
     if (businessType !== 'single-pr') add(businessType, businessType, config);
   }
@@ -762,7 +762,19 @@ export function validateContainerFloor(project, config, inheritProfile = false) 
 export function singlePrPathFloor(store, project) {
   if (!project) return undefined;
   const identity = store.projectIdentity(project.profile.repository);
-  const config = identity && store.container(identity.projectId, defaultContainerId)?.config;
+  const container = identity && store.container(identity.projectId, defaultContainerId);
+  if (!container) return undefined;
+  const {config} = container;
+  if (isConfigAuthoritative(store.configAuthorityPhase?.())) {
+    const overrides = store.containerConfigOverride(identity.projectId, defaultContainerId).document;
+    if (config?.guardFloor === undefined && overrides.guardFloor === undefined) return undefined;
+    return resolveContainerConfig({
+      businessType: 'single-pr', declared: config,
+      overrides,
+      projectConfig: store.projectConfig(identity.projectId).document,
+      projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+    }).effectivePathFloor;
+  }
   if (!config?.guardFloor) return undefined;
   const {deny, allow} = validateContainerFloor(project, config, true);
   return {deny, ...(allow && {allow})};
@@ -1294,9 +1306,10 @@ function changeStore(db, atomic, hasTable) {
 
   function snapshot(repository, threadId, permits) {
     const state = {};
+    const authoritative = isConfigAuthoritative(configAuthorityPhase(db));
     for (const source of streamSources) {
       const items = state[source.list] = [];
-      if ((threadId && !source.thread) || !hasTable(source.table)) continue;
+      if ((authoritative && source.table === 'flow_plugins') || (threadId && !source.thread) || !hasTable(source.table)) continue;
       const where = [];
       const args = [];
       if (repository) { where.push(source.repository + '=?'); args.push(repository); }
@@ -1480,19 +1493,19 @@ function configStore(db, atomic, hasTable) {
   const global = scope('global_config', ['scope_key']);
   const project = scope('project_config', ['project_id']);
   const container = scope('container_config_overrides', ['project_id', 'container_id']);
-  function validateChildren(owner, projectConfig, proposed) {
-    const {profile, pathPolicy, pathAllowlist} = JSON.parse(owner.data);
+  function validateChildren(projectId, {profile, pathPolicy, pathAllowlist}, projectConfig, proposed) {
     const authoritative = isConfigAuthoritative(configAuthorityPhase(db));
     // Tombstoned children retain their override for history but no longer inherit project settings.
     const activeChildren = authoritative && !proposed ? " AND state<>'tombstone'" : '';
     const containers = db.prepare(`SELECT container_id, business_type, config_json FROM containers
-      WHERE project_id=?${activeChildren}`).all(owner.project_id).map(({container_id: containerId, business_type: businessType, config_json}) => ({
+      WHERE project_id=?${activeChildren}`).all(projectId).map(({container_id: containerId, business_type: businessType, config_json}) => ({
         containerId, businessType,
         declared: authoritative ? JSON.parse(config_json)
           : containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
         overrides: proposed?.containerId === containerId ? proposed.document
-          : container.read(owner.project_id, containerId).document,
-      })).filter(child => proposed ? child.containerId === proposed.containerId : Object.keys(child.overrides).length > 1);
+          : container.read(projectId, containerId).document,
+      })).filter(child => proposed ? child.containerId === proposed.containerId
+        : Object.keys(child.overrides).length > 1 || (authoritative && child.declared?.guardFloor !== undefined));
     const conflicts = validateParentChangeImpact({
       containers, projectConfig, projectPathPolicy: pathPolicy, projectPathAllowlist: pathAllowlist,
     });
@@ -1524,7 +1537,7 @@ function configStore(db, atomic, hasTable) {
     const owner = db.prepare(`SELECT i.project_id, p.data FROM project_identities i
       JOIN projects p USING(repository) WHERE i.project_id=?`).get(projectId);
     if (!owner) throw configError('config-owner-missing', '配置所属项目不存在');
-    return owner;
+    return JSON.parse(owner.data);
   };
   const configMigration = migrationKey => {
     if (!hasTable('config_migrations')) return null;
@@ -1535,11 +1548,12 @@ function configStore(db, atomic, hasTable) {
     } : null;
   };
   return {
+    validateChildren,
     globalConfig: () => global.read('global'),
     putGlobalConfig: (input, options = {}) => put(global, ['global'], input, options, parseGlobalConfig, applyGlobalConfigPatch),
     projectConfig: project.read,
     putProjectConfig: (projectId, input, options = {}) => put(project, [projectId], input, options,
-      parseProjectConfig, applyProjectConfigPatch, document => validateChildren(requireProject(projectId), document)),
+      parseProjectConfig, applyProjectConfigPatch, document => validateChildren(projectId, requireProject(projectId), document)),
     containerConfigOverride: container.read,
     containerConfigOverrides: projectId => !hasTable('container_config_overrides') ? []
       : db.prepare('SELECT * FROM container_config_overrides WHERE project_id=? ORDER BY container_id').all(projectId)
@@ -1551,7 +1565,7 @@ function configStore(db, atomic, hasTable) {
       const type = row.business_type;
       return put(container, [projectId, containerId], input, options, document => parseContainerOverrides(type, document),
         (current, patch) => applyContainerOverridePatch(type, current, patch),
-        document => validateChildren(requireProject(projectId), project.read(projectId).document, {containerId, document}));
+        document => validateChildren(projectId, requireProject(projectId), project.read(projectId).document, {containerId, document}));
     }),
     configMigration,
     putConfigMigration: ({migrationKey, phase, sourceDigest = null, summary = {}, updatedAt = new Date().toISOString()}) =>
@@ -1572,7 +1586,7 @@ function projectStoreForConnection(db, readOnly) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
-  const configPersistence = configStore(db, atomic, hasTable);
+  const {validateChildren, ...configPersistence} = configStore(db, atomic, hasTable);
   function latestCommunicationSequence(threadId) {
     if (readOnly && !hasTable('communication_events')) return 0;
     return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
@@ -1668,11 +1682,16 @@ function projectStoreForConnection(db, readOnly) {
       for (const config of [project.profile, ...Object.values(project.profile.containers ?? {})]) {
         if (Object.hasOwn(config, 'guardFloor')) validateContainerFloor(project, config);
       }
-      const prior = decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(project.profile.repository)));
-      const priorFloor = prior && singlePrContainerConfig(prior.profile)?.guardFloor;
-      const preserveFloor = prior && JSON.stringify(priorFloor) === JSON.stringify(singlePrContainerConfig(project.profile)?.guardFloor);
+      const authoritative = isConfigAuthoritative(configPhase());
+      let preserveFloor = false;
+      if (!authoritative) {
+        const prior = getProject(project.profile.repository);
+        const priorFloor = prior && singlePrContainerConfig(prior.profile)?.guardFloor;
+        preserveFloor = prior && JSON.stringify(priorFloor) === JSON.stringify(singlePrContainerConfig(project.profile)?.guardFloor);
+      }
       const containers = profileContainers(db, project.profile, preserveFloor);
       const id = ensureProjectIdentity(db, {...project, projectId}, new Date().toISOString(), containers);
+      if (authoritative) validateChildren(id, project, configPersistence.projectConfig(id).document);
       db.prepare(`INSERT INTO projects(repository, data) VALUES(?,?)
         ON CONFLICT(repository) DO UPDATE SET data=excluded.data`)
         .run(repositoryKey(project.profile.repository), JSON.stringify(project));

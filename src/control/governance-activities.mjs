@@ -12,8 +12,11 @@ import { isFlowPluginEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEna
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 
 // 注入了登记库时读那一份：治理 Worker 的登记库不一定是环境变量指向的默认登记。
-const hooksEnabled = (task, store) => store ? isProjectGitHooksEnabled(store, task.repository, 'single-pr-default')
-  : isFlowPluginEnabled('project-git-hooks', { repository: task.repository, containerId: 'single-pr-default' });
+const hooksEnabled = (task, store) => {
+  const {repository, containerId = 'single-pr-default'} = task;
+  return store ? isProjectGitHooksEnabled(store, repository, containerId)
+    : isFlowPluginEnabled('project-git-hooks', {repository, containerId});
+};
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,
   writer = startWorkspaceWriter, observe = observeBoundCandidate, repoInfo = repositoryInfo, tip = refTip,

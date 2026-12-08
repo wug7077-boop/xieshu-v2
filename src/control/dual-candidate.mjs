@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../domain/communication.mjs';
+import { isConfigAuthoritative } from './config-authority.mjs';
 import { isDualCandidateEnabled } from './flow-plugins.mjs';
 import { readCandidateRound } from './issue-candidate-count.mjs';
 
@@ -53,7 +54,7 @@ export function dualCandidateReadback(round, delegations, events) {
 // Admit under the same transaction as the live repository switch check. The plan
 // survives stopping the plugin and precedes all delegation writes for this attempt.
 export async function dispatchDualCandidate(ctx, roundId, selection, delegate) {
-  const {store, thread: {threadId}, binding: {repository}, owner, issueCard, authorize} = ctx;
+  const {store, thread: {threadId}, binding: {repository}, owner, issueCard, authorize, containerId} = ctx;
   const round = store.transaction(() => {
     authorize();
     const current = readCandidateRound(store, threadId, roundId);
@@ -61,10 +62,11 @@ export async function dispatchDualCandidate(ctx, roundId, selection, delegate) {
     if (decision?.count !== 2 || decision.ref.eventId !== selection.ref.eventId || !isDeepStrictEqual(current.owner, owner)) {
       throw communicationError(409, 'candidate-choice-changed', '本轮数量决定已变化，请沿原记录核对');
     }
-    if (current.dualPlan) return current;
+    if (current.dualPlan && !isConfigAuthoritative(store.configAuthorityPhase())) return current;
     const issued = store.issueDelegations(threadId).filter(item =>
       item.round === roundId && isDeepStrictEqual(item.owner, owner));
-    if (!issued.some(item => item.slot === 'B') && !isDualCandidateEnabled(store, repository)) return current;
+    if (!issued.some(item => item.slot === 'B') && !isDualCandidateEnabled(store, repository, containerId)) return null;
+    if (current.dualPlan) return current;
     const a = issued.find(item => item.slot === 'A');
     // A delegated before the plugin was installed received the round objective.
     const acceptance = a ? a.acceptance ?? current.scope.objective : candidateAcceptance(current.scope, issueCard);
@@ -72,10 +74,14 @@ export async function dispatchDualCandidate(ctx, roundId, selection, delegate) {
     store.putIssueCandidateRound(started);
     return started;
   });
-  if (!round.dualPlan) return {status: 'extension-unavailable',
+  const unavailable = {status: 'extension-unavailable',
     reason: '本轮已选择双候选，待本仓启用双候选流程。改用单候选须引用用户的新决定。'};
+  if (!round) return unavailable;
 
-  for (const slot of round.dualPlan.slots) await delegate(slot, round.dualPlan.decision);
+  for (const slot of round.dualPlan.slots) {
+    const result = await delegate(slot, round.dualPlan.decision);
+    if (result?.status === 'extension-unavailable') return unavailable;
+  }
   return {status: 'dual-candidate', dualCandidate: dualCandidateReadback(readCandidateRound(store, threadId, roundId),
     store.issueDelegations(threadId), store.communicationEvents(threadId))};
 }

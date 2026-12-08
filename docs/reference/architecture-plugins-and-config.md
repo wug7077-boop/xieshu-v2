@@ -28,7 +28,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置给出完整的 Agent、模型和强度组合。L1 的 Orca 目录适配器核对源仓库，读取安装状态和实时模型元数据，成功查询短缓存并可强制刷新。目录发现失败时，控制端仍可读取和保存手动配置的模型 ID。[角色契约](../../src/platform/contracts/agent-profiles.mjs) · [Orca 目录适配器](../../src/agents/agent-catalog.mjs)
 
-控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖、旧审查设置和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。只读验收和观察者跳过不适用的默认 Agent。仓级审查设置在同一事务镜像到 `flow_plugins`，保留原启停状态。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
+控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖、旧权威阶段的审查设置和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。只读验收和观察者跳过不适用的默认 Agent。在 `legacy` / `shadow` 阶段，仓级审查设置镜像到 `flow_plugins` 并保留旧启停状态；切权后 `agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「容器配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
 
 单工单实施与只读验收在建树计划中固定配置，委托、审查和调查使用各自的原委托或批准快照。派审复用预派记录时同时核对 Agent、模型、强度和候选绑定。受管切片和治理在登记预留中固定配置，观察者在本次核对认领时保存所选配置。回执待核对时使用原快照和原操作键。既有工作流和 Activity 名称沿用原历史。[单工单开工](../../src/control/run-issue-task.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
 

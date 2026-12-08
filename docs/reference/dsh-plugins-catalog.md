@@ -20,13 +20,13 @@
 
 独立的 `@xieshu-v2/flow-plugins` bundle 注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件配置页与 API（支持 `--profile flow-plugins` 独立装配）。
 
-- 宿主配置可信控制树绝对 `repository` 路径与共享 `statePath`。写接口 `POST /xieshu/flow-plugins/api/plugins` 经回环同源 JSON 校验转至 4330 的 `POST /v1/flow-plugins/state`（启停）或 `POST /v1/flow-plugins/configure`（候选审查设置）；卸载释放路由与导航，不改变已保存状态。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
+- 宿主配置可信控制树绝对 `repository` 路径与共享 `statePath`。写接口在 `legacy` / `shadow` 阶段经回环同源 JSON 校验转至 4330 的 `POST /v1/flow-plugins/state`（启停）或 `POST /v1/flow-plugins/configure`（候选审查设置）。切权后旧写入被冻结，启停使用三层配置，Agent 配置使用 Agent Profiles API，审查停损轮次可在「容器配置」的项目和容器编排区设置，也可通过配置 CLI/API 写入。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
 - **目录内核心插件与主落点**：
   - `交付验证`：所有仓库常驻启用，停用请求报错；[触发与证据](../../README.md#交付验证)。
   - `orca-issue-display-name`：默认启用（全局作用域），控制四类协枢工作树自动显示名；[命名规则](architecture-onboarding.md#工作树显示名与盘点)。
   - `issue-review`：按仓默认开启，支持 Claude（默认）/ Codex / Antigravity、Orca 模型目录查询（Linux 默认读 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js`，可用 `XIESHU_ORCA_RUNTIME_CLIENT` 覆盖）与自定义模型 ID；切换 Agent 清空模型与强度，切换模型清空强度，每笔派审固定快照；[审查操作](../how-to/operator-communication-delegation.md#候选独立审查)。
   - `issue-revision-admission`：仓级定稿修订准入，DSH 只管理开关不持有决定；命令以 [`bin/project.mjs`](../../bin/project.mjs) 为准，[工单定稿核对](../agents/issue-tracker.md#修订定稿与首次开工核对)。
-  - `requirement-clarification`：仓级需求澄清与 A→B 调查开关；旧权威阶段本地 Hook 沿用此旧开关，切权后本地 Hook 读取项目配置 `clarification.enabled` 和全局 `interaction.operatorChannel`。控制端审批入口仍使用旧开关。Hook 注入、审批卡与结项核对见[需求澄清操作指南](../how-to/requirement-clarification.md)。
+  - `requirement-clarification`：旧权威阶段的仓级需求澄清与 A→B 调查开关。切权后，本地 Hook 与控制端读取项目配置 `clarification.enabled` 和全局 `interaction.operatorChannel`。Hook 注入、审批卡与结项核对见[需求澄清操作指南](../how-to/requirement-clarification.md)。
   - `project-git-hooks`、`agent-stop-guard`：旧权威阶段的兼容开关；切权后项目注入与 Hook 分别使用 C0 `gitHooks.installationRequested` 和 `guards.stop.enabled` 配置，详细语义见[强制护栏与运行时 Hook](architecture-guards-and-hooks.md)。
   - `agent-pretool-guard`：旧权威阶段控制 PreTool 护栏；切权后受管写角色的 `pretool-r1-r4` 为不可停用的平台 Floor。项目注入将其呈现为只读条目，空闲时不阻止卸载用户级 Hook。
 

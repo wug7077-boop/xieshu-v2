@@ -9,6 +9,7 @@ const orchestration = {
   'admission.requireApprovedRevision': '准入要求已批准修订',
   'candidates.dualCandidate': '启用双候选',
   'review.dispatchEnabled': '派发候选独立审查',
+  'review.maxReviewRounds': '审查停损轮次上限',
 };
 const gitHooks = { 'gitHooks.installationRequested': '请求安装 Git Hook' };
 const panels = [
@@ -102,7 +103,8 @@ function field(path, title, view, form) {
       row.append(input);
       read = () => !select.value ? undefined : input.value === initial && value !== undefined ? value : JSON.parse(input.value);
     } else {
-      const options = path === 'interaction.operatorChannel' ? Object.keys(channelNames) : [true, false];
+      const options = path === 'interaction.operatorChannel' ? Object.keys(channelNames)
+        : path === 'review.maxReviewRounds' ? Array.from({length: 20}, (_, index) => index + 1) : [true, false];
       for (const option of options) select.add(new Option(display(option), String(option)));
       select.value = value === undefined ? '' : String(value);
       read = () => options.find(option => String(option) === select.value);

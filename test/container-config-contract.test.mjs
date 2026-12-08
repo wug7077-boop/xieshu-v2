@@ -37,11 +37,12 @@ test('v1 global and project settings report each explicit or default value', () 
   const project = resolveProjectConfig({...v1, guards: {stop: {enabled: false}}, review: {dispatchEnabled: true}});
   assert.deepEqual(project.values, {
     clarification: {enabled: false}, guards: {stop: {enabled: false}}, gitHooks: {installationRequested: true},
-    admission: {requireApprovedRevision: false}, candidates: {dualCandidate: false}, review: {dispatchEnabled: true},
+    admission: {requireApprovedRevision: false}, candidates: {dualCandidate: false}, review: {dispatchEnabled: true, maxReviewRounds: 3},
   });
   assert.deepEqual(project.sources, {
     'clarification.enabled': 'default', 'guards.stop.enabled': 'explicit', 'gitHooks.installationRequested': 'default',
     'admission.requireApprovedRevision': 'default', 'candidates.dualCandidate': 'default', 'review.dispatchEnabled': 'explicit',
+    'review.maxReviewRounds': 'default',
   });
   assert.deepEqual(resolveProjectConfig(v1).values, DEFAULT_PROJECT_CONFIG);
   assert.equal(DEFAULT_PROJECT_CONFIG.guards.stop.enabled, true);
@@ -457,23 +458,25 @@ test('a narrowed legacy floor can bind without parsing project paths outside tha
 
 test('container values distinguish explicit overrides, explicit project values and business defaults', () => {
   const projectConfig = {...v1, guards: {stop: {enabled: false}}, candidates: {dualCandidate: true},
-    gitHooks: {installationRequested: false}, review: {dispatchEnabled: true}};
-  const overrides = {...v1, candidates: {dualCandidate: false}, gitHooks: {installationRequested: true}};
+    gitHooks: {installationRequested: false}, review: {dispatchEnabled: true, maxReviewRounds: 1}};
+  const overrides = {...v1, candidates: {dualCandidate: false}, gitHooks: {installationRequested: true}, review: {maxReviewRounds: 20}};
   const input = {businessType: 'single-pr', projectConfig};
   const configured = resolveContainerConfig({...input, overrides});
   assert.deepEqual(configured.values, {
     admission: {requireApprovedRevision: false}, candidates: {dualCandidate: false},
-    review: {dispatchEnabled: true}, gitHooks: {installationRequested: true},
+    review: {dispatchEnabled: true, maxReviewRounds: 20}, gitHooks: {installationRequested: true},
   });
   assert.deepEqual(configured.sources, {'admission.requireApprovedRevision': 'default', 'candidates.dualCandidate': 'container',
-    'review.dispatchEnabled': 'project', 'gitHooks.installationRequested': 'container'});
+    'review.dispatchEnabled': 'project', 'review.maxReviewRounds': 'container', 'gitHooks.installationRequested': 'container'});
   assert.ok(configured.capabilities.includes('pr-merge'));
 
-  const {document} = applyContainerOverridePatch('single-pr', overrides, {unset: ['candidates.dualCandidate', 'gitHooks']});
+  const {document} = applyContainerOverridePatch('single-pr', overrides, {unset: ['candidates.dualCandidate', 'gitHooks', 'review.maxReviewRounds']});
   assert.deepEqual(document, v1);
   const inherited = resolveContainerConfig({...input, overrides: document});
   assert.equal(inherited.values.candidates.dualCandidate, true);
   assert.equal(inherited.sources['candidates.dualCandidate'], 'project');
+  assert.equal(inherited.values.review.maxReviewRounds, 1);
+  assert.equal(inherited.sources['review.maxReviewRounds'], 'project');
   assert.equal(inherited.values.gitHooks.installationRequested, false);
   assert.equal(inherited.sources['gitHooks.installationRequested'], 'project');
   assert.equal(inherited.effectivePathFloor, undefined);
@@ -489,6 +492,15 @@ test('container values distinguish explicit overrides, explicit project values a
   assert.deepEqual(acceptance.capabilities, acceptanceDefinition.capabilities);
   assert.deepEqual(acceptance.guardFloor.mandatoryNodes, ['read-only-workspace']);
   assert.equal(acceptance.effectivePathFloor, undefined);
+});
+
+test('max review rounds accepts only safe integers within the issue review bounds', () => {
+  for (const maxReviewRounds of [0, 21, 1.5, '3', false]) {
+    const document = {...v1, review: {maxReviewRounds}};
+    assert.throws(() => parseProjectConfig(document), error('invalid-project-config'));
+    assert.throws(() => parseContainerOverrides('single-pr', document), invalidContainer);
+  }
+  assert.throws(() => parseContainerOverrides('standalone-task', {...v1, review: {maxReviewRounds: 3}}), invalidContainer);
 });
 
 const projectPathPolicy = {rules: [{id: 'project.private', path: 'private/'}], exceptions: []};

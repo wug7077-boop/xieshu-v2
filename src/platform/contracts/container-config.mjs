@@ -3,8 +3,8 @@ import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
 import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
 import {
-  applyConfigPatch, booleanConfigField, configArray, configError, configObject, configValue, configValues,
-  parseConfigDocument, resolveProjectConfig,
+  applyConfigPatch, configArray, configError, configObject, configValue, configValues,
+  parseConfigDocument, projectConfigField, resolveProjectConfig,
 } from './platform-settings.mjs';
 
 export const CONTAINER_CONFIG_SCHEMA_VERSION = 1;
@@ -24,7 +24,7 @@ function contract(role, capabilities, fields) {
 
 export const CONTAINER_CONFIG_REGISTRY = Object.freeze({
   'single-pr': contract(writerRole, [...writerCapabilities, 'pr-merge'], [
-    'admission.requireApprovedRevision', 'candidates.dualCandidate', 'review.dispatchEnabled', gitHooks,
+    'admission.requireApprovedRevision', 'candidates.dualCandidate', 'review.dispatchEnabled', 'review.maxReviewRounds', gitHooks,
   ]),
   [acceptanceDefinition.businessType]: contract(acceptanceRole, acceptanceDefinition.capabilities, []),
   'standalone-task': contract(writerRole, writerCapabilities, [gitHooks]),
@@ -52,7 +52,7 @@ function schemaFor({role, fields}) {
     version: CONTAINER_CONFIG_SCHEMA_VERSION,
     code: invalidContainer,
     fields: Object.fromEntries(fields.map(path => [path,
-      path === 'guardFloor' ? value => parseGuardFloor(value, role) : booleanConfigField])),
+      path === 'guardFloor' ? value => parseGuardFloor(value, role) : projectConfigField(path)])),
   };
 }
 
