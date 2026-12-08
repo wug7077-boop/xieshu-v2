@@ -122,6 +122,36 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal((await config('show', ...container)).revision, 2);
 });
 
+test('cold legacy configuration CLI resolves profile containers in a read-only registry', async t => {
+  const {dir, filename} = await tempRegistry(t);
+  const repository = 'acme/legacy';
+  seedLegacy(filename, db => {
+    db.exec('CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.prepare('INSERT INTO projects VALUES (?,?)').run(repository, JSON.stringify({
+      state: 'active', profile: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs']},
+    }));
+  });
+  await chmod(dir, 0o555);
+  const before = await fingerprint(dir, filename);
+  const show = (...args) => exec(process.execPath,
+    [cli, 'config', 'show', '--state', filename, '--json', '--repository', repository, ...args]);
+  const project = JSON.parse((await show()).stdout);
+  assert.equal(project.authorityPhase, 'legacy');
+  assert.equal(project.writable, false);
+  assert.equal(project.revision, 0);
+  assert.deepEqual(project.containers.map(row => row.containerId), ['single-pr-default']);
+  const container = JSON.parse((await show('--container', 'single-pr-default')).stdout);
+  assert.equal(container.projectId, project.projectId);
+  assert.equal(container.declared.baseBranch, 'main');
+  assert.equal(container.effective.review.dispatchEnabled, true);
+  assert.equal(container.revision, 0);
+  await assert.rejects(show('--container', 'missing'), error =>
+    error.code === 1 && JSON.parse(error.stderr).code === 'config-container-not-found');
+  await assert.rejects(show('--state', path.join(dir, 'missing.sqlite')), error =>
+    error.code === 1 && JSON.parse(error.stderr).code === 'config-registry-unavailable');
+  assert.deepEqual(await fingerprint(dir, filename), before);
+});
+
 test('a cold 0555 legacy directory stays byte-for-byte unchanged through both inspection entry points', async t => {
   const { dir, filename } = await tempRegistry(t);
   const db = new DatabaseSync(filename);

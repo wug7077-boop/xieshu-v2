@@ -748,11 +748,13 @@ export function singlePrPathFloor(store, project) {
 export const containerPluginScope = (repository, containerId) =>
   'container:' + JSON.stringify([repositoryKey(repository), containerId]);
 
+const fallbackProjectId = repository => 'project:' + repository;
+
 function ensureProjectIdentity(db, project, now, containers) {
   const repository = repositoryKey(project.profile.repository);
   db.prepare(`INSERT INTO project_identities(project_id, repository, created_at, updated_at)
     VALUES(?,?,?,?) ON CONFLICT(repository) DO NOTHING`)
-    .run(project.projectId ?? 'project:' + repository, repository, now, now);
+    .run(project.projectId ?? fallbackProjectId(repository), repository, now, now);
   const {project_id: projectId} = db.prepare('SELECT project_id FROM project_identities WHERE repository=?').get(repository);
   const saveContainer = db.prepare(`INSERT INTO containers(project_id, container_id, business_type, name, config_json, created_at, updated_at)
     VALUES(?,?,?,'default',?,?,?) ON CONFLICT(project_id,container_id) DO UPDATE
@@ -1524,6 +1526,30 @@ function projectStoreForConnection(db, readOnly) {
     return (repo ? db.prepare(`SELECT data FROM ${table} WHERE repository=? ORDER BY rowid`).all(repositoryKey(repo))
       : db.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all()).map(decode);
   };
+  const entities = identityStore(db, atomic, () => ['cutover-frozen', 'retired']
+    .includes(configPersistence.configMigration(containerConfigMigrationKey)?.phase));
+  const getProject = repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo)));
+
+  function configRegistration(repository, { legacy }) {
+    const project = hasTable('projects') && getProject(repository);
+    if (!project || project.state === 'removed') return null;
+    const identity = hasTable('project_identities') && entities.projectIdentity(repository);
+    if (identity && hasTable('containers')) {
+      return {project, projectId: identity.projectId, containers: entities.containers(identity.projectId)};
+    }
+    if (!legacy) return null;
+    // Project profiles predate the identity tables. Project their declarations without a schema upgrade.
+    const projectId = identity?.projectId ?? project.projectId ?? fallbackProjectId(repository);
+    try {
+      const containers = profileContainers(db, project.profile, false)
+        .map(({containerId, businessType, config}) => ({containerId, businessType, name: 'default', config: JSON.parse(config)}));
+      return {project, projectId, containers};
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      throw configError('invalid-config-registration', error.message);
+    }
+  }
+
   const decodeProject = row => row ? {...decode(row), projectId: row.project_id} : null;
   function save({projectId, ...project}, {inTransaction = false} = {}) {
     function write() {
@@ -1556,8 +1582,8 @@ function projectStoreForConnection(db, readOnly) {
     foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),
     backfillIdentities: () => migrateRegistry(db),
     ...configPersistence,
-    ...identityStore(db, atomic, () => ['cutover-frozen', 'retired']
-      .includes(configPersistence.configMigration(containerConfigMigrationKey)?.phase)),
+    ...entities,
+    configRegistration,
     ...commandStore(db, atomic),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name)),
@@ -1575,7 +1601,7 @@ function projectStoreForConnection(db, readOnly) {
     }),
     save,
     put: save,
-    get: repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo))),
+    get: getProject,
     projects: () => db.prepare('SELECT data FROM projects ORDER BY repository').all().map(decode),
     plan: id => decode(db.prepare('SELECT data FROM plans WHERE id=?').get(id)),
     plans: repo => db.prepare('SELECT data FROM plans WHERE repository=? ORDER BY rowid').all(repositoryKey(repo)).map(decode),

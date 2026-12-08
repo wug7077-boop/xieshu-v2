@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -109,4 +111,73 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   await ctx.plugin(containerConfig, options);
   assert.equal((await fetch(page)).status, 200);
   assert.equal((await (await fetch(containerRoute + '?' + query)).json()).revision, 1);
+});
+
+test('a delayed save preserves a newer edit and submits it against the confirmed revision', async () => {
+  class Element extends EventTarget {
+    children = [];
+    disabled = false;
+    value = '';
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    add(child) { this.append(child); }
+    setAttribute() {}
+  }
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new Element());
+      return elements.get(id);
+    },
+    createElement: () => new Element(),
+  };
+  const script = await readFile(new URL('../packages/container-config/client/container-config.js', import.meta.url), 'utf8');
+  const requests = [];
+  const result = runInNewContext(script + `
+    const view = { writable: true, revision: 0, overrides: {}, effective: { review: { dispatchEnabled: true } } };
+    renderPanel('container-orchestration', 'container', '容器覆盖', {'review.dispatchEnabled': '派审'}, view, '', {});
+    byId('container-orchestration');
+  `, {
+    document,
+    URLSearchParams,
+    Option: class {},
+    EventSource: class extends EventTarget {},
+    crypto: { randomUUID },
+    fetch: (_url, request) => new Promise(resolve => {
+      if (request) requests.push({body: JSON.parse(request.body), resolve});
+    }),
+  });
+  const form = result.children[1];
+  const select = form.children[0].children[1];
+  const button = form.children[1].children[0];
+  button.form = form;
+  const edit = value => {
+    select.value = value;
+    form.dispatchEvent(new Event('change'));
+  };
+  const submit = () => form.dispatchEvent(new Event('submit', {cancelable: true}));
+  const confirm = (request, value, revision) => request.resolve({
+    ok: true,
+    json: async () => ({revision, overrides: {review: {dispatchEnabled: value}}}),
+  });
+
+  edit('false');
+  submit();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.set['review.dispatchEnabled'], false);
+  edit('true');
+  confirm(requests[0], false, 1);
+  await new Promise(setImmediate);
+  assert.equal(result.children[1], form);
+  assert.equal(select.value, 'true');
+  assert.equal(button.disabled, false);
+  assert.match(elements.get('notice').textContent, /仍有未提交/);
+
+  submit();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.expectedRevision, 1);
+  assert.equal(requests[1].body.set['review.dispatchEnabled'], true);
+  confirm(requests[1], true, 2);
+  await new Promise(setImmediate);
+  assert.match(elements.get('notice').textContent, /^配置已保存/);
 });

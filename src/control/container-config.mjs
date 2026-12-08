@@ -11,7 +11,7 @@ function authority(store) {
   return {authorityPhase, writable: ['cutover-frozen', 'retired'].includes(authorityPhase)};
 }
 
-function configTarget(store, scope, {repository, containerId}) {
+function configTarget(store, scope, {repository, containerId}, {writable}) {
   if (scope === 'global' && repository === undefined && containerId === undefined) {
     return {
       current: store.globalConfig,
@@ -27,24 +27,23 @@ function configTarget(store, scope, {repository, containerId}) {
     throw communicationError(400, 'invalid-config-scope', '配置范围与仓库、容器参数不匹配');
   }
   repository = communicationRepository(repository);
-  const project = store.get(repository);
-  const identity = project && project.state !== 'removed' && store.projectIdentity(repository);
-  if (!identity) throw communicationError(404, 'config-project-not-found', '配置所属项目不存在');
-  const {projectId} = identity;
+  const registration = store.configRegistration(repository, {legacy: !writable});
+  if (!registration) throw communicationError(404, 'config-project-not-found', '配置所属项目不存在');
+  const {project, projectId, containers: registeredContainers} = registration;
   if (scope === 'project') {
     return {
       current: () => store.projectConfig(projectId),
       put: (patch, options) => store.putProjectConfig(projectId, patch, options),
       view(document) {
         const {values: effective, sources: source} = resolveProjectConfig(document);
-        const containers = store.containers(projectId)
+        const containers = registeredContainers
           .filter(row => row.state !== 'tombstone' && containerConfigContract(row.businessType))
           .map(({containerId, businessType, name}) => ({containerId, businessType, name}));
         return {repository, projectId, declared: DEFAULT_PROJECT_CONFIG, effective, source, mandatoryNodes: [], containers};
       },
     };
   }
-  const container = store.container(projectId, containerId);
+  const container = registeredContainers.find(row => row.containerId === containerId);
   if (!container || container.state === 'tombstone') {
     throw communicationError(404, 'config-container-not-found', '配置所属容器不存在');
   }
@@ -78,7 +77,7 @@ export function readContainerConfig(store, scope, input = {}, authorize) {
   return store.readSnapshot(() => {
     authorize?.();
     const phase = authority(store);
-    const target = configTarget(store, scope, input);
+    const target = configTarget(store, scope, input, phase);
     return configView(scope, target, phase, target.current());
   });
 }
@@ -90,7 +89,7 @@ export function writeContainerConfig(store, scope, {operationKey, expectedRevisi
     scopeKey: 'container-config', actorScope, operationKey, commandType: 'config/' + scope,
     payload: {repository, containerId, expectedRevision, ...patch},
   }, () => {
-    const target = configTarget(store, scope, {repository, containerId});
+    const target = configTarget(store, scope, {repository, containerId}, phase);
     try {
       const result = target.put(patch, {expectedRevision});
       return {...configView(scope, target, phase, result), changed: result.changed};

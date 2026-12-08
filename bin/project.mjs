@@ -136,8 +136,9 @@ async function runConfigCommand(command, argv) {
     : !fields.length || !/^\d+$/.test(revision ?? '') || !operationKey) throw new Error(usage);
   const {readContainerConfig, writeContainerConfig} = await import('../src/control/container-config.mjs');
   const filename = flags.state ?? await projectStorePath();
-  const store = openProjectStore(filename, {readOnly: read});
+  let store;
   try {
+    store = openProjectStore(filename, {readOnly: read});
     let result;
     if (read) {
       result = readContainerConfig(store, scope, input);
@@ -148,15 +149,18 @@ async function runConfigCommand(command, argv) {
     if (flags.json) console.log(JSON.stringify(result));
     else print(result);
   } catch (error) {
-    if (!error.code || !error.status) throw error;
-    const {code, revision, conflicts} = error;
-    const details = {code, error: error.message, revision, conflicts};
+    const sqliteError = error.code === 'ERR_SQLITE_ERROR';
+    if (!sqliteError && (!error.code || !error.status)) throw error;
+    const {revision, conflicts} = error;
+    const code = sqliteError ? 'config-registry-unavailable' : error.code;
+    const message = sqliteError ? '无法读取或修改配置登记库' : error.message;
+    const details = {code, error: message, revision, conflicts};
     if (flags.json) console.error(JSON.stringify(details));
-    else console.error(code + ' ' + error.message, revision === undefined ? '' : 'revision=' + revision,
+    else console.error(code + ' ' + message, revision === undefined ? '' : 'revision=' + revision,
       conflicts ? JSON.stringify(conflicts) : '');
     process.exitCode = 1;
   } finally {
-    store.close();
+    store?.close();
   }
 }
 

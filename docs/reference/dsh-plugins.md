@@ -158,6 +158,8 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 宿主使用 `@xieshu-v2/daemon-client` 和已有的 `XIESHU_COMMUNICATION_API`、`XIESHU_WORKBENCH_CREDENTIAL` 代理仓库列表、三层配置和 SSE。保存请求通过本机同源 JSON 校验后发送到 4330。页面按容器呈现编排、护栏、项目澄清与平台偏好，显示解析后的只读 Floor。旧权威阶段显示只读状态。收到配置变更或快照时重读当前视图，卸载时撤下路由与导航并终止代理连接。
 
+宿主的仓级凭据可读取并修改获授权仓库的项目与容器配置。要使用页面的「平台偏好」，在受信任操作端为同一宿主凭据执行 `npm run project -- communication grant global --role workbench`。全局权限缺失时，平台偏好区会显示权限提示，仓级页面仍可使用。[工作台授权步骤](../how-to/operator-communication.md#走通一次往返)
+
 ### 观察者情报
 
 `@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用 `@xieshu-v2/workbench-shell/control-page` 页面壳，并通过 `@xieshu-v2/daemon-client` 使用本机认证代理；它不依赖 `@xieshu-v2/communication`。页面提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。

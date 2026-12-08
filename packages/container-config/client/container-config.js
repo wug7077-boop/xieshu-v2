@@ -26,7 +26,7 @@ const authority = {
   legacy: '旧权威', shadow: '影子迁移', 'cutover-frozen': '切权冻结', retired: '旧权威退役',
 };
 const sourceNames = { explicit: '本层配置', container: '容器覆盖', project: '项目配置', default: '平台默认' };
-const dirty = new Set();
+const dirty = new Map();
 const pending = new Map();
 let readId = 0;
 let saving = false;
@@ -140,7 +140,7 @@ function renderPanel(id, scope, heading, definitions, view, unavailable, target)
   footer.append(button);
   form.append(footer);
   function edited() {
-    dirty.add(form);
+    dirty.set(form, (dirty.get(form) ?? 0) + 1);
     button.disabled = false;
   }
   form.addEventListener('input', edited);
@@ -246,6 +246,8 @@ async function save(scope, view, fields, target, button) {
     return;
   }
 
+  const form = button.form;
+  const submittedEdit = dirty.get(form);
   const payload = { ...target, expectedRevision: view.revision, set, unset };
   const body = JSON.stringify(payload);
   const key = scope + ':' + body;
@@ -255,10 +257,12 @@ async function save(scope, view, fields, target, button) {
   enableTargetPickers(false);
   button.disabled = true;
   try {
-    await api(configRoute(scope, {}), {
+    const receipt = await api(configRoute(scope, {}), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, operationKey }),
     });
+    Object.assign(view, receipt);
+    for (const field of fields) field.value = valueAt(receipt.overrides, field.path);
   } catch (error) {
     if (error.status && error.status < 500) pending.delete(key);
     const conflicts = error.conflicts?.map(conflict => conflict.containerId).join('、');
@@ -271,12 +275,13 @@ async function save(scope, view, fields, target, button) {
     saving = false;
   }
   pending.delete(key);
-  dirty.delete(button.form);
-  setNotice('配置已保存。');
+  if (dirty.get(form) === submittedEdit) dirty.delete(form);
+  button.disabled = !dirty.has(form);
   if (dirty.size) {
-    setNotice('配置已保存。请重新读取修订后再提交其他修改。');
+    setNotice('本次提交已保存。仍有未提交的修改。');
     enableTargetPickers(true);
   } else {
+    setNotice('配置已保存。');
     await load();
   }
 }
