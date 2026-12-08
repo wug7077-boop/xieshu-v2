@@ -36,6 +36,7 @@ async function readSharedRules() {
 
 async function planSnapshot(repository,baseBranch,baseSha,tree,read,sharedRules) {
   const treePaths = new Map(tree.map(row=>[row.path,row.type]));
+  const fileSizes = new Map(tree.filter(row=>row.type==='blob').map(row=>[row.path,row.size]));
   const input = tree.filter(row=>row.type==='blob' && isGovernanceInput(row.path))
     .sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
   if (input.length > 160) throw new Error('待核对文档超过 160 份，请使用 agent 在独立工作树按目录分批迁移');
@@ -44,7 +45,7 @@ async function planSnapshot(repository,baseBranch,baseSha,tree,read,sharedRules)
     const batch = await Promise.all(input.slice(index,index+8).map(async row=>[row.path,readDoc(row)?await read(row):null]));
     for (const [name,text] of batch) files.set(name,text?.includes('\0')?null:text);
   }
-  return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths,sharedRules:sharedRules ?? await readSharedRules()});
+  return planDocumentGovernance({repository,baseBranch,baseSha,files,treePaths,fileSizes,sharedRules:sharedRules ?? await readSharedRules()});
 }
 
 async function hasCommit(directory, commit) {
