@@ -437,6 +437,7 @@ test('a legacy acceptance Git Hook override is a contract conflict during planni
     projectId, containerId: 'acceptance', businessType: 'acceptance', field: 'gitHooks.installationRequested',
     resolution: 'manual-cleanup-before-cutover', message: '该遗留容器覆盖不在 C0 允许字段内，须在切权前人工清理',
   }]);
+  assert.ok(!dryRun.checks.some(row => row.scope === scope && row.expectedDifference === 'acceptance-container-cutover'));
   assert.deepEqual(shadowMigrateConfig(filename, {now: () => assert.fail('规划阻断后不应进入写入')}), dryRun);
   assert.deepEqual(readFileSync(filename), before);
   const after = snapshot(read);
@@ -483,4 +484,67 @@ test('shadow Git Hook demand predicts the runtime effect of a standalone contain
       {scope, field, before: legacy, after: effective});
   }
   assert.equal(draft.status, 'blocked');
+});
+
+test('ordinary acceptance demand drop is an explained cutover delta, including the project aggregate', t => {
+  const {filename, store} = registry(t);
+  t.after(() => store.close());
+  const projectId = store.save({state: 'active', profile: {repository: main}}).projectId;
+  store.deleteContainer(projectId, containerId);
+  store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + main, enabled: true, updatedAt: now()});
+
+  const draft = shadowMigrateConfig(filename, {apply: false});
+  assert.equal(draft.status, 'ready', JSON.stringify(draft.unexplainedDifferences));
+  assert.equal(draft.unexplainedDifferenceCount, 0);
+  for (const scope of [main, JSON.stringify([main, 'acceptance'])]) {
+    assert.ok(draft.checks.some(row => row.scope === scope && row.field === 'project-git-hooks.demand' &&
+      row.before === true && row.after === false && row.expectedDifference === 'acceptance-container-cutover'));
+  }
+  const applied = JSON.parse(execFileSync(process.execPath, [
+    'bin/project.mjs', 'config', 'shadow-migrate', '--state', filename,
+  ], {encoding: 'utf8'}));
+  assert.equal(applied.status, 'ok');
+  assert.equal(applied.changed, true);
+});
+
+test('acceptance demand drop is explained alongside an unchanged writable container demand', t => {
+  const {filename, store} = registry(t);
+  t.after(() => store.close());
+  const projectId = store.save({state: 'active', profile: {repository: main}}).projectId;
+  store.putContainer({projectId, containerId, businessType: 'single-pr', name: 'writer'});
+  store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + main, enabled: true, updatedAt: now()});
+
+  const draft = shadowMigrateConfig(filename, {apply: false});
+  assert.equal(draft.status, 'ready', JSON.stringify(draft.unexplainedDifferences));
+  assert.equal(draft.unexplainedDifferenceCount, 0);
+  const acceptanceScope = JSON.stringify([main, 'acceptance']);
+  const writerScope = JSON.stringify([main, containerId]);
+  assert.ok(draft.checks.some(row => row.scope === acceptanceScope && row.field === 'project-git-hooks.demand' &&
+    row.before === true && row.after === false && row.expectedDifference === 'acceptance-container-cutover'));
+  assert.ok(draft.checks.some(row => row.scope === writerScope && row.field === 'project-git-hooks.demand' &&
+    row.before === true && row.after === true));
+  assert.ok(draft.checks.some(row => row.scope === main && row.field === 'project-git-hooks.demand' &&
+    row.before === true && row.after === true));
+});
+
+test('acceptance explanation does not hide a writable-container demand mismatch', t => {
+  const {filename, store} = registry(t);
+  t.after(() => store.close());
+  const projectId = store.save({state: 'active', profile: {repository: main}}).projectId;
+  store.putContainer({projectId, containerId, businessType: 'single-pr', name: 'writer',
+    config: {gitHooks: {installationRequested: false}}});
+  store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + main, enabled: true, updatedAt: now()});
+
+  const draft = shadowMigrateConfig(filename, {apply: false});
+  const writerScope = JSON.stringify([main, containerId]);
+  assert.equal(draft.status, 'blocked');
+  assert.deepEqual(draft.unexplainedDifferences.filter(row => row.field === 'project-git-hooks.demand'), [
+    {scope: writerScope, field: 'project-git-hooks.demand', before: true, after: false},
+    {scope: main, field: 'project-git-hooks.demand', before: true, after: false},
+  ]);
+  assert.ok(draft.checks.some(row => row.scope === JSON.stringify([main, 'acceptance']) &&
+    row.field === 'project-git-hooks.demand' && row.expectedDifference === 'acceptance-container-cutover'));
 });

@@ -113,10 +113,10 @@ function planMigration(source, inspection, targets) {
   const rows = [];
   const backfills = [];
   const checks = [];
-  const compare = (scope, field, before, after) => {
-    const check = {scope, field, before, after};
+  const compare = (scope, field, before, after, {expectedDifference} = {}) => {
+    const check = {scope, field, before, after, ...(expectedDifference && {expectedDifference})};
     checks.push(check);
-    if (!same(before, after)) unexplainedDifferences.push(check);
+    if (!same(before, after) && !expectedDifference) unexplainedDifferences.push(check);
   };
   const guarded = (location, action) => {
     try { return action(); }
@@ -268,13 +268,16 @@ function planMigration(source, inspection, targets) {
     comparePluginValues(compare, repository, plugins, resolved, state, disabled.get('repository:' + repository));
     const afterDemand = [];
     const containerHookSettings = new Map();
+    let acceptanceDemandDropped = false;
+    let otherLegacyDemand = false;
     for (const {containerId, businessType, state: containerState, plugins: before} of containers) {
       const scope = key(repository, containerId);
       const id = key(projectId, containerId);
       const floor = floors.get(id);
       if (floor.status === 'conflict') continue;
       const overrides = plans.containers.get(id).next;
-      if (!containerConfigContract(businessType)) {
+      const contract = containerConfigContract(businessType);
+      if (!contract) {
         conflicts.push({scope, reason: 'unsupported-container-type', businessType});
         continue;
       }
@@ -296,8 +299,16 @@ function planMigration(source, inspection, targets) {
         containerHookSettings.set(containerId, enabled);
         const demandsHook = state === 'active' && containerState === 'active' && enabled === true;
         afterDemand.push(demandsHook);
+        const previousDemand = before.find(plugin => plugin.id === 'project-git-hooks')?.gitHookDemand?.demandsHook;
+        const unsupportedAcceptanceGitHooks = businessType === 'acceptance' &&
+          !contract.fields.includes('gitHooks.installationRequested');
+        const expectedAcceptanceDrop = unsupportedAcceptanceGitHooks && previousDemand === true && !demandsHook &&
+          !conflicts.some(conflict => conflict.projectId === projectId && conflict.containerId === containerId &&
+            conflict.reason === 'unsupported-container-override' && conflict.field === 'gitHooks.installationRequested');
+        acceptanceDemandDropped ||= expectedAcceptanceDrop;
+        otherLegacyDemand ||= previousDemand === true && !expectedAcceptanceDrop;
         comparePluginValues(compare, scope, before, resolved, state, disabled.get('repository:' + repository),
-          {values: result.values, demandsHook});
+          {values: result.values, demandsHook, expectedAcceptanceDrop});
       });
     }
     const hook = plugins.find(row => row.id === 'project-git-hooks');
@@ -306,7 +317,10 @@ function planMigration(source, inspection, targets) {
     const projectDemand = containers.length ? afterDemand.some(Boolean) : state === 'active' && resolved.gitHooks.installationRequested;
     compare(repository, 'project-git-hooks.defaultFacade', hook.defaultContainerSwitch.facade.enabled, defaultSetting);
     compare(repository, 'project-git-hooks.defaultGovernance', hook.defaultContainerSwitch.governance.enabled, defaultSetting);
-    compare(repository, 'project-git-hooks.demand', hook.gitHookDemand.demandsHook, projectDemand);
+    const expectedAggregateAcceptanceDrop = acceptanceDemandDropped && !otherLegacyDemand &&
+      hook.gitHookDemand.demandsHook === true && projectDemand === false;
+    compare(repository, 'project-git-hooks.demand', hook.gitHookDemand.demandsHook, projectDemand,
+      {expectedDifference: expectedAggregateAcceptanceDrop ? 'acceptance-container-cutover' : undefined});
   }
 
   if (global) plans.global.next = parseGlobalConfig(plans.global.next);
@@ -360,7 +374,8 @@ function comparePluginValues(compare, scope, plugins, projectValues, state, disa
     if (reviewDispatch) compare(scope, id + '.dispatch', reviewDispatch.enabled, value);
     if (gitHookDemand && container) {
       compare(scope, id + '.switch', gitHookDemand.enabled, value);
-      compare(scope, id + '.demand', gitHookDemand.demandsHook, container.demandsHook);
+      compare(scope, id + '.demand', gitHookDemand.demandsHook, container.demandsHook,
+        {expectedDifference: container.expectedAcceptanceDrop ? 'acceptance-container-cutover' : undefined});
     }
   }
 }

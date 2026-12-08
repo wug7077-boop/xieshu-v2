@@ -256,6 +256,15 @@ async function killedApply(f, uninstall) {
   return child.pid;
 }
 
+async function recoverRepoInjectionCLI(f) {
+  const orca = path.join(f.directory, 'orca-fixture');
+  const repoList = await f.run('orca', ['repo', 'list']);
+  await writeFile(orca, '#!/usr/bin/env node\nconsole.log(' + JSON.stringify(repoList) + ');\n', {mode: 0o700});
+  const {stdout} = await exec(process.execPath, ['bin/project.mjs', 'injection', 'apply', repository, '--recover-stale-lease'],
+    {env: {...f.env, ORCA_CLI_COMMAND: orca, XIESHU_PROJECT_STATE: f.filename}});
+  return JSON.parse(stdout);
+}
+
 test('SIGKILL during uninstall keeps admission closed until explicit recovery repairs and verifies Git hooks', async t => {
   const f = await fixture(t);
   await f.injection('apply');
@@ -267,12 +276,7 @@ test('SIGKILL during uninstall keeps admission closed until explicit recovery re
   assert.equal(injectionLease(f).owner_pid, ownerPid);
   assert.equal(injectionLease(f).state, 'recovery-required');
   assert.equal((await stat(lock)).isDirectory(), true);
-  const orca = path.join(f.directory, 'orca-fixture');
-  const repoList = await f.run('orca', ['repo', 'list']);
-  await writeFile(orca, '#!/usr/bin/env node\nconsole.log(' + JSON.stringify(repoList) + ');\n', {mode: 0o700});
-  const {stdout} = await exec(process.execPath, ['bin/project.mjs', 'injection', 'apply', repository, '--recover-stale-lease'],
-    {env: {...f.env, ORCA_CLI_COMMAND: orca, XIESHU_PROJECT_STATE: f.filename}});
-  const recovery = JSON.parse(stdout);
+  const recovery = await recoverRepoInjectionCLI(f);
   assert.deepEqual(recovery.results.filter(row => row.status === 'failed'), []);
   assert.equal(gitHook(recovery.readback).status, 'pass');
   await assert.rejects(stat(lock), {code: 'ENOENT'});
@@ -3140,6 +3144,49 @@ test('recovery finishes a partially removed Git Hook once the container withdraw
   await assert.rejects(stat(directory), {code: 'ENOENT'});
   await assert.rejects(stat(receipt), {code: 'ENOENT'});
   assert.equal(injectionLease(f), undefined);
+});
+
+test('recovery cleans Git Hook uninstall remnants after all managed files are gone', async t => {
+  for (const scenario of ['receipt and directories', 'directories only', 'invalid receipt']) {
+    await t.test(scenario, async t => {
+      const f = await fixture(t);
+      await f.injection('apply');
+      const directory = (await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim();
+      const receipt = path.join(path.dirname(directory), 'git-hooks-fingerprint.json');
+      const lock = path.join(path.dirname(directory), 'git-hooks.lock');
+      const marker = path.join(lock, 'uninstall');
+      f.update(store => {
+        const {projectId} = store.projectIdentity(repository);
+        store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+        store.putContainerConfigOverride(projectId, 'single-pr-default',
+          {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+      });
+      await killedApply(f, true);
+      const {files} = JSON.parse(await readFile(marker, 'utf8'));
+      for (const [file] of files) await rm(path.join(directory, file));
+      await rm(path.join(directory, 'push-token'));
+      assert.ok((await stat(directory)).isDirectory());
+      await assert.rejects(admit(f, 'after-hook-files-removed'), /uninstall-recovery-required/);
+      await assert.rejects(f.git(f.main, 'config', '--get', 'core.hooksPath'), {code: 1});
+
+      if (scenario === 'invalid receipt') {
+        await writeFile(receipt, JSON.stringify({hooksPath: directory, manifestSha256: '0'.repeat(64)}));
+        await assert.rejects(f.injection('apply', {recoverStaleLease: true}), /uninstall-recovery-required/);
+        await Promise.all([stat(directory), stat(receipt), stat(marker)]);
+        assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), 'uninstall-recovery-required');
+        return;
+      }
+      if (scenario === 'directories only') await rm(receipt);
+      else assert.ok((await stat(receipt)).isFile());
+
+      const recovered = await recoverRepoInjectionCLI(f);
+      assert.ok(recovered.results.some(row => row.id === 'git-hooks' && row.status === 'applied'));
+      assert.equal(gitHook(recovered.readback).status, 'disabled');
+      for (const file of [directory, receipt, lock]) await assert.rejects(stat(file), {code: 'ENOENT'});
+      assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
+      assert.ok(await admit(f, 'after-hook-files-removed'));
+    });
+  }
 });
 
 test('a graceful partial Git Hook uninstall failure preserves its evidence for explicit recovery', {

@@ -75,7 +75,7 @@ npm run --silent project -- config unset --repository owner/repo --expected-revi
 
 在宿主机用 `npm run --silent project -- config inspect [--state <path>]` 盘点配置切权前的登记库。省略路径时沿用 `XIESHU_PROJECT_STATE` 或默认登记库。JSON 报告来自同一次只读事务，包含配置行分布、审查设置双源差异、容器护栏声明、三条读路的有效值和在途计数。缺表旧库按现存表报告。文件缺失时返回 `status: "missing"`。登记库使用 DELETE 日志模式，意外遇到需要 WAL 侧文件的库时返回 `status: "unreadable"`，保留原库现场。
 
-使用 `npm run --silent project -- config shadow-migrate --state <副本路径> --dry-run` 先检查影子迁移方案。移除 `--dry-run` 后在提供的登记库副本写入影子配置与缺失的审查角色配置。省略 `--state` 时，普通演练使用默认库的一次性 SQLite 一致性副本，`--dry-run` 则直接只读分析默认库。回填的审查角色行仅用于影子对账。现有 Agent Profiles 入口仍显示原审查配置及其来源，订阅快照和增量也排除影子审查角色。影子配置回填不增加订阅事件或推进水位。对同一副本再次运行，应得到 `changed: false`。迁移堵塞时 JSON 报告列出未分类行、冲突和有效值差异，CLI 返回非零状态。旧容器覆盖若超出其 C0 白名单，例如只读验收容器的 Git Hook 开关，演练会报告 `unsupported-container-override` 并保留原库，须在切权前人工清理该行。普通可写开库会补表并运行既有身份回填，可能更新项目身份、容器声明和实例登记。需要保留原始证据时，先用只读盘点或 `--dry-run`，或直接制作一致性备份再演练。普通开库不会执行影子迁移或切权。旧权威阶段的运行时继续读取旧配置。
+使用 `npm run --silent project -- config shadow-migrate --state <副本路径> --dry-run` 先检查影子迁移方案。移除 `--dry-run` 后在提供的登记库副本写入影子配置与缺失的审查角色配置。省略 `--state` 时，普通演练使用默认库的一次性 SQLite 一致性副本，`--dry-run` 则直接只读分析默认库。回填的审查角色行仅用于影子对账。现有 Agent Profiles 入口仍显示原审查配置及其来源，订阅快照和增量也排除影子审查角色。影子配置回填不增加订阅事件或推进水位。对同一副本再次运行，应得到 `changed: false`。迁移堵塞时 JSON 报告列出未分类行、冲突和有效值差异，CLI 返回非零状态。旧容器覆盖若超出其 C0 白名单，例如只读验收容器的 Git Hook 开关，演练会报告 `unsupported-container-override` 并保留原库，须在切权前人工清理该行。普通继承默认值的只读 `acceptance` 容器按新契约不请求 Git Hook，其旧需求 `true → false` 会列作预期切权差异；只有全仓旧需求均来自此类容器时，项目汇总变化也按预期差异解释。可写容器声明差异仍会阻断演练。普通可写开库会补表并运行既有身份回填，可能更新项目身份、容器声明和实例登记。需要保留原始证据时，先用只读盘点或 `--dry-run`，或直接制作一致性备份再演练。普通开库不会执行影子迁移或切权。旧权威阶段的运行时继续读取旧配置。
 
 `flowPlugins.unclassifiedCount` 按行统计无法映射到现行配置的记录，涵盖未知 ID、无法解析为对象的配置、未知作用域、非规范作用域和目录作用域不匹配。孤立作用域与未消费的容器覆盖各有单独计数。审查设置扫描把只存启停状态的旧行标为 `enabled-only`，便于核对重置后保留的开关。
 
@@ -123,7 +123,7 @@ TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 
 卸载期间，登记库会拒绝对应作用域的新任务。若卸载进程意外退出或在写入阶段失败，后续准入和普通注入持续报告 `uninstall-recovery-required`。操作员须先确认原进程已退出、源仓没有仍在执行的 Git 子进程或钩子写入，再从控制端运行 `npm run project -- injection apply owner/repo --recover-stale-lease`。共享底座卸载中断时，用 `--user` 替代仓名。命令会在原作用域恢复并回读托管项，项目级恢复也会清理遗留的 `git-hooks.lock`。切权后无 Git Hook 需求时，完成核验后的清理。有共享需求时，核对保留状态。
 
-项目卸载在删除文件前按安装指纹核验并记录逐文件摘要，恢复时用原回执与该记录核对剩余文件，包括旧版安装。若安装已部分删除且只剩旧空标记，续卸载要求当前完整清单匹配原安装指纹。否则须从可信的原安装版本恢复完整文件，使安装指纹重新可核验，再运行显式恢复。恢复与回读成功后重新开放准入。
+项目卸载在删除文件前按安装指纹核验并记录逐文件摘要，恢复时用原回执与该记录核对剩余文件，包括旧版安装。即使钩子文件和令牌已经全部移除，恢复也会核验并清理残留回执和托管空目录。若安装已部分删除且只剩旧空标记，续卸载要求当前完整清单匹配原安装指纹。否则须从可信的原安装版本恢复完整文件，使安装指纹重新可核验，再运行显式恢复。恢复与回读成功后重新开放准入。
 
 全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭可切换开关且没有容器 Git Hook 需求、在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
 

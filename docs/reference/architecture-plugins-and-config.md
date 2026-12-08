@@ -38,7 +38,7 @@ L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置�
 
 登记库使用 DELETE 日志模式并启用外键。新增的 `global_config`、`project_config` 和 `container_config_overrides` 保存有版本的显式配置，`config_migrations` 保存演练阶段和证据。普通可写开库会补齐结构并运行既有身份回填，不会执行影子迁移或修改迁移阶段；盘点原始资料时应在可写开库前使用只读入口或 SQLite 一致性备份。配置写入按 `expectedRevision` 核对，同值写入保持修订号，移除最后一个字段仍保留版本与修订号。容器与项目的显式删除先删除各自的配置，所有者删除被外键或生命周期围栏拒绝时整笔回滚。
 
-`project config shadow-migrate` 先在只读快照核对逐项有效值，再在短事务内复核输入与目标快照，写入三层配置、缺失的 review 角色和 `shadow` 回执。缺失的 review 角色回填至 `agent_profiles` 并标记为影子数据，旧角色读取入口继续解析原审查配置，原订阅快照和增量排除影子回填。活跃仓关闭 PreTool 会阻断演练；已登记容器旧覆盖超出 C0 允许字段时报告 `unsupported-container-override` 并拒绝写入整库。运行时继续以旧配置和旧 Floor 为准。[影子迁移器](../../src/control/config-migration.mjs) · [回归夹具](../../test/config-migration.test.mjs)
+`project config shadow-migrate` 先在只读快照核对逐项有效值，再在短事务内复核输入与目标快照，写入三层配置、缺失的 review 角色和 `shadow` 回执。缺失的 review 角色回填至 `agent_profiles` 并标记为影子数据，旧角色读取入口继续解析原审查配置，原订阅快照和增量排除影子回填。活跃仓关闭 PreTool 会阻断演练；已登记容器旧覆盖超出 C0 允许字段时报告 `unsupported-container-override` 并拒绝写入整库。普通继承项目默认值的只读 `acceptance` 容器在新契约下不请求 Git Hook，因此其旧需求 `true → false` 会作为预期切权差异列入检查而不阻断演练；仅当全仓旧需求都来自这类容器时，项目汇总变化也作为预期差异。可写容器的声明差异仍按未解释差异阻断。运行时继续以旧配置和旧 Floor 为准。[影子迁移器](../../src/control/config-migration.mjs) · [回归夹具](../../test/config-migration.test.mjs)
 
 本地 Stop、Clarification 与 PreTool Hook 在同一个 SQLite 只读快照读取 `config_migrations` 阶段。缺少迁移表或记录，以及 `legacy` / `shadow` 阶段沿用 `flow_plugins`；`cutover-frozen` / `retired` 阶段则不查询旧表。此时 Stop 取项目 `guards.stop.enabled`（默认启用），Clarification 取项目 `clarification.enabled`（默认关闭）与全局 `interaction.operatorChannel`（由旧 `workbench-control` 迁入），并在同快照读取主题和决定。已登记且未移除项目的受管写角色始终应用 `pretool-r1-r4` 平台 Floor，项目开关不能停用；已移除项目不应用该 Floor。轻量 Hook 只读使用 C0 解析器，不经过 DSH 或项目存储入口。
 

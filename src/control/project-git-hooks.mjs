@@ -239,27 +239,30 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
         return {...before, status: 'retained', demanders, blockers,
           reason: blockers.join('；') || '共享 Git Hook 仍有需求者'};
       }
-      if (!before.installation.managed) {
+      if (!before.installation.managed && !resumeRemoval) {
         keepUninstallMarker = false;
         return before;
       }
       const receipt = await ifPresent(() => readFile(receiptPath, 'utf8'));
+      const onlyDirectories = !before.installation.managed && receipt === undefined;
       const observedFiles = before.files.map(file => [file.path, file.actualSha256]);
       const occupied = await ifPresent(() => lstat(directory));
-      const onlyConfig = !occupied?.isDirectory() && before.files.every(file => file.status === 'missing');
+      const onlyConfig = before.installation.managed && !occupied?.isDirectory() &&
+        before.files.every(file => file.status === 'missing');
       let saved;
       try { saved = JSON.parse(receipt); } catch { /* Missing or damaged owner receipt. */ }
       const conflict = () => ({...before, status: 'conflict', reason: '安装指纹无法核实，保留现有 Git Hook'});
-      if (saved?.hooksPath !== directory || !/^[a-f0-9]{64}$/.test(saved?.manifestSha256)) return conflict();
-
       let verifiedFiles;
-      if (saved.manifestSha256 === fingerprint(directory, observedFiles).manifestSha256) {
-        verifiedFiles = observedFiles;
-      } else if (resumeRemoval && (await lstat(uninstallMarker)).isFile()) {
-        const marker = await readFile(uninstallMarker, 'utf8');
-        verifiedFiles = recoverVerifiedFiles(marker, before.files, saved);
+      if (!onlyDirectories) {
+        if (saved?.hooksPath !== directory || !/^[a-f0-9]{64}$/.test(saved?.manifestSha256)) return conflict();
+        if (before.installation.managed && saved.manifestSha256 === fingerprint(directory, observedFiles).manifestSha256) {
+          verifiedFiles = observedFiles;
+        } else if (resumeRemoval && (await lstat(uninstallMarker)).isFile()) {
+          const marker = await readFile(uninstallMarker, 'utf8');
+          verifiedFiles = recoverVerifiedFiles(marker, before.files, saved);
+        }
+        if (!onlyConfig && !verifiedFiles) return conflict();
       }
-      if (!onlyConfig && !verifiedFiles) return conflict();
 
       // Record the authenticated installed version before removing any bytes.
       if (verifiedFiles) {
@@ -268,16 +271,19 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
         await rename(staged, uninstallMarker);
       }
       keepUninstallMarker = preserveFailedRemoval;
-      if (before.configured.includes(directory)) {
-        await git(repoPath, ['config', '--local', '--fixed-value', '--unset-all', 'core.hooksPath', directory]);
+      // Older removals could unlink the receipt before removing the empty directories.
+      if (!onlyDirectories) {
+        if (before.configured.includes(directory)) {
+          await git(repoPath, ['config', '--local', '--fixed-value', '--unset-all', 'core.hooksPath', directory]);
+        }
+        for (const entry of [...await manifest(), { name: token }]) await remove(path.join(directory, entry.name));
       }
-      for (const entry of [...await manifest(), { name: token }]) await remove(path.join(directory, entry.name));
-      await remove(receiptPath);
       // 先里后外：外层目录要等子目录清空后才能移除。
       for (const name of [...directories.toReversed(), '']) {
         try { await rmdir(path.join(directory, name)); }
         catch (error) { leftBehind(error); }
       }
+      if (receipt !== undefined) await remove(receiptPath);
       try { await rmdir(path.join(common, 'xieshu-v2')); }
       catch (error) { leftBehind(error); }
       keepUninstallMarker = false;
@@ -364,7 +370,8 @@ export async function projectGitHooks(action, registration, { run = command, ena
     status = action === 'status' ? await observe(git, repoPath, common, directory) :
       await change(action, git, repoPath, common, directory, recoverStaleLock === true, inspectDemand);
   }
+  const recoveryStatus = recoverStaleLock && ['retained', 'conflict'].includes(status.status);
   return { repository, enabled: pluginEnabled, ...status, ...retention,
     // 开关停用后不再安装，新派工也不登记任务绑定；已写入的绑定在钩子卸载前仍然生效。
-    ...(!pluginEnabled && !status.installation.managed && !(recoverStaleLock && status.status === 'retained') && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
+    ...(!pluginEnabled && !status.installation.managed && !recoveryStatus && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
 }
