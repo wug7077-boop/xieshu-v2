@@ -8,6 +8,7 @@ let governanceProgress;
 let progressRequest = 0;
 let progressTimer;
 let submittingGovernance = false;
+let auditPromptText = '';
 
 const governancePhases = {
   registered: '已登记',
@@ -86,10 +87,105 @@ function showGovernancePrompt(repository, report) {
     '已填入所选项目的目标提交和清单。' : '检查文档后填入目标提交和清单。';
 }
 
+function formatSize(bytes) {
+  return bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B';
+}
+
+function buildReadOnlyAuditPrompt(report) {
+  const audit = report?.audit;
+  if (!audit) return '';
+  const summary = audit.summary;
+  const warnings = audit.sizeWarnings.map((item) => '- ' + item.path + '：' + item.detail);
+  const broken = audit.brokenLinks.map((item) => '- ' + item.source + ' → ' + item.target + '（' + item.detail + '）');
+  const topDocs = audit.inventory.slice(0, 10).map((item) =>
+    '- ' + item.path + ' · ' + formatSize(item.bytes) + ' (' + item.bytes + ' B' +
+    (item.lines !== null ? ' / ' + item.lines + ' 行' : ' / 未读取正文') + ')' +
+    (item.unreadOverLimit ? ' [超 100 KB 读取上限]' : item.overBudget ? ' [超预算]' : ''));
+  return [
+    '对 ' + report.repository + ' 基准提交 ' + report.baseSha + ' 执行只读上下文与活文档体检。',
+    '严格遵守两阶段规则：本次仅做只读盘点与四分类方案输出，等待维护者确认编号后再动手，确认前不得修改任何文件或配置。',
+    '保留 `.scratch/` 与 `docs/history/` 等历史过程快照，不回头重写。',
+    '',
+    '本次自动扫描摘要：活文档 ' + summary.liveDocCount + ' 份，总计 ' + formatSize(summary.totalLiveBytes) +
+      '（' + summary.totalLiveBytes + ' B）；体积告警 ' + summary.sizeWarningCount + ' 项；失效相对链接 ' + summary.brokenLinkCount + ' 项。',
+    '',
+    '体积与读取上限告警',
+    ...(warnings.length ? warnings : ['无']),
+    '',
+    '失效相对链接',
+    ...(broken.length ? broken : ['无']),
+    '',
+    '体积居前的活文档（Top 10）',
+    ...(topDocs.length ? topDocs : ['无']),
+    '',
+    '请结合本机历史会话使用统计（如 `context-audit` Skill 的 `usage-stats.py`）和源码核对，将建议按四类输出并标出每项证据：',
+    '1. 删减：零收益/重复/已停用内容与失效链接；',
+    '2. 精简与拆分：跨文档重复改为指向主落点的短链接，超预算参考/指南按主题无损拆分；',
+    '3A. 硬红线（必须常驻，不可删）：写操作保护、安全边界与仓库不可推断约束；',
+    '3B. 待验证软约束：可机械判定的规则优先建议下沉为测试、架构检查或 Hook，不继续往入口规则堆叠文字。',
+  ].join('\n');
+}
+
+function showGovernanceAudit(report) {
+  const card = q('#governance-audit');
+  const body = q('#governance-audit-body');
+  const status = q('#governance-audit-status');
+  const copyStatus = q('#governance-audit-copy-status');
+  body.replaceChildren();
+  copyStatus.textContent = '';
+  auditPromptText = '';
+  const audit = report?.audit;
+  card.hidden = !audit;
+  if (!audit) return;
+  const summary = audit.summary;
+  status.textContent = '活文档 ' + summary.liveDocCount + ' 份 · 共 ' + formatSize(summary.totalLiveBytes) +
+    ' · 体积告警 ' + summary.sizeWarningCount + ' 项 · 失效链接 ' + summary.brokenLinkCount + ' 项';
+  auditPromptText = buildReadOnlyAuditPrompt(report);
+
+  if (audit.sizeWarnings.length) {
+    add(body, 'h4', '体积与读取上限告警（' + audit.sizeWarnings.length + '）', 'audit-section-title');
+    const list = add(body, 'ul', '', 'audit-list');
+    for (const item of audit.sizeWarnings) {
+      const li = add(list, 'li', '', 'audit-item');
+      add(li, 'code', item.path);
+      add(li, 'span', item.detail, 'audit-meta');
+    }
+  }
+  if (audit.brokenLinks.length) {
+    add(body, 'h4', '失效相对链接（' + audit.brokenLinks.length + '）', 'audit-section-title');
+    const list = add(body, 'ul', '', 'audit-list');
+    for (const item of audit.brokenLinks) {
+      const li = add(list, 'li', '', 'audit-item');
+      add(li, 'code', item.source + ' → ' + item.target);
+      add(li, 'span', item.detail, 'audit-meta');
+    }
+  }
+  if (!audit.sizeWarnings.length && !audit.brokenLinks.length) {
+    add(body, 'p', '活文档体积与相对链接均正常，未发现超预算或失效引用。', 'subtle');
+  }
+
+  const inventoryDetails = add(body, 'details');
+  add(inventoryDetails, 'summary', '活文档体积清单（按字节降序，共 ' + audit.inventory.length + ' 份）');
+  const inventoryList = add(inventoryDetails, 'ul', '', 'audit-list');
+  for (const item of audit.inventory) {
+    const li = add(inventoryList, 'li', '', 'audit-item');
+    add(li, 'code', item.path);
+    const meta = formatSize(item.bytes) + ' (' + item.bytes + ' B' +
+      (item.lines !== null ? ' · ' + item.lines + ' 行' : ' · 未读取正文') + ')' +
+      (item.unreadOverLimit ? ' · 超 100 KB 上限' : item.overBudget ? ' · 超预算' : '');
+    add(li, 'span', meta, 'audit-meta');
+  }
+
+  const promptDetails = add(body, 'details');
+  add(promptDetails, 'summary', '只读体检提示词预览');
+  add(promptDetails, 'pre', auditPromptText);
+}
+
 function showGovernance(report) {
   governanceReport = report;
   updateGovernanceDispatchButton();
   showGovernancePrompt(report.repository, report);
+  showGovernanceAudit(report);
   const plan = q('#governance-plan');
   const moves = report.changes.filter(change=>change.action==='move').length;
   const updates = report.changes.length-moves;
@@ -189,6 +285,7 @@ function renderGovernance(repository,state) {
     governanceReport = undefined;
     updateGovernanceDispatchButton();
     showGovernancePrompt(repository);
+    showGovernanceAudit(null);
   };
   clear();
   status.textContent = '检查目标分支上的规则、模板与任务卡。';
@@ -341,6 +438,19 @@ q('#copy-governance-prompt').onclick = async () => {
     message = '请选中下方提示词文字进行复制。';
   }
   if (prompt.textContent === text) q('#governance-prompt-status').textContent = message;
+};
+
+q('#copy-audit-prompt').onclick = async () => {
+  if (!auditPromptText) return;
+  const text = auditPromptText;
+  let message;
+  try {
+    await navigator.clipboard.writeText(text);
+    message = '已复制只读体检提示词。';
+  } catch {
+    message = '请展开下方「只读体检提示词预览」手动复制。';
+  }
+  if (auditPromptText === text) q('#governance-audit-copy-status').textContent = message;
 };
 
 async function loadProjects() {

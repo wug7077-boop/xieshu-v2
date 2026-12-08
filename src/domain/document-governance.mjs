@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { parse } from 'yaml';
+import { auditLiveDocuments } from './document-audit.mjs';
 import { issueTemplateField, issueTemplateFields } from './issue-card.mjs';
 
 const agents = 'AGENTS.md';
@@ -251,7 +252,7 @@ function isTemplate(path) {
   return templatePath.test(path) && !/\/config\.ya?ml$/i.test(path);
 }
 
-export function planDocumentGovernance({repository, baseBranch, baseSha, files, treePaths, sharedRules}) {
+export function planDocumentGovernance({repository, baseBranch, baseSha, files, treePaths, fileSizes, sharedRules}) {
   const content = defaults(repository, sharedRules);
   const moves = new Map();
   const destinations = new Set();
@@ -435,8 +436,9 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   const blocked = checks.some(check=>check.status==='conflict');
   const scriptPatch = script.map(changePatch).join('');
   const scriptPaths = [...new Set(script.flatMap(change=>[change.from,change.path]))].sort();
+  const audit = auditLiveDocuments({files, treePaths, fileSizes});
   const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,sharedRules,diff,checks,dispatchPaths,scriptPaths])).digest('hex');
-  return {report:{id,repository,baseBranch,baseSha,tracker,sharedRules,blocked,checks,resources,dispatchPaths,
+  return {report:{id,repository,baseBranch,baseSha,tracker,sharedRules,blocked,checks,resources,dispatchPaths,audit,
     changes:changes.map(({path,from,action,before,after,detail})=>({
       path,from,action,detail:detail ?? (action==='move'?'迁至统一落点，并更新可识别的引用。':'同步更新已迁移的路径引用。'),
       previous:action==='move'?before.slice(0,16_000):null,preview:after.slice(0,16_000),

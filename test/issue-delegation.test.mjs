@@ -1216,6 +1216,19 @@ test('#180 AC5: 审查简报要求核对活文档是否随代码同步，并把�
   assert.match(brief, /`\.scratch\/` 与 `docs\/history\/` 是历史过程快照，不要求回头修改，也不作为漂移上报/u);
 });
 
+test('审查简报要求核对活文档防膨胀与可机械判定约束下沉', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review-anti-bloat', kind: 'review', objective: '核对活文档防膨胀审查条款', sha});
+  assert.equal(review.status, 'assigned');
+  const brief = f.state.starts.find(start => start.sessionId === review.assignee.sessionId).brief;
+  assert.match(brief, /核对活文档防膨胀/u);
+  assert.match(brief, /下沉为测试、架构检查或 Hook/u);
+  assert.match(brief, /指向主落点的简短链接/u);
+});
+
 test('#145 AC3: 未完成的审查委托可撤回且重复撤回幂等，重新派发沿原请求去重', async t => {
   const f = await fixture(t);
   const parent = f.trees.find(tree => tree.linkedIssue === 1);
